@@ -18,10 +18,11 @@ use libm::{atan2f, cosf, powf, sinf};
 use crate::cpu::image::{CpuImage, PixelBox};
 
 use super::{
-    CpuKernel, KernelContext, QuadValue, builtin_aa_pulse, builtin_aa_ramp, builtin_aa_smoothstep,
-    builtin_aa_step, builtin_angle_width, builtin_interval_coverage, builtin_premultiply,
-    builtin_smoothstep, builtin_smoothstep4, builtin_straight, fract, fwidth_fine, gl_from_color,
-    gl_to_color, gl_uv, mix, mix4, pcg, quad, smoothstep, step, transition_row,
+    CpuKernel, KernelContext, KernelScratch, QuadValue, builtin_aa_pulse, builtin_aa_ramp,
+    builtin_aa_smoothstep, builtin_aa_step, builtin_angle_width, builtin_interval_coverage,
+    builtin_premultiply, builtin_smoothstep, builtin_smoothstep4, builtin_straight, fract,
+    fwidth_fine, gl_from_color, gl_to_color, gl_uv, mix, mix4, pcg, quad, smoothstep, step,
+    transition_row,
 };
 
 mod classic;
@@ -70,7 +71,14 @@ impl CpuKernel for Transition {
         }
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [Rgba],
+    ) {
         (self.row)(context, y, x0, out);
     }
 }

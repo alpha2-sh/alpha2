@@ -1,8 +1,8 @@
 //! The "Keying" group's kernels.
 
 use super::{
-    CpuKernel, KernelContext, aspect, centre, decode3, effect_row, gray, grow, luminance, margin,
-    output, pow_tables, premultiplied, saturate, straight, table_pow,
+    CpuKernel, KernelContext, KernelScratch, aspect, centre, decode3, effect_row, gray, grow,
+    luminance, margin, output, pow_tables, premultiplied, saturate, straight, table_pow,
 };
 use crate::builtins::CHROMA_KEY_ID;
 use crate::cpu::image::PixelBox;
@@ -36,7 +36,14 @@ impl CpuKernel for ChromaKey {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let key = context.vec4("key_color");
         let key = [key[0], key[1], key[2]];
         let key_plane = chroma_plane(key);
@@ -74,7 +81,14 @@ impl CpuKernel for LumaKey {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let threshold = context.float("threshold");
         let softness = context.float("softness");
         let bright = context.choice("key_out") == 1;
@@ -101,7 +115,14 @@ impl CpuKernel for SpillSuppress {
 
     // The shader's sum and half, not a midpoint's.
     #[allow(clippy::manual_midpoint)]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let amount = context.float("amount");
         let blue = context.choice("screen") != 0;
         effect_row(context, y, x0, out, |_, _, src| {
@@ -129,7 +150,14 @@ impl CpuKernel for AlphaAdjust {
         }
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let black = context.float("black");
         let range = (context.float("white") - black).max(0.0001);
         let exponent = 1.0 / context.float("gamma");
@@ -176,7 +204,14 @@ impl CpuKernel for MatteChoker {
         clippy::cast_precision_loss,
         clippy::cast_sign_loss
     )]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let taps = tap_count(context.max_filter_samples(), 8.0);
         let choke = context.float("choke");
         let radius = context.float("radius");
@@ -239,7 +274,14 @@ impl CpuKernel for SetMatte {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let matte = context
             .inputs
             .iter()

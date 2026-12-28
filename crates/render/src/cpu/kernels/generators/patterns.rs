@@ -5,8 +5,8 @@ use std::f32::consts::TAU;
 use super::{Pattern, footprint};
 use crate::cpu::kernels::effects::{saturate, seed};
 use crate::cpu::kernels::{
-    CpuKernel, KernelContext, builtin_aa_pulse, builtin_cell, builtin_hash, builtin_hash3,
-    builtin_premultiply, builtin_unit, fract, mix4, shade_row,
+    CpuKernel, KernelContext, KernelScratch, builtin_aa_pulse, builtin_cell, builtin_hash,
+    builtin_hash3, builtin_premultiply, builtin_unit, fract, mix4, shade_row,
 };
 
 pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
@@ -22,7 +22,14 @@ pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
 struct Checkerboard;
 
 impl CpuKernel for Checkerboard {
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let rotation = context.float("rotation");
         let pattern = Pattern::new(context, context.vec2("offset"), rotation);
         let size = context.float("size");
@@ -43,7 +50,14 @@ impl CpuKernel for Checkerboard {
 struct Grid;
 
 impl CpuKernel for Grid {
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let rotation = context.float("rotation");
         let pattern = Pattern::new(context, context.vec2("offset"), rotation);
         let size = context.float("size");
@@ -135,7 +149,14 @@ impl Lines {
 }
 
 impl CpuKernel for RadialLines {
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let resolution = context.resolution();
         let side = resolution[0].min(resolution[1]);
         let center = context.vec2("center");

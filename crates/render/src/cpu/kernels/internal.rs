@@ -2,6 +2,7 @@
 //! key mixes.
 
 use super::effects::{centre, effect_row, luminance, output, premultiplied, saturate, straight};
+use super::rows::{KernelScratch, Row, RowWindow, texel_offset};
 use super::{CpuKernel, KernelContext, builtin_smoothstep, mix4, transition_row};
 use crate::builtins::{
     ENLARGE_ID, FOCUS_COMBINE_ID, GAUSSIAN_BLUR_PASS_ID, GLOW_COMBINE_ID, GLOW_THRESHOLD_ID,
@@ -10,8 +11,7 @@ use crate::builtins::{
 use crate::composite::PixelRect;
 use crate::content_region::Resampling;
 use crate::cpu::curves;
-use crate::cpu::half;
-use crate::cpu::image::{CpuImage, PixelBox, Pixels};
+use crate::cpu::image::{CpuImage, PixelBox};
 use crate::masking::{
     KEY_MIX_BACKDROP, KEY_MIX_EFFECT_ID, KEY_MIX_MASK, KEY_MIX_OPACITY, KEY_MIX_UNMASKED_EFFECT_ID,
     MASK_COMBINE_EFFECT_IDS, MASK_COMBINE_NAMES, MAX_SHAPE_MASKS, TRACK_MATTE_EFFECT_ID,
@@ -42,6 +42,7 @@ const PASS_REACH: i32 = 12;
 /// One blur pass's reach and Gaussian weights, indexed by tap plus [`PASS_REACH`].
 struct Taps {
     reach: i32,
+    offsets: Vec<(i64, f32)>,
     weights: [f32; 2 * PASS_REACH as usize + 1],
     sum: f32,
 }
@@ -65,82 +66,31 @@ impl Taps {
             weights[(index + PASS_REACH) as usize] = weight;
             sum += weight;
         }
+        let (step, from) = (context.vec2("step"), context.source_a.size());
+        let (spacing, extent) = if step[1] == 0.0 {
+            (step[0] * from.width as f32, from.width)
+        } else {
+            (step[1] * from.height as f32, from.height)
+        };
         Self {
             reach,
+            offsets: (-reach..=reach)
+                .map(|index| texel_offset(f64::from(spacing) * f64::from(index), extent))
+                .collect(),
             weights,
             sum,
         }
+    }
+
+    fn each(&self) -> impl Iterator<Item = ((i64, f32), f32)> {
+        let weights = (-self.reach..=self.reach).map(|index| self.weight(index));
+        self.offsets.iter().copied().zip(weights)
     }
 
     fn weight(&self, index: i32) -> f32 {
         #[allow(clippy::cast_sign_loss)]
         self.weights[(index + PASS_REACH) as usize]
     }
-}
-
-#[derive(Copy, Clone)]
-enum Row<'a> {
-    Empty,
-    Half(u32, &'a [[u16; 4]]),
-    Unorm8(u32, &'a [[u8; 4]]),
-}
-
-impl<'a> Row<'a> {
-    fn of(image: &'a CpuImage, y: u32) -> Self {
-        let bounds = image.bounds();
-        if y < bounds.y || y >= bounds.bottom() {
-            return Self::Empty;
-        }
-        let width = bounds.width as usize;
-        let start = (y - bounds.y) as usize * width;
-        match image.pixels() {
-            Pixels::Half(pixels) => Self::Half(bounds.x, &pixels[start..start + width]),
-            Pixels::Unorm8(pixels) => Self::Unorm8(bounds.x, &pixels[start..start + width]),
-        }
-    }
-
-    /// Texels of columns `column..column + out.len()`, transparent outside the content.
-    fn decode(self, column: u32, out: &mut [[f32; 4]]) {
-        out.fill([0.0; 4]);
-        let (first, length) = match self {
-            Self::Empty => return,
-            Self::Half(first, pixels) => (first, pixels.len()),
-            Self::Unorm8(first, pixels) => (first, pixels.len()),
-        };
-        let from = first.max(column) as usize;
-        let to = (first as usize + length).min(column as usize + out.len());
-        if from >= to {
-            return;
-        }
-        let out = &mut out[from - column as usize..to - column as usize];
-        let start = from - first as usize;
-        match self {
-            Self::Empty => {}
-            Self::Half(_, pixels) => {
-                // `half` uses F16C where available; the conversion is exact either way.
-                use ::half::slice::{HalfBitsSliceExt as _, HalfFloatSliceExt as _};
-                let pixels: &[::half::f16] = pixels[start..start + out.len()]
-                    .as_flattened()
-                    .reinterpret_cast();
-                pixels.convert_to_f32_slice(out.as_flattened_mut());
-            }
-            Self::Unorm8(_, pixels) => {
-                for (out, pixel) in out.iter_mut().zip(&pixels[start..]) {
-                    *out = pixel.map(half::unorm8_value);
-                }
-            }
-        }
-    }
-}
-
-/// Where tap `index` lands, `index * spacing` texels from the centre: whole texels before it and
-/// the next texel's weight. Offsets clamp at `extent + 1`, which reads the same edge.
-#[allow(clippy::cast_possible_truncation)]
-fn tap_offset(spacing: f32, index: i32, extent: u32) -> (i64, f32) {
-    let limit = i64::from(extent) + 1;
-    let offset = f64::from(spacing) * f64::from(index);
-    let whole = offset.floor();
-    ((whole as i64).clamp(-limit, limit), (offset - whole) as f32)
 }
 
 #[inline]
@@ -177,28 +127,33 @@ impl CpuKernel for BlurPass {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
-        let taps = Taps::new(context);
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        scratch: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let step = context.vec2("step");
         let (scale, origin) = (context.vec2("scale"), context.vec2("origin"));
-        let from = context.source_a.size();
+        let KernelScratch {
+            constants,
+            rows,
+            line,
+        } = scratch;
+        let taps = constants.get(|| Taps::new(context));
         match shifted_texels(context) {
             Some(shift) if step[1] == 0.0 => {
-                let row = (i64::from(y) + shift[1]).clamp(0, i64::from(from.height) - 1);
+                let last = i64::from(context.source_a.size().height) - 1;
+                let row = (i64::from(y) + shift[1]).clamp(0, last);
                 let first = i64::from(x0) + shift[0];
-                horizontal(context, &taps, step[0] * from.width as f32, row, first, out);
+                horizontal(context.source_a, taps, line, row, first, out);
             }
             Some(shift) if step[0] == 0.0 && shift[0] >= 0 => {
                 let row = i64::from(y) + shift[1];
-                let column = i64::from(x0) + shift[0];
-                vertical(
-                    context,
-                    &taps,
-                    step[1] * from.height as f32,
-                    row,
-                    column,
-                    out,
-                );
+                let first = i64::from(x0) + shift[0];
+                vertical(context.source_a, taps, rows, row, first, out);
             }
             _ => super::shade_row(context, y, x0, out, |_, uv| {
                 let uv = [0, 1].map(|axis| uv[axis] * scale[axis] + origin[axis]);
@@ -215,41 +170,34 @@ impl CpuKernel for BlurPass {
     }
 }
 
-/// A pass along x, taps `spacing` texels apart: every tap reads row `y`.
+/// A pass along x: every tap reads row `y`.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
     clippy::cast_sign_loss
 )]
 fn horizontal(
-    context: &KernelContext<'_>,
+    image: &CpuImage,
     taps: &Taps,
-    spacing: f32,
+    line: &mut Vec<[f32; 4]>,
     row: i64,
     first: i64,
     out: &mut [[f32; 4]],
 ) {
-    let columns = context.source_a.size().width;
-    let width = columns as usize;
-    let offsets = (-taps.reach..=taps.reach)
-        .map(|index| tap_offset(spacing, index, columns))
-        .collect::<Vec<_>>();
+    let width = image.size().width as usize;
     // Edge texels repeated past both ends as far as any tap reads, so no tap needs clamping.
-    let pad = offsets
+    let pad = taps
+        .offsets
         .iter()
         .map(|&(whole, _)| whole.unsigned_abs() as usize + 1)
         .max()
         .unwrap_or(1)
         + usize::from(first < 0) * first.unsigned_abs() as usize
         + (first.max(0) as usize + out.len()).saturating_sub(width);
-    let mut line = vec![[0.0_f32; 4]; width + 2 * pad];
-    Row::of(context.source_a, row as u32).decode(0, &mut line[pad..pad + width]);
-    let (left, right) = (line[pad], line[pad + width - 1]);
-    line[..pad].fill(left);
-    line[pad + width..].fill(right);
+    line.resize(width + 2 * pad, [0.0; 4]);
+    Row::of(image, row as u32).decode_repeated(-(pad as i64), image.size().width, line);
     out.fill([0.0; 4]);
-    for (index, &(whole, fraction)) in (-taps.reach..=taps.reach).zip(&offsets) {
-        let weight = taps.weight(index);
+    for ((whole, fraction), weight) in taps.each() {
         let first = (first + whole + pad as i64) as usize;
         let texels = &line[first..=first + out.len()];
         if fraction == 0.0 {
@@ -267,42 +215,29 @@ fn horizontal(
     }
 }
 
-/// A pass along y, taps `spacing` rows apart, each reading one or two rows.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+/// A pass along y, each tap reading one or two rows.
 fn vertical(
-    context: &KernelContext<'_>,
+    image: &CpuImage,
     taps: &Taps,
-    spacing: f32,
+    rows: &mut RowWindow,
     row: i64,
-    column: i64,
+    first: i64,
     out: &mut [[f32; 4]],
 ) {
-    let image = context.source_a;
-    let last = i64::from(image.size().height) - 1;
-    let mut rows = vec![[0.0_f32; 4]; out.len() * 2];
-    let (upper, lower) = rows.split_at_mut(out.len());
+    let span = taps.offsets.last().map_or(0, |last| last.0)
+        - taps.offsets.first().map_or(0, |first| first.0);
+    rows.fit(image, first, out.len(), span.unsigned_abs() + 2);
     out.fill([0.0; 4]);
-    for index in -taps.reach..=taps.reach {
-        let (whole, fraction) = tap_offset(spacing, index, image.size().height);
+    for ((whole, fraction), weight) in taps.each() {
         let top = row + whole;
-        let above = Row::of(image, top.clamp(0, last) as u32);
-        let below = Row::of(image, (top + 1).clamp(0, last) as u32);
-        let weight = taps.weight(index);
         if fraction == 0.0 {
-            if matches!(above, Row::Empty) {
-                continue;
+            if let Some(texels) = rows.row(image, top) {
+                for (sum, texel) in out.as_flattened_mut().iter_mut().zip(texels.as_flattened()) {
+                    *sum += texel * weight;
+                }
             }
-            above.decode(column as u32, upper);
-            for (sum, texel) in out.as_flattened_mut().iter_mut().zip(upper.as_flattened()) {
-                *sum += texel * weight;
-            }
-        } else {
-            if matches!((above, below), (Row::Empty, Row::Empty)) {
-                continue;
-            }
-            above.decode(column as u32, upper);
-            below.decode(column as u32, lower);
-            for ((sum, a), b) in out.iter_mut().zip(upper.iter()).zip(lower.iter()) {
+        } else if let Some([upper, lower]) = rows.pair(image, top) {
+            for ((sum, a), b) in out.iter_mut().zip(upper).zip(lower) {
                 add_between(sum, *a, *b, fraction, weight);
             }
         }
@@ -357,10 +292,17 @@ impl CpuKernel for Reduce {
         true
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        scratch: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let taps = reducing_taps(context);
         if let Some(texels) = ReducedTexels::of(context, taps) {
-            return texels.row(context.source_a, y, x0, out);
+            return texels.row(context.source_a, scratch, y, x0, out);
         }
         let (scale, origin) = (context.vec2("scale"), context.vec2("origin"));
         let reach = context.vec2("reach");
@@ -414,7 +356,7 @@ impl ReducedTexels {
             let step = f64::from(scale[axis]) * f64::from(texels) / f64::from(pixels);
             let first = f64::from(origin[axis]) * f64::from(texels) + step / 2.0;
             let reach = f64::from(reach[axis]) * f64::from(texels);
-            let step = whole(step)?;
+            let step = whole(step).filter(|step| *step > 0)?;
             if reach == 0.0 {
                 return (step == 1).then_some([whole(first - 0.5)?, 1]);
             }
@@ -433,34 +375,41 @@ impl ReducedTexels {
         clippy::cast_sign_loss,
         reason = "clamped to the texels"
     )]
-    fn row(&self, source: &CpuImage, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        source: &CpuImage,
+        scratch: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let size = source.size();
-        let (last_column, last_row) = (i64::from(size.width) - 1, i64::from(size.height) - 1);
-        let texels = |row: i64| Row::of(source, row.clamp(0, last_row) as u32);
-        let mut line = vec![[0.0_f32; 4]; size.width as usize];
         let ([column, across], [row, down]) = (self.columns, self.rows);
         let top = row + i64::from(y) * down;
         let taps = || (0_i64..).zip(reducing_weights(self.taps));
         let weight_sum = taps().map(|(_, (_, weight))| weight).sum::<f32>();
         out.fill([0.0; 4]);
         if across == 1 {
+            let rows = &mut scratch.rows;
+            let first = column + i64::from(x0);
+            rows.fit(source, first, out.len(), self.taps.into());
             for (by, (_, weight)) in taps() {
-                let row = texels(top + by);
-                if matches!(row, Row::Empty) {
-                    continue;
-                }
-                row.decode(0, &mut line);
-                for (x, total) in (i64::from(x0)..).zip(out.iter_mut()) {
-                    let from = (column + x).clamp(0, last_column);
-                    add_weighted(total, line[from as usize], weight);
+                if let Some(texels) = rows.row(source, top + by) {
+                    for (total, texel) in out.iter_mut().zip(texels) {
+                        add_weighted(total, *texel, weight);
+                    }
                 }
             }
         } else {
-            texels(top).decode(0, &mut line);
-            for (x, total) in (i64::from(x0)..).zip(out.iter_mut()) {
-                for (by, (_, weight)) in taps() {
-                    let from = (column + x * across + by).clamp(0, last_column);
-                    add_weighted(total, line[from as usize], weight);
+            let last_row = i64::from(size.height) - 1;
+            let line = &mut scratch.line;
+            let first = column + i64::from(x0) * across;
+            let across = across as usize;
+            line.resize((out.len() - 1) * across + usize::from(self.taps), [0.0; 4]);
+            Row::of(source, top.clamp(0, last_row) as u32).decode_repeated(first, size.width, line);
+            for (first, total) in (0..).step_by(across).zip(out.iter_mut()) {
+                for (texel, (_, weight)) in line[first..].iter().zip(reducing_weights(self.taps)) {
+                    add_weighted(total, *texel, weight);
                 }
             }
         }
@@ -487,7 +436,14 @@ impl CpuKernel for Enlarge {
         true
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        scratch: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let source = context.source_a.size();
         let (scale, origin) = (context.vec2("scale"), context.vec2("origin"));
         let spline = |axis: usize, pixel: u32, pixels: u32, texels: u32| {
@@ -497,20 +453,32 @@ impl CpuKernel for Enlarge {
                 texels,
             )
         };
-        let mut line = vec![[0.0_f32; 4]; source.width as usize];
-        let mut mixed = line.clone();
+        let KernelScratch {
+            constants,
+            rows,
+            line,
+        } = scratch;
+        let across = constants.get(|| {
+            (x0..)
+                .take(out.len())
+                .map(|x| spline(0, x, context.size.width, source.width))
+                .collect::<Vec<_>>()
+        });
+        rows.fit(context.source_a, 0, source.width as usize, 3);
+        line.clear();
+        line.resize(source.width as usize, [0.0; 4]);
         let down = spline(1, y, context.size.height, source.height);
         for (row, weight) in down.texels.into_iter().zip(down.weights) {
-            Row::of(context.source_a, row).decode(0, &mut line);
-            for (total, texel) in mixed.iter_mut().zip(&line) {
-                add_weighted(total, *texel, weight);
+            if let Some(texels) = rows.row(context.source_a, i64::from(row)) {
+                for (total, texel) in line.iter_mut().zip(texels) {
+                    add_weighted(total, *texel, weight);
+                }
             }
         }
-        for (x, pixel) in (x0..).zip(out) {
-            let across = spline(0, x, context.size.width, source.width);
+        for (across, pixel) in across.iter().zip(out) {
             *pixel = [0.0; 4];
             for (column, weight) in across.texels.into_iter().zip(across.weights) {
-                add_weighted(pixel, mixed[column as usize], weight);
+                add_weighted(pixel, line[column as usize], weight);
             }
         }
     }
@@ -551,7 +519,14 @@ impl CpuKernel for GlowThreshold {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let threshold = context.float("threshold");
         let knee = context.float("knee");
         let hard = knee == 0.0;
@@ -591,7 +566,14 @@ impl CpuKernel for GlowCombine {
         wrapped_bounds(context, context.source_a.bounds())
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let intensity = context.float("intensity");
         let color = context.vec4("color");
         let _ = context.size;
@@ -626,7 +608,14 @@ impl CpuKernel for UnsharpCombine {
         wrapped_bounds(context, context.source_a.bounds())
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let amount = context.float("amount");
         let threshold = context.float("threshold");
         let _ = context.size;
@@ -676,7 +665,14 @@ impl CpuKernel for FocusCombine {
             })
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let resolution = context.resolution();
         let aspect = resolution[0] / resolution[1];
         let position = context.float("position");
@@ -719,7 +715,14 @@ impl CpuKernel for TrackMatte {
         wrapped_bounds(context, body)
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let luma = context.boolean("luma");
         let inverted = context.boolean("inverted");
         let _ = context.size;
@@ -782,7 +785,14 @@ impl CpuKernel for KeyMix {
         backdrop.union(context.source_a.bounds())
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let opacity = context.float(KEY_MIX_OPACITY);
         let backdrop = Self::input(context, KEY_MIX_BACKDROP);
         let mask = Self::masked(context).then(|| Self::input(context, KEY_MIX_MASK));
@@ -867,7 +877,14 @@ impl CpuKernel for MaskCombine {
         source.intersect(covered.expand(1, context.size))
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let (masks, count) = Self::masks(context);
         let masks = &masks[..count];
         let start = if context.choice("mode0") == 0 {
@@ -951,7 +968,14 @@ impl CpuKernel for ShadowOffset {
         }
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let offset = context.vec2("offset");
         let color = context.vec4("color");
         let opacity = context.float("opacity");
@@ -977,7 +1001,14 @@ impl CpuKernel for ShadowCombine {
         wrapped_bounds(context, body)
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let shadow_only = context.boolean("shadow_only");
         let _ = context.size;
         transition_row(context, y, x0, out, |x, _| {

@@ -3,8 +3,8 @@
 use std::f32::consts::TAU;
 
 use super::{
-    CpuKernel, KernelContext, aspect, effect_row, gray, grow, luminance, margin, output,
-    premultiplied, sample_edge, saturate, scaled_about, seed, straight,
+    CpuKernel, KernelContext, KernelScratch, aspect, effect_row, gray, grow, luminance, margin,
+    output, premultiplied, sample_edge, saturate, scaled_about, seed, straight,
 };
 use crate::cpu::image::PixelBox;
 use crate::cpu::kernels::{
@@ -49,7 +49,14 @@ impl CpuKernel for Vignette {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let amount = context.float("amount");
         let radius = context.float("radius");
         let softness = context.float("softness");
@@ -99,7 +106,14 @@ impl CpuKernel for FilmGrain {
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss
     )]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let amount = context.float("amount");
         // WGSL `round` takes ties to even.
         let size = film_grain_scaled(
@@ -189,7 +203,14 @@ impl CpuKernel for RgbSplit {
         )
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let radial = context.choice("mode") == 1;
         let amount = context.float("amount");
         let along = Self::along(context);
@@ -220,7 +241,14 @@ impl CpuKernel for Glitch {
         grow(context.source_a.bounds(), margin(reach), margin(0.0), size)
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let amount = context.float("amount");
         let block_size = context.float("block_size");
         let color_split = context.float("color_split");
@@ -268,7 +296,14 @@ impl CpuKernel for Crt {
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let curvature = context.float("curvature");
         let scanlines = context.float("scanlines");
         let mask = context.float("mask");
@@ -308,7 +343,14 @@ impl CpuKernel for Vhs {
         grow(context.source_a.bounds(), margin(reach), margin(0.0), size)
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let amount = context.float("amount");
         let noise = context.float("noise");
         let bleed = context.float("bleed");
@@ -398,7 +440,14 @@ impl CpuKernel for Halftone {
 
     // The shader's 0.7071 literal, not FRAC_1_SQRT_2.
     #[allow(clippy::approx_constant)]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let grid = Grid::new(context);
         let color = context.choice("mode") == 1;
         let ink_color = context.vec4("ink");
@@ -449,7 +498,14 @@ impl CpuKernel for Emboss {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let angle = context.float("angle").to_radians();
         let distance = context.float("distance");
         let strength = context.float("strength");
@@ -487,7 +543,14 @@ impl CpuKernel for EdgeDetect {
         }
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let reach = context.float("width");
         let d = [reach / aspect(context)[0], reach];
         let strength = context.float("strength");
@@ -537,7 +600,14 @@ impl CpuKernel for Outline {
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss
     )]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let taps = context.max_filter_samples().clamp(8.0, 64.0) as u32;
         let width = context.float("width");
         let reach = [width / aspect(context)[0], width];
@@ -579,7 +649,14 @@ impl CpuKernel for LightLeak {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let seed = seed(context.float("seed"));
         let t = context.time() * context.float("speed");
         let aspect = aspect(context);
@@ -638,7 +715,14 @@ impl Letterbox {
 impl CpuKernel for Letterbox {
     // The bars are opaque over transparency too: the whole picture.
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let (low, window) = Self::window(context);
         let color = context.vec4("color");
         let bar = [
@@ -673,7 +757,14 @@ impl CpuKernel for OilPaint {
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss
     )]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let side = (context.max_filter_samples().clamp(4.0, 64.0) * 0.25)
             .sqrt()
             .floor()
@@ -781,7 +872,14 @@ impl CpuKernel for LensFlare {
     }
 
     #[expect(clippy::cast_precision_loss, reason = "ghost indices below 8")]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let aspect = aspect(context);
         let center = context.vec2("center");
         let axis = [(0.5 - center[0]) * aspect[0], (0.5 - center[1]) * aspect[1]];
@@ -829,7 +927,14 @@ impl CpuKernel for LightSweep {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let aspect = aspect(context);
         let turned = context.float("angle").to_radians();
         let normal = [libm::cosf(turned), libm::sinf(turned)];

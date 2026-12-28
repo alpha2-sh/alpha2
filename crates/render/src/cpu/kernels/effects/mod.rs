@@ -1,7 +1,7 @@
 //! CPU ports of the public built-in effects from `crates/shaders/shaders/runtime/effects`,
 //! one module per catalog group, plus the shared effect helpers (`helpers.wgsl`).
 
-use super::{CpuKernel, KernelContext, pixel_uv, quad};
+use super::{CpuKernel, KernelContext, KernelScratch, pixel_uv, quad};
 use crate::RenderSize;
 use crate::builtins::{
     DIRECTIONAL_BLUR_ID, DROP_SHADOW_ID, GAUSSIAN_BLUR_ID, GLINT_ID, GLOW_ID, TILT_SHIFT_ID,
@@ -302,7 +302,14 @@ impl CpuKernel for Expanded {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         effect_row(context, y, x0, out, |_, _, src| src);
     }
 }

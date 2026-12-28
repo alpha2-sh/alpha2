@@ -14,10 +14,12 @@ mod generator;
 mod generators;
 mod internal;
 mod prelude;
+mod rows;
 mod transitions;
 
 #[allow(unused_imports)]
 pub(crate) use prelude::*;
+pub(crate) use rows::KernelScratch;
 
 /// A 3D LUT stored as the GPU texture stores it (half floats rounded to nearest).
 #[derive(Clone, Debug)]
@@ -205,7 +207,14 @@ pub(crate) trait CpuKernel: Sync + Send {
     }
 
     /// Shades pixels `x0..x0 + out.len()` of row `y` into `out`, before storage.
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]);
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        scratch: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    );
 }
 
 /// The kernel that draws the built-in `id` at `version`, if there is one.

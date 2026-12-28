@@ -2,8 +2,8 @@
 
 use super::keying::tap_count;
 use super::{
-    CpuKernel, KernelContext, aspect, effect_row, grow, margin, premultiplied, saturate,
-    scaled_about,
+    CpuKernel, KernelContext, KernelScratch, aspect, effect_row, grow, margin, premultiplied,
+    saturate, scaled_about,
 };
 use crate::cpu::image::PixelBox;
 use crate::cpu::kernels::{fract, shade_row};
@@ -29,7 +29,14 @@ impl CpuKernel for Sharpen {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let amount = context.float("amount");
         let resolution = context.resolution();
         let scale = context.render_scale();
@@ -115,7 +122,14 @@ impl CpuKernel for RadialBlur {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let taps = tap_count(context.max_filter_samples(), 1.0);
         let aspect = aspect(context);
         let center = context.vec2("center");
@@ -170,7 +184,14 @@ impl CpuKernel for LensBlur {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let taps = tap_count(context.max_filter_samples(), 1.0);
         let radius = context.float("radius");
         let aspect = aspect(context);
@@ -215,7 +236,14 @@ impl CpuKernel for SurfaceBlur {
         clippy::cast_precision_loss,
         clippy::cast_sign_loss
     )]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let samples = context.max_filter_samples().clamp(1.0, 64.0);
         let full = (samples.sqrt() + 0.0001).floor();
         let side = 2.0 * ((full - 1.0) * 0.5).floor() + 1.0;

@@ -1,8 +1,8 @@
 //! The "Distort" group's kernels.
 
 use super::{
-    CpuKernel, KernelContext, Rotation, aspect, centre, effect_row, grow, luminance, margin,
-    rotate, sample_edge, sample_moved, saturate, seed, straight, wrap,
+    CpuKernel, KernelContext, KernelScratch, Rotation, aspect, centre, effect_row, grow, luminance,
+    margin, rotate, sample_edge, sample_moved, saturate, seed, straight, wrap,
 };
 use crate::RenderSize;
 use crate::cpu::image::{CpuImage, PixelBox};
@@ -100,7 +100,14 @@ impl CpuKernel for Pixelate {
         )
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         if context.choice("shape") != 0 {
             let aspect = aspect(context)[0];
             let size = Self::hexagon(context);
@@ -180,7 +187,14 @@ impl CpuKernel for Crop {
         })
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let (feather, low, high) = Self::lines(context);
         if high[0] <= low[0] || high[1] <= low[1] {
             out.fill([0.0; 4]);
@@ -216,7 +230,14 @@ impl CpuKernel for Mirror {
         source.union(reflected).expand(2, size)
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let keep_first = !context.boolean("keep_second_half");
         let axis = usize::from(context.choice("axis") != 0);
         shade_row(context, y, x0, out, |_, uv| {
@@ -303,7 +324,14 @@ impl CpuKernel for Swirl {
         disc_bounds(context, context.vec2("center"), context.float("radius"))
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let aspect = aspect(context);
         let center = context.vec2("center");
         let radius = context.float("radius").max(0.0001);
@@ -328,7 +356,14 @@ impl CpuKernel for Bulge {
         disc_bounds(context, context.vec2("center"), context.float("radius"))
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let aspect = aspect(context);
         let center = context.vec2("center");
         let radius = context.float("radius").max(0.0001);
@@ -359,7 +394,14 @@ impl CpuKernel for WaveWarp {
         moved_bounds(context, [sinf(turn) * amplitude, cosf(turn) * amplitude])
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let aspect = aspect(context);
         let turn = context.float("angle").to_radians();
         let direction = [cosf(turn), -sinf(turn)];
@@ -460,7 +502,14 @@ impl CpuKernel for Ripple {
         moved_bounds(context, [context.float("amplitude"); 2])
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let aspect = aspect(context);
         let center = context.vec2("center");
         let amplitude = context.float("amplitude");
@@ -498,7 +547,14 @@ impl CpuKernel for LensDistortion {
         )
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let aspect = aspect(context);
         let corner = 0.5 * length(aspect);
         let k1 = context.float("k1");
@@ -551,7 +607,14 @@ impl PolarCoordinates {
 }
 
 impl CpuKernel for PolarCoordinates {
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let unrolled = context.choice("mode") == 1;
         let amount = context.float("amount");
         let mode = context.choice("edge");
@@ -581,7 +644,14 @@ impl CpuKernel for Offset {
         moved_bounds(context, [shift[0] * aspect[0], shift[1] * aspect[1]])
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let shift = context.vec2("shift");
         warp_row(context, y, x0, out, context.choice("edge"), |uv| {
             [uv[0] - shift[0], uv[1] - shift[1]]
@@ -728,7 +798,14 @@ impl CpuKernel for CornerPin {
             .unwrap_or(PixelBox::whole(context.size))
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let projection = Projection::new(context);
         shade_row(context, y, x0, out, |x, uv| {
             let width = quad(context.size, x, y, |uv| projection.source(uv).0).1;
@@ -755,7 +832,14 @@ impl CpuKernel for Shake {
         moved_bounds(context, [turned + zoomed + context.float("amplitude"); 2])
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let seed = seed(context.float("seed"));
         let t = context.time() * context.float("frequency");
         let shift = [
@@ -807,7 +891,14 @@ impl CpuKernel for TurbulentDisplace {
         moved_bounds(context, [context.float("amount"); 2])
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let seed = seed(context.float("seed"));
         let aspect = aspect(context);
         // WGSL `round` takes ties to even.
@@ -876,7 +967,14 @@ impl CpuKernel for DisplacementMap {
         moved_bounds(context, amount.map(|amount| amount * displaced))
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let map = displacement_map(context);
         let channels = [context.choice("channel_x"), context.choice("channel_y")];
         let amount = [context.float("amount_x"), context.float("amount_y")];
@@ -918,7 +1016,14 @@ struct Kaleidoscope;
 
 impl CpuKernel for Kaleidoscope {
     #[allow(clippy::many_single_char_names)]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let aspect = aspect(context);
         let center = context.vec2("center");
         // WGSL `round` takes ties to even.
@@ -944,7 +1049,14 @@ impl CpuKernel for Kaleidoscope {
 struct Tile;
 
 impl CpuKernel for Tile {
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let tiles = context.vec2("tiles");
         let offset = context.vec2("offset");
         let mode = if context.boolean("mirror") { 3 } else { 2 };
@@ -1025,7 +1137,14 @@ impl CpuKernel for Fracture {
         moved_bounds(context, [context.float("displacement"); 2])
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let aspect = aspect(context);
         let resolution = context.resolution();
         let cells = context.float("cells");
