@@ -165,7 +165,8 @@ pub struct HostAudioConfig {
     pub format: HostSampleFormat,
 }
 
-/// Selects an output that plays stereo, requiring exact project-rate `f32` support.
+/// Selects an output that plays stereo, requiring `f32` support at exactly the project's rate, or
+/// at any rate where the system converts what a stream is given (`converts_rates`, as iOS does).
 ///
 /// Prefers exactly two channels, then the fewest above two, then mono. Backends list counts
 /// differently (ALSA every count, WASAPI only the mix format's, `CoreAudio` the sum of stream
@@ -175,6 +176,7 @@ pub struct HostAudioConfig {
 pub fn negotiate_output_config(
     configs: &[HostAudioConfig],
     project_rate: u32,
+    converts_rates: bool,
 ) -> Option<HostAudioConfig> {
     configs
         .iter()
@@ -182,7 +184,8 @@ pub fn negotiate_output_config(
         .filter(|config| {
             config.format == HostSampleFormat::F32
                 && config.channels > 0
-                && (config.min_sample_rate..=config.max_sample_rate).contains(&project_rate)
+                && (converts_rates
+                    || (config.min_sample_rate..=config.max_sample_rate).contains(&project_rate))
         })
         .min_by_key(|config| match config.channels {
             2 => (0, 0),
@@ -192,15 +195,19 @@ pub fn negotiate_output_config(
 }
 
 #[cfg(feature = "cpal-host")]
+mod delay;
+#[cfg(feature = "cpal-host")]
 mod realtime {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
 
     use alpha2_audio::{ProcessCtx, TransportState};
     use alpha2_time::{MediaTime, TICKS_PER_SECOND};
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use cpal::{SampleFormat, Stream, StreamConfig};
+    use cpal::{BufferSize, SampleFormat, Stream, StreamConfig, StreamError};
 
+    use super::delay::SmoothedDelay;
     use super::{HostAudioConfig, HostSampleFormat, negotiate_output_config};
 
     /// Pull source invoked exclusively by the audio callback.
@@ -209,8 +216,8 @@ mod realtime {
     /// evaluation may allocate. Realtime hosts supply a pre-indexed, allocation-free
     /// source or a bounded producer ring.
     pub trait RealtimeAudioSource: Send + 'static {
-        /// Fills project-rate planar output without allocation or blocking.
-        fn render(&mut self, ctx: &ProcessCtx, output: &mut [&mut [f32]]);
+        /// Fills the left and the right plane at the project's rate, without allocation or blocking.
+        fn render(&mut self, ctx: &ProcessCtx, output: [&mut [f32]; 2]);
         /// Algorithmic latency already present in the source graph.
         fn latency_samples(&self) -> u32 {
             0
@@ -253,10 +260,20 @@ mod realtime {
         stream: Stream,
         underruns: Arc<AtomicU64>,
         stream_error: Arc<Mutex<Option<String>>>,
+        #[cfg(feature = "test-hooks")]
+        disconnected: std::sync::atomic::AtomicBool,
         sample_rate: u32,
         channels: u16,
         latency_samples: u32,
+        delay: Mutex<SmoothedDelay>,
+        #[cfg(target_os = "android")]
+        playing_since: Mutex<Duration>,
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        callback_delay: Arc<AtomicU64>,
     }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    const NO_CALLBACK: u64 = u64::MAX;
 
     impl CpalOutputHost {
         /// Opens the default output at the exact project rate in `f32`, with the
@@ -281,10 +298,8 @@ mod realtime {
             }
             let supported = device
                 .supported_output_configs()
-                .map_err(|error| CpalHostError::Device(error.to_string()))?
-                .collect::<Vec<_>>();
+                .map_err(|error| CpalHostError::Device(error.to_string()))?;
             let offered = supported
-                .iter()
                 .map(|config| HostAudioConfig {
                     channels: config.channels(),
                     min_sample_rate: config.min_sample_rate(),
@@ -296,15 +311,17 @@ mod realtime {
                     },
                 })
                 .collect::<Vec<_>>();
-            let chosen = negotiate_output_config(&offered, project_rate)
-                .ok_or(CpalHostError::NoCompatibleFormat)?;
-            let selected = offered
-                .iter()
-                .position(|config| *config == chosen)
-                .map(|index| supported[index])
+            // The iOS audio unit converts from the rate it is given to the route's, the only one
+            // cpal lists.
+            let converts_rates = cfg!(target_os = "ios");
+            let chosen = negotiate_output_config(&offered, project_rate, converts_rates)
                 .ok_or(CpalHostError::NoCompatibleFormat)?;
             let device_rate = project_rate;
-            let config: StreamConfig = selected.with_sample_rate(device_rate).config();
+            let config = StreamConfig {
+                channels: chosen.channels,
+                sample_rate: device_rate,
+                buffer_size: BufferSize::Default,
+            };
             let channels = usize::from(config.channels);
             let mut planar = [
                 vec![0.0_f32; max_callback_frames],
@@ -317,10 +334,25 @@ mod realtime {
             let error_text = Arc::clone(&stream_error);
             let mut sample_position = 0_i64;
             let latency_samples = source.latency_samples();
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let callback_delay = Arc::new(AtomicU64::new(NO_CALLBACK));
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let reported_delay = Arc::clone(&callback_delay);
             let stream = device
                 .build_output_stream(
                     &config,
-                    move |data: &mut [f32], _| {
+                    move |data: &mut [f32], info| {
+                        #[cfg(any(target_os = "android", target_os = "ios"))]
+                        let _ = info;
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                        {
+                            let stamp = info.timestamp();
+                            if let Some(delay) = stamp.playback.duration_since(&stamp.callback) {
+                                let micros = u64::try_from(delay.as_micros());
+                                reported_delay
+                                    .store(micros.unwrap_or(NO_CALLBACK), Ordering::Relaxed);
+                            }
+                        }
                         if !fill_device_buffer(
                             &mut source,
                             &mut planar,
@@ -334,6 +366,9 @@ mod realtime {
                     },
                     move |error| {
                         error_underruns.fetch_add(1, Ordering::Relaxed);
+                        if matches!(error, StreamError::BufferUnderrun) {
+                            return;
+                        }
                         *error_text.lock().unwrap_or_else(PoisonError::into_inner) =
                             Some(error.to_string());
                     },
@@ -344,9 +379,16 @@ mod realtime {
                 stream,
                 underruns,
                 stream_error,
+                #[cfg(feature = "test-hooks")]
+                disconnected: std::sync::atomic::AtomicBool::new(false),
                 sample_rate: device_rate,
                 channels: config.channels,
                 latency_samples,
+                delay: Mutex::default(),
+                #[cfg(target_os = "android")]
+                playing_since: Mutex::default(),
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                callback_delay,
             })
         }
         /// Starts callback delivery.
@@ -354,6 +396,17 @@ mod realtime {
         /// # Errors
         /// Returns the device error reported by cpal.
         pub fn play(&self) -> Result<(), CpalHostError> {
+            #[cfg(feature = "test-hooks")]
+            if self.disconnected.load(Ordering::Acquire) {
+                return Err(CpalHostError::Device("the stream is disconnected".into()));
+            }
+            #[cfg(target_os = "android")]
+            {
+                *self
+                    .playing_since
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = alpha2_os::monotonic_time();
+            }
             self.stream
                 .play()
                 .map_err(|error| CpalHostError::Device(error.to_string()))
@@ -373,14 +426,55 @@ mod realtime {
         pub fn underruns(&self) -> u64 {
             self.underruns.load(Ordering::Relaxed)
         }
-        /// The last error the stream reported (a device that went away, for one), `None` while
-        /// it reported none.
+        /// The last error that ended the stream (a device that went away, for one), `None` while
+        /// it reported none. An underrun ends nothing and counts in [`Self::underruns`] only.
         #[must_use]
         pub fn stream_error(&self) -> Option<String> {
             self.stream_error
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
+        }
+        /// Reports the error a device that went away reports. With `disconnected` the stream also
+        /// refuses to play again.
+        #[cfg(feature = "test-hooks")]
+        pub fn lose_output(&self, disconnected: bool) {
+            *self
+                .stream_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) =
+                Some(StreamError::DeviceNotAvailable.to_string());
+            self.disconnected.store(disconnected, Ordering::Release);
+        }
+        /// How long after the source rendered a sample it is heard, averaged while the stream
+        /// plays: up to a second, over Bluetooth for one. `None` until the system says.
+        #[must_use]
+        pub fn output_delay(&self) -> Option<Duration> {
+            self.delay
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .at(Instant::now(), || self.reported_delay())
+        }
+
+        #[cfg(target_os = "android")]
+        fn reported_delay(&self) -> Option<Duration> {
+            let since = *self
+                .playing_since
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            super::delay::of_stream(&self.stream, since, self.sample_rate)
+        }
+
+        #[cfg(target_os = "ios")]
+        #[expect(clippy::unused_self, reason = "the delay is the session's on iOS")]
+        fn reported_delay(&self) -> Option<Duration> {
+            alpha2_os::audio_session_output_delay()
+        }
+
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        fn reported_delay(&self) -> Option<Duration> {
+            let micros = self.callback_delay.load(Ordering::Relaxed);
+            (micros != NO_CALLBACK).then(|| Duration::from_micros(micros))
         }
         /// Negotiated device sample rate.
         #[must_use]
@@ -402,8 +496,8 @@ mod realtime {
     /// Renders `source` into one interleaved device buffer of
     /// `channels`, advancing `sample_position`.
     ///
-    /// Rendered in scratch-sized pieces. Mono devices get mono, others stereo in the first
-    /// two channels and silence elsewhere. Returns false, after writing silence, for a buffer
+    /// Rendered in scratch-sized pieces. Mono devices get the mean of both sides, others stereo in
+    /// the first two channels and silence elsewhere. Returns false, after writing silence, for a buffer
     /// that is not whole frames.
     pub(super) fn fill_device_buffer(
         source: &mut impl RealtimeAudioSource,
@@ -418,7 +512,6 @@ mod realtime {
             data.fill(0.0);
             return false;
         }
-        let rendered = channels.min(2);
         for chunk in data.chunks_mut(piece * channels) {
             let frames = chunk.len() / channels;
             let ctx = ProcessCtx {
@@ -432,18 +525,17 @@ mod realtime {
                 transport: TransportState::Playing,
             };
             let (left, right) = planar.split_at_mut(1);
-            if rendered == 1 {
-                source.render(&ctx, &mut [&mut left[0][..frames]]);
-            } else {
-                source.render(&ctx, &mut [&mut left[0][..frames], &mut right[0][..frames]]);
-            }
-            for (frame, destination) in chunk.chunks_exact_mut(channels).enumerate() {
-                for (channel, sample) in destination.iter_mut().enumerate() {
-                    *sample = if channel < rendered {
-                        planar[channel][frame]
-                    } else {
-                        0.0
-                    };
+            let (left, right) = (&mut left[0][..frames], &mut right[0][..frames]);
+            source.render(&ctx, [&mut *left, &mut *right]);
+            let sides = left.iter().zip(&*right);
+            for (speakers, (&left, &right)) in chunk.chunks_exact_mut(channels).zip(sides) {
+                match speakers {
+                    [only] => *only = left.midpoint(right),
+                    [first, second, rest @ ..] => {
+                        (*first, *second) = (left, right);
+                        rest.fill(0.0);
+                    }
+                    [] => {}
                 }
             }
             *sample_position =

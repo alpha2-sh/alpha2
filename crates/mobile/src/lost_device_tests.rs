@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use alpha2_test_support::{Capability, skip};
 
+use crate::own_process::in_own_process;
 use crate::{Alpha2, EngineConfig, Player, PlayerRequest};
 
 const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;
@@ -71,127 +72,137 @@ fn window() -> Option<u64> {
 
 #[test]
 fn a_preview_draws_again_after_the_driver_lost_its_device() {
-    let Some(window) = window() else {
-        return;
-    };
-    for submissions in 0..=4 {
-        let Some(player) = attached(window) else {
+    in_own_process(|| {
+        let Some(window) = window() else {
             return;
         };
-        let before = player.frames_presented();
-        let switch = player.lossy_devices().newest().expect("a switch");
-        switch.lose_after_submissions(submissions);
-        for step in 1..=3 {
-            let shown = player.frames_presented();
-            player.seek(step * SECOND);
-            assert!(
-                shows_more_than(&player, shown),
-                "seek {step} with a loss after {submissions} submissions: {} frames after \
+        for submissions in 0..=4 {
+            let Some(player) = attached(window) else {
+                return;
+            };
+            let before = player.frames_presented();
+            let switch = player.lossy_devices().newest().expect("a switch");
+            switch.lose_after_submissions(submissions);
+            for step in 1..=3 {
+                let shown = player.frames_presented();
+                player.seek(step * SECOND);
+                assert!(
+                    shows_more_than(&player, shown),
+                    "seek {step} with a loss after {submissions} submissions: {} frames after \
                  {before}, last error {:?}",
-                player.frames_presented(),
-                player.last_error()
+                    player.frames_presented(),
+                    player.last_error()
+                );
+            }
+            let devices = player.lossy_devices();
+            assert!(devices.count() >= 2, "a new device");
+            assert!(
+                devices.count() <= 1 + devices.losses(),
+                "{} devices after {} losses",
+                devices.count(),
+                devices.losses()
             );
+            player.end();
         }
-        let devices = player.lossy_devices();
-        assert!(devices.count() >= 2, "a new device");
-        assert!(
-            devices.count() <= 1 + devices.losses(),
-            "{} devices after {} losses",
-            devices.count(),
-            devices.losses()
-        );
-        player.end();
-    }
+    });
 }
 
 #[test]
 fn a_paused_preview_draws_again_when_the_new_device_is_lost_too() {
-    let Some(window) = window() else {
-        return;
-    };
-    for submissions in 0..=2 {
+    in_own_process(|| {
+        let Some(window) = window() else {
+            return;
+        };
+        for submissions in 0..=2 {
+            let Some(player) = attached(window) else {
+                return;
+            };
+            let devices = player.lossy_devices();
+            devices.newest().expect("a switch").lose_now();
+            devices.lose_next_after(submissions);
+            let shown = player.frames_presented();
+            player.seek(SECOND);
+            assert!(
+                shows_more_than(&player, shown),
+                "the new device lost after {submissions} submissions: {:?}",
+                player.last_error()
+            );
+            player.end();
+        }
+    });
+}
+
+#[test]
+fn a_paused_preview_draws_again_once_a_device_opens() {
+    in_own_process(|| {
+        let Some(window) = window() else {
+            return;
+        };
         let Some(player) = attached(window) else {
             return;
         };
         let devices = player.lossy_devices();
         devices.newest().expect("a switch").lose_now();
-        devices.lose_next_after(submissions);
+        devices.refuse_opens(3);
         let shown = player.frames_presented();
         player.seek(SECOND);
         assert!(
             shows_more_than(&player, shown),
-            "the new device lost after {submissions} submissions: {:?}",
+            "after three refusals: {:?}",
             player.last_error()
         );
         player.end();
-    }
-}
-
-#[test]
-fn a_paused_preview_draws_again_once_a_device_opens() {
-    let Some(window) = window() else {
-        return;
-    };
-    let Some(player) = attached(window) else {
-        return;
-    };
-    let devices = player.lossy_devices();
-    devices.newest().expect("a switch").lose_now();
-    devices.refuse_opens(3);
-    let shown = player.frames_presented();
-    player.seek(SECOND);
-    assert!(
-        shows_more_than(&player, shown),
-        "after three refusals: {:?}",
-        player.last_error()
-    );
-    player.end();
+    });
 }
 
 #[test]
 fn a_window_detached_before_a_device_opens_is_not_drawn_into() {
-    let Some(window) = window() else {
-        return;
-    };
-    let Some(player) = attached(window) else {
-        return;
-    };
-    let devices = player.lossy_devices();
-    devices.newest().expect("a switch").lose_now();
-    devices.refuse_opens(1);
-    let shown = player.frames_presented();
-    let opened = devices.count();
-    player.seek(SECOND);
-    player.detach_window();
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(player.frames_presented(), shown);
-    assert_eq!(devices.count(), opened);
-    player.end();
+    in_own_process(|| {
+        let Some(window) = window() else {
+            return;
+        };
+        let Some(player) = attached(window) else {
+            return;
+        };
+        let devices = player.lossy_devices();
+        devices.newest().expect("a switch").lose_now();
+        devices.refuse_opens(1);
+        let shown = player.frames_presented();
+        let opened = devices.count();
+        player.seek(SECOND);
+        player.detach_window();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(player.frames_presented(), shown);
+        assert_eq!(devices.count(), opened);
+        player.end();
+    });
 }
 
 #[test]
 fn a_lost_device_leaves_the_window_to_the_next_player() {
-    let Some(window) = window() else {
-        return;
-    };
-    for detach_first in [false, true] {
-        let Some(player) = attached(window) else {
+    in_own_process(|| {
+        let Some(window) = window() else {
             return;
         };
-        let switch = player.lossy_devices().newest().expect("a switch");
-        switch.lose_now();
-        if detach_first {
-            player.detach_window();
-            player.attach_window(window, 320, 192).expect("attach");
-            let shown = player.frames_presented();
-            assert!(shows_more_than(&player, shown), "{:?}", player.last_error());
-        } else {
-            player.resize(300, 180);
+        for detach_first in [false, true] {
+            let Some(player) = attached(window) else {
+                return;
+            };
+            let switch = player.lossy_devices().newest().expect("a switch");
+            switch.lose_now();
+            if detach_first {
+                player.detach_window();
+                player.attach_window(window, 320, 192).expect("attach");
+                let shown = player.frames_presented();
+                assert!(shows_more_than(&player, shown), "{:?}", player.last_error());
+            } else {
+                player.resize(300, 180);
+            }
+            player.end();
+            let Some(next) = attached(window) else {
+                panic!("the next player does not present");
+            };
+            next.end();
         }
-        player.end();
-        let Some(next) = attached(window) else {
-            panic!("the next player does not present");
-        };
-        next.end();
-    }
+    });
 }
