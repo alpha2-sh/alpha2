@@ -3903,10 +3903,23 @@ export function createBrowserBridge(
               readonly ratio: number;
               readonly frame?: number;
               readonly frameCount?: number;
+              readonly samples?: number;
+              readonly sampleCount?: number;
             }) =>
               progress({
-                phase: p.phase === "finalizing" ? "finalizing" : "rendering",
+                phase:
+                  p.phase === "finalizing" || p.phase === "measuring"
+                    ? p.phase
+                    : "rendering",
                 fraction: p.ratio,
+                ...(p.phase !== "measuring" || p.sampleCount === undefined
+                  ? {}
+                  : {
+                      samples: {
+                        completed: p.samples ?? 0,
+                        total: p.sampleCount,
+                      },
+                    }),
                 ...(p.frameCount === undefined
                   ? {}
                   : {

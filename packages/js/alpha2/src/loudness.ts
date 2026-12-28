@@ -245,7 +245,8 @@ export function validateLoudnessTarget(
  * starts metering the mix as written. `supply(startSample, frames)` mixes one block with
  * `renderAudio` as the export will, its sources supplied, and rejects when a source is missing.
  * Call it after `beginExport` and before the export renders audio; resolves to the export result's
- * `loudness` with `output: null`.
+ * `loudness` with `output: null`. `onProgress` gets the samples per channel measured after each
+ * block.
  *
  * @throws Error When `signal` aborts (its reason), `supply` fails, or the engine has no audio.
  */
@@ -256,16 +257,16 @@ export async function normalizeExportLoudness(
   target: Required<ExportLoudnessTarget>,
   supply: (startSample: number, frames: number) => Promise<void>,
   signal?: AbortSignal,
+  onProgress?: (measured: number, total: number) => void,
 ): Promise<ExportLoudness> {
   const blockFrames = Math.min(LOUDNESS_BLOCK_FRAMES, engine.audioMaxBlock);
   engine.setLoudnessMetering(true);
   try {
     for (let offset = 0; offset < window.frames; offset += blockFrames) {
       signal?.throwIfAborted();
-      await supply(
-        window.startSample + offset,
-        Math.min(blockFrames, window.frames - offset),
-      );
+      const frames = Math.min(blockFrames, window.frames - offset);
+      await supply(window.startSample + offset, frames);
+      onProgress?.(offset + frames, window.frames);
     }
   } catch (error) {
     engine.setLoudnessMetering(false);

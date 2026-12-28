@@ -402,10 +402,11 @@ pub(crate) fn mix(
     sources: &mut dyn alpha2_host_pipeline::ProjectAudioSources,
     sinks: (&mut dyn AudioBlockSink, &mut [&mut dyn AudioBlockSink]),
     cancel: &CancelToken,
+    measured: impl FnMut(usize) -> Result<(), ProjectAudioError>,
 ) -> Result<Option<LoudnessOutcome>, ProjectAudioError> {
     match loudness {
         Some(target) => alpha2_host_pipeline::render_project_audio_normalized(
-            snapshot, request, target, sources, sinks, cancel,
+            snapshot, request, target, sources, sinks, cancel, measured,
         )
         .map(Some),
         None => alpha2_host_pipeline::render_project_audio_with_taps(
@@ -530,6 +531,10 @@ pub(crate) fn export_without_video(
                 &mut tap_sinks,
             ),
             &job.cancel,
+            |_| {
+                job.paused.wait_while_paused(&job.cancel, &job.held);
+                Ok(())
+            },
         )
         .map_err(mix_error)?
     };

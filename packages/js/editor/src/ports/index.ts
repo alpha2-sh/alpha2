@@ -45,13 +45,15 @@ export interface AudioTransport {
 /** An export job's progress, as its backends report it and `ExportJob.progress` holds it. */
 export interface ExportProgress {
   /**
-   * `rendering` counts frames; `finalizing` means every frame is encoded and the output is being
+   * `measuring` counts the samples a loudness target is measured over, before anything is
+   * written; `rendering` counts frames; `finalizing` means every frame is encoded and the output is being
    * flushed; `publishing` that the file is being made available; `downloading` that a native result
    * is transferring to this browser. Only `completed` means the result exists, even at 100 % of
    * frames.
    */
   readonly phase:
     | "preparing"
+    | "measuring"
     | "rendering"
     | "finalizing"
     | "publishing"
@@ -69,6 +71,8 @@ export interface ExportProgress {
   readonly retry?: { readonly reason: string; readonly delayMs: number };
   /** Frames encoded, when the backend counts them. */
   readonly frames?: { readonly completed: number; readonly total: number };
+  /** While `measuring`: samples per channel measured. */
+  readonly samples?: { readonly completed: number; readonly total: number };
 }
 /**
  * The file a completed export made: a `blob` in memory, a disk-backed `file` (temporary

@@ -44,12 +44,12 @@ export interface ProtocolError {
 }
 
 /**
- * `frames` while encoding; `samples` instead for an export without video; `finalizing` while the
- * output is flushed and closed; `extract` while an extraction runs; `process` while a processor
- * plugin runs.
+ * `frames` while encoding; `samples` instead for an export without video; `loudness` while an
+ * export with a loudness target measures its mix; `finalizing` while the output is flushed and
+ * closed; `extract` while an extraction runs; `process` while a processor plugin runs.
  */
 export type ProgressPhase =
-  "frames" | "samples" | "finalizing" | "extract" | "process";
+  "frames" | "samples" | "loudness" | "finalizing" | "extract" | "process";
 
 /** Progress of the request `requestId`; `completed` never exceeds `total`. */
 export interface ProgressMessage {
@@ -189,6 +189,7 @@ export function parseHostMessage(header: string): HostMessage {
       (value.phase !== undefined &&
         value.phase !== "frames" &&
         value.phase !== "samples" &&
+        value.phase !== "loudness" &&
         value.phase !== "finalizing" &&
         !staged) ||
       (extract &&

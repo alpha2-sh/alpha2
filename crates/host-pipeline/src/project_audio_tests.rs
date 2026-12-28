@@ -501,6 +501,7 @@ fn normalized(
     target: LoudnessTarget,
 ) -> (Result<LoudnessOutcome, ProjectAudioError>, CollectSink) {
     let mut sink = CollectSink::default();
+    let mut measured = Vec::new();
     let outcome = render_project_audio_normalized(
         &tone_project(),
         &tone_request(&[]),
@@ -508,7 +509,16 @@ fn normalized(
         &mut tone(amplitude),
         (&mut sink, &mut []),
         &CancelToken::default(),
+        |done| {
+            measured.push(done);
+            Ok(())
+        },
     );
+    if outcome.is_ok() {
+        assert_eq!(measured.first(), Some(&0));
+        assert_eq!(measured.last(), Some(&(TONE_SECONDS * 48_000)));
+        assert!(measured.is_sorted());
+    }
     (outcome, sink)
 }
 
@@ -550,6 +560,7 @@ fn a_normalized_render_measures_at_its_target() {
         &mut tone(0.5),
         (&mut mix, &mut [&mut stem]),
         &CancelToken::default(),
+        |_| Ok(()),
     )
     .expect("normalized with a tap");
     let peak = |samples: &[f32]| {
@@ -632,6 +643,7 @@ fn a_cancel_in_the_first_pass_writes_nothing() {
         &mut sources,
         (&mut sink, &mut []),
         &cancel,
+        |_| Ok(()),
     );
     assert!(matches!(
         outcome,
@@ -647,6 +659,7 @@ fn a_cancel_in_the_first_pass_writes_nothing() {
         &mut DecodedAudioSources::new(),
         (&mut sink, &mut []),
         &CancelToken::default(),
+        |_| Ok(()),
     );
     assert!(matches!(outcome, Err(ProjectAudioError::MissingSources(_))));
     assert!(sink.starts.is_empty() && !sink.finished);

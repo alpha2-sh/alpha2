@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use alpha2_audio::TransportState;
-use alpha2_engine::{AudioRenderer, AudioTap, EngineProject};
+use alpha2_engine::{AudioRenderer, AudioTap, EngineProject, ExportAudioWindow};
 use alpha2_host_media::{DecodedAudioSources, LoudnessOutcome, LoudnessTarget};
 use alpha2_media::{AudioBlockProvider, AudioBlockSink, CancelToken, EncodeError, SourceId};
 
@@ -202,11 +202,12 @@ pub fn render_project_audio_with_taps(
 
 /// [`render_project_audio_with_taps`] normalized to `target` by a first pass that writes nothing.
 ///
-/// Taps are read before the master, so the gain does not reach them.
+/// Taps are read before the master, so the gain does not reach them. `measured` is the `step` of
+/// [`measure_loudness`].
 ///
 /// # Errors
-/// As [`render_project_audio_with_taps`]; [`ProjectAudioError::MissingSources`] after the first
-/// pass, before anything is written. Every sink is aborted when the render fails.
+/// As [`render_project_audio_with_taps`]; the first pass meets a missing source before anything
+/// is written. Every sink is aborted when the render fails.
 pub fn render_project_audio_normalized(
     snapshot: &EngineProject,
     request: &ProjectAudioRequest<'_>,
@@ -214,15 +215,96 @@ pub fn render_project_audio_normalized(
     sources: &mut dyn ProjectAudioSources,
     (sink, tap_sinks): (&mut dyn AudioBlockSink, &mut [&mut dyn AudioBlockSink]),
     cancel: &CancelToken,
+    measured: impl FnMut(usize) -> Result<(), ProjectAudioError>,
 ) -> Result<LoudnessOutcome, ProjectAudioError> {
     let mut renderer = project_audio_renderer(snapshot, request, tap_sinks.len())?;
-    let measured = match meter_project_audio(&mut renderer, snapshot, request, sources, cancel) {
-        Ok(measured) => measured,
+    let window = ExportAudioWindow {
+        start_sample: request.start_sample,
+        frames: request.total_frames,
+    };
+    let outcome = match measure_loudness(
+        &mut renderer,
+        snapshot,
+        window,
+        target,
+        sources,
+        cancel,
+        measured,
+    ) {
+        Ok(outcome) => outcome,
         Err(error) => {
             abort_all(sink, tap_sinks)?;
             return Err(error);
         }
     };
+    write_project_audio(
+        &mut renderer,
+        snapshot,
+        request,
+        sources,
+        (sink, tap_sinks),
+        cancel,
+    )?;
+    Ok(LoudnessOutcome {
+        output: renderer.output_loudness_report(),
+        ..outcome
+    })
+}
+
+/// The first pass of a normalized export: mixes `window` with `renderer` metering what reaches
+/// its limiter, plans the gain that brings it to `target`, and leaves `renderer` reset with that
+/// gain applied and metering its output. The outcome's `output` is `None`.
+///
+/// `step` gets the samples per channel measured so far, before the first block and after each.
+///
+/// # Errors
+/// As [`settle_project_audio`], and [`ProjectAudioError::MissingSources`].
+pub fn measure_loudness<E: From<ProjectAudioError>>(
+    renderer: &mut AudioRenderer,
+    snapshot: &EngineProject,
+    window: ExportAudioWindow,
+    target: LoudnessTarget,
+    sources: &mut dyn ProjectAudioSources,
+    cancel: &CancelToken,
+    mut step: impl FnMut(usize) -> Result<(), E>,
+) -> Result<LoudnessOutcome, E> {
+    renderer
+        .set_loudness_metering(true)
+        .map_err(ProjectAudioError::Engine)?;
+    let start = window.start_sample;
+    let settled = settle_project_audio(renderer, snapshot, sources, start, cancel, || step(0))?;
+    if !settled.missing_sources.is_empty() {
+        return Err(ProjectAudioError::MissingSources(settled.missing_sources).into());
+    }
+    let mut done = 0;
+    while done < window.frames {
+        step(done)?;
+        if cancel.is_cancelled() {
+            return Err(ProjectAudioError::Sink(EncodeError::Cancelled).into());
+        }
+        let count = renderer.max_block().min(window.frames - done);
+        let at = start.saturating_add(i64::try_from(done).unwrap_or(i64::MAX));
+        let needs = renderer
+            .audio_needs(snapshot, at, count)
+            .map_err(ProjectAudioError::Engine)?;
+        sources
+            .prepare(&needs, cancel)
+            .map_err(ProjectAudioError::Sources)?;
+        let status = renderer
+            .render(snapshot, at, count, &*sources, TransportState::Playing)
+            .map_err(ProjectAudioError::Engine)?;
+        if !status.missing_sources.is_empty() {
+            return Err(ProjectAudioError::MissingSources(status.missing_sources).into());
+        }
+        done += count;
+    }
+    step(done)?;
+    let measured = renderer
+        .loudness_report()
+        .ok_or(ProjectAudioError::InvalidInput)?;
+    renderer
+        .set_loudness_metering(false)
+        .map_err(ProjectAudioError::Engine)?;
     renderer.reset();
     let limiter_threshold = renderer.limiter_threshold();
     let applied = alpha2_audio::LoudnessNormalization::plan(
@@ -239,20 +321,12 @@ pub fn render_project_audio_normalized(
     renderer
         .set_output_loudness_metering(true)
         .map_err(ProjectAudioError::Engine)?;
-    write_project_audio(
-        &mut renderer,
-        snapshot,
-        request,
-        sources,
-        (sink, tap_sinks),
-        cancel,
-    )?;
     Ok(LoudnessOutcome {
         target,
         limiter_threshold,
         measured,
         applied,
-        output: renderer.output_loudness_report(),
+        output: None,
     })
 }
 
@@ -265,60 +339,6 @@ fn settle(
 ) -> Result<Vec<SourceId>, ProjectAudioError> {
     settle_project_audio(renderer, snapshot, sources, at, cancel, || Ok(()))
         .map(|settled| settled.missing_sources)
-}
-
-fn meter_project_audio(
-    renderer: &mut AudioRenderer,
-    snapshot: &EngineProject,
-    request: &ProjectAudioRequest<'_>,
-    sources: &mut dyn ProjectAudioSources,
-    cancel: &CancelToken,
-) -> Result<alpha2_audio::LoudnessReport, ProjectAudioError> {
-    let ProjectAudioRequest {
-        start_sample,
-        total_frames,
-        block_sizes,
-        ..
-    } = *request;
-    renderer
-        .set_loudness_metering(true)
-        .map_err(ProjectAudioError::Engine)?;
-    let mut missing = settle(renderer, snapshot, start_sample, sources, cancel)?;
-    let mut produced = 0;
-    let mut sequence = 0;
-    while produced < total_frames {
-        if cancel.is_cancelled() {
-            return Err(ProjectAudioError::Sink(EncodeError::Cancelled));
-        }
-        let count = block_sizes[sequence % block_sizes.len()].min(total_frames - produced);
-        let at = start_sample.saturating_add(i64::try_from(produced).unwrap_or(i64::MAX));
-        let needs = renderer
-            .audio_needs(snapshot, at, count)
-            .map_err(ProjectAudioError::Engine)?;
-        sources
-            .prepare(&needs, cancel)
-            .map_err(ProjectAudioError::Sources)?;
-        let status = renderer
-            .render(snapshot, at, count, &*sources, TransportState::Playing)
-            .map_err(ProjectAudioError::Engine)?;
-        for source in status.missing_sources {
-            if !missing.contains(&source) {
-                missing.push(source);
-            }
-        }
-        produced += count;
-        sequence += 1;
-    }
-    if !missing.is_empty() {
-        return Err(ProjectAudioError::MissingSources(missing));
-    }
-    let report = renderer
-        .loudness_report()
-        .ok_or(ProjectAudioError::InvalidInput)?;
-    renderer
-        .set_loudness_metering(false)
-        .map_err(ProjectAudioError::Engine)?;
-    Ok(report)
 }
 
 fn project_audio_renderer(
