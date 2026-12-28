@@ -1,5 +1,6 @@
 //! Validates and copies compressed source video packets into an export without re-encoding.
 
+use alpha2_host_media::parameter_sets::{HevcLayers, hevc_layers};
 use alpha2_host_media::remote::SourceLocation;
 
 use alpha2_ffmpeg_bridge::DemuxInput;
@@ -318,8 +319,8 @@ struct ScannedPacket {
     idr: bool,
     /// The stream's sample description changes here (`AV_PKT_DATA_NEW_EXTRADATA`).
     new_description: bool,
-}
     hidden_by_an_edit_list: bool,
+}
 
 /// Decides whether `request` can be served by copying packets.
 ///
@@ -515,12 +516,12 @@ fn plan_run(
                 .to_owned(),
         );
     }
-    let mut presented = run.iter().map(|packet| packet.pts).collect::<Vec<_>>();
     if run.iter().any(|packet| packet.hidden_by_an_edit_list) {
         return Err(
             "an edit list hides a picture of the range, and a copy would show it".to_owned(),
         );
     }
+    let mut presented = run.iter().map(|packet| packet.pts).collect::<Vec<_>>();
     presented.sort_unstable();
     if presented != expected {
         return Err(NOT_EXACTLY_ITS_FRAMES.to_owned());
@@ -822,6 +823,7 @@ fn stream_framing(
             ));
         }
     }
+    check_only_the_layer_a_render_draws(request.codec, &parameters.extradata)?;
     let length_size = nal_length_size(request.codec, &parameters.extradata)?;
     Ok((
         length_size,
@@ -834,6 +836,24 @@ fn stream_framing(
             time_base: (parameters.time_base.num, parameters.time_base.den),
         },
     ))
+}
+
+fn check_only_the_layer_a_render_draws(
+    codec: NativeVideoCodec,
+    extradata: &[u8],
+) -> Result<(), String> {
+    if codec != NativeVideoCodec::Hevc {
+        return Ok(());
+    }
+    match hevc_layers(extradata) {
+        Some(HevcLayers::AuxiliaryAlpha) => {
+            Err("the source has an alpha layer, which a render drops".to_owned())
+        }
+        Some(HevcLayers::Extra) => {
+            Err("the source has more than one layer, and a render draws the first".to_owned())
+        }
+        Some(HevcLayers::Single) | None => Ok(()),
+    }
 }
 
 /// The source's audio stream, when it is what the export would mix.
@@ -1072,6 +1092,7 @@ impl ScannedPacket {
                 packet,
                 ffi::AV_PKT_DATA_NEW_EXTRADATA,
             ),
+            hidden_by_an_edit_list: flagged(ffi::AV_PKT_FLAG_DISCARD),
         })
     }
 }
@@ -1092,7 +1113,6 @@ fn check_audio_span(
 ) -> Result<(), String> {
     let Some(span) = span else {
         return Ok(());
-            hidden_by_an_edit_list: flagged(ffi::AV_PKT_FLAG_DISCARD),
     };
     let out_of_range = || {
         "the source's audio timestamps lie outside its video, so copying them would not play the render's mix".to_owned()
