@@ -43,7 +43,11 @@ pub(crate) fn convert_video_frame(
     check_frame_size(width, height)?;
     // YCbCr layouts the renderer samples go as planes (shared when fully written, else copied); the
     // GPU applies subsampling, depth, crop, rotation and aspect ratio.
-    if let Some(planes) = frame.yuv_planes().map_err(adapter_error)? {
+    if let Some(planes) = frame
+        .yuv_planes()
+        .map_err(adapter_error)?
+        .filter(|planes| !(planes.layout.alpha && alpha.is_some()))
+    {
         let layout = planes.layout;
         let alpha = alpha
             .map(|alpha| {
@@ -67,7 +71,7 @@ pub(crate) fn convert_video_frame(
                 bit_depth: layout.bit_depth,
                 interleaved_chroma: layout.interleaved_chroma,
                 msb_aligned: layout.msb_aligned,
-                alpha: alpha.is_some(),
+                alpha: layout.alpha || alpha.is_some(),
             }),
             chroma_location: decoded_chroma_location(codec, frame.chroma_location),
             color: Some(color),
@@ -91,7 +95,9 @@ pub(crate) fn convert_video_frame(
                 .unwrap_or_else(|| "unknown".to_owned())
         )));
     }
-    let (pixel_format, planes, color) = if converts_like_rgba8(color) {
+    let deep_rgb = alpha2_ffmpeg_bridge::sample_profile(frame.format)
+        .is_some_and(|profile| profile.is_rgb && profile.bit_depth > 8);
+    let (pixel_format, planes, color) = if !deep_rgb && converts_like_rgba8(color) {
         (
             PixelFormat::Rgba8,
             vec![rgba8_plane(frame, color, scaler)?],
@@ -115,7 +121,7 @@ pub(crate) fn convert_video_frame(
     })
 }
 
-/// Whether an unsampleable frame of `color` may reach the renderer as 8-bit sRGB RGBA: SDR BT.709,
+/// Whether an unsampleable frame of `color`, unless RGB above 8 bits, may reach the renderer as 8-bit sRGB RGBA: SDR BT.709,
 /// where conversion is matrix and range alone. Other frames keep their components so the renderer
 /// can still tone-map, convert gamut, or refuse them.
 fn converts_like_rgba8(color: ColorMetadata) -> bool {
@@ -489,6 +495,7 @@ impl Yuv420pConverter {
                 bit_depth: format.bit_depth,
                 interleaved_chroma: format.interleaved_chroma,
                 msb_aligned: format.msb_aligned,
+                alpha: false,
             };
             let source_format =
                 alpha2_ffmpeg_bridge::yuv_pixel_format(layout).ok_or_else(|| {

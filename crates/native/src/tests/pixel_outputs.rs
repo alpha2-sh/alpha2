@@ -497,3 +497,81 @@ fn a_pixel_layout_name_without_an_ffmpeg_format_is_an_error() {
         );
     }
 }
+
+fn first_software_codes(path: &Path) -> (PixelFormat, usize) {
+    let mut decoder = NativeDecoder::open(path).expect("decoder");
+    let DecodeEvent::Video(frame) = decoder
+        .decode_next(&CancelToken::default())
+        .expect("decodes")
+    else {
+        panic!("a picture");
+    };
+    let codes = if frame.pixel_format == PixelFormat::Rgba8 {
+        frame.planes[0].bytes[..frame.planes[0].width as usize * 4]
+            .iter()
+            .copied()
+            .map(u16::from)
+            .collect::<std::collections::BTreeSet<_>>()
+    } else {
+        row16(&frame.planes[0], 0).into_iter().collect()
+    };
+    (frame.pixel_format, codes.len())
+}
+
+#[test]
+fn a_bt709_4444_source_keeps_its_ten_bits() {
+    let pixels = layout(Chroma::Yuv444, BitDepth::Ten, true);
+    let ramp = |plane: usize, x: usize, _: usize| match plane {
+        0 => u16::try_from(64 + (x * 876) / 1919).expect("a code"),
+        1 | 2 => 512,
+        _ if x >= 960 => 1023,
+        _ => 512,
+    };
+    for (label, primaries, matrix) in [
+        (
+            "bt2020",
+            alpha2_media::ColorPrimaries::Bt2020,
+            ColorMatrix::Bt2020Ncl,
+        ),
+        (
+            "bt709",
+            alpha2_media::ColorPrimaries::Bt709,
+            ColorMatrix::Bt709,
+        ),
+    ] {
+        let path = output_path(&format!("ramp-4444-{label}")).with_extension("mov");
+        let mut made = config(NativeVideoCodec::ProRes, Container::Mov, pixels, 1920, 1080);
+        made.color = ColorMetadata {
+            primaries,
+            matrix,
+            ..ColorMetadata::EXPORT
+        };
+        encode(&path, made, 1, ramp);
+        let (format, codes) = first_software_codes(&path);
+        assert!(
+            matches!(format, PixelFormat::Yuv(format) if format.alpha && format.bit_depth >= 10),
+            "{label}: {format:?}"
+        );
+        assert!(codes > 800, "{label}: {codes} codes of a ramp of 877");
+        fs::remove_file(&path).expect("remove output");
+    }
+}
+
+#[test]
+fn a_sixteen_bit_rgb_picture_keeps_its_depth() {
+    let path = output_path("ramp-rgb48").with_extension("png");
+    let row = (0..1024_u16)
+        .flat_map(|x| [x * 64, 0, 0])
+        .flat_map(u16::to_be_bytes)
+        .collect::<Vec<_>>();
+    let mut encoder = png::Encoder::new(fs::File::create(&path).expect("file"), 1024, 1);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Sixteen);
+    let mut writer = encoder.write_header().expect("header");
+    writer.write_image_data(&row).expect("picture");
+    writer.finish().expect("end");
+    let (format, codes) = first_software_codes(&path);
+    assert_eq!(format, PixelFormat::Yuv(YuvFormat::planar(0, 0, 16)));
+    assert_eq!(codes, 1024);
+    fs::remove_file(&path).expect("remove output");
+}
