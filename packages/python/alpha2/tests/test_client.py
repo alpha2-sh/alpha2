@@ -883,11 +883,15 @@ def test_a_host_that_stays_up_through_sigterm_is_killed(
     assert len(started_pids) == 1 and pid_exited(started_pids[0])
 
 
+def starts_once(go: Path) -> str:
+    return f"while not os.path.exists({str(go)!r}):\n    time.sleep(0.01)\n"
+
+
 def test_a_cancel_while_the_host_starts_writes_no_request(
     tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
 ) -> None:
     log = tmp_path / "log"
-    source = "time.sleep(0.5)\nbegin()\nstate()\n" + textwrap.dedent(queue_host(log))
+    source = starts_once(tmp_path / "go") + "begin()\nstate()\n" + textwrap.dedent(queue_host(log))
     host_path = fake_host(tmp_path, source, ready=False)
     cancel = threading.Event()
     threading.Timer(0.2, cancel.set).start()
@@ -910,10 +914,11 @@ def test_a_host_whose_first_request_is_cancelled_while_it_starts_serves_the_next
     tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
 ) -> None:
     log = tmp_path / "log"
-    source = "time.sleep(0.5)\nbegin()\nstate()\n" + textwrap.dedent(queue_host(log))
+    source = starts_once(tmp_path / "go") + "begin()\nstate()\n" + textwrap.dedent(queue_host(log))
     client = HostClient(host_path=fake_host(tmp_path, source, ready=False), concurrency=1)
     for index in range(2):
         abort_while_the_host_starts(client, f"{index}.mp4")
+    (tmp_path / "go").touch()
     client.export(**export_args("kept.mp4"))
     assert len(started_pids) == 1
 
@@ -942,14 +947,16 @@ def test_a_host_left_starting_is_killed_at_the_start_timeout(
 def test_a_host_of_another_release_left_starting_is_retired(
     tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
 ) -> None:
-    source = """
-    time.sleep(0.5)
-    begin()
-    state(hostVersion="0.0.1")
-    serve(lambda request: send(request, ok=True, result={}))
-    """
+    source = starts_once(tmp_path / "go") + textwrap.dedent(
+        """
+        begin()
+        state(hostVersion="0.0.1")
+        serve(lambda request: send(request, ok=True, result={}))
+        """
+    )
     client = HostClient(host_path=fake_host(tmp_path, source, ready=False), concurrency=1)
     abort_while_the_host_starts(client, "gone.mp4")
+    (tmp_path / "go").touch()
     wait_until(lambda: pid_exited(started_pids[0]))
     with pytest.raises(Alpha2HostError) as caught:
         client.export(**export_args("next.mp4"))
