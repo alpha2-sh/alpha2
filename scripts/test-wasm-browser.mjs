@@ -249,6 +249,10 @@ const server = createServer(async (request, response) => {
     );
     return;
   }
+  if (url.pathname === "/favicon.ico") {
+    response.writeHead(204).end();
+    return;
+  }
   const name = url.pathname.slice(1);
   const body = Object.hasOwn(cases, name)
     ? cases[name]
@@ -323,7 +327,9 @@ const server = createServer(async (request, response) => {
       return;
     }
     response.end(bytes);
-  } catch {
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      process.stderr.write(`server: ${url.pathname}: ${error.stack}\n`);
     response.writeHead(404).end();
   }
 });

@@ -713,8 +713,7 @@ export async function openChromeSession(
         await activeCdp.send("Inspector.enable", {}, sessionId);
         await activeCdp.send("Runtime.enable", {}, sessionId);
         await activeCdp.send("Page.enable", {}, sessionId);
-        if (process.env.ALPHA2_CHROME_CONSOLE === "1")
-          await activeCdp.send("Log.enable", {}, sessionId);
+        await activeCdp.send("Log.enable", {}, sessionId);
         if (initScript)
           await activeCdp.send(
             "Page.addScriptToEvaluateOnNewDocument",
@@ -977,13 +976,15 @@ export class Cdp {
     socket.addEventListener("message", (event) => {
       const message = JSON.parse(event.data);
       // The console is where a browser explains a lost GPU.
-      if (process.env.ALPHA2_CHROME_CONSOLE === "1") {
-        if (message.method === "Runtime.consoleAPICalled")
-          process.stderr.write(
-            `console.${message.params.type}: ${message.params.args.map((arg) => arg.value ?? arg.description).join(" ")}\n`,
-          );
-        if (message.method === "Log.entryAdded")
-          process.stderr.write(`log: ${message.params.entry.text}\n`);
+      const everyLine = process.env.ALPHA2_CHROME_CONSOLE === "1";
+      if (everyLine && message.method === "Runtime.consoleAPICalled")
+        process.stderr.write(
+          `console.${message.params.type}: ${message.params.args.map((arg) => arg.value ?? arg.description).join(" ")}\n`,
+        );
+      if (message.method === "Log.entryAdded") {
+        const { source, level, text, url } = message.params.entry;
+        if (everyLine || (source === "network" && level === "error"))
+          process.stderr.write(`log: ${text}${url ? ` (${url})` : ""}\n`);
       }
       if (
         message.method === "Inspector.targetCrashed" &&
