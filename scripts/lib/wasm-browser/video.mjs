@@ -191,8 +191,16 @@ await new Promise((resolve, reject) => {
   video.onloadeddata = resolve;
   video.onerror = () => reject(new Error("the browser cannot decode the fixture"));
 });
-video.currentTime = 0;
-await new Promise((resolve) => (video.readyState >= 2 ? resolve() : (video.oncanplay = resolve)));
+// Chrome now and then has no frame to give for a few milliseconds after \`loadeddata\`.
+const firstFrame = async () => {
+  for (let left = 100; ; left -= 1)
+    try {
+      return new VideoFrame(video, { timestamp: 0 });
+    } catch (error) {
+      if (left === 0 || /** @type {Error} */ (error).name !== "InvalidStateError") throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+};
 `;
 
 export function videoColorContract() {
@@ -201,7 +209,7 @@ const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/w
 await init();
 ${COLOR_FIXTURE_FIRST_FRAME}const width = video.videoWidth;
 const height = video.videoHeight;
-const source = new VideoFrame(video, { timestamp: 0 });
+const source = await firstFrame();
 const layout = { format: source.format, colorSpace: source.colorSpace.toJSON() };
 if (source.format !== "I420" && source.format !== "NV12") {
   source.close();
@@ -517,7 +525,7 @@ report({ adapter: presented.adapter, ok: worst <= 2, worst, format, hardware, mo
 // copyExternalImageToTexture into an srgb-tagged rgba8unorm texture must not change the transfer.
 export function browserVideoConversion() {
   return `
-${COLOR_FIXTURE_FIRST_FRAME}const frame = new VideoFrame(video, { timestamp: 0 });
+${COLOR_FIXTURE_FIRST_FRAME}const frame = await firstFrame();
 const width = frame.displayWidth, height = frame.displayHeight;
 if (frame.format !== "I420" && frame.format !== "NV12") {
   const format = frame.format;
