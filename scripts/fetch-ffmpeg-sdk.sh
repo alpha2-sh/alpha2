@@ -86,9 +86,12 @@ msvc_import_libraries() {
     # Separate commands, not a pipeline, so a failing llvm-readobj is not masked.
     "$readobj" --sections "$(native_path "$dll")" > "$definition.sections"
     "$readobj" --coff-exports "$(native_path "$dll")" > "$definition.exports"
-    if ! awk "$export_definitions" "$definition.sections" "$definition.exports" \
-      > "$definition.names"; then
-      echo "llvm-readobj listed no exports for $file" >&2
+    listed=0
+    awk "$export_definitions" "$definition.sections" "$definition.exports" \
+      > "$definition.names" || listed=$?
+    if [ "$listed" -ne 0 ]; then
+      echo "llvm-readobj listed no exports for $file (awk exited $listed," \
+        "$(wc -l < "$definition.sections") section and $(wc -l < "$definition.exports") export lines)" >&2
       exit 1
     fi
     {
