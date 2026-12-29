@@ -871,6 +871,53 @@ impl MediaCodecVideo {
         Ok(())
     }
 
+    fn submit_packet(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+        if self.depth == Depth::FirstFrame {
+            self.depth = Depth::Eight;
+            if vp9_format(&packet.data).is_some_and(|format| format.bit_depth > 8) {
+                self.restart_ten_bit()?;
+            }
+        }
+        let pts_us = self.to_us(packet.pts);
+        while let Some(config) = self.config_pending.first() {
+            let Some(index) = self.codec.dequeue_input(0)? else {
+                return Ok(Submit::Busy);
+            };
+            self.codec
+                .queue_input(index, config, pts_us, FLAG_CODEC_CONFIG)?;
+            self.config_pending.remove(0);
+        }
+        let Some(index) = self.codec.dequeue_input(0)? else {
+            return Ok(Submit::Busy);
+        };
+        let converted;
+        let bytes = match self.framing {
+            Some(framing) => {
+                converted = annex_b(&packet.data, framing)?;
+                &converted[..]
+            }
+            None => &packet.data[..],
+        };
+        self.times.entry(pts_us).or_default().push_back(packet.pts);
+        self.codec.queue_input(index, bytes, pts_us, 0)?;
+        self.last_us = Some(self.last_us.map_or(pts_us, |last| last.max(pts_us)));
+        Ok(Submit::Accepted)
+    }
+
+    fn poll_output(&mut self, wait: bool) -> Result<Poll, BackendError> {
+        if self.drained {
+            return Ok(Poll::Drained);
+        }
+        if self.eos_pending {
+            self.try_queue_eos()?;
+        }
+        if self.surface.is_some() {
+            self.receive_surface(wait)
+        } else {
+            self.receive_bytes(wait)
+        }
+    }
+
     fn try_queue_eos(&mut self) -> Result<(), BackendError> {
         if let Some(index) = self.codec.dequeue_input(0)? {
             let time = self.last_us.unwrap_or_else(|| to_codec_us(0, 1));
@@ -1120,6 +1167,19 @@ impl MediaCodecVideo {
     }
 }
 
+fn unsupported_before_a_picture(
+    decoder: &str,
+    progress: Progress,
+    error: BackendError,
+) -> BackendError {
+    match error {
+        BackendError::Failed(reason) if progress < Progress::Picture => BackendError::Unsupported(
+            format!("{decoder} failed before its first picture: {reason}"),
+        ),
+        error => error,
+    }
+}
+
 impl VideoDecodeBackend for MediaCodecVideo {
     fn kind(&self) -> BackendKind {
         self.kind
@@ -1130,69 +1190,23 @@ impl VideoDecodeBackend for MediaCodecVideo {
     }
 
     fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
-        if self.depth == Depth::FirstFrame {
-            self.depth = Depth::Eight;
-            if vp9_format(&packet.data).is_some_and(|format| format.bit_depth > 8) {
-                self.restart_ten_bit()?;
-            }
-        }
-        let pts_us = self.to_us(packet.pts);
-        while let Some(config) = self.config_pending.first() {
-            let Some(index) = self.codec.dequeue_input(0)? else {
-                return Ok(Submit::Busy);
-            };
-            self.codec
-                .queue_input(index, config, pts_us, FLAG_CODEC_CONFIG)?;
-            self.config_pending.remove(0);
-        }
-        let Some(index) = self.codec.dequeue_input(0)? else {
-            return Ok(Submit::Busy);
-        };
-        let converted;
-        let bytes = match self.framing {
-            Some(framing) => {
-                converted = annex_b(&packet.data, framing)?;
-                &converted[..]
-            }
-            None => &packet.data[..],
-        };
-        self.times.entry(pts_us).or_default().push_back(packet.pts);
-        self.codec.queue_input(index, bytes, pts_us, 0)?;
-        self.last_us = Some(self.last_us.map_or(pts_us, |last| last.max(pts_us)));
-        Ok(Submit::Accepted)
+        self.submit_packet(packet)
+            .map_err(|error| unsupported_before_a_picture(self.codec.name(), self.progress, error))
     }
 
     fn receive(&mut self, wait: bool) -> Result<Poll, BackendError> {
-        if self.drained {
-            return Ok(Poll::Drained);
+        let polled = self.poll_output(wait);
+        if matches!(polled, Ok(Poll::Frame(_))) {
+            self.progress = Progress::Picture;
         }
-        if self.eos_pending {
-            self.try_queue_eos()?;
-        }
-        let polled = if self.surface.is_some() {
-            self.receive_surface(wait)
-        } else {
-            self.receive_bytes(wait)
-        };
-        match polled {
-            Ok(Poll::Frame(frame)) => {
-                self.progress = Progress::Picture;
-                Ok(Poll::Frame(frame))
-            }
-            // A decoder that fails before its first picture does not decode this stream.
-            Err(BackendError::Failed(reason)) if self.progress < Progress::Picture => {
-                Err(BackendError::Unsupported(format!(
-                    "{} failed before its first picture: {reason}",
-                    self.codec.name()
-                )))
-            }
-            polled => polled,
-        }
+        polled
+            .map_err(|error| unsupported_before_a_picture(self.codec.name(), self.progress, error))
     }
 
     fn finish_input(&mut self) -> Result<(), BackendError> {
         self.eos_pending = true;
         self.try_queue_eos()
+            .map_err(|error| unsupported_before_a_picture(self.codec.name(), self.progress, error))
     }
 
     fn flush(&mut self) -> Result<(), BackendError> {
@@ -1252,9 +1266,34 @@ mod tests {
     use alpha2_container::{TrackKind, VideoCodec};
 
     use super::{
-        Layout, NalFraming, annex_b, codec_specific_data, hevc_layer, media_image, nal_framing,
-        read_picture,
+        Layout, NalFraming, Progress, annex_b, codec_specific_data, hevc_layer, media_image,
+        nal_framing, read_picture, unsupported_before_a_picture,
     };
+
+    #[test]
+    fn a_decoder_that_fails_before_its_first_picture_does_not_take_the_stream() {
+        let failed = BackendError::Failed("-10000".into());
+        for (progress, error, expected) in [
+            (
+                Progress::Started,
+                &failed,
+                &BackendError::Unsupported(
+                    "c2.test failed before its first picture: -10000".into(),
+                ),
+            ),
+            (Progress::Picture, &failed, &failed),
+            (
+                Progress::Started,
+                &BackendError::Corrupt("cut".into()),
+                &BackendError::Corrupt("cut".into()),
+            ),
+        ] {
+            assert_eq!(
+                &unsupported_before_a_picture("c2.test", progress, error.clone()),
+                expected
+            );
+        }
+    }
 
     /// The type and layer of each unit of Annex B bytes with four-byte start codes.
     fn units(bytes: &[u8]) -> Vec<(u8, u8)> {
