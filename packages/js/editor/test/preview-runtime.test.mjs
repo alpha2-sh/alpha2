@@ -360,7 +360,7 @@ test(
     const recovered = latestEngine();
     assert.notEqual(recovered, lostEngine);
     const from = bridge.tick;
-    await settle(120);
+    await until(() => bridge.tick > from && recovered.renders.length >= 2);
     assert.equal(bridge.playing, true, "playback goes on");
     assert.ok(
       bridge.tick > from,
@@ -595,13 +595,13 @@ test(
           },
         }),
       );
-      await settle(60);
+      await until(() => engine.loads.length > loads);
       assert.ok(engine.loads.length > loads, "the edited project is loaded");
       const edited = engine.loads.at(-1);
       assert.equal(edited.timeline.tracks.length, 2);
       const from = bridge.tick;
       const drawn = engine.renders.length;
-      await settle(80);
+      await until(() => bridge.tick !== from && engine.renders.length > drawn);
       assert.equal(bridge.playing, true, "playback goes on");
       assert.notEqual(bridge.tick, from, "the time moves on");
       assert.ok(engine.renders.length > drawn, "frames are drawn");
@@ -1323,7 +1323,7 @@ test(
     });
     try {
       await bridge.play(1);
-      await settle(150);
+      await until(() => engine.renders.length >= from + 3);
       bridge.pause();
     } finally {
       globalThis.stubEngine.clock = null;
