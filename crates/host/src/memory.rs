@@ -772,81 +772,81 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_watchdog_that_fires_before_its_export_has_a_token_stops_it_and_keeps_watching() {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::time::{Duration, Instant};
-        // A firing watchdog stops the newest request of the process; exports hold this lock.
-        let _exports = crate::tests::gpu_test_lock();
-        let percent = std::sync::Arc::new(AtomicU64::new(50));
-        let reader = |percent: &std::sync::Arc<AtomicU64>| {
-            let percent = std::sync::Arc::clone(percent);
-            move || Some((percent.load(Ordering::Relaxed), 100))
-        };
-        let wait_for = |what: &str, done: &dyn Fn() -> bool| {
-            let started = Instant::now();
-            while !done() {
-                assert!(started.elapsed() < Duration::from_secs(10), "{what}");
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        };
-        let older_failure = crate::encode::PipelineFailure::default();
-        let (older_token, older_end) = {
-            let (started, token) = std::sync::mpsc::channel();
-            let (end, ended) = std::sync::mpsc::channel::<()>();
-            let failure = older_failure.clone();
-            let usage = reader(&percent);
-            std::thread::spawn(move || {
-                let _request = crate::termination::terminations().begin_request("watch-older");
-                let cancel = crate::termination::export_cancel();
-                let _watchdog = MemoryWatchdog::start_with(failure, usage);
-                started.send((*cancel).clone()).expect("send");
-                let _ = ended.recv();
+        alpha2_test_support::in_own_process(|| {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            use std::time::{Duration, Instant};
+            let percent = std::sync::Arc::new(AtomicU64::new(50));
+            let reader = |percent: &std::sync::Arc<AtomicU64>| {
+                let percent = std::sync::Arc::clone(percent);
+                move || Some((percent.load(Ordering::Relaxed), 100))
+            };
+            let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+                let started = Instant::now();
+                while !done() {
+                    assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+            let older_failure = crate::encode::PipelineFailure::default();
+            let (older_token, older_end) = {
+                let (started, token) = std::sync::mpsc::channel();
+                let (end, ended) = std::sync::mpsc::channel::<()>();
+                let failure = older_failure.clone();
+                let usage = reader(&percent);
+                std::thread::spawn(move || {
+                    let _request = crate::termination::terminations().begin_request("watch-older");
+                    let cancel = crate::termination::export_cancel();
+                    let _watchdog = MemoryWatchdog::start_with(failure, usage);
+                    started.send((*cancel).clone()).expect("send");
+                    let _ = ended.recv();
+                });
+                (token.recv().expect("older started"), end)
+            };
+            let newer_failure = crate::encode::PipelineFailure::default();
+            let newer = crate::termination::terminations().begin_request("watch-newer");
+            let watchdog = MemoryWatchdog::start_with(newer_failure.clone(), reader(&percent));
+            percent.store(96, Ordering::Relaxed);
+            wait_for("the newest watchdog fired", &|| {
+                newer_failure
+                    .cause_or(HostPipelineError::new(""))
+                    .message
+                    .contains("memory limit")
             });
-            (token.recv().expect("older started"), end)
-        };
-        let newer_failure = crate::encode::PipelineFailure::default();
-        let newer = crate::termination::terminations().begin_request("watch-newer");
-        let watchdog = MemoryWatchdog::start_with(newer_failure.clone(), reader(&percent));
-        percent.store(96, Ordering::Relaxed);
-        wait_for("the newest watchdog fired", &|| {
-            newer_failure
-                .cause_or(HostPipelineError::new(""))
-                .message
-                .contains("memory limit")
-        });
-        std::thread::sleep(MemoryWatchdog::INTERVAL * 4);
-        assert!(!older_token.is_cancelled(), "the older export runs on");
-        assert_eq!(
-            older_failure
-                .cause_or(HostPipelineError::new("none"))
+            std::thread::sleep(MemoryWatchdog::INTERVAL * 4);
+            assert!(!older_token.is_cancelled(), "the older export runs on");
+            assert_eq!(
+                older_failure
+                    .cause_or(HostPipelineError::new("none"))
+                    .message,
+                "none"
+            );
+            let token = crate::termination::export_cancel();
+            assert!(
+                token.is_cancelled(),
+                "a token made after the watchdog fired"
+            );
+            assert_eq!(
+                crate::termination::cancelled_by_request_or_termination(HostPipelineError::new(
+                    "export stopped"
+                ))
                 .message,
-            "none"
-        );
-        let token = crate::termination::export_cancel();
-        assert!(
-            token.is_cancelled(),
-            "a token made after the watchdog fired"
-        );
-        assert_eq!(
-            crate::termination::cancelled_by_request_or_termination(HostPipelineError::new(
-                "export stopped"
-            ))
-            .message,
-            "export stopped",
-            "the recorded cause is reported, not a cancel"
-        );
-        drop(token);
-        drop(watchdog);
-        drop(newer);
-        wait_for("the older export stops once the newer has gone", &|| {
-            older_token.is_cancelled()
+                "export stopped",
+                "the recorded cause is reported, not a cancel"
+            );
+            drop(token);
+            drop(watchdog);
+            drop(newer);
+            wait_for("the older export stops once the newer has gone", &|| {
+                older_token.is_cancelled()
+            });
+            assert!(
+                older_failure
+                    .cause_or(HostPipelineError::new(""))
+                    .message
+                    .contains("memory limit")
+            );
+            drop(older_end);
         });
-        assert!(
-            older_failure
-                .cause_or(HostPipelineError::new(""))
-                .message
-                .contains("memory limit")
-        );
-        drop(older_end);
     }
 
     #[test]
