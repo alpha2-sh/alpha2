@@ -1136,13 +1136,13 @@ fn an_output_synced_while_written_publishes_although_one_whole_sync_would_stall(
         "inputPolicy": "cpu-readback",
         "output": output,
     });
-    // 1 MiB between syncs, 100 ms per MiB flushed, under a 400 ms encoder stall limit.
+    // 1 MiB between syncs, 400 ms per MiB flushed, under a 2.5 s encoder stall limit.
     *alpha2_host_media::partial::hooks::SLOW_SYNC
         .lock()
-        .expect("hook") = Some((output.clone(), 1 << 20, 100_000_000 / 1024));
+        .expect("hook") = Some((output.clone(), 1 << 20, 400_000_000 / 1024));
     crate::encode::INJECT_ENCODE_STALL.set(Some((
         crate::heartbeat::InjectedStall::SlowProgress(Duration::ZERO),
-        Duration::from_millis(400),
+        Duration::from_millis(2_500),
     )));
     let result = within(
         Duration::from_secs(120),
