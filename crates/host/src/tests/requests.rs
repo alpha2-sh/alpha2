@@ -2090,9 +2090,10 @@ fn serve_standard_input() {
     }
     *crate::encode::SERVE_EXPORT_HOOKS.lock().expect("hooks") = hooks;
     let mut host = None;
-    serve(&mut host, test_serve_limits()).expect("serve");
-    if let Some(termination) = crate::termination::requested() {
-        alpha2_os::exit_without_handlers(termination.exit_code());
+    let served = serve(&mut host, test_serve_limits());
+    let code = crate::conclude(served, host);
+    if code != 0 {
+        alpha2_os::exit_without_handlers(code);
     }
 }
 
