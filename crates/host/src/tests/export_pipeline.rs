@@ -525,9 +525,11 @@ fn a_rendezvous_export_waits_only_for_the_encoder() {
         .expect("queue wait");
     #[allow(clippy::cast_precision_loss)]
     let average = waited / waits as f64;
+    let encoded = performance["videoEncodeMs"].as_f64().expect("encode time") / 60.0;
     assert!(
-        average < 125.0,
-        "a hand-off waited {average:.1} ms on average ({waited:.1} ms over {waits})"
+        average < encoded + 125.0,
+        "a hand-off waited {average:.1} ms on average ({waited:.1} ms over {waits}) for an \
+         encoder that takes {encoded:.1} ms a frame"
     );
     std::fs::remove_dir_all(&directory).ok();
 }
