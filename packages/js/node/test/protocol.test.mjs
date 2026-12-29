@@ -3877,7 +3877,7 @@ for (const [name, onEnd] of [
       root,
       `import { appendFileSync } from "node:fs";
 import { drain, respond, serve } from ${IO};
-appendFileSync(${JSON.stringify(log)}, "start " + process.pid + "\\n");
+process.on("exit", () => appendFileSync(${JSON.stringify(log)}, "exit " + process.pid + "\\n"));
 serve((request) => setTimeout(() => respond(request, { ok: true, result: { pid: process.pid } }), 300), { onEnd: () => { ${onEnd} } });
 `,
     );
@@ -3886,7 +3886,12 @@ serve((request) => setTimeout(() => respond(request, { ok: true, result: { pid: 
     assert.equal(new Set(warm.map(({ pid }) => pid)).size, 3);
     await exported(client, { videoDecode: "software" });
     await new Promise((resolve) => setTimeout(resolve, 1_000));
-    assert.equal(warm.filter(({ pid }) => !alive(pid)).length, 1);
+    const exits = await startsIn(log);
+    assert.equal(exits.length, 1, exits.join(", "));
+    assert.ok(
+      warm.some(({ pid }) => exits[0] === `exit ${pid}`),
+      exits[0],
+    );
     await client.close();
   });
 
