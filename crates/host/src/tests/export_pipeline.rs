@@ -483,7 +483,7 @@ fn a_rendezvous_export_waits_only_for_the_encoder() {
         + layout.frame_bytes(size.width, size.height)
             * u64::try_from(crate::metrics::readback_encode_frame_bound(0)).expect("bound");
     let end = 2 * alpha2_time::TICKS_PER_SECOND;
-    crate::encode::INJECT_SLOW_ENCODE.with(|slow| slow.set(Some(Duration::from_millis(15))));
+    crate::encode::INJECT_SLOW_ENCODE.with(|slow| slow.set(Some(Duration::from_millis(60))));
     let request = json!({
         "protocolVersion": 2, "operation": "export", "requestId": "rendezvous",
         "project": {
