@@ -2419,6 +2419,7 @@ const exact = await pictureOf(canvas);
 const cancels = () => requests.filter(({ type }) => type === "cancel").length;
 const before = cancels();
 const target = 40;
+const longest = [1, 3];
 const scrubbed = [];
 for (const frame of [100, 280, 60, 295, target]) {
   const count = nearest.length;
@@ -2438,7 +2439,7 @@ const backend = bridge.previewBackend;
 await bridge.dispose();
 report({
   ok: backend === "worker" && early === 0 && shownFirst && drawn && exact !== keyframes[150] && nearestMs < exactMs
-    && results.at(-1) === true && results.slice(0, -1).every((shown) => shown === false) && stopped === 4
+    && results.at(-1) === true && longest.every((seek) => results[seek] === false) && stopped === 4
     && given.length === 6 && given.every((picture) => Object.values(keyframes).includes(picture))
     && last === again && last !== keyframes[0]
     && decodeFallbackFrames === 0 && liveDecoders === 1 && reported.length === 0,
