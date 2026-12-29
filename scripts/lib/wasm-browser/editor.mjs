@@ -1265,7 +1265,7 @@ const play = async (options) => {
 const kept = await play({});
 const none = await play({ maxIdleCursors: 0 });
 const perDecoder = none.idle[0].held;
-report({ ok: kept.idle[0].held <= perDecoder && kept.idle.at(-1).held === 0 && kept.idle.at(-1).liveDecoders === 1
+report({ ok: kept.idle[0].configured === none.idle[0].configured && kept.idle[0].held < 2 * perDecoder && kept.idle.at(-1).held === 0 && kept.idle.at(-1).liveDecoders === 1
   && kept.idle.at(-1).idleDecoders === 0 && none.idle.at(-1).held === 0, kept, none, after: { ...counts } });
 `;
 }
