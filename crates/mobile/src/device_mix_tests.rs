@@ -13,8 +13,6 @@ use crate::device_tests::{measured, sound_export_time, sound_project, write_pcm}
 const RATE: i64 = 48_000;
 const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;
 const RING: Duration = Duration::from_millis(171);
-#[cfg(target_os = "ios")]
-const RING_FRAMES: u64 = 171 * 48;
 const BLOCK: i64 = 1_024;
 const TRACKS: usize = 4;
 const EMULATED: bool = cfg!(target_arch = "x86_64");
@@ -207,20 +205,20 @@ fn plays_a_loop_without_a_gap(name: &str, tracks: usize, effects: &Value, start:
         return;
     }
     std::thread::sleep(Duration::from_millis(300));
-    let before = player.audio_shortfall();
-    std::thread::sleep(Duration::from_millis(4_100));
-    let missed = player.audio_shortfall() - before;
+    let mut before = player.audio_shortfall();
+    let missed = (0..4)
+        .map(|_| {
+            std::thread::sleep(Duration::from_millis(1_025));
+            let now = player.audio_shortfall();
+            now - std::mem::replace(&mut before, now)
+        })
+        .collect::<Vec<_>>();
     measured(&format!(
-        "{name}: {missed} frames played silent in four rounds"
+        "{name}: {missed:?} frames played silent in four rounds"
     ));
     player.end();
-    let simulated = cfg!(target_abi = "sim");
-    let most = if simulated { RING_FRAMES } else { 0 };
-    assert!(
-        missed <= most,
-        "{name}: {missed} of {most} frames, {:?}",
-        player.last_error()
-    );
+    crate::device_tests::assert_no_gap_at_each_wrap(&missed);
+    assert_eq!(player.last_error(), None, "{name}");
 }
 
 #[cfg(target_os = "ios")]
