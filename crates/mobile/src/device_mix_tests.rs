@@ -217,7 +217,7 @@ fn plays_a_loop_without_a_gap(name: &str, tracks: usize, effects: &Value, start:
         "{name}: {missed:?} frames played silent in four rounds"
     ));
     player.end();
-    crate::device_tests::assert_no_gap_at_each_wrap(&missed);
+    crate::device_tests::assert_no_shortfall_in_each_round(&missed);
     assert_eq!(player.last_error(), None, "{name}");
 }
 

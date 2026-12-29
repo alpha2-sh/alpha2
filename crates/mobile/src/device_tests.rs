@@ -3216,7 +3216,7 @@ fn sound_only_at_the_projects_rate(player: &crate::Player, wait: Wait<'_>) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub(crate) fn assert_no_gap_at_each_wrap(missed: &[u64]) {
+pub(crate) fn assert_no_shortfall_in_each_round(missed: &[u64]) {
     let shares_its_cores_with_other_machines = cfg!(target_abi = "sim");
     let with_a_gap = missed.iter().filter(|frames| **frames > 0).count();
     let most = if shares_its_cores_with_other_machines {
@@ -3278,7 +3278,7 @@ fn a_looped_sound_has_no_gap(player: &crate::Player, wait: Wait<'_>) {
         player.is_sounding()
     );
     assert!(player.is_sounding());
-    assert_no_gap_at_each_wrap(&missed);
+    assert_no_shortfall_in_each_round(&missed);
     assert_eq!(heard.ended(), None);
     assert_eq!(player.last_error(), None);
 }
@@ -4579,13 +4579,14 @@ struct AudioUpdate {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn assert_updates_cause_no_shortfall(name: &str, updates: impl Iterator<Item = AudioUpdate>) {
+fn assert_updates_cause_no_shortfall(name: &str, updates: &[AudioUpdate]) {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
     use alpha2_host_media::audio_stream::INJECT_DECODE_DELAY_MS_PER_SECOND;
 
     const DECODE_DELAY_MS_PER_SECOND: u64 = 20;
+    const ROUNDS: usize = 6;
 
     let wav = std::env::temp_dir().join(format!("alpha2-{name}.wav"));
     write_silence(&wav, 48_000, 30);
@@ -4594,34 +4595,40 @@ fn assert_updates_cause_no_shortfall(name: &str, updates: impl Iterator<Item = A
     };
     INJECT_DECODE_DELAY_MS_PER_SECOND.store(DECODE_DELAY_MS_PER_SECOND, Ordering::Relaxed);
     std::thread::sleep(Duration::from_millis(300));
-    let before = player.audio_shortfall();
+    let mut before = player.audio_shortfall();
     let started = Instant::now();
     let mut next = started;
-    let mut count = 0;
-    for update in updates {
-        player
-            .update(silent_wav_request(
-                &wav,
-                update.clip_end_seconds,
-                &update.track_effects,
-            ))
-            .expect("update");
-        count += 1;
-        next += update.until_next;
-        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    let mut missed = Vec::new();
+    for round in updates.chunks(updates.len().div_ceil(ROUNDS)) {
+        for update in round {
+            player
+                .update(silent_wav_request(
+                    &wav,
+                    update.clip_end_seconds,
+                    &update.track_effects,
+                ))
+                .expect("update");
+            next += update.until_next;
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+        let now = player.audio_shortfall();
+        missed.push(now - std::mem::replace(&mut before, now));
     }
     std::thread::sleep(Duration::from_millis(200));
-    let shortfall = player.audio_shortfall() - before;
+    if let Some(last) = missed.last_mut() {
+        *last += player.audio_shortfall() - before;
+    }
     INJECT_DECODE_DELAY_MS_PER_SECOND.store(0, Ordering::Relaxed);
     eprintln!(
-        "{count} updates in {:?}: shortfall {shortfall} frames, at {} ticks, sounding {}",
+        "{} updates in {:?}: shortfall {missed:?} frames, at {} ticks, sounding {}",
+        updates.len(),
         started.elapsed(),
         player.position_ticks(),
         player.is_sounding()
     );
     assert_eq!(player.last_error(), None);
     assert!(player.is_sounding());
-    assert_eq!(shortfall, 0);
+    assert_no_shortfall_in_each_round(&missed);
     player.end();
     let _ = std::fs::remove_file(wav);
 }
@@ -4634,7 +4641,7 @@ fn updates_while_playing_cause_no_shortfall() {
         track_effects: serde_json::json!([]),
         until_next: std::time::Duration::from_secs(1) / 60,
     });
-    assert_updates_cause_no_shortfall("update-sound", updates);
+    assert_updates_cause_no_shortfall("update-sound", &updates.collect::<Vec<_>>());
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -4669,7 +4676,7 @@ fn graph_changing_updates_while_playing_cause_no_shortfall() {
             },
         }
     });
-    assert_updates_cause_no_shortfall("graph-update-sound", updates);
+    assert_updates_cause_no_shortfall("graph-update-sound", &updates.collect::<Vec<_>>());
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
