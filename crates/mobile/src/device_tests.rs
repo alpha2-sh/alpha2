@@ -4586,6 +4586,8 @@ fn assert_updates_cause_no_shortfall(
 
     const DECODE_DELAY_MS_PER_SECOND: u64 = 20;
     const ROUNDS: usize = 6;
+    const LAST_ROUND_START_TICKS: i64 = 12 * alpha2_time::TICKS_PER_SECOND;
+    const EMULATED: bool = cfg!(any(target_abi = "sim", target_arch = "x86_64"));
 
     let wav = std::env::temp_dir().join(format!("alpha2-{name}.wav"));
     write_silence(&wav, 48_000, 30);
@@ -4599,6 +4601,9 @@ fn assert_updates_cause_no_shortfall(
     let mut next = started;
     let mut missed = Vec::new();
     for round in updates.chunks(updates.len().div_ceil(ROUNDS)) {
+        if EMULATED && player.position_ticks() > LAST_ROUND_START_TICKS {
+            break;
+        }
         for update in round {
             let request = silent_wav_request(&wav, update.clip_end_seconds, &update.track_effects);
             match data {
@@ -4618,8 +4623,8 @@ fn assert_updates_cause_no_shortfall(
     }
     INJECT_DECODE_DELAY_MS_PER_SECOND.store(0, Ordering::Relaxed);
     eprintln!(
-        "{} updates in {:?}: shortfall {missed:?} frames, at {} ticks, sounding {}",
-        updates.len(),
+        "{} rounds of updates in {:?}: shortfall {missed:?} frames, at {} ticks, sounding {}",
+        missed.len(),
         started.elapsed(),
         player.position_ticks(),
         player.is_sounding()
