@@ -1065,7 +1065,6 @@ pub(super) fn project_near_the_cap() -> String {
 #[test]
 fn an_edit_that_grows_a_project_past_the_document_cap_is_refused() {
     let json = project_near_the_cap();
-    Project::from_json(&json).expect("the input loads");
     let request = r#"{"op":"bake","targets":[{"clip":"c0","property":"visual.position"},{"clip":"c0","property":"visual.scale"}]}"#;
     let Err(failure) = apply_json(&json, request) else {
         panic!("the edit applied");
@@ -1074,6 +1073,13 @@ fn an_edit_that_grows_a_project_past_the_document_cap_is_refused() {
         (failure.code, failure.refusal),
         ("INVALID_INPUT", "result_too_large"),
         "{failure}"
+    );
+    let project = ValidProject::from_json(&json).expect("the input loads");
+    let targets =
+        serde_json::from_str::<serde_json::Value>(request).expect("json")["targets"].take();
+    assert_eq!(
+        baked_values_json(&project, &targets.to_string()),
+        Err(failure)
     );
 }
 

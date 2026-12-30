@@ -28,6 +28,20 @@ impl<'a> Slot<'a> {
             other => Err(other),
         }
     }
+
+    pub(super) fn json(self, channel: Option<usize>) -> Option<serde_json::Result<String>> {
+        if let Some(channel) = channel {
+            let (channels, _) = self.into_channels().ok()?;
+            return channels.get(channel).map(serde_json::to_string);
+        }
+        Some(match self {
+            Self::Scalar(value, _) => serde_json::to_string(value),
+            Self::Vec2(value, _) => serde_json::to_string(value),
+            Self::Point(value) => serde_json::to_string(value),
+            Self::Param(value, _) => serde_json::to_string(value),
+            Self::Path(geometry) => serde_json::to_string(&geometry.path),
+        })
+    }
 }
 
 fn indexed<'p>(property: &'p str, name: &str) -> Option<(usize, &'p str)> {
