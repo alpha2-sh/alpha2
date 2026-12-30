@@ -127,6 +127,7 @@ impl ErrorCode {
         }
         let invalid = error.is::<alpha2_model::ModelError>()
             || error.is::<alpha2_model::ProjectLoadError>()
+            || error.is::<alpha2_model::ProjectPartsError>()
             || error.is::<alpha2_time::TimeRangeError>()
             || error.is::<alpha2_time::FrameRateError>()
             || error.is::<alpha2_media::RateControlError>()

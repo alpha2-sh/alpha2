@@ -11,7 +11,7 @@ use alpha2_gpu::GpuContext;
 use alpha2_media::{
     ChromaLocation, ColorMetadata, Orientation, Rect, Rotation, SourceId, VideoCodec, YuvEncoding,
 };
-use alpha2_model::ValidProject;
+use alpha2_model::{ProjectParts, ValidProject};
 use alpha2_render::{
     EffectId, Lut3dData, RenderSize, Renderer, SourceFit, SourcePresentation, builtin_catalog_json,
 };
@@ -189,6 +189,7 @@ impl WebCompiledEffect {
 pub struct WebEffectRegistry {
     backend: Backend,
     project: Option<EngineProject>,
+    parts: Option<ProjectParts>,
     audio: ProjectAudio,
     exporter: Option<Exporter>,
     texts: TextTextures,
@@ -665,6 +666,7 @@ impl WebEffectRegistry {
         Self {
             backend,
             project: None,
+            parts: None,
             audio: ProjectAudio::default(),
             exporter: None,
             texts: TextTextures::new(),
@@ -2217,7 +2219,33 @@ impl WebEffectRegistry {
     /// Loading ends a running export (`endExport`), so its next step is refused.
     #[wasm_bindgen(js_name = loadProject)]
     pub fn load_project(&mut self, json: &str) -> Result<(), JsValue> {
-        let project = ValidProject::from_json(json).map_err(|error| typed_error(&error))?;
+        self.show(ValidProject::from_json(json).map_err(|error| typed_error(&error))?)?;
+        self.parts = None;
+        Ok(())
+    }
+
+    /// `loadProject` for a project in parts (a `ProjectUpdate` of `alpha2/project-parts`): the
+    /// parts the last `syncProject` used need not be sent again. The outcome is that of
+    /// `loadProject` with the complete text. `loadProject` forgets every part.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` for a part that is neither sent nor held or does not fit, and for a project
+    /// that does not load. The project shown and the held parts stay.
+    #[wasm_bindgen(js_name = syncProject)]
+    pub fn sync_project(
+        &mut self,
+        #[wasm_bindgen(
+            unchecked_param_type = "{ readonly project: string; readonly leftOut: string; readonly parts: readonly { readonly key: number; readonly json: string; readonly leftOut?: string }[] }"
+        )]
+        update: &JsValue,
+    ) -> Result<(), JsValue> {
+        let parts = crate::project_update::load_update(self.parts.as_ref(), update)?;
+        self.show(parts.project().clone())?;
+        self.parts = Some(parts);
+        Ok(())
+    }
+
+    fn show(&mut self, project: ValidProject) -> Result<(), JsValue> {
         let mut snapshot = EngineProject::of_valid_after(project, self.project.as_ref())
             .map_err(|error| typed_error(&error))?;
         if let Some(previous) = &self.project {
