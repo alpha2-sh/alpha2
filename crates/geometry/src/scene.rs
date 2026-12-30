@@ -3,7 +3,8 @@
 use crate::StableHash;
 use alpha2_model::FillRule;
 use kurbo::{Affine, BezPath};
-use std::sync::Arc;
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
 
 /// A half-open rectangle of device pixels.
 #[derive(Copy, Clone, Debug, Default, Eq, Hash, PartialEq)]
@@ -139,6 +140,61 @@ pub struct ScenePaint {
     pub space: [f32; 2],
 }
 
+/// A path with a key over its elements, worked out on first use.
+#[derive(Clone, Debug, Default)]
+pub struct Outline {
+    path: BezPath,
+    key: OnceLock<u128>,
+}
+
+impl Outline {
+    /// Equal for paths with the same elements, bit for bit.
+    #[must_use]
+    pub fn key(&self) -> u128 {
+        *self.key.get_or_init(|| {
+            #[cfg(test)]
+            HASHED.set(HASHED.get() + 1);
+            let mut hash = StableHash::new();
+            hash.path(&self.path);
+            hash.finish()
+        })
+    }
+
+    /// The path alone.
+    #[must_use]
+    pub fn into_path(self) -> BezPath {
+        self.path
+    }
+}
+
+impl From<BezPath> for Outline {
+    fn from(path: BezPath) -> Self {
+        Self {
+            path,
+            key: OnceLock::new(),
+        }
+    }
+}
+
+impl Deref for Outline {
+    type Target = BezPath;
+
+    fn deref(&self) -> &BezPath {
+        &self.path
+    }
+}
+
+impl PartialEq for Outline {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One drawing operation of a [`VectorScene`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum VectorOp {
@@ -155,7 +211,7 @@ pub enum VectorOp {
     /// Fills `path` with `paint`. Strokes are fills of their outline with the nonzero rule.
     Fill {
         /// The outline, in device pixels.
-        path: Arc<BezPath>,
+        path: Arc<Outline>,
         /// Which regions are inside.
         rule: FillRule,
         /// What covers it.
@@ -210,7 +266,7 @@ impl VectorScene {
                     bounds: covered,
                 } => {
                     hash.u32(3);
-                    hash.path(path);
+                    hash.u128(path.key());
                     hash.u32(match rule {
                         FillRule::Nonzero => 0,
                         FillRule::Evenodd => 1,

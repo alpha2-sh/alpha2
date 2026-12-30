@@ -1,4 +1,6 @@
-use crate::query::{hit_test, nearest_point, path_lengths, resample_path, shape_bounds, trim_path};
+use crate::query::{
+    hit_test, hit_test_all, nearest_point, path_lengths, resample_path, shape_bounds, trim_path,
+};
 use crate::trim::{Measured, TrimSpan, subpaths, trim_together};
 use crate::{
     CanvasSize, DashBudget, EvaluatedGeometry, EvaluatedItem, EvaluatedPath, EvaluatedSubpath,
@@ -414,7 +416,7 @@ fn a_scaled_group_scales_its_stroke_width() {
         },
     };
     let bounds = |scale| match &build_scene(&[group(scale)], SQUARE).ops[0] {
-        VectorOp::Fill { path, .. } => kurbo::Shape::bounding_box(path.as_ref()),
+        VectorOp::Fill { path, .. } => kurbo::Shape::bounding_box(&***path),
         _ => panic!("a fill"),
     };
     // Unscaled: 20 px square, 2 px stroke; doubled: 40 px, 4 px.
@@ -454,6 +456,63 @@ fn queries_answer_in_normalized_coordinates_and_pixels() {
         .map(|vertex| (vertex.point.x * 1e6).round() / 1e6)
         .collect();
     assert_eq!(xs, [0.1, 0.3, 0.5, 0.7, 0.9]);
+}
+
+#[test]
+fn all_hits_are_the_paints_under_the_point_from_front_to_back() {
+    let filled = |cx: f64| vec![rectangle(cx, 0.5, 0.4, 0.4), stroke(0.04), fill()];
+    let group = |items: Vec<EvaluatedItem>, opacity: f64| EvaluatedItem::Group {
+        items: Arc::from(items),
+        transform: EvaluatedTransform {
+            opacity,
+            ..EvaluatedTransform::default()
+        },
+    };
+    let items = [
+        group(filled(0.6), 0.5),
+        group(filled(0.4), 1.0),
+        rectangle(0.5, 0.5, 1.0, 1.0),
+        fill(),
+    ];
+    let at = |x: f64| hit_test_all(&items, SQUARE, Point::new(x, 0.5));
+    assert_eq!(
+        at(0.5),
+        ["items[0].items[2]", "items[1].items[2]", "items[3]"]
+    );
+    let on_the_front_stroke = at(0.41);
+    assert_eq!(
+        on_the_front_stroke,
+        [
+            "items[0].items[1]",
+            "items[0].items[2]",
+            "items[1].items[2]",
+            "items[3]"
+        ]
+    );
+    assert_eq!(at(0.3), ["items[1].items[2]", "items[3]"]);
+    assert_eq!(at(0.05), ["items[3]"]);
+    assert_eq!(at(1.5), Vec::<String>::new());
+}
+
+#[test]
+fn the_first_of_all_hits_is_the_hit_and_no_paint_is_listed_twice() {
+    let mut hidden = 0;
+    for (name, items) in crate::parity::tree_scenes() {
+        let size = CanvasSize::new(320, 180);
+        for (x, y) in (0..=24).flat_map(|x| (0..=24).map(move |y| (x, y))) {
+            let point = Point::new(f64::from(x) / 24.0, f64::from(y) / 24.0);
+            let all = hit_test_all(&items, size, point);
+            assert_eq!(
+                all.first(),
+                hit_test(&items, size, point).as_ref(),
+                "{name} at {point:?}"
+            );
+            let distinct = all.iter().collect::<std::collections::HashSet<_>>();
+            assert_eq!(distinct.len(), all.len(), "{name} at {point:?}: {all:?}");
+            hidden += all.len().saturating_sub(1);
+        }
+    }
+    assert!(hidden > 0);
 }
 
 #[test]
@@ -512,7 +571,7 @@ fn a_trim_item_cuts_the_geometry_before_it() {
     let VectorOp::Fill { path, .. } = &scene.ops[0] else {
         panic!("a stroke");
     };
-    let bounds = kurbo::Shape::bounding_box(path.as_ref());
+    let bounds = kurbo::Shape::bounding_box(&***path);
     assert!(
         (bounds.x0 - 10.0).abs() < 1e-6 && (bounds.x1 - 50.0).abs() < 1e-6,
         "{bounds:?}"
@@ -632,7 +691,7 @@ fn a_scene_in_a_box_is_the_canvas_scene_moved_there_with_its_paints() {
         };
         assert_eq!(
             **moved_path,
-            Affine::translate((70.0, 20.0)) * (**path).clone()
+            (Affine::translate((70.0, 20.0)) * (***path).clone()).into()
         );
         assert_eq!(moved_paint.space, [40.0, 30.0]);
         assert_eq!(paint.space, [40.0, 30.0]);
@@ -761,7 +820,7 @@ fn a_far_shape_in_a_box_covers_the_canvas_it_covers() {
         let VectorOp::Fill { path, .. } = &ops[0] else {
             panic!("a fill");
         };
-        probes.map(|(x, y)| kurbo::Shape::winding(&**path, Point::new(x, y)) != 0)
+        probes.map(|(x, y)| kurbo::Shape::winding(&***path, Point::new(x, y)) != 0)
     };
     for origin in [Vec2::new(70.0, 20.0), Vec2::ZERO] {
         for scale in [4_000.0, 10_000.0] {

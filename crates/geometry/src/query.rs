@@ -7,10 +7,11 @@ use crate::tree::{ItemPath, build_scene_with_items};
 use crate::trim::{self, Measured, TrimSpan};
 use crate::{
     CanvasSize, EvaluatedGeometry, EvaluatedItem, EvaluatedPath, EvaluatedSubpath, EvaluatedVertex,
-    VectorOp, affine, arclen, raster,
+    VectorOp, VectorScene, affine, arclen, raster,
 };
 use alpha2_model::FillRule;
 use kurbo::{Affine, BezPath, ParamCurve, ParamCurveDeriv, PathSeg, Point, Rect, Vec2};
+use std::collections::HashSet;
 
 /// The normalized bounds of every item in document order, `None` for items that show nothing.
 /// Strokes include their width; trims are not listed.
@@ -39,21 +40,42 @@ fn normalized_rect(rect: Rect, size: CanvasSize) -> Rect {
 /// The tree path of the front-most fill or stroke that paints the normalized `point`.
 #[must_use]
 pub fn hit_test(items: &[EvaluatedItem], size: CanvasSize, point: Point) -> Option<String> {
-    let device = size.point(point.x, point.y);
     let (scene, owners) = build_scene_with_items(items, size);
-    for (op, owner) in scene.ops.iter().zip(owners).rev() {
-        if let VectorOp::Fill { path, rule, .. } = op {
+    painted_at(&scene, owners, size.point(point.x, point.y)).next()
+}
+
+/// The tree path of every fill or stroke that paints the normalized `point`, front first, each
+/// once.
+#[must_use]
+pub fn hit_test_all(items: &[EvaluatedItem], size: CanvasSize, point: Point) -> Vec<String> {
+    let (scene, owners) = build_scene_with_items(items, size);
+    let mut listed = HashSet::new();
+    painted_at(&scene, owners, size.point(point.x, point.y))
+        .filter(|owner| listed.insert(owner.clone()))
+        .collect()
+}
+
+fn painted_at(
+    scene: &VectorScene,
+    owners: Vec<String>,
+    device: Point,
+) -> impl Iterator<Item = String> {
+    scene
+        .ops
+        .iter()
+        .zip(owners)
+        .rev()
+        .filter_map(move |(op, owner)| {
+            let VectorOp::Fill { path, rule, .. } = op else {
+                return None;
+            };
             let winding = raster::winding_at(path, device);
             let inside = match rule {
                 FillRule::Nonzero => winding != 0,
                 FillRule::Evenodd => winding % 2 != 0,
             };
-            if inside {
-                return Some(owner);
-            }
-        }
-    }
-    None
+            inside.then_some(owner)
+        })
 }
 
 /// The point of a path nearest another.

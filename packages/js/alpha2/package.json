@@ -37,6 +37,10 @@
       "types": "./dist/project.d.ts",
       "import": "./dist/project.js"
     },
+    "./project-parts": {
+      "types": "./dist/project-parts.d.ts",
+      "import": "./dist/project-parts.js"
+    },
     "./compose": {
       "types": "./dist/compose.d.ts",
       "import": "./dist/compose.js"

@@ -32,7 +32,23 @@ impl EngineProject {
     /// # Errors
     /// As [`ActiveIndex::of_valid`].
     pub fn of_valid(project: ValidProject) -> Result<Self, EvalError> {
-        let index = ActiveIndex::of_valid(&project)?;
+        Self::of_valid_after(project, None)
+    }
+
+    /// [`Self::of_valid`], sharing with `previous` what was worked out from equal content
+    /// ([`ActiveIndex::of_valid_after`]). The snapshot has its own [`Self::generation`], and
+    /// [`Self::set_opaque_sources`] starts empty.
+    ///
+    /// # Errors
+    /// As [`ActiveIndex::of_valid`].
+    pub fn of_valid_after(
+        project: ValidProject,
+        previous: Option<&Self>,
+    ) -> Result<Self, EvalError> {
+        let index = ActiveIndex::of_valid_after(
+            &project,
+            previous.map(|previous| (previous.project(), &previous.index)),
+        )?;
         Ok(Self {
             draws_text: project.draws_text(),
             project,

@@ -9,6 +9,7 @@ use alpha2_media::SourceId;
 
 thread_local! {
     pub(crate) static VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PARSED_PARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 mod adjustments;
@@ -23,6 +24,7 @@ mod generators;
 mod layouts;
 mod motion_path;
 mod problems;
+mod project_parts;
 mod provider_sources;
 mod scaling;
 mod seeded;
@@ -30,6 +32,7 @@ mod shapes;
 mod shared_corpora;
 mod shutter;
 mod split;
+mod tagged;
 mod text_boxes;
 mod text_fit;
 mod text_runs;

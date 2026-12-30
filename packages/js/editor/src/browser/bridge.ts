@@ -7,7 +7,6 @@ import {
 } from "../core/document.js";
 import type {
   AssetDescriptor,
-  CompiledEditorDocument,
   EditorDocument,
   Json,
 } from "../core/document.js";
@@ -21,6 +20,7 @@ import {
 } from "alpha2/project";
 import type {
   ColorMetadata,
+  Composition,
   EffectResource,
   MediaFingerprint,
   MediaSource,
@@ -29,6 +29,7 @@ import type {
   SourceMadeBy,
 } from "alpha2/project";
 import { validSourceMadeBy } from "alpha2/project";
+import { projectJson } from "alpha2/project-parts";
 import type { PlaybackPolicy } from "alpha2";
 import { containerPolicy } from "alpha2/containers";
 import { applyEdit as applyEngineEdit } from "alpha2/apply-edit";
@@ -381,7 +382,7 @@ interface PreviewEngine {
   audible(policy: PlaybackPolicy, rate: number): boolean;
   invalidate(): void;
   setCaptionFonts(fonts: readonly CaptionFontLike[]): RefusedFont[];
-  loadProject(project: Project, mode?: string, text?: string): void;
+  loadProject(project: Project, mode?: string): void;
   projectRuntimeEffects(): string[];
   resize(width: number, height: number): void;
   registerEffects(
@@ -416,6 +417,16 @@ interface PreviewEngine {
     options: { readonly context: PreviewRenderContext },
   ): Promise<Uint8Array>;
   dispose(): Promise<void>;
+}
+
+interface RenderKey {
+  readonly project: Project;
+  readonly assets: string;
+}
+
+interface ConformKey {
+  readonly sources: Project["sources"];
+  readonly media: string;
 }
 
 interface StartingWorker {
@@ -888,7 +899,7 @@ export function createBrowserBridge(
   const proxyJobs = new Map<string, number>();
   let previewSelection = new Map<string, Selection>();
   /** The key `previewSelection` was decided from (see `loaded`). */
-  let previewConformKey: string | null = null;
+  let previewConformKey: ConformKey | null = null;
   /** What preview prefers where a source has a fresh proxy (see `setPreviewMedia`). */
   let preferredPreviewMedia: "original" | "proxies" = "original";
   const hashOf = (asset: AssetDescriptor | undefined): string | undefined =>
@@ -1313,7 +1324,7 @@ export function createBrowserBridge(
     supplier: AudioWindowSupplier | null = null,
     binding = 0,
     queue: Promise<unknown> = Promise.resolve(),
-    renderKey: string | null = null,
+    renderKey: RenderKey | null = null,
     loadingDocument: EditorDocument | null = null,
     tick = 0,
     playing = false,
@@ -1333,7 +1344,7 @@ export function createBrowserBridge(
     loadedAssets = new Map<string, BridgeRuntime | null>(),
     loadedSelection = "",
     loadedFonts: readonly CaptionFontLike[] | null = null,
-    audioKey: string | null = null,
+    audioKey: RenderKey | null = null,
     workerSent = new Map<string, BridgeRuntime>(),
     workerFonts: readonly CaptionFontLike[] | null = null,
     refreshFrame: number | ReturnType<typeof setTimeout> = 0,
@@ -1651,6 +1662,14 @@ export function createBrowserBridge(
     outputProjects.set(project, { output: previewOutput, project: changed });
     return changed;
   };
+  const outputCompositions = new WeakMap<Composition, Composition>();
+  const withOutput = (composition: Composition, node: string): Composition => {
+    const known = outputCompositions.get(composition);
+    if (known?.output === node) return known;
+    const changed = Object.freeze({ ...composition, output: node });
+    outputCompositions.set(composition, changed);
+    return changed;
+  };
   const outputProject = (
     project: Project,
     { compositionId, nodeId }: PreviewOutput,
@@ -1662,24 +1681,9 @@ export function createBrowserBridge(
     return {
       ...project,
       compositions: project.compositions?.map((c) =>
-        c.id === compositionId ? { ...c, output: nodeId } : c,
+        c.id === compositionId ? withOutput(c, nodeId) : c,
       ),
     };
-  };
-  const jsonTexts = new WeakMap<object, string>();
-  const jsonOf = (value: object): string => {
-    let text = jsonTexts.get(value);
-    if (text === undefined) {
-      text = JSON.stringify(value);
-      jsonTexts.set(value, text);
-    }
-    return text;
-  };
-  const projectText = (compiled: CompiledEditorDocument): string => {
-    const project = withPreviewOutput(compiled.project);
-    return project === compiled.project
-      ? compiled.revisionKey
-      : jsonOf(project);
   };
   /**
    * Reports each font of a registered stack the engine could not parse. It was left out, and
@@ -1737,14 +1741,12 @@ export function createBrowserBridge(
     a !== null &&
     a.length === b.length &&
     a.every((item, index) => item === b[index]);
-  const renderKeyOf = (
-    document: EditorDocument,
-    text = projectText(compileEditorDocument(document)),
-  ): string =>
-    text +
-    JSON.stringify(
+  const renderKeyOf = (document: EditorDocument): RenderKey => ({
+    project: withPreviewOutput(compileEditorDocument(document).project),
+    assets: JSON.stringify(
       Object.values(document.assets).map((a) => ownerKey(document, a)),
-    );
+    ),
+  });
   async function loaded(): Promise<Project> {
     for (;;)
       try {
@@ -1767,7 +1769,7 @@ export function createBrowserBridge(
     const checked = compileEditorDocument(document);
     if (checked.diagnostics.length) throw checked.diagnostics[0];
     const compiled = {
-      ...checked,
+      end: checked.end,
       project: withPreviewOutput(checked.project),
     };
     if (!engine) return compiled.project;
@@ -1777,21 +1779,25 @@ export function createBrowserBridge(
       return compiled.project;
     }
     await discoverProxies(document, preferredPreviewMedia === "proxies");
-    const text = projectText(checked);
     const used = shownSources(compiled.project);
     const catalog = catalogOf(document);
-    const conformKey = JSON.stringify([
-      [...used].sort(),
-      jsonOf(compiled.project.sources),
-      compiled.project.settings.color,
-      preferredPreviewMedia,
-      catalog,
-    ]);
+    const supplied = compiled.project.sources.filter(
+      (source) => !drawnByEngine(source),
+    );
+    const conformKey: ConformKey = {
+      sources: supplied,
+      media: JSON.stringify([
+        supplied.filter(({ id }) => used.has(id)).map(({ id }) => id),
+        compiled.project.settings.color,
+        preferredPreviewMedia,
+        catalog,
+      ]),
+    };
     const before = JSON.stringify([...previewSelection]);
-    if (conformKey !== previewConformKey) {
+    if (!sameContent(conformKey, previewConformKey)) {
       const selected = JSON.parse(
         (await decisions()).conformProject(
-          text,
+          projectJson(compiled.project),
           JSON.stringify(catalog),
           preferredPreviewMedia === "proxies" ? "preview_proxy" : "preview",
         ),
@@ -1832,10 +1838,11 @@ export function createBrowserBridge(
           resource.id,
         );
     const allFonts = fontStackOf(document);
-    const key = renderKeyOf(document, text);
+    const key = renderKeyOf(document);
     // Configure audio once the edit settles; sound only plays after a gesture anyway.
     const settled = document === editor.document;
-    const reloads = renderKey !== key || loadedSelection !== selectionKey;
+    const reloads =
+      !sameContent(renderKey, key) || loadedSelection !== selectionKey;
     const restarts = reloads && playing && !canPlayOn(compiled.project);
     if (restarts) pause();
     const live = playing;
@@ -1874,7 +1881,7 @@ export function createBrowserBridge(
           loadedFonts = allFonts;
           reportRefusedFonts(refused, "preview");
         }
-        engine.loadProject(compiled.project, "preview", text);
+        engine.loadProject(compiled.project);
       } catch (error) {
         loadedAssets = shownAssets;
         throw error;
@@ -1945,7 +1952,7 @@ export function createBrowserBridge(
         workerFonts = null;
         try {
           const reply = await workerPreview.replaceProject(
-            text,
+            projectJson(compiled.project),
             ++loadRevision,
             workerAssets,
             sendFonts ? (allFonts as unknown as readonly RuntimeFont[]) : null,
@@ -1964,7 +1971,7 @@ export function createBrowserBridge(
     }
     loadedProject = compiled.project;
     loadedEnd = compiled.end;
-    if (settled && audioKey !== key && supplier && mixer) {
+    if (settled && !sameContent(audioKey, key) && supplier && mixer) {
       supplier.configure(engine.audioEngine, compiled.project);
       await mixer.attach(
         engine.audioEngine,
@@ -2147,7 +2154,7 @@ export function createBrowserBridge(
       return;
     const current = loadingDocument
       ? loadingDocument === editor.draft
-      : engine && renderKeyOf(editor.draft) === renderKey;
+      : engine && sameContent(renderKeyOf(editor.draft), renderKey);
     if (!current) refreshPreview();
   }
   function canPlayOn(project: Project): boolean {
@@ -2217,7 +2224,7 @@ export function createBrowserBridge(
   /** All recovery rungs failed; nothing draws until the preview is bound again. */
   let previewUnavailable = false;
   let previewRecoveries = 0;
-  let crashedKey: string | null = null;
+  let crashedKey: RenderKey | null = null;
   const previewListeners = new Set<() => void>();
   const setPreviewIssue = (issue: string | null): void => {
     if (issue === previewIssue) return;
@@ -2939,7 +2946,7 @@ export function createBrowserBridge(
   async function rebuildAfterCrash(error: unknown): Promise<boolean> {
     if (!boundCanvas) return false;
     const key = renderKey ?? renderKeyOf(editor.draft);
-    const again = crashedKey === key;
+    const again = sameContent(crashedKey, key);
     crashedKey = key;
     const resumes = playing;
     if (!again) {
@@ -3060,7 +3067,7 @@ export function createBrowserBridge(
   async function previewReady(): Promise<boolean> {
     if (engine) return true;
     if (crashedKey !== null && boundCanvas && !disposed) {
-      if (crashedKey === renderKeyOf(editor.draft)) return false;
+      if (sameContent(crashedKey, renderKeyOf(editor.draft))) return false;
       crashedKey = null;
       return buildPreview(boundCanvas, binding);
     }
@@ -5424,6 +5431,24 @@ function checkedVideoConversion(
     );
   return value;
 }
+
+function sameContent(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) && Array.isArray(b))
+    return (
+      a.length === b.length &&
+      a.every((item, index) => sameContent(item, b[index]))
+    );
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
+  const names = Object.keys(a);
+  return (
+    names.length === Object.keys(b).length &&
+    names.every((name) => name in b && sameContent(a[name], b[name]))
+  );
+}
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Mirrors `MediaSource::is_host_supplied`, negated. */
 function drawnByEngine(source: { readonly kind: string }): boolean {

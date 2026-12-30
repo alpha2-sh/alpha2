@@ -5,13 +5,13 @@ inputs:
     description: The lane's name in reports and the ledger
     required: true
   group:
-    description: ci or observe
+    description: The workflow's name in the artifacts' names
     required: true
   steps:
-    description: The job's steps context as JSON (observe lanes)
+    description: The job's steps context as JSON (environment lanes)
     default: "{}"
   ledger:
-    description: The known-failure ledger an observe lane is judged against
+    description: The known-failure ledger an environment lane is judged against
     default: ""
 runs:
   using: composite

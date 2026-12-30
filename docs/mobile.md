@@ -108,7 +108,7 @@ An export without video draws nothing and has `decodeDiagnostics` alone.
 - **Edit**: `applyEdit(projectJson, requestJson)` applies `remove_ranges`, `split_at`, or `bake` and returns `EditedProject(projectJson, reportJson)` (see [`host-protocol.md#edit`](host-protocol.md#edit)).
 - **Editor services** (same JSON shapes as the browser module; times in ticks; refusals throw `InvalidInput`):
   - Curves and time curves: `curveSegments`, `sampleCurve`, `insertKey`, `autoTangents`, `easingPreset`, `springEasing` (and other `alpha2/curves` functions), `sampleTimeCurve`, `clipSourceTimes`.
-  - Geometry: `shapeBounds`, `hitTest`, `nearestPoint`, `pathLength`, `trimPath`, `resamplePath`, `toPath`, `motionPath`.
+  - Geometry: `shapeBounds`, `hitTest`, `hitTestAll`, `nearestPoint`, `pathLength`, `trimPath`, `resamplePath`, `toPath`, `motionPath`.
   - Media, fonts, and linting: `parseCaptions`, `fontFamily`, `checkFont`, `planLoudnessNormalization`, `lintProject`, `builtinCatalog`, `compareFingerprints`, `conformProject`, `colorPipelineFingerprint`, `resolveRateControl`, `qualityLevels`, `resolveAudioBitrate`.
 - **Text and layout**: `engine.measureText`, `engine.textLayout` (`TextUnit`: `UTF16`/`.utf16`, `CODE_POINTS`/`.codePoints`, `UTF8`/`.utf8`), and `engine.measureLayout` (matching browser `TextMeasurer` JSON).
 - **Layer evaluation**: `evaluateLayers(projectJson, ticks)` and `player.layersAt(ticks)` return `{time, canvas, layers}` in composition order (`clip`, `track`, `source`, `draws`, `opacity`, `transform`, canvas `corners`, contained `picture` corners `[x, y]` TL/TR/BL/BR, `adjustment`, `matte`). Unconnected compositions throw `Failed` (`INCOMPLETE_COMPOSITION`).

@@ -17,7 +17,7 @@ import { buildFlakeReport, flakeMarkdown } from "./lib/flake-report.mjs";
 
 const USAGE =
   "usage: ci-flake-report.mjs --branch <branch> [--runs <n>] [--repo <owner/name>] [--out <dir>]\n";
-const WORKFLOWS = ["ci.yml", "observe.yml"];
+const WORKFLOWS = ["ci.yml"];
 const MERGED = /^test-reports-(\w+)-attempt-(\d+)$/;
 const JOB_REPORT = /^test-report-(\w+)-(.+)-attempt-(\d+)$/;
 

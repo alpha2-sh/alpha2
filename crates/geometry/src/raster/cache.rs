@@ -1,18 +1,17 @@
 //! Coverage cached between frames so unchanged paths are not rasterized again.
 
 use super::TileCoverage;
-use crate::{IRect, StableHash};
+use crate::{IRect, Outline, StableHash};
 use alpha2_model::FillRule;
-use kurbo::BezPath;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// The key of `path`'s coverage under `rule` in `clip`, hashed from exact bits.
 #[must_use]
-pub fn coverage_key(path: &BezPath, rule: FillRule, clip: IRect) -> u128 {
+pub fn coverage_key(path: &Outline, rule: FillRule, clip: IRect) -> u128 {
     let mut hash = StableHash::new();
     hash.bytes(b"coverage");
-    hash.path(path);
+    hash.u128(path.key());
     hash.u32(match rule {
         FillRule::Nonzero => 0,
         FillRule::Evenodd => 1,
