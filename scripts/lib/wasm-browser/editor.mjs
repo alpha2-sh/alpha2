@@ -2654,6 +2654,7 @@ const framesBehind = {};
 let issues = 0;
 let playedMs = 0;
 let drawn = 0;
+let moved = 0;
 for (let turn = 0; turn < PAUSES; turn += 1) {
   await bridge.seek(0);
   await bridge.play();
@@ -2666,6 +2667,7 @@ for (let turn = 0; turn < PAUSES; turn += 1) {
   drawn += transfers() - before;
   await sleep(1000);
   const tick = bridge.tick;
+  if (tick >= FRAME) moved += 1;
   const left = await pictureOf(canvas);
   if (bridge.previewIssue !== null) issues += 1;
   /** @type {string | number} */
@@ -2679,8 +2681,8 @@ for (let turn = 0; turn < PAUSES; turn += 1) {
 const backend = bridge.previewBackend;
 await bridge.dispose();
 report({
-  ok: framesBehind[0] === PAUSES && reported.length === 0,
-  backend, pauses: PAUSES, framesBehind, picturesPerSecond: Math.round((1000 * drawn) / playedMs), issues, reported,
+  ok: moved === PAUSES && framesBehind[0] === PAUSES && reported.length === 0,
+  backend, pauses: PAUSES, moved, framesBehind, picturesPerSecond: Math.round((1000 * drawn) / playedMs), issues, reported,
 });
 `;
 }

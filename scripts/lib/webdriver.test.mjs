@@ -203,7 +203,8 @@ test("a page check opens Chrome unless the run names Edge, Safari or Firefox", (
   );
 });
 
-// Modes: `report`, `never` (title stays "pending"), `refuse` (no session), `exit`, `hang` (title
+// Modes: `report`, `fail` (reports ok: false), `never` (title stays "pending"), `hidden-fail` and
+// `hidden-never` (the same in a page the browser hid), `refuse` (no session), `exit`, `hang` (title
 // requests never answered), `stall` (never answers the session request).
 const fakeDriver = `
 import { appendFileSync } from "node:fs";
@@ -238,8 +239,12 @@ createServer((request, response) => {
       return reply(response, 200, null);
     }
     if (request.url.endsWith("/execute/sync")) {
+      if (parsed.script.includes("visibilityState"))
+        return reply(response, 200, mode.startsWith("hidden") ? "hidden" : "visible");
       if (parsed.args.length === 0) return reply(response, 200, true);
-      if (mode === "report" && !String(parsed.args[0]).includes("hang"))
+      if (mode.endsWith("fail"))
+        title = encodeURIComponent(JSON.stringify({ ok: false, stopped: 1 }));
+      else if (mode === "report" && !String(parsed.args[0]).includes("hang"))
         title = encodeURIComponent(JSON.stringify({ ok: true, url: parsed.args[0] }));
       else title = "pending";
       return reply(response, 200, true);
@@ -336,6 +341,28 @@ test("a page that never reports times out, and the session ends", async () => {
     "DELETE /session/s1",
   );
   assert.equal(outcome.driverRunning, false);
+});
+
+test("a failure in a page the browser hid names that; a visible page's report is untouched", async () => {
+  const run = (mode) =>
+    withFakeDriver(mode, (browser) =>
+      runWebDriverPage(browser, "http://127.0.0.1:8123/case", {
+        timeoutMs: 1_500,
+      }),
+    );
+  const failed = await run("hidden-fail");
+  assert.match(
+    failed.error,
+    /^the page was hidden while it ran .*; it reported {"ok":false,"stopped":1}$/,
+  );
+  assert.equal(failed.driverRunning, false);
+  const late = await run("hidden-never");
+  assert.match(late.error, /timed out at pending after 1.5 s: the page was/);
+  const visible = await run("fail");
+  assert.deepEqual(JSON.parse(decodeURIComponent(visible.value)), {
+    ok: false,
+    stopped: 1,
+  });
 });
 
 test("a page whose title requests go unanswered ends at its timeout", async () => {
