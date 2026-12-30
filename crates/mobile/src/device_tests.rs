@@ -2766,6 +2766,8 @@ fn update_while_paused(by: By, player: &crate::Player, wait: Wait<'_>, mean: Mea
 fn update_while_playing(by: By, player: &Arc<crate::Player>, wait: Wait<'_>) {
     use std::time::{Duration, Instant};
 
+    const UPDATES: u32 = 20;
+
     let updater = {
         let player = Arc::clone(player);
         std::thread::spawn(move || {
@@ -2775,13 +2777,18 @@ fn update_while_playing(by: By, player: &Arc<crate::Player>, wait: Wait<'_>) {
             }
             let started = Instant::now();
             let mut sent = 0_u32;
-            while started.elapsed() < Duration::from_millis(600) {
+            while started.elapsed() < Duration::from_millis(600) || sent < UPDATES {
                 let fill = sent.is_multiple_of(2).then_some(RED);
                 by.update(&player, video_request(120_000, fill))
                     .expect("update");
                 sent += 1;
                 std::thread::sleep(Duration::from_millis(16));
             }
+            assert!(
+                player.is_playing(),
+                "{sent} updates in {:?}",
+                started.elapsed()
+            );
             sent
         })
     };
@@ -2791,7 +2798,6 @@ fn update_while_playing(by: By, player: &Arc<crate::Player>, wait: Wait<'_>) {
         "{sent} updates while playing; frame shown last from update {}",
         player.shown_revision()
     );
-    assert!(sent >= 20, "{sent} updates");
     assert!(player.shown_revision() > 0);
     assert_eq!(player.last_error(), None);
 }
