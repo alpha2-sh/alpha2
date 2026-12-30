@@ -41,6 +41,7 @@ mod shapes;
 mod shutter;
 mod source;
 mod styled;
+mod tagged;
 #[cfg(test)]
 pub(crate) mod tests;
 mod text;
