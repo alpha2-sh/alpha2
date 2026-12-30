@@ -161,28 +161,46 @@ test("a project in parts looks and sounds as its text does", async (t) => {
     return sync(value);
   };
 
-  assert.equal(both(project()), 4);
+  assert.equal(both(project()), 6);
   supplySound(whole);
   supplySound(parts);
   const warm = await picture(parts);
   assert.deepEqual(warm, await picture(whole));
 
-  assert.equal(both(project()), 4, "equal content in new objects is sent");
+  assert.equal(both(project()), 6, "equal content in new objects is sent");
   assert.deepEqual(sound(parts, 0), sound(whole, 0));
   assert.ok(sound(whole, 1).some((sample) => sample !== 0));
   sound(parts, 1);
 
   const edited = project();
-  assert.equal(both(edited), 4);
+  assert.equal(both(edited), 6);
   const recolored = freeze({
     ...edited,
     sources: [drawing("#4c8"), edited.sources[1]],
   });
-  assert.equal(both(recolored), 1);
+  assert.equal(both(recolored), 3, "the drawing and its two items");
   const cold = await picture(parts);
   assert.notDeepEqual(cold, warm);
   assert.deepEqual(cold, await picture(whole));
-  assert.equal(both(edited), 1, "undo sends the part again");
+  assert.equal(both(edited), 3, "undo sends the parts again");
+  assert.deepEqual(await picture(parts), warm);
+
+  const [shape, voice] = edited.sources;
+  const [ellipse, paint] = shape.generator.items;
+  const moved = drawing("#c84", 0.25).generator.items[0];
+  const withItems = (items) =>
+    freeze({
+      ...edited,
+      sources: [{ ...shape, generator: { type: "shapes", items } }, voice],
+    });
+  assert.equal(both(withItems([moved, paint])), 2, "one item and its drawing");
+  const shifted = await picture(parts);
+  assert.notDeepEqual(shifted, warm);
+  assert.deepEqual(shifted, await picture(whole));
+  const group = { type: "group", items: [ellipse, paint] };
+  assert.equal(both(withItems([group, moved, paint])), 3);
+  assert.deepEqual(await picture(parts), await picture(whole));
+  assert.equal(both(withItems([ellipse, paint])), 1, "both items are known");
   assert.deepEqual(await picture(parts), warm);
 });
 

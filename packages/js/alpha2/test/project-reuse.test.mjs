@@ -282,6 +282,53 @@ test("a value that JSON cannot hold is copied but not remembered", () => {
   assert.ok(Object.isFrozen(copy.shared.deep));
 });
 
+test("a copy keeps the parts that are deep-frozen plain data", () => {
+  const known = deepFreeze({ points: [{ x: 0.5 }, { x: 0.25 }] });
+  const list = [known, { x: 1 }];
+  list[3] = undefined;
+  list[4] = 1n;
+  const value = {
+    known,
+    list,
+    nested: { again: known },
+    ["__proto__"]: { own: true },
+  };
+  const native = structuredClone(value);
+  const copy = frozenCopy(value);
+  assert.deepStrictEqual(copy, native);
+  assert.ok(!(2 in copy.list));
+  assert.deepEqual(Object.keys(copy), Object.keys(native));
+  assert.ok(Object.hasOwn(copy, "__proto__"));
+  assert.equal(copy.known, known);
+  assert.equal(copy.list[0], known);
+  assert.equal(copy.nested.again, known);
+  assert.notEqual(copy.list[1], value.list[1]);
+  assert.ok(!Object.isFrozen(value.list[1]));
+  assert.ok(Object.isFrozen(copy.list[1]));
+  assert.equal(frozenCopy(known), known);
+
+  const open = { x: 1 };
+  const half = Object.freeze({ open, known });
+  const copied = frozenCopy({ half }).half;
+  open.x = 2;
+  assert.deepEqual(copied, { open: { x: 1 }, known });
+  assert.equal(copied.known, known);
+
+  let deep = [];
+  for (let level = 0; level < 20_000; level++) deep = [deep];
+  assert.ok(Object.isFrozen(frozenCopy(deep)));
+});
+
+test("a copy refuses what cannot be cloned, frozen or not", () => {
+  for (const odd of [() => {}, Symbol("odd")])
+    for (const make of [(value) => value, deepFreeze]) {
+      const refused = { name: "DataCloneError" };
+      assert.throws(() => frozenCopy(make({ list: [{ odd }] })), refused);
+      assert.throws(() => frozenCopy(make([odd])), refused);
+      assert.throws(() => frozenCopy(odd), refused);
+    }
+});
+
 function random(seed) {
   let state = seed >>> 0;
   return () => {

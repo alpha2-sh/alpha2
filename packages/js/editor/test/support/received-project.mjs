@@ -1,28 +1,34 @@
+const listAt = (place, value) =>
+  place
+    .slice(1)
+    .split("/")
+    .reduce((inner, name) => inner[name], value);
+
 export class ReceivedProject {
-  #held = new Map();
+  #parts = new Map();
   project = null;
 
   take({ update, text }) {
     if (text !== undefined) {
-      this.#held = new Map();
+      this.#parts.clear();
       this.project = JSON.parse(text);
-      return this.project;
+    } else {
+      for (const part of update.parts) this.#parts.set(part.key, part);
+      this.project = this.#whole(update.project, update.leftOut);
     }
-    const sent = new Map(update.parts.map(({ key, json }) => [key, json]));
-    const held = new Map();
-    const project = JSON.parse(update.project);
-    for (const { place, index, key } of JSON.parse(update.leftOut)) {
-      const json = sent.get(key) ?? this.#held.get(key);
-      if (json === undefined) return null;
-      held.set(key, json);
-      place
-        .slice(1)
-        .split("/")
-        .reduce((value, name) => value[name], project)
-        .splice(index, 0, JSON.parse(json));
+    return this.project;
+  }
+
+  #whole(json, leftOut = "[]") {
+    const value = JSON.parse(json);
+    for (const { place, index, key } of JSON.parse(leftOut)) {
+      const part = this.#parts.get(key);
+      listAt(place, value).splice(
+        index,
+        0,
+        this.#whole(part.json, part.leftOut),
+      );
     }
-    this.#held = held;
-    this.project = project;
-    return project;
+    return value;
   }
 }
