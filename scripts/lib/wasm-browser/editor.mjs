@@ -399,10 +399,32 @@ report({ ok: JSON.stringify(heard) === JSON.stringify(expected), heard });
 export function editorImportFacts() {
   return `${prelude}
 const recorded = {};
-const decodesAac = (await globalThis.AudioDecoder?.isConfigSupported({
-  codec: "mp4a.40.2", sampleRate: 48000, numberOfChannels: 2 }))?.supported === true;
+const { ADTS, EncodedPacketSink } = await import("mediabunny");
+const corpusFile = async (/** @type {string} */ name) => new File([await (await fetch("/tests/corpus/" + name)).arrayBuffer()], name);
+const decodedShape = async (/** @type {File} */ file) => {
+  const input = new Input({ source: new BlobSource(file), formats: [ADTS] });
+  const track = /** @type {any} */ (await input.getPrimaryAudioTrack());
+  const config = /** @type {AudioDecoderConfig} */ (await track.getDecoderConfig());
+  if ((await globalThis.AudioDecoder?.isConfigSupported(config))?.supported !== true) return null;
+  /** @type {any} */
+  let shape = null;
+  const decoder = new AudioDecoder({
+    output: (data) => { shape ??= { channels: data.numberOfChannels, sample_rate: data.sampleRate }; data.close(); },
+    error: () => {},
+  });
+  decoder.configure(config);
+  for await (const packet of new EncodedPacketSink(track).packets()) decoder.decode(packet.toEncodedAudioChunk());
+  await decoder.flush();
+  decoder.close();
+  input.dispose();
+  return shape;
+};
+// The stream signals its SBR and parametric stereo implicitly, and Safari decodes only the AAC-LC core.
+const core = { channels: 1, sample_rate: 24000 };
+const shape = (await decodedShape(await corpusFile("audio-he-aac-v2.aac"))) ?? core;
+const shapeKnown = [core, { channels: 2, sample_rate: 48000 }].some((known) => JSON.stringify(known) === JSON.stringify(shape));
 const expected = {
-  "audio-he-aac-v2.aac": { ...(decodesAac ? { channels: 2, sample_rate: 48000 } : { channels: 1, sample_rate: 24000 }), ends: 256000 },
+  "audio-he-aac-v2.aac": { ...shape, ends: 256000 },
   "audio-mp3-lame.mp3": { channels: 1, sample_rate: 44100, ends: 63007 },
   "video-ima4.mov": { ends: 68000 },
   "audio-pts-ahead.mkv": { channels: 1, sample_rate: 44100 },
@@ -411,7 +433,7 @@ let refused;
 for (const name of Object.keys(expected)) {
   const editor = createEditor();
   const bridge = createBrowserBridge({ editor, audio: false, waveforms: false, runtimeAssets });
-  const file = new File([await (await fetch("/tests/corpus/" + name)).arrayBuffer()], name);
+  const file = await corpusFile(name);
   try {
     const { assetIds: [id] } = await bridge.importFiles([file], { thumbnail: false });
     const { streams, duration_ticks } = editor.document.assets[id].fingerprint;
@@ -424,7 +446,7 @@ for (const name of Object.keys(expected)) {
   await bridge.dispose();
   editor.dispose();
 }
-const ok = JSON.stringify(recorded) === JSON.stringify(expected);
+const ok = shapeKnown && JSON.stringify(recorded) === JSON.stringify(expected);
 if (ok && refused !== undefined) throw refused;
 report({ ok, recorded });
 `;
