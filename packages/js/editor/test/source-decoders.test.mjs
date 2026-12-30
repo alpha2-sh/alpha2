@@ -587,6 +587,7 @@ function countedElement(t, { rate = 30, frames = 30, calls = true } = {}) {
     seeks: 0,
     refuses: false,
     silent: false,
+    quietRepeats: false,
     stuck: /** @type {"unanswered" | "unshown" | null} */ (null),
     losesEarlySeeks: false,
     loads: 0,
@@ -649,7 +650,9 @@ function countedElement(t, { rate = 30, frames = 30, calls = true } = {}) {
         element.dispatchEvent(new Event("seeked"));
         if (lost) return;
         setTimeout(() => {
+          const before = element.shown;
           element.shown = Math.floor(at * rate);
+          if (element.quietRepeats && element.shown === before) return;
           element.callBack();
         });
       });
@@ -744,6 +747,20 @@ test("the first seek waits for the element's first frame", async (t) => {
   element.losesEarlySeeks = true;
   assert.equal((await shownAt(0.5)).shown, 15);
   assert.equal(element.seeks, 1);
+});
+
+test("a time in the first frame of a new element needs no seek", async (t) => {
+  const { element, shownAt } = countedElement(t);
+  assert.equal((await shownAt(0)).shown, 0);
+  assert.equal(element.seeks, 0);
+});
+
+test("seeks that show no new frame do not end the wait for later ones", async (t) => {
+  const { element, shownAt } = countedElement(t);
+  element.quietRepeats = true;
+  for (const seconds of [0.01, 0.02])
+    assert.equal((await shownAt(seconds)).shown, 0);
+  assert.equal((await shownAt(0.5)).shown, 15);
 });
 
 test("an element that stops showing frames is loaded anew", async (t) => {
