@@ -459,6 +459,12 @@ export const cases = {
       videoStreamColor(["full-range-decoder"]),
       `(result) => globalThis.fullRangeFrames > 0 ? { ...result, fullRangeFrames: globalThis.fullRangeFrames } : { ...result, ok: false, simulation: "no frame was converted to full range" }`,
     ),
+  "safari-sim-source-luma": () =>
+    underSimulation(
+      ["full-range-decoder"],
+      extractSourceLuma(),
+      `(result) => globalThis.fullRangeFrames > 0 ? { ...result, fullRangeFrames: globalThis.fullRangeFrames } : { ...result, ok: false, simulation: "no frame was converted to full range" }`,
+    ),
   "safari-sim-display-aspect": () =>
     underSimulation(
       ["display-aspect-ignored"],
@@ -597,6 +603,7 @@ export const fastTierExcluded = new Set([
   "safari-sim-frame-layout",
   "safari-sim-decode-order",
   "safari-sim-stream-color",
+  "safari-sim-source-luma",
   "safari-sim-display-aspect",
   "safari-sim-preview-capture",
   "safari-sim-transparent-frames",

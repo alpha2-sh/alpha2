@@ -48,7 +48,12 @@ export function installSimulations(names) {
     });
   if (on.has("frame-layout-ignored")) frameLayoutIgnored();
   if (on.has("decode-order")) decodeOrder();
-  if (on.has("full-range-decoder")) convertDecoded(fullRangeNv12);
+  if (on.has("full-range-decoder")) {
+    const formatOf = decodedFormat();
+    convertDecoded((frame, codec) =>
+      fullRangeNv12(frame, codec, formatOf(frame)),
+    );
+  }
   if (on.has("display-aspect-ignored")) convertDecoded(squarePixels);
   if (on.has("alpha-draws-over")) alphaDrawsOver();
   if (on.has("capture-before-gpu")) captureBeforeGpu();
@@ -285,8 +290,17 @@ function squarePixels(frame) {
 
 const byte = (value) => Math.max(0, Math.min(255, Math.round(value)));
 
-async function fullRangeNv12(frame, codec) {
-  const { format, timestamp, duration, visibleRect } = frame;
+/** Reads a frame's format past a getter that a case puts on `VideoFrame` later. */
+function decodedFormat() {
+  const getter = Object.getOwnPropertyDescriptor(
+    globalThis.VideoFrame?.prototype ?? {},
+    "format",
+  )?.get;
+  return (frame) => (getter === undefined ? frame.format : getter.call(frame));
+}
+
+async function fullRangeNv12(frame, codec, format) {
+  const { timestamp, duration, visibleRect } = frame;
   if (
     !/^(avc|hev|hvc)/.test(codec) ||
     !/^(I420|NV12|I420P10)$/.test(format ?? "") ||
