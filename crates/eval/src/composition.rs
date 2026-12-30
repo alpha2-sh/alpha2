@@ -16,6 +16,7 @@ use alpha2_model::{
     NodeOp, NodeTimeMap, ShapeMask, VisualProperties,
 };
 use alpha2_time::MediaTime;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -494,13 +495,36 @@ impl PlanBudget {
 pub(crate) struct Lookup<'a> {
     compositions: HashMap<&'a CompositionId, &'a Composition>,
     sources: HashMap<&'a SourceId, &'a MediaSource>,
-    generators: HashMap<&'a SourceId, SharedGenerator>,
+    planned: RefCell<HashMap<GeneratorPlace, PlannedGenerator>>,
+    previous: Option<&'a PlannedGenerators>,
     reads: CompositionReads<'a>,
     /// The project canvas in pixels.
     canvas: (u32, u32),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
+pub(crate) struct PlannedGenerators {
+    canvas: (u32, u32),
+    by_place: HashMap<GeneratorPlace, PlannedGenerator>,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum GeneratorPlace {
+    Source(SourceId),
+    Step {
+        composition: CompositionId,
+        shown_by_clip: bool,
+        node: NodeId,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct PlannedGenerator {
+    shared: SharedGenerator,
+    pictures: BTreeMap<String, ImagePicture>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct SharedGenerator {
     pub(crate) generator: Arc<Generator>,
     pub(crate) plan: Option<Arc<GeneratorPlan>>,
@@ -533,21 +557,63 @@ impl<'a> Lookup<'a> {
         Self {
             compositions,
             sources: sources.iter().map(|source| (&source.id, source)).collect(),
-            generators: sources
-                .iter()
-                .filter_map(|source| {
-                    let generator = source.generator.as_ref()?;
-                    let shared = SharedGenerator::new(generator, canvas, &BTreeMap::new());
-                    Some((&source.id, shared))
-                })
-                .collect(),
+            planned: RefCell::default(),
+            previous: None,
             reads,
             canvas,
         }
     }
 
-    pub(crate) fn generator(&self, source: &SourceId) -> Option<&SharedGenerator> {
-        self.generators.get(source)
+    pub(crate) fn reusing_equal_plans_of(
+        mut self,
+        previous: Option<&'a PlannedGenerators>,
+    ) -> Self {
+        self.previous = previous.filter(|previous| previous.canvas == self.canvas);
+        self
+    }
+
+    pub(crate) fn forget_planned(&self) {
+        self.planned.borrow_mut().clear();
+    }
+
+    pub(crate) fn into_planned(self) -> PlannedGenerators {
+        PlannedGenerators {
+            canvas: self.canvas,
+            by_place: self.planned.into_inner(),
+        }
+    }
+
+    pub(crate) fn generator(&self, source: &SourceId) -> Option<SharedGenerator> {
+        let generator = self.sources.get(source)?.generator.as_ref()?;
+        let place = GeneratorPlace::Source(source.clone());
+        if let Some(known) = self.planned.borrow().get(&place) {
+            return Some(known.shared.clone());
+        }
+        Some(self.plan_generator(place, generator, BTreeMap::new()))
+    }
+
+    fn plan_generator(
+        &self,
+        place: GeneratorPlace,
+        generator: &Generator,
+        pictures: BTreeMap<String, ImagePicture>,
+    ) -> SharedGenerator {
+        let shared = self
+            .previous
+            .and_then(|previous| previous.by_place.get(&place))
+            .filter(|kept| kept.pictures == pictures && *kept.shared.generator == *generator)
+            .map_or_else(
+                || SharedGenerator::new(generator, self.canvas, &pictures),
+                |kept| kept.shared.clone(),
+            );
+        self.planned.borrow_mut().insert(
+            place,
+            PlannedGenerator {
+                shared: shared.clone(),
+                pictures,
+            },
+        );
+        shared
     }
 
     /// What each composition reads.
@@ -623,6 +689,8 @@ fn plan<'a>(
 ) -> Result<CompositionPlan, PlanError> {
     let mut planner = Planner {
         lookup,
+        planned_composition: &composition.id,
+        shown_by_clip: clip_allowed,
         steps: Vec::new(),
         media: Vec::new(),
         media_time_maps: Vec::new(),
@@ -677,6 +745,8 @@ struct Scope<'a> {
 
 struct Planner<'a, 'b> {
     lookup: &'b Lookup<'a>,
+    planned_composition: &'a CompositionId,
+    shown_by_clip: bool,
     steps: Vec<Step>,
     media: Vec<(String, MediaTime)>,
     media_time_maps: Vec<(String, Arc<NodeTimeMap>)>,
@@ -871,7 +941,7 @@ impl<'a> Planner<'a, '_> {
                     .and_then(|source| self.lookup.generator(&source.id));
                 let time_map = time_map.as_ref().map(|map| Arc::new(map.clone()));
                 match generator {
-                    Some(shared) => generator_step(shared.clone(), (*start, time_map), Vec::new()),
+                    Some(shared) => generator_step(shared, (*start, time_map), Vec::new()),
                     None => StepOp::Media {
                         source_id: source_id.clone(),
                         start: *start,
@@ -901,8 +971,13 @@ impl<'a> Planner<'a, '_> {
                     .into_iter()
                     .map(|(name, input)| (name.clone(), at(input)))
                     .collect();
+                let place = GeneratorPlace::Step {
+                    composition: self.planned_composition.clone(),
+                    shown_by_clip: self.shown_by_clip,
+                    node: id(),
+                };
                 generator_step(
-                    SharedGenerator::new(generator, self.lookup.canvas, &pictures),
+                    self.lookup.plan_generator(place, generator, pictures),
                     (MediaTime::ZERO, None),
                     steps,
                 )

@@ -2189,7 +2189,8 @@ impl WebEffectRegistry {
     #[wasm_bindgen(js_name = loadProject)]
     pub fn load_project(&mut self, json: &str) -> Result<(), JsValue> {
         let project = ValidProject::from_json(json).map_err(|error| typed_error(&error))?;
-        let mut snapshot = EngineProject::of_valid(project).map_err(|error| typed_error(&error))?;
+        let mut snapshot = EngineProject::of_valid_after(project, self.project.as_ref())
+            .map_err(|error| typed_error(&error))?;
         if let Some(previous) = &self.project {
             snapshot.set_opaque_sources(kept_opaque_sources(previous, &snapshot));
         }

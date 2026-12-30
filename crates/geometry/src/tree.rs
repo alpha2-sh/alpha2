@@ -9,6 +9,7 @@
 //! converts them to device pixels. Group transforms act in pixel space. A stroke is expanded in
 //! its own group's space and then transformed, so a non-uniform scale makes the pen elliptical.
 
+use crate::kept::{Entry, Painted, Recipe, Slots};
 use crate::scene::{IRect, PaintKind, ScenePaint, SceneStop, VectorOp, VectorScene};
 use crate::trim::{Measured, TrimSpan};
 use crate::{
@@ -272,13 +273,6 @@ pub enum EvaluatedItem {
     },
 }
 
-/// Accumulated geometry: a path in its item's space and the transform to the group's space.
-#[derive(Clone)]
-struct Entry {
-    path: BezPath,
-    relative: Affine,
-}
-
 /// What [`item_paths`] reports of one item.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ItemPath {
@@ -301,6 +295,7 @@ struct Builder<'a> {
     named: bool,
     records: Option<Vec<ItemPath>>,
     dashes: &'a mut DashBudget,
+    slots: Option<&'a mut Slots>,
     stop: &'a dyn Fn() -> bool,
 }
 
@@ -346,6 +341,20 @@ pub fn build_scene_until(
         stop,
     )?;
     Ok(VectorScene::new(ops, size.width, size.height))
+}
+
+pub(crate) fn build_scene_keeping(
+    items: &[EvaluatedItem],
+    size: CanvasSize,
+    slots: &mut Slots,
+    dashes: &mut DashBudget,
+    stop: &dyn Fn() -> bool,
+) -> Result<VectorScene, Stopped> {
+    let mut builder = Builder::new(size, false, false, dashes, stop);
+    builder.slots = Some(slots);
+    let (_, chunks) = builder.group(items, Affine::translate(kurbo::Vec2::ZERO), "")?;
+    let ops = back_to_front(chunks).into_iter().map(|(op, _)| op);
+    Ok(VectorScene::new(ops.collect(), size.width, size.height))
 }
 
 /// The operations `items` draw in a `space`-sized box placed at `origin` on `canvas`, like an
@@ -413,16 +422,16 @@ pub fn place_ops(ops: Vec<VectorOp>, at: Affine, canvas: CanvasSize) -> Vec<Vect
                 ..
             } => {
                 let path = if still {
-                    Arc::unwrap_or_clone(path)
+                    Arc::unwrap_or_clone(path).into_path()
                 } else {
                     paint.inverse *= at.inverse();
-                    at * &*path
+                    at * &**path
                 };
                 let path = project_far(path, canvas.width, canvas.height);
                 let bounds = IRect::covering(&path, canvas_rect(canvas));
                 if !bounds.is_empty() {
                     placed.push(VectorOp::Fill {
-                        path: Arc::new(path),
+                        path: Arc::new(path.into()),
                         rule,
                         paint,
                         opacity,
@@ -499,17 +508,86 @@ impl<'a> Builder<'a> {
             named,
             records: records.then(Vec::new),
             dashes,
+            slots: None,
             stop,
         }
     }
 
-    /// `path` projected near the canvas output is clipped to, which a box placed on it may not
-    /// share an origin or size with.
-    fn project_far(&self, path: BezPath) -> BezPath {
-        match self.canvas {
-            Some(canvas) => project_far(path, canvas.width, canvas.height),
-            None => path,
+    fn painted(
+        &mut self,
+        entries: &[Entry],
+        to_device: Affine,
+        style: Option<&StrokeStyle>,
+    ) -> Painted {
+        let (size, canvas) = (self.size, self.canvas);
+        let dashes = &mut *self.dashes;
+        let recipe = self.slots.is_some().then(|| {
+            Recipe::of_paint(
+                entries,
+                to_device,
+                style.map(|style| (style, dashes.left())),
+            )
+        });
+        let mut make = || {
+            let (path, coverage) = match style {
+                None => {
+                    let mut device = BezPath::new();
+                    for entry in entries {
+                        let placed = to_device * entry.relative * entry.path(size);
+                        device.extend(placed.elements().iter().copied());
+                    }
+                    (device, 1.0)
+                }
+                Some(style) => {
+                    let mut local = BezPath::new();
+                    for entry in entries {
+                        let placed = entry.relative * entry.path(size);
+                        local.extend(placed.elements().iter().copied());
+                    }
+                    let StrokeOutline { path, coverage } =
+                        stroke_outline(&local, style, to_device, dashes);
+                    (path, coverage)
+                }
+            };
+            let path = match canvas {
+                Some(canvas) => project_far(path, canvas.width, canvas.height),
+                None => path,
+            };
+            Painted {
+                bounds: IRect::covering(&path, canvas.map_or(WHOLE_PLANE, canvas_rect)),
+                outline: Arc::new(path.into()),
+                coverage,
+                dashes_left: style
+                    .is_some_and(|style| !style.dash.is_empty())
+                    .then(|| dashes.left()),
+            }
+        };
+        let painted = match (&mut self.slots, recipe) {
+            (Some(slots), Some(recipe)) => slots.painted.kept_or_made(recipe, make),
+            _ => make(),
+        };
+        if let Some(left) = painted.dashes_left {
+            self.dashes.set_left(left);
         }
+        painted
+    }
+
+    fn cut(
+        &mut self,
+        entries: &[Entry],
+        to_device: Affine,
+        span: TrimSpan,
+        mode: TrimMode,
+    ) -> Vec<Entry> {
+        let make = || trim_entries(entries, self.size, to_device, span, mode);
+        let cut = match &mut self.slots {
+            Some(slots) => {
+                let recipe = Recipe::of_cut(entries, to_device, span, mode);
+                slots.cuts.kept_or_made(recipe, make)
+            }
+            None => make(),
+        };
+        cut.into_iter().map(Entry::of_cut).collect()
     }
 
     /// The pixel size of the space positions are normalized in.
@@ -585,10 +663,7 @@ impl<'a> Builder<'a> {
                             },
                         );
                     }
-                    entries.extend(inner.into_iter().map(|entry| Entry {
-                        path: entry.path,
-                        relative: local * entry.relative,
-                    }));
+                    entries.extend(inner.into_iter().map(|entry| entry.within(local)));
                     let ops = back_to_front(drawing);
                     #[allow(clippy::cast_possible_truncation)]
                     let opacity = transform.opacity.clamp(0.0, 1.0) as f32;
@@ -613,33 +688,21 @@ impl<'a> Builder<'a> {
                     }
                 }
                 EvaluatedItem::Geometry(geometry) => {
-                    let path = geometry.to_path(self.size);
+                    let entry = Entry::of_geometry(geometry);
                     if self.records.is_some() {
-                        let device = to_device * path.clone();
+                        let device = to_device * entry.path(self.size);
                         self.record(&at, &device, FillRule::Nonzero, false);
                     }
-                    entries.push(Entry {
-                        path,
-                        relative: Affine::IDENTITY,
-                    });
+                    entries.push(entry);
                 }
                 EvaluatedItem::Fill {
                     paint,
                     opacity,
                     rule,
                 } => {
-                    let mut device = BezPath::new();
-                    for entry in &entries {
-                        device.extend(
-                            (to_device * entry.relative * entry.path.clone())
-                                .elements()
-                                .iter()
-                                .copied(),
-                        );
-                    }
-                    let device = self.project_far(device);
-                    self.record(&at, &device, *rule, true);
-                    if let Some(op) = self.fill_op(device, *rule, paint, *opacity, to_device) {
+                    let painted = self.painted(&entries, to_device, None);
+                    self.record(&at, &painted.outline, *rule, true);
+                    if let Some(op) = self.fill_op(&painted, *rule, paint, *opacity, to_device) {
                         chunks.push(vec![(op, at)]);
                     }
                 }
@@ -662,22 +725,11 @@ impl<'a> Builder<'a> {
                         dash: dash.iter().map(|length| length.max(0.0) * unit).collect(),
                         dash_offset: dash_offset * unit,
                     };
-                    let mut local = BezPath::new();
-                    for entry in &entries {
-                        local.extend(
-                            (entry.relative * entry.path.clone())
-                                .elements()
-                                .iter()
-                                .copied(),
-                        );
-                    }
-                    let StrokeOutline { path, coverage } =
-                        stroke_outline(&local, &style, to_device, self.dashes);
-                    let outline = self.project_far(path);
-                    self.record(&at, &outline, FillRule::Nonzero, true);
-                    let opacity = opacity.clamp(0.0, 1.0) * coverage;
+                    let painted = self.painted(&entries, to_device, Some(&style));
+                    self.record(&at, &painted.outline, FillRule::Nonzero, true);
+                    let opacity = opacity.clamp(0.0, 1.0) * painted.coverage;
                     if let Some(op) =
-                        self.fill_op(outline, FillRule::Nonzero, paint, opacity, to_device)
+                        self.fill_op(&painted, FillRule::Nonzero, paint, opacity, to_device)
                     {
                         chunks.push(vec![(op, at)]);
                     }
@@ -688,7 +740,12 @@ impl<'a> Builder<'a> {
                     offset,
                     mode,
                 } => {
-                    entries = trim_entries(&entries, to_device, *start, *end, *offset, *mode);
+                    let span = TrimSpan {
+                        start: *start,
+                        end: *end,
+                        offset: *offset,
+                    };
+                    entries = self.cut(&entries, to_device, span, *mode);
                 }
             }
         }
@@ -697,7 +754,7 @@ impl<'a> Builder<'a> {
 
     fn fill_op(
         &self,
-        path: BezPath,
+        painted: &Painted,
         rule: FillRule,
         paint: &Paint,
         opacity: f64,
@@ -705,19 +762,19 @@ impl<'a> Builder<'a> {
     ) -> Option<VectorOp> {
         #[allow(clippy::cast_possible_truncation)]
         let opacity = opacity.clamp(0.0, 1.0) as f32;
-        if opacity <= 0.0 || path.elements().is_empty() || !affine::is_invertible(to_device) {
-            return None;
-        }
-        let bounds = IRect::covering(&path, self.canvas.map_or(WHOLE_PLANE, canvas_rect));
-        if bounds.is_empty() {
+        if opacity <= 0.0
+            || painted.outline.elements().is_empty()
+            || painted.bounds.is_empty()
+            || !affine::is_invertible(to_device)
+        {
             return None;
         }
         Some(VectorOp::Fill {
-            path: Arc::new(path),
+            path: Arc::clone(&painted.outline),
             rule,
             paint: scene_paint(paint, to_device.inverse(), self.space()),
             opacity,
-            bounds,
+            bounds: painted.bounds,
         })
     }
 }
@@ -725,18 +782,16 @@ impl<'a> Builder<'a> {
 /// Trims `entries` measured in device pixels, keeping each entry's transform.
 fn trim_entries(
     entries: &[Entry],
+    size: CanvasSize,
     to_device: Affine,
-    start: f64,
-    end: f64,
-    offset: f64,
+    span: TrimSpan,
     mode: TrimMode,
-) -> Vec<Entry> {
-    let span = TrimSpan { start, end, offset };
+) -> Vec<(Arc<BezPath>, Affine)> {
     // Every subpath, with the entry it came from.
     let mut owners = Vec::new();
     let mut parts = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
-        for subpath in trim::subpaths(&entry.path) {
+        for subpath in trim::subpaths(entry.path(size)) {
             owners.push(index);
             parts.push(Measured {
                 subpath,
@@ -748,19 +803,22 @@ fn trim_entries(
         TrimMode::Together => trim::trim_together(&parts, span),
         TrimMode::Individually => trim::trim_individually(&parts, span),
     };
-    let mut result: Vec<Entry> = Vec::new();
+    let mut result: Vec<(BezPath, Affine)> = Vec::new();
     for (part, subpath) in kept {
         let relative = entries[owners[part]].relative;
         match result.last_mut() {
-            Some(last) if last.relative == relative => trim::append(&mut last.path, &subpath),
+            Some((path, of)) if *of == relative => trim::append(path, &subpath),
             _ => {
                 let mut path = BezPath::new();
                 trim::append(&mut path, &subpath);
-                result.push(Entry { path, relative });
+                result.push((path, relative));
             }
         }
     }
     result
+        .into_iter()
+        .map(|(path, relative)| (Arc::new(path), relative))
+        .collect()
 }
 
 /// `paint` as a scene paint, mapped by `inverse` from device pixels into a `space`-sized paint

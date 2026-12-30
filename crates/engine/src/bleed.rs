@@ -131,7 +131,7 @@ impl TextBleed {
         let bounds = IRect::covering(&fill, canvas);
         if !bounds.is_empty() {
             ops.push(VectorOp::Fill {
-                path: Arc::new(fill),
+                path: Arc::new(fill.into()),
                 rule: FillRule::Nonzero,
                 paint: box_paint(&self.look, paint_space, space),
                 opacity: 1.0,
@@ -170,7 +170,7 @@ impl TextBleed {
         let opacity = ring.coverage as f32;
         if !bounds.is_empty() && opacity > 0.0 {
             ops.push(VectorOp::Fill {
-                path: Arc::new(ring.path),
+                path: Arc::new(ring.path.into()),
                 rule: FillRule::Nonzero,
                 paint: solid(line.color, paint_space, space),
                 opacity,

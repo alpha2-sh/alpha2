@@ -414,7 +414,7 @@ fn a_scaled_group_scales_its_stroke_width() {
         },
     };
     let bounds = |scale| match &build_scene(&[group(scale)], SQUARE).ops[0] {
-        VectorOp::Fill { path, .. } => kurbo::Shape::bounding_box(path.as_ref()),
+        VectorOp::Fill { path, .. } => kurbo::Shape::bounding_box(&***path),
         _ => panic!("a fill"),
     };
     // Unscaled: 20 px square, 2 px stroke; doubled: 40 px, 4 px.
@@ -512,7 +512,7 @@ fn a_trim_item_cuts_the_geometry_before_it() {
     let VectorOp::Fill { path, .. } = &scene.ops[0] else {
         panic!("a stroke");
     };
-    let bounds = kurbo::Shape::bounding_box(path.as_ref());
+    let bounds = kurbo::Shape::bounding_box(&***path);
     assert!(
         (bounds.x0 - 10.0).abs() < 1e-6 && (bounds.x1 - 50.0).abs() < 1e-6,
         "{bounds:?}"
@@ -632,7 +632,7 @@ fn a_scene_in_a_box_is_the_canvas_scene_moved_there_with_its_paints() {
         };
         assert_eq!(
             **moved_path,
-            Affine::translate((70.0, 20.0)) * (**path).clone()
+            (Affine::translate((70.0, 20.0)) * (***path).clone()).into()
         );
         assert_eq!(moved_paint.space, [40.0, 30.0]);
         assert_eq!(paint.space, [40.0, 30.0]);
@@ -761,7 +761,7 @@ fn a_far_shape_in_a_box_covers_the_canvas_it_covers() {
         let VectorOp::Fill { path, .. } = &ops[0] else {
             panic!("a fill");
         };
-        probes.map(|(x, y)| kurbo::Shape::winding(&**path, Point::new(x, y)) != 0)
+        probes.map(|(x, y)| kurbo::Shape::winding(&***path, Point::new(x, y)) != 0)
     };
     for origin in [Vec2::new(70.0, 20.0), Vec2::ZERO] {
         for scale in [4_000.0, 10_000.0] {

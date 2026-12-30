@@ -29,6 +29,7 @@ pub struct ActiveIndex {
     pub(crate) opaque_sources: std::collections::HashMap<SourceId, crate::OpaqueSource>,
     curve_stretches: std::collections::HashMap<ClipId, CurveStretches>,
     source_reductions: std::sync::OnceLock<crate::SourceReductions>,
+    generators: crate::composition::PlannedGenerators,
 }
 
 #[derive(Clone, Debug)]
@@ -151,7 +152,7 @@ impl ActiveIndex {
         #[cfg(test)]
         crate::tests::VALIDATIONS.set(crate::tests::VALIDATIONS.get() + 1);
         project.validate().map_err(EvalError::InvalidProject)?;
-        Self::of_checked(project)
+        Self::of_checked(project, None)
     }
 
     /// Builds the index of a validated project.
@@ -161,11 +162,28 @@ impl ActiveIndex {
     /// Returns [`EvalError::InvalidProject`] when the words of a caption track derive more cues
     /// than a track holds.
     pub fn of_valid(project: &ValidProject) -> Result<Self, EvalError> {
-        Self::of_checked(project)
+        Self::of_checked(project, None)
+    }
+
+    /// [`Self::of_valid`], sharing with `previous` what was worked out from equal content:
+    /// generator plans with the scenes they keep, and the known samples of data sets.
+    /// `previous` is an index with the project it was built from.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::of_valid`].
+    pub fn of_valid_after(
+        project: &ValidProject,
+        previous: Option<(&Project, &Self)>,
+    ) -> Result<Self, EvalError> {
+        Self::of_checked(project, previous)
     }
 
     #[allow(clippy::too_many_lines)]
-    fn of_checked(project: &Project) -> Result<Self, EvalError> {
+    fn of_checked(
+        project: &Project,
+        previous: Option<(&Project, &Self)>,
+    ) -> Result<Self, EvalError> {
         let mut entries = Vec::new();
         let mut transitions = Vec::new();
         let matte_sources = project.timeline.matte_sources();
@@ -180,8 +198,12 @@ impl ActiveIndex {
             &project.compositions,
             &project.sources,
             (project.settings.width, project.settings.height),
-        );
+        )
+        .reusing_equal_plans_of(previous.map(|(_, index)| &index.generators));
         let (plans, source_plans, plans_too_large) = compile_plans(project, &lookup);
+        if plans_too_large {
+            lookup.forget_planned();
+        }
         let sources = project
             .sources
             .iter()
@@ -238,8 +260,10 @@ impl ActiveIndex {
                         .is_some_and(|source| source.kind == alpha2_model::MediaKind::Adjustment),
                     audio: clip.audio.clone(),
                     source_is_audible,
-                    generator: generated.map(|shared| std::sync::Arc::clone(&shared.generator)),
-                    plan: generated.and_then(|shared| shared.plan.clone()),
+                    generator: generated
+                        .as_ref()
+                        .map(|shared| std::sync::Arc::clone(&shared.generator)),
+                    plan: generated.and_then(|shared| shared.plan),
                     source_composition,
                     track_order,
                     clip_order,
@@ -300,7 +324,11 @@ impl ActiveIndex {
             transitions,
             captions,
             max_active,
-            data: crate::DataIndex::new(project),
+            data: crate::DataIndex::after(
+                project,
+                previous.map(|(project, index)| (project, &index.data)),
+            ),
+            generators: lookup.into_planned(),
             source_reductions: std::sync::OnceLock::new(),
             plans_too_large,
             opaque_sources: std::collections::HashMap::new(),
@@ -733,3 +761,7 @@ fn deepest_overlap(entries: &[IndexedClip]) -> usize {
     }
     deepest
 }
+
+#[cfg(test)]
+#[path = "index_reuse_tests.rs"]
+mod reuse_tests;

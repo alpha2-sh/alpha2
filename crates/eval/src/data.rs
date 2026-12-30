@@ -11,7 +11,7 @@ use alpha2_model::{
 };
 use alpha2_time::MediaTime;
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Data sets and clips by id, with each set's displayed picture size.
 #[derive(Clone, Debug, Default)]
@@ -29,6 +29,10 @@ impl DataIndex {
     /// Indexes `project`'s data sets and clips. Empty when the project has no data.
     #[must_use]
     pub fn new(project: &Project) -> Self {
+        Self::after(project, None)
+    }
+
+    pub(crate) fn after(project: &Project, previous: Option<(&Project, &Self)>) -> Self {
         if project.data.is_empty() {
             return Self::default();
         }
@@ -84,9 +88,28 @@ impl DataIndex {
                     })
                 })
                 .collect(),
-            known_samples: vec![KnownSamples::default(); project.data.len()],
+            known_samples: project
+                .data
+                .iter()
+                .map(|set| {
+                    previous
+                        .and_then(|(project, index)| index.known_samples_of(project, set))
+                        .unwrap_or_default()
+                })
+                .collect(),
             path_measures: crate::path_measures::PathMeasures::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn known_samples_if_built(&self, set: usize) -> Option<Arc<[Vec<usize>]>> {
+        self.known_samples[set].by_channel.get().cloned()
+    }
+
+    fn known_samples_of(&self, project: &Project, set: &DataSet) -> Option<KnownSamples> {
+        let (own, index) = self.set(project, &set.id)?;
+        let known = self.known_samples.get(index)?;
+        (known.is_built() && own.values == set.values).then(|| known.clone())
     }
 
     pub(crate) fn set<'p>(
@@ -378,10 +401,14 @@ fn is_known(samples: &DataSamples, channel: usize, arity: usize, sample: usize) 
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct KnownSamples {
-    by_channel: OnceLock<Vec<Vec<usize>>>,
+    by_channel: OnceLock<Arc<[Vec<usize>]>>,
 }
 
 impl KnownSamples {
+    fn is_built(&self) -> bool {
+        self.by_channel.get().is_some()
+    }
+
     pub(crate) fn of(&self, samples: &DataSamples, channel: usize, arity: usize) -> &[usize] {
         self.by_channel
             .get_or_init(|| {
