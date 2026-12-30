@@ -381,6 +381,7 @@ interface PreviewEngine {
   ): PlaybackClockHandle;
   audible(policy: PlaybackPolicy, rate: number): boolean;
   invalidate(): void;
+  stop(): void;
   setCaptionFonts(fonts: readonly CaptionFontLike[]): RefusedFont[];
   loadProject(project: Project, mode?: string): void;
   projectRuntimeEffects(): string[];
@@ -1952,7 +1953,7 @@ export function createBrowserBridge(
         workerFonts = null;
         try {
           const reply = await workerPreview.replaceProject(
-            projectJson(compiled.project),
+            compiled.project,
             ++loadRevision,
             workerAssets,
             sendFonts ? (allFonts as unknown as readonly RuntimeFont[]) : null,
@@ -2447,6 +2448,7 @@ export function createBrowserBridge(
   async function abandonWorker(
     error: unknown,
     starting = false,
+    token = binding,
   ): Promise<void> {
     const failed = workerPreview;
     if (!failed && !starting) return;
@@ -2456,7 +2458,7 @@ export function createBrowserBridge(
     copySurface = true;
     tellIdle();
     await failed?.dispose().catch(() => {});
-    if (isGpuLoss(error) || disposed) return;
+    if (isGpuLoss(error) || disposed || token !== binding) return;
     workerGivenUp = true;
     const reason =
       error instanceof Error
@@ -2512,6 +2514,14 @@ export function createBrowserBridge(
     haltPlayback();
     stopRendering();
     unfinished = false;
+  }
+  function endBinding(): Promise<void> {
+    ++binding;
+    stopPreview();
+    engine?.stop();
+    const worker = workerPreview;
+    leaveWorker();
+    return worker?.dispose() ?? Promise.resolve();
   }
   function tellIdle(): void {
     engine?.setIdle(!playing && workerPreview === null);
@@ -2814,7 +2824,7 @@ export function createBrowserBridge(
           if (effectDefinitions.size)
             await workerPreview.registerEffects(keptEffects());
         } catch (error) {
-          await abandonWorker(error, true);
+          await abandonWorker(error, true, token);
         }
       }
       if (passTiming || traceUploads) applyTracing();
@@ -3127,8 +3137,10 @@ export function createBrowserBridge(
     readonly canvas: HTMLCanvasElement | OffscreenCanvas;
     dispose(): Promise<void>;
   }> {
-    const token = ++binding;
+    const ended = endBinding();
+    const token = binding;
     await enqueue(async () => {
+      await ended;
       recoveryPending = false;
       pendingStep = null;
       previewLadder = new GpuRecoveryLadder();
@@ -3156,8 +3168,7 @@ export function createBrowserBridge(
         if (released) return;
         released = true;
         if (token !== binding) return;
-        ++binding;
-        stopPreview();
+        const ended = endBinding();
         globalThis.document?.removeEventListener(
           "visibilitychange",
           visibility,
@@ -3165,6 +3176,7 @@ export function createBrowserBridge(
         await enqueue(async () => {
           await mixer?.close();
           await supplier?.close();
+          await ended;
           await workerPreview?.dispose();
           leaveWorker();
           await engine?.dispose();
@@ -4522,14 +4534,13 @@ export function createBrowserBridge(
     disposed = true;
     lifetime.abort();
     disposal = (async () => {
-      stopPreview();
+      const ended = endBinding();
       off();
       if (refreshFrame) {
         if (typeof cancelAnimationFrame === "function")
           cancelAnimationFrame(refreshFrame as number);
         else clearTimeout(refreshFrame);
       }
-      ++binding;
       for (const controller of pendingImports)
         controller.abort(
           new EditorError("disposed", "Bridge is disposed", "import"),
@@ -4540,14 +4551,11 @@ export function createBrowserBridge(
       await Promise.all([...pluginRuns].map((job) => job.cancel()));
       // Its conversion stops on `lifetime`; nothing may write after teardown.
       await proxyRun?.done;
-      // Before the queue drains, so a queued render waiting on the worker is rejected.
-      const worker = workerPreview;
-      workerPreview = null;
-      await worker?.dispose();
+      await ended;
       await queue;
       await mixer?.close();
       await supplier?.close();
-      await (workerPreview as WorkerPreview | null)?.dispose();
+      await workerPreview?.dispose();
       leaveWorker();
       await engine?.dispose();
       await sources?.dispose();

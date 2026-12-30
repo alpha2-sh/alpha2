@@ -1377,6 +1377,32 @@ const place = (editor, id) => {
 };
 `;
 
+const heldPicture = `
+const heldPicture = async () => {
+  const drawing = new OffscreenCanvas(64, 36);
+  const context = /** @type {OffscreenCanvasRenderingContext2D} */ (drawing.getContext("2d"));
+  context.fillStyle = "red";
+  context.fillRect(0, 0, 64, 36);
+  const url = "/__held/" + crypto.randomUUID() + ".png";
+  await fetch(url, { method: "PUT", body: await drawing.convertToBlob({ type: "image/png" }) });
+  return url;
+};
+const placePicture = (editor, id) => {
+  const span = { start: 0, end: 120000 };
+  const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V",
+    clips: [{ id: "c", source_id: id, timeline_range: span, source_range: span }] } });
+  if (placed.ok === false) throw placed.error;
+};
+`;
+
+const silentServer = `
+const readsOf = async (url) => (await (await fetch(url + "?ranges")).json()).length;
+const within = (promise, ms) => Promise.race([
+  promise.then(() => "settled", (/** @type {any} */ error) => "rejected " + (error?.code ?? error?.name ?? error)),
+  new Promise((resolve) => setTimeout(resolve, ms, "still pending after " + ms + " ms")),
+]);
+`;
+
 export function editorOpenAfterFailedRead() {
   return `${prelude}${workerPreview}${heldClip}
 const preview = async (failures) => {
@@ -1423,8 +1449,7 @@ report({
 }
 
 export function editorExportCancelWhileServerHangs() {
-  return `${prelude}${workerPreview}${heldClip}
-const wait = Number(new URL(location.href).searchParams.get("wait") ?? 12000);
+  return `${prelude}${workerPreview}${heldClip}${silentServer}const wait = Number(new URL(location.href).searchParams.get("wait") ?? 12000);
 const SOUND_START = 40 * 120000;
 const heldSound = async () => {
   const url = "/__held/" + crypto.randomUUID() + ".wav";
@@ -1449,11 +1474,6 @@ const placeUnread = (editor, id) => {
     clips: [{ id: "u", source_id: id, timeline_range: { start: 0, end: 60000 }, source_range: { start: 400 * 120000, end: 400 * 120000 + 60000 } }] } });
   if (placed.ok === false) throw placed.error;
 };
-const readsOf = async (url) => (await (await fetch(url + "?ranges")).json()).length;
-const within = (promise, ms) => Promise.race([
-  promise.then(() => "settled", (/** @type {any} */ error) => "rejected " + (error?.code ?? error?.name ?? error)),
-  new Promise((resolve) => setTimeout(resolve, ms, "still pending after " + ms + " ms")),
-]);
 const run = async ({ hangs, waveforms = false, sound = false }) => {
   const url = await (sound ? heldSound() : heldClip());
   const editor = createEditor();
@@ -1498,24 +1518,60 @@ report({
 `;
 }
 
+export function editorPreviewEndsWhileServerHangs() {
+  return `${prelude}${workerPreview}${heldClip}${heldPicture}${silentServer}
+const LIMIT_MS = 1000;
+const DRAWN_LIMIT_MS = 5000;
+const run = async ({ inWorker, end, picture = false }) => {
+  const url = await (picture ? heldPicture() : heldClip());
+  const editor = createEditor();
+  /** @type {string[]} */
+  const reported = [];
+  const bridge = createBrowserBridge({ editor, audio: false,
+    runtimeAssets: { ...runtimeAssets, ...(inWorker ? { workerFactory: recordedWorker } : {}) },
+    onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message) });
+  const bound = await bridge.bindPreview(document.createElement("canvas"));
+  const backend = bridge.previewBackend;
+  const { assetIds: [id] } = await bridge.importFiles([{ url, name: picture ? "logo.png" : "clip.mp4" }], { thumbnail: false });
+  await fetch(url + "?hang", { method: "POST" });
+  const before = await readsOf(url);
+  (picture ? placePicture : place)(editor, id);
+  const seek = bridge.seek(4000).then((drawn) => drawn, (/** @type {any} */ error) => String(error?.code ?? error));
+  const deadline = performance.now() + 5000;
+  while (performance.now() < deadline && (await readsOf(url)) === before)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  const reads = (await readsOf(url)) - before;
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await fetch(url + "?fail=0", { method: "POST" });
+  const started = performance.now();
+  const next = document.createElement("canvas");
+  const ended = await within(end === "dispose" ? bridge.dispose() : end === "unbind" ? bound.dispose() : bridge.bindPreview(next), 12000);
+  const endMs = Math.round(performance.now() - started);
+  const seen = { backend, reads, ended, endMs, seek: await seek, issue: bridge.previewIssue, reported: [...reported] };
+  if (end === "dispose") return seen;
+  const resumed = performance.now();
+  if (end === "unbind") await bridge.bindPreview(next);
+  const drawn = await bridge.seek(8000).then((shown) => shown, (/** @type {any} */ error) => String(error?.code ?? error));
+  const again = { drawn, drawnMs: Math.round(performance.now() - resumed), backend: bridge.previewBackend, reported: [...reported] };
+  await bridge.dispose();
+  return { ...seen, again };
+};
+/** @type {Record<string, any>} */
+const rows = {};
+for (const inWorker of [false, true])
+  for (const picture of [false, true])
+    for (const end of ["dispose", "unbind", "rebind"])
+      rows[(inWorker ? "worker" : "page") + (picture ? ", picture, " : ", video, ") + end] = await run({ inWorker, end, picture });
+const wrong = Object.entries(rows).filter(([name, { backend, reads, ended, endMs, seek, issue, reported, again }]) =>
+  backend !== (name.startsWith("worker") ? "worker" : "main-thread") || reads === 0 || ended !== "settled" || endMs > LIMIT_MS
+  || seek !== false || issue !== null || reported.length > 0
+  || (again !== undefined && (again.drawn !== true || again.drawnMs > DRAWN_LIMIT_MS || again.backend !== backend || again.reported.length > 0))).map(([name]) => name);
+report({ ok: wrong.length === 0, wrong, ...rows });
+`;
+}
+
 export function editorFailedReads() {
-  return `${prelude}${workerPreview}${heldClip}
-const heldPicture = async () => {
-  const drawing = new OffscreenCanvas(64, 36);
-  const context = /** @type {OffscreenCanvasRenderingContext2D} */ (drawing.getContext("2d"));
-  context.fillStyle = "red";
-  context.fillRect(0, 0, 64, 36);
-  const url = "/__held/" + crypto.randomUUID() + ".png";
-  await fetch(url, { method: "PUT", body: await drawing.convertToBlob({ type: "image/png" }) });
-  return url;
-};
-const placePicture = (editor, id) => {
-  const span = { start: 0, end: 120000 };
-  const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V",
-    clips: [{ id: "c", source_id: id, timeline_range: span, source_range: span }] } });
-  if (placed.ok === false) throw placed.error;
-};
-const outcome = (/** @type {Promise<boolean>} */ seek) => seek.then((drawn) => drawn, (/** @type {any} */ error) => String(error?.code ?? error));
+  return `${prelude}${workerPreview}${heldClip}${heldPicture}const outcome = (/** @type {Promise<boolean>} */ seek) => seek.then((drawn) => drawn, (/** @type {any} */ error) => String(error?.code ?? error));
 const run = async ({ picture = false, fail, status = 503 }) => {
   const url = await (picture ? heldPicture() : heldClip()) + "?key=secret";
   const editor = createEditor();
@@ -2749,7 +2805,7 @@ JSON.stringify = /** @type {any} */ (function (/** @type {any[]} */ ...values) {
 const post = Worker.prototype.postMessage;
 Worker.prototype.postMessage = /** @type {any} */ (function (/** @type {any} */ message, /** @type {any} */ transfer) {
   const send = () => post.call(this, message, transfer);
-  return message?.json ? spend("copy to the worker", send) : send();
+  return message?.sent ? spend("copy to the worker", send) : send();
 });
 const wasm = await import("alpha2/wasm");
 const warm = createBrowserBridge({ editor: createEditor(), runtimeAssets, audio: false });

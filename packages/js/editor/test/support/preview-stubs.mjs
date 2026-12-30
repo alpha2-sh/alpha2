@@ -1,5 +1,6 @@
 // Browser stand-ins for preview tests in Node; import this before the bridge.
 import { register } from "node:module";
+import { ReceivedProject } from "./received-project.mjs";
 
 register("./engine-hook.mjs", import.meta.url);
 
@@ -86,27 +87,29 @@ export function failingWorker(fail, code = "worker_error", error = {}) {
 }
 
 /**
- * A preview worker that succeeds at everything, recording `requests`. Seeks answer with
+ * A preview worker that succeeds at everything, recording `requests` and the `projects` it was
+ * sent. Seeks answer with
  * `seek(request)` (default a drawn frame with a bitmap); loads and scale changes with the render
  * size.
  */
 export function workingWorker({ seek } = {}) {
-  let project = null,
-    scale = 0.5;
+  const received = new ReceivedProject();
+  let scale = 0.5;
   const renderSize = () =>
-    project && [
-      Math.round(project.settings.width * scale),
-      Math.round(project.settings.height * scale),
+    received.project && [
+      Math.round(received.project.settings.width * scale),
+      Math.round(received.project.settings.height * scale),
     ];
   const worker = {
     requests: [],
+    projects: [],
     terminated: false,
     onmessage: null,
     onerror: null,
     postMessage(message) {
       worker.requests.push(message);
       if (message.type === "replace-project")
-        project = JSON.parse(message.json);
+        worker.projects.push(received.take(message.sent));
       if (message.type === "set-preview-scale") scale = message.scale;
       const value =
         message.type === "seek"

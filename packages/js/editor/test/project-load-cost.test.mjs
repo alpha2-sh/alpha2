@@ -11,10 +11,21 @@ import {
   skip,
 } from "./support/cpu-preview.mjs";
 
-const cost = { written: 0, handed: 0, wholeLoads: 0 };
+const NOTHING = { written: 0, handed: 0, wholeLoads: 0, parsed: 0 };
+const cost = { ...NOTHING };
+const updateLength = (update) =>
+  [{ json: update.project, leftOut: update.leftOut }, ...update.parts].reduce(
+    (sum, { json, leftOut = "" }) =>
+      sum + json.length + leftOut.replace(/"key":\d+/g, "").length,
+    0,
+  );
 if (!skip) {
   const { WebEffectRegistry } = await import("alpha2/wasm");
-  const { stringify } = JSON;
+  const { parse, stringify } = JSON;
+  JSON.parse = (text, ...rest) => {
+    cost.parsed += text?.length ?? 0;
+    return parse(text, ...rest);
+  };
   JSON.stringify = (...args) => {
     const text = stringify(...args);
     cost.written += text?.length ?? 0;
@@ -27,11 +38,7 @@ if (!skip) {
     return loadProject.call(this, text);
   };
   WebEffectRegistry.prototype.syncProject = function (update) {
-    for (const { json, leftOut = "" } of [
-      { json: update.project, leftOut: update.leftOut },
-      ...update.parts,
-    ])
-      cost.handed += (json + leftOut.replace(/"key":\d+/g, "")).length;
+    cost.handed += updateLength(update);
     return syncProject.call(this, update);
   };
 }
@@ -135,21 +142,32 @@ const dragClip = (_, x) => ({
   patch: { visual: { position: constant({ x, y: 0.5 }) } },
 });
 
-async function dragged(project, command = dragClip) {
+async function dragged(project, { command = dragClip, requests } = {}) {
   const { editor, bridge, reported, close } = await cpuPreview(
     document(project),
+    { requests },
   );
   const gesture = editor.beginGesture();
   const steps = [];
   for (const x of POSITIONS) {
-    Object.assign(cost, { written: 0, handed: 0, wholeLoads: 0 });
+    Object.assign(cost, NOTHING);
+    if (requests) requests.length = 0;
     const result = gesture.update(command(editor.draft, x));
     assert.ok(result.ok, result.error?.message);
     Object.defineProperty(compileEditorDocument(editor.draft), "revisionKey", {
       get: () => assert.fail("a drag reads the text of the whole project"),
     });
     assert.equal(await bridge.seek(0), true);
-    steps.push({ ...cost });
+    const step = { ...cost };
+    const loads = (requests ?? []).filter(
+      ({ type }) => type === "replace-project",
+    );
+    if (requests) assert.equal(loads.length, 1);
+    const posted = loads.map(
+      ({ project, sent }) =>
+        JSON.stringify(project).length + updateLength(sent.update),
+    );
+    steps.push({ ...step, posted: posted[0] ?? 0 });
   }
   assert.deepEqual(reported, []);
   await new Promise((resolve) => setTimeout(resolve, DIAGNOSTICS_EVERY_MS));
@@ -160,28 +178,41 @@ async function dragged(project, command = dragClip) {
   return { steps, host };
 }
 
+const PLACES = [
+  ["on the page", () => undefined],
+  ["in the preview worker", () => []],
+];
+
 for (const [place, make] of Object.entries(LARGE_PARTS))
-  test(
-    `dragging a light clip costs the same however large ${place} is`,
-    { skip },
-    async () => {
-      const small = await dragged(make(4_000));
-      const large = await dragged(make(32_000));
-      const handed = ({ steps }) => steps.map((step) => step.handed);
-      assert.deepEqual(handed(large), handed(small));
-      for (const { handed, written, wholeLoads } of large.steps) {
-        assert.ok(handed > 0, "every step loads the project");
-        assert.equal(wholeLoads, 0);
-        assert.ok(written < 4_000, `${written} characters written`);
-      }
-      const { host } = large;
-      assert.ok(host.projectLoads > 0);
-      assert.equal(host.projectFullLoads, 0);
-      assert.ok(host.projectPartsReused > 0);
-      assert.ok(host.projectBytesSent > host.projectBytesSerialized / 2);
-      assert.ok(host.lastProjectLoadMs > 0);
-    },
-  );
+  for (const [where, requests] of PLACES)
+    test(
+      `dragging a light clip ${where} costs the same however large ${place} is`,
+      { skip },
+      async () => {
+        const small = await dragged(make(4_000), { requests: requests() });
+        const large = await dragged(make(32_000), { requests: requests() });
+        for (const what of ["handed", "posted"]) {
+          const costs = ({ steps }) => steps.map((step) => step[what]);
+          assert.deepEqual(costs(large), costs(small), what);
+        }
+        const receivers = requests() ? 2 : 1;
+        for (const { handed, written, parsed, wholeLoads } of large.steps) {
+          assert.ok(handed > 0, "every step loads the project");
+          assert.equal(wholeLoads, 0);
+          assert.ok(
+            written < 4_000 * receivers,
+            `${written} characters written`,
+          );
+          assert.ok(parsed < 40_000, `${parsed} characters parsed`);
+        }
+        const { host } = large;
+        assert.ok(host.projectLoads > 0);
+        assert.equal(host.projectFullLoads, 0);
+        assert.ok(host.projectPartsReused > 0);
+        assert.ok(host.projectBytesSent > host.projectBytesSerialized / 2);
+        assert.ok(host.lastProjectLoadMs > 0);
+      },
+    );
 
 const PATHS = 15;
 const equalPaths = () => Array.from({ length: PATHS }, () => path(400));
@@ -260,14 +291,30 @@ const INNER_EDITS = {
 };
 
 for (const [what, [project, command]] of Object.entries(INNER_EDITS))
-  test(`dragging ${what} costs what that element holds`, { skip }, async () => {
-    const whole = JSON.stringify(document(project).project).length;
-    const { steps, host } = await dragged(project, command);
-    const enough = 1.1 * (whole / PATHS) + 2_000;
-    for (const { handed, written, wholeLoads } of steps) {
-      assert.equal(wholeLoads, 0);
-      assert.ok(handed < enough, `${handed} of ${whole} handed over`);
-      assert.ok(written < enough + 4_000, `${written} of ${whole} written`);
-    }
-    assert.equal(host.projectFullLoads, 0);
-  });
+  for (const [where, requests] of PLACES)
+    test(
+      `dragging ${what} ${where} costs what that element holds`,
+      { skip },
+      async () => {
+        const whole = JSON.stringify(document(project).project).length;
+        const { steps, host } = await dragged(project, {
+          command,
+          requests: requests(),
+        });
+        const enough = 1.1 * (whole / PATHS) + 2_000;
+        const receivers = requests() ? 2 : 1;
+        for (const { handed, written, posted, wholeLoads } of steps) {
+          assert.equal(wholeLoads, 0);
+          assert.ok(
+            handed < enough * receivers,
+            `${handed} of ${whole} handed over`,
+          );
+          assert.ok(posted < enough, `${posted} of ${whole} posted`);
+          assert.ok(
+            written < (enough + 4_000) * receivers,
+            `${written} of ${whole} written`,
+          );
+        }
+        assert.equal(host.projectFullLoads, 0);
+      },
+    );

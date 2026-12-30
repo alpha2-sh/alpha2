@@ -578,6 +578,14 @@ export class RangeFile {
     return file;
   }
 
+  until(signal) {
+    return this.withSignal(
+      this.#signal === undefined
+        ? signal
+        : AbortSignal.any([this.#signal, signal]),
+    );
+  }
+
   async read(start, end) {
     const from = Math.max(0, Math.min(start, this.size));
     const to = Math.max(from, Math.min(end, this.size));
@@ -704,6 +712,18 @@ export function reviveRangeFile(value) {
   return isRangeFile(value) && !(value instanceof RangeFile)
     ? new RangeFile(value)
     : value;
+}
+
+/**
+ * @template File
+ * @param {File} file
+ * @param {AbortSignal} signal
+ * @returns {File}
+ */
+export function readUntil(file, signal) {
+  return isRangeFile(file)
+    ? /** @type {any} */ (reviveRangeFile(file).until(signal))
+    : file;
 }
 
 export function withoutSignal(file) {
