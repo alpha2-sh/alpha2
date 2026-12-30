@@ -58,6 +58,7 @@ function frameStoreRenderer({ sources, receiptBytes = 64 }) {
       JSON.stringify({ effects: [], transitions: [], generators: [] }),
     setResultCacheBudget() {},
     loadProject() {},
+    syncProject() {},
     resetPlayer() {},
     holdFrame(ticks) {
       return this.frameNeeds(ticks);
