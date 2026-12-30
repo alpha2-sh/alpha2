@@ -8,6 +8,7 @@ pub mod affine;
 pub mod arclen;
 mod far;
 mod hash;
+mod kept;
 #[doc(hidden)]
 pub mod parity;
 pub mod query;
@@ -24,8 +25,9 @@ mod tests;
 
 pub use far::{MAX_DEVICE, project_far};
 pub use hash::StableHash;
+pub use kept::KeptOutlines;
 pub use kurbo;
-pub use scene::{IRect, PaintKind, ScenePaint, SceneStop, VectorOp, VectorScene};
+pub use scene::{IRect, Outline, PaintKind, ScenePaint, SceneStop, VectorOp, VectorScene};
 pub use stroke::{DashBudget, StrokeOutline, StrokeStyle, stroke_outline};
 pub use tree::{
     EvaluatedGeometry, EvaluatedItem, EvaluatedPath, EvaluatedSubpath, EvaluatedTransform,
