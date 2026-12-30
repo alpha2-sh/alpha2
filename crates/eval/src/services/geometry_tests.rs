@@ -28,6 +28,14 @@ fn bounds_and_hits_answer_in_normalized_coordinates() {
         hit_test(&items(), 0.0, (200, 100), (0.1, 0.5)).expect("miss"),
         None
     );
+    assert_eq!(
+        hit_test_all(&items(), 0.0, (200, 100), (0.5, 0.5)).expect("hits"),
+        ["items[1]"]
+    );
+    assert_eq!(
+        hit_test_all(&items(), 0.0, (200, 100), (0.1, 0.5)),
+        Ok(Vec::new())
+    );
 }
 
 #[test]
@@ -195,6 +203,10 @@ fn queries_refuse_a_point_that_is_not_finite() {
             format!("a point is two finite numbers, not ({x}, {y})")
         );
         let error = hit_test(&items(), 0.0, (200, 100), (x, y)).expect_err("refused");
+        assert_eq!(
+            hit_test_all(&items(), 0.0, (200, 100), (x, y)),
+            Err(error.clone())
+        );
         assert_eq!(
             error,
             format!("a point is two finite numbers, not ({x}, {y})")

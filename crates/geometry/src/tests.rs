@@ -1,4 +1,6 @@
-use crate::query::{hit_test, nearest_point, path_lengths, resample_path, shape_bounds, trim_path};
+use crate::query::{
+    hit_test, hit_test_all, nearest_point, path_lengths, resample_path, shape_bounds, trim_path,
+};
 use crate::trim::{Measured, TrimSpan, subpaths, trim_together};
 use crate::{
     CanvasSize, DashBudget, EvaluatedGeometry, EvaluatedItem, EvaluatedPath, EvaluatedSubpath,
@@ -454,6 +456,63 @@ fn queries_answer_in_normalized_coordinates_and_pixels() {
         .map(|vertex| (vertex.point.x * 1e6).round() / 1e6)
         .collect();
     assert_eq!(xs, [0.1, 0.3, 0.5, 0.7, 0.9]);
+}
+
+#[test]
+fn all_hits_are_the_paints_under_the_point_from_front_to_back() {
+    let filled = |cx: f64| vec![rectangle(cx, 0.5, 0.4, 0.4), stroke(0.04), fill()];
+    let group = |items: Vec<EvaluatedItem>, opacity: f64| EvaluatedItem::Group {
+        items: Arc::from(items),
+        transform: EvaluatedTransform {
+            opacity,
+            ..EvaluatedTransform::default()
+        },
+    };
+    let items = [
+        group(filled(0.6), 0.5),
+        group(filled(0.4), 1.0),
+        rectangle(0.5, 0.5, 1.0, 1.0),
+        fill(),
+    ];
+    let at = |x: f64| hit_test_all(&items, SQUARE, Point::new(x, 0.5));
+    assert_eq!(
+        at(0.5),
+        ["items[0].items[2]", "items[1].items[2]", "items[3]"]
+    );
+    let on_the_front_stroke = at(0.41);
+    assert_eq!(
+        on_the_front_stroke,
+        [
+            "items[0].items[1]",
+            "items[0].items[2]",
+            "items[1].items[2]",
+            "items[3]"
+        ]
+    );
+    assert_eq!(at(0.3), ["items[1].items[2]", "items[3]"]);
+    assert_eq!(at(0.05), ["items[3]"]);
+    assert_eq!(at(1.5), Vec::<String>::new());
+}
+
+#[test]
+fn the_first_of_all_hits_is_the_hit_and_no_paint_is_listed_twice() {
+    let mut hidden = 0;
+    for (name, items) in crate::parity::tree_scenes() {
+        let size = CanvasSize::new(320, 180);
+        for (x, y) in (0..=24).flat_map(|x| (0..=24).map(move |y| (x, y))) {
+            let point = Point::new(f64::from(x) / 24.0, f64::from(y) / 24.0);
+            let all = hit_test_all(&items, size, point);
+            assert_eq!(
+                all.first(),
+                hit_test(&items, size, point).as_ref(),
+                "{name} at {point:?}"
+            );
+            let distinct = all.iter().collect::<std::collections::HashSet<_>>();
+            assert_eq!(distinct.len(), all.len(), "{name} at {point:?}: {all:?}");
+            hidden += all.len().saturating_sub(1);
+        }
+    }
+    assert!(hidden > 0);
 }
 
 #[test]
