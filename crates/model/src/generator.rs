@@ -2,7 +2,7 @@
 
 use crate::{
     ClipEffect, GeneratorIssue, LayoutNode, MAX_TEXT_CONTENT_BYTES, MAX_TEXT_GENERATOR_FONT_SIZE,
-    ShapeItem, TextStyle, Vec2,
+    ShapeItem, TextStyle, Vec2, tagged,
 };
 use serde::{Deserialize, Serialize};
 
@@ -116,7 +116,13 @@ impl Serialize for Rgba {
 /// changes only through its style's animators; shapes, layouts and effects may change.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(rename = "Generator"))]
+#[serde(
+    remote = "Self",
+    tag = "type",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum Generator {
     /// Paint over the whole picture.
     Fill {
@@ -155,6 +161,41 @@ pub enum Generator {
         /// and take no data.
         effect: ClipEffect,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShapesFields {
+    #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_SHAPE_ITEMS }>")]
+    items: Vec<ShapeItem>,
+}
+
+impl<'de> tagged::Tagged<'de> for Generator {
+    const TAG: &'static str = "type";
+
+    fn read_fields<A: serde::de::MapAccess<'de>>(
+        variant: &str,
+        fields: &mut A,
+    ) -> Option<Result<Self, A::Error>> {
+        (variant == "shapes")
+            .then(|| tagged::fields(fields).map(|ShapesFields { items }| Self::Shapes { items }))
+    }
+
+    fn read_buffered<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::deserialize(deserializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Generator {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        tagged::read(deserializer)
+    }
+}
+
+impl Serialize for Generator {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
 }
 
 /// A color or gradient.

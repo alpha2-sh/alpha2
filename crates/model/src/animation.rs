@@ -327,9 +327,15 @@ impl schemars::JsonSchema for HoldExtrapolation {
 
 impl<'de, T: Deserialize<'de> + AnimatedValue> Deserialize<'de> for Animated<T> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(match AnimatedWire::<T>::deserialize(deserializer)? {
-            AnimatedWire::Constant { value } => Self::Constant { value },
-            AnimatedWire::Keyframes {
+        AnimatedWire::<T>::deserialize(deserializer)?.checked()
+    }
+}
+
+impl<T: AnimatedValue> AnimatedWire<T> {
+    fn checked<E: serde::de::Error>(self) -> Result<Animated<T>, E> {
+        Ok(match self {
+            Self::Constant { value } => Animated::Constant { value },
+            Self::Keyframes {
                 keyframes,
                 before,
                 after,
@@ -354,15 +360,15 @@ impl<'de, T: Deserialize<'de> + AnimatedValue> Deserialize<'de> for Animated<T> 
                         refused.word()
                     )));
                 }
-                Self::Keyframes {
+                Animated::Keyframes {
                     keyframes,
                     before,
                     after,
                 }
             }
-            AnimatedWire::Split { channels } => match T::SPLIT {
+            Self::Split { channels } => match T::SPLIT {
                 Some((least, most)) if (least..=most).contains(&channels.len()) => {
-                    Self::Split { channels }
+                    Animated::Split { channels }
                 }
                 Some((least, most)) => {
                     return Err(serde::de::Error::custom(format_args!(
@@ -374,13 +380,55 @@ impl<'de, T: Deserialize<'de> + AnimatedValue> Deserialize<'de> for Animated<T> 
                     return Err(serde::de::Error::custom("this value takes no `split` mode"));
                 }
             },
-            AnimatedWire::Data(binding) if T::ACCEPTS_DATA => Self::Data(Box::new(binding)),
-            AnimatedWire::Data(_) => {
+            Self::Data(binding) if T::ACCEPTS_DATA => Animated::Data(Box::new(binding)),
+            Self::Data(_) => {
                 return Err(serde::de::Error::custom(
                     "this value takes no `data` mode; use `constant` or `keyframes`",
                 ));
             }
         })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConstantPath {
+    value: crate::Path,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyframedPath {
+    #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_KEYFRAMES }>")]
+    keyframes: Vec<Keyframe<crate::Path>>,
+    #[serde(default)]
+    before: Extrapolation,
+    #[serde(default)]
+    after: Extrapolation,
+}
+
+impl Animated<crate::Path> {
+    pub(crate) fn read_fields<'de, A: serde::de::MapAccess<'de>>(
+        mode: &str,
+        fields: &mut A,
+    ) -> Option<Result<Self, A::Error>> {
+        let wire = match mode {
+            "constant" => crate::tagged::fields(fields)
+                .map(|ConstantPath { value }| AnimatedWire::Constant { value }),
+            "keyframes" => crate::tagged::fields(fields).map(
+                |KeyframedPath {
+                     keyframes,
+                     before,
+                     after,
+                 }| AnimatedWire::Keyframes {
+                    keyframes,
+                    before,
+                    after,
+                },
+            ),
+            _ => return None,
+        };
+        Some(wire.and_then(AnimatedWire::checked))
     }
 }
 
