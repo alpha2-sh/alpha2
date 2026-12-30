@@ -130,5 +130,6 @@ export class Engine {
       free() {},
     };
   }
+  stop() {}
   async dispose() {}
 }

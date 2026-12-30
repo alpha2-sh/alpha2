@@ -87,6 +87,8 @@ function serveEditorWorker(scope) {
       // The render in flight is for what this replaces, so stop it.
       engine?.invalidate();
     }
+    if (request.type === "dispose" && request.sessionId === sessionId)
+      engine?.stop();
     const arrived = epoch;
     tail = tail.then(async () => {
       const { requestId, type } = request;
@@ -308,6 +310,7 @@ function serveEditorWorker(scope) {
   };
   return {
     async dispose() {
+      engine?.stop();
       await tail;
       await audio?.close();
       await engine?.dispose();

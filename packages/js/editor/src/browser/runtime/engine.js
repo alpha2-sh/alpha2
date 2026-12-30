@@ -1,5 +1,6 @@
 import { PlaybackClock, WebEffectRegistry } from "alpha2/wasm";
 import { loadEngineWasm } from "./wasm.js";
+import { raceAbort } from "alpha2/abort";
 import { FrameSupply } from "alpha2/frame-supply";
 import { lossReportFromJson } from "alpha2/gpu-recovery";
 import { createRenderer } from "alpha2/renderer-choice";
@@ -20,6 +21,13 @@ const PREPARE_AHEAD_SECONDS = 1;
 const PREPARE_CHECK_SECONDS = 0.25;
 const LONGEST_PLAYBACK_STEP_SECONDS = 0.25;
 
+const NOT_RENDERED = Object.freeze({ rendered: false, unchanged: false });
+
+const closeFrames = ({ frame, following }) => {
+  frame?.close();
+  following?.frame.close();
+};
+
 const effectKey = (definition) => `${definition.id}@${definition.version}`;
 
 /**
@@ -35,6 +43,7 @@ export class Engine {
   #revision = 0;
   #generation = 0;
   #superseded = null;
+  #stopped = new AbortController();
   #pending = null;
   #loop = null;
   #lastFrameAt = 0;
@@ -592,7 +601,11 @@ export class Engine {
           request.waiters.forEach(({ resolve }) => resolve(rendered));
         } catch (error) {
           this.#noteCrash(error);
-          request.waiters.forEach(({ reject }) => reject(error));
+          request.waiters.forEach(({ resolve, reject }) =>
+            this.#stopped.signal.aborted
+              ? resolve(NOT_RENDERED)
+              : reject(error),
+          );
         }
       }
     } finally {
@@ -602,12 +615,25 @@ export class Engine {
     }
   }
 
+  #pixelsFor = (layer, seconds, options) => {
+    const stopped = this.#stopped.signal;
+    const signal = options.signal
+      ? AbortSignal.any([options.signal, stopped])
+      : stopped;
+    return raceAbort(
+      this.sources.pixelsFor(layer, seconds, { ...options, signal }),
+      stopped,
+      closeFrames,
+    );
+  };
+
   async #renderOnce({ seconds, generation, context, onProvisional, capture }) {
     const revision = this.#revision;
     const isCurrent = () =>
+      !this.#stopped.signal.aborted &&
       revision === this.#revision &&
       (generation === null || generation === this.#generation);
-    if (!isCurrent()) return { rendered: false, unchanged: false };
+    if (!isCurrent()) return NOT_RENDERED;
     await this.sources.release(context.liveSourceIds);
     const started = performance.now();
     const superseded = onProvisional ? new AbortController() : null;
@@ -627,7 +653,7 @@ export class Engine {
         liveSourceIds: context.liveSourceIds,
         opaqueOf: this.#opaqueOf,
         getLayer: context.getLayer,
-        pixelsFor: this.sources.pixelsFor,
+        pixelsFor: this.#pixelsFor,
         retainVideoConsumers: this.sources.retainConsumers,
         isCurrent,
         ...(superseded
@@ -639,7 +665,7 @@ export class Engine {
       });
     if (!playback) {
       if (nearestDrawn) this.#registry.resetPlayer();
-      return { rendered: false, unchanged: false };
+      return NOT_RENDERED;
     }
     const unchanged = playback.unchanged === true;
     if (unchanged) this.#unchanged += 1;
@@ -734,8 +760,13 @@ export class Engine {
     this.#lastFrameAt = 0;
   }
 
-  async dispose() {
+  stop() {
+    this.#stopped.abort();
     this.invalidate();
+  }
+
+  async dispose() {
+    this.stop();
     this.#revision += 1;
     await this.#loop;
     this.free();
