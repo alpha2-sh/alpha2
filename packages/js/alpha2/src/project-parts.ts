@@ -53,7 +53,7 @@ export interface ProjectCut {
 }
 
 /** Shortest JSON, in characters, an element is sent as a part from. */
-export const SMALLEST_PART = 4_096;
+export const SMALLEST_PART = 512;
 
 interface Written {
   readonly json: string;
