@@ -23,6 +23,9 @@ export const SIMULATIONS = Object.freeze([
   "alpha-draws-over",
   // A capture of a WebGPU canvas does not wait for the GPU: it holds what the last one held.
   "capture-before-gpu",
+  // A media element shows its first frame still after a seek made before it had shown that one, and
+  // one that has shown frames goes on showing the last once the page is hidden (at the 45th seek).
+  "element-seeks-lost",
 ]);
 
 const AAC_FRAME = 1024;
@@ -57,6 +60,7 @@ export function installSimulations(names) {
   if (on.has("display-aspect-ignored")) convertDecoded(squarePixels);
   if (on.has("alpha-draws-over")) alphaDrawsOver();
   if (on.has("capture-before-gpu")) captureBeforeGpu();
+  if (on.has("element-seeks-lost")) elementSeeksLost();
 }
 
 // Keeps `instanceof` and static methods working.
@@ -453,4 +457,53 @@ function captureBeforeGpu() {
     whole.close();
     return create(captured.get(source), ...rest);
   };
+}
+
+function elementSeeksLost() {
+  const HIDDEN_AT_SEEK = 45;
+  const { load } = HTMLMediaElement.prototype;
+  const position = /** @type {Required<PropertyDescriptor>} */ (
+    Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime")
+  );
+  const { requestVideoFrameCallback } = HTMLVideoElement.prototype;
+  /** @type {WeakSet<HTMLMediaElement>} */
+  const shown = new WeakSet();
+  /** @type {WeakSet<HTMLMediaElement>} */
+  let showing = new WeakSet();
+  /** @type {WeakSet<HTMLMediaElement>} */
+  let stuck = new WeakSet();
+  let seeks = 0;
+  const count = (/** @type {string} */ name) => {
+    globalThis[name] = (globalThis[name] ?? 0) + 1;
+  };
+  HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+    return requestVideoFrameCallback.call(this, (now, metadata) => {
+      shown.add(this);
+      callback(now, metadata);
+    });
+  };
+  HTMLMediaElement.prototype.load = function () {
+    if (this instanceof HTMLVideoElement)
+      this.requestVideoFrameCallback(() => {});
+    load.call(this);
+  };
+  Object.defineProperty(HTMLMediaElement.prototype, "currentTime", {
+    configurable: true,
+    get: position.get,
+    set(seconds) {
+      seeks += 1;
+      if (seeks === HIDDEN_AT_SEEK) {
+        stuck = showing;
+        showing = new WeakSet();
+      }
+      if (stuck.has(this)) {
+        count("seeksAfterHiding");
+        setTimeout(() => this.dispatchEvent(new Event("seeked")));
+        return;
+      }
+      showing.add(this);
+      if (!shown.has(this)) count("seeksBeforeFirstFrame");
+      position.set.call(this, shown.has(this) ? seconds : 0);
+    },
+  });
 }

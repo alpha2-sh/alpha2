@@ -476,6 +476,14 @@ export const cases = {
       extractSourceLuma(),
       FULL_RANGE_CHECK,
     ),
+  "safari-sim-element-seeks": () =>
+    underSimulation(
+      ["element-seeks-lost"],
+      editorElementSeekFrames(),
+      `(result) => globalThis.seeksAfterHiding > 0
+        ? { ...result, ok: result.ok && !globalThis.seeksBeforeFirstFrame, seeksBeforeFirstFrame: globalThis.seeksBeforeFirstFrame ?? 0 }
+        : { ...result, ok: false, simulation: "no seek was made in the hidden page" }`,
+    ),
   "safari-sim-display-aspect": () =>
     underSimulation(
       ["display-aspect-ignored"],
@@ -615,6 +623,7 @@ export const fastTierExcluded = new Set([
   "safari-sim-decode-order",
   "safari-sim-stream-color",
   "safari-sim-source-luma",
+  "safari-sim-element-seeks",
   "safari-sim-display-aspect",
   "safari-sim-preview-capture",
   "safari-sim-transparent-frames",

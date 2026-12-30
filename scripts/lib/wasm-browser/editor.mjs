@@ -3164,7 +3164,7 @@ for (const [name, num, den] of /** @type {[string, number, number][]} */ ([["h26
     const shown = [];
     const started = performance.now();
     for (let index = 0; index < 30; index += 1) {
-      const frame = (index * 7) % 30;
+      const frame = ((index + 1) * 7) % 30;
       await opened.seek(frame);
       shown.push([frame, numberShown(opened.canvas)]);
     }

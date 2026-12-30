@@ -31,6 +31,7 @@ import { EditorError } from "../../core/document.js";
 import {
   containRect,
   elementFrameError,
+  ElementStalledError,
   loadedOrFailed,
   seekVideoFrame,
   unloadVideo,
@@ -1771,10 +1772,19 @@ export class SourcePixels {
       }
     }
     const { video } = fallback;
-    const shownSeconds = await seekVideoFrame(video, seconds, {
-      source: asset.id,
-      signal,
-    });
+    let shownSeconds: number;
+    try {
+      shownSeconds = await seekVideoFrame(video, seconds, {
+        source: asset.id,
+        signal,
+      });
+    } catch (error) {
+      if (!(error instanceof ElementStalledError)) throw error;
+      if (this.#seekVideos.get(cursor) === fallback)
+        this.#seekVideos.delete(cursor);
+      unloadVideo(video);
+      return this.#seekFallback(asset, seconds, consumerId, sourceId, signal);
+    }
     return { frame: new VideoFrame(video), rotation: 0, shownSeconds };
   }
 

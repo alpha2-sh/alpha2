@@ -586,12 +586,39 @@ function countedElement(t, { rate = 30, frames = 30, calls = true } = {}) {
     shown: 0,
     seeks: 0,
     refuses: false,
+    silent: false,
+    stuck: /** @type {"unanswered" | "unshown" | null} */ (null),
+    losesEarlySeeks: false,
+    loads: 0,
+    presented: false,
     callbacks: new Map(),
-    cloneNode: () => element,
-    removeAttribute() {},
+    hasSource: true,
+    cloneNode: () => Object.assign(element, { hasSource: true }),
+    removeAttribute() {
+      element.hasSource = false;
+    },
     load() {
+      if (!element.hasSource) return;
       element.readyState = 4;
-      setTimeout(() => element.dispatchEvent(new Event("loadeddata")));
+      element.seeking = false;
+      element.loads += 1;
+      element.stuck = null;
+      element.presented = false;
+      element.shown = 0;
+      setTimeout(() => {
+        element.dispatchEvent(new Event("loadeddata"));
+        setTimeout(() => {
+          element.presented = true;
+          element.callBack();
+        }, 10);
+      });
+    },
+    callBack() {
+      if (element.silent) return;
+      const waiting = [...element.callbacks.values()];
+      element.callbacks.clear();
+      for (const callback of waiting)
+        callback(0, { mediaTime: element.shown / rate });
     },
     cancelVideoFrameCallback: (handle) => element.callbacks.delete(handle),
   });
@@ -608,6 +635,10 @@ function countedElement(t, { rate = 30, frames = 30, calls = true } = {}) {
       at = seconds;
       element.seeks += 1;
       element.seeking = true;
+      if (element.stuck === "unanswered") return;
+      const lost =
+        element.stuck === "unshown" ||
+        (element.losesEarlySeeks && !element.presented);
       setTimeout(() => {
         element.seeking = false;
         if (element.refuses) {
@@ -616,12 +647,10 @@ function countedElement(t, { rate = 30, frames = 30, calls = true } = {}) {
           return;
         }
         element.dispatchEvent(new Event("seeked"));
+        if (lost) return;
         setTimeout(() => {
           element.shown = Math.floor(at * rate);
-          const waiting = [...element.callbacks.values()];
-          element.callbacks.clear();
-          for (const callback of waiting)
-            callback(0, { mediaTime: element.shown / rate });
+          element.callBack();
         });
       });
     },
@@ -687,9 +716,8 @@ test("an element without a picture fails with the source's name", async (t) => {
   });
 });
 
-test("callbacks that never come are waited for twice, and again once one came", async (t) => {
+test("callbacks that never come are waited for twice", async (t) => {
   const { element, shownAt } = countedElement(t);
-  const { requestVideoFrameCallback } = element;
   const { setInterval } = globalThis;
   let clocks = 0;
   t.mock.method(globalThis, "setInterval", (...timer) => {
@@ -701,19 +729,35 @@ test("callbacks that never come are waited for twice, and again once one came", 
     await shownAt(seconds);
     return clocks;
   };
+  element.silent = true;
   await shownAt(0);
-  const silent = () => 0;
-  element.requestVideoFrameCallback = silent;
   const waiting = await clocksFor(0.1);
-  assert.equal(await clocksFor(0.2), waiting);
-  assert.equal(await clocksFor(0.3), waiting - 1);
-  element.requestVideoFrameCallback = requestVideoFrameCallback;
+  assert.equal(await clocksFor(0.2), waiting - 1);
+  element.silent = false;
   await shownAt(0.4);
   await new Promise((resolve) => setTimeout(resolve, 50));
-  element.requestVideoFrameCallback = silent;
   assert.equal(await clocksFor(0.6), waiting);
-  element.requestVideoFrameCallback = requestVideoFrameCallback;
-  await shownAt(0.7);
+});
+
+test("the first seek waits for the element's first frame", async (t) => {
+  const { element, shownAt } = countedElement(t);
+  element.losesEarlySeeks = true;
+  assert.equal((await shownAt(0.5)).shown, 15);
+  assert.equal(element.seeks, 1);
+});
+
+test("an element that stops showing frames is loaded anew", async (t) => {
+  const now = performance.now.bind(performance);
+  t.mock.method(performance, "now", () => now() * 4);
+  const { element, shownAt } = countedElement(t);
+  assert.equal((await shownAt(0.1)).shown, 3);
+  assert.equal(element.loads, 1);
+  element.stuck = "unshown";
+  assert.equal((await shownAt(0.5)).shown, 15);
+  assert.equal(element.loads, 2);
+  element.stuck = "unanswered";
+  assert.equal((await shownAt(0.7)).shown, 21);
+  assert.equal(element.loads, 3);
 });
 
 test("an element seek loads a media element its import never fetched", async (t) => {
