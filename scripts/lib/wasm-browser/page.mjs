@@ -33,7 +33,9 @@ export const DECODE_REFUSAL_SKIP = `async function decodeRefusalSkip(error) {
   return {
     skipped: "this browser does not decode the case's source (WebCodecs refuses " + facts.codec + "): "
       + String(error.message ?? error),
-    capability: facts.kind === "audio" ? "webcodecs-audio" : "webcodecs-video",
+    capability: /^(hvc|hev)1/.test(facts.codec) ? "hevc-decode"
+      : /^(ac-3|ec-3)/.test(facts.codec) ? "ac3-decode"
+      : facts.kind === "audio" ? "webcodecs-audio" : "webcodecs-video",
   };
 }`;
 

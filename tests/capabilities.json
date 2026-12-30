@@ -239,6 +239,26 @@
     "description": "A WebCodecs decoder that hands out the stream's own planes.",
     "probe": "a limited-range H.264 stream decodes to planes that are not labelled full range"
   },
+  "webcodecs-ten-bit-encode": {
+    "description": "WebCodecs video encode at 10 bits.",
+    "probe": "a one-frame encode of a 10-bit VideoFrame in VP9, AV1 or HEVC puts out a chunk"
+  },
+  "webcodecs-large-encode": {
+    "description": "WebCodecs video encode wider than 8K.",
+    "probe": "VP9 at 11520x1080 is a supported VideoEncoder configuration"
+  },
+  "hevc-decode": {
+    "description": "WebCodecs HEVC decode.",
+    "probe": "VideoDecoder.isConfigSupported accepts the stream's HEVC codec string"
+  },
+  "video-frame-color": {
+    "description": "VideoFrames that keep the color space they are made with.",
+    "probe": "a VideoFrame made as PQ states a PQ transfer"
+  },
+  "opfs-writable": {
+    "description": "Writable OPFS file streams on a page.",
+    "probe": "FileSystemFileHandle.createWritable exists"
+  },
   "ahb-import": {
     "description": "Android hardware decoder buffers imported into the renderer's Vulkan device.",
     "probe": "open_for_ahb_import opens the product GPU's device and a hardware decoder renders the fixture into a GPU-sampled image reader"
