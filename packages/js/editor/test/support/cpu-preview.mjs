@@ -4,7 +4,14 @@ import { join } from "node:path";
 import { createEditor } from "../../dist/index.js";
 import { wasmDirectory, wasmSkip } from "./wasm.mjs";
 
-const WASM_URL = "https://example.test/alpha2_wasm_bg.wasm";
+export const WASM_URL = "https://example.test/alpha2_wasm_bg.wasm";
+
+class Bitmap {
+  constructor(pixels) {
+    this.pixels = pixels;
+  }
+  close() {}
+}
 
 export class Canvas {
   pixels = null;
@@ -26,10 +33,14 @@ export class Canvas {
       };
     return null;
   }
+  transferToImageBitmap() {
+    return new Bitmap(this.pixels);
+  }
 }
 
 globalThis.OffscreenCanvas = Canvas;
 globalThis.VideoFrame ??= class VideoFrame {};
+globalThis.Worker ??= class Worker {};
 globalThis.requestAnimationFrame = (step) =>
   setTimeout(() => step(performance.now()), 1);
 globalThis.cancelAnimationFrame = clearTimeout;
@@ -38,7 +49,7 @@ globalThis.ImageData ??= class ImageData {
     Object.assign(this, { data, width, height });
   }
 };
-globalThis.createImageBitmap = async ({ pixels }) => ({ pixels, close() {} });
+globalThis.createImageBitmap = async ({ pixels }) => new Bitmap(pixels);
 globalThis.fetch = async (url) => {
   assert.equal(String(url), WASM_URL);
   return new Response(
@@ -47,7 +58,36 @@ globalThis.fetch = async (url) => {
   );
 };
 
-export async function cpuPreview(document) {
+const posted = (message, receive) => {
+  const { bitmap } = message.value ?? {};
+  const data = structuredClone(
+    bitmap
+      ? { ...message, value: { ...message.value, bitmap: null } }
+      : message,
+  );
+  if (bitmap) data.value.bitmap = bitmap;
+  setTimeout(() => receive()?.({ data }), 0);
+};
+
+export async function inProcessWorker(requests = []) {
+  const { installEditorWorker } = await import("../../dist/browser/worker.js");
+  return () => {
+    const scope = {
+      postMessage: (message) => posted(message, () => worker.onmessage),
+    };
+    const worker = {
+      postMessage(message) {
+        requests.push(message);
+        posted(message, () => scope.onmessage);
+      },
+      terminate: () => void installed.dispose(),
+    };
+    const installed = installEditorWorker(scope);
+    return worker;
+  };
+}
+
+export async function cpuPreview(document, { requests } = {}) {
   const { createBrowserBridge } = await import("../../dist/browser/index.js");
   const reported = [];
   const editor = createEditor({ document });
@@ -56,11 +96,15 @@ export async function cpuPreview(document) {
     editor,
     audio: false,
     renderer: "cpu",
-    runtimeAssets: { wasmUrl: WASM_URL },
+    runtimeAssets: {
+      wasmUrl: WASM_URL,
+      ...(requests ? { workerFactory: await inProcessWorker(requests) } : {}),
+    },
     onError: (error) => reported.push(error),
   });
   await bridge.bindPreview(canvas);
   assert.equal(await bridge.seek(0), true);
+  assert.equal(bridge.previewBackend, requests ? "worker" : "main-thread");
   return {
     editor,
     bridge,

@@ -6,8 +6,7 @@ import { createRenderer } from "alpha2/renderer-choice";
 import { secondsToTicks } from "alpha2/project";
 import { wasmTrapCode } from "alpha2/worker-error";
 import { registerCaptionFonts } from "./caption-fonts.js";
-import { ProjectLoads } from "./project-loads.js";
-import { drawnEffectResources } from "../../core/compositions.js";
+import { ProjectLoads, drawnResourceIds } from "./project-loads.js";
 import { EditorError } from "../../core/document.js";
 
 /** Frames' worth of rendered results the preview keeps; see `setResultCacheBudget`. */
@@ -290,60 +289,61 @@ export class Engine {
   }
 
   /**
-   * Loads `project`, or its JSON `text` when given, and syncs its LUT resources with the library,
-   * registering only those the project draws (`drawnEffectResources`). Bumps the revision so
-   * in-flight renders for the old project are dropped.
+   * Loads `project` and syncs its LUT resources with the library, registering only those the
+   * project draws (`drawnEffectResources`). Bumps the revision so in-flight renders for the old
+   * project are dropped. In a worker `project` is its `projectFacts`, and `sent` is what the page
+   * sent of it.
    *
    * Throws `missing_asset` for a drawn resource the library lacks and `invalid_effect_resource` for
    * one the engine cannot parse. Resources registered before the failure stay known, so the next
    * load neither leaks nor repeats them.
    */
-  loadProject(project, operation = "preview", text = undefined) {
+  loadProject(project, operation = "preview", sent = null) {
     if (!this.#registry) throw new Error("the renderer is not initialized");
     try {
-      this.#load(project, operation, text);
+      this.#load(project, operation, sent);
     } catch (error) {
       this.#noteCrash(error);
       throw error;
     }
   }
 
-  #load(project, operation, text) {
-    const drawn = project.effect_resources?.length
-      ? drawnEffectResources(project)
-      : new Set();
+  #load(project, operation, sent) {
+    const drawn = new Set(
+      sent ? project.drawnResources : drawnResourceIds(project),
+    );
     // Parsing a LUT is costly and edits rarely change one, so unchanged resources stay.
-    for (const resource of project.effect_resources ?? []) {
-      if (!drawn.has(resource.id)) continue;
-      const asset = this.library.get(resource.id);
+    for (const id of drawn) {
+      const asset = this.library.get(id);
       if (!asset || asset.kind !== "lut3d")
         throw new EditorError(
           "missing_asset",
-          `Relink ${resource.id} before ${operation}`,
+          `Relink ${id} before ${operation}`,
           operation,
-          resource.id,
+          id,
         );
-      if (this.#effectResources.get(resource.id) === asset.text) continue;
+      if (this.#effectResources.get(id) === asset.text) continue;
       try {
-        this.#registry.registerLut3d(resource.id, asset.text);
+        this.#registry.registerLut3d(id, asset.text);
       } catch (error) {
         throw new EditorError(
           "invalid_effect_resource",
-          `${asset.name ?? resource.id} is not a 3D LUT the engine reads: ${error instanceof Error ? error.message : String(error)}`,
+          `${asset.name ?? id} is not a 3D LUT the engine reads: ${error instanceof Error ? error.message : String(error)}`,
           operation,
-          resource.id,
+          id,
           true,
           { cause: error },
         );
       }
-      this.#effectResources.set(resource.id, asset.text);
+      this.#effectResources.set(id, asset.text);
     }
     for (const id of [...this.#effectResources.keys()]) {
       if (drawn.has(id)) continue;
       this.#registry.unregisterEffectResource(id);
       this.#effectResources.delete(id);
     }
-    this.#projectLoads.load(project, text);
+    if (sent) this.#projectLoads.receive(sent);
+    else this.#projectLoads.load(project);
     this.#project = project;
     this.#revision += 1;
     this.#registry.resetPlayer();

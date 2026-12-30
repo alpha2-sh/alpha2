@@ -2749,7 +2749,7 @@ JSON.stringify = /** @type {any} */ (function (/** @type {any[]} */ ...values) {
 const post = Worker.prototype.postMessage;
 Worker.prototype.postMessage = /** @type {any} */ (function (/** @type {any} */ message, /** @type {any} */ transfer) {
   const send = () => post.call(this, message, transfer);
-  return message?.json ? spend("copy to the worker", send) : send();
+  return message?.sent ? spend("copy to the worker", send) : send();
 });
 const wasm = await import("alpha2/wasm");
 const warm = createBrowserBridge({ editor: createEditor(), runtimeAssets, audio: false });

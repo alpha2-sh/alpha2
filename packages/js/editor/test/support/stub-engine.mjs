@@ -1,6 +1,10 @@
 // The renderer a preview test's bridge makes, recording what it loads and draws. Tests steer it
 // through `globalThis.stubEngine` (see preview-stubs.mjs).
+import { ReceivedProject } from "./received-project.mjs";
+
 export class Engine {
+  received = new ReceivedProject();
+
   constructor(canvas, sources, library, runtimeAssets = {}, options = {}) {
     this.canvas = canvas;
     this.options = options;
@@ -50,10 +54,9 @@ export class Engine {
       },
     };
   }
-  loadProject(project, _operation, text) {
-    this.project = project;
-    this.loads.push(project);
-    this.loadedText = text;
+  loadProject(project, _operation, sent) {
+    this.project = sent ? this.received.take(sent) : project;
+    this.loads.push(this.project);
   }
   /** The runtime effects the test's `drawnEffects` hook says the loaded project draws. */
   projectRuntimeEffects() {

@@ -1952,7 +1952,7 @@ export function createBrowserBridge(
         workerFonts = null;
         try {
           const reply = await workerPreview.replaceProject(
-            projectJson(compiled.project),
+            compiled.project,
             ++loadRevision,
             workerAssets,
             sendFonts ? (allFonts as unknown as readonly RuntimeFont[]) : null,
