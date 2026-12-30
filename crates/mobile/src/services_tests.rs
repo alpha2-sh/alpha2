@@ -491,24 +491,24 @@ fn layers_follow_the_last_update_at_once() {
         project_json,
         ..crate::PlayerRequest::default()
     };
-    let player = player_of(first.clone());
-    assert_eq!(player.layers_at(time).expect("layers"), layers_of(&first));
-    player.update(request(second.clone())).expect("loads");
-    assert_eq!(player.layers_at(time).expect("layers"), layers_of(&second));
-    assert!(
-        player
-            .update(request("{\"schema_version\": 1}".into()))
-            .is_err()
-    );
-    assert_eq!(player.layers_at(time).expect("layers"), layers_of(&second));
-    player.update(request(first.clone())).expect("loads");
-    player.update(request(second.clone())).expect("loads");
-    assert_eq!(player.layers_at(time).expect("layers"), layers_of(&second));
-    player.end();
-    player
-        .update(request(first))
-        .expect("an ended player takes no update");
-    assert_eq!(player.layers_at(time).expect("layers"), layers_of(&second));
+    for by in crate::project_update::cut::By::EACH {
+        let player = player_of(first.clone());
+        assert_eq!(player.layers_at(time).expect("layers"), layers_of(&first));
+        by.update(&player, request(second.clone())).expect("loads");
+        assert_eq!(player.layers_at(time).expect("layers"), layers_of(&second));
+        assert!(
+            by.update(&player, request("{\"schema_version\": 1}".into()))
+                .is_err()
+        );
+        assert_eq!(player.layers_at(time).expect("layers"), layers_of(&second));
+        by.update(&player, request(first.clone())).expect("loads");
+        by.update(&player, request(second.clone())).expect("loads");
+        assert_eq!(player.layers_at(time).expect("layers"), layers_of(&second));
+        player.end();
+        by.update(&player, request(first.clone()))
+            .expect("an ended player takes no update");
+        assert_eq!(player.layers_at(time).expect("layers"), layers_of(&second));
+    }
 }
 
 #[test]
