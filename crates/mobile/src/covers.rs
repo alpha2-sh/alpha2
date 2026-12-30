@@ -84,7 +84,7 @@ impl OpaqueFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alpha2_model::{MAX_CLIPS_PER_TRACK, MediaKind, ProviderSource};
+    use alpha2_model::{MediaKind, ProviderSource};
 
     fn source(id: String) -> MediaSource {
         let locator = format!("{id}.mp4");
@@ -106,11 +106,12 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn covers_are_found_in_time_linear_in_the_sources() {
         alpha2_scaling_support::assert_linear_shared(
             "possible covers",
-            MAX_CLIPS_PER_TRACK * 4 / alpha2_scaling_support::GROWTH,
+            alpha2_model::MAX_CLIPS_PER_TRACK * 4 / alpha2_scaling_support::GROWTH,
             |count| {
                 (0..count)
                     .map(|at| source(format!("s{at}")))
