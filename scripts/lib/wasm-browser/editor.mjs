@@ -1595,7 +1595,7 @@ for (const inWorker of [false, true])
     for (const end of ["dispose", "unbind", "rebind"])
       rows[(inWorker ? "worker" : "page") + (picture ? ", picture, " : ", video, ") + end] = await run({ inWorker, end, picture });
 const wrong = Object.entries(rows).filter(([name, { backend, reads, ended, endMs, seek, issue, reported, again }]) =>
-  backend !== (name.startsWith("worker") ? "worker" : "main-thread") || reads === 0 || ended !== "settled" || endMs > LIMIT_MS
+  backend !== (name.startsWith("worker") ? "worker" : "main-thread") || reads === 0 || ended !== "settled" || endMs > (name.endsWith("rebind") ? DRAWN_LIMIT_MS : LIMIT_MS)
   || seek !== false || issue !== null || reported.length > 0
   || (again !== undefined && (again.drawn !== true || again.drawnMs > DRAWN_LIMIT_MS || again.backend !== backend || again.reported.length > 0))).map(([name]) => name);
 report({ ok: wrong.length === 0, wrong, ...rows });
