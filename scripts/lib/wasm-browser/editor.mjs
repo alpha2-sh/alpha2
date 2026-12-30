@@ -399,10 +399,32 @@ report({ ok: JSON.stringify(heard) === JSON.stringify(expected), heard });
 export function editorImportFacts() {
   return `${prelude}
 const recorded = {};
-const decodesAac = (await globalThis.AudioDecoder?.isConfigSupported({
-  codec: "mp4a.40.2", sampleRate: 48000, numberOfChannels: 2 }))?.supported === true;
+const { ADTS, EncodedPacketSink } = await import("mediabunny");
+const corpusFile = async (/** @type {string} */ name) => new File([await (await fetch("/tests/corpus/" + name)).arrayBuffer()], name);
+const decodedShape = async (/** @type {File} */ file) => {
+  const input = new Input({ source: new BlobSource(file), formats: [ADTS] });
+  const track = /** @type {any} */ (await input.getPrimaryAudioTrack());
+  const config = /** @type {AudioDecoderConfig} */ (await track.getDecoderConfig());
+  if ((await globalThis.AudioDecoder?.isConfigSupported(config))?.supported !== true) return null;
+  /** @type {any} */
+  let shape = null;
+  const decoder = new AudioDecoder({
+    output: (data) => { shape ??= { channels: data.numberOfChannels, sample_rate: data.sampleRate }; data.close(); },
+    error: () => {},
+  });
+  decoder.configure(config);
+  for await (const packet of new EncodedPacketSink(track).packets()) decoder.decode(packet.toEncodedAudioChunk());
+  await decoder.flush();
+  decoder.close();
+  input.dispose();
+  return shape;
+};
+// The stream signals its SBR and parametric stereo implicitly, and Safari decodes only the AAC-LC core.
+const core = { channels: 1, sample_rate: 24000 };
+const shape = (await decodedShape(await corpusFile("audio-he-aac-v2.aac"))) ?? core;
+const shapeKnown = [core, { channels: 2, sample_rate: 48000 }].some((known) => JSON.stringify(known) === JSON.stringify(shape));
 const expected = {
-  "audio-he-aac-v2.aac": { ...(decodesAac ? { channels: 2, sample_rate: 48000 } : { channels: 1, sample_rate: 24000 }), ends: 256000 },
+  "audio-he-aac-v2.aac": { ...shape, ends: 256000 },
   "audio-mp3-lame.mp3": { channels: 1, sample_rate: 44100, ends: 63007 },
   "video-ima4.mov": { ends: 68000 },
   "audio-pts-ahead.mkv": { channels: 1, sample_rate: 44100 },
@@ -411,7 +433,7 @@ let refused;
 for (const name of Object.keys(expected)) {
   const editor = createEditor();
   const bridge = createBrowserBridge({ editor, audio: false, waveforms: false, runtimeAssets });
-  const file = new File([await (await fetch("/tests/corpus/" + name)).arrayBuffer()], name);
+  const file = await corpusFile(name);
   try {
     const { assetIds: [id] } = await bridge.importFiles([file], { thumbnail: false });
     const { streams, duration_ticks } = editor.document.assets[id].fingerprint;
@@ -424,7 +446,7 @@ for (const name of Object.keys(expected)) {
   await bridge.dispose();
   editor.dispose();
 }
-const ok = JSON.stringify(recorded) === JSON.stringify(expected);
+const ok = shapeKnown && JSON.stringify(recorded) === JSON.stringify(expected);
 if (ok && refused !== undefined) throw refused;
 report({ ok, recorded });
 `;
@@ -491,15 +513,22 @@ export function editorImportUndecodable() {
   return `${prelude}
 const editor = createEditor();
 const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
-const bytes = await (await fetch("/tests/corpus/prores-422-unsited.mov")).blob();
-const caught = await bridge
-  .importFiles([new File([bytes], "clip.mov", { type: "video/quicktime" })])
-  .then(() => null, (error) => error);
-if (caught === null) skip("webcodecs-video", "this browser decodes ProRes");
+/** @type {Record<string, any>} */
+const seen = {};
+for (const [name, type] of [["prores-422-unsited.mov", "video/quicktime"], ["ffv1-alpha.mkv", "video/x-matroska"]]) {
+  const before = Object.keys(editor.document.assets).length;
+  const bytes = await (await fetch("/tests/corpus/" + name)).blob();
+  const caught = await bridge.importFiles([new File([bytes], name, { type })]).then(() => null, (error) => error);
+  seen[name] = { added: Object.keys(editor.document.assets).length - before,
+    code: caught?.code ?? null, cause: caught?.cause?.code ?? null, facts: caught?.cause?.facts ?? null };
+}
+const rows = Object.values(seen);
+const refused = rows.filter(({ code }) => code !== null);
 report({
-  ok: caught?.code === "unsupported_media" && caught.cause?.code === "DECODE_UNAVAILABLE"
-    && caught.cause.facts?.kind === "video" && Object.keys(editor.document.assets).length === 0,
-  code: caught?.code ?? null, cause: caught?.cause?.code ?? null, facts: caught?.cause?.facts ?? null,
+  ok: refused.length > 0 && refused.every(({ added, code, cause, facts }) =>
+    added === 0 && code === "unsupported_media" && cause === "DECODE_UNAVAILABLE" && facts?.kind === "video")
+    && rows.every(({ added, code }) => added === (code === null ? 1 : 0)),
+  seen,
 });
 await bridge.dispose();
 `;
@@ -814,10 +843,13 @@ export function editorExportUndecodableAudio() {
 const fetched = async (name) => new File([await (await fetch("/tests/corpus/" + name)).blob()], name);
 const editor = createEditor();
 const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
-await bridge.importFiles([await fetched("audio-ac3-5.1.mp4"), await fetched("audio-only-aac-priming.m4a")]);
-const [surround, voice] = Object.values(editor.document.assets).map((asset) => asset.id);
-if (bridge.getAsset(surround).audioDecodable !== false)
-  skip("ac3-audio-decode", "this browser decodes AC-3 audio, so nothing is undecodable");
+const { assetIds: [voice] } = await bridge.importFiles([await fetched("audio-only-aac-priming.m4a")]);
+let surround;
+let surroundName;
+for (surroundName of ["audio-ac3-5.1.mp4", "audio-dts-5.1.mkv"]) {
+  ({ assetIds: [surround] } = await bridge.importFiles([await fetched(surroundName)]));
+  if (bridge.getAsset(surround).audioDecodable === false) break;
+}
 if (bridge.getAsset(voice).audioDecodable !== true)
   skip("webcodecs-audio", "this browser decodes no AAC audio");
 const span = { start: 0, end: 60000 };
@@ -838,7 +870,7 @@ let refused = null;
 try {
   bridge.startExport({ output: { kind: "memory" } });
 } catch (error) {
-  refused = { code: error.code, names: error.message.includes("audio-ac3-5.1.mp4"), cause: error.cause?.code };
+  refused = { code: error.code, names: error.message.includes(surroundName), cause: error.cause?.code };
 }
 const job = bridge.startExport({ output: { kind: "memory" }, undecodableAudio: "silence" });
 const artifact = await job.result;
@@ -2105,11 +2137,16 @@ const after = { shown: await shown(), missing: missing() };
 const native = (await bridge.nativeAssets()).filter(({ kind }) => kind === "resources")
   .map(({ id, name, locator }) => [ids.indexOf(id), name, locator].join(" "));
 const artifact = await bridge.startExport({ container: "webm", videoCodec: "vp9", videoQuality: "high", output: { kind: "memory" } }).result;
-const { CanvasSink } = await import("mediabunny");
-const track = await new Input({ source: new BlobSource(/** @type {Blob} */ (/** @type {any} */ (artifact).blob)), formats: ALL_FORMATS }).getPrimaryVideoTrack();
+const { MediabunnyVideoDecoder } = await import("alpha2/mediabunny");
+// VideoToolbox decodes no VP9 picture under 64 rows, so only a reader that falls back to software opens this file.
+const decoder = await MediabunnyVideoDecoder.open("export", /** @type {any} */ (artifact).blob);
 const exported = [];
-for (const index of ids.keys())
-  exported.push(colorsOf(/** @type {any} */ (await new CanvasSink(/** @type {any} */ (track)).getCanvas(index / 4 + 0.05)).canvas).join(" "));
+for (const index of ids.keys()) {
+  const { frame } = await decoder.refill({ sourceId: "export", mediaTimeTicks: BigInt(index * SECOND / 4 + 4000), reason: "seek", generation: 0 });
+  exported.push(colorsOf(/** @type {any} */ (frame)).join(" "));
+  frame.close();
+}
+decoder.close();
 const backend = bridge.previewBackend;
 await bridge.dispose();
 editor.dispose();
@@ -2209,12 +2246,16 @@ try {
 await bridge.dispose();
 editor.dispose();
 const small = ${webgl2Opens} ? "gpu" : "cpu";
-report({
-  ok: choices.large.renderer === "cpu" && choices.largeOnPage.renderer === "cpu" && choices.largeOnCpu.renderer === "cpu"
+const { canEncodeVideo } = await import("mediabunny");
+const encodes = await canEncodeVideo("vp9", { width: WIDTH, height: HEIGHT, bitrate: 1_000_000 });
+const drawsRight = choices.large.renderer === "cpu" && choices.largeOnPage.renderer === "cpu" && choices.largeOnCpu.renderer === "cpu"
     && choices.largeOnGpu.code === (${webgl2Opens} ? "INVALID_INPUT" : "GPU_INIT_FAILED")
     && choices.small.renderer === small && choices.smallOnPage.renderer === small
-    && preview.drawn === true && preview.renderer === "cpu" && String(preview.pixel) === "255,0,0,255"
-    && exported.frames === 2 && exported.renderer === "cpu",
+    && preview.drawn === true && preview.renderer === "cpu" && String(preview.pixel) === "255,0,0,255";
+if (drawsRight && !encodes && exported.code === "INVALID_INPUT")
+  skip("webcodecs-large-encode", "this browser encodes no VP9 at " + WIDTH + "x" + HEIGHT, { choices, preview, exported });
+report({
+  ok: drawsRight && exported.frames === 2 && exported.renderer === "cpu",
   choices, preview, exported, reported,
 });
 `;
@@ -2669,6 +2710,7 @@ const framesBehind = {};
 let issues = 0;
 let playedMs = 0;
 let drawn = 0;
+let moved = 0;
 for (let turn = 0; turn < PAUSES; turn += 1) {
   await bridge.seek(0);
   await bridge.play();
@@ -2681,6 +2723,7 @@ for (let turn = 0; turn < PAUSES; turn += 1) {
   drawn += transfers() - before;
   await sleep(1000);
   const tick = bridge.tick;
+  if (tick >= FRAME) moved += 1;
   const left = await pictureOf(canvas);
   if (bridge.previewIssue !== null) issues += 1;
   /** @type {string | number} */
@@ -2694,8 +2737,8 @@ for (let turn = 0; turn < PAUSES; turn += 1) {
 const backend = bridge.previewBackend;
 await bridge.dispose();
 report({
-  ok: framesBehind[0] === PAUSES && reported.length === 0,
-  backend, pauses: PAUSES, framesBehind, picturesPerSecond: Math.round((1000 * drawn) / playedMs), issues, reported,
+  ok: moved === PAUSES && framesBehind[0] === PAUSES && reported.length === 0,
+  backend, pauses: PAUSES, moved, framesBehind, picturesPerSecond: Math.round((1000 * drawn) / playedMs), issues, reported,
 });
 `;
 }
@@ -3121,7 +3164,7 @@ for (const [name, num, den] of /** @type {[string, number, number][]} */ ([["h26
     const shown = [];
     const started = performance.now();
     for (let index = 0; index < 30; index += 1) {
-      const frame = (index * 7) % 30;
+      const frame = ((index + 1) * 7) % 30;
       await opened.seek(frame);
       shown.push([frame, numberShown(opened.canvas)]);
     }

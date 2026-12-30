@@ -23,12 +23,14 @@ export async function crashGpuOnSignal(cdp, sessionId) {
   }
 }
 
+const SKIP_WITHOUT_GPU_CRASH = `if (!("userAgentData" in navigator)) skip("browser-gpu-process", "nothing here can crash this browser's GPU process");
+`;
+
 // After the first crash the host recovers on the GPU; after the second the player moves it to the
 // CPU renderer on a fresh canvas with no further GPU attempt.
 export function gpuResetLadder() {
   return `
-if (!("userAgentData" in navigator)) skip("browser-gpu-process", "nothing here can crash this browser's GPU process");
-const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
+${SKIP_WITHOUT_GPU_CRASH}const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
 const { Alpha2Player } = await import("/packages/js/alpha2/dist/player.js");
 const { pageGpuLosses } = await import("/packages/js/alpha2/dist/gpu-recovery.js");
 const { detectBrowserCapabilities } = await import("/packages/js/alpha2/dist/robustness.js");
@@ -186,7 +188,7 @@ report({
 
 export function transparentFramesAfterGpuLoss() {
   return `
-if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+${SKIP_WITHOUT_GPU_CRASH}if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
 const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -265,7 +267,7 @@ report({ ok: lost && opaque[0].luma === 235 && [later, newCanvas].every((lumas) 
 
 export function gpuResetTwoHosts() {
   return `
-const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
+${SKIP_WITHOUT_GPU_CRASH}const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
 const { Alpha2Player } = await import("/packages/js/alpha2/dist/player.js");
 const { pageGpuLosses } = await import("/packages/js/alpha2/dist/gpu-recovery.js");
 const { detectBrowserCapabilities } = await import("/packages/js/alpha2/dist/robustness.js");

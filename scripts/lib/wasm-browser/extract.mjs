@@ -291,28 +291,51 @@ const bands = ({ width, height, data }) => expected.map((_, index) => {
     for (let x = left; x < left + band - 8; x += 1) { sum += data[y * width + x]; count += 1; }
   return sum / count;
 });
-const read = async () => {
+const { MediabunnyVideoDecoder } = await import("alpha2/mediabunny");
+const drawnByBrowser = async (name) => {
+  const decoder = await MediabunnyVideoDecoder.open("s", await mediaFile(name), { hardwareAcceleration: "prefer-software" });
+  const { frame, streamColor } = await decoder.refill({ sourceId: "s", mediaTimeTicks: 0n, reason: "seek", generation: 0 });
+  decoder.close();
+  const { displayWidth: width, displayHeight: height, colorSpace } = frame;
+  const context = new OffscreenCanvas(width, height).getContext("2d");
+  context.drawImage(frame, 0, 0, width, height);
+  frame.close();
+  const { data } = context.getImageData(0, 0, width, height);
+  return { bands: bands({ width, height, data: Array.from({ length: width * height }, (_, index) =>
+      lumaOf([data[index * 4], data[index * 4 + 1], data[index * 4 + 2]])) }),
+    keepsMatrix: colorSpace.matrix === streamColor?.matrix };
+};
+const farthest = (got, wanted) => Math.max(...got.map((value, band) => Math.abs(value - wanted[band])));
+const read = async (expectedOf) => {
   const rows = {};
   for (const [name, size] of /** @type {[string, number][]} */ ([["h264-bars-bt601.mp4", 256], ["h264-bars-sar.mp4", 512]])) {
     const seen = await deliver(name, size);
     const got = bands(seen);
+    const wanted = expectedOf(name);
     rows[name] = { shown: seen.width + "x" + seen.height, format: seen.format,
-      off: Math.max(...got.map((value, band) => Math.abs(value - expected[band]))) };
+      off: farthest(got, wanted) };
   }
   const { width, height, data } = await deliver("h264-bt709-transverse.mp4", 64);
   return { rows, turned: { width, height, data } };
 };
-const own = await read();
+const own = await read(() => expected);
+const drawn = {};
+for (const name of Object.keys(own.rows)) {
+  const { bands: seen, keepsMatrix } = await drawnByBrowser(name);
+  drawn[name] = { bands: seen, keepsMatrix, off: farthest(seen, expected) };
+}
 Object.defineProperty(VideoFrame.prototype, "format", { get: () => null });
-const converted = await read();
+const converted = await read((name) => drawn[name].bands);
 const turnedOff = own.turned.data.reduce((sum, value, index) => sum + Math.abs(value - converted.turned.data[index]), 0)
   / own.turned.data.length;
 const right = ({ rows }) => rows["h264-bars-bt601.mp4"].shown === "256x144" && rows["h264-bars-sar.mp4"].shown === "512x144"
   && Object.values(rows).every(({ off }) => off <= 3);
 report({
-  ok: right(own) && right(converted) && Object.values(converted.rows).every(({ format }) => format === "opaque")
+  ok: right(own) && right(converted) && Object.values(drawn).every(({ off, keepsMatrix }) => off <= 3 || !keepsMatrix)
+    && Object.values(converted.rows).every(({ format }) => format === "opaque")
     && own.turned.width === converted.turned.width && own.turned.height === converted.turned.height && turnedOff <= 3,
-  own: own.rows, converted: converted.rows, turned: [own.turned.width, own.turned.height, turnedOff],
+  own: own.rows, drawn: Object.entries(drawn).map(([name, { off, keepsMatrix }]) => ({ name, off, keepsMatrix })),
+  converted: converted.rows, turned: [own.turned.width, own.turned.height, turnedOff],
 });
 `;
 }

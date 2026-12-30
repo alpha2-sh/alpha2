@@ -156,6 +156,29 @@ export function macConsoleLocked(
 }
 
 const DEFAULT_RECYCLE_EVERY = 30;
+const HIDDEN_POLL_MS = 1_000;
+
+const WATCH_HIDDEN = `
+const browserSays = () => Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState").get.call(document);
+const seen = (globalThis.alpha2Visibility ??= (() => {
+  const watch = { hidden: false };
+  document.addEventListener("visibilitychange", () => { watch.hidden ||= browserSays() === "hidden"; });
+  return watch;
+})());
+seen.hidden ||= browserSays() === "hidden";
+return seen.hidden ? "hidden" : "visible";`;
+
+const HIDDEN_PAGE =
+  "the page was hidden while it ran (another window covered the browser's, or the display was off), and a hidden page gets no animation frames";
+
+/** @param {string} title */
+function reportFailed(title) {
+  try {
+    return JSON.parse(decodeURIComponent(title)).ok === false;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * @typedef {{
@@ -344,7 +367,22 @@ export async function openWebDriverSession(
         Math.min(REQUEST_TIMEOUT_MS, remaining()),
       );
       let title = "pending";
+      let hidden = false;
+      let watchedAt = -Infinity;
+      const watchHidden = async () => {
+        watchedAt = Date.now();
+        const answer = await current.driver
+          .command(
+            "POST",
+            `/session/${current.session}/execute/sync`,
+            { script: WATCH_HIDDEN, args: [] },
+            Math.min(REQUEST_TIMEOUT_MS, remaining()),
+          )
+          .catch(() => null);
+        hidden ||= answer === "hidden";
+      };
       while (Date.now() < deadline) {
+        if (Date.now() - watchedAt >= HIDDEN_POLL_MS) await watchHidden();
         try {
           title =
             (await current.driver.command(
@@ -359,13 +397,20 @@ export async function openWebDriverSession(
           throw error;
         }
         if (title.startsWith("%7B") || title.startsWith("%7b")) {
+          if (reportFailed(title)) {
+            await watchHidden();
+            if (hidden)
+              throw new Error(
+                `${HIDDEN_PAGE}; it reported ${decodeURIComponent(title)}`,
+              );
+          }
           pagesRun += 1;
           return title;
         }
         await new Promise((resolveTimer) => setTimeout(resolveTimer, 100));
       }
       throw new Error(
-        `browser page timed out at ${title} after ${timeoutMs / 1000} s`,
+        `browser page timed out at ${title} after ${timeoutMs / 1000} s${hidden ? `: ${HIDDEN_PAGE}` : ""}`,
       );
     } catch (error) {
       tainted = true;

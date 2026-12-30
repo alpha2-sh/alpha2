@@ -216,6 +216,13 @@ const underSimulation = (names, body, check) =>
   `const inSafari = /Version\\/[\\d.]+ .*Safari/.test(navigator.userAgent);
 if (!inSafari) await simulate(${JSON.stringify(names)}${check ? `, ${check}` : ""});\n${body}`;
 
+// Firefox decodes H.264 to BGRX, which has no planes to convert.
+const FULL_RANGE_CHECK = `(result) => globalThis.fullRangeFrames > 0
+  ? { ...result, fullRangeFrames: globalThis.fullRangeFrames }
+  : globalThis.framesWithoutPlanes > 0
+    ? { skipped: "the decoder gives H.264 without planes, so nothing can be converted to full range", capability: "stream-planes" }
+    : { ...result, ok: false, simulation: "no frame was converted to full range" }`;
+
 export const cases = {
   "extract-digest": extractDigest,
   "extract-source-luma": extractSourceLuma,
@@ -461,7 +468,21 @@ export const cases = {
     underSimulation(
       ["full-range-decoder"],
       videoStreamColor(["full-range-decoder"]),
-      `(result) => globalThis.fullRangeFrames > 0 ? { ...result, fullRangeFrames: globalThis.fullRangeFrames } : { ...result, ok: false, simulation: "no frame was converted to full range" }`,
+      FULL_RANGE_CHECK,
+    ),
+  "safari-sim-source-luma": () =>
+    underSimulation(
+      ["full-range-decoder"],
+      extractSourceLuma(),
+      FULL_RANGE_CHECK,
+    ),
+  "safari-sim-element-seeks": () =>
+    underSimulation(
+      ["element-seeks-lost"],
+      editorElementSeekFrames(),
+      `(result) => globalThis.seeksAfterHiding > 0
+        ? { ...result, ok: result.ok && !globalThis.seeksBeforeFirstFrame, seeksBeforeFirstFrame: globalThis.seeksBeforeFirstFrame ?? 0 }
+        : { ...result, ok: false, simulation: "no seek was made in the hidden page" }`,
     ),
   "safari-sim-display-aspect": () =>
     underSimulation(
@@ -601,6 +622,8 @@ export const fastTierExcluded = new Set([
   "safari-sim-frame-layout",
   "safari-sim-decode-order",
   "safari-sim-stream-color",
+  "safari-sim-source-luma",
+  "safari-sim-element-seeks",
   "safari-sim-display-aspect",
   "safari-sim-preview-capture",
   "safari-sim-transparent-frames",

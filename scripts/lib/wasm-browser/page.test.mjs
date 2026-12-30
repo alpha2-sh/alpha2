@@ -81,11 +81,11 @@ test("the engine's DECODE_UNAVAILABLE skips only when WebCodecs refuses the code
   assert.deepEqual(await only(refusal("video", "hvc1.1.6.L93.B0")), {
     skipped:
       "this browser does not decode the case's source (WebCodecs refuses hvc1.1.6.L93.B0): cannot decode hvc1.1.6.L93.B0",
-    capability: "webcodecs-video",
+    capability: "hevc-decode",
   });
   assert.equal(
     (await only(refusal("audio", "ac-3", 6))).capability,
-    "webcodecs-audio",
+    "ac3-decode",
   );
   assert.deepEqual(asked.at(-1), {
     codec: "ac-3",
@@ -99,7 +99,7 @@ test("the engine's DECODE_UNAVAILABLE skips only when WebCodecs refuses the code
     });
   assert.equal(
     (await only(imported("hvc1.1.6.L93.B0"))).capability,
-    "webcodecs-video",
+    "hevc-decode",
   );
   assert.equal(await only(imported("avc1.64001f")), null);
   // No codec to ask about, another error, or no WebCodecs at all.
