@@ -1,6 +1,7 @@
 use crate::{
     ActiveCaption, ActiveClip, ActiveComposition, ActiveEffect, ActiveIndex, ActiveTransition,
-    EvalError, FrameDesc, FrameNeed, collect_active, map_source_time, sample_visual,
+    EvalError, FrameDesc, FrameNeed, IndexedClip, IndexedTransition, collect_active,
+    map_source_time, sample_visual,
 };
 use alpha2_model::{Project, TrackKind};
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
@@ -26,6 +27,23 @@ pub fn evaluate<'a>(
     if let Some(root) = index.root {
         collect_active(&index.nodes, root, time, &mut active);
     }
+    let frame_rate = project.settings.frame_rate;
+    let mut transitions =
+        Vec::with_capacity(transitions_at(&index.transitions, &active, time).count());
+    transitions.extend(
+        transitions_at(&index.transitions, &active, time).map(|transition| {
+            let linear_progress = centred_progress(transition.timeline_range, frame_rate, time);
+            // Transition shaders are defined on 0..=1; clamp overshooting curves.
+            #[allow(clippy::cast_possible_truncation)]
+            let progress = transition.easing.apply(linear_progress).clamp(0.0, 1.0) as f32;
+            ActiveTransition {
+                from_clip: &transition.from_clip,
+                to_clip: &transition.to_clip,
+                effect: ActiveEffect::new(&transition.effect, time, context),
+                progress,
+            }
+        }),
+    );
     active.sort_unstable_by_key(|entry| (entry.track_order, entry.clip_order));
 
     let visual_count = active
@@ -71,27 +89,6 @@ pub fn evaluate<'a>(
             _ => {}
         }
     }
-    let frame_rate = project.settings.frame_rate;
-    let active_transitions = || {
-        index
-            .transitions
-            .iter()
-            .take_while(move |transition| transition.timeline_range.start() <= time)
-            .filter(move |transition| transition.timeline_range.contains(time))
-    };
-    let mut transitions = Vec::with_capacity(active_transitions().count());
-    transitions.extend(active_transitions().map(|transition| {
-        let linear_progress = centred_progress(transition.timeline_range, frame_rate, time);
-        // Transition shaders are defined on 0..=1; clamp overshooting curves.
-        #[allow(clippy::cast_possible_truncation)]
-        let progress = transition.easing.apply(linear_progress).clamp(0.0, 1.0) as f32;
-        ActiveTransition {
-            from_clip: &transition.from_clip,
-            to_clip: &transition.to_clip,
-            effect: ActiveEffect::new(&transition.effect, time, context),
-            progress,
-        }
-    }));
     let shutter = crate::FrameShutter::new(project.settings.shutter, frame_rate);
     Visibility {
         shutter: &shutter,
@@ -111,6 +108,32 @@ pub fn evaluate<'a>(
         captions,
         shutter: Some(shutter),
     })
+}
+
+fn transitions_at<'a>(
+    transitions: &'a [IndexedTransition],
+    active_by_start: &[&IndexedClip],
+    time: MediaTime,
+) -> impl Iterator<Item = &'a IndexedTransition> {
+    active_by_start
+        .chunk_by(|one, next| starting_place(one) == starting_place(next))
+        .filter(|_| !transitions.is_empty())
+        .flat_map(move |started_together| {
+            let place = starting_place(started_together[0]);
+            let first = transitions.partition_point(|transition| {
+                (transition.timeline_range.start(), transition.track_order) < place
+            });
+            transitions[first..]
+                .iter()
+                .take_while(move |transition| {
+                    (transition.timeline_range.start(), transition.track_order) == place
+                })
+                .filter(move |transition| transition.timeline_range.contains(time))
+        })
+}
+
+fn starting_place(clip: &IndexedClip) -> (MediaTime, usize) {
+    (clip.timeline_range.start(), clip.track_order)
 }
 
 struct Visibility<'a> {
@@ -495,3 +518,7 @@ pub(crate) fn ensure_index_matches(
         })
     }
 }
+
+#[cfg(test)]
+#[path = "evaluate_tests.rs"]
+mod tests;
