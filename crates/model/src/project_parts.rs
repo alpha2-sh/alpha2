@@ -366,7 +366,8 @@ impl Assembly<'_> {
         ensure_depth(level + own_depth)?;
         #[cfg(test)]
         crate::tests::PARSED_PARTS.set(crate::tests::PARSED_PARTS.get() + 1);
-        let mut part: T = serde_json::from_str(sent.json).map_err(ProjectLoadError::Json)?;
+        let mut part: T =
+            crate::tagged::from_json_else_as_derived(sent.json).map_err(ProjectLoadError::Json)?;
         let gaps = gaps(sent.left_out)?;
         self.fill(&mut part, &gaps, &at, level)?;
         self.held.insert(
