@@ -99,6 +99,23 @@ describe("findValidatedRun", () => {
     );
   });
 
+  it("refuses a push run that skipped only the environment lanes", () => {
+    const environment = (conclusion) =>
+      [
+        "Browser (macOS VM Metal, software adapter)",
+        "Mobile tests (iOS simulator)",
+        "GPU validation (dx12)",
+        "advisories",
+      ].map((name) => ({ name, conclusion }));
+    const runs = { a: [{ id: 13, event: "push" }] };
+    assert.equal(
+      find(runs, { 13: [...jobs(55), ...environment("skipped")] }),
+      null,
+    );
+    const unified = [...jobs(55), ...environment("success")];
+    assert.equal(find(runs, { 13: unified })?.jobs.length, unified.length);
+  });
+
   it("refuses a pull request run and accepts a release branch push", () => {
     assert.equal(
       find({ a: [{ id: 4, event: "pull_request" }] }, { 4: jobs(31) }),
