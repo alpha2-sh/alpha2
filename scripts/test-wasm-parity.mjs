@@ -257,7 +257,8 @@ const geometryGolden = JSON.parse(
   ),
 );
 assert.deepEqual(JSON.parse(wasm.geometryParityAnswers()), geometryGolden);
-const { pathLength, trimPath, hitTest } = await import("alpha2/geometry");
+const { pathLength, trimPath, hitTest, hitTestAll } =
+  await import("alpha2/geometry");
 const curve = {
   subpaths: [
     {
@@ -304,6 +305,13 @@ const filled = [
 ];
 assert.equal(hitTest(wasm, filled, 0, size, { x: 0.5, y: 0.5 }), "items[1]");
 assert.equal(hitTest(wasm, filled, 0, size, { x: 0.1, y: 0.5 }), undefined);
+/** @type {import("alpha2/project").ShapeItem[]} */
+const stacked = [{ type: "group", items: filled }, ...filled];
+assert.deepEqual(hitTestAll(wasm, stacked, 0, size, { x: 0.5, y: 0.5 }), [
+  "items[0].items[1]",
+  "items[2]",
+]);
+assert.deepEqual(hitTestAll(wasm, stacked, 0, size, { x: 0.1, y: 0.5 }), []);
 console.log(
   `verified ${Object.keys(geometryGolden).length} geometry queries answer the same in wasm and natively`,
 );

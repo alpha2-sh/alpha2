@@ -377,6 +377,12 @@ fn classify_loss_marks_a_loss_after_a_submission_near_the_watchdog_as_hung() {
         renderer.gpu_lost(),
         Some(RenderError::GpuDeviceHung { .. })
     ));
+    let rebuilt = Renderer::new(renderer.gpu.clone());
+    assert_eq!(rebuilt.hung_submission(), None);
+    assert_eq!(
+        rebuilt.classify_loss(RenderError::GpuTimeout),
+        RenderError::GpuTimeout
+    );
 }
 
 #[test]

@@ -738,7 +738,7 @@ fn a_paint_in_a_box_spans_the_box_not_the_canvas() {
         let bounds = alpha2_geometry::IRect::covering(&path, canvas);
         VectorScene::new(
             vec![alpha2_geometry::VectorOp::Fill {
-                path: Arc::new(path),
+                path: Arc::new(path.into()),
                 rule: FillRule::Nonzero,
                 paint: alpha2_geometry::scene_paint(
                     &paint,

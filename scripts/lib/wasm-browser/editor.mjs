@@ -2164,6 +2164,95 @@ report({
 `;
 }
 
+// Chrome and Firefox keep `WebGL2RenderingContext` when they refuse every context.
+export function exportWithoutAnyGpu() {
+  return `
+const withoutGpu = (/** @type {boolean} */ lacksWebgl2) => {
+  Object.defineProperty(Object.getPrototypeOf(navigator), "gpu", { configurable: true, get: () => undefined });
+  const { getContext } = OffscreenCanvas.prototype;
+  OffscreenCanvas.prototype.getContext = function (/** @type {any[]} */ ...asked) {
+    return asked[0] === "webgl2" ? null : getContext.apply(this, /** @type {any} */ (asked));
+  };
+  if (lacksWebgl2) Reflect.deleteProperty(globalThis, "WebGL2RenderingContext");
+};
+const origin = location.origin;
+const inWorker = async (/** @type {boolean} */ lacksWebgl2, /** @type {string} */ mode) => {
+  const source = \`
+(\${withoutGpu})(\${lacksWebgl2});
+const { default: init, WebEffectRegistry } = await import("\${origin}/packages/js/alpha2/wasm/alpha2_wasm.js");
+const { createWasmRenderWorkerHost, installRenderWorker } = await import("\${origin}/packages/js/alpha2/dist/worker.js");
+await init();
+const project = await fetch("\${origin}/tests/cases/host-parity-project.json").then((response) => response.text());
+installRenderWorker(self, createWasmRenderWorkerHost(WebEffectRegistry, project, { renderer: "\${mode}" }));
+self.postMessage({ type: "test-ready" });
+\`;
+  const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })), { type: "module" });
+  await new Promise((resolve, reject) => {
+    worker.addEventListener("message", (event) => { if (event.data?.type === "test-ready") resolve(null); });
+    worker.addEventListener("error", (event) => reject(new Error(event.message)), { once: true });
+  });
+  const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
+  const { classifyBrowserFailure } = await import("/packages/js/alpha2/dist/export-failure.js");
+  const backend = new WorkerRenderBackend(worker);
+  try {
+    await backend.initialize(new OffscreenCanvas(64, 48));
+    return { renderer: backend.rendererChoice?.renderer ?? null };
+  } catch (error) {
+    const { code, resource } = classifyBrowserFailure(error, { phase: "prepare" });
+    return { error: /** @type {any} */ (error)?.code ?? null, code, resource };
+  } finally {
+    backend.dispose();
+  }
+};
+const worker = {
+  refused: await inWorker(false, "gpu"),
+  lacking: await inWorker(true, "gpu"),
+  auto: await inWorker(true, "auto"),
+};
+${prelude}
+const span = { start: 0, end: 8000 };
+const document_ = createDocument({
+  schema_version: 1, id: "none", name: "None",
+  settings: { width: 64, height: 48, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "red", kind: "generated", generator: { type: "fill",
+    paint: { type: "solid", color: { red: 1, green: 0, blue: 0, alpha: 1 } } } }],
+  timeline: { tracks: [{ id: "t", name: "T", kind: "video", clips: [
+    { id: "c", source_id: "red", timeline_range: span, source_range: span }] }] },
+});
+const exported = async (/** @type {"gpu" | "auto"} */ renderer) => {
+  const editor = createEditor({ document: document_ });
+  const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false, renderer });
+  await bridge.conform("export_original");
+  const job = bridge.startExport({ container: "webm", videoCodec: "vp9", videoQuality: "very-low", output: { kind: "memory" } });
+  /** @type {any} */
+  const ended = await job.result.catch((/** @type {any} */ error) => ({ error: error?.code ?? null }));
+  const seen = {
+    tries: job.attempts.length,
+    failure: job.attempts.map(({ failure }) => failure && [failure.code, failure.resource, failure.phase].join(" ")),
+    error: ended.error ?? null,
+    drawnOn: ended.report?.renderer?.renderer ?? null,
+  };
+  await bridge.dispose();
+  editor.dispose();
+  return seen;
+};
+withoutGpu(false);
+const refused = await exported("gpu");
+withoutGpu(true);
+const lacking = await exported("gpu");
+const auto = await exported("auto");
+const permanent = "INVALID_INPUT gpu prepare";
+report({
+  ok: lacking.tries === 1 && lacking.error === "GPU_INIT_FAILED" && lacking.failure[0] === permanent
+    && refused.tries === 3 && refused.error === "GPU_INIT_FAILED" && refused.failure.every((failure) => failure === "UNKNOWN unknown prepare")
+    && auto.tries === 1 && auto.drawnOn === "cpu"
+    && worker.lacking.error === "GPU_INIT_FAILED" && worker.lacking.code === "INVALID_INPUT" && worker.lacking.resource === "gpu"
+    && worker.refused.error === "GPU_INIT_FAILED" && worker.refused.code === "UNKNOWN" && worker.auto.renderer === "cpu",
+  lacking, refused, auto, worker,
+});
+`;
+}
+
 export function editorTitlePictureSize() {
   return `${prelude}${workerPreview}
 const { createEmptyDocument } = await import("/packages/js/editor/dist/index.js");

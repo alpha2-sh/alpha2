@@ -5,6 +5,8 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 
 import {
+  hitTest,
+  hitTestAll,
   nearestPoint,
   pathLength,
   resamplePath,
@@ -113,6 +115,28 @@ test(
         JSON.stringify(counts),
       );
     }
+  },
+);
+
+test(
+  "hitTestAll lists every paint under a point, hitTest's answer first",
+  { skip },
+  async () => {
+    const wasm = await binding();
+    const size = { width: 320, height: 180 };
+    const stacked = [{ type: "group", items }, ...items];
+    const at = (x) => hitTestAll(wasm, stacked, 0, size, { x, y: 0.5 });
+    assert.deepEqual(at(0.5), ["items[0].items[1]", "items[2]"]);
+    assert.equal(
+      hitTest(wasm, stacked, 0, size, { x: 0.5, y: 0.5 }),
+      "items[0].items[1]",
+    );
+    assert.deepEqual(at(0.1), []);
+    assert.throws(() => at(Number.NaN), invalidInput);
+    assert.throws(
+      () => hitTestAll(wasm, [{ type: "fill" }], 0, size, { x: 0.5, y: 0.5 }),
+      invalidInput,
+    );
   },
 );
 

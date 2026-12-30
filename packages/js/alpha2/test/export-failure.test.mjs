@@ -11,6 +11,8 @@ import {
   failureOf,
   withSecondaryFailure,
 } from "../dist/export-failure.js";
+import { isRetryableFailure } from "../dist/export-retry.js";
+import { Alpha2WasmError, serializeError } from "../dist/worker-error.js";
 
 const at = (phase, extra = {}) => ({
   phase,
@@ -298,6 +300,36 @@ test("a coded cause one level down classifies the failure", () => {
     }).code,
     "UNKNOWN",
   );
+});
+
+test("a GPU that did not open is invalid input only with evidence that the browser has none", () => {
+  const refused = (evidence) =>
+    Object.assign(new Error("no WebGPU adapter and no WebGL2"), {
+      name: "Alpha2Error",
+      code: "GPU_INIT_FAILED",
+      fatal: false,
+      ...(evidence
+        ? { failure: { code: "INVALID_INPUT", resource: "gpu" } }
+        : {}),
+    });
+  const classOf = (error) => {
+    const failure = classifyBrowserFailure(error, at("prepare"));
+    assert.equal(failure.phase, "prepare");
+    return [failure.code, failure.resource, isRetryableFailure(failure)];
+  };
+  for (const [name, reaches] of [
+    ["thrown", (error) => error],
+    ["wrapped", (cause) => new Error("the export did not start", { cause })],
+    [
+      "relayed by a worker",
+      (error) => new Alpha2WasmError(structuredClone(serializeError(error))),
+    ],
+  ]) {
+    const permanent = ["INVALID_INPUT", "gpu", false];
+    assert.deepEqual(classOf(reaches(refused(true))), permanent, name);
+    const passing = ["UNKNOWN", "unknown", true];
+    assert.deepEqual(classOf(reaches(refused(false))), passing, name);
+  }
 });
 
 test("a cause two levels down is not read", () => {

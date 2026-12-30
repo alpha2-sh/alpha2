@@ -594,7 +594,7 @@ Additional control and signal rules:
 | `GPU_INIT_FAILED` | GPU device creation failed, or `ALPHA2_RENDERER=gpu` found no hardware or pinned software adapter (`details.adapterChoice`; class `INVALID_INPUT`, permanent). |
 | `HARDWARE_DECODE_UNAVAILABLE` | `hardware-required` decode mode cannot decode in hardware. |
 | `GPU_DEVICE_LOST` | GPU device was lost or stopped accepting work. |
-| `GPU_DEVICE_HUNG` | GPU device lost due to export work: a recent submission was seen running for >= half the GPU watchdog (`2000` ms, `ALPHA2_GPU_WATCHDOG_MS`), the OS reported a timeout reset, or a loss recurred on the same frame (batched completions count only if > 2x predicted time; otherwise stays `GPU_DEVICE_LOST`). `failure.diagnostics.gpuSubmission` reports `gpuMs`, `measured`, `submissions`, `watchdogMs`, `frameIndex`, `effects`, and `predictedMs`. |
+| `GPU_DEVICE_HUNG` | GPU device lost due to export work: a recent submission was seen running for >= half the GPU watchdog (`2000` ms, `ALPHA2_GPU_WATCHDOG_MS`), the OS reported a timeout reset, or a loss recurred on the same frame (batched completions count only if > 2x predicted time; otherwise stays `GPU_DEVICE_LOST`). `failure.diagnostics.gpuSubmission` reports `gpuMs`, `measured`, `submissions`, `watchdogMs`, `frameIndex`, `effects`, and `predictedMs` of the submission the message names; it is absent when only the OS or a recurring loss tells of the hang. |
 | `GPU_TIMEOUT` | GPU work timed out, or request stalled in render/readback. |
 | `DECODE_STALLED` | Decoder stopped making progress, or request stalled reading media. |
 | `ENCODE_STALLED` | Encoder/muxer stopped making progress, or request stalled in an output step. |

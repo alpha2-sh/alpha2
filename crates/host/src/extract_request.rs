@@ -13,7 +13,7 @@ use alpha2_engine::extract::{
 };
 use alpha2_host_protocol::host_frames::Attachment;
 use alpha2_media::CancelToken;
-use alpha2_model::{MediaFingerprint, Project};
+use alpha2_model::{DataSet, DataValues, MediaFingerprint, Project};
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -746,12 +746,43 @@ fn extract(
     }
     let total = started.elapsed();
     Ok(json!({
-        "dataSets": sets,
+        "dataSets": data_sets_json(&sets),
         "timings": {
             "totalMs": total.as_secs_f64() * 1_000.0,
             "clientMs": waited.as_secs_f64() * 1_000.0,
         },
     }))
+}
+
+fn shortest(value: f32) -> f64 {
+    value
+        .to_string()
+        .parse()
+        .expect("the text of a number is a number")
+}
+
+fn data_sets_json(sets: &[DataSet]) -> Value {
+    let mut written = json!(sets);
+    for (set, json) in sets
+        .iter()
+        .zip(written.as_array_mut().into_iter().flatten())
+    {
+        if let Some(samples) = set.values.samples() {
+            json["values"] = samples
+                .values
+                .iter()
+                .map(|value| value.map(shortest))
+                .collect();
+        }
+        if let DataValues::Intervals(intervals) = &set.values {
+            for (at, interval) in intervals.iter().enumerate() {
+                if let Some(score) = interval.score {
+                    json["intervals"][at]["score"] = shortest(score).into();
+                }
+            }
+        }
+    }
+    written
 }
 
 pub(crate) fn request_refused(
@@ -1019,6 +1050,45 @@ pub fn original_fingerprint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_values_are_written_in_their_shortest_form() {
+        let sets: Vec<DataSet> = serde_json::from_value(json!([
+            { "id": "levels", "anchor": { "type": "source", "source_id": "v" }, "kind": "scalars",
+              "interpolation": "linear", "channels": ["level"], "times": [0, 10, 20, 30, 40, 50],
+              "values": [0.1, 0.3333, null, -0.0, 1, 1e-30],
+              "made_by": { "extractor": "studio.levels", "version": 1,
+                           "params": { "gain": 0.100_000_001_490_116_12, "floor": 0.1 } } },
+            { "id": "quiet", "anchor": { "type": "timeline" }, "kind": "intervals",
+              "intervals": [{ "start": 0, "end": 10, "score": 0.7 }, { "start": 20, "end": 30 }] }
+        ]))
+        .expect("data sets");
+        assert_eq!(
+            data_sets_json(&sets).to_string(),
+            concat!(
+                r#"[{"anchor":{"source_id":"v","type":"source"},"channels":["level"],"id":"levels","#,
+                r#""interpolation":"linear","kind":"scalars","#,
+                r#""made_by":{"extractor":"studio.levels","params":{"floor":0.1,"gain":0.10000000149011612},"version":1},"#,
+                r#""times":[0,10,20,30,40,50],"values":[0.1,0.3333,null,-0.0,1.0,1e-30]},"#,
+                r#"{"anchor":{"type":"timeline"},"id":"quiet","#,
+                r#""intervals":[{"end":10,"score":0.7,"start":0},{"end":30,"start":20}],"kind":"intervals"}]"#,
+            )
+        );
+    }
+
+    #[test]
+    fn a_written_data_value_reads_back_as_the_same_number() {
+        for bits in (0..=u32::MAX).step_by(65_521) {
+            let value = f32::from_bits(bits);
+            if value.is_finite() {
+                let read = value.to_string().parse::<f64>().expect("a number");
+                assert_eq!(shortest(value).to_bits(), read.to_bits(), "{value}");
+                #[allow(clippy::cast_possible_truncation)]
+                let back = shortest(value) as f32;
+                assert_eq!(back.to_bits(), bits, "{value}");
+            }
+        }
+    }
 
     #[test]
     fn ack_routes_bound_channel_depth_and_payload_size() {

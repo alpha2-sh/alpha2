@@ -429,7 +429,7 @@ fn fill_op(path: BezPath, rule: FillRule, paint: &Paint, space: [f32; 4]) -> Opt
     }
     let inverse = Affine::translate((-f64::from(space[0]), -f64::from(space[1])));
     Some(VectorOp::Fill {
-        path: Arc::new(path),
+        path: Arc::new(path.into()),
         rule,
         paint: scene_paint(paint, inverse, [width, height]),
         opacity: 1.0,

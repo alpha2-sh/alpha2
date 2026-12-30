@@ -54,6 +54,7 @@ alpha2-gpu = { workspace = true, features = ["lossy-device", "serial-acquisition
 alpha2-host-media = { workspace = true, features = ["test-hooks"] }
 alpha2-host-pipeline = { workspace = true, features = ["test-hooks"] }
 alpha2-host-protocol = { workspace = true, features = ["requests"] }
+alpha2-scaling-support.workspace = true
 alpha2-test-support.workspace = true
 bytes.workspace = true
 png.workspace = true

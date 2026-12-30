@@ -259,36 +259,14 @@ struct BrowserAdapterInfo {
 }
 
 impl BrowserAdapterInfo {
-    /// Requests an adapter from `navigator.gpu` with wgpu's (empty) options, which yields the
-    /// renderer's adapter, and reads its `info`. Empty without WebGPU or an answer.
+    /// The `info` of the adapter the renderer gets. Empty without WebGPU or an answer.
     async fn read() -> Self {
-        use wasm_bindgen::JsCast;
         let get = |target: &JsValue, name: &str| {
             web_sys::js_sys::Reflect::get(target, &JsValue::from_str(name))
                 .ok()
                 .filter(|value| !value.is_undefined() && !value.is_null())
         };
-        let Some(gpu) = get(&web_sys::js_sys::global(), "navigator").and_then(|n| get(&n, "gpu"))
-        else {
-            return Self::default();
-        };
-        let Some(request) = get(&gpu, "requestAdapter")
-            .and_then(|value| value.dyn_into::<web_sys::js_sys::Function>().ok())
-        else {
-            return Self::default();
-        };
-        let Some(promise) = request
-            .call0(&gpu)
-            .ok()
-            .and_then(|value| value.dyn_into::<web_sys::js_sys::Promise>().ok())
-        else {
-            return Self::default();
-        };
-        let Some(adapter) = wasm_bindgen_futures::JsFuture::from(promise)
-            .await
-            .ok()
-            .filter(|value| !value.is_null() && !value.is_undefined())
-        else {
+        let Ok(Some(adapter)) = request_browser_adapter().await else {
             return Self::default();
         };
         let info = get(&adapter, "info").unwrap_or(JsValue::NULL);
@@ -356,6 +334,27 @@ impl BrowserAdapterInfo {
             "timestampQueries": adapter.timestamp_queries,
         })
     }
+}
+
+/// Requests an adapter from `navigator.gpu` with wgpu's (empty) options, which yields the
+/// renderer's adapter.
+async fn request_browser_adapter() -> Result<Option<JsValue>, JsValue> {
+    use wasm_bindgen::JsCast;
+    let get = |target: &JsValue, name: &str| {
+        web_sys::js_sys::Reflect::get(target, &JsValue::from_str(name))
+    };
+    let present = |value: &JsValue| !value.is_undefined() && !value.is_null();
+    let navigator = get(&web_sys::js_sys::global(), "navigator")?;
+    let gpu = get(&navigator, "gpu")?;
+    if !present(&gpu) {
+        return Ok(None);
+    }
+    let promise = get(&gpu, "requestAdapter")?
+        .dyn_into::<web_sys::js_sys::Function>()?
+        .call0(&gpu)?
+        .dyn_into::<web_sys::js_sys::Promise>()?;
+    let adapter = wasm_bindgen_futures::JsFuture::from(promise).await?;
+    Ok(Some(adapter).filter(present))
 }
 
 enum WebCanvas {
@@ -537,6 +536,33 @@ fn software_webgl2_renderer() -> Option<String> {
         let _ = call(&lose, "loseContext", &[]);
     }
     renderer.filter(|name| alpha2_gpu::software_renderer_name(name))
+}
+
+/// Chrome and Firefox answer `getContext` with `null` both without a GPU and while they withhold
+/// one, so a refused context is no proof.
+fn browser_lacks_webgl2() -> bool {
+    web_sys::js_sys::Reflect::get(
+        &web_sys::js_sys::global(),
+        &JsValue::from_str("WebGL2RenderingContext"),
+    )
+    .is_ok_and(|interface| interface.is_undefined())
+}
+
+fn no_gpu_in_this_browser() -> JsValue {
+    let error = coded_error(
+        Code::GpuInitFailed,
+        "the browser offers no WebGPU adapter and has no WebGL2",
+    );
+    let failure = web_sys::js_sys::Object::new();
+    for (key, value) in [("code", "INVALID_INPUT"), ("resource", "gpu")] {
+        let _ = web_sys::js_sys::Reflect::set(
+            &failure,
+            &JsValue::from_str(key),
+            &JsValue::from_str(value),
+        );
+    }
+    let _ = web_sys::js_sys::Reflect::set(&error, &JsValue::from_str("failure"), &failure);
+    error
 }
 
 /// `WEBGL_debug_renderer_info.UNMASKED_RENDERER_WEBGL`.
@@ -788,7 +814,8 @@ impl WebEffectRegistry {
     ///
     /// # Errors
     /// - `GPU_INIT_FAILED`: no device opened or only a refused software adapter was offered; after
-    ///   a failed WebGPU device, any WebGL2 failure, naming both.
+    ///   a failed WebGPU device, any WebGL2 failure, naming both. Its `failure` is `INVALID_INPUT`
+    ///   (`gpu`) when the browser offers no WebGPU adapter and has no WebGL2 at all.
     /// - `GPU_DEVICE_LOST`: WebGL context was lost and not restored.
     /// - `INVALID_INPUT`: canvas cannot take a GPU surface or options are invalid, or the canvas is
     ///   larger than the GPU's largest texture; it is then still free for another context.
@@ -866,6 +893,8 @@ impl WebEffectRegistry {
                     }
                 }
             }
+        } else if browser_lacks_webgl2() && matches!(request_browser_adapter().await, Ok(None)) {
+            return Err(no_gpu_in_this_browser());
         }
         let refusal = |code: Code, reason: String| match &webgpu_failure {
             Some(webgpu) => coded_error(
@@ -2217,7 +2246,8 @@ impl WebEffectRegistry {
     }
 
     fn show(&mut self, project: ValidProject) -> Result<(), JsValue> {
-        let mut snapshot = EngineProject::of_valid(project).map_err(|error| typed_error(&error))?;
+        let mut snapshot = EngineProject::of_valid_after(project, self.project.as_ref())
+            .map_err(|error| typed_error(&error))?;
         if let Some(previous) = &self.project {
             snapshot.set_opaque_sources(kept_opaque_sources(previous, &snapshot));
         }
@@ -2254,6 +2284,16 @@ impl WebEffectRegistry {
             .ok_or_else(|| invalid_state("no project is loaded"))?
             .set_opaque_sources(sources);
         Ok(())
+    }
+
+    /// How many sources of the last `setOpaqueSources` still hold: `loadProject` drops those that
+    /// changed.
+    #[wasm_bindgen(getter, js_name = opaqueSourceCount)]
+    #[must_use]
+    pub fn opaque_source_count(&self) -> usize {
+        self.project
+            .as_ref()
+            .map_or(0, |project| project.opaque_sources().len())
     }
 
     /// Uploads project-rate planar audio for one source, replacing overlapping windows and joining
