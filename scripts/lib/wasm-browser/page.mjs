@@ -253,7 +253,7 @@ const presentationControl = async (capture, width, height, kind = "webgpu") => {
       gl.clearColor(40 / 255, 160 / 255, 220 / 255, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
-    pixel = Array.from(await capture(canvas));
+    pixel = Array.from(await capture(canvas, device));
   } catch (error) {
     skip("presentation-capture", "the positive control could not be captured: " + String(error?.message ?? error));
   } finally {
