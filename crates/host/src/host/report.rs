@@ -246,26 +246,35 @@ impl Host {
         let mut facts = self.failure.facts();
         let mut error = error;
         if let RendererBackend::Gpu(renderer) = &self.renderer {
-            let hung = renderer.hung_submission();
+            let hung = matches!(
+                error.code,
+                "GPU_DEVICE_LOST" | "GPU_TIMEOUT" | "GPU_DEVICE_HUNG"
+            )
+            .then(|| renderer.hung_submission())
+            .flatten();
             // A loss the renderer's own long submission explains is hung, whichever step met it.
-            if matches!(error.code, "GPU_DEVICE_LOST" | "GPU_TIMEOUT")
-                && let Some(report) = &hung
+            if let Some(report) = &hung
+                && error.code != "GPU_DEVICE_HUNG"
             {
                 error.code = "GPU_DEVICE_HUNG";
                 error.message = format!("{} ({})", report.hung_error(), error.message);
             }
-            let hung = hung.filter(|_| error.code == "GPU_DEVICE_HUNG");
-            if let Some(longest) = hung.or_else(|| renderer.longest_submission()) {
+            let named = if error.code == "GPU_DEVICE_HUNG" {
+                hung
+            } else {
+                renderer.longest_submission()
+            };
+            if let Some(submission) = named {
                 facts.insert(
                     "gpuSubmission".to_owned(),
                     json!({
-                        "gpuMs": (longest.gpu_ms * 10.0).round() / 10.0,
-                        "submissions": longest.submissions,
-                        "measured": longest.measured,
+                        "gpuMs": (submission.gpu_ms * 10.0).round() / 10.0,
+                        "submissions": submission.submissions,
+                        "measured": submission.measured,
                         "watchdogMs": alpha2_gpu::watchdog_ms(),
-                        "frameIndex": longest.frame.and_then(|frame| frame.frame_index),
-                        "effects": longest.effects,
-                        "predictedMs": longest.predicted_ms.map(|ms| (ms * 10.0).round() / 10.0),
+                        "frameIndex": submission.frame.and_then(|frame| frame.frame_index),
+                        "effects": submission.effects,
+                        "predictedMs": submission.predicted_ms.map(|ms| (ms * 10.0).round() / 10.0),
                     }),
                 );
             }

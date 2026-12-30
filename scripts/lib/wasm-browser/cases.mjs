@@ -50,6 +50,7 @@ import {
   effectsPreparedWhileIdle,
   rendererOversizedProject,
   editorTitlePictureSize,
+  exportWithoutAnyGpu,
   editorTitleThumbnailPerStep,
   editorRemovesShownProxy,
   editorScrubForwardSteps,
@@ -272,6 +273,7 @@ export const cases = {
     rendererOversizedProject({ webgpu: false, webgl2Opens: true }),
   "renderer-refused-webgl2": () =>
     rendererOversizedProject({ webgpu: false, webgl2Opens: false }),
+  "export-without-any-gpu": exportWithoutAnyGpu,
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
   "editor-removes-shown-proxy": editorRemovesShownProxy,
   "editor-scrub-nearest-first": editorScrubNearestFirst,

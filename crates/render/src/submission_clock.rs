@@ -128,6 +128,8 @@ struct ClockState {
     watched: Vec<(u64, PreviousCompletion)>,
     entries: VecDeque<Entry>,
     frame: Option<FrameMark>,
+    verdict: Option<SubmissionReport>,
+    refuses_work: bool,
     device: alpha2_gpu::LossFlag,
     reports: crate::GpuErrorReports,
 }
@@ -139,6 +141,18 @@ impl ClockState {
             .into_iter()
             .chain(self.reports.lost_at())
             .min()
+    }
+
+    fn device_lives_on(&self) -> bool {
+        !self.refuses_work && self.lost_at().is_none()
+    }
+
+    fn hung_at(&self, now: Instant, threshold_ms: f64) -> Option<SubmissionReport> {
+        self.groups(now)
+            .into_iter()
+            .filter(|group| self.proves_a_hang(*group, threshold_ms))
+            .max_by(|a, b| a.gpu_ms.total_cmp(&b.gpu_ms))
+            .map(|group| self.report(group))
     }
 
     fn group_at(&self, first: usize) -> Option<(usize, Stamp)> {
@@ -305,6 +319,9 @@ impl SubmissionClock {
             state.watched.push((sequence, watch.clone()));
             watch
         });
+        if state.device_lives_on() {
+            state.verdict = None;
+        }
         state.recorded += 1;
         let frame = state.frame;
         state.entries.push_back(Entry {
@@ -456,14 +473,17 @@ impl SubmissionClock {
         self.longest_at(Instant::now())
     }
 
+    #[cfg(test)]
     fn hung_at(&self, now: Instant, threshold_ms: f64) -> Option<SubmissionReport> {
-        let state = self.state();
-        state
-            .groups(now)
-            .into_iter()
-            .filter(|group| state.proves_a_hang(*group, threshold_ms))
-            .max_by(|a, b| a.gpu_ms.total_cmp(&b.gpu_ms))
-            .map(|group| state.report(group))
+        self.state().hung_at(now, threshold_ms)
+    }
+
+    fn judge_at(&self, now: Instant, threshold_ms: f64) -> Option<SubmissionReport> {
+        let mut state = self.state();
+        if state.verdict.is_none() {
+            state.verdict = state.hung_at(now, threshold_ms);
+        }
+        state.verdict.clone()
     }
 
     #[cfg(test)]
@@ -486,7 +506,12 @@ impl SubmissionClock {
 
     /// The longest kept submission or group that implicates this renderer's own work in a loss.
     pub(crate) fn hung(&self) -> Option<SubmissionReport> {
-        self.hung_at(Instant::now(), f64::from(alpha2_gpu::hung_threshold_ms()))
+        self.judge_at(Instant::now(), f64::from(alpha2_gpu::hung_threshold_ms()))
+    }
+
+    pub(crate) fn hung_for_good(&self) -> Option<SubmissionReport> {
+        self.state().refuses_work = true;
+        self.hung()
     }
 }
 
@@ -1026,6 +1051,79 @@ mod tests {
             let hung = clock.hung_at(at(5_000), 1_000.0).expect("hung");
             assert!((hung.gpu_ms - 2_100.0).abs() < 0.5, "{hung:?}");
         }
+    }
+
+    fn judged_then_completed_in_a_longer_group(
+        reports: &crate::GpuErrorReports,
+        start: Instant,
+    ) -> (SubmissionClock, SubmissionReport) {
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let clock = SubmissionClock::new(alpha2_gpu::LossFlag::default(), reports.clone());
+        clock.mark_frame(Some(FrameMark {
+            time_ticks: 0,
+            frame_index: Some(1),
+        }));
+        let alone = clock.record(at(0), None, Vec::new(), false).sequence;
+        clock.still_open(at(1_100));
+        clock.complete(alone, at(1_100), true);
+        clock.mark_frame(Some(FrameMark {
+            time_ticks: 4_000,
+            frame_index: Some(2),
+        }));
+        let group = [0, 1].map(|_| clock.record(at(1_100), None, Vec::new(), false).sequence);
+        clock.still_open(at(1_200));
+        let judged = clock.judge_at(at(1_300), 1_000.0).expect("hung");
+        assert_eq!(judged.submissions, 1, "{judged:?}");
+        clock.still_open(at(4_000));
+        for sequence in group {
+            clock.complete(sequence, at(4_000), false);
+        }
+        let longer = clock.hung_at(at(4_100), 1_000.0).expect("hung");
+        assert_eq!(longer.submissions, 2, "control: {longer:?}");
+        (clock, judged)
+    }
+
+    #[test]
+    fn a_loss_keeps_the_submission_it_was_judged_by_when_a_longer_group_completes_later() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let reports = crate::GpuErrorReports::default();
+        let (clock, judged) = judged_then_completed_in_a_longer_group(&reports, start);
+        assert_eq!(clock.judge_at(at(4_100), 1_000.0).as_ref(), Some(&judged));
+        reports.report_loss_at(at(4_200));
+        let _ = clock.record(at(4_300), None, Vec::new(), false);
+        assert_eq!(clock.judge_at(at(4_400), 1_000.0), Some(judged));
+    }
+
+    #[test]
+    fn work_after_a_timeout_the_device_survived_leaves_a_later_loss_to_be_judged_anew() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let reports = crate::GpuErrorReports::default();
+        let (clock, judged) = judged_then_completed_in_a_longer_group(&reports, start);
+        for later in 0..u64::try_from(RECENT_SUBMISSIONS_KEPT).expect("fits") {
+            let sequence = clock
+                .record(at(5_000 + 10 * later), None, Vec::new(), false)
+                .sequence;
+            clock.complete(sequence, at(5_004 + 10 * later), true);
+            if later == 0 {
+                let anew = clock.judge_at(at(5_005), 1_000.0).expect("still recent");
+                assert_ne!(anew, judged);
+            }
+        }
+        reports.report_loss_at(at(9_000));
+        assert_eq!(clock.judge_at(at(9_001), 1_000.0), None);
+    }
+
+    #[test]
+    fn the_verdict_of_a_renderer_that_refuses_work_outlives_later_submissions() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let reports = crate::GpuErrorReports::default();
+        let (clock, judged) = judged_then_completed_in_a_longer_group(&reports, start);
+        assert_eq!(clock.hung_for_good().as_ref(), Some(&judged));
+        let _ = clock.record(at(4_200), None, Vec::new(), false);
+        assert_eq!(clock.judge_at(at(4_300), 1_000.0), Some(judged));
     }
 
     #[test]
