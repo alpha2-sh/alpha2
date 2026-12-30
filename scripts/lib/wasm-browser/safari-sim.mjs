@@ -301,12 +301,12 @@ function decodedFormat() {
 
 async function fullRangeNv12(frame, codec, format) {
   const { timestamp, duration, visibleRect } = frame;
-  if (
-    !/^(avc|hev|hvc)/.test(codec) ||
-    !/^(I420|NV12|I420P10)$/.test(format ?? "") ||
-    frame.colorSpace.fullRange === true
-  )
+  if (!/^(avc|hev|hvc)/.test(codec) || frame.colorSpace.fullRange === true)
     return frame;
+  if (!/^(I420|NV12|I420P10)$/.test(format ?? "")) {
+    globalThis.framesWithoutPlanes = (globalThis.framesWithoutPlanes ?? 0) + 1;
+    return frame;
+  }
   const bytes = new Uint8Array(frame.allocationSize());
   const planes = await frame.copyTo(bytes);
   const wide = format === "I420P10";

@@ -291,23 +291,19 @@ const bands = ({ width, height, data }) => expected.map((_, index) => {
     for (let x = left; x < left + band - 8; x += 1) { sum += data[y * width + x]; count += 1; }
   return sum / count;
 });
-const { ALL_FORMATS, BlobSource, Input, VideoSampleSink } = await import("mediabunny");
+const { MediabunnyVideoDecoder } = await import("alpha2/mediabunny");
 const drawnByBrowser = async (name) => {
-  const input = new Input({ source: new BlobSource(await mediaFile(name)), formats: ALL_FORMATS });
-  const track = await input.getPrimaryVideoTrack();
-  const sample = await new VideoSampleSink(track).getSample(0);
-  const frame = sample.toVideoFrame();
-  sample.close();
+  const decoder = await MediabunnyVideoDecoder.open("s", await mediaFile(name), { hardwareAcceleration: "prefer-software" });
+  const { frame, streamColor } = await decoder.refill({ sourceId: "s", mediaTimeTicks: 0n, reason: "seek", generation: 0 });
+  decoder.close();
   const { displayWidth: width, displayHeight: height, colorSpace } = frame;
   const context = new OffscreenCanvas(width, height).getContext("2d");
   context.drawImage(frame, 0, 0, width, height);
   frame.close();
-  const stated = (await track.getColorSpace()).matrix;
-  input.dispose();
   const { data } = context.getImageData(0, 0, width, height);
   return { bands: bands({ width, height, data: Array.from({ length: width * height }, (_, index) =>
       lumaOf([data[index * 4], data[index * 4 + 1], data[index * 4 + 2]])) }),
-    keepsMatrix: colorSpace.matrix === stated };
+    keepsMatrix: colorSpace.matrix === streamColor?.matrix };
 };
 const farthest = (got, wanted) => Math.max(...got.map((value, band) => Math.abs(value - wanted[band])));
 const read = async (expectedOf) => {
