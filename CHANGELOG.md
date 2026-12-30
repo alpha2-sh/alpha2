@@ -2,6 +2,63 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.15.0] - 2026-12-30
+
+### Breaking
+
+- `@alpha2-sh/editor`: `WorkerPreview.replaceProject` takes the project instead of its JSON
+  text.
+- Rust, `alpha2-geometry`: `VectorOp::Fill` holds an `Outline`, and `coverage_key` takes one.
+
+### Added
+
+- `alpha2/project-parts`: `ProjectCutter` cuts a project into the parts a receiver lacks, and
+  `WebEffectRegistry.syncProject` loads them. `loadProject` still takes the whole text.
+- `alpha2/project-handle`: `ProjectHandle` holds a project in the engine and answers questions about
+  it: `layersAt`, `lint` and `bakedValues`. `sync` after an edit hands over only what changed.
+- `Player.updateParts(request, leftOut, parts)` on iOS and Android updates a preview with only the
+  parts of a project an edit changed, as `ProjectCutter` cuts them.
+- `hitTestAll` in `alpha2/geometry`, `alpha2/wasm` and the mobile library lists every paint under a
+  point.
+- The editor's `diagnostics.host` counts project loads: `projectLoads`, `projectFullLoads`,
+  `projectBytesSerialized`, `projectBytesSent`, `projectPartsSent`, `projectPartsReused` and
+  `lastProjectLoadMs`.
+- Rust: `alpha2_model::ProjectParts`, `Project::check_json_size`, `EngineProject::of_valid_after`,
+  `ActiveIndex::of_valid_after`, `edit::baked_values_json`, `query::hit_test_all`, and
+  `KeptOutlines` and `Outline` in `alpha2-geometry`.
+
+### Changed
+
+- An edit sends the editor's preview, its preview worker and a mobile player that uses `updateParts`
+  only the parts of the project it changed. Beside a data set of 886,032 values, loading a step of a
+  drag takes about 3 ms instead of about 90 ms.
+- An undo step and a mobile `Player` no longer keep the project's text in memory.
+- An edit keeps the plan and the built scene of every drawing and layout it did not change, and a
+  frame of a drawing with animated parts builds only the outlines that changed.
+- Projects with large drawings load faster: parsing the paths of a shapes source or a mask takes
+  about a tenth of the time natively and a sixth in a browser.
+- Editing a large drawing sends only the shape items and composition nodes that changed, and a
+  command no longer copies the unchanged rest of it.
+- A frame finds its active transitions without reading the ones before it, and its layers in time
+  linear in the sources.
+- `FrameSupply` calls `setOpaqueSources` only when an answer changed or a load dropped one; the wasm
+  renderer has `opaqueSourceCount` for it.
+- The limit for one frame (`RESOURCE_LIMIT`) covers a frame kept with `holdFrame` together with
+  another frame that is being filled.
+
+### Fixed
+
+- Drawing another time (`renderAt`, `readRgbaAt`, export frames) no longer releases a frame kept
+  with `holdFrame`.
+- `alpha2-host extract` writes data values and interval scores in their shortest form instead of
+  widened to 64 bits (`0.1`, not `0.10000000149011612`).
+- `failure.diagnostics.gpuSubmission` of a `GPU_DEVICE_HUNG` is the submission its message names,
+  and is absent when only the operating system or a recurring loss tells of the hang.
+- An export with `renderer: "gpu"` in a browser with no WebGPU adapter and no WebGL2 support fails
+  at once with `INVALID_INPUT` instead of after three tries.
+- `@alpha2-sh/editor`: `bridge.dispose()`, unbinding a preview and binding another canvas no longer
+  wait for a media server that does not answer.
+
 ## [0.14.0] - 2026-12-29
 
 ### Breaking
