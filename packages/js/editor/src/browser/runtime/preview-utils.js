@@ -73,7 +73,10 @@ export function loadedOrFailed(
       firstFrames.set(
         video,
         new Promise((shown) => {
-          video.requestVideoFrameCallback((_now, metadata) => shown(metadata));
+          video.requestVideoFrameCallback((_now, metadata) => {
+            missedCallbacks = 0;
+            shown(metadata);
+          });
         }),
       );
     video.load();
@@ -92,10 +95,13 @@ const SHOWN_FRAME_CALLBACK_WAIT_MS = 1_500;
 const MISSED_CALLBACKS_BEFORE_GIVING_UP = 2;
 const SEEK_SLACK_SECONDS = Number(PRESENTATION_SLACK_TICKS) / TICKS_PER_SECOND;
 
-/** @typedef {{ asked: number, rests: number | null, shown: number, calledBack: "never" | "first-frame" | "seek" }} SeekState */
+/** @typedef {"no-callbacks" | "first-frame" | "stalled"} MissMeans */
+/** @typedef {{ asked: number, rests: number | null, shown: number, missMeans: MissMeans }} SeekState */
 /** @type {WeakMap<HTMLVideoElement, SeekState>} */
 const seeks = new WeakMap();
 let missedCallbacks = 0;
+const gaveUpOnCallbacks = () =>
+  missedCallbacks >= MISSED_CALLBACKS_BEFORE_GIVING_UP;
 
 /**
  * Error of a media element that did not show the frame of `source` at `seconds`.
@@ -136,7 +142,7 @@ export class ElementStalledError extends Error {
  */
 async function firstFrameShown(video) {
   const first = firstFrames.get(video);
-  if (first === undefined) return null;
+  if (first === undefined || gaveUpOnCallbacks()) return null;
   const timer = new AbortController();
   const shown = await Promise.race([
     first,
@@ -144,6 +150,7 @@ async function firstFrameShown(video) {
   ]);
   timer.abort();
   firstFrames.delete(video);
+  if (shown === null) missedCallbacks += 1;
   return shown;
 }
 
@@ -173,7 +180,7 @@ export async function seekVideoFrame(video, seconds, { source, signal }) {
     asked: showsTarget ? target : Number.NaN,
     rests: showsTarget ? target : null,
     shown: first?.mediaTime ?? 0,
-    calledBack: first === null ? "never" : "first-frame",
+    missMeans: first === null ? "no-callbacks" : "first-frame",
   };
   seeks.set(video, state);
   if (state.rests === target && !video.seeking && video.readyState >= 2)
@@ -183,6 +190,7 @@ export async function seekVideoFrame(video, seconds, { source, signal }) {
   state.rests = null;
   /** @type {number | null} */
   let shown = null;
+  let sameFrame = false;
   const started = performance.now();
   await new Promise((resolve, reject) => {
     const timers = new AbortController();
@@ -198,12 +206,7 @@ export async function seekVideoFrame(video, seconds, { source, signal }) {
     const settle = () => {
       if (video.seeking || video.readyState < 2) return;
       const calls = typeof video.requestVideoFrameCallback === "function";
-      if (
-        shown === null &&
-        calls &&
-        (state.calledBack !== "never" ||
-          missedCallbacks < MISSED_CALLBACKS_BEFORE_GIVING_UP)
-      ) {
+      if (shown === null && calls && !gaveUpOnCallbacks()) {
         if (!sought) {
           sought = true;
           void activeTimeout(SHOWN_FRAME_CALLBACK_WAIT_MS, timers.signal).then(
@@ -214,13 +217,18 @@ export async function seekVideoFrame(video, seconds, { source, signal }) {
           );
         }
         if (!waited) return;
-        if (state.calledBack === "seek") {
+        if (state.missMeans === "stalled") {
           cleanup();
           reject(new ElementStalledError(source, seconds));
           return;
         }
       }
-      if (shown === null && state.calledBack === "never") missedCallbacks += 1;
+      if (shown === null) {
+        if (waited && state.missMeans === "first-frame") {
+          state.missMeans = "stalled";
+          sameFrame = true;
+        } else missedCallbacks += 1;
+      }
       cleanup();
       resolve(undefined);
     };
@@ -238,9 +246,9 @@ export async function seekVideoFrame(video, seconds, { source, signal }) {
       video.requestVideoFrameCallback?.((_now, metadata) => {
         missedCallbacks = 0;
         if (timers.signal.aborted) return;
-        if (!(metadata.presentationTime < started) && !video.seeking) {
+        if (!(metadata.presentationTime < started)) {
           shown = metadata.mediaTime;
-          state.calledBack = "seek";
+          state.missMeans = "stalled";
         }
         listen();
         settle();
@@ -249,7 +257,7 @@ export async function seekVideoFrame(video, seconds, { source, signal }) {
     void activeTimeout(SEEK_TIMEOUT_MS, timers.signal).then(() => {
       cleanup();
       reject(
-        state.calledBack === "seek"
+        state.missMeans === "stalled"
           ? new ElementStalledError(source, seconds)
           : elementFrameError(source, seconds, "showed no frame in time"),
       );
@@ -262,10 +270,7 @@ export async function seekVideoFrame(video, seconds, { source, signal }) {
     if (!underway) video.currentTime = target;
   });
   const at = shown ?? seconds;
-  const trusted =
-    shown !== null ||
-    state.calledBack === "first-frame" ||
-    missedCallbacks >= MISSED_CALLBACKS_BEFORE_GIVING_UP;
+  const trusted = shown !== null || sameFrame || gaveUpOnCallbacks();
   if (state.asked === target && trusted) {
     state.rests = target;
     state.shown = at;

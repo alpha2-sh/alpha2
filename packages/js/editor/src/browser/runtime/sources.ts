@@ -1727,6 +1727,7 @@ export class SourcePixels {
     consumerId: string,
     sourceId: string,
     signal: AbortSignal | undefined,
+    replaced = false,
   ): Promise<DecodedVideoFrame> {
     const refused = this.#refusedElements.get(asset);
     if (!asset.video || refused)
@@ -1779,11 +1780,18 @@ export class SourcePixels {
         signal,
       });
     } catch (error) {
-      if (!(error instanceof ElementStalledError)) throw error;
+      if (!(error instanceof ElementStalledError) || replaced) throw error;
       if (this.#seekVideos.get(cursor) === fallback)
         this.#seekVideos.delete(cursor);
       unloadVideo(video);
-      return this.#seekFallback(asset, seconds, consumerId, sourceId, signal);
+      return this.#seekFallback(
+        asset,
+        seconds,
+        consumerId,
+        sourceId,
+        signal,
+        true,
+      );
     }
     return { frame: new VideoFrame(video), rotation: 0, shownSeconds };
   }
