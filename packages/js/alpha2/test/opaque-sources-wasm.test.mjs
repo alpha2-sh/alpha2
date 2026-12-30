@@ -147,3 +147,25 @@ test("what a source was said to be lasts over a load that keeps the source", asy
     (error) => error.code === "INVALID_INPUT",
   );
 });
+
+test("a cover whose source an edit replaced is stated again, and only then", async (t) => {
+  const engine = await cpuEngine(t);
+  if (engine === null) return;
+  engine.loadProject(stacked());
+  const statements = t.mock.method(engine, "setOpaqueSources");
+  const preview = host(engine, (id) => (id === "cover" ? SIZE : null));
+  const supply = async (frame) => [
+    await preview.supply(frame),
+    engine.opaqueSourceCount,
+    statements.mock.callCount(),
+  ];
+  assert.equal(engine.opaqueSourceCount, 0);
+  assert.deepEqual(await supply(0), [["cover"], 1, 1]);
+  assert.deepEqual(await supply(1), [["cover"], 1, 1]);
+  engine.loadProject(stacked());
+  assert.deepEqual(await supply(2), [["cover"], 1, 1]);
+  engine.loadProject(stacked("moved.mp4"));
+  assert.equal(engine.opaqueSourceCount, 0);
+  assert.deepEqual(await supply(3), [["cover"], 1, 2]);
+  assert.deepEqual(await supply(4), [["cover"], 1, 2]);
+});

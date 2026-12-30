@@ -272,6 +272,11 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    */
   setOpaqueSources(sourcesJson: string): void;
   /**
+   * How many sources of the last {@link setOpaqueSources} still hold: {@link loadProject} drops
+   * those that changed.
+   */
+  readonly opaqueSourceCount: number;
+  /**
    * Supplies the frame of a source the loaded project declares at `mediaTimeTicks`, as
    * `frameNeeds` names it; every `upload*` method shares this contract. Determinism and the result
    * cache hold for frames that are the source's decoded media, not for pixels the application
