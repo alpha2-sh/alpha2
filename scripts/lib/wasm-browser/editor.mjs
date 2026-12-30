@@ -821,10 +821,13 @@ export function editorExportUndecodableAudio() {
 const fetched = async (name) => new File([await (await fetch("/tests/corpus/" + name)).blob()], name);
 const editor = createEditor();
 const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
-await bridge.importFiles([await fetched("audio-ac3-5.1.mp4"), await fetched("audio-only-aac-priming.m4a")]);
-const [surround, voice] = Object.values(editor.document.assets).map((asset) => asset.id);
-if (bridge.getAsset(surround).audioDecodable !== false)
-  skip("ac3-audio-decode", "this browser decodes AC-3 audio, so nothing is undecodable");
+const { assetIds: [voice] } = await bridge.importFiles([await fetched("audio-only-aac-priming.m4a")]);
+let surround;
+let surroundName;
+for (surroundName of ["audio-ac3-5.1.mp4", "audio-dts-5.1.mkv"]) {
+  ({ assetIds: [surround] } = await bridge.importFiles([await fetched(surroundName)]));
+  if (bridge.getAsset(surround).audioDecodable === false) break;
+}
 if (bridge.getAsset(voice).audioDecodable !== true)
   skip("webcodecs-audio", "this browser decodes no AAC audio");
 const span = { start: 0, end: 60000 };
@@ -845,7 +848,7 @@ let refused = null;
 try {
   bridge.startExport({ output: { kind: "memory" } });
 } catch (error) {
-  refused = { code: error.code, names: error.message.includes("audio-ac3-5.1.mp4"), cause: error.cause?.code };
+  refused = { code: error.code, names: error.message.includes(surroundName), cause: error.cause?.code };
 }
 const job = bridge.startExport({ output: { kind: "memory" }, undecodableAudio: "silence" });
 const artifact = await job.result;
@@ -2165,12 +2168,16 @@ try {
 await bridge.dispose();
 editor.dispose();
 const small = ${webgl2Opens} ? "gpu" : "cpu";
-report({
-  ok: choices.large.renderer === "cpu" && choices.largeOnPage.renderer === "cpu" && choices.largeOnCpu.renderer === "cpu"
+const { canEncodeVideo } = await import("mediabunny");
+const encodes = await canEncodeVideo("vp9", { width: WIDTH, height: HEIGHT, bitrate: 1_000_000 });
+const drawsRight = choices.large.renderer === "cpu" && choices.largeOnPage.renderer === "cpu" && choices.largeOnCpu.renderer === "cpu"
     && choices.largeOnGpu.code === (${webgl2Opens} ? "INVALID_INPUT" : "GPU_INIT_FAILED")
     && choices.small.renderer === small && choices.smallOnPage.renderer === small
-    && preview.drawn === true && preview.renderer === "cpu" && String(preview.pixel) === "255,0,0,255"
-    && exported.frames === 2 && exported.renderer === "cpu",
+    && preview.drawn === true && preview.renderer === "cpu" && String(preview.pixel) === "255,0,0,255";
+if (drawsRight && !encodes && exported.code === "INVALID_INPUT")
+  skip("webcodecs-large-encode", "this browser encodes no VP9 at " + WIDTH + "x" + HEIGHT, { choices, preview, exported });
+report({
+  ok: drawsRight && exported.frames === 2 && exported.renderer === "cpu",
   choices, preview, exported, reported,
 });
 `;
