@@ -384,6 +384,23 @@ pub fn hit_test(
     geometry::hit_test(&items_json, time, (width, height), (x, y)).map_err(Alpha2Error::invalid)
 }
 
+/// Every paint under a normalized point, as tree paths, front first; the first is `hitTest`'s
+/// answer.
+///
+/// # Errors
+/// `InvalidInput` for items that are not a valid content tree, or a bad size or time.
+#[uniffi::export]
+pub fn hit_test_all(
+    items_json: String,
+    time: f64,
+    width: u32,
+    height: u32,
+    x: f64,
+    y: f64,
+) -> Result<Vec<String>, Alpha2Error> {
+    geometry::hit_test_all(&items_json, time, (width, height), (x, y)).map_err(Alpha2Error::invalid)
+}
+
 /// The point of a path nearest a normalized point, as JSON
 /// `{ subpath, segment, t, point, distance }` or `null`.
 ///

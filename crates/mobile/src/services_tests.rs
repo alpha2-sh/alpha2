@@ -219,6 +219,10 @@ fn each_geometry_service_passes_its_arguments_to_the_engine_function() {
         geometry::hit_test(ITEMS, 0.0, (320, 180), (0.5, 0.3)),
     );
     agree(
+        hit_test_all(s(ITEMS), 0.0, 320, 180, 0.5, 0.3),
+        geometry::hit_test_all(ITEMS, 0.0, (320, 180), (0.5, 0.3)),
+    );
+    agree(
         nearest_point(s(CURVE_PATH), 320, 180, 0.4, 0.3),
         geometry::nearest_point(CURVE_PATH, (320, 180), (0.4, 0.3)),
     );

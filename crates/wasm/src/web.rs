@@ -2229,6 +2229,16 @@ impl WebEffectRegistry {
         Ok(())
     }
 
+    /// How many sources of the last `setOpaqueSources` still hold: `loadProject` drops those that
+    /// changed.
+    #[wasm_bindgen(getter, js_name = opaqueSourceCount)]
+    #[must_use]
+    pub fn opaque_source_count(&self) -> usize {
+        self.project
+            .as_ref()
+            .map_or(0, |project| project.opaque_sources().len())
+    }
+
     /// Uploads project-rate planar audio for one source, replacing overlapping windows and joining
     /// adjacent same-speaker windows.
     ///
