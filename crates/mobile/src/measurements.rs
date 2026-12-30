@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 
 use crate::extract_cases::tests_dir;
+use crate::project_update::ProjectPart;
+use crate::project_update::cut::By;
 
 pub(crate) fn measured(line: &str) {
     use std::io::Write;
@@ -21,7 +23,40 @@ pub(crate) fn footprint_mib() -> String {
     )
 }
 
-struct LightDrag {
+macro_rules! light_update_measurements {
+    ($measured_updates:ident) => {
+        #[test]
+        #[ignore = "a measurement; run it alone, for the memory of its process"]
+        fn measure_light_updates() {
+            $measured_updates(crate::project_update::cut::By::Text, false);
+        }
+
+        #[test]
+        #[ignore = "a measurement; run it alone, for the memory of its process"]
+        fn measure_light_updates_beside_a_large_data_set() {
+            $measured_updates(crate::project_update::cut::By::Text, true);
+        }
+
+        #[test]
+        #[ignore = "a measurement; run it alone, for the memory of its process"]
+        fn measure_light_updates_by_parts() {
+            $measured_updates(crate::project_update::cut::By::Parts, false);
+        }
+
+        #[test]
+        #[ignore = "a measurement; run it alone, for the memory of its process"]
+        fn measure_light_updates_by_parts_beside_a_large_data_set() {
+            $measured_updates(crate::project_update::cut::By::Parts, true);
+        }
+    };
+}
+#[cfg_attr(
+    not(any(target_os = "android", target_os = "ios")),
+    expect(unused_imports)
+)]
+pub(crate) use light_update_measurements;
+
+pub(crate) struct LightDrag {
     data_set: Option<String>,
 }
 
@@ -30,14 +65,16 @@ impl LightDrag {
     const CHANNELS: usize = 56;
     const UPDATES: usize = 60;
 
-    fn new(large_data: bool) -> Self {
+    const DATA_SET: u64 = 1;
+
+    pub(crate) fn new(large_data: bool) -> Self {
         let values = (0..Self::SAMPLES * Self::CHANNELS).map(|index| (index * 7919) % 1000);
         let list =
             |numbers: &mut dyn Iterator<Item = String>| numbers.collect::<Vec<_>>().join(",");
         Self {
             data_set: large_data.then(|| {
                 format!(
-                    r#"{{"id":"face","kind":"scalars","anchor":{{"type":"source","source_id":"picture"}},"interpolation":"linear","channels":[{}],"times":[{}],"values":[{}]}}"#,
+                    r#"{{"id":"face","kind":"scalars","anchor":{{"type":"timeline"}},"interpolation":"linear","channels":[{}],"times":[{}],"values":[{}]}}"#,
                     list(&mut (0..Self::CHANNELS).map(|channel| format!("\"c{channel}\""))),
                     list(&mut (0..Self::SAMPLES).map(|sample| (sample * 4_000).to_string())),
                     list(&mut values.map(|thousandths| format!("0.{thousandths:03}"))),
@@ -74,55 +111,180 @@ impl LightDrag {
         }
     }
 
-    fn measure(&self, player: &crate::Player) {
+    pub(crate) fn left_out(&self) -> String {
+        let list = self
+            .data_set
+            .iter()
+            .map(|_| serde_json::json!({"place": "/data", "index": 0, "key": Self::DATA_SET}));
+        serde_json::Value::from_iter(list).to_string()
+    }
+
+    pub(crate) fn missing_parts(&self, player: &crate::Player) -> Vec<ProjectPart> {
+        self.data_set
+            .iter()
+            .filter(|_| !player.holds(Self::DATA_SET))
+            .map(|json| ProjectPart {
+                key: Self::DATA_SET,
+                json: json.clone(),
+                left_out: None,
+            })
+            .collect()
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(crate) fn update_beside(
+        &self,
+        player: &crate::Player,
+        request: crate::PlayerRequest,
+    ) -> Result<(), crate::Alpha2Error> {
+        let request = crate::PlayerRequest {
+            project_json: request.project_json.replacen('{', r#"{"data":[],"#, 1),
+            ..request
+        };
+        player.update_parts(request, self.left_out(), self.missing_parts(player))
+    }
+
+    fn update(&self, by: By, player: &crate::Player, step: usize) -> f64 {
+        let mut request = self.request(step);
+        let (left_out, parts) = match by {
+            By::Text => (String::new(), Vec::new()),
+            By::Parts => {
+                request.project_json = Self::project(step, "");
+                (self.left_out(), self.missing_parts(player))
+            }
+        };
+        let sent = std::time::Instant::now();
+        match by {
+            By::Text => player.update(request),
+            By::Parts => player.update_parts(request, left_out, parts),
+        }
+        .expect("update");
+        sent.elapsed().as_secs_f64() * 1_000.0
+    }
+
+    fn measure(&self, by: By, player: &crate::Player) {
         use std::time::{Duration, Instant};
 
+        let first = self.update(by, player, 0);
         let mut taken = Vec::new();
         let mut next = Instant::now();
         for step in 1..=Self::UPDATES {
-            let request = self.request(step % 30);
-            let sent = Instant::now();
-            player.update(request).expect("update");
-            taken.push(sent.elapsed().as_secs_f64() * 1_000.0);
+            taken.push(self.update(by, player, step % 30));
             next += Duration::from_secs(1) / 60;
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
         }
-        report_light_updates("complete text", self.values(), &taken);
+        measured(&format!(
+            "updates by {by:?} beside {} values, on the caller's thread: first {first:.2} ms, then \
+             {}; {}",
+            self.values(),
+            Spread::of(&taken),
+            footprint_mib()
+        ));
         assert_eq!(player.last_error(), None);
     }
 }
 
-fn report_light_updates(sent_as: &str, values: usize, milliseconds: &[f64]) {
-    let mut sorted = milliseconds.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    let share = |percent: usize| sorted[(sorted.len() * percent).div_ceil(100) - 1];
-    measured(&format!(
-        "{} updates as {sent_as} beside {values} values, on the caller's thread: median {:.2} ms, \
-         90th percentile {:.2} ms, longest {:.2} ms; {}",
-        sorted.len(),
-        share(50),
-        share(90),
-        share(100),
-        footprint_mib()
-    ));
+struct Spread {
+    count: usize,
+    median: f64,
+    ninetieth_percentile: f64,
+    longest: f64,
+}
+
+impl Spread {
+    fn of(milliseconds: &[f64]) -> Self {
+        let mut sorted = milliseconds.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let share = |percent: usize| sorted[(sorted.len() * percent).div_ceil(100) - 1];
+        Self {
+            count: sorted.len(),
+            median: share(50),
+            ninetieth_percentile: share(90),
+            longest: share(100),
+        }
+    }
+}
+
+impl std::fmt::Display for Spread {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} with median {:.2} ms, 90th percentile {:.2} ms, longest {:.2} ms",
+            self.count, self.median, self.ninetieth_percentile, self.longest
+        )
+    }
 }
 
 pub(crate) fn measured_light_updates(
+    by: By,
     large_data: bool,
     on: impl FnOnce(crate::PlayerRequest, &dyn Fn(&crate::Player)),
 ) {
     let drag = LightDrag::new(large_data);
     measured(&format!("before the player: {}", footprint_mib()));
-    on(drag.request(0), &|player| drag.measure(player));
+    on(drag.request(0), &|player| drag.measure(by, player));
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn time_the_steps_of_an_update_by_parts() {
+    use alpha2_engine::EngineProject;
+    use alpha2_model::{LeftOut, ProjectParts};
+
+    const RUNS: usize = 60;
+
+    for large_data in [false, true] {
+        let drag = LightDrag::new(large_data);
+        let json = LightDrag::project(0, "");
+        let left_out: Vec<LeftOut> = serde_json::from_str(&drag.left_out()).expect("a list");
+        let sent = drag
+            .data_set
+            .iter()
+            .map(|json| alpha2_model::ProjectPart {
+                key: LightDrag::DATA_SET,
+                json,
+                left_out: &[],
+            })
+            .collect::<Vec<_>>();
+        let held = ProjectParts::load(None, &json, &left_out, &sent).expect("loads");
+        let project = held.project();
+        let snapshot = EngineProject::of_valid(project.clone()).expect("indexed");
+        let timed = |step: &str, run: &dyn Fn()| {
+            let taken = (0..RUNS)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    run();
+                    started.elapsed().as_secs_f64() * 1_000.0
+                })
+                .collect::<Vec<_>>();
+            measured(&format!(
+                "{step} beside {} values: {}",
+                drag.values(),
+                Spread::of(&taken)
+            ));
+        };
+        timed("load by parts, all held", &|| {
+            drop(ProjectParts::load(Some(&held), &json, &left_out, &[]).expect("loads"));
+        });
+        timed("of that the copy", &|| {
+            drop(alpha2_model::Project::clone(project));
+        });
+        timed("of that the validation", &|| {
+            project.validate().expect("valid");
+        });
+        timed("the snapshot after another", &|| {
+            drop(EngineProject::of_valid_after(project.clone(), Some(&snapshot)).expect("indexed"));
+        });
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod without_window {
-    use super::measured_light_updates;
+    use super::{By, measured_light_updates};
     use crate::{Alpha2, EngineConfig};
 
-    fn measured_updates(large_data: bool) {
-        measured_light_updates(large_data, |request, measure| {
+    fn measured_updates(by: By, large_data: bool) {
+        measured_light_updates(by, large_data, |request, measure| {
             let player = crate::Player::new(Alpha2::new(EngineConfig::default()), request);
             let player = player.expect("player");
             measure(&player);
@@ -130,15 +292,5 @@ mod without_window {
         });
     }
 
-    #[test]
-    #[ignore = "a measurement; run it alone, for the memory of its process"]
-    fn measure_light_updates() {
-        measured_updates(false);
-    }
-
-    #[test]
-    #[ignore = "a measurement; run it alone, for the memory of its process"]
-    fn measure_light_updates_beside_a_large_data_set() {
-        measured_updates(true);
-    }
+    light_update_measurements!(measured_updates);
 }

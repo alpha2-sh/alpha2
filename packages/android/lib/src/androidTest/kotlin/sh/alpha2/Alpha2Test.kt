@@ -178,6 +178,42 @@ class Alpha2Test {
     }
 
     @Test
+    fun aPlayerTakesAProjectInParts() {
+        val complete = JSONObject(text("host-audio-export-project.json"))
+        val skeleton = JSONObject(complete.toString()).put("sources", JSONArray())
+        val sources = complete.getJSONArray("sources")
+        val parts = (0 until sources.length()).map {
+            ProjectPart(key = (it + 1).toULong(), json = sources.getJSONObject(it).toString())
+        }
+        val leftOut = parts.indices.joinToString(",", "[", "]") {
+            """{"place":"/sources","index":$it,"key":${it + 1}}"""
+        }
+        val request = PlayerRequest(
+            projectJson = complete.toString(),
+            assets = audioAssets,
+            frames = emptyMap(),
+            resources = emptyMap(),
+        )
+        val inParts = request.copy(projectJson = skeleton.toString())
+        engine().use { engine ->
+            Player(engine, request).use { player ->
+                val layers = player.layersAt(0)
+                assertThrows(Alpha2Exception.InvalidInput::class.java) {
+                    player.updateParts(inParts, leftOut, emptyList())
+                }
+                player.updateParts(inParts, leftOut, parts)
+                assertEquals(layers, player.layersAt(0))
+                player.updateParts(inParts, leftOut, emptyList())
+                assertEquals(layers, player.layersAt(0))
+                player.update(request)
+                assertThrows(Alpha2Exception.InvalidInput::class.java) {
+                    player.updateParts(inParts, leftOut, emptyList())
+                }
+            }
+        }
+    }
+
+    @Test
     fun aThrowingProgressCallbackFailsTheExportAndLeavesNoFile(): Unit = runBlocking {
         engine().use { engine ->
             val output = File(instrumentation.targetContext.cacheDir, "throwing-progress.mp4")

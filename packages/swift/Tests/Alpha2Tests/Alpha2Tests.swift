@@ -144,6 +144,39 @@ final class Alpha2Tests: XCTestCase {
         XCTAssertTrue(lines.contains(expected))
     }
 
+    func testAPlayerTakesAProjectInParts() throws {
+        let complete = try Data(contentsOf: fixture("host-parity-project.json"))
+        var skeleton = try XCTUnwrap(JSONSerialization.jsonObject(with: complete) as? [String: Any])
+        let sources = try XCTUnwrap(skeleton["sources"] as? [Any])
+        skeleton["sources"] = [Any]()
+        func text(_ json: Any) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: json), as: UTF8.self)
+        }
+        let parts = try sources.enumerated().map { index, source in
+            ProjectPart(key: UInt64(index + 1), json: try text(source))
+        }
+        let leftOut = try text(sources.indices.map { index -> [String: Any] in
+            ["place": "/sources", "index": index, "key": index + 1]
+        })
+        var request = PlayerRequest(
+            projectJson: String(decoding: complete, as: UTF8.self),
+            assets: ["image-source": try fixture("cross_topology_parity.png").path],
+            frames: [:], resources: [:]
+        )
+        let whole = request
+        request.projectJson = try text(skeleton)
+        let player = try Player(engine: engine(), request: whole)
+        let layers = try player.layersAt(ticks: 0)
+        XCTAssertThrowsError(try player.updateParts(request: request, leftOut: leftOut, parts: []))
+        try player.updateParts(request: request, leftOut: leftOut, parts: parts)
+        XCTAssertEqual(try player.layersAt(ticks: 0), layers)
+        try player.updateParts(request: request, leftOut: leftOut, parts: [])
+        XCTAssertEqual(try player.layersAt(ticks: 0), layers)
+        try player.update(request: whole)
+        XCTAssertThrowsError(try player.updateParts(request: request, leftOut: leftOut, parts: []))
+        player.end()
+    }
+
     func testThePlayersEventsStreamReportsPlayingAndPaused() async throws {
         let player = try Player(engine: engine(), request: PlayerRequest(
             projectJson: try String(contentsOf: fixture("host-parity-project.json"), encoding: .utf8),

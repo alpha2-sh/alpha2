@@ -55,6 +55,7 @@ mod plugin_runs_tests;
 mod probe;
 #[cfg(feature = "plugins")]
 mod process;
+mod project_update;
 mod run_progress;
 mod samples;
 mod services;
@@ -104,6 +105,7 @@ pub use plugin::{
 pub use probe::{ProbeHandle, ProbeRequest};
 #[cfg(feature = "plugins")]
 pub use process::{ProcessHandle, ProcessRequest};
+pub use project_update::ProjectPart;
 pub use run_progress::{RunProgress, RunProgressEvent};
 pub use services::TextUnit;
 pub use session::{
