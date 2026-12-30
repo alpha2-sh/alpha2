@@ -176,7 +176,7 @@ const extractFrame = async (file, color, [width, height]) => {
 export const FRAME_COUNT = `
 const numberShown = (picture) => {
   const at = pixelsOf(picture, 160, 96);
-  const blocks = [0, 1, 2, 3, 4].map((block) => at(block * 32 + 16, 48)[1]);
+  const blocks = [0, 1, 2, 3, 4].map((block) => at(block * 32 + 16, 24)[1]);
   return blocks.reduce((sum, value, bit) => sum + (value > 128 ? 1 << bit : 0), 0);
 };
 `;
