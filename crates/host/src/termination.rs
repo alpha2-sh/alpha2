@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 use alpha2_media::CancelToken;
 use alpha2_os::Termination;
 
+use crate::lifecycle::DrainReason;
+
 pub(crate) struct Terminations {
     state: Mutex<State>,
     /// Called when a termination was requested and the last request being handled is answered.
@@ -400,12 +402,35 @@ pub(crate) fn export_cancel() -> ExportCancel {
     TERMINATIONS.export_cancel()
 }
 
+pub(crate) struct WatchedCalls {
+    _watch: alpha2_extensions::CancelWatch,
+    _cancel: ExportCancel,
+}
+
+pub(crate) fn watch_provider_calls() -> WatchedCalls {
+    let cancel = export_cancel();
+    let token = (*cancel).clone();
+    WatchedCalls {
+        _watch: alpha2_extensions::watch_cancel(std::sync::Arc::new(move || token.is_cancelled())),
+        _cancel: cancel,
+    }
+}
+
 pub(crate) fn request_stopped() -> bool {
     TERMINATIONS.request_stopped()
 }
 
+const CODES_OF_STOPPED_WORK: [&str; 2] = ["CANCELLED", "ALPHA2_ERROR"];
+const CODES_OF_A_LOST_DEVICE: [&str; 3] = ["GPU_DEVICE_LOST", "GPU_DEVICE_HUNG", "GPU_TIMEOUT"];
+
+pub(crate) fn caused_by_retiring(code: &str, reason: &str) -> bool {
+    CODES_OF_STOPPED_WORK.contains(&code)
+        || reason == DrainReason::DeviceLost.as_str() && CODES_OF_A_LOST_DEVICE.contains(&code)
+}
+
 /// Once the request was cancelled or a termination asked for, the failure is reported as the
-/// cancel, whatever the export stopped at.
+/// cancel, whatever the export stopped at. A retirement keeps the failures it did not cause
+/// ([`caused_by_retiring`]).
 pub(crate) fn cancelled_by_request_or_termination(
     error: crate::error::HostPipelineError,
 ) -> crate::error::HostPipelineError {
@@ -413,7 +438,11 @@ pub(crate) fn cancelled_by_request_or_termination(
     let state = TERMINATIONS.lock();
     let stop = stop_of(&state, request);
     if let Some(Stop::Retiring(reason)) = stop {
-        return crate::error::HostPipelineError::cancelled(retiring_message(reason));
+        return if caused_by_retiring(error.code(), reason) {
+            crate::error::HostPipelineError::cancelled(retiring_message(reason))
+        } else {
+            error
+        };
     }
     if error.is_cancelled() {
         return error;
@@ -611,6 +640,29 @@ mod tests {
             grace(sigterm()),
             crate::config::configured_stall_timeout() + SIGNAL_GRACE_MARGIN
         );
+    }
+
+    #[test]
+    fn a_retirement_restates_only_the_failures_it_caused() {
+        alpha2_test_support::in_own_process(|| {
+            use crate::error::HostPipelineError as Error;
+            use alpha2_media::EncodeError;
+
+            let _request = terminations().begin_request("export");
+            terminations().retire(DrainReason::DeviceLost.as_str());
+            let reported = |error: Error| cancelled_by_request_or_termination(error).code();
+            for caused in [
+                Error::new("decode worker was cancelled"),
+                Error::from_error(EncodeError::Cancelled),
+                Error::from_error(alpha2_media::DecodeError::Cancelled),
+                Error::coded("GPU_DEVICE_LOST", "the device was lost"),
+            ] {
+                assert_eq!(reported(caused.clone()), "CANCELLED", "{caused:?}");
+            }
+            for own in ["ENCODE_ERROR", "INVALID_INPUT", "MEDIA_DAMAGED"] {
+                assert_eq!(reported(Error::coded(own, "its own")), own);
+            }
+        });
     }
 
     #[test]

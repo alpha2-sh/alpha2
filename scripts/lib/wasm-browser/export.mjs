@@ -14,6 +14,7 @@ if (typeof AudioEncoder === "undefined" || typeof AudioDecoder === "undefined") 
   const exportTone = async (codec, projectRate, encoderRate) => {
     const sink = new MediabunnySink({
       container: "mp4",
+      durationSeconds: 1,
       audioCodec: codec,
       audioBitrate: 128000,
       audioSampleRate: encoderRate,
@@ -93,6 +94,16 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
   const FRAME_RATE = { num: 30, den: 1 };
   /** @type {import("/packages/js/alpha2/dist/rate-control.js").VideoRateControl} */
   const videoRateControl = { bitrate: 1000000, bitrateMode: "variable" };
+  const topLevelBoxes = (buffer) => {
+    const view = new DataView(buffer);
+    const names = [];
+    for (let at = 0; at < buffer.byteLength; ) {
+      names.push(String.fromCharCode(...new Uint8Array(buffer, at + 4, 4)));
+      const size = view.getUint32(at);
+      at += size === 1 ? Number(view.getBigUint64(at + 8)) : size;
+    }
+    return names;
+  };
   const formats = { mp4: "MP4", mov: "QuickTime File Format", mkv: "Matroska", webm: "WebM" };
   const exportOne = async (container, videoCodec, audioCodecs) => {
     const videoEncoding = await canEncodeVideoTrack(videoCodec, { width: WIDTH, height: HEIGHT, frameRate: FRAME_RATE, rate: videoRateControl });
@@ -106,6 +117,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
     }
     const sink = new MediabunnySink({
       container,
+      durationSeconds: 1,
       videoCodec,
       videoRateControl,
       ...(videoEncoding.codecString === undefined ? {} : { videoCodecString: videoEncoding.codecString }),
@@ -130,6 +142,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
       return { sourceId: "mix", startSample: start, generation: 0, sampleRate: 48000, channels: [left, left.slice()] };
     }, track);
     await Promise.all([writeVideo(sink.videoTrack), ...(audioCodec === undefined ? [] : [writeAudio(sink.audioTrack)])]);
+    const boxes = container === "mp4" || container === "mov" ? topLevelBoxes(/** @type {{ readonly buffer: ArrayBuffer }} */ (sink.output).buffer) : [];
     const input = new mb.Input({ source: new mb.BufferSource(/** @type {{ readonly buffer: ArrayBuffer }} */ (sink.output).buffer), formats: mb.ALL_FORMATS });
     try {
       const format = (await input.getFormat()).name;
@@ -152,6 +165,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
         && latency.count === FRAMES && latency.max >= latency.mean
         && (audioCodec !== "aac" || (typeof priming?.outcome === "string" && priming.attempts >= 1));
       const ok = reported
+        && (boxes.length === 0 || (boxes.includes("moov") && boxes.indexOf("moov") < boxes.indexOf("mdat")))
         && format === formats[container]
         && video.codec === videoCodec
         && (audio?.codec ?? undefined) === audioCodec
@@ -160,7 +174,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
         && Math.abs(videoDuration - 1) <= 1 / 30 + slack
         && (audioDuration === null || Math.abs(audioDuration - 1) < 0.05);
       return {
-        ok, format, videoCodec: video.codec, audioCodec: audio?.codec ?? null, frames: times.length, onGrid,
+        ok, format, boxes, videoCodec: video.codec, audioCodec: audio?.codec ?? null, frames: times.length, onGrid,
         reported, latencyProbe: probe, encodeLatency: latency, primingProbe: priming ?? null,
         videoDuration: Number(videoDuration.toFixed(4)),
         audioDuration: audioDuration === null ? null : Number(audioDuration.toFixed(4)),
@@ -177,7 +191,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
   };
   let refused = null;
   try {
-    new MediabunnySink({ container: "mov", audioCodec: "opus", audioBitrate: 128000, destination: { kind: "memory", maxBytes: 1 << 20 } });
+    new MediabunnySink({ container: "mov", durationSeconds: 1, audioCodec: "opus", audioBitrate: 128000, destination: { kind: "memory", maxBytes: 1 << 20 } });
   } catch (error) {
     refused = error instanceof RangeError ? error.message : String(error);
   }
@@ -205,7 +219,7 @@ if (rate === null) {
   const results = {};
   for (const container of /** @type {const} */ (["mp4", "mov", "mkv"])) {
     const sink = new MediabunnySink({
-      container, audioCodec: "aac", audioBitrate: 128000,
+      container, durationSeconds: 1, audioCodec: "aac", audioBitrate: 128000,
       destination: { kind: "memory", maxBytes: 1 << 24 },
     });
     await renderOfflineAudio(BigInt(rate / 2), [1024], async (start, frames) => {
@@ -326,21 +340,24 @@ const load = (sources) => engine.loadProject(JSON.stringify({
 }));
 const refusal = (upload) => {
   try { upload(); return null; } catch (error) {
-    return { code: error.code, stage: error.failure?.stage, phase: error.failure?.phase, requestedBytes: error.failure?.requestedBytes };
+    return { code: error.code, stage: error.failure?.stage, phase: error.failure?.phase, requestedBytes: error.failure?.requestedBytes, sources: error.failure?.sources };
   }
 };
-const expected = { code: "RESOURCE_LIMIT", stage: "working-set-over-budget", phase: "upload", requestedBytes: 3 * frameBytes };
 load([["a", "video"], ["b", "video"], ["c", "video"]]);
 engine.beginExport(0n, 4000n, 30, 1, "h264");
 const waiting = engine.beginExportFrame();
 const fill = (frames) => frames.map((need) => refusal(() => engine.uploadRgbaFrame(need.sourceId, BigInt(need.mediaTimeTicks), 64, 48, pixels)));
 const stateful = fill(waiting.missingFrames);
-const heldStateful = ["a", "b"].every((id) => engine.uploadedFrameBytes >= BigInt(2 * frameBytes));
+const heldStateful = engine.uploadedFrameBytes === BigInt(3 * frameBytes);
+const drawnStateful = engine.beginExportFrame();
+if (drawnStateful.kind === "rendered") await drawnStateful.readback;
 engine.endExport();
 engine.clearFrames();
 const at = engine.beginExportAt(0n, "h264");
 const stateless = fill(at.missingFrames);
-const sameKey = (refused) => JSON.stringify(refused) === JSON.stringify([null, null, expected]);
+const drawnStateless = engine.beginExportAt(0n, "h264");
+if (drawnStateless.kind === "rendered") await drawnStateless.readback;
+const drawn = (refused, ticket) => refused.length === 3 && refused.every((one) => one === null) && ticket.kind === "rendered";
 engine.clearFrames();
 load([["logo", "image"], ["v", "video"]]);
 const logo = engine.uploadRgbaImage("logo", 64, 48, pixels).generation;
@@ -356,8 +373,86 @@ for (let frame = 0; frame < 5; frame++) {
 }
 engine.endExport();
 report({
-  ok: waiting.kind === "waiting" && sameKey(stateful) && heldStateful && at.kind === "waiting" && sameKey(stateless) && kept.every(Boolean),
-  frameBytes, stateful, stateless, kept,
+  ok: waiting.kind === "waiting" && drawn(stateful, drawnStateful) && heldStateful && at.kind === "waiting" && drawn(stateless, drawnStateless) && kept.every(Boolean),
+  frameBytes, stateful, stateless, heldStateful, kept,
+});
+`;
+}
+
+const layeredProject = `
+const layered = (count, width, height) => JSON.stringify({
+  schema_version: 1, id: "layered", name: "Layered",
+  settings: { width, height, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: Array.from({ length: count }, (_, index) => ({ id: "s" + index, locator: "fixture://" + index, kind: index % 2 ? "image" : "video" })),
+  timeline: { tracks: Array.from({ length: count }, (_, index) => ({ id: "t" + index, name: "T" + index, kind: "video", clips: [{
+    id: "c" + index, source_id: "s" + index,
+    timeline_range: { start: 0, end: 120000 }, source_range: { start: 0, end: 120000 },
+  }] })) },
+});
+`;
+
+export function previewWorkingSet() {
+  return `
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+${layeredProject}
+const count = 17, width = 64, height = 48;
+const pixels = new Uint8Array(width * height * 4).fill(255);
+const run = async (engine) => {
+  const one = engine.uploadRgbaFrame("probe", 0n, width, height, pixels).retainedBytes;
+  engine.releaseSourceFrames("probe");
+  engine.setUploadedFrameBudget(one * 2.5);
+  engine.loadProject(layered(count, width, height));
+  const missing = JSON.parse(engine.renderAt(0n)).missingFrames;
+  for (const need of missing) {
+    if (Number(need.sourceId.slice(1)) % 2) engine.uploadRgbaImage(need.sourceId, width, height, pixels);
+    else engine.uploadRgbaFrame(need.sourceId, BigInt(need.mediaTimeTicks), width, height, pixels);
+  }
+  const held = Number(engine.uploadedFrameBytes) / one;
+  const drawn = JSON.parse(engine.renderAt(0n));
+  const again = JSON.parse(engine.renderAt(0n));
+  engine.uploadRgbaFrame("after", 0n, width, height, pixels);
+  const kept = Number(engine.uploadedFrameBytes) / one;
+  engine.free();
+  return { missing: missing.length, held, drawn: drawn.missingSources.length, again: again.missingSources.length, kept };
+};
+const rows = {
+  gpu: await run(await WebEffectRegistry.createForCanvas(new OffscreenCanvas(width, height))),
+  cpu: await run(WebEffectRegistry.createCpu(new OffscreenCanvas(width, height))),
+};
+report({
+  ok: Object.values(rows).every((row) => row.missing === count && row.held === count && row.drawn === 0 && row.again === 0 && row.kept <= 2),
+  rows,
+});
+`;
+}
+
+export function holdFrameRefusal() {
+  return `
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+${layeredProject}
+const run = (engine) => {
+  engine.loadProject(layered(40, 8192, 8192));
+  let refused = null;
+  try { engine.holdFrame(0n); } catch (error) {
+    refused = { code: error.code, message: error.message, ...error.failure };
+  }
+  engine.loadProject(layered(4, 640, 360));
+  const needs = JSON.parse(engine.holdFrame(0n)).length;
+  const uploaded = engine.uploadedFrameCount;
+  engine.free();
+  return { refused, needs, uploaded };
+};
+const rows = {
+  gpu: run(await gpuEngine(WebEffectRegistry)),
+  cpu: run(WebEffectRegistry.createCpu(new OffscreenCanvas(64, 48))),
+};
+report({
+  ok: Object.values(rows).every(({ refused, needs, uploaded }) =>
+    refused?.code === "RESOURCE_LIMIT" && refused.phase === "upload" && refused.stage === "working-set-over-budget"
+    && refused.sources === 40 && refused.requestedBytes >= 40 * 8192 * 8192 * 4 && needs === 4 && uploaded === 0),
+  rows,
 });
 `;
 }
@@ -461,7 +556,7 @@ for (const { codec, width, height, minimum } of cases) {
     continue;
   }
   const sink = new MediabunnySink({
-    container: "mp4", videoCodec: codec, videoBitDepth: 10, frameRate: { num: 30, den: 1 },
+    container: "mp4", durationSeconds: 1, videoCodec: codec, videoBitDepth: 10, frameRate: { num: 30, den: 1 },
     videoSize: { width, height },
     videoRateControl: { bitrate: picture.bitrate, bitrateMode: "variable" },
     destination: { kind: "memory", maxBytes: 1 << 27 },
@@ -574,6 +669,7 @@ const refill = async (waiting) => {
 const exporter = new Alpha2Exporter(new WorkerExportBackend(backend, "h264"), { num: 30n, den: 1n }, 0n, 240000n);
 const sink = new MediabunnySink({
   container: "mp4",
+  durationSeconds: 2,
   videoCodec: "avc",
   videoRateControl: rateControl,
   ...(encoding.codecString === undefined ? {} : { videoCodecString: encoding.codecString }),
@@ -622,6 +718,7 @@ const exportOnce = async (name, cancel) => {
   const handle = await root.getFileHandle(name, { create: true });
   const sink = new MediabunnySink({
     container: "mp4",
+    durationSeconds: 1,
     videoCodec: "avc",
     videoRateControl: rate,
     ...(encoding.codecString === undefined ? {} : { videoCodecString: encoding.codecString }),

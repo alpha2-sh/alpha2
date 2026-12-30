@@ -14,9 +14,9 @@ use std::sync::Arc;
 
 use alpha2_geometry::raster::{RasterScratch, TILE, TILE_BYTES, TileCoverage, TileState};
 use alpha2_geometry::{IRect, PaintKind, ScenePaint, VectorOp, VectorScene};
-use wgpu::util::DeviceExt;
 
 use crate::composite::PixelRect;
+use crate::gpu_errors::PipelineSlot;
 use crate::uniform::UniformArenaLease;
 use crate::{RenderError, RenderSize, Renderer};
 
@@ -192,7 +192,8 @@ pub(crate) struct CachedVectorPipeline {
     pub(crate) layout: wgpu::BindGroupLayout,
     shader: wgpu::ShaderModule,
     pipeline_layout: wgpu::PipelineLayout,
-    by_format: std::sync::Mutex<Vec<(wgpu::TextureFormat, crate::Shared<VectorPipelines>)>>,
+    encoded: PipelineSlot<VectorPipelines>,
+    linear: PipelineSlot<VectorPipelines>,
 }
 
 #[derive(Debug, Default)]
@@ -360,61 +361,67 @@ impl Renderer {
 
     fn vector_pipeline(&self) -> Result<&CachedVectorPipeline, RenderError> {
         let device = self.gpu.device();
-        crate::gpu_errors::checked_cell(&self.pipelines.vector, device, || {
-            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("alpha2 vector layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: true,
-                            min_binding_size: NonZeroU64::new(VECTOR_UNIFORM_BYTES),
+        self.pipelines.vector.get_or_create("the vector pass", || {
+            crate::gpu_errors::create_checked(device, || {
+                let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("alpha2 vector layout"),
+                    entries: &[
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: true,
+                                min_binding_size: NonZeroU64::new(VECTOR_UNIFORM_BYTES),
+                            },
+                            count: None,
                         },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
                         },
-                        count: None,
-                    },
-                ],
-            });
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("alpha2 vector shader"),
-                source: wgpu::ShaderSource::Wgsl(vector_wgsl().into()),
-            });
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("alpha2 vector pipeline layout"),
-                bind_group_layouts: &[Some(&layout)],
-                immediate_size: 0,
-            });
-            CachedVectorPipeline {
-                layout,
-                shader,
-                pipeline_layout,
-                by_format: std::sync::Mutex::default(),
-            }
+                    ],
+                });
+                let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("alpha2 vector shader"),
+                    source: wgpu::ShaderSource::Wgsl(vector_wgsl().into()),
+                });
+                let pipeline_layout =
+                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("alpha2 vector pipeline layout"),
+                        bind_group_layouts: &[Some(&layout)],
+                        immediate_size: 0,
+                    });
+                CachedVectorPipeline {
+                    layout,
+                    shader,
+                    pipeline_layout,
+                    encoded: PipelineSlot::default(),
+                    linear: PipelineSlot::default(),
+                }
+            })
         })
     }
 
     fn vector_pipelines(
         &self,
         format: wgpu::TextureFormat,
-    ) -> Result<crate::Shared<VectorPipelines>, RenderError> {
+    ) -> Result<&VectorPipelines, RenderError> {
         let cached = self.vector_pipeline()?;
-        let mut by_format = cached
-            .by_format
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, pipelines)) = by_format.iter().find(|(held, _)| *held == format) {
-            return Ok(crate::Shared::clone(pipelines));
+        let slot = if format == wgpu::TextureFormat::Rgba16Float {
+            &cached.linear
+        } else {
+            debug_assert_eq!(format, self.intermediate_format());
+            &cached.encoded
+        };
+        if let Some(pipelines) = slot.get() {
+            return Ok(pipelines);
         }
         let device = self.gpu.device();
         let make = |label: &'static str,
@@ -465,33 +472,31 @@ impl Renderer {
             ],
         })];
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let pipelines = crate::gpu_errors::create_checked(device, || VectorPipelines {
-            tile: make(
-                "alpha2 vector tile pipeline",
-                "vs_tile",
-                "fs_tile",
-                &instances,
-                over,
-            ),
-            layer: make(
-                "alpha2 vector layer pipeline",
-                "vs_full",
-                "fs_layer",
-                &[],
-                over,
-            ),
-            encode: make(
-                "alpha2 vector encode pipeline",
-                "vs_full",
-                "fs_encode",
-                &[],
-                None,
-            ),
+        slot.get_or_create("the vector pass", || {
+            crate::gpu_errors::create_checked(device, || VectorPipelines {
+                tile: make(
+                    "alpha2 vector tile pipeline",
+                    "vs_tile",
+                    "fs_tile",
+                    &instances,
+                    over,
+                ),
+                layer: make(
+                    "alpha2 vector layer pipeline",
+                    "vs_full",
+                    "fs_layer",
+                    &[],
+                    over,
+                ),
+                encode: make(
+                    "alpha2 vector encode pipeline",
+                    "vs_full",
+                    "fs_encode",
+                    &[],
+                    None,
+                ),
+            })
         })
-        .map_err(|kind| RenderError::Gpu { kind })?;
-        let pipelines = crate::Shared::new(pipelines);
-        by_format.push((format, crate::Shared::clone(&pipelines)));
-        Ok(pipelines)
     }
 
     pub(crate) fn warm_vector(&self, blend_space: crate::BlendSpace) -> Result<(), RenderError> {
@@ -503,7 +508,11 @@ impl Renderer {
         Ok(())
     }
 
-    fn scene_coverage(&self, scene: &VectorScene) -> Vec<Option<Arc<TileCoverage>>> {
+    fn scene_coverage(
+        &self,
+        scene: &VectorScene,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Vec<Option<Arc<TileCoverage>>>, RenderError> {
         let mut state = self
             .vector_state
             .lock()
@@ -517,17 +526,20 @@ impl Renderer {
                     path, rule, bounds, ..
                 } = op
                 else {
-                    return None;
+                    return Ok(None);
                 };
+                if stopped() {
+                    return Err(RenderError::Stopped);
+                }
                 let key = alpha2_geometry::raster::coverage_key(path, *rule, *bounds);
                 if let Some(coverage) = cache.get(key) {
-                    return Some(coverage);
+                    return Ok(Some(coverage));
                 }
                 let coverage = Arc::new(alpha2_geometry::raster::rasterize(
                     path, *rule, *bounds, scratch,
                 ));
                 cache.insert(key, Arc::clone(&coverage));
-                Some(coverage)
+                Ok(Some(coverage))
             })
             .collect()
     }
@@ -537,6 +549,7 @@ impl Renderer {
         scene: &VectorScene,
         size: RenderSize,
         blend_space: crate::BlendSpace,
+        stopped: &dyn Fn() -> bool,
     ) -> Result<PreparedVector, RenderError> {
         let linear = self.vector_linear(blend_space);
         let page_rows = (self.limits.max_texture_dimension_2d.min(ATLAS_WIDTH) / 16).max(1);
@@ -569,7 +582,7 @@ impl Renderer {
         let raster_started = self
             .pass_timing_epoch()
             .map(|epoch| (epoch, web_time::Instant::now()));
-        let coverage = self.scene_coverage(scene);
+        let coverage = self.scene_coverage(scene, stopped)?;
         if let Some((epoch, started)) = raster_started {
             crate::diagnostics::record_pass(
                 &self.diagnostics,
@@ -673,12 +686,11 @@ impl Renderer {
                     wgpu::TextureFormat::R8Unorm,
                     "alpha2 vector atlas page",
                 );
-                let staging = transient.keep(device.create_buffer_init(
-                    &wgpu::util::BufferInitDescriptor {
-                        label: Some("alpha2 vector atlas upload"),
-                        contents: bytes,
-                        usage: wgpu::BufferUsages::COPY_SRC,
-                    },
+                let staging = transient.keep(crate::pool::buffer_with_contents(
+                    device,
+                    "alpha2 vector atlas upload",
+                    bytes,
+                    wgpu::BufferUsages::COPY_SRC,
                 ));
                 encoder.copy_buffer_to_texture(
                     wgpu::TexelCopyBufferInfo {
@@ -704,16 +716,15 @@ impl Renderer {
                 texture
             })
             .collect();
-        let instance_buffer = transient.keep(device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("alpha2 vector tiles"),
-                contents: if prepared.instances.is_empty() {
-                    &[0; 8]
-                } else {
-                    &prepared.instances
-                },
-                usage: wgpu::BufferUsages::VERTEX,
+        let instance_buffer = transient.keep(crate::pool::buffer_with_contents(
+            device,
+            "alpha2 vector tiles",
+            if prepared.instances.is_empty() {
+                &[0; 8]
+            } else {
+                &prepared.instances
             },
+            wgpu::BufferUsages::VERTEX,
         ));
         let binding =
             uniforms.dynamic_binding(NonZeroU64::new(VECTOR_UNIFORM_BYTES).expect("non-zero"));
@@ -1041,9 +1052,9 @@ fn op_uniform_plain(canvas: [f32; 2], opacity: f32) -> [u32; VECTOR_UNIFORM_WORD
 
 impl CachedVectorPipeline {
     pub(crate) fn pipeline_count(&self) -> usize {
-        self.by_format
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
+        [&self.encoded, &self.linear]
+            .into_iter()
+            .filter(|slot| slot.get().is_some())
+            .count()
     }
 }

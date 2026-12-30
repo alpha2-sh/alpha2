@@ -20,6 +20,7 @@ import {
   exportAudioWriter,
   exportLoudnessTarget,
   finishExportLoudness,
+  longestExportSeconds,
   startExportLoudness,
 } from "./export-audio.js";
 import { storageSupport } from "./output.js";
@@ -80,7 +81,7 @@ export async function chooseAudioCodec(
  * this browser encodes at. `bitrate` is what the file's size is estimated from. Refuses, as
  * `INVALID_INPUT`, a codec the container does not offer or this browser cannot encode.
  */
-export async function audioFileEncoding(
+async function audioFileEncoding(
   sampleRate,
   audioQuality,
   { container = "mp4", codec } = {},
@@ -128,9 +129,10 @@ export function audioFileName(name, container) {
   return `${name}.${policy.audioOnlyExtensions[0] ?? policy.extensions[0]}`;
 }
 
-function sinkOptions(encoding, destination) {
+function sinkOptions(encoding, durationSeconds, destination) {
   return {
     container: encoding.container,
+    durationSeconds,
     codec: encoding.codec,
     ...(encoding.encoded === null
       ? {}
@@ -216,7 +218,9 @@ export async function openStems({
         stem,
         encoding,
         output,
-        sink: createSink(sinkOptions(encoding, output.destination)),
+        sink: createSink(
+          sinkOptions(encoding, durationSeconds, output.destination),
+        ),
       });
     }
     if (requested.length > 0)
@@ -264,6 +268,18 @@ export async function abortStems(opened, reason) {
   }
 }
 
+/**
+ * Ends the export of an engine that may have trapped, whose own failure is the one to report.
+ * @param {{ endExport(): unknown }} engine
+ */
+export function endFailedExport(engine) {
+  try {
+    engine.endExport();
+  } catch {
+    return;
+  }
+}
+
 function abortReason(signal) {
   return signal.reason ?? new DOMException("Export cancelled", "AbortError");
 }
@@ -303,6 +319,7 @@ export async function exportAudioTimeline({
   const fps = rate.num / rate.den;
   const start = range.start;
   const end = Math.max(start + 1 / fps, range.end);
+  const longestSeconds = longestExportSeconds(start, end, fps);
   const loudnessTarget = exportLoudnessTarget(
     options,
     project && library ? audibleSources(project, library).length : 0,
@@ -327,7 +344,9 @@ export async function exportAudioTimeline({
     audioBitrate: encoding.bitrate,
   });
   let stems = [];
-  const sink = createSink(sinkOptions(encoding, output.destination));
+  const sink = createSink(
+    sinkOptions(encoding, longestSeconds, output.destination),
+  );
   const metrics = {
     audioDecodeMs: 0,
     audioMixMs: 0,
@@ -341,7 +360,7 @@ export async function exportAudioTimeline({
       stems: options.stems,
       sampleRate: settings.sampleRate,
       audioQuality,
-      durationSeconds: end - start,
+      durationSeconds: longestSeconds,
       openStemOutput,
       createSink,
     });
@@ -365,6 +384,7 @@ export async function exportAudioTimeline({
             signal,
             metrics,
             enter,
+            onProgress,
           });
     const writeThrough = exportAudioWriter({
       engine,
@@ -436,7 +456,7 @@ export async function exportAudioTimeline({
     console.log(JSON.stringify(result));
     return { written, output, stems: stemArtifacts, result };
   } catch (error) {
-    if (exporting) engine.endExport();
+    if (exporting) endFailedExport(engine);
     const failureReason =
       error instanceof Error ? error : new Error(String(error));
     await abortStems(stems, failureReason);

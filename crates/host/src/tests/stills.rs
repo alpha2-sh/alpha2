@@ -1,7 +1,7 @@
 use super::*;
 use alpha2_engine::{EngineProject, FramesWithText, Player, QualityProfile};
 
-fn titled_project() -> Value {
+pub(super) fn titled_project() -> Value {
     let mut project: Value = serde_json::from_str(include_str!(
         "../../../../tests/cases/host-parity-complex-project.json"
     ))
@@ -22,14 +22,14 @@ fn titled_project() -> Value {
     project
 }
 
-fn assets() -> HashMap<String, PathBuf> {
+pub(super) fn assets() -> HashMap<String, PathBuf> {
     HashMap::from([
         ("video".to_owned(), corpus("h264-bt709-copy.mp4")),
         ("still".to_owned(), corpus("cross_topology_parity.png")),
     ])
 }
 
-fn font() -> PathBuf {
+pub(super) fn font() -> PathBuf {
     corpus("../fonts/Alpha2Fixture.ttf")
 }
 
@@ -50,7 +50,7 @@ fn still_request(project: &Value, stills: &[(i64, &Path)], fields: &Value) -> Re
     parse_request(&request.to_string()).expect("a still request")
 }
 
-fn read_png(path: &Path) -> ((u32, u32), Vec<u8>) {
+pub(super) fn read_png(path: &Path) -> ((u32, u32), Vec<u8>) {
     let decoder = png::Decoder::new(std::io::BufReader::new(
         std::fs::File::open(path).expect("PNG"),
     ));
@@ -103,7 +103,7 @@ fn reference(host: &Host, project: &Value, time: MediaTime) -> Vec<u8> {
         .expect("texts");
     match &host.renderer {
         crate::renderer_backend::RendererBackend::Gpu(renderer) => {
-            let mut frames = host.export_gpu_frames(size, &project);
+            let mut frames = host.export_gpu_frames(size, &snapshot);
             frames.install(renderer, decoded).expect("installs");
             let frames = FramesWithText::new(&frames, &texts);
             let mut player = Player::new(QualityProfile::export()).expect("player");
@@ -117,6 +117,7 @@ fn reference(host: &Host, project: &Value, time: MediaTime) -> Vec<u8> {
         crate::renderer_backend::RendererBackend::Cpu(renderer) => {
             let mut frames =
                 crate::cpu_frames::NativeCpuFrames::new(size, crate::frames::next_cache_scope());
+            frames.reductions = snapshot.source_reductions().clone();
             frames.install(renderer, decoded).expect("installs");
             let frames = FramesWithText::new(&frames, &texts);
             let mut player =
@@ -219,6 +220,76 @@ fn a_still_is_the_engines_frame_at_the_grid_time_that_holds_it() {
 }
 
 #[test]
+fn a_still_session_gives_the_same_pixels_in_any_order() {
+    let _gpu = gpu_test_lock();
+    let project = titled_project();
+    let text = project.to_string();
+    let frames = [0_i64, 5, 2, 9, 2].map(|frame| MediaTime::from_ticks(frame * 5_000));
+    for renderer in [
+        crate::config::RendererPolicy::Gpu,
+        crate::config::RendererPolicy::Cpu,
+    ] {
+        let directory = scratch_directory(&format!("still-session-{renderer:?}"));
+        let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
+        let mut alone = |time: MediaTime| {
+            let path = directory.join(format!("{}.png", time.ticks()));
+            host.handle(
+                still_request(
+                    &project,
+                    &[(time.ticks(), &path)],
+                    &json!({"overwrite": true}),
+                ),
+                &mut |_| Ok(()),
+            )
+            .expect("a still");
+            read_png(&path).1
+        };
+        let expected = frames.map(&mut alone);
+
+        let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
+        let (paths, _) = host
+            .extract_media(
+                &crate::tests::request_project(&text),
+                &assets()
+                    .into_iter()
+                    .map(|(id, path)| (id, path.into()))
+                    .collect(),
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+                &[font()],
+                crate::protocol::ExportMedia::default(),
+                None,
+                alpha2_host_protocol::requests::RemoteContentHash::default(),
+            )
+            .expect("media");
+        let mut session = crate::still_session::StillSession::open(
+            &mut host,
+            crate::still_session::StillInputs {
+                project: crate::tests::request_project(&text),
+                assets: &paths,
+                effect_assets: &HashMap::new(),
+                effects: Vec::new(),
+                alpha: false,
+            },
+            &crate::still_session::StillTimes::Listed(&frames),
+        )
+        .expect("a session");
+        for (index, (time, expected)) in frames.iter().zip(&expected).enumerate() {
+            let still = session.frame(&host, *time).expect("a frame");
+            assert_eq!((still.time, still.width, still.height), (*time, 96, 64));
+            assert!(
+                still.rgba == *expected,
+                "{renderer:?}: picture {index} of the session differs from a still of its own"
+            );
+        }
+        session.finish().expect("closes");
+        host.end_extract();
+    }
+}
+
+#[test]
 fn a_still_renders_at_the_size_it_asks_for() {
     let _gpu = gpu_test_lock();
     let mut host = create_host(VideoDecodePolicy::Software).expect("host");
@@ -237,6 +308,67 @@ fn a_still_renders_at_the_size_it_asks_for() {
     assert_eq!(result["stills"][0]["width"], 47);
     let ((width, height), _) = read_png(&output);
     assert_eq!((width, height), (47, 31));
+}
+
+#[test]
+fn a_still_and_an_export_read_the_project_once() {
+    use crate::request_project::{INDEXED, READS};
+    let mut host = create_host_with(
+        VideoDecodePolicy::Software,
+        crate::config::RendererPolicy::Cpu,
+    )
+    .expect("host");
+    let directory = scratch_directory("request-project");
+    let mut asked = titled_project();
+    let still = |host: &mut Host, project: &Value, name: &str, fields: &Value| {
+        let output = directory.join(name);
+        let request = still_request(project, &[(40_000, &output)], fields);
+        READS.set(0);
+        INDEXED.set(0);
+        host.handle(request, &mut |_| Ok(())).expect("a still");
+        assert_eq!((READS.get(), INDEXED.get()), (1, 1), "{name}");
+        std::fs::read(&output).expect("a picture")
+    };
+    let resized = still(
+        &mut host,
+        &asked,
+        "resized.png",
+        &json!({"size": {"width": 48, "height": 32}}),
+    );
+    asked["settings"]["width"] = json!(48);
+    asked["settings"]["height"] = json!(32);
+    assert_eq!(resized, still(&mut host, &asked, "asked.png", &json!({})));
+
+    let largest = alpha2_model::MAX_CANVAS_DIMENSION;
+    let mut refused = |project: &Value, fields: &Value| {
+        let request = still_request(project, &[(0, &directory.join("refused.png"))], fields);
+        let error = host.handle(request, &mut |_| Ok(())).expect_err("refused");
+        (error.code, error.message)
+    };
+    let by_size = refused(
+        &asked,
+        &json!({"size": {"width": largest, "height": largest}}),
+    );
+    asked["settings"]["width"] = json!(largest);
+    asked["settings"]["height"] = json!(largest);
+    assert_eq!(by_size, refused(&asked, &json!({})));
+
+    let request = parse_request(
+        &json!({
+            "protocolVersion": 2, "requestId": "export", "operation": "export",
+            "project": titled_project(), "assets": assets(), "fonts": [font()],
+            "startTicks": 0, "endTicks": 12_000, "frameRate": {"num": 30, "den": 1},
+            "includeAudio": true, "videoCodec": "mpeg4-part2",
+            "stems": [{"node": {"track": "titles"}, "output": directory.join("stem.wav")}],
+            "output": directory.join("export.mp4")
+        })
+        .to_string(),
+    )
+    .expect("an export request");
+    READS.set(0);
+    INDEXED.set(0);
+    host.handle(request, &mut |_| Ok(())).expect("an export");
+    assert_eq!((READS.get(), INDEXED.get()), (1, 1), "the export");
 }
 
 #[test]
@@ -397,4 +529,158 @@ fn a_still_lists_an_unmatched_font_family() {
         )
         .expect("a still");
     assert_eq!(result["unmatchedFontFamilies"], json!([]));
+}
+
+#[test]
+fn a_still_of_a_damaged_picture_names_the_picture() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let scratch = scratch_directory("damaged-still");
+    let mut bytes = std::fs::read(corpus("cross_topology_parity.png")).expect("fixture");
+    let samples = bytes
+        .windows(4)
+        .position(|kind| kind == b"IDAT")
+        .expect("IDAT")
+        + 4;
+    let end = bytes.len() - 16;
+    bytes[samples..end].fill(0xff);
+    let damaged = scratch.join("damaged.png");
+    std::fs::write(&damaged, bytes).expect("write");
+    for _ in 0..30 {
+        let request = still_request(
+            &titled_project(),
+            &[(150_000, &scratch.join("out.png"))],
+            &json!({"assets": {"video": corpus("h264-bt709-copy.mp4"), "still": damaged}}),
+        );
+        let error = host
+            .handle(request, &mut |_| Ok(()))
+            .expect_err("the picture cannot be decoded");
+        assert!(
+            error.message.starts_with("decoding source still "),
+            "{error:?}"
+        );
+    }
+}
+
+#[cfg(feature = "extensions")]
+fn ringed_sticker(directory: &Path) -> PathBuf {
+    let mut sticker: Value =
+        serde_json::from_slice(&std::fs::read(corpus("extensions/moving.json")).expect("Lottie"))
+            .expect("Lottie");
+    let still = |value: Value| json!({"a": 0, "k": value});
+    let rings = sticker["layers"][0]["shapes"][0]["it"]
+        .as_array_mut()
+        .expect("shapes");
+    for (at, side) in [7, 14, 22].into_iter().enumerate() {
+        rings.insert(
+            2 + 2 * at,
+            json!({"ty": "el", "d": 1, "s": still(json!([side, side])), "p": still(json!([0, 0]))}),
+        );
+        rings.insert(
+            3 + 2 * at,
+            json!({"ty": "st", "c": still(json!([1, 1, 0.2, 1])), "o": still(json!(100)),
+                   "w": still(json!(1.5)), "lc": 1, "lj": 1}),
+        );
+    }
+    let path = directory.join("sticker.json");
+    std::fs::write(&path, sticker.to_string()).expect("write");
+    path
+}
+
+#[test]
+#[cfg(feature = "extensions")]
+fn a_small_raster_looks_like_the_full_one() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("sticker-rasters");
+    let assets = json!({"sticker": ringed_sticker(&directory)});
+    for renderer in [
+        crate::config::RendererPolicy::Gpu,
+        crate::config::RendererPolicy::Cpu,
+    ] {
+        let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
+        for scale in [160.0 / 1080.0, 0.23, 0.33, 0.47] {
+            let mut still = |name: &str, scales: &[f64]| {
+                let output = directory.join(format!("{renderer:?}-{scale}-{name}.png"));
+                let project = serde_json::to_value(super::providers::sticker_project(scales))
+                    .expect("project");
+                host.handle(
+                    still_request(
+                        &project,
+                        &[(96_000, &output)],
+                        &json!({"assets": assets, "fonts": []}),
+                    ),
+                    &mut |_| Ok(()),
+                )
+                .expect("still");
+                read_png(&output).1
+            };
+            let small = still("small", &[scale]);
+            let full = still("full", &[scale, 1.0]);
+            let light = |code: u8| {
+                let code = f64::from(code) / 255.0;
+                ((code + 0.055) / 1.055).powf(2.4).max(code / 12.92)
+            };
+            let worst = small
+                .iter()
+                .zip(&full)
+                .map(|(small, full)| (light(*small) - light(*full)).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                full.iter().any(|value| *value > 200),
+                "the sticker is drawn"
+            );
+            assert!(worst <= 0.22, "{renderer:?} at {scale}: {worst}");
+        }
+    }
+}
+
+#[cfg(feature = "extensions")]
+#[test]
+fn a_still_says_what_its_sources_could_not_draw() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("still-provider-notes");
+    let svg = directory.join("badge.svg");
+    std::fs::write(
+        &svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"><image href="art/badge.png" x="0" y="0" width="96" height="64"/></svg>"#,
+    )
+    .expect("svg");
+    let project = json!({
+        "schema_version": 1, "id": "badge", "name": "Badge",
+        "settings": {"width": 96, "height": 64, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+        "sources": [{"id": "badge", "locator": "asset://badge", "kind": "image", "provider": {"format": "svg"}}],
+        "timeline": {"tracks": [{"id": "v1", "name": "V1", "kind": "video", "clips": [
+            {"id": "a", "source_id": "badge",
+             "timeline_range": {"start": 0, "end": 120_000},
+             "source_range": {"start": 0, "end": 120_000}}
+        ]}]}
+    });
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    for (name, resources, expected) in [
+        (
+            "without.png",
+            json!({}),
+            json!([{"source": "badge", "kind": "missing_image", "href": "art/badge.png"}]),
+        ),
+        (
+            "with.png",
+            json!({"badge": {"art/badge.png": corpus("parity-image.png")}}),
+            json!([]),
+        ),
+    ] {
+        let output = directory.join(name);
+        let result = host
+            .handle(
+                still_request(
+                    &project,
+                    &[(0, &output)],
+                    &json!({"assets": {"badge": &svg}, "resources": resources}),
+                ),
+                &mut |_| Ok(()),
+            )
+            .expect("still");
+        assert_eq!(result["providerDiagnostics"], expected, "{name}: {result}");
+        assert_eq!(result["providerDiagnosticsOmitted"], json!(0), "{name}");
+    }
+    std::fs::remove_dir_all(&directory).ok();
 }

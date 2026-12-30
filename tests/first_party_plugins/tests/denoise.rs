@@ -99,7 +99,8 @@ impl Supplier for AudioSupplier<'_> {
             }
         }
         Ok(SuppliedAudio {
-            channels: self.channels,
+            speakers: alpha2_media::SpeakerLayout::default_for(self.channels as usize)
+                .expect("a layout"),
             samples,
         })
     }
@@ -120,9 +121,10 @@ impl MediaSink for CollectAudioSink {
         _start_sample: i64,
         frames: u32,
         rate: u32,
-        channels: u32,
+        speakers: &alpha2_media::SpeakerLayout,
         samples: &[f32],
     ) -> Result<(), String> {
+        let channels = u32::try_from(speakers.channels()).expect("count");
         if output != "audio" {
             return Err(format!("unexpected output {output}"));
         }

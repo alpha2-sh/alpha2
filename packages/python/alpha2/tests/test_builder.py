@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from itertools import pairwise
 from typing import Any
 
 import pytest
@@ -203,13 +204,14 @@ def test_validation_is_the_engines_and_names_what_it_refuses() -> None:
     # A case is a document, or (`json`) its text for what only text can express.
     for case in expand_repeats(corpus("project-validation-corpus.json")):
         problems = (
-            _native.validate_project_json(case["json"])
+            _native.check_project_json(case["json"])[0]
             if "json" in case
             else validate_project(case["project"])
         )
         assert (problems == []) == case["valid"], case["name"]
         if "error" in case:
-            assert case["error"] in problems[0], (case["name"], problems)
+            named = any(case["error"] in problem for problem in problems)
+            assert named, (case["name"], problems)
 
 
 def test_caption_cues_take_speakers_styles_and_timed_runs() -> None:
@@ -327,3 +329,85 @@ def test_frame_starts_are_where_the_engine_puts_them() -> None:
             assert frames.start_ticks(case["frame"]) == case["frameStart"], label
             assert frames.start_ticks(case["frame"]) <= case["tick"], label
             assert case["tick"] < frames.start_ticks(case["frame"] + 1), label
+
+
+def test_equal_parts_of_a_length_in_seconds_meet() -> None:
+    for total, count in ((10, 7), (60, 7)):
+        builder = ProjectBuilder(name="Slideshow", width=640, height=360, frame_rate=30)
+        image = builder.source("image", "slide.png")
+        track = builder.video_track()
+        captions = builder.caption_track()
+        each = total / count
+        for index in range(count):
+            track.clip(image, at=index * each, duration=each)
+            captions.cue(f"Part {index}", at=index * each, duration=each)
+        pictures, words = builder.build()["timeline"]["tracks"]
+        for parts in (pictures["clips"], words["captions"]["cues"]):
+            for before, after in pairwise(parts):
+                assert before["timeline_range"]["end"] == after["timeline_range"]["start"]
+
+
+@pytest.mark.parametrize("source_duration", [None, 10 / 7])
+def test_a_clip_at_normal_speed_has_equally_long_ranges(source_duration: float | None) -> None:
+    builder = ProjectBuilder(name="P", width=640, height=360, frame_rate=30)
+    video = builder.source("video", "a.mp4")
+    builder.video_track().clip(
+        video, at=10 / 7, duration=10 / 7, source_in=0.1, source_duration=source_duration
+    )
+    clip = builder.build()["timeline"]["tracks"][0]["clips"][0]
+    shown, read = clip["timeline_range"], clip["source_range"]
+    assert shown["end"] - shown["start"] == read["end"] - read["start"]
+
+
+def test_a_built_document_equals_the_next_one() -> None:
+    builder = _two_parts()
+    assert builder.build() == builder.build()
+
+
+def test_editing_a_built_document_leaves_the_builder_and_other_documents_alone() -> None:
+    builder = _two_parts()
+    first, second = builder.build(), builder.build()
+    original = json.loads(json.dumps(second))
+    first["timeline"]["tracks"][0]["clips"][0]["source_range"]["end"] += 120_000
+    first["sources"][0]["locator"] = "other.mp4"
+    first["settings"]["frame_rate"]["num"] = 60
+    first["timeline"]["tracks"][1]["captions"]["cues"][0]["text"] = "changed"
+    changed = {
+        name: [
+            place
+            for place, value in {
+                "clip": document["timeline"]["tracks"][0] == original["timeline"]["tracks"][0],
+                "source": document["sources"] == original["sources"],
+                "settings": document["settings"] == original["settings"],
+                "cue": document["timeline"]["tracks"][1] == original["timeline"]["tracks"][1],
+            }.items()
+            if not value
+        ]
+        for name, document in {"second": second, "next": builder.build()}.items()
+    }
+    assert changed == {"second": [], "next": []}
+
+
+def _two_parts() -> ProjectBuilder:
+    builder = ProjectBuilder("Variants", width=640, height=360, frame_rate=30)
+    video = builder.source("video", "talk.mp4")
+    builder.video_track().clip(video, at=0, duration=2, source_in=1)
+    builder.caption_track().cue("Hello", at=0, duration=1)
+    return builder
+
+
+def test_a_built_document_takes_a_shutter() -> None:
+    builder = ProjectBuilder("Blur", width=320, height=180, frame_rate=30)
+    image = builder.source("image", "asset://image-1")
+    builder.video_track().clip(image, at=0, duration=1, motion_blur=True)
+    project: Any = builder.build()
+    project["settings"]["shutter"] = {"angle_degrees": 360, "samples": 32}
+    assert validate_project(project) == []
+
+
+def test_the_builder_sets_the_shutter() -> None:
+    options: dict[str, Any] = {"shutter": {"angle_degrees": 360, "samples": 32}}
+    builder = ProjectBuilder("Blur", width=320, height=180, frame_rate=30, **options)
+    image = builder.source("image", "asset://image-1")
+    builder.video_track().clip(image, at=0, duration=1, motion_blur=True)
+    assert builder.build()["settings"]["shutter"] == {"angle_degrees": 360, "samples": 32}

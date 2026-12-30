@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use alpha2_host_worker::{BROKEN_WIRE_EXIT, Input, descriptors_pending, enter, take_region};
 use alpha2_media::CancelToken;
 use alpha2_os::MappedRegion;
 use alpha2_plugin_abi::video_format;
@@ -14,15 +15,9 @@ use super::resources::ResourceReader;
 use super::wire::{self, Failure, Hello, Load, child, host};
 use super::{PluginError, codes, sha256_hex};
 
-const BROKEN_WIRE_EXIT: u8 = 3;
 const VIDEO_SHARED_BYTES: usize = 36;
 
 type Writer = Arc<Mutex<BufWriter<File>>>;
-
-#[cfg(unix)]
-type Input = alpha2_os::DescriptorReader;
-#[cfg(not(unix))]
-type Input = File;
 
 /// Writes a frame, or ends the process when the host is gone.
 fn send(writer: &Writer, tag: u8, parts: &[&[u8]]) {
@@ -55,23 +50,8 @@ impl Forward for WireForward {
 /// [`super::WorkerCommand`] names. It takes its standard input and output as the host's pipes and
 /// never returns.
 pub fn main() -> ! {
-    let (input, output) = match (alpha2_os::claim_stdin(), alpha2_os::claim_stdout()) {
-        (Ok(input), Ok(output)) => (input, output),
-        (Err(error), _) | (_, Err(error)) => {
-            alpha2_os::diagnostic!("plugin worker: its standard streams: {error}");
-            alpha2_os::exit_without_handlers(BROKEN_WIRE_EXIT);
-        }
-    };
-    alpha2_os::close_descriptors_except(&[&input, &output]);
-    #[cfg(unix)]
-    let input = alpha2_os::DescriptorReader::new(input);
-    let _ = alpha2_os::on_termination(|termination| {
-        alpha2_os::exit_without_handlers(termination.exit_code());
-    });
-    let _ = alpha2_os::watch_parent();
-    alpha2_os::disable_crash_dumps();
-    alpha2_os::prefer_out_of_memory_kill();
-    let writer: Writer = Arc::new(Mutex::new(BufWriter::new(output)));
+    let (mut input, output) = enter("plugin worker");
+    let writer: Writer = Arc::new(Mutex::new(output));
     {
         let mut out = writer.lock().unwrap_or_else(PoisonError::into_inner);
         let hello = serde_json::to_vec(&Hello {
@@ -85,7 +65,7 @@ pub fn main() -> ! {
             alpha2_os::exit_without_handlers(BROKEN_WIRE_EXIT);
         }
     }
-    serve(&mut BufReader::new(input), &writer)
+    serve(&mut input, &writer)
 }
 
 /// Answers the host's requests until it asks the worker to end.
@@ -103,7 +83,9 @@ fn serve(input: &mut BufReader<Input>, writer: &Writer) -> ! {
             }
             Err(_) => alpha2_os::exit_without_handlers(BROKEN_WIRE_EXIT),
         };
-        let region = (frame.tag == host::REGION).then(|| open_region(input, &frame.payload));
+        let region = (frame.tag == host::REGION).then(|| {
+            take_region(input, &frame.payload).map(|(handle, len)| MappedRegion::open(handle, len))
+        });
         if descriptors_pending(input) {
             alpha2_os::exit_without_handlers(BROKEN_WIRE_EXIT);
         }
@@ -171,26 +153,6 @@ fn serve(input: &mut BufReader<Input>, writer: &Writer) -> ! {
     }
 }
 
-#[cfg(unix)]
-fn open_region(
-    input: &mut BufReader<Input>,
-    payload: &[u8],
-) -> Option<std::io::Result<MappedRegion>> {
-    let len = usize::try_from(u64::from_le_bytes(payload.try_into().ok()?)).ok()?;
-    Some(MappedRegion::open(input.get_mut().take_descriptor()?, len))
-}
-
-#[cfg(not(unix))]
-fn open_region(
-    _input: &mut BufReader<Input>,
-    payload: &[u8],
-) -> Option<std::io::Result<MappedRegion>> {
-    let (len, handle) = payload.split_first_chunk::<8>()?;
-    let handle = u64::from_le_bytes(handle.try_into().ok()?);
-    let len = usize::try_from(u64::from_le_bytes(*len)).ok()?;
-    Some(MappedRegion::open(handle, len))
-}
-
 fn shared_video(
     plugin: &mut NativeInstance,
     region: Option<&MappedRegion>,
@@ -217,16 +179,6 @@ fn shared_video(
     }
     let pixels = region?.as_slice().get(offset..offset.checked_add(len)?)?;
     Some(plugin.video(i64_at(payload, 0)?, (width, height, format), pixels))
-}
-
-#[cfg(unix)]
-fn descriptors_pending(input: &BufReader<Input>) -> bool {
-    input.get_ref().pending() > 0
-}
-
-#[cfg(not(unix))]
-const fn descriptors_pending(_input: &BufReader<Input>) -> bool {
-    false
 }
 
 /// Loads the library a `load` frame names.

@@ -1,6 +1,10 @@
 //! CPU source presentation against the GPU's: YCbCr and RGBA frames converted to canvas pictures.
 
-#![allow(clippy::cast_possible_truncation)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
 
 use std::sync::Arc;
 
@@ -123,6 +127,7 @@ pub(super) fn sdr(
 fn presentation(source: RenderSize, canvas: RenderSize) -> SourcePresentation {
     SourcePresentation {
         output_size: canvas,
+        canvas,
         ..SourcePresentation::identity(source)
     }
 }
@@ -774,4 +779,373 @@ fn a_finite_linear_frame_is_presented_without_a_copy() {
         .present_linear_rgba16f(pixels.clone(), size, 0, presentation(size, size))
         .expect("present");
     assert_eq!(Arc::strong_count(&pixels), 1);
+}
+
+#[derive(Copy, Clone, Debug)]
+enum Fit {
+    PresentedRgba,
+    PresentedI420,
+    Composited,
+}
+
+fn white_row_on_black(size: RenderSize, row: u32) -> (Vec<u8>, OwnedPlanes) {
+    let per_row = |lit: u8, dark: u8| {
+        (0..size.height).flat_map(move |y| {
+            std::iter::repeat_n(if y == row { lit } else { dark }, size.width as usize)
+        })
+    };
+    let rgba = per_row(255, 0).flat_map(|v| [v, v, v, 255]).collect();
+    let chroma = (size.width.div_ceil(2), size.height.div_ceil(2));
+    let flat = vec![128; (chroma.0 * chroma.1) as usize];
+    let planes = OwnedPlanes {
+        format: YuvFormat::I420,
+        planes: vec![
+            (per_row(235, 16).collect(), size.width),
+            (flat.clone(), chroma.0),
+            (flat, chroma.0),
+        ],
+        alpha: None,
+        size,
+        color: sdr(
+            ColorMatrix::Bt709,
+            ColorRange::Limited,
+            ColorPrimaries::Bt709,
+        ),
+    };
+    (rgba, planes)
+}
+
+fn fitted_white_row(
+    parity: &Parity,
+    fit: Fit,
+    size: RenderSize,
+    canvas: RenderSize,
+    row: u32,
+) -> [Vec<u8>; 2] {
+    let (rgba, planes) = white_row_on_black(size, row);
+    let output = match fit {
+        Fit::Composited => size,
+        Fit::PresentedRgba | Fit::PresentedI420 => canvas,
+    };
+    let presentation = presentation(size, output);
+    let prepared = match fit {
+        Fit::PresentedI420 => {
+            parity
+                .gpu
+                .prepare_yuv_presented(planes.frame(), presentation, ColorPolicy::RejectHdr)
+                .expect("GPU presents")
+                .0
+        }
+        Fit::PresentedRgba | Fit::Composited => {
+            let upload = parity.gpu.upload_rgba8(size, &rgba).expect("upload");
+            parity
+                .gpu
+                .prepare_rgba_presented(upload, size, presentation, SourceAlpha::Straight)
+                .expect("GPU presents")
+        }
+    };
+    let (texture, pending) = prepared.into_parts();
+    if let Some(pending) = &pending {
+        assert!(parity.gpu.submit_pending_source(pending));
+    }
+    let gpu_picture = parity
+        .gpu
+        .execute_graph(&identity_graph(SourceView::from(&texture), canvas))
+        .expect("GPU draws");
+    let source = match fit {
+        Fit::PresentedI420 => {
+            parity
+                .cpu
+                .present_yuv(Arc::new(planes), presentation, ColorPolicy::RejectHdr)
+                .expect("CPU presents")
+                .0
+        }
+        Fit::PresentedRgba | Fit::Composited => parity
+            .cpu
+            .present_rgba8(Arc::new(rgba), size, 0, presentation, SourceAlpha::Straight)
+            .expect("CPU presents"),
+    };
+    let cpu_picture = parity
+        .cpu
+        .execute_graph(&identity_graph(SourceView::cpu(&source), canvas))
+        .expect("CPU draws");
+    [
+        cpu_picture.read_rgba8(),
+        parity.gpu.read_rgba8(&gpu_picture).expect("readback"),
+    ]
+}
+
+const FITS: [Fit; 3] = [Fit::PresentedRgba, Fit::PresentedI420, Fit::Composited];
+
+fn white_row_peaks(parity: &Parity, fit: Fit, height: u32) -> [(u8, u8); 2] {
+    let (size, canvas) = (sized(8, height), sized(8, 1080));
+    let first = height / 2;
+    let mut peaks = [(u8::MAX, 0); 2];
+    for row in first..first + 24 {
+        for (range, drawn) in peaks
+            .iter_mut()
+            .zip(fitted_white_row(parity, fit, size, canvas, row))
+        {
+            let peak = drawn.chunks(4).map(|pixel| pixel[0]).max().unwrap_or(0);
+            *range = (range.0.min(peak), range.1.max(peak));
+        }
+    }
+    peaks
+}
+
+#[test]
+fn a_thin_line_keeps_its_contrast_when_a_source_is_fitted_one_to_two_times_smaller() {
+    let parity = Parity::new();
+    for height in [1600, 1964, 2000, 2160, 2200] {
+        for fit in FITS {
+            let peaks = white_row_peaks(&parity, fit, height);
+            println!("{height} rows in 1080, {fit:?}: {peaks:?} (CPU, GPU)");
+            for (darkest, brightest) in peaks {
+                assert!(
+                    u16::from(brightest) <= 2 * u16::from(darkest) + 2,
+                    "{height} rows in 1080, {fit:?}: {darkest} to {brightest}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn both_renderers_read_a_fitted_source_with_the_same_samples() {
+    let parity = Parity::new();
+    for height in [1080, 1440, 1501, 1523, 2160, 2171] {
+        for fit in FITS {
+            for row in [height / 2, height / 2 + 1, height / 2 + 2] {
+                let [cpu, gpu] =
+                    fitted_white_row(&parity, fit, sized(8, height), sized(8, 1080), row);
+                let worst = cpu.iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(
+                    worst.unwrap_or(0) <= 3,
+                    "{height} rows in 1080, {fit:?}, row {row}: {worst:?}"
+                );
+            }
+        }
+    }
+}
+
+fn placed_graph(view: SourceView<'_>, canvas: RenderSize, scale: f32) -> RenderGraph<'_> {
+    let mut graph = RenderGraph::new(canvas);
+    let source = graph.add_source(view);
+    let output = graph
+        .add_composite(vec![GraphLayer {
+            source,
+            visual: LayerTransform {
+                position: [0.45, 0.55],
+                anchor: [0.5, 0.5],
+                scale: [scale, scale],
+                rotation_degrees: 10.0,
+                opacity: 1.0,
+            },
+            blend_mode: BlendMode::Normal,
+        }])
+        .expect("composite");
+    graph.set_output(output).expect("output");
+    graph
+}
+
+fn photo(size: RenderSize, color: ColorMetadata) -> OwnedPlanes {
+    let mut state = 0x9e37_79b9_u32;
+    let mut plane = |width: u32, height: u32, wave: f32, grain: u32| {
+        let mut data = Vec::with_capacity((width * height) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let (x, y) = (x as f32 / wave, y as f32 / wave);
+                let smooth = 128.0 + 40.0 * (x * 1.3 + y).sin() + 40.0 * (y * 0.7 - x * 0.2).cos();
+                data.push(smooth as u8 + ((state >> 8) % grain) as u8);
+            }
+        }
+        (data, width)
+    };
+    let luma = plane(size.width, size.height, 6.0, 16);
+    let mut chroma = || plane(size.width / 2, size.height / 2, 20.0, 2);
+    OwnedPlanes {
+        format: YuvFormat::I420,
+        planes: vec![luma, chroma(), chroma()],
+        alpha: None,
+        size,
+        color,
+    }
+}
+
+#[test]
+fn a_reduced_picture_drawn_small_matches_the_full_one() {
+    let parity = Parity::new();
+    let color = sdr(
+        ColorMatrix::Bt709,
+        ColorRange::Limited,
+        ColorPrimaries::Bt709,
+    );
+    let size = sized(1280, 960);
+    let canvas = sized(960, 540);
+    let full = presentation(size, canvas);
+    for (scale, reduction) in [(0.2, 2), (0.05, 8)] {
+        let mut drawn = Vec::new();
+        for shown in [full, full.reduced(reduction)] {
+            let planes = Arc::new(photo(size, color));
+            let (prepared, _) = parity
+                .gpu
+                .prepare_yuv_presented(planes.frame(), shown, ColorPolicy::RejectHdr)
+                .expect("GPU presents");
+            let (texture, pending) = prepared.into_parts();
+            if let Some(pending) = &pending {
+                assert!(parity.gpu.submit_pending_source(pending));
+            }
+            let graph = placed_graph(SourceView::from(&texture), canvas, scale);
+            let gpu = parity
+                .gpu
+                .read_rgba8(&parity.gpu.execute_graph(&graph).expect("GPU draws"))
+                .expect("readback");
+            let (source, _) = parity
+                .cpu
+                .present_yuv(planes, shown, ColorPolicy::RejectHdr)
+                .expect("CPU presents");
+            let graph = placed_graph(SourceView::cpu(&source), canvas, scale);
+            let cpu = parity
+                .cpu
+                .execute_graph(&graph)
+                .expect("CPU draws")
+                .read_rgba8();
+            drawn.push([gpu, cpu]);
+        }
+        let full = &drawn[0][1];
+        let sixteen_samples = parity.gpu.filter_sample_limit() < 64;
+        let bound = if sixteen_samples { 2.0 } else { 1.5 };
+        for (renderer, reduced) in ["GPU", "CPU"].into_iter().zip(&drawn[1]) {
+            let covered = full
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(reduced.as_chunks::<4>().0)
+                .filter(|(full, reduced)| full[3] > 0 || reduced[3] > 0);
+            let (sum, count) = covered.fold((0_u64, 0_u64), |(sum, count), (full, reduced)| {
+                let off = full
+                    .iter()
+                    .zip(reduced)
+                    .map(|(full, reduced)| u64::from(full.abs_diff(*reduced)))
+                    .sum::<u64>();
+                (sum + off, count + 4)
+            });
+            assert!(count > 1_000, "{renderer} at {scale} drew {count} values");
+            let mean = sum as f64 / count as f64;
+            assert!(mean < bound, "{renderer} at {scale}: {mean:.3} of 255 off");
+        }
+    }
+}
+
+#[test]
+fn a_settled_source_draws_the_same_bytes() {
+    let cpu = crate::CpuRenderer::new(2);
+    let color = sdr(
+        ColorMatrix::Bt601,
+        ColorRange::Limited,
+        ColorPrimaries::Bt709,
+    );
+    let size = sized(320, 200);
+    let canvas = sized(192, 108);
+    let planes = Arc::new(frame(YuvFormat::I420, size, color));
+    let lent = Arc::downgrade(&planes);
+    let (source, _) = cpu
+        .present_yuv(planes, presentation(size, canvas), ColorPolicy::RejectHdr)
+        .expect("CPU presents");
+    let draw = |source: &crate::CpuSource| {
+        cpu.execute_graph(&placed_graph(SourceView::cpu(source), canvas, 0.7))
+            .expect("CPU draws")
+            .read_rgba8()
+    };
+    let lazy = draw(&source);
+    let settled = source.settled(&cpu);
+    drop(source);
+    assert!(lent.upgrade().is_none(), "the planes are still held");
+    assert_eq!(draw(&settled), lazy);
+    assert_eq!(settled.retained_bytes(), 172 * 108 * 8);
+}
+
+#[test]
+fn the_alpha_table_path_equals_the_per_pixel_path() {
+    use crate::RenderControls;
+
+    let bt2020 = sdr(
+        ColorMatrix::Bt2020Ncl,
+        ColorRange::Limited,
+        ColorPrimaries::Bt2020,
+    );
+    let bt709 = sdr(
+        ColorMatrix::Bt709,
+        ColorRange::Limited,
+        ColorPrimaries::Bt709,
+    );
+    let canvas = sized(24, 16);
+    let sources = [
+        (sized(16, 12), None),
+        (canvas, None),
+        (sized(60, 40), None),
+        (sized(96, 64), Some((5, 3, 80, 52))),
+        (sized(192, 128), None),
+    ];
+    let mut kinds = [0_usize; 3];
+    for budget in [64, 12] {
+        let renderer = crate::CpuRenderer::with_band_rows(2, 3);
+        renderer.set_quality_controls(budget);
+        for format in [
+            YuvFormat::I420.with_alpha(),
+            YuvFormat::planar(0, 0, 8).with_alpha(),
+            YuvFormat::planar(0, 0, 16).with_alpha(),
+            YuvFormat::planar(1, 0, 10).with_alpha(),
+        ] {
+            for color in [bt709, bt2020] {
+                for &(size, crop) in &sources {
+                    for exif in 1..=8 {
+                        let mut planes = frame(format, size, color);
+                        let bytes = format.bytes_per_sample() as usize;
+                        let most = (1_u32 << format.bit_depth) - 1;
+                        let (alpha, stride) = planes.alpha.as_mut().expect("alpha");
+                        for line in alpha.chunks_mut(*stride as usize) {
+                            for (x, sample) in line.chunks_mut(bytes).enumerate() {
+                                let x = x as u32 * 3 / size.width;
+                                if x != 1 {
+                                    let code = if x == 0 { 0 } else { most };
+                                    sample.copy_from_slice(&code.to_le_bytes()[..bytes]);
+                                }
+                            }
+                        }
+                        let presentation = SourcePresentation {
+                            visible_rect: crop.map_or(
+                                SourcePresentation::identity(size).visible_rect,
+                                |(x, y, width, height)| Rect {
+                                    x,
+                                    y,
+                                    width,
+                                    height,
+                                },
+                            ),
+                            orientation: Orientation::from_exif(exif).expect("orientation"),
+                            ..presentation(size, canvas)
+                        };
+                        let (source, _) = renderer
+                            .present_yuv(Arc::new(planes), presentation, ColorPolicy::RejectHdr)
+                            .expect("present");
+                        let tables = source.presented_by(&renderer, true).stored_bits();
+                        assert!(
+                            tables == source.presented_by(&renderer, false).stored_bits(),
+                            "{format:?} {size:?} crop {crop:?} exif {exif} budget {budget}"
+                        );
+                        for pixel in tables {
+                            kinds[match pixel[3] {
+                                0 => 0,
+                                0x3c00 => 1,
+                                _ => 2,
+                            }] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(kinds.iter().all(|count| *count > 1_000), "{kinds:?}");
 }

@@ -1,5 +1,7 @@
 //! Audio decode, resampling, and seeks, and the WAV and AAC sinks.
 
+use alpha2_media::PcmSampleFormat;
+
 use super::*;
 
 #[test]
@@ -916,7 +918,7 @@ fn a_wav_refuses_the_block_that_would_pass_the_riff_limit() {
         .expect("up to the limit");
     let written = fs::metadata(partial_beside(&path)).map_or(0, |file| file.len());
     let refused = sink.write_audio(&tone_block(1_000, 1, 48_000), &cancel);
-    crate::encode::RIFF_LIMIT.with(|limit| limit.set(u64::from(u32::MAX)));
+    crate::encode::RIFF_LIMIT.with(|limit| limit.set(u32::MAX));
     let error = refused.expect_err("one frame past the limit");
     assert!(error.to_string().contains("4 GiB"), "{error}");
     assert_eq!(
@@ -928,6 +930,27 @@ fn a_wav_refuses_the_block_that_would_pass_the_riff_limit() {
     assert!(!path.exists() && !partial_beside(&path).exists());
     assert!(float_wav_header(48_000, 2, u32::MAX - 35).is_err());
     assert!(float_wav_header(48_000, 2, u32::MAX - 36).is_ok());
+}
+
+#[test]
+fn a_wav_that_cannot_fit_is_refused_before_its_file_exists() {
+    let samples = PcmSampleFormat::F32;
+    let stereo = alpha2_media::SpeakerLayout::STEREO;
+    crate::encode::RIFF_LIMIT.with(|limit| limit.set(36 + 1_000 * 8));
+    let fits = NativeWavEncodeSink::check_length(48_000, &stereo, samples, 1_000);
+    let refused = NativeWavEncodeSink::check_length(48_000, &stereo, samples, 1_001);
+    crate::encode::RIFF_LIMIT.with(|limit| limit.set(u32::MAX));
+    assert!(fits.is_ok());
+    let error = refused.expect_err("one frame past the limit");
+    assert!(error.to_string().contains("4 GiB"), "{error}");
+    let hours = 3_600 * 48_000;
+    assert!(NativeWavEncodeSink::check_length(48_000, &stereo, samples, 3 * hours).is_ok());
+    assert!(NativeWavEncodeSink::check_length(48_000, &stereo, samples, 4 * hours).is_err());
+    let surround = alpha2_media::SpeakerLayout::default_for(6).expect("5.1");
+    assert!(NativeWavEncodeSink::check_length(48_000, &surround, samples, hours).is_ok());
+    assert!(
+        NativeWavEncodeSink::check_length(48_000, &surround, samples, hours * 21 / 20).is_err()
+    );
 }
 
 #[test]
@@ -966,4 +989,57 @@ fn each_audio_stream_opens_by_its_position_among_the_audio_streams() {
         "{:?}",
         missing.map(|error| error.to_string())
     );
+}
+
+fn partly_unnamed_frame() -> AVFrame {
+    let mut channels = [ffi::AV_CHAN_UNKNOWN; 8];
+    channels[0] = ffi::AV_CHAN_FRONT_LEFT;
+    channels[1] = ffi::AV_CHAN_FRONT_RIGHT;
+    let layout = alpha2_ffmpeg_bridge::channel_layout_of(&channels).expect("layout");
+    assert_eq!(layout.order, ffi::AV_CHANNEL_ORDER_CUSTOM);
+    let mut frame = AVFrame::new();
+    frame.set_ch_layout(layout.into_inner());
+    frame
+}
+
+#[test]
+fn a_partly_unnamed_layout_becomes_the_stream_or_the_default_one() {
+    for (stream, expected) in [(8, "7.1"), (2, "7.1")] {
+        let mut frame = partly_unnamed_frame();
+        normalize_audio_frame_layout(&mut frame, &AVChannelLayout::from_nb_channels(stream))
+            .expect("normalized");
+        let layout = frame.ch_layout();
+        assert_eq!(layout.nb_channels, 8);
+        assert_eq!(
+            layout.describe().expect("described").to_string_lossy(),
+            expected
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+fn allocated_bytes() -> usize {
+    #[repr(C)]
+    struct Mallinfo2([usize; 10]);
+    unsafe extern "C" {
+        fn mallinfo2() -> Mallinfo2;
+    }
+    // SAFETY: `mallinfo2` takes nothing and returns ten `size_t` counters by value.
+    unsafe { mallinfo2() }.0[7]
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "counts the allocations of the whole process: run it alone"]
+fn replacing_a_partly_unnamed_layout_frees_its_map() {
+    let stream = AVChannelLayout::from_nb_channels(8);
+    let round = || {
+        normalize_audio_frame_layout(&mut partly_unnamed_frame(), &stream).expect("normalized");
+    };
+    round();
+    let before = allocated_bytes();
+    (0..10_000).for_each(|_| round());
+    let kept = allocated_bytes().saturating_sub(before);
+    assert!(kept < 100_000, "{kept} bytes lost");
 }

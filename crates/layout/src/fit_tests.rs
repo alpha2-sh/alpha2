@@ -92,7 +92,7 @@ fn an_error_while_fitting_is_returned() {
 }
 
 #[test]
-fn sizes_are_clamped_to_what_the_text_host_draws() {
+fn a_font_is_at_least_one_pixel_and_has_no_largest_size() {
     let fit = Some(FontSizeFit {
         min: 0.0001,
         max: Some(1.0),
@@ -102,11 +102,9 @@ fn sizes_are_clamped_to_what_the_text_host_draws() {
     assert_eq!(fitted.font_pixels, 1_000.0);
     let tiny = fit_font_size::<()>(0.05, fit, 10.0, |pixels| Ok(pixels <= 0.5)).expect("fits");
     assert_eq!((tiny.font_size, tiny.font_pixels), (0.0001, 1.0));
-    assert!(
-        tried
-            .iter()
-            .all(|pixels| (1.0..=MAX_FONT_PIXELS).contains(pixels))
-    );
+    assert!(tried.iter().all(|pixels| *pixels >= 1.0));
+    let (large, _) = fit_below(1.0e9, 5.0, None);
+    assert_eq!(large.font_pixels, 5_000.0);
 }
 
 #[test]

@@ -13,6 +13,10 @@ moment renders as before, and the result is the same canonical document on every
         "padding": 12_000,
     })
     alpha2.export(edited.project, "tight.mp4")
+
+A ``bake`` target is an owner and a ``property`` path: ``{"clip": id}``, ``{"track": id}``,
+``{"bus": id}``, ``{"master": True}``, ``{"composition": id, "node": id}`` or
+``{"transition": {"track": id, "from": id, "to": id}}``.
 """
 
 from __future__ import annotations
@@ -36,8 +40,9 @@ class Edited:
     surface answers. ``report`` has ``removed`` (old timeline ranges), ``moved`` (``from`` and
     ``to`` ranges), ``created`` (``id`` and ``from``: each new clip and the clip it was cut
     from), when ``split_at`` left cuts out, ``skipped`` (``clip``, ``time`` and ``reason``:
-    ``in_transition``, ``in_fade``, ``matte_source`` or ``read_through``) and, when it removed
-    caption cues, ``cues`` (``track`` and ``removed``: ascending indexes into the old cue list).
+    ``in_transition``, ``in_fade``, ``matte_source`` or ``read_through``), when it removed
+    caption cues, ``cues`` (``track`` and ``removed``: ascending indexes into the old cue list)
+    and, when it dropped transitions, ``transitions`` (``track``, ``from`` and ``to``).
     """
 
     project: dict[str, Any]
@@ -45,8 +50,15 @@ class Edited:
     report: dict[str, Any]
 
 
-def _text(value: Mapping[str, Any] | str) -> str:
-    return value if isinstance(value, str) else json.dumps(value)
+def _text(what: str, value: Mapping[str, Any] | str) -> str:
+    try:
+        text = value if isinstance(value, str) else json.dumps(value)
+        text.encode()
+    except (TypeError, ValueError, RecursionError) as error:
+        raise Alpha2EditError(
+            f"the {what} cannot be written as JSON: {error}", "INVALID_INPUT", f"invalid_{what}"
+        ) from None
+    return text
 
 
 def apply(project: Mapping[str, Any] | str, request: Mapping[str, Any] | str) -> Edited:
@@ -54,8 +66,9 @@ def apply(project: Mapping[str, Any] | str, request: Mapping[str, Any] | str) ->
 
     Raises :class:`alpha2.Alpha2EditError` for an invalid project or request and for every refusal.
     """
+    project_text, request_text = _text("project", project), _text("request", request)
     try:
-        project_json, report = _native.apply_edit(_text(project), _text(request))
+        project_json, report = _native.apply_edit(project_text, request_text)
     except ValueError as error:
         message, code, refusal = error.args
         raise Alpha2EditError(message, code, refusal) from None

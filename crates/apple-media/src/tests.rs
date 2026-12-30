@@ -402,7 +402,7 @@ fn decoded_tones_keep_their_timing() {
         }
         let mut stream = AudioStream::open_file(
             &path,
-            &WithPcm(AppleAudio),
+            std::sync::Arc::new(WithPcm(AppleAudio)),
             rate,
             None,
             alpha2_host_media::DecodePolicy::default(),
@@ -442,7 +442,7 @@ fn he_aac_v2_files_decode_to_their_stereo_pair() {
     let decode = |name: &str| {
         AudioStream::open_file(
             &corpus(name),
-            &WithPcm(AppleAudio),
+            std::sync::Arc::new(WithPcm(AppleAudio)),
             48_000,
             None,
             alpha2_host_media::DecodePolicy::default(),
@@ -469,8 +469,233 @@ fn he_aac_v2_files_decode_to_their_stereo_pair() {
     println!("(file, decoded channels and frames): {outcomes:?}");
     assert!(
         matches!(outcomes[0].1, Ok((2, frames)) if frames > 48_000)
-            && matches!(outcomes[1].1, Ok((1 | 2, frames)) if frames > 48_000)
+            && matches!(outcomes[1].1, Ok((2, frames)) if frames > 48_000)
             && matches!(outcomes[2].1, Ok((1, frames)) if frames > 15_000),
         "(file, decoded channels and frames): {outcomes:#?}"
     );
+}
+
+#[cfg(target_os = "macos")]
+fn noise_wav(seconds: u32) -> Vec<u8> {
+    const RATE: u32 = 48_000;
+    let data = RATE * seconds * 4;
+    let mut file = Vec::new();
+    file.extend_from_slice(b"RIFF");
+    file.extend_from_slice(&(36 + data).to_le_bytes());
+    file.extend_from_slice(b"WAVEfmt ");
+    file.extend_from_slice(&16_u32.to_le_bytes());
+    file.extend_from_slice(&1_u16.to_le_bytes());
+    file.extend_from_slice(&2_u16.to_le_bytes());
+    file.extend_from_slice(&RATE.to_le_bytes());
+    file.extend_from_slice(&(RATE * 4).to_le_bytes());
+    file.extend_from_slice(&4_u16.to_le_bytes());
+    file.extend_from_slice(&16_u16.to_le_bytes());
+    file.extend_from_slice(b"data");
+    file.extend_from_slice(&data.to_le_bytes());
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    for _ in 0..RATE * seconds * 2 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let sample = i16::from_le_bytes([state.to_le_bytes()[3], state.to_le_bytes()[4]]) / 4;
+        file.extend_from_slice(&sample.to_le_bytes());
+    }
+    file
+}
+
+#[cfg(target_os = "macos")]
+#[allow(clippy::cast_precision_loss)]
+fn band_power(samples: &[f32], band: std::ops::Range<u32>) -> f64 {
+    const WINDOW: usize = 2_048;
+    let mut power = 0.0;
+    let mut count = 0.0;
+    for window in samples[9_600..].as_chunks::<WINDOW>().0 {
+        for frequency in band.clone().step_by(125) {
+            let step = std::f64::consts::TAU * f64::from(frequency) / 48_000.0;
+            let (mut sine, mut cosine) = (0.0, 0.0);
+            for (index, sample) in window.iter().enumerate() {
+                let hann = 0.5 - 0.5 * (std::f64::consts::TAU * index as f64 / WINDOW as f64).cos();
+                let value = f64::from(*sample) * hann;
+                sine += value * (step * index as f64).sin();
+                cosine += value * (step * index as f64).cos();
+            }
+            power += sine * sine + cosine * cosine;
+            count += 1.0;
+        }
+    }
+    10.0 * (power / count + 1e-12).log10()
+}
+
+#[cfg(target_os = "macos")]
+fn left_samples(path: &Path) -> (usize, Vec<f32>) {
+    use alpha2_host_media::audio_stream::AudioStream;
+    use alpha2_media::{CancelToken, DecodeEvent, Decoder as _};
+    let mut stream = AudioStream::open_file(
+        path,
+        std::sync::Arc::new(WithPcm(AppleAudio)),
+        48_000,
+        None,
+        alpha2_host_media::DecodePolicy::default(),
+    )
+    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let channels = stream.speakers().speakers().len();
+    let mut samples = Vec::new();
+    while let DecodeEvent::Audio(block) = stream
+        .decode_next(&CancelToken::default())
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    {
+        samples.extend_from_slice(&block.channels[0]);
+    }
+    (channels, samples)
+}
+
+#[cfg(target_os = "macos")]
+fn decoded_rate(path: &Path) -> u32 {
+    use alpha2_host_media::audio_stream::{AudioBackends, AudioPoll};
+    let track = track(path, TrackKind::Audio).expect("a sound track");
+    let mut reader = alpha2_container::open(path).expect("reads");
+    let mut session = AppleAudio.open(&track).expect("opens");
+    while let Some(packet) = reader.next_packet(track.id).expect("reads") {
+        session.submit(&packet).expect("decodes");
+        if let AudioPoll::Chunk(chunk) = session.receive(false).expect("decodes") {
+            return chunk.sample_rate;
+        }
+    }
+    panic!("no sound");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn he_aac_in_adts_keeps_the_band_above_its_core() {
+    let folder = std::env::temp_dir().join(format!("alpha2-he-aac-band-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("temp folder");
+    let file = |name: &str| folder.join(name);
+    std::fs::write(file("noise.wav"), noise_wav(3)).expect("noise");
+    let convert = |arguments: &[&str], from: &str, to: &str| {
+        let run = std::process::Command::new("/usr/bin/afconvert")
+            .args(arguments)
+            .arg(file(from))
+            .arg(file(to))
+            .output()
+            .expect("afconvert");
+        assert!(
+            run.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    };
+    convert(
+        &["-f", "adts", "-d", "aach", "-b", "64000"],
+        "noise.wav",
+        "he.aac",
+    );
+    convert(
+        &["-f", "m4af", "-d", "aach", "-b", "64000"],
+        "noise.wav",
+        "he.m4a",
+    );
+    convert(
+        &["-f", "adts", "-d", "aac", "-b", "192000"],
+        "noise.wav",
+        "lc.aac",
+    );
+    convert(
+        &["-f", "adts", "-d", "aac@24000", "-b", "64000"],
+        "noise.wav",
+        "lc-24.aac",
+    );
+    for (name, rate) in [
+        ("lc.aac", 48_000),
+        ("lc-24.aac", 24_000),
+        ("he.aac", 48_000),
+    ] {
+        assert_eq!(decoded_rate(&file(name)), rate, "{name}");
+    }
+    convert(
+        &["-f", "WAVE", "-d", "LEI16@48000"],
+        "he.aac",
+        "he-aac-by-the-system.wav",
+    );
+    convert(
+        &["-f", "WAVE", "-d", "LEI16@48000"],
+        "he.m4a",
+        "he-m4a-by-the-system.wav",
+    );
+    let above = 12_500..15_000;
+    let mut powers = std::collections::HashMap::new();
+    for name in [
+        "noise.wav",
+        "lc.aac",
+        "he.m4a",
+        "he-m4a-by-the-system.wav",
+        "he.aac",
+        "he-aac-by-the-system.wav",
+    ] {
+        let path = file(name);
+        let audio = track(&path, TrackKind::Audio).and_then(|track| track.audio);
+        let (channels, samples) = left_samples(&path);
+        let bands = [500..5_000, 6_000..10_000, above.clone(), 16_000..20_000]
+            .map(|band| band_power(&samples, band));
+        println!(
+            "he-aac band: {name}: {channels} channels, {} samples, dB at 0.5-5, 6-10, 12.5-15 \
+             and 16-20 kHz: {bands:.1?}; track {audio:?}",
+            samples.len()
+        );
+        powers.insert(name, bands[2]);
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+    let below = |name: &str, reference: &str| powers[reference] - powers[name];
+    assert!(below("lc.aac", "noise.wav") < 10.0, "AAC-LC in ADTS");
+    assert!(
+        below("he.m4a", "he-m4a-by-the-system.wav") < 10.0,
+        "HE-AAC with its config in MP4"
+    );
+    let missing = below("he.aac", "he-aac-by-the-system.wav");
+    assert!(
+        missing < 10.0,
+        "HE-AAC in ADTS is {missing:.1} dB down above its core"
+    );
+}
+
+#[test]
+fn eac3_packets_of_several_frames_keep_their_timing() {
+    use alpha2_host_media::audio_stream::AudioStream;
+    use alpha2_media::{CancelToken, DecodeEvent, Decoder as _, Speaker};
+    for name in ["audio-eac3-5.0.mp4", "audio-eac3-three-blocks.mp4"] {
+        let mut stream = AudioStream::open_file(
+            &corpus(name),
+            std::sync::Arc::new(WithPcm(AppleAudio)),
+            48_000,
+            None,
+            alpha2_host_media::DecodePolicy::default(),
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let left = stream
+            .speakers()
+            .speakers()
+            .iter()
+            .position(|named| *named == Speaker::FrontLeft)
+            .expect("a left channel");
+        let mut samples = Vec::new();
+        let mut first = None;
+        while let DecodeEvent::Audio(block) = stream
+            .decode_next(&CancelToken::default())
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+        {
+            let start = *first.get_or_insert(block.start_sample);
+            let at = usize::try_from(block.start_sample - start).expect("forward");
+            samples.resize(at, 0.0);
+            samples.extend_from_slice(&block.channels[left]);
+        }
+        let silent = samples.iter().filter(|sample| **sample == 0.0).count();
+        assert!(
+            silent * 10 < samples.len(),
+            "{name}: {silent} silent samples"
+        );
+        let offset = tone_offset(&samples, 300.0, 48_000);
+        assert!(
+            offset.abs() < 1.0,
+            "{name}: the tone is {offset:.2} samples late"
+        );
+    }
 }

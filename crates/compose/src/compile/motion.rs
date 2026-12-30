@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
 use alpha2_model::{
-    Animated, AnimatedPoint, Easing, EllipseGeometry, Extrapolation, GradientStop, Interpolation,
-    Keyframe, Paint, PathGeometry, PolystarGeometry, RectangleGeometry, Rgba, ShapeGeometry,
-    Spread, Vec2, VisualProperties,
+    Animated, AnimatedPoint, Domain, Easing, EllipseGeometry, Extrapolation, GradientStop,
+    Interpolation, Keyframe, MAX_KEYFRAMES, Paint, PathGeometry, PolystarGeometry,
+    RectangleGeometry, Rgba, ShapeGeometry, Spread, Steps, Vec2, VisualProperties,
 };
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -14,8 +14,6 @@ use crate::spec::Fit;
 use super::{Context, Rect, constant};
 
 impl Context<'_> {
-    /// Multiplies the entrances' and exits' opacity and scale into `visual` and adds their
-    /// travel to its position, over `clip`.
     pub(super) fn apply_motion(
         &self,
         visual: &mut VisualProperties,
@@ -23,95 +21,77 @@ impl Context<'_> {
         ramps: &[Ramp],
         clip: TimeRange,
     ) {
-        let (start, end) = (clip.start().ticks(), clip.end().ticks());
-        let times = |affects: fn(&Ramp) -> bool, base: &[i64]| {
-            let mut times = BTreeSet::from([start, end]);
-            times.extend(base.iter().copied());
-            for ramp in ramps.iter().filter(|ramp| affects(ramp)) {
-                times.extend([ramp.start, ramp.end]);
-            }
-            times
-                .into_iter()
-                .filter(|time| (start..=end).contains(time))
-                .collect::<Vec<_>>()
-        };
-        let segment = |affects: fn(&Ramp) -> bool, base_changes: bool, a: i64, b: i64| {
-            let mut active = ramps
-                .iter()
-                .filter(|ramp| affects(ramp) && ramp.start < b && ramp.end > a);
-            match (active.next(), active.next()) {
-                (None, _) => Segment::Eased(Interpolation::Linear),
-                (Some(ramp), None) if !base_changes => {
-                    Segment::Eased(Interpolation::from(ramp.easing.clone()))
-                }
-                (Some(first), second) => {
-                    if matches!(first.easing, Easing::Linear)
-                        && second.is_none_or(|ramp| matches!(ramp.easing, Easing::Linear))
-                        && ramps
-                            .iter()
-                            .filter(|ramp| affects(ramp) && ramp.start < b && ramp.end > a)
-                            .all(|ramp| matches!(ramp.easing, Easing::Linear))
-                    {
-                        Segment::Eased(Interpolation::Linear)
-                    } else {
-                        Segment::Subdivide
-                    }
-                }
-            }
-        };
         if ramps.iter().any(Ramp::fades) {
-            let at = |time: i64| {
-                let factor = ramps.iter().map(|ramp| ramp.opacity(time)).product::<f64>();
+            let (live, settled) = shown_ramps(ramps, Ramp::fades, clip);
+            let still = factor(&settled, Ramp::opacity, clip.start().ticks());
+            visual.opacity = moved(&opacity.keyframes(), &live, false, |time| {
+                let factor = still * factor(&live, Ramp::opacity, time);
                 #[allow(clippy::cast_possible_truncation)]
                 let value = (f64::from(opacity.at(time)) * factor) as f32;
-                value
-            };
-            #[allow(clippy::float_cmp)]
-            let base_changes = |a: i64, b: i64| opacity.at(a) != opacity.at(b);
-            visual.opacity = keyed(&times(Ramp::fades, &opacity.breakpoints()), at, |a, b| {
-                segment(Ramp::fades, base_changes(a, b), a, b)
+                let cut = live
+                    .iter()
+                    .any(|ramp| !(0.0..=1.0).contains(&ramp.mix(ramp.opacity, time)));
+                Moved { value, cut }
             });
         }
         if ramps.iter().any(Ramp::travels)
             && let AnimatedPoint::Constant { value: base } = visual.position
         {
             let (width, height) = self.canvas_px();
-            let at = |time: i64| {
-                let [x, y] = ramps.iter().fold([0.0_f32, 0.0], |[x, y], ramp| {
+            let (live, settled) = shown_ramps(ramps, Ramp::travels, clip);
+            let travel = |ramps: &[&Ramp], from: [f32; 2], time: i64| {
+                ramps.iter().fold(from, |[x, y], ramp| {
                     let [dx, dy] = ramp.offset(time);
                     [x + dx, y + dy]
-                });
-                Vec2::new(base.x + x / width, base.y + y / height)
+                })
             };
-            visual.position = AnimatedPoint::from(keyed(&times(Ramp::travels, &[]), at, |a, b| {
-                segment(Ramp::travels, false, a, b)
+            let still = travel(&settled, [0.0, 0.0], clip.start().ticks());
+            visual.position = AnimatedPoint::from(moved(&[], &live, true, |time| {
+                let [x, y] = travel(&live, still, time);
+                Moved {
+                    value: Vec2::new(base.x + x / width, base.y + y / height),
+                    cut: false,
+                }
             }));
         }
         if ramps.iter().any(Ramp::scales) {
+            let (live, settled) = shown_ramps(ramps, Ramp::scales, clip);
+            let still = factor(&settled, Ramp::scale, clip.start().ticks());
             let base = visual.scale.clone();
-            let at = |time: i64| {
-                let factor = ramps.iter().map(|ramp| ramp.scale(time)).product::<f64>();
-                let value = sample_linear(&base, time);
+            let own = match &base {
+                Animated::Keyframes { keyframes, .. } => keyframes.as_slice(),
+                Animated::Constant { .. } | Animated::Data(_) | Animated::Split { .. } => &[],
+            };
+            visual.scale = moved(own, &live, false, |time| {
                 #[allow(clippy::cast_possible_truncation)]
-                let factor = factor as f32;
-                Vec2::new(value.x * factor, value.y * factor)
-            };
-            let breakpoints = match &base {
-                Animated::Constant { .. } | Animated::Data(_) | Animated::Split { .. } => {
-                    Vec::new()
+                let factor = (still * factor(&live, Ramp::scale, time)) as f32;
+                let value = alpha2_eval::sample_vec2(
+                    &base,
+                    MediaTime::from_ticks(time),
+                    &alpha2_eval::SampleContext::NONE,
+                );
+                Moved {
+                    value: Vec2::new(value.x * factor, value.y * factor),
+                    cut: live.iter().any(|ramp| ramp.mix(ramp.scale, time) < 0.0),
                 }
-                Animated::Keyframes { keyframes, .. } => keyframes
-                    .iter()
-                    .map(|keyframe| keyframe.time.ticks())
-                    .collect(),
-            };
-            #[allow(clippy::float_cmp)]
-            let base_changes = |a: i64, b: i64| sample_linear(&base, a) != sample_linear(&base, b);
-            visual.scale = keyed(&times(Ramp::scales, &breakpoints), at, |a, b| {
-                segment(Ramp::scales, base_changes(a, b), a, b)
             });
         }
     }
+}
+
+fn shown_ramps(
+    ramps: &[Ramp],
+    affects: fn(&Ramp) -> bool,
+    clip: TimeRange,
+) -> (Vec<&Ramp>, Vec<&Ramp>) {
+    ramps
+        .iter()
+        .filter(|ramp| affects(ramp))
+        .partition(|ramp| ramp.start < clip.end().ticks() && ramp.end > clip.start().ticks())
+}
+
+fn factor(ramps: &[&Ramp], of: fn(&Ramp, i64) -> f64, time: i64) -> f64 {
+    ramps.iter().map(|ramp| of(ramp, time)).product()
 }
 
 /// A picture fitted into an area.
@@ -259,22 +239,16 @@ pub(super) fn effect_param(
     param
 }
 
-pub(super) fn map_animated<T, U>(animation: Animated<T>, map: impl Fn(T) -> U) -> Animated<U> {
-    match animation {
-        Animated::Constant { value } => Animated::Constant { value: map(value) },
-        Animated::Data(binding) => Animated::Data(binding),
-        Animated::Split { channels } => Animated::Split { channels },
-        Animated::Keyframes { keyframes, .. } => Animated::keyed(
-            keyframes
-                .into_iter()
-                .map(|keyframe| Keyframe {
-                    time: keyframe.time,
-                    value: map(keyframe.value),
-                    interpolation: keyframe.interpolation,
-                })
-                .collect(),
-        ),
+fn cut_at_window(opacity: &Animated<f32>, start: i64, end: i64) -> Animated<f32> {
+    let mut cut = opacity.clone();
+    let mut key_at = |time: i64| {
+        alpha2_eval::curves::insert_key(&mut cut, MediaTime::from_ticks(time), Domain::ANY)
+    };
+    let _ = key_at(start);
+    if key_at(end).is_ok() && end - 1 > start {
+        let _ = key_at(end - 1);
     }
+    cut
 }
 
 /// `opacity` shown over `start..end` of `0..len` and zero outside it.
@@ -282,13 +256,8 @@ pub(super) fn windowed(opacity: &Animated<f32>, start: i64, end: i64, len: i64) 
     if start <= 0 && end >= len {
         return opacity.clone();
     }
-    let at = |time: i64| {
-        alpha2_eval::sample_scalar(
-            opacity,
-            MediaTime::from_ticks(time),
-            &alpha2_eval::SampleContext::NONE,
-        )
-    };
+    let opacity = &cut_at_window(opacity, start, end);
+    let at = |time: i64| scalar_at(opacity, time);
     let key = |time: i64, value: f32, interpolation: Interpolation| Keyframe {
         time: MediaTime::from_ticks(time),
         value,
@@ -437,15 +406,10 @@ impl Placement {
     /// An outline placed on the canvas, animated over `clip`.
     pub(super) fn geometry(self, geometry: &GeometryPrim, clip: TimeRange) -> ShapeGeometry {
         let point = |anim: &AnimPrim<[f32; 2]>| {
-            AnimatedPoint::from(map_animated(animated(anim, clip), |value| {
-                self.point(value)
-            }))
+            AnimatedPoint::from(animated(anim, clip).map(|value| self.point(*value)))
         };
-        let size = |anim: &AnimPrim<[f32; 2]>| {
-            map_animated(animated(anim, clip), |value| self.size(value))
-        };
-        let length =
-            |anim: &AnimPrim<f32>| map_animated(animated(anim, clip), |value| self.length(value));
+        let size = |anim: &AnimPrim<[f32; 2]>| animated(anim, clip).map(|value| self.size(*value));
+        let length = |anim: &AnimPrim<f32>| animated(anim, clip).map(|value| self.length(*value));
         match geometry {
             GeometryPrim::Rect {
                 center,
@@ -563,78 +527,289 @@ pub(super) const fn linear<T>(time: MediaTime, value: T) -> Keyframe<T> {
     }
 }
 
-/// How a keyframe segment of a motion property is written.
-enum Segment {
-    /// One key at the segment's start with this interpolation.
-    Eased(Interpolation),
-    /// Linear pieces, where curves combine and no one interpolation is exact.
-    Subdivide,
+pub(super) fn step_ticks(steps: Steps, a: i64, b: i64) -> Vec<i64> {
+    let (length, count) = (i128::from(b - a), i128::from(steps.count));
+    let rises = (1..count).filter_map(|index| {
+        let rise = (index * length + count - 1).div_euclid(count);
+        i64::try_from(rise).ok().map(|rise| a + rise)
+    });
+    let ticks = [a, a + 1].into_iter().chain(rises).collect::<BTreeSet<_>>();
+    ticks.into_iter().filter(|tick| *tick < b).collect()
 }
 
-/// Linear pieces one subdivided segment is written as.
+pub(super) fn written_out(zoom: &Animated<f32>, span: TimeRange) -> Option<Animated<f32>> {
+    let mut zoom = zoom.clone();
+    alpha2_eval::curves::materialize(&mut zoom, span).ok()?;
+    let Animated::Keyframes { keyframes, .. } = &zoom else {
+        return Some(zoom);
+    };
+    let mut keys = Vec::with_capacity(keyframes.len());
+    for (index, key) in keyframes.iter().enumerate() {
+        match (&key.interpolation, keyframes.get(index + 1)) {
+            (Interpolation::ValueBezier(_), Some(next)) => {
+                let (from, to) = (key.time.ticks(), next.time.ticks());
+                let pieces = SUBDIVISIONS.min(to - from);
+                keys.extend((0..pieces).map(|piece| {
+                    let tick = from + (to - from) * piece / pieces;
+                    linear(MediaTime::from_ticks(tick), scalar_at(&zoom, tick))
+                }));
+            }
+            _ => keys.push(key.clone()),
+        }
+    }
+    Some(Animated::keyed(keys))
+}
+
+const RECIPROCAL_PIECES: i64 = 8;
+
+const MAX_RECIPROCAL_PIECES: i64 = 256;
+
+pub(super) fn reciprocal(zoom: &Animated<f32>, span: TimeRange) -> Option<Animated<f32>> {
+    let mut zoom = zoom.clone();
+    let continues =
+        |side: Extrapolation| matches!(side, Extrapolation::Linear | Extrapolation::RepeatOffset);
+    if let Animated::Keyframes { before, after, .. } = &zoom
+        && (continues(*before) || continues(*after))
+    {
+        alpha2_eval::curves::materialize(&mut zoom, span).ok()?;
+    }
+    let Animated::Keyframes {
+        keyframes,
+        before,
+        after,
+    } = &zoom
+    else {
+        return Some(zoom);
+    };
+    let mut keys = Vec::new();
+    for pair in keyframes.windows(2) {
+        let (from, to) = (pair[0].time.ticks(), pair[1].time.ticks());
+        let (ticks, interpolation) = match pair[0].interpolation {
+            Interpolation::Hold => (vec![from], Interpolation::Hold),
+            Interpolation::Steps(steps) => (step_ticks(steps, from, to), Interpolation::Hold),
+            _ => {
+                let pieces = reciprocal_pieces(pair[0].value, pair[1].value).min(to - from);
+                let ticks = (0..pieces).map(|piece| from + (to - from) * piece / pieces);
+                (ticks.collect(), Interpolation::Linear)
+            }
+        };
+        if keys.len() + ticks.len() >= MAX_KEYFRAMES {
+            return None;
+        }
+        keys.extend(ticks.into_iter().map(|tick| Keyframe {
+            time: MediaTime::from_ticks(tick),
+            value: scalar_at(&zoom, tick),
+            interpolation: interpolation.clone(),
+        }));
+    }
+    keys.extend(keyframes.last().map(|last| linear(last.time, last.value)));
+    let kept = |side: Extrapolation| {
+        if continues(side) {
+            Extrapolation::Hold
+        } else {
+            side
+        }
+    };
+    Some(Animated::Keyframes {
+        keyframes: keys,
+        before: kept(*before),
+        after: kept(*after),
+    })
+}
+
+fn reciprocal_pieces(from: f32, to: f32) -> i64 {
+    let growth = f64::from((to - from).abs()) / f64::from(from.min(to));
+    #[expect(clippy::cast_possible_truncation, reason = "at most 256")]
+    let times_itself = growth.min(256.0).ceil() as i64;
+    (times_itself * RECIPROCAL_PIECES).clamp(RECIPROCAL_PIECES, MAX_RECIPROCAL_PIECES)
+}
+
+fn scalar_at(animation: &Animated<f32>, tick: i64) -> f32 {
+    alpha2_eval::sample_scalar(
+        animation,
+        MediaTime::from_ticks(tick),
+        &alpha2_eval::SampleContext::NONE,
+    )
+}
+
 const SUBDIVISIONS: i64 = 8;
 
-/// `value` keyed at `times`, each segment as `segment` says; a constant when it never changes.
-fn keyed<T: Clone + PartialEq>(
-    times: &[i64],
-    value: impl Fn(i64) -> T,
-    segment: impl Fn(i64, i64) -> Segment,
+fn curve_part(interpolation: &Interpolation, from: f64, to: f64) -> Option<Interpolation> {
+    match interpolation {
+        Interpolation::Linear => Some(Interpolation::Linear),
+        Interpolation::CubicBezier(curve) => curve
+            .between(from, to)
+            .filter(|part| part.is_valid())
+            .map(Interpolation::CubicBezier),
+        Interpolation::Points { points } => {
+            let at = |progress: f64| alpha2_model::easing_points_at(points, progress);
+            let (low, high) = (at(from), at(to));
+            let output = |y: f64| (y - low) / (high - low);
+            let points = alpha2_model::easing_points_between(points, from, to, output)?;
+            Some(if points.is_empty() {
+                Interpolation::Linear
+            } else {
+                Interpolation::Points { points }
+            })
+        }
+        Interpolation::Hold | Interpolation::Steps(_) | Interpolation::ValueBezier(_) => None,
+    }
+}
+
+struct Move {
+    start: i64,
+    end: i64,
+    interpolation: Interpolation,
+}
+
+impl Move {
+    fn jumps(&self) -> Vec<i64> {
+        match self.interpolation {
+            Interpolation::Hold => vec![self.end],
+            Interpolation::Steps(steps) => step_ticks(steps, self.start, self.end)
+                .into_iter()
+                .skip(1)
+                .chain([self.end])
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn glides(&self) -> bool {
+        !matches!(
+            self.interpolation,
+            Interpolation::Hold | Interpolation::Steps(_)
+        )
+    }
+
+    fn part(&self, from: i64, to: i64) -> Option<Interpolation> {
+        #[expect(clippy::cast_precision_loss, reason = "ticks of one motion")]
+        let progress = |time: i64| (time - self.start) as f64 / (self.end - self.start) as f64;
+        curve_part(&self.interpolation, progress(from), progress(to))
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "ticks of one motion"
+    )]
+    fn corners(&self) -> Vec<i64> {
+        let Interpolation::Points { points } = &self.interpolation else {
+            return Vec::new();
+        };
+        let length = (self.end - self.start) as f64;
+        points
+            .iter()
+            .map(|point| self.start + (f64::from(point.x) * length).round() as i64)
+            .collect()
+    }
+}
+
+struct Moved<T> {
+    value: T,
+    cut: bool,
+}
+
+fn moved<T: Clone + PartialEq>(
+    base: &[Keyframe<T>],
+    ramps: &[&Ramp],
+    adds: bool,
+    value: impl Fn(i64) -> Moved<T>,
 ) -> Animated<T> {
-    let mut keyframes = Vec::new();
+    let own = base
+        .windows(2)
+        .filter(|pair| pair[0].value != pair[1].value)
+        .map(|pair| Move {
+            start: pair[0].time.ticks(),
+            end: pair[1].time.ticks(),
+            interpolation: pair[0].interpolation.clone(),
+        })
+        .collect::<Vec<_>>();
+    let ramps = ramps
+        .iter()
+        .map(|ramp| Move {
+            start: ramp.start,
+            end: ramp.end,
+            interpolation: interpolation(&ramp.easing),
+        })
+        .collect::<Vec<_>>();
+    let moves = || own.iter().chain(&ramps);
+    let jumps = moves().flat_map(Move::jumps).collect::<BTreeSet<_>>();
+    let mut times = base
+        .iter()
+        .map(|key| key.time.ticks())
+        .collect::<BTreeSet<_>>();
+    times.extend(ramps.iter().flat_map(|ramp| [ramp.start, ramp.end]));
+    times.extend(jumps.iter().flat_map(|jump| [jump - 1, *jump]));
+    let times = times.into_iter().collect::<Vec<_>>();
+    let mut keyframes: Vec<Keyframe<T>> = Vec::new();
+    let mut push = |time: i64, interpolation: Interpolation| {
+        let key = Keyframe {
+            time: MediaTime::from_ticks(time),
+            value: value(time).value,
+            interpolation,
+        };
+        let holds = |key: &Keyframe<T>| key.interpolation == Interpolation::Hold;
+        let repeats = keyframes
+            .last()
+            .is_some_and(|last| holds(last) && holds(&key) && last.value == key.value);
+        if !repeats {
+            keyframes.push(key);
+        }
+    };
     for pair in times.windows(2) {
         let (a, b) = (pair[0], pair[1]);
-        match segment(a, b) {
-            Segment::Eased(interpolation) => keyframes.push(Keyframe {
-                time: MediaTime::from_ticks(a),
-                value: value(a),
-                interpolation,
-            }),
-            Segment::Subdivide => {
-                let pieces = SUBDIVISIONS.min(b - a).max(1);
-                for piece in 0..pieces {
-                    let time = a + (b - a) * piece / pieces;
-                    keyframes.push(linear(MediaTime::from_ticks(time), value(time)));
-                }
-            }
+        if b - a == 1 && jumps.contains(&b) {
+            push(a, Interpolation::Hold);
+            continue;
+        }
+        let next = own.partition_point(|segment| segment.end <= a);
+        let active = own
+            .get(next)
+            .into_iter()
+            .chain(&ramps)
+            .filter(|segment| segment.start <= a && b <= segment.end && segment.glides())
+            .collect::<Vec<_>>();
+        let whole = match active.as_slice() {
+            [] if jumps.contains(&(b + 1)) => Some(Interpolation::Hold),
+            [] => Some(Interpolation::Linear),
+            [only] if only.start == a && only.end == b => Some(only.interpolation.clone()),
+            [only] => (!value(a).cut && !value(b).cut)
+                .then(|| only.part(a, b))
+                .flatten(),
+            several => (adds
+                && several
+                    .iter()
+                    .all(|segment| segment.interpolation == Interpolation::Linear))
+            .then_some(Interpolation::Linear),
+        };
+        if let Some(interpolation) = whole {
+            push(a, interpolation);
+            continue;
+        }
+        let pieces = SUBDIVISIONS.min(b - a).max(1);
+        let mut cuts = (0..pieces)
+            .map(|piece| a + (b - a) * piece / pieces)
+            .collect::<BTreeSet<_>>();
+        cuts.extend(active.iter().flat_map(|segment| segment.corners()));
+        for &time in cuts.range(a..b) {
+            push(time, Interpolation::Linear);
         }
     }
     if let Some(&last) = times.last() {
-        keyframes.push(linear(MediaTime::from_ticks(last), value(last)));
+        push(last, Interpolation::Linear);
     }
     if keyframes
         .windows(2)
         .all(|pair| pair[0].value == pair[1].value)
     {
-        return constant(keyframes.swap_remove(0).value);
+        return constant(
+            keyframes
+                .pop()
+                .map_or_else(|| value(0).value, |key| key.value),
+        );
     }
     Animated::keyed(keyframes)
-}
-
-/// `animation` at `time`, its keyframes read as linear.
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-fn sample_linear(animation: &Animated<Vec2>, time: i64) -> Vec2 {
-    match animation {
-        Animated::Constant { value } => *value,
-        Animated::Data(_) | Animated::Split { .. } => Vec2::default(),
-        Animated::Keyframes { keyframes, .. } => {
-            let after = keyframes.partition_point(|keyframe| keyframe.time.ticks() <= time);
-            match (
-                after.checked_sub(1).map(|index| &keyframes[index]),
-                keyframes.get(after),
-            ) {
-                (Some(before), Some(next)) => {
-                    let (t0, t1) = (before.time.ticks(), next.time.ticks());
-                    let u = ((time - t0) as f64 / (t1 - t0) as f64) as f32;
-                    Vec2::new(
-                        before.value.x + (next.value.x - before.value.x) * u,
-                        before.value.y + (next.value.y - before.value.y) * u,
-                    )
-                }
-                (Some(only), None) | (None, Some(only)) => only.value,
-                (None, None) => Vec2::new(1.0, 1.0),
-            }
-        }
-    }
 }
 
 /// One entrance or exit at timeline times: opacity, travel (canvas pixels) and scale move from
@@ -752,34 +927,46 @@ impl Opacity {
         (f64::from(self.base) * fade_in * fade_out * entry) as f32
     }
 
-    /// The times its value changes slope.
-    fn breakpoints(&self) -> Vec<i64> {
-        let mut times = Vec::new();
-        if self.fade_in > 0 {
-            times.extend([self.start, self.start + self.fade_in]);
-        }
-        if self.fade_out > 0 {
-            times.extend([self.end - self.fade_out, self.end]);
-        }
-        if let Some((from, length)) = self.ramp {
-            times.extend([from, from + length]);
+    fn times(&self) -> BTreeSet<i64> {
+        let ramps = [
+            (self.start, self.fade_in),
+            (self.end - self.fade_out, self.fade_out),
+        ]
+        .into_iter()
+        .chain(self.ramp)
+        .filter(|(_, length)| *length > 0)
+        .map(|(from, length)| (from, from + length))
+        .collect::<Vec<_>>();
+        let mut times = ramps
+            .iter()
+            .flat_map(|&(from, to)| [from, to])
+            .collect::<BTreeSet<_>>();
+        let corners = times.iter().copied().collect::<Vec<_>>();
+        for pair in corners.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let multiplied = ramps
+                .iter()
+                .filter(|&&(from, to)| from <= a && b <= to)
+                .count();
+            if multiplied > 1 {
+                times.extend((1..SUBDIVISIONS).map(|piece| a + (b - a) * piece / SUBDIVISIONS));
+            }
         }
         times
+    }
+
+    fn keyframes(&self) -> Vec<Keyframe<f32>> {
+        self.times()
+            .into_iter()
+            .map(|time| linear(MediaTime::from_ticks(time), self.at(time)))
+            .collect()
     }
 
     /// The opacity over `clip`: keyframes where it changes, else constant.
     pub(super) fn animation(&self, clip: TimeRange) -> Animated<f32> {
         let (start, end) = (clip.start().ticks(), clip.end().ticks());
-        let mut times = BTreeSet::from([start, end]);
-        if self.fade_in > 0 {
-            times.extend([self.start, self.start + self.fade_in]);
-        }
-        if self.fade_out > 0 {
-            times.extend([self.end - self.fade_out, self.end]);
-        }
-        if let Some((from, length)) = self.ramp {
-            times.extend([from, from + length]);
-        }
+        let mut times = self.times();
+        times.extend([start, end]);
         let keyframes = times
             .into_iter()
             .filter(|time| (start..=end).contains(time))

@@ -8,8 +8,7 @@ use alpha2_time::FrameRate;
 /// Resolves a level into the rate control every sink encodes with, as JSON:
 /// `{ "bitrate": <bps>, "mode": "variable" | "constant", "quantizer": <n> | null }`.
 ///
-/// `codec` is one of `h264`, `hevc`, `vp9`, `av1`, `mpeg4-part2`; `level` is one of the five
-/// level names.
+/// `codec` is a name of [`VideoCodec::ALL`]; `level` is one of the five level names.
 ///
 /// # Errors
 /// Returns a message for an unknown codec or level, a zero dimension, or an invalid frame rate.

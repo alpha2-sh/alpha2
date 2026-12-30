@@ -50,9 +50,10 @@ export class Engine {
       },
     };
   }
-  loadProject(project) {
+  loadProject(project, _operation, text) {
     this.project = project;
     this.loads.push(project);
+    this.loadedText = text;
   }
   /** The runtime effects the test's `drawnEffects` hook says the loaded project draws. */
   projectRuntimeEffects() {
@@ -76,6 +77,9 @@ export class Engine {
       Math.round(width * this.previewScale),
       Math.round(height * this.previewScale),
     ];
+  }
+  setIdle(idle) {
+    this.idle = idle;
   }
   setPassTiming(enabled) {
     this.passTiming = enabled;

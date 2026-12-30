@@ -3,8 +3,9 @@
 use std::env;
 
 use alpha2_build_support::{
-    FFMPEG_SDK_HINT, check_pinned_sdk, compile_ffmpeg_shim, docs_rs, emit_ffmpeg_dev_rpath,
-    emit_ffmpeg_link_search, ffmpeg_include_dirs, generate_interop_bindings, shared_include_dir,
+    FFMPEG_HARDWARE_HINT, FFMPEG_SDK_HINT, check_pinned_sdk, compile_ffmpeg_shim, docs_rs,
+    emit_ffmpeg_dev_rpath, emit_ffmpeg_link_search, ffmpeg_include_dirs, generate_interop_bindings,
+    shared_include_dir,
 };
 
 fn main() {
@@ -68,7 +69,9 @@ fn main() {
         sources,
         &["include".into(), shared],
         &ffmpeg_include_dirs(&["libavcodec", "libavutil"]),
-        &format!("failed to compile target FFmpeg hardware-frame shim. {FFMPEG_SDK_HINT}"),
+        &format!(
+            "failed to compile target FFmpeg hardware-frame shim. {FFMPEG_SDK_HINT} {FFMPEG_HARDWARE_HINT}"
+        ),
     );
     // The Vulkan shim opens the loader at run time (`alpha2_vulkan_loader.h`).
     if target_os == "linux" {

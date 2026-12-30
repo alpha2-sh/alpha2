@@ -31,6 +31,7 @@ fn video_info(codec: VideoCodec) -> TrackInfo {
             frame_rate: alpha2_time::FrameRate::new(30, 1).ok(),
             alpha: false,
             reorder_depth: None,
+            largest_packet: None,
         }),
         audio: None,
     }
@@ -46,6 +47,7 @@ fn frame(track: TrackId, dts: i64) -> Packet {
         data: Bytes::from_static(b"frame"),
         discard: (0, 0),
         hidden: false,
+        description: 0,
     }
 }
 

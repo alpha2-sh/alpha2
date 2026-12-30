@@ -6,7 +6,9 @@
 //!
 //! The caller fetches: [`load`] asks a [`Fetch`] for each file by URL and hash.
 
+mod module_cache;
 mod native;
+mod partial_file;
 mod process;
 #[cfg(test)]
 mod process_tests;
@@ -15,6 +17,7 @@ mod resources;
 mod resources_tests;
 #[cfg(test)]
 mod tests;
+mod verified;
 mod wasm;
 #[cfg(feature = "wire-fuzz")]
 pub mod wire;
@@ -30,14 +33,13 @@ use std::time::Duration;
 
 use alpha2_engine::extract::{
     ArtifactKind, AudioInput, Descriptor, Emitter, Extractor, ExtractorError, ManifestError,
-    OutputSpec, PassInfo, PluginArtifact, PluginKind, PluginManifest, RunContext, VideoFormat,
-    VideoInput, WASM_TARGET, resolve_lazy_resources,
+    OutputCap, OutputKind, OutputSpec, PassInfo, PluginArtifact, PluginKind, PluginManifest,
+    RunContext, VideoFormat, VideoInput, WASM_TARGET, params_problem, resolve_lazy_resources,
 };
 use alpha2_engine::process::{ProcessEmitter, Processor};
-use alpha2_media::CancelToken;
+use alpha2_media::{CancelToken, shown_url};
 use alpha2_model::{
-    DataInterval, DataKind, DataWord, MAX_DATA_CHANNELS, MAX_DATA_LABEL_BYTES, MadeByPlugin,
-    SuppliedFile,
+    DataInterval, DataWord, MAX_DATA_CHANNELS, MAX_DATA_LABEL_BYTES, MadeByPlugin, SuppliedFile,
 };
 use alpha2_plugin_abi::records::{
     AUDIO_BLOCK, DEFAULT_MAX_AUDIO_CHANNELS, DEFAULT_MAX_AUDIO_FRAMES, DEFAULT_MAX_MASK_PIXELS,
@@ -45,13 +47,14 @@ use alpha2_plugin_abi::records::{
 };
 use alpha2_plugin_abi::{direction, status, video_format};
 use alpha2_time::MediaTime;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use alpha2_engine::extract::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
 pub use alpha2_plugin_abi::{HostV1, PluginV1};
 pub use native::StaticPluginRegistry;
+pub use partial_file::PartialFile;
 pub use process::{DEFAULT_IDLE_TTL, DEFAULT_MAX_IDLE_WORKERS, WorkerPool};
+pub use verified::{HashStamp, VerifiedFiles};
 
 /// Registers a statically linked native plugin table for [`TARGET`] in the global registry.
 pub fn register_static_plugin(id: impl Into<String>, table: PluginV1) {
@@ -120,6 +123,10 @@ pub mod codes {
 /// plugin code: the request ends as cancelled.
 pub const CANCELLED: &str = "CANCELLED";
 
+/// The code of a load whose params break the descriptor's `params_schema`. It is not a plugin code:
+/// the caller's request is wrong.
+pub const INVALID_INPUT: &str = "INVALID_INPUT";
+
 /// Every plugin error code.
 pub const PLUGIN_CODES: [&str; 12] = [
     codes::FETCH_FAILED,
@@ -139,7 +146,7 @@ pub const PLUGIN_CODES: [&str; 12] = [
 /// Why a plugin did not load.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginError {
-    /// One of [`codes`].
+    /// One of [`codes`], [`CANCELLED`] or [`INVALID_INPUT`].
     pub code: &'static str,
     /// What went wrong.
     pub message: String,
@@ -428,6 +435,9 @@ pub struct Policy {
     pub warm_workers: bool,
     /// Shared pool of idle native plugin workers when [`Self::warm_workers`] is enabled.
     pub worker_pool: Option<WorkerPool>,
+    /// Where compiled wasm modules are kept between processes, in a directory made private. They
+    /// are machine code this process runs, so nobody the caller does not trust may write there.
+    pub module_cache: Option<PathBuf>,
 }
 
 /// Where a native artifact runs; wasm modules always run in this process.
@@ -499,6 +509,7 @@ impl Default for Policy {
             gpu: GpuProbe::unavailable(),
             warm_workers: false,
             worker_pool: None,
+            module_cache: None,
         }
     }
 }
@@ -597,6 +608,21 @@ pub trait Fetch {
     /// `PLUGIN_FETCH_FAILED`, or `PLUGIN_HASH_MISMATCH` when the fetcher checks too.
     fn fetch(&mut self, url: &str, sha256: &str, bytes: u64) -> Result<Fetched, PluginError>;
 
+    /// Called before each part of a file the loader hashes, which may take minutes.
+    ///
+    /// # Errors
+    /// [`CANCELLED`] to end the load.
+    fn step(&mut self) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    /// The file an earlier [`Self::prepare_native`] gave for the native artifact at `url`, if it is
+    /// known to be unchanged; the artifact is then not read again.
+    fn native_copy(&mut self, url: &str, sha256: &str) -> Option<PathBuf> {
+        let _ = (url, sha256);
+        None
+    }
+
     /// The file to load for the native artifact read from `verified`, whose checked `bytes` have
     /// the pinned `sha256`. In process it is called only when this process has not loaded that
     /// artifact yet, and the library then stays loaded until the process exits; with
@@ -624,16 +650,24 @@ fn check_pinned(
     size: u64,
 ) -> Result<resources::PinnedFile, PluginError> {
     let Fetched { path } = fetch.fetch(url, sha256, size)?;
-    let resources::Hashed {
-        sha256: found,
-        bytes: total,
-        ..
-    } = resources::hash_file(&path, size.saturating_add(1), || Ok(()), |_, _| true)?;
-    if total != size || found != sha256 {
-        return Err(PluginError::new(
-            codes::HASH_MISMATCH,
-            format!("{url} does not match the length and SHA-256 the manifest pins"),
-        ));
+    let known = VerifiedFiles::global();
+    if known.length(&path, sha256) != Some(size) {
+        let stamp = HashStamp::of(&path);
+        let resources::Hashed {
+            sha256: found,
+            bytes: total,
+            ..
+        } = resources::hash_file(&path, size.saturating_add(1), || fetch.step(), |_, _| true)?;
+        if total != size || found != sha256 {
+            return Err(PluginError::new(
+                codes::HASH_MISMATCH,
+                format!(
+                    "{} does not match the length and SHA-256 the manifest pins",
+                    shown_url(url)
+                ),
+            ));
+        }
+        known.record(&path, sha256, stamp);
     }
     Ok(resources::PinnedFile {
         path,
@@ -672,10 +706,13 @@ fn read_verified(
     if bytes.len() as u64 > size {
         return Err(PluginError::new(
             codes::HASH_MISMATCH,
-            format!("{url} does not match the length and SHA-256 the manifest pins"),
+            format!(
+                "{} does not match the length and SHA-256 the manifest pins",
+                shown_url(url)
+            ),
         ));
     }
-    verify(&bytes, sha256, size, url)?;
+    verify(&bytes, sha256, size, &shown_url(url))?;
     Ok((path, bytes))
 }
 
@@ -715,13 +752,11 @@ impl Default for LogBudget {
 }
 
 impl LogBudget {
-    /// The line to write for a plugin's `message`, cut to [`MAX_LOG_BYTES`]; once the budget is
-    /// spent, one notice and then nothing.
     fn line(&mut self, message: &[u8]) -> Option<String> {
         if self.exhausted {
             return None;
         }
-        let text = bounded_text(message, MAX_LOG_BYTES);
+        let text = alpha2_os::one_line(&bounded_text(message, MAX_LOG_BYTES)).into_owned();
         if text.len() > self.remaining {
             self.exhausted = true;
             return Some(format!(
@@ -764,74 +799,17 @@ trait Transport {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-pub(crate) enum OutputKind {
-    Sample,
-    Word,
-    Interval,
-    Audio,
-    VideoMatte,
-}
-
-impl OutputKind {
-    const fn accepts_tag(self, tag: u8) -> bool {
-        match self {
-            Self::Sample => tag == SAMPLE,
-            Self::Word => tag == WORD,
-            Self::Interval => tag == INTERVAL,
-            Self::Audio => tag == AUDIO_BLOCK,
-            Self::VideoMatte => tag == MASK_FRAME,
-        }
-    }
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Sample => "sample",
-            Self::Word => "word",
-            Self::Interval => "interval",
-            Self::Audio => "audio",
-            Self::VideoMatte => "video_matte",
-        }
+const fn accepts_tag(kind: OutputKind, tag: u8) -> bool {
+    match kind {
+        OutputKind::Sample => tag == SAMPLE,
+        OutputKind::Word => tag == WORD,
+        OutputKind::Interval => tag == INTERVAL,
+        OutputKind::Audio => tag == AUDIO_BLOCK,
+        OutputKind::VideoMatte => tag == MASK_FRAME,
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-pub(crate) struct OutputCap {
-    name: String,
-    items: usize,
-    kind: OutputKind,
-}
-
-const MAX_MEDIA_RECORDS_PER_CALL: usize = 65_536;
 const MAX_CALL_EMIT_BYTES: usize = 256 << 20;
-
-fn output_kind(output: &OutputSpec) -> OutputKind {
-    match output {
-        OutputSpec::Data(data) => match data.kind {
-            DataKind::Points | DataKind::Scalars | DataKind::Similarity => OutputKind::Sample,
-            DataKind::Words => OutputKind::Word,
-            DataKind::Intervals => OutputKind::Interval,
-        },
-        OutputSpec::Audio { .. } => OutputKind::Audio,
-        OutputSpec::VideoMatte { .. } => OutputKind::VideoMatte,
-    }
-}
-
-fn output_caps(descriptor: &Descriptor) -> Vec<OutputCap> {
-    descriptor
-        .outputs
-        .iter()
-        .map(|output| OutputCap {
-            name: output.name().to_owned(),
-            items: if output.is_media() {
-                MAX_MEDIA_RECORDS_PER_CALL
-            } else {
-                output.max_items()
-            },
-            kind: output_kind(output),
-        })
-        .collect()
-}
 
 const _: () = assert!(DEFAULT_MAX_AUDIO_CHANNELS == alpha2_media::MAX_AUDIO_CHANNELS);
 
@@ -929,7 +907,7 @@ impl Collected {
                     format!("the plugin emitted to output {output}, which it does not declare"),
                 );
             };
-            if !cap.kind.accepts_tag(header.tag) {
+            if !accepts_tag(cap.kind, header.tag) {
                 return self.refuse(
                     start,
                     start_bytes,
@@ -1131,8 +1109,8 @@ pub struct LoadRequest<'a> {
 /// pinned resource, and every `lazy` pinned resource matching `request.params` through `fetch`.
 /// Slots are resolved before any download; their files are read only when the plugin asks for
 /// them. Once `cancel` is set, the load stops before the next file, and a wasm call of the plugin
-/// it returns or its [`Isolation::Child`] worker stops within about 50 ms; a module compile and a
-/// native call in this process run to their end.
+/// it returns or its [`Isolation::Child`] worker stops within about 50 ms. A module compile goes on
+/// without the load and serves the next one; a native call in this process runs to its end.
 ///
 /// # Errors
 /// A [`PluginError`] for the first check that fails, [`CANCELLED`] once `cancel` is set.
@@ -1212,6 +1190,12 @@ fn load_kind(
         };
         return Err(PluginError::new(codes::LOAD_FAILED, message));
     }
+    if let Some(why) = params_problem(&manifest.descriptor.params_schema, params) {
+        return Err(PluginError::new(
+            INVALID_INPUT,
+            format!("invalid params: {why}"),
+        ));
+    }
     let artifact = select(manifest, policy, TARGET)?;
     let mut resources = resources::ResourceSet::resolve(
         manifest,
@@ -1224,7 +1208,7 @@ fn load_kind(
     if cancel.is_cancelled() {
         return Err(PluginError::new(CANCELLED, "the plugin load was cancelled"));
     }
-    let caps = output_caps(&manifest.descriptor);
+    let caps = manifest.descriptor.output_caps();
     let native = matches!(
         artifact.kind,
         ArtifactKind::Cdylib | ArtifactKind::Staticlib
@@ -1238,17 +1222,20 @@ fn load_kind(
         artifact.kind == ArtifactKind::Cdylib && matches!(policy.isolation, Isolation::Child(_));
     let mut transport: Box<dyn Transport> = match artifact.kind {
         ArtifactKind::Staticlib => static_transport(manifest, artifact, resources, caps, cancel)?,
-        ArtifactKind::Wasm | ArtifactKind::Cdylib => {
-            let (path, bytes) =
-                read_verified(fetch, &artifact.url, &artifact.sha256, artifact.bytes)?;
-            file_transport(
-                manifest,
-                artifact,
-                (&path, &bytes),
-                resources,
+        ArtifactKind::Wasm => {
+            let (_, bytes) = read_verified(fetch, &artifact.url, &artifact.sha256, artifact.bytes)?;
+            Box::new(wasm::WasmTransport::new(
+                &manifest.id,
+                &bytes,
+                &artifact.sha256,
+                resources::ResourceReader::new(resources, cancel.clone()),
                 caps,
-                (policy, fetch, cancel),
-            )?
+                policy,
+                cancel.clone(),
+            )?)
+        }
+        ArtifactKind::Cdylib => {
+            library_transport(artifact, resources, caps, (policy, fetch, cancel))?
         }
     };
     let described: Descriptor = serde_json::from_str(&transport.describe()?).map_err(|error| {
@@ -1262,7 +1249,7 @@ fn load_kind(
             codes::DESCRIPTOR_MISMATCH,
             format!(
                 "the artifact {} describes another plugin than the manifest",
-                artifact.url
+                shown_url(&artifact.url)
             ),
         ));
     }
@@ -1312,87 +1299,78 @@ fn static_transport(
     )))
 }
 
-fn file_transport(
-    manifest: &PluginManifest,
+enum Library {
+    Copy(PathBuf),
+    Checked { path: PathBuf, bytes: Vec<u8> },
+}
+
+impl Library {
+    fn find(fetch: &mut dyn Fetch, artifact: &PluginArtifact) -> Result<Self, PluginError> {
+        if let Some(copy) = fetch.native_copy(&artifact.url, &artifact.sha256) {
+            return Ok(Self::Copy(copy));
+        }
+        let (path, bytes) = read_verified(fetch, &artifact.url, &artifact.sha256, artifact.bytes)?;
+        Ok(Self::Checked { path, bytes })
+    }
+
+    fn prepared(self, fetch: &mut dyn Fetch, sha256: &str) -> Result<PathBuf, PluginError> {
+        match self {
+            Self::Copy(copy) => Ok(copy),
+            Self::Checked { path, bytes } => fetch.prepare_native(&path, &bytes, sha256),
+        }
+    }
+}
+
+fn library_transport(
     artifact: &PluginArtifact,
-    (path, bytes): (&Path, &[u8]),
     resources: resources::ResourceSet,
     caps: Vec<OutputCap>,
     (policy, fetch, cancel): (&Policy, &mut dyn Fetch, &CancelToken),
 ) -> Result<Box<dyn Transport>, PluginError> {
-    Ok(match artifact.kind {
-        ArtifactKind::Wasm => Box::new(wasm::WasmTransport::new(
-            &manifest.id,
-            bytes,
-            &artifact.sha256,
-            resources::ResourceReader::new(resources, cancel.clone()),
-            caps,
-            policy,
-            cancel.clone(),
-        )?),
-        ArtifactKind::Cdylib => match &policy.isolation {
-            Isolation::InProcess => {
-                Box::new(native::NativeTransport::new(native::NativeInstance::new(
-                    &artifact.sha256,
-                    || fetch.prepare_native(path, bytes, &artifact.sha256),
-                    resources::ResourceReader::new(resources, cancel.clone()),
-                    caps,
-                    None,
-                )?))
-            }
-            Isolation::Child(command) => {
-                let library =
-                    std::path::absolute(fetch.prepare_native(path, bytes, &artifact.sha256)?)
-                        .map_err(|error| {
-                            PluginError::new(
-                                codes::LOAD_FAILED,
-                                format!("the library path: {error}"),
-                            )
-                        })?;
-                if cancel.is_cancelled() {
-                    return Err(PluginError::new(CANCELLED, "the plugin load was cancelled"));
-                }
-                let pooling = if policy.warm_workers {
-                    policy.worker_pool.as_ref().map(|pool| {
-                        (
-                            pool.clone(),
-                            process::PoolKey {
-                                artifact_sha256: artifact.sha256.clone(),
-                                gpu_policy: policy.gpu_policy,
-                                call_deadline: policy.call_deadline,
-                                command: command.clone(),
-                            },
-                        )
-                    })
-                } else {
-                    None
-                };
-                let mut worker = match pooling {
-                    Some((pool, key)) => process::ProcessTransport::checkout(pool, key, cancel)?,
-                    None => {
-                        process::ProcessTransport::spawn(command, cancel, policy.call_deadline)?
-                    }
-                };
-                worker.load(
-                    &wire::Load {
-                        library,
-                        sha256: artifact.sha256.clone(),
-                        check: !cfg!(target_os = "macos"),
-                        caps: caps.clone(),
-                        resources,
-                    },
-                    caps,
-                )?;
-                Box::new(worker)
-            }
+    let library = Library::find(fetch, artifact)?;
+    let Isolation::Child(command) = &policy.isolation else {
+        return Ok(Box::new(native::NativeTransport::new(
+            native::NativeInstance::new(
+                &artifact.sha256,
+                || library.prepared(fetch, &artifact.sha256),
+                resources::ResourceReader::new(resources, cancel.clone()),
+                caps,
+                None,
+            )?,
+        )));
+    };
+    let library =
+        std::path::absolute(library.prepared(fetch, &artifact.sha256)?).map_err(|error| {
+            PluginError::new(codes::LOAD_FAILED, format!("the library path: {error}"))
+        })?;
+    if cancel.is_cancelled() {
+        return Err(PluginError::new(CANCELLED, "the plugin load was cancelled"));
+    }
+    let pool = policy.worker_pool.as_ref().filter(|_| policy.warm_workers);
+    let mut worker = match pool {
+        Some(pool) => process::ProcessTransport::checkout(
+            pool.clone(),
+            process::PoolKey {
+                artifact_sha256: artifact.sha256.clone(),
+                gpu_policy: policy.gpu_policy,
+                call_deadline: policy.call_deadline,
+                command: command.clone(),
+            },
+            cancel,
+        )?,
+        None => process::ProcessTransport::spawn(command, cancel, policy.call_deadline)?,
+    };
+    worker.load(
+        &wire::Load {
+            library,
+            sha256: artifact.sha256.clone(),
+            check: !cfg!(target_os = "macos"),
+            caps: caps.clone(),
+            resources,
         },
-        ArtifactKind::Staticlib => {
-            return Err(PluginError::new(
-                codes::NO_ARTIFACT,
-                "a static library is linked at build time, not loaded",
-            ));
-        }
-    })
+        caps,
+    )?;
+    Ok(Box::new(worker))
 }
 
 impl PluginExtractor {

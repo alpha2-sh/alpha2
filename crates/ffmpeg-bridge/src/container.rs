@@ -113,6 +113,19 @@ impl DemuxInput {
             .take()
     }
 
+    /// The failure of any read of this input so far, which `FFmpeg` can report as the end of the
+    /// file or as damage. Local files keep it, a custom input's reader gives it once.
+    #[must_use]
+    pub fn failed_read(&self) -> Option<io::Error> {
+        if let Some(error) = self.take_read_error() {
+            return Some(error);
+        }
+        // SAFETY: `pb` is null or the context's open I/O context, and `error` is a plain field.
+        let error = unsafe { self.input.pb.as_ref() }.map_or(0, |io| io.error);
+        (error < 0 && error != ffi::AVERROR_EOF)
+            .then(|| io::Error::other(RsmpegError::AVError(error)))
+    }
+
     /// Makes blocking I/O on this input stop with `AVERROR_EXIT` once `check` returns true.
     pub fn interrupt_when(&self, check: impl Fn() -> bool + Send + Sync + 'static) {
         *self
@@ -122,69 +135,29 @@ impl DemuxInput {
             .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(check));
     }
 
-    /// The `AVStream` index of the best decodable stream of `media_type` that `usable` accepts,
-    /// never an attached picture such as cover art.
-    ///
-    /// `FFmpeg`'s own choice when `usable` accepts it; otherwise the decodable streams `usable`
-    /// accepts, ranked by `FFmpeg`'s disposition score, then bit rate, then stream order. `None`
-    /// when no stream of the type qualifies; the input's other streams still may.
-    ///
-    /// # Errors
-    /// Any other `av_find_best_stream` failure.
-    pub fn best_stream(
+    /// The index of the default stream of `media_type` among those `usable` accepts: the first
+    /// flagged default, else the first. An attached picture such as cover art never counts.
+    pub fn default_stream(
         &self,
         media_type: ffi::AVMediaType,
         usable: impl Fn(usize) -> bool,
-    ) -> Result<Option<usize>, RsmpegError> {
-        let attached = |index: usize| {
-            // bindgen's flag type differs by target, so widen both sides.
-            self.streams().get(index).is_some_and(|stream| {
-                i64::from(stream.disposition) & i64::from(ffi::AV_DISPOSITION_ATTACHED_PIC) != 0
-            })
-        };
-        let find = |wanted: c_int| {
-            let mut decoder: *const ffi::AVCodec = ptr::null();
-            // SAFETY: the context is an open input this value owns; `av_find_best_stream` only
-            // reads it, and writes the decoder it found into `decoder`, a local.
-            let found = unsafe {
-                ffi::av_find_best_stream(
-                    self.input.as_ptr().cast_mut(),
-                    media_type,
-                    wanted,
-                    -1,
-                    &raw mut decoder,
-                    0,
-                )
-            };
-            match found {
-                index if index >= 0 => Ok(usize::try_from(index).ok()),
-                ffi::AVERROR_STREAM_NOT_FOUND | ffi::AVERROR_DECODER_NOT_FOUND => Ok(None),
-                error => Err(RsmpegError::AVError(error)),
-            }
-        };
-        match find(-1)? {
-            Some(index) if attached(index) || !usable(index) => {}
-            found => return Ok(found),
-        }
-        let mut candidates = Vec::new();
+    ) -> Option<usize> {
+        let mut first = None;
         for (index, stream) in self.streams().iter().enumerate() {
-            if stream.codecpar().codec_type != media_type || attached(index) || !usable(index) {
+            // bindgen's flag type differs by target, so widen both sides.
+            let flagged = |flag| i64::from(stream.disposition) & i64::from(flag) != 0;
+            if stream.codecpar().codec_type != media_type
+                || flagged(ffi::AV_DISPOSITION_ATTACHED_PIC)
+                || !usable(index)
+            {
                 continue;
             }
-            if find(c_int::try_from(index).unwrap_or(c_int::MAX))?.is_none() {
-                continue;
+            if flagged(ffi::AV_DISPOSITION_DEFAULT) {
+                return Some(index);
             }
-            let disposition = i64::from(stream.disposition);
-            let impaired = i64::from(ffi::AV_DISPOSITION_HEARING_IMPAIRED)
-                | i64::from(ffi::AV_DISPOSITION_VISUAL_IMPAIRED);
-            candidates.push(StreamCandidate {
-                index,
-                impaired: disposition & impaired != 0,
-                default: disposition & i64::from(ffi::AV_DISPOSITION_DEFAULT) != 0,
-                bit_rate: stream.codecpar().bit_rate,
-            });
+            first = first.or(Some(index));
         }
-        Ok(rank_streams(&candidates))
+        first
     }
 
     /// The next packet in file order, or `None` at the end of the file.
@@ -211,7 +184,8 @@ impl DemuxInput {
         result
     }
 
-    /// Seeks to the key frame at `timestamp` (`stream_index` -1 for `AV_TIME_BASE` units).
+    /// Seeks to the key frame at `timestamp` (`stream_index` -1 for `AV_TIME_BASE` units). The
+    /// reads after it start afresh when an earlier one was interrupted.
     ///
     /// # Errors
     /// The `FFmpeg` seek failure, or `AVERROR_EXIT` when interrupted.
@@ -221,8 +195,20 @@ impl DemuxInput {
         timestamp: i64,
         flags: i32,
     ) -> Result<(), RsmpegError> {
+        self.forget_interrupted_read();
         let sought = self.input.seek(stream_index, timestamp, flags);
         self.unless_read_failed(sought)
+    }
+
+    /// `FFmpeg` keeps the error of a read across seeks and returns it at the end of the file.
+    fn forget_interrupted_read(&mut self) {
+        // SAFETY: `pb` is null or the context's open I/O context, the input is exclusively
+        // borrowed, and `error` is a plain field.
+        if let Some(io) = unsafe { self.input.pb.as_mut() }
+            && io.error == ffi::AVERROR_EXIT
+        {
+            io.error = 0;
+        }
     }
 
     /// Has the demuxer discard every stream but `index` (`mov` then skips their bytes entirely).
@@ -242,6 +228,61 @@ impl DemuxInput {
             // field the demuxer reads later.
             unsafe { (*stream.as_ptr().cast_mut()).discard = discard };
         }
+    }
+}
+
+/// One sample of a stream as the demuxer indexed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexEntry {
+    /// Byte position in the file.
+    pub position: i64,
+    /// In bytes.
+    pub size: i32,
+    /// In the stream's time base: a decode or a presentation time, as the demuxer chose.
+    pub timestamp: i64,
+    /// Decoding can start here.
+    pub keyframe: bool,
+}
+
+impl DemuxInput {
+    /// How many entries the demuxer holds for the stream at `stream`: every sample for MP4 and MOV,
+    /// what it has met or read from the Cues for Matroska; 0 for an unknown stream.
+    #[must_use]
+    pub fn index_len(&self, stream: usize) -> usize {
+        self.streams().get(stream).map_or(0, |stream| {
+            // SAFETY: the stream belongs to the borrowed input.
+            let count = unsafe { ffi::avformat_index_get_entries_count(stream.as_ptr()) };
+            usize::try_from(count).unwrap_or(0)
+        })
+    }
+
+    /// The timestamp of the last keyframe the demuxer holds for the stream at `stream` that is not
+    /// after `timestamp`, both as in [`IndexEntry::timestamp`].
+    #[must_use]
+    pub fn keyframe_before(&self, stream: usize, timestamp: i64) -> Option<i64> {
+        let stream = self.streams().get(stream)?.as_ptr().cast_mut();
+        let flags = ffi::AVSEEK_FLAG_BACKWARD.cast_signed();
+        // SAFETY: as in `index_entry`.
+        let entry = unsafe {
+            ffi::avformat_index_get_entry_from_timestamp(stream, timestamp, flags).as_ref()
+        }?;
+        Some(entry.timestamp)
+    }
+
+    /// The entry at `at` of the stream at `stream`.
+    #[must_use]
+    pub fn index_entry(&self, stream: usize, at: usize) -> Option<IndexEntry> {
+        let at = c_int::try_from(at).ok()?;
+        let streams = self.streams();
+        let stream = streams.get(stream)?.as_ptr().cast_mut();
+        // SAFETY: the stream and its entry, null past the last, live as long as the borrowed input.
+        let entry = unsafe { ffi::avformat_index_get_entry(stream, at).as_ref() }?;
+        Some(IndexEntry {
+            position: entry.pos,
+            size: entry.size(),
+            timestamp: entry.timestamp,
+            keyframe: entry.flags() & ffi::AVINDEX_KEYFRAME.cast_signed() != 0,
+        })
     }
 }
 
@@ -671,6 +712,39 @@ impl OutputFile {
             .map_err(CreateOutputError::Ffmpeg)
     }
 
+    /// Writes the trailer. When the muxer moves the packets behind the index (`faststart`), `step`
+    /// is called with the write position before each read of them, and `true` stops the move.
+    ///
+    /// A stopped move, like one whose read fails, can return `Ok` and leaves a damaged file.
+    ///
+    /// # Errors
+    /// What `av_write_trailer` returns.
+    pub fn write_trailer_with(
+        &mut self,
+        step: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<(), RsmpegError> {
+        let mut trailer = TrailerStep {
+            step,
+            file: self.0.pb,
+        };
+        // SAFETY: the context is borrowed exclusively; the callback is cleared before `trailer` ends.
+        unsafe {
+            self.0.deref_mut().interrupt_callback = ffi::AVIOInterruptCB {
+                callback: Some(trailer_step),
+                opaque: (&raw mut trailer).cast(),
+            };
+        }
+        let written = self.0.write_trailer();
+        // SAFETY: the context is live and exclusively borrowed.
+        unsafe {
+            self.0.deref_mut().interrupt_callback = ffi::AVIOInterruptCB {
+                callback: None,
+                opaque: ptr::null_mut(),
+            };
+        }
+        written
+    }
+
     /// Closes the file, after the trailer.
     ///
     /// # Errors
@@ -698,6 +772,19 @@ impl Drop for OutputFile {
     fn drop(&mut self) {
         let _ = close_io(&mut self.0);
     }
+}
+
+struct TrailerStep<'a> {
+    step: &'a mut dyn FnMut(u64) -> bool,
+    file: *mut ffi::AVIOContext,
+}
+
+unsafe extern "C" fn trailer_step(opaque: *mut c_void) -> c_int {
+    // SAFETY: `opaque` is the `TrailerStep` the running `write_trailer_with` lends to this alone.
+    let trailer = unsafe { &mut *opaque.cast::<TrailerStep<'_>>() };
+    // SAFETY: `file` is the output's open I/O context, idle here, and a seek by zero moves nothing.
+    let position = unsafe { ffi::avio_seek(trailer.file, 0, ffi::SEEK_CUR.cast_signed()) };
+    c_int::from((trailer.step)(u64::try_from(position).unwrap_or(0)))
 }
 
 /// Closes and detaches `output`'s file, if open.
@@ -728,30 +815,6 @@ fn close_io(output: &mut AVFormatContextOutput) -> Result<(), BridgeError> {
             Ok(())
         }
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct StreamCandidate {
-    index: usize,
-    impaired: bool,
-    default: bool,
-    bit_rate: i64,
-}
-
-/// `av_find_best_stream`'s order without its frame-count term, which lives in `FFmpeg`'s private
-/// stream state: one point each for not impaired and default, then bit rate, then the first.
-fn rank_streams(candidates: &[StreamCandidate]) -> Option<usize> {
-    candidates
-        .iter()
-        .min_by_key(|candidate| {
-            let score = u8::from(!candidate.impaired) + u8::from(candidate.default);
-            (
-                std::cmp::Reverse(score),
-                std::cmp::Reverse(candidate.bit_rate),
-                candidate.index,
-            )
-        })
-        .map(|candidate| candidate.index)
 }
 
 #[cfg(test)]

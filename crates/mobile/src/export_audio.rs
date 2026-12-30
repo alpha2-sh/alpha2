@@ -4,15 +4,18 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use alpha2_container::{MatroskaFlavor, MatroskaWriter, Mp4Flavor, Mp4Writer, WavWriter};
+use alpha2_container::{MatroskaFlavor, MatroskaWriter, Mp4Flavor, Mp4Writer, WavShape, WavWriter};
 use alpha2_engine::{AudioTap, EngineProject, MAX_AUDIO_TAPS, TapPoint};
 use alpha2_host_media::audio_file::{AudioFileEncoding, AudioFileSink};
+use alpha2_host_media::audio_stream::AudioStream;
 use alpha2_host_media::encode::AudioEncodeConfig;
 use alpha2_host_media::partial::{
     ExistingOutput, OutputTarget, PartialOutput, SeekNeed, output_key,
 };
+use alpha2_host_media::recovery::DecodeReport;
 use alpha2_host_media::{LoudnessOutcome, LoudnessTarget};
 use alpha2_host_pipeline::audio_windows::AudioWindowError;
+use alpha2_host_pipeline::export::FrameBudget;
 use alpha2_host_pipeline::{ProjectAudioError, ProjectAudioRequest};
 use alpha2_media::{
     AudioBlock, AudioBlockSink, CancelToken, Container, ContainerError, EncodeError,
@@ -23,7 +26,9 @@ use serde_json::{Value, json};
 
 use crate::error::Alpha2Error;
 use crate::export::{AUDIO_BLOCK, AUDIO_WINDOW_BYTES, MediaBackends, audio_windows, failed};
+use crate::export_lanes::{ShrinkingWindows, SoundCount};
 use crate::export_options::{self, AudioQuality, ResolvedAudioRate};
+use crate::inputs::Reads;
 use crate::platform::ExportJob;
 use crate::session::{ExportOutcome, ExportProgressEvent, ExportRequest};
 
@@ -94,7 +99,10 @@ pub(crate) fn check(request: &ExportRequest) -> Result<(), Alpha2Error> {
             "bitDepth describes the export's video, and includeVideo is false",
         ));
     }
-    Ok(())
+    let stems = request.stems.iter().map(|stem| &stem.output_path);
+    request
+        .inputs()
+        .refuse_outputs(std::iter::once(&request.output_path).chain(stems))
 }
 
 #[derive(Clone, Debug)]
@@ -135,6 +143,26 @@ impl AudioOutput {
                 .map(|codec| export_options::audio_rate(quality, codec))
                 .transpose()?,
         })
+    }
+
+    fn check_length(
+        &self,
+        field: &str,
+        sample_rate: u32,
+        frames: usize,
+    ) -> Result<(), Alpha2Error> {
+        let (Container::Wav, Some(samples)) = (self.container, self.codec.pcm()) else {
+            return Ok(());
+        };
+        WavShape {
+            sample_rate,
+            channels: 2,
+            bytes_per_sample: samples.bits() / 8,
+            extensible: false,
+        }
+        .data_bytes(u64::try_from(frames).unwrap_or(u64::MAX))
+        .map(drop)
+        .map_err(|error| Alpha2Error::invalid(format!("{field}: {error}")))
     }
 
     fn open(
@@ -288,6 +316,27 @@ pub(crate) fn stems(request: &ExportRequest, project: &Project) -> Result<Vec<St
     Ok(stems)
 }
 
+pub(crate) fn check_stem_lengths(
+    stems: &[Stem],
+    sample_rate: u32,
+    frames: usize,
+) -> Result<(), Alpha2Error> {
+    stems.iter().enumerate().try_for_each(|(index, stem)| {
+        let field = format!("stems[{index}].output");
+        stem.output.check_length(&field, sample_rate, frames)
+    })
+}
+
+fn check_lengths(
+    output: &AudioOutput,
+    stems: &[Stem],
+    sample_rate: u32,
+    frames: usize,
+) -> Result<(), Alpha2Error> {
+    output.check_length("outputPath", sample_rate, frames)?;
+    check_stem_lengths(stems, sample_rate, frames)
+}
+
 pub(crate) struct OpenStems {
     stems: Vec<Stem>,
     files: Vec<(PartialOutput, AudioFileSink)>,
@@ -395,21 +444,67 @@ pub(crate) fn already_in_place(error: EncodeError, published: &[PathBuf]) -> Enc
     }
 }
 
+pub(crate) struct MixSources<'a> {
+    measured_first: Option<(LoudnessTarget, ShrinkingWindows<'a, AudioStream>)>,
+    written: ShrinkingWindows<'a, AudioStream>,
+}
+
+impl<'a> MixSources<'a> {
+    pub(crate) fn open(
+        (project, assets): (&Project, &HashMap<String, PathBuf>),
+        media: &MediaBackends,
+        loudness: Option<LoudnessTarget>,
+        budget: &'a FrameBudget,
+        report_of_written: &Arc<DecodeReport>,
+    ) -> Result<Self, Alpha2Error> {
+        let windows = |report| {
+            let windows = audio_windows(
+                project,
+                assets,
+                Arc::clone(&media.audio_decoders),
+                (project.settings.sample_rate, AUDIO_WINDOW_BYTES),
+                report,
+            )?;
+            Ok::<_, Alpha2Error>(ShrinkingWindows::new(windows, budget))
+        };
+        Ok(Self {
+            measured_first: loudness
+                .map(|target| Ok::<_, Alpha2Error>((target, windows(None)?)))
+                .transpose()?,
+            written: windows(Some(Arc::clone(report_of_written)))?,
+        })
+    }
+}
+
 pub(crate) fn mix(
     snapshot: &EngineProject,
     request: &ProjectAudioRequest<'_>,
-    loudness: Option<LoudnessTarget>,
-    sources: &mut dyn alpha2_host_pipeline::ProjectAudioSources,
+    MixSources {
+        measured_first,
+        mut written,
+    }: MixSources<'_>,
     sinks: (&mut dyn AudioBlockSink, &mut [&mut dyn AudioBlockSink]),
     cancel: &CancelToken,
+    measured: impl FnMut(usize) -> Result<(), ProjectAudioError>,
 ) -> Result<Option<LoudnessOutcome>, ProjectAudioError> {
-    match loudness {
-        Some(target) => alpha2_host_pipeline::render_project_audio_normalized(
-            snapshot, request, target, sources, sinks, cancel,
+    match measured_first {
+        Some((target, metering)) => alpha2_host_pipeline::render_project_audio_normalized(
+            snapshot,
+            request,
+            (target, Box::new(metering)),
+            &mut written,
+            sinks,
+            cancel,
+            measured,
         )
         .map(Some),
         None => alpha2_host_pipeline::render_project_audio_with_taps(
-            snapshot, request, sources, sinks.0, sinks.1, cancel,
+            snapshot,
+            request,
+            &mut written,
+            sinks.0,
+            sinks.1,
+            cancel,
         )
         .map(|()| None),
     }
@@ -437,7 +532,27 @@ pub(crate) fn mix_error(error: ProjectAudioError) -> Alpha2Error {
 struct Progressing<'a> {
     sink: &'a mut AudioFileSink,
     job: &'a ExportJob,
-    total: u64,
+    count: &'a SoundCount,
+}
+
+fn tell(job: &ExportJob, count: &SoundCount) {
+    job.progress.report(
+        ExportProgressEvent {
+            frames_done: 0,
+            frames_total: 0,
+            sound_done: count.done(),
+            sound_total: count.total(),
+        },
+        &job.cancel,
+    );
+}
+
+fn measure_step(job: &ExportJob, count: &SoundCount, done: usize) {
+    job.paused.wait_while_paused(&job.cancel, &job.held);
+    if done > 0 {
+        count.measured(done);
+        tell(job, count);
+    }
 }
 
 impl AudioBlockSink for Progressing<'_> {
@@ -446,13 +561,8 @@ impl AudioBlockSink for Progressing<'_> {
             .paused
             .wait_while_paused(&self.job.cancel, &self.job.held);
         self.sink.write_audio(block, cancel)?;
-        self.job.progress.report(
-            ExportProgressEvent {
-                frames_done: self.sink.frames_written(),
-                frames_total: self.total,
-            },
-            &self.job.cancel,
-        );
+        self.count.mixed(block);
+        tell(self.job, self.count);
         Ok(())
     }
 
@@ -488,17 +598,21 @@ pub(crate) fn export_without_video(
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let window = alpha2_engine::export_audio_window(effective, settings.sample_rate)
         .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
+    request.inputs().require(
+        project,
+        Reads {
+            sound: true,
+            ..Reads::default()
+        },
+    )?;
+    check_lengths(&output, &stems, settings.sample_rate, window.frames)?;
     let assets = request
         .assets
         .iter()
         .map(|(id, path)| (id.clone(), PathBuf::from(path)))
         .collect::<HashMap<_, _>>();
-    let mut sources = audio_windows(
-        project,
-        &assets,
-        Arc::clone(&media.audio_decoders),
-        (settings.sample_rate, AUDIO_WINDOW_BYTES),
-    )?;
+    let decoded = Arc::new(DecodeReport::default());
+    let sources = MixSources::open((project, &assets), media, loudness, &job.budget, &decoded)?;
     let existing = if request.overwrite {
         ExistingOutput::Replace
     } else {
@@ -508,6 +622,10 @@ pub(crate) fn export_without_video(
         output.open(media, settings.sample_rate, existing, &job.cancel)?;
     let mut stems = OpenStems::open(stems, media, settings.sample_rate, existing, &job.cancel)?;
     let taps = stems.taps();
+    let count = SoundCount::new(
+        u64::try_from(window.frames).unwrap_or(u64::MAX),
+        loudness.is_some(),
+    );
     let loudness = {
         let mut tap_sinks = stems.sinks();
         mix(
@@ -519,17 +637,20 @@ pub(crate) fn export_without_video(
                 block_sizes: &[AUDIO_BLOCK],
                 taps: &taps,
             },
-            loudness,
-            &mut sources,
+            sources,
             (
                 &mut Progressing {
                     sink: &mut sink,
                     job,
-                    total: u64::try_from(window.frames).unwrap_or(u64::MAX),
+                    count: &count,
                 },
                 &mut tap_sinks,
             ),
             &job.cancel,
+            |done| {
+                measure_step(job, &count, done);
+                Ok(())
+            },
         )
         .map_err(mix_error)?
     };
@@ -551,6 +672,7 @@ pub(crate) fn export_without_video(
         .as_ref()
         .map_or(Value::Null, LoudnessOutcome::to_json);
     report["stems"] = stems;
+    report["decodeDiagnostics"] = Value::Array(decoded.entries());
     Ok(ExportOutcome {
         output_path: request.output_path.clone(),
         report_json: report.to_string(),

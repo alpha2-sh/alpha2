@@ -19,13 +19,10 @@ const TICKS_PER_SECOND = 120_000;
 
 /** Whether a file's start could be SVG, GIF, WebP, APNG, Lottie, dotLottie, OpenEXR or PDF. */
 export function mayBeExtension(head) {
-  const ascii = (at, text) =>
-    [...text].every((char, index) => head[at + index] === char.charCodeAt(0));
-  if (ascii(0, "GIF8") || isExr(head) || isPdf(head)) return true;
-  if (ascii(0, "RIFF") && ascii(8, "WEBP"))
-    return ascii(12, "VP8X") && (head[20] & 0x02) !== 0;
-  if (head[0] === 0x89 && ascii(1, "PNG")) return pngDeclaresAnimation(head);
-  if (ascii(0, "PK\u0003\u0004")) return true;
+  if (isGif(head) || isExr(head) || isPdf(head)) return true;
+  if (isWebp(head)) return webpDeclaresAnimation(head);
+  if (isPng(head)) return pngDeclaresAnimation(head);
+  if (ascii(head, 0, "PK\u0003\u0004")) return true;
   const text = new TextDecoder().decode(head);
   if (/^\s*\{/.test(text)) return true;
   // An SVG root may follow a prolog longer than the head, so XML starting with one is probed.
@@ -33,20 +30,24 @@ export function mayBeExtension(head) {
 }
 
 /**
- * The byte limit for a file that could be a document format a provider parses whole, by its start:
- * dotLottie (ZIP, `MAX_PROVIDER_DOCUMENT_BYTES`), Lottie (JSON, `MAX_LOTTIE_DOCUMENT_BYTES`), SVG
- * (XML, `MAX_SVG_DOCUMENT_BYTES`) or PDF (`MAX_PDF_DOCUMENT_BYTES`), with the format's name;
- * `null` for other files. Larger files are refused unread.
+ * The byte limit for a file that a provider could read, by its start: Lottie (JSON,
+ * `MAX_LOTTIE_DOCUMENT_BYTES`), SVG (XML, `MAX_SVG_DOCUMENT_BYTES`), PDF
+ * (`MAX_PDF_DOCUMENT_BYTES`), or dotLottie (ZIP), OpenEXR and animated GIF, WebP and PNG
+ * (`MAX_PROVIDER_DOCUMENT_BYTES`), with the format's name; `null` for other files. Larger files are
+ * refused unread.
  */
 export function providerDocumentLimit(head) {
   if (isPdf(head))
     return { limit: MAX_PDF_DOCUMENT_BYTES, what: "PDF document" };
+  if (isExr(head))
+    return { limit: MAX_PROVIDER_DOCUMENT_BYTES, what: "OpenEXR file" };
   if (
-    head[0] === 0x50 &&
-    head[1] === 0x4b &&
-    head[2] === 0x03 &&
-    head[3] === 0x04
+    isGif(head) ||
+    (isWebp(head) && webpDeclaresAnimation(head)) ||
+    (isPng(head) && pngDeclaresAnimation(head))
   )
+    return { limit: MAX_PROVIDER_DOCUMENT_BYTES, what: "animated image" };
+  if (ascii(head, 0, "PK\u0003\u0004"))
     return { limit: MAX_PROVIDER_DOCUMENT_BYTES, what: "dotLottie package" };
   const text = new TextDecoder().decode(head);
   if (/^\s*\{/.test(text))
@@ -54,6 +55,28 @@ export function providerDocumentLimit(head) {
   if (/<svg[\s>/]/.test(text) || /^\s*<[?!]/.test(text))
     return { limit: MAX_SVG_DOCUMENT_BYTES, what: "SVG document" };
   return null;
+}
+
+function ascii(head, at, text) {
+  return [...text].every(
+    (char, index) => head[at + index] === char.charCodeAt(0),
+  );
+}
+
+function isGif(head) {
+  return ascii(head, 0, "GIF8");
+}
+
+function isWebp(head) {
+  return ascii(head, 0, "RIFF") && ascii(head, 8, "WEBP");
+}
+
+function isPng(head) {
+  return head[0] === 0x89 && ascii(head, 1, "PNG");
+}
+
+function webpDeclaresAnimation(head) {
+  return ascii(head, 12, "VP8X") && (head[20] & 0x02) !== 0;
 }
 
 /** Whether `%PDF-` starts within the first 1024 bytes, as PDF readers accept. */
@@ -86,7 +109,7 @@ function pngDeclaresAnimation(head) {
 }
 
 /** The duration of a provider's timing in seconds, or 0 for a still. */
-export function timingSeconds(timing) {
+function timingSeconds(timing) {
   if (timing.kind === "frames")
     return (
       timing.durations.reduce((sum, ticks) => sum + ticks, 0) / TICKS_PER_SECOND
@@ -191,6 +214,22 @@ export function keepProviderChoices(recorded, staged, report) {
   return staged;
 }
 
+export const MAX_RESOURCE_BYTES = 256 * 1024 * 1024;
+
+export function readsResources(provider) {
+  return provider?.format === "svg" || provider?.format === "lottie";
+}
+
+function openWith(extensions, resources, open) {
+  if (!resources?.size) return open();
+  return extensions.withResources(
+    async (locator) =>
+      new Uint8Array(await resources.get(locator).arrayBuffer()),
+    () => [...resources.keys()],
+    open,
+  );
+}
+
 /** The provider source import records for a probed file. */
 function providerOf(report) {
   if (report.format === "svg" || report.format === "exr")
@@ -215,19 +254,33 @@ function providerOf(report) {
  *
  * @param {any} extensions
  * @param {Uint8Array} bytes
- * @param {{ thumbnail?: import("../types.js").ThumbnailOption }} [options]
+ * @param {{ thumbnail?: import("../types.js").ThumbnailOption, resources?: ReadonlyMap<string, any> }} [options]
  * @throws When a provider claims the bytes and cannot read them.
  */
-export async function readProviderFile(extensions, bytes, { thumbnail } = {}) {
+export async function readProviderFile(
+  extensions,
+  bytes,
+  { thumbnail, resources } = {},
+) {
   const found = await extensions.probe(bytes);
   if (!found) return null;
-  const read = await readProviderSource(
-    extensions,
-    providerOf(found.report),
-    bytes,
-    { thumbnail },
+  const provider = providerOf(found.report);
+  const given = readsResources(provider) ? resources : undefined;
+  const read = await readProviderSource(extensions, provider, bytes, {
+    thumbnail,
+    resources: given,
+  });
+  if (!given?.size) return { ...read, report: found.report };
+  const unreadable = found.report.diagnostics.filter(
+    ({ kind }) => kind === "unreadable_item",
   );
-  return { ...read, report: found.report };
+  return {
+    ...read,
+    report: {
+      ...found.report,
+      diagnostics: [...unreadable, ...read.report.diagnostics],
+    },
+  };
 }
 
 /**
@@ -237,18 +290,20 @@ export async function readProviderFile(extensions, bytes, { thumbnail } = {}) {
  * @param {any} extensions
  * @param {any} provider
  * @param {Uint8Array | undefined} bytes
- * @param {{ thumbnail?: import("../types.js").ThumbnailOption }} [options]
+ * @param {{ thumbnail?: import("../types.js").ThumbnailOption, resources?: ReadonlyMap<string, any> }} [options]
  * @throws When the source does not open.
  */
 export async function readProviderSource(
   extensions,
   provider,
   bytes,
-  { thumbnail } = {},
+  { thumbnail, resources } = {},
 ) {
   const maxWidth = resolveThumbnailWidth(thumbnail);
   await extensions.prepare(provider);
-  const source = extensions.open(provider, bytes);
+  const source = await openWith(extensions, resources, () =>
+    extensions.open(provider, bytes),
+  );
   try {
     return {
       report: source.report,
@@ -271,9 +326,17 @@ async function sourceThumbnail(source, maxWidth) {
  * An SVG's diagnostics when opened with font stack `fonts`, listing text no font draws
  * (`missing_font`).
  */
-export function svgDiagnostics(extensions, provider, bytes, fonts) {
-  extensions.setFonts(fonts);
-  const source = extensions.open(provider, bytes);
+export async function svgDiagnostics(
+  extensions,
+  provider,
+  bytes,
+  fonts,
+  resources,
+) {
+  const source = await openWith(extensions, resources, () => {
+    extensions.setFonts(fonts);
+    return extensions.open(provider, bytes);
+  });
   try {
     return source.report.diagnostics;
   } finally {
@@ -289,6 +352,7 @@ export function stageProviderFile(
   file,
   { report, provider, thumbnail },
   fingerprint,
+  resources,
 ) {
   const kind = report.timing.kind === "static" ? "image" : "video";
   const duration = timingSeconds(report.timing);
@@ -307,6 +371,9 @@ export function stageProviderFile(
     fit: "contain",
     thumbnail,
     ...(report ? { report } : {}),
+    ...(resources?.size && readsResources(provider)
+      ? { resourceFiles: resources }
+      : {}),
   };
   return {
     runtime,

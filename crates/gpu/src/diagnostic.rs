@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// What class of error the driver reported.
 ///
@@ -292,10 +292,32 @@ impl Default for GpuDiagnosticLog {
 /// The driver may call it from an arbitrary thread, so it must not block.
 pub type GpuDiagnosticHandler = Arc<dyn Fn(GpuDiagnostic) + Send + Sync + 'static>;
 
+/// Whether one device is lost, without keeping the device alive.
+///
+/// Callbacks the device owns can hold it. In a browser it stays unset, since the page watches the
+/// device there.
+#[derive(Clone, Debug, Default)]
+pub struct LossFlag(Arc<OnceLock<web_time::Instant>>);
+
+impl LossFlag {
+    /// Whether the device reported its loss.
+    #[must_use]
+    pub fn is_lost(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    /// When the device first reported its loss.
+    #[must_use]
+    pub fn lost_at(&self) -> Option<web_time::Instant> {
+        self.0.get().copied()
+    }
+}
+
 /// Slot the device callbacks forward through, so handlers can be replaced after device creation.
 pub(crate) struct DiagnosticHook {
     handler: Mutex<Option<GpuDiagnosticHandler>>,
     strict: bool,
+    lost: LossFlag,
 }
 
 /// Whether an unhandled uncaptured error panics (debug builds or `ALPHA2_GPU_STRICT=1`) rather
@@ -314,7 +336,12 @@ impl DiagnosticHook {
         Self {
             handler: Mutex::new(None),
             strict,
+            lost: LossFlag::default(),
         }
+    }
+
+    pub(crate) const fn loss_flag(&self) -> &LossFlag {
+        &self.lost
     }
 
     pub(crate) fn set(&self, handler: Option<GpuDiagnosticHandler>) {
@@ -327,6 +354,9 @@ impl DiagnosticHook {
     /// because dropping a device also reports it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn emit(&self, diagnostic: GpuDiagnostic) {
+        if matches!(diagnostic, GpuDiagnostic::DeviceLost { .. }) {
+            self.lost.0.get_or_init(web_time::Instant::now);
+        }
         let handler = self
             .handler
             .lock()
@@ -353,6 +383,7 @@ impl fmt::Debug for DiagnosticHook {
             .debug_struct("DiagnosticHook")
             .field("installed", &installed)
             .field("strict", &self.strict)
+            .field("lost", &self.lost.is_lost())
             .finish()
     }
 }

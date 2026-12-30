@@ -57,6 +57,7 @@ struct FakeReader {
     /// Bytes of every packet.
     bytes: usize,
     nal_units: bool,
+    parts: Vec<(usize, TrackInfo)>,
 }
 
 fn track() -> TrackInfo {
@@ -82,6 +83,7 @@ fn track() -> TrackInfo {
             frame_rate: None,
             alpha: false,
             reorder_depth: None,
+            largest_packet: None,
         }),
         audio: None,
     }
@@ -105,6 +107,7 @@ impl FakeReader {
             by_dts,
             bytes,
             nal_units: false,
+            parts: Vec::new(),
         })
     }
 
@@ -120,6 +123,19 @@ impl FakeReader {
             by_dts,
             bytes: 7,
             nal_units: true,
+            parts: Vec::new(),
+        })
+    }
+
+    fn joined(packets: &[Script], parts: Vec<(usize, TrackInfo)>) -> Box<dyn ContainerReader> {
+        Box::new(Self {
+            tracks: vec![track()],
+            packets: packets.to_vec(),
+            next: 0,
+            by_dts: false,
+            bytes: 1,
+            nal_units: false,
+            parts,
         })
     }
 }
@@ -146,6 +162,13 @@ impl ContainerReader for FakeReader {
         &self.tracks
     }
 
+    fn description(&self, _track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
+        let part = (index as usize).checked_sub(1);
+        Ok(part
+            .map_or(&self.tracks[0], |part| &self.parts[part].1)
+            .clone())
+    }
+
     fn seek(&mut self, _track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
         let key = |script: &Script| if self.by_dts { script.dts } else { script.pts };
         let found = self
@@ -165,6 +188,11 @@ impl ContainerReader for FakeReader {
             return Ok(None);
         };
         let first = self.next == 0;
+        let part = self
+            .parts
+            .iter()
+            .take_while(|(from, _)| *from <= self.next)
+            .count();
         self.next += 1;
         Ok(Some(Packet {
             track,
@@ -179,6 +207,7 @@ impl ContainerReader for FakeReader {
             }),
             discard: (0, 0),
             hidden: script.hidden,
+            description: u32::try_from(part).expect("small"),
         }))
     }
 }
@@ -208,6 +237,8 @@ struct Behavior {
     sessions: Vec<Option<(usize, BackendError)>>,
     /// A session fails once, then takes packets again.
     fail_once: bool,
+    most_sessions: Option<usize>,
+    hardware_width: Option<u32>,
     /// The picture with this presentation time fails to decode, as hardware sessions report it.
     picture_fails: Option<i64>,
     missing_reference: MissingReference,
@@ -217,6 +248,8 @@ struct Behavior {
 
 struct FakeSession {
     kind: BackendKind,
+    size: (u32, u32),
+    _open: Arc<()>,
     behavior: Behavior,
     out: VecDeque<i64>,
     held: Vec<i64>,
@@ -293,14 +326,14 @@ impl VideoDecodeBackend for FakeSession {
             if self.kind == BackendKind::Hardware && self.behavior.picture_fails == Some(pts) {
                 return Err(BackendError::HardwarePicture(format!("picture {pts}")));
             }
-            return Ok(Poll::Frame(picture(pts)));
+            return Ok(Poll::Frame(self.picture(pts)));
         }
         if self.finished {
             if self.held.is_empty() {
                 return Ok(Poll::Drained);
             }
             let first = self.held.remove(0);
-            return Ok(Poll::Frame(picture(first)));
+            return Ok(Poll::Frame(self.picture(first)));
         }
         Ok(Poll::Pending)
     }
@@ -317,6 +350,15 @@ impl VideoDecodeBackend for FakeSession {
         self.has_previous_gop = false;
         self.finished = false;
         Ok(())
+    }
+}
+
+impl FakeSession {
+    fn picture(&self, pts: i64) -> BackendFrame {
+        BackendFrame {
+            coded: self.size,
+            ..picture(pts)
+        }
     }
 }
 
@@ -339,15 +381,44 @@ fn picture(pts: i64) -> BackendFrame {
 struct FakeBackends {
     behavior: Behavior,
     opened: Mutex<Vec<BackendKind>>,
+    opened_in_memory: Mutex<Vec<BackendKind>>,
+    sessions: Arc<()>,
 }
 
 impl VideoBackends for FakeBackends {
-    fn open(
+    fn open_memory(
         &self,
-        _track: &TrackInfo,
+        track: &TrackInfo,
         kind: BackendKind,
     ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
-        if kind == BackendKind::Hardware && self.behavior.no_hardware {
+        let session = self.open(track, kind)?;
+        self.opened_in_memory.lock().expect("lock").push(kind);
+        Ok(session)
+    }
+
+    fn open(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        let size = track
+            .video
+            .as_ref()
+            .map_or((16, 16), |video| (video.width, video.height));
+        if self
+            .behavior
+            .most_sessions
+            .is_some_and(|most| Arc::strong_count(&self.sessions) > most)
+        {
+            return Err(BackendError::Failed("no decoder is free".into()));
+        }
+        if kind == BackendKind::Hardware
+            && (self.behavior.no_hardware
+                || self
+                    .behavior
+                    .hardware_width
+                    .is_some_and(|width| width != size.0))
+        {
             return Err(BackendError::Unsupported("no hardware decoder".into()));
         }
         let mut opened = self.opened.lock().expect("lock");
@@ -363,6 +434,8 @@ impl VideoBackends for FakeBackends {
         opened.push(kind);
         Ok(Box::new(FakeSession {
             kind,
+            size,
+            _open: Arc::clone(&self.sessions),
             behavior,
             out: VecDeque::new(),
             held: Vec::new(),
@@ -395,7 +468,7 @@ fn open_reader(
 ) -> (VideoStream, Arc<FakeBackends>) {
     let backends = Arc::new(FakeBackends {
         behavior,
-        opened: Mutex::default(),
+        ..FakeBackends::default()
     });
     let stream =
         VideoStream::open(reader, 0, backends.clone(), StreamOptions::default()).expect("open");
@@ -782,11 +855,11 @@ fn a_damaged_packet_fails_a_strict_decode_and_is_skipped_by_a_tolerant_one() {
     while let Ok(Some(())) = result {
         result = strict.next(&cancel).map(|frame| frame.map(|_| ()));
     }
-    assert!(matches!(result, Err(DecodeError::Adapter(_))), "{result:?}");
+    assert!(matches!(result, Err(DecodeError::Damaged(_))), "{result:?}");
 
     let backends = Arc::new(FakeBackends {
         behavior,
-        opened: Mutex::default(),
+        ..FakeBackends::default()
     });
     let mut tolerant = VideoStream::open(
         FakeReader::boxed(&packets, false),
@@ -943,7 +1016,7 @@ fn the_presentation_slack_reads_no_more_than_16_mib_of_first_packets() {
 #[test]
 fn the_sps_window_applies_only_to_a_buffer_of_the_sps_coded_size() {
     let (mut stream, _) = open(&B_FRAMES, false, Behavior::default());
-    stream.crop = Some(CropWindow {
+    stream.coding.crop = Some(CropWindow {
         coded_width: 1920,
         coded_height: 1088,
         left: 0,
@@ -1071,7 +1144,7 @@ fn a_seek_after_a_failed_resume_answers_the_frame_at_its_time() {
                 fail_once: true,
                 ..Behavior::default()
             },
-            opened: Mutex::default(),
+            ..FakeBackends::default()
         }),
         StreamOptions {
             preference: DecodePreference::Software,
@@ -1097,7 +1170,7 @@ fn a_hardware_picture_failure_is_concealed_under_the_tolerant_policy_and_replace
     };
     let backends = Arc::new(FakeBackends {
         behavior: behavior.clone(),
-        opened: Mutex::default(),
+        ..FakeBackends::default()
     });
     let mut tolerant = VideoStream::open(
         FakeReader::boxed(&intra(8), false),
@@ -1187,5 +1260,614 @@ fn a_frame_reached_is_dropped_when_the_stream_is_read_or_flushed() {
         stream.seek(ticks(30), &cancel).expect_err("cancelled");
         read(&mut stream);
         assert!(stream.take_passed().is_none());
+    }
+}
+
+fn coded_as(width: u32, codec_private: &'static [u8]) -> TrackInfo {
+    let mut track = track();
+    if let Some(video) = track.video.as_mut() {
+        video.width = width;
+        video.codec_private = Bytes::from_static(codec_private);
+    }
+    track
+}
+
+fn two_parts(second: TrackInfo) -> Box<dyn ContainerReader> {
+    let packets = (0..8)
+        .map(|at| packet(at, at, at % 2 == 0))
+        .collect::<Vec<_>>();
+    FakeReader::joined(&packets, vec![(4, second)])
+}
+
+fn sizes(stream: &mut VideoStream) -> Vec<(i64, u32)> {
+    let cancel = CancelToken::default();
+    let mut shown = Vec::new();
+    while let Some(frame) = stream.next(&cancel).expect("next") {
+        let pts = stream.track_units(frame.facts.pts);
+        shown.push((pts, frame.facts.visible_rect.width));
+    }
+    shown
+}
+
+fn seek_to(stream: &mut VideoStream, pts: i64) -> (i64, u32) {
+    let frame = stream
+        .seek(to_media_time(pts, 30), &CancelToken::default())
+        .expect("seek");
+    (
+        stream.track_units(frame.facts.pts),
+        frame.facts.visible_rect.width,
+    )
+}
+
+#[test]
+fn a_join_drains_before_it_opens_and_changes_the_size() {
+    for presentation_order in [false, true] {
+        let (mut stream, backends) = open_reader(
+            two_parts(coded_as(32, b"")),
+            Behavior {
+                presentation_order,
+                most_sessions: Some(1),
+                ..Behavior::default()
+            },
+        );
+        let expected = (0..8).map(|at| (at, if at < 4 { 16 } else { 32 }));
+        assert_eq!(sizes(&mut stream), expected.collect::<Vec<_>>());
+        assert_eq!(backends.opened.lock().expect("lock").len(), 2);
+    }
+}
+
+#[test]
+fn a_seek_over_a_join_decodes_with_the_landing_packets_description() {
+    let (mut stream, backends) = open_reader(
+        two_parts(coded_as(32, b"")),
+        Behavior {
+            most_sessions: Some(1),
+            ..Behavior::default()
+        },
+    );
+    assert_eq!(seek_to(&mut stream, 6), (6, 32));
+    assert_eq!(backends.opened.lock().expect("lock").len(), 2);
+    assert_eq!(seek_to(&mut stream, 7), (7, 32));
+    assert_eq!(backends.opened.lock().expect("lock").len(), 2);
+    assert_eq!(seek_to(&mut stream, 1), (1, 16));
+    assert_eq!(seek_to(&mut stream, 3), (3, 16));
+    let ahead = stream
+        .peek_pts(&CancelToken::default())
+        .expect("the frame after the join")
+        .expect("a frame");
+    assert_eq!(stream.track_units(ahead), 4);
+}
+
+#[test]
+fn a_description_of_the_same_facts_opens_no_session() {
+    let (mut stream, backends) = open_reader(two_parts(track()), Behavior::default());
+    assert_eq!(frames(&mut stream), (0..8).collect::<Vec<_>>());
+    assert_eq!(backends.opened.lock().expect("lock").len(), 1);
+}
+
+#[test]
+fn a_join_keeps_the_software_choice() {
+    let (mut stream, backends) = open_reader(
+        two_parts(coded_as(16, b"another record")),
+        Behavior {
+            fail_after: Some((2, BackendError::Failed("broken".into()))),
+            ..Behavior::default()
+        },
+    );
+    assert_eq!(frames(&mut stream), (0..8).collect::<Vec<_>>());
+    assert_eq!(
+        *backends.opened.lock().expect("lock"),
+        [
+            BackendKind::Hardware,
+            BackendKind::Software,
+            BackendKind::Software
+        ]
+    );
+}
+
+#[test]
+fn a_part_the_hardware_refuses_goes_on_in_software() {
+    let (mut stream, backends) = open_reader(
+        two_parts(coded_as(32, b"")),
+        Behavior {
+            hardware_width: Some(16),
+            most_sessions: Some(1),
+            ..Behavior::default()
+        },
+    );
+    let expected = (0..8).map(|at| (at, if at < 4 { 16 } else { 32 }));
+    assert_eq!(sizes(&mut stream), expected.collect::<Vec<_>>());
+    assert!(!stream.on_hardware());
+    assert_eq!(
+        backends.opened.lock().expect("lock")[0],
+        BackendKind::Hardware
+    );
+}
+
+#[test]
+fn a_part_that_cannot_be_read_fails_after_the_frames_before_it() {
+    let mut second = track();
+    second.video = None;
+    let (mut stream, _backends) = open_reader(two_parts(second), Behavior::default());
+    let cancel = CancelToken::default();
+    for pts in 0..4 {
+        let frame = stream.next(&cancel).expect("next").expect("a frame");
+        assert_eq!(stream.track_units(frame.facts.pts), pts);
+    }
+    for _ in 0..2 {
+        assert!(matches!(
+            stream.next(&cancel),
+            Err(DecodeError::Unsupported(_))
+        ));
+    }
+    assert_eq!(seek_to(&mut stream, 1), (1, 16));
+}
+
+fn software_first(
+    packets: &[Script],
+    behavior: Behavior,
+) -> (Result<VideoStream, DecodeError>, Arc<FakeBackends>) {
+    let backends = Arc::new(FakeBackends {
+        behavior,
+        ..FakeBackends::default()
+    });
+    let options = StreamOptions {
+        preference: DecodePreference::SoftwareFirst,
+        in_memory: true,
+        ..StreamOptions::default()
+    };
+    let stream = VideoStream::open(
+        FakeReader::boxed(packets, false),
+        0,
+        backends.clone(),
+        options,
+    );
+    (stream, backends)
+}
+
+#[test]
+fn a_stream_that_software_cannot_go_on_with_continues_in_hardware_from_the_same_picture() {
+    let (stream, backends) = software_first(
+        &B_FRAMES,
+        Behavior {
+            fail_after: Some((4, BackendError::Failed("not this profile".into()))),
+            ..Behavior::default()
+        },
+    );
+    let mut stream = stream.expect("open");
+    assert_eq!(frames(&mut stream), (0..7).collect::<Vec<_>>());
+    let tried = [BackendKind::Software, BackendKind::Hardware];
+    assert_eq!(*backends.opened.lock().expect("lock"), tried);
+    assert_eq!(*backends.opened_in_memory.lock().expect("lock"), tried);
+}
+
+#[test]
+fn a_stream_neither_kind_reads_names_both_refusals() {
+    let failing = |reason: &str| Some((0, BackendError::Failed(reason.into())));
+    let (stream, _) = software_first(
+        &B_FRAMES,
+        Behavior {
+            sessions: vec![failing("no Main 10"), failing("no codec left")],
+            ..Behavior::default()
+        },
+    );
+    let error = stream
+        .expect("open")
+        .next(&CancelToken::default())
+        .expect_err("neither decodes")
+        .to_string();
+    assert!(
+        error.contains("software: no Main 10") && error.contains("hardware: no codec left"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_stream_every_kind_calls_unsupported_is_unsupported_after_the_opening_too() {
+    let unsupported = |reason: &str| Some((0, BackendError::Unsupported(reason.into())));
+    let failed = Some((0, BackendError::Failed("a codec fault".into())));
+    for (sessions, all_unsupported) in [
+        (
+            vec![unsupported("High 4:4:4"), unsupported("10 bits")],
+            true,
+        ),
+        (vec![unsupported("High 4:4:4"), failed.clone()], false),
+        (vec![failed, unsupported("10 bits")], false),
+    ] {
+        let (stream, _) = software_first(
+            &B_FRAMES,
+            Behavior {
+                sessions,
+                ..Behavior::default()
+            },
+        );
+        let error = stream
+            .expect("open")
+            .next(&CancelToken::default())
+            .expect_err("neither decodes");
+        assert_eq!(
+            matches!(error, DecodeError::Unsupported(_)),
+            all_unsupported,
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn damage_a_software_decoder_finds_is_not_given_to_hardware() {
+    let (stream, backends) = software_first(
+        &B_FRAMES,
+        Behavior {
+            fail_after: Some((2, BackendError::Corrupt("a broken slice".into()))),
+            ..Behavior::default()
+        },
+    );
+    let mut stream = stream.expect("open");
+    let cancel = CancelToken::default();
+    let error = loop {
+        match stream.next(&cancel) {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the damage was not told"),
+            Err(error) => break error,
+        }
+    };
+    assert!(error.to_string().contains("video send"), "{error}");
+    assert_eq!(
+        *backends.opened.lock().expect("lock"),
+        [BackendKind::Software]
+    );
+}
+
+struct CutOff(Box<dyn ContainerReader>);
+
+impl ContainerReader for CutOff {
+    fn tracks(&self) -> &[TrackInfo] {
+        self.0.tracks()
+    }
+
+    fn seek(&mut self, track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
+        self.0.seek(track, pts)
+    }
+
+    fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {
+        self.0
+            .next_packet(track)?
+            .map(Some)
+            .ok_or(DemuxError::Truncated {
+                track: track.0,
+                at: Some(20),
+            })
+    }
+}
+
+#[test]
+fn a_cut_off_file_fails_a_strict_decode_and_ends_a_tolerant_one() {
+    let open = |policy| {
+        let (mut stream, _) = open_reader(
+            Box::new(CutOff(FakeReader::boxed(&intra(20), false))),
+            Behavior::default(),
+        );
+        stream.recovery.policy = policy;
+        stream
+    };
+    let cancel = CancelToken::default();
+    let mut strict = open(DecodePolicy::Strict);
+    let error = loop {
+        match strict.next(&cancel) {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("ended as if it were whole"),
+            Err(error) => break error.to_string(),
+        }
+    };
+    assert!(error.contains("end of file"), "{error}");
+
+    let mut tolerant = open(DecodePolicy::Tolerant);
+    assert_eq!(frames(&mut tolerant), (0..20).collect::<Vec<_>>());
+    tolerant.seek(ticks(15), &cancel).expect("seek");
+    assert_eq!(frames(&mut tolerant).last(), Some(&19));
+    let recorded = &tolerant.recovery.diagnostics;
+    assert_eq!(recorded.corrupt_packets.len(), 1);
+    assert_eq!(recorded.corrupt_packets[0].stage, "end of file");
+    assert_eq!(recorded.corrupt_packets[0].pts, Some(20));
+    assert_eq!(recorded.video_gaps, []);
+}
+
+struct FallsSilent {
+    inner: FakeBackends,
+    after: usize,
+    error: Option<BackendError>,
+}
+
+struct Silent {
+    inner: Box<dyn VideoDecodeBackend>,
+    left: usize,
+    error: Option<BackendError>,
+}
+
+impl VideoBackends for FallsSilent {
+    fn open(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        let inner = self.inner.open(track, kind)?;
+        if kind == BackendKind::Software {
+            return Ok(inner);
+        }
+        Ok(Box::new(Silent {
+            inner,
+            left: self.after,
+            error: self.error.clone(),
+        }))
+    }
+}
+
+impl VideoDecodeBackend for Silent {
+    fn kind(&self) -> BackendKind {
+        self.inner.kind()
+    }
+
+    fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+        if self.left == 0 {
+            return self.error.take().map_or(Ok(Submit::Busy), Err);
+        }
+        self.left -= 1;
+        self.inner.submit(packet)
+    }
+
+    fn receive(&mut self, wait: bool) -> Result<Poll, BackendError> {
+        if self.left == 0 {
+            crate::recovery::VIRTUAL_CLOCK.with(|clock| {
+                clock.set(clock.get().map(|now| now + Duration::from_millis(10)));
+            });
+            return Ok(Poll::Pending);
+        }
+        self.inner.receive(wait)
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        self.inner.finish_input()
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        self.inner.flush()
+    }
+}
+
+fn falling_silent<T>(
+    preference: DecodePreference,
+    error: Option<BackendError>,
+    read: impl FnOnce(&mut VideoStream) -> T,
+) -> (T, Vec<BackendKind>) {
+    crate::recovery::VIRTUAL_CLOCK.with(|clock| clock.set(Some(Duration::ZERO)));
+    let backends = Arc::new(FallsSilent {
+        inner: FakeBackends::default(),
+        after: 4,
+        error,
+    });
+    let packets = (0..9)
+        .map(|index| packet(index, index, index == 0))
+        .collect::<Vec<_>>();
+    let mut stream = VideoStream::open(
+        FakeReader::boxed(&packets, false),
+        0,
+        Arc::clone(&backends) as Arc<dyn VideoBackends>,
+        StreamOptions {
+            preference,
+            ..StreamOptions::default()
+        },
+    )
+    .expect("opens");
+    let answer = read(&mut stream);
+    crate::recovery::VIRTUAL_CLOCK.with(|clock| clock.set(None));
+    let opened = backends.inner.opened.lock().expect("lock").clone();
+    (answer, opened)
+}
+
+#[test]
+fn a_silent_hardware_decoder_is_replaced_like_one_that_fails() {
+    let both = vec![BackendKind::Hardware, BackendKind::Software];
+    for error in [Some(BackendError::Failed("decoder fault".into())), None] {
+        let (shown, opened) = falling_silent(DecodePreference::Auto, error.clone(), frames);
+        assert_eq!(shown, (0..9).collect::<Vec<_>>(), "{error:?}");
+        assert_eq!(opened, both, "{error:?}");
+        let (found, opened) = falling_silent(DecodePreference::Auto, error.clone(), |stream| {
+            let frame = stream
+                .seek(ticks(6), &CancelToken::default())
+                .expect("seek");
+            stream.track_units(frame.facts.pts)
+        });
+        assert_eq!((found, opened), (6, both.clone()), "{error:?}");
+    }
+}
+
+#[test]
+fn a_silent_decoder_without_a_replacement_ends_the_decode() {
+    let (error, opened) = falling_silent(DecodePreference::Hardware, None, |stream| {
+        let cancel = CancelToken::default();
+        loop {
+            match stream.next(&cancel) {
+                Ok(frame) => assert!(frame.is_some(), "ended as if it were whole"),
+                Err(error) => break error.to_string(),
+            }
+        }
+    });
+    assert!(error.contains("decode progress budget exceeded"), "{error}");
+    assert_eq!(opened, [BackendKind::Hardware]);
+}
+
+struct NoHardware(FakeBackends);
+
+impl VideoBackends for NoHardware {
+    fn open(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        if kind == BackendKind::Hardware {
+            return Err(BackendError::Unsupported("profile 110".into()));
+        }
+        self.0.open(track, kind)
+    }
+}
+
+#[test]
+fn the_refusal_of_the_hardware_reaches_the_user() {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&lines);
+    alpha2_os::set_diagnostic_sink(Some(Arc::new(move |line: &str| {
+        kept.lock().expect("lines").push(line.to_owned());
+    })));
+    let refused = NoHardware(FakeBackends::default());
+    let mut stream = VideoStream::open(
+        FakeReader::boxed(&intra(5), false),
+        0,
+        Arc::new(refused),
+        StreamOptions::default(),
+    )
+    .expect("software opens");
+    let at_the_opening = stream.decoder_report();
+    assert_eq!(frames(&mut stream), [0, 1, 2, 3, 4]);
+    let (mut stream, _) = open(
+        &intra(9),
+        false,
+        Behavior {
+            fail_after: Some((4, BackendError::Failed("fault at packet 4".into()))),
+            ..Behavior::default()
+        },
+    );
+    let whole = stream.decoder_report();
+    assert_eq!(frames(&mut stream).len(), 9);
+    let midway = stream.decoder_report();
+    alpha2_os::set_diagnostic_sink(None);
+
+    let fallback = |error: BackendError| DecoderFallback {
+        kind: BackendKind::Hardware,
+        component: None,
+        reason: error.to_string(),
+    };
+    let report = |kind, fallbacks| DecoderReport {
+        kind,
+        component: None,
+        fallbacks,
+    };
+    assert_eq!(
+        at_the_opening,
+        report(
+            BackendKind::Software,
+            vec![fallback(BackendError::Unsupported("profile 110".into()))]
+        )
+    );
+    assert_eq!(whole, report(BackendKind::Hardware, vec![]));
+    assert_eq!(
+        midway,
+        report(
+            BackendKind::Software,
+            vec![fallback(BackendError::Failed("fault at packet 4".into()))]
+        )
+    );
+    let lines = lines.lock().expect("lines");
+    for reason in ["profile 110", "fault at packet 4"] {
+        let told = lines.iter().filter(|line| line.contains(reason)).count();
+        assert_eq!(told, 1, "{reason}: {lines:?}");
+    }
+}
+
+struct Freezes(FakeBackends, Duration, usize);
+
+struct Freezing(Box<dyn VideoDecodeBackend>, Duration, usize);
+
+impl VideoBackends for Freezes {
+    fn open(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        Ok(Box::new(Freezing(
+            self.0.open(track, kind)?,
+            self.1,
+            self.2,
+        )))
+    }
+}
+
+impl VideoDecodeBackend for Freezing {
+    fn kind(&self) -> BackendKind {
+        self.0.kind()
+    }
+
+    fn presentation_order(&self) -> bool {
+        self.0.presentation_order()
+    }
+
+    fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+        self.0.submit(packet)
+    }
+
+    fn receive(&mut self, wait: bool) -> Result<Poll, BackendError> {
+        let answer = self.0.receive(wait)?;
+        if matches!(answer, Poll::Frame(_)) {
+            self.2 = self.2.wrapping_sub(1);
+            if self.2 == 0 {
+                crate::recovery::VIRTUAL_CLOCK
+                    .with(|clock| clock.set(clock.get().map(|now| now + self.1)));
+            }
+        }
+        Ok(answer)
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        self.0.finish_input()
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        self.0.flush()
+    }
+}
+
+fn read_frozen(presentation_order: bool, seconds: u64, at: usize) -> Result<usize, String> {
+    let mut stream = VideoStream::open(
+        FakeReader::boxed(&B_FRAMES, false),
+        0,
+        Arc::new(Freezes(
+            FakeBackends {
+                behavior: Behavior {
+                    presentation_order,
+                    ..Behavior::default()
+                },
+                ..FakeBackends::default()
+            },
+            Duration::from_secs(seconds),
+            at,
+        )),
+        StreamOptions::default(),
+    )
+    .expect("open");
+    crate::recovery::VIRTUAL_CLOCK.with(|clock| clock.set(Some(Duration::ZERO)));
+    let cancel = CancelToken::default();
+    let mut shown = 0;
+    let outcome = loop {
+        match stream.next(&cancel) {
+            Ok(Some(_)) => shown += 1,
+            Ok(None) => break Ok(shown),
+            Err(error) => break Err(error.to_string()),
+        }
+    };
+    crate::recovery::VIRTUAL_CLOCK.with(|clock| clock.set(None));
+    outcome
+}
+
+#[test]
+fn a_video_decode_goes_on_after_the_app_was_frozen_for_eleven_seconds() {
+    for presentation_order in [false, true] {
+        for seconds in [9, 11] {
+            for at in 1..=B_FRAMES.len() {
+                assert_eq!(
+                    read_frozen(presentation_order, seconds, at),
+                    Ok(B_FRAMES.len()),
+                    "{seconds} s at picture {at}, presentation order {presentation_order}"
+                );
+            }
+        }
     }
 }

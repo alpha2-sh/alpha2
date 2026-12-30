@@ -497,3 +497,231 @@ fn a_pixel_layout_name_without_an_ffmpeg_format_is_an_error() {
         );
     }
 }
+
+fn first_software_codes(path: &Path) -> (PixelFormat, usize) {
+    let mut decoder = NativeDecoder::open(path).expect("decoder");
+    let DecodeEvent::Video(frame) = decoder
+        .decode_next(&CancelToken::default())
+        .expect("decodes")
+    else {
+        panic!("a picture");
+    };
+    let codes = if frame.pixel_format == PixelFormat::Rgba8 {
+        frame.planes[0].bytes[..frame.planes[0].width as usize * 4]
+            .iter()
+            .copied()
+            .map(u16::from)
+            .collect::<std::collections::BTreeSet<_>>()
+    } else {
+        row16(&frame.planes[0], 0).into_iter().collect()
+    };
+    (frame.pixel_format, codes.len())
+}
+
+#[test]
+fn a_bt709_4444_source_keeps_its_ten_bits() {
+    let pixels = layout(Chroma::Yuv444, BitDepth::Ten, true);
+    let ramp = |plane: usize, x: usize, _: usize| match plane {
+        0 => u16::try_from(64 + (x * 876) / 1919).expect("a code"),
+        1 | 2 => 512,
+        _ if x >= 960 => 1023,
+        _ => 512,
+    };
+    for (label, primaries, matrix) in [
+        (
+            "bt2020",
+            alpha2_media::ColorPrimaries::Bt2020,
+            ColorMatrix::Bt2020Ncl,
+        ),
+        (
+            "bt709",
+            alpha2_media::ColorPrimaries::Bt709,
+            ColorMatrix::Bt709,
+        ),
+    ] {
+        let path = output_path(&format!("ramp-4444-{label}")).with_extension("mov");
+        let mut made = config(NativeVideoCodec::ProRes, Container::Mov, pixels, 1920, 1080);
+        made.color = ColorMetadata {
+            primaries,
+            matrix,
+            ..ColorMetadata::EXPORT
+        };
+        encode(&path, made, 1, ramp);
+        let (format, codes) = first_software_codes(&path);
+        assert!(
+            matches!(format, PixelFormat::Yuv(format) if format.alpha && format.bit_depth >= 10),
+            "{label}: {format:?}"
+        );
+        assert!(codes > 800, "{label}: {codes} codes of a ramp of 877");
+        fs::remove_file(&path).expect("remove output");
+    }
+}
+
+#[test]
+fn a_sixteen_bit_rgb_picture_keeps_its_depth() {
+    let path = output_path("ramp-rgb48").with_extension("png");
+    let row = (0..1024_u16)
+        .flat_map(|x| [x * 64, 0, 0])
+        .flat_map(u16::to_be_bytes)
+        .collect::<Vec<_>>();
+    let mut encoder = png::Encoder::new(fs::File::create(&path).expect("file"), 1024, 1);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Sixteen);
+    let mut writer = encoder.write_header().expect("header");
+    writer.write_image_data(&row).expect("picture");
+    writer.finish().expect("end");
+    let (format, codes) = first_software_codes(&path);
+    assert_eq!(format, PixelFormat::Yuv(YuvFormat::planar(0, 0, 16)));
+    assert_eq!(codes, 1024);
+    fs::remove_file(&path).expect("remove output");
+}
+
+const BAR_WIDTH: usize = 320;
+const BAR_HEIGHT: usize = 180;
+
+fn plane(bytes: Vec<u8>, stride: usize, height: usize) -> Plane {
+    let stride = u32::try_from(stride).expect("stride");
+    Plane {
+        bytes: bytes.into(),
+        stride,
+        width: stride,
+        height: u32::try_from(height).expect("height"),
+    }
+}
+
+fn cb_bar_centered_at_100_5(
+    format: PixelFormat,
+    chroma_location: ChromaLocation,
+) -> DecodedVideoFrame {
+    let cb = |x: usize| if (100..102).contains(&x) { 200_u8 } else { 128 };
+    let half = |taps: &[(usize, u32)], x: usize| {
+        let sum = taps
+            .iter()
+            .map(|(offset, weight)| u32::from(cb((2 * x + offset).saturating_sub(1))) * weight)
+            .sum::<u32>();
+        u8::try_from(sum / taps.iter().map(|(_, weight)| weight).sum::<u32>()).expect("a code")
+    };
+    let rows = |height: usize, row: Vec<u8>| plane(row.repeat(height), row.len(), height);
+    let planes = match format {
+        PixelFormat::Rgba8 => {
+            let row = (0..BAR_WIDTH).flat_map(|x| {
+                if cb(x) == 128 {
+                    [130, 130, 130, 255]
+                } else {
+                    [130, 115, 255, 255]
+                }
+            });
+            let mut pixels = rows(BAR_HEIGHT, row.collect());
+            pixels.width = u32::try_from(BAR_WIDTH).expect("width");
+            vec![pixels]
+        }
+        PixelFormat::Yuv(YuvFormat::I420) => {
+            let taps: &[(usize, u32)] = if chroma_location == ChromaLocation::Left {
+                &[(0, 1), (1, 2), (2, 1)]
+            } else {
+                &[(1, 1), (2, 1)]
+            };
+            vec![
+                rows(BAR_HEIGHT, vec![128; BAR_WIDTH]),
+                rows(
+                    BAR_HEIGHT / 2,
+                    (0..BAR_WIDTH / 2).map(|x| half(taps, x)).collect(),
+                ),
+                rows(BAR_HEIGHT / 2, vec![128; BAR_WIDTH / 2]),
+            ]
+        }
+        _ => vec![
+            rows(BAR_HEIGHT, vec![128; BAR_WIDTH]),
+            rows(BAR_HEIGHT, (0..BAR_WIDTH).map(cb).collect()),
+            rows(BAR_HEIGHT, vec![128; BAR_WIDTH]),
+        ],
+    };
+    DecodedVideoFrame {
+        pixel_format: format,
+        chroma_location,
+        color: Some(ColorMetadata::EXPORT),
+        planes,
+        ..rgba_frame_sized(MediaTime::ZERO, [0; 4], 320, 180)
+    }
+}
+
+fn encoder_chroma(frame: &DecodedVideoFrame, codec: NativeVideoCodec) -> [Vec<u8>; 2] {
+    let (width, height) = (320, 180);
+    let chroma = codec.model().chroma_location();
+    let output = if frame.pixel_format == PixelFormat::Rgba8 {
+        let rgba = alpha2_ffmpeg_bridge::rgba_frame(&frame.planes[0].bytes, width, height)
+            .expect("an RGBA frame");
+        crate::convert::rgba_to_yuv420p(width, height, ColorMetadata::EXPORT, chroma)
+            .expect("a scaler")
+            .convert_to_frame(&rgba)
+            .expect("converts")
+    } else {
+        crate::convert::Yuv420pConverter::new(ColorMetadata::EXPORT, chroma)
+            .convert(frame, width, height)
+            .expect("converts")
+            .expect("a YUV frame")
+    };
+    let packed = alpha2_ffmpeg_bridge::PackedScaler::new(
+        width,
+        height,
+        (ffi::AV_PIX_FMT_YUV420P, chroma),
+        (ffi::AV_PIX_FMT_YUV420P, chroma),
+    )
+    .expect("a copy")
+    .convert(&output)
+    .expect("copies");
+    let (luma, quarter) = (BAR_WIDTH * BAR_HEIGHT, BAR_WIDTH * BAR_HEIGHT / 4);
+    [
+        packed[luma..luma + quarter].to_vec(),
+        packed[luma + quarter..].to_vec(),
+    ]
+}
+
+#[test]
+fn a_transcode_keeps_color_where_it_was() {
+    let i420 = PixelFormat::Yuv(YuvFormat::I420);
+    let full = PixelFormat::Yuv(YuvFormat::planar(0, 0, 8));
+    for codec in [NativeVideoCodec::H264, NativeVideoCodec::Vp9] {
+        let site = if codec.model().chroma_location() == ChromaLocation::Left {
+            0.0
+        } else {
+            0.5
+        };
+        for (format, location) in [
+            (full, ChromaLocation::Unspecified),
+            (PixelFormat::Rgba8, ChromaLocation::Unspecified),
+            (i420, ChromaLocation::Left),
+            (i420, ChromaLocation::Center),
+        ] {
+            let [cb, _] = encoder_chroma(&cb_bar_centered_at_100_5(format, location), codec);
+            let row = &cb[BAR_WIDTH / 2 * (BAR_HEIGHT / 4)..][..BAR_WIDTH / 2];
+            let (mut weight, mut sum) = (0.0, 0.0);
+            for (x, code) in (0_u32..).zip(row) {
+                let excess = f64::from(*code) - 128.0;
+                if excess.abs() > 1.0 {
+                    weight += excess;
+                    sum += excess * (2.0 * f64::from(x) + site);
+                }
+            }
+            let middle = sum / weight;
+            assert!(
+                (middle - 100.5).abs() < 0.1,
+                "{codec:?} from {format:?} {location:?}: {middle}"
+            );
+        }
+    }
+}
+
+#[test]
+fn chroma_already_in_place_is_not_filtered() {
+    for (location, codec) in [
+        (ChromaLocation::Left, NativeVideoCodec::H264),
+        (ChromaLocation::Center, NativeVideoCodec::Vp9),
+        (ChromaLocation::Unspecified, NativeVideoCodec::Vp9),
+    ] {
+        let frame = cb_bar_centered_at_100_5(PixelFormat::Yuv(YuvFormat::I420), location);
+        let [cb, cr] = encoder_chroma(&frame, codec);
+        assert_eq!(cb, frame.planes[1].bytes, "{codec:?}");
+        assert_eq!(cr, frame.planes[2].bytes, "{codec:?}");
+    }
+}

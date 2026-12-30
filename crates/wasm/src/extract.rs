@@ -12,8 +12,8 @@ use alpha2_engine::extract::{
     TimelineAudioRead, client_context_json, emit_from_json, mono_downmix, present_for_extraction,
 };
 use alpha2_media::{
-    ColorMetadata, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect, SampleAspectRatio,
-    SourceId, Speaker, SpeakerLayout,
+    ChromaLocation, ColorMetadata, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect,
+    SampleAspectRatio, Speaker, SpeakerLayout,
 };
 use alpha2_model::{MediaFingerprint, Project};
 use alpha2_render::CpuRenderer;
@@ -21,10 +21,20 @@ use alpha2_time::MediaTime;
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
+use crate::error::{BindingError, Code};
 use crate::web::{chroma_siting_named, invalid_input, rotation_from_degrees, webcodecs_yuv_format};
 
 pub(crate) fn refused(error: impl std::fmt::Display) -> JsValue {
     invalid_input(error.to_string())
+}
+
+fn refused_audio(error: SessionError) -> JsValue {
+    match error {
+        SessionError::OutputTooLarge { .. } => {
+            BindingError::new(Code::ResourceLimit, error.to_string()).into()
+        }
+        other => refused(other),
+    }
 }
 
 pub(crate) trait StepSession {
@@ -69,15 +79,15 @@ pub(crate) struct WebSessionDriver<S> {
     need: Option<Need>,
     canvas: (u32, u32),
     project_rate: u32,
-    declared: HashMap<SourceId, ColorMetadata>,
+    declared: HashMap<String, ColorMetadata>,
     timeline_audio: Option<TimelineAudioRead>,
     finished_message: &'static str,
 }
 
-fn mono_speakers(channels: usize, speakers: Option<&str>) -> Result<SpeakerLayout, JsValue> {
+fn speaker_layout(channels: usize, speakers: Option<&str>) -> Result<SpeakerLayout, JsValue> {
     let Some(json) = speakers else {
         return SpeakerLayout::default_for(channels)
-            .ok_or_else(|| invalid_input("these channels have no mono mix"));
+            .ok_or_else(|| invalid_input("this channel count has no speakers"));
     };
     let names: Vec<String> = serde_json::from_str(json).map_err(refused)?;
     let parsed = names
@@ -90,7 +100,7 @@ fn mono_speakers(channels: usize, speakers: Option<&str>) -> Result<SpeakerLayou
     }
     SpeakerLayout::declared_or_default(&parsed)
         .map(|(layout, _)| layout)
-        .ok_or_else(|| invalid_input("these channels have no mono mix"))
+        .ok_or_else(|| invalid_input("this channel count has no speakers"))
 }
 
 fn direction_name(direction: Direction) -> &'static str {
@@ -128,9 +138,15 @@ fn need_json(need: &Need, canvas: (u32, u32)) -> Value {
             frames,
             rate,
             channels,
-        } => json!({ "need": "source_audio", "source": source.as_str(), "stream": stream,
-                     "startSample": start_sample, "frames": frames, "rate": rate,
-                     "channels": channels }),
+        } => {
+            let mut need = json!({ "need": "source_audio", "source": source.as_str(),
+                                   "startSample": start_sample, "frames": frames, "rate": rate,
+                                   "channels": channels });
+            if let Some(stream) = stream {
+                need["stream"] = json!(stream);
+            }
+            need
+        }
         Need::TimelineAudio {
             start_sample,
             frames,
@@ -154,7 +170,12 @@ impl<S: StepSession> WebSessionDriver<S> {
             declared: project
                 .sources
                 .iter()
-                .filter_map(|source| Some((source.id.clone(), source.declared_video_color()?)))
+                .filter_map(|source| {
+                    Some((
+                        source.id.as_str().to_owned(),
+                        source.declared_video_color()?,
+                    ))
+                })
                 .collect(),
             timeline_audio: None,
             finished_message,
@@ -235,6 +256,12 @@ impl<S: StepSession> WebSessionDriver<S> {
         }
     }
 
+    pub(crate) fn source_color_metadata(&self, source_id: &str) -> Option<String> {
+        self.declared
+            .get(source_id)
+            .and_then(|color| serde_json::to_string(color).ok())
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "mirrors VideoFrame.copyTo plane metadata from wasm boundary"
@@ -242,6 +269,7 @@ impl<S: StepSession> WebSessionDriver<S> {
     pub(crate) fn supply_yuv_frame(
         &mut self,
         pts_ticks: i64,
+        slack_ticks: i64,
         format: &str,
         coded_width: u32,
         coded_height: u32,
@@ -255,14 +283,10 @@ impl<S: StepSession> WebSessionDriver<S> {
         rotation_degrees: u32,
         mirror: bool,
     ) -> Result<(), JsValue> {
-        let Some(Need::SourceFrame { source, size, .. }) = &self.need else {
-            return Err(invalid_input("the session does not want a source frame"));
-        };
-        let size = *size;
+        let size = self.wanted_size()?;
         let yuv = webcodecs_yuv_format(format)?;
-        let tagged: ColorMetadata = serde_json::from_str(color)
+        let color: ColorMetadata = serde_json::from_str(color)
             .map_err(|error| invalid_input(format!("invalid frame color metadata: {error}")))?;
-        let color = self.declared.get(source).copied().unwrap_or(tagged);
         if layout.len() != yuv.plane_count() * 2 || visible.len() != 4 {
             return Err(invalid_input("YUV frame layout does not match its format"));
         }
@@ -316,8 +340,81 @@ impl<S: StepSession> WebSessionDriver<S> {
             color: Some(color),
             planes,
         };
-        let supplied =
-            present_for_extraction(&self.renderer, Arc::new(frame), size).map_err(invalid_input)?;
+        self.supply_decoded(frame, slack_ticks, size)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the drawn frame's metadata from wasm boundary"
+    )]
+    pub(crate) fn supply_source_rgba_frame(
+        &mut self,
+        pts_ticks: i64,
+        slack_ticks: i64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        display_width: u32,
+        display_height: u32,
+        rotation_degrees: u32,
+        mirror: bool,
+    ) -> Result<(), JsValue> {
+        let size = self.wanted_size()?;
+        if u64::try_from(rgba.len()).ok() != Some(u64::from(width) * u64::from(height) * 4) {
+            return Err(invalid_input("RGBA pixels do not match their size"));
+        }
+        let frame = DecodedVideoFrame {
+            pts: MediaTime(pts_ticks),
+            dts: None,
+            duration: None,
+            visible_rect: Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            sample_aspect_ratio: SampleAspectRatio::of_display(
+                (width, height),
+                (display_width, display_height),
+            )
+            .ok_or_else(|| invalid_input("the frame's display size does not fit its picture"))?,
+            orientation: Orientation {
+                rotation: rotation_from_degrees(rotation_degrees)?,
+                mirror,
+            },
+            pixel_format: PixelFormat::Rgba8,
+            chroma_location: ChromaLocation::Unspecified,
+            color: None,
+            planes: vec![Plane {
+                bytes: rgba.into(),
+                stride: width * 4,
+                width,
+                height,
+            }],
+        };
+        self.supply_decoded(frame, slack_ticks, size)
+    }
+
+    fn wanted_size(&self) -> Result<u32, JsValue> {
+        match &self.need {
+            Some(Need::SourceFrame { size, .. }) => Ok(*size),
+            _ => Err(invalid_input("the session does not want a source frame")),
+        }
+    }
+
+    fn supply_decoded(
+        &mut self,
+        frame: DecodedVideoFrame,
+        slack_ticks: i64,
+        size: u32,
+    ) -> Result<(), JsValue> {
+        let supplied = present_for_extraction(
+            &self.renderer,
+            Arc::new(frame),
+            MediaTime(slack_ticks),
+            size,
+        )
+        .map_err(invalid_input)?;
         self.session()?.supply_video(supplied).map_err(refused)
     }
 
@@ -331,6 +428,7 @@ impl<S: StepSession> WebSessionDriver<S> {
         self.session()?
             .supply_video(SuppliedFrame {
                 pts: MediaTime(pts_ticks),
+                shown_from: MediaTime(pts_ticks),
                 width,
                 height,
                 rgba,
@@ -355,8 +453,8 @@ impl<S: StepSession> WebSessionDriver<S> {
                 ..
             })
         );
+        let layout = speaker_layout(channels as usize, speakers)?;
         let supplied = if mono && channels > 1 {
-            let layout = mono_speakers(channels as usize, speakers)?;
             let frames = samples.len() / channels as usize;
             let planes = samples
                 .chunks(frames.max(1))
@@ -365,13 +463,18 @@ impl<S: StepSession> WebSessionDriver<S> {
             let mixed = mono_downmix(layout.speakers(), &planes)
                 .ok_or_else(|| invalid_input("these channels have no mono mix"))?;
             SuppliedAudio {
-                channels: 1,
+                speakers: SpeakerLayout::MONO,
                 samples: mixed,
             }
         } else {
-            SuppliedAudio { channels, samples }
+            SuppliedAudio {
+                speakers: layout,
+                samples,
+            }
         };
-        self.session()?.supply_audio(supplied).map_err(refused)
+        self.session()?
+            .supply_audio(supplied)
+            .map_err(refused_audio)
     }
 
     pub(crate) fn timeline_mix_wanted(&self) -> String {
@@ -407,7 +510,9 @@ impl<S: StepSession> WebSessionDriver<S> {
             }
             _ => return Err(invalid_input("the session does not want timeline audio")),
         };
-        self.session()?.supply_audio(supplied).map_err(refused)
+        self.session()?
+            .supply_audio(supplied)
+            .map_err(refused_audio)
     }
 
     pub(crate) fn progress(&mut self) -> Result<String, JsValue> {
@@ -477,9 +582,18 @@ impl WebExtractSession {
         self.driver.audio_samples()
     }
 
+    /// The color metadata the project declares for `source_id`, as JSON, or `undefined`.
+    #[wasm_bindgen(js_name = sourceColorMetadata)]
+    #[must_use]
+    pub fn source_color_metadata(&self, source_id: &str) -> Option<String> {
+        self.driver.source_color_metadata(source_id)
+    }
+
     /// Answers a source-frame need with a decoded frame's planes, as `VideoFrame.copyTo` writes
-    /// them (the arguments of `uploadYuvFrame`), presented at the delivered size. A video
-    /// source's declared `color_metadata` overrides `color`.
+    /// them (the arguments of `uploadYuvFrame`), presented at the delivered size. `color` is the
+    /// color the samples are in, with the declaration of [`Self::source_color_metadata`] applied.
+    /// `slack_ticks` is the stream's `presentationSlackTicks`: the frame is shown from that long
+    /// before `pts_ticks`.
     ///
     /// # Errors
     /// `INVALID_INPUT` for planes that do not fit their format, or an unasked supply.
@@ -491,6 +605,7 @@ impl WebExtractSession {
     pub fn supply_yuv_frame(
         &mut self,
         pts_ticks: i64,
+        slack_ticks: i64,
         format: &str,
         coded_width: u32,
         coded_height: u32,
@@ -506,6 +621,7 @@ impl WebExtractSession {
     ) -> Result<(), JsValue> {
         self.driver.supply_yuv_frame(
             pts_ticks,
+            slack_ticks,
             format,
             coded_width,
             coded_height,
@@ -516,6 +632,42 @@ impl WebExtractSession {
             display_height,
             color,
             chroma_siting,
+            rotation_degrees,
+            mirror,
+        )
+    }
+
+    /// Answers a source-frame need with straight-alpha sRGB RGBA8 pixels the browser converted, for
+    /// an SDR frame that has no planes to copy. The arguments mean what they do in
+    /// [`Self::supply_yuv_frame`], and the engine presents the frame the same way.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` for pixels that do not match their size, or an unasked supply.
+    #[wasm_bindgen(js_name = supplySourceRgbaFrame)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the drawn frame's metadata from wasm boundary"
+    )]
+    pub fn supply_source_rgba_frame(
+        &mut self,
+        pts_ticks: i64,
+        slack_ticks: i64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        display_width: u32,
+        display_height: u32,
+        rotation_degrees: u32,
+        mirror: bool,
+    ) -> Result<(), JsValue> {
+        self.driver.supply_source_rgba_frame(
+            pts_ticks,
+            slack_ticks,
+            width,
+            height,
+            rgba,
+            display_width,
+            display_height,
             rotation_degrees,
             mirror,
         )
@@ -658,8 +810,8 @@ impl WebExtractSession {
 }
 
 pub(crate) fn invalid_emit(index: usize, reason: &str) -> JsValue {
-    let error: JsValue = crate::error::BindingError::new(
-        crate::error::Code::InvalidEmit,
+    let error: JsValue = BindingError::new(
+        Code::InvalidEmit,
         format!("emit {index} is invalid: {reason}"),
     )
     .into();

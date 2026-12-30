@@ -18,6 +18,7 @@ import {
 } from "mediabunny";
 import { ActiveStopwatch } from "../active-clock.js";
 import type { BrowserAudioBlockSink } from "../audio.js";
+import { coded } from "../coded-error.js";
 import {
   type ExportAudioCodec,
   type ExportContainer,
@@ -46,6 +47,10 @@ import {
 } from "./video-encoder-probe.js";
 
 const DEFAULT_ENCODER_STALL_TIMEOUT_MS = 10_000;
+const LENGTH_TOLERANCE_SECONDS = 1e-6;
+const HIGHEST_AAC_SAMPLE_RATE = 96_000;
+const SHORTEST_OPUS_PACKET_SECONDS = 0.01;
+const LEAD_AND_FLUSH_PACKETS = 8;
 
 /**
  * At least one of `videoCodec` and `audioCodec` is required. Without `videoCodec` the file holds
@@ -57,7 +62,16 @@ export interface MediabunnySinkOptions {
   /** Adds a video track in this codec; requires `videoRateControl`. */
   readonly videoCodec?: "avc" | "hevc" | "vp9" | "av1";
   /**
-   * Exact project frame rate; without it the muxer derives durations from float deltas and judders.
+   * The longest the output can be, in seconds; required for `mp4` and `mov`, where the sink
+   * reserves room for the index in front of the media, about 35 bytes per packet. An engine export
+   * covers its range widened to whole frames. A frame or block past it is refused with
+   * `INVALID_INPUT`. When one track is written whole before the other starts, its packets stay in
+   * memory until then.
+   */
+  readonly durationSeconds?: number;
+  /**
+   * Exact project frame rate, required for video in `mp4` and `mov`; without it the muxer derives
+   * durations from float deltas and judders.
    */
   readonly frameRate?: { readonly num: number; readonly den: number };
   /**
@@ -208,7 +222,48 @@ class EncoderRateConverter {
   }
 }
 
-// No fast start and no append-only mode, so the muxer seeks back only to patch headers.
+interface ReservedIndex {
+  readonly seconds: number;
+  readonly videoPackets: number;
+  readonly audioPackets: number;
+}
+
+function reservedIndex(
+  options: MediabunnySinkOptions,
+): ReservedIndex | undefined {
+  const { container, durationSeconds: seconds, frameRate } = options;
+  if (container !== "mp4" && container !== "mov") return undefined;
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds <= 0)
+    throw new RangeError(
+      `durationSeconds must be a positive number for ${container}`,
+    );
+  const fps = frameRate === undefined ? 0 : frameRate.num / frameRate.den;
+  if (options.videoCodec !== undefined && !(Number.isFinite(fps) && fps > 0))
+    throw new RangeError(`frameRate is required for video in ${container}`);
+  const audioPacketSeconds =
+    options.audioCodec === "opus"
+      ? SHORTEST_OPUS_PACKET_SECONDS
+      : AAC_FRAME_FRAMES / (options.audioSampleRate ?? HIGHEST_AAC_SAMPLE_RATE);
+  return {
+    seconds,
+    videoPackets: Math.ceil(seconds * fps) + 1,
+    audioPackets:
+      Math.ceil(seconds / audioPacketSeconds) + LEAD_AND_FLUSH_PACKETS,
+  };
+}
+
+function pastLength(what: string, index: ReservedIndex): ExportFailureError {
+  return new ExportFailureError({
+    code: "INVALID_INPUT",
+    message: `The ${what} is past the ${index.seconds} s given as durationSeconds`,
+    origin: "browser",
+    operation: "export",
+    backend: "unknown",
+    phase: "encode",
+    resource: "unknown",
+  });
+}
+
 function tenBitSinkCodecString(
   codec: "avc" | "hevc" | "vp9" | "av1",
   size: MediabunnySinkOptions["videoSize"],
@@ -230,9 +285,9 @@ function tenBitSinkCodecString(
 function outputFormat(container: ExportContainer): OutputFormat {
   switch (container) {
     case "mp4":
-      return new Mp4OutputFormat({ fastStart: false });
+      return new Mp4OutputFormat({ fastStart: "reserve" });
     case "mov":
-      return new MovOutputFormat({ fastStart: false });
+      return new MovOutputFormat({ fastStart: "reserve" });
     case "mkv":
       return new MkvOutputFormat({ appendOnly: false });
     case "webm":
@@ -262,9 +317,10 @@ export class MediabunnySink
   implements BrowserEncodeSink, BrowserAudioBlockSink
 {
   readonly #target: BufferTarget | StreamTarget;
-  readonly #file?: WritableStreamDefaultWriter<PositionedWrite>;
+  #file?: WritableStreamDefaultWriter<PositionedWrite>;
   #discarded = false;
   readonly #output: Output;
+  readonly #index: ReservedIndex | undefined;
   #written = 0;
   #overflow: ExportFailureError | undefined;
   readonly #hasVideo: boolean;
@@ -317,56 +373,15 @@ export class MediabunnySink
       includeVideo: options.videoCodec !== undefined,
       includeAudio: options.audioCodec !== undefined,
     });
+    this.#index = reservedIndex(options);
     const destination = options.destination;
-    if (destination.kind === "memory") {
-      if (
-        !Number.isSafeInteger(destination.maxBytes) ||
-        destination.maxBytes <= 0
-      )
-        throw new RangeError(
-          "memory destination maxBytes must be a positive safe integer",
-        );
-      this.#target = new BufferTarget();
-      // Stopping at the reserved size keeps the output within its budget.
-      this.#target.onwrite = (_start, end) => {
-        this.#finishing?.reset();
-        this.#written = Math.max(this.#written, end);
-        if (end > destination.maxBytes)
-          this.#overflow ??= new ExportFailureError({
-            code: "RESOURCE_LIMIT",
-            message: `The export passed the ${destination.maxBytes}-byte limit set for an output kept in memory`,
-            origin: "browser",
-            operation: "export",
-            backend: "unknown",
-            phase: "mux",
-            resource: "js",
-            requestedBytes: end,
-          });
-      };
-    } else {
-      // mediabunny closes its stream on finish, failure and cancel alike, and closing commits a
-      // file, so the muxer gets its own stream and this sink commits or discards.
-      const file = destination.writable.getWriter();
-      this.#file = file;
-      const muxed = new WritableStream<PositionedWrite>({
-        write: async (chunk) => {
-          await file.ready;
-          void file.write(chunk).then(
-            () => this.#finishing?.reset(),
-            () => {},
-          );
-        },
-      });
-      this.#target = new StreamTarget(muxed, { chunked: false });
-      this.#target.onwrite = (_start, end) => {
-        this.#finishing?.reset();
-        this.#written = Math.max(this.#written, end);
-      };
-    }
-    this.#output = new Output({
-      format: outputFormat(options.container),
-      target: this.#target,
-    });
+    if (
+      destination.kind === "memory" &&
+      (!Number.isSafeInteger(destination.maxBytes) || destination.maxBytes <= 0)
+    )
+      throw new RangeError(
+        "memory destination maxBytes must be a positive safe integer",
+      );
     this.#hasVideo = options.videoCodec !== undefined;
     if (this.#hasVideo && options.videoRateControl === undefined)
       throw new RangeError("videoRateControl is required with videoCodec");
@@ -423,7 +438,58 @@ export class MediabunnySink
     }
     if (!this.#hasVideo && this.#audio === undefined)
       throw new RangeError("at least one output track is required");
+    this.#target =
+      destination.kind === "memory"
+        ? this.#memoryTarget(destination.maxBytes)
+        : this.#fileTarget(destination.writable.getWriter());
+    this.#output = new Output({
+      format: outputFormat(options.container),
+      target: this.#target,
+    });
     this.#ready = this.#open(options);
+  }
+
+  #memoryTarget(maxBytes: number): BufferTarget {
+    const target = new BufferTarget();
+    target.onwrite = (_start, end) => {
+      this.#finishing?.reset();
+      this.#written = Math.max(this.#written, end);
+      if (end > maxBytes)
+        this.#overflow ??= new ExportFailureError({
+          code: "RESOURCE_LIMIT",
+          message: `The export passed the ${maxBytes}-byte limit set for an output kept in memory`,
+          origin: "browser",
+          operation: "export",
+          backend: "unknown",
+          phase: "mux",
+          resource: "js",
+          requestedBytes: end,
+        });
+    };
+    return target;
+  }
+
+  #fileTarget(
+    file: WritableStreamDefaultWriter<PositionedWrite>,
+  ): StreamTarget {
+    // mediabunny closes its stream on finish, failure and cancel alike, and closing commits a
+    // file, so the muxer gets its own stream and this sink commits or discards.
+    this.#file = file;
+    const muxed = new WritableStream<PositionedWrite>({
+      write: async (chunk) => {
+        await file.ready;
+        void file.write(chunk).then(
+          () => this.#finishing?.reset(),
+          () => {},
+        );
+      },
+    });
+    const target = new StreamTarget(muxed, { chunked: false });
+    target.onwrite = (_start, end) => {
+      this.#finishing?.reset();
+      this.#written = Math.max(this.#written, end);
+    };
+    return target;
   }
 
   async #open(options: MediabunnySinkOptions): Promise<void> {
@@ -473,14 +539,22 @@ export class MediabunnySink
           }
         },
       });
-      this.#output.addVideoTrack(
-        this.#video,
-        this.#frameDuration === undefined
-          ? undefined
-          : { frameRate: 1 / this.#frameDuration },
-      );
+      this.#output.addVideoTrack(this.#video, {
+        ...(this.#frameDuration === undefined
+          ? {}
+          : { frameRate: 1 / this.#frameDuration }),
+        ...(this.#index === undefined
+          ? {}
+          : { maximumPacketCount: this.#index.videoPackets }),
+      });
     }
-    if (this.#audio !== undefined) this.#output.addAudioTrack(this.#audio);
+    if (this.#audio !== undefined)
+      this.#output.addAudioTrack(
+        this.#audio,
+        this.#index === undefined
+          ? undefined
+          : { maximumPacketCount: this.#index.audioPackets },
+      );
     await this.#output.start();
   }
 
@@ -500,11 +574,11 @@ export class MediabunnySink
         const held = this.#framesIn - this.#framesOut;
         reject(
           Object.assign(
-            new Error(
+            coded(
+              "ENCODE_STALLED",
               `video encoder stalled: no output for ${Math.round(waited)} ms with ${held} frames queued`,
             ),
             {
-              code: "ENCODE_STALLED",
               failure: {
                 code: "GPU_TIMEOUT",
                 phase: "encode",
@@ -602,8 +676,8 @@ export class MediabunnySink
 
   /**
    * Encodes one frame at `output.timeTicks` and always closes `output.frame`. Rejects with
-   * `RESOURCE_LIMIT` past a memory destination's `maxBytes`, with `ENCODE_STALLED`, or when no
-   * video track is configured.
+   * `INVALID_INPUT` past `durationSeconds`, with `RESOURCE_LIMIT` past a memory destination's
+   * `maxBytes`, with `ENCODE_STALLED`, or when no video track is configured.
    */
   async writeVideo(output: ExportedFrame): Promise<void> {
     try {
@@ -624,8 +698,17 @@ export class MediabunnySink
           : "video track is not configured",
       );
     }
+    const seconds = Number(output.timeTicks) / 120_000;
+    if (
+      this.#index !== undefined &&
+      (seconds > this.#index.seconds + LENGTH_TOLERANCE_SECONDS ||
+        this.#framesIn >= this.#index.videoPackets)
+    ) {
+      output.frame.close();
+      throw pastLength(`frame at ${seconds} s`, this.#index);
+    }
     const sample = new VideoSample(output.frame, {
-      timestamp: Number(output.timeTicks) / 120_000,
+      timestamp: seconds,
       duration: this.#frameDuration,
     });
     if (this.#framesOut >= this.#framesIn) this.#madeProgress();
@@ -644,9 +727,10 @@ export class MediabunnySink
 
   /**
    * Encodes one block at `block.startSample`, from the output's zero. Blocks that need rate
-   * conversion, and PCM blocks, must be contiguous. Rejects with `RESOURCE_LIMIT`, when no audio
-   * track is configured, for ragged channels, or with `RangeError` for a gap, a missing
-   * `audioResampler`, or a PCM block whose rate or channel count changed.
+   * conversion, and PCM blocks, must be contiguous. Rejects with `INVALID_INPUT` past
+   * `durationSeconds`, with `RESOURCE_LIMIT`, when no audio track is configured, for ragged
+   * channels, or with `RangeError` for a gap, a missing `audioResampler`, or a PCM block whose
+   * rate or channel count changed.
    */
   async writeAudio(block: BrowserAudioBlock): Promise<void> {
     await this.#ready;
@@ -656,6 +740,16 @@ export class MediabunnySink
     const frames = block.channels[0]?.length ?? 0;
     if (block.channels.some((channel) => channel.length !== frames))
       throw new RangeError("audio channels have unequal lengths");
+    const endSample = Number(block.startSample) + frames;
+    if (
+      this.#index !== undefined &&
+      (endSample - 1) / block.sampleRate >
+        this.#index.seconds + LENGTH_TOLERANCE_SECONDS
+    )
+      throw pastLength(
+        `audio block that ends at ${endSample / block.sampleRate} s`,
+        this.#index,
+      );
     if (this.#audio instanceof EncodedAudioPacketSource) {
       await this.#writePcm(this.#audio, block, frames);
       return;
@@ -844,13 +938,13 @@ export class MediabunnySink
         const held = this.#framesIn - this.#framesOut;
         reject(
           Object.assign(
-            new Error(
+            coded(
+              "ENCODE_STALLED",
               held > 0
                 ? `video encoder stalled: no output for ${Math.round(waited)} ms with ${held} frames queued`
                 : `export finalize stalled: no packet or write for ${Math.round(waited)} ms`,
             ),
             {
-              code: "ENCODE_STALLED",
               failure:
                 held > 0
                   ? {
@@ -923,6 +1017,8 @@ export interface MediabunnyAudioSinkOptions {
    * and `mkv`, `opus` for `webm`).
    */
   readonly codec?: ExportAudioCodec;
+  /** As {@link MediabunnySinkOptions.durationSeconds}. */
+  readonly durationSeconds?: number;
   /** Bits per second. Required for `aac` and `opus`. */
   readonly bitrate?: number;
   /**
@@ -953,6 +1049,9 @@ export class MediabunnyAudioSink extends MediabunnySink {
     super({
       container: options.container,
       audioCodec,
+      ...(options.durationSeconds === undefined
+        ? {}
+        : { durationSeconds: options.durationSeconds }),
       ...(options.bitrate === undefined
         ? {}
         : { audioBitrate: options.bitrate }),

@@ -1,5 +1,4 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -30,6 +29,7 @@ import {
 import { openH264InstallGeneration, packageVersion } from "./install.js";
 import {
   type ExtractStepMessage,
+  type HostDegradation,
   type HostMessage,
   type ProgressMessage,
   type ProgressPhase,
@@ -45,24 +45,30 @@ import type {
   VideoDecodeMode,
 } from "./types.js";
 
-/** Modes a request sets over this process's environment. */
+/** Modes a request sets over its client's environment. */
 export interface HostModes {
   readonly videoDecode?: VideoDecodeMode | undefined;
   readonly renderer?: RendererMode | undefined;
-  /** The client's absolute cache directory, when it names one. */
-  readonly cacheDirectory?: string | undefined;
 }
 
 /**
- * The environment a host would start with now. The host reads its modes and every `ALPHA2_*`
- * setting at startup, so the modes go in the environment.
+ * A copy of this process's environment, with `ALPHA2_HOST_CACHE_DIR` absolute and naming
+ * `cacheDirectory` when given.
  */
-export function hostEnvironment(modes: HostModes): NodeJS.ProcessEnv {
-  // A host resolves a relative cache directory against its own working directory.
-  const cache = modes.cacheDirectory ?? process.env.ALPHA2_HOST_CACHE_DIR;
+export function clientEnvironment(cacheDirectory?: string): NodeJS.ProcessEnv {
+  const cache = cacheDirectory ?? process.env.ALPHA2_HOST_CACHE_DIR;
   return {
     ...process.env,
     ...(cache?.trim() ? { ALPHA2_HOST_CACHE_DIR: resolve(cache) } : {}),
+  };
+}
+
+function hostEnvironment(
+  base: NodeJS.ProcessEnv,
+  modes: HostModes,
+): NodeJS.ProcessEnv {
+  return {
+    ...base,
     ...(modes.videoDecode === undefined
       ? {}
       : { ALPHA2_VIDEO_DECODE: modes.videoDecode }),
@@ -72,16 +78,12 @@ export function hostEnvironment(modes: HostModes): NodeJS.ProcessEnv {
   };
 }
 
-/**
- * Keys a host by its whole environment and the OpenH264 install generation, since a host reads its
- * environment and looks for the library only once.
- */
-export function hostKey(environment: NodeJS.ProcessEnv): string {
-  const entries = Object.entries(environment)
-    .filter(([, value]) => value !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  const digest = createHash("sha256").update(JSON.stringify(entries));
-  return `${digest.digest("hex")}:${openH264InstallGeneration()}`;
+function hostKey(environment: NodeJS.ProcessEnv): string {
+  return JSON.stringify([
+    environment.ALPHA2_VIDEO_DECODE ?? null,
+    environment.ALPHA2_RENDERER ?? null,
+    openH264InstallGeneration(),
+  ]);
 }
 
 /**
@@ -102,8 +104,6 @@ interface HostWaiter {
   /** Runs the request on the host at once, so nothing the host writes comes in between. */
   readonly grant: (host: Host) => void;
   readonly refuse: (error: Error) => void;
-  /** The idle host of other modes ended to make room for this request. */
-  evicted?: Host;
 }
 
 export interface HostAnswer {
@@ -119,6 +119,10 @@ type RunOutcome =
   | { readonly kind: "result"; readonly answer: HostAnswer }
   | { readonly kind: "unsent"; readonly error?: Error }
   | { readonly kind: "retiring"; readonly error: Alpha2HostError };
+
+type HostErrorDetails = Readonly<Record<string, unknown>>;
+
+type StopError = (details: HostErrorDetails | undefined) => Error;
 
 /** Builds a request's error once the host's stderr for it is complete. */
 type FailureBuilder = (stderr: string, phase: ExportPhase) => Error;
@@ -159,21 +163,30 @@ export class HostPool {
   readonly startTimeoutMs: number;
   /** Flags after `serve`, the same for every host of the pool. */
   readonly serveFlags: readonly string[];
+  readonly environment: NodeJS.ProcessEnv;
   readonly #limit: number;
   /** Every host until its process exits, which is what the limit counts. */
   readonly #hosts = new Set<Host>();
   readonly #waiting: HostWaiter[] = [];
+  #started = 0;
+  readonly #startedWhenLost = new Map<string, number>();
 
   constructor(
     binary: string,
     limit: number,
     startTimeoutMs: number,
     serveFlags: readonly string[],
+    environment: NodeJS.ProcessEnv,
   ) {
     this.binary = binary;
     this.#limit = limit;
     this.startTimeoutMs = startTimeoutMs;
     this.serveFlags = serveFlags;
+    this.environment = environment;
+  }
+
+  keyFor(modes: HostModes): string {
+    return hostKey(hostEnvironment(this.environment, modes));
   }
 
   async request(
@@ -204,6 +217,26 @@ export class HostPool {
     }
   }
 
+  nextStart(): number {
+    this.#started += 1;
+    return this.#started;
+  }
+
+  mayRegain(
+    degradations: readonly HostDegradation[] | undefined,
+    start: number,
+  ): boolean {
+    let regain = false;
+    for (const { kind, name, on } of degradations ?? []) {
+      const loss = JSON.stringify([kind, name, on]);
+      const startedThen = this.#startedWhenLost.get(loss);
+      if (startedThen === undefined)
+        this.#startedWhenLost.set(loss, this.#started);
+      if (startedThen === undefined || start <= startedThen) regain = true;
+    }
+    return regain;
+  }
+
   async close(): Promise<void> {
     const hosts = [...this.#hosts];
     for (const host of hosts) host.retire();
@@ -212,8 +245,8 @@ export class HostPool {
 
   /**
    * Serves waiting requests strictly in order. The oldest gets an idle host of its modes, else a
-   * new host while there is room, else one idle host of other modes is ended for it and nothing
-   * more happens until that host is gone.
+   * new host while there is room, else one idle host of other modes is ended for it, unless a
+   * host is leaving already.
    */
   dispatch(): void {
     for (;;) {
@@ -242,11 +275,7 @@ export class HostPool {
         void host.start();
         continue;
       }
-      if (waiter.evicted !== undefined && this.#hosts.has(waiter.evicted))
-        return;
-      if (idle === undefined) return;
-      waiter.evicted = idle;
-      idle.retire();
+      if (![...this.#hosts].some((host) => host.leaving)) idle?.retire();
       return;
     }
   }
@@ -276,7 +305,7 @@ export class HostPool {
         signal?.removeEventListener("abort", abort);
         return true;
       };
-      const environment = hostEnvironment(modes);
+      const environment = hostEnvironment(this.environment, modes);
       const waiter: HostWaiter = {
         key: hostKey(environment),
         environment,
@@ -316,6 +345,7 @@ class Host {
   readonly exited: Promise<void>;
   readonly #pool: HostPool;
   readonly #environment: NodeJS.ProcessEnv;
+  readonly #start: number;
   /** The request that started this host, until it is ready. */
   #waiter: HostWaiter | undefined;
   #markExited: () => void = () => {};
@@ -342,6 +372,7 @@ class Host {
 
   constructor(pool: HostPool, waiter: HostWaiter) {
     this.#pool = pool;
+    this.#start = pool.nextStart();
     this.#waiter = waiter;
     this.key = waiter.key;
     this.#environment = waiter.environment;
@@ -352,6 +383,13 @@ class Host {
 
   get idle(): boolean {
     return this.#ready && !this.#leased && !this.#retired;
+  }
+
+  /** Will exit without running another request. */
+  get leaving(): boolean {
+    return (
+      !this.#gone && (this.#inputClosed || (this.#retired && !this.#leased))
+    );
   }
 
   lease(): void {
@@ -384,7 +422,10 @@ class Host {
       });
       // macOS would hold a quarantined host on an approval prompt nobody can answer.
       if (process.platform === "darwin") {
-        const refusal = await quarantineCheck(binary);
+        const refusal = await quarantineCheck(
+          binary,
+          this.#environment.ALPHA2_OPENH264_LIBRARY,
+        );
         if (refusal !== undefined)
           throw new Alpha2HostError("HOST_QUARANTINED", refusal);
       }
@@ -436,7 +477,7 @@ class Host {
       let answer: ResponseMessage | undefined;
       let answerAttachments: readonly Attachment[] = [];
       let failure: FailureBuilder | undefined;
-      let written = false;
+      let taken = false;
       let writeFailed = false;
       let settled = false;
       let cancelTimer: NodeJS.Timeout | undefined;
@@ -444,7 +485,9 @@ class Host {
       let settleTimer: NodeJS.Timeout | undefined;
       // Unsettled onProgress promises; the request settles only after them.
       const pendingCallbacks = new Set<Promise<void>>();
-      let callbackFailure: Error | undefined;
+      let callbackFailure: StopError | undefined;
+      let hostDetails: HostErrorDetails | undefined;
+      let keepsFinished = true;
       const phase = (): ExportPhase =>
         lastPhase === "finalizing"
           ? "mux"
@@ -465,7 +508,8 @@ class Host {
         if (!this.#gone) this.release();
         void Promise.allSettled([...pendingCallbacks]).then(() => {
           if (decided instanceof Error) rejectRun(decided);
-          else if (callbackFailure !== undefined) rejectRun(callbackFailure);
+          else if (callbackFailure !== undefined)
+            rejectRun(callbackFailure(hostDetails));
           else resolveRun(decided);
         });
       };
@@ -475,7 +519,12 @@ class Host {
         code: number | null,
         exitSignal: string | null,
       ): void => {
-        if (!writeFailed || answer !== undefined || failure !== undefined)
+        if (
+          !writeFailed ||
+          taken ||
+          answer !== undefined ||
+          failure !== undefined
+        )
           return;
         settle(() => ({
           kind: "unsent",
@@ -485,27 +534,35 @@ class Host {
             stderrTail(),
             oomKillsBefore,
             phase(),
+            true,
           ),
         }));
       };
       const fromAnswer = (message: ResponseMessage): RunOutcome | Error => {
+        if (message.ok) {
+          hostDetails = finishedOutputs(message.result);
+          return failure !== undefined && !keepsFinished
+            ? failure(stderrTail(), phase())
+            : {
+                kind: "result",
+                answer: {
+                  result: message.result,
+                  attachments: answerAttachments,
+                },
+              };
+        }
+        hostDetails = message.error.details as HostErrorDetails | undefined;
         if (failure !== undefined) return failure(stderrTail(), phase());
-        if (message.ok)
-          return {
-            kind: "result",
-            answer: { result: message.result, attachments: answerAttachments },
-          };
         const error = errorFromHost(message.error, stderrTail(), phase());
         return message.error.code === "HOST_RETIRING"
           ? { kind: "retiring", error }
           : error;
       };
-      // A running request is sent a cancel so the host removes its partial file; the host is
-      // ended if it does not answer in time, or at once when the request is not fully written.
-      const cancel = (error: Error): void => {
+      const cancel = (error: StopError, keepFinished: boolean): void => {
         if (settled || answer !== undefined || failure !== undefined) return;
-        failure = () => error;
-        if (!written || this.#inputClosed || !this.#alive()) {
+        failure = () => error(hostDetails);
+        keepsFinished = keepFinished;
+        if (!taken || this.#inputClosed || !this.#alive()) {
           this.#kill();
           return;
         }
@@ -518,23 +575,24 @@ class Host {
         );
         cancelTimer = setTimeout(() => this.#kill(), HOST_CANCEL_TIMEOUT_MS);
       };
-      const abort = (): void => cancel(new Alpha2AbortError());
-      const callbackFailed = (error: Error): void => {
-        callbackFailure ??= error;
-        cancel(error);
+      const abort = (): void =>
+        cancel((details) => new Alpha2AbortError(details), true);
+      const callbackFailed = (text: string, cause: unknown): void => {
+        const failedIn = phase();
+        callbackFailure ??= (details) =>
+          new Alpha2HostError("PROGRESS_CALLBACK_FAILED", text, {
+            cause,
+            phase: failedIn,
+            ...(details === undefined ? {} : { details }),
+          });
+        cancel(callbackFailure, false);
       };
       const track = (returned: unknown): void => {
         if (!isThenable(returned)) return;
         const pending = Promise.resolve(returned).then(
           () => undefined,
           (cause: unknown) =>
-            callbackFailed(
-              new Alpha2HostError(
-                "PROGRESS_CALLBACK_FAILED",
-                "onProgress callback rejected",
-                { cause, phase: phase() },
-              ),
-            ),
+            callbackFailed("onProgress callback rejected", cause),
         );
         pendingCallbacks.add(pending);
         void pending.then(() => pendingCallbacks.delete(pending));
@@ -545,6 +603,7 @@ class Host {
         phase,
         progress: (message) => {
           if (message.requestId !== requestId) return;
+          taken = true;
           if (message.phase === "extract") {
             if (extraction === undefined) return;
             try {
@@ -560,13 +619,7 @@ class Host {
                 }),
               );
             } catch (cause) {
-              callbackFailed(
-                new Alpha2HostError(
-                  "PROGRESS_CALLBACK_FAILED",
-                  "onProgress callback threw",
-                  { cause, phase: phase() },
-                ),
-              );
+              callbackFailed("onProgress callback threw", cause);
             }
             return;
           }
@@ -589,22 +642,17 @@ class Host {
                 }),
               );
             } catch (cause) {
-              callbackFailed(
-                new Alpha2HostError(
-                  "PROGRESS_CALLBACK_FAILED",
-                  "onProgress callback threw",
-                  { cause, phase: phase() },
-                ),
-              );
+              callbackFailed("onProgress callback threw", cause);
             }
             return;
           }
           lastPhase = message.phase ?? "frames";
-          notifyProgress(message, onProgress, callbackFailed, track, phase());
+          notifyProgress(message, onProgress, callbackFailed, track);
         },
         step: (message, attachments) => {
-          if (message.requestId !== requestId || extraction === undefined)
-            return;
+          if (message.requestId !== requestId) return;
+          taken = true;
+          if (extraction === undefined) return;
           const unsendable = (cause: unknown): Alpha2HostError =>
             new Alpha2HostError(
               "EXTRACTOR_FAILED",
@@ -633,7 +681,10 @@ class Host {
               wire.write(encoded);
             })
             // The chain never stays rejected: a step that cannot be answered ends the request.
-            .catch((cause: unknown) => cancel(unsendable(cause)));
+            .catch((cause: unknown) => {
+              const error = unsendable(cause);
+              cancel(() => error, false);
+            });
         },
         answer: (message, attachments) => {
           // One request at a time, so an answer to an unreadable request is this request's answer.
@@ -668,8 +719,9 @@ class Host {
               tail,
               oomKillsBefore,
               phase(),
+              true,
             );
-            return written ? error : { kind: "unsent", error };
+            return taken ? error : { kind: "unsent", error };
           }),
       };
       signal?.addEventListener("abort", abort, { once: true });
@@ -680,7 +732,7 @@ class Host {
       }
       wire.write(frame, (error) => {
         if (!error) {
-          written = true;
+          taken = true;
           return;
         }
         writeFailed = true;
@@ -818,6 +870,11 @@ class Host {
         }
         this.#becomeReady();
       }
+      if (
+        this.#ready &&
+        this.#pool.mayRegain(message.details.degradations, this.#start)
+      )
+        this.retire();
       return;
     }
     if ("type" in message && message.type === "fatal") {
@@ -948,14 +1005,25 @@ class Host {
       (this.#startTimedOut ||
         (this.#startError === undefined && exitSignal === "SIGKILL"))
     ) {
-      const refusal = await quarantineCheck(this.#pool.binary, true);
+      const refusal = await quarantineCheck(
+        this.#pool.binary,
+        this.#environment.ALPHA2_OPENH264_LIBRARY,
+        true,
+      );
       if (refusal !== undefined)
         return new Alpha2HostError("HOST_QUARANTINED", refusal);
     }
     const tail = this.#stderrSince(0);
     return (
       this.#startError?.(tail, "prepare") ??
-      exitError(code, exitSignal, tail, this.#oomKillsAtStart, "prepare")
+      exitError(
+        code,
+        exitSignal,
+        tail,
+        this.#oomKillsAtStart,
+        "prepare",
+        this.#ready,
+      )
     );
   }
 
@@ -1023,12 +1091,25 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
   );
 }
 
+function finishedOutputs(result: unknown): HostErrorDetails | undefined {
+  const { output, stems, outputs } = (result ?? {}) as {
+    readonly output?: unknown;
+    readonly stems?: readonly { readonly output?: unknown }[];
+    readonly outputs?: Readonly<Record<string, { readonly path?: unknown }>>;
+  };
+  const paths = [
+    output,
+    ...(stems ?? []).map((stem) => stem.output),
+    ...Object.values(outputs ?? {}).map((written) => written.path),
+  ].filter((path) => typeof path === "string");
+  return paths.length === 0 ? undefined : { outputsInPlace: paths };
+}
+
 function notifyProgress(
   message: ProgressMessage,
   callback: ExportProgressCallback | undefined,
-  fail: (error: Error) => void,
+  fail: (text: string, cause: unknown) => void,
   track: (returned: unknown) => void,
-  phase: ExportPhase,
 ): void {
   try {
     track(
@@ -1040,13 +1121,7 @@ function notifyProgress(
       }),
     );
   } catch (cause) {
-    fail(
-      new Alpha2HostError(
-        "PROGRESS_CALLBACK_FAILED",
-        "onProgress callback threw",
-        { cause, phase },
-      ),
-    );
+    fail("onProgress callback threw", cause);
   }
 }
 

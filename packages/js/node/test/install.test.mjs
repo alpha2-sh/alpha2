@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
+  chmod,
   cp,
   mkdir,
   mkdtemp,
@@ -9,16 +10,18 @@ import {
   readFile,
   rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
+import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { promisify } from "node:util";
+import { inspect, promisify } from "node:util";
 
 import { startForwardProxy } from "../../../../scripts/packaging/forward-proxy.mjs";
 
@@ -64,14 +67,14 @@ after(async () => {
 });
 
 /** Serves this version's archive and `checksums.sha256` from localhost; `requests` logs paths. */
-async function serveRelease({ checksum, https } = {}) {
+async function serveRelease({ checksum, https, library = "lib" } = {}) {
   const root = await scratch("alpha2-node-release-");
   const base = `alpha2-${version}-${hostTarget()}-bundled`;
   const archive = `${base}.${process.platform === "win32" ? "zip" : "tar.gz"}`;
   await mkdir(join(root, base, "bin"), { recursive: true });
   await mkdir(join(root, base, "lib"));
   await writeFile(join(root, base, "bin", hostExecutableName()), "host");
-  await writeFile(join(root, base, "lib", "libavutil.so.60.1.100"), "lib");
+  await writeFile(join(root, base, "lib", "libavutil.so.60.1.100"), library);
   if (process.platform !== "win32")
     await symlink(
       "libavutil.so.60.1.100",
@@ -220,7 +223,7 @@ test(
       ],
       [
         { kind: "glibc", version: older },
-        `needs glibc ${floor} or later; this system has glibc ${older}. Build it from source (cargo install alpha2-host with FFmpeg 8 development files) and set ALPHA2_HOST_PATH`,
+        `needs glibc ${floor} or later; this system has glibc ${older}. Build it from source (cargo install alpha2-host with the development files of FFmpeg 8.1 or a later 8.x release) and set ALPHA2_HOST_PATH`,
       ],
       // Compared as numbers: 2.9 sorts after the floor as text but is older.
       [{ kind: "glibc", version: "2.9" }, "this system has glibc 2.9."],
@@ -564,6 +567,216 @@ test(
   },
 );
 
+test("a failed download names the mirror without its login or its query", async () => {
+  const secret = "S3cretToken";
+  const logins = [];
+  const server = createServer((request, response) => {
+    logins.push(request.headers.authorization);
+    const listed = request.url.startsWith("/unlisted/");
+    response.writeHead(listed ? 200 : 404);
+    response.end(listed ? `${"0".repeat(64)}  other.tar.gz\n` : undefined);
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  after(() => server.close());
+  const { port } = server.address();
+  const closed = createServer();
+  await new Promise((done) => closed.listen(0, "127.0.0.1", done));
+  const refusedPort = closed.address().port;
+  await new Promise((done) => closed.close(done));
+  const cacheDirectory = await scratch("alpha2-node-cache-");
+
+  for (const [what, install, downloadUrl, shown] of [
+    [
+      "404",
+      installHost,
+      `http://ci:${secret}@127.0.0.1:${port}/absent`,
+      `http://127.0.0.1:${port}/absent/`,
+    ],
+    [
+      "no such archive",
+      installHost,
+      `http://ci:${secret}@127.0.0.1:${port}/unlisted`,
+      `http://127.0.0.1:${port}/unlisted/`,
+    ],
+    [
+      "refused",
+      installHost,
+      `http://ci:${secret}@127.0.0.1:${refusedPort}/x`,
+      `http://127.0.0.1:${refusedPort}/x/`,
+    ],
+    [
+      "not a URL",
+      installHost,
+      `http://ci:pass/${secret}@127.0.0.1:${port}/absent`,
+      "cannot download a file from the download address given: it is not a valid URL",
+    ],
+    [
+      "a password that looks like a port",
+      installHost,
+      `http://127.0.0.1:${port}/${secret}@127.0.0.1/absent`,
+      `http://127.0.0.1:${port}/...`,
+    ],
+    [
+      "query",
+      installHost,
+      `http://127.0.0.1:${port}/absent?sig=${secret}`,
+      `http://127.0.0.1:${port}/absent`,
+    ],
+    [
+      "openh264",
+      installOpenH264,
+      `http://ci:${secret}@127.0.0.1:${port}/absent`,
+      `http://127.0.0.1:${port}/absent/`,
+    ],
+  ]) {
+    const error = await install({ downloadUrl, cacheDirectory }).then(
+      () => assert.fail(`${what}: it installed`),
+      (caught) => caught,
+    );
+    assert.equal(error.code, "DOWNLOAD_FAILED", what);
+    assert.ok(error.message.includes(shown), `${what}: ${error.message}`);
+    assert.ok(!inspect(error, { depth: 9 }).includes(secret), what);
+  }
+  assert.equal(
+    logins[0],
+    `Basic ${Buffer.from(`ci:${secret}`).toString("base64")}`,
+  );
+});
+
+test("a cache below a file is an install error that names it", async () => {
+  const release = await serveRelease();
+  const root = await scratch("alpha2-node-file-");
+  await writeFile(join(root, "file"), "");
+  const cacheDirectory = join(root, "file", "cache");
+  for (const install of [installHost, installOpenH264])
+    await assert.rejects(
+      install({ cacheDirectory, downloadUrl: release.downloadUrl }),
+      (error) => {
+        assert.equal(error.code, "CACHE_NOT_WRITABLE", error.message);
+        assert.ok(error.message.includes(cacheDirectory), error.message);
+        assert.match(error.message, /ALPHA2_HOST_CACHE_DIR/);
+        return error.name === "Alpha2HostInstallError";
+      },
+    );
+  assert.deepEqual(release.requests, []);
+});
+
+test(
+  "a cache that cannot be written is an install error that names it",
+  {
+    skip:
+      (!supported && "no archive is published for this platform") ||
+      ((process.platform === "win32" || process.geteuid() === 0) &&
+        "needs a directory it cannot write to"),
+  },
+  async (t) => {
+    const release = await serveRelease();
+    const home = await scratch("alpha2-node-read-only-");
+    await chmod(home, 0o555);
+    t.after(() => chmod(home, 0o755));
+    for (const cacheDirectory of [join(home, "cache"), home])
+      await assert.rejects(
+        installHost({ cacheDirectory, downloadUrl: release.downloadUrl }),
+        (error) =>
+          error.name === "Alpha2HostInstallError" &&
+          error.code === "CACHE_NOT_WRITABLE" &&
+          error.message.includes(cacheDirectory),
+      );
+  },
+);
+
+async function installWithRoom(options, limit) {
+  const environment = { ...process.env };
+  for (const name of proxyVariables) delete environment[name];
+  const script =
+    `import { installHost } from ${JSON.stringify(installModule)};\n` +
+    `try { console.log(JSON.stringify(await installHost(${JSON.stringify(options)}))); }\n` +
+    "catch (error) { console.log(JSON.stringify({ code: error.code, message: error.message })); }";
+  const { stdout } = await run(
+    "bash",
+    [
+      "-c",
+      `ulimit -f ${limit} && exec "$0" --input-type=module -e "$1"`,
+      process.execPath,
+      script,
+    ],
+    { env: environment },
+  );
+  return JSON.parse(stdout);
+}
+
+test(
+  "a disk that fills up while the archive is written is a cache failure",
+  { skip: (!supported || process.platform === "win32") && "needs ulimit" },
+  async () => {
+    const { downloadUrl } = await serveRelease({
+      library: randomBytes(64 * 1024),
+    });
+    const cacheDirectory = await scratch("alpha2-node-cache-");
+    const failed = await installWithRoom({ cacheDirectory, downloadUrl }, 8);
+    assert.equal(failed.code, "CACHE_NOT_WRITABLE", failed.message);
+    assert.ok(failed.message.includes(cacheDirectory), failed.message);
+    assert.match(failed.message, /EFBIG/);
+    assert.doesNotMatch(failed.message, /proxy/i);
+    assert.deepEqual(await readdir(cacheDirectory), []);
+  },
+);
+
+test(
+  "an install whose last file is cut is refused and leaves nothing installed",
+  { skip: (!supported || process.platform === "win32") && "needs ulimit" },
+  async () => {
+    const { base, downloadUrl } = await serveRelease({
+      library: "x".repeat(5000),
+    });
+    const cacheDirectory = await scratch("alpha2-node-cache-");
+    const failed = await installWithRoom({ cacheDirectory, downloadUrl }, 4);
+    assert.equal(failed.code, "EXTRACT_FAILED", JSON.stringify(failed));
+    assert.deepEqual(await readdir(cacheDirectory), []);
+    const whole = await installWithRoom({ cacheDirectory, downloadUrl }, 8);
+    assert.equal(whole.downloaded, true, whole.message);
+    const library = join(cacheDirectory, base, "lib", "libavutil.so.60");
+    assert.equal((await stat(library)).size, 5000);
+  },
+);
+
+test(
+  "a download that is cut short or is not HTTP is a download failure",
+  { skip: !supported && "no archive is published for this platform" },
+  async (t) => {
+    const release = await serveRelease();
+    const listing = await (
+      await fetch(`${release.downloadUrl}/v${version}/checksums.sha256`)
+    ).text();
+    const whole = `HTTP/1.1 200 OK\r\ncontent-length: ${listing.length}\r\nconnection: close\r\n\r\n${listing}`;
+    const chunk =
+      "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n64\r\nab";
+    const short = "HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\nab";
+    for (const answers of [
+      ["SSH-2.0-OpenSSH_9.6\r\n"],
+      [chunk],
+      [whole, chunk],
+      [whole, short],
+    ]) {
+      const left = [...answers];
+      const server = createTcpServer((socket) => {
+        socket.on("error", () => {});
+        socket.once("data", () => socket.end(left.shift()));
+      });
+      await new Promise((done) => server.listen(0, "127.0.0.1", done));
+      t.after(() => server.close());
+      await assert.rejects(
+        installHost({
+          cacheDirectory: await scratch("alpha2-node-cut-"),
+          downloadUrl: `http://127.0.0.1:${server.address().port}`,
+        }),
+        { name: "Alpha2HostInstallError", code: "DOWNLOAD_FAILED" },
+        JSON.stringify(answers.at(-1)),
+      );
+    }
+  },
+);
+
 test("a refused connection names the cause code and the remedy", async () => {
   const result = await installInChild(
     {
@@ -589,7 +802,7 @@ test(
       await tlsFixture(),
       (request, response) => {
         response.writeHead(302, {
-          location: `${plain.downloadUrl}${request.url}`,
+          location: `${plain.downloadUrl}${request.url}?sig=S3cretToken`,
         });
         response.end();
       },
@@ -608,6 +821,7 @@ test(
       result.message,
       /redirected to an insecure URL http:\/\/127\.0\.0\.1/,
     );
+    assert.doesNotMatch(result.message, /S3cretToken/);
     assert.deepEqual(plain.requests, []);
   },
 );

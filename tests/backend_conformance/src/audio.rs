@@ -315,11 +315,18 @@ pub fn audio_seek_matches_a_linear_decode_in_every_container(backend: &dyn Backe
         "audio-seek-opus.webm",
         "audio-seek-opus.mp4",
         "audio-seek-libopus.webm",
+        "audio-mp3-lame.mp3",
+        "audio-mp3-mpeg25-info.mp3",
+        "audio-mp3-mpeg2-id3v1.mp3",
     ] {
         let Some((start, samples)) = linear(backend, name, 48_000)? else {
             continue;
         };
+        let end = start + i64::try_from(samples.len()).expect("small");
         for ms in [150_i64, 250, 333, 500, 777, 1_000, 1_234] {
+            if ms * 48 + 8_192 > end {
+                continue;
+            }
             let (first, seeked) = after_seek(backend, name, 48_000, ms * 120, 8_192)?;
             if first != ms * 48 {
                 failures.check(false, || format!("{name} seek {ms} ms: starts at {first}"));
@@ -360,6 +367,43 @@ pub fn audio_seek_matches_a_linear_decode_in_every_container(backend: &dyn Backe
             rounded_samples.get(skip..skip + 48_000) == exact_samples.get(..48_000),
             || format!("{rounded} against {exact}: the samples do not line up"),
         );
+    }
+    failures.outcome()
+}
+
+/// A decoder that starts inside an HE-AAC v2 file gives the file's left channel, not the mix of
+/// both, from its first sample.
+///
+/// # Errors
+/// What differed.
+pub fn audio_seek_in_he_aac_keeps_the_stereo_picture(backend: &dyn Backend) -> Outcome {
+    let mut failures = Failures::default();
+    for name in ["audio-he-aac-v2.m4a", "audio-he-aac-v2.aac"] {
+        let Some((start, samples)) = linear(backend, name, 48_000)? else {
+            continue;
+        };
+        for ms in [150_i64, 250, 333, 500, 777, 1_000, 1_234] {
+            let (first, seeked) = after_seek(backend, name, 48_000, ms * 120, 28_800)?;
+            let level = rms_between(&samples, start, first, first + 24_000);
+            let from = usize::try_from(first - start).expect("inside");
+            let wrong = seeked
+                .as_chunks::<480>()
+                .0
+                .iter()
+                .zip(samples[from..].as_chunks::<480>().0)
+                .map(|(got, whole)| {
+                    let difference: Vec<f32> = got.iter().zip(whole).map(|(a, b)| a - b).collect();
+                    rms_between(&difference, 0, 0, 480)
+                })
+                .collect::<Vec<_>>();
+            let lasts = wrong.iter().rposition(|error| *error > level / 10.0);
+            failures.check(lasts.is_none(), || {
+                format!(
+                    "{name} seek {ms} ms: the left channel differs for {} ms",
+                    lasts.map_or(0, |last| (last + 1) * 10)
+                )
+            });
+        }
     }
     failures.outcome()
 }
@@ -529,4 +573,95 @@ pub fn audio_default_stream_is_the_default_flagged_one(backend: &dyn Backend) ->
             block.channels.len()
         ))
     }
+}
+
+/// Under the strict policy a file that ends at 6 of its 10 seconds ends the sound decode with an
+/// error, wherever the cut lies.
+///
+/// # Errors
+/// The files whose decode ended as if they were whole.
+pub fn audio_of_a_cut_off_file_fails_a_strict_decode(backend: &dyn Backend) -> Outcome {
+    let mut failures = Failures::default();
+    let cancel = CancelToken::default();
+    for file in [
+        "h264-cut-inside-a-picture.mov",
+        "h264-cut-between-pictures.mov",
+        "h264-cut-inside-a-picture.mkv",
+    ] {
+        let Some(mut decoder) = audio_or_refusal(backend, file, 48_000, None)? else {
+            continue;
+        };
+        let mut given = 0;
+        let failed = loop {
+            match decoder.decode_next(&cancel) {
+                Ok(DecodeEvent::Audio(_)) => given += 1,
+                Ok(DecodeEvent::EndOfStream) => break false,
+                Ok(_) => {}
+                Err(_) => break true,
+            }
+        };
+        failures.check(failed && given > 0, || {
+            format!("{file}: gave {given} and ended with an error: {failed}")
+        });
+    }
+    failures.outcome()
+}
+
+/// The sound of `aac-joined.m4a` is that of its two parts one after the other: stereo at 44.1 kHz,
+/// then mono at 48 kHz at the level of a mix to both sides.
+///
+/// # Errors
+/// The part whose samples differ from the file it was made of.
+pub fn audio_joined_parts_decode_as_the_parts(backend: &dyn Backend) -> Outcome {
+    const RATE: u32 = 48_000;
+    const JOIN: usize = 44_032 * 160 / 147;
+    const PRIMING: usize = 1_024;
+    const EDGE: usize = 2_048;
+    const JITTER: usize = 16;
+
+    let whole = |name: &str| -> Result<Option<Vec<Vec<f32>>>, String> {
+        let Some(mut decoder) = audio_or_refusal(backend, name, RATE, None)? else {
+            return Ok(None);
+        };
+        let block = whole_audio(decoder.as_mut()).map_err(|error| format!("{name}: {error}"))?;
+        if block.start_sample == 0 {
+            Ok(Some(block.channels))
+        } else {
+            Err(format!("{name}: starts at {}", block.start_sample))
+        }
+    };
+    let (Some(joined), Some(first), Some(second)) = (
+        whole("aac-joined.m4a")?,
+        whole("aac-joined-first.m4a")?,
+        whole("aac-joined-second.m4a")?,
+    ) else {
+        return Ok(());
+    };
+    let mut failures = Failures::default();
+    let mut compare = |part: &str, at: usize, alone: &[Vec<f32>], gain: f32| {
+        for (channel, samples) in joined.iter().enumerate() {
+            let alone = &alone[channel.min(alone.len() - 1)][EDGE..JOIN - EDGE];
+            let nearest = (at + EDGE - JITTER..=at + EDGE + JITTER)
+                .filter_map(|from| samples.get(from..from + alone.len()))
+                .map(|samples| {
+                    samples
+                        .iter()
+                        .zip(alone)
+                        .map(|(joined, alone)| (joined - alone * gain).abs())
+                        .fold(0.0, f32::max)
+                })
+                .fold(f32::MAX, f32::min);
+            failures.check(nearest <= 0.002, || {
+                format!("{part}: channel {channel} differs by at least {nearest}")
+            });
+        }
+    };
+    compare("the first part", 0, &first, 1.0);
+    compare(
+        "the second part",
+        JOIN + PRIMING,
+        &second,
+        std::f32::consts::FRAC_1_SQRT_2,
+    );
+    failures.outcome()
 }

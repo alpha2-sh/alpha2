@@ -254,31 +254,28 @@ fn strtol_u64(text: &str) -> u64 {
 
 /// The comments of a Vorbis comment block (vendor string first, then counted comments).
 pub(super) fn vorbis_comments(block: &[u8]) -> Vec<String> {
-    let le32 = |at: usize| -> Option<usize> {
-        let bytes = block.get(at..at + 4)?;
-        usize::try_from(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])).ok()
-    };
-    let mut comments = Vec::new();
-    let Some(vendor) = le32(0) else {
-        return comments;
-    };
-    let mut at = 4 + vendor;
-    let Some(count) = le32(at) else {
-        return comments;
-    };
-    at += 4;
-    for _ in 0..count {
-        let Some(len) = le32(at) else {
-            break;
-        };
-        at += 4;
-        let Some(text) = block.get(at..at.saturating_add(len)) else {
-            break;
-        };
-        at += len;
-        comments.push(String::from_utf8_lossy(text).into_owned());
+    let mut rest = block;
+    if text_field(&mut rest).is_none() {
+        return Vec::new();
     }
-    comments
+    let count = le32(&mut rest).unwrap_or(0);
+    (0..count)
+        .map_while(|_| text_field(&mut rest))
+        .map(|text| String::from_utf8_lossy(text).into_owned())
+        .collect()
+}
+
+fn text_field<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let len = usize::try_from(le32(rest)?).ok()?;
+    let (text, after) = rest.split_at_checked(len)?;
+    *rest = after;
+    Some(text)
+}
+
+fn le32(rest: &mut &[u8]) -> Option<u32> {
+    let (bytes, after) = rest.split_first_chunk()?;
+    *rest = after;
+    Some(u32::from_le_bytes(*bytes))
 }
 
 /// The length of `from..to` as a read size.
@@ -642,6 +639,20 @@ impl Framer for FlacFramer {
                     last: None,
                 },
             )
+        }))
+    }
+
+    fn resume_near(
+        &mut self,
+        input: &mut Input,
+        from: u64,
+    ) -> Result<Option<FlacState>, DemuxError> {
+        let from = from.max(self.first);
+        let found = self.verified_frame(input, from, input.len())?;
+        Ok(found.map(|(pos, header)| FlacState {
+            pos,
+            next_pts: self.start_sample(&header),
+            last: None,
         }))
     }
 }

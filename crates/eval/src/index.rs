@@ -5,7 +5,10 @@
 
 use crate::{EvalError, IndexedCaptions, IndexedClip, IndexedTransition, IntervalNode, build_tree};
 use alpha2_media::SourceId;
-use alpha2_model::{ClipId, CompositionId, Project, ProjectId, TimeMap};
+use alpha2_model::{
+    Animated, ClipId, CompositionId, FrameInterpolation, Project, ProjectId, TimeMap, TrackKind,
+    ValidProject, Vec2,
+};
 use alpha2_time::TimeRange;
 
 /// A precomputed interval index for a validated project snapshot.
@@ -23,7 +26,9 @@ pub struct ActiveIndex {
     pub(crate) data: crate::DataIndex,
     /// Whether the compositions together exceed [`crate::MAX_PLAN_BYTES`], so none draws.
     pub(crate) plans_too_large: bool,
+    pub(crate) opaque_sources: std::collections::HashMap<SourceId, crate::OpaqueSource>,
     curve_stretches: std::collections::HashMap<ClipId, CurveStretches>,
+    source_reductions: std::sync::OnceLock<crate::SourceReductions>,
 }
 
 #[derive(Clone, Debug)]
@@ -34,6 +39,23 @@ struct CurveStretches {
 }
 
 impl ActiveIndex {
+    /// Tells the index which sources have only opaque pictures, replacing what it was told
+    /// before. A source not named may be transparent, so its clips hide nothing under them.
+    pub fn set_opaque_sources(
+        &mut self,
+        sources: std::collections::HashMap<SourceId, crate::OpaqueSource>,
+    ) {
+        self.opaque_sources = sources;
+    }
+
+    /// What [`Self::set_opaque_sources`] was told.
+    #[must_use]
+    pub const fn opaque_sources(
+        &self,
+    ) -> &std::collections::HashMap<SourceId, crate::OpaqueSource> {
+        &self.opaque_sources
+    }
+
     /// The data index for sampling `project`'s timeline-time values; `project` must be the one
     /// this index was built from.
     #[must_use]
@@ -42,6 +64,37 @@ impl ActiveIndex {
         project: &'a alpha2_model::Project,
     ) -> crate::SampleContext<'a> {
         crate::SampleContext::timeline(project, &self.data)
+    }
+
+    /// The host-supplied sources of clips in `range` that would hide what lies under them if their
+    /// pictures were opaque and of the canvas's shape. No other file is worth opening for
+    /// [`Self::set_opaque_sources`].
+    #[must_use]
+    pub fn possible_covers(&self, range: TimeRange) -> std::collections::BTreeSet<&SourceId> {
+        let entries = || {
+            self.nodes
+                .iter()
+                .map(IntervalNode::entry)
+                .filter(|entry| entry.track_kind == TrackKind::Video)
+        };
+        let Some(lowest) = entries()
+            .filter(|entry| {
+                !entry.never_drawn && entry.timeline_range.intersection(range).is_some()
+            })
+            .map(|entry| entry.track_order)
+            .chain(self.captions.iter().map(|track| track.track_order))
+            .min()
+        else {
+            return std::collections::BTreeSet::new();
+        };
+        entries()
+            .filter(|entry| {
+                entry.track_order > lowest
+                    && entry.timeline_range.intersection(range).is_some()
+                    && may_cover(entry)
+            })
+            .map(|entry| &entry.source_id)
+            .collect()
     }
 
     /// The project's data sets and clips by id.
@@ -77,17 +130,52 @@ impl ActiveIndex {
         })
     }
 
-    /// Builds an immutable interval tree from a structurally valid project.
+    /// How much smaller than the canvas each source's picture may be stored, worked out on first
+    /// use; `project` must be the one this index was built from.
+    #[must_use]
+    pub fn source_reductions(&self, project: &Project) -> &crate::SourceReductions {
+        self.source_reductions
+            .get_or_init(|| crate::SourceReductions::new(project, self))
+    }
+
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &IndexedClip> {
+        self.nodes.iter().map(IntervalNode::entry)
+    }
+
+    /// Validates `project` and builds its index. [`Self::of_valid`] takes one that was checked.
     ///
     /// # Errors
     ///
     /// Returns [`EvalError::InvalidProject`] when the model is invalid.
-    #[allow(clippy::too_many_lines)]
     pub fn build(project: &Project) -> Result<Self, EvalError> {
+        #[cfg(test)]
+        crate::tests::VALIDATIONS.set(crate::tests::VALIDATIONS.get() + 1);
         project.validate().map_err(EvalError::InvalidProject)?;
+        Self::of_checked(project)
+    }
+
+    /// Builds the index of a validated project.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EvalError::InvalidProject`] when the words of a caption track derive more cues
+    /// than a track holds.
+    pub fn of_valid(project: &ValidProject) -> Result<Self, EvalError> {
+        Self::of_checked(project)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn of_checked(project: &Project) -> Result<Self, EvalError> {
         let mut entries = Vec::new();
         let mut transitions = Vec::new();
         let matte_sources = project.timeline.matte_sources();
+        let mixed = project
+            .timeline
+            .tracks
+            .iter()
+            .flat_map(|track| &track.transitions)
+            .flat_map(|transition| [&transition.from_clip, &transition.to_clip])
+            .collect::<std::collections::HashSet<_>>();
         let lookup = crate::composition::Lookup::new(
             &project.compositions,
             &project.sources,
@@ -99,18 +187,18 @@ impl ActiveIndex {
             .iter()
             .map(|source| (&source.id, source))
             .collect::<std::collections::HashMap<_, _>>();
-        let generators = generator_plans(project);
         for (track_order, track) in project.timeline.tracks.iter().enumerate() {
             for (clip_order, clip) in track.clips.iter().enumerate() {
                 // Validation guarantees the source exists.
                 let source = sources.get(&clip.source_id).copied();
                 let source_is_audible = source.is_some_and(alpha2_model::MediaSource::is_audible);
-                let generator = source.and_then(|source| source.generator.clone());
+                let generated = lookup.generator(&clip.source_id);
                 // A composition source is planned only if the clip's own composition draws the clip.
                 let drawn = clip
                     .composition
                     .as_ref()
                     .is_none_or(|reference| lookup.reads().draws_clip(&reference.id));
+                let is_matte = matte_sources.contains(&clip.id);
                 let source_composition = source
                     .filter(|_| drawn)
                     .and_then(|source| source_composition_of(source, &source_plans));
@@ -142,13 +230,16 @@ impl ActiveIndex {
                         }),
                     masks: clip.masks.clone(),
                     matte: clip.matte.clone(),
-                    is_matte: matte_sources.contains(&clip.id),
+                    is_matte,
+                    never_drawn: !is_matte
+                        && !mixed.contains(&clip.id)
+                        && is_never_visible(&clip.visual),
                     adjustment: source
                         .is_some_and(|source| source.kind == alpha2_model::MediaKind::Adjustment),
                     audio: clip.audio.clone(),
                     source_is_audible,
-                    generator,
-                    plan: generators.get(&clip.source_id).cloned(),
+                    generator: generated.map(|shared| std::sync::Arc::clone(&shared.generator)),
+                    plan: generated.and_then(|shared| shared.plan.clone()),
                     source_composition,
                     track_order,
                     clip_order,
@@ -166,6 +257,7 @@ impl ActiveIndex {
                 },
             ));
         }
+        let mut shared_cues = crate::captions::SharedCues::default();
         let captions = project
             .timeline
             .tracks
@@ -173,12 +265,15 @@ impl ActiveIndex {
             .enumerate()
             .filter_map(|(track_order, track)| {
                 track.captions.as_ref().map(|captions| {
-                    let mut shown = captions.clone();
-                    if shown.from_words.is_some() {
-                        shown.cues = crate::caption_cues(project, &track.id, captions)
-                            .map_err(EvalError::InvalidProject)?;
-                    }
-                    Ok(IndexedCaptions::new(track.id.clone(), track_order, shown))
+                    let cues = shared_cues
+                        .of_track(project, &track.id, captions)
+                        .map_err(EvalError::InvalidProject)?;
+                    Ok(IndexedCaptions::new(
+                        track.id.clone(),
+                        track_order,
+                        captions,
+                        cues,
+                    ))
                 })
             })
             .collect::<Result<_, EvalError>>()?;
@@ -206,7 +301,9 @@ impl ActiveIndex {
             captions,
             max_active,
             data: crate::DataIndex::new(project),
+            source_reductions: std::sync::OnceLock::new(),
             plans_too_large,
+            opaque_sources: std::collections::HashMap::new(),
             curve_stretches: project
                 .timeline
                 .tracks
@@ -304,20 +401,32 @@ impl ActiveIndex {
         self.nodes.is_empty()
     }
 
-    /// Every effect invocation the project can draw: steps of each compiled composition (once
-    /// each, in order of first use), each transition, and the effect generator of each clip
-    /// that shows its own picture.
-    pub fn effects(&self) -> impl Iterator<Item = &alpha2_model::ClipEffect> {
+    pub(crate) fn composition_sources(&self) -> impl Iterator<Item = &SourceId> {
+        self.drawn_plans()
+            .into_iter()
+            .flat_map(|plan| &plan.steps)
+            .filter_map(|step| match &step.op {
+                crate::StepOp::Media { source_id, .. } => Some(source_id),
+                _ => None,
+            })
+    }
+
+    fn drawn_plans(&self) -> Vec<&crate::CompositionPlan> {
         let mut seen = std::collections::HashSet::new();
-        let plans = self
-            .nodes
+        self.nodes
             .iter()
             .flat_map(|node| clip_plans(node.entry()))
             .flatten()
             .filter(|slot| seen.insert(std::sync::Arc::as_ptr(slot)))
             .filter_map(|slot| slot.as_ref().as_ref().ok())
-            .collect::<Vec<_>>();
-        plans
+            .collect()
+    }
+
+    /// Every effect invocation the project can draw: steps of each compiled composition (once
+    /// each, in order of first use), each transition, and the effect generator of each clip
+    /// that shows its own picture.
+    pub fn effects(&self) -> impl Iterator<Item = &alpha2_model::ClipEffect> {
+        self.drawn_plans()
             .into_iter()
             .flat_map(crate::CompositionPlan::effects)
             .chain(self.transitions.iter().map(|transition| &transition.effect))
@@ -343,7 +452,11 @@ impl ActiveIndex {
         let mut plan_reads = std::collections::HashMap::new();
         let mut events = Vec::new();
         for entry in self.nodes.iter().map(IntervalNode::entry) {
-            let Some(span) = entry.timeline_range.intersection(range) else {
+            let Some(span) = entry
+                .timeline_range
+                .intersection(range)
+                .filter(|_| !entry.never_drawn)
+            else {
                 continue;
             };
             let [composition, source_composition] = clip_plans(entry);
@@ -397,17 +510,23 @@ impl ActiveIndex {
     ) -> Vec<SourceRead> {
         let mut reads = Vec::new();
         for entry in self.nodes.iter().map(IntervalNode::entry) {
-            let Some(span) = entry.timeline_range.intersection(range) else {
+            let Some(span) = entry
+                .timeline_range
+                .intersection(range)
+                .filter(|_| !entry.never_drawn)
+            else {
                 continue;
             };
-            let read = |source_id: &SourceId, reader| SourceRead {
-                source_id: source_id.clone(),
-                clip_id: entry.clip_id.clone(),
-                reader,
-                span,
-            };
+            let read =
+                |source_id: &SourceId, reader, interpolation: FrameInterpolation| SourceRead {
+                    source_id: source_id.clone(),
+                    clip_id: entry.clip_id.clone(),
+                    reader,
+                    span,
+                    pictures: if interpolation.is_hold() { 1 } else { 2 },
+                };
             if draws_own_source(entry) && counted(&entry.source_id) {
-                reads.push(read(&entry.source_id, None));
+                reads.push(read(&entry.source_id, None, entry.frame_interpolation));
             }
             let [composition, source_composition] = clip_plans(entry);
             for (slot, of_source) in [(composition, false), (source_composition, true)] {
@@ -415,12 +534,16 @@ impl ActiveIndex {
                     continue;
                 };
                 for step in &plan.steps {
-                    let source_id = match &step.op {
-                        crate::StepOp::Media { source_id, .. } => source_id,
+                    let (source_id, interpolation) = match &step.op {
+                        crate::StepOp::Media {
+                            source_id,
+                            frame_interpolation,
+                            ..
+                        } => (source_id, *frame_interpolation),
                         crate::StepOp::ShiftedClip { .. }
                             if !of_source && has_host_picture(entry) =>
                         {
-                            &entry.source_id
+                            (&entry.source_id, entry.frame_interpolation)
                         }
                         _ => continue,
                     };
@@ -432,7 +555,7 @@ impl ActiveIndex {
                     } else {
                         Some(step.node.clone())
                     };
-                    reads.push(read(source_id, reader));
+                    reads.push(read(source_id, reader, interpolation));
                 }
             }
         }
@@ -451,10 +574,13 @@ pub struct SourceRead {
     pub reader: Option<alpha2_model::NodeId>,
     /// Where on the timeline it may read.
     pub span: TimeRange,
+    /// How many pictures it reads for one frame: 2 where it mixes neighboring frames
+    /// ([`crate::FrameNeed::following`]).
+    pub pictures: usize,
 }
 
 fn drawn_generator_effect(entry: &IndexedClip) -> Option<&alpha2_model::ClipEffect> {
-    let Some(alpha2_model::Generator::Effect { effect }) = &entry.generator else {
+    let Some(alpha2_model::Generator::Effect { effect }) = entry.generator.as_deref() else {
         return None;
     };
     let [composition, _] = clip_plans(entry);
@@ -465,6 +591,32 @@ fn drawn_generator_effect(entry: &IndexedClip) -> Option<&alpha2_model::ClipEffe
                 .is_ok_and(crate::CompositionPlan::draws_clip)
         })
         .then_some(effect)
+}
+
+fn is_never_visible(visual: &alpha2_model::VisualProperties) -> bool {
+    let axis_is_zero = |scale: f32| scale.abs() <= f32::EPSILON;
+    matches!(visual.opacity, Animated::Constant { value } if value <= 0.0)
+        || matches!(visual.scale, Animated::Constant { value }
+            if axis_is_zero(value.x) || axis_is_zero(value.y))
+}
+
+fn may_cover(entry: &IndexedClip) -> bool {
+    let visual = &entry.visual;
+    let whole = matches!(visual.scale, Animated::Constant { value } if value == Vec2::new(1.0, 1.0))
+        || !matches!(visual.scale, Animated::Constant { .. });
+    let opaque = matches!(visual.opacity, Animated::Constant { value } if value >= 1.0)
+        || !matches!(visual.opacity, Animated::Constant { .. });
+    whole
+        && opaque
+        && has_host_picture(entry)
+        && !entry.is_matte
+        && !entry.motion_blur
+        && visual.correction.is_none()
+        && entry.composition.is_none()
+        && entry.matte.is_none()
+        && entry.masks.is_empty()
+        && entry.blend_mode == alpha2_model::ClipBlendMode::Normal
+        && entry.frame_interpolation.is_hold()
 }
 
 fn draws_own_source(entry: &IndexedClip) -> bool {
@@ -580,21 +732,4 @@ fn deepest_overlap(entries: &[IndexedClip]) -> usize {
         deepest = deepest.max(depth);
     }
     deepest
-}
-
-/// Plans each shapes or layout source once, however many clips show it.
-fn generator_plans(
-    project: &Project,
-) -> std::collections::HashMap<&SourceId, std::sync::Arc<crate::GeneratorPlan>> {
-    project
-        .sources
-        .iter()
-        .filter_map(|source| {
-            let plan = crate::GeneratorPlan::new(
-                source.generator.as_ref()?,
-                (project.settings.width, project.settings.height),
-            )?;
-            Some((&source.id, std::sync::Arc::new(plan)))
-        })
-        .collect()
 }

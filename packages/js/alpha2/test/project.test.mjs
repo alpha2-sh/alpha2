@@ -1495,3 +1495,21 @@ test("each animating effect parameter accepts its range and nothing past it", ()
     assert.equal(valid(effect), accepted, `matrix ${value}`);
   }
 });
+
+test("processor parameters nested deeper than the text may be are reported, not thrown", () => {
+  let params = {};
+  for (let level = 0; level < 200; level += 1) params = { deeper: params };
+  const project = generatedProject(layout({}));
+  project.data = [
+    {
+      id: "words",
+      kind: "words",
+      anchor: { type: "timeline" },
+      words: [],
+      made_by: { extractor: "example.words", version: 1, params },
+    },
+  ];
+  assert.deepEqual(validateProject(project), [
+    `project JSON nests deeper than ${MAX_JSON_DEPTH} levels`,
+  ]);
+});

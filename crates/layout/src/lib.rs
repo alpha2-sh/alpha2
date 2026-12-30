@@ -18,19 +18,18 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use alpha2_text::{TextFont, TextRasterError};
+use alpha2_text::{CheckedFont, TextRasterError};
 
 pub use fit::FittedSize;
 pub use layout::{
-    LAYOUT_WRAP_SLACK, LayoutBounds, NodeBounds, NodeRects, ResolvedLayout, fit_texts,
-    layout_texts, measure_layout, resolve, shape_texts,
+    LAYOUT_WRAP_SLACK, LayoutBounds, LayoutMeasurer, NodeBounds, NodeRects, ResolvedLayout,
+    fit_texts, layout_texts, measure_layout, resolve, shape_texts,
 };
 pub use report::{ClusterReport, LineReport, TextLayoutReport, WordReport, text_layout};
 pub use text::{
-    MAX_FONT_PIXELS, MAX_PADDING_PIXELS, MAX_STROKE_PIXELS, ShadowPixels, TextAnimation, TextAt,
-    TextBounds, TextDraw, animated_text_key, fit_text, font_pixels, layout_text_key, measure_text,
-    rgba8, run_shadows, shadow_pixels, shaped_key, stroke_pixels, text_draw, text_fill, text_key,
-    text_request, text_request_at, text_spans,
+    ShadowPixels, TextAnimation, TextAt, TextBounds, TextDraw, animated_text_key, fit_text,
+    font_pixels, layout_text_key, measure_text, rgba8, run_shadows, shadow_pixels, shaped_key,
+    stroke_pixels, text_draw, text_fill, text_key, text_request, text_request_at, text_spans,
 };
 
 /// The size in pixels of a picture text and layouts are placed on. Never empty, and within
@@ -176,7 +175,7 @@ impl std::error::Error for FontFileError {
 #[derive(Clone, Debug)]
 pub struct FontFiles {
     /// Every face, in fallback order, sharing its file's bytes.
-    pub faces: Vec<TextFont>,
+    pub faces: Vec<CheckedFont>,
     /// Each file's bytes, read once, in the order given.
     pub bytes: Vec<Arc<[u8]>>,
 }
@@ -191,34 +190,50 @@ pub struct FontFiles {
 /// Returns [`FontFileError`] naming the first file that cannot be read or holds no face the
 /// text host draws.
 pub fn fonts_from_files(paths: &[impl AsRef<Path>]) -> Result<FontFiles, FontFileError> {
+    fonts_from_bytes(paths, font_file_bytes(paths)?)
+}
+
+/// The bytes of the font files at `paths`, in order.
+///
+/// # Errors
+/// [`FontFileError::Read`] for the first file that cannot be read.
+pub fn font_file_bytes(paths: &[impl AsRef<Path>]) -> Result<Vec<Arc<[u8]>>, FontFileError> {
+    paths
+        .iter()
+        .map(|path| {
+            std::fs::read(path)
+                .map(Into::into)
+                .map_err(|error| FontFileError::Read {
+                    path: path.as_ref().to_owned(),
+                    error,
+                })
+        })
+        .collect()
+}
+
+/// As [`fonts_from_files`], with the bytes [`font_file_bytes`] read from `paths`.
+///
+/// # Errors
+/// [`FontFileError::Invalid`] for the first file that holds no face the text host draws.
+pub fn fonts_from_bytes(
+    paths: &[impl AsRef<Path>],
+    files: Vec<Arc<[u8]>>,
+) -> Result<FontFiles, FontFileError> {
     let mut fonts = Vec::with_capacity(paths.len());
-    let mut files = Vec::with_capacity(paths.len());
-    for path in paths {
+    for (path, bytes) in paths.iter().zip(&files) {
         let path = path.as_ref();
-        let bytes: Arc<[u8]> = std::fs::read(path)
-            .map_err(|error| FontFileError::Read {
-                path: path.to_owned(),
-                error,
-            })?
-            .into();
         let family = path
             .file_stem()
             .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-        for face_index in 0..alpha2_text::face_count(&bytes) {
-            alpha2_text::check_font(&bytes, face_index).map_err(|error| {
+        let faces =
+            alpha2_text::check_font_file(&family, bytes).map_err(|(face_index, error)| {
                 FontFileError::Invalid {
                     path: path.to_owned(),
                     face_index,
                     error,
                 }
             })?;
-            fonts.push(TextFont {
-                family: family.clone(),
-                bytes: Arc::clone(&bytes),
-                face_index,
-            });
-        }
-        files.push(bytes);
+        fonts.extend(faces);
     }
     Ok(FontFiles {
         faces: fonts,

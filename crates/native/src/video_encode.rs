@@ -4,8 +4,7 @@ use crate::capabilities::{
     NativeVideoCodec, NativeVideoEncoderSelection, VideoEncoderOpenRequest, open_video_encoder,
 };
 use crate::convert::{
-    codec_thread_budget, configure_rgba_to_yuv, encode_adapter_error, encode_adapter_error_at,
-    tick_base,
+    codec_thread_budget, encode_adapter_error, encode_adapter_error_at, tick_base,
 };
 use crate::encode::{EncodeStageTimings, timed};
 use crate::partial::{OutputTarget, PartialOutput, PublishReport, SeekNeed};
@@ -246,14 +245,8 @@ impl NativeVideoEncodeSink {
             .write_header(&mut crate::convert::muxer_header_options(config.container))
             .map_err(encode_adapter_error)?;
         stream_time_base = output.streams()[usize::try_from(stream_index).unwrap_or(0)].time_base;
-        let mut scaler = alpha2_ffmpeg_bridge::PackedScaler::new(
-            width,
-            height,
-            ffi::AV_PIX_FMT_RGBA,
-            ffi::AV_PIX_FMT_YUV420P,
-        )
-        .map_err(|_| EncodeError::Adapter("cannot create RGBA to YUV scaler".into()))?;
-        configure_rgba_to_yuv(&mut scaler, config.color).map_err(encode_adapter_error)?;
+        let chroma = config.codec.model().chroma_location();
+        let scaler = crate::convert::rgba_to_yuv420p(width, height, config.color, chroma)?;
         Ok(Self {
             output: Some(output),
             partial,
@@ -264,7 +257,7 @@ impl NativeVideoEncodeSink {
             frame_units: crate::mux::frame_units(config.frame_rate, encoder_time_base),
             stream_time_base,
             scaler,
-            yuv_input: crate::convert::Yuv420pConverter::new(config.color),
+            yuv_input: crate::convert::Yuv420pConverter::new(config.color, chroma),
             width,
             height,
             last_pts: None,
@@ -286,8 +279,9 @@ impl NativeVideoEncodeSink {
         &self.selection
     }
 
-    pub(crate) fn drain_packets(&mut self, flushing: bool) -> Result<(), EncodeError> {
+    pub(crate) fn drain_packets(&mut self, flush: Option<&CancelToken>) -> Result<(), EncodeError> {
         loop {
+            crate::encode::refuse_cancelled(flush)?;
             let received = timed(&mut self.stages.video_receive_packet, || {
                 self.encoder.receive_packet()
             });
@@ -302,17 +296,22 @@ impl NativeVideoEncodeSink {
                         .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?;
                     let bytes = u64::try_from(packet.size).unwrap_or(0);
                     timed(&mut self.stages.video_mux_write, || {
-                        output.interleaved_write_frame(&mut packet)
-                    })
-                    .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
-                    self.partial.wrote(bytes)?;
+                        output
+                            .interleaved_write_frame(&mut packet)
+                            .map_err(|error| {
+                                encode_adapter_error_at("packet write failed", error)
+                            })?;
+                        self.partial.wrote(bytes)
+                    })?;
                 }
-                Err(VideoReceiveError::Codec(RsmpegError::EncoderDrainError)) if !flushing => {
+                Err(VideoReceiveError::Codec(RsmpegError::EncoderDrainError))
+                    if flush.is_none() =>
+                {
                     return Ok(());
                 }
                 Err(VideoReceiveError::Codec(
                     RsmpegError::EncoderFlushedError | RsmpegError::EncoderDrainError,
-                )) if flushing => {
+                )) if flush.is_some() => {
                     return Ok(());
                 }
                 Err(VideoReceiveError::Codec(error)) => {
@@ -364,7 +363,7 @@ impl NativeVideoEncodeSink {
             encode_adapter_error_at("video encoder rejected a YUV420P frame", error)
         })?;
         self.last_pts = Some(pts);
-        self.drain_packets(false)
+        self.drain_packets(None)
             .map_err(|error| self.partial.explain(error))
     }
 
@@ -398,7 +397,7 @@ impl NativeVideoEncodeSink {
                 encode_adapter_error_at("video encoder rejected a YUV420P frame", error)
             })?;
             self.last_pts = Some(pts);
-            return self.drain_packets(false);
+            return self.drain_packets(None);
         }
         if frame.pixel_format != PixelFormat::Rgba8 || frame.planes.len() != 1 {
             return Err(EncodeError::Adapter(
@@ -440,7 +439,7 @@ impl NativeVideoEncodeSink {
             encode_adapter_error_at("video encoder rejected a converted YUV420P frame", error)
         })?;
         self.last_pts = Some(pts);
-        self.drain_packets(false)
+        self.drain_packets(None)
     }
 }
 
@@ -463,8 +462,12 @@ impl EncodeSink for NativeVideoEncodeSink {
         if cancel.is_cancelled() {
             return Err(crate::partial::cancelled_after_discard(self.abort()));
         }
-        self.close_output()
-            .map_err(|error| self.partial.explain(error))?;
+        match self.close_output(cancel) {
+            Err(EncodeError::Cancelled) => {
+                return Err(crate::partial::cancelled_after_discard(self.abort()));
+            }
+            closed => closed.map_err(|error| self.partial.explain(error))?,
+        }
         self.published = Some(self.partial.finish(cancel)?);
         self.complete = true;
         Ok(())
@@ -485,26 +488,13 @@ impl NativeVideoEncodeSink {
 
     /// Flushes the encoder, writes the trailer and closes the file,
     /// before [`EncodeSink::finish`] publishes.
-    fn close_output(&mut self) -> Result<(), EncodeError> {
+    fn close_output(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         timed(&mut self.stages.video_send_frame, || {
             self.encoder.send_frame(None)
         })
         .map_err(encode_adapter_error)?;
-        self.drain_packets(true)?;
-        crate::encode::beat_encode_call();
-        self.output
-            .as_mut()
-            .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?
-            .write_trailer()
-            .map_err(encode_adapter_error)?;
-        // A write error reported only at close fails the export here, before the rename.
-        if let Some(output) = self.output.take() {
-            crate::encode::beat_encode_call();
-            output
-                .close()
-                .map_err(|error| encode_adapter_error_at("closing the output", error))?;
-        }
-        Ok(())
+        self.drain_packets(Some(cancel))?;
+        crate::partial::close_muxer(&mut self.output, &mut self.partial, cancel)
     }
 }
 

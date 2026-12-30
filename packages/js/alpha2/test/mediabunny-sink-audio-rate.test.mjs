@@ -116,6 +116,7 @@ async function exportTone(projectRate, total, sizes, sinkOptions) {
   given.length = 0;
   const sink = new MediabunnySink({
     container: "mp4",
+    durationSeconds: 10,
     audioCodec: "aac",
     audioBitrate: BITRATE,
     destination: { kind: "memory", maxBytes: 1 << 24 },
@@ -253,6 +254,7 @@ test(
     const sink = (options) =>
       new MediabunnySink({
         container: "mp4",
+        durationSeconds: 10,
         audioCodec: "aac",
         audioBitrate: BITRATE,
         audioSampleRate: 44_100,

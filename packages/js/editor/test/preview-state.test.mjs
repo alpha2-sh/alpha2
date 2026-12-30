@@ -244,7 +244,59 @@ test(
     assert.equal(counts.find, looked, "no lookup per scrub step");
     ok(editor.dispatch({ type: "project.update", patch: { name: "edited" } }));
     assert.equal(await bridge.seek(0), true);
-    assert.equal(counts.conform, conformed + 1);
+    assert.equal(counts.conform, conformed, "the name decides no media");
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a moved clip does not ask which media to read, and a changed source, color or preferred media does",
+  { skip },
+  async () => {
+    const { editor, bridge, counts } = await session();
+    addColor(editor);
+    await importClip(bridge, "clip", "a");
+    await importClip(bridge, "other", "b");
+    place(editor, "clip");
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    await settle(40);
+    const asks = async (change) => {
+      const before = counts.conform;
+      await change();
+      assert.equal(await bridge.seek(0), true);
+      return counts.conform - before;
+    };
+    const { tracks } = editor.document.project.timeline;
+    const [{ id }] = tracks.at(-1).clips;
+    const gesture = editor.beginGesture();
+    for (const at of [4000, 8000, 12000])
+      assert.equal(
+        await asks(() => ok(gesture.update({ type: "clip.move", id, at }))),
+        0,
+      );
+    gesture.commit();
+    assert.equal(await asks(() => {}), 0);
+    const source = editor.document.project.sources.find(
+      (entry) => entry.id === "clip",
+    );
+    const asset = editor.document.assets.clip;
+    for (const change of [
+      { type: "asset.put", asset, source: { ...source, has_audio: false } },
+      {
+        type: "project.update",
+        patch: {
+          settings: {
+            ...editor.document.project.settings,
+            color: { hdr: "reject" },
+          },
+        },
+      },
+    ])
+      assert.equal(await asks(() => ok(editor.dispatch(change))), 1);
+    assert.equal(await asks(() => bridge.setPreviewMedia("proxies")), 1);
+    assert.equal(await asks(() => place(editor, "other")), 1);
+    assert.equal(await asks(() => place(editor, "other")), 0);
     await bridge.dispose();
     editor.dispose();
   },
@@ -934,6 +986,124 @@ test(
     ]);
     assert.equal(outcome, "disposed");
     await assert.rejects(making);
+    editor.dispose();
+  },
+);
+
+async function drawFromLibrary(engine, _seconds, options) {
+  for (const source of engine.project.sources)
+    if (source.kind !== "generated" && !options.context.getLayer(source.id))
+      throw new Error(`frame source is unavailable: ${source.id}`);
+}
+
+async function playingClip(t, options) {
+  const { editor, bridge, reported } = await session(options);
+  addColor(editor);
+  await importClip(bridge, "clip", "a");
+  const trackId = crypto.randomUUID();
+  ok(
+    editor.dispatch({
+      type: "transaction",
+      commands: [
+        {
+          type: "track.add",
+          track: { id: trackId, kind: "video", name: "V", clips: [] },
+        },
+        {
+          type: "clip.insert",
+          trackId,
+          clip: {
+            id: "c",
+            source_id: "clip",
+            timeline_range: { start: 0, end: 1200000 },
+            source_range: { start: 0, end: 1200000 },
+            time_map: { type: "forward" },
+          },
+        },
+      ],
+    }),
+  );
+  await bridge.bindPreview(new FakeCanvas(64, 36));
+  assert.equal(await bridge.seek(0), true);
+  globalThis.stubEngine.clock = (policy, frameRate, rate, tick) => {
+    let at = tick;
+    return {
+      step: () => ({ tick: (at += 1000), waitForFrame: false, free() {} }),
+      free() {},
+    };
+  };
+  globalThis.stubEngine.render = drawFromLibrary;
+  t.after(() => {
+    globalThis.stubEngine.clock = null;
+    globalThis.stubEngine.render = null;
+  });
+  await bridge.play();
+  await settle(20);
+  assert.equal(bridge.playing, true);
+  assert.deepEqual(reported, []);
+  return { editor, bridge, reported, trackId };
+}
+
+for (const [name, workerFactory] of [
+  ["the main renderer", undefined],
+  ["a worker", () => workingWorker()],
+])
+  test(
+    `deleting a clip with its media while ${name} plays the preview plays on`,
+    { skip },
+    async (t) => {
+      const { editor, bridge, reported, trackId } = await playingClip(t, {
+        workerFactory,
+      });
+      ok(
+        editor.dispatch({
+          type: "transaction",
+          commands: [
+            { type: "track.remove", id: trackId },
+            { type: "asset.remove", id: "clip" },
+          ],
+        }),
+      );
+      await settle(60);
+      assert.deepEqual(
+        reported.map((e) => e.message),
+        [],
+      );
+      assert.equal(bridge.playing, true);
+      bridge.pause();
+      await bridge.dispose();
+      editor.dispose();
+    },
+  );
+
+test(
+  "a project that does not load leaves the media of the one on screen",
+  { skip },
+  async (t) => {
+    const { editor, bridge, reported, trackId } = await playingClip(t, {});
+    const renderer = latestEngine();
+    const media = renderer.library.get("clip");
+    const { loadProject } = renderer;
+    renderer.loadProject = () => {
+      throw new Error("project refused");
+    };
+    ok(
+      editor.dispatch({
+        type: "transaction",
+        commands: [
+          { type: "track.remove", id: trackId },
+          { type: "asset.remove", id: "clip" },
+        ],
+      }),
+    );
+    await settle(40);
+    assert.ok(reported.some((error) => error.message === "project refused"));
+    assert.ok(media);
+    assert.equal(renderer.library.get("clip"), media);
+    renderer.loadProject = loadProject;
+    assert.equal(await bridge.seek(0), true);
+    assert.equal(renderer.library.get("clip"), null);
+    await bridge.dispose();
     editor.dispose();
   },
 );

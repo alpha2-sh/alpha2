@@ -3348,5 +3348,338 @@
         "style": "Cy"
       }
     ]
+  },
+  {
+    "name": "audio-clip-between-frames",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "s1",
+          "kind": "audio",
+          "locator": "a.wav"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Voice",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "s1",
+                "timeline_range": {
+                  "start": 1000,
+                  "end": 241000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 240000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": []
+  },
+  {
+    "name": "audio-clip-shorter-than-a-frame",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "s1",
+          "kind": "audio",
+          "locator": "a.wav"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Voice",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "s1",
+                "timeline_range": {
+                  "start": 4000,
+                  "end": 6500
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 2500
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": []
+  },
+  {
+    "name": "audio-clip-on-the-frame-grid",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "s1",
+          "kind": "audio",
+          "locator": "a.wav"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Voice",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "s1",
+                "timeline_range": {
+                  "start": 4000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 236000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": []
+  },
+  {
+    "name": "a-cover-that-is-mixed-does-not-hide-a-clip",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "black",
+          "kind": "generated",
+          "generator": {
+            "type": "fill",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "red": 0,
+                "green": 0,
+                "blue": 0,
+                "alpha": 1
+              }
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t0",
+            "name": "Under",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "into-the-mix",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 60000,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 60000
+                }
+              },
+              {
+                "id": "through-the-mix",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 180000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 60000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "before",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 108000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 108000
+                }
+              },
+              {
+                "id": "in-the-mix",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 108000,
+                  "end": 132000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 24000
+                }
+              },
+              {
+                "id": "after",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 132000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 108000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Cover",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "g",
+                "source_id": "black",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 132000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 132000
+                }
+              },
+              {
+                "id": "h",
+                "source_id": "black",
+                "timeline_range": {
+                  "start": 108000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 132000
+                }
+              }
+            ],
+            "transitions": [
+              {
+                "from_clip": "g",
+                "to_clip": "h",
+                "timeline_range": {
+                  "start": 108000,
+                  "end": 132000
+                },
+                "easing": {
+                  "type": "linear"
+                },
+                "effect": {
+                  "id": "cross_dissolve",
+                  "version": 1,
+                  "params": {}
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "issues": [
+      {
+        "kind": "hidden_clip",
+        "clip": "before",
+        "by": "g"
+      },
+      {
+        "kind": "hidden_clip",
+        "clip": "after",
+        "by": "h"
+      }
+    ]
   }
 ]

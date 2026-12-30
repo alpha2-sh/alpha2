@@ -21,6 +21,10 @@ include = [
 default = ["svg", "animated-image", "image-sequence", "lottie", "exr", "latex", "pdf"]
 svg = [
   "dep:resvg",
+  "dep:gif",
+  "dep:image-webp",
+  "dep:png",
+  "dep:zune-jpeg",
   "dep:imagesize",
   "dep:flate2",
   "dep:simplecss",
@@ -43,6 +47,10 @@ pdf = [
   "dep:hayro-jpeg2000",
   "dep:hayro-jbig2",
   "dep:hayro-ccitt",
+  "dep:hayro-font",
+  "dep:skrifa",
+  "dep:kurbo",
+  "dep:memchr",
 ]
 lottie = [
   "dep:velato",
@@ -65,8 +73,10 @@ alpha2-time.workspace = true
 serde.workspace = true
 gif = { version = "0.14.2", optional = true, default-features = false, features = ["std"] }
 image-webp = { version = "0.2.4", optional = true }
+memchr = { version = "2.8.3", optional = true }
 png = { workspace = true, optional = true }
 hayro-svg = { version = "=0.9.0", optional = true }
+zune-jpeg = { version = "=0.5.15", optional = true, default-features = false, features = ["std"] }
 imagesize = { version = "0.14.0", optional = true }
 latex-rust = { version = "=3.0.1", optional = true, default-features = false, features = ["std"] }
 resvg = { version = "=0.47.0", optional = true, default-features = false, features = ["text", "raster-images"] }
@@ -91,6 +101,8 @@ hayro-syntax = { version = "=0.9.0", optional = true, default-features = false }
 hayro-jpeg2000 = { version = "=0.5.0", optional = true, default-features = false }
 hayro-jbig2 = { version = "=0.4.0", optional = true, default-features = false }
 hayro-ccitt = { version = "=0.5.0", optional = true, default-features = false }
+hayro-font = { version = "=0.5.0", optional = true, default-features = false }
+skrifa = { version = "=0.49.0", optional = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
 alpha2-scaling-support.workspace = true

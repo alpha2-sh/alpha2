@@ -18,27 +18,25 @@ use alpha2_native_gpu::SharedMetalContext;
 use alpha2_native_gpu::SharedVulkanContext;
 use alpha2_render::Renderer;
 
+pub(crate) use cache::hold_host_binary;
 #[cfg(test)]
 pub(crate) use cache::{INJECT_UNREADABLE_BINARY, add_adapter_identity};
-pub(crate) use cache::{host_binary_digest, result_cache_budget};
 #[cfg(test)]
 pub use conform::PANIC_IN_CONFORM;
 pub use conform::{conform_hardware, conform_media};
 pub(crate) use conform::{media_selections, request_media};
-#[cfg(test)]
-pub(crate) use export::SOURCE_REPROBES;
 #[cfg(test)]
 pub use export::{
     CAPTURE_ENCODED_AUDIO, INJECT_CLEANUP_FAILURE, INJECT_SLOW_RENDER, INJECT_SOFTWARE_FRAMES,
 };
 #[cfg(feature = "hwencode")]
 pub(crate) use export::{cancelled_export, encoder_teardown};
-pub(crate) use export::{
-    finish_loudness, loudness_without_audio, max_video_source_frames, normalize_export_audio,
-};
+pub(crate) use export::{finish_loudness, loudness_without_audio, normalize_export_audio};
 pub use prepare::RuntimeEffect;
 pub(crate) use report::{effective_range_json, publish_json};
-pub(crate) use requests::{still_project, written_path};
+pub(crate) use requests::written_path;
+
+const MAX_REPORTED_FONT_FAMILIES: usize = 1024;
 
 /// One renderer on one device, shared by every request the host runs.
 pub struct HostDevice {
@@ -70,9 +68,17 @@ pub struct HostDevice {
     pub(crate) registrations: crate::registrations::Registrations,
     plugin_gpu: alpha2_host_plugins::GpuProbe,
     plugin_worker_pool: alpha2_host_plugins::WorkerPool,
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    vulkan_encoded: std::sync::Mutex<Option<crate::smaller_export::LargestEncoded>>,
     /// Blocks this device's drop forever when a test asks, as on a device that never goes idle.
     #[cfg(test)]
     _drop_stall: crate::teardown::injected::DropStall,
+}
+
+#[derive(Clone)]
+pub(crate) struct PluginState {
+    gpu: alpha2_host_plugins::GpuProbe,
+    pub(crate) workers: alpha2_host_plugins::WorkerPool,
 }
 
 fn default_plugin_gpu_probe() -> alpha2_host_plugins::GpuProbe {
@@ -103,6 +109,36 @@ impl HostDevice {
         self.plugin_worker_pool.clone()
     }
 
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    pub(crate) fn plugins(&self) -> PluginState {
+        PluginState {
+            gpu: self.plugin_gpu_probe(),
+            workers: self.plugin_worker_pool(),
+        }
+    }
+
+    pub(crate) fn adopt_plugins(&mut self, plugins: PluginState) {
+        self.plugin_gpu = plugins.gpu;
+        self.plugin_worker_pool = plugins.workers;
+    }
+
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    pub(crate) fn vulkan_encoded(&self) -> Option<crate::smaller_export::LargestEncoded> {
+        *self
+            .vulkan_encoded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    pub(crate) fn note_vulkan_encoded(&self, encoded: crate::smaller_export::LargestEncoded) {
+        let mut largest = self
+            .vulkan_encoded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *largest = Some(encoded.and(*largest));
+    }
+
     /// Stops and reaps every idle native plugin worker held by this device.
     pub fn shutdown_plugin_workers(&self) {
         self.plugin_worker_pool.shutdown();
@@ -119,7 +155,7 @@ pub struct Host {
     pub shared_metal: Option<SharedMetalContext>,
     #[cfg(all(target_os = "windows", feature = "hwdevice"))]
     pub shared_d3d12: Option<SharedD3D12Context>,
-    /// The runtime effects this request defined, as [`Host::register_request_effects`] took them.
+    /// The runtime effects this request defined, as [`Host::hold_definitions`] took them.
     pub runtime_effects: HashMap<(String, u32), RuntimeEffect>,
     /// What this request holds of [`HostDevice::registrations`].
     held: Vec<crate::registrations::Key>,
@@ -132,8 +168,7 @@ pub struct Host {
     /// As the current export's conform probed them; `None` when not conformed here, so the decode
     /// plan probes the files itself.
     pub conformed_video_frames: Option<HashMap<String, crate::assets::VideoFrameSize>>,
-    /// Set by [`Self::admit_render`].
-    pub largest_video_frames: std::sync::Mutex<Option<crate::assets::VideoFrameSize>>,
+    pub opaque_sources: HashMap<alpha2_media::SourceId, alpha2_eval::OpaqueSource>,
     pub render_cache: Option<(crate::render_cache::RenderCacheRequest, [u8; 32])>,
     pub input_policy: crate::config::VideoInputPolicy,
     pub strategy: crate::config::ExportStrategy,
@@ -166,6 +201,7 @@ impl Drop for Host {
         if before == 1 {
             self.device.renderer.clear_result_cache();
             self.device.renderer.release_idle_memory();
+            self.release_idle_decode_copies();
         }
     }
 }
@@ -204,7 +240,7 @@ impl Host {
             provider_files: alpha2_host_pipeline::providers::ProviderFiles::default(),
             remote: None,
             conformed_video_frames: None,
-            largest_video_frames: std::sync::Mutex::new(None),
+            opaque_sources: HashMap::new(),
             render_cache: None,
             input_policy: crate::config::VideoInputPolicy::Auto,
             strategy: crate::config::ExportStrategy::Render,
@@ -261,6 +297,8 @@ impl Host {
             registrations: crate::registrations::Registrations::default(),
             plugin_gpu: default_plugin_gpu_probe(),
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            vulkan_encoded: std::sync::Mutex::default(),
         }))
     }
 
@@ -289,6 +327,8 @@ impl Host {
             registrations: crate::registrations::Registrations::default(),
             plugin_gpu: default_plugin_gpu_probe(),
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            vulkan_encoded: std::sync::Mutex::default(),
         }))
     }
 
@@ -317,6 +357,8 @@ impl Host {
             registrations: crate::registrations::Registrations::default(),
             plugin_gpu: default_plugin_gpu_probe(),
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            vulkan_encoded: std::sync::Mutex::default(),
         }))
     }
 
@@ -345,6 +387,8 @@ impl Host {
             registrations: crate::registrations::Registrations::default(),
             plugin_gpu: default_plugin_gpu_probe(),
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            vulkan_encoded: std::sync::Mutex::default(),
         }))
     }
 
@@ -386,6 +430,8 @@ impl Host {
             registrations: crate::registrations::Registrations::default(),
             plugin_gpu,
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            vulkan_encoded: std::sync::Mutex::default(),
         }))
     }
 
@@ -395,10 +441,20 @@ impl Host {
             .expect("a GPU-only path runs only on a host that draws with a GPU")
     }
 
-    /// Also frees D3D12VA's idle copy targets, which a resident host would otherwise keep at the
-    /// last export's frame sizes, and returns their bytes.
+    pub(crate) fn watch_submissions(&self) {
+        if let Some(renderer) = self.renderer.gpu() {
+            let _ = renderer.poll(wgpu::PollType::Poll);
+        }
+    }
+
+    /// Frees what decoding on the GPU leaves behind: D3D12VA's idle copy targets, which a resident
+    /// host would otherwise keep at the last export's frame sizes, and the surfaces in the Metal
+    /// texture cache. Returns the bytes of the copy targets; the cache does not say its own.
     #[cfg_attr(
-        not(all(target_os = "windows", feature = "hwdecode")),
+        not(any(
+            all(target_os = "windows", feature = "hwdecode"),
+            all(target_os = "macos", feature = "hwdevice")
+        )),
         allow(clippy::unused_self)
     )]
     pub(super) fn release_idle_decode_copies(&self) -> u64 {
@@ -406,10 +462,13 @@ impl Host {
         if let Some(d3d12) = &self.shared_d3d12 {
             return d3d12.release_idle_copies();
         }
+        #[cfg(all(target_os = "macos", feature = "hwdevice"))]
+        if let Some(metal) = &self.shared_metal {
+            metal.flush_imports();
+        }
         0
     }
 
-    /// Sorted; each is named on stderr once per process.
     pub(crate) fn unmatched_font_families(&self) -> Vec<String> {
         static REPORTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
             std::sync::Mutex::new(std::collections::BTreeSet::new());
@@ -422,10 +481,11 @@ impl Host {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for family in &families {
-            if reported.insert(family.clone()) {
+            if reported.len() < MAX_REPORTED_FONT_FAMILIES && reported.insert(family.clone()) {
                 alpha2_os::diagnostic!(
-                    "alpha2-host: no supplied font has the family \"{family}\"; text uses the \
-                     fallback order"
+                    "alpha2-host: no supplied font has the family \"{}\"; text uses the \
+                     fallback order",
+                    alpha2_os::one_line(family)
                 );
             }
         }

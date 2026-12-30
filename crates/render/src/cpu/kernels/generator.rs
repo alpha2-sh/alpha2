@@ -1,6 +1,6 @@
 //! The generator pass: paints (solid, gradients) over the picture.
 
-use super::{CpuKernel, KernelContext, shade_row};
+use super::{CpuKernel, KernelContext, KernelScratch, shade_row};
 use crate::cpu::image::PixelBox;
 use crate::cpu::paint::{Paint, encode};
 use crate::{FILL_PAINT_PARAMS, GENERATOR_EFFECT_ID, MAX_GENERATOR_STOPS};
@@ -45,7 +45,14 @@ impl CpuKernel for Generator {
         PixelBox::whole(context.size)
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let paint = fill_paint(context);
         if let Some(color) = paint.constant() {
             out.fill(encode(color));

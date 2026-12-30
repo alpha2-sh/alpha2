@@ -20,7 +20,8 @@ mod progress;
 #[cfg(any(
     feature = "animated-image",
     feature = "image-sequence",
-    feature = "lottie"
+    feature = "lottie",
+    feature = "svg"
 ))]
 mod raster;
 mod registry;
@@ -34,13 +35,14 @@ mod tests;
 #[cfg(feature = "animated-image")]
 pub use animated::AnimatedImageProvider;
 pub use api::{
-    ColorOrigin, Diagnostic, ExtensionError, Format, FramePixels, LinearColor,
-    MAX_NORMALIZED_DELAY_MS, NORMALIZED_DELAY_MS, NoResources, ProbeReport, ResourceResolver,
-    SharedResolver, Timing, VisualFrame, VisualProvider, VisualSource, premultiply,
+    ColorOrigin, Diagnostic, ExtensionError, Format, FramePixels, FrameShape, LinearColor,
+    MAX_NORMALIZED_DELAY_MS, NORMALIZED_DELAY_MS, NoResources, ProbeReport, ReaderEnd,
+    ResourceResolver, SharedResolver, Timing, VisualFrame, VisualProvider, VisualSource,
+    premultiply,
 };
 pub use budget::{
-    DEFAULT_FRAME_BUDGET, MAX_ANIMATION_FRAMES, MAX_ANIMATION_PIXELS, MAX_CANVAS_PIXELS,
-    MAX_CANVAS_SIDE, MAX_RESOURCE_BYTES, MAX_SOURCE_IMAGE_PIXELS, check_canvas,
+    DEFAULT_FRAME_BUDGET, FrameShare, MAX_ANIMATION_FRAMES, MAX_ANIMATION_PIXELS,
+    MAX_CANVAS_PIXELS, MAX_CANVAS_SIDE, MAX_RESOURCE_BYTES, MAX_SOURCE_IMAGE_PIXELS, check_canvas,
     check_document_size, check_image_pixels, document_limit,
 };
 #[cfg(feature = "exr")]
@@ -51,8 +53,11 @@ pub use latex::open_latex;
 pub use lottie::LottieProvider;
 #[cfg(feature = "pdf")]
 pub use pdf::PdfProvider;
-pub use progress::{ProgressWatch, watch_progress};
-pub use registry::Registry;
+pub use progress::{
+    BoundedWait, BoundedWaitWatch, CancelCheck, CancelWatch, ProgressWatch, bounded_wait,
+    cancel_watch, progressed, watch_bounded_waits, watch_cancel, watch_progress,
+};
+pub use registry::{OpenSource, Registry, SourceOpener};
 #[cfg(feature = "image-sequence")]
 pub use sequence::open_sequence;
 #[cfg(feature = "svg")]

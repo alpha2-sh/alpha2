@@ -40,15 +40,33 @@ export interface BuiltinEffectCatalogEntry {
   /** What it draws, in a sentence or two; for a direction, angle or centre, which way is which. */
   readonly description: string;
   readonly group: string;
-  readonly params: readonly (EffectParameter & {
-    readonly label: string;
-    readonly description: string;
-    readonly step?: number;
-    /** Whether keyframes interpolate; enum and bool keyframes only hold. */
-    readonly animatable: boolean;
-  })[];
+  readonly params: readonly BuiltinEffectCatalogParameter[];
   readonly resources: readonly EffectResourceSpec[];
+  /**
+   * Transitions only: whether drawing two pictures under one matte or mask through it gives the
+   * same as drawing the matte or mask over their transition.
+   */
+  readonly coverage_commutes?: boolean;
 }
+
+/** One parameter of a built-in effect. Every field is present, whatever its `type`. */
+export type BuiltinEffectCatalogParameter = CatalogParameter<EffectParameter>;
+
+type CatalogParameter<P> = P extends EffectParameter
+  ? Omit<P, "min" | "max" | "step" | "enumValues"> & {
+      readonly label: string;
+      readonly description: string;
+      /** `null` where the parameter has no such limit. */
+      readonly min: number | null;
+      readonly max: number | null;
+      /** The step of an editor's control; `null` where none is suggested. */
+      readonly step: number | null;
+      /** The names of an enum's values; empty for the other types. */
+      readonly enumValues: readonly string[];
+      /** Whether keyframes interpolate; enum and bool keyframes only hold. */
+      readonly animatable: boolean;
+    }
+  : never;
 
 /** Discoverable catalog shared by native and WebAssembly hosts. */
 export interface BuiltinEffectCatalog {
@@ -241,19 +259,30 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    * Loads a project document and ends a running export. Uploaded frames and audio stay for sources
    * that did not change. The audio mix starts fresh, except under `"continue-small-gaps"`
    * ({@link setAudioContinuity}), where an unchanged audio graph (tracks, buses, routing, effects,
-   * clips, which faders are animated) keeps its effects' state; call {@link resetAudio} to clear it.
+   * clips with effects, which faders are animated) keeps its effects' state; call
+   * {@link resetAudio} to clear it.
    */
   loadProject(projectJson: string): void;
+  /**
+   * States which sources have only pictures without alpha, as a JSON object of `OpaquePicture` by
+   * source ID, replacing the last one: `{"a": {"width": 1920, "height": 1080}}`. Clips, transitions
+   * and captions under a clip that shows such a source over the whole canvas are then neither
+   * needed nor drawn; no picture changes. Kept over {@link loadProject} for sources that did not
+   * change, and may be called during an export. Throws `INVALID_INPUT` for anything else.
+   */
+  setOpaqueSources(sourcesJson: string): void;
   /**
    * Supplies the frame of a source the loaded project declares at `mediaTimeTicks`, as
    * `frameNeeds` names it; every `upload*` method shares this contract. Determinism and the result
    * cache hold for frames that are the source's decoded media, not for pixels the application
-   * draws itself.
+   * draws itself. `reduction` is the need's: how many times smaller than the output the picture
+   * is stored (1, 2, 4, 8 or 16, 1 when absent), and never more than the project allows.
    */
   uploadVideoFrame(
     sourceId: string,
     mediaTimeTicks: bigint,
     frame: VideoFrame,
+    reduction?: number,
   ): FrameUploadReceipt;
   uploadPresentedVideoFrame(
     sourceId: string,
@@ -263,6 +292,7 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
     outputHeight: number,
     rotationDegrees: number,
     mirror: boolean,
+    reduction?: number,
   ): FrameUploadReceipt;
   /** `uploadPresentedVideoFrame` for a bitmap made with `premultiplyAlpha: "none"`. */
   uploadPresentedImageBitmap(
@@ -273,6 +303,7 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
     outputHeight: number,
     rotationDegrees: number,
     mirror: boolean,
+    reduction?: number,
   ): FrameUploadReceipt;
   uploadRgbaFrame(
     sourceId: string,
@@ -300,7 +331,13 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
     outputHeight: number,
     rotationDegrees: number,
     mirror: boolean,
+    reduction?: number,
   ): FrameUploadReceipt;
+  /**
+   * Compiles the next built-in effect of the loaded project that has not been drawn yet, for a host
+   * with time to spare, and resolves to whether it found one.
+   */
+  prepareNextEffect(): Promise<boolean>;
   /** Whether the loaded project declares `sourceId` HDR. */
   hdrSource(sourceId: string): boolean;
   /** Project-declared color for `sourceId`, as JSON. */
@@ -345,6 +382,13 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
   readonly retiredFrameCount: number;
   /** JSON clip/source/timestamp needs; decoder cursors are scoped by clip ID. */
   frameNeeds(timeTicks: bigint): string;
+  /**
+   * {@link frameNeeds}, and keeps the frame's sources from eviction until it is drawn or another
+   * frame is held. Throws `RESOURCE_LIMIT` when they do not fit the limit for one frame (4 GiB on
+   * a GPU, 2 GiB on the CPU renderer), with `failure.requestedBytes` and `failure.sources`; no
+   * source is then held.
+   */
+  holdFrame(timeTicks: bigint): string;
   renderAt(timeTicks: bigint): string;
   /**
    * Upload project-rate planar audio (`samples` = 1..24 concatenated planes) at `startSample`.
@@ -381,13 +425,21 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    */
   audioNeeds(startSample: bigint, frames: number): string;
   /**
+   * {@link audioNeeds} for a block that playback has yet to reach, for a host that opens or decodes
+   * sources early: without the settling history a seek there would replay.
+   */
+  audioNeedsAhead(startSample: bigint, frames: number): string;
+  /**
    * Starts (from empty) or stops loudness metering before the master limiter. Starting resets the
    * normalization gain so the mix is measured as authored.
    */
   setLoudnessMetering(enabled: boolean): void;
   /** JSON `LoudnessReport` (`alpha2/loudness`) since metering started, or `null`. */
   loudnessReport(): string;
-  /** Static gain in dB before the master limiter; 0 removes it, as does starting metering. */
+  /**
+   * Static gain in dB before the master limiter; 0 removes it, as do starting metering and
+   * `endExport`.
+   */
   setNormalizationGainDb(gainDb: number): void;
   /**
    * Starts (from empty) or stops loudness metering of the mix as written, after the master
@@ -450,9 +502,10 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    * How `renderAudio` handles a block that does not continue the previous one, outside an export.
    * `"exact"` (default) replays up to 30 s of settling history, matching a fresh renderer.
    * `"continue-small-gaps"` (live preview) continues across steps of up to {@link audioMaxBlock}
-   * samples and replays only on larger jumps or after {@link resetAudio}, and {@link loadProject}
-   * keeps the state of an unchanged audio graph. Exports are always exact. Changing the policy
-   * resets the audio; an unknown name throws `INVALID_INPUT`.
+   * samples, replays less than half of that history on larger jumps or after {@link resetAudio}
+   * (what is left out is 122 dB down), and {@link loadProject} keeps the state of an unchanged
+   * audio graph. Exports are always exact. Changing the policy resets the audio; an unknown name
+   * throws `INVALID_INPUT`.
    */
   setAudioContinuity(policy: AudioContinuity): void;
   /**
@@ -513,6 +566,8 @@ export interface WasmMissingFrame {
   readonly mediaTimeTicks: string;
   /** Set when the clip mixes frames, which needs the frame after this one with it. */
   readonly following?: true;
+  /** How many times smaller than the output the picture may be stored; absent means 1. */
+  readonly reduction?: number;
 }
 
 /** One step of an engine-owned export. */

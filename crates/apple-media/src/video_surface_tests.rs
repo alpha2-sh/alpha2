@@ -8,7 +8,7 @@ use alpha2_host_media::video_stream::{
     BackendFrame, BackendImage, BackendKind, Poll, StreamFrame, StreamOptions, VideoDecodeBackend,
     VideoStream,
 };
-use alpha2_media::{CancelToken, Plane};
+use alpha2_media::{CancelToken, Plane, Rect};
 
 use super::{
     AppleSurface, AppleVideo, SURFACES_BEYOND_REORDER, UNKNOWN_REORDER_DEPTH, VideoOutput,
@@ -45,14 +45,26 @@ fn planes(image: &BackendImage) -> Vec<Plane> {
     }
 }
 
-fn samples(plane: &Plane, components: usize, sample: usize) -> Vec<&[u8]> {
-    let row = plane.width as usize * components * sample;
+fn samples(plane: &Plane, bytes_across: usize, shown: Rect, (x, y): (u8, u8)) -> Vec<&[u8]> {
+    let columns = (shown.x >> x) as usize..(shown.x + shown.width).div_ceil(1 << x) as usize;
+    let rows = (shown.y >> y) as usize..(shown.y + shown.height).div_ceil(1 << y) as usize;
     plane
         .bytes
         .chunks(plane.stride as usize)
-        .take(plane.height as usize)
-        .map(|line| &line[..row])
+        .take(rows.end)
+        .skip(rows.start)
+        .map(|line| &line[columns.start * bytes_across..columns.end * bytes_across])
         .collect()
+}
+
+fn differing(expected: &[&[u8]], seen: &[&[u8]]) -> Vec<((usize, usize), u8)> {
+    let rows = expected.iter().zip(seen).enumerate();
+    rows.flat_map(|(row, (expected, seen))| {
+        let bytes = expected.iter().zip(*seen).enumerate();
+        bytes.map(move |(byte, (a, b))| ((row, byte), a.abs_diff(*b)))
+    })
+    .filter(|&(_, by)| by > 0)
+    .collect()
 }
 
 fn compare(name: &str) -> (usize, usize) {
@@ -85,16 +97,29 @@ fn compare(name: &str) -> (usize, usize) {
         let (expected, seen) = (planes(&cpu.image), planes(&other.image));
         assert_eq!(expected.len(), seen.len(), "{name} frame {index}: planes");
         for (plane, (expected, seen)) in expected.iter().zip(&seen).enumerate() {
-            let components = if plane == 0 { 1 } else { 2 };
+            let (components, shift) = if plane == 0 {
+                (1, (0, 0))
+            } else {
+                (2, (format.chroma_shift_x, format.chroma_shift_y))
+            };
             assert_eq!(
                 (expected.width, expected.height),
                 (seen.width, seen.height),
                 "{name} frame {index} plane {plane}"
             );
-            assert!(
-                samples(expected, components, sample) == samples(seen, components, sample),
-                "{name} frame {index} plane {plane}: samples differ"
-            );
+            let [expected, seen] = [expected, seen]
+                .map(|plane| samples(plane, components * sample, cpu.facts.visible_rect, shift));
+            if expected != seen {
+                let off = differing(&expected, &seen);
+                panic!(
+                    "{name} frame {index} plane {plane}: {} bytes differ, by up to {}, from (row, byte) \
+                     {:?} to {:?}",
+                    off.len(),
+                    off.iter().map(|&(_, by)| by).max().unwrap_or(0),
+                    off[0].0,
+                    off[off.len() - 1].0,
+                );
+            }
         }
         index += 1;
     }

@@ -140,6 +140,35 @@ fn a_settled_animation_hits_the_result_cache() {
 }
 
 #[test]
+fn a_settled_text_is_prepared_once() {
+    const FADE: &str = r#"{ "font_size": 0.2, "position": { "x": 0.5, "y": 0.5 },
+        "animators": [ { "selector": { "type": "timing", "state": "upcoming", "ramp": 12000 },
+                         "properties": { "opacity": { "mode": "constant", "value": 0 } } } ] }"#;
+    const RUNS: &str = r#"[ { "text": "one ", "time": { "start": 24000, "end": 48000 } },
+                            { "text": "two", "time": { "start": 48000, "end": 96000 } } ]"#;
+    const WIGGLE: &str = r#"{ "font_size": 0.2, "position": { "x": 0.5, "y": 0.5 },
+        "animators": [ { "selector": { "type": "wiggly" },
+                         "properties": { "opacity": { "mode": "constant", "value": 0 } } } ] }"#;
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(160, 90).expect("size");
+    let prepared = |style: &str, runs: &str, times: &[i64]| {
+        let project = text_project("", "", &caption_track(style, runs));
+        let mut texts = fixture_texts();
+        for time in times {
+            let frame = project.evaluate(MediaTime(*time)).expect("frame");
+            texts.prepare(&renderer, &frame, size).expect("text");
+        }
+        texts.held_texts()
+    };
+    assert_eq!(prepared(RISE, r#""Rise""#, &[130_000, 150_000, 200_000]), 1);
+    assert_eq!(prepared(FADE, RUNS, &[108_000, 150_000, 200_000]), 1);
+    assert_eq!(prepared(FADE, RUNS, &[0, 8_000, 23_999]), 1);
+    assert_eq!(prepared(FADE, RUNS, &[0, 26_000, 30_000, 107_000]), 4);
+    assert_eq!(prepared(WIGGLE, r#""Rise""#, &[130_000, 150_000]), 2);
+}
+
+#[test]
 fn animated_text_draws_the_same_on_the_cpu() {
     let _lock = gpu_test_lock();
     let project = text_project("", "", &caption_track(RISE, r#""Rise""#));

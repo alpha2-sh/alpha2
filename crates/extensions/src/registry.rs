@@ -10,8 +10,56 @@ use alpha2_model::ProviderSource;
 use alpha2_time::MediaTime;
 
 use crate::api::{
-    ExtensionError, ProbeReport, SharedResolver, VisualFrame, VisualProvider, VisualSource,
+    ExtensionError, FrameShape, ProbeReport, SharedResolver, VisualFrame, VisualProvider,
+    VisualSource,
 };
+use crate::budget::FrameShare;
+
+/// What a host opens a project's provider source from.
+pub struct OpenSource<'a> {
+    /// The source as the project names it.
+    pub source: &'a ProviderSource,
+    /// Its own bytes; `None` for an image sequence and for LaTeX.
+    pub bytes: Option<Arc<[u8]>>,
+    /// Supplies what it needs besides them.
+    pub resolver: SharedResolver,
+    /// What it may keep of the frames it decoded.
+    pub share: &'a FrameShare,
+    /// The one size every frame is asked at, when the host knows it: an opener need not keep the
+    /// file of a still picture then.
+    pub fit: Option<(u32, u32)>,
+}
+
+/// Opens provider sources for a host: the [`Registry`] in the calling thread, or a host's own that
+/// opens some of them elsewhere.
+pub trait SourceOpener: Send + Sync {
+    /// As [`Registry::supports`].
+    fn supports(&self, source: &ProviderSource) -> bool;
+
+    /// What `bytes` are, or `None` when nothing reads them.
+    fn probe(&self, bytes: &Arc<[u8]>) -> Option<Result<ProbeReport, ExtensionError>>;
+
+    /// Opens a source.
+    ///
+    /// # Errors
+    /// As [`Registry::open`], and [`ExtensionError::Reader`] from an opener that uses a process.
+    fn open(&self, open: OpenSource<'_>) -> Result<Box<dyn VisualSource>, ExtensionError>;
+}
+
+impl SourceOpener for Registry {
+    fn supports(&self, source: &ProviderSource) -> bool {
+        self.supports(source)
+    }
+
+    fn probe(&self, bytes: &Arc<[u8]>) -> Option<Result<ProbeReport, ExtensionError>> {
+        self.probe(bytes)
+            .map(|found| found.map(|(_, report)| report))
+    }
+
+    fn open(&self, open: OpenSource<'_>) -> Result<Box<dyn VisualSource>, ExtensionError> {
+        self.open_within(open.source, open.bytes, open.resolver, open.share)
+    }
+}
 
 /// The providers a host's build includes, highest priority first.
 #[derive(Default)]
@@ -34,6 +82,19 @@ impl Registry {
         registry.register(Box::new(crate::AnimatedImageProvider));
         #[cfg(feature = "lottie")]
         registry.register(Box::new(crate::LottieProvider));
+        #[cfg(feature = "exr")]
+        registry.register(Box::new(crate::ExrProvider));
+        registry
+    }
+
+    /// Those of [`Self::with_defaults`] that decode pixels and draw nothing: animated images and
+    /// OpenEXR. They know their files by a signature that no SVG, PDF or Lottie file starts with.
+    #[must_use]
+    pub fn rasters() -> Self {
+        #[allow(unused_mut)]
+        let mut registry = Self::default();
+        #[cfg(feature = "animated-image")]
+        registry.register(Box::new(crate::AnimatedImageProvider));
         #[cfg(feature = "exr")]
         registry.register(Box::new(crate::ExrProvider));
         registry
@@ -116,11 +177,12 @@ impl Registry {
         bytes: Option<Arc<[u8]>>,
         resolver: SharedResolver,
     ) -> Result<Box<dyn VisualSource>, ExtensionError> {
-        self.open_within(source, bytes, resolver, crate::DEFAULT_FRAME_BUDGET)
+        self.open_within(source, bytes, resolver, &FrameShare::default())
     }
 
-    /// [`Self::open`], with an image sequence keeping at most `sequence_frames` decoded bytes, or
-    /// the frame it last showed alone when that is larger.
+    /// [`Self::open`], with an image sequence or animated image holding at most `share` bytes of
+    /// decoded frames, or the frame it last showed alone when that is larger. The file an animated
+    /// image keeps counts too.
     ///
     /// # Errors
     /// As [`Self::open`].
@@ -133,7 +195,7 @@ impl Registry {
         source: &ProviderSource,
         bytes: Option<Arc<[u8]>>,
         resolver: SharedResolver,
-        sequence_frames: usize,
+        share: &FrameShare,
     ) -> Result<Box<dyn VisualSource>, ExtensionError> {
         let name = provider_name(source);
         let opened = match source {
@@ -151,7 +213,7 @@ impl Registry {
                     *missing,
                     *primaries,
                     resolver,
-                    sequence_frames,
+                    share.clone(),
                 )
             })?,
             #[cfg(feature = "latex")]
@@ -171,7 +233,9 @@ impl Registry {
                     ExtensionError::MissingResource("the source's own bytes".into())
                 })?;
                 // Open detects a format mismatch itself, so no extra probe pass is needed.
-                contained(name, || provider.open(bytes, other, &*resolver))?
+                contained(name, || {
+                    provider.open_within(bytes, other, &*resolver, share)
+                })?
             }
         };
         Ok(Box::new(Contained {
@@ -197,21 +261,46 @@ struct Contained {
     failed: Option<ExtensionError>,
 }
 
+impl Contained {
+    fn call<T>(
+        &mut self,
+        call: impl FnOnce(&mut dyn VisualSource) -> Result<T, ExtensionError>,
+    ) -> Result<T, ExtensionError> {
+        if let Some(error) = &self.failed {
+            return Err(error.clone());
+        }
+        let source = &mut *self.source;
+        catch_unwind(AssertUnwindSafe(|| call(source))).unwrap_or_else(|payload| {
+            let error = panicked(self.name, payload.as_ref());
+            self.failed = Some(error.clone());
+            Err(error)
+        })
+    }
+}
+
 impl VisualSource for Contained {
     fn report(&self) -> &ProbeReport {
         self.source.report()
     }
 
     fn render(&mut self, time: MediaTime, fit: (u32, u32)) -> Result<VisualFrame, ExtensionError> {
+        self.call(|source| source.render(time, fit))
+    }
+
+    fn shape(
+        &self,
+        time: MediaTime,
+        fit: (u32, u32),
+    ) -> Option<Result<FrameShape, ExtensionError>> {
         if let Some(error) = &self.failed {
-            return Err(error.clone());
+            return Some(Err(error.clone()));
         }
-        let source = &mut self.source;
-        catch_unwind(AssertUnwindSafe(|| source.render(time, fit))).unwrap_or_else(|payload| {
-            let error = panicked(self.name, payload.as_ref());
-            self.failed = Some(error.clone());
-            Err(error)
-        })
+        catch_unwind(AssertUnwindSafe(|| self.source.shape(time, fit)))
+            .unwrap_or_else(|payload| Some(Err(panicked(self.name, payload.as_ref()))))
+    }
+
+    fn draw(&mut self, shape: &FrameShape, memory: &mut [u8]) -> Result<(), ExtensionError> {
+        self.call(|source| source.draw(shape, memory))
     }
 
     fn needs(&self, time: MediaTime) -> Vec<String> {

@@ -431,6 +431,9 @@ pub(super) fn open(
             stages: EncodeStageTimings::default(),
             selection,
             generation,
+            shared: shared.clone(),
+            size: (width, height),
+            sent: 0,
         },
         input,
     ))
@@ -563,6 +566,7 @@ fn open_encoder(
         rejected: Vec::new(),
         rate_control: applied,
         quantizer_refused,
+        mode_refused: None,
         software_threads: None,
         pixels: alpha2_media::PixelLayout::YUV420P,
     };
@@ -579,6 +583,9 @@ pub(super) struct VulkanEncodeSession {
     stages: EncodeStageTimings,
     selection: crate::NativeVideoEncoderSelection,
     generation: u64,
+    shared: alpha2_native_gpu::SharedVulkanContext,
+    size: (u32, u32),
+    sent: u64,
 }
 
 /// The coordinator's half of a Vulkan session.
@@ -723,11 +730,38 @@ impl VulkanEncodeSession {
                 self.generation
             )));
         }
+        let mark = alpha2_ffmpeg_bridge::log_mark();
+        let index = self.sent;
+        self.sent += 1;
         timed(&mut self.stages.video_send_frame, || {
-            self.context.send_frame(Some(&frame.0))
+            super::send_frame(&mut self.context, Some((index, &frame.0)))
         })
-        .map_err(encode_adapter_error)?;
-        self.drain()
+        .map_err(|error| self.call_failed("send_frame", &error, mark))?;
+        self.drain(None)
+    }
+
+    fn call_failed(
+        &self,
+        call: &'static str,
+        error: &RsmpegError,
+        mark: alpha2_ffmpeg_bridge::LogMark,
+    ) -> EncodeError {
+        let encoder = self.selection.encoder_name.as_str();
+        let lines = alpha2_ffmpeg_bridge::log_since(mark, &[encoder, "vulkan"]);
+        super::RefusedCall {
+            encoder,
+            call,
+            last_sent: self.sent.saturating_sub(1),
+            size: self.size,
+            adapter: &self.shared.gpu().capabilities().adapter_name,
+            error,
+        }
+        .into_error(
+            self.shared
+                .device_lost()
+                .then_some("the GPU device is lost"),
+            &alpha2_ffmpeg_bridge::log_detail(&lines),
+        )
     }
 
     pub(super) fn write_audio(
@@ -743,13 +777,14 @@ impl VulkanEncodeSession {
         // Every audio packet must exist before the muxer decides the final interleave.
         self.muxer.finish_audio()?;
         crate::encode::beat_encode_call();
-        self.context
-            .send_frame(None)
-            .map_err(encode_adapter_error)?;
-        self.drain()?;
+        let mark = alpha2_ffmpeg_bridge::log_mark();
+        super::send_frame(&mut self.context, None)
+            .map_err(|error| self.call_failed("the flush", &error, mark))?;
+        self.drain(Some(cancel))?;
         if let Some(bitstream) = &mut self.bitstream {
             for mut packet in bitstream.flush()? {
-                self.muxer.write_video(&mut packet, self.time_base)?;
+                self.muxer
+                    .write_video(&mut packet, self.time_base, &mut self.stages)?;
             }
         }
         self.muxer.write_ready_audio(true, &mut self.stages)?;
@@ -764,8 +799,10 @@ impl VulkanEncodeSession {
         self.muxer.abort();
     }
 
-    fn drain(&mut self) -> Result<(), EncodeError> {
+    fn drain(&mut self, flush: Option<&alpha2_media::CancelToken>) -> Result<(), EncodeError> {
         loop {
+            crate::encode::refuse_cancelled(flush)?;
+            let mark = alpha2_ffmpeg_bridge::log_mark();
             let received = timed(&mut self.stages.video_receive_packet, || {
                 self.context.receive_packet()
             });
@@ -773,15 +810,22 @@ impl VulkanEncodeSession {
                 Ok(mut packet) => match &mut self.bitstream {
                     Some(bitstream) => {
                         for mut packet in bitstream.filter(packet)? {
-                            self.muxer.write_video(&mut packet, self.time_base)?;
+                            self.muxer.write_video(
+                                &mut packet,
+                                self.time_base,
+                                &mut self.stages,
+                            )?;
                         }
                     }
-                    None => self.muxer.write_video(&mut packet, self.time_base)?,
+                    None => {
+                        self.muxer
+                            .write_video(&mut packet, self.time_base, &mut self.stages)?;
+                    }
                 },
                 Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => {
                     return self.muxer.write_ready_audio(false, &mut self.stages);
                 }
-                Err(error) => return Err(encode_adapter_error(error)),
+                Err(error) => return Err(self.call_failed("receive_packet", &error, mark)),
             }
         }
     }
@@ -791,7 +835,7 @@ impl VulkanEncodeSession {
 ///
 /// `avcodec_get_hw_frames_parameters` answers `ENOENT` for encoders, so the pool is described here.
 /// The Vulkan encoder requests no image usage, so the pool gets the export's
-/// (`vulkan_frames_add_usage`) before init.
+/// (`vulkan_frames_configure`) before init.
 fn vulkan_encode_frames(
     device: &AVHWDeviceContext,
     width: i32,
@@ -806,7 +850,7 @@ fn vulkan_encode_frames(
         data.height = height;
         data.initial_pool_size = 0;
     }
-    alpha2_ffmpeg_bridge::vulkan_frames_add_usage(
+    alpha2_ffmpeg_bridge::vulkan_frames_configure(
         &mut frames,
         alpha2_ffmpeg_bridge::VULKAN_ENCODE_INPUT_USAGE,
     )
@@ -818,3 +862,7 @@ fn vulkan_encode_frames(
 fn encode_adapter_error_at_open(encoder: &str, error: &RsmpegError) -> EncodeError {
     EncodeError::Adapter(format!("{encoder} session could not open: {error}"))
 }
+
+#[cfg(test)]
+#[path = "vulkan_tests.rs"]
+mod tests;

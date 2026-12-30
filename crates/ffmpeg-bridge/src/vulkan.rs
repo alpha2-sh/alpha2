@@ -4,7 +4,7 @@ use std::ptr;
 use std::sync::{Mutex, MutexGuard};
 
 use rsmpeg::{
-    avutil::{AVFrame, AVHWDeviceContext},
+    avutil::{AVBufferRef, AVFrame, AVHWDeviceContext},
     ffi,
 };
 
@@ -178,8 +178,86 @@ impl Drop for VulkanQueueGuard<'_> {
     }
 }
 
+/// Keeps every `FFmpeg` submission that uses frames of one shared device out while it is held.
+///
+/// Only contexts made by [`create_vulkan_device_context`] have it. It is recursive, and it is taken
+/// before any frame or queue lock.
+#[cfg(all(target_os = "linux", feature = "hwdevice"))]
+#[derive(Clone)]
+struct VulkanFrameGate(AVBufferRef);
+
+// SAFETY: the context is only read to pass its pointer to the shim, which locks its own mutex.
+#[cfg(all(target_os = "linux", feature = "hwdevice"))]
+unsafe impl Sync for VulkanFrameGate {}
+
+#[cfg(all(target_os = "linux", feature = "hwdevice"))]
+impl VulkanFrameGate {
+    /// The gate of the device `frame` belongs to, or `None` for a device without one.
+    #[allow(clippy::cast_ptr_alignment)]
+    fn of(frame: &AVFrame) -> Option<Self> {
+        if frame.hw_frames_ctx.is_null() {
+            return None;
+        }
+        // SAFETY: the frame keeps its frames context live, which owns a reference to its device.
+        let device = unsafe {
+            let frames = (*frame.hw_frames_ctx).data.cast::<ffi::AVHWFramesContext>();
+            ffi::av_buffer_ref((*frames).device_ref)
+        };
+        // SAFETY: the new reference is owned by this value alone.
+        let device = unsafe { AVBufferRef::from_raw(ptr::NonNull::new(device)?) };
+        // SAFETY: `device` keeps the context live; the shim reads only its type and free callback.
+        let gated = unsafe {
+            alpha2_vulkan_has_frame_gate(device.data.cast::<ffi::AVHWDeviceContext>().cast_const())
+        };
+        (gated != 0).then_some(Self(device))
+    }
+
+    #[allow(clippy::cast_ptr_alignment)]
+    fn lock(&self) -> VulkanFrameGateGuard {
+        // SAFETY: the retained context is live; the guard releases this hold once, on this thread.
+        unsafe { alpha2_vulkan_frame_gate_lock(self.0.data.cast::<ffi::AVHWDeviceContext>()) };
+        VulkanFrameGateGuard {
+            gate: self.clone(),
+            _owning_thread: std::marker::PhantomData,
+        }
+    }
+}
+
+/// One hold of a device's frame gate, released on drop on the thread that took it.
+///
+/// Waiting for the GPU under it can stop every decoder of the device.
+#[cfg(all(target_os = "linux", feature = "hwdevice"))]
+#[must_use]
+pub struct VulkanFrameGateGuard {
+    gate: VulkanFrameGate,
+    _owning_thread: std::marker::PhantomData<*const ()>,
+}
+
+#[cfg(all(target_os = "linux", feature = "hwdevice"))]
+impl fmt::Debug for VulkanFrameGateGuard {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("VulkanFrameGateGuard")
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "hwdevice"))]
+impl Drop for VulkanFrameGateGuard {
+    #[allow(clippy::cast_ptr_alignment)]
+    fn drop(&mut self) {
+        // SAFETY: `lock` took this hold on this thread, and the gate keeps the context live.
+        unsafe {
+            alpha2_vulkan_frame_gate_unlock(self.gate.0.data.cast::<ffi::AVHWDeviceContext>());
+        }
+    }
+}
+
 #[cfg(all(target_os = "linux", feature = "hwdevice"))]
 unsafe extern "C" {
+    fn alpha2_vulkan_has_frame_gate(context: *const ffi::AVHWDeviceContext) -> i32;
+    fn alpha2_vulkan_frame_gate_lock(context: *mut ffi::AVHWDeviceContext);
+    fn alpha2_vulkan_frame_gate_unlock(context: *mut ffi::AVHWDeviceContext);
     fn alpha2_vulkan_queue_lockable(
         context: *const ffi::AVHWDeviceContext,
         queue_family: u32,
@@ -189,14 +267,26 @@ unsafe extern "C" {
     pub(crate) fn alpha2_vulkan_device_init(
         context: *mut ffi::AVHWDeviceContext,
         info: *const VulkanDeviceDescriptor,
+        owner: *mut std::ffi::c_void,
+        release_owner: unsafe extern "C" fn(*mut std::ffi::c_void),
     ) -> i32;
+}
+
+#[cfg(all(target_os = "linux", feature = "hwdevice"))]
+unsafe extern "C" fn release_vulkan_owner(owner: *mut std::ffi::c_void) {
+    // SAFETY: `create_vulkan_device_context` leaked this box, and it is released once.
+    drop(unsafe { Box::from_raw(owner.cast::<Box<dyn std::any::Any + Send + Sync>>()) });
 }
 
 /// Initializes an `FFmpeg` Vulkan device context over an application-owned device.
 ///
+/// The context keeps `owner` until its last reference is gone, whether that is a decoder, an
+/// encoder or a decoded picture, and drops it after its last use of the device. An `owner` that
+/// holds a reference to the context itself is never dropped.
+///
 /// # Safety
 /// The handles in `info` must be live, belong together, have been created with the queues,
-/// features and extensions `info` names, and outlive the returned context.
+/// features and extensions `info` names, and stay valid until `owner` drops.
 ///
 /// # Errors
 /// Returns an input error for invalid extension names or an `FFmpeg` error when the context cannot
@@ -205,6 +295,7 @@ unsafe extern "C" {
 #[allow(clippy::cast_ptr_alignment)]
 pub unsafe fn create_vulkan_device_context(
     info: &VulkanDeviceInfo,
+    owner: Box<dyn std::any::Any + Send + Sync>,
 ) -> Result<AVHWDeviceContext, BridgeError> {
     let instance = info
         .instance_extensions
@@ -250,10 +341,15 @@ pub unsafe fn create_vulkan_device_context(
     };
     let mut context = alloc_hwdevice(ffi::AV_HWDEVICE_TYPE_VULKAN, "Vulkan")?;
     let device_context = context.data.cast::<ffi::AVHWDeviceContext>();
+    let owner = Box::into_raw(Box::new(owner)).cast::<std::ffi::c_void>();
     // SAFETY: the context is freshly allocated and writable, the shim copies the extension names,
-    // and the caller guarantees the handles.
-    let result = unsafe { alpha2_vulkan_device_init(device_context, &raw const raw) };
+    // the caller guarantees the handles, and `owner` is what `release_vulkan_owner` takes.
+    let result = unsafe {
+        alpha2_vulkan_device_init(device_context, &raw const raw, owner, release_vulkan_owner)
+    };
     if result < 0 {
+        // SAFETY: a failed initialization does not take the owner.
+        unsafe { release_vulkan_owner(owner) };
         return Err(BridgeError::FfmpegCode(result));
     }
     context.init().map_err(BridgeError::Ffmpeg)?;
@@ -359,7 +455,7 @@ unsafe extern "C" {
         frame: *const ffi::AVFrame,
         output: *mut VulkanFrameDescriptor,
     ) -> i32;
-    fn alpha2_vulkan_frames_add_usage(frames: *mut ffi::AVBufferRef, usage: u32) -> i32;
+    fn alpha2_vulkan_frames_configure(frames: *mut ffi::AVBufferRef, usage: u32) -> i32;
     fn alpha2_vulkan_frames_usage(frames: *const ffi::AVBufferRef) -> u32;
     fn alpha2_vulkan_frame_access_begin(
         frame: *mut ffi::AVFrame,
@@ -388,6 +484,8 @@ const fn vulkan_frame_refusal(status: i32) -> BridgeError {
 #[cfg(all(target_os = "linux", feature = "hwdevice"))]
 pub struct VulkanFrameLease {
     pub(crate) frame: Mutex<AVFrame>,
+    gate: Option<VulkanFrameGate>,
+    download: Mutex<()>,
 }
 
 #[cfg(all(target_os = "linux", feature = "hwdevice"))]
@@ -405,8 +503,22 @@ impl VulkanFrameLease {
     #[must_use]
     pub fn new(frame: AVFrame) -> Self {
         Self {
+            gate: VulkanFrameGate::of(&frame),
             frame: Mutex::new(frame),
+            download: Mutex::new(()),
         }
+    }
+
+    /// Keeps every `FFmpeg` submission on this frame's device out until the guard drops, so that a
+    /// submission of several frames is made as one. `None` on a device the bridge did not set up.
+    pub fn lock_gate(&self) -> Option<VulkanFrameGateGuard> {
+        self.gate.as_ref().map(VulkanFrameGate::lock)
+    }
+
+    fn lock_frame(&self) -> MutexGuard<'_, AVFrame> {
+        self.frame
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Copies this frame's pixels to the CPU. Row padding is zeroed, so the planes can be shared.
@@ -414,10 +526,11 @@ impl VulkanFrameLease {
     /// # Errors
     /// Returns [`BridgeError`] when `FFmpeg` cannot transfer the frame.
     pub fn download(&self) -> Result<DecodedFrame, BridgeError> {
-        let frame = self
-            .frame
+        let _one_at_a_time = self
+            .download
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let frame = self.lock_frame().clone();
         download_hardware_frame(&frame).map(|frame| DecodedFrame {
             frame,
             written: true,
@@ -429,11 +542,8 @@ impl VulkanFrameLease {
     /// # Errors
     /// Returns [`BridgeError`] when the frame or its hardware context is invalid.
     pub fn info(&self) -> Result<VulkanFrameInfo, BridgeError> {
-        let frame = self
-            .frame
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        vulkan_frame_info(&frame)
+        let _gate = self.lock_gate();
+        vulkan_frame_info(&self.lock_frame())
     }
 
     /// Locks the `FFmpeg` frame and queue for one native GPU handoff.
@@ -441,10 +551,8 @@ impl VulkanFrameLease {
     /// # Errors
     /// Returns [`BridgeError`] if the frame has no usable sampled images or queue.
     pub fn lock_access(&self) -> Result<VulkanFrameAccessGuard<'_>, BridgeError> {
-        let mut frame = self
-            .frame
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let gate = self.lock_gate();
+        let mut frame = self.lock_frame();
         let mut access = VulkanFrameAccess::default();
         // SAFETY: the mutex guard borrows the frame exclusively until the end call in Drop.
         let result =
@@ -454,6 +562,7 @@ impl VulkanFrameLease {
         }
         Ok(VulkanFrameAccessGuard {
             _frame: frame,
+            _gate: gate,
             begun: access.0,
             access,
             committed: false,
@@ -476,6 +585,7 @@ impl VulkanFrameLease {
 #[cfg(all(target_os = "linux", feature = "hwdevice"))]
 pub struct VulkanFrameAccessGuard<'a> {
     _frame: MutexGuard<'a, AVFrame>,
+    _gate: Option<VulkanFrameGateGuard>,
     // What `begin` locked, which the end call releases and checks the write-back against.
     begun: interop::Alpha2VulkanFrameAccess,
     access: VulkanFrameAccess,
@@ -659,7 +769,8 @@ pub fn vulkan_frame_info(frame: &AVFrame) -> Result<VulkanFrameInfo, BridgeError
 #[cfg(all(target_os = "linux", feature = "hwdevice"))]
 pub const VULKAN_ENCODE_INPUT_USAGE: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004 | 0x0000_4000;
 
-/// Adds `usage` to a Vulkan frames context before it allocates its pool.
+/// Adds `usage` to a Vulkan frames context before it allocates its pool, and locks its frames by
+/// the device's frame gate, as the bridge's decoder pools are.
 ///
 /// Left at zero, `hwcontext_vulkan` picks a default that requires `STORAGE` support. A nonzero
 /// usage is used exactly as given, so every flag must be supported by the format; encoder-input
@@ -669,12 +780,12 @@ pub const VULKAN_ENCODE_INPUT_USAGE: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_00
 /// # Errors
 /// Returns an error when the context is not a Vulkan one.
 #[cfg(all(target_os = "linux", feature = "hwdevice"))]
-pub fn vulkan_frames_add_usage(
+pub fn vulkan_frames_configure(
     frames: &mut rsmpeg::avutil::AVHWFramesContext,
     usage: u32,
 ) -> Result<(), BridgeError> {
-    // SAFETY: `frames` is live; the shim checks the device type and only ORs into `usage`.
-    let status = unsafe { alpha2_vulkan_frames_add_usage(frames.as_mut_ptr(), usage) };
+    // SAFETY: `frames` is live; the shim checks the device type before it writes.
+    let status = unsafe { alpha2_vulkan_frames_configure(frames.as_mut_ptr(), usage) };
     if status < 0 {
         return Err(BridgeError::FfmpegCode(status));
     }

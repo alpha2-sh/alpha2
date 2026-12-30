@@ -472,6 +472,62 @@ fn documents_from_another_schema_version_are_rejected() {
 }
 
 #[test]
+fn a_document_that_does_not_parse_reports_its_version_before_its_shape() {
+    let current = serde_json::to_string(&project()).expect("serialize project");
+    let version = format!("\"schema_version\":{}", crate::CURRENT_SCHEMA_VERSION);
+    assert!(current.contains(&version));
+    let refusal = |document: &str| {
+        Project::from_json(document)
+            .expect_err("refused")
+            .to_string()
+    };
+
+    let misshapen = current.replacen("\"settings\"", "\"setting\"", 1);
+    assert!(refusal(&misshapen).contains("unknown field `setting`"));
+    let later = misshapen.replacen(&version, "\"schema_version\":7", 1);
+    assert!(matches!(
+        Project::from_json(&later),
+        Err(crate::ProjectLoadError::InvalidProject(
+            crate::ModelError::UnsupportedSchemaVersion { found: 7 }
+        ))
+    ));
+
+    let twice = current.replacen(&version, &format!("{version},\"schema_version\":7"), 1);
+    assert!(refusal(&twice).contains("duplicate field `schema_version`"));
+    let cut_off = "{\n\"schema_version\": 7,\n\"id\": ".to_owned();
+    assert!(refusal(&cut_off).contains("line 3"));
+}
+
+#[test]
+fn a_document_is_validated_once_when_it_loads() {
+    let json = serde_json::to_string(&project()).expect("serialize project");
+    let counted = |load: &dyn Fn()| {
+        let before = super::VALIDATIONS.get();
+        load();
+        super::VALIDATIONS.get() - before
+    };
+    assert_eq!(
+        counted(&|| drop(crate::ValidProject::from_json(&json).expect("valid"))),
+        1
+    );
+    assert_eq!(
+        counted(&|| drop(Project::from_json(&json).expect("valid"))),
+        1
+    );
+}
+
+#[test]
+fn a_changed_project_has_to_prove_again_that_it_is_valid() {
+    let json = serde_json::to_string(&project()).expect("serialize project");
+    let valid = crate::ValidProject::from_json(&json).expect("valid");
+    let mut changed = valid.clone().into_project();
+    changed.settings.width = 0;
+    assert_eq!(valid.settings.width, project().settings.width);
+    let refused = changed.validate().expect_err("no width");
+    assert_eq!(crate::ValidProject::try_from(changed), Err(refused));
+}
+
+#[test]
 fn current_documents_round_trip_through_json() {
     let original = project();
     let json = serde_json::to_string(&original).expect("serialize project");

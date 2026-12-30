@@ -16,6 +16,7 @@ import {
   text,
   validCurve,
   validRange,
+  sourceKind,
 } from "./primitives.js";
 import { captionsProblem } from "./text.js";
 import { audioProblems, validTrackAudio } from "./audio.js";
@@ -39,8 +40,8 @@ export interface Catalog {
 
 /**
  * Problems of one track that depend on the rest of the project only through `catalog`. Adds the
- * track's clip ids to `clipIds`. With `reuse`, clips that passed before with the same kind and
- * catalog are skipped.
+ * track's clip ids to `clipIds`. With `reuse`, clips that passed before are skipped while what their
+ * check read of `catalog` is the same.
  */
 export function trackProblems(
   track: Record<string, unknown>,
@@ -77,15 +78,14 @@ export function trackProblems(
       const known = checkedClips.get(clip);
       if (
         known !== undefined &&
-        known.kind === trackKind &&
-        known.catalog === catalog
+        readsStillHold(known, clip, trackKind, catalog)
       )
         continue;
     }
     const found = clipProblems(clip, trackKind, catalog);
     for (const problem of found) problems.push(problem);
     if (reuse && found.length === 0 && immutable.has(clip))
-      checkedClips.set(clip, { kind: trackKind, catalog });
+      checkedClips.set(clip, clipReads(clip, trackKind, catalog));
   }
   if (!validTrackAudio(track.audio)) {
     problems.push(`track ${trackId} has invalid audio bus settings`);
@@ -245,7 +245,43 @@ function adjustmentTransitionProblems(
   return problems;
 }
 
-const checkedClips = new WeakMap<object, { kind: unknown; catalog: Catalog }>();
+interface ClipReads {
+  readonly trackKind: unknown;
+  readonly source: string | undefined;
+  readonly composed: boolean;
+  readonly shifted: boolean;
+}
+
+const checkedClips = new WeakMap<object, ClipReads>();
+
+function clipReads(
+  clip: Clip & Record<string, unknown>,
+  trackKind: unknown,
+  { sources, compositions, shiftedClipReads }: Catalog,
+): ClipReads {
+  const id = isRecord(clip.composition) ? text(clip.composition.id) : undefined;
+  return {
+    trackKind,
+    source: sourceKind(sources, text(clip.source_id)),
+    composed: id !== undefined && compositions.has(id),
+    shifted: id !== undefined && shiftedClipReads.has(id),
+  };
+}
+
+function readsStillHold(
+  known: ClipReads,
+  clip: Clip & Record<string, unknown>,
+  trackKind: unknown,
+  catalog: Catalog,
+): boolean {
+  const now = clipReads(clip, trackKind, catalog);
+  return (
+    known.trackKind === now.trackKind &&
+    known.source === now.source &&
+    known.composed === now.composed &&
+    known.shifted === now.shifted
+  );
+}
 
 // The first video overlap no transition covers, as the engine reports it. Audio tracks may
 // overlap freely because the mixer sums them.

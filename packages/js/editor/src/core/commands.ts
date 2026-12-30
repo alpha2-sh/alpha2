@@ -1,8 +1,3 @@
-import {
-  addTransition,
-  resizeTransition,
-  removeTransition,
-} from "./transitions.js";
 import { splitCue, trimCue } from "alpha2/captions";
 import * as edit from "alpha2/edit";
 import {
@@ -16,6 +11,7 @@ import {
   acceptsInput,
   correspondingCompositions,
   ownComposition,
+  ownCompositions,
   detachComposition,
   withEffectStack,
   withoutUndrawn,
@@ -29,6 +25,7 @@ import type {
   Clip,
   Track,
   ClipEffect,
+  ClipTransition,
   CaptionCue,
   Composition,
   CompositionNode,
@@ -37,15 +34,15 @@ import type {
   DataSet,
   DataReference,
 } from "alpha2/project";
-import { dataReferences, shareUnchangedParts } from "alpha2/project";
-import type { AppliedEdit, EditRequest } from "alpha2/apply-edit";
 import {
-  assertClipsUnread,
-  assertDataUnread,
-  assertSourceUnanchored,
-  changedDataSets,
-} from "./data.js";
-import { rememberValid, withValidated } from "./validated.js";
+  dataReferences,
+  frozenCopy,
+  parseFrozenJson,
+  shareUnchangedParts,
+} from "alpha2/project";
+import type { AppliedEdit, EditRequest } from "alpha2/apply-edit";
+import { assertRemovedUnread, changedDataSets } from "./data.js";
+import { carryIndex, withCarriedIndex } from "./document-index.js";
 import {
   EditorError,
   freeze,
@@ -74,6 +71,19 @@ import type {
 type DraftDocument = Omit<EditorDocument, "project"> & {
   readonly project: Project;
 };
+/** A clip `clips.insert` adds to a track. */
+export interface ClipToInsert {
+  readonly trackId: string;
+  readonly clip: Clip;
+  readonly name?: string;
+  /** Those the clip drew when it was copied, as in `clip.insert`. */
+  readonly compositions?: readonly Composition[];
+}
+/** A transition `clips.insert` adds to a track. */
+export interface TransitionToInsert {
+  readonly trackId: string;
+  readonly transition: ClipTransition;
+}
 /**
  * An edit of an {@link EditorDocument}, run by {@link executeCommand} or
  * `EditorSession.dispatch`. Times are timeline ticks unless a variant says otherwise. Ids that
@@ -81,8 +91,9 @@ type DraftDocument = Omit<EditorDocument, "project"> & {
  */
 export type Command =
   /**
-   * Adds a transition of `duration` ticks between two clips of a track; the incoming clip and
-   * those chained after it move earlier to overlap the outgoing one.
+   * Adds a transition over the last `duration` ticks of clip `fromId` into the clip that starts
+   * where it ends. The incoming clip shows its trimmed head earlier by as much and nothing else
+   * moves; one with less head than that is refused (`outside_source`).
    */
   | {
       readonly type: "transition.add";
@@ -92,14 +103,17 @@ export type Command =
       readonly duration: number;
       readonly effect: ClipEffect;
     }
-  /** Gives a transition, by instance id, a new duration; the incoming clips move to match. */
+  /**
+   * Gives a transition, by instance id, a new duration. Its end stays; the incoming clip's start
+   * moves with its start, as for `transition.add`.
+   */
   | {
       readonly type: "transition.resize";
       readonly trackId: string;
       readonly instanceId: string;
       readonly duration: number;
     }
-  /** Removes a transition; the incoming clip and its chain move to the outgoing clip's end. */
+  /** Removes a transition and trims the incoming clip's head to the outgoing clip's end. */
   | {
       readonly type: "transition.remove";
       readonly trackId: string;
@@ -143,12 +157,20 @@ export type Command =
    * `compositions` are those the clip drew when copied; it shows copies of them even if the
    * document no longer has them.
    */
+  | ({ readonly type: "clip.insert" } & ClipToInsert)
+  /**
+   * Adds clips, each as `clip.insert` does, and the transitions between them, all at their final
+   * times, on any tracks. `graphs` gives the node positions and names of the compositions in
+   * `compositions`, by their ids there, when the document may no longer hold them.
+   */
   | {
-      readonly type: "clip.insert";
-      readonly trackId: string;
-      readonly clip: Clip;
-      readonly name?: string;
-      readonly compositions?: readonly Composition[];
+      readonly type: "clips.insert";
+      readonly clips: readonly ClipToInsert[];
+      readonly transitions?: readonly TransitionToInsert[];
+      readonly graphs?: {
+        readonly layout: GraphLayout;
+        readonly names: Readonly<Record<string, string>>;
+      };
     }
   /**
    * Puts a clip down at `at`: `insert` makes room by moving later content (on sync-locked tracks
@@ -239,6 +261,16 @@ export type Command =
   | {
       readonly type: "clip.delete";
       readonly id: string;
+      readonly ripple?: boolean;
+    }
+  /**
+   * Removes clips and their transitions, on any tracks. With `ripple` each of their tracks closes
+   * the time they leave, and sync-locked tracks close the time of all, so linked picture and sound
+   * go together. An empty list changes nothing.
+   */
+  | {
+      readonly type: "clips.delete";
+      readonly ids: readonly string[];
       readonly ripple?: boolean;
     }
   /**
@@ -614,14 +646,17 @@ function nodeIn(composition: Composition, id: string): CompositionNode {
   if (!node) fail("Unknown node", id);
   return node;
 }
+function syncLockedIds(document: DraftDocument): string[] {
+  return document.project.timeline.tracks
+    .filter((t) => document.metadata.tracks[t.id]?.syncLock)
+    .map((t) => t.id);
+}
 /**
  * The other sync-locked tracks a ripple edit on `trackId` also moves. A locked one among them still
  * refuses the edit.
  */
 function syncTrackIds(document: DraftDocument, trackId: string): string[] {
-  return document.project.timeline.tracks
-    .filter((t) => t.id !== trackId && document.metadata.tracks[t.id]?.syncLock)
-    .map((t) => t.id);
+  return syncLockedIds(document).filter((id) => id !== trackId);
 }
 /** `marker` with `patch` applied; a field patched to `undefined` is removed. */
 function patchedMarker(
@@ -633,41 +668,43 @@ function patchedMarker(
     if (value === undefined) delete next[key];
   return next as unknown as Marker;
 }
-/**
- * `document` with every timeline marker (and range marker end) at or after `pivot` moved by
- * `delta`. A negative `delta` closes `[pivot + delta, pivot)`, and a marker in that span refuses
- * the edit (`sync_conflict`) as sync-locked content there does.
- */
 function shiftMarkers(
   document: DraftDocument,
-  pivot: number,
-  delta: number,
+  { removed = [], opened }: Omit<edit.TimelineChange, "everyTrack">,
 ): DraftDocument {
-  if (!delta) return document;
-  if (delta < 0) {
-    const closed = { start: pivot + delta, end: pivot };
-    const inside = document.metadata.markers.find((m) =>
+  const { markers } = document.metadata;
+  if (!markers.length || (!removed.length && !opened?.length)) return document;
+  const inside = markers.find((m) =>
+    removed.some(({ start, end }) =>
       m.end === undefined
-        ? m.time >= closed.start && m.time < closed.end
-        : m.time < closed.end && m.end > closed.start,
+        ? m.time >= start && m.time < end
+        : m.time < end && m.end > start,
+    ),
+  );
+  if (inside)
+    throw new EditorError(
+      "sync_conflict",
+      `Marker ${inside.name || inside.id} is in the time the edit closes`,
+      "dispatch",
+      inside.id,
     );
-    if (inside)
-      throw new EditorError(
-        "sync_conflict",
-        `Marker ${inside.name || inside.id} is in the time the edit closes`,
-        "dispatch",
-        inside.id,
-      );
-  }
-  const markers = document.metadata.markers.map((m) => {
-    const time = m.time >= pivot ? m.time + delta : m.time;
+  const moved = (tick: number, follows: boolean) =>
+    removed.reduce(
+      (at, { start, end }) => (tick >= end ? at - (end - start) : at),
+      opened && follows ? tick + opened.length : tick,
+    );
+  const shifted = markers.map((m) => {
+    const time = moved(m.time, m.time >= (opened?.at ?? 0));
     if (m.end === undefined) return time === m.time ? m : { ...m, time };
-    const end = m.end >= pivot ? m.end + delta : m.end;
+    const end = moved(m.end, m.end > (opened?.at ?? 0));
     return time === m.time && end === m.end ? m : { ...m, time, end };
   });
-  if (markers.some((m) => m.time < 0))
+  if (shifted.some((m) => m.time < 0))
     fail("The edit would move a marker before the timeline start");
-  return { ...document, metadata: { ...document.metadata, markers } };
+  return {
+    ...document,
+    metadata: { ...document.metadata, markers: shifted },
+  };
 }
 /**
  * `document` with its markers moved as `result`'s ripple moved time. Like timeline-anchored data,
@@ -678,24 +715,22 @@ function followTimeline(
   result: edit.EditResult,
 ): DraftDocument {
   const change = result.ok ? result.timeline : undefined;
-  if (!change?.everyTrack) return document;
-  if (change.removed)
-    return shiftMarkers(
-      document,
-      change.removed.end,
-      change.removed.start - change.removed.end,
-    );
-  return change.opened
-    ? shiftMarkers(document, change.opened.at, change.opened.length)
-    : document;
+  return change?.everyTrack ? shiftMarkers(document, change) : document;
 }
-/** The metadata right part `newId` of split clip `leftId` inherits. */
+const clipsOn =
+  ({ project }: DraftDocument, trackId: string) =>
+  (id: string): Clip | undefined =>
+    project.timeline.tracks
+      .find((t) => t.id === trackId)
+      ?.clips?.find((c) => c.id === id);
 function afterSplit(
   document: DraftDocument,
+  clipOf: (id: string) => Clip | undefined,
   newId: string,
   leftId: string,
 ): DraftDocument {
-  if (!indexDocument(document).clips.has(newId)) return document;
+  const part = clipOf(newId);
+  if (!part) return document;
   let next: DraftDocument = {
     ...document,
     metadata: {
@@ -713,9 +748,8 @@ function afterSplit(
       (_, i) => `${newId}/masks/${i}`,
     ),
   );
-  const index = indexDocument(next);
-  const left = index.clips.get(leftId)?.clip.composition?.id;
-  const right = index.clips.get(newId)?.clip.composition?.id;
+  const left = clipOf(leftId)?.composition?.id;
+  const right = part.composition?.id;
   return left && right && left !== right
     ? withCopiedGraphs(
         next,
@@ -723,19 +757,21 @@ function afterSplit(
       )
     : next;
 }
-/** `document` with each copy in `copies` (by original id) placed and named as its original. */
 function withCopiedGraphs(
   document: DraftDocument,
-  copies: ReadonlyMap<string, string>,
+  copies: Iterable<readonly [string, string]>,
+  graphs?: Extract<Command, { type: "clips.insert" }>["graphs"],
 ): DraftDocument {
   const layout = graphLayout(document);
   const names = graphNames(document);
+  const layouts = { ...layout, ...graphs?.layout };
+  const known = { ...names, ...graphs?.names };
   const positions: Record<string, GraphLayout[string]> = {};
   const named: Record<string, string> = {};
   for (const [original, copy] of copies) {
     if (original === copy) continue;
-    if (layout[original]) positions[copy] = layout[original];
-    if (names[original]) named[copy] = names[original];
+    if (layouts[original]) positions[copy] = layouts[original];
+    if (known[original]) named[copy] = known[original];
   }
   if (!Object.keys(positions).length && !Object.keys(named).length)
     return document;
@@ -775,11 +811,6 @@ function withoutGraphs(
     },
   };
 }
-/**
- * The project an `alpha2/edit` operation made for `command`, or its refusal as an `EditorError`
- * about `id`. Outside a transaction the edit already validated the project, so `executeCommand`
- * skips that.
- */
 function edited(
   result: edit.EditResult,
   command: Command,
@@ -792,11 +823,8 @@ function edited(
       command.type,
       id,
     );
-  if (transactions === 0) rememberValid(result.project);
   return result.project;
 }
-/** Transaction nesting depth; edits inside leave validation to `executeCommand`. */
-let transactions = 0;
 function fail(message: string, id?: string): never {
   throw new EditorError("invalid_command", message, "dispatch", id);
 }
@@ -840,6 +868,85 @@ function ids(
     },
   };
 }
+function deleteClips(
+  document: DraftDocument,
+  ids: readonly string[],
+  command: Extract<Command, { type: "clip.delete" | "clips.delete" }>,
+): DraftDocument {
+  const { clips } = indexDocument(document);
+  const unknown = ids.find((id) => !clips.has(id));
+  if (unknown !== undefined) fail("Unknown clip", unknown);
+  const result = edit.deleteClips(document.project, ids, {
+    ripple: command.ripple ?? false,
+    syncTracks: syncLockedIds(document),
+  });
+  const project = edited(result, command, ids[0]);
+  return followTimeline({ ...document, project }, result);
+}
+function insertClips(
+  document: DraftDocument,
+  entries: readonly ClipToInsert[],
+  transitions: readonly TransitionToInsert[] = [],
+  graphs?: Extract<Command, { type: "clips.insert" }>["graphs"],
+): DraftDocument {
+  const { tracks } = indexDocument(document);
+  for (const { trackId } of [...entries, ...transitions])
+    if (!tracks.has(trackId)) fail("Unknown track", trackId);
+  const owned = ownCompositions<Project>(document.project, entries);
+  const added = new Map<
+    string,
+    { clips: Clip[]; transitions: ClipTransition[] }
+  >();
+  const addedTo = (trackId: string) => {
+    const known = added.get(trackId) ?? { clips: [], transitions: [] };
+    added.set(trackId, known);
+    return known;
+  };
+  entries.forEach(({ trackId }, index) =>
+    addedTo(trackId).clips.push(owned.clips[index]),
+  );
+  for (const { trackId, transition } of transitions)
+    addedTo(trackId).transitions.push(transition);
+  const { timeline } = owned.project;
+  return withCopiedGraphs(
+    {
+      ...document,
+      project: {
+        ...owned.project,
+        timeline: {
+          ...timeline,
+          tracks: timeline.tracks.map((track) => {
+            const more = added.get(track.id);
+            if (!more) return track;
+            return {
+              ...track,
+              clips: [...(track.clips ?? []), ...more.clips],
+              ...(more.transitions.length
+                ? {
+                    transitions: [
+                      ...(track.transitions ?? []),
+                      ...more.transitions,
+                    ],
+                  }
+                : {}),
+            };
+          }),
+        },
+      },
+      metadata: {
+        ...document.metadata,
+        clips: {
+          ...document.metadata.clips,
+          ...Object.fromEntries(
+            entries.map(({ clip, name }) => [clip.id, name ? { name } : {}]),
+          ),
+        },
+      },
+    },
+    owned.copies,
+    graphs,
+  );
+}
 function sameSet(a: readonly string[], b: readonly string[]): boolean {
   return (
     a.length === b.length &&
@@ -863,35 +970,33 @@ function reduce(
     : undefined;
   if (trackId && !track) fail("Unknown track", trackId);
   switch (command.type) {
-    case "transition.add":
-      return {
-        ...document,
-        project: replaceTrack(
-          project,
-          addTransition(
-            track!,
-            command.fromId,
-            command.toId,
-            command.duration,
-            command.effect,
-          ),
-        ),
-      };
+    case "transition.add": {
+      const { fromId, toId, duration, effect } = command;
+      for (const id of [fromId, toId])
+        if (!track!.clips?.some((c) => c.id === id))
+          fail(`Track ${track!.id} has no such clip`, id);
+      const result = edit.addTransition(
+        project,
+        fromId,
+        toId,
+        duration,
+        effect,
+      );
+      return { ...document, project: edited(result, command, toId) };
+    }
     case "transition.resize":
     case "transition.remove": {
-      const index = (track!.transitions ?? []).findIndex(
-        (t) => transitionInstanceId(track!.id, t) === command.instanceId,
+      const { instanceId } = command;
+      const transition = track!.transitions?.find(
+        (t) => transitionInstanceId(track!.id, t) === instanceId,
       );
-      if (index < 0) fail("Unknown transition", command.instanceId);
-      return {
-        ...document,
-        project: replaceTrack(
-          project,
-          command.type === "transition.resize"
-            ? resizeTransition(track!, index, command.duration)
-            : removeTransition(track!, index),
-        ),
-      };
+      if (!transition) fail("Unknown transition", instanceId);
+      const { from_clip: from, to_clip: to } = transition;
+      const result =
+        command.type === "transition.resize"
+          ? edit.resizeTransition(project, from, to, command.duration)
+          : edit.removeTransition(project, from, to);
+      return { ...document, project: edited(result, command, instanceId) };
     }
 
     case "project.update":
@@ -902,36 +1007,27 @@ function reduce(
         metadata: { ...document.metadata, ...command.patch },
       };
     case "track.add": {
-      // Each clip gets its own copy of a shared composition, as with clip.insert.
-      const withTrack = (on: Project, track: Track): Project => ({
-        ...on,
-        timeline: {
-          ...on.timeline,
-          tracks: [...project.timeline.tracks, track],
+      const { clips } = command.track;
+      const owned = ownCompositions<Project>(
+        project,
+        (clips ?? []).map((clip) => ({ clip })),
+      );
+      const track = clips
+        ? { ...command.track, clips: [...owned.clips] }
+        : command.track;
+      const { timeline } = owned.project;
+      return withCopiedGraphs(
+        {
+          ...document,
+          project: {
+            ...owned.project,
+            timeline: { ...timeline, tracks: [...timeline.tracks, track] },
+          },
         },
-      });
-      let next = withTrack(project, command.track);
-      if (!command.track.clips?.length) return { ...document, project: next };
-      const copies = new Map<string, string>();
-      const clips: Clip[] = [];
-      for (const clip of command.track.clips) {
-        const owned = ownComposition(
-          withTrack(next, { ...command.track, clips: [...clips] }),
-          clip,
-        );
-        for (const [original, copy] of owned.copies) copies.set(original, copy);
-        clips.push(owned.clip);
-        next = owned.project;
-      }
-      next = withTrack(next, { ...command.track, clips });
-      return withCopiedGraphs({ ...document, project: next }, copies);
+        owned.copies,
+      );
     }
     case "track.remove":
-      assertClipsUnread(
-        project,
-        new Set((track!.clips ?? []).map((c) => c.id)),
-        command.type,
-      );
       return {
         ...document,
         project: {
@@ -999,27 +1095,16 @@ function reduce(
         },
       };
     case "clip.insert": {
-      // A pasted or duplicated clip edits its own copy of a composition.
-      const owned = ownComposition(project, command.clip, command.compositions);
-      return withCopiedGraphs(
-        {
-          ...document,
-          project: replaceTrack(owned.project, {
-            ...track!,
-            clips: [...(track!.clips ?? []), owned.clip],
-          }),
-          metadata: {
-            ...document.metadata,
-            clips: {
-              ...document.metadata.clips,
-              // Unnamed clips show their source's name; never invent one.
-              [command.clip.id]: command.name ? { name: command.name } : {},
-            },
-          },
-        },
-        owned.copies,
-      );
+      const { type: _type, ...clip } = command;
+      return insertClips(document, [clip]);
     }
+    case "clips.insert":
+      return insertClips(
+        document,
+        command.clips,
+        command.transitions,
+        command.graphs,
+      );
     case "clip.place": {
       const syncTracks = syncTrackIds(document, command.trackId);
       const options = { splitId: command.splitId, syncTracks };
@@ -1062,7 +1147,13 @@ function reduce(
             c.timeline_range.start < command.at &&
             c.timeline_range.end > command.at,
         );
-        if (cut) next = afterSplit(next, command.splitId, cut.id);
+        if (cut)
+          next = afterSplit(
+            next,
+            clipsOn(next, command.trackId),
+            command.splitId,
+            cut.id,
+          );
       }
       next = followTimeline(next, result);
       return withCopiedGraphs(next, owned.copies);
@@ -1137,12 +1228,9 @@ function reduce(
     }
     case "clip.move":
     case "clip.trim":
-    case "clip.split":
-    case "clip.delete": {
+    case "clip.split": {
       let result: edit.EditResult;
       const found = indexDocument(document).clips.get(command.id);
-      if (command.type === "clip.delete")
-        assertClipsUnread(project, new Set([command.id]), command.type);
       const syncTracks =
         "ripple" in command && command.ripple && found
           ? syncTrackIds(document, found.trackId)
@@ -1157,34 +1245,22 @@ function reduce(
               syncTracks,
             })
           : edit.trim(project, command.id, command.edge, command.at);
-      else if (command.type === "clip.split")
-        result = edit.split(project, command.id, command.at, command.newId);
-      else if (command.ripple)
-        result = edit.rippleDelete(project, command.id, { syncTracks });
-      else {
-        if (!found) fail("Unknown clip", command.id);
-        const old = indexDocument(document).tracks.get(found.trackId)!;
-        result = {
-          ok: true,
-          project: replaceTrack(project, {
-            ...old,
-            clips: (old.clips ?? []).filter((c) => c.id !== command.id),
-            transitions: (old.transitions ?? []).filter(
-              (t) => t.from_clip !== command.id && t.to_clip !== command.id,
-            ),
-          }),
-        };
-      }
-      // A delete that closes no gap is validated with the rest.
-      const made =
-        command.type === "clip.delete" && !command.ripple && result.ok
-          ? result.project
-          : edited(result, command, command.id);
+      else result = edit.split(project, command.id, command.at, command.newId);
+      const made = edited(result, command, command.id);
       let next = followTimeline({ ...document, project: made }, result);
-      if (command.type === "clip.split")
-        next = afterSplit(next, command.newId, command.id);
+      if (command.type === "clip.split" && found)
+        next = afterSplit(
+          next,
+          clipsOn(next, found.trackId),
+          command.newId,
+          command.id,
+        );
       return next;
     }
+    case "clip.delete":
+      return deleteClips(document, [command.id], command);
+    case "clips.delete":
+      return deleteClips(document, command.ids, command);
     case "clip.update":
       return changeClip(document, command.id, (c) => {
         const next = { ...c, ...command.patch };
@@ -1724,7 +1800,6 @@ function reduce(
       const sets = project.data ?? [];
       if (!sets.some((set) => set.id === command.id))
         fail("Unknown data set", command.id);
-      assertDataUnread(project, command.id, command.type);
       const data = sets.filter((set) => set.id !== command.id);
       // The engine writes no data list when it is empty.
       const { data: _removed, ...rest } = project;
@@ -1765,7 +1840,6 @@ function reduce(
       };
     }
     case "asset.remove": {
-      assertSourceUnanchored(project, command.id, command.type);
       const assets = { ...document.assets };
       delete assets[command.id];
       return {
@@ -1817,28 +1891,16 @@ function reachedCompositions(
 }
 function apply(document: DraftDocument, command: Command): DraftDocument {
   if (command.type === "transaction") {
-    // Only the transaction's result must be valid; `executeCommand` validates it once.
-    transactions += 1;
-    try {
-      return edit.deferValidation(() =>
-        command.commands.reduce(apply, document),
-      );
-    } finally {
-      transactions -= 1;
-    }
+    const run = (start: DraftDocument) => command.commands.reduce(apply, start);
+    return command.commands.length > 1
+      ? withCarriedIndex(document, run)
+      : run(document);
   }
   const next = reduce(document, command);
   assertLocksKept(document, next, command);
+  carryIndex(document, next);
   return next;
 }
-/**
- * Refuses `command` when it changed what a locked track renders, directly or through a ripple,
- * matte, graph or asset edit. That covers the track, its `enabled` flag, its clips and their
- * metadata, the compositions its clips reach, the sources it draws, and the effect resources its
- * nodes and transitions read, with their bin assets. The track's `locked`, `color` and `syncLock`
- * may change. Fonts are a project-wide fallback stack no clip names, so they are excluded. Parts
- * the edit left as the same object are skipped.
- */
 function assertLocksKept(
   document: DraftDocument,
   next: DraftDocument,
@@ -2034,64 +2096,67 @@ export function executeEditResult(
 ): Result<EditorDocument> {
   let edited: EditorDocument;
   try {
-    edited = withValidated(() => {
-      let next: DraftDocument = withoutRemovedMetadata(document, {
-        ...document,
-        project: shareUnchangedParts(
-          document.project,
-          JSON.parse(applied.projectJson) as Project,
-        ),
-      });
-      for (const created of applied.report.created)
-        next = afterSplit(next, created.id, created.from);
-      for (const { track, removed } of applied.report.cues ?? []) {
-        const key = `${track}/cues`;
-        const previous = next.metadata.instanceIds[key];
-        if (!previous) continue;
-        const gone = new Set(removed);
-        next = ids(
-          next,
-          key,
-          previous.filter((_, index) => !gone.has(index)),
-        );
-      }
-      // What the edit stopped drawing goes, with its graph layout and names.
-      const undrawn = withoutUndrawn(document.project, next.project);
-      if (undrawn.removed.size)
-        next = withoutGraphs(
-          { ...next, project: undrawn.project },
-          undrawn.removed,
-        );
-      if (
-        request.op === "remove_ranges" &&
-        (request.ripple ?? "timeline") === "timeline"
-      )
-        for (const range of [...applied.report.removed].sort(
-          (a, b) => b.start - a.start,
-        ))
-          next = shiftMarkers(next, range.end, range.start - range.end);
-      assertLocksKept(document, next, { type: "edit" });
-      const result = freeze(withInstanceIds(canonicalDocument(next)));
-      try {
-        validateDocument(result);
-      } catch (cause) {
-        throw new EditorError(
-          "invalid_result",
-          `The engine's edit result does not validate: ${cause instanceof Error ? cause.message : String(cause)}`,
-          "edit",
-          undefined,
-          true,
-          { cause },
-        );
-      }
-      return result;
-    });
+    edited = editedDocument(document, applied, request);
   } catch (cause) {
     return { ok: false, error: asEditorError(cause) };
   }
   return then.length
     ? executeCommand(edited, { type: "transaction", commands: then })
     : { ok: true, value: edited };
+}
+function editedDocument(
+  document: EditorDocument,
+  applied: Pick<AppliedEdit, "projectJson" | "report">,
+  request: EditRequest,
+): EditorDocument {
+  let next: DraftDocument = withoutRemovedMetadata(document, {
+    ...document,
+    project: shareUnchangedParts(
+      document.project,
+      parseFrozenJson(applied.projectJson) as Project,
+    ),
+  });
+  const { clips } = indexDocument(next);
+  const clipOf = (id: string) => clips.get(id)?.clip;
+  for (const created of applied.report.created)
+    next = afterSplit(next, clipOf, created.id, created.from);
+  for (const { track, removed } of applied.report.cues ?? []) {
+    const key = `${track}/cues`;
+    const previous = next.metadata.instanceIds[key];
+    if (!previous) continue;
+    const gone = new Set(removed);
+    next = ids(
+      next,
+      key,
+      previous.filter((_, index) => !gone.has(index)),
+    );
+  }
+  const undrawn = withoutUndrawn(document.project, next.project);
+  if (undrawn.removed.size)
+    next = withoutGraphs(
+      { ...next, project: undrawn.project },
+      undrawn.removed,
+    );
+  if (
+    request.op === "remove_ranges" &&
+    (request.ripple ?? "timeline") === "timeline"
+  )
+    next = shiftMarkers(next, { removed: applied.report.removed });
+  assertLocksKept(document, next, { type: "edit" });
+  const result = freeze(withInstanceIds(canonicalDocument(next)));
+  try {
+    validateDocument(result);
+  } catch (cause) {
+    throw new EditorError(
+      "invalid_result",
+      `The engine's edit result does not validate: ${cause instanceof Error ? cause.message : String(cause)}`,
+      "edit",
+      undefined,
+      true,
+      { cause },
+    );
+  }
+  return result;
 }
 function asEditorError(cause: unknown): EditorError {
   return cause instanceof EditorError
@@ -2106,11 +2171,14 @@ function asEditorError(cause: unknown): EditorError {
       );
 }
 /**
- * Applies `command` to `document` and validates the result. `gesture` checks only what a pointer
- * move can change (see `validateDocumentShape`); the gesture validates in full when it commits.
+ * Applies `command` to `document` and checks the document it makes, once: a transaction may pass
+ * through states no document may have. `gesture` checks only what a pointer move can change (see
+ * `validateDocumentShape`); the gesture validates in full when it commits.
  *
- * Never throws: a refusal is `{ ok: false }` with an `EditorError` (`invalid_command`, `locked`, a
- * validation code, or an edit code from `alpha2/edit`). `document` and `command` are not modified;
+ * Never throws: a refusal is `{ ok: false }` with an `EditorError`: `invalid_command`, `locked`, an
+ * edit code from `alpha2/edit`, `data_referenced` or `matte_source` for something removed that the
+ * result still reads, `invalid_result` for a result that breaks another rule of the model, or a
+ * validation code about the editor's own data. `document` and `command` are not modified;
  * compositions the edit leaves undrawn are removed from the result, which is deep-frozen.
  */
 export function executeCommand(
@@ -2119,34 +2187,50 @@ export function executeCommand(
   { gesture = false }: { gesture?: boolean } = {},
 ): Result<EditorDocument> {
   try {
-    return withValidated(() => {
-      const reduced = withoutRemovedMetadata(
-        document,
-        apply(document, structuredClone(command)),
-      );
-      // A clip owns the composition it shows: what the command stopped drawing goes.
-      const undrawn = withoutUndrawn(document.project, reduced.project);
-      // Canonicalize what the command brought in.
-      // Frozen before validation, so validation caches its walk of new parts for later commands.
-      const next = freeze(
-        withInstanceIds(
-          canonicalDocument(
-            withoutGraphs(
-              undrawn.removed.size
-                ? { ...reduced, project: undrawn.project }
-                : reduced,
-              undrawn.removed,
-            ),
+    const reduced = withoutRemovedMetadata(
+      document,
+      edit.deferValidation(() => apply(document, frozenCopy(command))),
+    );
+    assertRemovedUnread(document.project, reduced.project, command.type);
+    const undrawn = withoutUndrawn(document.project, reduced.project);
+    const next = freeze(
+      withInstanceIds(
+        canonicalDocument(
+          withoutGraphs(
+            undrawn.removed.size
+              ? { ...reduced, project: undrawn.project }
+              : reduced,
+            undrawn.removed,
           ),
         ),
-      );
-      if (gesture) {
-        validateDocumentShape(next);
-        assertProjection(next);
-      } else validateDocument(next);
-      return { ok: true, value: next } as const;
-    });
+      ),
+    );
+    validateResult(next, command, gesture);
+    return { ok: true, value: next };
   } catch (cause) {
     return { ok: false, error: asEditorError(cause) };
+  }
+}
+function validateResult(
+  document: EditorDocument,
+  command: Command,
+  gesture: boolean,
+): void {
+  try {
+    if (gesture) {
+      validateDocumentShape(document);
+      assertProjection(document);
+    } else validateDocument(document);
+  } catch (cause) {
+    if (!(cause instanceof EditorError) || cause.code !== "invalid_project")
+      throw cause;
+    throw new EditorError(
+      "invalid_result",
+      cause.message,
+      command.type,
+      undefined,
+      true,
+      { cause },
+    );
   }
 }

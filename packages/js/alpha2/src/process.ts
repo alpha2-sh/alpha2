@@ -7,14 +7,8 @@ import {
 } from "mediabunny";
 
 import type { AudioDecoderBinding, MediabunnyInput } from "./audio-binding.js";
-
-import {
-  coded,
-  type SessionNeed,
-  type SourceFrames,
-  supplySessionNeed,
-  TICKS_PER_SECOND,
-} from "./extract-io.js";
+import { coded } from "./coded-error.js";
+import { type SessionNeed, supplySessionNeed } from "./extract-io.js";
 import type {
   TimelineAudio,
   TimelineFrame,
@@ -27,10 +21,14 @@ import {
   type Processor,
   type ProcessProgress,
   type ProcessRun,
-  schemaProblem,
 } from "./extractor.js";
-import type { MadeByPlugin, Project } from "./generated/project-schema.js";
-import type { MediabunnyAudioDecoder } from "./mediabunny.js";
+import {
+  type MadeByPlugin,
+  type MediaFingerprint,
+  type Project,
+  type SourceMadeBy,
+  TICKS_PER_SECOND,
+} from "./generated/project-schema.js";
 import { PluginError } from "./plugin-manifest.js";
 import { type LoadedPlugin } from "./plugins.js";
 import {
@@ -41,6 +39,9 @@ import {
   packLuma8ToI420,
 } from "./process-media.js";
 import { Sha256 } from "./sha256.js";
+import { beginStep, endingAborted, isLoadedPlugin, step } from "./run-steps.js";
+import type { SourceAudio } from "./source-audio.js";
+import type { SourceFrames } from "./source-frames.js";
 
 export {
   type AudioWavBlock,
@@ -79,6 +80,7 @@ const FULL_RANGE_COLOR_SPACE: VideoColorSpaceInit = {
 
 /** The wasm `ProcessSession`, driven push style. */
 export interface WasmProcessSession extends WasmStepSession {
+  outputWave(output: string, channels: number): string;
   rangeStartSample(rate: number): bigint;
   rangeEndSample(rate: number): bigint;
   checkAudioBlock(
@@ -145,9 +147,12 @@ export interface MatteVideoFrame {
 
 /** Configuration for {@link MatteVideoWriter}. */
 export interface MatteVideoWriterOptions {
-  /** Output frame rate used for default frame duration and bitrate scaling; defaults to 30 fps. */
+  /**
+   * The encoder's rate hint, and what the default bitrate and the last frame's length come from;
+   * defaults to 30 fps. Frames keep the times they are written with.
+   */
   readonly frameRate?: { readonly num: number; readonly den: number };
-  /** Request range start in engine ticks (120,000/s); timestamps are rebased from this origin. */
+  /** Request range start in engine ticks (120,000/s), the file's zero; an earlier frame is there. */
   readonly rangeStart?: number;
   /** Frames between keyframes; defaults to {@link MATTE_KEYFRAME_INTERVAL} (15). */
   readonly keyframeInterval?: number;
@@ -180,6 +185,30 @@ export interface BrowserProcessMadeBy {
   readonly params: Readonly<Record<string, unknown>>;
   readonly input: ProcessRun["input"];
   readonly plugin?: MadeByPlugin;
+}
+
+/**
+ * `madeBy` as the project records it on the source made from output `output`: a media source's
+ * `made_by`. `inputFingerprint` is the fingerprint of the source that was read, when one was.
+ */
+export function sourceMadeBy(
+  madeBy: BrowserProcessMadeBy,
+  output: string,
+  inputFingerprint?: MediaFingerprint | null,
+): SourceMadeBy {
+  const { from, source_id, range } = madeBy.input;
+  return {
+    processor: madeBy.processor,
+    version: madeBy.version,
+    output,
+    params: madeBy.params,
+    ...(from === "source" && source_id !== undefined ? { source_id } : {}),
+    range: { start: range.start, end: range.end },
+    ...(inputFingerprint == null
+      ? {}
+      : { input_fingerprint: inputFingerprint }),
+    ...(madeBy.plugin === undefined ? {} : { plugin: madeBy.plugin }),
+  };
 }
 
 /** What {@link runProcessor} runs over. */
@@ -271,7 +300,6 @@ export class MatteVideoWriter {
   #encodeError: Error | undefined;
   #width: number | undefined;
   #height: number | undefined;
-  #originTicks: number | undefined;
   #lastTime: number | undefined;
   #frames = 0;
   #finished = false;
@@ -339,10 +367,7 @@ export class MatteVideoWriter {
       });
       this.#throwEncodeError();
     }
-    const origin =
-      this.#originTicks ??
-      (this.#originTicks = Math.min(this.#rangeStart, frame.time));
-    const relativeTicks = Math.max(0, frame.time - origin);
+    const relativeTicks = Math.max(0, frame.time - this.#rangeStart);
     const timestampUs = Math.round(
       (relativeTicks * 1_000_000) / TICKS_PER_SECOND,
     );
@@ -487,13 +512,13 @@ export class MatteVideoWriter {
       );
     const target = new BufferTarget();
     const output = new Output({
-      format: new Mp4OutputFormat({ fastStart: false }),
+      format: new Mp4OutputFormat({ fastStart: "in-memory" }),
       target,
     });
     const packetSource = new EncodedVideoPacketSource(
       chosen.candidate.containerCodec,
     );
-    output.addVideoTrack(packetSource, { frameRate: this.#fps });
+    output.addVideoTrack(packetSource, { frameRate: TICKS_PER_SECOND });
     await output.start();
     this.#target = target;
     this.#output = output;
@@ -540,12 +565,6 @@ export class MatteVideoWriter {
   }
 }
 
-function isLoadedPlugin(
-  target: Processor | LoadedPlugin,
-): target is LoadedPlugin {
-  return "processor" in target && typeof target.processor === "function";
-}
-
 function requireSafeInt(value: number, what: string): bigint {
   if (!Number.isSafeInteger(value))
     throw new PluginError("INVALID_EMIT", `${what} must be an integer`);
@@ -561,42 +580,27 @@ function requireUint32(value: number, what: string): number {
   return value;
 }
 
-async function runStep<T>(
-  call: () => T | Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  try {
-    return await call();
-  } catch (cause) {
-    if (signal?.aborted === true)
-      throw coded("ABORTED", "the processor run was cancelled", cause);
-    if (
-      cause instanceof Error &&
-      typeof (cause as { code?: unknown }).code === "string"
-    )
-      throw cause;
-    const message = cause instanceof Error ? cause.message : String(cause);
-    throw coded("EXTRACTOR_FAILED", `the processor failed: ${message}`, cause);
-  }
-}
-
 /**
  * Runs a loaded `kind: "processor"` plugin (or custom {@link Processor}) over `request.request` in
  * the browser, validating emits through the engine's `ProcessSession` and routing `AudioBlock`
  * emits to 32-bit float WAV `Blob`s and `MaskFrame` emits to full-range BT.709 `luma8` matte MP4
  * `Blob`s.
  */
-export async function runProcessor(
+export function runProcessor(
+  request: RunProcessorRequest,
+  target: Processor | LoadedPlugin,
+): Promise<ProcessResult> {
+  return endingAborted(request.signal, "the processor run was cancelled", () =>
+    processing(request, target),
+  );
+}
+
+async function processing(
   request: RunProcessorRequest,
   target: Processor | LoadedPlugin,
 ): Promise<ProcessResult> {
   const started = performance.now();
-  const processor = isLoadedPlugin(target)
-    ? target.processor(
-        request.request.params,
-        request.signal === undefined ? undefined : { signal: request.signal },
-      )
-    : target;
+  const processor = isLoadedPlugin(target) ? target.processor() : target;
   const descriptor = processor.describe();
   if (
     descriptor.outputs.length === 0 ||
@@ -609,9 +613,6 @@ export async function runProcessor(
       `plugin ${descriptor.id} is an extractor and cannot run with runProcessor`,
     );
   const params = request.request.params ?? {};
-  const problem = schemaProblem(descriptor.params_schema, params);
-  if (problem !== undefined)
-    throw coded("INVALID_INPUT", `invalid params: ${problem}`);
   const wantedNames =
     request.request.outputs ?? descriptor.outputs.map((output) => output.name);
   if (wantedNames.length === 0)
@@ -654,7 +655,7 @@ export async function runProcessor(
     }
   };
   const sources = new Map<string, SourceFrames>();
-  const audio = new Map<string, MediabunnyAudioDecoder>();
+  const audio = new Map<string, SourceAudio>();
   let completed = false;
   try {
     const context = JSON.parse(session.context()) as ExtractContext;
@@ -688,9 +689,14 @@ export async function runProcessor(
         if (writer === undefined) {
           const originSample = Number(session.rangeStartSample(rateU32));
           const endSample = Number(session.rangeEndSample(rateU32));
+          const { channelMask, planeOrder } = JSON.parse(
+            session.outputWave(output, channelsU32),
+          ) as { channelMask: number | null; planeOrder: number[] };
           writer = new AudioWavWriter({
             originSample,
             maxFrames: Math.max(0, endSample - originSample),
+            planeOrder,
+            ...(channelMask === null ? {} : { channelMask }),
           });
           audioWriters.set(output, writer);
         }
@@ -738,7 +744,7 @@ export async function runProcessor(
     };
     report();
     stopIfAborted();
-    await runStep(() => processor.begin?.(context), request.signal);
+    await beginStep("processor", processor, context, request.signal);
     for (;;) {
       stopIfAborted();
       const next = JSON.parse(session.next()) as {
@@ -771,54 +777,48 @@ export async function runProcessor(
       if (next.step === "pass") {
         report();
         const pass = next.pass ?? 0;
-        await runStep(
-          () =>
-            processor.pass?.({
-              pass,
-              direction: next.direction === "backward" ? "backward" : "forward",
-            }),
-          request.signal,
+        await step("processor", () =>
+          processor.pass?.({
+            pass,
+            direction: next.direction === "backward" ? "backward" : "forward",
+          }),
         );
       } else if (next.step === "video") {
         const data = session.videoBytes();
-        await runStep(
-          () =>
-            processor.video?.(
-              {
-                time: next.time ?? 0,
-                width: next.width ?? 0,
-                height: next.height ?? 0,
-                format: next.format === "luma8" ? "luma8" : "rgba8",
-                data,
-              },
-              out,
-            ),
-          request.signal,
+        await step("processor", () =>
+          processor.video?.(
+            {
+              time: next.time ?? 0,
+              width: next.width ?? 0,
+              height: next.height ?? 0,
+              format: next.format === "luma8" ? "luma8" : "rgba8",
+              data,
+            },
+            out,
+          ),
         );
         await flushMatteWrites();
       } else {
         const samples = session.audioSamples();
-        await runStep(
-          () =>
-            processor.audio?.(
-              {
-                start: next.start ?? 0,
-                startSample: next.startSample ?? 0,
-                frames: next.frames ?? 0,
-                rate: next.rate ?? 0,
-                channels: next.channels ?? 0,
-                samples,
-              },
-              out,
-            ),
-          request.signal,
+        await step("processor", () =>
+          processor.audio?.(
+            {
+              start: next.start ?? 0,
+              startSample: next.startSample ?? 0,
+              frames: next.frames ?? 0,
+              rate: next.rate ?? 0,
+              channels: next.channels ?? 0,
+              samples,
+            },
+            out,
+          ),
         );
         await flushMatteWrites();
       }
       if (next.step !== "pass") report();
     }
     report();
-    await runStep(() => processor.end?.(out), request.signal);
+    await step("processor", () => processor.end?.(out));
     await flushMatteWrites();
     session.finish();
     const outputs: Record<string, BrowserProcessOutput> = {};

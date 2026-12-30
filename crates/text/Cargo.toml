@@ -19,8 +19,6 @@ include = [
 
 [dependencies]
 alpha2-media.workspace = true
-# Without `std`, x86 cannot pick a SIMD line drawer at run time, so native and wasm glyphs match.
-ab_glyph_rasterizer = { version = "0.1.10", default-features = false, features = ["libm"] }
 libm = "0.2.16"
 png.workspace = true
 rustybuzz = "0.20.1"
@@ -30,10 +28,14 @@ unicode-normalization = "0.1.25"
 unicode-script = "0.5.8"
 unicode-segmentation = "1.13.3"
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+sha2 = "0.11"
+
 [lints]
 workspace = true
 
 [dev-dependencies]
+ab_glyph_rasterizer = "0.1.10"
 alpha2-scaling-support.workspace = true
 serde_json.workspace = true
 

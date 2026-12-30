@@ -6,6 +6,9 @@
 //! drawing cost ([`MAX_DRAWING`]). Format-specific counts (SVG elements, Lottie draws, dotLottie
 //! files) live next to each parser.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use alpha2_model::{
     MAX_LOTTIE_DOCUMENT_BYTES, MAX_PDF_DOCUMENT_BYTES, MAX_PROVIDER_DOCUMENT_BYTES,
     MAX_SVG_DOCUMENT_BYTES, ProviderSource,
@@ -24,6 +27,8 @@ pub const MAX_ANIMATION_FRAMES: usize = 10_000;
 pub const MAX_ANIMATION_PIXELS: u64 = 1 << 31;
 /// Decoded bytes an animated source or an image sequence keeps between requests.
 pub const DEFAULT_FRAME_BUDGET: usize = 256 * 1024 * 1024;
+#[cfg(feature = "svg")]
+pub(crate) const MAX_IMAGE_PIXELS: u64 = 1 << 26;
 /// Most pixels the raster images inside one source may decode to together. An SVG counts every
 /// image draw per render (an image reused through `<use>` counts twice); Lottie counts its assets
 /// once at open.
@@ -90,6 +95,36 @@ pub(crate) fn dash_geometry(dashes: f64) -> f64 {
     dashes.min(MAX_DASHES) * DASH
 }
 
+/// The decoded bytes each source that keeps frames may hold, shared by the sources of one host. A
+/// source reads it each time it shows a frame, so a change reaches the sources that are open.
+#[derive(Clone, Debug)]
+pub struct FrameShare(Arc<AtomicUsize>);
+
+impl FrameShare {
+    /// A share of `bytes` for each source.
+    #[must_use]
+    pub fn new(bytes: usize) -> Self {
+        Self(Arc::new(AtomicUsize::new(bytes)))
+    }
+
+    /// Gives each source `bytes` from its next frame on.
+    pub fn set(&self, bytes: usize) {
+        self.0.store(bytes, Ordering::Release);
+    }
+
+    /// The bytes each source may hold.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+impl Default for FrameShare {
+    fn default() -> Self {
+        Self::new(DEFAULT_FRAME_BUDGET)
+    }
+}
+
 /// Minimum canvas an SVG counts as for [`MAX_DRAWING`], since a small icon can still draw many
 /// blurs. Lottie uses its own canvas for area because all its layers are frame-sized, and this
 /// one for geometry, whose cost does not shrink with the canvas.
@@ -120,9 +155,9 @@ pub fn check_canvas(width: u32, height: u32) -> Result<(), ExtensionError> {
     Ok(())
 }
 
-/// The most bytes a provider reads of a whole-file format (SVG, Lottie, dotLottie, PDF), with a
-/// name for the file kind; `None` for streamed formats. `head` is the file's start, used to tell
-/// a dotLottie ZIP from Lottie JSON.
+/// The most bytes a provider reads of a source's file, with a name for the file kind; `None` for a
+/// source without a file of its own. `head` is the file's start, used to tell a dotLottie ZIP from
+/// Lottie JSON.
 #[must_use]
 pub fn document_limit(source: &ProviderSource, head: &[u8]) -> Option<(usize, &'static str)> {
     match source {
@@ -132,6 +167,8 @@ pub fn document_limit(source: &ProviderSource, head: &[u8]) -> Option<(usize, &'
         }
         ProviderSource::Lottie { .. } => Some((MAX_LOTTIE_DOCUMENT_BYTES, "Lottie file")),
         ProviderSource::Pdf { .. } => Some((MAX_PDF_DOCUMENT_BYTES, "PDF document")),
+        ProviderSource::AnimatedImage => Some((MAX_PROVIDER_DOCUMENT_BYTES, "animated image")),
+        ProviderSource::Exr { .. } => Some((MAX_PROVIDER_DOCUMENT_BYTES, "OpenEXR file")),
         _ => None,
     }
 }

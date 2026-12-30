@@ -53,11 +53,11 @@ fn a_canary_that_reports_on_another_thread_is_waited_for_not_read_as_a_timeout()
     // Another thread polls throughout, as the encode worker does.
     let stop = Arc::new(AtomicBool::new(false));
     let poller = {
-        let device = renderer.gpu.device().clone();
+        let gpu = renderer.gpu.clone();
         let stop = Arc::clone(&stop);
         std::thread::spawn(move || {
             while !stop.load(Ordering::Acquire) {
-                let _ = device.poll(wgpu::PollType::Wait {
+                let _ = gpu.poll(wgpu::PollType::Wait {
                     submission_index: None,
                     timeout: Some(std::time::Duration::from_millis(10)),
                 });
@@ -336,11 +336,9 @@ fn classify_loss_marks_a_loss_after_a_submission_near_the_watchdog_as_hung() {
         .submission_clock
         .record(start, None, Vec::new(), false)
         .sequence;
-    renderer.submission_clock.complete(
-        long,
-        start + std::time::Duration::from_millis(u64::from(watchdog) * 3 / 4),
-        false,
-    );
+    let ended = start + std::time::Duration::from_millis(u64::from(watchdog) * 3 / 4);
+    renderer.submission_clock.still_open(ended);
+    renderer.submission_clock.complete(long, ended, false);
     renderer.mark_frame(None);
     for lost in [
         RenderError::GpuWorkDropped,
@@ -354,7 +352,7 @@ fn classify_loss_marks_a_loss_after_a_submission_near_the_watchdog_as_hung() {
             submissions,
             measured,
             watchdog_ms,
-        } = renderer.classify_loss(lost)
+        } = renderer.classify_loss(lost.clone())
         else {
             panic!("{lost:?} after a long submission is not hung");
         };
@@ -382,6 +380,29 @@ fn classify_loss_marks_a_loss_after_a_submission_near_the_watchdog_as_hung() {
 }
 
 #[test]
+fn completions_that_come_long_after_the_loss_do_not_make_it_hung() {
+    let _lock = gpu_test_lock();
+    let reports = crate::GpuErrorReports::default();
+    let renderer = Renderer::new(gpu()).with_gpu_error_reports(reports.clone());
+    let start = web_time::Instant::now();
+    let after = |ms| start + std::time::Duration::from_millis(ms);
+    let threshold = u64::from(alpha2_gpu::hung_threshold_ms());
+    let clock = &renderer.submission_clock;
+    let sequence = clock.record(start, None, Vec::new(), false).sequence;
+    reports.report_loss_at(after(threshold / 4));
+    clock.still_open(after(threshold * 3));
+    clock.complete(sequence, after(threshold * 3), false);
+    assert_eq!(renderer.hung_submission(), None);
+    let lost = RenderError::GpuDeviceLost;
+    assert_eq!(renderer.classify_loss(lost.clone()), lost);
+    assert_eq!(renderer.loss_classifier().classify(lost.clone()), lost);
+    assert_eq!(
+        renderer.canaries.issue().check(&[0; 16]),
+        Err(RenderError::GpuWorkDropped)
+    );
+}
+
+#[test]
 fn classify_loss_keeps_a_loss_after_short_submissions_as_lost() {
     let _lock = gpu_test_lock();
     let renderer = Renderer::new(gpu());
@@ -395,8 +416,153 @@ fn classify_loss_keeps_a_loss_after_short_submissions_as_lost() {
         "{longest:?}"
     );
     for lost in [RenderError::GpuWorkDropped, RenderError::GpuDeviceLost] {
-        assert_eq!(renderer.classify_loss(lost), lost);
+        assert_eq!(renderer.classify_loss(lost.clone()), lost);
     }
     let canary = renderer.canaries.issue();
+    assert_eq!(canary.check(&[0; 16]), Err(RenderError::GpuWorkDropped));
+}
+
+struct OtherExport {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<u32>>,
+}
+
+impl OtherExport {
+    fn start(renderer: &Arc<Renderer>, submit: impl Fn(&Renderer) + Send + 'static) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = std::thread::spawn({
+            let (renderer, stop) = (Arc::clone(renderer), Arc::clone(&stop));
+            move || {
+                let mut submitted = 0;
+                while !stop.load(Ordering::Acquire) {
+                    submit(&renderer);
+                    submitted += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                submitted
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn finish(mut self) -> u32 {
+        self.stop.store(true, Ordering::Release);
+        self.thread
+            .take()
+            .expect("running")
+            .join()
+            .expect("the other export ends")
+    }
+}
+
+#[test]
+fn an_exports_last_check_does_not_wait_for_another_exports_later_frames() {
+    let _lock = gpu_test_lock();
+    let mut renderer = Renderer::new(gpu());
+    renderer.set_gpu_wait_timeout(std::time::Duration::from_secs(1));
+    *renderer
+        .submission_canaries
+        .report_elsewhere_after
+        .lock()
+        .expect("hook") = Some(std::time::Duration::from_millis(50));
+    let renderer = Arc::new(renderer);
+    let timed = |renderer: &Renderer| {
+        submit_tracked_canary(renderer);
+        let started = std::time::Instant::now();
+        (renderer.confirm_gpu_work(), started.elapsed())
+    };
+    let alone = timed(&renderer);
+    let other = OtherExport::start(&renderer, submit_tracked_canary);
+    let beside = timed(&renderer);
+    let submitted = other.finish();
+    let after = timed(&renderer);
+    eprintln!("alone {alone:?}\nbeside {beside:?} (the other made {submitted})\nafter {after:?}");
+    assert_eq!(alone.0, Ok(()));
+    assert_eq!(after.0, Ok(()));
+    assert_eq!(
+        beside.0,
+        Ok(()),
+        "every submission of this export was done after 50 ms"
+    );
+}
+
+#[test]
+fn a_reclaim_does_not_wait_for_leases_another_export_takes_later() {
+    let _lock = gpu_test_lock();
+    let mut renderer = Renderer::new(gpu());
+    renderer.set_gpu_wait_timeout(std::time::Duration::from_secs(1));
+    *renderer
+        .retired_leases
+        .park_elsewhere_after
+        .lock()
+        .expect("hook") = Some(std::time::Duration::from_millis(50));
+    let renderer = Arc::new(renderer);
+    let lease_one = |renderer: &Renderer| {
+        let (y, uv) = nv12_test_planes(renderer, 2, 2, &[16; 4], &[128, 128]);
+        let y_view = y.create_view(&wgpu::TextureViewDescriptor::default());
+        let uv_view = uv.create_view(&wgpu::TextureViewDescriptor::default());
+        let size = RenderSize::new(2, 2).expect("size");
+        let lease = Arc::new(TestExternalLease::new(&Arc::new(AtomicBool::new(false))));
+        let (prepared, _) = renderer
+            .prepare_gpu_yuv_presented(
+                GpuVideoPlanes {
+                    y: &y_view,
+                    chroma: &uv_view,
+                    v: None,
+                    format: alpha2_media::YuvFormat::NV12,
+                    size,
+                    alpha: 1.0,
+                    color: Some(ColorMetadata::default()),
+                },
+                SourcePresentation::identity(size),
+                ColorPolicy::RejectHdr,
+                lease,
+                None,
+            )
+            .expect("NV12 source prepares");
+        let (_texture, pending) = prepared.into_parts();
+        assert!(renderer.submit_pending_source(&pending.expect("conversion pending")));
+    };
+    let timed = |renderer: &Renderer| {
+        lease_one(renderer);
+        let started = std::time::Instant::now();
+        (renderer.reclaim_external_leases(), started.elapsed())
+    };
+    let alone = timed(&renderer);
+    let other = OtherExport::start(&renderer, lease_one);
+    let beside = timed(&renderer);
+    let submitted = other.finish();
+    eprintln!("alone {alone:?}\nbeside {beside:?} (the other made {submitted})");
+    assert!(alone.1 < std::time::Duration::from_millis(500), "{alone:?}");
+    assert!(
+        beside.1 < std::time::Duration::from_millis(500),
+        "this export's lease was free after 50 ms: {beside:?}"
+    );
+}
+
+#[test]
+fn a_loss_after_a_pause_without_polls_is_not_reported_hung() {
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(1_300);
+    let _lock = gpu_test_lock();
+    let loss = |renderer: &Renderer| renderer.classify_loss(RenderError::GpuDeviceLost);
+    let polled = Renderer::new(gpu());
+    submit_tracked_canary(&polled);
+    let until = web_time::Instant::now() + PAUSE;
+    while web_time::Instant::now() < until {
+        polled.poll(wgpu::PollType::Poll).expect("a device");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(loss(&polled), RenderError::GpuDeviceLost, "control");
+    let idle = Renderer::new(gpu());
+    submit_tracked_canary(&idle);
+    std::thread::sleep(PAUSE);
+    assert_eq!(loss(&idle), RenderError::GpuDeviceLost, "before a poll");
+    idle.poll(wgpu::PollType::Poll).expect("a device");
+    assert_eq!(loss(&idle), RenderError::GpuDeviceLost, "after a poll");
+    let canary = idle.canaries.issue();
     assert_eq!(canary.check(&[0; 16]), Err(RenderError::GpuWorkDropped));
 }

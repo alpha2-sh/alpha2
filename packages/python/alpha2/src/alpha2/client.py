@@ -9,9 +9,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
-import hashlib
 import itertools
-import json
 import math
 import os
 import queue
@@ -23,12 +21,13 @@ import threading
 import time
 import unicodedata
 import weakref
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NotRequired, TypedDict
 
 from . import _host_start, _native, _wire
+from ._project import project_text
 from ._quarantine import quarantine_refusal
 from .builder import Time, to_ticks
 from .errors import (
@@ -82,16 +81,18 @@ __all__ = [
 ]
 
 VideoDecodeMode = Literal["software", "auto", "hardware-required"]
-AudioCodec = Literal["aac", "opus", "pcm-f32", "pcm-s24", "pcm-s16"]
 """The video decode path asked of the host. Unset, the host uses its default, "auto"."""
+AudioCodec = Literal["aac", "opus", "pcm-f32", "pcm-s24", "pcm-s16"]
+"""The audio codec of an export or a stem. The ``pcm-*`` codecs go into WAVE files only, which
+take no other."""
 
 _VIDEO_DECODE_MODES = ("software", "auto", "hardware-required")
 
 RendererMode = Literal["auto", "gpu", "cpu"]
 """The renderer asked of the host. Unset, the host uses ``ALPHA2_RENDERER``, else "auto": a
-hardware GPU if present, otherwise the CPU renderer (never a software GPU adapter). "gpu" uses any
-adapter, software included, and fails with ``GPU_INIT_FAILED`` without one; "cpu" opens no graphics
-driver."""
+hardware GPU if present, otherwise the CPU renderer (never a software GPU adapter). "gpu" takes a
+hardware adapter, or a software one only when ``ALPHA2_GPU_ADAPTER`` pins it, and fails with
+``GPU_INIT_FAILED`` without one; "cpu" opens no graphics driver."""
 
 RemoteContentHash = Literal["skip", "verify"]
 """Whether a remote original whose project records ``content_sha256`` is read whole and hashed."""
@@ -162,13 +163,13 @@ class PluginHostPolicy(TypedDict, total=False):
     mode: Literal["off", "wasm", "native"]
     """``off`` runs no plugin, ``wasm`` (the default) only wasm artifacts, ``native`` also a native
     artifact for a request that sets ``allow_native``."""
-    origins: Literal["none"] | Sequence[str]
-    """``"none"`` fetches nothing over the network; a list of ``https://host[:port]`` origins allows
-    manifests, files and redirects only there. Unset: a manifest from any ``https:`` origin, with
-    its files and redirects on that origin."""
+    origins: Literal["none", "manifest"] | Sequence[str]
+    """``"none"`` (the host's default) fetches nothing over the network; ``"manifest"`` allows a
+    manifest from any ``https:`` origin, with its files and redirects on that origin; a list of
+    ``https://host[:port]`` origins allows manifests, files and redirects only there."""
     root: str | os.PathLike[str]
-    """``"any"`` (the default), ``"none"`` for no local manifest, or the directory local manifests
-    must lie under, resolved against the working directory when relative."""
+    """``"none"`` (the host's default) reads no local manifest, ``"any"`` reads one anywhere, and a
+    directory, resolved against the working directory when relative, only those under it."""
     isolation: Literal["process", "in-process"]
     """Where a native artifact runs: ``process`` (the host's default), a worker process per run, so
     a crash or a hang fails the request and not the host; ``in-process``, inside the host."""
@@ -205,6 +206,21 @@ class RemoteMediaPolicy(TypedDict, total=False):
     private, link-local and the like); ``allow`` connects to any."""
 
 
+class ReaderHostPolicy(TypedDict, total=False):
+    """Where a :class:`HostClient`'s hosts read documents (SVG, PDF, Lottie, LaTeX) and font files,
+    passed to each as ``serve`` flags."""
+
+    isolation: Literal["process", "in-process"]
+    """``process`` (the host's default) reads them in processes of their own, so a crash or a hang
+    fails the request and not the host; ``in-process``, inside the host."""
+    memory_limit_bytes: int
+    """Most bytes one reader may use before its request fails with ``RESOURCE_LIMIT``, from 64 MiB.
+    Unset uses the host's default, 2 GiB or half of the machine's memory when that is less."""
+    call_timeout: float
+    """Seconds one call into a reader may take before its request fails with ``RESOURCE_LIMIT``;
+    above zero, rounded up to whole milliseconds. Unset uses the host's default, 30."""
+
+
 class LoudnessTarget(TypedDict):
     """Normalizes an export's audio to an integrated loudness under a true-peak ceiling."""
 
@@ -232,6 +248,8 @@ class MemoryBudget(TypedDict, total=False):
     reverse_cache_bytes: int
     audio_window_bytes: int
     provider_source_bytes: int
+    """Open extension sources. The animated images and image sequences shown at the same time each
+    keep an equal share of it in decoded frames, at most 256 MiB."""
     decoder_session_bytes: int
     """Bounds how many video decoder sessions an export keeps open, by the host's estimate."""
     remote_cache_bytes: int
@@ -256,14 +274,18 @@ _MEMORY_FIELDS = {
 class ExportProgress:
     """One progress report of an export."""
 
-    phase: Literal["frames", "samples", "finalizing"]
-    """``frames`` while encoding (``samples`` for an export without video), ``finalizing`` while
-    the output is flushed. The export is complete only when the call returns."""
+    phase: Literal["frames", "samples", "loudness", "finalizing"]
+    """``frames`` while encoding, ``finalizing`` while the output is flushed and closed. An export
+    without video reports ``samples`` instead of ``frames``; one with video and ``stems`` reports
+    ``samples`` while the stems are mixed, then ``frames`` from 0. An export with a loudness target
+    reports ``loudness`` while it measures the mix. The export is complete only when the call
+    returns."""
     completed: int
-    """Frames encoded so far (samples per channel written, without video), at most ``total``;
-    back to 0 only in a report marked ``restarted``."""
+    """Frames encoded so far (samples per channel written in a ``samples`` report, or measured in a
+    ``loudness`` report), at most ``total``; back to 0 only in a report marked ``restarted`` or
+    where the phase changes."""
     total: int
-    """Frames in the export, or samples per channel without video."""
+    """Frames in the export, or samples per channel in a ``samples`` or ``loudness`` report."""
     restarted: bool = False
     """The export started over: the host moved it to the readback path after the GPU-resident
     encoder refused a frame, or the client reran it with software decode after a hardware decoder
@@ -345,6 +367,37 @@ def _remote_media_flags(policy: object) -> list[str]:
     return flags
 
 
+def _reader_flags(policy: object) -> list[str]:
+    if policy is None:
+        return []
+    if not isinstance(policy, Mapping):
+        raise _invalid("readers must be a mapping")
+    unknown = set(policy) - {"isolation", "memory_limit_bytes", "call_timeout"}
+    if unknown:
+        raise _invalid(f"readers has unknown keys: {', '.join(sorted(map(str, unknown)))}")
+    flags: list[str] = []
+    isolation = policy.get("isolation")
+    if isolation is not None:
+        if isolation not in ("process", "in-process"):
+            raise _invalid("readers.isolation must be process or in-process")
+        flags += ["--reader-isolation", isolation]
+    memory_limit = policy.get("memory_limit_bytes")
+    if memory_limit is not None:
+        if not _safe_integer(memory_limit) or memory_limit < _LEAST_READER_MEMORY_BYTES:
+            raise _invalid(
+                f"readers.memory_limit_bytes must be a whole number of bytes from "
+                f"{_LEAST_READER_MEMORY_BYTES}"
+            )
+        flags += ["--reader-memory-limit", str(memory_limit)]
+    call_timeout = policy.get("call_timeout")
+    if call_timeout is not None:
+        millis = _milliseconds(call_timeout)
+        if millis is None:
+            raise _invalid("readers.call_timeout must be a finite number of seconds above zero")
+        flags += ["--reader-call-timeout", str(millis)]
+    return flags
+
+
 def _plugin_flags(policy: object) -> list[str]:
     if policy is None:
         return []
@@ -372,9 +425,11 @@ def _plugin_flags(policy: object) -> list[str]:
         flags += ["--plugins", mode]
     origins = policy.get("origins")
     if origins is not None:
-        listed = _origin_list(origins)
+        listed = "manifest" if origins == "manifest" else _origin_list(origins)
         if listed is None:
-            raise _invalid('plugins.origins must be "none" or a non-empty list of https:// origins')
+            raise _invalid(
+                'plugins.origins must be "none", "manifest" or a non-empty list of https:// origins'
+            )
         flags += ["--plugin-origins", listed]
     root = policy.get("root")
     if root is not None:
@@ -429,6 +484,7 @@ def _plugin_flags(policy: object) -> list[str]:
 
 
 _MAX_PLUGIN_MEMORY_BYTES = 2**31
+_LEAST_READER_MEMORY_BYTES = 2**26
 _MAX_HOST_MILLISECONDS = 2**64 - 1
 
 
@@ -541,22 +597,12 @@ class _Probe:
         self.error: BaseException | None = None
 
 
-def _project_problems(project: Mapping[str, Any]) -> list[str]:
-    try:
-        text = _project_json(project)
-    except UnicodeError as error:
-        return [f"project text is not valid Unicode: {error}"]
-    except ValueError as error:
-        return [f"project cannot be written as JSON: {error}"]
-    try:
-        return list(_native.validate_project_json(text))
-    except (ValueError, UnicodeError) as error:
-        # A lone surrogate (e.g. from surrogate-escaped file names) has no UTF-8 encoding.
-        return [f"project text is not valid Unicode: {error}"]
-
-
-def _project_json(project: Mapping[str, Any]) -> str:
-    return json.dumps(project, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+def _checked_project(project: Mapping[str, Any]) -> tuple[str, int | None]:
+    """The project's JSON, and where a whole-project export of it ends."""
+    text, problems, end_ticks = project_text(project)
+    if problems:
+        raise Alpha2ProjectValidationError(problems)
+    return text, end_ticks
 
 
 _WINDOWS_ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]|[\\/]{2}")
@@ -692,7 +738,6 @@ def _request_inputs(
                 "MISSING_INPUT", f"missing effect asset path for resource {resource['id']}"
             )
     payload: dict[str, Any] = {
-        "project": project,
         "assets": _media_record("assets", assets, "asset path"),
         "proxies": _proxies_payload(proxies),
         "frames": _frames_payload(frames),
@@ -935,10 +980,14 @@ class HostClient:
 
     - Resolves the host binary at construction (:func:`resolve_host_binary`); ``close()`` or
       leaving a ``with`` block terminates pooled hosts.
+    - Copies ``os.environ`` at construction and starts every host with that copy, so a later change
+      reaches only new clients.
     - ``video_decode`` and ``renderer`` (:data:`RendererMode`) set per-client defaults.
-    - ``plugins`` (:class:`PluginHostPolicy`): defaults to wasm-only from local or ``https:``
-      manifests.
+    - ``plugins`` (:class:`PluginHostPolicy`): by default the host reads no manifest, so running a
+      plugin takes ``root`` or ``origins``.
     - ``remote_media`` (:class:`RemoteMediaPolicy`): defaults to no remote ``https:`` media.
+    - ``readers`` (:class:`ReaderHostPolicy`): by default the host reads documents and font files
+      in processes of their own.
     - ``host_start_timeout``: startup deadline in seconds (``None`` waits forever; timeout raises
       ``HOST_START_TIMEOUT``).
     - ``extract_step_timeout``: seconds an ``extract`` waits for a client step before it fails with
@@ -959,6 +1008,7 @@ class HostClient:
         host_start_timeout: float | None = _host_start.DEFAULT_HOST_START_TIMEOUT,
         plugins: PluginHostPolicy | None = None,
         remote_media: RemoteMediaPolicy | None = None,
+        readers: ReaderHostPolicy | None = None,
         extract_step_timeout: float | None = None,
     ) -> None:
         if not _safe_integer(concurrency) or concurrency < 1:
@@ -975,6 +1025,7 @@ class HostClient:
             _extract_step_timeout_flags(extract_step_timeout)
             + _plugin_flags(plugins)
             + _remote_media_flags(remote_media)
+            + _reader_flags(readers)
         )
         self.host_path: Path = resolve_host_binary(host_path, cache_directory=cache_directory)
         # Hosts get it as ALPHA2_HOST_CACHE_DIR, so they find an OpenH264 installed there.
@@ -985,8 +1036,10 @@ class HostClient:
         self.video_decode: VideoDecodeMode | None = video_decode
         self.renderer: RendererMode | None = renderer
         self.host_start_timeout: float | None = host_start_timeout
-        self._pool = _Pool(self.host_path, concurrency, self.cache_directory, serve_flags)
-        self._probes: dict[str, _Probe] = {}
+        self._pool = _Pool(
+            self.host_path, concurrency, _client_environment(self.cache_directory), serve_flags
+        )
+        self._probes: dict[_HostKey, _Probe] = {}
         self._probes_lock = threading.Lock()
         _clients.add(self)
 
@@ -1000,7 +1053,7 @@ class HostClient:
         """What the host can decode, render and encode, for the client's modes or these.
 
         Concurrent calls for a pair of modes share one probe, and a successful report is cached on
-        this client for those modes and the environment it ran in. ``cancel`` withdraws this call
+        this client for those modes. ``cancel`` withdraws this call
         (:class:`~alpha2.Alpha2AbortError`); the probe continues while another call waits for it.
         """
         _check_video_decode("video_decode", video_decode)
@@ -1009,13 +1062,16 @@ class HostClient:
             raise Alpha2AbortError()
         mode = video_decode if video_decode is not None else self.video_decode
         drawn_by = renderer if renderer is not None else self.renderer
-        key = _HostModes(mode, drawn_by).key(self.cache_directory)
+        key = _HostModes(mode, drawn_by).key(self._pool.environment)
         with self._probes_lock:
             probe = self._probes.get(key)
             if probe is None:
                 # Reports from before an OpenH264 install go once a newer one is asked for.
-                generation = ":" + key.rsplit(":", 1)[1]
-                for stale in [known for known in self._probes if not known.endswith(generation)]:
+                for stale in [
+                    known
+                    for known in self._probes
+                    if known.openh264_generation != key.openh264_generation
+                ]:
                     del self._probes[stale]
                 probe = _Probe()
                 self._probes[key] = probe
@@ -1048,7 +1104,7 @@ class HostClient:
 
     def _run_probe(
         self,
-        key: str,
+        key: _HostKey,
         probe: _Probe,
         mode: VideoDecodeMode | None,
         renderer: RendererMode | None,
@@ -1057,6 +1113,7 @@ class HostClient:
             probe.result = self._pool.request(
                 "capabilities",
                 {},
+                None,
                 _HostModes(mode, renderer, self.host_start_timeout),
                 probe.cancel,
                 None,
@@ -1087,12 +1144,9 @@ class HostClient:
         invalid project. ``purpose`` is ``preview``, ``preview_proxy``, ``thumbnail``,
         ``remote_edit``, ``export_original`` (the default) or ``export_proxy``.
         """
-        problems = _project_problems(project)
-        if problems:
-            raise Alpha2ProjectValidationError(problems)
+        project_json, _ = _checked_project(project)
         hash_policy = _remote_content_hash(remote_content_hash)
         payload: dict[str, Any] = {
-            "project": project,
             "assets": _media_record("assets", assets, "asset path"),
             "proxies": _proxies_payload(proxies),
             "frames": _frames_payload(frames),
@@ -1103,6 +1157,7 @@ class HostClient:
         return self._pool.request(  # type: ignore[no-any-return]
             "conform",
             payload,
+            project_json,
             _HostModes(self.video_decode, self.renderer, self.host_start_timeout),
             cancel,
             None,
@@ -1157,12 +1212,17 @@ class HostClient:
           ``.mov``, ``.mkv``, ``.webm``) selects container; ``alpha`` uses VP9 or ProRes 4444;
           ``bit_depth=10`` supports HEVC, AV1, VP9, and ProRes.
         - ``stems``: up to 32 per-track/bus audio files (requires ``include_audio``), moved into
-          place atomically with ``output``.
+          place in the order listed once ``output`` is. When a later move fails, the files already
+          moved stay and the error lists them in ``details["outputsInPlace"]``.
+        - ``strategy``: ``prefer-copy`` copies the source's packets where they are the rendered
+          frames and else renders, ``require-copy`` fails with ``COPY_INELIGIBLE``; a source that
+          cannot be read fails with its own code (``MEDIA_*``) under both.
         - ``overwrite``: required to replace an existing ``output``; overwriting an input is
           always refused.
         - ``on_progress`` / ``cancel``: progress runs on the calling thread (callback exceptions
           fail with ``PROGRESS_CALLBACK_FAILED``); ``cancel`` or Ctrl-C cleans up partial files
-          and raises :class:`~alpha2.Alpha2AbortError` or ``KeyboardInterrupt``.
+          and raises :class:`~alpha2.Alpha2AbortError` or ``KeyboardInterrupt``; an export whose
+          file was already finished when ``cancel`` arrived returns.
         - ``video_decode`` / ``renderer``: override client defaults; ``auto`` decode retries once
           in software on ``DECODE_STALLED``.
         - Raises :class:`~alpha2.Alpha2ProjectValidationError` or :class:`~alpha2.Alpha2HostError`.
@@ -1176,14 +1236,12 @@ class HostClient:
             fonts = compiled.fonts if fonts is None else fonts
             if loudness is None and include_audio:
                 loudness = compiled.loudness
-        problems = _project_problems(project)
-        if problems:
-            raise Alpha2ProjectValidationError(problems)
+        project_json, whole_end = _checked_project(project)
         output_text = os.fspath(output) if isinstance(output, (str, os.PathLike)) else None
         if not isinstance(output_text, str) or not output_text:
             raise _invalid("output must not be empty")
         if end_ticks is None:
-            end_ticks = _native.project_end_ticks(_project_json(project))
+            end_ticks = whole_end
             if end_ticks is None:
                 raise _invalid("end_ticks is required for a project that shows nothing")
         if (
@@ -1276,6 +1334,7 @@ class HostClient:
             return self._pool.request(  # type: ignore[no-any-return]
                 "export",
                 payload,
+                project_json,
                 _HostModes(mode, drawn_by, self.host_start_timeout),
                 cancel,
                 on_progress,
@@ -1287,13 +1346,15 @@ class HostClient:
             if (
                 stall.code != "DECODE_STALLED"
                 or stall.failure.get("resource") != "gpu"
-                or (mode or os.environ.get("ALPHA2_VIDEO_DECODE")) == "hardware-required"
+                or (mode or self._pool.environment.get("ALPHA2_VIDEO_DECODE"))
+                == "hardware-required"
             ):
                 raise
             try:
                 return self._pool.request(  # type: ignore[no-any-return]
                     "export",
                     payload,
+                    project_json,
                     _HostModes("software", drawn_by, self.host_start_timeout),
                     cancel,
                     _marking_restart(on_progress),
@@ -1331,7 +1392,8 @@ class HostClient:
         - ``output`` extension selects container: ``.wav`` (``pcm-f32`` default, ``pcm-s24``,
           ``pcm-s16``) or ``.mp4``/``.m4a``/``.mov``/``.mkv``/``.webm`` (AAC or Opus).
         - ``start_ticks``, ``end_ticks``, ``frame_rate``, ``stems``, ``overwrite``, ``cancel``,
-          and ``on_progress`` (phase ``samples``) match :meth:`export`, without video decode retry.
+          and ``on_progress`` (phase ``samples``) match :meth:`export`, without video decode retry;
+          here the stems are moved into place first and ``output`` last.
         """
         from .compose import Compiled
 
@@ -1341,14 +1403,12 @@ class HostClient:
             assets = compiled.assets if assets is None else assets
             if loudness is None:
                 loudness = compiled.loudness
-        problems = _project_problems(project)
-        if problems:
-            raise Alpha2ProjectValidationError(problems)
+        project_json, whole_end = _checked_project(project)
         output_text = os.fspath(output) if isinstance(output, (str, os.PathLike)) else None
         if not isinstance(output_text, str) or not output_text:
             raise _invalid("output must not be empty")
         if end_ticks is None:
-            end_ticks = _native.project_end_ticks(_project_json(project))
+            end_ticks = whole_end
             if end_ticks is None:
                 raise _invalid("end_ticks is required for a project that shows nothing")
         if (
@@ -1408,6 +1468,7 @@ class HostClient:
         return self._pool.request(  # type: ignore[no-any-return]
             "export",
             payload,
+            project_json,
             _HostModes(mode, self.renderer, self.host_start_timeout),
             cancel,
             on_progress,
@@ -1449,9 +1510,7 @@ class HostClient:
             project = compiled.project
             assets = compiled.assets if assets is None else assets
             fonts = compiled.fonts if fonts is None else fonts
-        problems = _project_problems(project)
-        if problems:
-            raise Alpha2ProjectValidationError(problems)
+        project_json, _ = _checked_project(project)
         if isinstance(stills, (str, bytes, Mapping)) or not isinstance(stills, Sequence):
             raise _invalid("stills must be a list of (time, output) pairs")
         if not 1 <= len(stills) <= _MAX_STILLS:
@@ -1517,6 +1576,7 @@ class HostClient:
         result, attachments = self._pool.request_with_attachments(
             "still",
             payload,
+            project_json,
             _HostModes(mode, drawn_by, self.host_start_timeout),
             cancel,
             None,
@@ -1569,7 +1629,8 @@ class HostClient:
     ) -> dict[str, Any]:
         """Run a client-side ``extractor`` (:class:`alpha2.extract.Extractor`) or host ``plugin``.
 
-        - Returns ``{"dataSets", "timings"}`` with validated data sets and provenance.
+        - Returns ``{"dataSets", "timings"}`` with validated data sets and provenance, sorted by
+          output name; pick a set by its ``id``.
         - Render inputs (``frames``, ``resources``, ``effect_assets``, ``fonts``, ``effects``)
           match :meth:`stills` and apply to timeline inputs only.
         - Raises :class:`~alpha2.Alpha2HostError` (``INVALID_EMIT``, ``EXTRACTOR_FAILED``,
@@ -1577,9 +1638,7 @@ class HostClient:
         """
         if (extractor is None) == (plugin is None):
             raise _invalid("extract runs either a client-side extractor or a plugin")
-        problems = _project_problems(project)
-        if problems:
-            raise Alpha2ProjectValidationError(problems)
+        project_json, _ = _checked_project(project)
         runs: dict[str, Any]
         if extractor is not None:
             descriptor = extractor.describe()
@@ -1608,6 +1667,7 @@ class HostClient:
         return self._pool.request(  # type: ignore[no-any-return]
             "extract",
             payload,
+            project_json,
             _HostModes(self.video_decode, self.renderer, self.host_start_timeout),
             cancel,
             None,
@@ -1645,9 +1705,7 @@ class HostClient:
         - Raises :class:`~alpha2.Alpha2HostError` or :class:`~alpha2.Alpha2AbortError` on
           ``cancel``.
         """
-        problems = _project_problems(project)
-        if problems:
-            raise Alpha2ProjectValidationError(problems)
+        project_json, _ = _checked_project(project)
         if not isinstance(input, Mapping):
             raise _invalid("input must be a mapping")
         if params is not None and not isinstance(params, Mapping):
@@ -1688,6 +1746,7 @@ class HostClient:
         return self._pool.request(  # type: ignore[no-any-return]
             "processPlugin",
             payload,
+            project_json,
             _HostModes(self.video_decode, self.renderer, self.host_start_timeout),
             cancel,
             None,
@@ -1752,13 +1811,27 @@ def _ended(returncode: int | None) -> tuple[int | None, str | None]:
     return returncode, None
 
 
+def _client_environment(cache_directory: str | None) -> dict[str, str]:
+    environment = dict(os.environ)
+    cache = cache_directory or environment.get("ALPHA2_HOST_CACHE_DIR", "")
+    if cache.strip():
+        environment["ALPHA2_HOST_CACHE_DIR"] = os.path.abspath(cache)
+    return environment
+
+
+class _HostKey(NamedTuple):
+    video_decode: str | None
+    renderer: str | None
+    openh264_generation: int
+
+
 @dataclass(frozen=True)
 class _HostModes:
     video_decode: str | None
     renderer: str | None
     start_timeout: float | None = _host_start.DEFAULT_HOST_START_TIMEOUT
 
-    def environment(self, cache_directory: str | None = None) -> dict[str, str]:
+    def environment(self, base: Mapping[str, str]) -> dict[str, str]:
         named = {
             variable: value
             for variable, value in (
@@ -1767,21 +1840,15 @@ class _HostModes:
             )
             if value is not None
         }
-        environment = {**os.environ, **named}
-        cache = cache_directory or environment.get("ALPHA2_HOST_CACHE_DIR", "")
-        if cache.strip():
-            environment["ALPHA2_HOST_CACHE_DIR"] = os.path.abspath(cache)
-        return environment
+        return {**base, **named}
 
-    def key(self, cache_directory: str | None = None) -> str:
-        return _environment_key(self.environment(cache_directory))
-
-
-def _environment_key(environment: Mapping[str, str]) -> str:
-    digest = hashlib.sha256()
-    for name, value in sorted(environment.items()):
-        digest.update(f"{name}={value}".encode("utf-8", "surrogateescape") + b"\0")
-    return f"{digest.hexdigest()}:{openh264_install_generation()}"
+    def key(self, base: Mapping[str, str]) -> _HostKey:
+        environment = self.environment(base)
+        return _HostKey(
+            environment.get("ALPHA2_VIDEO_DECODE"),
+            environment.get("ALPHA2_RENDERER"),
+            openh264_install_generation(),
+        )
 
 
 class _Host:
@@ -1789,12 +1856,15 @@ class _Host:
         self,
         pool: _Pool,
         binary: Path,
-        environment: dict[str, str],
-        key: str,
+        modes: _HostModes,
+        key: _HostKey,
         holder: list[_Host],
     ) -> None:
         self.pool = pool
         self.key = key
+        self.start_timeout = modes.start_timeout
+        self.start_timed_out = False
+        self.start_number = 0
         self.oom_kills_at_spawn = _host_start.oom_kill_count()
         self.owner: queue.Queue[tuple[str, Any]] | None = None
         self.ready = False
@@ -1810,33 +1880,51 @@ class _Host:
         self._writes: queue.Queue[bytes | None] = queue.Queue()
         self._queued = 0
         self._written = 0
+        self._named_request: str | None = None
         self._readers = [
             threading.Thread(target=self._read_stdout, daemon=True),
             threading.Thread(target=self._read_stderr, daemon=True),
         ]
         self._writer = threading.Thread(target=self._write, daemon=True)
-        self._waiter = threading.Thread(target=self._wait, daemon=True)
-        self.started_at = time.monotonic()
+        self._threads = [
+            *self._readers,
+            self._writer,
+            threading.Thread(target=self._wait, daemon=True),
+        ]
+        self._start_timer: threading.Timer | None = None
+        if modes.start_timeout is not None and modes.start_timeout <= threading.TIMEOUT_MAX:
+            self._start_timer = threading.Timer(
+                modes.start_timeout, pool.start_expired, args=(self,)
+            )
+            self._start_timer.daemon = True
+            self._threads.append(self._start_timer)
         self.process = subprocess.Popen(
             [str(binary), "serve", *pool.serve_flags],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env=environment,
+            env=modes.environment(pool.environment),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         holder.append(self)
 
     def start(self) -> None:
-        for thread in (*self._readers, self._writer, self._waiter):
+        for thread in self._threads:
             thread.start()
 
     def threads_started(self) -> bool:
-        return all(
-            thread.ident is not None for thread in (*self._readers, self._writer, self._waiter)
-        )
+        return all(thread.ident is not None for thread in self._threads)
+
+    @property
+    def leaving(self) -> bool:
+        return self.alive and (self.input_closed or (not self.available and self.owner is None))
+
+    def cancel_start_timer(self) -> None:
+        if self._start_timer is not None:
+            self._start_timer.cancel()
 
     def abandon(self) -> None:
+        self.cancel_start_timer()
         self.kill()
         self.process.wait()
         self.close_input()
@@ -1955,8 +2043,11 @@ class _Host:
         self._writes.put(framed)
         return self._queued
 
-    def wrote(self, sent: int) -> bool:
-        return self._written >= sent
+    def name_request(self, request_id: str) -> None:
+        self._named_request = request_id
+
+    def took(self, sent: int, request_id: str) -> bool:
+        return self._written >= sent or self._named_request == request_id
 
     def close_input(self) -> None:
         self._writes.put(None)
@@ -2023,17 +2114,19 @@ class _Pool:
         self,
         binary: Path,
         limit: int,
-        cache_directory: str | None = None,
+        environment: Mapping[str, str],
         serve_flags: Sequence[str] = (),
     ) -> None:
         self.binary = binary
         self.limit = limit
-        self.cache_directory = cache_directory
+        self.environment = environment
         self.serve_flags = tuple(serve_flags)
         self._condition = threading.Condition()
         self._hosts: list[_Host] = []
         self._starting = 0
         self._waiting: collections.deque[object] = collections.deque()
+        self._started = 0
+        self._started_when_lost: dict[tuple[str, str, str | None], int] = {}
         _pools.add(self)
 
     def forget_after_fork(self, null: int) -> None:
@@ -2047,7 +2140,11 @@ class _Pool:
     def received(self, host: _Host, kind: str, value: Any) -> None:
         with self._condition:
             if kind == "message":
+                if "requestId" in value:
+                    host.name_request(value["requestId"])
                 if value.get("type") == "state":
+                    if host.start_timed_out:
+                        return
                     if value["state"] != "ready":
                         host.available = False
                     elif (client := package_version()) is not None and (
@@ -2058,6 +2155,15 @@ class _Pool:
                         kind, value = "other-release", reported
                     else:
                         host.ready = True
+                        host.cancel_start_timer()
+                    if (
+                        kind == "message"
+                        and host.ready
+                        and self._may_regain(
+                            value["details"].get("degradations", ()), host.start_number
+                        )
+                    ):
+                        host.available = False
                 elif value.get("type") == "fatal" or value.get("hostState") == "draining":
                     host.available = False
             elif kind in ("invalid", "write-failed", "foreign"):
@@ -2068,8 +2174,27 @@ class _Pool:
                 self._retire(host)
             self._condition.notify_all()
 
+    def _may_regain(self, degradations: Iterable[Mapping[str, Any]], start_number: int) -> bool:
+        regain = False
+        for lost in degradations:
+            loss = (lost["kind"], lost["name"], lost["on"])
+            started_then = self._started_when_lost.setdefault(loss, self._started)
+            if start_number <= started_then:
+                regain = True
+        return regain
+
+    def start_expired(self, host: _Host) -> None:
+        with self._condition:
+            if host.ready or not host.alive:
+                return
+            host.start_timed_out = True
+            host.available = False
+            host.kill()
+            self._condition.notify_all()
+
     def exited(self, host: _Host) -> None:
         with self._condition:
+            host.cancel_start_timer()
             host.alive = False
             host.available = False
             # The writer waits for this to end; nothing more will be written to a host that is gone.
@@ -2107,13 +2232,13 @@ class _Pool:
         events: queue.Queue[tuple[str, Any]],
         cancel: threading.Event | None,
     ) -> Iterator[tuple[_Host, bool]]:
-        environment = modes.environment(self.cache_directory)
-        key = _environment_key(environment)
+        key = modes.key(self.environment)
         ticket = object()
         host: _Host | None = None
         spawned: list[_Host] = []
         fresh = False
         starting = False
+        start_number = 0
         try:
             with self._condition:
                 self._waiting.append(ticket)
@@ -2135,9 +2260,11 @@ class _Pool:
                             alive = sum(1 for host in self._hosts if host.alive)
                             if alive + self._starting < self.limit:
                                 self._starting += 1
+                                self._started += 1
+                                start_number = self._started
                                 starting = True
                                 break
-                            if idle:
+                            if idle and not any(host.leaving for host in self._hosts):
                                 self._retire(idle[0])
                         self._condition.wait(_POLL_SECONDS)
                 finally:
@@ -2145,11 +2272,12 @@ class _Pool:
                     self._condition.notify_all()
             if host is None:
                 fresh = True
-                host = self._spawn(environment, key, spawned)
+                host = self._spawn(modes, key, spawned)
                 with self._condition:
                     self._starting -= 1
                     starting = False
                     host.owner = events
+                    host.start_number = start_number
                     self._hosts.append(host)
                 host.start()
             yield host, fresh
@@ -2173,7 +2301,7 @@ class _Pool:
                 else:
                     self._release(host)
 
-    def _spawn(self, environment: dict[str, str], key: str, holder: list[_Host]) -> _Host:
+    def _spawn(self, modes: _HostModes, key: _HostKey, holder: list[_Host]) -> _Host:
         binary = self.binary
         # Windows starts a batch file only through a shell, which this never asks for.
         if sys.platform == "win32" and binary.suffix.lower() in (".bat", ".cmd"):
@@ -2185,11 +2313,11 @@ class _Pool:
             raise Alpha2HostError("HOST_NOT_EXECUTABLE", f"cannot execute alpha2-host: {binary}")
         # macOS would hold a quarantined host on an approval prompt nobody may answer.
         if sys.platform == "darwin":
-            refusal = _quarantine_check(binary)
+            refusal = _quarantine_check(binary, self.environment.get("ALPHA2_OPENH264_LIBRARY"))
             if refusal is not None:
                 raise Alpha2HostError("HOST_QUARANTINED", refusal)
         try:
-            return _Host(self, binary, environment, key, holder)
+            return _Host(self, binary, modes, key, holder)
         except OSError as cause:
             refused = _host_start.spawn_refusal(binary, cause)
             if refused is not None:
@@ -2229,6 +2357,7 @@ class _Pool:
         self,
         operation: str,
         payload: dict[str, Any],
+        project: str | None,
         modes: _HostModes,
         cancel: threading.Event | None,
         on_progress: ProgressCallback | None,
@@ -2238,6 +2367,7 @@ class _Pool:
         return self.request_with_attachments(
             operation,
             payload,
+            project,
             modes,
             cancel,
             on_progress,
@@ -2249,6 +2379,7 @@ class _Pool:
         self,
         operation: str,
         payload: dict[str, Any],
+        project: str | None,
         modes: _HostModes,
         cancel: threading.Event | None,
         on_progress: ProgressCallback | None,
@@ -2259,7 +2390,7 @@ class _Pool:
             raise Alpha2AbortError()
         request_id = f"python-{os.getpid()}-{int(time.time() * 1000)}-{next(_request_sequence)}"
         try:
-            body = _wire.encode(create_request(operation, request_id, payload))
+            body = _wire.encode(create_request(operation, request_id, payload), project)
         except (TypeError, ValueError) as cause:
             raise Alpha2HostError(
                 "INVALID_INPUT", f"the {operation} request cannot be written as JSON: {cause}"
@@ -2282,7 +2413,6 @@ class _Pool:
                         events,
                         framed,
                         request_id,
-                        modes,
                         cancel,
                         on_progress,
                         extraction,
@@ -2304,7 +2434,6 @@ class _Pool:
         events: queue.Queue[tuple[str, Any]],
         framed: bytes,
         request_id: str,
-        modes: _HostModes,
         cancel: threading.Event | None,
         on_progress: ProgressCallback | None,
         extraction: _Extraction | None = None,
@@ -2340,7 +2469,6 @@ class _Pool:
         exit_status: tuple[int | None, str | None] | None = None
         write_failed_at: float | None = None
         write_error: BaseException | None = None
-        start_timed_out = False
         cancelled = False
         try:
             while outcome is None and exit_status is None:
@@ -2348,20 +2476,15 @@ class _Pool:
                     outcome = (False, Alpha2AbortError())
                     cancelled = True
                     break
-                if (
-                    not sent
-                    and modes.start_timeout is not None
-                    and time.monotonic() - host.started_at > modes.start_timeout
-                ):
-                    host.kill()
+                if host.start_timed_out:
+                    assert host.start_timeout is not None
                     host.process.wait()
-                    start_timed_out = True
                     host.settle_stderr()
                     outcome = (
                         False,
                         Alpha2HostError(
                             "HOST_START_TIMEOUT",
-                            _host_start.start_timeout_message(binary, modes.start_timeout),
+                            _host_start.start_timeout_message(binary, host.start_timeout),
                             stderr=host.stderr_since(stderr_mark),
                         ),
                     )
@@ -2370,7 +2493,7 @@ class _Pool:
                     # A process the host started may keep its stdout open, so the exit event that
                     # waits for stdout can come late; the process itself says it has ended.
                     returncode = host.process.poll()
-                    if returncode is not None and not host.wrote(sent):
+                    if returncode is not None and not host.took(sent, request_id):
                         exit_status = _ended(returncode)
                         host.running = False
                         break
@@ -2385,6 +2508,8 @@ class _Pool:
                 except queue.Empty:
                     continue
                 if kind == "exit":
+                    if host.start_timed_out:
+                        continue
                     exit_status = value
                     host.running = False
                     break
@@ -2541,14 +2666,19 @@ class _Pool:
                     else (False, (message["error"], phase_now()))
                 )
                 host.running = False
-            if cancelled:
-                self._cancel(host, events, request_id, sent)
+            if cancelled and sent:
+                answer = self._cancel(host, events, request_id, sent)
                 host.running = False
+                if answer is not None and outcome is not None:
+                    outcome = _stopped_outcome(outcome[1], answer)
         except KeyboardInterrupt:
             # Ctrl-C cancels like an abort, so the partial file is removed; a second one kills.
             if not cancelled:
                 try:
-                    self._cancel(host, events, request_id, sent)
+                    if sent:
+                        self._cancel(host, events, request_id, sent)
+                    else:
+                        self._discard(host)
                 except KeyboardInterrupt:
                     self._end(host, kill=True)
                     host.running = False
@@ -2567,6 +2697,8 @@ class _Pool:
                 except BaseException:  # noqa: BLE001 - the original is re-raised
                     self._end(host, kill=True)
                 host.running = False
+            elif not sent:
+                self._discard(host)
             raise
 
         signal_name = exit_status[1] if exit_status is not None else None
@@ -2574,9 +2706,11 @@ class _Pool:
         if (
             sys.platform == "darwin"
             and not sent
-            and (start_timed_out or (outcome is None and signal_name == "SIGKILL"))
+            and (host.start_timed_out or (outcome is None and signal_name == "SIGKILL"))
         ):
-            refusal = _quarantine_check(binary, again=True)
+            refusal = _quarantine_check(
+                binary, self.environment.get("ALPHA2_OPENH264_LIBRARY"), again=True
+            )
             if refusal is not None:
                 raise Alpha2HostError("HOST_QUARANTINED", refusal)
         if outcome is not None and outcome[0]:
@@ -2591,10 +2725,16 @@ class _Pool:
         assert exit_status is not None
         code = exit_status[0]
         tail = host.stderr_since(stderr_mark)
-        error = _exit_error(code, signal_name, tail, oom_kills_before, phase_now())
-        if sent and not host.wrote(sent):
+        error = _exit_error(
+            code, signal_name, tail, oom_kills_before, phase_now(), was_ready=host.ready
+        )
+        if sent and not host.took(sent, request_id):
             raise _Unsent(error)
         raise error
+
+    def _discard(self, host: _Host) -> None:
+        with self._condition:
+            self._retire(host)
 
     def _cancel(
         self,
@@ -2602,15 +2742,11 @@ class _Pool:
         events: queue.Queue[tuple[str, Any]],
         request_id: str,
         sent: int,
-    ) -> None:
-        if not sent:
-            with self._condition:
-                self._retire(host)
-            return
-        if not host.wrote(sent):
+    ) -> dict[str, Any] | None:
+        if not host.took(sent, request_id):
             # The host cannot have started a request it has not read in full.
             self._end(host)
-            return
+            return None
         host.send(_wire.frame(_wire.encode(create_cancel(request_id))))
         deadline = time.monotonic() + _CANCEL_TIMEOUT
         while time.monotonic() < deadline:
@@ -2619,16 +2755,37 @@ class _Pool:
             except queue.Empty:
                 continue
             if kind == "exit":
-                return
+                return None
             if kind == "invalid":
                 break
             if kind != "message":
                 continue
             if value.get("type") == "fatal":
-                return
+                return None
             if "ok" in value and value["requestId"] in (request_id, UNREAD_REQUEST_ID):
-                return
+                return value  # type: ignore[no-any-return]
         self._end(host)
+        return None
+
+
+def _stopped_outcome(error: Alpha2HostError, answer: dict[str, Any]) -> tuple[bool, Any]:
+    if not answer["ok"]:
+        error.details = answer["error"].get("details")
+        return False, error
+    if isinstance(error, Alpha2AbortError):
+        return True, (answer["result"], answer.get("attachments", []))
+    error.details = _finished_outputs(answer["result"])
+    return False, error
+
+
+def _finished_outputs(result: dict[str, Any]) -> dict[str, Any] | None:
+    written = [
+        result.get("output"),
+        *(stem.get("output") for stem in result.get("stems", [])),
+        *(output.get("path") for output in result.get("outputs", {}).values()),
+    ]
+    paths = [path for path in written if isinstance(path, str)]
+    return {"outputsInPlace": paths} if paths else None
 
 
 def _plugin_payload(plugin: ExtractPlugin | None) -> dict[str, Any]:
@@ -2637,6 +2794,9 @@ def _plugin_payload(plugin: ExtractPlugin | None) -> dict[str, Any]:
     manifest, sha256 = plugin.get("manifest"), plugin.get("sha256")
     if not isinstance(manifest, str) or not manifest or not isinstance(sha256, str) or not sha256:
         raise _invalid("plugin needs its manifest and the manifest's sha256")
+    unknown = set(plugin) - set(ExtractPlugin.__annotations__)
+    if unknown:
+        raise _invalid(f"plugin has unknown keys: {', '.join(sorted(map(str, unknown)))}")
     supplied = plugin.get("supplied", {})
     if not isinstance(supplied, Mapping) or not all(
         isinstance(slot, str) and isinstance(path, (str, os.PathLike)) and os.fspath(path) != ""
@@ -2646,8 +2806,8 @@ def _plugin_payload(plugin: ExtractPlugin | None) -> dict[str, Any]:
     return {
         "manifest": manifest if _URL_SCHEME.match(manifest) else _absolute(manifest),
         "sha256": sha256,
-        "allow_native": bool(plugin.get("allow_native", False)),
-        "force_wasm": bool(plugin.get("force_wasm", False)),
+        "allow_native": _flag("plugin.allow_native", plugin.get("allow_native", False)),
+        "force_wasm": _flag("plugin.force_wasm", plugin.get("force_wasm", False)),
         "supplied": {slot: _absolute(os.fspath(path)) for slot, path in supplied.items()},
     }
 
@@ -2658,12 +2818,17 @@ class _Extraction:
     on_progress: Callable[[ExtractProgress], object] | None
 
 
+_GPU_INIT_FAILED_EXIT_CODE = 70
+
+
 def _exit_error(
     code: int | None,
     signal_name: str | None,
     tail: str,
     oom_kills_before: int | None,
     phase: ExportPhase,
+    *,
+    was_ready: bool,
 ) -> Alpha2HostError:
     ended = describe_exit(code, signal_name)
     detail = tail.strip() or ended
@@ -2673,7 +2838,7 @@ def _exit_error(
         "signal": signal_name,
         "has_exit": True,
     }
-    if code == 70 or "GPU_INIT_FAILED" in detail:
+    if code == _GPU_INIT_FAILED_EXIT_CODE:
         return Alpha2GpuInitializationError(detail, **exit_options)
     if windows_policy_blocked(code):
         # A policy refusal repeats on the same machine, so no retry is suggested.
@@ -2683,7 +2848,7 @@ def _exit_error(
             _host_start.blocked_message(_host_start.windows_status(code)),
             **exit_options,
         )
-    if loader_refused(code, tail):
+    if not was_ready and loader_refused(code, tail):
         # A loader failure (missing or mismatched FFmpeg) repeats, so no retry is suggested.
         return Alpha2HostError(
             "HOST_LOAD_FAILED",
@@ -2746,13 +2911,15 @@ _quarantine_passes: set[tuple[str, str | None]] = set()
 _quarantine_lock = threading.Lock()
 
 
-def _quarantine_check(binary: Path, *, again: bool = False) -> str | None:
-    key = (str(binary), os.environ.get("ALPHA2_OPENH264_LIBRARY"))
+def _quarantine_check(
+    binary: Path, openh264_library: str | None, *, again: bool = False
+) -> str | None:
+    key = (str(binary), openh264_library)
     with _quarantine_lock:
         if not again and key in _quarantine_passes:
             return None
     try:
-        refusal = quarantine_refusal(binary)
+        refusal = quarantine_refusal(binary, openh264_library)
     except OSError:
         refusal = None
     with _quarantine_lock:

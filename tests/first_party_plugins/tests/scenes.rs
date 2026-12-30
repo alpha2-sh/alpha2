@@ -8,7 +8,9 @@ use alpha2_engine::extract::{
 };
 use alpha2_eval::edit::{DataRef, EditRequest, Target, Times, apply};
 use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, packed};
-use alpha2_host_plugins::{LoadRequest, Policy, load, parse_manifest};
+use alpha2_host_plugins::{
+    INVALID_INPUT, LoadRequest, PluginError, PluginExtractor, Policy, load, parse_manifest,
+};
 use alpha2_media::CancelToken;
 use alpha2_model::{DataSet, DataValues, Project};
 use alpha2_time::MediaTime;
@@ -83,6 +85,7 @@ impl Frames<'_> {
         let frame = self.0.get(usize::try_from(index).ok()?)?;
         Some(SuppliedFrame {
             pts: MediaTime(index * TICKS_PER_FRAME),
+            shown_from: MediaTime(index * TICKS_PER_FRAME),
             width: WIDTH,
             height: HEIGHT,
             rgba: frame
@@ -143,16 +146,14 @@ fn packed_manifest() -> PluginManifest {
     .expect("manifest")
 }
 
-fn extract(
-    frames: &[Vec<u8>],
-    input: &Value,
+fn loaded(
+    manifest: &PluginManifest,
     params: &Value,
     policy: &Policy,
-) -> Result<Vec<DataSet>, DriveError> {
-    let manifest = packed_manifest();
-    let mut plugin = load(
+) -> Result<PluginExtractor, PluginError> {
+    load(
         LoadRequest {
-            manifest: &manifest,
+            manifest,
             manifest_sha256: MANIFEST_SHA256,
             params: &params.as_object().cloned().unwrap_or_default(),
             supplied: &BTreeMap::new(),
@@ -161,7 +162,16 @@ fn extract(
         &mut Packed("scenes"),
         &CancelToken::default(),
     )
-    .expect("plugin loads");
+}
+
+fn extract(
+    frames: &[Vec<u8>],
+    input: &Value,
+    params: &Value,
+    policy: &Policy,
+) -> Result<Vec<DataSet>, DriveError> {
+    let manifest = packed_manifest();
+    let mut plugin = loaded(&manifest, params, policy).expect("plugin loads");
     let request: ExtractRequest = serde_json::from_value(json!({
         "extractor": "alpha2.scenes", "version": 1, "params": params, "input": input,
         "outputs": { "cuts": "cuts", "black": "black" }
@@ -303,22 +313,17 @@ fn a_backward_pass_through_the_loader_finds_the_same() {
 }
 
 #[test]
-fn scenes_params_outside_the_schema_fail_the_run_naming_the_key() {
-    let frames = &sequence()[..4];
+fn scenes_params_outside_the_schema_are_refused_naming_the_key() {
     for (params, key) in [
         (json!({ "sensitivity": "0.7" }), "sensitivity"),
         (json!({ "min_black_ms": -5 }), "min_black_ms"),
         (json!({ "x": 1 }), "x"),
     ] {
-        let failed = extract(frames, &source_input(frames), &params, &Policy::default())
-            .expect_err("refused");
-        let DriveError::Extractor(error) = failed else {
-            panic!("an extractor failure, not {failed:?}");
-        };
+        let refused = loaded(&packed_manifest(), &params, &Policy::default()).expect_err("refused");
+        assert_eq!(refused.code, INVALID_INPUT);
         assert!(
-            error.message.contains(&format!("params.{key}")),
-            "{}",
-            error.message
+            refused.message.contains(&format!("params.{key}")),
+            "{refused}"
         );
     }
 }

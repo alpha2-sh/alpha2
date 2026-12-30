@@ -83,17 +83,17 @@ final class BundledPluginTests: XCTestCase {
         try wav.write(to: url)
     }
 
-    private final class ProgressRecorder: ProcessProgress, @unchecked Sendable {
+    private final class ProgressRecorder: RunProgress, @unchecked Sendable {
         private let lock = NSLock()
-        private var events: [ProcessProgressEvent] = []
+        private var events: [RunProgressEvent] = []
 
-        func onProgress(event: ProcessProgressEvent) throws {
+        func onProgress(event: RunProgressEvent) throws {
             lock.lock()
             events.append(event)
             lock.unlock()
         }
 
-        func snapshot() -> [ProcessProgressEvent] {
+        func snapshot() -> [RunProgressEvent] {
             lock.lock()
             defer { lock.unlock() }
             return events
@@ -152,6 +152,7 @@ final class BundledPluginTests: XCTestCase {
         }
         """
 
+        let progress = ProgressRecorder()
         let handle = try engine().extractPlugin(
             request: ExtractRequest(
                 projectJson: projectJson,
@@ -159,9 +160,14 @@ final class BundledPluginTests: XCTestCase {
                 assets: ["a": wavURL.path],
                 madeFromJson: nil
             ),
-            plugin: plugin
+            plugin: plugin,
+            progress: progress
         )
         let setsJson = try await handle.outcome()
+        let events = progress.snapshot()
+        XCTAssertEqual(events.first?.stage, "begin")
+        XCTAssertEqual(events.last?.stage, "end")
+        XCTAssertEqual(events.last?.covered, events.last?.span)
         let sets = try XCTUnwrap(
             try JSONSerialization.jsonObject(with: Data(setsJson.utf8)) as? [[String: Any]]
         )

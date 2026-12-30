@@ -6,7 +6,6 @@ use crate::assets::{
     HardwareVideoDecode, ProxyRequest, RequestMedia, ResolvedMedia, blocking_summary,
 };
 use crate::config::VideoDecodePolicy;
-use crate::error::HostPipelineError;
 use crate::protocol::HostError;
 use alpha2_assets::MediaPurpose;
 use alpha2_model::{MediaFingerprint, Project};
@@ -23,7 +22,7 @@ thread_local! {
 impl Host {
     pub(super) fn conform_export(
         &self,
-        project: &str,
+        project: &Project,
         assets: &HashMap<String, alpha2_host_protocol::requests::MediaLocation>,
         proxies: &HashMap<String, Vec<ProxyRequest>>,
         frames: &HashMap<String, Vec<Option<PathBuf>>>,
@@ -86,7 +85,7 @@ pub(super) fn conform_answer(
         remote_content_hash,
     )?;
     let resolved = request_media(
-        project.text(),
+        crate::request_project::RequestProject::read(project.text())?.document(),
         &assets,
         &proxies,
         &frames,
@@ -110,14 +109,14 @@ pub fn conform_hardware(policy: VideoDecodePolicy) -> HardwareVideoDecode {
 }
 
 /// # Errors
-/// A project that does not parse, a proxy whose `madeFrom` is malformed, or a remote source that
+/// A proxy whose `madeFrom` is malformed, or a remote source that
 /// fails the request.
 #[expect(
     clippy::too_many_arguments,
     reason = "a request's media inputs, one by one"
 )]
 pub(crate) fn request_media(
-    project: &str,
+    project: &Project,
     assets: &HashMap<String, alpha2_host_protocol::requests::MediaLocation>,
     proxies: &HashMap<String, Vec<ProxyRequest>>,
     frames: &HashMap<String, Vec<Option<PathBuf>>>,
@@ -131,8 +130,6 @@ pub(crate) fn request_media(
         !PANIC_IN_CONFORM.with(std::cell::Cell::take),
         "injected conform panic"
     );
-    let project = Project::from_json(project)
-        .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
     // Malformed caller evidence is an input error, never other media. Sources are sorted so the
     // error is the same each time.
     let mut by_source = proxies.iter().collect::<Vec<_>>();
@@ -164,7 +161,7 @@ pub(crate) fn request_media(
             .collect(),
         None => project.used_sources(),
     };
-    crate::assets::resolve_sources(&project, sources, &links, &links, purpose, hardware)
+    crate::assets::resolve_sources(project, sources, &links, &links, purpose, hardware)
 }
 
 pub(crate) fn media_selections(

@@ -23,7 +23,7 @@ try {
     const videoRateControl = resolveVideoRateControl(wasm, {
       codec: "h264", width: 640, height: 360, frameRate: { num: 30, den: 1 }, quality: level,
     });
-    const sink = new MediabunnySink({ container: "mp4", videoCodec: "avc", videoRateControl, frameRate: { num: 30, den: 1 }, destination: { kind: "memory", maxBytes: 64 * 1024 * 1024 } });
+    const sink = new MediabunnySink({ container: "mp4", durationSeconds: 2, videoCodec: "avc", videoRateControl, frameRate: { num: 30, den: 1 }, destination: { kind: "memory", maxBytes: 64 * 1024 * 1024 } });
     const canvas = new OffscreenCanvas(640, 360);
     const context = canvas.getContext("2d");
     for (let index = 0; index < 60; index += 1) {

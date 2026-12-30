@@ -59,6 +59,9 @@ function frameStoreRenderer({ sources, receiptBytes = 64 }) {
     setResultCacheBudget() {},
     loadProject() {},
     resetPlayer() {},
+    holdFrame(ticks) {
+      return this.frameNeeds(ticks);
+    },
     frameNeeds: (ticks) => JSON.stringify(needsAt(ticks)),
     uploadRgbaFrame: (id, ticks) => insert(frames, `${id}@${ticks}`),
     uploadRgbaImage: (id) => insert(images, id),
@@ -254,5 +257,71 @@ test(
       "relinked",
     ]);
     assert.deepEqual(renderer.releasedSources, ["relinked"]);
+  },
+);
+
+test("a capture waits for the submitted work", { skip }, async () => {
+  const renderer = frameStoreRenderer({ sources: ["video"] });
+  const library = new Map([["video", { id: "video" }]]);
+  const engine = await startEngine(renderer, library);
+  engine.loadProject({ effect_resources: [] });
+  const work = Promise.withResolvers();
+  let waits = 0;
+  renderer.submittedWorkDone = () => {
+    waits += 1;
+    return work.promise;
+  };
+  const shown = await engine.render(0, { context: context(["video"]) });
+  assert.deepEqual([shown.rendered, waits], [true, 0]);
+  let captured = false;
+  const capture = engine
+    .render(1, { context: context(["video"]), capture: true })
+    .then(() => (captured = true));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual([captured, waits], [false, 1]);
+  work.resolve();
+  await capture;
+  assert.equal(captured, true);
+});
+
+test(
+  "a nearest picture that is not taken any more is drawn again when it is asked for",
+  { skip },
+  async () => {
+    const renderer = frameStoreRenderer({ sources: ["video"] });
+    let resets = 0;
+    renderer.resetPlayer = () => (resets += 1);
+    const work = Promise.withResolvers();
+    renderer.submittedWorkDone = () => work.promise;
+    const engine = await startEngine(
+      renderer,
+      new Map([["video", { id: "video" }]]),
+    );
+    engine.loadProject({ effect_resources: [] });
+    resets = 0;
+    engine.sources.pixelsFor = (_layer, _seconds, { onNearest, signal }) => {
+      onNearest({
+        kind: "rgba-frame",
+        pixels: new Uint8Array(4 * 4 * 4),
+        physicalTimeMicroseconds: 0,
+        sourceWidth: 4,
+        sourceHeight: 4,
+      });
+      return new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      );
+    };
+    const taken = [];
+    const sought = engine.render(1, {
+      generation: engine.generation,
+      context: context(["video"]),
+      capture: true,
+      onProvisional: () => taken.push("nearest"),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    engine.invalidate();
+    work.resolve();
+    assert.equal((await sought).rendered, false);
+    assert.deepEqual([taken, resets], [[], 1]);
   },
 );

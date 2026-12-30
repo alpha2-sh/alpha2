@@ -379,17 +379,40 @@ impl InFlightBudget {
         .holding(least)
     }
 
+    pub const fn is_asked(self) -> bool {
+        matches!(
+            self.source,
+            BudgetSource::Request | BudgetSource::Environment
+        )
+    }
+
     /// Raises a budget neither the request nor the environment set to at least `least`, so only an
     /// explicit budget refuses an export as too small.
     #[must_use]
     pub fn at_least_unless_asked(mut self, least: u64) -> Self {
-        if !matches!(
-            self.source,
-            BudgetSource::Request | BudgetSource::Environment
-        ) {
+        if !self.is_asked() {
             self.unscaled = self.unscaled.max(least);
         }
         self
+    }
+
+    #[cfg(feature = "hwencode")]
+    #[must_use]
+    pub fn raised_on_gpu(
+        self,
+        least: u64,
+        adapter_budget: Option<u64>,
+        only_the_gpu_path_encodes: impl FnOnce() -> bool,
+    ) -> Self {
+        let fits_adapter = adapter_budget.is_none_or(|bytes| least <= bytes);
+        if self.is_asked()
+            || self.unscaled >= least
+            || !fits_adapter
+            || !only_the_gpu_path_encodes()
+        {
+            return self;
+        }
+        self.at_least_unless_asked(least)
     }
 
     /// Names the setting that applied (`memory.inFlightBytes`, `ALPHA2_EXPORT_IN_FLIGHT_BYTES`, or
@@ -459,21 +482,19 @@ pub mod injected {
 pub struct LeastWorkingSet {
     /// One rendered frame read back and two packed for the encoder.
     pub in_flight: u64,
-    /// One session per video read at once, at its fitted thread count
-    /// ([`crate::config::decoder_session_bytes`]).
+    /// The sessions of the decode plan ([`crate::decode_memory::DecoderDemand::session_bytes`]).
     pub decoder_sessions: u64,
     /// What the renderer keeps in system memory (the CPU renderer, or a GPU with shared memory).
     pub renderer: u64,
-    /// One decoded frame set: each video read at once, at the largest source frame. The decode
-    /// queue holds a set larger than its budget alone, so this is the least it holds.
+    /// One decoded frame set. The decode queue holds a set larger than its budget alone, so this
+    /// is the least it holds.
     pub decode_queue: u64,
 }
 
 impl LeastWorkingSet {
     pub fn estimate(
         (size, layout): (alpha2_render::RenderSize, alpha2_media::PixelLayout),
-        (videos, decoder_threads): (usize, i64),
-        frame_bytes: u64,
+        decode_queue: u64,
         renderer: u64,
     ) -> Self {
         // One readback and two packed frames, in the output's layout.
@@ -482,14 +503,23 @@ impl LeastWorkingSet {
                 .frame_bytes(size.width, size.height)
                 .saturating_mul(2),
         );
-        let sessions = u64::try_from(videos.min(crate::MAX_DECODER_SESSIONS)).unwrap_or(1);
         Self {
             in_flight,
-            decoder_sessions: crate::config::decoder_session_bytes(frame_bytes, decoder_threads)
-                .saturating_mul(sessions),
+            decoder_sessions: 0,
             renderer,
-            decode_queue: frame_bytes.saturating_mul(u64::try_from(videos).unwrap_or(u64::MAX)),
+            decode_queue,
         }
+    }
+
+    pub const fn with_decoder_sessions(self, decoder_sessions: u64) -> Self {
+        Self {
+            decoder_sessions,
+            ..self
+        }
+    }
+
+    pub const fn decoder_room(self, headroom: u64) -> u64 {
+        (headroom / 5 * 4).saturating_sub(self.total().saturating_sub(self.decoder_sessions))
     }
 
     pub const fn total(self) -> u64 {
@@ -580,10 +610,14 @@ fn watchdogs() -> std::sync::MutexGuard<'static, Vec<u64>> {
 impl MemoryWatchdog {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     const LIMIT_PERCENT: u64 = 95;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const NEAR_PERCENT: u64 = 85;
     /// A working set can grow about 100 MiB per 50 ms at startup, which a slower look misses
     /// between 90 % and the kill. A look reads two small files, and `memory.stat` near the limit.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     const INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const NEAR_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
 
     #[cfg_attr(
         not(any(target_os = "linux", target_os = "android")),
@@ -630,11 +664,19 @@ impl MemoryWatchdog {
             .name("alpha2 memory watchdog".to_owned())
             .spawn(move || {
                 let mut recorded = false;
+                let mut interval = Self::INTERVAL;
                 while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                    receiver.recv_timeout(Self::INTERVAL)
+                    receiver.recv_timeout(interval)
                 {
-                    let newest = watchdogs().last() == Some(&watched);
-                    if newest && let Some(reached) = Self::reached(usage()) {
+                    interval = Self::INTERVAL;
+                    if watchdogs().last() != Some(&watched) {
+                        continue;
+                    }
+                    let usage = usage();
+                    if Self::is_past(usage, Self::NEAR_PERCENT) {
+                        interval = Self::NEAR_INTERVAL;
+                    }
+                    if let Some(reached) = Self::reached(usage) {
                         if !recorded {
                             failure.record(reached);
                             recorded = true;
@@ -658,9 +700,14 @@ impl MemoryWatchdog {
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn is_past(usage: Option<(u64, u64)>, percent: u64) -> bool {
+        usage.is_some_and(|(used, limit)| used.saturating_mul(100) >= limit.saturating_mul(percent))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn reached(usage: Option<(u64, u64)>) -> Option<HostPipelineError> {
         let (used, limit) = usage?;
-        (used.saturating_mul(100) >= limit.saturating_mul(Self::LIMIT_PERCENT)).then(|| {
+        Self::is_past(Some((used, limit)), Self::LIMIT_PERCENT).then(|| {
             memory_limit_reached(format!(
                 "the host's cgroup holds {used} bytes of its {limit}-byte memory limit; the \
                  export stopped before the kernel would kill the process"
@@ -703,82 +750,103 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
-    fn a_watchdog_that_fires_before_its_export_has_a_token_stops_it_and_keeps_watching() {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::time::{Duration, Instant};
-        // A firing watchdog stops the newest request of the process; exports hold this lock.
+    fn the_watchdog_looks_more_often_near_the_limit() {
+        const LOOKS: u32 = 40;
         let _exports = crate::tests::gpu_test_lock();
-        let percent = std::sync::Arc::new(AtomicU64::new(50));
-        let reader = |percent: &std::sync::Arc<AtomicU64>| {
-            let percent = std::sync::Arc::clone(percent);
-            move || Some((percent.load(Ordering::Relaxed), 100))
-        };
-        let wait_for = |what: &str, done: &dyn Fn() -> bool| {
-            let started = Instant::now();
-            while !done() {
-                assert!(started.elapsed() < Duration::from_secs(10), "{what}");
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        };
-        let older_failure = crate::encode::PipelineFailure::default();
-        let (older_token, older_end) = {
-            let (started, token) = std::sync::mpsc::channel();
-            let (end, ended) = std::sync::mpsc::channel::<()>();
-            let failure = older_failure.clone();
-            let usage = reader(&percent);
-            std::thread::spawn(move || {
-                let _request = crate::termination::terminations().begin_request("watch-older");
-                let cancel = crate::termination::export_cancel();
-                let _watchdog = MemoryWatchdog::start_with(failure, usage);
-                started.send((*cancel).clone()).expect("send");
-                let _ = ended.recv();
+        let (look, looks) = std::sync::mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        let _watchdog =
+            MemoryWatchdog::start_with(crate::encode::PipelineFailure::default(), move || {
+                look.send(()).ok();
+                Some((90, 100))
             });
-            (token.recv().expect("older started"), end)
-        };
-        let newer_failure = crate::encode::PipelineFailure::default();
-        let newer = crate::termination::terminations().begin_request("watch-newer");
-        let watchdog = MemoryWatchdog::start_with(newer_failure.clone(), reader(&percent));
-        percent.store(96, Ordering::Relaxed);
-        wait_for("the newest watchdog fired", &|| {
-            newer_failure
-                .cause_or(HostPipelineError::new(""))
-                .message
-                .contains("memory limit")
-        });
-        std::thread::sleep(MemoryWatchdog::INTERVAL * 4);
-        assert!(!older_token.is_cancelled(), "the older export runs on");
-        assert_eq!(
-            older_failure
-                .cause_or(HostPipelineError::new("none"))
+        for _ in 0..LOOKS {
+            looks
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("a look");
+        }
+        let took = started.elapsed();
+        assert!(took < MemoryWatchdog::INTERVAL * (LOOKS / 2), "{took:?}");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_watchdog_that_fires_before_its_export_has_a_token_stops_it_and_keeps_watching() {
+        alpha2_test_support::in_own_process(|| {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            use std::time::{Duration, Instant};
+            let percent = std::sync::Arc::new(AtomicU64::new(50));
+            let reader = |percent: &std::sync::Arc<AtomicU64>| {
+                let percent = std::sync::Arc::clone(percent);
+                move || Some((percent.load(Ordering::Relaxed), 100))
+            };
+            let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+                let started = Instant::now();
+                while !done() {
+                    assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+            let older_failure = crate::encode::PipelineFailure::default();
+            let (older_token, older_end) = {
+                let (started, token) = std::sync::mpsc::channel();
+                let (end, ended) = std::sync::mpsc::channel::<()>();
+                let failure = older_failure.clone();
+                let usage = reader(&percent);
+                std::thread::spawn(move || {
+                    let _request = crate::termination::terminations().begin_request("watch-older");
+                    let cancel = crate::termination::export_cancel();
+                    let _watchdog = MemoryWatchdog::start_with(failure, usage);
+                    started.send((*cancel).clone()).expect("send");
+                    let _ = ended.recv();
+                });
+                (token.recv().expect("older started"), end)
+            };
+            let newer_failure = crate::encode::PipelineFailure::default();
+            let newer = crate::termination::terminations().begin_request("watch-newer");
+            let watchdog = MemoryWatchdog::start_with(newer_failure.clone(), reader(&percent));
+            percent.store(96, Ordering::Relaxed);
+            wait_for("the newest watchdog fired", &|| {
+                newer_failure
+                    .cause_or(HostPipelineError::new(""))
+                    .message
+                    .contains("memory limit")
+            });
+            std::thread::sleep(MemoryWatchdog::INTERVAL * 4);
+            assert!(!older_token.is_cancelled(), "the older export runs on");
+            assert_eq!(
+                older_failure
+                    .cause_or(HostPipelineError::new("none"))
+                    .message,
+                "none"
+            );
+            let token = crate::termination::export_cancel();
+            assert!(
+                token.is_cancelled(),
+                "a token made after the watchdog fired"
+            );
+            assert_eq!(
+                crate::termination::cancelled_by_request_or_termination(HostPipelineError::new(
+                    "export stopped"
+                ))
                 .message,
-            "none"
-        );
-        let token = crate::termination::export_cancel();
-        assert!(
-            token.is_cancelled(),
-            "a token made after the watchdog fired"
-        );
-        assert_eq!(
-            crate::termination::cancelled_by_request_or_termination(HostPipelineError::new(
-                "export stopped"
-            ))
-            .message,
-            "export stopped",
-            "the recorded cause is reported, not a cancel"
-        );
-        drop(token);
-        drop(watchdog);
-        drop(newer);
-        wait_for("the older export stops once the newer has gone", &|| {
-            older_token.is_cancelled()
+                "export stopped",
+                "the recorded cause is reported, not a cancel"
+            );
+            drop(token);
+            drop(watchdog);
+            drop(newer);
+            wait_for("the older export stops once the newer has gone", &|| {
+                older_token.is_cancelled()
+            });
+            assert!(
+                older_failure
+                    .cause_or(HostPipelineError::new(""))
+                    .message
+                    .contains("memory limit")
+            );
+            drop(older_end);
         });
-        assert!(
-            older_failure
-                .cause_or(HostPipelineError::new(""))
-                .message
-                .contains("memory limit")
-        );
-        drop(older_end);
     }
 
     #[test]

@@ -1,11 +1,13 @@
 //! The "Keying" group's kernels.
 
 use super::{
-    CpuKernel, KernelContext, aspect, centre, decode3, effect_row, gray, grow, luminance, margin,
-    output, pow_tables, premultiplied, saturate, straight, table_pow,
+    CpuKernel, KernelContext, KernelScratch, aspect, centre, decode3, effect_row, gray, grow,
+    luminance, margin, output, pow_tables, premultiplied, saturate, straight, table_pow,
 };
 use crate::builtins::CHROMA_KEY_ID;
 use crate::cpu::image::PixelBox;
+use crate::cpu::instructions::Loop;
+use crate::cpu::kernels::rows::FixedTaps;
 use crate::cpu::kernels::{builtin_smoothstep, mix, smoothstep};
 
 /// The kernel for the built-in `id` (version 1), if this module has it.
@@ -36,7 +38,14 @@ impl CpuKernel for ChromaKey {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let key = context.vec4("key_color");
         let key = [key[0], key[1], key[2]];
         let key_plane = chroma_plane(key);
@@ -74,7 +83,14 @@ impl CpuKernel for LumaKey {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let threshold = context.float("threshold");
         let softness = context.float("softness");
         let bright = context.choice("key_out") == 1;
@@ -101,7 +117,14 @@ impl CpuKernel for SpillSuppress {
 
     // The shader's sum and half, not a midpoint's.
     #[allow(clippy::manual_midpoint)]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let amount = context.float("amount");
         let blue = context.choice("screen") != 0;
         effect_row(context, y, x0, out, |_, _, src| {
@@ -129,7 +152,14 @@ impl CpuKernel for AlphaAdjust {
         }
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let black = context.float("black");
         let range = (context.float("white") - black).max(0.0001);
         let exponent = 1.0 / context.float("gamma");
@@ -160,6 +190,10 @@ impl CpuKernel for AlphaAdjust {
 struct MatteChoker;
 
 impl CpuKernel for MatteChoker {
+    fn samples_per_pixel(&self, context: &KernelContext<'_>) -> usize {
+        tap_count(context.max_filter_samples(), 8.0) as usize
+    }
+
     // Dilating spreads the matte by the radius.
     #[allow(clippy::cast_precision_loss)]
     fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
@@ -171,42 +205,59 @@ impl CpuKernel for MatteChoker {
         grow(source, reach, reach, context.size)
     }
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::cast_sign_loss
-    )]
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
-        let taps = tap_count(context.max_filter_samples(), 8.0);
+    #[allow(clippy::cast_precision_loss)]
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        scratch: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let choke = context.float("choke");
-        let radius = context.float("radius");
-        let aspect = aspect(context);
-        let reach = [radius / aspect[0], radius / aspect[1]];
-        let turn = std::f32::consts::TAU / taps as f32;
-        // The ring is the same for every pixel.
-        let ring = (0..taps)
-            .map(|i| {
-                let angle = i as f32 * turn;
-                let scale = if i & 1 == 1 { 0.5 } else { 1.0 };
-                [
-                    libm::cosf(angle) * reach[0] * scale,
-                    libm::sinf(angle) * reach[1] * scale,
-                ]
+        let KernelScratch {
+            constants,
+            rows,
+            line,
+        } = scratch;
+        let ring = constants.get(|| {
+            let taps = tap_count(context.max_filter_samples(), 8.0);
+            let radius = context.float("radius");
+            let aspect = aspect(context);
+            let reach = [radius / aspect[0], radius / aspect[1]];
+            let turn = std::f32::consts::TAU / taps as f32;
+            let offsets = (0..taps)
+                .map(|i| {
+                    let angle = i as f32 * turn;
+                    let scale = if i & 1 == 1 { 0.5 } else { 1.0 };
+                    [
+                        libm::cosf(angle) * reach[0] * scale,
+                        libm::sinf(angle) * reach[1] * scale,
+                    ]
+                })
+                .collect();
+            FixedTaps::new(context, offsets)
+        });
+        line.resize(out.len(), [0.0; 4]);
+        context.source_row(y, x0, out);
+        let mut found = out
+            .iter()
+            .map(|src| Matte {
+                low: src[3],
+                high: src[3],
+                spread: [0.0; 4],
             })
             .collect::<Vec<_>>();
-        effect_row(context, y, x0, out, |_, uv, src| {
-            let mut low = src[3];
-            let mut high = src[3];
-            let mut spread = [0.0_f32; 4];
-            for offset in &ring {
-                let s = context.sample_src([uv[0] + offset[0], uv[1] + offset[1]]);
-                low = low.min(s[3]);
-                high = high.max(s[3]);
-                let gain = (s[3] - src[3]).max(0.0);
-                for channel in 0..4 {
-                    spread[channel] += s[channel] * gain;
-                }
-            }
+        ring.each(context, rows, line, y, x0, |_, samples| {
+            context.instructions.run(GatherMatte {
+                found: &mut found,
+                sources: out,
+                samples,
+            });
+        });
+        let t = choke.abs();
+        for (pixel, Matte { low, high, spread }) in out.iter_mut().zip(found) {
+            let src = *pixel;
             let picked = if choke >= 0.0 {
                 src.map(|value| value * (low / src[3].max(0.0001)))
             } else {
@@ -219,9 +270,41 @@ impl CpuKernel for MatteChoker {
                     high,
                 ]
             };
-            let t = choke.abs();
-            [0, 1, 2, 3].map(|c| mix(src[c], picked[c], t))
-        });
+            *pixel = [0, 1, 2, 3].map(|c| mix(src[c], picked[c], t));
+        }
+    }
+}
+
+struct Matte {
+    low: f32,
+    high: f32,
+    spread: [f32; 4],
+}
+
+struct GatherMatte<'a> {
+    found: &'a mut [Matte],
+    sources: &'a [[f32; 4]],
+    samples: &'a [[f32; 4]],
+}
+
+impl Loop for GatherMatte<'_> {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn run(self) {
+        for ((matte, source), sample) in self.found.iter_mut().zip(self.sources).zip(self.samples) {
+            let alpha = sample[3];
+            matte.low = if alpha < matte.low { alpha } else { matte.low };
+            matte.high = if alpha > matte.high {
+                alpha
+            } else {
+                matte.high
+            };
+            let gain = alpha - source[3];
+            let gain = if gain > 0.0 { gain } else { 0.0 };
+            for (spread, channel) in matte.spread.iter_mut().zip(sample) {
+                *spread += channel * gain;
+            }
+        }
     }
 }
 
@@ -239,7 +322,14 @@ impl CpuKernel for SetMatte {
         context.source_a.bounds()
     }
 
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let matte = context
             .inputs
             .iter()

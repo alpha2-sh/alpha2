@@ -28,7 +28,7 @@ fn export_fill(
     let frames = 6;
     host.input_policy = policy;
     let result = host.export(
-        &fill_project(frames).to_string(),
+        crate::tests::request_project(&fill_project(frames)),
         &HashMap::new(),
         &HashMap::new(),
         Vec::new(),
@@ -104,7 +104,7 @@ fn software_decode_does_not_decode_on_the_encode_device() {
     });
     let result = host
         .export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::sources([("video".to_owned(), corpus("h264-long-gop.mp4"))]),
             &HashMap::new(),
             Vec::new(),
@@ -163,9 +163,9 @@ fn the_d3d12va_test_encode_runs_in_a_child_process() {
             );
             continue;
         }
+        let capability = host.gpu_output_candidate(codec, None);
         let answer = crate::d3d12va_probe::answer(luid, codec)
             .unwrap_or_else(|| panic!("no child answered for {}", codec.as_str()));
-        let capability = host.gpu_output_candidate(codec, None);
         match &answer {
             Ok(probe) => {
                 assert_eq!(probe.codec, codec);

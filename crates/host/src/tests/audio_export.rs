@@ -438,6 +438,92 @@ fn loudness_normalization_applies_to_an_audio_only_export() {
     assert!(result["performance"]["loudnessMs"].as_f64().expect("ms") > 0.0);
 }
 
+fn progress_of(
+    request: &Value,
+    mut each: impl FnMut(&crate::protocol::Progress) -> Result<(), HostError>,
+) -> Result<Value, HostError> {
+    as_a_request(|| {
+        crate::audio_export::handle(
+            &parsed(request),
+            VideoDecodePolicy::Software,
+            &mut |progress| each(&progress),
+        )
+    })
+}
+
+#[test]
+fn an_export_reports_progress_while_it_measures_loudness() {
+    use crate::protocol::ProgressPhase;
+    let directory = scratch_directory("audio-only-loudness-progress");
+    let seconds = 5;
+    let end_ticks = i64::try_from(seconds).expect("small") * alpha2_time::TICKS_PER_SECOND;
+    let assets = stem_assets(&directory, seconds);
+    for loudness in [json!({ "targetLufs": -16 }), Value::Null] {
+        let request = export_request(
+            &stem_project(end_ticks),
+            &assets,
+            &directory.join("mix.wav"),
+            &json!({ "endTicks": end_ticks, "loudness": loudness, "overwrite": true }),
+        );
+        let mut reports = Vec::new();
+        progress_of(&request, |progress| {
+            reports.push((progress.phase, progress.completed, progress.total));
+            Ok(())
+        })
+        .expect("export");
+        let total = u64::from(RATE) * u64::try_from(seconds).expect("small");
+        let of = |phase: ProgressPhase| {
+            reports
+                .iter()
+                .filter(|report| report.0 == phase)
+                .map(|report| {
+                    assert_eq!(report.2, total, "{reports:?}");
+                    report.1
+                })
+                .collect::<Vec<_>>()
+        };
+        let (measured, written) = (of(ProgressPhase::Loudness), of(ProgressPhase::Samples));
+        assert!(written.len() > 2, "{reports:?}");
+        assert!(written.is_sorted_by(|a, b| a < b), "{reports:?}");
+        if loudness.is_null() {
+            assert!(measured.is_empty(), "{reports:?}");
+        } else {
+            assert_eq!(measured, written, "{reports:?}");
+            assert!(
+                reports[..measured.len()]
+                    .iter()
+                    .all(|report| report.0 == ProgressPhase::Loudness),
+                "{reports:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cancel_stops_the_loudness_pass() {
+    use crate::protocol::ProgressPhase;
+    let directory = scratch_directory("audio-only-loudness-cancel");
+    let seconds = 5;
+    let end_ticks = i64::try_from(seconds).expect("small") * alpha2_time::TICKS_PER_SECOND;
+    let assets = stem_assets(&directory, seconds);
+    let before = files_in(&directory);
+    let request = export_request(
+        &stem_project(end_ticks),
+        &assets,
+        &directory.join("mix.wav"),
+        &json!({ "endTicks": end_ticks, "loudness": { "targetLufs": -16 } }),
+    );
+    let mut reports = Vec::new();
+    let error = progress_of(&request, |progress| {
+        reports.push(progress.phase);
+        Err(HostError::new("CANCELLED", "the client is gone"))
+    })
+    .expect_err("cancelled");
+    assert_eq!(error.code, "CANCELLED", "{error:?}");
+    assert_eq!(reports, [ProgressPhase::Loudness]);
+    assert_eq!(files_in(&directory), before);
+}
+
 #[test]
 fn stems_are_the_taps_over_the_range() {
     let directory = scratch_directory("stems-are-taps");
@@ -568,7 +654,7 @@ fn a_stem_of_a_bus_is_the_tap_an_extractor_reads() {
             alpha2_engine::extract::AudioChannels::Source,
         )
         .expect("tap read");
-    assert_eq!(read.channels, 2);
+    assert_eq!(read.channels(), 2);
     let (left, right) = read.samples.split_at(frames);
     assert_eq!(bits(&written), bits(&[left.to_vec(), right.to_vec()]));
 
@@ -1016,5 +1102,41 @@ fn a_video_export_reports_progress_while_its_stems_are_written() {
         phases.first(),
         Some(&crate::protocol::ProgressPhase::Samples),
         "samples progress before the video frames: {phases:?}"
+    );
+}
+
+#[test]
+fn a_wav_that_cannot_fit_is_refused_before_its_file_exists() {
+    let directory = scratch_directory("wav-too-long");
+    let hour = 3_600 * alpha2_time::TICKS_PER_SECOND;
+    let project = image_and_tone_project(4 * hour, RATE);
+    let mut assets = stem_assets(&directory, 1);
+    assets.insert("tone".to_owned(), assets["voice"].clone());
+    let mix = directory.join("mix.wav");
+    let stem = directory.join("stem.wav");
+    let refused = |output: &Path, more: &Value| {
+        let mut options = json!({ "endTicks": 4 * hour });
+        for (name, value) in more.as_object().expect("options") {
+            options[name] = value.clone();
+        }
+        let error = export_audio(&export_request(&project, &assets, output, &options))
+            .expect_err("over four gibibytes");
+        assert!(!output.exists());
+        assert_eq!(error.code, "INVALID_INPUT", "{error:?}");
+        error.message
+    };
+    let message = refused(&mix, &json!({}));
+    assert!(message.starts_with("output: 4.00 hours"), "{message}");
+    let stems = json!([{ "node": { "track": "audio" }, "output": stem }]);
+    let message = refused(&directory.join("mix.m4a"), &json!({ "stems": stems }));
+    assert!(
+        message.starts_with("stems[0].output: 4.00 hours"),
+        "{message}"
+    );
+    assert!(
+        std::fs::read_dir(&directory)
+            .expect("the directory")
+            .all(|entry| entry.expect("an entry").path().extension() != Some("part".as_ref())),
+        "a partial file is left"
     );
 }

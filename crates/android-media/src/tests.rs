@@ -136,6 +136,58 @@ fn mediacodec() -> ContainerBackend {
 conformance_tests!(mediacodec());
 alpha2_reader_conformance::reader_conformance_tests!(mediacodec());
 
+#[derive(Debug)]
+struct InputBuffers {
+    component: String,
+    largest_packet: usize,
+    capacity: usize,
+    raw_picture: usize,
+}
+
+fn input_buffers(name: &str, kind: BackendKind) -> InputBuffers {
+    let mut reader = alpha2_container::open(&alpha2_backend_conformance::corpus(name)).expect(name);
+    let track = reader
+        .tracks()
+        .iter()
+        .find(|track| track.video.is_some())
+        .cloned()
+        .expect(name);
+    let mut largest_packet = 0;
+    while let Some(packet) = reader.next_packet(track.id).expect(name) {
+        largest_packet = largest_packet.max(packet.data.len());
+    }
+    let mut session = MediaCodecVideo::open(&track, kind, VideoOutput::ByteBuffers).expect(name);
+    let capacity = session.input_capacity().expect(name).expect(name);
+    let video = track.video.expect(name);
+    InputBuffers {
+        component: session.component().to_owned(),
+        largest_packet,
+        capacity,
+        raw_picture: video.width as usize * video.height as usize * 3 / 2,
+    }
+}
+
+#[test]
+fn input_buffers_follow_the_largest_packet() {
+    for name in ["h264-long-gop.mp4", "h264-4k-long-gop.mp4"] {
+        let made = input_buffers(name, BackendKind::Software);
+        assert!(made.capacity >= made.largest_packet, "{name}: {made:?}");
+    }
+    let name = "h264-4k-long-gop.mp4";
+    let made = input_buffers(name, BackendKind::Hardware);
+    eprintln!("{name}: {made:?}");
+    // Android raises an OMX component's own buffer size to `max-input-size` and never lowers it.
+    let most = if made.component.starts_with("OMX.") {
+        made.raw_picture
+    } else {
+        made.raw_picture - 1
+    };
+    assert!(
+        (made.largest_packet..=most).contains(&made.capacity),
+        "{name}: {made:?}"
+    );
+}
+
 mod encode {
     //! Exports a synthetic clip through the encoders into MP4 or `WebM` and reads it back.
 
@@ -144,7 +196,8 @@ mod encode {
     use alpha2_container::{Mp4Flavor, Mp4Writer, TrackKind};
     use alpha2_host_media::audio_stream::{AudioStream, WithPcm};
     use alpha2_host_media::encode::{
-        AudioEncodeConfig, AudioEncoders, EncodeSink, PlaneBuffer, VideoEncodeConfig, VideoEncoders,
+        AudioEncodeConfig, AudioEncoders, EncodeSink, PlaneBuffer, SoundLane, VideoEncodeConfig,
+        VideoEncoders,
     };
     use alpha2_host_media::video_stream::{StreamOptions, VideoStream};
     use alpha2_media::{
@@ -180,7 +233,7 @@ mod encode {
     }
 
     /// One second of a 440 Hz tone at 0.25 in both channels, in blocks of 1000.
-    fn tone(sink: &mut EncodeSink) {
+    fn tone(sound: &mut SoundLane) {
         let cancel = CancelToken::default();
         for block in 0..48 {
             let start = block * 1000;
@@ -191,17 +244,19 @@ mod encode {
                     0.25 * value
                 })
                 .collect::<Vec<_>>();
-            sink.write_audio(
-                &AudioBlock {
-                    start_sample: start,
-                    sample_rate: 48_000,
-                    speakers: SpeakerLayout::STEREO,
-                    channels: vec![samples.clone(), samples],
-                },
-                &cancel,
-            )
-            .expect("audio");
+            sound
+                .write_audio(
+                    &AudioBlock {
+                        start_sample: start,
+                        sample_rate: 48_000,
+                        speakers: SpeakerLayout::STEREO,
+                        channels: vec![samples.clone(), samples],
+                    },
+                    &cancel,
+                )
+                .expect("audio");
         }
+        sound.finish_audio(&cancel).expect("the end of the sound");
     }
 
     /// Whether this device encodes `video`, recording the skip of `capability` where it does not.
@@ -275,7 +330,7 @@ mod encode {
         } else {
             Box::new(Mp4Writer::create(file, Mp4Flavor::Mp4))
         };
-        let mut sink = EncodeSink::new(
+        let (mut sink, sound) = EncodeSink::new(
             writer,
             encoder,
             config,
@@ -285,7 +340,7 @@ mod encode {
         for index in 0..FRAMES {
             sink.write_frame(index, &planes(index)).expect("frame");
         }
-        tone(&mut sink);
+        tone(&mut sound.expect("a sound lane"));
         sink.finish().expect("finish");
         (path, encoders)
     }
@@ -364,7 +419,7 @@ mod encode {
         }
         let mut sound = AudioStream::open_file(
             path,
-            &WithPcm(AndroidAudio),
+            std::sync::Arc::new(WithPcm(AndroidAudio)),
             48_000,
             None,
             alpha2_host_media::DecodePolicy::default(),
@@ -482,7 +537,7 @@ fn he_aac_v2_files_decode_to_their_stereo_pair() {
     let decode = |name: &str| {
         AudioStream::open_file(
             &alpha2_backend_conformance::corpus(name),
-            &WithPcm(AndroidAudio),
+            std::sync::Arc::new(WithPcm(AndroidAudio)),
             48_000,
             None,
             alpha2_host_media::DecodePolicy::default(),
@@ -513,4 +568,78 @@ fn he_aac_v2_files_decode_to_their_stereo_pair() {
             && matches!(outcomes[2].1, Ok((1, frames)) if frames > 15_000),
         "(file, decoded channels and frames): {outcomes:#?}"
     );
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn tone_offset(samples: &[f32], begins: i64, frequency: f64, rate: u32) -> f64 {
+    let step = std::f64::consts::TAU * frequency / f64::from(rate);
+    let window = rate as usize / 10..rate as usize * 3 / 10;
+    let (mut sine, mut cosine) = (0.0, 0.0);
+    for (index, sample) in samples
+        .iter()
+        .enumerate()
+        .take(window.end)
+        .skip(window.start)
+    {
+        let angle = step * (begins as f64 + index as f64);
+        sine += f64::from(*sample) * angle.sin();
+        cosine += f64::from(*sample) * angle.cos();
+    }
+    -cosine.atan2(sine) / step
+}
+
+#[test]
+fn mp3_tones_keep_their_timing() {
+    use alpha2_host_media::audio_stream::AudioStream;
+    use alpha2_media::{CancelToken, DecodeEvent, Decoder as _, Speaker};
+    use alpha2_time::{MediaTime, TICKS_PER_SECOND};
+    let cancel = CancelToken::default();
+    let mut wrong = Vec::new();
+    for (name, speaker, frequency, rate) in [
+        ("audio-mp3-lame.mp3", Speaker::FrontCenter, 440.0, 44_100),
+        ("audio-aac-5.1.mp4", Speaker::FrontLeft, 300.0, 48_000),
+        ("audio-flac-4.0.flac", Speaker::FrontLeft, 300.0, 48_000),
+        ("audio-opus-5.1.ogg", Speaker::FrontLeft, 300.0, 48_000),
+    ] {
+        let mut stream = AudioStream::open_file(
+            &alpha2_backend_conformance::corpus(name),
+            std::sync::Arc::new(WithPcm(AndroidAudio)),
+            rate,
+            None,
+            alpha2_host_media::DecodePolicy::default(),
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let channel = stream
+            .speakers()
+            .speakers()
+            .iter()
+            .position(|named| *named == speaker)
+            .expect("speaker");
+        let mut first = None;
+        let mut samples = Vec::new();
+        while let DecodeEvent::Audio(block) = stream
+            .decode_next(&cancel)
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+        {
+            first.get_or_insert(block.start_sample);
+            samples.extend_from_slice(&block.channels[channel]);
+        }
+        let offset = tone_offset(&samples, 0, frequency, rate);
+        let target = MediaTime::from_ticks(TICKS_PER_SECOND * 15 / 100);
+        let mut next = stream.seek(target, &cancel).map(Some);
+        let (mut begins, mut later) = (None, Vec::new());
+        while let Some(block) = next.unwrap_or_else(|error| panic!("{name}: {error}")) {
+            begins.get_or_insert(block.start_sample);
+            later.extend_from_slice(&block.channels[channel]);
+            next = stream.next_block(&cancel);
+        }
+        let from = begins.unwrap_or(0) - first.unwrap_or(0);
+        let sought = tone_offset(&later, from, frequency, rate);
+        if offset.abs() > 1.0 || sought.abs() > 1.0 {
+            wrong.push(format!(
+                "{name}: {offset:.2} samples late, {sought:.2} after a seek"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

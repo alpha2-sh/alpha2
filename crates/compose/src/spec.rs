@@ -49,7 +49,7 @@ pub struct VideoSpec {
     /// Sound beside the body's: `audio` and `music_bed` nodes, placed as overlays are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio: Vec<Node>,
-    /// The video's length in seconds. Default: the body's.
+    /// The video's length in seconds. Default: to the end of the body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     /// The loudness an export normalizes the mix to. Returned as an export option, not stored
@@ -336,7 +336,7 @@ pub enum WhenLong {
     Error,
 }
 
-/// One part of a video.
+/// One part of a video. Nodes nest at most 64 deep, those of expanded templates included.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -556,7 +556,7 @@ pub struct Stack {
     pub exit: Option<Motion>,
     /// Seconds between the children's entrances. With it, the node's `enter` and `exit` move
     /// each child rather than the whole, and child `i`'s entrance (its own `enter` too) starts
-    /// `i * stagger` after the child does.
+    /// `i * stagger` after the child does. Only where one of them has a motion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stagger: Option<f64>,
 }
@@ -598,7 +598,7 @@ pub struct Grid {
     pub exit: Option<Motion>,
     /// Seconds between the children's entrances. With it, the node's `enter` and `exit` move
     /// each child rather than the whole, and child `i`'s entrance (its own `enter` too) starts
-    /// `i * stagger` after the child does.
+    /// `i * stagger` after the child does. Only where one of them has a motion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stagger: Option<f64>,
 }
@@ -649,7 +649,8 @@ pub struct Media {
     /// Where in the file a video starts, in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_start: Option<f64>,
-    /// Where in the file a video ends, in seconds. Default: its end.
+    /// Where in the file a video ends, in seconds; past the end of the file it ends there.
+    /// Default: its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_end: Option<f64>,
     /// Playback speed of a video: 2 plays it twice as fast. Default 1. A video that loops takes
@@ -715,9 +716,6 @@ pub struct Media {
     /// A Gaussian blur's radius, as a fraction of the picture's shorter side.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blur: Option<f32>,
-    /// A label a comparison grid shows on the cell.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
     /// Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<f64>,
@@ -771,7 +769,6 @@ impl Media {
             when_short: None,
             when_long: None,
             blur: None,
-            label: None,
             at: None,
             duration: None,
             inset: None,
@@ -887,7 +884,7 @@ pub struct TextFit {
 }
 
 /// What ends a cut line: an ellipsis or nothing (`true`, `false`), or a text.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Ellipsis {
@@ -978,7 +975,7 @@ pub struct Matte {
     /// Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<f64>,
-    /// Length in seconds. Default: the content's.
+    /// Length in seconds. Default: to the end of the content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     /// Pixels kept clear inside the parent's area.
@@ -1014,7 +1011,7 @@ pub struct Mask {
     /// Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<f64>,
-    /// Length in seconds. Default: the content's.
+    /// Length in seconds. Default: to the end of the content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     /// Pixels kept clear inside the parent's area.
@@ -1048,7 +1045,9 @@ pub struct MaskShape {
 /// Text, shapes, colors and boxes among its children are drawn by the layout itself; text, shapes
 /// and colors take their place from their item fields and have no `inset` or `motion_blur`. Any
 /// other child (a video, a group, a sequence) gets a place in the layout and is drawn there,
-/// clipped to its rounded corners; such a place keeps still.
+/// clipped to its rounded corners and to the boxes around it that hide their overflow; such a
+/// place keeps still, and a box around one takes no `opacity`, transform, `blend_mode` or
+/// `clip_path`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BoxNode {
@@ -1092,7 +1091,7 @@ pub struct BoxBorder {
 }
 
 /// A layout size: a number is a fraction of the picture's shorter side, `"<n>px"` canvas pixels.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum LayoutSize {
@@ -1120,7 +1119,14 @@ pub enum BoxChild {
 #[serde(deny_unknown_fields)]
 pub struct PlacedChild {
     /// Item fields of an engine layout box, as it writes them; lengths may be theme lengths.
-    /// `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused.
+    /// `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused, and so is
+    /// a field that would replace one the node writes itself, or an `opacity`, `translate` or
+    /// `scale` that its fades and motions change.
+    ///
+    /// A child the layout does not draw itself (a video, a group, a sequence) takes `width`,
+    /// `height`, `min_width`, `min_height`, `max_width`, `max_height`, `aspect_ratio`, `margin`,
+    /// `flex_grow`, `flex_shrink`, `flex_basis`, `align_self`, `justify_self`, `grid_column`,
+    /// `grid_row` and `border_radius`; any other field is refused.
     #[serde(rename = "box")]
     pub item: BTreeMap<String, serde_json::Value>,
     /// The node.
@@ -1143,27 +1149,6 @@ impl BoxChild {
         match self {
             Self::Placed(placed) => placed.item.clone(),
             Self::Plain(_) => BTreeMap::new(),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for BoxChild {
-    // An object with `node` is a placed child; anything else is a node, so a node's own errors
-    // are reported as they are.
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error as _;
-        let value = serde_json::Value::deserialize(deserializer)?;
-        if value
-            .as_object()
-            .is_some_and(|object| object.contains_key("node"))
-        {
-            serde_json::from_value(value)
-                .map(Self::Placed)
-                .map_err(D::Error::custom)
-        } else {
-            Node::deserialize(value)
-                .map(Self::Plain)
-                .map_err(D::Error::custom)
         }
     }
 }
@@ -1243,7 +1228,7 @@ pub enum Geometry {
 }
 
 /// A color, a theme color, or a gradient.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum PaintChoice {
@@ -1290,7 +1275,7 @@ pub struct ConicPaint {
 pub const COMPOSE_SCHEMA_ID: &str = "https://alpha2.sh/schema/compose.v1.json";
 
 /// A size in pixels, or one of the theme's lengths.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Size {
@@ -1370,19 +1355,19 @@ pub struct Gradient {
     /// Two or more colors, evenly spaced unless each says its `offset` in 0..=1.
     pub stops: Vec<Stop>,
     /// A linear gradient's direction in degrees, as CSS: 0 upward, 90 rightward. A conic one's
-    /// start. Default 180 for linear (downward), 0 for conic.
+    /// start. Default 180 for linear (downward), 0 for conic. A radial one takes none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub angle: Option<f32>,
-    /// A radial or conic gradient's center. Default `[0.5, 0.5]`.
+    /// A radial or conic gradient's center. Default `[0.5, 0.5]`. A linear one takes none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub center: Option<[f32; 2]>,
-    /// A radial gradient's radius. Default 0.5.
+    /// A radial gradient's radius. Default 0.5. Only a radial one takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<f32>,
 }
 
 /// One gradient color.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Stop {
@@ -1404,7 +1389,7 @@ pub struct OffsetStop {
 }
 
 /// One color: a theme color, CSS hex, or the project's color object.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum SolidColor {
@@ -1542,8 +1527,8 @@ pub struct Captions {
     /// How the captions look. Default `outline`.
     #[serde(default)]
     pub style: CaptionStyle,
-    /// The longest cue words are grouped into, in characters. Default 32 on a tall canvas, 42
-    /// on a wide one.
+    /// The longest cue `words` are grouped into, in characters; only with `words`. Default 32 on
+    /// a tall canvas, 42 on a wide one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_chars: Option<u32>,
     /// Font size in pixels. Default: the theme's caption size.
@@ -1552,7 +1537,8 @@ pub struct Captions {
     /// Text color. Default: the theme's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<SolidColor>,
-    /// The color `karaoke` and `pop` give the word being said. Default: the theme's accent.
+    /// The color `karaoke` and `pop` give the word being said; only with one of these styles.
+    /// Default: the theme's accent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight: Option<SolidColor>,
     /// Each speaker's look, keyed by a WebVTT voice or a cue's `speaker`; it overrides the
@@ -1673,7 +1659,8 @@ pub struct Audio {
     /// Where in the file it starts, in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_start: Option<f64>,
-    /// Where in the file it ends, in seconds. Default: its end.
+    /// Where in the file it ends, in seconds; past the end of the file it ends there. Default:
+    /// its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_end: Option<f64>,
     /// Plays the file again from its start while the node lasts.
@@ -1688,10 +1675,11 @@ pub struct Audio {
     /// Seconds of fade out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fade_out: Option<f64>,
-    /// The `id` of a node (or `body`) whose sound this ducks under.
+    /// The `id` of a node (or `body`) whose sound this ducks under, wherever the node stands, a
+    /// group included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck_under: Option<String>,
-    /// How far ducking lowers it, in dB (negative). Default -12.
+    /// How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck_depth_db: Option<f32>,
     /// Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.
@@ -1732,8 +1720,8 @@ pub struct Slideshow {
     pub id: Option<String>,
     /// The slides.
     pub items: Vec<MediaItem>,
-    /// How long each slide shows, transitions included, in seconds. Default: `fit_to`'s length
-    /// shared out, else the theme's still length.
+    /// How long each slide shows, transitions included, in seconds; not with `fit_to`. Default:
+    /// `fit_to`'s length shared out, else the theme's still length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<f64>,
     /// A sound file whose length the slides share out. It is not played; add it as a music bed.
@@ -1769,7 +1757,8 @@ pub struct CaptionedVideo {
     /// How the video fills the canvas. Default `cover`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fit: Option<Fit>,
-    /// When it starts in its parent; its length is the video's.
+    /// When it starts in its parent; it ends with the video. A still or a looped video without a
+    /// `duration` lasts as long as the captions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<f64>,
 }
@@ -1793,10 +1782,11 @@ pub struct MusicBed {
     /// Seconds of fade out at the end. Default 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fade_out: Option<f64>,
-    /// The `id` of a node (or `body`) whose sound it ducks under.
+    /// The `id` of a node (or `body`) whose sound it ducks under, wherever the node stands, a
+    /// group included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck_under: Option<String>,
-    /// How far ducking lowers it, in dB (negative). Default -12.
+    /// How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck_depth_db: Option<f32>,
     /// Plays the file again from its start while the video lasts. Default true.
@@ -1875,34 +1865,6 @@ pub enum Anim<T> {
     Keys(Keys<T>),
     /// One value throughout.
     Value(T),
-}
-
-impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Anim<T> {
-    // An object with `keys` is keys and one with `from` a ramp; anything else is a value. Ramps
-    // and keys are objects only, as the schema says, though serde reads a struct from an array.
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error as _;
-        let value = serde_json::Value::deserialize(deserializer)?;
-        let object = value.as_object();
-        if object.is_some_and(|object| object.contains_key("keys")) {
-            serde_json::from_value(value).map(Anim::Keys)
-        } else if object.is_some_and(|object| object.contains_key("from")) {
-            serde_json::from_value(value).map(Anim::Ramp)
-        } else if value.is_array() && !accepts_array::<T>() {
-            return Err(D::Error::custom(
-                "expected a value, `{from, to}` or `{keys}`, not an array",
-            ));
-        } else {
-            serde_json::from_value(value).map(Anim::Value)
-        }
-        .map_err(D::Error::custom)
-    }
-}
-
-/// Whether `T` itself is written as an array, as a vector value is.
-fn accepts_array<T: serde::de::DeserializeOwned>() -> bool {
-    serde_json::from_value::<T>(serde_json::json!([0, 0])).is_ok()
-        || serde_json::from_value::<T>(serde_json::json!([0, 0, 0, 0])).is_ok()
 }
 
 /// A change from one value to another; before it the value is `from`, after it `to`.
@@ -2030,7 +1992,8 @@ pub struct Reveal {
     /// Seconds between one unit's start and the next's. Default half the duration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stagger: Option<f64>,
-    /// Seconds each unit takes. Default: a spring's settling time, else the theme's fade length.
+    /// Seconds each unit takes. 0 shows the text at once. Default: a spring's settling time, else
+    /// the theme's fade length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     /// How far a `rise` moves, in pixels. Default half the font size.

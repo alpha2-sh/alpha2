@@ -3,7 +3,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path, { join, win32 } from "node:path";
 
@@ -311,6 +311,8 @@ export function chromeArguments({
           "--enable-logging=stderr",
           ...gpuFlags,
         ]),
+    // macOS Chrome hides pages behind another page's window and slows their timers.
+    "--disable-backgrounding-occluded-windows",
     // A headed Chrome would otherwise stop at the first-run dialog or a keyring prompt.
     "--no-first-run",
     "--password-store=basic",
@@ -487,6 +489,14 @@ function chromeSaid(stderr) {
  * }} ChromeSession
  */
 
+const LINUX_SOCKET_PATH_BYTES = 107;
+
+// Chrome ends at start when the path of its singleton socket in TMPDIR is longer than a socket's.
+const holdsChromeSocket = (directory) =>
+  Buffer.byteLength(
+    join(directory, "com.google.Chrome.XXXXXX", "SingletonSocket"),
+  ) <= LINUX_SOCKET_PATH_BYTES;
+
 /**
  * Starts one Chrome or Edge process with one temporary profile and DevTools connection so multiple
  * pages can run sequentially or concurrently in isolated `BrowserContext`s. Callers must call
@@ -505,6 +515,12 @@ export async function openChromeSession(
   const settings = browserSettingsMode();
   const profile = await mkdtemp(join(tmpdir(), "alpha2-chrome-"));
   const cleanup = track({ profile });
+  const env = { ...process.env };
+  const temporary = join(profile, "t");
+  if (process.platform === "linux" && holdsChromeSocket(temporary)) {
+    env.TMPDIR = env.BREAKPAD_DUMP_LOCATION = temporary;
+    await mkdir(temporary);
+  }
   let child;
   try {
     child = spawn(
@@ -518,6 +534,7 @@ export async function openChromeSession(
       }),
       {
         stdio: ["ignore", "ignore", "pipe"],
+        env,
         // A process group on POSIX, so ending it ends the renderer and GPU processes too.
         detached: process.platform !== "win32",
       },
@@ -696,8 +713,7 @@ export async function openChromeSession(
         await activeCdp.send("Inspector.enable", {}, sessionId);
         await activeCdp.send("Runtime.enable", {}, sessionId);
         await activeCdp.send("Page.enable", {}, sessionId);
-        if (process.env.ALPHA2_CHROME_CONSOLE === "1")
-          await activeCdp.send("Log.enable", {}, sessionId);
+        await activeCdp.send("Log.enable", {}, sessionId);
         if (initScript)
           await activeCdp.send(
             "Page.addScriptToEvaluateOnNewDocument",
@@ -960,13 +976,15 @@ export class Cdp {
     socket.addEventListener("message", (event) => {
       const message = JSON.parse(event.data);
       // The console is where a browser explains a lost GPU.
-      if (process.env.ALPHA2_CHROME_CONSOLE === "1") {
-        if (message.method === "Runtime.consoleAPICalled")
-          process.stderr.write(
-            `console.${message.params.type}: ${message.params.args.map((arg) => arg.value ?? arg.description).join(" ")}\n`,
-          );
-        if (message.method === "Log.entryAdded")
-          process.stderr.write(`log: ${message.params.entry.text}\n`);
+      const everyLine = process.env.ALPHA2_CHROME_CONSOLE === "1";
+      if (everyLine && message.method === "Runtime.consoleAPICalled")
+        process.stderr.write(
+          `console.${message.params.type}: ${message.params.args.map((arg) => arg.value ?? arg.description).join(" ")}\n`,
+        );
+      if (message.method === "Log.entryAdded") {
+        const { source, level, text, url } = message.params.entry;
+        if (everyLine || (source === "network" && level === "error"))
+          process.stderr.write(`log: ${text}${url ? ` (${url})` : ""}\n`);
       }
       if (
         message.method === "Inspector.targetCrashed" &&

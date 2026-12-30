@@ -36,6 +36,10 @@ pub(crate) fn encode_error(message: impl Into<String>) -> HostPipelineError {
     HostPipelineError::coded("ENCODE_ERROR", message)
 }
 
+fn encode_cancelled() -> HostPipelineError {
+    HostPipelineError::new("native encode was cancelled")
+}
+
 /// One encoder frame on loan from [`FramePool`].
 pub struct PooledFrame {
     frame: Option<Yuv420pFrameBuffer>,
@@ -196,7 +200,7 @@ impl GpuFrameBound {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         while *live >= self.limit {
             if cancel.is_cancelled() {
-                return Err(encode_error("native encode was cancelled"));
+                return Err(encode_cancelled());
             }
             stalled()?;
             let (guard, _) = self
@@ -323,7 +327,7 @@ impl NativeExportSink {
         #[cfg(feature = "hwencode")]
         if let Self::GpuVideo(session) = self {
             if cancel.is_cancelled() {
-                return Err(encode_error("native encode was cancelled"));
+                return Err(encode_cancelled());
             }
             let EncodeEvent::Audio(block) = &event else {
                 return Err(encode_error(
@@ -358,10 +362,10 @@ impl NativeExportSink {
         };
         if cancel.is_cancelled() {
             session.abort();
-            return Err(encode_error("native encode was cancelled"));
+            return Err(encode_cancelled());
         }
         #[cfg(test)]
-        if let Some(error) = rejected_for_tests() {
+        if let Some(error) = rejected_for_tests(false) {
             return Err(encode_failure("writing media", error));
         }
         session
@@ -377,7 +381,7 @@ impl NativeExportSink {
     ) -> Result<(), HostPipelineError> {
         if cancel.is_cancelled() {
             self.abort();
-            return Err(encode_error("native encode was cancelled"));
+            return Err(encode_cancelled());
         }
         match self {
             Self::AudioVideo(sink) => sink.write_prepared_video(frame, pts),
@@ -411,7 +415,11 @@ impl NativeExportSink {
         if let Self::GpuVideo(session) = self {
             if cancel.is_cancelled() {
                 session.abort();
-                return Err(encode_error("native encode was cancelled"));
+                return Err(encode_cancelled());
+            }
+            #[cfg(test)]
+            if let Some(error) = rejected_for_tests(true) {
+                return Err(encode_failure("finalizing output", error));
             }
             // Flush and close are one step: only a closed output renames the partial file.
             return session
@@ -1027,9 +1035,7 @@ impl EncodeWorker {
                 Ok(()) => return Ok(waited),
                 Err(TrySendError::Full(command)) => pending = command,
                 Err(TrySendError::Disconnected(_)) => {
-                    return Err(self
-                        .failure
-                        .cause_or(encode_error("encode worker stopped before accepting media")));
+                    return Err(self.stopped("encode worker stopped before accepting media"));
                 }
             }
             waited = true;
@@ -1047,14 +1053,20 @@ impl EncodeWorker {
                 if self.progress.current() != seen {
                     break;
                 }
-                return Err(self
-                    .failure
-                    .cause_or(encode_error("encode worker stopped before accepting media")));
+                return Err(self.stopped("encode worker stopped before accepting media"));
             }
             self.progress.wait_past(seen, self.poll);
             self.check_stall()?;
         }
         Ok(())
+    }
+
+    fn stopped(&self, message: &str) -> HostPipelineError {
+        self.failure.cause_or(if self.cancel.is_cancelled() {
+            HostPipelineError::new(message)
+        } else {
+            encode_error(message)
+        })
     }
 
     /// A failure it sent is reported as the export's first failure, which may be another part's.
@@ -1063,9 +1075,9 @@ impl EncodeWorker {
             Ok(EncodeWorkerEvent::Failed(error)) => Err(self.failure.cause_or(error)),
             Ok(event) => Ok(Some(event)),
             Err(TryRecvError::Empty) => self.check_stall().map(|()| None),
-            Err(TryRecvError::Disconnected) => Err(self.failure.cause_or(encode_error(
-                "encode worker stopped without a terminal result",
-            ))),
+            Err(TryRecvError::Disconnected) => {
+                Err(self.stopped("encode worker stopped without a terminal result"))
+            }
         }
     }
 
@@ -1077,9 +1089,7 @@ impl EncodeWorker {
                 Ok(event) => return Ok(event),
                 Err(RecvTimeoutError::Timeout) => self.check_stall()?,
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(self.failure.cause_or(encode_error(
-                        "encode worker stopped without a terminal result",
-                    )));
+                    return Err(self.stopped("encode worker stopped without a terminal result"));
                 }
             }
         }
@@ -1277,35 +1287,47 @@ pub fn drain_encode_worker(
 
 /// Process-wide because the encode worker runs on its own thread.
 #[cfg(all(test, feature = "hwencode"))]
-static REJECT_GPU_FRAME: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
+static REJECT_GPU_CALL: std::sync::Mutex<Option<(GpuCall, u64)>> = std::sync::Mutex::new(None);
 
-/// Makes the GPU-resident encoder reject frame `frame` of the next export, as some D3D12VA
+#[cfg(all(test, feature = "hwencode"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GpuCall {
+    Frame(u64),
+    Flush,
+}
+
+/// Makes the GPU-resident encoder reject `call` of the next export, as some D3D12VA
 /// drivers intermittently do, until the guard drops.
 #[cfg(all(test, feature = "hwencode"))]
-pub(crate) fn reject_gpu_frame(frame: u64) -> impl Drop {
+pub(crate) fn reject_gpu_call(call: GpuCall) -> impl Drop {
     struct Stop;
     impl Drop for Stop {
         fn drop(&mut self) {
-            *REJECT_GPU_FRAME.lock().expect("injection") = None;
+            *REJECT_GPU_CALL.lock().expect("injection") = None;
         }
     }
-    *REJECT_GPU_FRAME.lock().expect("injection") = Some((frame, 0));
+    *REJECT_GPU_CALL.lock().expect("injection") = Some((call, 0));
     Stop
 }
 
 #[cfg(all(test, feature = "hwencode"))]
-fn rejected_for_tests() -> Option<alpha2_media::EncodeError> {
-    let mut injected = REJECT_GPU_FRAME.lock().expect("injection");
-    let (frame, sent) = injected.as_mut()?;
-    let index = *sent;
-    *sent += 1;
-    if index != *frame {
+fn rejected_for_tests(flush: bool) -> Option<alpha2_media::EncodeError> {
+    let mut injected = REJECT_GPU_CALL.lock().expect("injection");
+    let (rejected, sent) = injected.as_mut()?;
+    let call = if flush {
+        GpuCall::Flush
+    } else {
+        *sent += 1;
+        GpuCall::Frame(*sent - 1)
+    };
+    if call != *rejected {
         return None;
     }
+    let frame = sent.saturating_sub(1);
     // As the session's own rejection does, this leaves the session to the export's teardown.
     Some(alpha2_media::EncodeError::EncoderRejected {
         encoder: "injected".to_owned(),
-        frame: index,
-        message: format!("injected rejected frame {index}"),
+        frame,
+        message: format!("injected rejected frame {frame}"),
     })
 }

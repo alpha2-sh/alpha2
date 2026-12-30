@@ -29,7 +29,7 @@ then decides whether a well-shaped document is valid.
 
 A stable project identifier.
 
-Type: `string`; length >= 1.
+Type: `string`; length >= 1, length <= 256.
 
 ## ProjectSettings
 
@@ -84,7 +84,7 @@ A host-resolved media resource.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `color_metadata` | [`ColorMetadata`](color.md#colormetadata)` \| null` | default `null` |  | The color a `MediaKind::Video` source's pictures are in, overriding frame and stream tags on every host. Recorded at import or declared to correct missing or wrong tags; `None` leaves the tags in charge. Stills are always read as sRGB code values. |
+| `color_metadata` | [`ColorMetadata`](color.md#colormetadata)` \| null` | default `null` |  | The color a `MediaKind::Video` source's pictures are in, overriding frame and stream tags on every host. Recorded at import or declared to correct missing or wrong tags; `None` leaves the tags in charge. A range the decoder already converted is not overridden. Stills are always read as sRGB code values. |
 | `composition` | [`CompositionId`](effects.md#compositionid)` \| null` | optional |  | The composition a `MediaKind::Composition` source shows; present exactly for that kind. |
 | `fingerprint` | [`MediaFingerprint`](#mediafingerprint)` \| null` | optional |  | What the host found at the locator when the project recorded it, so another host can tell whether media it finds is the same. Generated sources have none. |
 | `generator` | [`Generator`](generators.md#generator)` \| null` | default `null` |  | What a `MediaKind::Generated` source draws; present exactly for that kind. |
@@ -99,7 +99,7 @@ A host-resolved media resource.
 
 A stable media-source identifier.
 
-Type: `string`; length >= 1.
+Type: `string`; length >= 1, length <= 256.
 
 ## MediaKind
 
@@ -278,7 +278,7 @@ Host-resolved, non-media data consumed by one or more visual effects.
 
 A stable effect-resource identifier.
 
-Type: `string`; length >= 1.
+Type: `string`; length >= 1, length <= 256.
 
 ## EffectResourceKind
 

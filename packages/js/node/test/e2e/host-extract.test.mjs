@@ -148,6 +148,9 @@ const expectedProgress = (times, end) => {
   ];
 };
 
+const shownFrom = ({ slack, frames }) =>
+  frames.map(([time, hash]) => [Math.max(0, time - slack), hash]);
+
 test("the JS digest fixture records the bytes the Rust reader pins", async () => {
   const pinned = JSON.parse(
     await readFile(
@@ -187,12 +190,12 @@ test("the JS digest fixture records the bytes the Rust reader pins", async () =>
       const lo = Math.round(set.values[index * 2 + 1] * 65536);
       return [time, (hi * 65536 + lo).toString(16).padStart(8, "0")];
     });
-    assert.deepEqual(found, pinned[name], name);
+    assert.deepEqual(found, shownFrom(pinned[name]), name);
     assert.ok(set.made_from, `${name}: made_from is the conformed original`);
     assert.deepEqual(
       progress,
       expectedProgress(
-        pinned[name].map(([time]) => time),
+        pinned[name].frames.map(([time]) => time),
         40_000,
       ),
       name,
@@ -355,6 +358,10 @@ test("the JS scripted fixture's lists become the data sets the session builds", 
     ],
   );
   const { dataSets } = await run(extractor, "h264-bt709-copy.mp4", 32, 40_000);
+  assert.deepEqual(
+    dataSets.map((set) => set.id),
+    ["quiet", "words"],
+  );
   const byId = Object.fromEntries(dataSets.map((set) => [set.id, set]));
   assert.deepEqual(byId.words.words, [
     { start: 0, end: 8_000, text: "early" },
@@ -517,7 +524,7 @@ test("a plugin the host runs records the bytes the Rust reader pins", async () =
       const lo = Math.round(set.values[index * 2 + 1] * 65536);
       return [time, (hi * 65536 + lo).toString(16).padStart(8, "0")];
     });
-    assert.deepEqual(found, pinned["h264-bt709-copy.mp4"]);
+    assert.deepEqual(found, shownFrom(pinned["h264-bt709-copy.mp4"]));
     assert.equal(set.made_by.plugin.version, "0.1.0");
     assert.ok(progress.length > 0);
     await assert.rejects(

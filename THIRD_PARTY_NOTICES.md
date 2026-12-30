@@ -6,6 +6,10 @@ alpha2 is under the MIT License (`LICENSE.md`). It also contains third-party wor
 
 The `alpha2` npm package, the native archives, the `alpha2` Python wheels and the mobile packages each list the third-party Rust crates compiled into them, with their license texts: `wasm/rust-crate-licenses.md` in the npm package, `licenses/rust-crate-licenses.md` in each archive (and in the `alpha2-host` wheel built from it), `rust-crate-licenses.md` in the `.dist-info/licenses/` directory of each `alpha2` wheel, in `META-INF/alpha2/` of the Android library and in each framework of the Swift package's XCFramework. The wheels and the mobile packages carry this file and `LICENSE.md` beside that list.
 
+## ab_glyph_rasterizer
+
+The `alpha2-text` crate, and every package with alpha2 compiled in, contains a modified copy of the line and curve drawing of `ab_glyph_rasterizer` 0.1.10 (https://github.com/alexheretic/ab-glyph), itself adapted from `font-rs` (https://github.com/raphlinus/font-rs) and `stb_truetype`: it reads coverage back over a part of the picture. Copyright 2015 Google Inc., modifications copyright 2020 Alex Butler. It is under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0); the packages' crate lists carry the license text.
+
 ## uniffi (iOS and Android packages)
 
 The Swift package and the Android library contain the runtime of uniffi 0.32 (https://github.com/mozilla/uniffi-rs), unmodified, and Swift and Kotlin sources it generated. uniffi is under the Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/); its source is available from that repository at the tag `v0.32.2`. The packages' crate lists carry the license text. The mobile packages contain no FFmpeg.

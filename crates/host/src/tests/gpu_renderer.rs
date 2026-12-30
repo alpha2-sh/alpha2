@@ -122,7 +122,7 @@ fn a_pinned_software_adapter_renders_under_gpu() {
     let assets = crate::tests::sources([("still".to_owned(), corpus("parity-image.png"))]);
     let result = host
         .export(
-            project,
+            crate::tests::request_project(&project),
             &assets,
             &HashMap::new(),
             Vec::new(),

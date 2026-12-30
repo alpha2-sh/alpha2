@@ -527,6 +527,10 @@ fn export_until_it_fails(sink: &str, output: &Path) -> Result<(), EncodeError> {
                 &mut |_| {},
             )
             .map(|_| ())
+            .map_err(|error| match error {
+                crate::CopyError::Write(error) => error,
+                other => panic!("not a failure of the output: {other}"),
+            })
         }
         other => panic!("no sink {other}"),
     }
@@ -767,6 +771,69 @@ fn a_published_video_is_synced_before_its_rename() {
     fs::remove_file(&path).expect("cleanup");
 }
 
+#[test]
+fn a_cancel_while_the_encoder_flushes_ends_cancelled() {
+    use crate::partial::hooks;
+    if !crate::encodes_pixels(
+        &crate::codec_capabilities(),
+        NativeVideoCodec::Vp9,
+        alpha2_media::PixelLayout::YUV420P,
+    ) {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::WebmEncode,
+            "this runtime lists no VP9 encoder"
+        );
+        return;
+    }
+    let mut config = av_config(48_000);
+    config.video.codec = NativeVideoCodec::Vp9;
+    config.video.container = alpha2_media::Container::Webm;
+    config.audio_codec = NativeAudioCodec::Opus;
+    let path = output_path("cancelled-flush").with_extension("webm");
+    let _ = fs::remove_file(&path);
+    let sinks: [Box<dyn EncodeSink>; 2] = [
+        Box::new(NativeVideoEncodeSink::create(&path, config.video).expect("the video sink")),
+        Box::new(
+            NativeAvEncodeSink::create(path.with_extension("av.webm"), config)
+                .expect("the audio-video sink"),
+        ),
+    ];
+    for (mut sink, path) in sinks
+        .into_iter()
+        .zip([path.clone(), path.with_extension("av.webm")])
+    {
+        for index in 0..12 {
+            sink.write(
+                EncodeEvent::Video(rgba_frame(
+                    MediaTime::from_ticks(index * alpha2_time::TICKS_PER_SECOND / 30),
+                    [40, 80, 120, 255],
+                )),
+                &CancelToken::default(),
+            )
+            .expect("frame");
+        }
+        *hooks::SLOW_SYNC.lock().expect("hook") = Some((path.clone(), 1, 0));
+        let cancel = CancelToken::default();
+        let token = cancel.clone();
+        hooks::EVENTS.set(Some(Vec::new()));
+        hooks::ON_EVENT.set(Some(Box::new(move |_| token.cancel())));
+        let finished = sink.finish(&cancel);
+        hooks::ON_EVENT.set(None);
+        *hooks::SLOW_SYNC.lock().expect("hook") = None;
+        let events = hooks::EVENTS.take().expect("recorded");
+        assert!(
+            matches!(finished, Err(EncodeError::Cancelled)),
+            "{finished:?}"
+        );
+        assert_eq!(
+            events,
+            ["periodic sync"],
+            "packets were written after the cancel"
+        );
+        assert!(!path.exists() && !partial_beside(&path).exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_cancelled_wav_write_whose_partial_cannot_be_removed_is_cancelled() {
@@ -821,4 +888,268 @@ fn an_audio_encode_thread_that_panics_at_finish_fails_the_export() {
                 .contains("the audio encoder panicked at finish")),
         "finish {finished:?}, published {published}"
     );
+}
+
+fn boxes_of(path: &Path) -> Vec<String> {
+    let bytes = fs::read(path).expect("the file");
+    let mut names = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let size = u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
+        names.push(String::from_utf8_lossy(&bytes[at + 4..at + 8]).into_owned());
+        at += usize::try_from(size).expect("a size");
+    }
+    names
+}
+
+fn finished(sink: &mut dyn EncodeSink) {
+    let cancel = CancelToken::default();
+    for frame in 0..4 {
+        let pts = MediaTime::from_ticks(frame * alpha2_time::TICKS_PER_SECOND / 30);
+        sink.write(
+            EncodeEvent::Video(rgba_frame(pts, [9, 99, 199, 255])),
+            &cancel,
+        )
+        .expect("frame");
+    }
+    sink.finish(&cancel).expect("finish");
+}
+
+#[test]
+fn every_mp4_and_mov_writer_puts_the_index_first() {
+    use alpha2_media::Container;
+    let mut written = Vec::new();
+    let mut place = |label: &str, container: Container| {
+        let extension = container.extensions()[0];
+        let path = output_path(&format!("front-{label}")).with_extension(extension);
+        let _ = fs::remove_file(&path);
+        written.push((format!("{label} in {extension}"), path.clone()));
+        path
+    };
+    for container in [Container::Mp4, Container::Mov] {
+        let mut config = av_config(48_000);
+        config.video.container = container;
+        let path = place("video", container);
+        finished(&mut NativeVideoEncodeSink::create(&path, config.video).expect("video"));
+
+        let path = place("video-and-sound", container);
+        let mut sink = NativeAvEncodeSink::create(&path, config).expect("video and sound");
+        sink.write(
+            EncodeEvent::Audio(tone_block(0, 6_400, 48_000)),
+            &CancelToken::default(),
+        )
+        .expect("sound");
+        finished(&mut sink);
+
+        let path = place("sound", container);
+        let mut sink = crate::NativeAudioFileSink::create(
+            &path,
+            crate::AudioFileConfig {
+                container,
+                codec: crate::AudioFileCodec::Encoded {
+                    codec: NativeAudioCodec::Aac,
+                    bit_rate: 128_000,
+                },
+                sample_rate: 48_000,
+                speakers: alpha2_media::SpeakerLayout::STEREO,
+            },
+        )
+        .expect("sound");
+        sink.write_audio(&tone_block(0, 6_400, 48_000), &CancelToken::default())
+            .expect("block");
+        sink.seal(&CancelToken::default()).expect("seal");
+        sink.publish(&CancelToken::default()).expect("publish");
+
+        let plan = super::containers::copy_into(container).expect("a copy plan");
+        crate::copy_packets(
+            &crate::PacketCopy::join(vec![plan]).expect("one run"),
+            place("copy", container),
+            container,
+            crate::CopyAudio::Source,
+            &CancelToken::default(),
+            &mut |_| {},
+        )
+        .expect("copy");
+    }
+    if crate::encodes_pixels(
+        &crate::codec_capabilities(),
+        NativeVideoCodec::Vp9,
+        alpha2_media::PixelLayout::YUV420P,
+    ) {
+        let path = place("matte", Container::Mp4);
+        let config = crate::MatteEncodeConfig {
+            width: 64,
+            height: 64,
+            frame_rate: FrameRate::new(30, 1).expect("rate"),
+        };
+        let mut sink = crate::NativeMatteEncodeSink::create(&path, config).expect("matte");
+        sink.write_luma8(MediaTime::ZERO, &[255; 64 * 64], &CancelToken::default())
+            .expect("frame");
+        sink.finish(&CancelToken::default()).expect("finish");
+    }
+    let packets_first = written
+        .iter()
+        .map(|(label, path)| (label, boxes_of(path)))
+        .filter(|(_, boxes)| {
+            let place = |name: &str| boxes.iter().position(|found| found == name);
+            place("moov").expect("moov") > place("mdat").expect("mdat")
+        })
+        .collect::<Vec<_>>();
+    assert!(packets_first.is_empty(), "{packets_first:?}");
+    for (_, path) in &written {
+        assert!(probe(path).expect("probe").streams.len() <= 2);
+        fs::remove_file(path).ok();
+    }
+}
+
+const PACKET_BYTES: usize = 64 << 10;
+
+fn muxer_holding(path: &Path, packets: i64, packet_bytes: usize) -> crate::mux::Muxer {
+    let _ = fs::remove_file(path);
+    let mut muxer = crate::mux::Muxer::open(
+        path,
+        alpha2_media::Container::Mp4,
+        &mp4_video_encoder(),
+        ra(1, 30),
+        None,
+    )
+    .expect("the muxer opens");
+    for index in 0..packets {
+        let mut packet =
+            alpha2_ffmpeg_bridge::packet_from_bytes(&vec![7; packet_bytes]).expect("packet");
+        packet.set_pts(index);
+        packet.set_dts(index);
+        packet.set_flags(ffi::AV_PKT_FLAG_KEY.cast_signed());
+        muxer
+            .write_video(
+                &mut packet,
+                ra(1, 30),
+                &mut crate::EncodeStageTimings::default(),
+            )
+            .expect("write");
+    }
+    muxer
+}
+
+#[test]
+fn a_cancel_while_the_index_moves_removes_the_partial() {
+    use std::{cell::Cell, rc::Rc};
+    let path = output_path("cancelled-move");
+    let mut muxer = muxer_holding(&path, 64, PACKET_BYTES);
+    let cancel = CancelToken::default();
+    let after_cancel = Rc::new(Cell::new(0));
+    let watch = watch_encode_calls({
+        let (cancel, after_cancel) = (cancel.clone(), Rc::clone(&after_cancel));
+        let calls = Cell::new(0);
+        move || {
+            calls.set(calls.get() + 1);
+            if cancel.is_cancelled() {
+                after_cancel.set(after_cancel.get() + 1);
+            } else if calls.get() == 10 {
+                cancel.cancel();
+            }
+        }
+    });
+    let closed = muxer.close(&cancel);
+    drop(watch);
+    assert!(cancel.is_cancelled(), "the move took fewer than ten reads");
+    assert!(matches!(closed, Err(EncodeError::Cancelled)), "{closed:?}");
+    assert!(after_cancel.get() < 5, "{} calls", after_cancel.get());
+    assert!(!path.exists() && !partial_beside(&path).exists());
+}
+
+#[test]
+fn an_index_that_moves_syncs_as_the_export_does() {
+    use crate::partial::hooks;
+    let path = output_path("synced-move");
+    let mut muxer = muxer_holding(&path, 64, PACKET_BYTES);
+    *hooks::SLOW_SYNC.lock().expect("hook") = Some((path.clone(), 1 << 20, 0));
+    hooks::EVENTS.set(Some(Vec::new()));
+    let closed = muxer.close(&CancelToken::default());
+    *hooks::SLOW_SYNC.lock().expect("hook") = None;
+    let events = hooks::EVENTS.take().expect("recorded");
+    closed.expect("close");
+    fs::remove_file(&path).expect("cleanup");
+    let while_moving = events.iter().filter(|event| **event == "periodic sync");
+    assert!(while_moving.count() >= 3, "{events:?}");
+}
+
+#[test]
+fn a_file_whose_index_did_not_move_is_refused() {
+    let path = output_path("index-check");
+    let atom = |name: &[u8; 4], size: u32| {
+        let mut bytes = vec![0; usize::try_from(size).expect("a size")];
+        bytes[..4].copy_from_slice(&size.to_be_bytes());
+        bytes[4..8].copy_from_slice(name);
+        bytes
+    };
+    let (kind, index, packets) = (atom(b"ftyp", 24), atom(b"moov", 200), atom(b"mdat", 5_000));
+    let long = |length: u64| {
+        let mut bytes = vec![0; 5_000];
+        bytes[..4].copy_from_slice(&1_u32.to_be_bytes());
+        bytes[4..8].copy_from_slice(b"mdat");
+        bytes[8..16].copy_from_slice(&length.to_be_bytes());
+        bytes
+    };
+    for (label, file, accepted) in [
+        ("in order", [&kind[..], &index, &packets].concat(), true),
+        (
+            "a long box",
+            [&kind[..], &index, &long(5_000)].concat(),
+            true,
+        ),
+        (
+            "packets first",
+            [&kind[..], &packets, &index].concat(),
+            false,
+        ),
+        (
+            "cut short",
+            [&kind[..], &index, &packets[..4_000]].concat(),
+            false,
+        ),
+        (
+            "a long box cut short",
+            [&kind[..], &index, &long(5_001)].concat(),
+            false,
+        ),
+        ("no index", [&kind[..], &packets].concat(), false),
+        (
+            "a cut header",
+            [&kind[..], &index, &packets, &[0; 3]].concat(),
+            false,
+        ),
+        ("empty", Vec::new(), false),
+    ] {
+        fs::write(&path, file).expect("write");
+        let checked = crate::partial::check_front_index(&path);
+        assert_eq!(checked.is_ok(), accepted, "{label}: {checked:?}");
+    }
+    fs::remove_file(&path).expect("cleanup");
+}
+
+#[test]
+#[ignore = "writes 4 GiB, for a time that is read by hand"]
+fn time_moving_the_index_of_a_2_gib_file() {
+    use std::{cell::Cell, rc::Rc, time::Duration, time::Instant};
+    let path = output_path("moved-2-gib");
+    let mut muxer = muxer_holding(&path, 2_047, 1 << 20);
+    let longest = Rc::new(Cell::new(Duration::ZERO));
+    let started = Instant::now();
+    let watch = watch_encode_calls({
+        let (longest, last) = (Rc::clone(&longest), Cell::new(started));
+        move || {
+            let now = Instant::now();
+            longest.set(longest.get().max(now - last.replace(now)));
+        }
+    });
+    muxer.close(&CancelToken::default()).expect("close");
+    drop(watch);
+    let took = started.elapsed();
+    fs::remove_file(&path).expect("cleanup");
+    println!(
+        "closed in {took:?}, at most {:?} between two beats",
+        longest.get()
+    );
+    assert!(longest.get() < Duration::from_secs(10));
 }

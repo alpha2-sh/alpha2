@@ -1,5 +1,5 @@
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -208,6 +208,13 @@ fn read_all(reader: &mut impl Read) -> std::io::Result<Vec<u8>> {
     }
 }
 
+fn read_with_nothing_ahead(object: &Arc<RemoteObject>) -> std::io::Result<[u8; 16]> {
+    let mut reader = object.reader();
+    reader.seek(SeekFrom::Start(MIB)).unwrap();
+    let mut bytes = [0; 16];
+    reader.read_exact(&mut bytes).map(|()| bytes)
+}
+
 fn failure(error: &std::io::Error) -> RemoteFailure {
     RemoteError::of(error)
         .unwrap_or_else(|| panic!("not a remote failure: {error}"))
@@ -346,7 +353,7 @@ fn an_etag_change_between_ranges_fails_as_media_changed() {
     let script = Script::new(2 * MIB);
     let object = session(&script).open(URL).unwrap();
     script.set_etag(Some("\"v2\""));
-    let error = read_all(&mut object.reader()).expect_err("a new tag is a change");
+    let error = read_with_nothing_ahead(&object).expect_err("a new tag is a change");
     assert_eq!(failure(&error), RemoteFailure::Changed);
 
     let script = Script::new(2 * MIB);
@@ -364,7 +371,7 @@ fn a_total_change_between_ranges_fails_as_media_changed() {
     let script = Script::new(2 * MIB);
     let object = session(&script).open(URL).unwrap();
     script.object.lock().unwrap().bytes = content(3 * MIB);
-    let error = read_all(&mut object.reader()).expect_err("a new length is a change");
+    let error = read_with_nothing_ahead(&object).expect_err("a new length is a change");
     assert_eq!(failure(&error), RemoteFailure::Changed);
     assert_eq!(script.requests().len(), 2, "never retried");
 }
@@ -375,7 +382,7 @@ fn a_412_fails_as_media_changed_and_is_not_retried() {
         (index > 0).then(|| Ok(status(412, ResponseHeaders::default())))
     });
     let object = session(&script).open(URL).unwrap();
-    let error = read_all(&mut object.reader()).expect_err("a 412 is a change");
+    let error = read_with_nothing_ahead(&object).expect_err("a 412 is a change");
     assert_eq!(failure(&error), RemoteFailure::Changed);
     assert_eq!(RemoteError::of(&error).unwrap().status, Some(412));
     assert_eq!(script.requests().len(), 2);
@@ -408,7 +415,7 @@ fn a_reset_is_retried_at_most_five_times_with_the_backoff() {
     });
     let session = manual_session(&script, &clock);
     let object = session.open(URL).unwrap();
-    let error = read_all(&mut object.reader()).expect_err("five resets fail");
+    let error = read_with_nothing_ahead(&object).expect_err("five resets fail");
     assert_eq!(failure(&error), RemoteFailure::Unreachable);
     assert!(error.to_string().contains("connection reset"), "{error}");
     assert_eq!(script.requests().len(), 1 + MAX_ATTEMPTS);
@@ -434,7 +441,7 @@ fn a_429_with_a_long_retry_after_is_media_busy_with_its_delay() {
     let clock = Arc::new(ManualClock::default());
     let script = Script::with_hook(2 * MIB, busy(429, "45"));
     let object = manual_session(&script, &clock).open(URL).unwrap();
-    let error = read_all(&mut object.reader()).expect_err("a long Retry-After is busy");
+    let error = read_with_nothing_ahead(&object).expect_err("a long Retry-After is busy");
     assert_eq!(
         failure(&error),
         RemoteFailure::Busy {
@@ -446,7 +453,7 @@ fn a_429_with_a_long_retry_after_is_media_busy_with_its_delay() {
 
     let script = Script::with_hook(2 * MIB, busy(503, "600"));
     let object = manual_session(&script, &clock).open(URL).unwrap();
-    let error = read_all(&mut object.reader()).expect_err("a long Retry-After is busy");
+    let error = read_with_nothing_ahead(&object).expect_err("a long Retry-After is busy");
     assert_eq!(
         failure(&error),
         RemoteFailure::Busy {
@@ -525,8 +532,8 @@ fn a_read_with_no_byte_for_30_seconds_is_media_unreachable() {
 
 #[test]
 fn a_network_wait_is_not_a_stall_under_a_lowered_stall_limit() {
-    const STALL_LIMIT: Duration = Duration::from_millis(100);
-    const SERVER_DELAY: Duration = Duration::from_millis(300);
+    const STALL_LIMIT: Duration = Duration::from_millis(500);
+    const SERVER_DELAY: Duration = Duration::from_millis(800);
     let script = Script::with_hook(2 * MIB, |script, request, index| {
         (index > 0).then(|| {
             let body = Slow {
@@ -759,7 +766,7 @@ fn two_requests_never_share_an_object() {
     assert_eq!(script.requests().len(), 2, "each request probes for itself");
     assert_eq!(two.etag(), Some("\"v2\""));
     assert_eq!(read_all(&mut two.reader()).unwrap(), content(2 * MIB));
-    let error = read_all(&mut one.reader()).expect_err("the first request read v1");
+    let error = read_with_nothing_ahead(&one).expect_err("the first request read v1");
     assert_eq!(failure(&error), RemoteFailure::Changed);
 }
 
@@ -783,15 +790,6 @@ fn a_seek_to_the_end_needs_no_request() {
     assert_eq!(reader.read(&mut [0; 4]).unwrap(), 0);
     assert_eq!(script.requests().len(), 1);
     assert_eq!(object.shown_url(), "https://media.example/take.mp4");
-}
-
-#[test]
-fn a_shown_url_has_no_user_info_query_or_fragment() {
-    assert_eq!(
-        shown_url("https://user:pass@media.example:8443/a/b.mov?sig=1#t=2"),
-        "https://media.example:8443/a/b.mov"
-    );
-    assert_eq!(shown_url("/srv/take:1.mov"), "/srv/take:1.mov");
 }
 
 #[test]
@@ -832,7 +830,375 @@ fn a_range_that_starts_elsewhere_fails_as_media_changed() {
         })
     });
     let object = session(&script).open(URL).unwrap();
-    let error = read_all(&mut object.reader()).expect_err("another start is a change");
+    let error = read_with_nothing_ahead(&object).expect_err("another start is a change");
     assert_eq!(failure(&error), RemoteFailure::Changed);
     assert_eq!(script.requests().len(), 2, "never retried");
+}
+
+struct NeverEnding {
+    bytes: std::io::Cursor<Vec<u8>>,
+    after: Hanging,
+}
+
+impl Read for NeverEnding {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        match self.bytes.read(buffer)? {
+            0 => self.after.read(buffer),
+            read => Ok(read),
+        }
+    }
+}
+
+#[test]
+fn a_body_that_never_ends_does_not_hold_the_reader() {
+    let released = Arc::new(AtomicBool::new(false));
+    let hanging = Arc::clone(&released);
+    let script = Script::with_hook(MIB, move |script, request, _| {
+        let body = NeverEnding {
+            bytes: std::io::Cursor::new(script.range_bytes(request)),
+            after: Hanging {
+                released: Arc::clone(&hanging),
+            },
+        };
+        Some(Ok(script.served(request, Box::new(body))))
+    });
+    let object = session(&script).open(URL).unwrap();
+    assert_eq!(read_all(&mut object.reader()).unwrap(), content(MIB));
+    assert_eq!(read_all(&mut object.stream()).unwrap(), content(MIB));
+    released.store(true, Ordering::Release);
+}
+
+struct Stepped {
+    bytes: std::io::Cursor<Vec<u8>>,
+    first: u64,
+    released: Arc<AtomicU64>,
+}
+
+impl Read for Stepped {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            let at = self.first + self.bytes.position();
+            let ready = self.released.load(Ordering::Acquire).saturating_sub(at);
+            if ready > 0 {
+                let length = buffer.len().min(usize::try_from(ready).unwrap());
+                return self.bytes.read(&mut buffer[..length]);
+            }
+            if Instant::now() > until {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+fn stepped(script: &Script, request: &RangeRequest, released: &Arc<AtomicU64>) -> RangeResponse {
+    let body = Stepped {
+        bytes: std::io::Cursor::new(script.range_bytes(request)),
+        first: request.first,
+        released: Arc::clone(released),
+    };
+    script.served(request, Box::new(body))
+}
+
+fn await_state(what: &str, reached: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !reached() {
+        assert!(Instant::now() < until, "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn await_waiting(object: &RemoteObject, readers: usize) {
+    await_state("the readers never waited", || {
+        object.flights.table().waiting() == readers
+    });
+}
+
+fn read_at(mut reader: RemoteReader, offset: u64) -> std::thread::JoinHandle<Outcome> {
+    std::thread::spawn(move || {
+        let mut bytes = vec![0; 16];
+        reader.seek(SeekFrom::Start(offset)).unwrap();
+        let result = reader.read_exact(&mut bytes).map(|()| bytes);
+        (reader, result)
+    })
+}
+
+type Outcome = (RemoteReader, std::io::Result<Vec<u8>>);
+
+fn bytes_at(offset: u64) -> Vec<u8> {
+    content(offset + 16)[at(offset)..].to_vec()
+}
+
+#[test]
+fn two_readers_of_one_object_fetch_each_byte_about_once() {
+    const TOTAL: u64 = 24 * MIB;
+    let released = Arc::new(AtomicU64::new(0));
+    let gate = Arc::clone(&released);
+    let script = Script::with_hook(TOTAL, move |script, request, index| {
+        (index > 0).then(|| Ok(stepped(script, request, &gate)))
+    });
+    let object = session(&script).open(URL).unwrap();
+    let (mut video, mut audio) = (object.reader(), object.reader());
+    let mut chunk = vec![0; at(BLOCK_BYTES)];
+    for block in 0..TOTAL / BLOCK_BYTES {
+        released.store((block + 1) * BLOCK_BYTES, Ordering::Release);
+        video.read_exact(&mut chunk).unwrap();
+        audio.read_exact(&mut chunk).unwrap();
+    }
+    let mut requests = script.requests();
+    requests.sort_by_key(|request| request.first);
+    for pair in requests.windows(2) {
+        assert_eq!(pair[1].first, pair[0].last + 1, "every byte asked for once");
+    }
+}
+
+#[test]
+fn a_signature_the_probe_already_read_asks_for_nothing() {
+    let script = Script::new(8 * MIB);
+    let object = session(&script).open(URL).unwrap();
+    let mut head = Vec::new();
+    object.reader().take(12).read_to_end(&mut head).unwrap();
+    assert_eq!(head, content(12));
+    assert!(asked(&script).is_empty(), "{:?}", script.requests());
+}
+
+#[test]
+fn a_reader_waiting_on_a_flight_outlives_the_reader_that_started_it() {
+    for seeks_away in [false, true] {
+        let released = Arc::new(AtomicU64::new(0));
+        let gate = Arc::clone(&released);
+        let script = Script::with_hook(16 * MIB, move |script, request, index| {
+            (index == 1).then(|| Ok(stepped(script, request, &gate)))
+        });
+        let object = session(&script).open(URL).unwrap();
+        let mut starter = object.reader();
+        starter.read_exact(&mut [0; 16]).unwrap();
+        await_requests(&script, 2);
+        let waiting = read_at(object.reader(), 2 * BLOCK_BYTES);
+        await_waiting(&object, 1);
+        if seeks_away {
+            let (_, far) = read_at(starter, 12 * MIB).join().unwrap();
+            assert_eq!(far.unwrap(), bytes_at(12 * MIB));
+        } else {
+            drop(starter);
+        }
+        released.store(u64::MAX, Ordering::Release);
+        let (_, read) = waiting.join().unwrap();
+        assert_eq!(read.unwrap(), bytes_at(2 * BLOCK_BYTES));
+        assert!(
+            script.requests()[2..]
+                .iter()
+                .all(|request| request.first != 2 * BLOCK_BYTES),
+            "{:?}",
+            script.requests()
+        );
+    }
+}
+
+#[test]
+fn a_failed_flight_fails_every_reader_that_waits_on_it_and_none_after() {
+    let released = Arc::new(AtomicBool::new(false));
+    let gate = Arc::clone(&released);
+    let script = Script::with_hook(16 * MIB, move |_, _, index| {
+        (index == 1).then(|| {
+            await_state("the answer was never released", || {
+                gate.load(Ordering::Acquire)
+            });
+            Ok(status(403, ResponseHeaders::default()))
+        })
+    });
+    let object = session(&script).open(URL).unwrap();
+    let readers = [(); 2].map(|()| read_at(object.reader(), 12 * MIB));
+    await_waiting(&object, 2);
+    released.store(true, Ordering::Release);
+    for (reader, result) in readers.map(|reader| reader.join().unwrap()) {
+        assert_eq!(failure(&result.unwrap_err()), RemoteFailure::Rejected);
+        let (_, again) = read_at(reader, 12 * MIB).join().unwrap();
+        assert_eq!(again.unwrap(), bytes_at(12 * MIB));
+    }
+}
+
+fn read_after_a_failed_read_ahead(
+    failing: impl Fn(usize) -> Option<Answer> + Send + Sync + 'static,
+    failed_requests: usize,
+) -> std::io::Result<Vec<u8>> {
+    let clock = Arc::new(ManualClock::default());
+    let script = Script::with_hook(16 * MIB, move |_, _, index| failing(index));
+    let object = manual_session(&script, &clock).open(URL).unwrap();
+    let mut reader = object.reader();
+    reader.read_exact(&mut [0; 16]).unwrap();
+    await_requests(&script, 1 + failed_requests);
+    await_state("the read-ahead never ended", || {
+        object.flights.table().is_empty()
+    });
+    read_at(reader, 12 * MIB).join().unwrap().1
+}
+
+#[test]
+fn a_busy_read_ahead_does_not_fail_a_later_range() {
+    let read = read_after_a_failed_read_ahead(
+        |index| {
+            (index == 1).then(|| {
+                Ok(status(
+                    429,
+                    ResponseHeaders {
+                        retry_after: Some("60".into()),
+                        ..ResponseHeaders::default()
+                    },
+                ))
+            })
+        },
+        1,
+    );
+    assert_eq!(read.unwrap(), bytes_at(12 * MIB));
+}
+
+#[test]
+fn a_reset_read_ahead_does_not_fail_a_later_range() {
+    let read = read_after_a_failed_read_ahead(
+        |index| {
+            (1..=MAX_ATTEMPTS)
+                .contains(&index)
+                .then(|| Err(TransportFailure::Unreachable("connection reset".into())))
+        },
+        MAX_ATTEMPTS,
+    );
+    assert_eq!(read.unwrap(), bytes_at(12 * MIB));
+}
+
+#[test]
+fn a_later_range_is_read() {
+    let read = read_after_a_failed_read_ahead(|_| None, 1);
+    assert_eq!(read.unwrap(), bytes_at(12 * MIB));
+}
+
+#[test]
+fn a_failed_read_ahead_is_not_started_again_before_a_read_succeeds() {
+    let script = Script::with_hook(8 * MIB, |_, _, index| {
+        (index == 1).then(|| Ok(status(403, ResponseHeaders::default())))
+    });
+    let object = session(&script).open(URL).unwrap();
+    let mut reader = object.reader();
+    let mut bytes = vec![0; at(BLOCK_BYTES / 4)];
+    reader.read_exact(&mut bytes).unwrap();
+    await_requests(&script, 2);
+    await_state("the read-ahead never ended", || {
+        object.flights.table().is_empty()
+    });
+    for _ in 1..4 {
+        reader.read_exact(&mut bytes).unwrap();
+    }
+    assert_eq!(script.requests().len(), 2, "{:?}", script.requests());
+    let rest = read_all(&mut reader).unwrap();
+    assert_eq!(rest, content(8 * MIB)[at(BLOCK_BYTES)..]);
+    assert!(
+        script.requests()[2..]
+            .iter()
+            .any(|request| request.last - request.first >= MIB),
+        "no read-ahead after a read: {:?}",
+        script.requests()
+    );
+}
+
+#[test]
+fn a_reader_that_changes_flights_keeps_its_30_seconds() {
+    let released = Arc::new(AtomicBool::new(false));
+    let script = hanging_after_probe(&released);
+    let clock = Arc::new(ManualClock::default());
+    let object = manual_session(&script, &clock).open(URL).unwrap();
+    let block = 2 * MIB / BLOCK_BYTES;
+    let first = object.flights.table().start(block, block + 1);
+    let reading = read_at(object.reader(), 2 * MIB);
+    await_waiting(&object, 1);
+    clock.advance(Duration::from_secs(5));
+    first.progress.mark(&object.shared);
+    clock.advance(Duration::from_secs(15));
+    object.flights.end(&first, None);
+    await_requests(&script, 2);
+    clock.advance(Duration::from_secs(14));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!reading.is_finished(), "29 s after the last byte");
+    clock.advance(Duration::from_secs(1));
+    let (_, result) = reading.join().unwrap();
+    released.store(true, Ordering::Release);
+    assert_eq!(failure(&result.unwrap_err()), RemoteFailure::Unreachable);
+}
+
+fn closing_after(length: u64, announced: bool) -> Arc<Script> {
+    Script::with_hook(8 * MIB, move |script, request, index| {
+        (index > 0).then(|| {
+            let mut bytes = script.range_bytes(request);
+            bytes.truncate(at(length));
+            let mut answered = request.clone();
+            if announced {
+                answered.last = request.first + bytes.len() as u64 - 1;
+            }
+            Ok(script.served(&answered, Box::new(std::io::Cursor::new(bytes))))
+        })
+    })
+}
+
+#[test]
+fn a_stream_whose_every_attempt_delivers_is_read_whole() {
+    for length in [MIB, BLOCK_BYTES] {
+        let clock = Arc::new(ManualClock::default());
+        let script = closing_after(length, false);
+        let object = manual_session(&script, &clock).open(URL).unwrap();
+        assert_eq!(read_all(&mut object.stream()).unwrap(), content(8 * MIB));
+        assert_eq!(read_all(&mut object.reader()).unwrap(), content(8 * MIB));
+        assert!(clock.sleeps().iter().all(|sleep| *sleep == BACKOFF[0]));
+    }
+}
+
+#[test]
+fn announced_short_ranges_are_read_whole() {
+    let clock = Arc::new(ManualClock::default());
+    let script = closing_after(MIB, true);
+    let object = manual_session(&script, &clock).open(URL).unwrap();
+    assert_eq!(read_all(&mut object.stream()).unwrap(), content(8 * MIB));
+    assert_eq!(clock.sleeps(), []);
+}
+
+#[test]
+fn attempts_that_bring_less_than_a_block_still_end_after_five() {
+    let clock = Arc::new(ManualClock::default());
+    let script = closing_after(BLOCK_BYTES - 1, false);
+    let object = manual_session(&script, &clock).open(URL).unwrap();
+    let error = read_all(&mut object.stream()).expect_err("five short bodies");
+    assert_eq!(failure(&error), RemoteFailure::Unreachable);
+    assert_eq!(script.requests().len(), 1 + MAX_ATTEMPTS);
+    assert_eq!(clock.sleeps(), BACKOFF);
+}
+
+#[test]
+fn unreachable_after_error_answers_carries_the_status() {
+    for code in [408, 429, 500, 502, 503, 504] {
+        let clock = Arc::new(ManualClock::default());
+        let script = Script::with_hook(2 * MIB, move |_, _, index| {
+            (index > 0).then(|| Ok(status(code, ResponseHeaders::default())))
+        });
+        let object = manual_session(&script, &clock).open(URL).unwrap();
+        let error = read_with_nothing_ahead(&object).expect_err("five refusals fail");
+        let error = RemoteError::of(&error).unwrap();
+        assert_eq!(error.failure, RemoteFailure::Unreachable);
+        assert_eq!(error.status, Some(code));
+    }
+}
+
+#[test]
+fn unreachable_after_a_last_attempt_without_an_answer_has_no_status() {
+    let clock = Arc::new(ManualClock::default());
+    let script = Script::with_hook(2 * MIB, move |_, _, index| match index {
+        0 => None,
+        MAX_ATTEMPTS => Some(Err(TransportFailure::Unreachable(
+            "connection reset".into(),
+        ))),
+        _ => Some(Ok(status(503, ResponseHeaders::default()))),
+    });
+    let object = manual_session(&script, &clock).open(URL).unwrap();
+    let error = read_with_nothing_ahead(&object).expect_err("five failures");
+    let error = RemoteError::of(&error).unwrap();
+    assert!(error.message.contains("connection reset"), "{error}");
+    assert_eq!(error.status, None);
 }

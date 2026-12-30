@@ -71,13 +71,13 @@ fn zero_cents_is_the_read_it_was() {
             TimeMap::Forward,
             true,
             SECOND * 3 / 2,
-            0x86ee_5e93_8a74_6f25,
+            0x6f38_8668_a67a_11a9,
         ),
         (
             TimeMap::Forward,
             true,
             SECOND * 3 / 4,
-            0x5241_b71f_4caf_8099,
+            0x6e6d_ba09_6ea8_740d,
         ),
         (TimeMap::Forward, true, SECOND, 0x3688_2c1f_2773_3709),
         (
@@ -97,13 +97,13 @@ fn zero_cents_is_the_read_it_was() {
             TimeMap::Reverse,
             true,
             SECOND * 3 / 2,
-            0x0974_08d9_ac08_26bd,
+            0x9272_e1e5_0d7a_0f4d,
         ),
         (
             TimeMap::Reverse,
             true,
             SECOND * 3 / 4,
-            0x0675_4960_89e8_ea51,
+            0x11ab_ea22_8043_dd1d,
         ),
         (TimeMap::Reverse, true, SECOND, 0x1208_a44a_68c1_a169_u64),
     ];
@@ -440,7 +440,7 @@ fn a_pitched_clip_counts_one_effect() {
             .render(&snapshot, 0, 512, &plane, TransportState::Playing)
             .expect("render");
         assert_eq!(
-            renderer.stretch_slots.len(),
+            renderer.stretches.slots.len(),
             load.effects,
             "{case}: the renderer holds what the budget counts"
         );

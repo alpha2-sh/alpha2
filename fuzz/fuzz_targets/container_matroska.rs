@@ -51,8 +51,11 @@ fuzz_target!(|input: (i64, &[u8])| {
         if reader.seek(track.id, target).is_ok() {
             let _ = reader.next_packet(track.id);
         }
+        let _ = reader.presented_end(track.id);
         read.push(packets);
     }
+    let _ = reader.is_cut_off(None);
+    let _ = reader.is_cut_off(u64::try_from(target).ok());
     let buffer = Shared::default();
     let mut writer = Box::new(MatroskaWriter::new(
         buffer.clone(),

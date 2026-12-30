@@ -108,6 +108,7 @@ impl fmt::Display for EvalError {
     reason = "independent facts about one clip"
 )]
 pub(crate) struct IndexedClip {
+    pub(crate) never_drawn: bool,
     pub(crate) clip_id: ClipId,
     pub(crate) source_id: SourceId,
     pub(crate) track_id: TrackId,
@@ -128,7 +129,7 @@ pub(crate) struct IndexedClip {
     pub(crate) adjustment: bool,
     pub(crate) audio: alpha2_model::AudioProperties,
     pub(crate) source_is_audible: bool,
-    pub(crate) generator: Option<alpha2_model::Generator>,
+    pub(crate) generator: Option<std::sync::Arc<alpha2_model::Generator>>,
     /// A shapes or layout generator's tree, planned once per source.
     pub(crate) plan: Option<std::sync::Arc<crate::GeneratorPlan>>,
     /// For a composition source, its composition compiled to draw it.
@@ -153,47 +154,36 @@ pub(crate) struct IndexedTransition {
 pub(crate) struct IndexedCaptions {
     pub(crate) track_id: TrackId,
     pub(crate) track_order: usize,
-    pub(crate) captions: alpha2_model::Captions,
-    /// Resolved cue styles, the track's base style first.
-    pub(crate) styles: Vec<alpha2_model::TextStyle>,
-    /// Index into `styles` per cue.
-    pub(crate) cue_styles: Vec<usize>,
+    pub(crate) cues: std::sync::Arc<[alpha2_model::CaptionCue]>,
+    style: alpha2_model::TextStyle,
+    named_styles: std::collections::BTreeMap<String, alpha2_model::TextStyle>,
 }
 
 impl IndexedCaptions {
     pub(crate) fn new(
         track_id: TrackId,
         track_order: usize,
-        mut captions: alpha2_model::Captions,
+        captions: &alpha2_model::Captions,
+        cues: std::sync::Arc<[alpha2_model::CaptionCue]>,
     ) -> Self {
-        if let Some(label) = &captions.speaker_label {
-            label.apply(&mut captions.cues);
-        }
-        let mut styles = vec![captions.style.clone()];
-        let mut by_name = std::collections::BTreeMap::<&str, usize>::new();
-        let mut cue_styles = Vec::with_capacity(captions.cues.len());
-        for cue in &captions.cues {
-            // A cue's own style name wins over its speaker's.
-            let name = cue.style.as_deref().or_else(|| {
-                cue.speaker
-                    .as_deref()
-                    .filter(|speaker| captions.styles.contains_key(*speaker))
-            });
-            let index = match name.and_then(|name| captions.styles.get_key_value(name)) {
-                Some((name, patch)) => *by_name.entry(name.as_str()).or_insert_with(|| {
-                    styles.push(patch.apply(&captions.style));
-                    styles.len() - 1
-                }),
-                None => 0,
-            };
-            cue_styles.push(index);
-        }
         Self {
             track_id,
             track_order,
-            captions,
-            styles,
-            cue_styles,
+            cues,
+            style: captions.style.clone(),
+            named_styles: captions
+                .styles
+                .iter()
+                .map(|(name, patch)| (name.clone(), patch.apply(&captions.style)))
+                .collect(),
         }
+    }
+
+    pub(crate) fn style_of(&self, cue: &alpha2_model::CaptionCue) -> &alpha2_model::TextStyle {
+        cue.style
+            .as_deref()
+            .or(cue.speaker.as_deref())
+            .and_then(|name| self.named_styles.get(name))
+            .unwrap_or(&self.style)
     }
 }

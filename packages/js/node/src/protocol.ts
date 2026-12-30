@@ -44,12 +44,12 @@ export interface ProtocolError {
 }
 
 /**
- * `frames` while encoding; `samples` instead for an export without video; `finalizing` while the
- * output is flushed and closed; `extract` while an extraction runs; `process` while a processor
- * plugin runs.
+ * `frames` while encoding; `samples` instead for an export without video; `loudness` while an
+ * export with a loudness target measures its mix; `finalizing` while the output is flushed and
+ * closed; `extract` while an extraction runs; `process` while a processor plugin runs.
  */
 export type ProgressPhase =
-  "frames" | "samples" | "finalizing" | "extract" | "process";
+  "frames" | "samples" | "loudness" | "finalizing" | "extract" | "process";
 
 /** Progress of the request `requestId`; `completed` never exceeds `total`. */
 export interface ProgressMessage {
@@ -88,6 +88,13 @@ export interface ExtractStepMessage {
 /** `ready` takes requests; `draining` takes none and is about to exit. */
 export type HostState = "ready" | "draining";
 
+export interface HostDegradation {
+  readonly kind: "encoder" | "render-cache" | (string & {});
+  readonly name: string;
+  readonly on: string | null;
+  readonly reason: string;
+}
+
 /** What a host reports about itself, for observation; it may gain fields. */
 export interface HostStateDetails {
   /** The host's alpha2 release; a client refuses a `ready` host of another one. */
@@ -106,7 +113,7 @@ export interface HostStateDetails {
   readonly renderer?: "gpu" | "cpu" | null;
   readonly rendererFallback?: string;
   readonly hardwareDecodeFallback?: string;
-  readonly degradations?: readonly unknown[];
+  readonly degradations?: readonly HostDegradation[];
   readonly limits?: Readonly<Record<string, number | null>>;
   readonly [field: string]: unknown;
 }
@@ -189,6 +196,7 @@ export function parseHostMessage(header: string): HostMessage {
       (value.phase !== undefined &&
         value.phase !== "frames" &&
         value.phase !== "samples" &&
+        value.phase !== "loudness" &&
         value.phase !== "finalizing" &&
         !staged) ||
       (extract &&

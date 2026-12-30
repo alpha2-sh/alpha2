@@ -24,7 +24,10 @@ fn deferred_readback_on(gpu: GpuContext) {
         .begin_rgba8_readback(&target)
         .expect("readback submits");
     assert_eq!(readback.size(), size);
-    map_without_blocking(|ready| readback.map_async(ready), || readback.poll());
+    map_without_blocking(
+        |ready| readback.map_async(ready),
+        || readback.poll().expect("the device polls"),
+    );
     assert_eq!(readback.finish().expect("mapped pixels"), expected);
 
     // The browser export path (non-blocking map, planes at `plane_layout`) must equal the blocking
@@ -37,7 +40,10 @@ fn deferred_readback_on(gpu: GpuContext) {
     let exported = renderer
         .begin_yuv420p_readback(&target, centred(ColorMetadata::default()))
         .expect("readback submits");
-    map_without_blocking(|ready| exported.map_async(ready), || exported.poll());
+    map_without_blocking(
+        |ready| exported.map_async(ready),
+        || exported.poll().expect("the device polls"),
+    );
     assert_eq!(
         i420_by_plane_layout(exported),
         [blocking.y, blocking.u, blocking.v].concat()
@@ -310,4 +316,55 @@ fn a_mapping_reported_on_another_thread_is_waited_for_and_a_lost_one_times_out()
         .expect("readback submits");
     assert_eq!(readback.wait_ready(), Err(RenderError::GpuTimeout));
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+fn noise(renderer: &Renderer, size: RenderSize, seed: u32) -> wgpu::Texture {
+    let pixels = (0..size.width * size.height)
+        .flat_map(|index| {
+            let [r, g, b, _] = (index ^ seed).wrapping_mul(0x9E37_79B1).to_be_bytes();
+            [r, g, b, 255]
+        })
+        .collect::<Vec<_>>();
+    rgba_image_texture(renderer, size, &pixels)
+}
+
+#[test]
+fn a_target_sampled_before_reads_back_as_it_was_drawn_last() {
+    let _lock = gpu_test_lock();
+    for gpu in gpus_by_intermediate() {
+        let renderer = Renderer::new(gpu);
+        let size = RenderSize::new(640, 360).expect("size");
+        let cards = [1, 2].map(|seed| noise(&renderer, size, seed));
+        let views = cards
+            .each_ref()
+            .map(|card| card.create_view(&wgpu::TextureViewDescriptor::default()));
+        let draw = |view: &wgpu::TextureView, times: u32| {
+            let mut graph = RenderGraph::new(size);
+            let mut picture = graph.add_source(SourceView::from_wgpu(view));
+            for _ in 0..times {
+                picture = graph
+                    .add_composite(vec![GraphLayer {
+                        source: picture,
+                        visual: visual([1.0, 1.0], 1.0),
+                        blend_mode: BlendMode::Normal,
+                    }])
+                    .expect("composite");
+            }
+            graph.set_output(picture).expect("output");
+            renderer.execute_graph(&graph).expect("executes")
+        };
+        let expected = read_rgba8(&renderer, &draw(&views[1], 1));
+        for round in 0..20 {
+            let sampling = draw(&views[0], 2);
+            let drawn = read_rgba8(&renderer, &draw(&views[1], 1));
+            let apart = drawn.iter().zip(&expected).filter(|(a, b)| a != b).count();
+            assert_eq!(
+                apart,
+                0,
+                "round {round}, {:?}",
+                renderer.intermediate_format()
+            );
+            drop(sampling);
+        }
+    }
 }

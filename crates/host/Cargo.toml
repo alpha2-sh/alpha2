@@ -46,6 +46,8 @@ alpha2-gpu = { workspace = true, features = ["wgpu-interop"] }
 alpha2-host-media.workspace = true
 alpha2-host-pipeline = { workspace = true, features = ["providers"] }
 alpha2-host-plugins.workspace = true
+alpha2-host-readers.workspace = true
+alpha2-host-worker.workspace = true
 alpha2-host-protocol = { workspace = true, features = ["requests"] }
 alpha2-layout.workspace = true
 alpha2-media.workspace = true
@@ -56,7 +58,6 @@ alpha2-os.workspace = true
 alpha2-render = { workspace = true, features = ["wgpu-interop"] }
 alpha2-time.workspace = true
 bytes.workspace = true
-png.workspace = true
 pollster.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -68,13 +69,17 @@ unicode-normalization = "0.1.25"
 wgpu.workspace = true
 
 [dev-dependencies]
+alpha2-container.workspace = true
 alpha2-engine = { workspace = true, features = ["extract-fixtures"] }
 alpha2-host-media = { workspace = true, features = ["probe", "test-hooks"] }
 alpha2-host-pipeline = { workspace = true, features = ["test-hooks"] }
+alpha2-host-readers = { workspace = true, features = ["fault-files"] }
 alpha2-test-support.workspace = true
-alpha2-gpu = { workspace = true, features = ["serial-acquisition", "validation-log"] }
+alpha2-gpu = { workspace = true, features = ["lossy-device", "serial-acquisition", "validation-log"] }
+alpha2-native-gpu = { workspace = true, features = ["lossy-device"] }
 alpha2-provider-contract = { workspace = true, default-features = false }
 alpha2-text.workspace = true
+png.workspace = true
 rcgen = "0.14.9"
 
 [build-dependencies]

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use alpha2_test_support::{Capability, skip};
+use alpha2_test_support::{Capability, ScratchDir, scratch_dir, skip};
 use alpha2_time::TICKS_PER_SECOND;
 use serde_json::{Value, json};
 
@@ -58,7 +58,7 @@ fn at(seconds: f64) -> i64 {
 struct Packed {
     manifest: PathBuf,
     sha256: String,
-    made_here: Option<PathBuf>,
+    _made_here: Option<ScratchDir>,
 }
 
 fn packed(name: &str) -> Option<Packed> {
@@ -71,7 +71,7 @@ fn packed(name: &str) -> Option<Packed> {
             Ok(bytes) => Some(Packed {
                 sha256: alpha2_host_plugins::sha256_hex(&bytes),
                 manifest,
-                made_here: None,
+                _made_here: None,
             }),
             Err(error) => {
                 skip!(Capability::PackedPlugins, "{}: {error}", manifest.display());
@@ -83,10 +83,7 @@ fn packed(name: &str) -> Option<Packed> {
         skip!(Capability::PackedPlugins, "{PLUGINS_DIR} is not set");
         return None;
     }
-    let dir = std::env::temp_dir().join(format!(
-        "alpha2-mobile-plugin-run-{name}-{}",
-        std::process::id()
-    ));
+    let dir = scratch_dir(&format!("mobile-plugin-run-{name}"));
     let (manifest, sha256) = alpha2_test_support::extract::pack_plugin(
         &tests_dir().join(".."),
         &dir,
@@ -95,7 +92,7 @@ fn packed(name: &str) -> Option<Packed> {
     Some(Packed {
         manifest,
         sha256,
-        made_here: Some(dir),
+        _made_here: Some(dir),
     })
 }
 
@@ -130,6 +127,7 @@ fn run(
                 resources: HashMap::new(),
             },
             plugin,
+            None,
         )
         .expect("the run starts");
     let sets = settled(handle, RUN_SECONDS);
@@ -137,9 +135,6 @@ fn run(
         "{name}: {:.2} s for a minute of timeline",
         started.elapsed().as_secs_f64()
     );
-    if let Some(dir) = packed.made_here {
-        let _ = std::fs::remove_dir_all(dir);
-    }
     Some(serde_json::from_str(&sets.expect("the run ends with data")).expect("json"))
 }
 
@@ -260,8 +255,13 @@ fn fill(id: &str, [red, green, blue]: [f64; 3]) -> Value {
                 "color": { "red": red, "green": green, "blue": blue, "alpha": 1.0 } } } })
 }
 
-fn request(extractor: &str, input: Value, outputs: Value, params: Value) -> Value {
-    json!({ "version": 1, "extractor": extractor, "input": input, "outputs": outputs,
+fn request(
+    (extractor, version): (&str, u32),
+    input: Value,
+    outputs: Value,
+    params: Value,
+) -> Value {
+    json!({ "version": version, "extractor": extractor, "input": input, "outputs": outputs,
             "params": params })
 }
 
@@ -323,10 +323,8 @@ fn click_track() -> Vec<i16> {
 #[test]
 #[ignore = "a minute of CPU timeline; run in release with --ignored"]
 fn the_beats_plugin_over_a_minute_of_clicks_gives_the_desktop_data() {
-    let wav = std::env::temp_dir().join(format!(
-        "alpha2-plugin-run-clicks-{}.wav",
-        std::process::id()
-    ));
+    let dir = scratch_dir("plugin-run-clicks");
+    let wav = dir.join("clicks.wav");
     write_wav(&wav, AUDIO_RATE, &click_track());
     let project = project(
         json!([{ "id": "a", "kind": "audio", "locator": "clicks.wav" }]),
@@ -335,13 +333,12 @@ fn the_beats_plugin_over_a_minute_of_clicks_gives_the_desktop_data() {
     );
     let assets = HashMap::from([("a".to_owned(), wav.to_string_lossy().into_owned())]);
     let request = request(
-        "alpha2.beats",
+        ("alpha2.beats", 1),
         timeline_audio(),
         json!({ "beats": "beats", "onsets": "onsets", "envelope": "envelope" }),
         json!({}),
     );
     let sets = run("beats", &project, assets, &request);
-    let _ = std::fs::remove_file(&wav);
     let Some(sets) = sets else { return };
     check("beats", &sets, BEATS);
 }
@@ -359,7 +356,7 @@ fn the_silence_plugin_over_a_minute_of_speech_gives_the_desktop_data() {
     );
     let assets = HashMap::from([("a".to_owned(), speech.to_string_lossy().into_owned())]);
     let request = request(
-        "alpha2.silence",
+        ("alpha2.silence", 1),
         timeline_audio(),
         json!({ "silence": "silence" }),
         json!({}),
@@ -418,7 +415,7 @@ fn the_scenes_plugin_over_a_minute_of_shots_gives_the_desktop_data() {
         ] }]),
     );
     let request = request(
-        "alpha2.scenes",
+        ("alpha2.scenes", 1),
         timeline_video(160),
         json!({ "cuts": "cuts", "black": "black" }),
         json!({}),
@@ -449,9 +446,9 @@ fn the_track_plugin_over_a_minute_of_a_moving_picture_gives_the_desktop_data() {
         ]),
     );
     let request = request(
-        "alpha2.track",
+        ("alpha2.track", 2),
         timeline_video(320),
-        json!({ "center": "center", "motion": "motion" }),
+        json!({ "center": "center", "correction": "correction" }),
         json!({ "region": { "x": 0.23, "y": 0.29, "width": 0.24, "height": 0.32 } }),
     );
     let Some(sets) = run("track", &project, bars_asset(), &request) else {
@@ -472,17 +469,12 @@ mod derived_media_fixture_tests {
     use super::*;
     use crate::platform::{ExportJob, Platform};
     use crate::process::tests::{RecordingState, RecordingVideoEncoders};
-    use crate::process::{MATTE_COLOR, ProcessHandle, ProcessProgress, ProcessProgressEvent};
+    use crate::process::{MATTE_COLOR, ProcessHandle};
+    use crate::run_progress::{RunProgress, RunProgressEvent};
     use crate::{Alpha2Error, ExportOutcome, ProcessRequest, ProgressFailure};
 
-    fn fixture_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "alpha2-mobile-fixture-{name}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("dir");
-        dir
+    fn fixture_dir(name: &str) -> ScratchDir {
+        scratch_dir(&format!("mobile-fixture-{name}"))
     }
 
     fn settled_process(handle: Arc<ProcessHandle>, seconds: u64) -> Result<String, Alpha2Error> {
@@ -515,12 +507,12 @@ mod derived_media_fixture_tests {
 
     #[derive(Default)]
     struct RecordingProgress {
-        events: Mutex<Vec<ProcessProgressEvent>>,
+        events: Mutex<Vec<RunProgressEvent>>,
         fail_after: Option<usize>,
     }
 
-    impl ProcessProgress for RecordingProgress {
-        fn on_progress(&self, event: ProcessProgressEvent) -> Result<(), ProgressFailure> {
+    impl RunProgress for RecordingProgress {
+        fn on_progress(&self, event: RunProgressEvent) -> Result<(), ProgressFailure> {
             let mut events = self
                 .events
                 .lock()
@@ -573,6 +565,24 @@ mod derived_media_fixture_tests {
         }
     }
 
+    fn assert_two_frames_reported(progress: &RecordingProgress) {
+        let events = progress.events.lock().expect("lock");
+        let stages = events
+            .iter()
+            .map(|event| (event.stage.as_str(), event.completed, event.covered))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            stages,
+            [
+                ("begin", 0, 0),
+                ("pass", 0, 0),
+                ("pass", 1, 0),
+                ("pass", 2, 4_000),
+                ("end", 2, 8_000)
+            ]
+        );
+    }
+
     #[test]
     fn lazy_mode_bundled_fetches_only_matched_lazy_resource() {
         let dir = fixture_dir("lazy-mode");
@@ -618,7 +628,7 @@ mod derived_media_fixture_tests {
         });
         let run_mode = |plugin: Arc<Plugin>, params: Value| {
             let req = request(
-                "alpha2.test.lazy_mode",
+                ("alpha2.test.lazy_mode", 1),
                 json!({
                     "from": "timeline",
                     "range": { "start": 0, "end": 8000 },
@@ -628,6 +638,7 @@ mod derived_media_fixture_tests {
                 json!({ "selected": "selected" }),
                 params,
             );
+            let progress = Arc::new(RecordingProgress::default());
             let handle = Arc::clone(&engine)
                 .extract_plugin(
                     ExtractRequest {
@@ -641,9 +652,14 @@ mod derived_media_fixture_tests {
                         resources: HashMap::new(),
                     },
                     plugin,
+                    Some(Arc::clone(&progress) as Arc<dyn RunProgress>),
                 )
                 .expect("started");
-            settled(handle, 120)
+            let sets = settled(handle, 120);
+            if sets.is_ok() {
+                assert_two_frames_reported(&progress);
+            }
+            sets
         };
 
         let sets_a: Value = serde_json::from_str(
@@ -671,7 +687,6 @@ mod derived_media_fixture_tests {
         assert_eq!(sets_b[0]["words"][0]["text"], "b:lazy-mode-payload-b");
 
         let _ = std::fs::write(&first_resource, &first_bytes);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn audio_gain_request(proj: &Value, input_wav: &Path, output_wav: &Path) -> ProcessRequest {
@@ -778,7 +793,7 @@ mod derived_media_fixture_tests {
             .process_plugin(
                 audio_gain_request(&proj, &input_wav, &output_wav),
                 Arc::clone(&plugin),
-                Some(Arc::clone(&progress) as Arc<dyn ProcessProgress>),
+                Some(Arc::clone(&progress) as Arc<dyn RunProgress>),
             )
             .expect("process starts");
         let result: Value =
@@ -821,8 +836,6 @@ mod derived_media_fixture_tests {
             &output_wav,
             &manifest_sha,
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn verify_overwrite_and_collision(
@@ -1003,7 +1016,6 @@ mod derived_media_fixture_tests {
         assert_eq!(result["madeBy"]["plugin"]["manifest_sha256"], manifest_sha);
 
         verify_matte_mp4(&matte_mp4, &state);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1082,6 +1094,5 @@ mod derived_media_fixture_tests {
         let result: Value =
             serde_json::from_str(&settled_process(handle, 120).expect("finishes")).expect("json");
         assert_eq!(result["outputs"]["matte"]["frames"], 3);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

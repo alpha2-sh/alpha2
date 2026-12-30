@@ -42,28 +42,6 @@ impl Code {
 
     /// Every code the binding makes.
     #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(crate) const ALL: [Self; 18] = [
-        Self::Engine(ErrorCode::ALL[0]),
-        Self::Engine(ErrorCode::ALL[1]),
-        Self::Engine(ErrorCode::ALL[2]),
-        Self::Engine(ErrorCode::ALL[3]),
-        Self::Engine(ErrorCode::ALL[4]),
-        Self::Engine(ErrorCode::ALL[5]),
-        Self::Engine(ErrorCode::ALL[6]),
-        Self::Engine(ErrorCode::ALL[7]),
-        Self::Engine(ErrorCode::ALL[8]),
-        Self::Engine(ErrorCode::ALL[9]),
-        Self::InvalidState,
-        Self::ResourceLimit,
-        Self::GpuInitFailed,
-        Self::PlanarDecodeUnavailable,
-        Self::PluginAbiUnsupported,
-        Self::PluginLoadFailed,
-        Self::PluginUnsupportedFeature,
-        Self::PluginLimit,
-    ];
-    /// Every code the binding makes.
-    #[cfg(all(test, target_arch = "wasm32"))]
     pub(crate) const ALL: [Self; 20] = [
         Self::Engine(ErrorCode::ALL[0]),
         Self::Engine(ErrorCode::ALL[1]),
@@ -75,6 +53,32 @@ impl Code {
         Self::Engine(ErrorCode::ALL[7]),
         Self::Engine(ErrorCode::ALL[8]),
         Self::Engine(ErrorCode::ALL[9]),
+        Self::Engine(ErrorCode::ALL[10]),
+        Self::Engine(ErrorCode::ALL[11]),
+        Self::InvalidState,
+        Self::ResourceLimit,
+        Self::GpuInitFailed,
+        Self::PlanarDecodeUnavailable,
+        Self::PluginAbiUnsupported,
+        Self::PluginLoadFailed,
+        Self::PluginUnsupportedFeature,
+        Self::PluginLimit,
+    ];
+    /// Every code the binding makes.
+    #[cfg(all(test, target_arch = "wasm32"))]
+    pub(crate) const ALL: [Self; 22] = [
+        Self::Engine(ErrorCode::ALL[0]),
+        Self::Engine(ErrorCode::ALL[1]),
+        Self::Engine(ErrorCode::ALL[2]),
+        Self::Engine(ErrorCode::ALL[3]),
+        Self::Engine(ErrorCode::ALL[4]),
+        Self::Engine(ErrorCode::ALL[5]),
+        Self::Engine(ErrorCode::ALL[6]),
+        Self::Engine(ErrorCode::ALL[7]),
+        Self::Engine(ErrorCode::ALL[8]),
+        Self::Engine(ErrorCode::ALL[9]),
+        Self::Engine(ErrorCode::ALL[10]),
+        Self::Engine(ErrorCode::ALL[11]),
         Self::InvalidState,
         Self::ResourceLimit,
         Self::GpuInitFailed,
@@ -196,7 +200,9 @@ mod tests {
             Code::Engine(ErrorCode::IncompleteComposition),
             Code::EFFECT_ERROR,
             Code::Engine(ErrorCode::EncodeError),
+            Code::Engine(ErrorCode::MediaDamaged),
             Code::GPU_TIMEOUT,
+            Code::Engine(ErrorCode::Cancelled),
             Code::Engine(ErrorCode::Internal),
             Code::ALPHA2_ERROR,
             Code::InvalidState,

@@ -68,6 +68,28 @@ pub(crate) struct SourceWork {
 
 pub(crate) const SOURCE_TEXTURES: usize = 4;
 
+/// Keeps the decoder away from acquired surfaces until the submission that samples them is made.
+/// Dropped on the thread that acquired them.
+#[derive(Default)]
+#[must_use]
+pub struct SubmissionHold(Option<Box<dyn std::any::Any>>);
+
+impl SubmissionHold {
+    /// Holds `guard` until the submission.
+    pub fn of(guard: impl std::any::Any) -> Self {
+        Self(Some(Box::new(guard)))
+    }
+}
+
+impl Debug for SubmissionHold {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("SubmissionHold")
+            .field(&self.0.is_some())
+            .finish()
+    }
+}
+
 /// Keeps an imported native texture and its decoder surface alive until the submission that
 /// samples it completes.
 pub trait ExternalTextureLease: Debug + Send + Sync + 'static {
@@ -79,13 +101,24 @@ pub trait ExternalTextureLease: Debug + Send + Sync + 'static {
         true
     }
 
-    /// Flushes native work staged by `prepare_submission`.
+    /// Flushes native work staged by `prepare_submission`. The renderer keeps the hold until it has
+    /// submitted the frame.
     ///
     /// # Errors
     /// The frame's error, normally [`RenderError::ExternalTextureSync`].
-    fn flush_submission(&self) -> Result<(), RenderError> {
-        Ok(())
+    fn flush_submission(&self) -> Result<SubmissionHold, RenderError> {
+        Ok(SubmissionHold::default())
     }
+
+    /// Gives the resource back on the renderer's next queue submission, the last that uses it.
+    ///
+    /// Called in that submission's hold of the queue lock, under the holds of
+    /// [`Self::flush_submission`].
+    fn release_with_next_submission(&self) {}
+
+    /// The driver did not take that submission, so nothing gives the resource back. Called in the
+    /// same hold of the queue lock.
+    fn submission_refused(&self) {}
 
     /// Called right after the command buffer using the resource is submitted.
     fn submitted(&self) {}
@@ -114,7 +147,8 @@ pub(crate) struct RetiredLeases {
 #[derive(Debug, Default)]
 struct LeaseState {
     parked: Vec<Arc<dyn ExternalTextureLease>>,
-    awaited: usize,
+    awaited: std::collections::BTreeSet<u64>,
+    next: u64,
 }
 
 impl RetiredLeases {
@@ -124,22 +158,34 @@ impl RetiredLeases {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn await_completion(&self) {
-        self.lock().awaited += 1;
+    fn await_completion(&self) -> u64 {
+        let mut state = self.lock();
+        let ticket = state.next;
+        state.next += 1;
+        state.awaited.insert(ticket);
+        ticket
     }
 
-    fn park(&self, leases: Vec<Arc<dyn ExternalTextureLease>>) {
+    fn park(&self, ticket: u64, leases: Vec<Arc<dyn ExternalTextureLease>>) {
         {
             let mut state = self.lock();
             state.parked.extend(leases);
-            state.awaited = state.awaited.saturating_sub(1);
+            state.awaited.remove(&ticket);
         }
         self.parks.notify();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn awaited(&self) -> usize {
-        self.lock().awaited
+    pub(crate) fn next(&self) -> u64 {
+        self.lock().next
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn awaited_before(&self, ticket: u64) -> bool {
+        self.lock()
+            .awaited
+            .first()
+            .is_some_and(|oldest| *oldest < ticket)
     }
 
     /// Drops every parked lease and returns the count. Never call inside a queue submission.
@@ -149,6 +195,13 @@ impl RetiredLeases {
         drop(leases);
         released
     }
+}
+
+#[derive(Debug, Default)]
+#[must_use]
+pub(crate) struct SourceHolds {
+    pub(crate) holds: Vec<SubmissionHold>,
+    pub(crate) leases: Vec<Arc<dyn ExternalTextureLease>>,
 }
 
 pub(crate) struct SourceWorkTicket<'a> {
@@ -303,11 +356,13 @@ impl SourceWorkTicket<'_> {
             .all(|lease| lease.prepare_submission())
     }
 
-    pub(crate) fn flush_submission(&self) -> Result<(), RenderError> {
+    pub(crate) fn flush_submission(&self, held: &mut SourceHolds) -> Result<(), RenderError> {
         let work = self.work.as_ref().expect("live source work ticket");
-        work.external_leases
-            .iter()
-            .try_for_each(|lease| lease.flush_submission())
+        for lease in &work.external_leases {
+            held.holds.push(lease.flush_submission()?);
+            held.leases.push(Arc::clone(lease));
+        }
+        Ok(())
     }
 
     pub(crate) fn complete(mut self, renderer: &Renderer, standalone_submission: bool) {
@@ -322,7 +377,7 @@ impl SourceWorkTicket<'_> {
             // Runs inside `wgpu`'s submit: only park here, since dropping inverts `FFmpeg`'s lock
             // order.
             let retired = Arc::clone(&renderer.retired_leases);
-            retired.await_completion();
+            let ticket = retired.await_completion();
             #[cfg(test)]
             let elsewhere = *retired
                 .park_elsewhere_after
@@ -333,11 +388,11 @@ impl SourceWorkTicket<'_> {
                 if let Some(delay) = elsewhere {
                     std::thread::spawn(move || {
                         std::thread::sleep(delay);
-                        retired.park(leases);
+                        retired.park(ticket, leases);
                     });
                     return;
                 }
-                retired.park(leases);
+                retired.park(ticket, leases);
             });
         }
         self.owner.submitted.store(true, Ordering::Release);
@@ -386,8 +441,10 @@ pub(crate) enum PresentedEncoding {
 /// GPU presentation transform applied while converting a decoded source.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct SourcePresentation {
-    /// Destination canvas. Pixels outside the contained source are transparent.
+    /// Size of the stored picture: the canvas, or [`Self::reduced`].
     pub output_size: RenderSize,
+    /// The canvas the source is contained in. Pixels outside the source are transparent.
+    pub canvas: RenderSize,
     /// Visible crop inside the coded source.
     pub visible_rect: Rect,
     /// How the source is shown upright: mirrored, then rotated.
@@ -404,6 +461,7 @@ impl SourcePresentation {
     pub const fn identity(size: RenderSize) -> Self {
         Self {
             output_size: size,
+            canvas: size,
             visible_rect: Rect {
                 x: 0,
                 y: 0,
@@ -415,7 +473,65 @@ impl SourcePresentation {
             chroma_siting: ChromaLocation::Unspecified,
         }
     }
+
+    /// The same picture stored `reduction` times smaller than the canvas per axis, or the
+    /// nearest power of two below that gives each stored pixel at most 8 source pixels per axis,
+    /// which is what the fitting pass averages. Every normalized place on the canvas is kept.
+    #[must_use]
+    pub fn reduced(self, reduction: u32) -> Self {
+        let mut reduction = reduction.max(1);
+        loop {
+            let reduced = Self {
+                output_size: RenderSize {
+                    width: self.canvas.width.div_ceil(reduction),
+                    height: self.canvas.height.div_ceil(reduction),
+                },
+                ..self
+            };
+            let (across, down) = displayed_extent(reduced);
+            let [_, _, width, height] = draw_rect(reduced);
+            let averaged = f64::from(across) <= MAX_FILTER_TAPS * width
+                && f64::from(down) <= MAX_FILTER_TAPS * height;
+            if averaged || reduction == 1 {
+                return reduced;
+            }
+            reduction /= 2;
+        }
+    }
 }
+
+/// The canvas a source is contained in, and how many times smaller than it, per axis, the picture
+/// is stored ([`SourcePresentation::reduced`]).
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct SourceFit {
+    /// The canvas.
+    pub canvas: RenderSize,
+    /// 1, 2, 4, 8 or 16.
+    pub reduction: u32,
+}
+
+impl From<RenderSize> for SourceFit {
+    fn from(canvas: RenderSize) -> Self {
+        Self {
+            canvas,
+            reduction: 1,
+        }
+    }
+}
+
+impl SourceFit {
+    /// `shown` contained in this canvas and stored at this reduction.
+    #[must_use]
+    pub fn stored(self, shown: SourcePresentation) -> SourcePresentation {
+        SourcePresentation {
+            canvas: self.canvas,
+            ..shown
+        }
+        .reduced(self.reduction)
+    }
+}
+
+const MAX_FILTER_TAPS: f64 = 8.0;
 
 /// Borrowed 8-bit planar 4:2:0 source.
 #[derive(Copy, Clone, Debug)]
@@ -699,10 +815,12 @@ impl Renderer {
             return false;
         }
         uniforms.flush(self.gpu.queue());
-        if !ticket.prepare_submission() || ticket.flush_submission().is_err() {
+        let commands = encoder.finish();
+        let Ok(held) = crate::graph_submit::stage_source_submissions(std::slice::from_ref(&ticket))
+        else {
             return false;
-        }
-        if self.submit([encoder.finish()]).is_err() {
+        };
+        if self.submit([commands.holding(held)]).is_err() {
             return false;
         }
         uniforms.recycle();
@@ -726,85 +844,90 @@ impl Renderer {
     }
 
     fn rgba_presentation_pipeline(&self) -> Result<&CachedSampledPipeline, RenderError> {
-        crate::gpu_errors::checked_cell(&self.pipelines.rgba_present, self.gpu.device(), || {
-            let output_format = self.intermediate_format();
-            let bind_group_layout =
-                self.gpu
-                    .device()
-                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                        label: Some("alpha2 RGBA presentation layout"),
-                        entries: &[
-                            wgpu::BindGroupLayoutEntry {
-                                binding: 0,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Texture {
-                                    sample_type: wgpu::TextureSampleType::Float {
-                                        filterable: true,
+        self.pipelines
+            .rgba_present
+            .get_or_create("the RGBA presentation", || {
+                crate::gpu_errors::create_checked(self.gpu.device(), || {
+                    let output_format = self.intermediate_format();
+                    let bind_group_layout = self.gpu.device().create_bind_group_layout(
+                        &wgpu::BindGroupLayoutDescriptor {
+                            label: Some("alpha2 RGBA presentation layout"),
+                            entries: &[
+                                wgpu::BindGroupLayoutEntry {
+                                    binding: 0,
+                                    visibility: wgpu::ShaderStages::FRAGMENT,
+                                    ty: wgpu::BindingType::Texture {
+                                        sample_type: wgpu::TextureSampleType::Float {
+                                            filterable: true,
+                                        },
+                                        view_dimension: wgpu::TextureViewDimension::D2,
+                                        multisampled: false,
                                     },
-                                    view_dimension: wgpu::TextureViewDimension::D2,
-                                    multisampled: false,
+                                    count: None,
                                 },
-                                count: None,
-                            },
-                            wgpu::BindGroupLayoutEntry {
-                                binding: 1,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Buffer {
-                                    ty: wgpu::BufferBindingType::Uniform,
-                                    has_dynamic_offset: true,
-                                    min_binding_size: None,
+                                wgpu::BindGroupLayoutEntry {
+                                    binding: 1,
+                                    visibility: wgpu::ShaderStages::FRAGMENT,
+                                    ty: wgpu::BindingType::Buffer {
+                                        ty: wgpu::BufferBindingType::Uniform,
+                                        has_dynamic_offset: true,
+                                        min_binding_size: None,
+                                    },
+                                    count: None,
                                 },
-                                count: None,
-                            },
-                        ],
-                    });
-            let shader = self
-                .gpu
-                .device()
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("alpha2 RGBA presentation shader"),
-                    source: wgpu::ShaderSource::Wgsl(RGBA_PRESENT_WGSL.into()),
-                });
-            let layout =
-                self.gpu
-                    .device()
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("alpha2 RGBA presentation pipeline layout"),
-                        bind_group_layouts: &[
-                            Some(&bind_group_layout),
-                            Some(&self.linear_sampler.layout),
-                        ],
-                        immediate_size: 0,
-                    });
-            let pipeline =
-                self.gpu
-                    .device()
-                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some("alpha2 RGBA presentation pipeline"),
-                        layout: Some(&layout),
-                        vertex: wgpu::VertexState {
-                            module: &shader,
-                            entry_point: Some("vs"),
-                            buffers: &[],
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
+                            ],
                         },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &shader,
-                            entry_point: Some("fs"),
-                            targets: &[Some(output_format.into())],
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        }),
-                        primitive: wgpu::PrimitiveState::default(),
-                        depth_stencil: None,
-                        multisample: wgpu::MultisampleState::default(),
-                        multiview_mask: None,
-                        cache: None,
-                    });
-            CachedSampledPipeline {
-                bind_group_layout,
-                pipeline,
-            }
-        })
+                    );
+                    let shader =
+                        self.gpu
+                            .device()
+                            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                                label: Some("alpha2 RGBA presentation shader"),
+                                source: wgpu::ShaderSource::Wgsl(RGBA_PRESENT_WGSL.into()),
+                            });
+                    let layout =
+                        self.gpu
+                            .device()
+                            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                                label: Some("alpha2 RGBA presentation pipeline layout"),
+                                bind_group_layouts: &[
+                                    Some(&bind_group_layout),
+                                    Some(&self.linear_sampler.layout),
+                                ],
+                                immediate_size: 0,
+                            });
+                    let pipeline =
+                        self.gpu
+                            .device()
+                            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                                label: Some("alpha2 RGBA presentation pipeline"),
+                                layout: Some(&layout),
+                                vertex: wgpu::VertexState {
+                                    module: &shader,
+                                    entry_point: Some("vs"),
+                                    buffers: &[],
+                                    compilation_options: wgpu::PipelineCompilationOptions::default(
+                                    ),
+                                },
+                                fragment: Some(wgpu::FragmentState {
+                                    module: &shader,
+                                    entry_point: Some("fs"),
+                                    targets: &[Some(output_format.into())],
+                                    compilation_options: wgpu::PipelineCompilationOptions::default(
+                                    ),
+                                }),
+                                primitive: wgpu::PrimitiveState::default(),
+                                depth_stencil: None,
+                                multisample: wgpu::MultisampleState::default(),
+                                multiview_mask: None,
+                                cache: None,
+                            });
+                    CachedSampledPipeline {
+                        bind_group_layout,
+                        pipeline,
+                    }
+                })
+            })
     }
 
     /// Uploads and converts YUV420P with crop, sample aspect, rotation, scaling (bilinear,
@@ -1262,58 +1385,60 @@ impl Renderer {
         } else {
             (&self.pipelines.yuv, YUV_TO_LINEAR_WGSL)
         };
-        crate::gpu_errors::checked_cell(cache, self.gpu.device(), || {
-            let bind_group_layout = self.yuv_bind_group_layout(if integer_planes {
-                wgpu::TextureSampleType::Uint
-            } else {
-                wgpu::TextureSampleType::Float { filterable: true }
-            });
-            let shader = self
-                .gpu
-                .device()
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("alpha2 YUV conversion shader"),
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
+        cache.get_or_create("the YUV conversion", || {
+            crate::gpu_errors::create_checked(self.gpu.device(), || {
+                let bind_group_layout = self.yuv_bind_group_layout(if integer_planes {
+                    wgpu::TextureSampleType::Uint
+                } else {
+                    wgpu::TextureSampleType::Float { filterable: true }
                 });
-            let pipeline_layout =
-                self.gpu
+                let shader = self
+                    .gpu
                     .device()
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("alpha2 YUV pipeline layout"),
-                        bind_group_layouts: &[
-                            Some(&bind_group_layout),
-                            Some(&self.linear_sampler.layout),
-                        ],
-                        immediate_size: 0,
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("alpha2 YUV conversion shader"),
+                        source: wgpu::ShaderSource::Wgsl(source.into()),
                     });
-            let pipeline =
-                self.gpu
-                    .device()
-                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some("alpha2 YUV pipeline"),
-                        layout: Some(&pipeline_layout),
-                        vertex: wgpu::VertexState {
-                            module: &shader,
-                            entry_point: Some("vs"),
-                            buffers: &[],
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &shader,
-                            entry_point: Some("fs_srgb"),
-                            targets: &[Some(self.intermediate_format().into())],
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        }),
-                        primitive: wgpu::PrimitiveState::default(),
-                        depth_stencil: None,
-                        multisample: wgpu::MultisampleState::default(),
-                        multiview_mask: None,
-                        cache: None,
-                    });
-            CachedYuvPipeline {
-                bind_group_layout,
-                pipeline,
-            }
+                let pipeline_layout =
+                    self.gpu
+                        .device()
+                        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                            label: Some("alpha2 YUV pipeline layout"),
+                            bind_group_layouts: &[
+                                Some(&bind_group_layout),
+                                Some(&self.linear_sampler.layout),
+                            ],
+                            immediate_size: 0,
+                        });
+                let pipeline =
+                    self.gpu
+                        .device()
+                        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                            label: Some("alpha2 YUV pipeline"),
+                            layout: Some(&pipeline_layout),
+                            vertex: wgpu::VertexState {
+                                module: &shader,
+                                entry_point: Some("vs"),
+                                buffers: &[],
+                                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                            },
+                            fragment: Some(wgpu::FragmentState {
+                                module: &shader,
+                                entry_point: Some("fs_srgb"),
+                                targets: &[Some(self.intermediate_format().into())],
+                                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                            }),
+                            primitive: wgpu::PrimitiveState::default(),
+                            depth_stencil: None,
+                            multisample: wgpu::MultisampleState::default(),
+                            multiview_mask: None,
+                            cache: None,
+                        });
+                CachedYuvPipeline {
+                    bind_group_layout,
+                    pipeline,
+                }
+            })
         })
     }
 }
@@ -1392,29 +1517,43 @@ fn draw_rect(presentation: SourcePresentation) -> [f64; 4] {
     } else {
         (unrotated_width, unrotated_height)
     };
-    let scale = (f64::from(presentation.output_size.width) / display_width)
-        .min(f64::from(presentation.output_size.height) / display_height);
+    let canvas_width = f64::from(presentation.canvas.width);
+    let canvas_height = f64::from(presentation.canvas.height);
+    let scale = (canvas_width / display_width).min(canvas_height / display_height);
     let draw_width = display_width * scale;
     let draw_height = display_height * scale;
-    let draw_x = (f64::from(presentation.output_size.width) - draw_width) * 0.5;
-    let draw_y = (f64::from(presentation.output_size.height) - draw_height) * 0.5;
-    [draw_x, draw_y, draw_width, draw_height]
+    let draw_x = (canvas_width - draw_width) * 0.5;
+    let draw_y = (canvas_height - draw_height) * 0.5;
+    let stored_x = f64::from(presentation.output_size.width) / canvas_width;
+    let stored_y = f64::from(presentation.output_size.height) / canvas_height;
+    [
+        draw_x * stored_x,
+        draw_y * stored_y,
+        draw_width * stored_x,
+        draw_height * stored_y,
+    ]
 }
+
+fn displayed_extent(presentation: SourcePresentation) -> (u32, u32) {
+    let visible = presentation.visible_rect;
+    if presentation.orientation.rotation.swaps_axes() {
+        (visible.height, visible.width)
+    } else {
+        (visible.width, visible.height)
+    }
+}
+
+pub(crate) const ONE_SAMPLE_REDUCTION: f32 = 1.4;
 
 /// Mirrors `filter_grid` in yuv-to-linear.wesl and rgba-present.wesl.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn filter_samples(presentation: SourcePresentation, max_filter_samples: f32) -> u64 {
-    let visible = presentation.visible_rect;
-    let (extent_x, extent_y) = if presentation.orientation.rotation.swaps_axes() {
-        (visible.height, visible.width)
-    } else {
-        (visible.width, visible.height)
-    };
+    let (extent_x, extent_y) = displayed_extent(presentation);
     let [_, _, draw_width, draw_height] = draw_rect(presentation);
     let wanted = |extent: u32, drawn: f64| {
         let footprint = f64::from(extent) / drawn;
-        if footprint > 2.0 {
-            (footprint - 0.0001).ceil().clamp(1.0, 8.0)
+        if footprint > f64::from(ONE_SAMPLE_REDUCTION) {
+            (footprint - 0.0001).ceil().clamp(1.0, MAX_FILTER_TAPS)
         } else {
             1.0
         }
@@ -1725,7 +1864,8 @@ mod tests {
         let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let retired = RetiredLeases::default();
         let lease: Arc<dyn ExternalTextureLease> = Arc::new(CountingLease(Arc::clone(&drops)));
-        retired.park(vec![lease]);
+        let ticket = retired.await_completion();
+        retired.park(ticket, vec![lease]);
         assert_eq!(drops.load(Ordering::Acquire), 0, "parking must not release");
         retired.drain();
         assert_eq!(drops.load(Ordering::Acquire), 1, "drain must release");

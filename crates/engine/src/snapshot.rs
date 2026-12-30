@@ -2,7 +2,7 @@ use alpha2_eval::{
     ActiveIndex, AudioSpan, AudioSpanDesc, AudioSpanScratch, EvalError, FrameDesc, FrameNeed,
     evaluate, evaluate_audio, evaluate_audio_in, frame_needs,
 };
-use alpha2_model::Project;
+use alpha2_model::{Project, ValidProject};
 use alpha2_time::{MediaTime, TimeRange};
 
 /// The next [`EngineProject::generation`].
@@ -11,7 +11,7 @@ static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 /// An immutable project snapshot and its reusable evaluation index.
 #[derive(Clone, Debug)]
 pub struct EngineProject {
-    project: Project,
+    project: ValidProject,
     index: ActiveIndex,
     generation: u64,
     /// [`Project::draws_text`], read once.
@@ -24,13 +24,55 @@ impl EngineProject {
     /// # Errors
     /// Returns an evaluation error when the project is structurally invalid.
     pub fn new(project: Project) -> Result<Self, EvalError> {
-        let index = ActiveIndex::build(&project)?;
+        Self::of_valid(project.try_into().map_err(EvalError::InvalidProject)?)
+    }
+
+    /// Builds the active interval index of a validated project.
+    ///
+    /// # Errors
+    /// As [`ActiveIndex::of_valid`].
+    pub fn of_valid(project: ValidProject) -> Result<Self, EvalError> {
+        let index = ActiveIndex::of_valid(&project)?;
         Ok(Self {
             draws_text: project.draws_text(),
             project,
             index,
             generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         })
+    }
+
+    /// The evaluation index of [`Self::project`].
+    #[must_use]
+    pub const fn index(&self) -> &ActiveIndex {
+        &self.index
+    }
+
+    /// Tells the snapshot which sources have only opaque pictures, by the files the host decodes,
+    /// so what a clip of one covers is neither read nor drawn; replaces what it was told before.
+    /// No picture changes, so the snapshot keeps its [`Self::generation`].
+    pub fn set_opaque_sources(
+        &mut self,
+        sources: std::collections::HashMap<alpha2_media::SourceId, alpha2_eval::OpaqueSource>,
+    ) {
+        self.index.set_opaque_sources(sources);
+    }
+
+    /// What [`Self::set_opaque_sources`] was told.
+    #[must_use]
+    pub const fn opaque_sources(
+        &self,
+    ) -> &std::collections::HashMap<alpha2_media::SourceId, alpha2_eval::OpaqueSource> {
+        self.index.opaque_sources()
+    }
+
+    /// The host-supplied sources of clips in `range` whose files are worth asking for
+    /// [`Self::set_opaque_sources`].
+    #[must_use]
+    pub fn possible_covers(
+        &self,
+        range: TimeRange,
+    ) -> std::collections::BTreeSet<&alpha2_media::SourceId> {
+        self.index.possible_covers(range)
     }
 
     /// Process-unique snapshot identity, shared by clones. An [`crate::Exporter`] renders only
@@ -72,6 +114,12 @@ impl EngineProject {
     /// Returns an error if the immutable index and project disagree.
     pub fn frame_needs(&self, time: MediaTime) -> Result<Vec<FrameNeed>, EvalError> {
         frame_needs(&self.project, &self.index, time)
+    }
+
+    /// How much smaller than the canvas each source's picture may be stored.
+    #[must_use]
+    pub fn source_reductions(&self) -> &alpha2_eval::SourceReductions {
+        self.index.source_reductions(&self.project)
     }
 
     /// Evaluates every audio clip overlapping a half-open timeline span.

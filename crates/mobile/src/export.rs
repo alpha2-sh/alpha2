@@ -1,7 +1,7 @@
 //! Rendering a project into a file with a platform's decoders and encoders: the container layer
 //! reads sources and writes the output, and the platform's codecs do the rest.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,29 +15,34 @@ use alpha2_host_media::encode::{
     AudioEncodeConfig, AudioEncoders, EncodeSink, VideoEncodeConfig, VideoEncoders,
 };
 use alpha2_host_media::partial::{OutputTarget, PartialOutput, SeekNeed};
+use alpha2_host_media::recovery::DecodeReport;
 use alpha2_host_media::stills::{decode_still, read_still};
 use alpha2_host_media::video_stream::{
-    DecodePreference, StreamOptions, VideoBackends, VideoStream,
+    BackendKind, DecodePreference, DecoderReport, StreamOptions, VideoBackends, VideoStream,
 };
 use alpha2_host_pipeline::ProjectAudioRequest;
 use alpha2_host_pipeline::audio_windows::{AudioWindowError, OpenAudio, WindowedAudioSources};
 use alpha2_host_pipeline::export::{
-    ExportError, ExportRenderer, SourceStream, StreamSources, export_video,
+    ExportError, ExportHost, ExportRenderer, SourceError, SourceStream, StreamSources, export_video,
 };
-use alpha2_host_pipeline::providers::{ProviderFiles, ProviderMedia};
+use alpha2_host_pipeline::providers::ProviderFiles;
 use alpha2_media::{
-    AudioBlock, AudioBlockSink, CancelToken, Container, EncodeError, SourceId, SpeakerLayout,
+    CancelToken, Container, DecodeError, EncodeError, EncoderRefusal, OpenFailureKind, SourceId,
+    SpeakerLayout,
 };
-use alpha2_model::{MediaKind, MediaSource, Project};
+use alpha2_model::{MediaKind, MediaSource, Project, ValidProject};
 use alpha2_render::{CpuRenderer, Renderer};
 use serde_json::json;
 
 use crate::error::Alpha2Error;
 use crate::export_audio;
+use crate::export_lanes::{Lanes, MixedSound, SoundCount};
 use crate::export_options;
+use crate::inputs::Reads;
+use crate::notes::DrawNotes;
 use crate::platform::ExportJob;
 use crate::session::{ExportOutcome, ExportProgressEvent, RendererMode, VideoFrameMode};
-use crate::zero_copy::GpuFrames;
+use crate::zero_copy::{DeviceRequest, GpuFrames};
 
 /// A platform's codec factories.
 pub(crate) struct MediaBackends {
@@ -58,21 +63,27 @@ const PROVIDER_SOURCE_BYTES: u64 = 512 << 20;
 
 /// Exports `job`, again on the software video encoder when the hardware video encoder failed.
 pub(crate) fn export(job: &ExportJob, media: &MediaBackends) -> Result<ExportOutcome, Alpha2Error> {
-    match attempt(job, media, false) {
-        Err(Failure::HardwareEncoder(error)) if !job.cancel.is_cancelled() => {
+    match attempt(job, media, None) {
+        Err(Failure::HardwareEncoder { encoder, error }) if !job.cancel.is_cancelled() => {
             alpha2_os::diagnostic!(
                 "alpha2 mobile export: the hardware video encoder failed ({error}); exporting again in software"
             );
-            attempt(job, media, true).map_err(Failure::into_error)
+            let broken = EncoderRefusal {
+                encoder,
+                hardware_accelerated: true,
+                kind: OpenFailureKind::Unknown,
+                reason: error.to_string(),
+            };
+            attempt(job, media, Some(broken)).map_err(Failure::into_error)
         }
         outcome => outcome.map_err(Failure::into_error),
     }
 }
 
 /// Why an attempt stopped.
-enum Failure {
+pub(crate) enum Failure {
     /// The hardware video encoder failed; the software one may succeed.
-    HardwareEncoder(EncodeError),
+    HardwareEncoder { encoder: String, error: EncodeError },
     /// Anything else.
     Other(Alpha2Error),
 }
@@ -80,9 +91,20 @@ enum Failure {
 impl Failure {
     fn into_error(self) -> Alpha2Error {
         match self {
-            Self::HardwareEncoder(error) => error.into(),
+            Self::HardwareEncoder { error, .. } => error.into(),
             Self::Other(error) => error,
         }
+    }
+
+    pub(crate) const fn is_cancel(&self) -> bool {
+        matches!(
+            self,
+            Self::Other(Alpha2Error::Aborted)
+                | Self::HardwareEncoder {
+                    error: EncodeError::Cancelled,
+                    ..
+                }
+        )
     }
 }
 
@@ -161,11 +183,18 @@ pub(crate) fn text_textures(
     for font in fonts {
         for family in &font.families {
             texts
-                .add_font(family.clone(), Arc::clone(&font.bytes), font.face_index)
+                .add_checked_font(font.face.with_family(family.clone()))
                 .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         }
     }
     Ok(texts)
+}
+
+const MAX_PLUGIN_DRAW_THREADS: usize = 4;
+
+pub(crate) fn plugin_draw_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |threads| threads.get().min(MAX_PLUGIN_DRAW_THREADS))
 }
 
 /// The renderer an export draws with; the GPU renderer's frames stay on its device when it
@@ -188,9 +217,9 @@ impl Drawing {
         if mode == RendererMode::Cpu {
             return Ok(cpu(None));
         }
-        match pollster::block_on(alpha2_gpu::GpuContext::request_product()) {
-            Ok(gpu) => {
-                let (gpu, frames) = crate::zero_copy::open(gpu, frames == VideoFrameMode::Auto);
+        let import = frames == VideoFrameMode::Auto;
+        match crate::zero_copy::open(&DeviceRequest::Product, import) {
+            Ok((gpu, frames)) => {
                 let log = log.cloned();
                 gpu.set_diagnostic_handler(move |diagnostic| {
                     alpha2_os::diagnostic!("alpha2 export: GPU: {diagnostic}");
@@ -203,7 +232,7 @@ impl Drawing {
                 renderer.register_builtins().map_err(|diagnostics| {
                     failed(
                         "INTERNAL",
-                        format!("built-in effects failed to compile: {diagnostics:?}"),
+                        format!("built-in effects failed to compile: {diagnostics}"),
                     )
                 })?;
                 Ok(Self::Gpu(Box::new(renderer), frames))
@@ -281,7 +310,7 @@ impl Drawing {
 
     pub(crate) fn gpu_lost(&self) -> bool {
         match self {
-            Self::Gpu(renderer, _) => renderer.gpu_lost().is_some(),
+            Self::Gpu(renderer, _) => renderer.poll_gpu_lost().is_some(),
             Self::Cpu(..) => false,
         }
     }
@@ -291,14 +320,14 @@ impl Drawing {
 fn attempt(
     job: &ExportJob,
     media: &MediaBackends,
-    software: bool,
+    broken: Option<EncoderRefusal>,
 ) -> Result<ExportOutcome, Failure> {
     let request = &job.request;
     export_audio::check(request)?;
     let effects = crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
-    let project = Project::from_json(&request.project_json)
+    let project = ValidProject::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
-    let snapshot = EngineProject::new(project.clone())
+    let mut snapshot = EngineProject::of_valid(project.clone())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let output = PathBuf::from(&request.output_path);
     let format = alpha2_media::resolve_export_format(&alpha2_media::ExportFormatRequest {
@@ -350,6 +379,17 @@ fn attempt(
         project.sources.iter().any(MediaSource::is_audible),
     )?;
     let range = export_range(&snapshot, request.start_ticks, request.end_ticks)?;
+    let assets = request
+        .assets
+        .iter()
+        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
+        .collect::<HashMap<_, _>>();
+    snapshot.set_opaque_sources(crate::covers::OpaqueFiles::default().of(
+        &snapshot,
+        range,
+        &assets,
+        &job.cancel,
+    ));
     let mut exporter = Exporter::new(
         &snapshot,
         range,
@@ -372,16 +412,26 @@ fn attempt(
         (size.width, size.height),
         rate,
     )?;
-    let assets = request
-        .assets
-        .iter()
-        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
-        .collect::<HashMap<_, _>>();
     let effect_assets = request
         .effect_assets
         .iter()
         .map(|(id, path)| (id.clone(), PathBuf::from(path)))
         .collect::<HashMap<_, _>>();
+
+    let has_audio = request.include_audio && project.sources.iter().any(MediaSource::is_audible);
+    let reads_sound = has_audio || !stems.is_empty();
+    request.inputs().require(
+        &project,
+        Reads {
+            pictures: true,
+            sound: reads_sound,
+        },
+    )?;
+
+    let window = exporter
+        .audio_window(settings.sample_rate)
+        .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
+    export_audio::check_stem_lengths(&stems, settings.sample_rate, window.frames)?;
 
     hold(job)?;
     let mut drawing = Drawing::open(job.config.renderer, job.config.video_frames, None)?;
@@ -392,18 +442,18 @@ fn attempt(
     runtime.check(&snapshot)?;
     let mut texts = text_textures(&job.fonts)?;
 
-    // The mix is encoded first; the sink holds its packets and writes them in step with the video.
-    let has_audio = request.include_audio && project.sources.iter().any(MediaSource::is_audible);
-    let mut audio_sources = if has_audio || !stems.is_empty() {
-        Some(audio_windows(
-            &project,
-            &assets,
-            Arc::clone(&media.audio_decoders),
-            (settings.sample_rate, AUDIO_WINDOW_BYTES),
-        )?)
-    } else {
-        None
-    };
+    let mut notes = DrawNotes::default();
+    let audio_sources = reads_sound
+        .then(|| {
+            export_audio::MixSources::open(
+                (&project, &assets),
+                media,
+                loudness,
+                &job.budget,
+                &notes.decode,
+            )
+        })
+        .transpose()?;
 
     let target = OutputTarget {
         path: output.clone(),
@@ -431,13 +481,26 @@ fn attempt(
         color: exporter.encoding().color,
         keyframe_interval: u32::try_from(alpha2_host_media::encode_policy::keyframe_interval(rate))
             .unwrap_or(1),
-        software,
+        software: broken.is_some(),
     };
     let video_encoder = media.video_encoders.open(&video_config).map_err(encode)?;
     let hardware = video_encoder.hardware();
     let video_encoder_name = video_encoder.name().to_owned();
+    let encoder_fallbacks = broken
+        .iter()
+        .map(|broken| encoder_fallback(broken, "encode-failed"))
+        .chain(
+            video_encoder
+                .refused()
+                .iter()
+                .map(|refused| encoder_fallback(refused, "open-failed")),
+        )
+        .collect::<Vec<_>>();
     let encode = |error: EncodeError| match error {
-        EncodeError::EncoderRejected { .. } if hardware => Failure::HardwareEncoder(error),
+        EncodeError::EncoderRejected { .. } if hardware => Failure::HardwareEncoder {
+            encoder: video_encoder_name.clone(),
+            error,
+        },
         error => Failure::Other(error.into()),
     };
     let audio_rate = has_audio
@@ -457,12 +520,13 @@ fn attempt(
     };
     let audio_encoder_name = audio.as_ref().map(|(encoder, _)| encoder.name().to_owned());
     let audio_bitrate = audio.as_ref().map(|(encoder, _)| encoder.bitrate());
-    let mut sink = EncodeSink::new(
+    let lanes = Lanes::new(&job.cancel, &job.paused);
+    let (mut sink, mut sound) = EncodeSink::new(
         writer(container, file)?,
         video_encoder,
         video_config,
         audio,
-        job.cancel.clone(),
+        lanes.pictures.clone(),
     );
     let mut stems = export_audio::OpenStems::open(
         stems,
@@ -473,46 +537,53 @@ fn attempt(
     )
     .map_err(encode)?;
 
-    let mut loudness_outcome = None;
-    if let Some(sources) = audio_sources.as_mut() {
-        let window = exporter
-            .audio_window(settings.sample_rate)
-            .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
-        let taps = stems.taps();
-        let mut tap_sinks = stems.sinks();
-        loudness_outcome = export_audio::mix(
-            &snapshot,
-            &ProjectAudioRequest {
-                channels: 2,
-                start_sample: window.start_sample,
-                total_frames: window.frames,
-                block_sizes: &[AUDIO_BLOCK],
-                taps: &taps,
-            },
-            loudness,
-            sources,
-            (
-                &mut Held {
-                    sink: &mut sink,
-                    job,
+    let count = SoundCount::new(
+        audio_sources
+            .as_ref()
+            .map_or(0, |_| u64::try_from(window.frames).unwrap_or(0)),
+        loudness.is_some(),
+    );
+    let mix = audio_sources.map(|sources| {
+        let (lanes, count, snapshot) = (&lanes, &count, &snapshot);
+        let (lane, stems) = (sound.as_mut(), &mut stems);
+        || {
+            let taps = stems.taps();
+            export_audio::mix(
+                snapshot,
+                &ProjectAudioRequest {
+                    channels: 2,
+                    start_sample: window.start_sample,
+                    total_frames: window.frames,
+                    block_sizes: &[AUDIO_BLOCK],
+                    taps: &taps,
                 },
-                &mut tap_sinks,
-            ),
-            &job.cancel,
-        )
-        .map_err(|error| match error {
-            alpha2_host_pipeline::ProjectAudioError::Sink(error) => encode(error),
-            error => Failure::Other(export_audio::mix_error(error)),
-        })?;
-    }
+                sources,
+                (
+                    &mut MixedSound {
+                        lane,
+                        gate: &job.paused,
+                        count,
+                    },
+                    &mut stems.sinks(),
+                ),
+                &lanes.sound,
+                |done| {
+                    job.paused.wait(&lanes.sound);
+                    count.measured(done);
+                    Ok(())
+                },
+            )
+            .map_err(|error| Failure::Other(export_audio::mix_error(error)))
+        }
+    });
 
     let preference = crate::session::decode_preference(job.config.video_decode);
-    let providers = Arc::new(ProviderMedia::new(
-        &project,
+    let providers = notes.provider_media(
+        &snapshot,
         provider_files(job),
         (size.width, size.height),
         PROVIDER_SOURCE_BYTES,
-    ));
+    );
     let gpu_frames = drawing.gpu_frames();
     let decoders = gpu_frames.map_or_else(
         || Arc::clone(&media.video_decoders),
@@ -521,9 +592,11 @@ fn attempt(
     // The limit sits above the peak of cursors reading at once, so it only catches a leak.
     let alpha2_host_pipeline::cursor::VisualDecodeReads {
         decoder_peak: peak,
+        kept_peak,
         reads,
         ..
-    } = alpha2_host_pipeline::cursor::visual_decode_reads(&project, range);
+    } = alpha2_host_pipeline::cursor::visual_decode_reads(&snapshot, range);
+    providers.share_budget(kept_peak);
     let mut sources = StreamSources::new(source_opener(
         &project,
         assets.clone(),
@@ -539,40 +612,44 @@ fn attempt(
     let mut targets = gpu_frames
         .and_then(GpuFrames::encoder_targets)
         .filter(|_| !withheld_targets());
-    let mut frames = 0;
-    export_video(
-        &snapshot,
-        &mut exporter,
-        (drawing.as_export(), targets.as_deref_mut()),
-        &mut texts,
-        &mut sources,
-        &mut sink,
-        (&job.budget, &job.cancel),
-        &mut |sink| {
-            // No frame stays inside the encoder while the app is away.
-            if job.paused.is_paused() {
-                sink.settle()?;
-            }
-            job.paused.wait_while_paused(&job.cancel, &job.held);
-            Ok(())
-        },
-        &mut |done, total| {
-            frames = done;
-            job.progress.report(
-                ExportProgressEvent {
-                    frames_done: done,
-                    frames_total: total,
-                },
-                &job.cancel,
-            );
-        },
-    )
-    .map_err(|error| match error {
-        ExportError::Encode(error) => encode(error),
-        error => Failure::Other(export_error_to_alpha2(error)),
+    let mut pictures = Pictures {
+        job,
+        cancel: &lanes.pictures,
+        count: &count,
+        encoded: 0,
+        total: exporter.progress().total,
+        told: None,
+    };
+    let (drawn, loudness_outcome) = lanes.run(&count, mix, || {
+        let drawn = export_video(
+            &snapshot,
+            &mut exporter,
+            (drawing.as_export(), targets.as_deref_mut()),
+            &mut texts,
+            &mut sources,
+            &mut sink,
+            (&job.budget, &lanes.pictures),
+            &mut pictures,
+        )
+        .map_err(|error| match error {
+            ExportError::Encode(error) => encode(error),
+            error => Failure::Other(export_error_to_alpha2(error)),
+        })?;
+        sink.end_pictures().map_err(encode)?;
+        pictures.wait_for_sound(&mut sink).map_err(encode)?;
+        Ok(drawn)
     })?;
-    let decode_diagnostics = layer_diagnostics(sources.dropped_layers());
+    let loudness_outcome = loudness_outcome.flatten();
+    #[cfg(test)]
+    if let Drawing::Gpu(renderer, _) = &drawing {
+        hooks::PASSES
+            .lock()
+            .expect("lock")
+            .insert(output.clone(), renderer.diagnostics().graph_passes);
+    }
+    notes.drew(sources.dropped_layers(), &texts);
     let decoder_handovers = sources.handovers();
+    let decoders = decoders_json(&sources.decoders());
     drop(sources);
     let surface_frames = drawing.gpu_frames().map_or(0, GpuFrames::imported);
     let surface_fallbacks = drawing.gpu_frames().map_or(0, GpuFrames::fallbacks);
@@ -584,12 +661,13 @@ fn attempt(
     partial
         .finish(&job.cancel)
         .map_err(|error| encode(crate::export_audio::already_in_place(error, &published)))?;
-    let report = json!({
+    let mut report = json!({
         "container": container.as_str(),
         "videoCodec": video_codec.as_str(),
         "videoEncoder": video_encoder_name,
+        "videoEncoderFallbacks": encoder_fallbacks,
         "hardwareEncoder": hardware,
-        "softwareRetry": software,
+        "softwareRetry": broken.is_some(),
         "audioCodec": audio_encoder_name.as_ref().map(|_| audio_codec.as_str()),
         "audioEncoder": audio_encoder_name,
         "audioBitrate": audio_bitrate,
@@ -601,15 +679,17 @@ fn attempt(
         "surfaceFrames": surface_frames,
         "surfaceFallbacks": surface_fallbacks,
         "framesRenderedInPlace": in_place,
-        "decodeDiagnostics": decode_diagnostics,
+        "framesOverlapped": drawn.frames_overlapped,
         "decoderHandovers": decoder_handovers,
-        "frames": frames,
+        "decoders": decoders,
+        "frames": pictures.encoded,
         "width": size.width,
         "height": size.height,
         "bitDepth": pixels.bit_depth.bits(),
         "loudness": loudness_outcome.as_ref().map(alpha2_host_media::LoudnessOutcome::to_json),
         "stems": stems,
     });
+    notes.write_into(&mut report);
     Ok(ExportOutcome {
         output_path: request.output_path.clone(),
         report_json: report.to_string(),
@@ -628,21 +708,50 @@ const fn withheld_targets() -> bool {
 
 #[cfg(test)]
 pub(crate) mod hooks {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
 
     pub(crate) static WITHHOLD_TARGETS: AtomicBool = AtomicBool::new(false);
+    pub(crate) static PASSES: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
 }
 
 pub(crate) fn export_error_to_alpha2(error: ExportError) -> Alpha2Error {
     match error {
         ExportError::Cancelled => Alpha2Error::Aborted,
         ExportError::Encode(error) => error.into(),
-        ExportError::Source { source, reason } => {
-            failed("ALPHA2_ERROR", format!("source {source}: {reason}"))
-        }
+        ExportError::Source { source, error } => source_error_to_alpha2(&source, *error),
         ExportError::Engine(error) => failed(error.code().as_str(), error.to_string()),
         ExportError::Render { code, message } => failed(code.as_str(), message),
         error @ ExportError::Stalled { .. } => failed("DECODE_STALLED", error.to_string()),
+    }
+}
+
+fn source_error_to_alpha2(source: &SourceId, error: SourceError) -> Alpha2Error {
+    let named = |reason: String| format!("source {source}: {reason}");
+    match error {
+        SourceError::Cancelled => Alpha2Error::Aborted,
+        SourceError::Coded { code, message } => failed(code, named(message)),
+        SourceError::Unusable(reason) => failed("ALPHA2_ERROR", named(reason)),
+        SourceError::Decode(error) => match Alpha2Error::from(error) {
+            Alpha2Error::InvalidInput { problems } => {
+                Alpha2Error::invalid(named(problems.join("\n")))
+            }
+            Alpha2Error::Unsupported { reason } => Alpha2Error::Unsupported {
+                reason: named(reason),
+            },
+            Alpha2Error::Failed {
+                code,
+                reason,
+                details,
+            } => Alpha2Error::Failed {
+                code,
+                reason: named(reason),
+                details,
+            },
+            error => error,
+        },
     }
 }
 
@@ -655,44 +764,106 @@ fn hold(job: &ExportJob) -> Result<(), Alpha2Error> {
     Ok(())
 }
 
-/// The sink of the audio phase, which waits while the session is paused before each block.
-struct Held<'a> {
-    sink: &'a mut EncodeSink,
+struct Pictures<'a> {
     job: &'a ExportJob,
+    cancel: &'a CancelToken,
+    count: &'a SoundCount,
+    encoded: u64,
+    total: u64,
+    told: Option<ExportProgressEvent>,
 }
 
-impl AudioBlockSink for Held<'_> {
-    fn write_audio(&mut self, block: &AudioBlock, cancel: &CancelToken) -> Result<(), EncodeError> {
+impl Pictures<'_> {
+    fn tell(&mut self) {
+        let event = ExportProgressEvent {
+            frames_done: self.encoded,
+            frames_total: self.total,
+            sound_done: self.count.done(),
+            sound_total: self.count.total(),
+        };
+        if self.told.as_ref() != Some(&event) {
+            self.job.progress.report(event.clone(), &self.job.cancel);
+            self.told = Some(event);
+        }
+    }
+
+    fn wait_for_sound(&mut self, sink: &mut EncodeSink) -> Result<(), EncodeError> {
+        const LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+
+        loop {
+            self.wait_while_held();
+            if self.cancel.is_cancelled() {
+                return Err(EncodeError::Cancelled);
+            }
+            let ended = if sink.has_all_sound() {
+                self.count.wait_for_end(LOOK)
+            } else {
+                sink.wait_for_sound(LOOK)?;
+                false
+            };
+            self.tell();
+            if ended {
+                return Ok(());
+            }
+        }
+    }
+}
+
+impl ExportHost for Pictures<'_> {
+    fn held(&self) -> bool {
+        self.job.paused.is_paused()
+    }
+
+    fn wait_while_held(&mut self) {
         self.job
             .paused
-            .wait_while_paused(&self.job.cancel, &self.job.held);
-        self.sink.write_audio(block, cancel)
+            .wait_while_paused(self.cancel, &self.job.held);
     }
 
-    fn finish_audio(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
-        self.sink.finish_audio(cancel)
+    fn report(&mut self, done: u64, _total: u64) {
+        self.encoded = done;
+        self.tell();
     }
 
-    fn abort_audio(&mut self) -> Result<(), EncodeError> {
-        self.sink.abort_audio()
+    fn waiting(&mut self) {
+        self.tell();
     }
 }
 
-/// The desktop export report's `layerDropped` entries for `dropped`.
-fn layer_diagnostics(
-    dropped: &std::collections::BTreeMap<SourceId, alpha2_host_media::video_stream::DroppedLayer>,
-) -> serde_json::Value {
-    dropped
+fn decoders_json(decoders: &BTreeMap<SourceId, Vec<DecoderReport>>) -> serde_json::Value {
+    decoders
         .iter()
-        .map(|(source, dropped)| {
+        .flat_map(|(source, reports)| reports.iter().map(move |report| (source, report)))
+        .map(|(source, report)| {
+            let fallbacks = report
+                .fallbacks
+                .iter()
+                .map(|fallback| {
+                    json!({
+                        "component": fallback.component,
+                        "kind": fallback.kind.name(),
+                        "reason": fallback.reason,
+                    })
+                })
+                .collect::<Vec<_>>();
             json!({
-                "type": "layerDropped",
-                "code": dropped.code,
                 "source": source.as_str(),
-                "reason": dropped.reason,
+                "component": report.component,
+                "hardware": report.kind == BackendKind::Hardware,
+                "fallbacks": fallbacks,
             })
         })
         .collect()
+}
+
+fn encoder_fallback(refusal: &EncoderRefusal, reason: &str) -> serde_json::Value {
+    json!({
+        "encoder": refusal.encoder,
+        "hardwareAccelerated": refusal.hardware_accelerated,
+        "kind": refusal.kind.as_str(),
+        "reason": reason,
+        "detail": refusal.reason,
+    })
 }
 
 /// The files the request names for the extension sources.
@@ -729,7 +900,10 @@ pub(crate) fn files_of(
                 (id.clone(), paths)
             })
             .collect(),
-        fonts: fonts.iter().map(|font| Arc::clone(&font.bytes)).collect(),
+        fonts: fonts
+            .iter()
+            .map(|font| Arc::clone(&font.face.font().bytes))
+            .collect(),
         resources: resources
             .iter()
             .map(|(id, files)| {
@@ -761,12 +935,19 @@ fn export_range(
     start: Option<i64>,
     end: Option<i64>,
 ) -> Result<alpha2_time::TimeRange, Alpha2Error> {
-    let whole = snapshot
-        .project()
-        .default_export_range()
-        .ok_or_else(|| Alpha2Error::invalid("the timeline is empty"))?;
-    let start = start.map_or(whole.start(), alpha2_time::MediaTime::from_ticks);
-    let end = end.map_or(whole.end(), alpha2_time::MediaTime::from_ticks);
+    let (start, end) = if let (Some(start), Some(end)) = (start, end) {
+        (start, end)
+    } else {
+        let whole = snapshot
+            .project()
+            .default_export_range()
+            .ok_or_else(|| Alpha2Error::invalid("the timeline is empty"))?;
+        (
+            start.unwrap_or(whole.start().ticks()),
+            end.unwrap_or(whole.end().ticks()),
+        )
+    };
+    let [start, end] = [start, end].map(alpha2_time::MediaTime::from_ticks);
     alpha2_time::TimeRange::new(start, end)
         .map_err(|error| Alpha2Error::invalid(format!("export range: {error}")))
 }
@@ -775,12 +956,13 @@ fn export_range(
 ///
 /// # Errors
 /// The file does not read, or a still does not decode.
-pub(crate) fn open_still(path: &Path) -> Result<Option<SourceStream>, String> {
-    let Some(bytes) = read_still(path).map_err(|error| format!("{}: {error}", path.display()))?
+pub(crate) fn open_still(path: &Path) -> Result<Option<SourceStream>, SourceError> {
+    let Some(bytes) = read_still(path)
+        .map_err(|error| SourceError::Unusable(format!("{}: {error}", path.display())))?
     else {
         return Ok(None);
     };
-    let still = decode_still(&bytes).map_err(|error| error.to_string())?;
+    let still = decode_still(&bytes)?;
     Ok(Some(SourceStream::Still(Arc::new(
         still.into_video_frame(),
     ))))
@@ -795,15 +977,14 @@ pub(crate) fn open_source(
     path: &Path,
     decoders: Arc<dyn VideoBackends>,
     options: StreamOptions,
-) -> Result<SourceStream, String> {
+) -> Result<SourceStream, SourceError> {
     if let Some(still) = open_still(path)? {
         return Ok(still);
     }
     #[cfg(test)]
     VIDEOS_OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    VideoStream::open_file(path, decoders, options)
-        .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+    let stream = VideoStream::open_file(path, decoders, options)?;
+    Ok(SourceStream::Video(Box::new(stream)))
 }
 
 /// Opens the project's sources as frames, for an export, a preview or stills alike: audio-only
@@ -814,7 +995,7 @@ pub(crate) fn source_opener(
     assets: HashMap<String, PathBuf>,
     video: Option<Arc<dyn VideoBackends>>,
     preference: DecodePreference,
-) -> impl FnMut(&SourceId) -> Result<SourceStream, String> + Send + 'static {
+) -> impl Fn(&SourceId) -> Result<SourceStream, SourceError> + Send + Sync + 'static {
     let declared = project
         .sources
         .iter()
@@ -833,21 +1014,25 @@ pub(crate) fn source_opener(
         if kind == MediaKind::Audio {
             return Ok(SourceStream::AudioOnly);
         }
-        let path = assets
-            .get(id.as_str())
-            .ok_or_else(|| format!("source {id} has no asset path"))?;
+        let path = assets.get(id.as_str()).ok_or_else(|| SourceError::Coded {
+            code: "MISSING_INPUT",
+            message: "the source has no asset path".into(),
+        })?;
         match &video {
             Some(video) => open_source(
                 path,
                 Arc::clone(video),
                 StreamOptions {
                     preference,
-                    policy: DecodePolicy::default(),
                     declared_color: color,
+                    ..StreamOptions::default()
                 },
             ),
-            None => open_still(path)?
-                .ok_or_else(|| format!("source {id}: this platform has no video decoders")),
+            None => open_still(path)?.ok_or_else(|| {
+                SourceError::Decode(DecodeError::Unsupported(
+                    "this platform has no video decoders".into(),
+                ))
+            }),
         }
     }
 }
@@ -867,7 +1052,7 @@ pub(crate) fn probe_source(path: &Path, media: &MediaBackends) -> Result<Option<
     }
     AudioStream::open_file(
         path,
-        media.audio_decoders.as_ref(),
+        Arc::clone(&media.audio_decoders),
         48_000,
         None,
         DecodePolicy::default(),
@@ -876,7 +1061,10 @@ pub(crate) fn probe_source(path: &Path, media: &MediaBackends) -> Result<Option<
     .map_err(|audio| {
         format!(
             "no video ({}) and no audio ({audio})",
-            video.err().unwrap_or_default()
+            video
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default()
         )
     })
 }
@@ -893,8 +1081,9 @@ pub(crate) fn audio_windows(
     assets: &HashMap<String, PathBuf>,
     decoders: Arc<dyn AudioBackends>,
     (project_rate, ceiling): (u32, u64),
+    report: Option<Arc<DecodeReport>>,
 ) -> Result<WindowedAudioSources<AudioStream>, Alpha2Error> {
-    let open = audio_opener(project, assets, decoders, project_rate)?;
+    let open = audio_opener(project, assets, decoders, project_rate, report)?;
     let bytes = alpha2_os::memory_capacity()
         .headroom()
         .map_or(ceiling, |free| (free / 4).min(ceiling));
@@ -906,6 +1095,7 @@ pub(crate) fn audio_opener(
     assets: &HashMap<String, PathBuf>,
     decoders: Arc<dyn AudioBackends>,
     project_rate: u32,
+    report: Option<Arc<DecodeReport>>,
 ) -> Result<OpenAudio<AudioStream>, Alpha2Error> {
     let mut paths = HashMap::new();
     for source in project
@@ -925,19 +1115,27 @@ pub(crate) fn audio_opener(
         let path = paths.get(source).ok_or_else(|| {
             AudioWindowError::MissingInput(format!("audio source {source} has no asset path"))
         })?;
-        AudioStream::open_file(
+        let mut audio = AudioStream::open_file(
             path,
-            decoders.as_ref(),
+            Arc::clone(&decoders),
             project_rate,
             stream,
             DecodePolicy::default(),
         )
-        .map_err(AudioWindowError::Decode)
+        .map_err(AudioWindowError::Decode)?;
+        if let Some(report) = &report {
+            let (report, source) = (Arc::clone(report), source.clone());
+            audio.set_decode_reporter(move |diagnostic| report.record(&source, &diagnostic));
+        }
+        Ok(audio)
     }))
 }
 
 #[cfg(test)]
 mod tests {
+    mod cut_off;
+    mod named_codecs;
+
     use alpha2_host_media::encode::{AudioEncodeBackend, EncodePoll, VideoEncodeBackend};
 
     use super::*;
@@ -1045,7 +1243,7 @@ mod tests {
         let opened = open_still(&path).map(|still| still.is_some());
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
-            matches!(&opened, Err(reason) if reason.contains("larger than")),
+            matches!(&opened, Err(error) if error.to_string().contains("larger than")),
             "{opened:?}"
         );
     }
@@ -1091,6 +1289,7 @@ mod tests {
         /// The audio encoder fails every frame.
         audio_fails: bool,
         audio_finish_fails: bool,
+        refused: Vec<EncoderRefusal>,
         /// Whether each video encoder opened was asked for software.
         video_opened: std::sync::Mutex<Vec<bool>>,
         audio_opened: std::sync::atomic::AtomicUsize,
@@ -1100,6 +1299,7 @@ mod tests {
 
     struct FakeVideo {
         hardware: bool,
+        refused: Vec<EncoderRefusal>,
         fails_at: Option<u64>,
         submitted: u64,
         queued: std::collections::VecDeque<i64>,
@@ -1114,6 +1314,10 @@ mod tests {
 
         fn hardware(&self) -> bool {
             self.hardware
+        }
+
+        fn refused(&self) -> &[EncoderRefusal] {
+            &self.refused
         }
 
         fn timescale(&self) -> u32 {
@@ -1244,6 +1448,7 @@ mod tests {
             self.video_configs.lock().expect("lock").push(*config);
             Ok(Box::new(FakeVideo {
                 hardware: !config.software,
+                refused: self.refused.clone(),
                 fails_at: self.hardware_fails_at,
                 submitted: 0,
                 queued: std::collections::VecDeque::new(),
@@ -1353,6 +1558,15 @@ mod tests {
         request: crate::ExportRequest,
         renderer: crate::RendererMode,
     ) -> Result<ExportOutcome, Alpha2Error> {
+        run_decoding(encoders, request, renderer, Arc::new(NoDecoders))
+    }
+
+    fn run_decoding(
+        encoders: &Arc<Encoders>,
+        request: crate::ExportRequest,
+        renderer: crate::RendererMode,
+        video_decoders: Arc<dyn VideoBackends>,
+    ) -> Result<ExportOutcome, Alpha2Error> {
         let job = ExportJob {
             request,
             config: crate::EngineConfig {
@@ -1367,7 +1581,7 @@ mod tests {
             progress: Arc::new(crate::session::Progress::new(Arc::new(Quiet))),
         };
         let media = MediaBackends {
-            video_decoders: Arc::new(NoDecoders),
+            video_decoders,
             audio_decoders: Arc::new(alpha2_host_media::audio_stream::WithPcm(NoDecoders)),
             video_encoders: Arc::clone(encoders) as Arc<dyn VideoEncoders>,
             audio_encoders: Arc::clone(encoders) as Arc<dyn AudioEncoders>,
@@ -1531,6 +1745,136 @@ mod tests {
         Some(drawn)
     }
 
+    fn passes_of_a_held_picture(
+        name: &str,
+        (width, height): (u32, u32),
+        frames: i64,
+        blurred: bool,
+    ) -> Option<(u64, std::time::Duration)> {
+        let end = frames * alpha2_time::TICKS_PER_SECOND / 30;
+        let constant = |value: serde_json::Value| json!({"mode": "constant", "value": value});
+        let radius = constant(json!({"type": "float", "value": 0.05}));
+        let mut clip = json!({"id": "c", "source_id": "s",
+            "timeline_range": {"start": 0, "end": end}, "source_range": {"start": 0, "end": end}});
+        if blurred {
+            clip["composition"] = json!({"id": "blur"});
+        }
+        let project = json!({
+            "schema_version": 1, "id": "held", "name": "Held",
+            "settings": {"width": width, "height": height,
+                         "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+            "sources": [{"id": "s", "kind": "generated", "generator": {"type": "shapes", "items": [
+                {"type": "rectangle", "center": constant(json!({"x": 0.5, "y": 0.5})),
+                 "size": constant(json!({"x": 0.4, "y": 0.4}))},
+                {"type": "fill", "paint": constant(json!("#ffffff"))}]}}],
+            "compositions": [{"id": "blur", "output": "e", "nodes": [
+                {"id": "clip", "op": {"type": "clip"}},
+                {"id": "e", "op": {"type": "effect", "input": "clip", "effect": {
+                    "id": "alpha2.effect.gaussian-blur", "version": 1,
+                    "params": {"radius": radius}}}}]}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [clip]}]}
+        });
+        let output =
+            std::env::temp_dir().join(format!("alpha2-mobile-{}-{name}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&output);
+        let started = std::time::Instant::now();
+        let outcome = run_on(
+            &Arc::new(Encoders::default()),
+            crate::ExportRequest {
+                project_json: project.to_string(),
+                output_path: output.to_string_lossy().into_owned(),
+                video_codec: Some("h264".into()),
+                include_audio: false,
+                ..crate::ExportRequest::default()
+            },
+            crate::RendererMode::Gpu,
+        );
+        let took = started.elapsed();
+        let _ = std::fs::remove_file(&output);
+        on_a_gpu((outcome, true))?.0.expect("export");
+        let passes = hooks::PASSES.lock().expect("lock").remove(&output);
+        Some((passes.expect("drawn by the GPU"), took))
+    }
+
+    #[test]
+    fn a_held_blurred_picture_is_drawn_once() {
+        let passes = |frames| passes_of_a_held_picture("held", (320, 180), frames, true);
+        let (Some((one, _)), Some((ten, _))) = (passes(1), passes(10)) else {
+            return;
+        };
+        assert!(ten <= one + 9, "{one} passes for one frame, {ten} for ten");
+    }
+
+    #[test]
+    fn an_export_does_not_read_what_a_cover_hides() {
+        let directory =
+            std::env::temp_dir().join(format!("alpha2-mobile-{}-covered", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let broken = directory.join("broken.jpg");
+        std::fs::write(&broken, b"not a picture").expect("a file");
+        let asset = |path: &Path| path.to_string_lossy().into_owned();
+        let export = |width: u32| {
+            let track = |id: &str| {
+                json!({"id": id, "name": id, "kind": "video", "clips": [{
+                    "id": id, "source_id": id,
+                    "timeline_range": {"start": 0, "end": 12_000},
+                    "source_range": {"start": 0, "end": 12_000}}]})
+            };
+            let source = |id: &str| json!({"id": id, "kind": "image", "locator": id});
+            let output = directory.join("covered.mp4");
+            run_on(
+                &Arc::new(Encoders::default()),
+                crate::ExportRequest {
+                    project_json: json!({
+                        "schema_version": 1, "id": "p", "name": "P",
+                        "settings": {"width": width, "height": 48,
+                                     "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+                        "sources": [source("under"), source("cover")],
+                        "timeline": {"tracks": [track("under"), track("cover")]}
+                    })
+                    .to_string(),
+                    assets: HashMap::from([
+                        ("under".to_owned(), asset(&broken)),
+                        (
+                            "cover".to_owned(),
+                            asset(&alpha2_test_support::corpus("icc-display-p3.jpg")),
+                        ),
+                    ]),
+                    output_path: asset(&output),
+                    video_codec: Some("h264".into()),
+                    include_audio: false,
+                    overwrite: true,
+                    ..crate::ExportRequest::default()
+                },
+                crate::RendererMode::Cpu,
+            )
+        };
+        let covered = export(64);
+        let bordered = export(66);
+        let _ = std::fs::remove_dir_all(&directory);
+        covered.expect("the broken file is hidden");
+        assert!(bordered.is_err(), "control: it shows beside the picture");
+    }
+
+    #[test]
+    #[ignore = "a measurement"]
+    fn the_cost_of_a_held_blurred_picture() {
+        let frame = |blurred| {
+            let took = |frames| {
+                passes_of_a_held_picture("cost", (1920, 1080), frames, blurred)
+                    .expect("a GPU")
+                    .1
+            };
+            took(2);
+            (took(91).saturating_sub(took(1))).as_secs_f64() * 1_000.0 / 90.0
+        };
+        println!(
+            "ms a frame: {:.2} blurred, {:.2} not",
+            frame(true),
+            frame(false)
+        );
+    }
+
     #[test]
     fn an_export_draws_a_runtime_generator_it_defines() {
         let Some((outcome, written)) = on_a_gpu(export_generated(
@@ -1555,6 +1899,41 @@ mod tests {
             "{outcome:?}"
         );
         assert!(!written);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn an_export_whose_device_is_lost_says_so() {
+        crate::own_process::in_own_process(|| {
+            for submissions in [1, 5] {
+                let devices = crate::lossy::LossyDevices::default();
+                devices.lose_next_after(submissions);
+                let export = || {
+                    export_generated(
+                        &format!("lost-{submissions}"),
+                        "alpha2.generator.grid",
+                        None,
+                        crate::RendererMode::Gpu,
+                    )
+                };
+                let Some((outcome, written)) = on_a_gpu(devices.during(export)) else {
+                    return;
+                };
+                if devices.count() == 0 {
+                    alpha2_test_support::skip!(
+                        alpha2_test_support::Capability::Vulkan,
+                        "no Vulkan 1.2 device"
+                    );
+                    return;
+                }
+                assert!(
+                    matches!(&outcome, Err(Alpha2Error::Failed { code, .. })
+                    if code == "GPU_DEVICE_LOST"),
+                    "lost after {submissions} submissions: {outcome:?}"
+                );
+                assert!(!written);
+            }
+        });
     }
 
     #[test]
@@ -1643,8 +2022,13 @@ mod tests {
             reason: "alpha in an HEVC auxiliary layer is not decoded".into(),
         };
         let source = SourceId::new("overlay").expect("id");
+        let mut notes = DrawNotes::default();
+        notes.drew(
+            &std::collections::BTreeMap::from([(source, dropped)]),
+            &TextTextures::new(),
+        );
         assert_eq!(
-            layer_diagnostics(&std::collections::BTreeMap::from([(source, dropped)])),
+            serde_json::Value::Array(notes.decode.entries()),
             json!([{
                 "type": "layerDropped",
                 "code": "alpha-dropped",
@@ -1676,7 +2060,6 @@ mod tests {
         let _ = std::fs::remove_file(output);
 
         let encoders = Arc::new(Encoders {
-            hardware_fails_at: Some(5),
             audio_fails: true,
             ..Encoders::default()
         });
@@ -1708,6 +2091,52 @@ mod tests {
         assert_eq!(opened(&encoders), (vec![false], 1));
         let _ = std::fs::remove_file(kept);
         let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn an_explicit_range_of_an_empty_timeline_exports() {
+        let second = alpha2_time::TICKS_PER_SECOND;
+        let exported = |start_ticks, end_ticks| {
+            let output = temp_output("empty-timeline.mkv");
+            let request = crate::ExportRequest {
+                project_json: json!({
+                    "schema_version": 1, "id": "p", "name": "P",
+                    "settings": {"width": 64, "height": 36, "frame_rate": {"num": 30, "den": 1},
+                        "sample_rate": 48000},
+                    "sources": [], "timeline": {"tracks": []}
+                })
+                .to_string(),
+                output_path: output.to_string_lossy().into_owned(),
+                video_codec: Some("vp9".into()),
+                start_ticks,
+                end_ticks,
+                ..crate::ExportRequest::default()
+            };
+            let outcome = run_decoding(
+                &Arc::new(Encoders::default()),
+                request,
+                crate::RendererMode::Cpu,
+                Arc::new(NoDecoders),
+            );
+            let _ = std::fs::remove_file(output);
+            outcome.map(|outcome| {
+                let report: serde_json::Value =
+                    serde_json::from_str(&outcome.report_json).expect("report");
+                report["frames"].clone()
+            })
+        };
+        assert_eq!(
+            exported(Some(second), Some(3 * second)).expect("exports"),
+            json!(60)
+        );
+        for (start, end) in [(None, None), (Some(0), None), (None, Some(second))] {
+            let answer = exported(start, end);
+            assert!(
+                matches!(&answer, Err(Alpha2Error::InvalidInput { problems })
+                    if problems == &["the timeline is empty"]),
+                "{answer:?}"
+            );
+        }
     }
 
     fn grid_project(width: u32, height: u32) -> String {
@@ -2372,6 +2801,10 @@ mod tests {
 
     #[test]
     fn export_error_preserves_gpu_and_engine_codes_in_alpha2_error() {
+        let source_failed = |error| ExportError::Source {
+            source: SourceId::new("v").expect("id"),
+            error: Box::new(error),
+        };
         for (error, expected) in [
             (
                 ExportError::Engine(EngineError::Render(
@@ -2396,9 +2829,27 @@ mod tests {
                 },
                 "GPU_TIMEOUT",
             ),
+            (
+                source_failed(SourceError::Decode(DecodeError::Gpu {
+                    fault: alpha2_media::GpuFault::DeviceLost,
+                    message: "the decoder's device is gone".into(),
+                })),
+                "GPU_DEVICE_LOST",
+            ),
+            (
+                source_failed(SourceError::Coded {
+                    code: "MISSING_INPUT",
+                    message: "no file".into(),
+                }),
+                "MISSING_INPUT",
+            ),
         ] {
+            let of_a_source = matches!(error, ExportError::Source { .. });
             match export_error_to_alpha2(error) {
-                Alpha2Error::Failed { code, .. } => assert_eq!(code, expected),
+                Alpha2Error::Failed { code, reason, .. } => {
+                    assert_eq!(code, expected);
+                    assert_eq!(reason.starts_with("source v: "), of_a_source, "{reason}");
+                }
                 other => panic!("expected Failed({expected}), got {other:?}"),
             }
         }

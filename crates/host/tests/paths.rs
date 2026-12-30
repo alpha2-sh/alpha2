@@ -173,3 +173,21 @@ fn a_missing_project_file_is_named() {
         );
     }
 }
+
+#[test]
+fn an_error_line_cannot_pose_as_a_host_line() {
+    let directory = scratch("forged-line");
+    let mut project: serde_json::Value = serde_json::from_str(PROJECT).expect("project");
+    project["X\u{1b}[31mY\nalpha2-host: fake"] = serde_json::json!(1);
+    std::fs::write(directory.join("project.json"), project.to_string()).expect("project");
+    let output = host(&directory, &["conform", "--project", "project.json"]);
+    assert!(!output.status.success());
+    let errors = stderr(&output);
+    assert!(errors.contains("fake"), "{errors:?}");
+    assert!(!errors.contains('\u{1b}'), "{errors:?}");
+    let own = errors
+        .lines()
+        .filter(|line| line.starts_with("alpha2-host:"))
+        .count();
+    assert_eq!(own, 1, "{errors:?}");
+}

@@ -82,14 +82,19 @@ impl KeptRenderer {
         }
     }
 
-    fn lost(&self) -> bool {
+    pub(crate) fn lost(&self) -> bool {
         self.log.device_lost() || self.drawing.gpu_lost()
     }
 
-    #[cfg(target_vendor = "apple")]
-    fn end_job(&mut self) {
-        if let Drawing::Gpu(_, Some(frames)) = &mut self.drawing {
-            frames.release_imports();
+    fn end_job(&self) {
+        match &self.drawing {
+            Drawing::Gpu(renderer, _) => renderer.set_result_cache_budget(0),
+            Drawing::Cpu(renderer, _) => renderer.set_result_cache_budget(0),
+        }
+        if let Drawing::Gpu(renderer, Some(frames)) = &self.drawing
+            && renderer.reclaim_external_leases().is_ok()
+        {
+            frames.import.collect();
         }
     }
 }
@@ -103,6 +108,7 @@ fn file_identity(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
 struct Slot {
     renderer: Option<KeptRenderer>,
     busy: bool,
+    waiting: usize,
     discard: bool,
 }
 
@@ -111,6 +117,8 @@ pub(crate) struct KeptSlot {
     slot: Mutex<Slot>,
     freed: Condvar,
     opened: AtomicU64,
+    #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+    pub(crate) lossy: crate::lossy::LossyDevices,
 }
 
 impl KeptSlot {
@@ -141,6 +149,10 @@ impl KeptSlot {
         outcome
     }
 
+    pub(crate) fn is_wanted(&self) -> bool {
+        self.lock().waiting > 0
+    }
+
     pub(crate) fn discard(&self) {
         let idle = {
             let mut slot = self.lock();
@@ -161,6 +173,11 @@ impl KeptSlot {
     }
 
     #[cfg(test)]
+    pub(crate) fn jobs(&self) -> Option<u64> {
+        self.lock().renderer.as_ref().map(|renderer| renderer.jobs)
+    }
+
+    #[cfg(test)]
     pub(crate) fn lose_device(&self) {
         if let Some(renderer) = &self.lock().renderer {
             renderer.log.push(alpha2_gpu::GpuDiagnostic::DeviceLost {
@@ -176,26 +193,33 @@ impl KeptSlot {
             if cancel.is_cancelled() {
                 return Err(Alpha2Error::Aborted);
             }
+            slot.waiting += 1;
             slot = self
                 .freed
                 .wait_timeout(slot, CANCEL_POLL)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
+            slot.waiting -= 1;
         }
         slot.busy = true;
         slot.discard = false;
-        let renderer = slot.renderer.take().filter(|renderer| !renderer.lost());
+        let renderer = slot.renderer.take();
         drop(slot);
-        Ok(Lease {
+        let mut lease = Lease {
             kept: self,
             renderer,
-        })
+        };
+        lease.drop_lost();
+        Ok(lease)
     }
 
     fn open(&self, config: &EngineConfig) -> Result<KeptRenderer, Alpha2Error> {
         let log = Arc::new(GpuDiagnosticLog::default());
         let started = Instant::now();
-        let drawing = Drawing::open(config.renderer, config.video_frames, Some(&log))?;
+        let open = || Drawing::open(config.renderer, config.video_frames, Some(&log));
+        #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+        let open = || self.lossy.during(open);
+        let drawing = open()?;
         self.opened.fetch_add(1, Ordering::AcqRel);
         Ok(KeptRenderer {
             drawing,
@@ -217,20 +241,25 @@ struct Lease<'a> {
     renderer: Option<KeptRenderer>,
 }
 
+impl Lease<'_> {
+    fn drop_lost(&mut self) {
+        self.renderer.take_if(|renderer| renderer.lost());
+    }
+}
+
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
+        self.drop_lost();
         let renderer = self.renderer.take();
-        #[cfg(target_vendor = "apple")]
-        let renderer = renderer.map(|mut renderer| {
+        if let Some(renderer) = &renderer {
             renderer.end_job();
-            renderer
-        });
+        }
         let dropped = {
             let mut slot = self.kept.lock();
             let discard = std::mem::take(&mut slot.discard);
             slot.busy = false;
             match renderer {
-                Some(renderer) if !discard && !renderer.lost() => slot.renderer.replace(renderer),
+                Some(renderer) if !discard => slot.renderer.replace(renderer),
                 other => other,
             }
         };
@@ -244,6 +273,7 @@ mod tests {
     use std::sync::Barrier;
 
     use super::*;
+    use crate::handover::Put;
     use crate::session::{Alpha2, FontFile, RendererMode, StillEntry, StillsRequest};
 
     fn cpu() -> EngineConfig {
@@ -257,11 +287,8 @@ mod tests {
         crate::extract_cases::tests_dir().join(name)
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let directory =
-            std::env::temp_dir().join(format!("alpha2-kept-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&directory).expect("directory");
-        directory
+    fn scratch(name: &str) -> alpha2_test_support::ScratchDir {
+        alpha2_test_support::scratch_dir(&format!("kept-{name}"))
     }
 
     fn session(config: EngineConfig) -> Arc<Alpha2> {
@@ -276,6 +303,10 @@ mod tests {
     }
 
     fn still(engine: &Alpha2, directory: &Path) -> serde_json::Value {
+        try_still(engine, directory).expect("still")
+    }
+
+    fn try_still(engine: &Alpha2, directory: &Path) -> Result<serde_json::Value, Alpha2Error> {
         let request = StillsRequest {
             project_json: std::fs::read_to_string(tests_file(
                 "cases/host-parity-layout-project.json",
@@ -294,7 +325,8 @@ mod tests {
             overwrite: true,
             ..StillsRequest::default()
         };
-        serde_json::from_str(&engine.stills(request).expect("still")).expect("JSON")
+        let report = engine.stills(request)?;
+        Ok(serde_json::from_str(&report).expect("JSON"))
     }
 
     fn hold(kept: &Arc<KeptSlot>) -> (Arc<Barrier>, std::thread::JoinHandle<()>) {
@@ -331,7 +363,56 @@ mod tests {
             std::fs::read(directory.join("still.png")).expect("png"),
             first_png
         );
-        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn a_kept_renderer_shows_the_second_calls_picture() {
+        let directory = scratch("second-picture");
+        let blurred = serde_json::json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": {"width": 96, "height": 64, "frame_rate": {"num": 30, "den": 1},
+                         "sample_rate": 48000},
+            "sources": [{"id": "still", "kind": "image", "locator": "asset://still"}],
+            "compositions": [{"id": "blur", "output": "e", "nodes": [
+                {"id": "clip", "op": {"type": "clip"}},
+                {"id": "e", "op": {"type": "effect", "input": "clip",
+                                   "effect": {"id": "alpha2.effect.gaussian-blur", "version": 1}}}]}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+                {"id": "c", "source_id": "still", "composition": {"id": "blur"},
+                 "timeline_range": {"start": 0, "end": 240_000},
+                 "source_range": {"start": 0, "end": 240_000}}]}]}
+        })
+        .to_string();
+        let draw = |engine: &Alpha2, picture: &str| {
+            let output = directory.join("still.png");
+            let request = StillsRequest {
+                project_json: blurred.clone(),
+                assets: HashMap::from([(
+                    "still".to_owned(),
+                    tests_file(picture).to_string_lossy().into_owned(),
+                )]),
+                stills: vec![StillEntry {
+                    time_ticks: 0,
+                    output_path: output.to_string_lossy().into_owned(),
+                }],
+                overwrite: true,
+                ..StillsRequest::default()
+            };
+            engine.stills(request).expect("still");
+            std::fs::read(output).expect("png")
+        };
+        let pictures = [
+            "corpus/parity-image.png",
+            "corpus/cross_topology_parity.png",
+        ];
+        for config in [cpu(), EngineConfig::default()] {
+            let kept = session(config.clone());
+            let shown = pictures.map(|picture| draw(&kept, picture));
+            let alone = pictures.map(|picture| draw(&session(config.clone()), picture));
+            assert_eq!(kept.kept().opened(), 1);
+            assert_ne!(shown[0], shown[1]);
+            assert!(shown == alone, "a call shows an earlier call's picture");
+        }
     }
 
     #[test]
@@ -347,7 +428,6 @@ mod tests {
         engine.resume();
         still(&engine, &directory);
         assert_eq!(engine.kept().opened(), 3);
-        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
@@ -368,7 +448,7 @@ mod tests {
         let (release, holder) = hold(&engine.kept());
         let (done, finished) = std::sync::mpsc::channel();
         let second = {
-            let (engine, directory) = (Arc::clone(&engine), directory.clone());
+            let (engine, directory) = (Arc::clone(&engine), directory.to_path_buf());
             std::thread::spawn(move || {
                 let answer = still(&engine, &directory);
                 let _ = done.send(());
@@ -386,7 +466,6 @@ mod tests {
             .expect("the still runs once the renderer is free");
         assert_eq!(second.join().expect("still")["renderer"], "cpu");
         assert_eq!(engine.kept().opened(), 1);
-        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
@@ -409,7 +488,39 @@ mod tests {
         engine.kept().lose_device();
         still(&engine, &directory);
         assert_eq!(engine.kept().opened(), 2);
-        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_device_lost_between_two_jobs_is_replaced_before_the_second() {
+        crate::own_process::in_own_process(|| {
+            let directory = scratch("lost-between");
+            let engine = session(EngineConfig {
+                renderer: RendererMode::Gpu,
+                ..EngineConfig::default()
+            });
+            engine.kept().lossy.enable();
+            match try_still(&engine, &directory) {
+                Err(Alpha2Error::GpuInitFailed { reason }) => {
+                    alpha2_test_support::skip!(
+                        alpha2_test_support::Capability::GpuRenderer,
+                        "{reason}"
+                    );
+                    return;
+                }
+                drawn => drop(drawn.expect("still")),
+            }
+            let Some(switch) = engine.kept().lossy.newest() else {
+                alpha2_test_support::skip!(
+                    alpha2_test_support::Capability::Vulkan,
+                    "no Vulkan 1.2 device"
+                );
+                return;
+            };
+            switch.lose_now();
+            still(&engine, &directory);
+            assert_eq!(engine.kept().opened(), 2);
+        });
     }
 
     #[test]
@@ -476,7 +587,6 @@ mod tests {
             matches!(&refused, Err(Alpha2Error::InvalidInput { .. })),
             "{refused:?}"
         );
-        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
@@ -549,14 +659,14 @@ mod tests {
                     (engine.video_backends(), engine.decode_preference()),
                     &budget,
                     [(0, 0), (1, 4_000)],
-                    |index, frame| {
+                    |index, frame, _| {
                         frame?;
                         seen.push(index);
                         if index == 0 {
                             engine.pause();
                             let _ = paused_tx.send(());
                         }
-                        Ok(())
+                        Ok(Put::Taken)
                     },
                 )
                 .expect("stills");

@@ -49,9 +49,12 @@ typedef struct Alpha2VulkanDeviceState {
     VkPhysicalDeviceSamplerYcbcrConversionFeatures ycbcr;
     VkPhysicalDeviceVideoMaintenance1FeaturesKHR video_maintenance1;
     VkPhysicalDeviceVideoDecodeVP9FeaturesKHR video_decode_vp9;
+    pthread_mutex_t frame_gate;
     pthread_mutex_t queue_mutex[ALPHA2_MAX_QUEUE_FAMILIES];
     uint32_t initialized;
     uint32_t unlockable_reported;
+    void *owner;
+    void (*release_owner)(void *owner);
 } Alpha2VulkanDeviceState;
 
 static void alpha2_free_vulkan_device(AVHWDeviceContext *context);
@@ -118,10 +121,39 @@ void alpha2_vulkan_queue_unlock(AVHWDeviceContext *context, uint32_t queue_famil
     alpha2_unlock_queue(context, queue_family, 0);
 }
 
+int alpha2_vulkan_has_frame_gate(const AVHWDeviceContext *context) {
+    return alpha2_device_state(context) != NULL;
+}
+
+void alpha2_vulkan_frame_gate_lock(AVHWDeviceContext *context) {
+    Alpha2VulkanDeviceState *state = alpha2_device_state(context);
+    if (state != NULL) pthread_mutex_lock(&state->frame_gate);
+}
+
+void alpha2_vulkan_frame_gate_unlock(AVHWDeviceContext *context) {
+    Alpha2VulkanDeviceState *state = alpha2_device_state(context);
+    if (state != NULL) pthread_mutex_unlock(&state->frame_gate);
+}
+
+static void alpha2_lock_frame(AVHWFramesContext *frames, AVVkFrame *frame) {
+    (void)frame;
+    alpha2_vulkan_frame_gate_lock(frames->device_ctx);
+}
+
+static void alpha2_unlock_frame(AVHWFramesContext *frames, AVVkFrame *frame) {
+    (void)frame;
+    alpha2_vulkan_frame_gate_unlock(frames->device_ctx);
+}
+
 static void alpha2_free_vulkan_device(AVHWDeviceContext *context) {
     Alpha2VulkanDeviceState *state = alpha2_device_state(context);
+    void *owner = NULL;
+    void (*release_owner)(void *owner) = NULL;
     if (state != NULL) {
+        owner = state->owner;
+        release_owner = state->release_owner;
         state->initialized = 0;
+        pthread_mutex_destroy(&state->frame_gate);
         for (size_t index = 0; index < ALPHA2_MAX_QUEUE_FAMILIES; ++index)
             pthread_mutex_destroy(&state->queue_mutex[index]);
     }
@@ -134,6 +166,7 @@ static void alpha2_free_vulkan_device(AVHWDeviceContext *context) {
     vulkan->enabled_inst_extensions = NULL;
     vulkan->enabled_dev_extensions = NULL;
     av_freep(&context->user_opaque);
+    if (release_owner != NULL) release_owner(owner);
 }
 
 /*
@@ -142,7 +175,8 @@ static void alpha2_free_vulkan_device(AVHWDeviceContext *context) {
  * semaphores, AVERROR(ENOSYS) without a Vulkan loader, and AVERROR(ENOMEM) when allocation fails.
  */
 int alpha2_vulkan_device_init(AVHWDeviceContext *context,
-                              const Alpha2VulkanDeviceInfo *info) {
+                              const Alpha2VulkanDeviceInfo *info,
+                              void *owner, void (*release_owner)(void *owner)) {
     if (context == NULL || context->hwctx == NULL || info == NULL ||
         info->instance == 0 || info->physical_device == 0 || info->device == 0 ||
         info->graphics_queue_count == 0 || info->decode_queue_count == 0) return AVERROR(EINVAL);
@@ -190,9 +224,15 @@ int alpha2_vulkan_device_init(AVHWDeviceContext *context,
     pthread_mutexattr_t attributes;
     if (pthread_mutexattr_init(&attributes) != 0) { av_free(state); return AVERROR(ENOMEM); }
     pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE);
+    if (pthread_mutex_init(&state->frame_gate, &attributes) != 0) {
+        pthread_mutexattr_destroy(&attributes);
+        av_free(state);
+        return AVERROR(ENOMEM);
+    }
     for (size_t index = 0; index < ALPHA2_MAX_QUEUE_FAMILIES; ++index) {
         if (pthread_mutex_init(&state->queue_mutex[index], &attributes) != 0) {
             while (index-- > 0) pthread_mutex_destroy(&state->queue_mutex[index]);
+            pthread_mutex_destroy(&state->frame_gate);
             pthread_mutexattr_destroy(&attributes);
             av_free(state);
             return AVERROR(ENOMEM);
@@ -279,6 +319,8 @@ int alpha2_vulkan_device_init(AVHWDeviceContext *context,
             };
         }
     }
+    state->owner = owner;
+    state->release_owner = release_owner;
     return 0;
 }
 
@@ -308,15 +350,20 @@ static int alpha2_is_vulkan_frames(const AVHWFramesContext *frames) {
 }
 
 /*
- * Must run before `av_hwframe_ctx_init`. A nonzero usage replaces hwcontext_vulkan's default, and
- * the format must support every flag. Returns AVERROR(EINVAL) for a non-Vulkan context.
+ * Adds `usage` and locks the pool's frames by the device's frame gate. Must run before
+ * `av_hwframe_ctx_init`. A nonzero usage replaces hwcontext_vulkan's default, and the format must
+ * support every flag. Returns AVERROR(EINVAL) for a non-Vulkan context.
  */
-int alpha2_vulkan_frames_add_usage(AVBufferRef *frames_ref, uint32_t usage) {
+int alpha2_vulkan_frames_configure(AVBufferRef *frames_ref, uint32_t usage) {
     if (frames_ref == NULL || frames_ref->data == NULL) return AVERROR(EINVAL);
     AVHWFramesContext *frames = (AVHWFramesContext *)frames_ref->data;
     if (!alpha2_is_vulkan_frames(frames)) return AVERROR(EINVAL);
     AVVulkanFramesContext *vulkan = frames->hwctx;
     vulkan->usage |= (VkImageUsageFlags)usage;
+    if (alpha2_vulkan_has_frame_gate(frames->device_ctx)) {
+        vulkan->lock_frame = alpha2_lock_frame;
+        vulkan->unlock_frame = alpha2_unlock_frame;
+    }
     return 0;
 }
 
@@ -329,17 +376,33 @@ uint32_t alpha2_vulkan_frames_usage(const AVBufferRef *frames_ref) {
     return (uint32_t)vulkan->usage;
 }
 
-/* Returns AV_PIX_FMT_NONE when Vulkan is not offered so the caller can fall back. */
+static int alpha2_make_gated_decode_frames(AVCodecContext *context) {
+    if (context == NULL || context->hw_device_ctx == NULL ||
+        !alpha2_vulkan_has_frame_gate((AVHWDeviceContext *)context->hw_device_ctx->data)) return 0;
+    AVBufferRef *frames = NULL;
+    int result = avcodec_get_hw_frames_parameters(context, context->hw_device_ctx,
+                                                  AV_PIX_FMT_VULKAN, &frames);
+    if (result < 0) return result;
+    result = alpha2_vulkan_frames_configure(frames, 0);
+    if (result >= 0) result = av_hwframe_ctx_init(frames);
+    if (result < 0) {
+        av_buffer_unref(&frames);
+        return result;
+    }
+    av_buffer_unref(&context->hw_frames_ctx);
+    context->hw_frames_ctx = frames;
+    return 0;
+}
+
+/* Returns AV_PIX_FMT_NONE when Vulkan is not offered or has no pool, so the caller falls back. */
 enum AVPixelFormat alpha2_vulkan_get_format(
     AVCodecContext *context, const enum AVPixelFormat *formats
 ) {
-    (void)context;
     if (formats == NULL) return AV_PIX_FMT_NONE;
-    for (const enum AVPixelFormat *format = formats;
-         *format != AV_PIX_FMT_NONE; ++format) {
-        if (*format == AV_PIX_FMT_VULKAN) return *format;
-    }
-    return AV_PIX_FMT_NONE;
+    while (*formats != AV_PIX_FMT_NONE && *formats != AV_PIX_FMT_VULKAN) ++formats;
+    if (*formats == AV_PIX_FMT_VULKAN && alpha2_make_gated_decode_frames(context) < 0)
+        return AV_PIX_FMT_NONE;
+    return *formats;
 }
 
 /* Returns -1 when `frame` is not a Vulkan frame, -2 when a context is missing. */
@@ -398,9 +461,11 @@ int alpha2_vulkan_frame_info(const AVFrame *frame, Alpha2VulkanFrameInfo *output
     AVVkFrame *vulkan_frame;
     int result = alpha2_contexts(frame, &frames, &vulkan_frames, &vulkan_device, &vulkan_frame);
     if (result != 0 || output == NULL) return result != 0 ? result : -1;
+    alpha2_vulkan_frame_gate_lock(frames->device_ctx);
     if (vulkan_frames->lock_frame != NULL) vulkan_frames->lock_frame(frames, vulkan_frame);
     alpha2_copy_info(frame, frames, vulkan_frames, vulkan_device, vulkan_frame, output);
     if (vulkan_frames->unlock_frame != NULL) vulkan_frames->unlock_frame(frames, vulkan_frame);
+    alpha2_vulkan_frame_gate_unlock(frames->device_ctx);
     return output->plane_count == 0 ? -3 : 0;
 }
 
@@ -412,8 +477,8 @@ int alpha2_vulkan_frame_info(const AVFrame *frame, Alpha2VulkanFrameInfo *output
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 
 /*
- * Takes the frame lock, then the first graphics or compute queue lock. On 0 both stay held until
- * `alpha2_vulkan_frame_access_end`; on failure none is held. Returns -4 without frame or queue
+ * Takes the frame gate, the frame lock and the first graphics or compute queue lock. On 0 all stay
+ * held until `alpha2_vulkan_frame_access_end`; on failure none is held. Returns -4 without frame or queue
  * locks or layers, -5 without a graphics or compute queue, else `alpha2_vulkan_frame_info` codes.
  */
 int alpha2_vulkan_frame_access_begin(AVFrame *frame, Alpha2VulkanFrameAccess *output) {
@@ -437,6 +502,7 @@ int alpha2_vulkan_frame_access_begin(AVFrame *frame, Alpha2VulkanFrameAccess *ou
     }
     if (family < 0) return -5;
     /* Frame lock before queue lock, as in ff_vk_exec_submit; the reverse deadlocks with decode. */
+    alpha2_vulkan_frame_gate_lock(frames->device_ctx);
     vulkan_frames->lock_frame(frames, vulkan_frame);
     vulkan_device->lock_queue(frames->device_ctx, (uint32_t)family, 0);
     *output = (Alpha2VulkanFrameAccess){0};
@@ -449,6 +515,7 @@ int alpha2_vulkan_frame_access_begin(AVFrame *frame, Alpha2VulkanFrameAccess *ou
     if (output->frame.plane_count == 0) {
         vulkan_device->unlock_queue(frames->device_ctx, (uint32_t)family, 0);
         vulkan_frames->unlock_frame(frames, vulkan_frame);
+        alpha2_vulkan_frame_gate_unlock(frames->device_ctx);
         return -3;
     }
     return 0;
@@ -493,5 +560,6 @@ void alpha2_vulkan_frame_access_end(
     }
     vulkan_device->unlock_queue(frames->device_ctx, begun->queue_family, 0);
     vulkan_frames->unlock_frame(frames, vulkan_frame);
+    alpha2_vulkan_frame_gate_unlock(frames->device_ctx);
 }
 #pragma GCC diagnostic pop

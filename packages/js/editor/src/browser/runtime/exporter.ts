@@ -25,7 +25,6 @@ import type { ExportedFrame } from "alpha2/exporter";
 import type { BrowserAudioBlock } from "alpha2/media";
 import {
   engineVideoCodec,
-  qualityLevels,
   resolveAudioBitrate,
   resolveVideoRateControl,
 } from "alpha2/rate-control";
@@ -52,6 +51,7 @@ import type { AudioAssetLookup, AudioWindowSupplier } from "./audio.js";
 import {
   abortStems,
   chooseAudioCodec,
+  endFailedExport,
   finishStems,
   openStems,
 } from "./audio-files.js";
@@ -64,6 +64,7 @@ import {
   exportLoudnessTarget,
   finishExportLoudness,
   startExportLoudness,
+  longestExportSeconds,
 } from "./export-audio.js";
 import { storageSupport } from "./output.js";
 import { estimatedStagingBytes, minimumExportWorkingSet } from "./staging.js";
@@ -93,7 +94,7 @@ export interface VideoCodecDescriptor {
 }
 
 /** The video codecs a browser export may request, with display labels. */
-export const VIDEO_CODECS: readonly VideoCodecDescriptor[] = [
+const VIDEO_CODECS: readonly VideoCodecDescriptor[] = [
   { value: "avc", label: "H.264 (AVC)" },
   { value: "hevc", label: "H.265 (HEVC)" },
   { value: "vp9", label: "VP9" },
@@ -187,10 +188,12 @@ export interface ExportDocumentSettings {
 }
 
 export interface ExportProgressUpdate {
-  readonly phase: "video" | "finalizing";
+  readonly phase: "measuring" | "video" | "finalizing";
   readonly ratio: number;
   readonly frame?: number;
   readonly frameCount?: number;
+  readonly samples?: number;
+  readonly sampleCount?: number;
 }
 
 export interface StemArtifact {
@@ -354,15 +357,10 @@ interface PerformanceMemoryInfo {
   readonly jsHeapSizeLimit: number;
 }
 
-/** The engine's quality level names, lowest first. */
-export function qualityLevelNames(): readonly string[] {
-  return qualityLevels(engineBinding);
-}
-
 /**
  * The video rate an export at `quality` encodes at, resolved by the engine as on the native host.
  */
-export function resolvedVideoRate({
+function resolvedVideoRate({
   codec,
   width,
   height,
@@ -469,6 +467,7 @@ export async function exportTimeline({
   const fps = rate.num / rate.den;
   const start = range.start;
   const end = Math.max(start + 1 / fps, range.end);
+  const longestSeconds = longestExportSeconds(start, end, fps);
   let frameCount = Math.max(1, Math.round((end - start) * fps));
   const audio = project ? audibleSources(project, library) : [];
   const hostAudio = exportHostAudio(options, settings.sampleRate);
@@ -539,6 +538,7 @@ export async function exportTimeline({
   });
   const sink = createSink({
     container,
+    durationSeconds: longestSeconds,
     videoCodec,
     audioCodec,
     videoRateControl,
@@ -615,7 +615,7 @@ export async function exportTimeline({
       stems: options.stems,
       sampleRate: settings.sampleRate,
       audioQuality,
-      durationSeconds: end - start,
+      durationSeconds: longestSeconds,
       openStemOutput,
       ...(createStemSink === undefined ? {} : { createSink: createStemSink }),
     });
@@ -657,6 +657,7 @@ export async function exportTimeline({
         signal,
         metrics,
         enter,
+        onProgress,
       });
     const pendingReadbacks: {
       readback: Promise<ExportReadbackStep>;
@@ -670,6 +671,7 @@ export async function exportTimeline({
     let pendingReadbackBytes = 0;
     let pendingEncodeBytes = 0;
     let produced = 0;
+    let finished = false;
     try {
       let waitingAt: string | number | bigint | null = null;
       let waits = 0;
@@ -727,9 +729,11 @@ export async function exportTimeline({
             }
             const supplyStarted = performance.now();
             enter("decode", produced + pendingReadbacks.length);
-            await supplyFrame(
-              Number(ticket.timeTicks) / 120_000,
-              ticket.missingSources,
+            await cancellable(
+              supplyFrame(
+                Number(ticket.timeTicks) / 120_000,
+                ticket.missingSources,
+              ),
             );
             metrics.sourceSupplyMs += performance.now() - supplyStarted;
             continue;
@@ -862,6 +866,7 @@ export async function exportTimeline({
       }
       await cancellable(writeTail);
       pendingWrites.length = 0;
+      finished = true;
     } finally {
       // A cancel waits for nothing that may never settle (a readback on a stopped GPU, a write the
       // encoder holds).
@@ -871,7 +876,8 @@ export async function exportTimeline({
         );
         await Promise.allSettled(pendingWrites.map(({ write }) => write));
       }
-      engine.endExport();
+      if (finished) engine.endExport();
+      else endFailedExport(engine);
     }
 
     await writeAudioThrough(Infinity);
@@ -1348,7 +1354,7 @@ async function i420VideoFrame(
  * as
  * `INVALID_INPUT`.
  */
-export function exportFormat(options: BrowserExportOptions): ExportFormat {
+function exportFormat(options: BrowserExportOptions): ExportFormat {
   try {
     return resolveExportFormat({
       container: options.container ?? "mp4",
@@ -1378,7 +1384,7 @@ export function exportFormat(options: BrowserExportOptions): ExportFormat {
  * Baseline it supports). Refuses before rendering, as `INVALID_INPUT`, when it cannot encode the
  * codec at the export's size and rate, since a retry would meet the same browser.
  */
-export async function requireVideoEncoder(
+async function requireVideoEncoder(
   codec: BrowserVideoCodec,
   {
     width,

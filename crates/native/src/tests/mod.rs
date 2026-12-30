@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use alpha2_media::{
     AudioBlock, AudioBlockSink, BitrateMode, CancelToken, ChromaLocation, ColorMatrix,
@@ -9,6 +10,7 @@ use alpha2_media::{
     EncodeError, EncodeEvent, EncodeSink, Orientation, PixelFormat, Plane, Rect, Rotation,
     SampleAspectRatio, Speaker, StreamKind, VideoRateControl, YuvFormat,
 };
+use alpha2_test_support::{ScratchDir, scratch_dir};
 use alpha2_time::{FrameRate, MediaTime};
 use rsmpeg::avcodec::{AVCodec, AVCodecContext};
 use rsmpeg::avutil::{AVChannelLayout, AVDictionary, AVFrame, ra};
@@ -17,13 +19,13 @@ use rsmpeg::ffi;
 use super::*;
 use crate::capabilities::{
     NativeEncoderClass, encoder_class, encoder_is_compatible, encoder_max_b_frames,
-    select_video_encoder, video_encoder_candidates,
+    video_encoder_candidates,
 };
 use crate::convert::{
     orientation_from_display, reject_unused_decode_options, rotation_from_display, timestamp,
     unused_option_names, video_decoder_options, video_encoder_options,
 };
-use crate::decode::{effective_media_duration, normalize_audio_frame_layout};
+use crate::decode::normalize_audio_frame_layout;
 use alpha2_ffmpeg_bridge::DisplayRotation;
 
 pub(crate) fn float_wav_header(
@@ -78,6 +80,7 @@ mod audio_io;
 mod conformance;
 mod containers;
 mod copies;
+mod cut_off;
 mod damaged_input;
 mod decoders;
 mod encoders;
@@ -92,8 +95,14 @@ mod remote;
 mod seeking;
 mod stills;
 
-/// A scratch file named for `label` and the running test, with characters Windows refuses (such as
-/// `:` in the thread name) replaced by `-`.
+thread_local! {
+    static OUTPUTS: ScratchDir = {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        scratch_dir(&format!("native-{}", NEXT.fetch_add(1, Ordering::Relaxed)))
+    };
+}
+
+/// Windows refuses some characters of a thread name in a file name, such as `:`.
 fn output_path(label: &str) -> PathBuf {
     crate::require_pinned_ffmpeg_for_tests();
     let stem = format!(
@@ -105,7 +114,30 @@ fn output_path(label: &str) -> PathBuf {
         |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_',
         "-",
     );
-    std::env::temp_dir().join(format!("{stem}.mp4"))
+    OUTPUTS.with(|directory| directory.join(format!("{stem}.mp4")))
+}
+
+#[test]
+fn a_tests_output_files_go_when_its_thread_ends() {
+    let written_by = |fails: bool| {
+        let (written, receiver) = std::sync::mpsc::channel();
+        let ended = std::thread::spawn(move || {
+            let paths = ["first", "second"].map(output_path);
+            for path in &paths {
+                fs::write(path, "").expect("file");
+            }
+            assert_ne!(paths[0], paths[1]);
+            assert_eq!(paths[0].parent(), paths[1].parent());
+            written.send(paths).expect("receiver");
+            assert!(!fails, "ends in a panic");
+        })
+        .join();
+        assert_eq!(ended.is_err(), fails);
+        receiver.recv().expect("paths")
+    };
+    for path in written_by(false).into_iter().chain(written_by(true)) {
+        assert!(!path.exists(), "{}", path.display());
+    }
 }
 
 fn rgba_frame(pts: MediaTime, color: [u8; 4]) -> DecodedVideoFrame {
@@ -228,7 +260,7 @@ fn hardware_decode_context() -> Option<HeldDevice<alpha2_native_gpu::SharedVulka
 /// Held by every test that creates a Vulkan device (its own or `FFmpeg`'s) for the device's
 /// life: NVIDIA's driver can deadlock or crash when two devices are created and destroyed
 /// concurrently in one process.
-fn vulkan_device_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn vulkan_device_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

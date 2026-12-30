@@ -16,6 +16,8 @@ use alpha2_plugin_sdk::{
     Context, Emitter, Error, ExecutionMode, Extractor, FallbackRunner, Frame, GpuWorkload, Host,
     NumberParam, VideoFormat, probe_gpu,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use tract_linalg::multithread::{Executor, set_default_executor};
 use tract_onnx::prelude::{IntoRunnable, TractError, TractResult, TypedModel};
 use tract_onnx::tract_core::runtime::Runnable;
 
@@ -27,6 +29,8 @@ use track::{MAX_DETECTIONS_PER_FRAME, Sample};
 const ID: &str = "alpha2.faces";
 const CONTOURS: &str = "contours";
 const DEVICE: &str = "device";
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_THREADS: usize = 4;
 
 const PARAMS: [NumberParam; 3] = [
     NumberParam {
@@ -176,10 +180,11 @@ impl Extractor for Faces {
                 self.smoothing,
                 aspect,
             );
+            let (points, outlines) = track::filled(&smoothed, track_outlines.as_deref(), &samples);
             emitted.push(EmittedTrack {
                 slot,
-                track: smoothed,
-                outlines: track_outlines,
+                points,
+                outlines,
             });
         }
         emit::emit(out, &samples, &emitted, (width, height), has_outlines);
@@ -193,6 +198,20 @@ fn prepare_wgpu(model: TypedModel) -> TractResult<Box<dyn Runnable>> {
     let runtime = tract_onnx::tract_core::runtime::runtime_for_name("wgpu")?
         .ok_or_else(|| TractError::msg("wgpu runtime is not registered"))?;
     runtime.prepare(model)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn use_several_threads() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        if threads > 1 {
+            set_default_executor(Executor::multithread_with_name(
+                threads.min(MAX_THREADS),
+                "alpha2-faces",
+            ));
+        }
+    });
 }
 
 pub(crate) fn prepare_runnable(
@@ -214,6 +233,8 @@ pub(crate) fn prepare_runnable(
         Err(TractError::msg("wgpu support is not enabled in this build"))
     };
     let fallback_cpu = move || -> TractResult<Box<dyn Runnable>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        use_several_threads();
         Ok(Box::new(model.into_optimized()?.into_runnable()?))
     };
     FallbackRunner::prepare(device, label, prepare_gpu, fallback_cpu)
@@ -253,6 +274,9 @@ alpha2_plugin_sdk::export_extractor!(Faces);
 
 #[cfg(test)]
 mod tests {
+    use tract_linalg::multithread::multithread_tract_scope;
+    use tract_onnx::prelude::*;
+
     use super::*;
 
     #[test]
@@ -292,6 +316,60 @@ mod tests {
             descriptor["outputs"][1]["channels"][5],
             "face1.roll_degrees"
         );
+    }
+
+    fn outputs_on(threads: usize, model: TypedModel) -> Vec<Vec<u8>> {
+        let shape = model
+            .input_fact(0)
+            .and_then(|fact| {
+                fact.shape
+                    .as_concrete()
+                    .map(<[usize]>::to_vec)
+                    .ok_or_else(|| TractError::msg("no fixed shape"))
+            })
+            .expect("input");
+        let values: Vec<f32> = (0_u16..=255)
+            .cycle()
+            .map(|value| f32::from(value * 37 % 256) / 255.0)
+            .take(shape.iter().product())
+            .collect();
+        let input = Tensor::from_shape(&shape, &values)
+            .expect("tensor")
+            .into_tvalue();
+        let mut runner =
+            prepare_runnable(model, ExecutionMode::Cpu, "threads").expect("a CPU model");
+        multithread_tract_scope(Executor::multithread(threads), || {
+            runner.run(|model| model.run(tvec!(input.clone())))
+        })
+        .expect("outputs")
+        .iter()
+        .map(|output| {
+            output
+                .try_as_plain_ram()
+                .expect("plain")
+                .as_bytes()
+                .to_vec()
+        })
+        .collect()
+    }
+
+    #[test]
+    fn the_models_give_the_same_bytes_on_one_and_four_threads() {
+        let detector = tract_onnx::onnx()
+            .model_for_read(&mut &include_bytes!("../resources/detector.onnx")[..])
+            .and_then(|model| {
+                model.with_input_fact(0, f32::fact([1, 3, detect::SIDE, detect::SIDE]).into())
+            })
+            .and_then(InferenceModelExt::into_typed)
+            .and_then(TypedModel::into_decluttered)
+            .expect("detector");
+        let landmarks = tract_tflite::tflite()
+            .model_for_read(&mut &include_bytes!("../resources/landmarks.tflite")[..])
+            .and_then(TypedModel::into_decluttered)
+            .expect("landmarks");
+        for model in [detector, landmarks] {
+            assert_eq!(outputs_on(1, model.clone()), outputs_on(4, model));
+        }
     }
 
     #[test]

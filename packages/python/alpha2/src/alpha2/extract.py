@@ -165,7 +165,8 @@ class Extractor(Protocol):
     """A client-side extractor. Only ``describe`` is required; a missing step does nothing.
 
     The optional steps are ``begin(context)``, ``pass_(index, direction)``,
-    ``video(frame, out)``, ``audio(block, out)`` and ``end(out)``. Whole-range work (speech
+    ``video(frame, out)``, ``audio(block, out)`` and ``end(out)``. ``context["params"]`` holds the
+    request's params. Whole-range work (speech
     recognition) belongs in ``end``, which may emit anywhere in the range.
     """
 
@@ -216,6 +217,16 @@ def take_step(
     return {"emits": out.emits}
 
 
+def _same(a: object, b: object) -> bool:
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(_same, a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(item, b[key]) for key, item in a.items())
+    return a == b
+
+
 def schema_problem(schema: object, value: object, at: str = "params") -> str | None:
     """Where ``value`` breaks ``schema``, as JSON Schema reads its keywords, or ``None``. Mirrors
     ``schemaProblem`` of ``alpha2``."""
@@ -243,12 +254,9 @@ def schema_problem(schema: object, value: object, at: str = "params") -> str | N
         if not any(t == actual or (t == "number" and actual == "integer") for t in types):
             return f"{at} must be {' or '.join(map(str, types))}"
 
-    def same(a: object, b: object) -> bool:
-        return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
-
-    if isinstance(schema.get("enum"), list) and not any(same(v, value) for v in schema["enum"]):
+    if isinstance(schema.get("enum"), list) and not any(_same(v, value) for v in schema["enum"]):
         return f"{at} must be one of {json.dumps(schema['enum'], separators=(',', ':'))}"
-    if "const" in schema and not same(schema["const"], value):
+    if "const" in schema and not _same(schema["const"], value):
         return f"{at} must be {json.dumps(schema['const'], separators=(',', ':'))}"
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         if isinstance(schema.get("minimum"), (int, float)) and value < schema["minimum"]:

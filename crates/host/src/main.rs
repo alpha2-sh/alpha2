@@ -21,16 +21,22 @@ mod config;
 mod cpu_frames;
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 mod d3d12va_probe;
+#[cfg(any(test, all(target_os = "windows", feature = "hwencode")))]
+mod d3d12va_store;
 mod decode;
+mod decode_memory;
 mod diagnose_request;
 #[cfg(all(target_os = "windows", feature = "hwdevice"))]
 mod dx12_adapters;
 mod encode;
 mod encoder_refusal;
 mod error;
+mod evidence;
 mod export_decode;
 mod extract_request;
 mod failure;
+mod fonts;
+mod frame_output;
 mod frames;
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 mod gpu_encode_probe;
@@ -54,14 +60,24 @@ mod plugin_policy;
 mod process_request;
 mod protocol;
 mod providers;
+mod reader_policy;
 mod recovery;
 mod registrations;
 mod remote_media;
 mod render_cache;
 mod renderer_backend;
 mod request_inputs;
+mod request_project;
 mod serve_io;
+#[cfg(all(target_os = "linux", feature = "hwencode"))]
+mod smaller_export;
 mod still;
+mod still_session;
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+mod surface_plan;
 mod teardown;
 mod termination;
 #[cfg(test)]
@@ -81,6 +97,7 @@ use std::time::Duration;
 
 use crate::cli::{conform_cli, export_cli, usage};
 use crate::config::VideoDecodePolicy;
+use crate::frame_output::UnsentAttachment;
 use crate::host::{Host, HostDevice};
 #[cfg(test)]
 use crate::lifecycle::SoftLimits;
@@ -88,7 +105,6 @@ use crate::lifecycle::{DrainReason, Lifecycle, ServeOptions};
 use crate::protocol::{HostError, operation_from_header, parse_request, request_id_from_header};
 use crate::serve_io::{InputFrame, Requests, Responder};
 use alpha2_gpu::GpuDiagnostic;
-use alpha2_host_protocol::host_frames::Attachment;
 use alpha2_native::ffmpeg_runtime_identity;
 use alpha2_render::Renderer;
 use serde_json::{Value, json};
@@ -149,31 +165,40 @@ const WORKER_RETRY_INTERVAL: Duration = Duration::from_millis(1);
 /// What Linux and macOS give the main thread; Windows gives it an eighth of this.
 const COMMAND_STACK_BYTES: usize = 8 << 20;
 
+#[cfg(test)]
+const NO_SUCH_STACK_BYTES: usize = 1 << (usize::BITS - 2);
+
+#[global_allocator]
+static ALLOCATOR: alpha2_os::LimitedAllocator = alpha2_os::LimitedAllocator;
+
 fn main() -> ExitCode {
     alpha2_os::stop_std_handle_inheritance();
-    match on_command_thread(|| {
+    match on_command_thread(COMMAND_STACK_BYTES, || {
         let mut host = None;
         let result = run(&mut host);
         conclude(result, host)
     }) {
         Ok(code) => ExitCode::from(code),
-        // The panic hook has printed the panic.
         Err(_) => ExitCode::from(101),
     }
 }
 
-/// Runs `command` on the `alpha2-main` thread with [`COMMAND_STACK_BYTES`] of stack on every OS.
+/// Runs `command` on the `alpha2-main` thread with `stack_bytes` of stack on every OS.
 ///
 /// # Errors
-/// The thread's panic, or the error of a thread that could not be started.
+/// The thread's panic, or the error of a thread that could not be started; both are printed.
 fn on_command_thread<T: Send + 'static>(
+    stack_bytes: usize,
     command: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Box<dyn std::any::Any + Send>> {
     std::thread::Builder::new()
         .name("alpha2-main".to_owned())
-        .stack_size(COMMAND_STACK_BYTES)
+        .stack_size(stack_bytes)
         .spawn(command)
-        .map_err(|error| Box::new(error) as Box<dyn std::any::Any + Send>)?
+        .map_err(|error| {
+            alpha2_os::diagnostic!("alpha2-host: the command thread did not start: {error}");
+            Box::new(error) as Box<dyn std::any::Any + Send>
+        })?
         .join()
 }
 
@@ -242,8 +267,18 @@ fn exit_if_retired(served: &Result<Served, HostError>) {
     if let Ok(Served::Drained(reason)) = served
         && reason.exits_at_once()
     {
-        exit_now(termination::requested().map_or(1, alpha2_os::Termination::exit_code));
+        exit_now(retired_exit_code());
     }
+}
+
+fn exit_if_a_request_thread_was_left() {
+    if heartbeat::request_thread_left() {
+        exit_now(retired_exit_code());
+    }
+}
+
+fn retired_exit_code() -> u8 {
+    termination::requested().map_or(1, alpha2_os::Termination::exit_code)
 }
 
 /// Exits without exit handlers, which can wait on threads inside the GPU driver.
@@ -263,13 +298,34 @@ fn exit_unflushed(code: u8) -> ! {
     std::process::exit(i32::from(code));
 }
 
+fn run_as_worker() {
+    let Some(command) = env::args_os().nth(1) else {
+        return;
+    };
+    if command == crate::plugin_policy::PLUGIN_WORKER {
+        alpha2_host_plugins::worker::main();
+    }
+    if command == crate::reader_policy::SOURCE_READER {
+        alpha2_host_readers::main();
+    }
+}
+
 /// Leaves the GPU host it made, if any, in `host` for [`conclude`] to release.
 fn run(host: &mut Option<Host>) -> Result<(), HostError> {
+    run_as_worker();
     #[cfg(windows)]
     configure_dx12_compiler();
     let mut arguments = decoder_policy(utf8_arguments(env::args_os().skip(1))?);
     crate::media_policy::take_flags(&mut arguments)
         .map_err(|error| HostError::invalid_input(format!("{error}\n{}", usage())))?;
+    crate::reader_policy::take_flags(&mut arguments)
+        .map_err(|error| HostError::invalid_input(format!("{error}\n{}", usage())))?;
+    let result = run_command(arguments, host);
+    crate::reader_policy::shutdown();
+    result
+}
+
+fn run_command(arguments: Vec<String>, host: &mut Option<Host>) -> Result<(), HostError> {
     let mut args = arguments.into_iter();
     match args.next().as_deref() {
         Some("serve") => {
@@ -279,7 +335,6 @@ fn run(host: &mut Option<Host>) -> Result<(), HostError> {
         }
         Some("export") => export_cli(args.collect(), host),
         Some("conform") => conform_cli(args.collect()),
-        Some(crate::plugin_policy::PLUGIN_WORKER) => alpha2_host_plugins::worker::main(),
         #[cfg(all(target_os = "linux", feature = "hwencode"))]
         Some("probe-gpu-encode") => probe_gpu_encode(args.collect()),
         #[cfg(all(target_os = "macos", feature = "hwencode"))]
@@ -560,8 +615,23 @@ pub(crate) fn create_host_on(
     renderer: crate::config::RendererPolicy,
     adapter_policy: &crate::adapter_choice::AdapterPolicy,
 ) -> Result<Host, HostError> {
+    create_host_that_encodes(
+        policy,
+        renderer,
+        adapter_policy,
+        &crate::adapter_choice::ENCODE_CODECS,
+    )
+}
+
+pub(crate) fn create_host_that_encodes(
+    policy: VideoDecodePolicy,
+    renderer: crate::config::RendererPolicy,
+    adapter_policy: &crate::adapter_choice::AdapterPolicy,
+    tested_codecs: &[alpha2_native::NativeVideoCodec],
+) -> Result<Host, HostError> {
     use crate::config::RendererPolicy;
-    let create_gpu_host = |policy| create_gpu_host_with_adapter(policy, adapter_policy, renderer);
+    let create_gpu_host =
+        |policy| create_gpu_host_with_adapter(policy, adapter_policy, renderer, tested_codecs);
     match renderer {
         RendererPolicy::Gpu => match create_gpu_host(policy)? {
             GpuHostStart::Started(host) => Ok(*host),
@@ -624,7 +694,7 @@ fn create_cpu_host(policy: VideoDecodePolicy, reason: String) -> Result<Host, Ho
         .map(|definition| (definition.id, definition.version))
         .collect::<HashSet<_>>();
     let host = Host::new_cpu(renderer, builtins, reason);
-    if let Err(reason) = crate::host::host_binary_digest() {
+    if let Err(reason) = crate::host::hold_host_binary() {
         alpha2_os::diagnostic!("alpha2-host render cache unavailable: {reason}");
     }
     Ok(host)
@@ -795,6 +865,14 @@ fn create_gpu_host_with_adapter(
     policy: VideoDecodePolicy,
     adapter_policy: &crate::adapter_choice::AdapterPolicy,
     renderer_policy: crate::config::RendererPolicy,
+    #[cfg_attr(
+        not(all(target_os = "windows", feature = "hwdevice")),
+        expect(
+            unused_variables,
+            reason = "only a DX12 host tests encoders at its start"
+        )
+    )]
+    tested_codecs: &[alpha2_native::NativeVideoCodec],
 ) -> Result<GpuHostStart, HostError> {
     // Without hardware decode, `hardware-required` would decode every frame in software under the
     // mode's name.
@@ -927,7 +1005,7 @@ fn create_gpu_host_with_adapter(
         d3d12_devices(policy, dx12_unavailable, &mut dx12)?;
     // Started now, so the children open their devices while this host makes its renderer.
     #[cfg(all(target_os = "windows", feature = "hwencode"))]
-    let test_encodes = start_test_encodes(shared_d3d12.as_ref(), encode_on_gpu);
+    start_test_encodes(shared_d3d12.as_ref(), encode_on_gpu, tested_codecs);
     // This binary owns its stderr, so it prints device events itself and keeps the latest for a
     // failure report.
     let gpu_log = std::sync::Arc::new(alpha2_gpu::GpuDiagnosticLog::default());
@@ -966,7 +1044,7 @@ fn create_gpu_host_with_adapter(
     let builtin_ids = renderer.register_builtins().map_err(|diagnostics| {
         HostError::new(
             "EFFECT_ERROR",
-            format!("built-in effect registration failed: {diagnostics:?}"),
+            format!("built-in effect registration failed: {diagnostics}"),
         )
     })?;
     let capabilities = renderer.gpu_capabilities();
@@ -1031,16 +1109,11 @@ fn create_gpu_host_with_adapter(
     host.device_mut().encode_adapters =
         crate::adapter_choice::EncodeAdapterNotes::new(no_encode_device, Some(&report));
     host.device_mut().adapter_choice = Some(report);
-    #[cfg(all(target_os = "windows", feature = "hwencode"))]
-    if let Some(test_encodes) = test_encodes {
-        test_encodes.finish();
-    }
     #[cfg(all(target_os = "windows", feature = "hwdevice"))]
-    report_dx12_encode(&host, encode_on_gpu);
+    report_dx12_encode(&host, encode_on_gpu, tested_codecs);
     report_adapter_choice(&host);
     host.device_mut().gpu_log = gpu_log;
-    // Read now, before an upgrade can replace the file this process runs.
-    if let Err(reason) = crate::host::host_binary_digest() {
+    if let Err(reason) = crate::host::hold_host_binary() {
         alpha2_os::diagnostic!("alpha2-host render cache unavailable: {reason}");
     }
     Ok(GpuHostStart::Started(Box::new(host)))
@@ -1186,49 +1259,87 @@ fn d3d12_devices(
     Ok((shared, decode_unavailable, no_encode_device))
 }
 
-/// Runs in child processes in parallel; what an export is offered, and every later question, is
-/// answered from them.
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 fn start_test_encodes(
     shared: Option<&alpha2_native_gpu::SharedD3D12Context>,
     encode_on_gpu: bool,
-) -> Option<crate::d3d12va_probe::Prewarm> {
-    let shared = shared.filter(|_| encode_on_gpu)?;
+    codecs: &[alpha2_native::NativeVideoCodec],
+) {
+    let Some(shared) = shared.filter(|_| encode_on_gpu) else {
+        return;
+    };
     #[cfg(test)]
     if crate::d3d12va_probe::injected() {
         crate::d3d12va_probe::prewarm_injected(
             &shared.gpu().capabilities().adapter_name,
             shared.adapter().map_or(0, |identity| identity.luid),
         );
-        return None;
+        return;
     }
-    let codecs: Vec<_> = crate::adapter_choice::ENCODE_CODECS
-        .into_iter()
+    let codecs: Vec<_> = codecs
+        .iter()
+        .copied()
         .filter(|codec| crate::d3d12va_probe::device_encodes(shared, *codec).is_ok())
         .collect();
-    Some(crate::d3d12va_probe::start_prewarm(
+    crate::d3d12va_probe::start_prewarm(
         shared,
         &codecs,
         crate::config::configured_gpu_wait_timeout(),
-    ))
+    );
 }
 
 #[cfg(all(target_os = "windows", feature = "hwdevice"))]
 #[cfg_attr(not(feature = "hwencode"), allow(unused_variables))]
-fn report_dx12_encode(host: &Host, encode_on_gpu: bool) {
+fn report_dx12_encode(
+    host: &Host,
+    encode_on_gpu: bool,
+    codecs: &[alpha2_native::NativeVideoCodec],
+) {
+    let report = |encode: &str| alpha2_os::diagnostic!("alpha2-host GPU encode: {encode}");
     #[cfg(feature = "hwencode")]
-    let encode = if encode_on_gpu {
-        gpu_encode_diagnostic(
-            &host.renderer.adapter().name,
-            &host.gpu_output_codecs(),
-            host.gpu_output_capability().err(),
-        )
-    } else {
-        "off (ALPHA2_GPU_ENCODE is off)".to_owned()
-    };
+    {
+        if !encode_on_gpu {
+            return report("off (ALPHA2_GPU_ENCODE is off)");
+        }
+        if codecs.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        if crate::d3d12va_probe::injected() {
+            return;
+        }
+        let adapter = host.renderer.adapter().name;
+        let Some(device) = host.hardware_encode_device() else {
+            return report(&gpu_encode_diagnostic(
+                &adapter,
+                &[],
+                host.gpu_output_capability().err(),
+            ));
+        };
+        let codecs = codecs.to_vec();
+        let notes = host.encode_adapters.clone();
+        let _ = std::thread::Builder::new()
+            .name("alpha2 encoder report".to_owned())
+            .spawn(move || {
+                let (capabilities, refusals): (Vec<_>, Vec<_>) = codecs
+                    .into_iter()
+                    .map(|codec| {
+                        device
+                            .capability(codec)
+                            .map_err(|reason| notes.explain(codec, reason))
+                    })
+                    .partition(Result::is_ok);
+                let capabilities: Vec<_> = capabilities.into_iter().flatten().collect();
+                let refusals: Vec<_> = refusals.into_iter().filter_map(Result::err).collect();
+                report(&gpu_encode_diagnostic(
+                    &adapter,
+                    &capabilities,
+                    Some(refusals.join("; ")),
+                ));
+            });
+    }
     #[cfg(not(feature = "hwencode"))]
-    let encode = "unavailable: this host was built without hardware encode".to_owned();
-    alpha2_os::diagnostic!("alpha2-host GPU encode: {encode}");
+    report("unavailable: this host was built without hardware encode");
 }
 
 fn report_adapter_choice(host: &Host) {
@@ -1456,7 +1567,7 @@ fn serve(host: &mut Option<Host>, options: ServeOptions) -> Result<(), HostError
     let out = Arc::new(Responder::claimed_stdout());
     let lifecycle = Arc::new(Lifecycle::new(options.limits));
     lifecycle::install(&lifecycle, &out);
-    heartbeat::supervise_requests(request_stalled);
+    heartbeat::supervise_requests(watch_output, request_stalled);
     install_termination();
     if let Err(error) = alpha2_os::watch_parent() {
         alpha2_os::diagnostic!(
@@ -1470,21 +1581,35 @@ fn serve(host: &mut Option<Host>, options: ServeOptions) -> Result<(), HostError
             return Err(write_fatal(HostError::invalid_input(message), &out)?);
         }
     };
-    // Read now, before an upgrade can replace the file this process runs.
-    if let Err(reason) = crate::host::host_binary_digest() {
+    if let Err(reason) = crate::host::hold_host_binary() {
         alpha2_os::diagnostic!("alpha2-host render cache unavailable: {reason}");
     }
-    let requests = serve_io::start_reader(Arc::clone(&out), Arc::clone(&lifecycle))?;
+    let requests = match serve_io::start_reader(Arc::clone(&out), Arc::clone(&lifecycle)) {
+        Ok(requests) => requests,
+        Err(error) => {
+            return Err(write_fatal(
+                thread_not_started("the request reader", &error),
+                &out,
+            )?);
+        }
+    };
     let mut serving = Serving::with_lifecycle(policy, lifecycle, options.max_running);
     serving.extract = options.extract;
     let served = serve_requests(&mut serving, &requests, &out, &unusable_reason);
-    if let Some(device) = &serving.device {
-        device.shutdown_plugin_workers();
-    }
+    serving.shutdown_plugin_workers();
+    crate::reader_policy::shutdown();
     exit_if_retired(&served);
+    let _ = serving.release_replaced();
     // Released by `main` once the outcome is out.
     *host = serving.device.take().map(Host::for_request);
     served.map(|_| ())
+}
+
+fn thread_not_started(purpose: &str, error: &std::io::Error) -> HostError {
+    HostError::new(
+        "RESOURCE_LIMIT",
+        format!("the host could not start a thread for {purpose}: {error}"),
+    )
 }
 
 fn write_fatal(error: HostError, out: &Responder) -> Result<HostError, HostError> {
@@ -1508,6 +1633,10 @@ fn fatal_error(error: HostError) -> HostError {
 struct Serving {
     policy: VideoDecodePolicy,
     device: Option<Arc<HostDevice>>,
+    /// The NVIDIA driver (580.105.08) can deadlock between `vkDestroyDevice` and the creation of
+    /// another device or its image views.
+    replaced: Option<Arc<HostDevice>>,
+    plugins: Option<crate::host::PluginState>,
     create: fn(VideoDecodePolicy) -> Result<Host, HostError>,
     lifecycle: Arc<Lifecycle>,
     /// How many requests run at once at most.
@@ -1518,6 +1647,13 @@ struct Serving {
     pause_between_reads: bool,
     #[cfg(test)]
     device_init_limit: Option<Duration>,
+    #[cfg(test)]
+    refuse_threads: usize,
+}
+
+enum DeviceError {
+    NotStarted(HostError),
+    Failed(HostError),
 }
 
 impl Serving {
@@ -1529,6 +1665,8 @@ impl Serving {
         Self {
             policy,
             device: None,
+            replaced: None,
+            plugins: None,
             create: create_host,
             lifecycle,
             max_running,
@@ -1537,6 +1675,8 @@ impl Serving {
             pause_between_reads: false,
             #[cfg(test)]
             device_init_limit: None,
+            #[cfg(test)]
+            refuse_threads: 0,
         }
     }
 
@@ -1557,40 +1697,90 @@ impl Serving {
         serving
     }
 
-    fn device(&mut self) -> Result<Arc<HostDevice>, HostError> {
+    #[cfg(not(test))]
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "tests refuse threads"
+    )]
+    const fn may_start_a_thread(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn may_start_a_thread(&mut self) -> std::io::Result<()> {
+        if self.refuse_threads == 0 {
+            return Ok(());
+        }
+        self.refuse_threads -= 1;
+        Err(std::io::Error::other("no thread in this test"))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    fn leave_device_for(&mut self, export: &crate::protocol::ExportRequest, slots: &Slots) -> bool {
+        let Some(size) = self
+            .device
+            .as_ref()
+            .and_then(|device| smaller_export::size_needing_a_new_device(device, export))
+        else {
+            return true;
+        };
+        if self.replaced.is_some() {
+            let alone = slots.wait_until_alone(&|| {
+                heartbeat::request_thread_left() || self.lifecycle.draining_since().is_some()
+            });
+            if !alone || !self.release_replaced() {
+                return !heartbeat::worker_threads_abandoned();
+            }
+        }
+        alpha2_os::diagnostic!(
+            "alpha2-host: opening a new GPU device for an export of {}x{}, which is smaller than \
+             what this one encoded",
+            size.0,
+            size.1
+        );
+        self.plugins = self.device.as_ref().map(|device| device.plugins());
+        self.replaced = self.device.take();
+        !slots.alone() || self.release_replaced()
+    }
+
+    fn release_replaced(&mut self) -> bool {
+        match self.replaced.take().map(Arc::try_unwrap) {
+            None => true,
+            Some(Ok(device)) => teardown::release_replaced(device),
+            Some(Err(held)) => {
+                self.replaced = Some(held);
+                true
+            }
+        }
+    }
+
+    fn shutdown_plugin_workers(&self) {
+        if let Some(device) = &self.device {
+            device.shutdown_plugin_workers();
+        }
+        if let Some(plugins) = &self.plugins {
+            plugins.workers.shutdown();
+        }
+    }
+
+    fn device(&mut self) -> Result<Arc<HostDevice>, DeviceError> {
         if let Some(device) = &self.device {
             return Ok(Arc::clone(device));
         }
         let (create, policy) = (self.create, self.policy);
+        let plugins = self.plugins.clone();
         let probe_plugin_gpu = self.extract.plugins.allows_gpu();
-        let made = std::thread::Builder::new()
-            .name("alpha2-device".to_owned())
-            .stack_size(COMMAND_STACK_BYTES)
-            .spawn(move || {
-                std::panic::catch_unwind(move || {
-                    let host = create(policy)?;
-                    let facts = renderer_facts(&host);
-                    let device = Arc::clone(host.device());
-                    if probe_plugin_gpu && host.adapter_choice.is_some() {
-                        let _ = device.plugin_gpu();
-                    }
-                    Ok((device, facts))
-                })
-                .unwrap_or_else(|payload| {
-                    Err(HostError::new(
-                        "INTERNAL",
-                        format!(
-                            "making the GPU device panicked: {}",
-                            crate::failure::panic_message(&*payload)
-                        ),
-                    ))
-                })
+        let made = self
+            .may_start_a_thread()
+            .and_then(|()| {
+                std::thread::Builder::new()
+                    .name("alpha2-device".to_owned())
+                    .stack_size(COMMAND_STACK_BYTES)
+                    .spawn(move || made_device(create, policy, plugins, probe_plugin_gpu))
             })
             .map_err(|error| {
-                HostError::new(
-                    "INTERNAL",
-                    format!("starting the thread that makes the GPU device failed: {error}"),
-                )
+                DeviceError::NotStarted(thread_not_started("the GPU device", &error))
             })?;
         #[cfg(test)]
         let limit = self
@@ -1601,25 +1791,58 @@ impl Serving {
         match heartbeat::join_or_leave(made, &[], limit, Some(limit)) {
             heartbeat::Joined::Finished(Ok((device, facts))) => {
                 self.lifecycle.set_renderer(facts);
+                self.plugins = None;
                 self.device = Some(Arc::clone(&device));
                 Ok(device)
             }
-            heartbeat::Joined::Finished(Err(error)) => Err(error),
-            heartbeat::Joined::Panicked => {
-                Err(HostError::new("INTERNAL", "making the GPU device panicked"))
-            }
+            heartbeat::Joined::Finished(Err(error)) => Err(DeviceError::Failed(error)),
+            heartbeat::Joined::Panicked => Err(DeviceError::Failed(HostError::new(
+                "INTERNAL",
+                "making the GPU device panicked",
+            ))),
             heartbeat::Joined::Left => {
                 heartbeat::mark_threads_abandoned();
-                Err(HostError::new(
+                Err(DeviceError::Failed(HostError::new(
                     "GPU_INIT_FAILED",
                     format!(
                         "making the GPU device did not finish within {} s",
                         limit.as_secs()
                     ),
-                ))
+                )))
             }
         }
     }
+}
+
+type MadeDevice = (Arc<HostDevice>, lifecycle::RendererFacts);
+
+fn made_device(
+    create: fn(VideoDecodePolicy) -> Result<Host, HostError>,
+    policy: VideoDecodePolicy,
+    plugins: Option<crate::host::PluginState>,
+    probe_plugin_gpu: bool,
+) -> Result<MadeDevice, HostError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let mut host = create(policy)?;
+        if let Some(plugins) = plugins {
+            host.device_mut().adopt_plugins(plugins);
+        }
+        let facts = renderer_facts(&host);
+        let device = Arc::clone(host.device());
+        if probe_plugin_gpu && host.adapter_choice.is_some() {
+            let _ = device.plugin_gpu();
+        }
+        Ok((device, facts))
+    }))
+    .unwrap_or_else(|payload| {
+        Err(HostError::new(
+            "INTERNAL",
+            format!(
+                "making the GPU device panicked: {}",
+                crate::failure::panic_message(&*payload)
+            ),
+        ))
+    })
 }
 
 fn renderer_facts(device: &HostDevice) -> lifecycle::RendererFacts {
@@ -1701,6 +1924,9 @@ fn dispatch<'scope>(
         if let Some(error) = failed.lock().unwrap_or_else(PoisonError::into_inner).take() {
             return Err(error);
         }
+        if idle.is_some() && !serving.release_replaced() {
+            lifecycle.drain(DrainReason::ThreadsAbandoned, out)?;
+        }
         if let Some((reason, _)) = lifecycle.draining_since() {
             return retire(requests, out, &lifecycle, reason, slots);
         }
@@ -1724,6 +1950,7 @@ fn dispatch<'scope>(
         let (request_id, envelope, refused_export) = match input {
             InputFrame::End => {
                 slots.wait_idle(None);
+                exit_if_a_request_thread_was_left();
                 if let Some((reason, _)) = lifecycle.draining_since()
                     && reason.exits_at_once()
                 {
@@ -1735,7 +1962,9 @@ fn dispatch<'scope>(
             // The running requests answer; those written after the failure are lost.
             InputFrame::Failed(error) => {
                 slots.wait_idle(None);
-                return Err(write_fatal(error, out)?);
+                let error = write_fatal(error, out)?;
+                exit_if_a_request_thread_was_left();
+                return Err(error);
             }
             input => envelope_of(input),
         };
@@ -1745,17 +1974,9 @@ fn dispatch<'scope>(
         };
         // Cancelled while queued: answered without making a GPU device for it.
         if envelope.is_ok() && termination::terminations().take_pending_cancel(&request_id) {
-            lifecycle.begin_request();
-            let response = Err(cancelled_before_start(is_export));
-            answer(
-                &lifecycle,
-                serving.device.as_deref(),
-                out,
-                &request_id,
-                response,
-                &[],
-                unusable,
-            )?;
+            let error = cancelled_before_start(is_export);
+            let device = serving.device.as_deref();
+            answer_unstarted(&lifecycle, device, out, &request_id, error, unusable)?;
             continue;
         }
         let needs_host = match &envelope {
@@ -1778,10 +1999,34 @@ fn dispatch<'scope>(
             refuse_retiring(out, &request_id, is_export, reason, &lifecycle)?;
             continue;
         }
+        #[cfg(all(target_os = "linux", feature = "hwencode"))]
+        if let Ok(crate::protocol::Request::Export(export)) = &envelope
+            && !serving.leave_device_for(export, slots)
+        {
+            lifecycle.drain(DrainReason::ThreadsAbandoned, out)?;
+        }
+        if let Some((reason, _)) = lifecycle.draining_since() {
+            slots.release();
+            refuse_retiring(out, &request_id, is_export, reason, &lifecycle)?;
+            continue;
+        }
+        if envelope.is_ok() && termination::terminations().take_pending_cancel(&request_id) {
+            slots.release();
+            let error = cancelled_before_start(is_export);
+            let device = serving.device.as_deref();
+            answer_unstarted(&lifecycle, device, out, &request_id, error, unusable)?;
+            continue;
+        }
         let device = if needs_host {
             match serving.device() {
                 Ok(device) => Some(device),
-                Err(error) => {
+                Err(DeviceError::NotStarted(error)) => {
+                    slots.release();
+                    let error = refusal(error, is_export);
+                    answer_unstarted(&lifecycle, None, out, &request_id, error, unusable)?;
+                    continue;
+                }
+                Err(DeviceError::Failed(error)) => {
                     slots.release();
                     return Err(write_fatal(error, out)?);
                 }
@@ -1789,15 +2034,13 @@ fn dispatch<'scope>(
         } else {
             serving.device.clone()
         };
-        if lifecycle.state() == lifecycle::HostState::Draining {
+        if let Some((reason, _)) = lifecycle.draining_since() {
             slots.release();
-            let reason = lifecycle
-                .draining_since()
-                .map_or(DrainReason::InputClosed, |(reason, _)| reason);
             refuse_retiring(out, &request_id, is_export, reason, &lifecycle)?;
             continue;
         }
         lifecycle.begin_request();
+        let unstarted_id = request_id.clone();
         let work = RequestWork {
             request_id,
             envelope,
@@ -1809,35 +2052,48 @@ fn dispatch<'scope>(
             extract: serving.extract,
         };
         let request_lifecycle = Arc::clone(&lifecycle);
-        let spawned = std::thread::Builder::new()
-            .name("alpha2-request".to_owned())
-            .stack_size(COMMAND_STACK_BYTES)
-            .spawn_scoped(scope, move || {
-                let slot = SlotGuard(slots);
-                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work.run(out, unusable)
-                }))
-                .unwrap_or_else(|payload| {
-                    request_lifecycle.record_defect();
-                    Err(HostError::new(
-                        "INTERNAL",
-                        format!(
-                            "the host panicked answering a request: {}",
-                            crate::failure::panic_message(&*payload)
-                        ),
-                    ))
-                });
-                if let Err(error) = ran {
-                    failed
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .get_or_insert(error);
-                }
-                drop(slot);
-            });
+        let run = move || {
+            let slot = SlotGuard(slots);
+            let ran =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.run(out, unusable)))
+                    .unwrap_or_else(|payload| {
+                        request_lifecycle.record_defect();
+                        Err(HostError::new(
+                            "INTERNAL",
+                            format!(
+                                "the host panicked answering a request: {}",
+                                crate::failure::panic_message(&*payload)
+                            ),
+                        ))
+                    });
+            if let Err(error) = ran {
+                failed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_or_insert(error);
+            }
+            drop(slot);
+        };
+        let spawned = serving.may_start_a_thread().and_then(|()| {
+            std::thread::Builder::new()
+                .name("alpha2-request".to_owned())
+                .stack_size(COMMAND_STACK_BYTES)
+                .spawn_scoped(scope, run)
+        });
         if let Err(error) = spawned {
+            let error = refusal(thread_not_started("the request", &error), is_export);
+            let device = serving.device.as_deref();
+            let answered = answer(
+                &lifecycle,
+                device,
+                out,
+                &unstarted_id,
+                Err(error),
+                Vec::new(),
+                unusable,
+            );
             slots.release();
-            return Err(HostError::io(error));
+            answered?;
         }
     }
 }
@@ -1930,6 +2186,7 @@ impl RequestWork {
                         result["plugins"] =
                             extract.plugins.capabilities_json(&host.plugin_gpu_probe());
                         result["remoteMedia"] = crate::media_policy::current().capabilities_json();
+                        result["readers"] = crate::reader_policy::current().capabilities_json();
                         result
                     }),
                 None => Err(missing()),
@@ -1978,14 +2235,16 @@ impl RequestWork {
             .as_mut()
             .map(|host| std::mem::take(&mut host.reply_attachments))
             .filter(|_| response.is_ok())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(UnsentAttachment::from)
+            .collect();
         // Its effects and resources go back before the answer, for the next request.
         drop(host);
         if !watch.claim_answer() {
             // The supervisor answered it as stuck; the host retires.
             return Ok(());
         }
-        heartbeat::request_step(heartbeat::RequestSide::Output, "answer");
         ended.ended = true;
         answer(
             &lifecycle,
@@ -1993,7 +2252,7 @@ impl RequestWork {
             out,
             &request_id,
             response,
-            &attachments,
+            attachments,
             unusable,
         )?;
         drop(watch);
@@ -2032,6 +2291,49 @@ fn request_start(
     }
 }
 
+const OUTPUT_STALL_GRACE: Duration = Duration::from_secs(5);
+const LAST_LINE_WAIT: Duration = Duration::from_millis(250);
+
+fn watch_output(limit: Duration) {
+    let Some((_, out)) = lifecycle::served() else {
+        return;
+    };
+    let Some(stalled_for) = out.stuck_past(limit) else {
+        return;
+    };
+    let code = retired_exit_code();
+    exit_after(OUTPUT_STALL_GRACE, code);
+    termination::terminations().retire("output-stalled");
+    out.abandon();
+    let abandoned = std::time::Instant::now();
+    while !heartbeat::all_requests_answered() && abandoned.elapsed() < OUTPUT_STALL_GRACE {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (reported, line) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("alpha2-last-line".to_owned())
+        .spawn(move || {
+            alpha2_os::diagnostic!(
+                "alpha2-host: the client did not read an answer for {} ms, past the {} ms limit; \
+                 the host ends",
+                stalled_for.as_millis(),
+                limit.as_millis()
+            );
+            let _ = reported.send(());
+        });
+    let _ = line.recv_timeout(LAST_LINE_WAIT);
+    alpha2_os::exit_without_handlers(code);
+}
+
+fn exit_after(deadline: Duration, code: u8) {
+    let _ = std::thread::Builder::new()
+        .name("alpha2-watch-deadline".to_owned())
+        .spawn(move || {
+            std::thread::sleep(deadline);
+            alpha2_os::exit_without_handlers(code);
+        });
+}
+
 /// Answers a request the supervisor found stuck in one step, stops what it runs, and retires
 /// the host: the stuck thread never returns, so [`retire`] ends the process. On the command line
 /// it reports the error and exits.
@@ -2046,19 +2348,14 @@ fn request_stalled(watch: &heartbeat::RequestWatch, stalled_for: Duration) {
         stalled_for.as_millis(),
         heartbeat::request_stall_limit().as_millis()
     );
-    let code = termination::requested().map_or(1, alpha2_os::Termination::exit_code);
+    let code = retired_exit_code();
     let Some((lifecycle, out)) = lifecycle::served() else {
         alpha2_os::diagnostic!("alpha2-host: {message}");
         alpha2_os::exit_without_handlers(code);
     };
     // Also bounds a write that blocks: the answer, or the dispatcher's.
     let deadline = termination::retire_grace().saturating_add(heartbeat::STALL_POLL);
-    let _ = std::thread::Builder::new()
-        .name("alpha2-watch-deadline".to_owned())
-        .spawn(move || {
-            std::thread::sleep(deadline);
-            alpha2_os::exit_without_handlers(code);
-        });
+    exit_after(deadline, code);
     let side = watch.side();
     let mut error = HostError::new(side.code(), message);
     if watch.export {
@@ -2067,7 +2364,8 @@ fn request_stalled(watch: &heartbeat::RequestWatch, stalled_for: Duration) {
         error = error.with_failure(failure);
     }
     let _ = lifecycle.drain(DrainReason::ThreadsAbandoned, out);
-    let _ = write_answer(out, &watch.id, Err(error), &[], lifecycle);
+    let _ = write_answer(out, &watch.id, Err(error), Vec::new(), lifecycle);
+    watch.leave();
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2096,7 +2394,7 @@ fn retirement_code(reason: &str) -> &'static str {
 }
 
 fn stopped_by_retiring(mut error: HostError, reason: &str, request: StoppedRequest) -> HostError {
-    if request == StoppedRequest::Export && error.code != "CANCELLED" {
+    if request != StoppedRequest::Other && !termination::caused_by_retiring(error.code, reason) {
         return error;
     }
     let mut error = if request != StoppedRequest::Other {
@@ -2198,17 +2496,37 @@ impl Slots {
         self.freed.notify_all();
     }
 
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    fn alone(&self) -> bool {
+        self.lock().0 <= 1
+    }
+
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    fn wait_until_alone(&self, stop: &dyn Fn() -> bool) -> bool {
+        let mut state = self.lock();
+        while state.0 > 1 {
+            if stop() {
+                return false;
+            }
+            state = self
+                .freed
+                .wait_timeout(state, DISPATCH_POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+
     /// How long nothing has run; `None` while a request runs.
     fn idle_for(&self) -> Option<Duration> {
         let state = self.lock();
         (state.0 == 0).then(|| state.1.elapsed())
     }
 
-    /// Waits until nothing runs, or `limit` passed. Returns whether nothing runs.
     fn wait_idle(&self, limit: Option<Duration>) -> bool {
         let deadline = limit.map(|limit| std::time::Instant::now() + limit);
         let mut state = self.lock();
-        while state.0 > 0 {
+        while state.0 > heartbeat::left_requests() {
             let left = match deadline {
                 Some(deadline) => deadline.saturating_duration_since(std::time::Instant::now()),
                 None => DISPATCH_POLL,
@@ -2302,6 +2620,26 @@ fn attachment_count(count: usize) -> String {
     }
 }
 
+fn answer_unstarted(
+    lifecycle: &Lifecycle,
+    device: Option<&HostDevice>,
+    out: &Responder,
+    request_id: &str,
+    error: HostError,
+    unusable: &Unusable<'_>,
+) -> Result<(), HostError> {
+    lifecycle.begin_request();
+    answer(
+        lifecycle,
+        device,
+        out,
+        request_id,
+        Err(error),
+        Vec::new(),
+        unusable,
+    )
+}
+
 /// Ends the request: drains first when the host should not take another, so the answer carries
 /// the state.
 fn answer(
@@ -2310,16 +2648,19 @@ fn answer(
     out: &Responder,
     request_id: &str,
     response: Result<Value, HostError>,
-    attachments: &[Attachment],
+    attachments: Vec<UnsentAttachment>,
     unusable: &Unusable<'_>,
 ) -> Result<(), HostError> {
     let over_limit = lifecycle.end_request();
     let reason = unusable(device)
         .or_else(|| termination::requested().map(|_| DrainReason::Terminating))
         .or_else(|| lifecycle.defect().then_some(DrainReason::Defect))
+        .or_else(|| crate::reader_policy::is_replaced().then_some(DrainReason::Replaced))
         .or(over_limit);
     if let Some(reason) = reason {
         lifecycle.drain(reason, out)?;
+    } else {
+        lifecycle.announce_degradations(out)?;
     }
     write_answer(out, request_id, response, attachments, lifecycle)
 }
@@ -2350,7 +2691,6 @@ fn retire(
             }
         }
         let served = Ok(Served::Drained(reason));
-        // A request stuck past the wait would hold the worker threads' scope open.
         exit_if_retired(&served);
         return served;
     }
@@ -2372,6 +2712,7 @@ fn retire(
     while !slots.wait_idle(Some(DISPATCH_POLL)) {
         refuse_queued(requests, out, reason, lifecycle)?;
     }
+    exit_if_a_request_thread_was_left();
     Ok(Served::Drained(reason))
 }
 
@@ -2423,20 +2764,15 @@ fn refuse_retiring(
             reason.as_str()
         ),
     );
-    let error = if export {
-        let failure = crate::failure::startup_failure_json(error.code, &error.message, None);
-        error.with_failure(failure)
-    } else {
-        error
-    };
-    write_answer(out, request_id, Err(error), &[], lifecycle)
+    let error = refusal(error, export);
+    write_answer(out, request_id, Err(error), Vec::new(), lifecycle)
 }
 
 fn write_answer(
     out: &Responder,
     request_id: &str,
     response: Result<Value, HostError>,
-    attachments: &[Attachment],
+    attachments: Vec<UnsentAttachment>,
     lifecycle: &Lifecycle,
 ) -> Result<(), HostError> {
     let host_state = lifecycle.state().as_str();
@@ -2469,9 +2805,15 @@ fn write_answer(
     }
 }
 
-/// An export's answer carries the failure report every failed export has.
 fn cancelled_before_start(is_export: bool) -> HostError {
-    let error = HostError::new("CANCELLED", "the request was cancelled before it started");
+    refusal(
+        HostError::new("CANCELLED", "the request was cancelled before it started"),
+        is_export,
+    )
+}
+
+/// An export's answer carries the failure report every failed export has.
+fn refusal(error: HostError, is_export: bool) -> HostError {
     if is_export {
         with_startup_failure(error)
     } else {

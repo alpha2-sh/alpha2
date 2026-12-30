@@ -1,5 +1,6 @@
-//! The packed transcribe plugin, in process and in a worker; needs `ALPHA2_TEST_WHISPER_MODEL`, and
-//! fails instead of skipping without it when `ALPHA2_TEST_WHISPER_REQUIRED` is set.
+//! The packed transcribe plugin, in process and in a worker; needs the models
+//! `ALPHA2_TEST_WHISPER_MODEL` and `ALPHA2_TEST_WHISPER_MODEL_MULTILINGUAL` name, and fails instead
+//! of skipping without them when `ALPHA2_TEST_WHISPER_REQUIRED` is set.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use alpha2_host_plugins::{
     LoadRequest, Policy, ResourceRoot, TARGET, codes, load, parse_manifest, sha256_hex,
 };
 use alpha2_media::CancelToken;
-use alpha2_model::{DataSet, DataValues, DataWord, Project, SuppliedFile};
+use alpha2_model::{DataSet, DataValues, DataWord, Project, SuppliedFile, group_words};
 use serde_json::{Value, json};
 
 const RATE: i64 = 16_000;
@@ -28,14 +29,14 @@ fn ticks(sample: i64) -> i64 {
     sample * 120_000 / RATE
 }
 
-fn model() -> Option<PathBuf> {
-    let path = std::env::var_os("ALPHA2_TEST_WHISPER_MODEL").map(PathBuf::from);
+fn model_from(variable: &str) -> Option<PathBuf> {
+    let path = std::env::var_os(variable).map(PathBuf::from);
     if path.is_none() {
         assert!(
             std::env::var_os("ALPHA2_TEST_WHISPER_REQUIRED").is_none(),
-            "ALPHA2_TEST_WHISPER_REQUIRED is set but ALPHA2_TEST_WHISPER_MODEL is not"
+            "ALPHA2_TEST_WHISPER_REQUIRED is set but {variable} is not"
         );
-        eprintln!("ALPHA2_TEST_WHISPER_MODEL is not set; skipped");
+        eprintln!("{variable} is not set; skipped");
     }
     path
 }
@@ -47,19 +48,22 @@ fn packed_manifest() -> PluginManifest {
     .expect("manifest")
 }
 
-fn fixture() -> (Vec<f32>, Vec<(i64, i64)>) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../plugins/first-party/silence/tests/fixtures");
-    let wav = std::fs::read(dir.join("speech.wav")).expect("speech.wav");
-    let meta: Value =
-        serde_json::from_slice(&std::fs::read(dir.join("speech.json")).expect("json"))
-            .expect("json");
-    let speech = wav[44..]
+fn wav(path: &Path) -> Vec<f32> {
+    std::fs::read(path).expect("wav")[44..]
         .as_chunks::<2>()
         .0
         .iter()
         .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32_768.0)
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+fn fixture() -> (Vec<f32>, Vec<(i64, i64)>) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/first-party/silence/tests/fixtures");
+    let meta: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("speech.json")).expect("json"))
+            .expect("json");
+    let speech = wav(&dir.join("speech.wav"));
     let phrases = meta["phrases"].as_array().expect("phrases");
     let length = |samples: &Vec<f32>| i64::try_from(samples.len()).expect("small");
     let mut samples = Vec::new();
@@ -106,7 +110,7 @@ impl Supplier for Audio<'_> {
             })
             .collect();
         Ok(SuppliedAudio {
-            channels: 1,
+            speakers: alpha2_media::SpeakerLayout::MONO,
             samples,
         })
     }
@@ -197,7 +201,9 @@ fn run_as_worker() {
 
 #[test]
 fn the_transcribe_plugin_writes_the_fixture_s_words_near_their_phrases() {
-    let Some(model) = model() else { return };
+    let Some(model) = model_from("ALPHA2_TEST_WHISPER_MODEL") else {
+        return;
+    };
     let (samples, spans) = fixture();
     let model_bytes = std::fs::read(&model).expect("model");
     let in_process = Policy {
@@ -233,6 +239,33 @@ fn the_transcribe_plugin_writes_the_fixture_s_words_near_their_phrases() {
     let (isolated_words, isolated_read) = transcribe(&model, &samples, &in_a_worker);
     assert_eq!(isolated_words, words);
     assert_eq!(isolated_read, read);
+}
+
+#[test]
+fn unspaced_words_make_cues_without_spaces() {
+    let Some(model) = model_from("ALPHA2_TEST_WHISPER_MODEL_MULTILINGUAL") else {
+        return;
+    };
+    let speech = wav(&Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/first-party/transcribe/tests/fixtures/japanese.wav"));
+    let in_process = Policy {
+        resource_root: ResourceRoot::Any,
+        ..native_allowed()
+    };
+    let (words, _) = transcribe(&model, &speech, &in_process);
+    let spoken: String = words.iter().map(|word| word.text.as_str()).collect();
+    for most in [12, 24] {
+        let cues = group_words(&words, most);
+        let texts: Vec<_> = cues.iter().map(|cue| cue.text.text()).collect();
+        assert!(texts.len() > 1, "{texts:?}");
+        assert_eq!(texts.concat(), spoken, "{texts:?}");
+        assert!(
+            texts
+                .iter()
+                .all(|text| text.chars().count() <= most as usize),
+            "{texts:?}"
+        );
+    }
 }
 
 #[test]
@@ -277,6 +310,9 @@ fn the_packed_notices_carry_the_licence_of_the_whisper_cpp_sources() {
     let text = std::fs::read_to_string(packed("transcribe").join("THIRD_PARTY_NOTICES.txt"))
         .expect("notices");
     let at = text.find("\nwhisper-rs-sys ").expect("whisper-rs-sys");
+    for crate_name in ["unicode-linebreak", "unicode-segmentation"] {
+        assert!(text.contains(&format!("\n{crate_name} ")), "{crate_name}");
+    }
     let licence = text[at..]
         .find("--- whisper.cpp/LICENSE")
         .expect("its licence")

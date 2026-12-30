@@ -877,6 +877,167 @@ report({
 `;
 }
 
+export function webglWorkerLossAfterPause(pauseMs) {
+  const project = JSON.stringify({
+    schema_version: 1,
+    id: "paused-loss",
+    name: "Paused loss",
+    settings: {
+      width: 64,
+      height: 48,
+      frame_rate: { num: 24, den: 1 },
+      sample_rate: 48000,
+    },
+    sources: [
+      {
+        id: "square",
+        kind: "generated",
+        generator: {
+          type: "shapes",
+          items: [
+            {
+              type: "rectangle",
+              center: {
+                mode: "keyframes",
+                keyframes: [
+                  {
+                    time: 0,
+                    value: { x: 0.25, y: 0.5 },
+                    interpolation: { type: "linear" },
+                  },
+                  {
+                    time: 240000,
+                    value: { x: 0.75, y: 0.5 },
+                    interpolation: { type: "hold" },
+                  },
+                ],
+              },
+              size: { mode: "constant", value: { x: 0.25, y: 0.5 } },
+            },
+            {
+              type: "fill",
+              paint: {
+                mode: "constant",
+                value: {
+                  type: "solid",
+                  color: { red: 1, green: 1, blue: 1, alpha: 1 },
+                },
+              },
+            },
+          ],
+        },
+      },
+    ],
+    timeline: {
+      tracks: [
+        {
+          id: "v",
+          name: "V",
+          kind: "video",
+          clips: [
+            {
+              id: "c",
+              source_id: "square",
+              timeline_range: { start: 0, end: 240000 },
+              source_range: { start: 0, end: 240000 },
+            },
+          ],
+        },
+      ],
+    },
+  });
+  return `
+if (new OffscreenCanvas(1, 1).getContext("webgl2") === null) skip("webgl2", "this browser offers no WebGL2");
+const origin = location.origin;
+const source = \`
+Object.defineProperty(WorkerNavigator.prototype, "gpu", { get: () => undefined });
+const { installRenderWorker, createWasmRenderWorkerHost } = await import("\${origin}/packages/js/alpha2/dist/worker.js");
+const wasm = await import("\${origin}/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+let canvas;
+const create = createWasmRenderWorkerHost(wasm.WebEffectRegistry, \${JSON.stringify(${JSON.stringify(project)})}, { renderer: "gpu" });
+const scope = {
+  onmessage: null,
+  postMessage: (message, transfer) => self.postMessage(message, transfer ?? []),
+};
+self.onmessage = (event) => {
+  if (event.data?.type === "test-lose") {
+    canvas.getContext("webgl2").getExtension("WEBGL_lose_context").loseContext();
+    self.postMessage({ type: "test-lost" });
+    return;
+  }
+  if (event.data?.type === "initialize") canvas = event.data.canvas;
+  scope.onmessage(event);
+};
+installRenderWorker(scope, create);
+self.postMessage({ type: "test-ready" });
+\`;
+const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })), { type: "module" });
+const workerErrors = [];
+worker.addEventListener("error", (event) => workerErrors.push(String(event.message)));
+const heard = (type) => new Promise((resolve) => {
+  worker.addEventListener("message", function listen(event) {
+    if (event.data?.type !== type) return;
+    worker.removeEventListener("message", listen);
+    resolve();
+  });
+});
+await heard("test-ready");
+const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
+const { Alpha2Player } = await import("/packages/js/alpha2/dist/player.js");
+const { GpuRecoveryLadder } = await import("/packages/js/alpha2/dist/gpu-recovery.js");
+const fresh = () => {
+  const element = document.createElement("canvas");
+  element.width = 64;
+  element.height = 48;
+  return element.transferControlToOffscreen();
+};
+const backend = new WorkerRenderBackend(worker);
+const steps = [];
+const recover = backend.recover.bind(backend);
+let seen = /** @type {ReturnType<typeof backend.lossReport>} */ (null);
+backend.recover = (step, canvas) => {
+  seen ??= backend.lossReport() ?? null;
+  steps.push({ renderer: step.renderer, surface: step.surface, reason: step.reason });
+  return recover(step, canvas);
+};
+const player = new Alpha2Player(backend, { replaceSurface: async () => fresh() });
+await player.initialize(fresh());
+const initial = backend.rendererChoice;
+if (initial?.backend !== "webgl2") {
+  player.dispose();
+  skip("webgl2", "no WebGL2 in the worker", { rendererChoice: initial });
+}
+const drawn = async (ticks) => {
+  const started = performance.now();
+  const result = await player.present(ticks);
+  return { presented: result?.presentedTimeTicks === ticks, ms: Math.round(performance.now() - started) };
+};
+const before = [await drawn(0n), await drawn(5000n), await drawn(10000n)];
+await new Promise((resolve) => setTimeout(resolve, ${pauseMs}));
+const lost = heard("test-lost");
+worker.postMessage({ type: "test-lose" });
+await lost;
+await new Promise((resolve) => setTimeout(resolve, 50));
+const after = await drawn(24000n);
+const final = backend.rendererChoice;
+player.dispose();
+report({
+  ok: before.every(({ presented }) => presented) && after.presented && seen !== null &&
+    seen.hung === false && steps.length === 1 && steps[0].renderer === "gpu" && final?.renderer === "gpu" &&
+    workerErrors.length === 0,
+  pauseMs: ${pauseMs},
+  before,
+  lossReport: seen && { ...seen, timeTicks: String(seen.timeTicks) },
+  steps,
+  after,
+  initial: initial.renderer + "/" + initial.backend,
+  final: final?.renderer + "/" + final?.backend,
+  workerErrors,
+});
+`;
+}
+
 // Work the browser drops (as Metal does after GPU hangs) must surface as device loss, not a
 // "map-failed" readback.
 export function webgpuDroppedWork() {
@@ -919,9 +1080,18 @@ report({
 }
 
 // A frame rejected for a validation error fails with that error, and the binding renders on.
-export function webgpuRejectedFrame() {
+export function webgpuRejectedFrame(lateMs = 0) {
   return `
 if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+if (${lateMs} > 0) {
+  const own = Object.getOwnPropertyDescriptor(GPUDevice.prototype, "onuncapturederror");
+  Object.defineProperty(GPUDevice.prototype, "onuncapturederror", {
+    ...own,
+    set(handler) {
+      own.set.call(this, handler && ((event) => setTimeout(() => handler.call(this, event), ${lateMs})));
+    },
+  });
+}
 const requestDevice = GPUAdapter.prototype.requestDevice;
 /** @type {GPUDevice | null} */
 let device = null;
@@ -1493,5 +1663,124 @@ report({
     && results.cpuCopyOutThrows.failure === "OUT_OF_MEMORY" && results.cpuExportAfter.ok,
   ...results,
 });
+`;
+}
+
+export function nativeRasterPlacement() {
+  return `
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const [WIDTH, HEIGHT] = [64, 48];
+const span = { start: 0, end: 120000 };
+const project = JSON.stringify({
+  schema_version: 1, id: "placed", name: "Placed",
+  settings: { width: WIDTH, height: HEIGHT, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "s", locator: "fixture://s", kind: "image" }, { id: "under", locator: "fixture://under", kind: "image" }],
+  timeline: { tracks: ["under", "s"].map((id) => ({ id: "track-" + id, name: id, kind: "video",
+    clips: [{ id: "clip-" + id, source_id: id, timeline_range: span, source_range: span }] })) },
+});
+const picture = (width, height) => {
+  const pixels = new Uint8Array(width * height * 4);
+  for (let index = 0; index < width * height; index += 1) {
+    const alpha = 55 + (index * 53) % 201;
+    pixels.set([index * 7 % (alpha + 1), index * 31 % (alpha + 1), index * 101 % (alpha + 1), alpha], index * 4);
+  }
+  return pixels;
+};
+const laidOut = (width, height, pixels) => {
+  const canvas = new Uint8Array(WIDTH * HEIGHT * 4);
+  const [left, top] = [Math.round((WIDTH - width) / 2), Math.round((HEIGHT - height) / 2)];
+  for (let y = Math.max(0, -top); y < Math.min(height, HEIGHT - top); y += 1)
+    for (let x = Math.max(0, -left); x < Math.min(width, WIDTH - left); x += 1)
+      canvas.set(pixels.subarray((y * width + x) * 4, (y * width + x) * 4 + 4), ((y + top) * WIDTH + x + left) * 4);
+  return canvas;
+};
+const sizes = [[20, 10], [21, 11], [WIDTH, HEIGHT], [100, 80], [101, 81], [100, 10], [9, 81], [WIDTH, 11], [1, 1]];
+/** @type {Record<string, any>} */
+const seen = {};
+for (const renderer of ["gpu", "cpu"]) {
+  const engine = renderer === "gpu" ? await gpuEngine(WebEffectRegistry) : await WebEffectRegistry.createCpu(new OffscreenCanvas(WIDTH, HEIGHT));
+  engine.loadProject(project);
+  engine.uploadRgbaImage("under", WIDTH, HEIGHT, new Uint8Array(WIDTH * HEIGHT * 4).map((_, index) => [40, 160, 220, 255][index % 4]));
+  const drawn = async () => {
+    const ticket = engine.beginExportAt(0n, "h264");
+    const rendered = ticket.kind === "rendered" ? await ticket.readback : ticket;
+    if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + rendered.kind);
+    return new Uint8Array(rendered.pixels);
+  };
+  const differing = (left, right) => left.reduce((count, value, index) => count + (value === right[index] ? 0 : 1), 0);
+  const rows = [];
+  for (const [width, height] of sizes) {
+    const pixels = picture(width, height);
+    engine.uploadRgbaImage("s", WIDTH, HEIGHT, laidOut(width, height, pixels));
+    const expected = await drawn();
+    engine.uploadRgbaImage("s", WIDTH, HEIGHT, new Uint8Array(WIDTH * HEIGHT * 4).fill(255));
+    await drawn();
+    engine.uploadPlacedRgba("s", undefined, width, height, pixels, WIDTH, HEIGHT);
+    const placed = differing(expected, await drawn());
+    engine.uploadPresentedRgbaImage("s", width, height, pixels, true, WIDTH, HEIGHT);
+    rows.push({ size: width + "x" + height, bytes: expected.length, placed, contained: differing(expected, await drawn()) });
+  }
+  let refused = null;
+  try { engine.uploadPlacedRgba("s", undefined, 4, 4, new Uint8Array(60), WIDTH, HEIGHT); } catch (error) { refused = error.code; }
+  seen[renderer] = { rows, refused };
+  engine.free();
+}
+report({
+  ok: Object.values(seen).every(({ rows, refused }) => refused === "INVALID_INPUT"
+    && rows.every(({ size, placed, contained }) => placed === 0 && (size === WIDTH + "x" + HEIGHT || contained > 0))),
+  seen,
+});
+`;
+}
+
+export function firstEffectFrame() {
+  return `
+if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const catalog = await (await fetch("/schema/effects.v1.json")).json();
+const W = 1920, H = 1080, F = 4000, LONG = 12, LAP = 8;
+const picture = (seed) => { const p = new Uint8Array(W * H * 4); for (let i = 0, y = 0; y < H; y++) for (let x = 0; x < W; x++, i += 4) { p[i] = (x * seed + y) & 255; p[i + 1] = (x ^ y) & 255; p[i + 2] = (y * seed) & 255; p[i + 3] = 255; } return p; };
+const constant = (value) => ({ mode: "constant", value });
+const moving = (from, to) => ({ opacity: { mode: "keyframes", keyframes: [{ time: from * F, value: 0.6, interpolation: { type: "linear" } }, { time: to * F, value: 1, interpolation: { type: "linear" } }] } });
+const settings = { width: W, height: H, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 };
+const sources = ["a", "b"].map((id) => ({ id, locator: "fixture://" + id, kind: "image" }));
+const effects = catalog.effects.filter((e) => e.resources.length === 0 && e.inputs.length === 0);
+const effectProject = { schema_version: 1, id: "e", name: "e", settings, sources,
+  compositions: effects.map((e, i) => ({ id: "k" + i, nodes: [{ id: "clip", op: { type: "clip" } }, { id: "fx", op: { type: "effect", input: "clip", effect: { id: e.id, version: e.version } } }], output: "fx" })),
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: effects.map((e, i) => ({ id: "c" + i, source_id: "a", composition: { id: "k" + i }, visual: moving(i * LONG, (i + 1) * LONG),
+    timeline_range: { start: i * LONG * F, end: (i + 1) * LONG * F }, source_range: { start: 0, end: LONG * F } })) }] } };
+const cuts = catalog.transitions.filter((e) => e.resources.length === 0 && e.inputs.length === 0);
+const step = LONG + LAP;
+const cutProject = { schema_version: 1, id: "t", name: "t", settings, sources,
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video",
+    clips: Array.from({ length: cuts.length + 1 }, (_, i) => ({ id: "c" + i, source_id: i % 2 ? "b" : "a", timeline_range: { start: i * step * F, end: (i * step + step + LAP) * F }, source_range: { start: 0, end: (step + LAP) * F } })),
+    transitions: cuts.map((e, i) => ({ from_clip: "c" + i, to_clip: "c" + (i + 1), timeline_range: { start: (i + 1) * step * F, end: ((i + 1) * step + LAP) * F }, easing: { type: "linear" }, effect: { id: e.id, version: e.version } })) }] } };
+const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
+const pass = async (project, items, at, prepared) => {
+  const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(W, H));
+  engine.loadProject(JSON.stringify(project));
+  for (const [i, id] of ["a", "b"].entries()) engine.uploadRgbaImage(id, W, H, picture(2 + i));
+  const draw = async (frame) => { const from = performance.now(); const played = JSON.parse(engine.renderAt(BigInt(frame * F))); const called = performance.now(); await engine.submittedWorkDone(); const done = performance.now();
+    if (played.missingSources?.length || played.presentedTimeTicks === null) throw new Error("not drawn at frame " + frame + ": " + JSON.stringify(played)); return { call: called - from, all: done - from }; };
+  if (prepared) while (await engine.prepareNextEffect());
+  if (project === cutProject) for (let f = 0; f < 6; f++) await draw(f);
+  const rows = [];
+  for (const [i, item] of items.entries()) {
+    const first = await draw(at(i)); const later = []; for (let f = 1; f < 6; f++) later.push((await draw(at(i) + f)).all);
+    rows.push({ id: item.id.replace("alpha2.", ""), first: first.all, call: first.call, later: middle(later) });
+  }
+  const adapter = JSON.parse(engine.diagnostics()).adapter; engine.free();
+  return { rows, adapter };
+};
+const out = {};
+for (const round of ["cold", "again", "prepared"]) for (const [name, project, items, at] of [["effects", effectProject, effects, (i) => i * LONG + 1], ["transitions", cutProject, cuts, (i) => (i + 1) * step + 1]]) {
+  const { rows, adapter } = await pass(project, items, at, round === "prepared"); out.adapter = adapter;
+  const extra = rows.map((r) => r.first - r.later).sort((a, b) => a - b), q = (p) => +extra[Math.min(extra.length - 1, Math.floor(p * extra.length))].toFixed(1);
+  out[name + "-" + round] = { count: rows.length, extraMedian: q(0.5), extra90: q(0.9), extraWorst: q(1), over33: extra.filter((x) => x > 33.4).length, over100: extra.filter((x) => x > 100).length, laterMedian: +middle(rows.map((r) => r.later)).toFixed(1),
+    worst: rows.sort((a, b) => b.first - b.later - (a.first - a.later)).slice(0, 8).map((r) => r.id + " " + r.first.toFixed(0) + "/" + r.later.toFixed(0)) };
+}
+report({ ok: true, ...out });
 `;
 }

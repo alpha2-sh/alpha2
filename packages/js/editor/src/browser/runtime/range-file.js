@@ -1,6 +1,10 @@
 import { CustomSource, BlobSource } from "mediabunny";
 
 import { raceAbort } from "alpha2/abort";
+import { withinActiveTime } from "alpha2/active-clock";
+import { markReadFailure } from "./read-failure.js";
+
+import { EditorError } from "../../core/document.js";
 
 const RANGE_FILE = "alpha2.range-file";
 const BLOCK_BYTES = 256 * 1024;
@@ -110,32 +114,204 @@ export function rangeCacheBytes() {
   return cachedBytes;
 }
 
-async function fetchRange(url, first, last, signal) {
+const RETRY_WAITS_MS = [250, 500, 1_000];
+const RETRIED_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+const SILENT_READ_MS = 10_000;
+
+function shownUrl(url) {
+  return url.replace(/[?#].*$/s, "").replace(/^(\w+:\/\/)[^/@]*@/, "$1");
+}
+
+function readFailure(url, reason, cause) {
+  return new EditorError(
+    "unreadable_media",
+    `Cannot read ${shownUrl(url)}: ${reason}`,
+    "read",
+    undefined,
+    true,
+    cause === undefined ? undefined : { cause },
+  );
+}
+
+class LostAnswer extends Error {
+  constructor(reason, retryAfterMs = 0) {
+    super(reason);
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function retryAfterMs(response) {
+  const value = response.headers.get("retry-after");
+  if (value === null) return 0;
+  const ms = /^\d+$/.test(value)
+    ? Number(value) * 1_000
+    : Date.parse(value) - Date.now();
+  return Number.isFinite(ms) ? Math.max(0, ms) : 0;
+}
+
+async function askRange(file, first, last, signal) {
+  const { url } = file;
   const response = await fetch(url, {
     headers: { range: `bytes=${first}-${last}` },
     signal,
   });
-  const range = /^bytes (\d+)-(\d+)\//.exec(
-    response.headers.get("content-range") ?? "",
-  );
+  const contentRange = response.headers.get("content-range") ?? "";
+  const total = /^bytes (?:\d+-\d+|\*)\/(\d+)$/.exec(contentRange)?.[1];
+  const etag = response.headers.get("etag");
+  if (
+    (total !== undefined && Number(total) !== file.total) ||
+    (response.status === 206 &&
+      file.version.startsWith('"') &&
+      etag?.startsWith('"') &&
+      etag !== file.version)
+  ) {
+    await response.body?.cancel().catch(() => {});
+    dropRangeBlocks(file);
+    throw new EditorError(
+      "media_changed",
+      `The file at ${shownUrl(url)} is no longer the one that was imported. Import it again`,
+      "read",
+    );
+  }
+  const range = /^bytes (\d+)-(\d+)\//.exec(contentRange);
   if (
     response.status !== 206 ||
     Number(range?.[1]) !== first ||
     Number(range?.[2]) !== last
   ) {
     await response.body?.cancel().catch(() => {});
-    throw new Error(
-      `${url} answered bytes ${first}-${last} with ${response.status} ${response.headers.get("content-range") ?? ""}`.trim(),
-    );
+    const reason =
+      response.status === 206
+        ? `its server answered a request for bytes ${first}-${last} with ${contentRange || "no Content-Range"}`
+        : `its server answered with status ${response.status}`;
+    throw RETRIED_STATUSES.has(response.status)
+      ? new LostAnswer(reason, retryAfterMs(response))
+      : readFailure(url, reason);
   }
   return response;
+}
+
+const wait = (ms, signal) =>
+  new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+    signal?.addEventListener("abort", done, { once: true });
+  });
+
+/**
+ * The bytes `first` to `last` of `file`'s URL in order. A lost connection, a short body and a busy
+ * server are asked again for the bytes that did not come, as long as `waits` has a wait left.
+ */
+async function* rangeBytes(file, first, last, signal, waits = RETRY_WAITS_MS) {
+  let next = first;
+  let waitLeft = waits.reduce((sum, ms) => sum + ms, 0);
+  for (let attempt = 0; ; attempt += 1) {
+    const asked = new AbortController();
+    const stopped =
+      signal === undefined
+        ? asked.signal
+        : AbortSignal.any([signal, asked.signal]);
+    const answered = (work) =>
+      raceAbort(
+        withinActiveTime(work, SILENT_READ_MS, () =>
+          readFailure(file.url, `no byte came for ${SILENT_READ_MS / 1_000} s`),
+        ),
+        signal,
+      );
+    let lost;
+    try {
+      signal?.throwIfAborted();
+      const response = await answered(askRange(file, next, last, stopped));
+      const body = response.body.getReader();
+      while (next <= last) {
+        const { done, value } = await answered(body.read());
+        if (done) throw new LostAnswer("its server ended an answer early");
+        if (value.length > last + 1 - next)
+          throw readFailure(
+            file.url,
+            "its server sent more bytes than it was asked for",
+          );
+        next += value.length;
+        yield value;
+      }
+      return;
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof EditorError) throw error;
+      if (attempt >= waits.length)
+        throw readFailure(file.url, error.message, error);
+      lost = error;
+    } finally {
+      asked.abort();
+    }
+    const pause = Math.min(
+      waitLeft,
+      Math.max(waits[attempt], lost.retryAfterMs ?? 0),
+    );
+    waitLeft -= pause;
+    await wait(pause, signal);
+  }
+}
+
+/**
+ * `error` as the `unreadable_media` it stands for when the browser could not read the local `file`,
+ * else `undefined`.
+ */
+export function localReadFailure(file, error) {
+  return ["NotReadableError", "NotFoundError"].includes(error?.name)
+    ? new EditorError(
+        "unreadable_media",
+        `Cannot read ${file.name}: ${error.message}`,
+        "read",
+        undefined,
+        true,
+        { cause: error },
+      )
+    : undefined;
+}
+
+/**
+ * Runs `read` on `file`, rejecting with `unreadable_media` when the file could not be read.
+ * @template File, T
+ * @param {File} file
+ * @param {(file: File) => Promise<T>} read
+ * @returns {Promise<T>}
+ */
+export async function readingFile(file, read) {
+  try {
+    return await read(file);
+  } catch (error) {
+    throw localReadFailure(file, error) ?? error;
+  }
+}
+
+/** @type {Map<string, number>} */
+const readersWaiting = new Map();
+
+async function countedRead(key, read) {
+  readersWaiting.set(key, (readersWaiting.get(key) ?? 0) + 1);
+  try {
+    return await read();
+  } finally {
+    const left = readersWaiting.get(key) - 1;
+    if (left > 0) readersWaiting.set(key, left);
+    else readersWaiting.delete(key);
+  }
+}
+
+/** Whether a read of `file` waits for its server. */
+export function awaitsRange(file) {
+  return isRangeFile(file) && readersWaiting.has(rangeKeyOf(file));
 }
 
 class BlockFetch {
   #holds = 0;
   #stop = new AbortController();
-  #url;
-  #total;
+  #file;
   /** @type {{ resolve: (bytes: Uint8Array) => void, reject: (error: unknown) => void }[]} */
   #blocks = [];
   done = false;
@@ -146,8 +322,7 @@ class BlockFetch {
     this.first = first;
     this.last = last;
     this.ahead = ahead;
-    this.#url = file.url;
-    this.#total = file.total;
+    this.#file = file;
     for (let index = first; index <= last; index += 1) {
       const bytes = new Promise((resolve, reject) =>
         this.#blocks.push({ resolve, reject }),
@@ -192,26 +367,17 @@ class BlockFetch {
 
   async #run() {
     const start = this.first * BLOCK_BYTES;
-    const end = Math.min((this.last + 1) * BLOCK_BYTES, this.#total);
-    const response = await fetchRange(
-      this.#url,
+    const end = Math.min((this.last + 1) * BLOCK_BYTES, this.#file.total);
+    let index = this.first;
+    let filled = 0;
+    let block = new Uint8Array(Math.min(BLOCK_BYTES, end - start));
+    for await (const value of rangeBytes(
+      this.#file,
       start,
       end - 1,
       this.#stop.signal,
-    );
-    const body = response.body.getReader();
-    let index = this.first;
-    let received = 0;
-    let filled = 0;
-    let block = new Uint8Array(Math.min(BLOCK_BYTES, end - start));
-    for (;;) {
-      const { done, value } = await body.read();
-      if (done) break;
-      received += value.length;
-      if (received > end - start) {
-        body.cancel().catch(() => {});
-        break;
-      }
+      this.ahead ? [] : RETRY_WAITS_MS,
+    ))
       for (let at = 0; at < value.length;) {
         const part = value.subarray(at, at + block.length - filled);
         block.set(part, filled);
@@ -225,11 +391,6 @@ class BlockFetch {
           Math.min(BLOCK_BYTES, Math.max(0, end - index * BLOCK_BYTES)),
         );
       }
-    }
-    if (received !== end - start)
-      throw new Error(
-        `${this.#url} sent ${received} bytes for a range of ${end - start}`,
-      );
   }
 }
 
@@ -259,7 +420,7 @@ async function readBlock(file, index, signal) {
     const { fetch, bytes } = pending.get(blockKey(key, index));
     const release = fetch.hold();
     try {
-      return await raceAbort(bytes, signal);
+      return await countedRead(key, () => raceAbort(bytes, signal));
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
       if (!fetch.ahead) throw error;
@@ -421,24 +582,28 @@ export class RangeFile {
     const from = Math.max(0, Math.min(start, this.size));
     const to = Math.max(from, Math.min(end, this.size));
     if (from === to) return new Uint8Array(0);
-    if (to - from <= MAX_CACHED_READ_BYTES)
-      return readBlocks(
-        this,
-        this.offset + from,
-        this.offset + to,
-        this.#signal,
-      );
-    return this.#readThrough(from, to);
+    return markReadFailure(
+      to - from <= MAX_CACHED_READ_BYTES
+        ? readBlocks(this, this.offset + from, this.offset + to, this.#signal)
+        : this.#readThrough(from, to),
+    );
   }
 
   async #readThrough(from, to) {
-    const response = await this.#fetch(from, to);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.length !== to - from)
-      throw new Error(
-        `${this.url} sent ${bytes.length} bytes for a range of ${to - from}`,
-      );
-    return bytes;
+    return countedRead(rangeKeyOf(this), async () => {
+      const bytes = new Uint8Array(to - from);
+      let filled = 0;
+      for await (const value of rangeBytes(
+        this,
+        this.offset + from,
+        this.offset + to - 1,
+        this.#signal,
+      )) {
+        bytes.set(value, filled);
+        filled += value.length;
+      }
+      return bytes;
+    });
   }
 
   slice(start = 0, end = this.size, type = "") {
@@ -468,7 +633,7 @@ export class RangeFile {
       read: (start, end) =>
         start === end
           ? Promise.resolve(new Uint8Array(0))
-          : this.#readThrough(start, end),
+          : markReadFailure(this.#readThrough(start, end)),
     };
   }
 
@@ -481,32 +646,47 @@ export class RangeFile {
   }
 
   stream() {
+    return this.#stream(() => {});
+  }
+
+  #stream(onFailure) {
     if (this.size === 0) return new Blob([]).stream();
-    let body = null;
+    const cancelled = new AbortController();
+    const bytes = rangeBytes(
+      this,
+      this.offset,
+      this.offset + this.size - 1,
+      this.#signal === undefined
+        ? cancelled.signal
+        : AbortSignal.any([this.#signal, cancelled.signal]),
+    );
     return new ReadableStream({
       pull: async (controller) => {
-        body ??= (await this.#fetch(0, this.size)).body.getReader();
-        const { done, value } = await body.read();
-        if (done) controller.close();
-        else controller.enqueue(value);
+        try {
+          const { done, value } = await bytes.next();
+          if (done) controller.close();
+          else controller.enqueue(value);
+        } catch (error) {
+          onFailure(error);
+          throw error;
+        }
       },
-      cancel: (reason) => body?.cancel(reason),
+      cancel: (reason) => cancelled.abort(reason),
     });
   }
 
   async blob() {
-    return new Response(this.stream())
-      .blob()
-      .then((blob) => new Blob([blob], { type: this.type }));
-  }
-
-  #fetch(from, to) {
-    return fetchRange(
-      this.url,
-      this.offset + from,
-      this.offset + to - 1,
-      this.#signal,
+    let failure;
+    const response = new Response(
+      this.#stream((error) => {
+        failure = error;
+      }),
     );
+    try {
+      return new Blob([await response.blob()], { type: this.type });
+    } catch (error) {
+      throw failure ?? error;
+    }
   }
 }
 
@@ -530,20 +710,21 @@ export function withoutSignal(file) {
   return file instanceof RangeFile ? file.withSignal(undefined) : file;
 }
 
+export function reviveFiles(files) {
+  return new Map(
+    [...files].map(([locator, file]) => [locator, reviveRangeFile(file)]),
+  );
+}
+
 export function reviveAssetFiles(asset) {
-  if (!isRangeFile(asset.file) && !asset.frameFiles) return asset;
+  if (!isRangeFile(asset.file) && !asset.frameFiles && !asset.resourceFiles)
+    return asset;
   return {
     ...asset,
     ...(asset.file ? { file: reviveRangeFile(asset.file) } : {}),
-    ...(asset.frameFiles
-      ? {
-          frameFiles: new Map(
-            [...asset.frameFiles].map(([locator, file]) => [
-              locator,
-              reviveRangeFile(file),
-            ]),
-          ),
-        }
+    ...(asset.frameFiles ? { frameFiles: reviveFiles(asset.frameFiles) } : {}),
+    ...(asset.resourceFiles
+      ? { resourceFiles: reviveFiles(asset.resourceFiles) }
       : {}),
   };
 }

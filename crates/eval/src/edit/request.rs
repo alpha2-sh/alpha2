@@ -1,7 +1,7 @@
 //! What an edit operation asks for, what it reports, and why it refuses.
 
 use alpha2_model::{
-    ClipId, CompositionId, DataAnchor, DataKind, DataSetId, ModelError, NodeId, TrackId,
+    BusId, ClipId, CompositionId, DataAnchor, DataKind, DataSetId, ModelError, NodeId, TrackId,
 };
 use alpha2_time::{MediaTime, TimeRange};
 use serde::{Deserialize, Serialize};
@@ -129,18 +129,51 @@ pub enum Ripple {
     Timeline,
 }
 
-/// One value or caption track to bake.
+/// A transition, by its track and clips.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
+#[serde(deny_unknown_fields)]
+pub struct TransitionRef {
+    /// Its track.
+    pub track: TrackId,
+    /// The clip it leads from.
+    pub from: ClipId,
+    /// The clip it leads to.
+    pub to: ClipId,
+}
+
+/// The literal `true`.
+#[derive(Copy, Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(try_from = "bool", into = "bool")]
+pub struct True;
+
+impl TryFrom<bool> for True {
+    type Error = &'static str;
+
+    fn try_from(value: bool) -> Result<Self, Self::Error> {
+        value.then_some(Self).ok_or("expected true")
+    }
+}
+
+impl From<True> for bool {
+    fn from(True: True) -> Self {
+        true
+    }
+}
+
+/// One value or caption track to bake: any place that takes a data binding.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum BakeTarget {
-    /// A clip's property, such as `visual.position`, `masks[0].feather` or `audio.gain`.
+    /// A clip's property, such as `visual.position`, `masks[0].feather` or
+    /// `audio.effects[0].mix`.
     Clip {
         /// The clip.
         clip: ClipId,
         /// The property path.
         property: String,
     },
-    /// A composition node's property, such as `effect.params.radius`.
+    /// A composition node's property, such as `effect.params.radius` or a group's
+    /// `controls.radius`.
     Node {
         /// The composition.
         composition: CompositionId,
@@ -149,10 +182,34 @@ pub enum BakeTarget {
         /// The property path.
         property: String,
     },
-    /// A track's property: `captions`, `audio.gain` or `audio.pan`.
+    /// A track's property: `captions`, `audio.gain`, `audio.pan`, `audio.sends[0].gain` or a
+    /// parameter of an effect, such as `audio.effects[0].ratio`.
     Track {
         /// The track.
         track: TrackId,
+        /// The property path.
+        property: String,
+    },
+    /// A parameter of a transition's effect, such as `effect.params.softness`.
+    Transition {
+        /// The transition.
+        transition: TransitionRef,
+        /// The property path.
+        property: String,
+    },
+    /// The master's property: `audio.gain` or a parameter of an effect, such as
+    /// `audio.effects[0].threshold`.
+    Master {
+        /// Always `true`.
+        master: True,
+        /// The property path.
+        property: String,
+    },
+    /// A bus's property: `gain`, `pan`, `sends[0].gain` or a parameter of an effect, such as
+    /// `effects[0].mix`.
+    Bus {
+        /// The bus.
+        bus: BusId,
         /// The property path.
         property: String,
     },
@@ -225,6 +282,10 @@ pub struct EditReport {
     /// Caption cues the operation removed, per track; omitted when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cues: Vec<CuesRemoved>,
+    /// Transitions the operation dropped because a removed range crosses them, by their clips' old
+    /// ids, in document order; omitted when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<TransitionRef>,
 }
 
 /// Why an operation refused.
@@ -269,25 +330,28 @@ pub enum EditError {
         /// The binding's owner, such as `clip b`, `track t` or `the master bus`.
         by: String,
     },
-    /// A removed range's edge, or a part boundary the removal makes in a loop, falls strictly
-    /// inside a transition of the clip it cuts.
+    /// A part boundary the removal makes in a loop falls strictly inside a transition of the
+    /// clip. A removed range that crosses a transition drops it instead
+    /// ([`EditReport::transitions`]).
     InTransition {
         /// The clip cut.
         clip: ClipId,
         /// Where, in timeline time.
         time: MediaTime,
     },
-    /// A removed range's edge falls strictly inside a fade of the clip it cuts.
+    /// A removed range's edge, or a part boundary the removal makes in a loop, falls strictly
+    /// inside a fade of the clip it cuts.
     InFade {
         /// The clip cut.
         clip: ClipId,
         /// Where, in timeline time.
         time: MediaTime,
     },
-    /// The result would hold more clips on a track than a track holds.
+    /// The result would hold more clips than a track ([`alpha2_model::MAX_CLIPS_PER_TRACK`]) or a
+    /// project ([`alpha2_model::MAX_CLIPS`]) holds.
     TooManyClips {
-        /// The track.
-        track: TrackId,
+        /// The track, or `None` for the whole project.
+        track: Option<TrackId>,
         /// The clips it would hold.
         found: usize,
         /// The most it holds.
@@ -311,7 +375,9 @@ pub enum EditError {
         /// The most a value holds.
         maximum: usize,
     },
-    /// The edited project failed validation, which is a bug.
+    /// The result passes a limit of the document, which [`ModelError::limit`] names.
+    ResultTooLarge(ModelError),
+    /// The edited project breaks a rule that is no limit, which is a bug.
     InvalidResult(ModelError),
 }
 
@@ -358,12 +424,20 @@ impl fmt::Display for EditError {
                 time.ticks()
             ),
             Self::TooManyClips {
-                track,
+                track: Some(track),
                 found,
                 maximum,
             } => write!(
                 formatter,
                 "the edit leaves {found} clips on track {track}; a track holds {maximum}"
+            ),
+            Self::TooManyClips {
+                track: None,
+                found,
+                maximum,
+            } => write!(
+                formatter,
+                "the edit leaves {found} clips in the project; a project holds {maximum}"
             ),
             Self::TooManyCues {
                 track,
@@ -385,6 +459,11 @@ impl fmt::Display for EditError {
                 formatter,
                 "the edit writes the repetition of {of} out as more than {maximum} keyframes"
             ),
+            Self::ResultTooLarge(problem) => write!(
+                formatter,
+                "the edited project passes {}: {problem}",
+                problem.limit().unwrap_or("a limit")
+            ),
             Self::InvalidResult(error) => {
                 write!(formatter, "the edited project is invalid: {error}")
             }
@@ -393,6 +472,16 @@ impl fmt::Display for EditError {
 }
 
 impl std::error::Error for EditError {}
+
+impl From<ModelError> for EditError {
+    fn from(problem: ModelError) -> Self {
+        if problem.limit().is_some() {
+            Self::ResultTooLarge(problem)
+        } else {
+            Self::InvalidResult(problem)
+        }
+    }
+}
 
 impl EditError {
     /// The refusal in snake case, as every binding reports it: `unknown_data`, `wrong_kind`,
@@ -419,7 +508,7 @@ impl EditError {
             Self::InFade { .. } => "in_fade",
             Self::TooManyClips { .. } => "too_many_clips",
             Self::TooManyCues { .. } => "too_many_cues",
-            Self::TooManyKeyframes { .. } => "result_too_large",
+            Self::TooManyKeyframes { .. } | Self::ResultTooLarge(_) => "result_too_large",
             Self::InvalidResult(_) => "invalid_result",
         }
     }

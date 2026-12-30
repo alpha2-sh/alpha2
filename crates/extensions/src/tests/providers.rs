@@ -350,7 +350,10 @@ fn a_provider_opens_as_mismatched_exactly_the_bytes_its_probe_does_not_claim() {
             )
         })
         .collect::<Vec<_>>();
-    files.push(("still.gif".into(), declared_gif(4, 4, 1, (4, 4)).into()));
+    files.push((
+        "still.gif".into(),
+        super::hostile::declared_gif(4, 4, 1, (4, 4)).into(),
+    ));
     files.push((
         "page.html".into(),
         Arc::from(&b"<html><body></body></html>"[..]),

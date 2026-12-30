@@ -8,7 +8,7 @@ Build, validate, and render [alpha2](https://github.com/alpha2-sh/alpha2) projec
 pip install alpha2
 ```
 
-On Linux (glibc 2.35+, not musl) `x86_64`/`aarch64`, macOS `arm64`, and Windows `x64`, this installs the matching `alpha2-host` platform wheel. On other platforms, build `alpha2-host` from source (`cargo install alpha2-host` with FFmpeg 8 development files) and set `ALPHA2_HOST_PATH`; see [Finding `alpha2-host`](#finding-alpha2-host).
+On Linux (glibc 2.35+, not musl) `x86_64`/`aarch64`, macOS `arm64`, and Windows `x64`, this installs the matching `alpha2-host` platform wheel. On other platforms, build `alpha2-host` from source (`cargo install alpha2-host` with the development files of FFmpeg 8.1 or a later 8.x release) and set `ALPHA2_HOST_PATH`; see [Finding `alpha2-host`](#finding-alpha2-host).
 
 ## Quickstart
 
@@ -35,8 +35,9 @@ print(result["output"], result["videoPipeline"], result["frames"])
   the host's export result (`alpha2.results.ExportResult`, with `output`). `on_progress` receives
   `ExportProgress(phase, completed, total, restarted)`: `restarted` is true on the first report
   after the export started over (the host moved a GPU-resident export to the readback path, or the
-  client reran it with software decode after a hardware decoder stalled), the only report in which
-  `completed` goes back to 0.
+  client reran it with software decode after a hardware decoder stalled). `completed` goes back to
+  0 only in such a report and where the phase changes, as from `samples`, while `stems` are mixed,
+  to `frames`.
 - `alpha2.export_audio(project, "mix.wav", assets=...)` writes the mix alone, with no video: PCM in
   a WAVE file (`pcm-f32` by default; `audio_codec="pcm-s24"` or `"pcm-s16"`), or one AAC or Opus
   stream in `.m4a`, `.mp4`, `.mov`, `.mkv` or `.webm`, over the range `export` covers. The host
@@ -44,18 +45,23 @@ print(result["output"], result["videoPipeline"], result["frames"])
   `alpha2.results.AudioExportResult`. `stems=[{"node": {"bus": "music"}, "output": "music.wav"}]`,
   on `export` or `export_audio`, also writes that track's or bus's signal as a file of its own,
   read before the master (`"tap": "pre_fader"` reads it before its fader and pan); at most 32.
+  When moving one file into place fails, those already moved stay and the error lists them in
+  `details["outputsInPlace"]`.
   `python -m alpha2 export --no-video` is the command-line form; `--overwrite` replaces a file
   already at the output.
 - The package installs no command. Its command line is `python -m alpha2` with `install`,
-  `export`, `still`, `mcp` and `capabilities`. The `alpha2` program in a
+  `export`, `still`, `mcp`, `capabilities` and `diagnose`. The `alpha2` program in a
   [native archive](https://github.com/alpha2-sh/alpha2/blob/main/docs/native.md) is another
   program, a media tool.
 - A client keeps up to `concurrency` `alpha2-host` processes and sends each one request at a
   time, so later requests skip the start. A host serves until it decides a new process would do
   better (memory, request count, idle time) and drains; the client then starts another. A host
-  takes only requests that would start a host with its environment, decode and renderer modes
-  included, so changing `os.environ` starts new hosts. `client.close()`, or a `with` block, ends
-  them; an idle host never keeps Python from exiting.
+  takes only requests with the decode and renderer modes it started with. `client.close()`, or a
+  `with` block, ends them; an idle host never keeps Python from exiting.
+- A client copies `os.environ` when it is made and starts every host with that copy, so changing a
+  variable later has no effect on it. The module-level functions (`alpha2.export`, `alpha2.still`
+  and the others) share a client that copies it at their first call. To use a changed environment,
+  make a new `HostClient`.
 - A forked child (`os.fork`, or `multiprocessing` with the `fork` start method) does not use the
   hosts it inherits: it starts its own on its first request, and the parent keeps its hosts.
   Capability reports the parent already had stay cached in the child.
@@ -63,8 +69,13 @@ print(result["output"], result["videoPipeline"], result["frames"])
   the export is whole. An output that is one of the export's inputs is always refused.
 - Setting a `cancel` event (`threading.Event`) or pressing Ctrl-C cancels the request: the client
   sends a cancel message, and the host stops the export, removes its partial output and answers
-  before the call returns. A host that does not answer within 5 s is ended; a second Ctrl-C ends
-  it at once. The host also exits when the process that started it dies.
+  before the call returns. An export whose file was already finished when the cancel arrived returns
+  as usual; after Ctrl-C the call still raises `KeyboardInterrupt`, so that file may be in place. A
+  request that had finished some of its files, such as `stills`, raises `Alpha2AbortError` with
+  their absolute paths in `details["outputsInPlace"]`; so does the `PROGRESS_CALLBACK_FAILED` error
+  of an `on_progress` that raised after the file was finished. A host that does not answer within
+  5 s is ended; a second Ctrl-C ends it at once. The host also exits when the process that started
+  it dies.
 - Every failure is an `alpha2.Alpha2HostError` with a machine-readable `code` and a classified
   `failure` dict for retry policies. A host that is not ready within `host_start_timeout`
   (seconds, a `HostClient` argument, 30 by default, `None` to wait forever) is killed and the
@@ -287,14 +298,16 @@ with alpha2.HostClient() as client:
   `EXTRACTOR_TIMEOUT`. `cancel=` and `on_progress=` work as for `export`. An extraction's
   progress (`alpha2.extract.ExtractProgress`) has `stage` (`begin`, `pass` or `end`),
   `pass_index`, `completed`, `total` (`None` for source frames) and `covered` of `span` ticks.
-- A [plugin](https://github.com/alpha2-sh/alpha2/blob/main/docs/plugin-abi.md) runs inside the host instead: pass `plugin={"manifest": ..., "sha256": ...}` without an extractor. The host verifies every file against its pinned SHA-256 and runs the wasm artifact sandboxed; failures return `PLUGIN_*` codes with `error.details`.
+- A [plugin](https://github.com/alpha2-sh/alpha2/blob/main/docs/plugin-abi.md) runs inside the host instead: pass `plugin={"manifest": ..., "sha256": ...}` without an extractor. By default the host reads no manifest: a local one needs `HostClient(plugins={"root": "plugins"})`, one on the network `HostClient(plugins={"origins": ["https://plugins.example"]})`. The host verifies every file against its pinned SHA-256 and runs the wasm artifact sandboxed; failures return `PLUGIN_*` codes with `error.details`.
 - A plugin whose manifest declares resource slots takes the user's own files, such as a model
   already on disk: `"supplied"` in `plugin=` maps a slot to a path (relative paths resolve against
   the working directory). The data records the files the plugin read by name and SHA-256 in
   `made_by["plugin"]["supplied"]`.
 - `HostClient(plugins={...})` decides what the client's hosts allow: `"mode"` (`"off"`, `"wasm"`
-  by default, or `"native"`), `"origins"` (`"none"` or the `https:` origins manifests and files
-  may come from), `"root"` (the directory local manifests must lie under, or `"none"`),
+  by default, or `"native"`), `"origins"` (`"none"` by default, `"manifest"` for any `https:`
+  origin with a manifest's files on the same one, or a list of the `https:` origins manifests and
+  files may come from), `"root"` (`"none"` by default, `"any"`, or the directory local manifests
+  must lie under),
   `"isolation"` (`"process"` by default: a native artifact runs in a worker process per run, so a
   crash or a hang fails the request and not the host; or `"in-process"`), `"resource_root"`
   (where supplied files may lie: `"none"` by default, `"any"` or a directory), `"gpu"` (`"auto"`
@@ -316,6 +329,11 @@ with alpha2.HostClient() as client:
   every host it starts (`"none"` by default), and `"private_addresses": "allow"` lets it reach a
   loopback or private address. Such values, and `http:` ones the host refuses, are sent unchanged;
   every other value is a path resolved against the working directory.
+- The host reads documents (SVG, PDF, Lottie, LaTeX) and font files in processes of their own, so a
+  file that crashes, hangs or takes memory without end fails its request, with
+  `error.details["reader"]`, and not the host. `HostClient(readers={...})` sets the policy:
+  `"isolation"` (`"process"` by default, or `"in-process"`), `"memory_limit_bytes"` (one reader's
+  memory, from 64 MiB; 2 GiB by default) and `"call_timeout"` (one call's seconds; 30 by default).
 
 ## Apply data with edit operations
 
@@ -458,7 +476,7 @@ if not report["valid"]:
 ```
 
 - `validate_project` returns errors as `path: message` lines; `ProjectBuilder.build()` raises `ValueError` with the text rendering.
-- CLI: `python -m alpha2 diagnose FILE` (`--fix --output FIXED`, `--json`, `--kind project|spec|template`). Switch on `code`, `severity`, and `path`; messages may change between releases.
+- CLI: `python -m alpha2 diagnose FILE` (`--fix --output FIXED`, `--json`, `--kind project|spec|template|plugin_manifest`). Switch on `code`, `severity`, and `path`; messages may change between releases.
 
 ## MCP server
 
@@ -470,6 +488,7 @@ claude mcp add alpha2 -- python -m alpha2 mcp --font Inter.ttf --templates ./tem
 
 - `--font` supplies fonts for text rendering; `--templates` loads extra template JSON files; `--host` sets the `alpha2-host` binary.
 - All file reads and writes are confined to `--root DIR` (default: working directory) with symlinks resolved and symlink outputs refused; `--templates` and `--font` are read at startup outside roots.
+- Tools run one at a time; the server answers a ping while one runs. `notifications/cancelled` stops a render and drops a call that waits. `render_video` sends `notifications/progress` in frames to a caller that gave a `progressToken`.
 - `--read-only` omits `render_frame` and `render_video`. `--max-seconds` (default `3600`) and `--max-pixels` (default `7680 x 4320`) cap render bounds.
 
 ## Finding `alpha2-host`
@@ -477,9 +496,10 @@ claude mcp add alpha2 -- python -m alpha2 mcp --font Inter.ttf --templates ./tem
 Lookup order: `host_path` argument, `ALPHA2_HOST_PATH`, matching `alpha2-host` wheel, shared cache archive for this version, then `PATH`.
 
 - `python -m alpha2 install` downloads the platform release archive into the shared cache (`ALPHA2_HOST_CACHE_DIR`, else `~/.cache/alpha2`, `~/Library/Caches/alpha2`, or `%LOCALAPPDATA%\alpha2`), verified against the wheel's pinned SHA-256 (or `checksums.sha256` in a source checkout; reported in `InstallResult.verified_by`).
-- Downloads honor `HTTPS_PROXY` and `NO_PROXY`, verifying via the OS certificate store (`truststore` on macOS/Windows, OpenSSL or `certifi` on Linux; `SSL_CERT_FILE` on Linux for custom roots). `ALPHA2_HOST_DOWNLOAD_URL` (or `download_url`) overrides the mirror base URL.
+- Downloads honor `HTTPS_PROXY` and `NO_PROXY`, verifying via the OS certificate store (`truststore` on macOS/Windows, OpenSSL or `certifi` on Linux; `SSL_CERT_FILE` on Linux for custom roots). `ALPHA2_HOST_DOWNLOAD_URL` (or `download_url`) overrides the mirror base URL, which may hold a login (`https://user:password@host/`).
+- `install_host` raises `Alpha2HostInstallError`, whose `code` is `UNSUPPORTED_PLATFORM`, `CACHE_NOT_WRITABLE`, `DOWNLOAD_FAILED`, `CHECKSUM_MISMATCH`, `EXTRACT_FAILED` or `ABORTED`. Its message shows a mirror's address without login and query.
 - On macOS, clear browser quarantine with `xattr -dr com.apple.quarantine <dir>` (or download with `curl -LO`) to avoid `HOST_QUARANTINED`. On Linux, musl and glibc < 2.35 are refused before downloading. Under Microsoft Store Python, set `ALPHA2_HOST_CACHE_DIR` outside `%LOCALAPPDATA%` to share the cache.
-- To use system FFmpeg 8, build from source (`cargo install alpha2-host`) and set `ALPHA2_HOST_PATH`.
+- To use a system FFmpeg 8.1 or a later 8.x release, build from source (`cargo install alpha2-host`) and set `ALPHA2_HOST_PATH`.
 
 ## Software H.264 (OpenH264)
 

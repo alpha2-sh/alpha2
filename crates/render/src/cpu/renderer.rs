@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::frames::FramePool;
 use super::image::CpuImage;
+use super::instructions::Instructions;
 use super::kernels::{CpuKernel, CpuLut, kernel};
 use super::workers::Workers;
 use crate::result_cache::{CachedPicture, ResultCache};
@@ -83,6 +84,7 @@ pub(crate) fn add_elapsed(counter: &AtomicU64, started: web_time::Instant) {
 /// fail with [`RenderError::UnknownEffect`]. Output is identical for any thread count and target.
 pub struct CpuRenderer {
     pub(crate) workers: Workers,
+    pub(crate) instructions: Instructions,
     pub(crate) blend_space: BlendSpace,
     pub(crate) frame_pool: Arc<FramePool>,
     quality: Mutex<RenderQualityControls>,
@@ -121,6 +123,12 @@ impl CpuRenderer {
         Self::with_workers(Workers::with_band_rows(threads, rows))
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_baseline_instructions(mut self) -> Self {
+        self.instructions = Instructions::BASELINE;
+        self
+    }
+
     fn with_workers(workers: Workers) -> Self {
         let mut catalog = HashMap::new();
         let mut internal = HashSet::new();
@@ -153,6 +161,7 @@ impl CpuRenderer {
         }
         Self {
             workers,
+            instructions: Instructions::detected(),
             blend_space: BlendSpace::default(),
             frame_pool: Arc::default(),
             quality: Mutex::new(RenderQualityControls::default()),
@@ -353,6 +362,14 @@ impl EffectCatalog for CpuRenderer {
             .map(|(id, _)| id)
             .filter(|id| !self.internal.contains(*id))
             .cloned()
+    }
+
+    fn stores_half_floats(&self) -> bool {
+        true
+    }
+
+    fn longest_side(&self) -> u32 {
+        crate::RenderSize::MAX_DIMENSION
     }
 }
 

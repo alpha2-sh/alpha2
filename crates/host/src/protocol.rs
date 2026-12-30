@@ -7,8 +7,8 @@ pub use alpha2_host_protocol::requests::{
     AudioQualityRequest, ComposeRequest, ConformRequest, DiagnoseDocument, DiagnoseRequest,
     EditRequest, EffectRequest, ExportMedia, ExportRequest, LoudnessRequest,
     MAX_CONTROL_HEADER_BYTES, MAX_QUANTIZER, ProjectJson, RateRequest, Request, RequestError,
-    ResolvedFormat, StillEntry, StillRequest, StillSize, VideoQualityRequest,
-    operation_from_header, parse_cancel, parse_request, parse_status, request_id_from_header,
+    ResolvedFormat, StillEntry, StillRequest, VideoQualityRequest, operation_from_header,
+    parse_cancel, parse_request, parse_status, request_id_from_header,
 };
 
 /// A project at the engine's [`alpha2_model::MAX_PROJECT_JSON_BYTES`] plus as much again for the
@@ -31,7 +31,7 @@ pub const HARDWARE_DECODE_STALL_MARKER: &str = "holding hardware decode sessions
 /// evidence, not from these words.
 pub const HARDWARE_ENCODE_STALL_MARKER: &str = "holding a hardware encode session";
 
-pub const PROTOCOL_CODES: [&str; 49] = [
+pub const PROTOCOL_CODES: [&str; 50] = [
     "UNSUPPORTED_PROTOCOL",
     "INVALID_REQUEST",
     "INVALID_INPUT",
@@ -79,6 +79,7 @@ pub const PROTOCOL_CODES: [&str; 49] = [
     "MEDIA_RANGE_UNSUPPORTED",
     "MEDIA_REJECTED",
     "MEDIA_CHANGED",
+    "MEDIA_DAMAGED",
     "INTERNAL",
     "ALPHA2_ERROR",
 ];
@@ -103,6 +104,8 @@ pub struct HostError {
 pub enum ProgressPhase {
     Frames,
     Samples,
+    /// The pass that measures the mix of an export with a loudness target.
+    Loudness,
     /// Encoders flushing and the container being written; the output is not complete until the
     /// response.
     Finalizing,
@@ -113,6 +116,7 @@ impl ProgressPhase {
         match self {
             Self::Frames => "frames",
             Self::Samples => "samples",
+            Self::Loudness => "loudness",
             Self::Finalizing => "finalizing",
         }
     }
@@ -164,6 +168,15 @@ impl Progress {
     pub const fn samples(completed: u64, total: u64) -> Self {
         Self {
             phase: ProgressPhase::Samples,
+            completed,
+            total,
+            restarted: false,
+        }
+    }
+
+    pub const fn loudness(completed: u64, total: u64) -> Self {
+        Self {
+            phase: ProgressPhase::Loudness,
             completed,
             total,
             restarted: false,

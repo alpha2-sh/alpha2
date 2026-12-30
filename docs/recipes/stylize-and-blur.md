@@ -517,7 +517,7 @@ Light spilling from bright areas of the picture with a soft threshold knee and w
 }
 ```
 
-- `threshold: 0.75` selects bright highlights; `knee: 0.3` fades the bloom smoothly across `0.6` to `0.9` brightness instead of a hard cutoff.
+- `threshold: 0.75` selects bright highlights; `knee: 0.3` fades the bloom smoothly across `0.6` to `0.9` brightness instead of a hard cutoff. A `knee` counts up to twice `threshold`.
 - `intensity: 2.0` and `radius: 0.05` create a broad spill; `color` tints the bloom warm.
 - Keyframe `intensity` to pulse or bring the bloom in.
 
@@ -591,7 +591,7 @@ Keyed (fixture: `mosaic-over-moving-subject.json`):
 ```
 
 - `blocks: 24.0` turns the masked area into coarse blocks while keeping the surrounding scene readable; `feather: 0.01` softens the ellipse edge.
-- Set `invert: true` on the mask to pixelate everything outside the region, or replace `pixelate` with `gaussian-blur` for a blurred region.
+- Set `invert: true` on the mask to pixelate everything outside the region, or replace `pixelate` with `gaussian-blur` for a blurred region. From a `radius` of 0.02 (~22 px at 1080p) the blur is drawn on a reduced copy, so a wide blur costs less than one just below that.
 
 Data-bound (fixture: `mosaic-over-tracked-subject.json`): reads `center` and `size` from a timeline-anchored `points` data set (canvas space, matching the adjustment clip):
 

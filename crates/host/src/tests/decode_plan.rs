@@ -13,6 +13,7 @@ fn frame_needs(index: u64, needs: &[(&str, i64)]) -> ExportFrameNeeds {
                 source_id: source.clone(),
                 media_time: MediaTime::from_ticks(*ticks),
                 following: false,
+                reduction: 1,
             })
             .collect(),
     }
@@ -99,6 +100,7 @@ fn a_still_is_decoded_each_time_it_comes_into_the_picture() {
         media_time: MediaTime::ZERO,
         reader: None,
         following: false,
+        reduction: 1,
     };
     let names = |needs: &[alpha2_eval::FrameNeed]| {
         needs
@@ -216,6 +218,7 @@ fn shared_source_clips_keep_independent_decoder_cursors() {
                             source_id: source.clone(),
                             media_time: first_time,
                             following: false,
+                            reduction: 1,
                         },
                         FrameNeed {
                             reader: None,
@@ -223,6 +226,7 @@ fn shared_source_clips_keep_independent_decoder_cursors() {
                             source_id: source.clone(),
                             media_time: second_time,
                             following: false,
+                            reduction: 1,
                         },
                     ],
                     reverse_runs: HashMap::new(),
@@ -299,6 +303,7 @@ fn repeated_requests_retain_one_physical_decoded_frame() {
                 source_id: source.clone(),
                 media_time: first_request,
                 following: false,
+                reduction: 1,
             },
             &cancel,
         )
@@ -314,6 +319,7 @@ fn repeated_requests_retain_one_physical_decoded_frame() {
                 source_id: source,
                 media_time: MediaTime::from_ticks(3_000),
                 following: false,
+                reduction: 1,
             },
             &cancel,
         )
@@ -377,6 +383,7 @@ fn sequential_requests_get_the_frame_presented_at_each_time() {
                         source_id: source.clone(),
                         media_time: MediaTime::from_ticks(ticks),
                         following: false,
+                        reduction: 1,
                     },
                     &cancel,
                 )
@@ -418,6 +425,7 @@ fn shown_source_frames(name: &str, frames: &[i64], times: &[MediaTime]) -> Vec<u
             source_id: SourceId::new("video-source").expect("source ID"),
             media_time: time,
             following: false,
+            reduction: 1,
         };
         let pts = state
             .decode_need(&need, &CancelToken::default())
@@ -611,6 +619,7 @@ fn the_synchronous_supply_shows_the_frames_of_the_frame_selection_table() {
                 &project,
                 &crate::tests::locations(&assets),
                 std::sync::Arc::default(),
+                CancelToken::default(),
             )
             .expect("frames");
             let need = |media_time| FrameNeed {
@@ -619,6 +628,7 @@ fn the_synchronous_supply_shows_the_frames_of_the_frame_selection_table() {
                 source_id: SourceId::new("video-source").expect("source ID"),
                 media_time,
                 following: false,
+                reduction: 1,
             };
             times
                 .map(|time| {
@@ -690,6 +700,7 @@ fn a_long_jump_forward_seeks_instead_of_decoding_every_frame_between() {
                     source_id: SourceId::new("video-source").expect("source ID"),
                     media_time: MediaTime::from_ticks(ticks),
                     following: false,
+                    reduction: 1,
                 },
                 &cancel,
             )
@@ -701,18 +712,62 @@ fn a_long_jump_forward_seeks_instead_of_decoding_every_frame_between() {
         )
     };
     decode(&mut state, 0);
-    assert_eq!(decode(&mut state, 240_000), (240_000, 60));
+    let (pts, decoded) = decode(&mut state, 240_000);
+    assert_eq!(pts, 240_000);
+    assert!(decoded <= 4, "{decoded} frames decoded over two keyframes");
     let (pts, decoded) = decode(&mut state, 612_000);
     assert_eq!(pts, 612_000);
     assert!(decoded <= 4, "{decoded} frames decoded for a 3 s jump");
-    assert!(crate::decode::decodes_on(
-        MediaTime::ZERO,
-        crate::decode::MAX_SEQUENTIAL_DECODE_GAP
-    ));
-    assert!(!crate::decode::decodes_on(
-        MediaTime::ZERO,
-        MediaTime::from_ticks(crate::decode::MAX_SEQUENTIAL_DECODE_GAP.ticks() + 1)
-    ));
+}
+
+#[test]
+fn a_sped_up_clip_decodes_from_the_keyframe_nearest_each_frame() {
+    let project: Project = serde_json::from_str(include_str!(
+        "../../../../tests/cases/host-video-export-project.json"
+    ))
+    .expect("video export project");
+    let long = [2, 40, 41, 59].as_slice();
+    for (name, frames, gop, refill, speeds) in [
+        ("h264-pcm-index-first.mov", 300, 30, 8, long),
+        ("h264-pcm-index-first.mkv", 300, 30, 8, long),
+        ("h264-frame-count-30.mp4", 30, 10, 10, &[2, 29]),
+    ] {
+        let assets = HashMap::from([("video-source".to_owned(), corpus(name))]);
+        let open = || {
+            let mut state = ExportDecodeState::new(&project, &crate::tests::locations(&assets))
+                .expect("decode state");
+            state.decoder_threads = 4;
+            state
+        };
+        for &speed in speeds {
+            let mut state = open();
+            let mut single = open();
+            presented(&mut state, "clip-a", 0);
+            assert_eq!(
+                state.decoders[&cursor_of("clip-a")].refill().ticks(),
+                refill * 4_000
+            );
+            let most = speed.min(gop - 1 + usize::try_from(refill).expect("a count"));
+            for frame in (speed..frames).step_by(speed) {
+                let time = i64::try_from(frame).expect("fits") * 4_000;
+                let before = state.software_decoded_frames;
+                let pts = presented(&mut state, "clip-a", time);
+                assert!((pts - time).abs() <= 60, "{name}: {pts} for {time}");
+                let decoded =
+                    usize::try_from(state.software_decoded_frames - before).expect("a count");
+                assert!(decoded <= most, "{name} at {speed}x: {decoded} for {time}");
+                presented(&mut single, &format!("at-{frame}"), time);
+                let shown = |state: &ExportDecodeState, clip: &str| {
+                    let frame = &state.decoded[&cursor_of(clip)].frame;
+                    frame.as_cpu().expect("a software picture").clone()
+                };
+                assert!(
+                    shown(&state, "clip-a") == shown(&single, &format!("at-{frame}")),
+                    "{name} at {speed}x: {time}"
+                );
+            }
+        }
+    }
 }
 
 /// long-gop.mp4 has 33 frames at 30 fps, keyframes at 0 and 30.
@@ -938,6 +993,7 @@ fn frame_job(frame: u64, clips: &[&str]) -> DecodeJob {
                     source_id,
                     media_time: time,
                     following: false,
+                    reduction: 1,
                 }
             })
             .collect(),
@@ -1005,6 +1061,7 @@ fn a_cursor_past_its_last_read_is_parked_while_its_source_is_read_and_then_close
             clip_id,
             reader,
             span: span(end),
+            pictures: 1,
         }
     };
     state.reads = Arc::new(crate::decode::CursorReads::new(vec![
@@ -1112,6 +1169,7 @@ fn video_cursors_stay_within_the_planned_sessions_when_provider_only_shards_exis
         source_id: SourceId::new("video-source").expect("source ID"),
         media_time: MediaTime::from_ticks(ticks),
         following: false,
+        reduction: 1,
     };
     for index in 0..3_u64 {
         let ticks = i64::try_from(index).expect("index fits") * 4_000;
@@ -1168,6 +1226,7 @@ fn placed(
             source_id: SourceId::new(source).expect("source ID"),
             media_time: MediaTime::ZERO,
             following: false,
+            reduction: 1,
         })
         .collect::<Vec<_>>();
     placement
@@ -1221,6 +1280,7 @@ fn placed_cursors(
             source_id: SourceId::new(*source).expect("source ID"),
             media_time: MediaTime::ZERO,
             following: false,
+            reduction: 1,
         })
         .collect::<Vec<_>>();
     placement
@@ -1312,6 +1372,7 @@ fn placed_with_providers(
             source_id: SourceId::new(*source).expect("source ID"),
             media_time: MediaTime::ZERO,
             following: false,
+            reduction: 1,
         })
         .collect::<Vec<_>>();
     let provider_source = |(source, clip, _): &crate::decode::DecodeCursorKey| {
@@ -1610,6 +1671,7 @@ fn composition_readers_of_one_source_keep_their_own_cursors() {
             source_id: source.clone(),
             media_time: MediaTime::from_ticks(ticks),
             following: false,
+            reduction: 1,
         };
         state
             .decode_job(
@@ -1653,7 +1715,7 @@ fn the_decode_plan_sizes_software_decode_from_what_conform_probed() {
     });
     request["project"]["settings"]["width"] = json!(128);
     request["project"]["settings"]["height"] = json!(96);
-    crate::host::SOURCE_REPROBES.with(|count| count.set(0));
+    crate::export_decode::SOURCE_REPROBES.with(|count| count.set(0));
     let result = host
         .handle(
             parse_request(&request.to_string()).expect("request"),
@@ -1668,9 +1730,112 @@ fn the_decode_plan_sizes_software_decode_from_what_conform_probed() {
         result["performance"]
     );
     assert_eq!(
-        crate::host::SOURCE_REPROBES.with(std::cell::Cell::get),
+        crate::export_decode::SOURCE_REPROBES.with(std::cell::Cell::get),
         0,
         "the decode plan opened a source conform had probed"
     );
     std::fs::remove_dir_all(&directory).ok();
+}
+
+fn reversed_clip_costs(before: i64) -> (u64, u64) {
+    const FRAME: i64 = 4_000;
+    const REVERSED: i64 = 29;
+    let mut clips = vec![json!({
+        "id": "reversed",
+        "source_id": "video",
+        "timeline_range": { "start": before * FRAME, "end": (before + REVERSED) * FRAME },
+        "source_range": { "start": 0, "end": REVERSED * FRAME },
+        "time_map": { "type": "reverse" }
+    })];
+    let mut sources = vec![json!({ "id": "video", "kind": "video", "locator": "asset://video" })];
+    if before > 0 {
+        clips.insert(
+            0,
+            json!({
+                "id": "solid",
+                "source_id": "solid",
+                "timeline_range": { "start": 0, "end": before * FRAME },
+                "source_range": { "start": 0, "end": before * FRAME }
+            }),
+        );
+        sources.push(json!({
+            "id": "solid",
+            "kind": "generated",
+            "generator": { "type": "fill", "paint": {
+                "type": "solid", "color": { "red": 0, "green": 0, "blue": 0, "alpha": 1 }
+            } }
+        }));
+    }
+    let project: Project = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "reverse",
+        "name": "Reverse",
+        "settings": {
+            "width": 64, "height": 48, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000
+        },
+        "sources": sources,
+        "timeline": { "tracks": [{ "id": "v", "name": "V", "kind": "video", "clips": clips }] }
+    }))
+    .expect("project");
+    let snapshot = alpha2_engine::EngineProject::new(project.clone()).expect("engine project");
+    let rate = alpha2_time::FrameRate::new(30, 1).expect("rate");
+    let mut exporter = alpha2_engine::Exporter::new(
+        &snapshot,
+        TimeRange::new(
+            MediaTime::ZERO,
+            MediaTime::from_ticks((before + REVERSED) * FRAME),
+        )
+        .expect("range"),
+        rate,
+        alpha2_engine::QualityProfile::export(),
+        alpha2_media::VideoCodec::H264,
+    )
+    .expect("exporter");
+    let mut config =
+        decode_worker_config(alpha2_host_pipeline::providers::ProviderMedia::none(), 1);
+    config.reverse_cache_bytes = 1 << 28;
+    let assets = HashMap::from([("video".to_owned(), corpus("long-gop.mp4"))]);
+    let worker = crate::decode::DecodeWorker::spawn(
+        &project,
+        &crate::tests::locations(&assets),
+        &config,
+        CancelToken::default(),
+        PipelineFailure::default(),
+    )
+    .expect("decode worker");
+    let mut metrics = ExportMetrics::default();
+    let mut scheduler = DecodeScheduler::new(2, &project);
+    scheduler
+        .refill(&exporter, &snapshot, &worker, &mut metrics)
+        .expect("the first frames are asked for");
+    let (mut seeks, mut windows) = (0, 0);
+    while let Some((index, _)) = exporter.take_next().expect("a frame") {
+        let decoded = loop {
+            if let Some(decoded) = worker
+                .result_timeout(Duration::from_millis(10))
+                .expect("decodes")
+            {
+                break decoded;
+            }
+        };
+        scheduler.accept(&decoded, index).expect("in order");
+        worker.release(decoded.bytes);
+        seeks += decoded.stage_timings.seeks;
+        windows += decoded.reverse_windows_built;
+        scheduler
+            .refill(&exporter, &snapshot, &worker, &mut metrics)
+            .expect("the next frame is asked for");
+    }
+    (seeks, windows)
+}
+
+#[test]
+fn a_reversed_clip_seeks_once_per_window_wherever_it_starts() {
+    let costs = [0, 1, 2, 10].map(|before| (before, reversed_clip_costs(before)));
+    assert!(
+        costs
+            .iter()
+            .all(|(_, (seeks, windows))| (*seeks, *windows) == (1, 1)),
+        "frames before the clip, (seeks, windows): {costs:?}"
+    );
 }

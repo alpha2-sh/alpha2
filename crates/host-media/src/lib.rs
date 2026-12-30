@@ -13,6 +13,7 @@ pub mod codecs;
 pub mod encode;
 pub mod encode_policy;
 pub mod encode_watch;
+pub mod ends;
 pub mod export_policy;
 pub mod panic_text;
 pub mod parameter_sets;
@@ -22,20 +23,23 @@ pub mod probe;
 pub mod probe_cache;
 pub mod rate_control;
 pub mod recovery;
+mod rematrix;
 pub mod remote;
 pub mod request_watch;
 pub mod reverse_window;
+mod sound_lane;
 pub mod stills;
 mod threads;
 pub mod tools;
 pub mod video_stream;
 pub mod vt_sei;
+pub mod watched;
 
 #[cfg(feature = "cpal-host")]
 pub use audio_host::{CpalHostError, CpalOutputHost, RealtimeAudioSource};
 pub use audio_host::{
     DEFAULT_TRUE_PEAK_CEILING_DBTP, DecodedAudioSources, HostAudioConfig, HostSampleFormat,
-    LoudnessOutcome, LoudnessTarget, OfflineAudioError, negotiate_output_config, render_offline,
+    LoudnessOutcome, LoudnessTarget, negotiate_output_config,
 };
 pub use encode_watch::{EncodeCallWatch, watch_encode_calls};
 pub use panic_text::panic_text;

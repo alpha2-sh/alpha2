@@ -11,7 +11,7 @@ use crate::spec::{GridLength, Transition, WhenLong, WhenShort};
 
 use super::layout::box_prims;
 use super::motion::Ramp;
-use super::{Context, Hold, Lanes, Length, Rect, Slot, range, seconds};
+use super::{Context, Hold, Lane, Lanes, Length, Rect, Slot, range, seconds};
 
 impl Context<'_> {
     /// `prim`'s own length, or the one it takes by default, refused at its path past the latest
@@ -47,7 +47,7 @@ impl Context<'_> {
             Prim::Adjustment(_) => {
                 Length::Flexible(crate::lower::seconds_to_ticks(self.theme.text_seconds))
             }
-            Prim::Coverage(coverage) => self.length(&coverage.content)?,
+            Prim::Coverage(coverage) => self.end_in_parent(&coverage.content)?,
             Prim::Box(node) => self.stack_length(&StackPrim {
                 head: Head::default(),
                 children: box_prims(&node.tree),
@@ -85,14 +85,21 @@ impl Context<'_> {
         })
     }
 
+    pub(super) fn end_in_parent(&self, child: &Prim) -> Result<Length, ComposeError> {
+        let head = child.head();
+        let end = |ticks| add_ticks(head.at.unwrap_or(0), ticks, &head.path);
+        Ok(match self.length(child)? {
+            Length::Fixed(ticks) => Length::Fixed(end(ticks)?),
+            Length::Flexible(ticks) => Length::Flexible(end(ticks)?),
+        })
+    }
+
     /// A stack's own length, or the one it takes by default.
     fn stack_length(&self, stack: &StackPrim) -> Result<Length, ComposeError> {
         let mut lengths = Vec::with_capacity(stack.children.len());
         for child in &stack.children {
-            let length = self.length(child)?;
-            let at = child.head().at.unwrap_or(0);
-            let end = add_ticks(at, length.resolve(), &child.head().path)?;
-            lengths.push((end, matches!(length, Length::Fixed(_))));
+            let end = self.end_in_parent(child)?;
+            lengths.push((end.resolve(), matches!(end, Length::Fixed(_))));
         }
         let fixed = lengths
             .iter()
@@ -110,6 +117,33 @@ impl Context<'_> {
             || Length::Flexible(lengths.iter().map(|(end, _)| *end).max().unwrap_or(0)),
             Length::Fixed,
         ))
+    }
+
+    pub(super) fn place(
+        &mut self,
+        child: &Prim,
+        area: &Slot,
+        parent: &str,
+    ) -> Result<Option<Slot>, ComposeError> {
+        let at = child.head().at.unwrap_or(0);
+        if at >= area.len {
+            self.warn(
+                &crate::diagnose::LINT_STARTS_AFTER_END,
+                &child.head().path,
+                format!("it starts after {parent} ends, so it is not shown"),
+            );
+            return Ok(None);
+        }
+        let remaining = area.len - at;
+        let len = match self.length(child)? {
+            Length::Fixed(ticks) if area.hold == Hold::None => ticks.min(remaining),
+            Length::Fixed(_) | Length::Flexible(_) => remaining,
+        };
+        Ok(Some(Slot {
+            start: area.start + at,
+            len,
+            ..area.clone()
+        }))
     }
 
     /// Places `prim` in `slot`, adding its lanes to `out`.
@@ -189,6 +223,7 @@ impl Context<'_> {
     }
 
     #[allow(clippy::too_many_lines)]
+    #[inline(never)]
     fn emit_sequence(
         &mut self,
         sequence: &SequencePrim,
@@ -310,11 +345,19 @@ impl Context<'_> {
                 if joined { overlap } else { 0 },
                 if followed { overlap } else { 0 },
             );
+            for lane in fresh.visual.iter_mut().chain(&mut fresh.audio) {
+                self.mark_sound_owners(lane);
+            }
             let placed = if engine_transition {
                 let from = outgoing.take().expect("a transition follows a picture");
                 let mut visual = std::mem::take(&mut fresh.visual).into_iter();
-                let incoming = visual.next().expect("a picture makes one lane");
+                let mut incoming = visual.next().expect("a picture makes one lane");
                 let to = incoming.clips[0].id.clone();
+                let before = &mut lanes.visual[from.lane];
+                if !before.keys_the_same_duckers(&incoming) {
+                    self.take_sound_out(before, &mut fresh.audio);
+                    self.take_sound_out(&mut incoming, &mut fresh.audio);
+                }
                 lanes.visual[from.lane].absorb(incoming);
                 let transition = transition.expect("joined");
                 lanes.visual[from.lane].transitions.push(ClipTransition {
@@ -363,6 +406,23 @@ impl Context<'_> {
         Ok(())
     }
 
+    fn take_sound_out(&mut self, lane: &mut Lane, audio: &mut Vec<Lane>) {
+        let mut moved = Lanes::default();
+        let pictures = Lanes {
+            visual: vec![lane.clone()],
+            audio: Vec::new(),
+        };
+        self.move_sound(&pictures, 0, &mut moved);
+        for clip in &mut lane.clips {
+            clip.audio.muted = true;
+        }
+        self.mark_sound_owners(lane);
+        for mut lane in moved.audio {
+            self.mark_sound_owners(&mut lane);
+            audio.push(lane);
+        }
+    }
+
     /// Fades in the sound of every clip of `lanes` that starts at `start` over `fade_in`, and
     /// fades out every one that ends at `end` over `fade_out`, each at most the clip's length.
     /// A clip without fades of its own fades at equal power.
@@ -377,13 +437,7 @@ impl Context<'_> {
             .filter(|lane| lane.raw.is_none())
             .flat_map(|lane| &mut lane.clips)
         {
-            let sounds = !clip.audio.muted
-                && !matches!(clip.time_map, TimeMap::Freeze { .. })
-                && self
-                    .sources
-                    .iter()
-                    .any(|source| source.id == clip.source_id && source.is_audible());
-            if !sounds {
+            if !self.sounds(clip) || matches!(clip.time_map, TimeMap::Freeze { .. }) {
                 continue;
             }
             let (from, to) = (
@@ -417,40 +471,24 @@ impl Context<'_> {
         slot: &Slot,
         out: &mut Lanes,
     ) -> Result<(), ComposeError> {
-        let rect = slot.rect.inset(stack.inset);
-        let (cells, hold) = match stack.grid {
-            None => (None, slot.hold),
-            Some(grid) => (
-                Some(grid_cells(rect, grid, stack.children.len())),
-                match grid.length {
-                    GridLength::Shortest => Hold::None,
-                    GridLength::LongestFreeze => Hold::Freeze,
-                    GridLength::LongestLoop => Hold::Loop,
-                },
-            ),
-        };
+        let rect = slot.rect.inset(stack.inset, &stack.head.path)?;
+        let cells = stack
+            .grid
+            .map(|grid| grid_cells(rect, grid, stack.children.len(), &stack.head.path))
+            .transpose()?;
+        let mut area = slot.clone();
+        area.hold = stack.grid.map_or(slot.hold, |grid| match grid.length {
+            GridLength::Shortest => Hold::None,
+            GridLength::LongestFreeze => Hold::Freeze,
+            GridLength::LongestLoop => Hold::Loop,
+        });
         for (index, child) in stack.children.iter().enumerate() {
-            let at = child.head().at.unwrap_or(0);
-            if at >= slot.len {
-                self.warn(
-                    &crate::diagnose::LINT_STARTS_AFTER_END,
-                    &child.head().path,
-                    "it starts after its parent ends, so it is not shown",
-                );
+            area.rect = cells.as_ref().map_or(rect, |cells| cells[index]);
+            let Some(placed) = self.place(child, &area, "its parent")? else {
                 continue;
-            }
-            let remaining = slot.len - at;
-            let len = match self.length(child)? {
-                Length::Fixed(_) if hold != Hold::None => remaining,
-                Length::Fixed(ticks) => ticks.min(remaining),
-                Length::Flexible(_) => remaining,
             };
             let staggered = stack.head.stagger > 0;
             let child_slot = Slot {
-                start: slot.start + at,
-                len,
-                rect: cells.as_ref().map_or(rect, |cells| cells[index]),
-                hold,
                 pending: if staggered {
                     stack.head.motion.as_deref().cloned().into_iter().collect()
                 } else {
@@ -463,7 +501,7 @@ impl Context<'_> {
                 } else {
                     0
                 },
-                ..slot.clone()
+                ..placed
             };
             let mut lanes = Lanes::default();
             self.emit(child, &child_slot, &mut lanes)?;
@@ -699,17 +737,33 @@ pub(crate) fn transition_effect_id(kind: &str) -> String {
 
 /// The cells of a grid of `count` children in `rect`, row by row.
 #[allow(clippy::cast_precision_loss)]
-fn grid_cells(rect: Rect, grid: GridLayout, count: usize) -> Vec<Rect> {
+fn grid_cells(
+    rect: Rect,
+    grid: GridLayout,
+    count: usize,
+    path: &str,
+) -> Result<Vec<Rect>, ComposeError> {
     let columns = grid.columns.max(1) as usize;
     let rows = count.div_ceil(columns).max(1);
-    let width = ((rect.width - grid.gap * (columns - 1) as f32) / columns as f32).max(1.0);
-    let height = ((rect.height - grid.gap * (rows - 1) as f32) / rows as f32).max(1.0);
-    (0..count)
+    let width = (rect.width - grid.gap * (columns - 1) as f32) / columns as f32;
+    let height = (rect.height - grid.gap * (rows - 1) as f32) / rows as f32;
+    if width < 1.0 || height < 1.0 {
+        let field = if grid.gap > 0.0 { "gap" } else { "columns" };
+        return Err(ComposeError::new(
+            &format!("{path}.{field}"),
+            format!(
+                "{columns} x {rows} cells with {} px between them leave less than a pixel for a \
+                 cell of the {} x {} px area",
+                grid.gap, rect.width, rect.height
+            ),
+        ));
+    }
+    Ok((0..count)
         .map(|index| Rect {
             x: rect.x + (index % columns) as f32 * (width + grid.gap),
             y: rect.y + (index / columns) as f32 * (height + grid.gap),
             width,
             height,
         })
-        .collect()
+        .collect())
 }

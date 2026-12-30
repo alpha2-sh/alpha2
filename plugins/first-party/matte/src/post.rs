@@ -6,6 +6,7 @@ pub struct PostProcessor {
     threshold: f32,
     softness: f32,
     previous: Option<Vec<f32>>,
+    least_coverage: [f32; 255],
 }
 
 const MOTION_DECAY_SCALE: f32 = 6.0;
@@ -18,6 +19,7 @@ impl PostProcessor {
             threshold,
             softness,
             previous: None,
+            least_coverage: std::array::from_fn(least_encoded_above),
         }
     }
 
@@ -43,7 +45,22 @@ impl PostProcessor {
     pub fn tone_map(&self, probs: &[f32], luma: &mut [u8]) {
         assert_eq!(probs.len(), luma.len());
         for (dst, &prob) in luma.iter_mut().zip(probs) {
-            *dst = tone_map_luma(prob, self.threshold, self.softness);
+            *dst = self.code(coverage(prob, self.threshold, self.softness));
+        }
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the table has as many entries as the highest code"
+    )]
+    fn code(&self, coverage: f32) -> u8 {
+        if coverage <= 0.0 {
+            0
+        } else if coverage >= 1.0 {
+            255
+        } else {
+            self.least_coverage
+                .partition_point(|&least| least <= coverage) as u8
         }
     }
 }
@@ -94,8 +111,7 @@ fn finite_probability(prob: f32) -> f32 {
     }
 }
 
-#[must_use]
-pub(crate) fn tone_map_luma(prob: f32, threshold: f32, softness: f32) -> u8 {
+fn coverage(prob: f32, threshold: f32, softness: f32) -> f32 {
     let p = prob.clamp(0.0, 1.0);
     let mapped = if softness <= 0.0 {
         if p >= threshold { 1.0 } else { 0.0 }
@@ -114,14 +130,29 @@ pub(crate) fn tone_map_luma(prob: f32, threshold: f32, softness: f32) -> u8 {
             0.5 + 0.5 * (p - threshold) / hi_span
         }
     };
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the encoded value is within 0.0..=1.0 and scaled to 0.0..=255.0"
-    )]
-    {
-        libm::roundf(srgb_oetf(mapped.clamp(0.0, 1.0)) * 255.0) as u8
+    mapped.clamp(0.0, 1.0)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the encoded value is within 0.0..=1.0 and scaled to 0.0..=255.0"
+)]
+fn encoded(coverage: f32) -> u8 {
+    libm::roundf(srgb_oetf(coverage) * 255.0) as u8
+}
+
+fn least_encoded_above(code: usize) -> f32 {
+    let (mut low, mut high) = (0, 1.0_f32.to_bits());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if usize::from(encoded(f32::from_bits(middle))) > code {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
     }
+    f32::from_bits(low)
 }
 
 /// The sRGB transfer function (IEC 61966-2-1), which a `luma` matte decodes.
@@ -136,6 +167,33 @@ fn srgb_oetf(linear: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tone_map_luma(prob: f32, threshold: f32, softness: f32) -> u8 {
+        let mut luma = [0];
+        PostProcessor::new(0.0, threshold, softness).tone_map(&[prob], &mut luma);
+        luma[0]
+    }
+
+    #[test]
+    fn the_table_gives_the_code_of_the_transfer_function() {
+        const SPREAD: u32 = 100_000;
+        let post = PostProcessor::new(0.0, 0.5, 1.0);
+        let spread = (0..=SPREAD).map(|step| {
+            #[expect(clippy::cast_precision_loss, reason = "steps far inside an f32")]
+            let share = step as f32 / SPREAD as f32;
+            share
+        });
+        let around = post
+            .least_coverage
+            .iter()
+            .flat_map(|least| [least.next_down(), *least, least.next_up()])
+            .filter(|coverage| *coverage <= 1.0);
+        for coverage in spread.chain(around) {
+            assert_eq!(post.code(coverage), encoded(coverage), "{coverage}");
+        }
+        assert_eq!(post.code(0.0), 0);
+        assert_eq!(post.code(1.0), 255);
+    }
 
     fn process(post: &mut PostProcessor, probs: &[f32], luma: &mut [u8]) {
         let smoothed = post.smooth(probs).to_vec();

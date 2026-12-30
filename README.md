@@ -83,7 +83,7 @@ Native export runs `alpha2-host` (GPU or CPU rendering, FFmpeg 8 decode/encode: 
   scripts/build-native-release.sh bundled
   ```
 
-- **Cargo**: `cargo install alpha2-host` builds against a system FFmpeg 8.
+- **Cargo**: `cargo install alpha2-host` builds against a system FFmpeg 8.1 or a later 8.x release.
 
 Then export from the command line:
 
@@ -149,6 +149,7 @@ Native exports encode on the GPU wherever the device and codec allow it. Hardwar
 | [Diagnostics](docs/diagnostics.md) | `diagnose` report schema, error/warning codes, fixes, and plain-text output |
 | [Native host and CLI](docs/native.md) | Release archives, `alpha2-host` commands, `alpha2` media CLI, and FFmpeg/OpenH264 runtime |
 | [Host protocol](docs/host-protocol.md) | `alpha2-host serve` stdio JSON protocol, operations, and error codes |
+| [Media facts](docs/media-facts.md) | How the length, size, color, sound and default track of a source file are measured |
 | [Mobile libraries](docs/mobile.md) | Shared iOS and Android API for export, still rendering, and preview |
 | [Plugin ABI](docs/plugin-abi.md) | Plugin manifests, C/Wasm ABI, host functions, and resource slots |
 | [Security](docs/security.md) | Threat model, SSRF rules, path/process containment, and cache permissions |

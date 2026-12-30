@@ -1,4 +1,6 @@
 import { activeTimeout } from "alpha2/active-clock";
+import { PRESENTATION_SLACK_TICKS } from "alpha2/media";
+import { TICKS_PER_SECOND } from "alpha2/project";
 
 // Keep the source's display aspect ratio; transparent padding belongs to the clip and takes part in
 // its transform and transition.
@@ -21,13 +23,8 @@ export function containRect(sourceWidth, sourceHeight, width, height) {
   ];
 }
 
-// Select project frames from the clock instead of accumulating RAF delays.
-export function previewFrameIndex(seconds, fps) {
-  return Math.floor(seconds * fps + 1e-7);
-}
-
 /** Active time a media element may take to load its first frame. */
-export const MEDIA_LOAD_TIMEOUT_MS = 10_000;
+const MEDIA_LOAD_TIMEOUT_MS = 10_000;
 
 /**
  * Loads `video` and resolves once its first frame is available. Rejects with the element's error,
@@ -79,39 +76,132 @@ export function unloadVideo(video) {
   video.load();
 }
 
-export async function seekVideoFrame(video, seconds, tolerance = 0.001) {
-  if (
-    !video.seeking &&
-    Math.abs(video.currentTime - seconds) <= tolerance &&
-    video.readyState >= 2
-  )
-    return;
+const SEEK_TIMEOUT_MS = 10_000;
+const SHOWN_FRAME_CALLBACK_WAIT_MS = 1_500;
+const MISSED_CALLBACKS_BEFORE_GIVING_UP = 2;
+const SEEK_SLACK_SECONDS = Number(PRESENTATION_SLACK_TICKS) / TICKS_PER_SECOND;
+
+/** @type {WeakMap<HTMLVideoElement, { asked: number, rests: number | null, shown: number }>} */
+const seeks = new WeakMap();
+let missedCallbacks = 0;
+
+/**
+ * Error of a media element that did not show the frame of `source` at `seconds`.
+ * @param {string} source
+ * @param {number} seconds
+ * @param {string} what
+ * @param {unknown} [cause]
+ */
+export function elementFrameError(source, seconds, what, cause) {
+  const said = /** @type {{ message?: string } | undefined} */ (cause)?.message;
+  return Object.assign(
+    new Error(
+      `The media element of ${source} ${what} at ${seconds.toFixed(3)} s${said ? `: ${said}` : ""}`,
+      cause === undefined ? undefined : { cause },
+    ),
+    { code: "FRAME_SUPPLY_FAILED" },
+  );
+}
+
+/**
+ * Moves `video` to the frame `source` shows at `seconds` and resolves with the start of that frame
+ * in seconds, or with `seconds` where the browser does not tell it. Rejects with
+ * `FRAME_SUPPLY_FAILED`, or with `signal`'s reason once it aborts.
+ * @param {HTMLVideoElement} video
+ * @param {number} seconds
+ * @param {{ source: string, signal?: AbortSignal }} options
+ * @returns {Promise<number>}
+ */
+export async function seekVideoFrame(video, seconds, { source, signal }) {
+  signal?.throwIfAborted();
+  const last = Number.isFinite(video.duration)
+    ? Math.max(0, video.duration - 1e-3)
+    : Infinity;
+  const target = Math.min(Math.max(0, seconds) + SEEK_SLACK_SECONDS, last);
+  const state = seeks.get(video) ?? {
+    asked: Number.NaN,
+    rests: null,
+    shown: 0,
+  };
+  seeks.set(video, state);
+  if (state.rests === target && !video.seeking && video.readyState >= 2)
+    return state.shown;
+  const underway = video.seeking && state.asked === target;
+  state.asked = target;
+  state.rests = null;
+  /** @type {number | null} */
+  let shown = null;
+  const started = performance.now();
   await new Promise((resolve, reject) => {
-    const timeout = new AbortController();
+    const timers = new AbortController();
+    let waited = false;
+    let sought = false;
     const cleanup = () => {
-      timeout.abort();
-      video.removeEventListener("seeked", done);
+      timers.abort();
+      for (const event of ["seeked", "loadeddata", "canplay"])
+        video.removeEventListener(event, settle);
       video.removeEventListener("error", failed);
+      signal?.removeEventListener("abort", aborted);
     };
-    const done = () => {
-      if (video.seeking) return;
+    const settle = () => {
+      if (video.seeking || video.readyState < 2) return;
+      const calls = typeof video.requestVideoFrameCallback === "function";
+      if (
+        shown === null &&
+        calls &&
+        missedCallbacks < MISSED_CALLBACKS_BEFORE_GIVING_UP
+      ) {
+        if (!sought) {
+          sought = true;
+          void activeTimeout(SHOWN_FRAME_CALLBACK_WAIT_MS, timers.signal).then(
+            () => {
+              waited = true;
+              settle();
+            },
+          );
+        }
+        if (!waited) return;
+      }
+      if (shown === null) missedCallbacks += 1;
       cleanup();
-      resolve();
+      resolve(undefined);
     };
     const failed = () => {
       cleanup();
-      reject(video.error ?? new Error("video seek failed"));
+      reject(
+        elementFrameError(source, seconds, "failed", video.error ?? undefined),
+      );
     };
-    // Active time, so a page frozen mid-seek does not time out.
-    void activeTimeout(10_000, timeout.signal).then(() => {
+    const aborted = () => {
       cleanup();
-      reject(new Error("video seek timed out"));
+      reject(signal?.reason);
+    };
+    const listen = () => {
+      video.requestVideoFrameCallback?.((_now, metadata) => {
+        missedCallbacks = 0;
+        if (timers.signal.aborted) return;
+        if (!(metadata.presentationTime < started)) shown = metadata.mediaTime;
+        listen();
+        settle();
+      });
+    };
+    void activeTimeout(SEEK_TIMEOUT_MS, timers.signal).then(() => {
+      cleanup();
+      reject(elementFrameError(source, seconds, "showed no frame in time"));
     });
-    video.addEventListener("seeked", done);
+    for (const event of ["seeked", "loadeddata", "canplay"])
+      video.addEventListener(event, settle);
     video.addEventListener("error", failed);
-    // currentTime changes before the new frame is available, so wait on a pending seek to the
-    // target.
-    if (!video.seeking || Math.abs(video.currentTime - seconds) > tolerance)
-      video.currentTime = seconds;
+    signal?.addEventListener("abort", aborted, { once: true });
+    listen();
+    if (!underway) video.currentTime = target;
   });
+  const at = shown ?? seconds;
+  const trusted =
+    shown !== null || missedCallbacks >= MISSED_CALLBACKS_BEFORE_GIVING_UP;
+  if (state.asked === target && trusted) {
+    state.rests = target;
+    state.shown = at;
+  }
+  return at;
 }

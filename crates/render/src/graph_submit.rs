@@ -2,7 +2,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 use crate::prepared_frame::FramePack;
-use crate::yuv::SourceWorkTicket;
+use crate::yuv::{SourceHolds, SourceWorkTicket};
 use crate::{
     GraphError, PendingSourceWork, RenderError, RenderGraph, RenderedTexture, Renderer,
     Yuv420pReadback,
@@ -98,10 +98,11 @@ impl Renderer {
         let graph_work = self
             .encode_graph(start, graph, &mut command_encoder, &source_work, None)
             .map_err(GraphError::into_render_error)?;
-        stage_source_submissions(&source_work)?;
         graph_work.flush_uniforms(self.gpu.queue());
+        let command_buffer = command_encoder.finish();
+        let held = stage_source_submissions(&source_work)?;
         // A rejected submission returns before anything of the frame is kept.
-        self.submit([command_encoder.finish()])?;
+        self.submit([command_buffer.holding(held)])?;
         let combined_submission = !source_work.is_empty();
         for work in source_work {
             work.complete(self, false);
@@ -180,8 +181,8 @@ impl Renderer {
         )
     }
 
-    /// [`Renderer::render_graph_yuv420p_timed`] packing into caller-owned NV12 plane textures
-    /// instead of a staging buffer, for feeding a hardware encoder.
+    /// [`Renderer::render_graph_yuv420p_timed`] packing into caller-owned NV12 or P010 plane
+    /// textures instead of a staging buffer, for feeding a hardware encoder.
     ///
     /// # Errors
     /// Returns [`RenderError`] for invalid graph or plane-target data.
@@ -201,7 +202,7 @@ impl Renderer {
         let source_work = begin_source_work(&frame, sources);
         let mut command_encoder = self.command_encoder("alpha2 render and NV12 pack encoder");
         let start = self
-            .prepare_graph(&command_encoder, graph, &source_work, FramePack::Nv12)
+            .prepare_graph(&command_encoder, graph, &source_work, planes.pack())
             .map_err(GraphError::into_render_error)?;
         let sample = self
             .frame_gpu_timer()
@@ -225,14 +226,13 @@ impl Renderer {
         }
         // No readback, so the canary goes in a buffer of its own.
         let (canary_buffer, canary) = self.canaries.encode_own(&self.gpu, &mut command_encoder)?;
-        collected.command_encode = clock.lap();
-        stage_source_submissions(&source_work)?;
-        collected.source_acquire = clock.lap();
         graph_work.flush_uniforms(self.gpu.queue());
         let command_buffer = command_encoder.finish();
-        collected.command_encode = collected.command_encode.saturating_add(clock.lap());
+        collected.command_encode = clock.lap();
+        let held = stage_source_submissions(&source_work)?;
+        collected.source_acquire = clock.lap();
         // A rejected submission wrote nothing, so the frame fails here untracked.
-        let submitted = self.submit_measured([command_buffer], true)?;
+        let submitted = self.submit_measured([command_buffer.holding(held)], true)?;
         if let Some(sample) = sample {
             sample.submitted(&self.gpu);
         }
@@ -265,7 +265,7 @@ impl Renderer {
         let mut collected = FrameSubmitTimings::default();
         let frame = self.frame_lock.hold();
         let source_work = begin_source_work(&frame, sources);
-        let mut command_encoder = self.command_encoder(match readback {
+        let mut command_encoder = self.readback_encoder(match readback {
             ReadbackKind::PackedYuv420p => "alpha2 render and YUV420P readback encoder",
             ReadbackKind::Layout(_) => "alpha2 render and layout readback encoder",
         });
@@ -315,14 +315,12 @@ impl Renderer {
         if let Some(sample) = &sample {
             sample.pack_end(&mut command_encoder);
         }
-        collected.command_encode = clock.lap();
-        stage_source_submissions(&source_work)?;
-        collected.source_acquire = clock.lap();
         graph_work.flush_uniforms(self.gpu.queue());
         let command_buffer = command_encoder.finish();
-        // Finishing the encoder and flushing uniforms count as command encoding.
-        collected.command_encode = collected.command_encode.saturating_add(clock.lap());
-        let submitted = self.submit_measured([command_buffer], measure)?;
+        collected.command_encode = clock.lap();
+        let held = stage_source_submissions(&source_work)?;
+        collected.source_acquire = clock.lap();
+        let submitted = self.submit_measured([command_buffer.holding(held)], measure)?;
         if let Some(sample) = sample {
             sample.submitted(&self.gpu);
         }
@@ -331,19 +329,14 @@ impl Renderer {
         collected.lease_retire = submitted.lease_retire;
         // The submission timed itself; discard this lap.
         let _ = clock.lap();
+        let submission = submitted.into_readback();
         let readback = match readback_work {
-            EncodedReadback::Yuv420p(work) => self.complete_yuv420p_readback(
-                *work,
-                #[cfg(not(target_arch = "wasm32"))]
-                submitted.submission,
-                false,
-            ),
-            EncodedReadback::Layout(work) => self.complete_layout_readback(
-                *work,
-                #[cfg(not(target_arch = "wasm32"))]
-                submitted.submission,
-                false,
-            ),
+            EncodedReadback::Yuv420p(work) => {
+                self.complete_yuv420p_readback(*work, submission, false)
+            }
+            EncodedReadback::Layout(work) => {
+                self.complete_layout_readback(*work, submission, false)
+            }
         };
         for work in source_work {
             work.complete(self, false);
@@ -369,13 +362,10 @@ enum EncodedReadback {
     Layout(Box<crate::readback::EncodedLayoutReadback>),
 }
 
-/// Stages external textures' native waits and signals on the submission about to sample them.
-///
-/// Every graph submission must run this before `queue.submit`, or a decoder surface could be
-/// sampled before it is waited on and transitioned out of its decode layout.
+/// Run before `queue.submit`: Vulkan samples a decoder image only after its wait and transition.
 pub(crate) fn stage_source_submissions(
     source_work: &[SourceWorkTicket<'_>],
-) -> Result<(), RenderError> {
+) -> Result<SourceHolds, RenderError> {
     debug_assert!(
         source_work
             .iter()
@@ -388,10 +378,11 @@ pub(crate) fn stage_source_submissions(
         }
     }
     // Staging is separate from flushing so one native submission carries every source.
+    let mut held = SourceHolds::default();
     for work in source_work {
-        work.flush_submission()?;
+        work.flush_submission(&mut held)?;
     }
-    Ok(())
+    Ok(held)
 }
 
 /// Takes the pending work of `sources` no other frame has taken.

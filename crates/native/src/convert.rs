@@ -43,7 +43,11 @@ pub(crate) fn convert_video_frame(
     check_frame_size(width, height)?;
     // YCbCr layouts the renderer samples go as planes (shared when fully written, else copied); the
     // GPU applies subsampling, depth, crop, rotation and aspect ratio.
-    if let Some(planes) = frame.yuv_planes().map_err(adapter_error)? {
+    if let Some(planes) = frame
+        .yuv_planes()
+        .map_err(adapter_error)?
+        .filter(|planes| !(planes.layout.alpha && alpha.is_some()))
+    {
         let layout = planes.layout;
         let alpha = alpha
             .map(|alpha| {
@@ -67,7 +71,7 @@ pub(crate) fn convert_video_frame(
                 bit_depth: layout.bit_depth,
                 interleaved_chroma: layout.interleaved_chroma,
                 msb_aligned: layout.msb_aligned,
-                alpha: alpha.is_some(),
+                alpha: layout.alpha || alpha.is_some(),
             }),
             chroma_location: decoded_chroma_location(codec, frame.chroma_location),
             color: Some(color),
@@ -91,7 +95,9 @@ pub(crate) fn convert_video_frame(
                 .unwrap_or_else(|| "unknown".to_owned())
         )));
     }
-    let (pixel_format, planes, color) = if converts_like_rgba8(color) {
+    let deep_rgb = alpha2_ffmpeg_bridge::sample_profile(frame.format)
+        .is_some_and(|profile| profile.is_rgb && profile.bit_depth > 8);
+    let (pixel_format, planes, color) = if !deep_rgb && converts_like_rgba8(color) {
         (
             PixelFormat::Rgba8,
             vec![rgba8_plane(frame, color, scaler)?],
@@ -115,9 +121,9 @@ pub(crate) fn convert_video_frame(
     })
 }
 
-/// Whether an unsampleable frame of `color` may reach the renderer as 8-bit sRGB RGBA: SDR BT.709,
-/// where conversion is matrix and range alone. Other frames keep their components so the renderer
-/// can still tone-map, convert gamut, or refuse them.
+/// Whether an unsampleable frame of `color`, unless RGB above 8 bits, may reach the renderer as
+/// 8-bit sRGB RGBA: SDR BT.709, where conversion is matrix and range alone. Other frames keep their
+/// components so the renderer can still tone-map, convert gamut, or refuse them.
 fn converts_like_rgba8(color: ColorMetadata) -> bool {
     !color.is_hdr() && color.primaries == ColorPrimaries::Bt709
 }
@@ -274,8 +280,13 @@ impl FrameScaler {
             .is_none_or(|(made_for, _)| *made_for != shape)
         {
             self.context = None;
-            let context = PackedScaler::new(frame.width, frame.height, frame.format, target)
-                .map_err(|_| DecodeError::Unsupported("unsupported FFmpeg pixel format".into()))?;
+            let context = PackedScaler::new(
+                frame.width,
+                frame.height,
+                (frame.format, ChromaLocation::Unspecified),
+                (target, ChromaLocation::Unspecified),
+            )
+            .map_err(|_| DecodeError::Unsupported("unsupported FFmpeg pixel format".into()))?;
             self.made += 1;
             self.context = Some((shape, context));
         }
@@ -346,6 +357,23 @@ pub(crate) fn configure_rgba_to_yuv(
     )
 }
 
+pub(crate) fn rgba_to_yuv420p(
+    width: i32,
+    height: i32,
+    color: ColorMetadata,
+    chroma: ChromaLocation,
+) -> Result<PackedScaler, EncodeError> {
+    let mut scaler = PackedScaler::new(
+        width,
+        height,
+        (ffi::AV_PIX_FMT_RGBA, ChromaLocation::Unspecified),
+        (ffi::AV_PIX_FMT_YUV420P, chroma),
+    )
+    .map_err(|_| EncodeError::Adapter("cannot create RGBA to YUV scaler".into()))?;
+    configure_rgba_to_yuv(&mut scaler, color).map_err(encode_adapter_error)?;
+    Ok(scaler)
+}
+
 /// Sets `scaler` to convert `color`'s YCbCr matrix and range into full-range RGB.
 pub(crate) fn configure_yuv_to_rgba(
     scaler: &mut PackedScaler,
@@ -412,21 +440,19 @@ pub(crate) fn direct_yuv420p_frame(
     .map_err(encode_adapter_error)
 }
 
-/// Turns a decoded YUV frame of any layout into the encoder's 8-bit 4:2:0.
-///
-/// `Y'CbCr` keeps its codes and colour, changing only depth and chroma resolution. RGB planes
-/// (identity matrix) are converted into the output's matrix and range like RGBA, gamut untouched.
-/// Alpha is dropped. One stream's frames share one scaler.
 pub(crate) struct Yuv420pConverter {
     output: ColorMetadata,
-    scaler: Option<(ffi::AVPixelFormat, u32, u32, PackedScaler)>,
+    chroma: ChromaLocation,
+    scaler: Option<(SourceShape, PackedScaler)>,
 }
 
+type SourceShape = (ffi::AVPixelFormat, ChromaLocation, u32, u32);
+
 impl Yuv420pConverter {
-    /// A converter into 4:2:0 of `output`'s matrix and range.
-    pub(crate) const fn new(output: ColorMetadata) -> Self {
+    pub(crate) const fn new(output: ColorMetadata, chroma: ChromaLocation) -> Self {
         Self {
             output,
+            chroma,
             scaler: None,
         }
     }
@@ -447,7 +473,11 @@ impl Yuv420pConverter {
         let rgb = frame
             .color
             .is_some_and(|color| color.matrix == ColorMatrix::Rgb);
-        if format == YuvFormat::I420 && !rgb {
+        let siting = frame.chroma_location.resolved_for(format);
+        if format == YuvFormat::I420
+            && !rgb
+            && crate::passthrough::same_chroma_siting(siting, self.chroma)
+        {
             return direct_yuv420p_frame(frame, width, height);
         }
         let (width, height) = (
@@ -489,6 +519,7 @@ impl Yuv420pConverter {
                 bit_depth: format.bit_depth,
                 interleaved_chroma: format.interleaved_chroma,
                 msb_aligned: format.msb_aligned,
+                alpha: false,
             };
             let source_format =
                 alpha2_ffmpeg_bridge::yuv_pixel_format(layout).ok_or_else(|| {
@@ -502,10 +533,11 @@ impl Yuv420pConverter {
         };
         let source = alpha2_ffmpeg_bridge::planar_frame(source_format, &planes, width, height)
             .map_err(encode_adapter_error)?;
+        let shape = (source_format, siting, width, height);
         if self
             .scaler
             .as_ref()
-            .is_none_or(|(cached, w, h, _)| (*cached, *w, *h) != (source_format, width, height))
+            .is_none_or(|(cached, _)| *cached != shape)
         {
             let (signed_width, signed_height) = (
                 i32::try_from(width).map_err(|_| EncodeError::Adapter("width overflow".into()))?,
@@ -515,16 +547,16 @@ impl Yuv420pConverter {
             let mut scaler = PackedScaler::new(
                 signed_width,
                 signed_height,
-                source_format,
-                ffi::AV_PIX_FMT_YUV420P,
+                (source_format, siting),
+                (ffi::AV_PIX_FMT_YUV420P, self.chroma),
             )
             .map_err(|_| EncodeError::Adapter("cannot create a YUV to YUV420P scaler".into()))?;
             if rgb {
                 configure_rgba_to_yuv(&mut scaler, self.output).map_err(encode_adapter_error)?;
             }
-            self.scaler = Some((source_format, width, height, scaler));
+            self.scaler = Some((shape, scaler));
         }
-        let Some((_, _, _, scaler)) = self.scaler.as_mut() else {
+        let Some((_, scaler)) = self.scaler.as_mut() else {
             unreachable!("the scaler was just made");
         };
         let output = scaler
@@ -653,10 +685,14 @@ pub(crate) const fn muxer_name(container: Container) -> &'static CStr {
 /// The options `container`'s muxer writes its header with.
 ///
 /// Matroska and `WebM` get `fflags=+bitexact`, since otherwise `matroskaenc` writes random track
-/// and segment UIDs and a versioned writing application. MP4 and MOV are deterministic already.
+/// and segment UIDs and a versioned writing application. MP4 and MOV are deterministic already;
+/// `movflags=+faststart` makes the trailer move their index to the front.
 pub(crate) fn muxer_header_options(container: Container) -> Option<AVDictionary> {
-    matches!(container, Container::Mkv | Container::Webm)
-        .then(|| AVDictionary::new(c"fflags", c"+bitexact", 0))
+    match container {
+        Container::Mkv | Container::Webm => Some(AVDictionary::new(c"fflags", c"+bitexact", 0)),
+        Container::Mp4 | Container::Mov => Some(AVDictionary::new(c"movflags", c"+faststart", 0)),
+        Container::Wav => None,
+    }
 }
 
 /// The codec tag a stream of `codec_id` carrying `tag` is written to `container` with.
@@ -690,20 +726,44 @@ pub(crate) fn color_metadata(
     parameters: &rsmpeg::avcodec::AVCodecParameters,
 ) -> Option<ColorMetadata> {
     map_color(
-        parameters.color_primaries,
+        stated_primaries(
+            parameters.codec_id,
+            parameters.color_primaries,
+            parameters.color_space,
+        ),
         parameters.color_trc,
         parameters.color_space,
         parameters.color_range,
     )
 }
 
-pub(crate) fn frame_color_metadata(frame: &AVFrame) -> Option<ColorMetadata> {
+pub(crate) fn frame_color_metadata(
+    codec: ffi::AVCodecID,
+    frame: &AVFrame,
+) -> Option<ColorMetadata> {
     map_color(
-        frame.color_primaries,
+        stated_primaries(codec, frame.color_primaries, frame.colorspace),
         frame.color_trc,
         frame.colorspace,
         frame.color_range,
     )
+}
+
+/// VP9's `color_space` names a whole recommendation (VP9 bitstream specification 7.2.2), of which
+/// `FFmpeg` reports the matrix alone.
+const fn stated_primaries(
+    codec: ffi::AVCodecID,
+    primaries: ffi::AVColorPrimaries,
+    matrix: ffi::AVColorSpace,
+) -> ffi::AVColorPrimaries {
+    if codec != ffi::AV_CODEC_ID_VP9 || primaries != ffi::AVCOL_PRI_UNSPECIFIED {
+        return primaries;
+    }
+    match matrix {
+        ffi::AVCOL_SPC_BT470BG | ffi::AVCOL_SPC_SMPTE170M => ffi::AVCOL_PRI_SMPTE170M,
+        ffi::AVCOL_SPC_BT2020_NCL => ffi::AVCOL_PRI_BT2020,
+        _ => primaries,
+    }
 }
 
 /// The color `FFmpeg`'s tags describe, `None` when all four are unspecified.
@@ -1343,5 +1403,22 @@ mod tests {
             fault: None,
         });
         assert_eq!(native_gpu_fault_of(&unnamed), None);
+    }
+
+    #[test]
+    fn a_vp9_matrix_states_its_primaries() {
+        let (vp9, h264) = (ffi::AV_CODEC_ID_VP9, ffi::AV_CODEC_ID_H264);
+        let unstated = ffi::AVCOL_PRI_UNSPECIFIED;
+        for (matrix, expected) in [
+            (ffi::AVCOL_SPC_BT470BG, ffi::AVCOL_PRI_SMPTE170M),
+            (ffi::AVCOL_SPC_SMPTE170M, ffi::AVCOL_PRI_SMPTE170M),
+            (ffi::AVCOL_SPC_BT2020_NCL, ffi::AVCOL_PRI_BT2020),
+            (ffi::AVCOL_SPC_BT709, unstated),
+        ] {
+            assert_eq!(stated_primaries(vp9, unstated, matrix), expected);
+            assert_eq!(stated_primaries(h264, unstated, matrix), unstated);
+            let stated = ffi::AVCOL_PRI_BT709;
+            assert_eq!(stated_primaries(vp9, stated, matrix), stated);
+        }
     }
 }

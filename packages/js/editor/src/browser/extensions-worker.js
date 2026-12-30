@@ -3,7 +3,7 @@
 // `@alpha2-sh/editor/extensions-worker` entry pass `runtimeAssets.extensionsWorkerFactory`; each
 // call gets its own worker, terminated on cancel or past `EXTENSIONS_CALL_TIMEOUT_MS`.
 import { EditorError } from "../core/document.js";
-import { reviveRangeFile } from "./runtime/range-file.js";
+import { reviveFiles, reviveRangeFile } from "./runtime/range-file.js";
 import {
   exrFirstFrame,
   readProviderFile,
@@ -26,11 +26,11 @@ async function loadModule(wasmUrl) {
 }
 
 const CALLS = {
-  read: (extensions, bytes, { thumbnail }) =>
-    readProviderFile(extensions, bytes, { thumbnail }),
+  read: (extensions, bytes, { thumbnail, resources }) =>
+    readProviderFile(extensions, bytes, { thumbnail, resources }),
   /** An SVG's diagnostics with the font stack `fonts` (bytes, in fallback order). */
-  "svg-diagnostics": (extensions, bytes, { provider, fonts }) =>
-    svgDiagnostics(extensions, provider, bytes, fonts),
+  "svg-diagnostics": (extensions, bytes, { provider, fonts, resources }) =>
+    svgDiagnostics(extensions, provider, bytes, fonts, resources),
   /** An OpenEXR sequence's first frame: its thumbnail and report. */
   "exr-first-frame": (extensions, bytes, { thumbnail }) =>
     exrFirstFrame(extensions, bytes, { thumbnail }),
@@ -48,7 +48,10 @@ async function run(request, wasmUrl, load, signal) {
     ? new Uint8Array(await reviveRangeFile(request.file).arrayBuffer())
     : undefined;
   signal?.throwIfAborted();
-  return call(extensions, bytes, request);
+  return call(extensions, bytes, {
+    ...request,
+    ...(request.resources ? { resources: reviveFiles(request.resources) } : {}),
+  });
 }
 
 /**

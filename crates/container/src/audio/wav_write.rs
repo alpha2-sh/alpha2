@@ -51,6 +51,106 @@ pub fn wave_channel_layout(
     Ok((Some(mask), order))
 }
 
+/// [`wave_channel_layout`] of sound derived from another file: speakers a mask cannot name get mask
+/// 0, which names no positions, and their own order.
+#[must_use]
+pub fn derived_wave_layout(speakers: &SpeakerLayout) -> (Option<u32>, Vec<usize>) {
+    wave_channel_layout(speakers).unwrap_or_else(|_| (Some(0), (0..speakers.channels()).collect()))
+}
+
+/// The header of a WAVE file of 32-bit float samples, up to its `data` bytes: 44 bytes without a
+/// `channel_mask`, 68 with one.
+#[must_use]
+pub fn float_wave_header(
+    sample_rate: u32,
+    channels: u16,
+    channel_mask: Option<u32>,
+    data_bytes: u32,
+) -> Vec<u8> {
+    Format {
+        sample_rate,
+        channels,
+        bits: 32,
+        float: true,
+        channel_mask,
+    }
+    .header(data_bytes)
+}
+
+/// The PCM of a RIFF WAVE file, whose size fields hold 32 bits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WavShape {
+    /// Frames per second.
+    pub sample_rate: u32,
+    /// Channels per frame.
+    pub channels: u16,
+    /// Bytes per sample.
+    pub bytes_per_sample: u16,
+    /// Whether the header is a `WAVE_FORMAT_EXTENSIBLE` one, with a channel mask.
+    pub extensible: bool,
+}
+
+/// More sound than a RIFF WAVE file of its shape holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WavTooLong {
+    frames: u64,
+    most: u64,
+    shape: WavShape,
+}
+
+impl std::fmt::Display for WavTooLong {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        #[expect(clippy::cast_precision_loss, reason = "a length to read")]
+        let hours =
+            |frames: u64| frames as f64 / f64::from(self.shape.sample_rate.max(1)) / 3_600.0;
+        write!(
+            formatter,
+            "{:.2} hours of sound in {} channels are more than the 4 GiB a WAV file holds, which \
+             are {:.2} hours at {} Hz and {} bits",
+            hours(self.frames),
+            self.shape.channels,
+            hours(self.most),
+            self.shape.sample_rate,
+            self.shape.bytes_per_sample.saturating_mul(8),
+        )
+    }
+}
+
+impl std::error::Error for WavTooLong {}
+
+impl WavShape {
+    /// The bytes of the `data` chunk of `frames` frames.
+    ///
+    /// # Errors
+    /// [`WavTooLong`] when the file's RIFF size would pass 32 bits.
+    pub fn data_bytes(self, frames: u64) -> Result<u32, WavTooLong> {
+        self.data_bytes_within(frames, u32::MAX)
+    }
+
+    /// [`Self::data_bytes`] with a RIFF size of at most `riff_limit`.
+    ///
+    /// # Errors
+    /// [`WavTooLong`] when the file's RIFF size would pass the limit.
+    pub fn data_bytes_within(self, frames: u64, riff_limit: u32) -> Result<u32, WavTooLong> {
+        let overhead = if self.extensible {
+            EXTENSIBLE_OVERHEAD
+        } else {
+            PLAIN_OVERHEAD
+        };
+        let frame = u64::from(self.channels) * u64::from(self.bytes_per_sample);
+        let most = u64::from(riff_limit.saturating_sub(overhead)) / frame.max(1);
+        frames
+            .checked_mul(frame)
+            .filter(|_| frames <= most)
+            .and_then(|bytes| u32::try_from(bytes).ok())
+            .ok_or(WavTooLong {
+                frames,
+                most,
+                shape: self,
+            })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Format {
     sample_rate: u32,
@@ -133,6 +233,15 @@ impl Format {
             EXTENSIBLE_OVERHEAD
         } else {
             PLAIN_OVERHEAD
+        }
+    }
+
+    const fn shape(&self) -> WavShape {
+        WavShape {
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            bytes_per_sample: self.bits / 8,
+            extensible: self.channel_mask.is_some(),
         }
     }
 
@@ -240,20 +349,15 @@ impl ContainerWriter for WavWriter {
                 packet.pts, self.frames
             )));
         }
-        let data_bytes = u32::try_from(packet.data.len())
-            .ok()
-            .and_then(|bytes| self.data_bytes.checked_add(bytes))
-            .filter(|bytes| bytes.checked_add(format.overhead()).is_some())
-            .ok_or_else(|| {
-                MuxError::Unsupported(format!(
-                    "{} frames of {} channels are more than the 4 GiB a WAVE file holds",
-                    self.frames + i64::try_from(packet.data.len() / align).unwrap_or(i64::MAX),
-                    format.channels
-                ))
-            })?;
+        let packet_frames = i64::try_from(packet.data.len() / align).unwrap_or(i64::MAX);
+        let frames = self.frames.saturating_add(packet_frames);
+        let data_bytes = format
+            .shape()
+            .data_bytes(u64::try_from(frames).unwrap_or(u64::MAX))
+            .map_err(|error| MuxError::Unsupported(error.to_string()))?;
         self.sink.write_all(&packet.data)?;
         self.data_bytes = data_bytes;
-        self.frames += i64::try_from(packet.data.len() / align).unwrap_or(i64::MAX);
+        self.frames = frames;
         Ok(())
     }
 

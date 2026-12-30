@@ -13,16 +13,21 @@ use crate::{
     TrackKind,
 };
 
-mod adts;
+pub(crate) mod adts;
 pub(crate) mod crc;
+pub(crate) mod eac3;
 pub(crate) mod flac;
 pub mod layout;
 pub(crate) mod mpeg;
 pub(crate) mod ogg;
+pub(crate) mod preroll;
 mod wav;
 mod wav_write;
 
-pub use wav_write::{WavWriter, wave_channel_layout};
+pub use mpeg::{MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges};
+pub use wav_write::{
+    WavShape, WavTooLong, WavWriter, derived_wave_layout, float_wave_header, wave_channel_layout,
+};
 
 #[cfg(test)]
 mod layout_tests;
@@ -65,10 +70,14 @@ pub(crate) struct Input {
     len: u64,
     window: Vec<u8>,
     start: u64,
+    header: Vec<u8>,
+    header_start: u64,
+    reads_only_headers: bool,
 }
 
 /// Bytes read around a request.
 const WINDOW: usize = 1 << 18;
+const HEADER_WINDOW: usize = 1 << 12;
 /// Bytes kept before a request.
 const BEHIND: u64 = 1 << 14;
 
@@ -80,11 +89,23 @@ impl Input {
             len,
             window: Vec::new(),
             start: 0,
+            header: Vec::new(),
+            header_start: 0,
+            reads_only_headers: false,
         })
+    }
+
+    pub(crate) fn set_reads_only_headers(&mut self, on: bool) {
+        self.reads_only_headers = on;
     }
 
     pub(crate) fn len(&self) -> u64 {
         self.len
+    }
+
+    fn load_tail(&mut self) -> Result<(), DemuxError> {
+        let start = self.len.saturating_sub(WINDOW as u64);
+        self.peek(start + BEHIND, 1).map(|_| ())
     }
 
     /// Up to `count` bytes at `pos`; fewer at the end of the file.
@@ -95,6 +116,9 @@ impl Input {
         let count = count.min(usize::try_from(self.len - pos).unwrap_or(usize::MAX));
         let end = pos + count as u64;
         if pos < self.start || end > self.start + self.window.len() as u64 {
+            if self.reads_only_headers && count <= HEADER_WINDOW {
+                return self.peek_header(pos, count);
+            }
             // Keep a little before `pos`, as scans step back to the frame they started from.
             let start = pos.saturating_sub(BEHIND);
             let behind = usize::try_from(pos - start).unwrap_or(0);
@@ -105,19 +129,7 @@ impl Input {
             if self.window.capacity() > size.max(WINDOW) {
                 self.window = Vec::new();
             }
-            self.window.clear();
-            self.window.resize(size, 0);
-            self.source.seek(SeekFrom::Start(start))?;
-            let mut filled = 0;
-            while filled < size {
-                match self.source.read(&mut self.window[filled..]) {
-                    Ok(0) => break,
-                    Ok(read) => filled += read,
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            self.window.truncate(filled);
+            fill(self.source.as_mut(), start, size, &mut self.window)?;
             self.start = start;
         }
         let offset = usize::try_from(pos - self.start)
@@ -125,6 +137,18 @@ impl Input {
             .min(self.window.len());
         let available = self.window.len().saturating_sub(offset).min(count);
         Ok(&self.window[offset..offset + available])
+    }
+
+    fn peek_header(&mut self, pos: u64, count: usize) -> Result<&[u8], DemuxError> {
+        let end = pos + count as u64;
+        if pos < self.header_start || end > self.header_start + self.header.len() as u64 {
+            let size = HEADER_WINDOW.min(usize::try_from(self.len - pos).unwrap_or(usize::MAX));
+            fill(self.source.as_mut(), pos, size, &mut self.header)?;
+            self.header_start = pos;
+        }
+        let offset = usize::try_from(pos - self.header_start).unwrap_or(usize::MAX);
+        let rest = self.header.get(offset..).unwrap_or_default();
+        Ok(&rest[..count.min(rest.len())])
     }
 
     /// Exactly `count` bytes at `pos`.
@@ -137,6 +161,24 @@ impl Input {
         }
         Ok(bytes)
     }
+}
+
+fn fill(
+    source: &mut dyn Source,
+    start: u64,
+    size: usize,
+    into: &mut Vec<u8>,
+) -> Result<(), DemuxError> {
+    into.clear();
+    into.reserve_exact(size);
+    let read = source
+        .seek(SeekFrom::Start(start))
+        .and_then(|_| source.take(size as u64).read_to_end(into));
+    if let Err(error) = read {
+        into.clear();
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 /// The size of an `ID3v2` tag starting with `head`, header and footer included.
@@ -282,6 +324,9 @@ pub(crate) trait Framer: Send + 'static {
 
     fn restore(&mut self, state: Self::State);
 
+    /// Whether packet durations already leave out the end discard, as `FFmpeg` times Ogg.
+    const TRIMMED_DURATIONS: bool = false;
+
     /// The next packet in decode order. Its data may be left empty when `data` is false.
     fn next(&mut self, input: &mut Input, data: bool) -> Result<Option<Frame>, DemuxError>;
 
@@ -293,7 +338,27 @@ pub(crate) trait Framer: Send + 'static {
     ) -> Result<Option<(i64, Self::State)>, DemuxError> {
         Ok(None)
     }
+
+    fn checked_header_end(&self) -> Option<i64> {
+        None
+    }
+
+    fn end_needs_every_frame(&self) -> bool {
+        false
+    }
+
+    /// A state at a packet around byte `from`, from which packets get the times a walk from the
+    /// start gives them; `None` when the format has none there.
+    fn resume_near(
+        &mut self,
+        _input: &mut Input,
+        _from: u64,
+    ) -> Result<Option<Self::State>, DemuxError> {
+        Ok(None)
+    }
 }
+
+const FIRST_TAIL_SPAN: u64 = 1 << 12;
 
 /// Packets between two entries of a reader's seek index.
 const INDEX_STRIDE: u32 = 32;
@@ -321,12 +386,6 @@ impl<F: Framer> ScanReader<F> {
         }
     }
 
-    /// Seeds the seek index with `(pts, state)` pairs in rising `pts` order.
-    pub(crate) fn with_index(mut self, index: Vec<(i64, F::State)>) -> Self {
-        self.index = index;
-        self
-    }
-
     fn next_frame(&mut self, data: bool) -> Result<Option<Frame>, DemuxError> {
         let before = self.framer.state();
         let frame = self.framer.next(&mut self.input, data)?;
@@ -339,6 +398,40 @@ impl<F: Framer> ScanReader<F> {
             }
         }
         Ok(frame)
+    }
+}
+
+impl<F: Framer> ScanReader<F> {
+    fn end_after_discard(&self, frame: &Frame) -> i64 {
+        let end = frame.pts.saturating_add(frame.duration);
+        if F::TRIMMED_DURATIONS {
+            return end;
+        }
+        let [track] = &self.tracks;
+        let rate = track.audio.as_ref().map_or(0, |audio| audio.sample_rate);
+        end.saturating_sub(rescale(
+            i64::from(frame.discard.1),
+            i64::from(track.timescale),
+            i64::from(rate),
+        ))
+    }
+
+    fn unindexed_end_from_here(&mut self) -> Result<Option<i64>, DemuxError> {
+        let mut latest = None;
+        while let Some(frame) = self.framer.next(&mut self.input, false)? {
+            latest = latest.max(Some(self.end_after_discard(&frame)));
+        }
+        Ok(latest)
+    }
+
+    fn walked_end(&mut self) -> Result<Option<i64>, DemuxError> {
+        self.framer.restore(self.start.clone());
+        self.since_index = 0;
+        let mut latest = None;
+        while let Some(frame) = self.next_frame(false)? {
+            latest = latest.max(Some(self.end_after_discard(&frame)));
+        }
+        Ok(latest)
     }
 }
 
@@ -401,7 +494,34 @@ impl<F: Framer> ContainerReader for ScanReader<F> {
             data: frame.data,
             discard: frame.discard,
             hidden: false,
+            description: 0,
         }))
+    }
+
+    fn end_needs_every_frame(&self) -> bool {
+        self.framer.end_needs_every_frame()
+    }
+
+    fn presented_end(&mut self, track: TrackId) -> Result<Option<i64>, DemuxError> {
+        if track != TRACK {
+            return Err(DemuxError::NoSuchTrack(track.0));
+        }
+        if let Some(end) = self.framer.checked_header_end() {
+            return Ok(Some(end));
+        }
+        self.input.load_tail()?;
+        let len = self.input.len();
+        let mut span = FIRST_TAIL_SPAN;
+        while span < len {
+            if let Some(state) = self.framer.resume_near(&mut self.input, len - span)? {
+                self.framer.restore(state);
+                if let Some(end) = self.unindexed_end_from_here()? {
+                    return Ok(Some(end));
+                }
+            }
+            span = span.saturating_mul(4);
+        }
+        self.walked_end()
     }
 }
 

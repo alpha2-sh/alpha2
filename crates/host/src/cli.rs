@@ -9,14 +9,14 @@ use crate::protocol::{
     AudioQualityRequest, ExportMedia, ExportRequest, HostError, LoudnessRequest, ProjectJson,
     RateRequest, Request, VideoQualityRequest,
 };
-use crate::{PROTOCOL_VERSION, create_host_with, write_stdout};
+use crate::{PROTOCOL_VERSION, create_host_that_encodes, write_stdout};
 use alpha2_assets::MediaPurpose;
 use alpha2_host_protocol::requests::StemRequest;
 use alpha2_media::{Container, ExportAudioCodec, VideoCodec};
 use serde_json::{Value, json};
 
 pub fn usage() -> String {
-    "usage: alpha2-host serve [--max-running <count>] [--max-memory-share <fraction>] [--max-memory-growth <bytes>] [--max-requests <count>] [--max-handles <count>] [--idle-timeout <ms>] [--extract-step-timeout <ms>] [--plugin-call-timeout <ms>] [--plugin-memory-limit <bytes>] [--plugins off|wasm|native] [--plugin-origins none|manifest|<https-origin>,...] [--plugin-root none|any|<dir>] [--plugin-isolation process|in-process] [--plugin-resource-root none|any|<dir>] [--plugin-private-addresses refuse|allow] [--plugin-gpu auto|off|force] [--plugin-warm-workers on|off] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host conform --project <project.json> [--asset <source-id>=<path|https-url>]... [--proxy <source-id>=<path>]... [--frames <source-id>=<path>,...]... [--resource <source-id> <locator> <path|https-url>]... [--video-decode software|auto|hardware-required] [--purpose preview|preview_proxy|thumbnail|remote_edit|export_original|export_proxy] [--remote-content-hash skip|verify] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host export --project <project.json> [--asset <source-id>=<path|https-url>]... [--proxy <source-id>=<path>]... [--frames <source-id>=<path>,...]... [--resource <source-id> <locator> <path|https-url>]... [--media original|proxies] [--effect-asset <resource-id>=<path>]... [--font <font-file>]... --out <output.mp4|.mov|.mkv|.webm|.wav|.m4a> [--overwrite] [--container mp4|mov|mkv|webm|wav] [--effects <effects.json>] [--start-ticks <ticks>] [--end-ticks <ticks>] [--frame-rate <num>/<den>] [--no-audio] [--no-video] [--stem track|bus:<id>[:pre]=<path>]... [--video-codec <id>] [--alpha] [--bit-depth 8|10] [--video-encoder <ffmpeg-name>] [--input-policy auto|gpu-required|cpu-readback] [--strategy render|prefer-copy|require-copy] [--video-quality very-low|low|medium|high|very-high|<bits-per-second>] [--video-quantizer <n>] [--audio-codec aac|opus|pcm-f32|pcm-s24|pcm-s16] [--audio-quality very-low|low|medium|high|very-high|<bits-per-second>] [--loudness-target <LUFS> [--true-peak-ceiling <dBTP>]] [--video-decode software|auto|hardware-required] [--renderer auto|gpu|cpu] [--render-cache <dir> [--render-cache-quota <bytes>] [--render-cache-backlog skip|wait]] [--remote-content-hash skip|verify] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host probe-gpu-encode [<width> [<height>]]".to_owned()
+    "usage: alpha2-host serve [--max-running <count>] [--max-memory-share <fraction>] [--max-memory-growth <bytes>] [--max-requests <count>] [--max-handles <count>] [--idle-timeout <ms>] [--extract-step-timeout <ms>] [--plugin-call-timeout <ms>] [--plugin-memory-limit <bytes>] [--plugins off|wasm|native] [--plugin-origins none|manifest|<https-origin>,...] [--plugin-root none|any|<dir>] [--plugin-isolation process|in-process] [--plugin-resource-root none|any|<dir>] [--plugin-private-addresses refuse|allow] [--plugin-gpu auto|off|force] [--plugin-warm-workers on|off] [--reader-isolation process|in-process] [--reader-memory-limit <bytes>] [--reader-call-timeout <ms>] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host conform --project <project.json> [--asset <source-id>=<path|https-url>]... [--proxy <source-id>=<path>]... [--frames <source-id>=<path>,...]... [--video-decode software|auto|hardware-required] [--purpose preview|preview_proxy|thumbnail|remote_edit|export_original|export_proxy] [--remote-content-hash skip|verify] [--reader-isolation process|in-process] [--reader-memory-limit <bytes>] [--reader-call-timeout <ms>] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host export --project <project.json> [--asset <source-id>=<path|https-url>]... [--proxy <source-id>=<path>]... [--frames <source-id>=<path>,...]... [--resource <source-id> <locator> <path|https-url>]... [--media original|proxies] [--effect-asset <resource-id>=<path>]... [--font <font-file>]... --out <output.mp4|.mov|.mkv|.webm|.wav|.m4a> [--overwrite] [--container mp4|mov|mkv|webm|wav] [--effects <effects.json>] [--start-ticks <ticks>] [--end-ticks <ticks>] [--frame-rate <num>/<den>] [--no-audio] [--no-video] [--stem track|bus:<id>[:pre]=<path>]... [--video-codec <id>] [--alpha] [--bit-depth 8|10] [--video-encoder <ffmpeg-name>] [--input-policy auto|gpu-required|cpu-readback] [--strategy render|prefer-copy|require-copy] [--video-quality very-low|low|medium|high|very-high|<bits-per-second>] [--video-quantizer <n>] [--audio-codec aac|opus|pcm-f32|pcm-s24|pcm-s16] [--audio-quality very-low|low|medium|high|very-high|<bits-per-second>] [--loudness-target <LUFS> [--true-peak-ceiling <dBTP>]] [--video-decode software|auto|hardware-required] [--renderer auto|gpu|cpu] [--render-cache <dir> [--render-cache-quota <bytes>] [--render-cache-backlog skip|wait]] [--remote-content-hash skip|verify] [--reader-isolation process|in-process] [--reader-memory-limit <bytes>] [--reader-call-timeout <ms>] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host probe-gpu-encode [<width> [<height>]]".to_owned()
 }
 
 #[derive(Default)]
@@ -72,7 +72,7 @@ pub fn conform_cli(args: Vec<String>) -> Result<(), HostError> {
         .map_err(|error| HostError::new("INVALID_INPUT", error.to_string()))?;
     let remote = crate::remote_media::RemoteInputs::for_request(
         &options.assets,
-        &options.resources,
+        &HashMap::new(),
         alpha2_host_media::remote::DEFAULT_CACHE_BYTES,
         options.remote_content_hash,
     )?;
@@ -127,7 +127,7 @@ pub fn export_cli(args: Vec<String>, host: &mut Option<Host>) -> Result<(), Host
     let (request, output) = export_request(options)?;
     crate::install_termination();
     crate::termination::terminations().hold_busy();
-    crate::heartbeat::supervise_requests(crate::request_stalled);
+    crate::heartbeat::supervise_requests(|_| {}, crate::request_stalled);
     let _watch = crate::heartbeat::watch_request(
         "cli-export",
         None,
@@ -139,9 +139,19 @@ pub fn export_cli(args: Vec<String>, host: &mut Option<Host>) -> Result<(), Host
         Request::Export(request) if !request.include_video => {
             crate::audio_export::handle(&request, policy, &mut report_progress)?
         }
-        request => host
-            .insert(create_host_with(policy, renderer)?)
-            .handle(request, &mut report_progress)?,
+        request => {
+            let codecs = match &request {
+                Request::Export(export) => vec![export.format()?.video],
+                _ => Vec::new(),
+            };
+            host.insert(create_host_that_encodes(
+                policy,
+                renderer,
+                &crate::adapter_choice::AdapterPolicy::from_env(),
+                &codecs,
+            )?)
+            .handle(request, &mut report_progress)?
+        }
     };
     write_stdout(&json!({
         "ok": true,
@@ -304,12 +314,11 @@ impl Command {
     }
 
     fn takes(self, flag: &str) -> bool {
-        const SHARED: [&str; 9] = [
+        const SHARED: [&str; 8] = [
             "--project",
             "--asset",
             "--proxy",
             "--frames",
-            "--resource",
             "--video-decode",
             "--remote-content-hash",
             "--help",

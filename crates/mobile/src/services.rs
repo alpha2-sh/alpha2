@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use alpha2_engine::{EngineProject, ErrorCode};
 use alpha2_eval::services::{curves, geometry, time_curves};
 use alpha2_layout::json::{MeasureError, StringUnit};
-use alpha2_text::{TextFont, TextRasterizer};
+use alpha2_text::TextRasterizer;
 use alpha2_time::MediaTime;
 
 use crate::error::Alpha2Error;
@@ -694,9 +694,9 @@ pub fn resolve_audio_bitrate(codec: String, level: String) -> Result<u32, Alpha2
 /// `INCOMPLETE_COMPOSITION` for a composition with an unconnected output or input.
 #[uniffi::export]
 pub fn evaluate_layers(project_json: String, ticks: i64) -> Result<String, Alpha2Error> {
-    let project =
-        alpha2_model::Project::from_json(&project_json).map_err(|error| engine_error(&error))?;
-    let snapshot = EngineProject::new(project).map_err(|error| engine_error(&error))?;
+    let project = alpha2_model::ValidProject::from_json(&project_json)
+        .map_err(|error| engine_error(&error))?;
+    let snapshot = EngineProject::of_valid(project).map_err(|error| engine_error(&error))?;
     layers_json(&snapshot, ticks)
 }
 
@@ -753,11 +753,7 @@ impl Measurer {
         for font in &fonts {
             for family in &font.families {
                 rasterizer
-                    .add_font(TextFont {
-                        family: family.clone(),
-                        bytes: Arc::clone(&font.bytes),
-                        face_index: font.face_index,
-                    })
+                    .add_checked_font(font.face.with_family(family.clone()))
                     .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
             }
         }
@@ -770,9 +766,7 @@ impl Measurer {
 fn same_fonts(kept: &[LoadedFont], fonts: &[LoadedFont]) -> bool {
     kept.len() == fonts.len()
         && kept.iter().zip(fonts).all(|(kept, font)| {
-            Arc::ptr_eq(&kept.bytes, &font.bytes)
-                && kept.face_index == font.face_index
-                && kept.families == font.families
+            kept.face.is_same_face(&font.face) && kept.families == font.families
         })
 }
 

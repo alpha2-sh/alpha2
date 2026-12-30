@@ -11,15 +11,17 @@ use alpha2_engine::{
 use alpha2_host_media::partial::{ExistingOutput, OutputTarget};
 use alpha2_host_media::video_stream::{DecodePreference, VideoBackends};
 use alpha2_host_pipeline::export::{FrameBudget, SourceFrameCache, StreamSources};
-use alpha2_host_pipeline::providers::ProviderMedia;
 use alpha2_media::CancelToken;
-use alpha2_model::Project;
+use alpha2_model::ValidProject;
 use alpha2_time::MediaTime;
 use serde_json::{Value, json};
 
 use crate::error::Alpha2Error;
 use crate::export::{Drawing, failed, files_of, source_opener};
+use crate::handover::Put;
+use crate::inputs::Reads;
 use crate::kept::KeptSlot;
+use crate::notes::DrawNotes;
 use crate::session::{EngineConfig, LoadedFont, PauseGate, StillsRequest};
 
 /// Bytes the open extension sources may hold while stills render.
@@ -53,7 +55,7 @@ pub(crate) fn render(
         (video, preference),
         budget,
         times,
-        |index, frame| {
+        |index, frame, _| {
             let (frame_time, size, pixels) = frame?;
             let still = &request.stills[index];
             alpha2_host_media::write_png(
@@ -72,75 +74,103 @@ pub(crate) fn render(
                 "width": size.width,
                 "height": size.height,
             });
-            Ok(())
+            Ok(Put::Taken)
         },
     )?;
-    Ok(json!({
+    let mut answer = json!({
         "stills": answers,
         "renderer": drawn.renderer,
         "gpuUnavailable": drawn.gpu_unavailable,
-    }))
+    });
+    drawn.notes.write_into(&mut answer);
+    Ok(answer)
 }
 
 pub(crate) struct Drawn {
     pub renderer: &'static str,
     pub gpu_unavailable: Option<String>,
     pub opened_in: Option<std::time::Duration>,
+    pub notes: DrawNotes,
 }
 
 pub(crate) type Frame = Result<(MediaTime, alpha2_render::RenderSize, Vec<u8>), Alpha2Error>;
 
+fn paths(files: &HashMap<String, String>) -> HashMap<String, PathBuf> {
+    files
+        .iter()
+        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
+        .collect()
+}
+
+fn projects(request: &StillsRequest) -> Result<(ValidProject, EngineProject), Alpha2Error> {
+    let project = ValidProject::from_json_with(&request.project_json, |project| {
+        if let Some(size) = &request.size {
+            project.settings.width = size.width;
+            project.settings.height = size.height;
+        }
+    })
+    .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+    request.inputs().require(
+        &project,
+        Reads {
+            pictures: true,
+            ..Reads::default()
+        },
+    )?;
+    let snapshot = EngineProject::of_valid(project.clone())
+        .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+    Ok((project, snapshot))
+}
+
 pub(crate) fn render_each(
     request: &StillsRequest,
     (gate, cancel): (&PauseGate, &CancelToken),
-    (kept, config, fonts): (&KeptSlot, &EngineConfig, &[LoadedFont]),
+    (kept_slot, config, fonts): (&KeptSlot, &EngineConfig, &[LoadedFont]),
     (video, preference): (Option<Arc<dyn VideoBackends>>, DecodePreference),
     budget: &FrameBudget,
     times: impl IntoIterator<Item = (usize, i64)>,
-    mut sink: impl FnMut(usize, Frame) -> Result<(), Alpha2Error>,
+    mut sink: impl FnMut(usize, Frame, &dyn Fn() -> bool) -> Result<Put<Frame>, Alpha2Error>,
 ) -> Result<Drawn, Alpha2Error> {
     let effects = crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
-    let mut project = Project::from_json(&request.project_json)
-        .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
-    if let Some(size) = request.size {
-        project.settings.width = size.width;
-        project.settings.height = size.height;
-    }
-    let snapshot = EngineProject::new(project.clone())
-        .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+    let (project, mut snapshot) = projects(request)?;
     let settings = &project.settings;
     let size = QualityProfile::export()
         .render_size(settings)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let color = alpha2_engine::color_policy(&settings.color);
-    let assets = request
-        .assets
-        .iter()
-        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
-        .collect::<HashMap<_, _>>();
-    let effect_assets = request
-        .effect_assets
-        .iter()
-        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
-        .collect::<HashMap<_, _>>();
+    let assets = paths(&request.assets);
+    let effect_assets = paths(&request.effect_assets);
+    let kept_peak = snapshot.timeline_range().map_or(0, |range| {
+        alpha2_host_pipeline::cursor::visual_decode_reads(&snapshot, range).kept_peak
+    });
     let mut pending = times.into_iter();
     let mut retry = None;
+    let mut undelivered = None;
     let mut step = 0u64;
     let mut opened_in = None;
+    let mut opaque = crate::covers::OpaqueFiles::default();
+    let mut replaced_device = false;
+    let mut notes = DrawNotes::default();
     loop {
-        let drawn = kept.with((gate, cancel), config, |kept| {
-            kept.prepare((&project, &snapshot), &effect_assets, effects.clone())?;
+        let drawn = kept_slot.with((gate, cancel), config, |kept| {
+            let prepared = kept.prepare((&project, &snapshot), &effect_assets, effects.clone());
+            if prepared.is_err() && !replaced_device && kept.lost() {
+                replaced_device = true;
+                return Ok(None);
+            }
+            prepared?;
             if opened_in.is_none() {
                 opened_in = kept.opened_for_this_job();
             }
             let drawing = &kept.drawing;
             let mut texts = crate::export::text_textures(fonts)?;
-            let providers = Arc::new(ProviderMedia::new(
-                &project,
+            let providers = notes.provider_media(
+                &snapshot,
                 files_of(&request.assets, &request.frames, &request.resources, fonts),
                 (size.width, size.height),
                 PROVIDER_SOURCE_BYTES,
-            ));
+            );
+            providers.share_budget(kept_peak);
             let gpu_frames = drawing.gpu_frames();
             let video = gpu_frames.map_or_else(
                 || video.clone(),
@@ -161,6 +191,7 @@ pub(crate) fn render_each(
                     retry = Some((key, time));
                     return Ok(None);
                 }
+                opaque.state_at(time, &mut snapshot, &assets, cancel);
                 let frame = frame_at(
                     (&snapshot, request.alpha),
                     drawing,
@@ -171,19 +202,33 @@ pub(crate) fn render_each(
                 );
                 step += 1;
                 cache.unpin();
+                notes.drew(sources.dropped_layers(), &texts);
                 if frame.is_err() && cancel.is_cancelled() {
                     return Err(Alpha2Error::Aborted);
                 }
-                sink(key, frame)?;
+                if frame.is_err() && !replaced_device && kept.lost() {
+                    replaced_device = true;
+                    retry = Some((key, time));
+                    return Ok(None);
+                }
+                let gives_way = || gate.is_paused() || kept_slot.is_wanted();
+                if let Put::Back(frame) = sink(key, frame, &gives_way)? {
+                    undelivered = Some((key, frame));
+                    return Ok(None);
+                }
             }
             Ok(Some(Drawn {
                 renderer: drawing.name(),
                 gpu_unavailable: drawing.gpu_unavailable().map(str::to_owned),
                 opened_in,
+                notes: std::mem::take(&mut notes),
             }))
         })?;
         if let Some(drawn) = drawn {
             return Ok(drawn);
+        }
+        if let Some((key, frame)) = undelivered.take() {
+            sink(key, frame, &|| false)?;
         }
     }
 }
@@ -216,6 +261,7 @@ fn frame_at(
         .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
     let needs = needs.first().map_or(&[][..], |frame| &frame.needs[..]);
     cache.follow(budget, sources.held_bytes());
+    drawing.as_export().keep_pictures(budget, size);
     cache
         .fill(
             drawing.as_export(),
@@ -232,7 +278,7 @@ fn frame_at(
         snapshot,
         texts,
         cache,
-        (frame_time, size),
+        (frame_time, size, cancel),
     )?;
     Ok((frame_time, size, pixels))
 }
@@ -244,16 +290,14 @@ fn draw(
     snapshot: &EngineProject,
     texts: &mut alpha2_engine::TextTextures,
     cache: &SourceFrameCache,
-    (time, size): (MediaTime, alpha2_render::RenderSize),
+    (time, size, cancel): (MediaTime, alpha2_render::RenderSize, &CancelToken),
 ) -> Result<Vec<u8>, Alpha2Error> {
-    let text_failed =
-        |error: alpha2_engine::EngineError| failed(error.code().as_str(), error.to_string());
     match drawing {
         Drawing::Gpu(renderer, _) => {
             texts
-                .prepare_at(&**renderer, snapshot, time, size)
-                .map_err(text_failed)?;
-            let frames = FramesWithText::new(cache.provider(), texts);
+                .prepare_at_until(&**renderer, snapshot, time, size, cancel)
+                .map_err(drawing_failed)?;
+            let frames = FramesWithText::new(cache.provider(), texts).with_stop(cancel);
             let texture = rendered(exporter.render_next_texture(snapshot, &**renderer, &frames))?;
             renderer.read_rgba8(&texture).map_err(|error| {
                 failed(
@@ -264,9 +308,9 @@ fn draw(
         }
         Drawing::Cpu(renderer, _) => {
             texts
-                .prepare_at(&**renderer, snapshot, time, size)
-                .map_err(text_failed)?;
-            let frames = FramesWithText::new(cache.provider(), texts);
+                .prepare_at_until(&**renderer, snapshot, time, size, cancel)
+                .map_err(drawing_failed)?;
+            let frames = FramesWithText::new(cache.provider(), texts).with_stop(cancel);
             Ok(
                 rendered(exporter.render_next_texture(snapshot, &**renderer, &frames))?
                     .read_rgba8(),
@@ -275,10 +319,17 @@ fn draw(
     }
 }
 
+fn drawing_failed(error: alpha2_engine::EngineError) -> Alpha2Error {
+    match error.code() {
+        ErrorCode::Cancelled => Alpha2Error::Aborted,
+        code => failed(code.as_str(), error.to_string()),
+    }
+}
+
 fn rendered<I>(
     step: Result<ExportTextureStep<I>, alpha2_engine::EngineError>,
 ) -> Result<I, Alpha2Error> {
-    match step.map_err(|error| failed(error.code().as_str(), error.to_string()))? {
+    match step.map_err(drawing_failed)? {
         ExportTextureStep::Rendered { texture, .. } => Ok(texture),
         ExportTextureStep::Waiting {
             missing_sources, ..

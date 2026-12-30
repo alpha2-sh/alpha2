@@ -47,6 +47,8 @@ pub struct ExportMetrics {
     pub evaluate: Duration,
     pub audio_decode: Duration,
     pub audio_mix: Duration,
+    /// How long the export waited for the thread that mixes its sound.
+    pub audio_wait: Duration,
     pub audio_encode: Duration,
     pub source_prepare: Duration,
     pub source_upload_timings: crate::frames::SourceUploadTimings,
@@ -428,6 +430,42 @@ impl GpuEncodeBudget {
     }
 }
 
+#[cfg(feature = "hwencode")]
+#[must_use]
+pub fn gpu_encode_least_bytes(
+    capability: &alpha2_native::HardwareEncodeCapability,
+    size: RenderSize,
+) -> u64 {
+    gpu_ring_bytes(capability, size).saturating_add(
+        gpu_surface_bytes(capability, size)
+            .saturating_mul(u64::try_from(least_gpu_surfaces(capability)).unwrap_or(u64::MAX)),
+    )
+}
+
+#[cfg(feature = "hwencode")]
+fn gpu_ring_bytes(capability: &alpha2_native::HardwareEncodeCapability, size: RenderSize) -> u64 {
+    capability
+        .input_layout
+        .frame_bytes(size.width, size.height)
+        .saturating_mul(u64::try_from(capability.plane_ring_slots).unwrap_or(u64::MAX))
+}
+
+#[cfg(feature = "hwencode")]
+fn gpu_surface_bytes(
+    capability: &alpha2_native::HardwareEncodeCapability,
+    size: RenderSize,
+) -> u64 {
+    let (width, height) = capability.coded(size.width, size.height);
+    capability.input_layout.frame_bytes(width, height)
+}
+
+#[cfg(feature = "hwencode")]
+fn least_gpu_surfaces(capability: &alpha2_native::HardwareEncodeCapability) -> usize {
+    capability
+        .retained_surfaces()
+        .saturating_add(gpu_encode_frame_bound(0))
+}
+
 /// Encoder surfaces the GPU-resident path may hold, from the readback path's byte budget.
 ///
 /// The budget pays for the plane ring, then for surfaces. Two surfaces are never in the channel
@@ -444,25 +482,19 @@ pub fn gpu_encode_pipeline_limits(
     budget: crate::memory::InFlightBudget,
     requested_encode_depth: Option<usize>,
 ) -> Result<ExportPipelineLimits, String> {
-    let layout = capability.input_layout;
-    let coded = capability.coded(size.width, size.height);
-    let surface_bytes = layout.frame_bytes(coded.0, coded.1);
-    let frame_bytes = layout.frame_bytes(size.width, size.height);
-    let ring_bytes =
-        frame_bytes.saturating_mul(u64::try_from(capability.plane_ring_slots).unwrap_or(u64::MAX));
+    let surface_bytes = gpu_surface_bytes(capability, size);
+    let ring_bytes = gpu_ring_bytes(capability, size);
     let retained_surfaces = capability.retained_surfaces();
-    let minimum = retained_surfaces.saturating_add(2);
+    let minimum = least_gpu_surfaces(capability);
     // A retry's scale never takes the budget below the plane ring and the least surfaces.
-    let byte_budget =
-        budget.holding(ring_bytes.saturating_add(
-            surface_bytes.saturating_mul(u64::try_from(minimum).unwrap_or(u64::MAX)),
-        ));
+    let byte_budget = budget.holding(gpu_encode_least_bytes(capability, size));
     let affordable = usize::try_from(byte_budget.saturating_sub(ring_bytes) / surface_bytes.max(1))
         .unwrap_or(usize::MAX);
     if affordable < minimum {
         return Err(format!(
             "{} cannot hold the GPU path's plane ring ({} slots, {ring_bytes} B) and its \
-             minimum of {minimum} encoder surfaces ({surface_bytes} B each)",
+             minimum of {minimum} encoder surfaces ({surface_bytes} B each); raise \
+             memory.inFlightBytes or ALPHA2_EXPORT_IN_FLIGHT_BYTES",
             budget.describe(),
             capability.plane_ring_slots
         ));
@@ -477,7 +509,7 @@ pub fn gpu_encode_pipeline_limits(
         readback_depth: 0,
         encode_channel_depth,
         staging_bytes_per_frame: 0,
-        packed_bytes_per_frame: frame_bytes,
+        packed_bytes_per_frame: capability.input_layout.frame_bytes(size.width, size.height),
         gpu: Some(GpuEncodeBudget {
             surface_bytes,
             ring_bytes,
@@ -790,6 +822,7 @@ pub fn export_metrics_json(
         "rgbaFallbackFrames": metrics.rgba_fallback_frames,
         "physicalSourceReuses": metrics.physical_source_reuses,
     });
+    value["audioWaitMs"] = json!(metrics.audio_wait.as_secs_f64() * 1_000.0);
     value["decodeQueueOversizedSets"] = json!(metrics.decode_queue_oversized_sets);
     add_decode_path_metrics(&mut value, metrics);
     add_stage_split_metrics(&mut value, metrics);

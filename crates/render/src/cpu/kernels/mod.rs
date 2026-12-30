@@ -6,6 +6,7 @@
 //! runtime values.
 
 use crate::cpu::image::{CpuImage, PixelBox, Texels};
+use crate::cpu::instructions::Instructions;
 use crate::runtime_effect::flush_subnormal;
 use crate::{EffectDef, EffectParams, EffectRuntime, ParamValue, RenderSize};
 
@@ -14,10 +15,14 @@ mod generator;
 mod generators;
 mod internal;
 mod prelude;
+mod rows;
 mod transitions;
 
 #[allow(unused_imports)]
 pub(crate) use prelude::*;
+pub(crate) use rows::KernelScratch;
+#[cfg(test)]
+pub(crate) use rows::SAMPLE_TAPS;
 
 /// A 3D LUT stored as the GPU texture stores it (half floats rounded to nearest).
 #[derive(Clone, Debug)]
@@ -45,6 +50,7 @@ pub(crate) struct KernelContext<'a> {
     pub(crate) inputs: &'a [(&'a str, &'a CpuImage)],
     /// Resources, by the names the definition declares.
     pub(crate) resources: &'a [(&'a str, &'a CpuLut)],
+    pub(crate) instructions: Instructions,
 }
 
 impl KernelContext<'_> {
@@ -161,6 +167,38 @@ impl KernelContext<'_> {
         self.texels[1].sample(uv[0], uv[1])
     }
 
+    /// `sample_src(uv)` or `from_color(uv)` at the center of pixel `(x, y)`: the texel itself at
+    /// output size, as a GPU sampler's fixed-point coordinates land exactly on the center.
+    #[inline]
+    #[allow(clippy::wrong_self_convention)]
+    pub(crate) fn from_here(&self, x: u32, y: u32) -> [f32; 4] {
+        self.here(self.source_a, 0, x, y)
+    }
+
+    pub(crate) fn source_row(&self, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+        if self.source_a.size() == self.size {
+            return self.source_a.decode_row(y, x0, out);
+        }
+        for (x, pixel) in (x0..).zip(out) {
+            *pixel = self.from_here(x, y);
+        }
+    }
+
+    /// `to_color(uv)` at the center of pixel `(x, y)`.
+    #[inline]
+    pub(crate) fn to_here(&self, x: u32, y: u32) -> [f32; 4] {
+        self.here(self.source_b, 1, x, y)
+    }
+
+    #[inline]
+    fn here(&self, image: &CpuImage, side: usize, x: u32, y: u32) -> [f32; 4] {
+        if image.size() == self.size {
+            return self.texels[side].texel(x, y);
+        }
+        let [u, v] = pixel_uv(self.size, x, y);
+        self.texels[side].sample(u, v)
+    }
+
     /// The lookup table bound as `name`.
     pub(crate) fn lut(&self, name: &str) -> Option<&CpuLut> {
         self.resources
@@ -177,8 +215,23 @@ pub(crate) trait CpuKernel: Sync + Send {
         PixelBox::whole(context.size)
     }
 
+    fn bounds_resample(&self) -> bool {
+        false
+    }
+
+    fn samples_per_pixel(&self, _: &KernelContext<'_>) -> usize {
+        1
+    }
+
     /// Shades pixels `x0..x0 + out.len()` of row `y` into `out`, before storage.
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]);
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        scratch: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    );
 }
 
 /// The kernel that draws the built-in `id` at `version`, if there is one.

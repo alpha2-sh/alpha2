@@ -3,11 +3,11 @@ use alpha2_engine::{
     EngineProject, ExportPlaneStep, Exporter, FrameRenderer, FramesWithText, Player,
     QualityProfile, TextTextures,
 };
-use alpha2_media::{ChromaLocation, ColorMetadata, Orientation, Rect, VideoCodec, YuvEncoding};
+use alpha2_media::{ColorMetadata, Orientation, VideoCodec, YuvEncoding};
 use alpha2_render::{
     CpuImage, CpuRenderer, CpuSource, EffectId, Lut3dData, PlaneTarget, RenderControls, RenderSize,
-    RgbaPixels, SourceAlpha, SourcePlane, SourcePresentation, SourceView, Yuv420pTargets, YuvFrame,
-    YuvPlanes,
+    RgbaPixels, SourceAlpha, SourceFit, SourcePlane, SourcePresentation, SourceView,
+    Yuv420pTargets, YuvFrame, YuvPlanes,
 };
 use alpha2_time::MediaTime;
 use std::collections::HashSet;
@@ -16,15 +16,16 @@ use wasm_bindgen::prelude::*;
 
 use crate::error::Code;
 use crate::interop::{
-    export_status, frame_upload_receipt, js_safe_integer, resolved, set, video_color_space,
+    export_status, frame_upload_receipt, image_pixels, js_safe_integer, resolved, set,
+    video_color_space,
 };
 use crate::present::WebPlaybackResult;
 use crate::project_cache::StalePresentations;
 use crate::web::{
     CompiledKind, WebCompiledEffect, coded_error, export_waiting, internal_error, invalid_input,
-    invalid_state, missing_frames, pin_export_frame, result_cache_json, typed_error,
-    working_set_refusal,
+    invalid_state, missing_frames, result_cache_json, typed_error,
 };
+use crate::working_set::{CPU_WORKING_SET_BYTES, pin_frame, working_set_refusal};
 
 const DEFAULT_CPU_FRAME_BYTES: u64 = 256 << 20;
 
@@ -54,16 +55,6 @@ export function alpha2PutRgba(context, pixels, width, height) {
   context.globalCompositeOperation = "copy";
   context.drawImage(scratch.canvas, 0, 0, canvas.width, canvas.height);
 }
-let reader;
-export function alpha2ImagePixels(image, width, height) {
-  if (reader === undefined || reader.canvas.width !== width || reader.canvas.height !== height) {
-    reader = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true });
-    if (reader === null) throw new Error("the frame import could not create a 2D canvas");
-    reader.globalCompositeOperation = "copy";
-  }
-  reader.drawImage(image, 0, 0, width, height);
-  return new Uint8Array(reader.getImageData(0, 0, width, height).data.buffer);
-}
 export function alpha2ResizeCanvas(canvas, width, height) {
   canvas.width = width;
   canvas.height = height;
@@ -76,22 +67,18 @@ extern "C" {
     #[wasm_bindgen(js_name = alpha2PutRgba, catch)]
     fn put_rgba(context: &JsValue, pixels: &[u8], width: u32, height: u32) -> Result<(), JsValue>;
 
-    #[wasm_bindgen(js_name = alpha2ImagePixels, catch)]
-    fn image_pixels(image: &JsValue, width: u32, height: u32) -> Result<Vec<u8>, JsValue>;
-
     #[wasm_bindgen(js_name = alpha2ResizeCanvas, catch)]
     fn resize_canvas(canvas: &JsValue, width: u32, height: u32) -> Result<(), JsValue>;
 }
 
 pub(crate) struct CpuFrame {
     source: CpuSource,
-    bytes: u64,
     raw: bool,
 }
 
 impl CpuFrame {
     pub(crate) fn retained_bytes(&self) -> u64 {
-        self.bytes
+        self.source.retained_bytes()
     }
 }
 
@@ -150,7 +137,7 @@ impl RgbaPixels for PackedPixels {
     }
 }
 
-fn picture_bytes(size: RenderSize) -> u64 {
+pub(crate) fn picture_bytes(size: RenderSize) -> u64 {
     u64::from(size.width) * u64::from(size.height) * 8
 }
 
@@ -178,10 +165,12 @@ impl CpuState {
             })?;
             Some((canvas.clone(), context))
         };
+        let mut frames = FrameStore::sized(CpuFrame::retained_bytes, DEFAULT_CPU_FRAME_BYTES);
+        frames.set_working_set_limit(CPU_WORKING_SET_BYTES);
         Ok(Self {
             renderer: CpuRenderer::new(1),
             canvas,
-            frames: FrameStore::sized(CpuFrame::retained_bytes, DEFAULT_CPU_FRAME_BYTES),
+            frames,
             player: Player::default(),
             runtime_effects: HashSet::new(),
         })
@@ -270,14 +259,19 @@ impl CpuState {
         frame: CpuFrame,
         source_uploads: &mut u64,
     ) -> Result<JsValue, JsValue> {
-        let bytes = frame.bytes;
+        let bytes = frame.retained_bytes();
         let generation = match time {
             Some(time) => self.frames.insert((source_id.to_owned(), time), frame),
             None => self.frames.insert_image(source_id.to_owned(), frame),
         }
-        .map_err(|refusal| working_set_refusal(refusal, source_id))?;
+        .map_err(working_set_refusal)?;
         *source_uploads = source_uploads.saturating_add(1);
         frame_upload_receipt(generation, bytes)
+    }
+
+    fn settled(&self, source: &CpuSource) -> CpuFrame {
+        let source = source.settled(&self.renderer);
+        CpuFrame { source, raw: false }
     }
 
     fn rgba_source(
@@ -285,25 +279,23 @@ impl CpuState {
         size: RenderSize,
         pixels: Vec<u8>,
         alpha: SourceAlpha,
-        output_size: RenderSize,
+        fit: SourceFit,
         orientation: Orientation,
     ) -> Result<CpuFrame, JsValue> {
-        let input = pixels.len() as u64;
         let source = self
             .renderer
             .present_rgba8(
                 Arc::new(PackedPixels(pixels)),
                 size,
                 0,
-                presentation(size, output_size, orientation),
+                fit.stored(SourcePresentation {
+                    orientation,
+                    ..SourcePresentation::identity(size)
+                }),
                 alpha,
             )
             .map_err(|error| typed_error(&error))?;
-        Ok(CpuFrame {
-            source,
-            bytes: input + picture_bytes(output_size),
-            raw: false,
-        })
+        Ok(self.settled(&source))
     }
 
     #[expect(clippy::too_many_arguments, reason = "Internal upload helper.")]
@@ -314,7 +306,7 @@ impl CpuState {
         image: &JsValue,
         size: (u32, u32),
         declared: Option<ColorMetadata>,
-        output_size: RenderSize,
+        fit: SourceFit,
         orientation: Orientation,
         source_uploads: &mut u64,
     ) -> Result<JsValue, JsValue> {
@@ -332,13 +324,8 @@ impl CpuState {
                 js_message(&error)
             ))
         })?;
-        let frame = self.rgba_source(
-            render_size,
-            pixels,
-            SourceAlpha::Straight,
-            output_size,
-            orientation,
-        )?;
+        let frame =
+            self.rgba_source(render_size, pixels, SourceAlpha::Straight, fit, orientation)?;
         self.keep(source_id, Some(media_time_ticks), frame, source_uploads)
     }
 
@@ -356,8 +343,6 @@ impl CpuState {
         policy: alpha2_render::ColorPolicy,
         source_uploads: &mut u64,
     ) -> Result<JsValue, JsValue> {
-        let output_size = presentation.output_size;
-        let input = data.len() as u64;
         let (source, _) = self
             .renderer
             .present_yuv(
@@ -372,16 +357,8 @@ impl CpuState {
                 policy,
             )
             .map_err(|error| typed_error(&error))?;
-        self.keep(
-            source_id,
-            Some(media_time_ticks),
-            CpuFrame {
-                source,
-                bytes: input + picture_bytes(output_size),
-                raw: false,
-            },
-            source_uploads,
-        )
+        let frame = self.settled(&source);
+        self.keep(source_id, Some(media_time_ticks), frame, source_uploads)
     }
 
     #[expect(clippy::too_many_arguments, reason = "Internal upload helper.")]
@@ -393,13 +370,10 @@ impl CpuState {
         height: u32,
         pixels: Vec<u8>,
         premultiplied: bool,
-        output_width: u32,
-        output_height: u32,
+        fit: SourceFit,
         source_uploads: &mut u64,
     ) -> Result<JsValue, JsValue> {
         let size = RenderSize::new(width, height).map_err(|error| typed_error(&error))?;
-        let output_size =
-            RenderSize::new(output_width, output_height).map_err(|error| typed_error(&error))?;
         let frame = self.rgba_source(
             size,
             pixels,
@@ -408,7 +382,7 @@ impl CpuState {
             } else {
                 SourceAlpha::Straight
             },
-            output_size,
+            fit,
             Orientation::UPRIGHT,
         )?;
         self.keep(source_id, time, frame, source_uploads)
@@ -422,32 +396,24 @@ impl CpuState {
         width: u32,
         height: u32,
         pixels: &[u16],
-        output_width: u32,
-        output_height: u32,
+        fit: SourceFit,
         source_uploads: &mut u64,
     ) -> Result<JsValue, JsValue> {
         let size = RenderSize::new(width, height).map_err(|error| typed_error(&error))?;
-        let output_size =
-            RenderSize::new(output_width, output_height).map_err(|error| typed_error(&error))?;
         let bytes: Vec<u8> = pixels
             .iter()
             .flat_map(|value| value.to_le_bytes())
             .collect();
-        let input = bytes.len() as u64;
         let source = self
             .renderer
             .present_linear_rgba16f(
                 Arc::new(PackedPixels(bytes)),
                 size,
                 0,
-                presentation(size, output_size, Orientation::UPRIGHT),
+                fit.stored(SourcePresentation::identity(size)),
             )
             .map_err(|error| typed_error(&error))?;
-        let frame = CpuFrame {
-            source,
-            bytes: input + picture_bytes(output_size),
-            raw: false,
-        };
+        let frame = self.settled(&source);
         self.keep(source_id, time, frame, source_uploads)
     }
 
@@ -464,6 +430,39 @@ impl CpuState {
         self.keep(source_id, time, frame, source_uploads)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Internal upload helper.")]
+    pub(crate) fn upload_placed_rgba(
+        &mut self,
+        source_id: &str,
+        time: Option<i64>,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        canvas: RenderSize,
+        source_uploads: &mut u64,
+    ) -> Result<JsValue, JsValue> {
+        if pixels.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+            return Err(invalid_input(
+                "RGBA frame byte length does not match its dimensions",
+            ));
+        }
+        let mut placed = vec![0; canvas.width as usize * canvas.height as usize * 4];
+        if let Some(part) =
+            crate::placement::centered((width, height), (canvas.width, canvas.height))
+        {
+            let length = part.size.0 as usize * 4;
+            for row in 0..part.size.1 as usize {
+                let from =
+                    ((part.from.1 as usize + row) * width as usize + part.from.0 as usize) * 4;
+                let to =
+                    ((part.to.1 as usize + row) * canvas.width as usize + part.to.0 as usize) * 4;
+                placed[to..to + length].copy_from_slice(&pixels[from..from + length]);
+            }
+        }
+        let frame = raw_frame(canvas.width, canvas.height, &placed)?;
+        self.keep(source_id, time, frame, source_uploads)
+    }
+
     pub(crate) fn alias_video_frame(
         &mut self,
         source_id: &str,
@@ -477,7 +476,7 @@ impl CpuState {
                 &(source_id.to_owned(), existing_media_time_ticks),
                 (source_id.to_owned(), requested_media_time_ticks),
             )
-            .map_err(|refusal| working_set_refusal(refusal, source_id))?;
+            .map_err(working_set_refusal)?;
         if aliased {
             *physical_source_reuses = physical_source_reuses.saturating_add(1);
         }
@@ -504,7 +503,7 @@ impl CpuState {
                     at: at_ticks,
                 },
             )
-            .map_err(|refusal| working_set_refusal(refusal, source_id))
+            .map_err(working_set_refusal)
     }
 
     pub(crate) fn retain_frames_for_project(
@@ -524,6 +523,11 @@ impl CpuState {
                             .retain_entries(|source, frame| frame.raw || !sources.contains(source));
                     }
                 }
+            }
+            let grown = crate::project_cache::grown_sources(previous, snapshot);
+            if !grown.is_empty() {
+                self.frames
+                    .retain_entries(|source, frame| frame.raw || !grown.contains(source));
             }
         } else {
             self.frames.clear();
@@ -684,7 +688,7 @@ impl CpuState {
                 time,
                 missing_sources,
             } => {
-                pin_export_frame(&mut self.frames, project, time)?;
+                pin_frame(&mut self.frames, project, time)?;
                 Ok(Err(export_waiting(project, time, &missing_sources)?))
             }
             ExportPlaneStep::Rendered { index, time } => {
@@ -786,7 +790,7 @@ impl CpuState {
                 )
                 .map_err(|error| typed_error(&error))?;
             if !report.is_complete() {
-                pin_export_frame(&mut self.frames, project, time)?;
+                pin_frame(&mut self.frames, project, time)?;
                 return export_waiting(project, time, &report.missing_sources);
             }
             self.frames.unpin();
@@ -813,7 +817,7 @@ impl CpuState {
                 .map_err(|error| typed_error(&error))?
         };
         if !report.is_complete() {
-            pin_export_frame(&mut self.frames, project, time)?;
+            pin_frame(&mut self.frames, project, time)?;
             return export_waiting(project, time, &report.missing_sources);
         }
         self.frames.unpin();
@@ -877,12 +881,14 @@ impl CpuState {
             .renderer
             .render_frame(size, &frame, &FramesWithText::new(&self.frames, texts))
             .map_err(|error| typed_error(&error))?;
-        let picture = output.texture.ok_or_else(|| {
-            coded_error(
+        let Some(picture) = output.texture else {
+            pin_frame(&mut self.frames, project, time)?;
+            return Err(coded_error(
                 Code::MISSING_INPUT,
                 format!("a source frame at {time_ticks} has not been uploaded"),
-            )
-        })?;
+            ));
+        };
+        self.frames.unpin();
         let mut pixels = picture.read_rgba8();
         unpremultiply(&mut pixels);
         Ok(pixels)
@@ -910,6 +916,11 @@ impl CpuState {
                 MediaTime(time_ticks),
             )
             .map_err(|error| cpu_engine_error(&self.runtime_effects, &error))?;
+        if playback.missing_sources.is_empty() {
+            self.frames.unpin();
+        } else {
+            pin_frame(&mut self.frames, project, playback.requested_time)?;
+        }
         let missing_frames =
             missing_frames(project, playback.requested_time, &playback.missing_sources)?;
         let result = WebPlaybackResult {
@@ -946,29 +957,9 @@ fn raw_frame(width: u32, height: u32, pixels: &[u8]) -> Result<CpuFrame, JsValue
     let picture =
         CpuImage::from_premultiplied_rgba8(size, pixels).map_err(|error| typed_error(&error))?;
     Ok(CpuFrame {
-        bytes: picture.retained_bytes(),
         source: CpuSource::image(Arc::new(picture)),
         raw: true,
     })
-}
-
-fn presentation(
-    size: RenderSize,
-    output_size: RenderSize,
-    orientation: Orientation,
-) -> SourcePresentation {
-    SourcePresentation {
-        output_size,
-        visible_rect: Rect {
-            x: 0,
-            y: 0,
-            width: size.width,
-            height: size.height,
-        },
-        orientation,
-        sample_aspect_ratio: (1, 1),
-        chroma_siting: ChromaLocation::Unspecified,
-    }
 }
 
 fn i420_buffer(size: RenderSize) -> Vec<u8> {

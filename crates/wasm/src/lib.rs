@@ -47,6 +47,8 @@ mod layers;
 mod loudness;
 #[cfg(target_arch = "wasm32")]
 mod panic_hook;
+#[cfg(any(target_arch = "wasm32", test))]
+mod placement;
 #[cfg(target_arch = "wasm32")]
 mod playback;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -63,6 +65,8 @@ mod project_cache;
 mod readback_wait;
 #[cfg(target_arch = "wasm32")]
 mod resample;
+#[cfg(target_arch = "wasm32")]
+mod submission_ticks;
 #[cfg(any(target_arch = "wasm32", test))]
 mod text;
 #[cfg(target_arch = "wasm32")]
@@ -71,3 +75,5 @@ mod time_curves;
 mod waveform;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(target_arch = "wasm32")]
+mod working_set;

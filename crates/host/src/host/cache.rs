@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::error::HostPipelineError;
 use crate::protocol::EffectRequest;
@@ -7,20 +8,10 @@ use crate::render_cache::BakedFrame;
 use crate::renderer_backend::RendererBackend;
 use alpha2_engine::{EngineProject, Exporter};
 use alpha2_native::ffmpeg_runtime_identity;
-use alpha2_render::RenderSize;
 use alpha2_time::MediaTime;
 use serde_json::{Value, json};
 
 use super::Host;
-
-/// A repeated frame (a still, a held title) is found whole, and the clips under a changing frame
-/// are found when only what is over them changed.
-const EXPORT_RESULT_CACHE_FRAMES: u64 = 4;
-
-pub(crate) fn result_cache_budget(size: RenderSize, format: wgpu::TextureFormat) -> u64 {
-    let texel = u64::from(format.block_copy_size(None).unwrap_or(8));
-    EXPORT_RESULT_CACHE_FRAMES * u64::from(size.width) * u64::from(size.height) * texel
-}
 
 pub(super) fn result_cache_json(
     before: &alpha2_render::ResultCacheStats,
@@ -310,40 +301,70 @@ fn frame_cache_intent(
     )
 }
 
-/// A rebuilt host may render differently, so its frames never meet another build's.
-///
-/// Read at startup, before an upgrade can replace the file; on Linux through `/proc/self/exe`,
-/// which survives the path being replaced. An unreadable binary leaves the render cache unused,
-/// since a digest of nothing would be every unreadable build's.
-///
-/// # Errors
-/// Why the running executable cannot be read.
-pub(crate) fn host_binary_digest() -> Result<[u8; 32], String> {
-    static DIGEST: std::sync::OnceLock<Result<[u8; 32], String>> = std::sync::OnceLock::new();
+enum HostBinary {
+    Open(std::fs::File),
+    Hashed(Result<[u8; 32], String>),
+}
+
+impl HostBinary {
+    fn open(path: &Path) -> Result<Self, String> {
+        std::fs::File::open(path)
+            .map(Self::Open)
+            .map_err(|error| unreadable_binary(&error))
+    }
+
+    fn digest(&mut self) -> Result<[u8; 32], String> {
+        let digest = match self {
+            Self::Open(file) => sha256_of(file).map_err(|error| unreadable_binary(&error)),
+            Self::Hashed(digest) => return digest.clone(),
+        };
+        *self = Self::Hashed(digest.clone());
+        digest
+    }
+}
+
+fn unreadable_binary(error: &std::io::Error) -> String {
+    format!("the running executable cannot be read: {error}")
+}
+
+fn host_binary() -> Result<&'static Mutex<HostBinary>, String> {
+    static BINARY: OnceLock<Result<Mutex<HostBinary>, String>> = OnceLock::new();
+    BINARY
+        .get_or_init(|| {
+            #[cfg(target_os = "linux")]
+            let path = PathBuf::from("/proc/self/exe");
+            #[cfg(not(target_os = "linux"))]
+            let path = std::env::current_exe().map_err(|error| unreadable_binary(&error))?;
+            HostBinary::open(&path).map(Mutex::new)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+pub(crate) fn hold_host_binary() -> Result<(), String> {
+    host_binary().map(|_| ())
+}
+
+fn host_binary_digest() -> Result<[u8; 32], String> {
     #[cfg(test)]
     if INJECT_UNREADABLE_BINARY.with(std::cell::Cell::get) {
         return Err("injected: the running executable cannot be read".to_owned());
     }
-    DIGEST
-        .get_or_init(|| {
-            #[cfg(target_os = "linux")]
-            let file = std::fs::File::open("/proc/self/exe");
-            #[cfg(not(target_os = "linux"))]
-            let file = std::env::current_exe().and_then(std::fs::File::open);
-            file.and_then(sha256_of)
-                .map_err(|error| format!("the running executable cannot be read: {error}"))
-        })
-        .clone()
+    host_binary()?
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .digest()
 }
 
 /// Streamed, since freeing one buffer the size of the binary raises glibc's mmap threshold for
 /// the rest of the process.
-fn sha256_of(mut file: std::fs::File) -> std::io::Result<[u8; 32]> {
+fn sha256_of(file: &mut std::fs::File) -> std::io::Result<[u8; 32]> {
     use sha2::Digest;
     use std::io::Read;
     let mut hasher = sha2::Sha256::new();
     let mut chunk = vec![0_u8; 64 * 1024];
     loop {
+        crate::heartbeat::beat_request();
         match file.read(&mut chunk) {
             Ok(0) => return Ok(hasher.finalize().into()),
             Ok(read) => hasher.update(&chunk[..read]),
@@ -356,4 +377,38 @@ fn sha256_of(mut file: std::fs::File) -> std::io::Result<[u8; 32]> {
 #[cfg(test)]
 thread_local! {
     pub(crate) static INJECT_UNREADABLE_BINARY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::Digest;
+
+    fn sha256(bytes: &[u8]) -> [u8; 32] {
+        sha2::Sha256::digest(bytes).into()
+    }
+
+    #[test]
+    fn the_executable_is_read_at_first_use() {
+        let directory = alpha2_test_support::scratch_dir("binary-first-use");
+        let path = directory.join("host");
+        std::fs::write(&path, b"first build").expect("write");
+        let mut binary = HostBinary::open(&path).expect("open");
+        std::fs::write(&path, b"other bytes").expect("write");
+        assert_eq!(binary.digest(), Ok(sha256(b"other bytes")));
+        std::fs::write(&path, b"third bytes").expect("write");
+        assert_eq!(binary.digest(), Ok(sha256(b"other bytes")));
+    }
+
+    #[test]
+    fn a_replaced_executable_keeps_its_digest() {
+        let directory = alpha2_test_support::scratch_dir("binary-replaced");
+        let path = directory.join("host");
+        let upgrade = directory.join("upgrade");
+        std::fs::write(&path, b"this build").expect("write");
+        std::fs::write(&upgrade, b"the next build").expect("write");
+        let mut binary = HostBinary::open(&path).expect("open");
+        std::fs::rename(&upgrade, &path).expect("rename");
+        assert_eq!(binary.digest(), Ok(sha256(b"this build")));
+    }
 }

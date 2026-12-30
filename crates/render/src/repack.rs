@@ -12,6 +12,7 @@ use alpha2_shaders::YUV_REPACK_WGSL;
 
 use crate::graph_submit::{FrameSubmitTimings, begin_source_work, stage_source_submissions};
 use crate::pipeline::CachedYuvRepackPipeline;
+use crate::prepared_frame::FramePack;
 use crate::yuv::{
     ExternalTextureLease, GpuVideoPlanes, PendingSourceWork, SourceWork, YuvFrame, upload_plane,
     validate_plane,
@@ -94,6 +95,9 @@ impl Renderer {
             return Err(RenderError::InvalidImageData);
         }
         targets.check(output)?;
+        if targets.pack() != FramePack::Nv12 {
+            return Err(RenderError::InvalidPlaneTarget);
+        }
         self.check_submitted_work()?;
         let passes = self.repack_passes(source, visible, targets)?;
         self.submit_repack(&passes, started, timings)
@@ -209,15 +213,13 @@ impl Renderer {
         }
         // A repack reads nothing back, so its canary goes in a buffer of its own.
         let (canary_buffer, canary) = self.canaries.encode_own(&self.gpu, &mut command_encoder)?;
-        let recorded = started.elapsed();
         uniforms.flush(self.gpu.queue());
-        let staged = web_time::Instant::now();
-        stage_source_submissions(&work)?;
-        let source_acquire = staged.elapsed();
-        let finishing = web_time::Instant::now();
         let command_buffer = command_encoder.finish();
-        let command_encode = recorded.saturating_add(finishing.elapsed());
-        let submitted = self.submit_measured([command_buffer], true)?;
+        let command_encode = started.elapsed();
+        let staged = web_time::Instant::now();
+        let held = stage_source_submissions(&work)?;
+        let source_acquire = staged.elapsed();
+        let submitted = self.submit_measured([command_buffer.holding(held)], true)?;
         uniforms.recycle();
         self.submission_canaries
             .track(&self.gpu, canary_buffer, canary);
@@ -280,96 +282,101 @@ impl Renderer {
     }
 
     fn yuv_repack_pipeline(&self) -> Result<&CachedYuvRepackPipeline, RenderError> {
-        crate::gpu_errors::checked_cell(&self.pipelines.yuv_repack, self.gpu.device(), || {
-            let texture = |binding| wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            };
-            let bind_group_layout =
-                self.gpu
-                    .device()
-                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                        label: Some("alpha2 YUV repack layout"),
-                        entries: &[
-                            texture(0),
-                            texture(1),
-                            texture(2),
-                            wgpu::BindGroupLayoutEntry {
-                                binding: 3,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Buffer {
-                                    ty: wgpu::BufferBindingType::Uniform,
-                                    has_dynamic_offset: true,
-                                    min_binding_size: None,
-                                },
-                                count: None,
-                            },
-                        ],
-                    });
-            let shader = self
-                .gpu
-                .device()
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("alpha2 YUV repack shader"),
-                    source: wgpu::ShaderSource::Wgsl(YUV_REPACK_WGSL.into()),
-                });
-            let layout =
-                self.gpu
-                    .device()
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("alpha2 YUV repack pipeline layout"),
-                        bind_group_layouts: &[Some(&bind_group_layout)],
-                        immediate_size: 0,
-                    });
-            let pipeline = |label, entry_point, format: wgpu::TextureFormat| {
-                self.gpu
-                    .device()
-                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some(label),
-                        layout: Some(&layout),
-                        vertex: wgpu::VertexState {
-                            module: &shader,
-                            entry_point: Some("vs"),
-                            buffers: &[],
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        self.pipelines
+            .yuv_repack
+            .get_or_create("the YUV repack", || {
+                crate::gpu_errors::create_checked(self.gpu.device(), || {
+                    let texture = |binding| wgpu::BindGroupLayoutEntry {
+                        binding,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
                         },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &shader,
-                            entry_point: Some(entry_point),
-                            targets: &[Some(format.into())],
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        }),
-                        primitive: wgpu::PrimitiveState::default(),
-                        depth_stencil: None,
-                        multisample: wgpu::MultisampleState::default(),
-                        multiview_mask: None,
-                        cache: None,
-                    })
-            };
-            CachedYuvRepackPipeline {
-                luma: pipeline(
-                    "alpha2 YUV repack luma pipeline",
-                    "luma_fs",
-                    wgpu::TextureFormat::R8Unorm,
-                ),
-                interleaved_chroma: pipeline(
-                    "alpha2 YUV repack interleaved chroma pipeline",
-                    "interleaved_chroma_fs",
-                    wgpu::TextureFormat::Rg8Unorm,
-                ),
-                planar_chroma: pipeline(
-                    "alpha2 YUV repack planar chroma pipeline",
-                    "planar_chroma_fs",
-                    wgpu::TextureFormat::Rg8Unorm,
-                ),
-                bind_group_layout,
-            }
-        })
+                        count: None,
+                    };
+                    let bind_group_layout = self.gpu.device().create_bind_group_layout(
+                        &wgpu::BindGroupLayoutDescriptor {
+                            label: Some("alpha2 YUV repack layout"),
+                            entries: &[
+                                texture(0),
+                                texture(1),
+                                texture(2),
+                                wgpu::BindGroupLayoutEntry {
+                                    binding: 3,
+                                    visibility: wgpu::ShaderStages::FRAGMENT,
+                                    ty: wgpu::BindingType::Buffer {
+                                        ty: wgpu::BufferBindingType::Uniform,
+                                        has_dynamic_offset: true,
+                                        min_binding_size: None,
+                                    },
+                                    count: None,
+                                },
+                            ],
+                        },
+                    );
+                    let shader =
+                        self.gpu
+                            .device()
+                            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                                label: Some("alpha2 YUV repack shader"),
+                                source: wgpu::ShaderSource::Wgsl(YUV_REPACK_WGSL.into()),
+                            });
+                    let layout =
+                        self.gpu
+                            .device()
+                            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                                label: Some("alpha2 YUV repack pipeline layout"),
+                                bind_group_layouts: &[Some(&bind_group_layout)],
+                                immediate_size: 0,
+                            });
+                    let pipeline = |label, entry_point, format: wgpu::TextureFormat| {
+                        self.gpu
+                            .device()
+                            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                                label: Some(label),
+                                layout: Some(&layout),
+                                vertex: wgpu::VertexState {
+                                    module: &shader,
+                                    entry_point: Some("vs"),
+                                    buffers: &[],
+                                    compilation_options: wgpu::PipelineCompilationOptions::default(
+                                    ),
+                                },
+                                fragment: Some(wgpu::FragmentState {
+                                    module: &shader,
+                                    entry_point: Some(entry_point),
+                                    targets: &[Some(format.into())],
+                                    compilation_options: wgpu::PipelineCompilationOptions::default(
+                                    ),
+                                }),
+                                primitive: wgpu::PrimitiveState::default(),
+                                depth_stencil: None,
+                                multisample: wgpu::MultisampleState::default(),
+                                multiview_mask: None,
+                                cache: None,
+                            })
+                    };
+                    CachedYuvRepackPipeline {
+                        luma: pipeline(
+                            "alpha2 YUV repack luma pipeline",
+                            "luma_fs",
+                            wgpu::TextureFormat::R8Unorm,
+                        ),
+                        interleaved_chroma: pipeline(
+                            "alpha2 YUV repack interleaved chroma pipeline",
+                            "interleaved_chroma_fs",
+                            wgpu::TextureFormat::Rg8Unorm,
+                        ),
+                        planar_chroma: pipeline(
+                            "alpha2 YUV repack planar chroma pipeline",
+                            "planar_chroma_fs",
+                            wgpu::TextureFormat::Rg8Unorm,
+                        ),
+                        bind_group_layout,
+                    }
+                })
+            })
     }
 }

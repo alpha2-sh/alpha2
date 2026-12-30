@@ -94,20 +94,6 @@ fn timestamp_conversion_is_exact_at_common_time_bases() {
     );
 }
 
-#[test]
-fn a_rounded_stream_tail_ends_at_the_container_duration() {
-    let stream_end = MediaTime::from_ticks(309_613_304);
-    let container_end = MediaTime::from_ticks(309_613_680);
-    assert_eq!(
-        effective_media_duration(Some(stream_end), Some(container_end)),
-        Some(container_end)
-    );
-    assert_eq!(
-        effective_media_duration(Some(stream_end), None),
-        Some(stream_end)
-    );
-}
-
 /// A transport stream whose duration `FFmpeg` estimates from its last raw packet ends at its last
 /// parsed frame, as `ffprobe -show_packets` reports. A stated container duration is kept.
 #[test]
@@ -118,10 +104,48 @@ fn a_transport_stream_ends_at_its_last_parsed_frame() {
         ("h264-bt709-copy.ts", 416_000),
         ("h264-bt709-copy.mp4", 240_000),
     ] {
-        let probed = probe(corpus(name)).expect("probe");
-        let ended =
-            probed.start.map_or(0, MediaTime::ticks) + probed.duration.expect("duration").ticks();
-        assert_eq!(ended, end, "{name}");
+        let facts = file_facts(corpus(name), false, &CancelToken::default()).expect("facts");
+        assert_eq!(facts.end, Some(MediaTime::from_ticks(end)), "{name}");
+    }
+}
+
+/// `FFmpeg` divides the size of raw AAC by the bit rate of its first frames.
+#[test]
+fn speech_after_silence_has_its_own_length() {
+    const SILENT_STEREO_BLOCK: [u8; 6] = [0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c];
+    let speech = std::fs::read(corpus("audio-adts.aac")).expect("fixture");
+    let mut silence = speech[..7].to_vec();
+    let length = u8::try_from(silence.len() + SILENT_STEREO_BLOCK.len()).expect("frame length");
+    silence[3] &= 0xfc;
+    silence[4] = length >> 3;
+    silence[5] = (length << 5) | (silence[5] & 0x1f);
+    silence.extend_from_slice(&SILENT_STEREO_BLOCK);
+    let (silent_frames, copies) = (56, 30);
+    let path = output_path("speech-after-silence").with_extension("aac");
+    std::fs::write(
+        &path,
+        [silence.repeat(silent_frames), speech.repeat(copies)].concat(),
+    )
+    .expect("write");
+    let facts = file_facts(&path, false, &CancelToken::default()).expect("facts");
+    std::fs::remove_file(&path).ok();
+    let frames = i64::try_from(silent_frames + 20 * copies).expect("frames");
+    assert_eq!(facts.end, Some(MediaTime::from_ticks(frames * 2_560)));
+}
+
+#[test]
+fn the_facts_of_a_file_take_one_input() {
+    let opened = || crate::decode::INPUTS_OPENED.with(std::cell::Cell::get);
+    for name in [
+        "h264-bt709-copy.mp4",
+        "h264-bt709-copy.mkv",
+        "h264-bt709-copy.ts",
+    ] {
+        let before = opened();
+        let facts = file_facts(corpus(name), false, &CancelToken::default()).expect("facts");
+        assert_eq!(opened() - before, 1, "{name}");
+        assert_eq!(facts.frame_rate, FrameRate::new(30, 1).ok(), "{name}");
+        assert_eq!(facts.video_end, facts.end, "{name}");
     }
 }
 
@@ -514,4 +538,67 @@ fn a_packet_read_slower_than_the_work_limit_still_gives_its_frame() {
         "{:?}",
         next.err()
     );
+}
+
+#[test]
+fn a_join_the_probe_read_past_is_still_seen() {
+    let name = "h264-two-parts-tiny.mp4";
+    let cancel = CancelToken::default();
+    let mut linear = NativeDecoder::open(corpus(name)).expect(name);
+    let mut expected = Vec::new();
+    while let DecodeEvent::Video(frame) = linear.decode_next(&cancel).expect(name) {
+        expected.push(frame);
+    }
+    assert_eq!(expected.len(), 200);
+    for first in [150, 50] {
+        let mut decoder = NativeDecoder::open(corpus(name)).expect(name);
+        for index in [first, 150, 50] {
+            let sought = decoder
+                .seek(
+                    DecodeRequest {
+                        source: alpha2_media::SourceId::new("joined").expect("source ID"),
+                        time: expected[index].pts,
+                        kind: alpha2_media::DecodeRequestKind::Seek,
+                        generation: 0,
+                    },
+                    &cancel,
+                )
+                .unwrap_or_else(|error| panic!("frame {index} after {first}: {error}"));
+            assert!(
+                sought.event == DecodeEvent::Video(expected[index].clone()),
+                "frame {index} after {first}"
+            );
+        }
+    }
+}
+
+/// `FFmpeg` hands a failed read of a local file over as the end of the file, or as damage.
+#[test]
+fn a_failed_read_of_a_local_file_is_an_error_of_its_facts() {
+    let directory = alpha2_test_support::scratch_dir("failed-read");
+    for name in ["h264-bt709-copy.ts", "audio-mpegts.ts"] {
+        let path = directory.join(name);
+        let part = std::fs::read(corpus(name)).expect("a corpus file");
+        std::fs::write(&path, part.repeat((3 << 20) / part.len())).expect("write");
+        let source = alpha2_host_media::remote::SourceLocation::from(path.as_path());
+        let length = source.byte_length().expect("length");
+        let cancel = CancelToken::default();
+        let right = file_facts(source.clone(), false, &cancel).expect("facts");
+        let mut failures = 0;
+        for failing in 0..24 {
+            let input = crate::decode::open_input(&source).expect("open");
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            input.interrupt_when(move || {
+                asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == failing
+            });
+            match crate::facts::input_facts(input, &source, false, length, &cancel) {
+                Ok(facts) => assert_eq!(facts, right, "{name}: read {failing}"),
+                Err(error) => {
+                    assert!(matches!(error, DecodeError::Adapter(_)), "{name}: {error}");
+                    failures += 1;
+                }
+            }
+        }
+        assert!(failures > 4, "{name}: {failures} failures");
+    }
 }

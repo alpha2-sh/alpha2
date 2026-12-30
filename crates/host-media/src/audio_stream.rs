@@ -8,10 +8,11 @@
 //! pre-roll before its target and hands out samples from the target on.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use alpha2_container::{
-    AudioCodec, AudioTrack, ContainerReader, Packet, ParametricStereo, PcmFormat, TrackId,
-    TrackInfo, TrackKind,
+    AudioCodec, AudioTrack, ContainerReader, DemuxError, Packet, ParametricStereo, PcmFormat,
+    TrackId, TrackInfo, TrackKind, audio_seek_preroll,
 };
 use alpha2_media::{
     AudioBlock, CancelToken, DecodeError, DecodeEvent, DecodeRequest, DecodeResult, Decoder,
@@ -20,8 +21,11 @@ use alpha2_media::{
 use alpha2_time::{AudioFrameGrid, MediaTime, TICKS_PER_SECOND, audio_frame_grid};
 
 use crate::audio_timeline::{SourceTimeline, continues};
-use crate::recovery::{DecodePolicy, Recovery, WorkBudget, audio_timestamp_in_range};
-use crate::video_stream::{BackendError, Submit};
+use crate::recovery::{
+    DecodeDiagnostic, DecodePolicy, Recovery, WorkBudget, audio_timestamp_in_range,
+};
+use crate::rematrix::rematrix;
+use crate::video_stream::{BackendError, Submit, packet_or_end};
 
 /// Decoded samples from one packet.
 #[derive(Clone, Debug, PartialEq)]
@@ -215,20 +219,6 @@ impl AudioDecodeBackend for PcmSession {
     }
 }
 
-/// Samples at 48 kHz an Opus decoder decodes before a seek target when the container declares no
-/// pre-roll: the 80 ms RFC 7845 section 4.6 asks for at least.
-const OPUS_SEEK_PREROLL: u32 = 3_840;
-
-/// The least Opus pre-roll, 400 ms at 48 kHz: the decoder keeps converging past the RFC's 80 ms,
-/// to under 1e-6 of a straight decode from 400 ms, the pre-roll of the desktop host.
-const OPUS_CONVERGED_PREROLL: u32 = 19_200;
-
-/// The least pre-roll for every codec, 100 ms: the desktop host's. A platform decoder resumed one
-/// frame before its target still differs from a straight decode by up to about 1e-4 for the next
-/// frames, so a codec's spec minimum alone would not give the samples the desktop host gives; the
-/// codec's own figure decides where it is longer (low sample rates).
-const SHARED_SEEK_PREROLL: MediaTime = MediaTime::from_ticks(TICKS_PER_SECOND / 10);
-
 /// Samples per block handed out.
 const BLOCK_FRAMES: usize = 1_024;
 
@@ -242,14 +232,89 @@ pub static INJECT_DECODE_DELAY_MS_PER_SECOND: std::sync::atomic::AtomicU64 =
 enum Input {
     Open,
     Full,
+    DrainingToJoin,
     Ended,
     Drained,
+}
+
+struct Coding {
+    description: u32,
+    described: AudioTrack,
+    track: TrackInfo,
+    speakers: SpeakerLayout,
+    may_pair: bool,
+    preroll: MediaTime,
+}
+
+impl Coding {
+    fn of(mut track: TrackInfo, description: u32, project_rate: u32) -> Result<Self, DecodeError> {
+        let Some(described) = track.audio.clone() else {
+            return Err(DecodeError::Unsupported(format!(
+                "track {} is not audio",
+                track.id.0
+            )));
+        };
+        let stereo = if described.codec == AudioCodec::Aac && described.channels == 1 {
+            alpha2_container::aac_parametric_stereo(Some(&described.codec_private))
+        } else {
+            ParametricStereo::Absent
+        };
+        let mut audio = described.clone();
+        if stereo == ParametricStereo::Signalled {
+            open_as_pair(&mut track, &mut audio);
+        }
+        let channels = usize::try_from(audio.channels).unwrap_or(0);
+        if channels == 0 || channels > alpha2_media::MAX_AUDIO_CHANNELS {
+            return Err(DecodeError::Unsupported(format!(
+                "audio with {channels} channels"
+            )));
+        }
+        let speakers = decoded_speakers(&audio, channels).ok_or_else(|| {
+            DecodeError::Unsupported(format!("no layout for {channels} channels"))
+        })?;
+        Ok(Self {
+            description,
+            described,
+            speakers,
+            may_pair: stereo == ParametricStereo::Possible,
+            preroll: seek_preroll(&audio, track.timescale, project_rate),
+            track,
+        })
+    }
+
+    fn arrange(
+        &self,
+        planes: Vec<Vec<f32>>,
+        order: Option<SpeakerLayout>,
+    ) -> Result<(Vec<Vec<f32>>, SpeakerLayout), DecodeError> {
+        if self.may_pair && planes.len() == 2 {
+            return Ok((planes, SpeakerLayout::STEREO));
+        }
+        let planes = match order.filter(|order| *order != self.speakers) {
+            Some(order) => select(planes, order, self.speakers),
+            None => planes,
+        };
+        if planes.len() == self.speakers.channels() {
+            Ok((planes, self.speakers))
+        } else {
+            Err(DecodeError::Adapter(format!(
+                "the decoder gave {} channels of a {}-channel track",
+                planes.len(),
+                self.speakers.channels()
+            )))
+        }
+    }
 }
 
 /// An audio track decoded at the project rate.
 pub struct AudioStream {
     reader: Box<dyn ContainerReader>,
     track: TrackInfo,
+    backends: Arc<dyn AudioBackends>,
+    coding: Coding,
+    next_coding: Option<Result<Coding, DecodeError>>,
+    refused: Option<DecodeError>,
+    fed: bool,
     backend: Box<dyn AudioDecodeBackend>,
     project_rate: u32,
     channels: usize,
@@ -268,8 +333,6 @@ pub struct AudioStream {
     /// The frame grid of the first packet timestamps, which places the first chunk after an open
     /// or seek where a straight decode puts it; `None` where timestamps are exact.
     grid: Option<AudioFrameGrid>,
-    /// How far before its target a seek starts decoding ([`seek_preroll`]).
-    preroll: MediaTime,
     recovery: Recovery,
     info: Vec<StreamInfo>,
 }
@@ -377,7 +440,7 @@ fn decodes_to_a_pair(
             continue;
         }
         if pending.is_none() {
-            pending = reader.next_packet(track)?;
+            pending = packet_or_end(reader, track)?;
             if pending.is_none() {
                 if backend.finish_input().is_err() {
                     break;
@@ -403,55 +466,24 @@ fn decodes_to_a_pair(
     Ok(pair)
 }
 
-/// How far before a seek target decoding starts, so samples from the target on come out as a
-/// straight decode gives them.
-///
-/// The codec's own need, at least [`SHARED_SEEK_PREROLL`], comes first, then one timestamp unit
-/// (the reader seeks by rounded timestamps) and the resampler's reach before its first output when
-/// the project rate differs.
 fn seek_preroll(audio: &AudioTrack, timescale: u32, project_rate: u32) -> MediaTime {
     let rate = audio.sample_rate.max(1);
-    // Samples and the rate they are counted at.
-    let codec = match audio.codec {
-        // Each frame's IMDCT output is overlap-added with the previous frame's (ISO/IEC 14496-3
-        // 4.6.11), so the frame before the target's decodes first.
-        AudioCodec::Aac => {
-            Some(crate::aac::core_frame(&audio.codec_private).unwrap_or((1_024, rate)))
-        }
-        AudioCodec::Opus => {
-            let declared = audio.seek_preroll.unwrap_or(OPUS_SEEK_PREROLL);
-            Some((declared.max(OPUS_CONVERGED_PREROLL), 48_000))
-        }
-        // A packet's window overlaps the previous packet's, and blocks reach 8192 samples
-        // (Vorbis I specification 4.2.2).
-        AudioCodec::Vorbis => Some((8_192, rate)),
-        // Layer III `main_data_begin` reaches up to 511 bytes back (ISO/IEC 11172-3), six 96-byte
-        // frames at its lowest rate, plus one frame of filterbank overlap: 7 x 1152.
-        AudioCodec::Mp3 => Some((8_064, rate)),
-        // Each block's MDCT overlaps the previous block's; a frame is 1536 samples (ATSC A/52).
-        AudioCodec::Ac3 | AudioCodec::Eac3 => Some((1_536, rate)),
-        // The core's QMF history spans less than one frame of at most 4096 samples
-        // (ETSI TS 102 114).
-        AudioCodec::Dts => Some((4_096, rate)),
-        // Frames decode alone.
-        AudioCodec::Pcm(_) | AudioCodec::Flac | AudioCodec::Alac => Some((0, rate)),
-        AudioCodec::Other(_) => None,
-    };
     let ticks = |samples: u64, rate: u32| {
         let ticks = (u128::from(samples) * u128::from(TICKS_PER_SECOND.unsigned_abs()))
             .div_ceil(u128::from(rate.max(1)));
         i64::try_from(ticks).unwrap_or(i64::MAX)
     };
-    let codec = codec
-        .map_or(0, |(samples, rate)| ticks(u64::from(samples), rate))
-        .max(SHARED_SEEK_PREROLL.ticks());
+    let config = Some(&audio.codec_private[..]).filter(|config| !config.is_empty());
+    let declared = audio
+        .seek_preroll
+        .filter(|_| audio.codec == AudioCodec::Opus)
+        .map_or(0, |samples| ticks(u64::from(samples), 48_000));
+    let codec = audio_seek_preroll(&audio.codec, config, rate)
+        .ticks()
+        .max(declared);
     let unit = ticks(1, timescale);
-    let resampler = alpha2_audio::Resampler::new(rate, project_rate)
-        .ok()
-        .filter(|resampler| !resampler.is_identity())
-        .map_or(0, |resampler| {
-            ticks(resampler.half_taps().unsigned_abs(), rate)
-        });
+    let reach = alpha2_audio::Resampler::half_taps_of(rate, project_rate);
+    let resampler = ticks(reach.unsigned_abs(), rate);
     MediaTime::from_ticks(codec.saturating_add(unit).saturating_add(resampler))
 }
 
@@ -570,7 +602,7 @@ impl AudioStream {
     /// or a track no session reads; read failures.
     pub fn open_file(
         path: &std::path::Path,
-        backends: &dyn AudioBackends,
+        backends: Arc<dyn AudioBackends>,
         project_rate: u32,
         stream: Option<u32>,
         policy: DecodePolicy,
@@ -603,7 +635,7 @@ impl AudioStream {
     pub fn open(
         mut reader: Box<dyn ContainerReader>,
         index: usize,
-        backends: &dyn AudioBackends,
+        backends: Arc<dyn AudioBackends>,
         project_rate: u32,
         policy: DecodePolicy,
     ) -> Result<Self, DecodeError> {
@@ -614,37 +646,19 @@ impl AudioStream {
             reader.tracks().get(index).cloned().ok_or_else(|| {
                 DecodeError::Unsupported(format!("the file has no track {index}"))
             })?;
-        let Some(mut audio) = track.audio.clone() else {
-            return Err(DecodeError::Unsupported(format!(
-                "track {} is not audio",
-                track.id.0
-            )));
-        };
-        let stereo = if audio.codec == AudioCodec::Aac && audio.channels == 1 {
-            alpha2_container::aac_parametric_stereo(Some(&audio.codec_private))
-        } else {
-            ParametricStereo::Absent
-        };
-        if stereo == ParametricStereo::Signalled {
-            open_as_pair(&mut track, &mut audio);
-        }
-        let mut backend = backends.open(&track)?;
+        let mut coding = Coding::of(track.clone(), 0, project_rate)?;
+        let mut backend = backends.open(&coding.track)?;
+        let mut audio = coding.described.clone();
         let grid = frame_grid(reader.as_mut(), &track, audio.sample_rate)?;
         reader.seek(track.id, i64::MIN)?;
-        if stereo == ParametricStereo::Possible
-            && decodes_to_a_pair(reader.as_mut(), backend.as_mut(), track.id)?
-        {
+        if coding.may_pair && decodes_to_a_pair(reader.as_mut(), backend.as_mut(), track.id)? {
             open_as_pair(&mut track, &mut audio);
+            coding.speakers = SpeakerLayout::STEREO;
+        } else {
+            track.audio.clone_from(&coding.track.audio);
         }
-        let channels = usize::try_from(audio.channels).unwrap_or(0);
-        if channels == 0 || channels > alpha2_media::MAX_AUDIO_CHANNELS {
-            return Err(DecodeError::Unsupported(format!(
-                "audio with {channels} channels"
-            )));
-        }
-        let speakers = decoded_speakers(&audio, channels).ok_or_else(|| {
-            DecodeError::Unsupported(format!("no layout for {channels} channels"))
-        })?;
+        let speakers = coding.speakers;
+        let channels = speakers.channels();
         let mut recovery = Recovery::new((1, i32::try_from(track.timescale).unwrap_or(i32::MAX)));
         recovery.policy = policy;
         // Every audio stream of the file, as the desktop decoder lists them.
@@ -672,10 +686,14 @@ impl AudioStream {
             submitted: HashMap::new(),
             carried_skip: 0,
             grid,
-            preroll: seek_preroll(&audio, track.timescale, project_rate),
             recovery,
             info,
             track,
+            backends,
+            coding,
+            next_coding: None,
+            refused: None,
+            fed: false,
         })
     }
 
@@ -695,6 +713,14 @@ impl AudioStream {
     #[must_use]
     pub const fn recovery(&self) -> &Recovery {
         &self.recovery
+    }
+
+    /// Hands each gap, overlap and damaged packet to `reporter` as it is met.
+    pub fn set_decode_reporter(
+        &mut self,
+        reporter: impl Fn(DecodeDiagnostic) + Send + Sync + 'static,
+    ) {
+        self.recovery.reporter = Some(Box::new(reporter));
     }
 
     /// The next block of up to 1024 samples at the project rate; `None` at the end.
@@ -750,21 +776,89 @@ impl AudioStream {
     }
 
     fn position(&mut self, target: i64, time: MediaTime) -> Result<(), DecodeError> {
-        let from = MediaTime::from_ticks(time.ticks().saturating_sub(self.preroll.ticks()));
+        let preroll = self.coding.preroll;
+        let mut landed = self.seek_reader(time, preroll)?;
+        if let Some(coding) = landed
+            .as_ref()
+            .and_then(|packet| self.other_coding(packet.description).transpose())
+            .transpose()?
+            && coding.preroll > preroll
+        {
+            landed = self.seek_reader(time, coding.preroll)?;
+        }
+        self.restart(Some(target))?;
+        self.pending_packet = landed;
+        Ok(())
+    }
+
+    fn seek_reader(
+        &mut self,
+        time: MediaTime,
+        preroll: MediaTime,
+    ) -> Result<Option<Packet>, DecodeError> {
+        let from = MediaTime::from_ticks(time.ticks().saturating_sub(preroll.ticks()));
         let units = i128::from(from.ticks()) * i128::from(self.track.timescale.max(1))
             / i128::from(TICKS_PER_SECOND);
         self.reader
             .seek(self.track.id, i64::try_from(units).unwrap_or(i64::MIN))?;
-        self.restart(Some(target))
+        Ok(packet_or_end(self.reader.as_mut(), self.track.id)?)
+    }
+
+    fn next_packet(&mut self) -> Result<Option<Packet>, DecodeError> {
+        match self.reader.next_packet(self.track.id) {
+            Err(DemuxError::Truncated { at, .. }) => self.recovery.cut_off(at).map(|()| None),
+            other => Ok(other?),
+        }
+    }
+
+    fn other_coding(&mut self, index: u32) -> Result<Option<Coding>, DecodeError> {
+        if index == self.coding.description {
+            return Ok(None);
+        }
+        let track = self.reader.description(self.track.id, index)?;
+        if track.audio.as_ref() == Some(&self.coding.described) {
+            self.coding.description = index;
+            return Ok(None);
+        }
+        Coding::of(track, index, self.project_rate).map(Some)
+    }
+
+    fn join(&mut self) {
+        let opened = match self.next_coding.take() {
+            Some(Ok(coding)) => self
+                .backends
+                .open(&coding.track)
+                .map(|backend| (coding, backend))
+                .map_err(DecodeError::from),
+            Some(Err(error)) => Err(error),
+            None => return,
+        };
+        match opened {
+            Ok((coding, backend)) => {
+                self.backend = backend;
+                self.coding = coding;
+                self.discards.clear();
+                self.submitted.clear();
+                self.fed = false;
+                self.input = Input::Open;
+            }
+            Err(error) => {
+                self.refused = Some(error);
+                self.input = Input::Drained;
+            }
+        }
     }
 
     fn restart(&mut self, first: Option<i64>) -> Result<(), DecodeError> {
         self.backend.flush()?;
-        self.timeline = SourceTimeline::new(self.project_rate, self.channels, first);
+        self.timeline.restart(self.channels, first);
         self.pending.iter_mut().for_each(VecDeque::clear);
         self.next_sample = None;
         self.input = Input::Open;
         self.pending_packet = None;
+        self.next_coding = None;
+        self.refused = None;
+        self.fed = false;
         self.discards.clear();
         self.submitted.clear();
         self.carried_skip = 0;
@@ -790,7 +884,10 @@ impl AudioStream {
             }
             if self.input == Input::Drained {
                 if self.timeline.finished() {
-                    return Ok(());
+                    return match self.refused.clone() {
+                        Some(error) if held == 0 => Err(error),
+                        _ => Ok(()),
+                    };
                 }
                 self.timeline.finish();
                 continue;
@@ -810,18 +907,25 @@ impl AudioStream {
                 }
                 return self.place(chunk).map(|()| false);
             }
+            AudioPoll::Drained if self.input == Input::DrainingToJoin => {
+                self.join();
+                return Ok(false);
+            }
             AudioPoll::Drained => {
                 self.input = Input::Drained;
                 return Ok(false);
             }
             AudioPoll::Pending => {}
         }
-        if matches!(self.input, Input::Ended | Input::Drained) {
+        if matches!(
+            self.input,
+            Input::DrainingToJoin | Input::Ended | Input::Drained
+        ) {
             return Ok(false);
         }
         let mut advanced = false;
         if self.pending_packet.is_none() {
-            if let Some(packet) = self.reader.next_packet(self.track.id)? {
+            if let Some(packet) = self.next_packet()? {
                 self.pending_packet = Some(packet);
                 advanced = true;
             } else {
@@ -829,6 +933,23 @@ impl AudioStream {
                 self.input = Input::Ended;
                 return Ok(false);
             }
+        }
+        let Some(description) = self
+            .pending_packet
+            .as_ref()
+            .map(|packet| packet.description)
+        else {
+            return Ok(advanced);
+        };
+        if let Some(coding) = self.other_coding(description).transpose() {
+            self.next_coding = Some(coding);
+            if self.fed {
+                self.backend.finish_input()?;
+                self.input = Input::DrainingToJoin;
+            } else {
+                self.join();
+            }
+            return Ok(advanced);
         }
         let Some(packet) = self.pending_packet.as_ref() else {
             return Ok(advanced);
@@ -843,6 +964,7 @@ impl AudioStream {
                     .or_default()
                     .push_back(packet.hidden);
                 self.pending_packet = None;
+                self.fed = true;
                 self.input = Input::Open;
                 advanced = true;
             }
@@ -857,16 +979,12 @@ impl AudioStream {
     /// dropped instead: they are priming the container does not mark on that packet, as on a
     /// packet a seek's pre-roll starts within the priming.
     fn place(&mut self, mut chunk: PcmChunk) -> Result<(), DecodeError> {
-        if let Some(order) = chunk.speakers.filter(|order| *order != self.speakers) {
-            chunk.planes = select(chunk.planes, order, self.speakers);
-        }
-        if chunk.planes.len() != self.channels {
-            return Err(DecodeError::Adapter(format!(
-                "the decoder gave {} channels of a {}-channel track",
-                chunk.planes.len(),
-                self.channels
-            )));
-        }
+        let (planes, speakers) = self.coding.arrange(chunk.planes, chunk.speakers)?;
+        chunk.planes = if speakers == self.speakers {
+            planes
+        } else {
+            rematrix(&planes, speakers, self.speakers)
+        };
         let (front, back) = self.discards.remove(&chunk.pts).unwrap_or((0, 0));
         let length = chunk.planes[0].len();
         if self.hidden(chunk.pts) {
@@ -952,10 +1070,9 @@ impl AudioStream {
         hidden
     }
 
-    /// The frame grid, for chunks at the track's declared rate.
     fn grid_at(&self, rate: u32) -> Option<AudioFrameGrid> {
-        let declared = self.track.audio.as_ref().map(|audio| audio.sample_rate);
-        self.grid.filter(|_| declared == Some(rate))
+        self.grid
+            .filter(|_| self.coding.description == 0 && self.coding.described.sample_rate == rate)
     }
 
     fn unit_samples(&self, rate: u32) -> i64 {
@@ -1022,12 +1139,6 @@ impl AudioStream {
     #[must_use]
     pub const fn channels(&self) -> usize {
         self.channels
-    }
-
-    /// Where the source's audio ends, as the project reads it; `None` when unknown.
-    #[must_use]
-    pub fn audio_duration(&self) -> Option<MediaTime> {
-        self.info.first().and_then(|info| info.duration)
     }
 }
 

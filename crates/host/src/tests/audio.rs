@@ -138,10 +138,7 @@ fn an_audio_window_is_refused_before_it_decodes_past_its_budget() {
     let error = crate::audio::window_error(error);
     assert_eq!(HostError::from(error.clone()).code, "RESOURCE_LIMIT");
     let held = sources
-        .sources
-        .values()
-        .flatten()
-        .filter_map(|state| state.window.as_ref())
+        .windows(&(source.clone(), None))
         .map(crate::audio::audio_block_bytes)
         .sum::<u64>();
     assert!(held <= budget, "{held} bytes held after: {error}");
@@ -272,9 +269,9 @@ fn windowed_audio_reading_backward_keeps_what_the_next_reads_want() {
     };
     let cancel = CancelToken::default();
     let window_start = |sources: &WindowedAudioSources| {
-        sources.sources[&(source.clone(), None)][0]
-            .window
-            .as_ref()
+        sources
+            .windows(&(source.clone(), None))
+            .next()
             .expect("a window")
             .start_sample
     };
@@ -326,7 +323,7 @@ fn windowed_audio_keeps_two_clips_of_one_source_apart() {
     sources
         .prepare(&[need(44_400, 45_600), need(0, 1_200)], &cancel)
         .expect("the join decodes two windows, not the range between them");
-    assert_eq!(sources.sources[&(source.clone(), None)].len(), 2);
+    assert_eq!(sources.windows(&(source.clone(), None)).count(), 2);
     assert!(sources.block(&source, None, 17760, 256).is_some());
     assert!(sources.block(&source, None, 0, 256).is_some());
     assert!(sources.retained_bytes <= sources.byte_budget.bytes);
@@ -334,7 +331,7 @@ fn windowed_audio_keeps_two_clips_of_one_source_apart() {
     sources
         .prepare(&[need(1_200, 2_400)], &cancel)
         .expect("second clip plays on");
-    assert_eq!(sources.sources[&(source.clone(), None)].len(), 1);
+    assert_eq!(sources.windows(&(source.clone(), None)).count(), 1);
     assert!(sources.block(&source, None, 480, 256).is_some());
 }
 
@@ -371,7 +368,7 @@ fn windowed_audio_answers_a_read_from_the_window_that_covers_it() {
     ] {
         sources.prepare(&needs, &cancel).expect("windows");
     }
-    assert_eq!(sources.sources[&(source.clone(), None)].len(), 2);
+    assert_eq!(sources.windows(&(source.clone(), None)).count(), 2);
     let span = sources
         .block(&source, None, 16_384, 8_194)
         .expect("a window holds the read's start");
@@ -408,7 +405,7 @@ fn windowed_audio_returns_a_short_block_at_source_eof() {
     let whole_source = alpha2_engine::AudioNeed {
         source_id: source.clone(),
         stream: None,
-        source_range: TimeRange::new(MediaTime::ZERO, MediaTime::from_ticks(48_000))
+        source_range: TimeRange::new(MediaTime::ZERO, MediaTime::from_ticks(96_000))
             .expect("valid audio range"),
     };
 
@@ -416,35 +413,24 @@ fn windowed_audio_returns_a_short_block_at_source_eof() {
         .prepare(&[whole_source], &CancelToken::default())
         .expect("decode through source EOF");
 
-    assert!(
-        sources.block(&source, None, 0, 1_000_000).is_some(),
-        "the provider contract permits fewer frames at source EOF"
-    );
-}
+    let span = sources.block(&source, None, 0, 1_000_000).expect("span");
+    assert!(span.covers(0, 1_000_000));
+    assert!(span.block.end_sample() < 48_000);
 
-#[test]
-fn audio_eof_padding_stops_at_the_declared_container_end() {
-    let mut block = AudioBlock {
-        start_sample: 0,
-        sample_rate: 48_000,
-        speakers: alpha2_media::SpeakerLayout::MONO,
-        channels: vec![vec![1.0; 4_700]],
+    let past_the_end = alpha2_engine::AudioNeed {
+        source_id: source.clone(),
+        stream: None,
+        source_range: TimeRange::new(
+            MediaTime::from_ticks(120_000),
+            MediaTime::from_ticks(168_000),
+        )
+        .expect("valid audio range"),
     };
-
-    pad_audio_window_to_declared_end(
-        &mut block,
-        6_000,
-        Some(MediaTime::from_ticks(12_000)),
-        48_000,
-    );
-
-    assert_eq!(block.channels[0].len(), 4_802);
-    assert_eq!(block.channels[0][4_699].to_bits(), 1.0_f32.to_bits());
-    assert!(
-        block.channels[0][4_700..]
-            .iter()
-            .all(|sample| sample.to_bits() == 0.0_f32.to_bits())
-    );
+    sources
+        .prepare(&[past_the_end], &CancelToken::default())
+        .expect("a read past source EOF");
+    let span = sources.block(&source, None, 48_000, 19_200).expect("span");
+    assert!(span.covers(48_000, 67_200));
 }
 
 /// Measures the audio's offset against the video, in samples.
@@ -522,7 +508,7 @@ fn exported_av_offset_samples(
     ));
     let result = host
         .export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(&assets),
             &HashMap::new(),
             Vec::new(),
@@ -732,7 +718,7 @@ fn export_normalized(
 ) -> (Value, alpha2_audio::LoudnessReport) {
     let result = host
         .export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(assets),
             &HashMap::new(),
             Vec::new(),

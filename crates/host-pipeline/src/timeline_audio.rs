@@ -5,7 +5,7 @@ use alpha2_engine::extract::{AudioChannels, Need, SuppliedAudio, TimelineAudioRe
 use alpha2_engine::{AudioRenderer, AudioTap, EngineProject};
 use alpha2_media::CancelToken;
 
-use crate::project_audio::{ProjectAudioError, ProjectAudioSources};
+use crate::project_audio::{ProjectAudioError, ProjectAudioSources, settle_project_audio};
 
 /// Answers a session's [`Need::TimelineAudio`] with what an export of the project mixes: the
 /// master output after the limiter, without an export's loudness normalization gain, or a tap.
@@ -18,6 +18,7 @@ pub struct TimelineAudioSupplier<S> {
     renderer: AudioRenderer,
     tapped: bool,
     sources: S,
+    mixed_to: Option<i64>,
     read: TimelineAudioRead,
     cancel: CancelToken,
 }
@@ -50,6 +51,7 @@ impl<S: ProjectAudioSources> TimelineAudioSupplier<S> {
             renderer,
             tapped: tap.is_some(),
             sources,
+            mixed_to: None,
             read,
             cancel,
         })
@@ -71,6 +73,19 @@ impl<S: ProjectAudioSources> TimelineAudioSupplier<S> {
     ) -> Result<SuppliedAudio, ProjectAudioError> {
         self.read.begin(start_sample, frames, channels);
         while let Some((at, count)) = self.read.wanted() {
+            if self.mixed_to.take() != Some(at) {
+                let settled = settle_project_audio(
+                    &mut self.renderer,
+                    &self.snapshot,
+                    &mut self.sources,
+                    at,
+                    &self.cancel,
+                    || Ok::<_, ProjectAudioError>(()),
+                )?;
+                if !settled.missing_sources.is_empty() {
+                    return Err(ProjectAudioError::MissingSources(settled.missing_sources));
+                }
+            }
             let needs = self
                 .renderer
                 .audio_needs(&self.snapshot, at, count)
@@ -102,6 +117,7 @@ impl<S: ProjectAudioSources> TimelineAudioSupplier<S> {
             self.read
                 .push(plane(0)?, plane(1)?)
                 .map_err(|_| ProjectAudioError::InvalidInput)?;
+            self.mixed_to = at.checked_add(i64::try_from(count).unwrap_or(i64::MAX));
         }
         self.read
             .finish()

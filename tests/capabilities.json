@@ -107,10 +107,6 @@
     "description": "The pinned ffmpeg and ffprobe executables (scripts/fetch-ffmpeg-tools.sh).",
     "probe": "ALPHA2_FFPROBE and ALPHA2_FFMPEG name executables that report the pinned FFmpeg version"
   },
-  "previous-ffmpeg-sdk": {
-    "description": "An FFmpeg 8.0 SDK in the SDK cache beside the pinned one.",
-    "probe": "an ffmpeg-8.0.* release under ALPHA2_FFMPEG_CACHE (default target/ffmpeg-sdk-cache) has sdk/<target>/include"
-  },
   "c-compiler": {
     "description": "A C compiler that builds shared libraries.",
     "probe": "$CC (or cc) builds a shared library"
@@ -239,9 +235,13 @@
     "description": "Decoded VideoFrames in 8-bit 4:2:0.",
     "probe": "a VideoFrame made from a decoded video element is I420 or NV12"
   },
+  "stream-planes": {
+    "description": "A WebCodecs decoder that hands out the stream's own planes.",
+    "probe": "a limited-range H.264 stream decodes to planes that are not labelled full range"
+  },
   "ahb-import": {
     "description": "Android hardware decoder buffers imported into the renderer's Vulkan device.",
-    "probe": "reopen_for_ahb_import accepts the product GPU and a hardware decoder renders the fixture into a GPU-sampled image reader"
+    "probe": "open_for_ahb_import opens the product GPU's device and a hardware decoder renders the fixture into a GPU-sampled image reader"
   },
   "mediacodec-encode-hevc": {
     "description": "A MediaCodec HEVC encoder that takes 8-bit 3840x2160 and 10-bit input.",

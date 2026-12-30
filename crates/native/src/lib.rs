@@ -21,8 +21,12 @@ pub use alpha2_host_media::recovery::{
     watch_decode_progress,
 };
 mod encode;
+mod facts;
+mod file_end;
+pub use facts::{FileFacts, file_facts};
 mod matte_encode;
 mod mux;
+mod open_recipe;
 mod partial;
 pub use alpha2_host_media::partial::{
     ExistingOutput, OutputTarget, PARTIAL_OUTPUT_IN_USE, PartialOutput, PublishReport, SeekNeed,
@@ -31,9 +35,9 @@ pub use alpha2_host_media::partial::{
 pub use alpha2_os::PublishMethod;
 mod passthrough;
 pub use passthrough::{
-    AudioBlockFeed, CopyAudio, PacketCopy, PacketCopyAudio, PacketCopyPlan, PacketCopyPlanner,
-    PacketCopyReport, PacketCopyRequest, check_yuv_transcode, copy_packets, plan_packet_copy,
-    same_chroma_siting,
+    AudioBlockFeed, CopyAudio, CopyError, PacketCopy, PacketCopyAudio, PacketCopyPlan,
+    PacketCopyPlanner, PacketCopyReport, PacketCopyRequest, PlanError, check_yuv_transcode,
+    copy_packets, plan_packet_copy, same_chroma_siting,
 };
 #[cfg(all(target_os = "linux", feature = "hwdecode"))]
 mod hwdecode;
@@ -66,8 +70,7 @@ pub use alpha2_host_media::encode_watch::{EncodeCallWatch, watch_encode_calls};
 #[cfg(feature = "cpal-host")]
 pub use alpha2_host_media::{CpalHostError, CpalOutputHost, RealtimeAudioSource};
 pub use alpha2_host_media::{
-    DecodedAudioSources, HostAudioConfig, HostSampleFormat, OfflineAudioError,
-    negotiate_output_config, render_offline,
+    DecodedAudioSources, HostAudioConfig, HostSampleFormat, negotiate_output_config,
 };
 #[cfg(feature = "timeline")]
 pub use alpha2_host_pipeline::{ProjectAudioRequest, render_project_audio};
@@ -76,15 +79,15 @@ pub use audio_encode::{
     AudioFileCodec, AudioFileConfig, NativeAudioEncodeSink, NativeAudioFileSink,
 };
 pub use capabilities::{
-    AvEncodeConfig, EncoderInventory, NativeAudioCodec, NativeAudioEncoderCapability,
+    AvEncodeConfig, EncoderInventory, EncoderProof, NativeAudioCodec, NativeAudioEncoderCapability,
     NativeCodecCapabilities, NativeEncoderClass, NativeEncoderHardwareConfig, NativeEncoderLibrary,
     NativeEncoderRejection, NativeHardwareDecodeCapabilities, NativeHardwareDecodeCapability,
     NativeRateControlProbe, NativeVideoCodec, NativeVideoEncoderCapability,
     NativeVideoEncoderFallback, NativeVideoEncoderProbe, NativeVideoEncoderSelection,
     audio_encoder_capabilities, codec_capabilities, encoder_minimum_dimensions, encodes_pixels,
-    h264_encoder_remedy, hardware_decode_backend, hardware_decode_capabilities,
-    hybrid_encoders_use_hardware, no_video_encoder_message, probe_video_encoders,
-    video_encoder_inventory, video_encoders_without_probing,
+    first_video_encoder, h264_encoder_remedy, hardware_decode_backend,
+    hardware_decode_capabilities, hybrid_encoders_use_hardware, no_video_encoder_message,
+    probe_video_encoders, video_encoder_inventory, video_encoders_without_probing,
 };
 pub use convert::{
     CodecThreadAllocation, CodecThreadRequest, HARDWARE_DECODER_THREADS, codec_thread_allocation,
@@ -96,7 +99,7 @@ pub use decode::{
     ALPHA_DECODERS, DecodeStageTimings, DroppedLayer, NativeAudioDecoder, NativeDecoder,
     ProbeResult, SOURCE_DECODERS, SOURCE_SAMPLE_RATES, allow_every_decoder, alpha_decode_codecs,
     alpha_dropped_reason, every_decoder_allowed, probe, software_decode_unsupported,
-    source_decoders, visit_packet_times,
+    source_decoders,
 };
 pub use encode::{EncodeStageTimings, NativeAvEncodeSink, NativeWavEncodeSink};
 #[cfg(all(target_os = "linux", feature = "hwdecode"))]
@@ -104,9 +107,8 @@ pub use hwdecode::{VulkanDecodeProbe, probe_vulkan_decode};
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 pub use hwencode::{
     D3D12EncodeProbe, D3D12RateControlOpen, D3D12RateControlRunner, D3D12TestEncodeRunner,
-    D3D12VA_TEST_ENCODE_SIZE, d3d12va_busy, d3d12va_encoder, d3d12va_timeouts,
-    open_d3d12va_rate_control, probe_d3d12va_encode, set_d3d12va_rate_control_runner,
-    set_d3d12va_test_encode_runner,
+    D3D12VA_TEST_ENCODE_SIZE, d3d12va_busy, d3d12va_encoder, open_d3d12va_rate_control,
+    probe_d3d12va_encode, set_d3d12va_rate_control_runner, set_d3d12va_test_encode_runner,
 };
 #[cfg(feature = "hwencode")]
 pub use hwencode::{
@@ -229,7 +231,7 @@ pub fn ffmpeg_runtime_identity() -> FfmpegRuntimeIdentity {
     FfmpegRuntimeIdentity {
         version: alpha2_ffmpeg_bridge::runtime_version(),
         configuration: alpha2_ffmpeg_bridge::runtime_configuration(),
-        pinned_sdk_release: "ffmpeg-8.1.3-shared-build5",
+        pinned_sdk_release: "ffmpeg-8.1.3-shared-build6",
         interop_refusal: alpha2_ffmpeg_bridge::hardware_interop_refusal(),
     }
 }

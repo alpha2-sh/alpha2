@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 
 import {
   TICKS_PER_SECOND,
+  frozenCopy,
+  parseFrozenJson,
   validateProject,
   validateProjectJson,
 } from "../dist/project.js";
@@ -218,6 +220,68 @@ test("a frozen object that could still change is checked each time", () => {
   assert.deepEqual(validateProject(outside), ["duplicate clip id d"]);
 });
 
+function keysRead(run) {
+  const { ownKeys } = Reflect;
+  let read = 0;
+  Reflect.ownKeys = (value) => {
+    read += 1;
+    return ownKeys(value);
+  };
+  try {
+    run();
+  } finally {
+    Reflect.ownKeys = ownKeys;
+  }
+  return read;
+}
+
+const deeplyFrozen = (value) =>
+  parts(value).every((part) => Object.isFrozen(part.value));
+
+test("a frozen copy is checked once and cannot change", () => {
+  const project = base();
+  const copies = [
+    frozenCopy(project),
+    parseFrozenJson(JSON.stringify(project)),
+  ];
+  for (const copy of copies) {
+    assert.deepEqual(copy, project);
+    assert.ok(deeplyFrozen(copy));
+    assert.equal(
+      keysRead(() => assert.deepEqual(validateProject(copy), [])),
+      0,
+    );
+  }
+  assert.ok(!Object.isFrozen(project.timeline));
+  project.timeline.tracks[0].clips.push(clip("a", 6));
+  assert.deepEqual(validateProject(copies[0]), []);
+  assert.deepEqual(validateProject(frozenCopy(project)), [
+    "duplicate clip id a",
+  ]);
+  assert.equal(parseFrozenJson("3"), 3);
+  assert.throws(() => parseFrozenJson("{"), SyntaxError);
+});
+
+test("a value that JSON cannot hold is copied but not remembered", () => {
+  for (const odd of [new Map([["a", 1]]), new Date(0), Array(2)]) {
+    const project = base();
+    project.timeline.tracks[0].clips[0].extra = odd;
+    const copy = frozenCopy(project);
+    assert.deepEqual(copy, project);
+    assert.notEqual(copy.timeline.tracks[0].clips[0].extra, odd);
+    assert.ok(Object.isFrozen(copy.timeline.tracks[0].clips[0]));
+    for (let time = 0; time < 2; time++)
+      assert.ok(keysRead(() => validateProject(copy)) > 0);
+  }
+  const shared = { deep: [1] };
+  const looped = { shared, again: [shared] };
+  looped.self = looped;
+  const copy = frozenCopy(looped);
+  assert.equal(copy.self, copy);
+  assert.equal(copy.again[0], copy.shared);
+  assert.ok(Object.isFrozen(copy.shared.deep));
+});
+
 function random(seed) {
   let state = seed >>> 0;
   return () => {
@@ -306,10 +370,200 @@ function mutate(project, next) {
   return replaced;
 }
 
+function nested() {
+  const effect = (radius, resources) => ({
+    id: resources ? "alpha2.effect.lut-3d" : "alpha2.effect.gaussian-blur",
+    version: 1,
+    params: {
+      [resources ? "strength" : "radius"]: {
+        mode: "constant",
+        value: { type: "float", value: radius },
+      },
+    },
+    ...(resources ? { resources } : {}),
+  });
+  const project = base();
+  return {
+    ...project,
+    sources: [
+      ...project.sources,
+      { id: "beneath", kind: "adjustment", locator: "" },
+      { id: "scene", kind: "composition", locator: "", composition: "outer" },
+    ],
+    effect_resources: [{ id: "grade", kind: "lut3d", locator: "grade.cube" }],
+    compositions: [
+      {
+        id: "blur",
+        inputs: ["picture"],
+        controls: [{ name: "amount", node: "soft", param: "radius" }],
+        nodes: [
+          { id: "in", op: { type: "group_input", index: 0 } },
+          {
+            id: "soft",
+            op: { type: "effect", input: "in", effect: effect(0.2) },
+          },
+        ],
+        output: "soft",
+      },
+      {
+        id: "look",
+        nodes: [
+          { id: "clip", op: { type: "clip" } },
+          {
+            id: "group",
+            op: {
+              type: "group",
+              composition: "blur",
+              inputs: ["clip"],
+              controls: {
+                amount: {
+                  mode: "constant",
+                  value: { type: "float", value: 0.3 },
+                },
+              },
+            },
+          },
+          {
+            id: "graded",
+            op: {
+              type: "effect",
+              input: "group",
+              effect: effect(1, { lut: "grade" }),
+            },
+          },
+        ],
+        output: "graded",
+      },
+      {
+        id: "inner",
+        nodes: [{ id: "shot", op: { type: "media", source_id: "video" } }],
+        output: "shot",
+      },
+      {
+        id: "outer",
+        nodes: [
+          {
+            id: "group",
+            op: { type: "group", composition: "inner", inputs: [] },
+          },
+        ],
+        output: "group",
+      },
+    ],
+    timeline: {
+      tracks: [
+        {
+          id: "v1",
+          name: "V1",
+          kind: "video",
+          clips: [
+            clip("a", 0, "video", { composition: { id: "look" } }),
+            clip("b", 2, "scene"),
+          ],
+        },
+        {
+          id: "v2",
+          name: "V2",
+          kind: "video",
+          clips: [
+            clip("d", 0, "beneath", { composition: { id: "look" } }),
+            clip("e", 2),
+          ],
+        },
+        ...project.timeline.tracks.slice(2),
+      ],
+    },
+  };
+}
+
+test("a check is reused only while everything it read stays the same", () => {
+  const valid = deepFreeze(nested());
+  assert.deepEqual(agrees(valid, "nested"), []);
+  const at = (list, id, change) =>
+    list.map((item) => (item.id === id ? change(item) : item));
+  const composition = (project, id, change) => ({
+    ...project,
+    compositions: at(project.compositions, id, change),
+  });
+  const node = (project, id, nodeId, op) =>
+    composition(project, id, (graph) => ({
+      ...graph,
+      nodes: at(graph.nodes, nodeId, (n) => ({ ...n, op: { ...n.op, ...op } })),
+    }));
+  const shifted = (project, id, input) =>
+    composition(project, id, (graph) => ({
+      ...graph,
+      nodes: [
+        ...graph.nodes,
+        { id: "late", op: { type: "time_offset", input, offset: -100 } },
+      ],
+      output: "late",
+    }));
+  const broken = {
+    "a source of another kind": (p) => ({
+      ...p,
+      sources: at(p.sources, "video", (s) => ({ ...s, kind: "audio" })),
+    }),
+    "no source": (p) => ({
+      ...p,
+      sources: p.sources.filter((s) => s.id !== "video"),
+    }),
+    "no resource": (p) => ({ ...p, effect_resources: [] }),
+    "a group with one input more": (p) =>
+      composition(p, "blur", (g) => ({ ...g, inputs: ["picture", "other"] })),
+    "a group without its control": (p) =>
+      composition(p, "blur", (g) => ({ ...g, controls: [] })),
+    "a group whose control has another type": (p) =>
+      composition(p, "blur", (g) => ({
+        ...g,
+        controls: [{ name: "amount", node: "soft", param: "none" }],
+      })),
+    "no group definition": (p) => ({
+      ...p,
+      compositions: p.compositions.filter((g) => g.id !== "blur"),
+    }),
+    "a nested composition that shifts the clip": (p) =>
+      shifted(p, "look", "group"),
+    "a composition inside itself": (p) =>
+      node(p, "inner", "shot", { source_id: "scene" }),
+  };
+  const harmless = {
+    "another locator": (p) => ({
+      ...p,
+      sources: at(p.sources, "video", (s) => ({ ...s, locator: "b.mp4" })),
+    }),
+    "another resource file": (p) => ({
+      ...p,
+      effect_resources: [{ ...p.effect_resources[0], locator: "b.cube" }],
+    }),
+    "another canvas": (p) => ({
+      ...p,
+      settings: { ...p.settings, width: p.settings.width * 2 },
+    }),
+    "a time offset in a nested composition": (p) => shifted(p, "inner", "shot"),
+    "another amount": (p) =>
+      node(p, "look", "group", {
+        controls: {
+          amount: { mode: "constant", value: { type: "float", value: 0.5 } },
+        },
+      }),
+  };
+  for (const [name, change] of Object.entries(broken)) {
+    assert.notDeepEqual(agrees(deepFreeze(change(valid)), name), [], name);
+    assert.deepEqual(agrees(valid, `after ${name}`), []);
+    for (const [other, first] of Object.entries(harmless)) {
+      const project = deepFreeze(first(valid));
+      assert.deepEqual(agrees(project, other), [], other);
+      agrees(deepFreeze(change(project)), `${other}, then ${name}`);
+    }
+  }
+});
+
 test("projects made by changing frozen projects are validated as their text is", async () => {
   const cases = await readValidationCorpus();
   const bases = [
     deepFreeze(base()),
+    deepFreeze(nested()),
     ...cases
       .filter((fixture) => fixture.valid && fixture.json === undefined)
       .map((fixture) => deepFreeze(structuredClone(fixture.project))),
@@ -356,6 +610,37 @@ function bigProject(count) {
     });
   return { ...base(), timeline: { tracks } };
 }
+
+test("a value that holds itself is refused, frozen or not", () => {
+  const holdsItself = (twice) => {
+    const group = { type: "group", items: [] };
+    group.items.push(group);
+    if (twice) group.items.push(group);
+    return {
+      ...base(),
+      sources: [
+        {
+          id: "s",
+          kind: "generated",
+          generator: { type: "shapes", items: [group] },
+        },
+      ],
+    };
+  };
+  const unknownField = () => {
+    const project = base();
+    project.settings.loop = project.settings;
+    return project;
+  };
+  const tooDeep = ["project JSON nests deeper than 127 levels"];
+  for (const [make, expected] of [
+    [() => holdsItself(false), tooDeep],
+    [() => holdsItself(true), tooDeep],
+    [unknownField, ['project.settings has unknown field "loop"']],
+  ])
+    for (const prepare of [(value) => value, deepFreeze, frozenCopy])
+      assert.deepEqual(validateProject(prepare(make())), expected);
+});
 
 function fastest(runs, run) {
   let best = Infinity;

@@ -21,6 +21,7 @@ use crate::{
 use golden::{assert_rgba8_golden, assert_rgba8_golden_tiles};
 
 mod blend_reference;
+mod blur_border;
 mod golden;
 
 mod antialiasing;
@@ -32,13 +33,16 @@ mod chroma_siting;
 mod colour_spaces;
 mod composite_batch;
 mod compositing;
+mod content_region;
 mod coverage;
 mod cpu_bands;
+mod cpu_bounds;
 mod cpu_composite;
 mod cpu_determinism;
 mod cpu_effects;
 mod cpu_finite;
 mod cpu_generators;
+mod cpu_instructions;
 mod cpu_parity;
 mod cpu_presentation;
 mod cpu_transitions;
@@ -51,11 +55,13 @@ mod generator;
 mod gpu_error;
 mod half_store;
 mod layer_bounds;
+mod literal_operands;
 mod masks;
 mod pipeline_creation;
 mod presentation;
 mod quad;
 mod readbacks;
+mod reduced_blur;
 mod release;
 mod render_graph;
 mod repacks;
@@ -157,7 +163,7 @@ fn graph_counts(renderer: &Renderer) -> (u64, u64, u64) {
 }
 
 fn rgba_readback_pipeline_count(renderer: &Renderer) -> usize {
-    usize::from(renderer.intermediate_format() == wgpu::TextureFormat::Rgba16Float)
+    usize::from(renderer.packs_rgba8_readback(renderer.intermediate_format()))
 }
 
 fn full_range_bt709() -> ColorMetadata {
@@ -240,9 +246,11 @@ impl ExternalTextureLease for TestExternalLease {
         true
     }
 
-    fn flush_submission(&self) -> Result<(), RenderError> {
+    fn flush_submission(&self) -> Result<crate::SubmissionHold, RenderError> {
         self.calls.flushed.fetch_add(1, Ordering::AcqRel);
-        self.flush_failure.map_or(Ok(()), Err)
+        self.flush_failure
+            .clone()
+            .map_or_else(|| Ok(crate::SubmissionHold::default()), Err)
     }
 
     fn submitted(&self) {
@@ -308,8 +316,21 @@ fn nv12_test_planes(
     (y, uv)
 }
 
+/// Mesa's llvmpipe over OpenGL copies a texture without waiting for its draws once it was sampled.
+fn finish_draws(renderer: &Renderer) {
+    renderer
+        .gpu
+        .device()
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        })
+        .expect("poll");
+}
+
 /// The intermediate texels exactly as stored, without row padding.
 fn read_stored(renderer: &Renderer, target: &RenderedTexture) -> Vec<u8> {
+    finish_draws(renderer);
     let texel = match target.format {
         wgpu::TextureFormat::Rgba16Float => 8,
         wgpu::TextureFormat::Rgba8Unorm => 4,
@@ -366,6 +387,7 @@ fn read_stored(renderer: &Renderer, target: &RenderedTexture) -> Vec<u8> {
 
 fn read_rgba16f(renderer: &Renderer, target: &RenderedTexture) -> Vec<f32> {
     assert_eq!(target.format, wgpu::TextureFormat::Rgba16Float);
+    finish_draws(renderer);
     let device = renderer.gpu.device();
     let row = target.size.width * 8;
     let padded =
@@ -458,6 +480,7 @@ fn runtime_tint_effect(wgsl_body: &str) -> EffectDef {
         }],
         resources: Vec::new(),
         wgsl_body: wgsl_body.into(),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some("MIT".into()),
         description: None,
@@ -671,7 +694,6 @@ fn unpad_rows(
 ) -> Vec<u8> {
     buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
     context
-        .device()
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("readback poll");
     let view = buffer

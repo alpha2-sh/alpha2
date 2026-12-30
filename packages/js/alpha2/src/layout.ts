@@ -3,8 +3,8 @@
  *
  * {@link measureLayout} computes every box's position and overflow in wasm with the engine's fonts.
  * The builders ({@link box}, {@link text}, {@link shape}, {@link image}, {@link layout}) take
- * CSS-like props:
- * plain values become constants, and tuples expand to sides objects or vectors. A number length is
+ * CSS-like props: plain values become constants, and tuples expand to sides objects or vectors, in
+ * keyframes too. A number length is
  * a fraction of the picture's shorter side, `"12px"` is project canvas pixels, and `"50%"` is a
  * percent of the parent's content box. Text style props may be set on any box and are inherited.
  * The output is a plain document; an unreadable CSS value string throws the parser's message.
@@ -255,10 +255,8 @@ export interface BoxProps extends TextStyleProps {
   readonly translate?: Value<Offset>;
   /** One number scales both axes. */
   readonly scale?:
-    | Value<Vec2>
-    | Extract<Animated<Vec2>, { readonly mode: "split" }>
-    | number
-    | readonly [number, number];
+    | Value<Vec2 | number | readonly [number, number]>
+    | Extract<Animated<Vec2>, { readonly mode: "split" }>;
   readonly rotation_degrees?: Value<number>;
   readonly blend_mode?: ClipBlendMode;
   readonly clip_path?: LayoutClipPath;
@@ -304,7 +302,7 @@ export interface ImageProps extends Omit<BoxProps, ContainerField> {
   /** How the picture is sized in the content box. Default `fill`. */
   readonly object_fit?: ObjectFit;
   /** Where the sized picture lies in the content box, in fractions. Default `[0.5, 0.5]`. */
-  readonly object_position?: Value<Vec2> | readonly [number, number];
+  readonly object_position?: Value<Vec2 | readonly [number, number]>;
 }
 
 /**
@@ -320,15 +318,7 @@ export function image(input: string, props: ImageProps = {}): LayoutNode {
     ...(object_position === undefined
       ? {}
       : {
-          position: Array.isArray(object_position)
-            ? {
-                mode: "constant" as const,
-                value: {
-                  x: (object_position as readonly number[])[0],
-                  y: (object_position as readonly number[])[1],
-                },
-              }
-            : animated(object_position as Value<Vec2>),
+          position: field(object_position, pointValue) as Animated<Vec2>,
         }),
   };
   return { ...boxFields(rest), image: picture };
@@ -400,9 +390,9 @@ function fillValue(value: Fill): unknown {
 }
 
 function styledFill(value: Fill | { readonly mode: string }): unknown {
-  return typeof value === "object" && "mode" in value
-    ? value
-    : fillValue(value);
+  return isAnimated(value)
+    ? field(value as Keyframed<Fill>, fillValue)
+    : fillValue(value as Fill);
 }
 
 function offsetValue(value: Offset): unknown {
@@ -415,20 +405,33 @@ function offsetValue(value: Offset): unknown {
   return { x: lengthValue(x, false), y: lengthValue(y, false) };
 }
 
-/** Wraps a plain value as a constant after `map`; animated values pass through unchanged. */
-function field<T>(value: Value<T>, map: (value: T) => unknown): unknown {
-  return isAnimated(value) ? value : { mode: "constant", value: map(value) };
+function pointValue(value: Vec2 | readonly [number, number]): Vec2 {
+  if (!Array.isArray(value)) return value as Vec2;
+  const [x, y] = value as readonly number[];
+  return { x, y };
 }
 
-function scaleField(value: NonNullable<BoxProps["scale"]>): Animated<Vec2> {
-  if (typeof value === "number") {
-    return { mode: "constant", value: { x: value, y: value } };
+function scaleValue(value: Vec2 | number | readonly [number, number]): Vec2 {
+  return typeof value === "number" ? { x: value, y: value } : pointValue(value);
+}
+
+function field<T>(value: Value<T>, map: (value: T) => unknown): unknown {
+  if (!isAnimated(value)) return { mode: "constant", value: map(value) };
+  const animation = value as Keyframed<T>;
+  switch (animation.mode) {
+    case "constant":
+      return { ...animation, value: map(animation.value) };
+    case "keyframes":
+      return {
+        ...animation,
+        keyframes: animation.keyframes.map((keyframe) => ({
+          ...keyframe,
+          value: map(keyframe.value),
+        })),
+      };
+    default:
+      return animation;
   }
-  if (Array.isArray(value)) {
-    const [x, y] = value as readonly number[];
-    return { mode: "constant", value: { x, y } };
-  }
-  return animated(value as Value<Vec2>);
 }
 
 /** Expands shorthands in `props` to document fields. */
@@ -517,7 +520,10 @@ function boxFields(props: BoxProps): LayoutNode {
         fields[name] = field(value as Value<Offset>, offsetValue);
         break;
       case "scale":
-        fields[name] = scaleField(value as NonNullable<BoxProps["scale"]>);
+        fields[name] = field(
+          value as Value<Vec2 | number | readonly [number, number]>,
+          scaleValue,
+        );
         break;
       default:
         // Written as is; the model rejects unknown fields by name.

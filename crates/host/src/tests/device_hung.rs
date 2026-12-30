@@ -58,25 +58,21 @@ fn export_that_loses_its_device() {
     println!("{answer}");
 }
 
-fn lost_export(watchdog_ms: Option<&str>, size: &str) -> Value {
-    let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"));
-    child
+fn child_answer(test: &str, environment: &[(&str, &str)]) -> Value {
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",
-            "tests::device_hung::export_that_loses_its_device",
+            test,
             "--ignored",
             "--nocapture",
             "--test-threads=1",
         ])
-        .env("ALPHA2_EXPORT_LOSE_DEVICE_AT_FRAME", "1")
-        .env("DEVICE_HUNG_EXPORT_SIZE", size)
         .env_remove("ALPHA2_EXPORT_FAIL_ONCE_MARKER")
         .env_remove("ALPHA2_GPU_WATCHDOG_MS")
-        .stdin(std::process::Stdio::null());
-    if let Some(watchdog_ms) = watchdog_ms {
-        child.env("ALPHA2_GPU_WATCHDOG_MS", watchdog_ms);
-    }
-    let output = child.output().expect("child");
+        .envs(environment.iter().copied())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("child");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("1 passed"), "{stdout}");
     stdout
@@ -86,6 +82,18 @@ fn lost_export(watchdog_ms: Option<&str>, size: &str) -> Value {
             || panic!("no answer in {stdout}"),
             |line| serde_json::from_str(line).expect("JSON"),
         )
+}
+
+fn lost_export(watchdog_ms: Option<&str>, size: &str) -> Value {
+    let mut environment = vec![
+        ("ALPHA2_EXPORT_LOSE_DEVICE_AT_FRAME", "1"),
+        ("DEVICE_HUNG_EXPORT_SIZE", size),
+    ];
+    environment.extend(watchdog_ms.map(|ms| ("ALPHA2_GPU_WATCHDOG_MS", ms)));
+    child_answer(
+        "tests::device_hung::export_that_loses_its_device",
+        &environment,
+    )
 }
 
 #[test]
@@ -98,11 +106,19 @@ fn an_injected_loss_after_a_heavy_frame_is_hung_only_on_its_submissions_evidence
     let submission = &error["failure"]["diagnostics"]["gpuSubmission"];
     assert_eq!(submission["watchdogMs"], watchdog_ms, "{answer}");
     let gpu_ms = submission["gpuMs"].as_f64().expect("a GPU time");
-    let alone = submission["submissions"] == 1;
+    let judged_alone = error["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("in one submission"));
+    let alone = submission["submissions"] == 1 || judged_alone;
     let predicted_ms = submission["predictedMs"].as_f64().unwrap_or(0.0);
     let evidence = gpu_ms >= threshold_ms && (alone || gpu_ms > alpha2_gpu::MARGIN * predicted_ms);
-    if evidence {
-        assert_eq!(error["code"], "GPU_DEVICE_HUNG", "{answer}");
+    let hung = error["code"] == "GPU_DEVICE_HUNG";
+    assert!(evidence || !hung, "{answer}");
+    assert!(
+        hung || !evidence || submission["measured"] == false,
+        "a measured time is proof: {answer}"
+    );
+    if hung {
         assert_eq!(error["failure"]["code"], "DEVICE_HUNG", "{answer}");
         assert_eq!(error["failure"]["resource"], "gpu", "{answer}");
         assert!(
@@ -196,4 +212,115 @@ fn export_performance_reports_split_frames() {
         "{split}"
     );
     assert!(split["maxPredictedMs"].as_f64().is_some(), "{split}");
+}
+
+#[test]
+#[ignore = "run by the slow-source tests with ALPHA2_EXPORT_LOSE_DEVICE_AT_FRAME set"]
+fn slow_source_export_that_loses_its_device() {
+    use super::https_server::{HttpsServer, TestRequest, ranges};
+    let _gpu = gpu_test_lock();
+    let wait = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .map(Duration::from_millis)
+    };
+    let slow_read = wait("SLOW_READ_MS");
+    let slow_decode = wait("SLOW_DECODE_MS");
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let directory = scratch_directory("slow-source");
+    let serve = ranges(
+        std::sync::Arc::new(super::remote_media::wav(60)),
+        std::sync::Arc::new(std::sync::Mutex::new("\"v1\"".to_owned())),
+    );
+    let late = std::sync::atomic::AtomicBool::new(false);
+    let server = HttpsServer::start(move |request: &TestRequest| {
+        let first = request
+            .header("range")
+            .and_then(|range| range.strip_prefix("bytes="))
+            .and_then(|range| range.split_once('-'))
+            .and_then(|(first, _)| first.parse::<u64>().ok())
+            .unwrap_or(0);
+        if let Some(slow_read) = slow_read
+            && first > 3_000_000
+            && !late.swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            std::thread::sleep(slow_read);
+        }
+        serve(request)
+    });
+    crate::media_fetch::trust_test_root(server.root());
+    let _policy =
+        super::remote_media::listing(&[&server], crate::media_policy::PrivateAddresses::Allow);
+    let (end, assets) = if slow_decode.is_some() {
+        (120_000, json!({"image": corpus("h264-bt709-copy.mp4")}))
+    } else {
+        let tone = server.url("/tone.wav");
+        (
+            40 * alpha2_time::TICKS_PER_SECOND,
+            json!({"image": corpus("cross_topology_parity.png"), "tone": tone}),
+        )
+    };
+    let mut project = image_and_tone_project(end, 48_000);
+    project["compositions"] = json!([{"id": "grain", "output": "grain", "nodes": [
+        {"id": "clip", "op": {"type": "clip"}},
+        {"id": "grain", "op": {"type": "effect", "input": "clip", "effect": {
+            "id": "alpha2.effect.film-grain", "version": 1,
+            "params": {"amount": {"mode": "constant", "value": {"type": "float", "value": 0.2}}}}}}]}]);
+    project["timeline"]["tracks"][0]["clips"][0]["composition"] = json!({"id": "grain"});
+    if slow_decode.is_some() {
+        project["sources"] =
+            json!([{"id": "image", "locator": "fixture://image", "kind": "video"}]);
+        project["timeline"]["tracks"]
+            .as_array_mut()
+            .expect("tracks")
+            .truncate(1);
+    }
+    let request = parse_request(
+        &json!({
+            "protocolVersion": 2,
+            "operation": "export",
+            "requestId": "slow-source",
+            "project": project,
+            "assets": assets,
+            "startTicks": 0,
+            "endTicks": end,
+            "frameRate": {"num": 30, "den": 1},
+            "includeAudio": slow_decode.is_none(),
+            "videoCodec": "mpeg4-part2",
+            "output": directory.join("slow.mp4"),
+        })
+        .to_string(),
+    )
+    .expect("request");
+    crate::decode::SLOW_DECODE_JOBS.set(slow_decode);
+    let answer = match host.handle(request, &mut |_| Ok(())) {
+        Ok(result) => json!({"ok": true, "result": result}),
+        Err(error) => json!({"ok": false, "error": error}),
+    };
+    println!("{answer}");
+}
+
+fn slow_source_export(lose_at: &str, slow: (&str, &str)) -> Value {
+    child_answer(
+        "tests::device_hung::slow_source_export_that_loses_its_device",
+        &[("ALPHA2_EXPORT_LOSE_DEVICE_AT_FRAME", lose_at), slow],
+    )
+}
+
+#[test]
+fn a_loss_after_a_late_audio_read_stays_device_lost() {
+    for late in ["0", "2000"] {
+        let answer = slow_source_export("700", ("SLOW_READ_MS", late));
+        assert_eq!(
+            answer["error"]["code"], "GPU_DEVICE_LOST",
+            "{late}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn a_loss_while_every_decode_job_is_late_stays_device_lost() {
+    let answer = slow_source_export("6", ("SLOW_DECODE_MS", "1500"));
+    assert_eq!(answer["error"]["code"], "GPU_DEVICE_LOST", "{answer}");
 }

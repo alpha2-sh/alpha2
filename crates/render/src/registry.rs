@@ -5,7 +5,9 @@ use std::sync::{Arc, PoisonError, RwLockReadGuard, RwLockWriteGuard};
 use alpha2_gpu::CapabilityTier;
 
 use crate::effect::EffectKey;
-use crate::gpu_errors::{Answer, CreationErrorScopes, ScopeErrors, create_checked};
+use crate::gpu_errors::{
+    Answer, CreationErrorScopes, CreationFailure, PipelineSlot, ScopeErrors, create_checked,
+};
 use crate::loop_bound::{BUDGET, MAX_LOOP_ITERATIONS, blank_comments, bound_for_loops};
 use crate::uniform::{PARAM_SLOT_BYTES, RUNTIME_UNIFORM_WORDS, param_uniform_bytes};
 
@@ -47,7 +49,7 @@ pub(crate) const MAX_EFFECT_BINDINGS: usize = INPUT_BINDING_BASE as usize + MAX_
 /// `ResourceMetadata_<name>`: `domain_min` and `domain_max`, two `vec4f`.
 const RESOURCE_METADATA_BYTES: usize = 32;
 
-/// Mirrors `cpu::half::nearest`; some devices' own half conversion truncates.
+/// Mirrors `cpu::half::store_nearest`; some devices' own half conversion truncates.
 const STORED_RESULT: &str = "override alpha2_stored_half: bool = true;
 fn alpha2_stored(value: vec4f) -> vec4f {
     if !alpha2_stored_half { return value; }
@@ -95,6 +97,7 @@ fn on_compile_stack<T>(make: impl FnOnce() -> T) -> std::io::Result<T> {
 pub struct PendingEffect {
     compiled: CompiledEffect,
     compilation: Answer<wgpu::CompilationInfo>,
+    body_lines: usize,
     shader_errors: ScopeErrors,
     pipeline_errors: ScopeErrors,
 }
@@ -114,21 +117,20 @@ impl PendingEffect {
     /// # Errors
     /// The shader's diagnostics if it failed, else the pipeline creation errors.
     pub async fn compiled(self) -> Result<CompiledEffect, ShaderDiagnostics> {
-        let mut diagnostics = compilation_diagnostics(self.compilation.await);
-        for error in self.shader_errors.await {
-            diagnostics.messages.push(ShaderDiagnostic {
-                severity: DiagnosticSeverity::Error,
-                message: error.to_string(),
-                line: None,
-                column: None,
-            });
+        let mut diagnostics = compilation_diagnostics(self.compilation.await, self.body_lines);
+        let shader_errors = self.shader_errors.await;
+        if !diagnostics.has_error() {
+            diagnostics
+                .messages
+                .extend(shader_errors.into_iter().map(|error| ShaderDiagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    message: error.to_string(),
+                    line: None,
+                    column: None,
+                }));
         }
         // A pipeline from a failed shader fails too; report the shader's diagnostics.
-        if diagnostics
-            .messages
-            .iter()
-            .any(|message| message.severity == DiagnosticSeverity::Error)
-        {
+        if diagnostics.has_error() {
             return Err(diagnostics);
         }
         let errors = self.pipeline_errors.await;
@@ -173,6 +175,33 @@ impl CompiledEffect {
     }
 }
 
+/// The pipelines of a built-in effect, created and awaiting the device's verdict.
+///
+/// Made by [`Renderer::prepare_effect`]. It borrows nothing from the renderer, which may draw or be
+/// dropped meanwhile.
+pub struct PendingPipelines(Vec<(crate::Shared<RegisteredEffect>, EffectPipeline, ScopeErrors)>);
+
+impl std::fmt::Debug for PendingPipelines {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("PendingPipelines")
+            .field(&self.0.len())
+            .finish()
+    }
+}
+
+impl PendingPipelines {
+    /// Waits for the device's verdict and keeps what it accepted for the draws to come. A draw
+    /// creates what it refused again, and reports the error.
+    pub async fn settled(self) {
+        for (effect, pipeline, errors) in self.0 {
+            if errors.await.is_empty() {
+                effect.pipeline.keep(pipeline);
+            }
+        }
+    }
+}
+
 /// Entries are shared so a frame keeps drawing with an effect another thread unregisters.
 #[derive(Debug, Default)]
 pub(crate) struct EffectRegistry {
@@ -209,7 +238,7 @@ pub(crate) struct RegisteredEffect {
     pub(crate) cost: crate::effect_cost::EffectCost,
     pub(crate) pass_id: u64,
     /// Created at registration for host effects, and on first draw or warmup for built-ins.
-    pipeline: std::sync::OnceLock<EffectPipeline>,
+    pipeline: PipelineSlot<EffectPipeline>,
 }
 
 #[derive(Debug)]
@@ -251,6 +280,7 @@ impl Renderer {
         let id = self.check_registration(&definition)?;
         let device = self.gpu.device();
         let format = self.intermediate_format();
+        let body_lines = definition.wgsl_body.split('\n').count();
         let (compilation, shader_errors, pipeline, pipeline_errors) = on_compile_stack(|| {
             let shader_scope = CreationErrorScopes::push(device);
             let shader = effect_shader(device, &definition);
@@ -275,11 +305,12 @@ impl Renderer {
                 device: device.clone(),
                 id,
                 effect: RegisteredEffect {
-                    pipeline: std::sync::OnceLock::from(pipeline),
+                    pipeline: PipelineSlot::from(pipeline),
                     ..registered_effect(definition)
                 },
             },
             compilation,
+            body_lines,
             shader_errors,
             pipeline_errors,
         })
@@ -331,10 +362,6 @@ impl Renderer {
         Ok(id)
     }
 
-    /// The effect's pipeline, created now if needed; a failed creation is not kept.
-    ///
-    /// # Errors
-    /// [`crate::RenderError::Gpu`] with the class of the creation's error.
     pub(crate) fn effect_pipeline<'a>(
         &self,
         effect: &'a RegisteredEffect,
@@ -342,30 +369,34 @@ impl Renderer {
         if let Some(pipeline) = effect.pipeline.get() {
             return Ok(pipeline);
         }
-        let created = crate::diagnostics::timed_pipeline_creation(
-            &self.diagnostics,
-            || effect.definition.id.as_str().to_owned(),
-            || {
-                let device = self.gpu.device();
-                let format = self.intermediate_format();
-                // Scopes are per thread, so the compile thread pushes its own.
-                on_compile_stack(|| {
-                    let shader = create_checked(device, || self.lazy_effect_shader(effect))?;
-                    create_checked(device, || {
-                        effect_pipeline(
-                            device,
-                            &effect.definition,
-                            shader,
-                            format,
-                            &self.linear_sampler.layout,
-                        )
-                    })
+        let EffectDef { id, version, .. } = &*effect.definition;
+        let create = || {
+            let device = self.gpu.device();
+            let format = self.intermediate_format();
+            // wgpu keeps error scopes per thread.
+            on_compile_stack(|| {
+                let shader = create_checked(device, || self.lazy_effect_shader(effect))?;
+                create_checked(device, || {
+                    effect_pipeline(
+                        device,
+                        &effect.definition,
+                        shader,
+                        format,
+                        &self.linear_sampler.layout,
+                    )
                 })
-                .map_err(|_| alpha2_gpu::GpuErrorKind::Internal)?
-            },
-        )
-        .map_err(|kind| crate::RenderError::Gpu { kind })?;
-        Ok(effect.pipeline.get_or_init(|| created))
+            })
+            .map_err(|refusal| CreationFailure::without_a_thread(&refusal))?
+        };
+        effect
+            .pipeline
+            .get_or_create(&format!("effect {id} version {version}"), || {
+                crate::diagnostics::timed_pipeline_creation(
+                    &self.diagnostics,
+                    || id.clone(),
+                    create,
+                )
+            })
     }
 
     fn lazy_effect_shader(&self, effect: &RegisteredEffect) -> wgpu::ShaderModule {
@@ -542,6 +573,42 @@ impl Renderer {
         self.clear_result_cache_for(crate::CacheInvalidation::Effects);
     }
 
+    /// Starts creating the pipelines a built-in effect (and its passes) still lacks, for a host with
+    /// time to spare before the effect is drawn. `None` when none is missing or the effect is not
+    /// registered.
+    pub fn prepare_effect(&self, effect: &EffectId) -> Option<PendingPipelines> {
+        let passes = crate::gaussian_blur::expanded_passes(effect.as_str()).unwrap_or_default();
+        let device = self.gpu.device();
+        let format = self.intermediate_format();
+        let pending: Vec<_> = std::iter::once(effect.clone())
+            .chain(passes.iter().map(|pass| EffectId::from_static(pass, 1)))
+            .filter_map(|id| self.effects().get(&id))
+            .filter(|registered| registered.pipeline.get().is_none())
+            .filter_map(|registered| {
+                let created = crate::diagnostics::timed_pipeline_creation(
+                    &self.diagnostics,
+                    || registered.definition.id.clone(),
+                    || {
+                        on_compile_stack(|| {
+                            let scopes = CreationErrorScopes::push(device);
+                            let pipeline = effect_pipeline(
+                                device,
+                                &registered.definition,
+                                self.lazy_effect_shader(&registered),
+                                format,
+                                &self.linear_sampler.layout,
+                            );
+                            (pipeline, scopes.pop())
+                        })
+                    },
+                );
+                let (pipeline, errors) = created.ok()?;
+                Some((registered, pipeline, errors))
+            })
+            .collect();
+        (!pending.is_empty()).then_some(PendingPipelines(pending))
+    }
+
     /// Confirms the effects are registered and creates pending built-in pipelines (including their
     /// passes) so the first frame does not wait on the compiler.
     ///
@@ -607,7 +674,7 @@ pub(crate) fn registered_effect(definition: EffectDef) -> RegisteredEffect {
         cost: crate::effect_cost::invocation_cost(&blank_comments(&definition.wgsl_body)),
         pass_id: pass_id(&definition),
         definition: Arc::new(definition),
-        pipeline: std::sync::OnceLock::new(),
+        pipeline: PipelineSlot::default(),
     }
 }
 
@@ -858,7 +925,8 @@ pub(crate) fn build_shader(definition: &EffectDef) -> String {
     let resource_declarations = resource_declarations(&definition.resources);
     let input_declarations = input_declarations(&definition.inputs);
     format!(
-        r"@group(0) @binding(0) var source_a: texture_2d<f32>;
+        r"{body}
+@group(0) @binding(0) var source_a: texture_2d<f32>;
 @group(0) @binding(1) var source_b: texture_2d<f32>;
 @group(1) @binding(0) var source_sampler: sampler;
 struct EffectParams {{
@@ -884,8 +952,6 @@ fn render_scale() -> f32 {{ return runtime.resolution_time.w; }}
 fn render_scale_fixed() -> u32 {{ return runtime.ticks.z; }}
 fn max_filter_samples() -> f32 {{ return runtime.transition.z; }}
 fn load_params() -> EffectParams {{ return EffectParams({param_values}); }}
-
-{body}
 
 {transition_wrapper}
 
@@ -1047,6 +1113,16 @@ fn validate_definition(definition: &EffectDef) -> Result<(), ShaderDiagnostics> 
             )));
         }
     }
+    if let Some(name) = &definition.time_scale
+        && !definition
+            .params
+            .iter()
+            .any(|param| param.name == *name && matches!(param.default, ParamValue::Float(_)))
+    {
+        return Err(ShaderDiagnostics::error(format!(
+            "time_scale names no float parameter: {name}"
+        )));
+    }
     if definition.resources.len() > MAX_EFFECT_RESOURCES {
         return Err(ShaderDiagnostics::error(format!(
             "effect declares more than {MAX_EFFECT_RESOURCES} resources"
@@ -1153,9 +1229,11 @@ fn validate_wgsl_body(body: &str) -> Result<(), ShaderDiagnostics> {
         "@compute",
         "@group",
         "atomic",
+        "diagnostic",
         "enable",
         "loop",
         "override",
+        "requires",
         "var<storage",
         "var<uniform",
         "var<workgroup",
@@ -1469,7 +1547,7 @@ fn valid_wgsl_identifier(value: &str) -> bool {
         )
 }
 
-fn compilation_diagnostics(info: wgpu::CompilationInfo) -> ShaderDiagnostics {
+fn compilation_diagnostics(info: wgpu::CompilationInfo, body_lines: usize) -> ShaderDiagnostics {
     ShaderDiagnostics {
         messages: info
             .messages
@@ -1480,11 +1558,14 @@ fn compilation_diagnostics(info: wgpu::CompilationInfo) -> ShaderDiagnostics {
                     wgpu::CompilationMessageType::Warning => DiagnosticSeverity::Warning,
                     wgpu::CompilationMessageType::Info => DiagnosticSeverity::Info,
                 };
+                let in_body = message.location.filter(|location| {
+                    usize::try_from(location.line_number).is_ok_and(|line| line <= body_lines)
+                });
                 ShaderDiagnostic {
                     severity,
-                    message: message.message,
-                    line: message.location.map(|location| location.line_number),
-                    column: message.location.map(|location| location.line_position),
+                    message: message.message.trim().to_owned(),
+                    line: in_body.map(|location| location.line_number),
+                    column: in_body.map(|location| location.line_position),
                 }
             })
             .collect(),

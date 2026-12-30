@@ -8,7 +8,7 @@ import {
 import type { Project } from "alpha2/project";
 import { MAX_PROJECT_JSON_BYTES, validateProject } from "alpha2/project";
 
-import { Alpha2HostError } from "./errors.js";
+import { Alpha2HostError, Alpha2ProjectValidationError } from "./errors.js";
 import { hostStartTimeout } from "./host-start.js";
 import {
   type AudioExportProjectRequest,
@@ -18,6 +18,7 @@ import {
   type PluginHostPolicy,
   type ProxyFile,
   QUALITY_LEVELS,
+  type ReaderHostPolicy,
   type RemoteMediaPolicy,
   type RenderInputs,
   type RendererMode,
@@ -98,10 +99,10 @@ export function pluginFlags(
     flags.push("--plugins", mode);
   }
   if (origins !== undefined) {
-    const list = originList(origins);
+    const list = origins === "manifest" ? "manifest" : originList(origins);
     if (list === undefined)
       throw invalid(
-        'origins must be "none" or a non-empty list of https:// origins',
+        'origins must be "none", "manifest" or a non-empty list of https:// origins',
       );
     flags.push("--plugin-origins", list);
   }
@@ -164,6 +165,41 @@ export function pluginFlags(
 }
 
 const MAX_PLUGIN_MEMORY_BYTES = 2 ** 31;
+const LEAST_READER_MEMORY_BYTES = 2 ** 26;
+
+/** The `serve` flags of `policy`; throws `INVALID_INPUT` for a malformed one. */
+export function readerFlags(policy: ReaderHostPolicy | undefined): string[] {
+  if (policy === undefined) return [];
+  const invalid = (message: string) =>
+    new Alpha2HostError("INVALID_INPUT", `readers.${message}`);
+  if (typeof policy !== "object" || policy === null)
+    throw invalid("must be an object");
+  const flags: string[] = [];
+  const { isolation, memoryLimitBytes, callTimeoutMs } = policy;
+  if (isolation !== undefined) {
+    if (isolation !== "process" && isolation !== "in-process")
+      throw invalid("isolation must be process or in-process");
+    flags.push("--reader-isolation", isolation);
+  }
+  if (memoryLimitBytes !== undefined) {
+    if (
+      !isPositiveSafeInteger(memoryLimitBytes) ||
+      memoryLimitBytes < LEAST_READER_MEMORY_BYTES
+    )
+      throw invalid(
+        `memoryLimitBytes must be a whole number of bytes from ${LEAST_READER_MEMORY_BYTES}`,
+      );
+    flags.push("--reader-memory-limit", String(memoryLimitBytes));
+  }
+  if (callTimeoutMs !== undefined) {
+    if (!isPositiveSafeInteger(callTimeoutMs))
+      throw invalid(
+        "callTimeoutMs must be a positive whole number of milliseconds",
+      );
+    flags.push("--reader-call-timeout", String(callTimeoutMs));
+  }
+  return flags;
+}
 
 function isPositiveSafeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) > 0;
@@ -216,20 +252,30 @@ const MAX_STILLS = 256;
 const MAX_STILL_DIMENSION = 16_384;
 
 /**
- * Shape and serialized size (`MAX_PROJECT_JSON_BYTES`) problems the engine would refuse. The object
- * itself is validated, since its JSON text cannot repeat a key or spell an integer as a float.
+ * The project's JSON. Throws {@link Alpha2ProjectValidationError} for the shape and serialized size
+ * (`MAX_PROJECT_JSON_BYTES`) problems the engine would refuse. The object itself is validated,
+ * since its JSON text cannot repeat a key or spell an integer as a float.
  */
-export function projectProblems(project: Project): string[] {
-  // `undefined` does not serialize; let the object validator report it.
-  const json = JSON.stringify(project) as string | undefined;
+export function checkedProject(project: Project): string {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(project);
+  } catch (cause) {
+    throw new Alpha2ProjectValidationError([
+      `project cannot be written as JSON: ${cause instanceof Error ? cause.message : String(cause)}`,
+    ]);
+  }
   if (json !== undefined) {
     const bytes = Buffer.byteLength(json);
     if (bytes > MAX_PROJECT_JSON_BYTES)
-      return [
+      throw new Alpha2ProjectValidationError([
         `project JSON is ${bytes} bytes, over the ${MAX_PROJECT_JSON_BYTES} byte limit`,
-      ];
+      ]);
   }
-  return validateProject(project);
+  const problems = validateProject(project);
+  if (json === undefined || problems.length > 0)
+    throw new Alpha2ProjectValidationError(problems);
+  return json;
 }
 
 export function checkHostStartTimeout(value: unknown): number {
@@ -283,7 +329,6 @@ export function renderInputsPayload(
   request: RenderInputs,
 ): Record<string, unknown> {
   return {
-    project: request.project,
     assets: mediaRecord(request.assets),
     proxies: proxiesPayload(request.proxies),
     frames: framesPayload(request.frames),

@@ -119,6 +119,7 @@ export interface ExtractRun {
     }[];
     readonly size?: number;
     readonly frame_rate?: { readonly num: number; readonly den: number };
+    /** An audio stream's position among the source's; the default track when absent. */
     readonly stream?: number;
     readonly sample_rate?: number;
     readonly channels?: "mono" | "source";
@@ -131,8 +132,13 @@ export interface ExtractRun {
   readonly outputs: Readonly<Record<string, string>>;
 }
 
-/** What `begin` is told: the range, passes, and the delivered video size or audio layout. */
+/**
+ * What `begin` is told: the request's params, the range, passes, and the delivered video size or
+ * audio layout.
+ */
 export interface ExtractContext {
+  /** The request's `params`, which fit the descriptor's `params_schema`; `{}` without any. */
+  readonly params: Readonly<Record<string, unknown>>;
   readonly range: { readonly start: number; readonly end: number };
   readonly passes: readonly {
     readonly start: number;
@@ -200,7 +206,11 @@ export interface ExtractEmitter {
 /** A client-side extractor. Every callback may return a promise; the host waits for it. */
 export interface Extractor {
   describe(): ExtractorDescriptor;
-  begin?(context: ExtractContext): void | Promise<void>;
+  /** `options.signal` ends the run; work it cannot stop is left behind. */
+  begin?(
+    context: ExtractContext,
+    options?: { readonly signal?: AbortSignal },
+  ): void | Promise<void>;
   pass?(pass: {
     readonly pass: number;
     readonly direction: "forward" | "backward";
@@ -241,7 +251,11 @@ export interface ProcessEmitter {
 /** A client-side media processor. Every callback may return a promise; the host waits for it. */
 export interface Processor {
   describe(): ProcessorDescriptor;
-  begin?(context: ExtractContext): void | Promise<void>;
+  /** `options.signal` ends the run; work it cannot stop is left behind. */
+  begin?(
+    context: ExtractContext,
+    options?: { readonly signal?: AbortSignal },
+  ): void | Promise<void>;
   pass?(pass: {
     readonly pass: number;
     readonly direction: "forward" | "backward";
@@ -288,12 +302,17 @@ export interface ExtractSourceDecode {
   readonly hardwareAcceleration: "prefer-software" | "no-preference";
   /** Why software decoding was not used, when it was not. */
   readonly softwareRefusal?: string;
-  /** The first decoded frame's pixel format, once a frame was read. */
+  /**
+   * The first decoded frame's pixel format, `opaque` for one that states none, once a frame was
+   * read. An SDR frame without planes is converted by the browser, so its values may differ by a
+   * few codes from those of another browser or a native run.
+   */
   readonly frameFormat?: string;
 }
 
 /** What an extraction returns: the data sets, ready to put in the project. */
 export interface ExtractResult {
+  /** Sorted by output name; pick a set by its `id`. */
   readonly dataSets: readonly DataSet[];
   readonly timings: Readonly<Record<string, number>>;
   /** In the browser: how each source whose frames were read was decoded, by source id. */
@@ -465,7 +484,7 @@ export function schemaProblem(
   return undefined;
 }
 
-function sortedJson(value: unknown): string {
+export function sortedJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(sortedJson).join(",")}]`;
   if (typeof value === "object" && value !== null)
     return `{${Object.keys(value)

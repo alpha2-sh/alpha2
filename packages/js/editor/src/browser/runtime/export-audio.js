@@ -15,6 +15,12 @@ import { missingAudioSources, mixBlock } from "./audio.js";
  */
 const AUDIO_BLOCK_FRAMES = 4_096;
 
+const MOST_FRAMES_ADDED_BY_THE_GRID = 2;
+
+export function longestExportSeconds(start, end, fps) {
+  return end - start + MOST_FRAMES_ADDED_BY_THE_GRID / fps;
+}
+
 /**
  * The project-rate samples the running export's audio covers (`exportProgress().audioWindow`):
  * `startSample` is the mix position at the output's zero, `frames` the count. Read after
@@ -36,13 +42,7 @@ export function exportAudioWindow(engine) {
  * @param {{ engine: any, audioSupplier: any, signal?: AbortSignal, metrics: any, enter: any }} params
  * @returns {(startSample: number, frames: number) => Promise<[Float32Array, Float32Array]>}
  */
-export function exportAudioSupply({
-  engine,
-  audioSupplier,
-  signal,
-  metrics,
-  enter,
-}) {
+function exportAudioSupply({ engine, audioSupplier, signal, metrics, enter }) {
   return async function supply(startSample, frames) {
     const decodeStarted = performance.now();
     enter("decode", undefined);
@@ -283,6 +283,7 @@ export function startExportLoudness({
   signal,
   metrics,
   enter,
+  onProgress,
 }) {
   const supply = exportAudioSupply({
     engine,
@@ -300,6 +301,8 @@ export function startExportLoudness({
       await supply(startSample, frames);
     },
     signal,
+    (samples, sampleCount) =>
+      onProgress?.({ phase: "measuring", ratio: 0, samples, sampleCount }),
   );
 }
 

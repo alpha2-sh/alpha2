@@ -2,6 +2,7 @@ use alpha2_gpu::CapabilityTier;
 use alpha2_time::MediaTime;
 use std::borrow::{Borrow, Cow};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -357,6 +358,9 @@ pub struct EffectDef {
     pub params: Vec<ParamSpec>,
     /// Ordered external resource schema.
     pub resources: Vec<ResourceSpec>,
+    /// The float parameter the body multiplies the frame time by. At 0 the frame time changes
+    /// nothing, so the result is reused across frames.
+    pub time_scale: Option<String>,
     /// Author function implementing the selected contract. Code outside comments is ASCII.
     pub wgsl_body: String,
     /// Minimum required GPU capability tier.
@@ -365,6 +369,18 @@ pub struct EffectDef {
     pub license: Option<String>,
     /// What the definition draws, for people and tools choosing it. Every built-in has one.
     pub description: Option<String>,
+}
+
+impl EffectDef {
+    pub(crate) fn stops_the_time(&self, params: &EffectParams<'_>) -> bool {
+        self.time_scale.as_deref().is_some_and(|name| {
+            let value = params.get(name).or_else(|| {
+                let spec = self.params.iter().find(|spec| spec.name == name);
+                spec.map(|spec| &spec.default)
+            });
+            matches!(value, Some(ParamValue::Float(scale)) if *scale == 0.0)
+        })
+    }
 }
 
 /// Automatically computed uniform member placement.
@@ -405,10 +421,20 @@ pub struct ShaderDiagnostic {
     pub severity: DiagnosticSeverity,
     /// Human-readable description.
     pub message: String,
-    /// Optional one-based generated WGSL line.
+    /// One-based line of the effect's body; none for a position in the code around it.
     pub line: Option<u32>,
-    /// Optional one-based generated WGSL byte column.
+    /// One-based byte column of that line. On a line with a `for` it also counts the loop budget
+    /// the engine inserted before it.
     pub column: Option<u32>,
+}
+
+impl fmt::Display for ShaderDiagnostic {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let (Some(line), Some(column)) = (self.line, self.column) {
+            write!(formatter, "{line}:{column}: ")?;
+        }
+        formatter.write_str(&self.message)
+    }
 }
 
 /// Diagnostics returned when runtime registration fails.
@@ -418,7 +444,25 @@ pub struct ShaderDiagnostics {
     pub messages: Vec<ShaderDiagnostic>,
 }
 
+impl fmt::Display for ShaderDiagnostics {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, message) in self.messages.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str("\n")?;
+            }
+            message.fmt(formatter)?;
+        }
+        Ok(())
+    }
+}
+
 impl ShaderDiagnostics {
+    pub(crate) fn has_error(&self) -> bool {
+        self.messages
+            .iter()
+            .any(|message| message.severity == DiagnosticSeverity::Error)
+    }
+
     pub(crate) fn error(message: impl Into<String>) -> Self {
         Self {
             messages: vec![ShaderDiagnostic {

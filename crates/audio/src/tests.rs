@@ -13,54 +13,36 @@ fn context(sample_position: i64) -> ProcessCtx {
     }
 }
 
-#[test]
-fn gain_processes_planar_channels() {
-    let input = [1.0, -0.5, 0.25];
-    let mut output = [0.0; 3];
-    Gain::new(0.5).process(&context(0), &[&input], &mut [&mut output]);
-    assert_samples_close(&output, &[0.5, -0.25, 0.125]);
-}
+struct Level(fn(i64) -> f32);
 
-#[test]
-fn equal_power_crossfade_has_unity_endpoints_and_no_midpoint_dip() {
-    let from = [1.0];
-    let to = [0.0];
-    let mut output = [0.0];
-    EqualPowerCrossfade::new(0.0).process(&context(0), &[&from, &to], &mut [&mut output]);
-    assert_samples_close(&output, &[1.0]);
-    EqualPowerCrossfade::new(0.5).process(&context(0), &[&from, &to], &mut [&mut output]);
-    assert!((output[0] - core::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-6);
-    EqualPowerCrossfade::new(1.0).process(&context(0), &[&from, &to], &mut [&mut output]);
-    assert_eq!(output[0].to_bits(), to[0].to_bits());
-}
+const HALF: Level = Level(|_| 0.5);
 
-#[test]
-fn fade_is_independent_of_host_block_boundaries() {
-    let input = vec![1.0; 512];
-    let mut whole = vec![0.0; 512];
-    let mut fade = LinearFade::new(
-        MediaTime::ZERO,
-        MediaTime(TICKS_PER_SECOND),
-        FadeDirection::In,
-    )
-    .expect("non-empty fade");
-    fade.process(&context(0), &[&input], &mut [&mut whole]);
+impl Processor for Level {
+    fn prepare(&mut self, _sample_rate: u32, _max_block: usize) {}
 
-    let mut chunked = vec![0.0; 512];
-    let block_sizes = [31_usize, 128, 17, 255, 81];
-    let mut offset = 0;
-    for size in block_sizes {
-        let end = (offset + size).min(input.len());
-        let sample_position = i64::try_from(offset).expect("small index");
-        fade.process(
-            &context(sample_position),
-            &[&input[offset..end]],
-            &mut [&mut chunked[offset..end]],
-        );
-        offset = end;
+    fn process(&mut self, ctx: &ProcessCtx, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
+        for (input, output) in inputs.iter().zip(outputs) {
+            for ((position, input), output) in
+                (ctx.sample_position..).zip(*input).zip(output.iter_mut())
+            {
+                *output = input * (self.0)(position);
+            }
+        }
     }
-    assert_eq!(offset, input.len());
-    assert_eq!(whole, chunked);
+
+    fn reset(&mut self) {}
+
+    fn save_state(&self) -> StateBlob {
+        StateBlob::new(Vec::new())
+    }
+
+    fn load_state(&mut self, state: &StateBlob) -> Result<(), StateError> {
+        if state.as_bytes().is_empty() {
+            Ok(())
+        } else {
+            Err(StateError::Mismatch)
+        }
+    }
 }
 
 #[test]
@@ -146,74 +128,6 @@ fn stateful_effects_continue_after_save_and_load() {
 }
 
 #[test]
-fn graph_routes_clip_track_and_master_chains() {
-    let mut graph = AudioGraph::new(ChannelLayout::Stereo, 2);
-    graph
-        .clip_chain_mut(0)
-        .expect("bus")
-        .push(Gain::new(0.5))
-        .expect("one input");
-    graph
-        .track_bus_mut(1)
-        .expect("bus")
-        .push(Gain::new(0.25))
-        .expect("one input");
-    graph
-        .master_mut()
-        .push(PeakLimiter::new(1.0, 20.0))
-        .expect("one input");
-    graph.prepare(48_000, 32);
-    let one = [1.0; 32];
-    let mut left = [0.0; 32];
-    let mut right = [0.0; 32];
-    graph.process(
-        &context(0),
-        &[&one, &one, &one, &one],
-        &mut [&mut left, &mut right],
-    );
-    assert!(
-        left.iter().zip(right).all(|(left, right)| {
-            (*left - 0.75).abs() < 1.0e-6 && (right - 0.75).abs() < 1.0e-6
-        })
-    );
-}
-
-#[test]
-fn graph_zero_pads_short_bus_inputs_instead_of_reusing_scratch() {
-    let mut graph = AudioGraph::new(ChannelLayout::Stereo, 2);
-    graph.prepare(48_000, 64);
-    let full = [1.0; 64];
-    let short = [0.0; 32];
-    let mut left = [0.0; 64];
-    let mut right = [0.0; 64];
-    graph.process(
-        &context(0),
-        &[&full, &full, &short, &short],
-        &mut [&mut left, &mut right],
-    );
-    assert_samples_close(&left, &full);
-    assert_samples_close(&right, &full);
-}
-
-#[test]
-fn automation_handles_the_full_sample_index_range() {
-    let curve = AutomationCurve::new(vec![
-        AutomationPoint {
-            sample: i64::MIN,
-            value: 0.0,
-        },
-        AutomationPoint {
-            sample: i64::MAX,
-            value: 1.0,
-        },
-    ])
-    .expect("unique finite points");
-    let midpoint = curve.value_at(0, -1.0);
-    assert!(midpoint.is_finite());
-    assert!((midpoint - 0.5).abs() < 1.0e-6);
-}
-
-#[test]
 fn non_finite_samples_do_not_poison_audio_detectors() {
     let input = [f32::INFINITY, 0.5, 0.5];
 
@@ -242,51 +156,34 @@ fn non_finite_samples_do_not_poison_audio_detectors() {
 }
 
 #[test]
-fn graph_state_transfers_across_offline_chunk_boundaries() {
-    fn graph() -> AudioGraph {
-        let mut graph = AudioGraph::new(ChannelLayout::Mono, 1);
-        graph
-            .master_mut()
+fn chain_state_transfers_across_offline_chunk_boundaries() {
+    fn prepared() -> ProcessorChain {
+        let mut chain = ProcessorChain::new(ChannelLayout::Mono);
+        chain
             .push(Compressor::new(
                 CompressorSettings::new(-18.0, 4.0, 2.0, 90.0).lookahead(1.0),
             ))
             .expect("one input");
-        graph.prepare(48_000, 256);
-        graph
+        chain.prepare(48_000, 256);
+        chain
     }
     let input = [0.8; 256];
-    let mut continuous = graph();
+    let mut continuous = prepared();
     let mut expected = [0.0; 256];
     continuous.process(&context(0), &[&input], &mut [&mut expected]);
 
-    let mut first = graph();
+    let mut first = prepared();
     let mut actual = [0.0; 256];
     first.process(&context(0), &[&input[..128]], &mut [&mut actual[..128]]);
     let state = first.save_state();
-    let mut restored = graph();
-    restored.load_state(&state).expect("matching graph");
+    let mut restored = prepared();
+    restored.load_state(&state).expect("matching chain");
     restored.process(&context(128), &[&input[128..]], &mut [&mut actual[128..]]);
     assert_samples_close(&actual, &expected);
 }
 
 #[test]
-fn automation_and_ducking_are_sample_continuous() {
-    let curve = AutomationCurve::new(vec![
-        AutomationPoint {
-            sample: 0,
-            value: 0.0,
-        },
-        AutomationPoint {
-            sample: 128,
-            value: 1.0,
-        },
-    ])
-    .expect("curve");
-    let input = [1.0; 256];
-    let whole = render_blocks(AutomatedGain::new(curve.clone(), 0.0), &input, &[256]);
-    let chunked = render_blocks(AutomatedGain::new(curve, 0.0), &input, &[17, 32, 51]);
-    assert_samples_close(&whole, &chunked);
-
+fn a_ducker_lowers_the_program_while_its_key_sounds() {
     let program = [1.0; 128];
     let sidechain = [1.0; 128];
     let mut output = [0.0; 128];
@@ -297,23 +194,16 @@ fn automation_and_ducking_are_sample_continuous() {
 }
 
 #[test]
-fn prepared_graph_survives_long_irregular_realtime_sequence() {
-    let mut graph = AudioGraph::new(ChannelLayout::Stereo, 1);
-    graph
-        .clip_chain_mut(0)
-        .expect("clip")
+fn a_prepared_chain_survives_a_long_irregular_realtime_sequence() {
+    let mut chain = ProcessorChain::new(ChannelLayout::Stereo);
+    chain
         .push(Biquad::new(BiquadKind::HighPass, 80.0, 0.707, 0.0))
         .expect("one input");
-    graph
-        .track_bus_mut(0)
-        .expect("track")
+    chain
         .push(SchroederReverb::new(0.4, 0.3, 0.1))
         .expect("one input");
-    graph
-        .master_mut()
-        .push(PeakLimiter::new(0.95, 40.0))
-        .expect("one input");
-    graph.prepare(48_000, 512);
+    chain.push(PeakLimiter::new(0.95, 40.0)).expect("one input");
+    chain.prepare(48_000, 512);
     let input = [0.1; 512];
     let mut left = [0.0; 512];
     let mut right = [0.0; 512];
@@ -322,7 +212,7 @@ fn prepared_graph_survives_long_irregular_realtime_sequence() {
     for _ in 0..10_000 {
         random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let frames = usize::try_from(random % 481 + 32).expect("bounded");
-        graph.process(
+        chain.process(
             &context(position),
             &[&input[..frames], &input[..frames]],
             &mut [&mut left[..frames], &mut right[..frames]],
@@ -416,7 +306,7 @@ fn recursive_processors_settle_from_their_reported_seek_history() {
     ];
     for (index, processor) in processors.iter_mut().enumerate() {
         processor.prepare(8_000, 128);
-        let history = processor.history_samples() as usize;
+        let history = processor.history_samples(SettlingHorizon::Exact) as usize;
         let target = history * 2 + 13;
         let signal: Vec<_> = (0..target + 128)
             .map(|sample| {
@@ -742,11 +632,7 @@ fn a_chain_refuses_a_processor_that_reads_a_second_bus() {
         chain.push(Ducker::new(0.1, 12.0, 1.0, 100.0)),
         Err(ChainError::MultipleInputs)
     );
-    assert_eq!(
-        chain.push(EqualPowerCrossfade::new(0.5)),
-        Err(ChainError::MultipleInputs)
-    );
-    chain.push(Gain::new(0.5)).expect("one input");
+    chain.push(HALF).expect("one input");
     chain.prepare(48_000, 8);
     let mut left = [7.0; 8];
     let mut right = [7.0; 8];
@@ -768,17 +654,17 @@ fn a_chain_that_is_not_prepared_passes_its_input_through() {
         output
     };
     let mut never = ProcessorChain::new(ChannelLayout::Mono);
-    never.push(Gain::new(0.5)).expect("one input");
+    never.push(HALF).expect("one input");
     assert!(!never.is_prepared());
     assert_samples_close(&run(&mut never), &input);
     let mut emptied = ProcessorChain::new(ChannelLayout::Mono);
     emptied.prepare(48_000, 8);
-    emptied.push(Gain::new(0.5)).expect("one input");
+    emptied.push(HALF).expect("one input");
     assert_samples_close(&run(&mut emptied), &input);
     emptied.prepare(48_000, 8);
     assert_samples_close(&run(&mut emptied), &[0.25; 8]);
     let mut grown = ProcessorChain::new(ChannelLayout::Mono);
-    grown.push(Gain::new(0.5)).expect("one input");
+    grown.push(HALF).expect("one input");
     grown.prepare(48_000, 8);
     grown
         .push(Compressor::new(CompressorSettings::new(
@@ -790,7 +676,7 @@ fn a_chain_that_is_not_prepared_passes_its_input_through() {
     assert!(run(&mut grown)[7] < 0.1);
     // Missing a channel there is nothing to process: the outputs are silenced.
     let mut stereo = ProcessorChain::new(ChannelLayout::Stereo);
-    stereo.push(Gain::new(0.5)).expect("one input");
+    stereo.push(HALF).expect("one input");
     stereo.prepare(48_000, 8);
     let mut left = [7.0; 8];
     stereo.process(&context(0), &[&input], &mut [&mut left]);
@@ -803,7 +689,7 @@ fn a_block_longer_than_the_prepared_one_runs_in_pieces() {
         .map(|index| index as f32 / 100.0)
         .collect::<Vec<_>>();
     let ramp = |chain: &mut ProcessorChain| {
-        chain.push(Gain::new(0.5)).expect("one input");
+        chain.push(HALF).expect("one input");
         chain
             .push(Biquad::new(BiquadKind::LowPass, 2_000.0, 0.7, 0.0))
             .expect("one input");
@@ -819,36 +705,6 @@ fn a_block_longer_than_the_prepared_one_runs_in_pieces() {
     let mut actual = vec![7.0; 100];
     pieces.process(&context(0), &[&input], &mut [&mut actual]);
     assert_eq!(actual, expected);
-
-    let mut graph = AudioGraph::new(ChannelLayout::Mono, 1);
-    ramp(graph.clip_chain_mut(0).expect("bus"));
-    graph.prepare(48_000, 32);
-    let mut mixed = vec![7.0; 100];
-    graph.process(&context(0), &[&input], &mut [&mut mixed]);
-    assert_eq!(mixed, expected);
-}
-
-#[test]
-fn a_graph_that_cannot_mix_a_block_silences_it() {
-    let one = [1.0; 16];
-    let mut graph = AudioGraph::new(ChannelLayout::Mono, 2);
-    let mut output = [7.0; 16];
-    graph.process(&context(0), &[&one, &one], &mut [&mut output]);
-    assert_samples_close(&output, &[0.0; 16]);
-    graph.prepare(48_000, 16);
-    let mut output = [7.0; 16];
-    graph.process(&context(0), &[&one], &mut [&mut output]);
-    assert_samples_close(&output, &[0.0; 16]);
-    graph
-        .clip_chain_mut(0)
-        .expect("bus")
-        .push(Gain::new(0.5))
-        .expect("one input");
-    graph.process(&context(0), &[&one, &one], &mut [&mut output]);
-    assert_samples_close(&output, &[2.0; 16]);
-    graph.prepare(48_000, 16);
-    graph.process(&context(0), &[&one, &one], &mut [&mut output]);
-    assert_samples_close(&output, &[1.5; 16]);
 }
 
 /// Runs `input` through `chain` in `block`-sample blocks.
@@ -898,33 +754,10 @@ fn before_and_after_a_lookahead<P: Processor + 'static>(
 #[test]
 fn a_node_after_a_latent_one_sees_the_position_of_the_audio_it_gets() {
     // With the chain input's position, a fade after a lookahead would run 480 samples ahead.
-    let (expected, actual) = before_and_after_a_lookahead(|| {
-        LinearFade::new(
-            MediaTime::ZERO,
-            MediaTime(TICKS_PER_SECOND),
-            FadeDirection::Out,
-        )
-        .expect("fade")
-    });
+    let (expected, actual) =
+        before_and_after_a_lookahead(|| Level(|sample| 1.0 - sample as f32 / 48_000.0));
     assert!(expected[481..].iter().all(|sample| *sample < 0.5));
     assert_same_bits(&actual, &expected, "fade");
-    let (expected, actual) = before_and_after_a_lookahead(|| {
-        AutomatedGain::new(
-            AutomationCurve::new(vec![
-                AutomationPoint {
-                    sample: 0,
-                    value: 1.0,
-                },
-                AutomationPoint {
-                    sample: 24_000,
-                    value: 0.0,
-                },
-            ])
-            .expect("curve"),
-            0.0,
-        )
-    });
-    assert_same_bits(&actual, &expected, "automation");
 }
 
 #[test]
@@ -997,78 +830,6 @@ fn a_bypassed_chain_keeps_its_latency_and_its_nodes_keep_running() {
             assert!(all_exactly(&block, 0.15), "{name}");
         }
     }
-}
-
-/// A two-bus mono graph with a 480-sample lookahead on bus 0's `chain`
-/// (clip or track) and none on bus 1.
-fn graph_with_one_latent_bus(track: bool) -> AudioGraph {
-    let mut graph = AudioGraph::new(ChannelLayout::Mono, 2);
-    let chain = if track {
-        graph.track_bus_mut(0)
-    } else {
-        graph.clip_chain_mut(0)
-    };
-    chain
-        .expect("bus")
-        .push(lookahead_delay())
-        .expect("one input");
-    graph.prepare(48_000, 512);
-    graph
-}
-
-#[test]
-fn buses_of_different_latency_mix_aligned() {
-    // Unaligned, the buses would mix 480 samples apart while the graph reports 480 of latency.
-    let mut impulse = vec![0.0_f32; 4_096];
-    impulse[1_000] = 0.5;
-    for track in [false, true] {
-        let mut graph = graph_with_one_latent_bus(track);
-        assert_eq!(graph.latency_samples(), 480);
-        let mut output = vec![0.0; 4_096];
-        for (index, (input, output)) in impulse.chunks(512).zip(output.chunks_mut(512)).enumerate()
-        {
-            graph.process(
-                &context(i64::try_from(index * 512).expect("small")),
-                &[input, input],
-                &mut [output],
-            );
-        }
-        let sounding = output
-            .iter()
-            .enumerate()
-            .filter(|(_, sample)| **sample != 0.0)
-            .map(|(index, sample)| (index, *sample))
-            .collect::<Vec<_>>();
-        assert_eq!(sounding, [(1_480, 1.0)], "track {track}");
-    }
-}
-
-#[test]
-fn an_aligned_graph_continues_across_saved_state() {
-    // The delay that aligns the buses is history, so a chunk boundary must carry it.
-    let input = (0..2_048)
-        .map(|index| libm::sinf(index as f32 * 0.05))
-        .collect::<Vec<_>>();
-    let mut continuous = graph_with_one_latent_bus(false);
-    let mut expected = vec![0.0; 2_048];
-    continuous.process(&context(0), &[&input, &input], &mut [&mut expected]);
-    let mut first = graph_with_one_latent_bus(false);
-    let mut actual = vec![0.0; 2_048];
-    first.process(
-        &context(0),
-        &[&input[..700], &input[..700]],
-        &mut [&mut actual[..700]],
-    );
-    let mut restored = graph_with_one_latent_bus(false);
-    restored
-        .load_state(&first.save_state())
-        .expect("same graph");
-    restored.process(
-        &context(700),
-        &[&input[700..], &input[700..]],
-        &mut [&mut actual[700..]],
-    );
-    assert_same_bits(&actual, &expected, "restored");
 }
 
 fn all_exactly(samples: &[f32], value: f32) -> bool {
@@ -1166,7 +927,7 @@ fn a_processor_refuses_a_state_it_cannot_take_whole() {
         "compressor with a NaN delay",
     );
 
-    let mut gain = Gain::new(0.5);
+    let mut gain = HALF;
     assert_refused(&mut gain, &saved, "a gain given another processor's state");
 
     let mut reverb = played(SchroederReverb::new(0.8, 0.3, 0.5), 48_000, 1.0);
@@ -1227,68 +988,6 @@ fn a_chain_refuses_a_state_one_of_its_nodes_cannot_take_and_keeps_the_others() {
 }
 
 #[test]
-fn a_graph_refuses_a_state_one_of_its_chains_cannot_take_and_keeps_the_others() {
-    /// Two buses, each clip chain a reverb; track bus 0 an EQ or a gain,
-    /// track bus 1 a lookahead compressor.
-    fn graph(lookahead_ms: f32, eq: bool, phase: f32) -> AudioGraph {
-        let mut graph = AudioGraph::new(ChannelLayout::Mono, 2);
-        for bus in 0..2 {
-            graph
-                .clip_chain_mut(bus)
-                .expect("bus")
-                .push(SchroederReverb::new(0.6, 0.4, 0.5))
-                .expect("one input");
-        }
-        let track = graph.track_bus_mut(0).expect("bus");
-        if eq {
-            track
-                .push(Biquad::new(BiquadKind::LowPass, 2_000.0, 0.7, 0.0))
-                .expect("one input");
-        } else {
-            track.push(Gain::new(0.5)).expect("one input");
-        }
-        graph
-            .track_bus_mut(1)
-            .expect("bus")
-            .push(Compressor::new(
-                CompressorSettings::new(-30.0, 4.0, 1.0, 50.0).lookahead(lookahead_ms),
-            ))
-            .expect("one input");
-        graph.prepare(48_000, 256);
-        let input = (0..256)
-            .map(|index| libm::sinf(index as f32 * 0.05 + phase) * 0.8)
-            .collect::<Vec<_>>();
-        let mut output = vec![0.0; 256];
-        for _ in 0..8 {
-            graph.process(&context(0), &[&input, &input], &mut [&mut output]);
-        }
-        graph
-    }
-    let mut target = graph(2.0, true, 1.0);
-    let before = target.save_state();
-    // Another lookahead: bus 0 waits for bus 1 by another length.
-    let other = graph(5.0, true, 0.0).save_state();
-    assert!(
-        target.load_state(&other).is_err(),
-        "a mismatched state loads"
-    );
-    assert!(
-        target.save_state() == before,
-        "a refused state changed the graph"
-    );
-    // Same latencies with a gain where the EQ was; the earlier clip chains load first.
-    let other = graph(2.0, false, 0.0).save_state();
-    assert!(
-        target.load_state(&other).is_err(),
-        "a mismatched state loads"
-    );
-    assert!(
-        target.save_state() == before,
-        "the clip chains took their part of a state a track bus refused"
-    );
-}
-
-#[test]
 fn one_node_state_moves_to_the_node_that_replaces_it() {
     let input = (0..512)
         .map(|index| libm::sinf(index as f32 * 0.05))
@@ -1298,7 +997,7 @@ fn one_node_state_moves_to_the_node_that_replaces_it() {
         chain
             .push(Biquad::new(BiquadKind::LowPass, frequency, 0.7, 0.0))
             .expect("one input");
-        chain.push(Gain::new(0.5)).expect("one input");
+        chain.push(HALF).expect("one input");
         chain.prepare(48_000, 512);
         chain
     };
@@ -1574,7 +1273,7 @@ fn a_chain_takes_a_processor_by_the_inputs_it_reads() {
         chain.push(Ducker::new(0.05, -18.0, 2.0, 30.0)),
         Err(ChainError::MultipleInputs)
     );
-    assert_eq!(chain.push_keyed(Gain::new(0.5)), Err(ChainError::NotKeyed));
+    assert_eq!(chain.push_keyed(HALF), Err(ChainError::NotKeyed));
     assert_eq!(
         chain.push_keyed(Compressor::new(CompressorSettings::new(
             -20.0, 4.0, 5.0, 50.0

@@ -8,8 +8,7 @@ use crate::{AudioCodec, AudioTrack, ContainerReader, DemuxError};
 
 /// The time base `FFmpeg` gives ADTS streams: the least common multiple of their sample rates.
 const TIMESCALE: u32 = 28_224_000;
-/// Samples per AAC frame, as `FFmpeg` times every ADTS packet.
-const FRAME_SAMPLES: i64 = 1024;
+const BLOCK_SAMPLES: i64 = 1024;
 const SAMPLE_RATES: [u32; 13] = [
     96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000,
     7_350,
@@ -47,9 +46,21 @@ fn parse_header(bytes: &[u8]) -> Option<Header> {
     })
 }
 
+/// The sample rate the ADTS header at the start of `packet` names, which in HE-AAC is the core's,
+/// half the rate it decodes to.
+#[must_use]
+pub fn adts_sample_rate(packet: &[u8]) -> Option<u32> {
+    parse_header(packet).map(|header| SAMPLE_RATES[header.rate_index])
+}
+
 impl Header {
     fn header_len(self) -> u64 {
         if self.protected { 9 } else { 7 }
+    }
+
+    fn duration_in_timescale(self) -> i64 {
+        let samples = BLOCK_SAMPLES * i64::from(self.blocks);
+        samples * i64::from(TIMESCALE / SAMPLE_RATES[self.rate_index])
     }
 }
 
@@ -116,11 +127,7 @@ fn copy_program_config(payload: &mut Bits, out: &mut BitWriter) -> Option<u32> {
 
 pub(super) fn open(mut input: Input, start: u64) -> Result<Box<dyn ContainerReader>, DemuxError> {
     let mut framer = AdtsFramer {
-        duration: 0,
-        state: AdtsState {
-            pos: start,
-            frames: 0,
-        },
+        state: AdtsState { pos: start, pts: 0 },
     };
     let first = framer.locate(&mut input)?.ok_or_else(|| {
         DemuxError::Invalid("the ADTS stream has no complete frame header".into())
@@ -135,22 +142,7 @@ pub(super) fn open(mut input: Input, start: u64) -> Result<Box<dyn ContainerRead
         .to_vec();
     let (config, channels) = audio_specific_config(header, &payload)?;
     let sample_rate = SAMPLE_RATES[header.rate_index];
-    framer.duration = FRAME_SAMPLES * i64::from(TIMESCALE / sample_rate);
     framer.state.pos = first;
-    let begin = framer.state;
-    // Counting frames gives the duration and indexes every seek target in one pass.
-    let mut index = Vec::new();
-    while let Some(frame) = {
-        let before = framer.state;
-        framer.next(&mut input, false)?.map(|frame| (frame, before))
-    } {
-        let (frame, before) = frame;
-        if before.frames % 64 == 0 {
-            index.push((frame.pts, before));
-        }
-    }
-    let count = framer.state.frames;
-    framer.state = begin;
     let audio = AudioTrack {
         codec: AudioCodec::Aac,
         codec_private: Bytes::from(config),
@@ -163,24 +155,21 @@ pub(super) fn open(mut input: Input, start: u64) -> Result<Box<dyn ContainerRead
     };
     let facts = Facts {
         timescale: TIMESCALE,
-        duration: Some(count * framer.duration),
+        duration: None,
         language: None,
         title: None,
         audio,
     };
-    Ok(Box::new(
-        ScanReader::new(input, facts, framer).with_index(index),
-    ))
+    Ok(Box::new(ScanReader::new(input, facts, framer)))
 }
 
 #[derive(Clone, Copy)]
 struct AdtsState {
     pos: u64,
-    frames: i64,
+    pts: i64,
 }
 
 struct AdtsFramer {
-    duration: i64,
     state: AdtsState,
 }
 
@@ -244,6 +233,10 @@ impl Framer for AdtsFramer {
         self.state = state;
     }
 
+    fn end_needs_every_frame(&self) -> bool {
+        true
+    }
+
     fn next(&mut self, input: &mut Input, data: bool) -> Result<Option<Frame>, DemuxError> {
         let Some(pos) = self.locate(input)? else {
             return Ok(None);
@@ -264,14 +257,15 @@ impl Framer for AdtsFramer {
         } else {
             Bytes::new()
         };
+        let duration = header.duration_in_timescale();
         let frame = Frame {
-            pts: self.state.frames * self.duration,
-            duration: self.duration,
+            pts: self.state.pts,
+            duration,
             data: bytes,
             discard: (0, 0),
         };
         self.state.pos = end;
-        self.state.frames += 1;
+        self.state.pts = self.state.pts.saturating_add(duration);
         Ok(Some(frame))
     }
 }

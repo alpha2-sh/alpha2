@@ -5,16 +5,14 @@ use std::time::{Duration, Instant};
 use alpha2_engine::extract::fixtures::{digest_descriptor, video_input};
 use alpha2_engine::extract::{PluginManifest, VideoFormat};
 use alpha2_media::CancelToken;
+use alpha2_test_support::{ScratchDir, scratch_dir};
 use serde_json::{Value, json};
 
 use super::resources::{MAX_SLOT_DEPTH, PinnedFile, ResourceReader, ResourceSet, canonical};
 use super::{CANCELLED, PluginError, ResourceRoot, codes, sha256_hex, slot_reasons};
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("alpha2-resources-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("dir");
-    dir
+fn scratch(name: &str) -> ScratchDir {
+    scratch_dir(&format!("resources-{name}"))
 }
 
 fn write(path: &Path, bytes: &[u8]) {
@@ -721,20 +719,12 @@ fn a_link_retargeted_outside_the_root_after_the_load_is_refused_where_it_is_read
 
 const TIMED_HASH_BYTES: u64 = 3_000_000_000;
 
-struct RemovedOnDrop(PathBuf);
-
-impl Drop for RemovedOnDrop {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 #[ignore = "a measurement, run in release with --nocapture"]
 fn time_hashing_a_large_supplied_file() {
     use std::io::Write;
-    let dir = RemovedOnDrop(scratch("timed-hash"));
-    let model = dir.0.join("model.bin");
+    let dir = scratch("timed-hash");
+    let model = dir.join("model.bin");
     let mut file = std::io::BufWriter::new(std::fs::File::create(&model).expect("create"));
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     let mut chunk = vec![0_u8; 1 << 20];

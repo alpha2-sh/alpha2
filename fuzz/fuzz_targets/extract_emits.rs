@@ -5,6 +5,7 @@ use alpha2_engine::extract::{
     Extractor, ExtractorError, FrameFrom, Need, PassInfo, RunContext, SuppliedAudio, SuppliedFrame,
     Supplier, VideoInput, delivered_size, drive, emit_from_json,
 };
+use alpha2_media::SpeakerLayout;
 use alpha2_time::MediaTime;
 use libfuzzer_sys::fuzz_target;
 use serde_json::{Value, json};
@@ -101,6 +102,7 @@ impl Supplier for Frames {
         let (width, height) = delivered_size((32, 18), size);
         Ok(pts.map(|pts| SuppliedFrame {
             pts,
+            shown_from: pts,
             width,
             height,
             rgba: vec![128; (width * height * 4) as usize],
@@ -121,14 +123,14 @@ impl Supplier for Frames {
         else {
             return Err("not audio".to_owned());
         };
-        let channels = if *channels == AudioChannels::Mono {
-            1
+        let speakers = if *channels == AudioChannels::Mono {
+            SpeakerLayout::MONO
         } else {
-            2
+            SpeakerLayout::STEREO
         };
         Ok(SuppliedAudio {
-            channels,
-            samples: vec![0.0; *frames as usize * channels as usize],
+            speakers,
+            samples: vec![0.0; *frames as usize * speakers.channels()],
         })
     }
 }

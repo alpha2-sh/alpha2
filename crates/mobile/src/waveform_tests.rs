@@ -6,6 +6,7 @@ use alpha2_host_media::audio_stream::{PcmOnly, WithPcm};
 use alpha2_media::CancelToken;
 
 use super::*;
+use crate::samples::floats;
 use crate::session::EngineConfig;
 
 const RATE: u32 = 48_000;
@@ -44,7 +45,11 @@ fn request(path: &Path, base_bucket: u32, levels: u32) -> WaveformRequest {
 }
 
 fn pcm_summary(request: &WaveformRequest) -> Result<Waveform, Alpha2Error> {
-    summarize(request, &WithPcm(PcmOnly), &CancelToken::default())
+    summarize(
+        request,
+        std::sync::Arc::new(WithPcm(PcmOnly)),
+        (&PauseGate::default(), &CancelToken::default()),
+    )
 }
 
 fn within<R: Send + 'static>(seconds: u64, body: impl FnOnce() -> R + Send + 'static) -> R {
@@ -69,16 +74,32 @@ fn a_waveform_of_a_tone_has_its_peaks_and_rms() {
     let sizes = waveform
         .levels
         .iter()
-        .map(|level| (level.bucket_samples, level.channels[0].len() / 3))
+        .map(|level| (level.bucket_samples, level.channels[0].len() / 12))
         .collect::<Vec<_>>();
     assert_eq!(sizes, [(1_000, 48), (4_000, 12), (16_000, 3)]);
     for level in &waveform.levels {
         assert_eq!(level.channels.len(), 2);
         for (channel, amplitude) in level.channels.iter().zip([0.5_f32, 0.25]) {
-            for bucket in channel.chunks(3) {
+            for bucket in floats(channel).chunks(3) {
                 assert_eq!(bucket, [-amplitude, amplitude, amplitude]);
             }
         }
+    }
+}
+
+#[test]
+fn a_waveform_says_where_its_sound_starts() {
+    for (name, start_sample, frames) in [
+        ("audio-surround-offset.mov", 2_400, 4_800),
+        ("audio-quad.wav", 0, 4_800),
+    ] {
+        let summary = pcm_summary(&request(&alpha2_test_support::corpus(name), 480, 1));
+        let summary = summary.expect(name);
+        assert_eq!(
+            (summary.start_sample, summary.frames),
+            (start_sample, frames),
+            "{name}"
+        );
     }
 }
 
@@ -118,7 +139,12 @@ fn the_levels_are_the_browser_modules_summary_of_the_same_samples() {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        assert_eq!(level.channels, triples);
+        let channels = level
+            .channels
+            .iter()
+            .map(|channel| floats(channel))
+            .collect::<Vec<_>>();
+        assert_eq!(channels, triples);
     }
 }
 
@@ -181,7 +207,40 @@ fn a_cancel_settles_the_job() {
     let cancelled = CancelToken::default();
     cancelled.cancel();
     assert!(matches!(
-        summarize(&request(&path, 1_000, 2), &WithPcm(PcmOnly), &cancelled),
+        summarize(
+            &request(&path, 1_000, 2),
+            std::sync::Arc::new(WithPcm(PcmOnly)),
+            (&PauseGate::default(), &cancelled)
+        ),
         Err(Alpha2Error::Aborted)
     ));
+}
+
+#[test]
+fn a_paused_engine_holds_a_waveform() {
+    let dir = alpha2_test_support::scratch_dir("waveform-paused");
+    let path = dir.join("tone.wav");
+    square_wave(&path, RATE);
+    let engine = Alpha2::new(EngineConfig::default());
+    engine.pause();
+    let handle = engine.waveform(request(&path, 1_000, 2)).expect("started");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!handle.is_finished());
+    engine.resume();
+    let waveform = within(60, move || pollster::block_on(handle.outcome())).expect("waveform");
+    assert_eq!(waveform.frames, u64::from(RATE));
+}
+
+#[test]
+fn a_cancel_ends_a_held_waveform() {
+    let dir = alpha2_test_support::scratch_dir("waveform-paused-cancel");
+    let path = dir.join("tone.wav");
+    square_wave(&path, RATE);
+    let engine = Alpha2::new(EngineConfig::default());
+    engine.pause();
+    let handle = engine.waveform(request(&path, 1_000, 2)).expect("started");
+    std::thread::sleep(Duration::from_millis(100));
+    handle.cancel();
+    let outcome = within(60, move || pollster::block_on(handle.outcome()));
+    assert!(matches!(outcome, Err(Alpha2Error::Aborted)), "{outcome:?}");
 }

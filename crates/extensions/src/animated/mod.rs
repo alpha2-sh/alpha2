@@ -2,9 +2,10 @@
 //!
 //! Probing reads only headers and refuses, before allocating, files past the canvas limit,
 //! [`MAX_ANIMATION_FRAMES`], or [`MAX_ANIMATION_PIXELS`]. Opening decodes once to check the file
-//! and keeps what fits the frame budget. A request for an uncached frame decodes forward,
-//! restarting for earlier frames and caching the frames just before the target, so reverse
-//! playback restarts once per budget of frames.
+//! and keeps what fits the frame budget: the first frames, and in a longer animation the canvas at
+//! up to [`MAX_RESUME_POINTS`] frames spread over it. A request for an uncached frame decodes
+//! forward from the decoder's place or the nearest such canvas, caching the frames just before the
+//! target, so reverse playback restarts once per budget of frames.
 //!
 //! Extra readers (clips at unrelated times) each get their own decoder but share the file and the
 //! kept frames under one budget.
@@ -24,9 +25,10 @@ use crate::api::{
     ProbeReport, ResourceResolver, Timing, VisualFrame, VisualProvider, VisualSource, premultiply,
 };
 use crate::budget::{
-    DEFAULT_FRAME_BUDGET, MAX_ANIMATION_FRAMES, MAX_ANIMATION_PIXELS, MAX_CANVAS_PIXELS,
-    check_canvas,
+    FrameShare, MAX_ANIMATION_FRAMES, MAX_ANIMATION_PIXELS, MAX_CANVAS_PIXELS, check_canvas,
+    check_document_size,
 };
+use crate::raster::webp_picture_size;
 use compositor::{Blend, Compositor, Dispose, PartialFrame};
 
 /// Reads GIF, animated WebP, and APNG. Still files of those formats are left to the host.
@@ -46,10 +48,20 @@ impl VisualProvider for AnimatedImageProvider {
     fn open(
         &self,
         bytes: Arc<[u8]>,
+        source: &ProviderSource,
+        resolver: &dyn ResourceResolver,
+    ) -> Result<Box<dyn VisualSource>, ExtensionError> {
+        self.open_within(bytes, source, resolver, &FrameShare::default())
+    }
+
+    fn open_within(
+        &self,
+        bytes: Arc<[u8]>,
         _source: &ProviderSource,
         _resolver: &dyn ResourceResolver,
+        share: &FrameShare,
     ) -> Result<Box<dyn VisualSource>, ExtensionError> {
-        Ok(Box::new(AnimatedSource::open(bytes, DEFAULT_FRAME_BUDGET)?))
+        Ok(Box::new(AnimatedSource::open(bytes, share.clone())?))
     }
 }
 
@@ -116,11 +128,7 @@ impl Index {
 
     /// Adds a frame, refusing it past the frame or pixel budget.
     fn push(&mut self, width: u32, height: u32, delay: Delay) -> Result<(), ExtensionError> {
-        if self.frames.len() == MAX_ANIMATION_FRAMES {
-            return Err(ExtensionError::Budget(format!(
-                "more than {MAX_ANIMATION_FRAMES} frames"
-            )));
-        }
+        check_frame_count(self.frames.len())?;
         let pixels = u64::from(width) * u64::from(height);
         if pixels > MAX_CANVAS_PIXELS {
             return Err(ExtensionError::Budget(format!(
@@ -138,22 +146,30 @@ impl Index {
     }
 
     fn report(&self, format: Format) -> ProbeReport {
-        let mut diagnostics = Vec::new();
+        let short =
+            |delay: &Delay| delay.ticks <= i64::from(MAX_NORMALIZED_DELAY_MS) * TICKS_PER_MS;
         let durations = self
             .frames
             .iter()
-            .enumerate()
-            .map(|(frame, delay)| {
-                if delay.ticks <= i64::from(MAX_NORMALIZED_DELAY_MS) * TICKS_PER_MS {
-                    diagnostics.push(Diagnostic::NormalizedDelay {
-                        frame,
-                        declared_ms: delay.ms,
-                    });
+            .map(|delay| {
+                if short(delay) {
                     i64::from(NORMALIZED_DELAY_MS) * TICKS_PER_MS
                 } else {
                     delay.ticks
                 }
             })
+            .collect();
+        let normalized = || self.frames.iter().filter(|delay| short(delay));
+        let diagnostics = self
+            .frames
+            .iter()
+            .position(short)
+            .map(|first_frame| Diagnostic::NormalizedDelay {
+                first_frame,
+                frames: normalized().count(),
+                declared_ms: normalized().map(|delay| delay.ms).min().unwrap_or(0),
+            })
+            .into_iter()
             .collect();
         ProbeReport {
             format,
@@ -167,6 +183,15 @@ impl Index {
             diagnostics,
         }
     }
+}
+
+fn check_frame_count(before: usize) -> Result<(), ExtensionError> {
+    if before == MAX_ANIMATION_FRAMES {
+        return Err(ExtensionError::Budget(format!(
+            "more than {MAX_ANIMATION_FRAMES} frames"
+        )));
+    }
+    Ok(())
 }
 
 /// Reads an animation's headers without decoding any frame.
@@ -260,33 +285,59 @@ struct Delay {
 
 const TICKS_PER_MS: i64 = TICKS_PER_SECOND / 1_000;
 
-/// An LRU cache of premultiplied canvases within a byte budget.
+const MAX_RESUME_POINTS: usize = 8;
+
+struct ResumePoint {
+    next: usize,
+    state: Arc<Compositor>,
+}
+
 struct Kept {
+    resume: Vec<ResumePoint>,
     /// Canvas and last-use time by frame index.
     frames: BTreeMap<usize, (Arc<[u8]>, u64)>,
     by_use: BTreeMap<u64, usize>,
     clock: u64,
     frame_bytes: usize,
-    budget: usize,
+    file_bytes: usize,
+    share: FrameShare,
 }
 
 impl Kept {
-    fn new(frame_bytes: usize, budget: usize) -> Self {
+    fn new(frame_bytes: usize, file_bytes: usize, share: FrameShare) -> Self {
         Self {
+            resume: Vec::new(),
             frames: BTreeMap::new(),
             by_use: BTreeMap::new(),
             clock: 0,
             frame_bytes,
-            budget,
+            file_bytes,
+            share,
         }
     }
 
+    fn available(&self) -> usize {
+        self.share.bytes().saturating_sub(self.file_bytes)
+    }
+
     fn capacity(&self) -> usize {
-        self.budget / self.frame_bytes.max(1)
+        self.available().saturating_sub(self.resume_bytes()) / self.frame_bytes.max(1)
+    }
+
+    fn resume_bytes(&self) -> usize {
+        self.resume.iter().map(|point| point.state.bytes()).sum()
     }
 
     fn bytes(&self) -> usize {
-        self.frames.len() * self.frame_bytes
+        self.frames.len() * self.frame_bytes + self.resume_bytes()
+    }
+
+    fn resume_before(&self, index: usize, after: usize) -> Option<(usize, Arc<Compositor>)> {
+        self.resume
+            .iter()
+            .rfind(|point| point.next <= index)
+            .filter(|point| point.next > after)
+            .map(|point| (point.next, Arc::clone(&point.state)))
     }
 
     fn contains(&self, index: usize) -> bool {
@@ -295,53 +346,65 @@ impl Kept {
 
     /// A kept frame, marked as most recently used.
     fn get(&mut self, index: usize) -> Option<Arc<[u8]>> {
-        self.clock += 1;
-        let (canvas, used) = self.frames.get_mut(&index)?;
-        self.by_use.remove(used);
-        *used = self.clock;
-        self.by_use.insert(self.clock, index);
-        Some(Arc::clone(canvas))
+        let (canvas, used) = self.frames.remove(&index)?;
+        self.by_use.remove(&used);
+        self.insert(index, Arc::clone(&canvas));
+        Some(canvas)
     }
 
-    /// Keeps a frame, evicting the least recently used when full.
     fn insert(&mut self, index: usize, canvas: Arc<[u8]>) {
-        if self.capacity() == 0 {
-            return;
-        }
-        if let Some((_, used)) = self.frames.remove(&index) {
+        self.clock += 1;
+        if let Some((_, used)) = self.frames.insert(index, (canvas, self.clock)) {
             self.by_use.remove(&used);
         }
-        while self.frames.len() >= self.capacity() {
-            let Some((_, oldest)) = self.by_use.pop_first() else {
-                break;
-            };
+        self.by_use.insert(self.clock, index);
+        while self.resume_bytes() > self.available() / 2 {
+            self.resume.remove(0);
+        }
+        let capacity = self.capacity();
+        while self.frames.len() > capacity
+            && let Some((_, oldest)) = self.by_use.pop_first()
+        {
             self.frames.remove(&oldest);
         }
-        self.clock += 1;
-        self.frames.insert(index, (canvas, self.clock));
-        self.by_use.insert(self.clock, index);
     }
 }
 
-/// Decodes every frame once to check the file, keeping the canvases that fit the budget.
 fn decode_whole(
     format: Format,
     bytes: &Arc<[u8]>,
     index: &Index,
-    budget: usize,
+    share: FrameShare,
 ) -> Result<Kept, ExtensionError> {
     let mut cursor = open_cursor(format, bytes)?;
-    let mut kept = Kept::new(index.width as usize * index.height as usize * 4, budget);
-    for at in 0..index.frames.len() {
+    let frame_bytes = index.width as usize * index.height as usize * 4;
+    let mut kept = Kept::new(frame_bytes, bytes.len(), share);
+    let frames = index.frames.len();
+    let capacity = kept.capacity();
+    let points = if frames > capacity {
+        MAX_RESUME_POINTS.min(capacity / 2)
+    } else {
+        0
+    };
+    let apart = frames.div_ceil(points + 1);
+    let mut first = Vec::with_capacity(frames.min(capacity - points));
+    for at in 0..frames {
+        if at > 0 && at.is_multiple_of(apart) {
+            kept.resume.push(ResumePoint {
+                next: at,
+                state: Arc::new(cursor.compositor().clone()),
+            });
+        }
         if !cursor.advance()? {
-            return Err(ExtensionError::Malformed(
-                "the animation ended before a frame it listed".into(),
-            ));
+            return Err(ended_early());
         }
-        crate::progress::progressed();
-        if at < kept.capacity() {
-            kept.insert(at, premultiplied(cursor.canvas()));
+        crate::progress::progressed()?;
+        if at < capacity - points {
+            first.push(premultiplied(cursor.compositor().canvas()));
         }
+    }
+    for (at, canvas) in first.into_iter().enumerate().rev() {
+        kept.insert(at, canvas);
     }
     Ok(kept)
 }
@@ -366,6 +429,13 @@ impl Animation {
         })
     }
 
+    fn keeps(&self, index: usize) -> bool {
+        self.frames
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(index)
+    }
+
     /// Works even after a reader panicked.
     fn kept_bytes(&self) -> usize {
         self.frames
@@ -380,19 +450,21 @@ struct AnimatedSource {
     shared: Arc<Animation>,
     /// The decoder and the index of the next frame it produces.
     cursor: Option<(Box<dyn FrameCursor>, usize)>,
+    shown: Option<(usize, Arc<[u8]>)>,
 }
 
 impl AnimatedSource {
-    fn open(bytes: Arc<[u8]>, budget: usize) -> Result<Self, ExtensionError> {
+    fn open(bytes: Arc<[u8]>, share: FrameShare) -> Result<Self, ExtensionError> {
         let format = sniff(&bytes)
             .ok_or_else(|| ExtensionError::Mismatch("not an animated GIF, WebP, or APNG".into()))?;
+        check_document_size(&ProviderSource::AnimatedImage, &bytes, bytes.len() as u64)?;
         let index = index(format, &bytes)?;
         if index.frames.len() < 2 {
             return Err(ExtensionError::Mismatch(
                 "a still image, which the host's image decoders read".into(),
             ));
         }
-        let frames = decode_whole(format, &bytes, &index, budget)?;
+        let frames = decode_whole(format, &bytes, &index, share)?;
         Ok(Self {
             shared: Arc::new(Animation {
                 format,
@@ -401,23 +473,41 @@ impl AnimatedSource {
                 frames: Mutex::new(frames),
             }),
             cursor: None,
+            shown: None,
         })
     }
 
-    /// A frame's premultiplied canvas. An uncached frame is decoded forward (from the start if
-    /// the decoder is past it), caching the frames just before it so reverse playback rarely
-    /// restarts.
     fn frame(&mut self, index: usize) -> Result<Arc<[u8]>, ExtensionError> {
+        if let Some((_, frame)) = self.shown.as_ref().filter(|(shown, _)| *shown == index) {
+            return Ok(Arc::clone(frame));
+        }
+        let frame = self.kept_or_decoded(index)?;
+        self.shown = Some((index, Arc::clone(&frame)));
+        Ok(frame)
+    }
+
+    fn kept_or_decoded(&mut self, index: usize) -> Result<Arc<[u8]>, ExtensionError> {
         let shared = Arc::clone(&self.shared);
-        let capacity = {
+        let place = self
+            .cursor
+            .as_ref()
+            .map(|(_, next)| *next)
+            .filter(|next| *next <= index);
+        let (capacity, resume) = {
             let mut kept = shared.kept()?;
             if let Some(frame) = kept.get(index) {
                 return Ok(frame);
             }
-            kept.capacity()
+            (
+                kept.capacity(),
+                kept.resume_before(index, place.unwrap_or(0)),
+            )
         };
-        let restart = self.cursor.as_ref().is_none_or(|(_, next)| *next > index);
-        if restart {
+        if let Some((next, state)) = resume {
+            let mut cursor = open_cursor(shared.format, &shared.bytes)?;
+            cursor.resume(next, Compositor::clone(&state))?;
+            self.cursor = Some((cursor, next));
+        } else if place.is_none() {
             self.cursor = Some((open_cursor(shared.format, &shared.bytes)?, 0));
         }
         let window = (index + 1).saturating_sub(capacity);
@@ -426,18 +516,16 @@ impl AnimatedSource {
                 ExtensionError::Malformed("the animation's decoder is gone".into())
             })?;
             if !cursor.advance()? {
-                return Err(ExtensionError::Malformed(
-                    "the animation ended before a frame it listed".into(),
-                ));
+                return Err(ended_early());
             }
-            crate::progress::progressed();
             let at = *next;
             *next += 1;
+            crate::progress::progressed()?;
             // Every frame on the way is drawn; only those the budget keeps are copied.
             if at != index && (at < window || shared.kept()?.contains(at)) {
                 continue;
             }
-            let canvas = premultiplied(cursor.canvas());
+            let canvas = premultiplied(cursor.compositor().canvas());
             shared.kept()?.insert(at, Arc::clone(&canvas));
             if at == index {
                 return Ok(canvas);
@@ -467,8 +555,13 @@ impl VisualSource for AnimatedSource {
 
     fn resident_bytes(&self) -> usize {
         let canvas = self.shared.report.width as usize * self.shared.report.height as usize * 4;
+        let shown_alone = self
+            .shown
+            .as_ref()
+            .is_some_and(|(shown, _)| !self.shared.keeps(*shown));
         // The decoder reads the shared file, so it adds only its canvas.
-        self.shared_bytes() + self.cursor.as_ref().map_or(0, |_| canvas)
+        self.shared_bytes()
+            + canvas * (usize::from(self.cursor.is_some()) + usize::from(shown_alone))
     }
 
     /// A reader with no decoder until it needs an uncached frame.
@@ -476,6 +569,7 @@ impl VisualSource for AnimatedSource {
         Some(Box::new(Self {
             shared: Arc::clone(&self.shared),
             cursor: None,
+            shown: None,
         }))
     }
 
@@ -495,8 +589,12 @@ fn premultiplied(canvas: &[u8]) -> Arc<[u8]> {
 trait FrameCursor: Send {
     /// Draws the next frame; `false` past the last.
     fn advance(&mut self) -> Result<bool, ExtensionError>;
-    /// The canvas in straight RGBA8 after the last frame drawn.
-    fn canvas(&self) -> &[u8];
+    fn resume(&mut self, next: usize, left: Compositor) -> Result<(), ExtensionError>;
+    fn compositor(&self) -> &Compositor;
+}
+
+fn ended_early() -> ExtensionError {
+    ExtensionError::Malformed("the animation ended before a frame it listed".into())
 }
 
 /// A decoder at the first frame. It shares the file, so a restart copies nothing.
@@ -545,8 +643,19 @@ impl GifCursor {
 }
 
 impl FrameCursor for GifCursor {
-    fn canvas(&self) -> &[u8] {
-        self.compositor.canvas()
+    fn compositor(&self) -> &Compositor {
+        &self.compositor
+    }
+
+    fn resume(&mut self, next: usize, left: Compositor) -> Result<(), ExtensionError> {
+        for _ in 0..next {
+            self.decoder
+                .next_frame_info()
+                .map_err(malformed)?
+                .ok_or_else(ended_early)?;
+        }
+        self.compositor = left;
+        Ok(())
     }
 
     fn advance(&mut self) -> Result<bool, ExtensionError> {
@@ -607,8 +716,18 @@ impl ApngCursor {
 }
 
 impl FrameCursor for ApngCursor {
-    fn canvas(&self) -> &[u8] {
-        self.compositor.canvas()
+    fn compositor(&self) -> &Compositor {
+        &self.compositor
+    }
+
+    fn resume(&mut self, next: usize, left: Compositor) -> Result<(), ExtensionError> {
+        let default = usize::from(std::mem::take(&mut self.skip_default));
+        for _ in 0..next + default {
+            self.reader.next_frame_info().map_err(malformed)?;
+        }
+        self.first = false;
+        self.compositor = left;
+        Ok(())
     }
 
     fn advance(&mut self) -> Result<bool, ExtensionError> {
@@ -684,20 +803,23 @@ struct WebpFrame {
     data: std::ops::Range<usize>,
 }
 
-fn riff_chunks(bytes: &[u8], mut at: usize, end: usize) -> Vec<([u8; 4], std::ops::Range<usize>)> {
-    let mut chunks = Vec::new();
-    while at + 8 <= end {
+fn riff_chunks(
+    bytes: &[u8],
+    mut at: usize,
+    end: usize,
+) -> impl Iterator<Item = ([u8; 4], std::ops::Range<usize>)> + '_ {
+    std::iter::from_fn(move || {
+        if at + 8 > end {
+            return None;
+        }
         let kind = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
         let size = u32::from_le_bytes([bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]])
             as usize;
         let start = at + 8;
-        let Some(stop) = start.checked_add(size).filter(|stop| *stop <= end) else {
-            break;
-        };
-        chunks.push((kind, start..stop));
+        let stop = start.checked_add(size).filter(|stop| *stop <= end)?;
         at = stop + (size & 1);
-    }
-    chunks
+        Some((kind, start..stop))
+    })
 }
 
 fn le24(bytes: &[u8]) -> u32 {
@@ -706,50 +828,46 @@ fn le24(bytes: &[u8]) -> u32 {
 
 impl WebpLayout {
     fn read(bytes: &[u8]) -> Result<Self, ExtensionError> {
-        let end = bytes.len();
-        let chunks = riff_chunks(bytes, 12, end);
-        let header = chunks
-            .iter()
-            .find(|(kind, _)| kind == b"VP8X")
-            .filter(|(_, range)| range.len() >= 10)
-            .ok_or_else(|| ExtensionError::Malformed("the WebP has no extended header".into()))?;
-        let width = le24(&bytes[header.1.start + 4..]) + 1;
-        let height = le24(&bytes[header.1.start + 7..]) + 1;
-        let loop_count = chunks
-            .iter()
-            .find(|(kind, range)| kind == b"ANIM" && range.len() >= 6)
-            .map(|(_, range)| {
-                u32::from(u16::from_le_bytes([
-                    bytes[range.start + 4],
-                    bytes[range.start + 5],
-                ]))
-            });
-        let frames = chunks
-            .iter()
-            .filter(|(kind, range)| kind == b"ANMF" && range.len() >= 16)
-            .map(|(_, range)| {
-                let at = range.start;
-                let flags = bytes[at + 15];
-                WebpFrame {
-                    x: le24(&bytes[at..]) * 2,
-                    y: le24(&bytes[at + 3..]) * 2,
-                    width: le24(&bytes[at + 6..]) + 1,
-                    height: le24(&bytes[at + 9..]) + 1,
-                    duration_ms: le24(&bytes[at + 12..]),
-                    blend: if flags & 0x02 == 0 {
-                        Blend::OverWebp
-                    } else {
-                        Blend::Source
-                    },
-                    dispose: if flags & 0x01 == 0 {
-                        Dispose::None
-                    } else {
-                        Dispose::Background
-                    },
-                    data: at + 16..range.end,
+        let mut header = None;
+        let mut loop_count = None;
+        let mut frames = Vec::new();
+        for (kind, range) in riff_chunks(bytes, 12, bytes.len()) {
+            let chunk = &bytes[range.clone()];
+            match &kind {
+                b"VP8X" if header.is_none() => header = Some(chunk),
+                b"ANIM" if loop_count.is_none() && chunk.len() >= 6 => {
+                    loop_count = Some(u32::from(u16::from_le_bytes([chunk[4], chunk[5]])));
                 }
-            })
-            .collect();
+                b"ANMF" if chunk.len() >= 16 => {
+                    check_frame_count(frames.len())?;
+                    let flags = chunk[15];
+                    frames.push(WebpFrame {
+                        x: le24(chunk) * 2,
+                        y: le24(&chunk[3..]) * 2,
+                        width: le24(&chunk[6..]) + 1,
+                        height: le24(&chunk[9..]) + 1,
+                        duration_ms: le24(&chunk[12..]),
+                        blend: if flags & 0x02 == 0 {
+                            Blend::OverWebp
+                        } else {
+                            Blend::Source
+                        },
+                        dispose: if flags & 0x01 == 0 {
+                            Dispose::None
+                        } else {
+                            Dispose::Background
+                        },
+                        data: range.start + 16..range.end,
+                    });
+                }
+                _ => {}
+            }
+        }
+        let header = header
+            .filter(|header| header.len() >= 10)
+            .ok_or_else(|| ExtensionError::Malformed("the WebP has no extended header".into()))?;
+        let width = le24(&header[4..]) + 1;
+        let height = le24(&header[7..]) + 1;
         Ok(Self {
             width,
             height,
@@ -793,11 +911,23 @@ impl WebpCursor {
 
     /// Decodes a frame's picture, rewrapped as a still WebP, to straight RGBA8.
     fn picture(&self, frame: &WebpFrame) -> Result<Vec<u8>, ExtensionError> {
-        let chunks = riff_chunks(&self.bytes, frame.data.start, frame.data.end);
-        let wanted = |kind: &[u8; 4]| chunks.iter().find(|(chunk, _)| chunk == kind);
+        let wanted = |kind: &[u8; 4]| {
+            riff_chunks(&self.bytes, frame.data.start, frame.data.end)
+                .find(|(chunk, _)| chunk == kind)
+        };
         let alpha = wanted(b"ALPH");
         let lossy = wanted(b"VP8 ");
         let lossless = wanted(b"VP8L");
+        // image-webp allocates a lossy picture by its own header before it compares the sizes.
+        if let Some((kind, range)) = lossless.clone().or_else(|| lossy.clone())
+            && let Some((width, height)) = webp_picture_size(&kind, &self.bytes[range.clone()])
+            && (width, height) != (frame.width, frame.height)
+        {
+            return Err(ExtensionError::Malformed(format!(
+                "a frame declares {}x{} and its picture is {width}x{height}",
+                frame.width, frame.height
+            )));
+        }
         let mut body = Vec::new();
         let mut push = |kind: &[u8; 4], payload: &[u8]| {
             body.extend_from_slice(kind);
@@ -842,14 +972,6 @@ impl WebpCursor {
         file.extend_from_slice(b"WEBP");
         file.extend_from_slice(&body);
         let mut decoder = image_webp::WebPDecoder::new(Cursor::new(file)).map_err(malformed)?;
-        // A lossless bitstream carries its own size, which must match the frame rectangle.
-        if decoder.dimensions() != (frame.width, frame.height) {
-            let (width, height) = decoder.dimensions();
-            return Err(ExtensionError::Malformed(format!(
-                "a frame declares {}x{} and its picture is {width}x{height}",
-                frame.width, frame.height
-            )));
-        }
         let mut buffer =
             vec![
                 0;
@@ -872,8 +994,14 @@ impl WebpCursor {
 }
 
 impl FrameCursor for WebpCursor {
-    fn canvas(&self) -> &[u8] {
-        self.compositor.canvas()
+    fn compositor(&self) -> &Compositor {
+        &self.compositor
+    }
+
+    fn resume(&mut self, next: usize, left: Compositor) -> Result<(), ExtensionError> {
+        self.next = next;
+        self.compositor = left;
+        Ok(())
     }
 
     fn advance(&mut self) -> Result<bool, ExtensionError> {

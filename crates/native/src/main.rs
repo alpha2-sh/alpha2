@@ -20,7 +20,7 @@ macro_rules! out {
 use alpha2_media::{
     AudioBlock, BitrateMode, CancelToken, ColorMatrix, ColorMetadata, ColorRange, Container,
     DecodeEvent, DecodeRequest, DecodeRequestKind, DecodedVideoFrame, Decoder, EncodeEvent,
-    EncodeSink, PixelFormat, Rotation, SourceId, VideoRateControl,
+    EncodeSink, PcmSampleFormat, PixelFormat, Rotation, SourceId, VideoRateControl,
 };
 #[cfg(all(target_os = "linux", feature = "hwdecode"))]
 use alpha2_native::probe_vulkan_decode;
@@ -29,6 +29,7 @@ use alpha2_native::{
     NativeVideoEncodeSink, NativeWavEncodeSink, VideoDisplay, VideoEncodeConfig,
     codec_capabilities, probe, probe_video_encoders,
 };
+use alpha2_time::TICKS_PER_SECOND;
 
 fn main() -> ExitCode {
     let mut decoding = Decoding::default();
@@ -294,6 +295,15 @@ fn run(mut args: Vec<String>, decoding: &mut Decoding) -> Result<(), String> {
 /// silence for a later stream start.
 fn export_audio(decoding: &Decoding, path: &str, output: &str) -> Result<(), String> {
     let mut decoder = decoding.audio(path, 48_000)?;
+    let speakers = decoder.speakers();
+    let check_length = |frames: i64| {
+        let frames = u64::try_from(frames).unwrap_or(0);
+        NativeWavEncodeSink::check_length(48_000, &speakers, PcmSampleFormat::F32, frames)
+            .map_err(|error| format!("{error:?}"))
+    };
+    if let Some(end) = decoder.stated_end() {
+        check_length(end.ticks().saturating_mul(48_000) / TICKS_PER_SECOND)?;
+    }
     // Write the source's speakers: a channel mask for any non-default layout.
     let mut sink = NativeWavEncodeSink::create_with_speakers(output, 48_000, decoder.speakers())
         .map_err(|error| format!("{error:?}"))?;
@@ -310,7 +320,7 @@ fn export_audio(decoding: &Decoding, path: &str, output: &str) -> Result<(), Str
                 // the sink refuses a WAV past 4 GiB before writing it; a start that alone
                 // exceeds it is refused up front.
                 if written == 0 {
-                    check_wav_start(block.start_sample, block.sample_rate, block.channels.len())?;
+                    check_length(block.start_sample)?;
                 }
                 while block.start_sample > written {
                     let gap = usize::try_from(block.start_sample - written)
@@ -348,19 +358,6 @@ fn export_audio(decoding: &Decoding, path: &str, output: &str) -> Result<(), Str
         }
     }
     sink.finish(&cancel).map_err(|error| format!("{error:?}"))
-}
-
-/// Refuses a WAV whose leading silence alone exceeds the 4 GiB a RIFF file holds.
-fn check_wav_start(start: i64, rate: u32, channels: usize) -> Result<(), String> {
-    let bytes = i128::from(start) * i128::try_from(channels).unwrap_or(i128::MAX) * 4;
-    if bytes + 44 > i128::from(u32::MAX) {
-        #[allow(clippy::cast_precision_loss)]
-        let seconds = start as f64 / f64::from(rate);
-        return Err(format!(
-            "the audio starts {seconds:.1} s into the source, and a WAV from the source's time zero would pass the 4 GiB a WAV file holds"
-        ));
-    }
-    Ok(())
 }
 
 const SILENCE_CHUNK_FRAMES: usize = 1 << 16;
@@ -908,7 +905,6 @@ fn thumbnail(
         _ => return Err(usage()),
     };
     ensure_no_more(args)?;
-    let probed = probe(std::path::Path::new(path)).map_err(|error| format!("{error:?}"))?;
     let mut decoder = decoding.video(path)?;
     let cancel = CancelToken::default();
     let span = if at.is_none() {
@@ -916,10 +912,9 @@ fn thumbnail(
             .peek_video_pts(&cancel)
             .map_err(|error| format!("{error:?}"))?
             .ok_or_else(|| "source contains no video frame".to_owned())?;
-        let stream = probed
-            .selected_video_stream()
-            .and_then(|stream| stream.duration);
-        Some((first, video_length(stream, probed.duration, first)?))
+        let facts = alpha2_native::file_facts(std::path::Path::new(path), false, &cancel)
+            .map_err(|error| format!("{error:?}"))?;
+        Some((first, video_length(facts.video_end.or(facts.end), first)?))
     } else {
         None
     };
@@ -967,17 +962,13 @@ fn thumbnail(
     write_png(&output, &frame)
 }
 
-/// How long the video lasts from its first frame at `first`: its own duration, else the container's
-/// minus the time before that frame. Non-positive or over a year is refused.
 fn video_length(
-    stream: Option<alpha2_time::MediaTime>,
-    container: Option<alpha2_time::MediaTime>,
+    end: Option<alpha2_time::MediaTime>,
     first: alpha2_time::MediaTime,
 ) -> Result<alpha2_time::MediaTime, String> {
     const YEAR_TICKS: i64 = 365 * 24 * 3_600 * alpha2_time::TICKS_PER_SECOND;
-    let length = stream
-        .map(alpha2_time::MediaTime::ticks)
-        .or_else(|| container.map(|duration| duration.ticks().saturating_sub(first.ticks())))
+    let length = end
+        .map(|end| end.ticks().saturating_sub(first.ticks()))
         .ok_or_else(|| "the video's duration is unknown".to_owned())?;
     if !(1..=YEAR_TICKS).contains(&length) {
         return Err(format!(
@@ -1020,6 +1011,7 @@ fn png_pixels(frame: &DecodedVideoFrame) -> Result<(u32, u32, Vec<u8>), String> 
     let rotated = frame.orientation.rotation.swaps_axes();
     let output_width = if rotated { crop.height } else { crop.width };
     let output_height = if rotated { crop.width } else { crop.height };
+    let (shown_width, shown_height) = shown_size(frame)?;
     let len = usize::try_from(output_width)
         .ok()
         .and_then(|width| {
@@ -1061,20 +1053,6 @@ fn png_pixels(frame: &DecodedVideoFrame) -> Result<(u32, u32, Vec<u8>), String> 
             output[offset..offset + 4].copy_from_slice(&rgba);
         }
     }
-    // Shown with square pixels: stored rows stretch by the pixel aspect ratio, which a quarter turn
-    // applies to the shown columns.
-    let sar = frame.sample_aspect_ratio;
-    let shown_row = u32::try_from(
-        (u64::from(crop.width) * u64::from(sar.num) * 2 + u64::from(sar.den))
-            / (u64::from(sar.den) * 2),
-    )
-    .map_err(|_| "PNG dimensions overflow".to_owned())?
-    .max(1);
-    let (shown_width, shown_height) = if rotated {
-        (output_width, shown_row)
-    } else {
-        (shown_row, output_height)
-    };
     if (shown_width, shown_height) == (output_width, output_height) {
         return Ok((output_width, output_height, output));
     }
@@ -1084,6 +1062,33 @@ fn png_pixels(frame: &DecodedVideoFrame) -> Result<(u32, u32, Vec<u8>), String> 
         (shown_width, shown_height),
     )?;
     Ok((shown_width, shown_height, shown))
+}
+
+fn shown_size(frame: &DecodedVideoFrame) -> Result<(u32, u32), String> {
+    let (crop, sar) = (frame.visible_rect, frame.sample_aspect_ratio);
+    let row = ((u64::from(crop.width) * u64::from(sar.num) * 2 + u64::from(sar.den))
+        / (u64::from(sar.den) * 2))
+        .max(1);
+    let rotated = frame.orientation.rotation.swaps_axes();
+    match u32::try_from(row) {
+        Ok(row) if alpha2_media::frame_size_supported(row, crop.height) => Ok(if rotated {
+            (crop.height, row)
+        } else {
+            (row, crop.height)
+        }),
+        _ => {
+            let (width, height) = if rotated {
+                (u64::from(crop.height), row)
+            } else {
+                (row, u64::from(crop.height))
+            };
+            Err(format!(
+                "the shown size {width}x{height} (pixel aspect ratio {}:{}) is larger than \
+                 alpha2 draws",
+                sar.num, sar.den
+            ))
+        }
+    }
 }
 
 fn decoded_pixel(frame: &DecodedVideoFrame, x: u32, y: u32) -> Result<[u8; 4], String> {

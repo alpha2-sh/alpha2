@@ -9,16 +9,17 @@
 
 use std::sync::Arc;
 
-use alpha2_backend_conformance::{Backend, Outcome, corpus, video_or_refusal};
-use alpha2_engine::extract::fixtures::{Digest, video_input};
+use alpha2_backend_conformance::{Backend, Outcome, corpus, first_frame, video_or_refusal};
+use alpha2_engine::extract::fixtures::{digest_descriptor, fnv1a, video_input};
 use alpha2_engine::extract::{
-    Direction, Extractor, FrameFrom, InputFrom, Pass, RequestInput, VideoFormat,
+    AudioInput, Descriptor, Direction, Emitter, Extractor, ExtractorError, InputFrom, Pass,
+    PassInfo, RequestInput, RunContext, VideoFormat, VideoInput,
 };
 use alpha2_host_pipeline::extract::{
     ReaderSupplier, VideoReader, displayed_size, present_for_extraction,
 };
 use alpha2_media::{CancelToken, Decoder, SourceId};
-use alpha2_model::{DataValues, Project};
+use alpha2_model::Project;
 use alpha2_render::CpuRenderer;
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -50,8 +51,8 @@ impl Decoder for Boxed {
     }
 }
 
-/// A reader over `name`, `None` when the backend refuses it as it says it does.
-fn reader(backend: &dyn Backend, name: &str) -> Result<Option<VideoReader<Boxed>>, String> {
+/// A decoder of `name`, `None` when the backend refuses it as it says it does.
+fn decoder(backend: &dyn Backend, name: &str) -> Result<Option<Boxed>, String> {
     // A refusal is checked on a decoder of its own: it may consume the first picture.
     if video_or_refusal(backend, name)?.is_none() {
         return Ok(None);
@@ -59,11 +60,7 @@ fn reader(backend: &dyn Backend, name: &str) -> Result<Option<VideoReader<Boxed>
     let decoder = backend
         .open_video(&corpus(name))
         .map_err(|error| format!("{name}: {error}"))?;
-    Ok(Some(VideoReader::new(
-        Boxed(decoder),
-        SourceId::new("v").expect("id"),
-        CancelToken::default(),
-    )))
+    Ok(Some(Boxed(decoder)))
 }
 
 fn project() -> Project {
@@ -79,20 +76,54 @@ fn project() -> Project {
     .expect("project")
 }
 
-/// The digest fixture's delivered times and hashes over `range` with `passes` at `size`; `None`
-/// when the backend refuses `name`.
-fn digest(
+struct Deliveries {
+    descriptor: Descriptor,
+    frames: Vec<(i64, u32)>,
+}
+
+impl Extractor for Deliveries {
+    fn describe(&self) -> &Descriptor {
+        &self.descriptor
+    }
+
+    fn begin(&mut self, _context: &RunContext) -> Result<(), ExtractorError> {
+        Ok(())
+    }
+
+    fn pass(&mut self, _pass: &PassInfo) -> Result<(), ExtractorError> {
+        Ok(())
+    }
+
+    fn video(&mut self, frame: &VideoInput, _out: &mut Emitter) -> Result<(), ExtractorError> {
+        self.frames
+            .push((frame.time.ticks(), fnv1a(frame.bytes.iter().copied())));
+        Ok(())
+    }
+
+    fn audio(&mut self, _block: &AudioInput, _out: &mut Emitter) -> Result<(), ExtractorError> {
+        Ok(())
+    }
+
+    fn end(&mut self, _out: &mut Emitter) -> Result<(), ExtractorError> {
+        Ok(())
+    }
+}
+
+fn deliveries(
     backend: &dyn Backend,
     name: &str,
     range: (i64, i64),
     passes: Vec<Pass>,
     size: u32,
 ) -> Result<Option<Vec<(i64, u32)>>, String> {
-    let Some(reader) = reader(backend, name)? else {
+    let Some(decoder) = decoder(backend, name)? else {
         return Ok(None);
     };
-    let mut extractor = Digest::new(video_input(VideoFormat::Rgba8, 960));
-    let descriptor = extractor.describe().clone();
+    let mut extractor = Deliveries {
+        descriptor: digest_descriptor(video_input(VideoFormat::Rgba8, 960)),
+        frames: Vec::new(),
+    };
+    let descriptor = extractor.descriptor.clone();
     let request = alpha2_engine::extract::ExtractRequest {
         extractor: descriptor.id.clone(),
         version: descriptor.version,
@@ -117,31 +148,26 @@ fn digest(
         .into(),
     };
     let renderer = CpuRenderer::new(1);
+    let slack = decoder.0.presentation_slack();
+    let reader = VideoReader::new(
+        decoder,
+        SourceId::new("v").expect("id"),
+        slack,
+        (&request.input).into(),
+        CancelToken::default(),
+    );
     let mut supplier = ReaderSupplier::<Boxed, Boxed>::new(&renderer, Some(reader), None);
-    let sets = alpha2_host_pipeline::extract::run(
+    alpha2_host_pipeline::extract::run(
         &project(),
         request,
         &mut extractor,
         &mut supplier,
         None,
+        &mut |_| Ok(()),
     )
     .map_err(|error| error.to_string())?;
-    let DataValues::Scalars(samples) = &sets[0].values else {
-        return Err("scalars".into());
-    };
-    Ok(Some(
-        samples
-            .times
-            .iter()
-            .zip(samples.values.chunks(2))
-            .map(|(time, pair)| {
-                let [hi, lo] = [pair[0].unwrap_or(0.0), pair[1].unwrap_or(0.0)];
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let hash = ((hi * 65_536.0) as u32) << 16 | ((lo * 65_536.0) as u32);
-                (time.ticks(), hash)
-            })
-            .collect(),
-    ))
+    extractor.frames.sort_unstable();
+    Ok(Some(extractor.frames))
 }
 
 /// A forward run delivers exactly the frames shown inside the range, by their own pts.
@@ -150,7 +176,7 @@ fn digest(
 /// What differed.
 pub fn reader_delivers_the_frames_shown_inside_the_range(backend: &dyn Backend) -> Outcome {
     // vfr.mp4 presents frames at 0, 4000, 12000, 24000 and 40000 ticks.
-    let Some(frames) = digest(backend, "vfr.mp4", (5_000, 30_000), vec![], 64)? else {
+    let Some(frames) = deliveries(backend, "vfr.mp4", (5_000, 30_000), vec![], 64)? else {
         return Ok(());
     };
     let times = frames.into_iter().map(|(time, _)| time).collect::<Vec<_>>();
@@ -166,7 +192,7 @@ pub fn reader_delivers_the_frames_shown_inside_the_range(backend: &dyn Backend) 
 /// # Errors
 /// What differed.
 pub fn reader_ends_at_the_stream_end(backend: &dyn Backend) -> Outcome {
-    let Some(frames) = digest(backend, "vfr.mp4", (30_000, 10_000_000), vec![], 64)? else {
+    let Some(frames) = deliveries(backend, "vfr.mp4", (30_000, 10_000_000), vec![], 64)? else {
         return Ok(());
     };
     let times = frames.into_iter().map(|(time, _)| time).collect::<Vec<_>>();
@@ -183,11 +209,11 @@ pub fn reader_ends_at_the_stream_end(backend: &dyn Backend) -> Outcome {
 /// What differed.
 pub fn reader_backward_equals_forward_reversed(backend: &dyn Backend) -> Outcome {
     let name = "h264-bt709-copy.mp4";
-    let Some(forward) = digest(backend, name, (0, 1_000_000), vec![], 48)? else {
+    let Some(forward) = deliveries(backend, name, (0, 1_000_000), vec![], 48)? else {
         return Ok(());
     };
     let last = forward.last().map_or(0, |(time, _)| *time);
-    let backward = digest(
+    let backward = deliveries(
         backend,
         name,
         (0, 1_000_000),
@@ -223,15 +249,13 @@ pub fn reader_delivers_the_displayed_size(backend: &dyn Backend) -> Outcome {
         "odd-dimensions.avi",
         "hdr-pq.mp4",
     ] {
-        let Some(mut reader) = reader(backend, name)? else {
+        let Some(Boxed(mut decoder)) = decoder(backend, name)? else {
             continue;
         };
-        let frame = reader
-            .frame(FrameFrom::Start(MediaTime::ZERO), Direction::Forward)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("{name}: no frame"))?;
+        let frame =
+            Arc::new(first_frame(decoder.as_mut()).map_err(|error| format!("{name}: {error}"))?);
         let displayed = displayed_size(&frame);
-        let delivered = present_for_extraction(&renderer, Arc::clone(&frame), 100)
+        let delivered = present_for_extraction(&renderer, Arc::clone(&frame), MediaTime::ZERO, 100)
             .map_err(|error| format!("{name}: {error}"))?;
         let expected = alpha2_engine::extract::delivered_size(displayed, 100);
         if (delivered.width, delivered.height) != expected
@@ -255,8 +279,9 @@ pub fn reader_delivers_the_displayed_size(backend: &dyn Backend) -> Outcome {
     }
 }
 
-/// The delivered bytes are the ones pinned in `tests/golden/extract-recipe.json`
-/// (`ALPHA2_UPDATE_GOLDENS=1` rewrites it from a backend that refuses none of them).
+/// The frames' own times, the delivered bytes and the stream's presentation slack are the ones
+/// pinned in `tests/golden/extract-recipe.json` (`ALPHA2_UPDATE_GOLDENS=1` rewrites it from a
+/// backend that refuses none of them).
 ///
 /// # Errors
 /// What differed.
@@ -269,17 +294,20 @@ pub fn reader_bytes_match_the_pinned_recipe(backend: &dyn Backend) -> Outcome {
         "sar-16-15.mp4",
         "hdr-pq.mp4",
     ] {
-        let Some(frames) = digest(backend, name, (0, 40_000), vec![], 96)? else {
+        let Some(frames) = deliveries(backend, name, (0, 40_000), vec![], 96)? else {
             continue;
         };
+        let slack = backend
+            .open_video(&corpus(name))
+            .map_err(|error| format!("{name}: {error}"))?
+            .presentation_slack();
+        let frames = frames
+            .iter()
+            .map(|(time, hash)| serde_json::json!([time, format!("{hash:08x}")]))
+            .collect::<Vec<_>>();
         found.insert(
             name.to_owned(),
-            serde_json::json!(
-                frames
-                    .iter()
-                    .map(|(time, hash)| serde_json::json!([time, format!("{hash:08x}")]))
-                    .collect::<Vec<_>>()
-            ),
+            serde_json::json!({ "slack": slack.ticks(), "frames": frames }),
         );
     }
     let path = alpha2_backend_conformance::tests_dir().join("golden/extract-recipe.json");
@@ -297,21 +325,19 @@ pub fn reader_bytes_match_the_pinned_recipe(backend: &dyn Backend) -> Outcome {
     .map_err(|error| format!("{}: {error}", path.display()))?;
     // MPEG-4 Part 2: its inverse transform is not bit-exact across decoders.
     let inexact = ["rotation.mp4", "sar-16-15.mp4"];
-    let times = |frames: Option<&serde_json::Value>| {
-        frames.and_then(serde_json::Value::as_array).map(|frames| {
-            frames
-                .iter()
-                .map(|frame| frame[0].clone())
-                .collect::<Vec<_>>()
-        })
+    let times = |stream: Option<&serde_json::Value>| {
+        let stream = stream?;
+        let frames = stream["frames"].as_array()?;
+        let times = frames.iter().map(|frame| frame[0].clone());
+        Some((stream["slack"].clone(), times.collect::<Vec<_>>()))
     };
     let differ = found
         .iter()
-        .filter(|(name, frames)| {
+        .filter(|(name, stream)| {
             if inexact.contains(&name.as_str()) && !backend.pins_inexact_codecs() {
-                times(pinned.get(*name)) != times(Some(frames))
+                times(pinned.get(*name)) != times(Some(stream))
             } else {
-                pinned.get(*name) != Some(frames)
+                pinned.get(*name) != Some(stream)
             }
         })
         .map(|(name, _)| name.as_str())

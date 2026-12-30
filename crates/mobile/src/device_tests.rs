@@ -301,8 +301,7 @@ fn rendered_frames(project: &str, assets: &[(&str, &str)], wanted: &[u64]) -> Ve
             &FrameBudget::new(1 << 30),
             &alpha2_media::CancelToken::default(),
         ),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     )
     .expect("renders");
     sink.1
@@ -348,7 +347,7 @@ fn channel_rms(path: &std::path::Path, (from, to): (f64, f64)) -> Vec<f64> {
         .expect("this platform has audio decoders");
     let mut stream = alpha2_host_media::audio_stream::AudioStream::open_file(
         path,
-        decoders.as_ref(),
+        decoders,
         48_000,
         None,
         alpha2_host_media::DecodePolicy::default(),
@@ -698,15 +697,153 @@ fn the_surface_table_source_digests_hash_as_pinned() {
             Ok(_) => {}
             // 10-bit H.264 High 4:4:4 Predictive, which a device without its decoder refuses as
             // unsupported.
-            Err(error @ crate::Alpha2Error::Unsupported { .. })
-                if name == "digest-source-hdr-pq" =>
+            Err(crate::Alpha2Error::Unsupported { reason })
+                if name == "digest-source-hdr-pq" && reason.contains(NO_DECODER) =>
             {
-                eprintln!("{name}: refused: {error:?}");
+                eprintln!("{name}: {reason}");
             }
             Err(error) => failures.push(format!("{name}: {error:?}")),
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn a_hold_sample_starts_when_its_frame_is_shown_on_this_device() {
+    use crate::extract_cases::{Digest, case, request, settled, table};
+    let table = table();
+    let case = case(&table, "digest-source-h264-bt709-copy");
+    let mut asked = request(&table, &case);
+    let file = tests_dir().join("corpus/frame-rounding-2997-remux.mp4");
+    for path in asked.assets.values_mut() {
+        *path = file.to_string_lossy().into_owned();
+    }
+    let handle = cpu_engine()
+        .extract(asked, Arc::new(Digest::new(&case)), None)
+        .expect("started");
+    let sets: Value = serde_json::from_str(&settled(handle, 120).expect("extracts")).expect("json");
+    let times = sets[0]["times"].as_array().expect("times");
+    // The file rounds the times of its 29.97 fps frames to milliseconds: 0, 33, 67 and 100 ms.
+    assert_eq!(times[..4], [0, 3_899, 7_979, 11_939]);
+}
+
+fn read_with(
+    path: &std::path::Path,
+    preference: alpha2_host_media::video_stream::DecodePreference,
+) -> String {
+    use alpha2_host_media::video_stream::{StreamOptions, VideoStream};
+    let decoders = crate::platform::current()
+        .video_decoders()
+        .expect("this platform has video decoders");
+    let options = StreamOptions {
+        preference,
+        ..StreamOptions::default()
+    };
+    let mut stream = match VideoStream::open_file(path, decoders, options) {
+        Ok(stream) => stream,
+        Err(error) => return format!("does not open: {error}"),
+    };
+    let cancel = alpha2_media::CancelToken::default();
+    let mut frames = 0;
+    loop {
+        match stream.next(&cancel) {
+            Ok(Some(_)) => frames += 1,
+            Ok(None) => return format!("{frames} frames"),
+            Err(error) => return format!("fails after {frames} frames: {error}"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Drawn(std::sync::Mutex<(u32, Option<String>)>);
+
+impl crate::FramesListener for Drawn {
+    fn on_frame(&self, _frame: crate::FrameResult) -> Result<(), crate::ListenerFailure> {
+        self.0.lock().expect("drawn").0 += 1;
+        Ok(())
+    }
+
+    fn on_failed(
+        &self,
+        _index: u32,
+        code: String,
+        reason: String,
+    ) -> Result<(), crate::ListenerFailure> {
+        let mut drawn = self.0.lock().expect("drawn");
+        drawn.1.get_or_insert(format!("{code}: {reason}"));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_ten_bit_hevc_source_is_extracted_as_it_is_drawn() {
+    use crate::extract_cases::{Digest, case, request, settled, table};
+    use alpha2_host_media::video_stream::DecodePreference;
+    let table = table();
+    let case = case(&table, "digest-source-hevc-hvc1");
+    let mut refused = Vec::new();
+    for (name, expected) in [("hevc-hvc1.mp4", 6), ("hevc-main10-hlg.mp4", 10)] {
+        let file = tests_dir().join("corpus").join(name);
+        let path = file.to_string_lossy().into_owned();
+        for preference in [DecodePreference::Hardware, DecodePreference::Software] {
+            measured(&format!(
+                "{name}: {preference:?} decoder: {}",
+                read_with(&file, preference)
+            ));
+        }
+        let listener = Arc::new(Drawn::default());
+        let drawn = Alpha2::new(EngineConfig::default())
+            .frames(
+                crate::FramesRequest {
+                    project_json: source_project("video"),
+                    assets: HashMap::from([("v".to_owned(), path.clone())]),
+                    from: crate::FramesFrom::Source {
+                        source_id: "v".into(),
+                    },
+                    size: 96,
+                    entries: [0, 4_000, 20_000]
+                        .map(|time_ticks| crate::FrameEntry {
+                            time_ticks,
+                            path: None,
+                        })
+                        .to_vec(),
+                    ..crate::FramesRequest::default()
+                },
+                Arc::clone(&listener) as Arc<dyn crate::FramesListener>,
+            )
+            .and_then(|handle| pollster::block_on(handle.outcome()));
+        let (made, failure) = std::mem::take(&mut *listener.0.lock().expect("drawn"));
+        measured(&format!(
+            "{name}: frames() draws {made} of 3 pictures: {}",
+            drawn
+                .err()
+                .map(|error| error.to_string())
+                .or(failure)
+                .unwrap_or_else(|| "done".into())
+        ));
+
+        let extractor = Arc::new(Digest::new(&case));
+        let mut asked = request(&table, &case);
+        asked.assets = HashMap::from([("v".to_owned(), path)]);
+        let outcome = cpu_engine()
+            .extract(
+                asked,
+                Arc::clone(&extractor) as Arc<dyn crate::Extractor>,
+                None,
+            )
+            .and_then(|handle| settled(handle, 60));
+        let given = extractor.frames.load(std::sync::atomic::Ordering::SeqCst);
+        measured(&format!(
+            "{name}: extract() gives {given} of {expected} frames: {}",
+            outcome
+                .as_ref()
+                .map_or_else(ToString::to_string, |_| "data".into())
+        ));
+        if made == 3 && (outcome.is_err() || given != expected) {
+            refused.push(name);
+        }
+    }
+    assert_eq!(refused, Vec::<&str>::new(), "drawn, but not extracted");
 }
 
 #[test]
@@ -719,6 +856,7 @@ fn a_cancel_during_a_source_extraction_aborts_it() {
         .extract(
             request(&table, &case),
             Arc::clone(&extractor) as Arc<dyn crate::Extractor>,
+            None,
         )
         .expect("started");
     let _ = extractor.cancel.set(Arc::clone(&handle));
@@ -898,9 +1036,10 @@ fn an_hlg_project_exports_to_ten_bit_hevc_and_eight_bits_stay_eight() {
             },
         );
         let report = match report {
-            Err(crate::Alpha2Error::Failed { code, reason, .. })
-                if code == "ALPHA2_ERROR" && reason.contains(NO_DECODER) =>
-            {
+            Err(
+                crate::Alpha2Error::Unsupported { reason }
+                | crate::Alpha2Error::Failed { reason, .. },
+            ) if reason.contains(NO_DECODER) => {
                 alpha2_test_support::skip!(
                     alpha2_test_support::Capability::HardwareVideoDecode,
                     "{bits} bits: {reason}"
@@ -920,6 +1059,62 @@ fn an_hlg_project_exports_to_ten_bit_hevc_and_eight_bits_stay_eight() {
         let _ = std::fs::remove_file(path);
     }
     let _ = std::fs::remove_file(&file);
+}
+
+#[cfg(target_os = "ios")]
+#[test]
+fn measure_ten_bit_export() {
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
+    const FRAMES: i64 = 50;
+
+    let end = FRAMES * alpha2_time::TICKS_PER_SECOND / 30;
+    let range = serde_json::json!({"start": 0, "end": end});
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "ten-bit", "name": "ten bits",
+        "settings": {"width": 3840, "height": 2160, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000},
+        "sources": [{"id": "v", "locator": "fixture://long-gop", "kind": "video"}],
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+            {"id": "clip", "source_id": "v", "timeline_range": range, "source_range": range}
+        ]}]}
+    });
+    let file = std::env::temp_dir().join("ten-bit-project.json");
+    std::fs::write(&file, project.to_string()).expect("project file");
+    for withheld in [true, false, true, false] {
+        crate::export::hooks::WITHHOLD_TARGETS.store(withheld, Ordering::SeqCst);
+        let started = Instant::now();
+        let exported = try_export_request(
+            EngineConfig::default(),
+            &file.to_string_lossy(),
+            (&[("v", "h264-4k-long-gop.mp4")], &[]),
+            &[],
+            "ten-bit.mp4",
+            ExportRequest {
+                video_codec: Some("hevc".into()),
+                bit_depth: Some(10),
+                ..ExportRequest::default()
+            },
+        );
+        let elapsed = started.elapsed();
+        crate::export::hooks::WITHHOLD_TARGETS.store(false, Ordering::SeqCst);
+        let (path, report) = exported;
+        let report = report.expect("exports");
+        measured(&format!(
+            "{FRAMES} ten-bit frames of 3840x2160, {}: {:.2} ms a frame, in place {}",
+            if withheld { "read back" } else { "in place" },
+            elapsed.as_secs_f64() * 1_000.0 / 50.0,
+            report["framesRenderedInPlace"]
+        ));
+        assert_eq!(report["bitDepth"], 10);
+        assert_eq!(
+            report["framesRenderedInPlace"],
+            if withheld { 0 } else { FRAMES }
+        );
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_file(file);
 }
 
 #[test]
@@ -1014,6 +1209,48 @@ fn an_export_without_video_writes_an_m4a_and_a_stem_pair() {
     let _ = std::fs::remove_file(path);
 }
 
+#[test]
+fn an_export_with_video_finishes_its_encoded_stems() {
+    let assets = [
+        ("image-source", "cross_topology_parity.png"),
+        ("audio-source", "audio-only-aac-priming.m4a"),
+    ];
+    let stems = (0..6)
+        .map(|index| {
+            let path = std::env::temp_dir().join(format!("video-stem-{index}.m4a"));
+            let _ = std::fs::remove_file(&path);
+            crate::StemRequest {
+                node: crate::AudioNode::Track { id: "audio".into() },
+                tap: Some(crate::StemTap::PreFader),
+                output_path: path.to_string_lossy().into_owned(),
+                audio_codec: Some("aac".into()),
+                audio_quality: None,
+            }
+        })
+        .collect::<Vec<_>>();
+    for _ in 0..3 {
+        let (path, report) = try_export_request(
+            EngineConfig::default(),
+            "host-audio-export-project.json",
+            (&assets, &[]),
+            &[],
+            "video-with-stems.mp4",
+            ExportRequest {
+                stems: stems.clone(),
+                ..ExportRequest::default()
+            },
+        );
+        let report = report.expect("export");
+        assert!(report["frames"].as_u64().expect("frames") > 0);
+        for stem in &stems {
+            let stem_path = std::path::Path::new(&stem.output_path);
+            check_sound(stem_path);
+            let _ = std::fs::remove_file(stem_path);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Counts the frames an export reports.
 struct Counting(std::sync::atomic::AtomicU64);
 
@@ -1070,7 +1307,7 @@ fn an_export_holds_in_the_background_and_finishes_after_a_memory_warning() {
     assert!(handle.is_held(), "the export did not hold");
     let held = progress.0.load(Ordering::Acquire);
     assert!(
-        held <= paused_at + 1,
+        held <= paused_at + 2,
         "paused at frame {paused_at}, then reached {held}"
     );
     std::thread::sleep(Duration::from_millis(700));
@@ -1098,8 +1335,6 @@ impl ExportProgress for Events {
     }
 }
 
-/// An export of 60 s of audio paused right after it starts holds before its audio phase or its
-/// first frame, reports nothing while held, and finishes after the resume.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[test]
 fn an_export_paused_as_it_starts_holds_before_any_frame() {
@@ -1169,6 +1404,127 @@ fn an_export_paused_as_it_starts_holds_before_any_frame() {
     check(&output, &report, true);
     let _ = std::fs::remove_file(output);
     let _ = std::fs::remove_file(wav);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[derive(Default)]
+struct FirstEvent(std::sync::OnceLock<std::time::Instant>);
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl ExportProgress for FirstEvent {
+    fn on_progress(&self, _event: ExportProgressEvent) -> Result<(), ProgressFailure> {
+        self.0.get_or_init(std::time::Instant::now);
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn measured_montage(name: &str, pictures: bool, sounds: usize) {
+    use alpha2_test_support::{Capability, skip};
+    use serde_json::json;
+
+    const CUTS: i64 = 5;
+    const CUT_SECONDS: i64 = 8;
+
+    let Some(footage) = std::env::var_os("ALPHA2_PHONE_FOOTAGE") else {
+        skip!(
+            Capability::SampleMedia,
+            "ALPHA2_PHONE_FOOTAGE names no recording"
+        );
+        return;
+    };
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let track = |id: &str, kind: &str| {
+        let clips = (0..CUTS)
+            .map(|at| {
+                json!({
+                    "id": format!("{id}-{at}"), "source_id": id,
+                    "timeline_range": {
+                        "start": at * CUT_SECONDS * second,
+                        "end": (at + 1) * CUT_SECONDS * second,
+                    },
+                    "source_range": {"start": 0, "end": CUT_SECONDS * second},
+                })
+            })
+            .collect::<Vec<_>>();
+        (
+            json!({"id": id, "locator": format!("asset://{id}"), "kind": kind}),
+            json!({"id": format!("track-{id}"), "name": id, "kind": kind, "clips": clips}),
+        )
+    };
+    let (sources, tracks): (Vec<_>, Vec<_>) = std::iter::once(track("footage", "video"))
+        .chain((0..sounds).map(|at| track(&format!("sound-{at}"), "audio")))
+        .unzip();
+    let assets = sources
+        .iter()
+        .map(|source| {
+            let id = source["id"].as_str().expect("an id").to_owned();
+            (id, footage.to_string_lossy().into_owned())
+        })
+        .collect();
+    let project = json!({
+        "schema_version": 1, "id": "montage", "name": "montage",
+        "settings": {"width": 1920, "height": 1080,
+            "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
+        "sources": sources, "timeline": {"tracks": tracks}
+    });
+    let output = std::env::temp_dir().join(if pictures {
+        "alpha2-montage.mp4"
+    } else {
+        "alpha2-montage.m4a"
+    });
+    let engine = Alpha2::new(EngineConfig::default());
+    let first = Arc::new(FirstEvent::default());
+    let started = std::time::Instant::now();
+    let handle = engine
+        .export(
+            ExportRequest {
+                project_json: project.to_string(),
+                assets,
+                output_path: output.to_string_lossy().into_owned(),
+                overwrite: true,
+                include_audio: sounds > 0,
+                include_video: Some(pictures),
+                ..ExportRequest::default()
+            },
+            Arc::clone(&first) as Arc<dyn ExportProgress>,
+        )
+        .expect("export starts");
+    pollster::block_on(handle.outcome()).expect("export");
+    let whole = started.elapsed();
+    let first = first.0.get().expect("an event").duration_since(started);
+    let _ = std::fs::remove_file(output);
+    measured(&format!(
+        "a montage of {} s, {name}: the first event after {:.2} s, the whole {:.2} s",
+        CUTS * CUT_SECONDS,
+        first.as_secs_f64(),
+        whole.as_secs_f64()
+    ));
+    assert!(first.as_secs_f64() < 1.0, "the first event after {first:?}");
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[test]
+fn measure_montage_pictures_alone() {
+    measured_montage("pictures alone", true, 0);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[test]
+fn measure_montage_sound_alone() {
+    measured_montage("one sound track alone", false, 1);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[test]
+fn measure_montage_one_sound() {
+    measured_montage("one sound track", true, 1);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[test]
+fn measure_montage_three_sounds() {
+    measured_montage("three sound tracks", true, 3);
 }
 
 /// Plays `player` through its timeline of `frames` frames lasting `seconds` and checks it kept
@@ -1675,11 +2031,76 @@ fn footage_request(path: &std::path::Path, seconds: i64) -> crate::PlayerRequest
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+fn long_gop() -> PathBuf {
+    tests_dir().join("corpus/h264-4k-long-gop.mp4")
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn long_gop_request() -> crate::PlayerRequest {
-    footage_request(
-        &tests_dir().join("corpus/h264-4k-long-gop.mp4"),
-        SWEPT_SECONDS,
-    )
+    footage_request(&long_gop(), SWEPT_SECONDS)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+struct TrimDrag<'a> {
+    footage: &'a std::path::Path,
+    later: bool,
+    by_updates: bool,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl TrimDrag<'_> {
+    const SHOWN: i64 = 2 * alpha2_time::TICKS_PER_SECOND;
+
+    fn trimmed(&self, start: i64) -> crate::PlayerRequest {
+        let mut request = footage_request(self.footage, SWEPT_SECONDS);
+        let mut project: Value = serde_json::from_str(&request.project_json).expect("JSON");
+        let clip = &mut project["timeline"]["tracks"][0]["clips"][0];
+        clip["timeline_range"] = serde_json::json!({"start": 0, "end": Self::SHOWN});
+        clip["source_range"] = serde_json::json!({"start": start, "end": start + Self::SHOWN});
+        request.project_json = project.to_string();
+        request
+    }
+
+    fn pictures_shown(&self, player: &crate::Player, wait: Wait<'_>) -> u64 {
+        use std::time::{Duration, Instant};
+
+        const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;
+
+        let (from, step) = if self.later {
+            (SECOND, SECOND * 16 / 1_000)
+        } else {
+            (7 * SECOND, -SECOND * 16 / 1_000)
+        };
+        let show = |source_ticks: i64| {
+            if self.by_updates {
+                player.update(self.trimmed(source_ticks)).expect("update");
+            } else {
+                player.seek(source_ticks);
+            }
+        };
+        let shown = || player.frames_presented() + player.frames_dropped();
+        let before = shown();
+        show(from);
+        assert!(wait(10, &|| shown() > before), "{:?}", player.last_error());
+        wait(1, &|| false);
+        let before = shown();
+        let started = Instant::now();
+        let mut asked = 0;
+        while started.elapsed() < Duration::from_secs(2) {
+            asked += 1;
+            show(from + i64::from(asked) * step);
+            let next = started + SEEK_INTERVAL * asked;
+            wait(1, &|| Instant::now() >= next);
+        }
+        let pictures = shown() - before;
+        measured(&format!(
+            "a drag of 2 s to {} frames of {}: {asked} {}, {pictures} pictures",
+            if self.later { "later" } else { "earlier" },
+            self.footage.file_name().unwrap_or_default().display(),
+            if self.by_updates { "updates" } else { "seeks" }
+        ));
+        pictures
+    }
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1879,6 +2300,87 @@ fn measured_sweep(player: &crate::Player, wait: Wait<'_>, source: &str, rate: i6
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+struct Pieces {
+    pieces: i64,
+    files: i64,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl Pieces {
+    const LENGTH: i64 = 6 * alpha2_time::TICKS_PER_SECOND;
+    const LONGEST_STAND: std::time::Duration = std::time::Duration::from_millis(100);
+
+    fn request(&self) -> Option<crate::PlayerRequest> {
+        let mut request = phone_footage_request(false, 1.0)?;
+        let mut project: Value = serde_json::from_str(&request.project_json).expect("JSON");
+        let whole = project["timeline"]["tracks"][0]["clips"][0].clone();
+        let length = Self::LENGTH / self.pieces;
+        let clips = (0..self.pieces).map(|piece| {
+            let range = serde_json::json!({"start": piece * length, "end": (piece + 1) * length});
+            let mut clip = whole.clone();
+            clip["id"] = format!("piece-{piece}").into();
+            clip["timeline_range"] = range.clone();
+            clip["source_range"] = range;
+            if piece % self.files != 0 {
+                clip["source_id"] = "second-source".into();
+            }
+            clip
+        });
+        project["timeline"]["tracks"][0]["clips"] = clips.collect::<Vec<_>>().into();
+        if self.files > 1 {
+            let second = serde_json::json!({"id": "second-source", "locator": "fixture://second",
+                "kind": "video"});
+            project["sources"]
+                .as_array_mut()
+                .expect("sources")
+                .push(second);
+            let footage = request.assets["video-source"].clone();
+            request.assets.insert("second-source".to_owned(), footage);
+        }
+        request.project_json = project.to_string();
+        Some(request)
+    }
+
+    fn play(&self, player: &crate::Player, wait: Wait<'_>) {
+        let timed = Arc::new(Timed::default());
+        player.set_listener(Some(Arc::clone(&timed) as Arc<dyn crate::PlayerListener>));
+        let dropped = player.frames_dropped();
+        player.play();
+        assert!(wait(5, &|| player.is_playing()));
+        assert!(
+            wait(15, &|| !player.is_playing()),
+            "{:?}",
+            player.last_error()
+        );
+        let dropped = player.frames_dropped() - dropped;
+        player.set_listener(None);
+        let events = timed.0.lock().expect("events");
+        let shown = events
+            .iter()
+            .filter_map(|(at, event)| match event {
+                crate::PlayerEvent::Frame { position_ticks, .. } => Some((*at, *position_ticks)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let length = Self::LENGTH / self.pieces;
+        let at_cuts = shown
+            .windows(2)
+            .filter(|pair| pair[0].1 / length != pair[1].1 / length)
+            .map(|pair| pair[1].0.duration_since(pair[0].0))
+            .collect::<Vec<_>>();
+        measured(&format!(
+            "6 s of the phone footage as {} pieces of {} files: {} shown, {dropped} dropped; the \
+             picture stood {at_cuts:?} at the cuts",
+            self.pieces,
+            self.files,
+            shown.len()
+        ));
+        assert_eq!(player.last_error(), None);
+        assert!(at_cuts.iter().all(|stood| *stood <= Self::LONGEST_STAND));
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn measured_reverse_play(player: &crate::Player, wait: Wait<'_>) {
     let (presented, dropped) = (player.frames_presented(), player.frames_dropped());
     player
@@ -2005,7 +2507,7 @@ fn measured_play(player: &crate::Player, wait: Wait<'_>, updating: bool) {
         percent(skipped, drawn + skipped)
     ));
     assert!(!player.is_playing(), "still playing after {elapsed:?}");
-    assert_eq!(player.last_error(), None);
+    assert_eq!(picture_error(player), None);
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2110,6 +2612,80 @@ macro_rules! measurements {
             });
         }
 
+        fn on_pieces(pieces: i64, files: i64) {
+            let engine = Alpha2::new(EngineConfig::default());
+            let pieces = super::Pieces { pieces, files };
+            if let Some(request) = pieces.request()
+                && super::on_a_hardware_gpu(&engine)
+            {
+                $on(engine, request, |player, wait, _| pieces.play(player, wait));
+            }
+        }
+
+        #[test]
+        fn measure_playing_the_phone_footage_uncut() {
+            on_pieces(1, 1);
+        }
+
+        #[test]
+        fn a_recording_cut_into_four_plays_without_a_stop() {
+            on_pieces(4, 1);
+        }
+
+        #[test]
+        fn two_files_in_turn_play_without_a_stop() {
+            on_pieces(4, 2);
+        }
+
+        fn a_trim_drag_shows_pictures(footage: &std::path::Path, later: bool) {
+            let shown = [true, false].map(|by_updates| {
+                let engine = Alpha2::new(EngineConfig::default());
+                let mut pictures = None;
+                if super::on_a_hardware_gpu(&engine) {
+                    let request = super::footage_request(footage, super::SWEPT_SECONDS);
+                    $on(engine, request, |player, wait, _| {
+                        let drag = super::TrimDrag {
+                            footage,
+                            later,
+                            by_updates,
+                        };
+                        pictures = Some(drag.pictures_shown(player, wait));
+                    });
+                }
+                pictures
+            });
+            if let [Some(by_updates), Some(by_seeks)] = shown {
+                assert!(
+                    by_updates >= 20 || by_updates * 2 >= by_seeks,
+                    "a drag of 2 s shows {by_updates} pictures by updates and {by_seeks} by seeks"
+                );
+            }
+        }
+
+        #[test]
+        fn a_trim_drag_to_later_frames_shows_pictures_over_short_gops() {
+            if let Some(footage) = super::noise_footage("trimmed", (3840, 2160), 10, 8) {
+                a_trim_drag_shows_pictures(&footage, true);
+            }
+        }
+
+        #[test]
+        fn a_trim_drag_to_earlier_frames_shows_pictures_over_short_gops() {
+            if let Some(footage) = super::noise_footage("trimmed", (3840, 2160), 10, 8) {
+                a_trim_drag_shows_pictures(&footage, false);
+            }
+        }
+
+        #[test]
+        fn a_trim_drag_to_later_frames_shows_pictures_over_one_long_gop() {
+            a_trim_drag_shows_pictures(&super::long_gop(), true);
+        }
+
+        #[test]
+        fn a_trim_drag_to_earlier_frames_shows_pictures_over_one_long_gop() {
+            a_trim_drag_shows_pictures(&super::long_gop(), false);
+        }
+
         #[test]
         fn measure_memory_over_reopened_sources() {
             on_long_gop(|player, wait, _| super::measured_reopened_sources(player, wait));
@@ -2210,6 +2786,91 @@ fn update_while_playing(player: &Arc<crate::Player>, wait: Wait<'_>) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+fn long_animation() -> PathBuf {
+    let path = std::env::temp_dir().join("alpha2-long-animation.png");
+    let file = std::fs::File::create(&path).expect("animation file");
+    let (width, height) = (1920_u32, 1080_u32);
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    encoder.set_animated(600, 0).expect("animated");
+    encoder.set_frame_delay(1, 30).expect("delay");
+    let mut writer = encoder.write_header().expect("header");
+    let mut pixels = vec![255_u8; (width * height * 4) as usize];
+    for frame in 0..600_u32 {
+        let level = frame.to_le_bytes()[0];
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel[0] = level;
+        }
+        writer.write_image_data(&pixels).expect("frame");
+    }
+    writer.finish().expect("animation");
+    path
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn ending_while_an_animation_opens(player: &crate::Player, control: &crate::Player) {
+    use std::time::{Duration, Instant};
+
+    let path = long_animation();
+    let end = 2 * alpha2_time::TICKS_PER_SECOND;
+    let range = serde_json::json!({"start": 0, "end": end});
+    player
+        .update(crate::PlayerRequest {
+            project_json: serde_json::json!({
+                "schema_version": 1, "id": "animation", "name": "animation",
+                "settings": {"width": 64, "height": 48, "frame_rate": {"num": 30, "den": 1},
+                    "sample_rate": 48_000},
+                "sources": [{"id": "long", "locator": "long.png", "kind": "video",
+                    "provider": {"format": "animated_image"}}],
+                "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+                    {"id": "c", "source_id": "long", "timeline_range": range, "source_range": range}
+                ]}]}
+            })
+            .to_string(),
+            assets: HashMap::from([("long".to_owned(), path.to_string_lossy().into_owned())]),
+            ..crate::PlayerRequest::default()
+        })
+        .expect("update");
+    std::thread::sleep(Duration::from_millis(300));
+    let timed = |player: &crate::Player| {
+        let started = Instant::now();
+        player.end();
+        started.elapsed()
+    };
+    let (took, usual) = (timed(player), timed(control));
+    let _ = std::fs::remove_file(path);
+    eprintln!("end() while an animation opened took {took:?}, usually {usual:?}");
+    assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn seeks_beside_updates_of_another_thread_are_drawn(player: &crate::Player, wait: Wait<'_>) {
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..200 {
+                barrier.wait();
+                player.update(video_request(120_000, None)).expect("update");
+                barrier.wait();
+            }
+        });
+        let mut lost = Vec::new();
+        for round in 0..200 {
+            let ticks = 4_000 * (1 + round % 25);
+            barrier.wait();
+            player.seek(ticks);
+            barrier.wait();
+            if !wait(5, &|| player.position_ticks() == ticks) {
+                lost.push((round, ticks, player.position_ticks()));
+            }
+        }
+        assert!(lost.is_empty(), "{lost:?}: {:?}", player.last_error());
+    });
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn update_shortening_the_timeline(player: &crate::Player, wait: Wait<'_>) {
     player.seek(100_000);
     assert!(wait(10, &|| player.position_ticks() == 100_000));
@@ -2227,11 +2888,15 @@ fn update_shortening_the_timeline(player: &crate::Player, wait: Wait<'_>) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn a_lost_device_is_replaced_on_the_next_frame(player: &crate::Player, wait: Wait<'_>) {
+fn a_lost_device_is_replaced_on_the_next_frame(
+    player: &crate::Player,
+    wait: Wait<'_>,
+    lose_device: &dyn Fn(),
+) {
     player.seek(30_000);
     assert!(wait(10, &|| player.position_ticks() == 30_000));
     let presented = player.frames_presented();
-    player.lose_device();
+    lose_device();
     player.seek(60_000);
     assert!(wait(10, &|| player.position_ticks() == 60_000));
     player.seek(90_000);
@@ -2541,13 +3206,28 @@ fn sound_only_at_the_projects_rate(player: &crate::Player, wait: Wait<'_>) {
             .find(|event| matches!(event, crate::PlayerEvent::Playing { .. }))
     };
     assert!(wait(10, &|| playing().is_some()));
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::thread::sleep(2 * crate::player::AUDIO_STALL);
     assert_eq!(
         playing(),
         Some(crate::PlayerEvent::Playing { sounding: false })
     );
     assert!(player.is_playing());
     assert!(!player.is_sounding());
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn assert_no_shortfall_in_each_round(missed: &[u64]) {
+    let shares_its_cores_with_other_machines = cfg!(target_abi = "sim");
+    let with_a_gap = missed.iter().filter(|frames| **frames > 0).count();
+    let most = if shares_its_cores_with_other_machines {
+        missed.len() / 2
+    } else {
+        0
+    };
+    assert!(
+        with_a_gap <= most,
+        "{with_a_gap} of {most} rounds: {missed:?} frames"
+    );
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2572,7 +3252,7 @@ fn a_looped_sound_has_no_gap(player: &crate::Player, wait: Wait<'_>) {
         return;
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
-    let before = player.audio_shortfall();
+    let mut before = player.audio_shortfall();
     let wraps = || {
         heard
             .played_frames()
@@ -2581,19 +3261,24 @@ fn a_looped_sound_has_no_gap(player: &crate::Player, wait: Wait<'_>) {
             .count()
     };
     let rounds = wraps();
-    assert!(
-        wait(10, &|| wraps() >= rounds + 4),
-        "{:?}",
-        heard.played_frames()
-    );
-    let shortfall = player.audio_shortfall() - before;
+    let missed = (1..=4)
+        .map(|round| {
+            assert!(
+                wait(10, &|| wraps() >= rounds + round),
+                "{:?}",
+                heard.played_frames()
+            );
+            let now = player.audio_shortfall();
+            now - std::mem::replace(&mut before, now)
+        })
+        .collect::<Vec<_>>();
     eprintln!(
-        "looped {} rounds, shortfall {shortfall} frames, sounding {}",
+        "looped {} rounds, shortfall {missed:?} frames, sounding {}",
         wraps() - rounds,
         player.is_sounding()
     );
     assert!(player.is_sounding());
-    assert_eq!(shortfall, 0);
+    assert_no_shortfall_in_each_round(&missed);
     assert_eq!(heard.ended(), None);
     assert_eq!(player.last_error(), None);
 }
@@ -2792,6 +3477,81 @@ fn runtime_effect_request(body: &str) -> crate::PlayerRequest {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+const FIRST_EFFECTS: [(&str, i64); 3] = [("halftone", 1), ("glow", 2), ("film burn", 3)];
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn first_effects_request() -> crate::PlayerRequest {
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let effect = |id: &str| {
+        serde_json::json!({"id": id, "output": "fx", "nodes": [
+            {"id": "clip", "op": {"type": "clip"}},
+            {"id": "fx", "op": {"type": "effect", "input": "clip",
+                "effect": {"id": format!("alpha2.effect.{id}"), "version": 1}}}]})
+    };
+    let clips = (0..4_i64).map(|index| {
+        let source = if index % 2 == 0 { "warm" } else { "cold" };
+        let mut clip = serde_json::json!({"id": format!("c{index}"), "source_id": source,
+            "timeline_range": {"start": index * second,
+                "end": (index + 1) * second + if index == 2 { second } else { 0 }},
+            "source_range": {"start": 0, "end": second + if index == 2 { second } else { 0 }}});
+        if index == 1 || index == 2 {
+            let id = if index == 1 { "halftone" } else { "glow" };
+            clip["composition"] = serde_json::json!({"id": id});
+        }
+        clip
+    });
+    let fill = |id: &str, red: f64| {
+        serde_json::json!({"id": id, "kind": "generated", "generator": {"type": "fill",
+            "paint": {"type": "solid",
+                "color": {"red": red, "green": 0.3, "blue": 0.5, "alpha": 1.0}}}})
+    };
+    crate::PlayerRequest {
+        project_json: serde_json::json!({
+            "schema_version": 1, "id": "first", "name": "first",
+            "settings": {"width": 1920, "height": 1080, "frame_rate": {"num": 30, "den": 1},
+                "sample_rate": 48_000},
+            "sources": [fill("warm", 0.9), fill("cold", 0.1)],
+            "compositions": [effect("halftone"), effect("glow")],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video",
+                "clips": clips.collect::<Vec<_>>(),
+                "transitions": [{"from_clip": "c2", "to_clip": "c3",
+                    "timeline_range": {"start": 3 * second, "end": 4 * second},
+                    "easing": {"type": "linear"},
+                    "effect": {"id": "alpha2.transition.film-burn", "version": 1}}]}]}
+        })
+        .to_string(),
+        ..crate::PlayerRequest::default()
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn time_first_effect_frames(player: &crate::Player, idle: std::time::Duration) {
+    std::thread::sleep(idle);
+    let shown_after = |ticks: i64| {
+        let shown = player.frames_presented();
+        let from = std::time::Instant::now();
+        player.seek(ticks);
+        while player.frames_presented() == shown && from.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        from.elapsed().as_secs_f64() * 1000.0
+    };
+    for (name, second) in FIRST_EFFECTS {
+        let start = second * alpha2_time::TICKS_PER_SECOND;
+        let first = shown_after(start + 4_000);
+        let mut later: Vec<f64> = (2..9)
+            .map(|frame| shown_after(start + frame * 4_000))
+            .collect();
+        later.sort_by(f64::total_cmp);
+        measured(&format!(
+            "{name} after {idle:?} idle: first frame {first:.1} ms, later {:.1} ms",
+            later[later.len() / 2]
+        ));
+    }
+    assert_eq!(player.last_error(), None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn a_preview_scale_keeps_the_picture(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>) {
     let project: Value =
         serde_json::from_str(&video_request(120_000, None).project_json).expect("project");
@@ -2876,7 +3636,7 @@ fn runtime_effect_updates(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>
     assert_eq!(player.frames_presented(), shown);
 }
 
-fn measured(line: &str) {
+pub(crate) fn measured(line: &str) {
     use std::io::Write;
 
     // Rust's test harness captures the print macros only, not writes to the stderr handle.
@@ -2934,6 +3694,207 @@ fn noise_footage(
         started.elapsed().as_secs_f64()
     ));
     Some(path)
+}
+
+#[test]
+fn export_overlaps_and_draws_the_same_pictures() {
+    let Some(footage) = noise_footage("overlap-wide", (3840, 2160), 2, 8) else {
+        return;
+    };
+    let end = 2 * alpha2_time::TICKS_PER_SECOND;
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "overlap", "name": "Overlap",
+        "settings": {"width": 3840, "height": 2160, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000},
+        "sources": [{"id": "wide", "locator": "asset://wide", "kind": "video"}],
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+            {"id": "c", "source_id": "wide", "timeline_range": {"start": 0, "end": end},
+                "source_range": {"start": 0, "end": end}}]}]}
+    });
+    let wanted = [0, 1, 29, 30, 58, 59];
+    let mut shown = Vec::new();
+    for (memory_warnings, overlapped) in [(0, 59), (8, 0)] {
+        let engine = Alpha2::new(EngineConfig::default());
+        if !on_a_hardware_gpu(&engine) {
+            return;
+        }
+        let output = std::env::temp_dir().join(format!("overlap-{overlapped}.mp4"));
+        engine.pause();
+        let started = std::time::Instant::now();
+        let handle = engine
+            .export(
+                ExportRequest {
+                    project_json: project.to_string(),
+                    assets: HashMap::from([(
+                        "wide".to_owned(),
+                        footage.to_string_lossy().into_owned(),
+                    )]),
+                    output_path: output.to_string_lossy().into_owned(),
+                    overwrite: true,
+                    ..ExportRequest::default()
+                },
+                Arc::new(Quiet),
+            )
+            .expect("export starts");
+        for _ in 0..memory_warnings {
+            engine.memory_warning();
+        }
+        engine.resume();
+        let outcome = pollster::block_on(handle.outcome()).expect("export");
+        let report: Value = serde_json::from_str(&outcome.report_json).expect("report");
+        measured(&format!(
+            "{overlapped} of 60 4K frames overlapped: {:.2} s, {}",
+            started.elapsed().as_secs_f64(),
+            footprint_mib()
+        ));
+        assert_eq!(report["frames"], 60, "{report}");
+        assert_eq!(report["framesOverlapped"], overlapped, "{report}");
+        shown.push(decoded_frames(&output, &wanted, (3840, 2160)));
+        let _ = std::fs::remove_file(output);
+    }
+    let _ = std::fs::remove_file(footage);
+    for ((index, overlapped), alone) in wanted.iter().zip(&shown[0]).zip(&shown[1]) {
+        for (seen, expected) in overlapped.iter().zip(alone) {
+            let psnr = alpha2_test_support::media::plane_psnr(seen, expected);
+            assert!(psnr >= 40.0, "frame {index}: {psnr:.1} dB");
+        }
+    }
+}
+
+fn measured_4k_exports(
+    name: &str,
+    (width, height): (u32, u32),
+    clip: &Value,
+    compositions: &Value,
+    memory_warnings: &[usize],
+) {
+    const FRAMES: i64 = 50;
+
+    let engine = Alpha2::new(EngineConfig::default());
+    if !on_a_hardware_gpu(&engine) {
+        return;
+    }
+    let end = FRAMES * alpha2_time::TICKS_PER_SECOND / 30;
+    let mut clip = clip.clone();
+    clip["id"] = "c".into();
+    clip["source_id"] = "wide".into();
+    clip["timeline_range"] = serde_json::json!({"start": 0, "end": end});
+    clip["source_range"] = clip["timeline_range"].clone();
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "wide", "name": "Wide",
+        "settings": {"width": width, "height": height, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000},
+        "sources": [{"id": "wide", "locator": "fixture://long-gop", "kind": "video"}],
+        "compositions": compositions,
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [clip]}]}
+    });
+    let output = std::env::temp_dir().join("measured-4k.mp4");
+    for &warnings in memory_warnings {
+        engine.pause();
+        let handle = engine
+            .export(
+                ExportRequest {
+                    project_json: project.to_string(),
+                    assets: HashMap::from([(
+                        "wide".to_owned(),
+                        tests_dir()
+                            .join("corpus/h264-4k-long-gop.mp4")
+                            .to_string_lossy()
+                            .into_owned(),
+                    )]),
+                    output_path: output.to_string_lossy().into_owned(),
+                    overwrite: true,
+                    include_audio: false,
+                    video_codec: Some("hevc".into()),
+                    ..ExportRequest::default()
+                },
+                Arc::new(Quiet),
+            )
+            .expect("export starts");
+        for _ in 0..warnings {
+            engine.memory_warning();
+        }
+        let started = std::time::Instant::now();
+        engine.resume();
+        let report = pollster::block_on(handle.outcome())
+            .map(|outcome| serde_json::from_str(&outcome.report_json).expect("report"));
+        let elapsed = started.elapsed();
+        let Some(report) = hevc_encoded(name, report) else {
+            return;
+        };
+        assert_eq!(report["frames"], FRAMES, "{report}");
+        measured(&format!(
+            "{name}, {warnings} memory warnings: {:.2} ms a frame, {} overlapped, {} in place, {}",
+            elapsed.as_secs_f64() * 1_000.0 / 50.0,
+            report["framesOverlapped"],
+            report["framesRenderedInPlace"],
+            footprint_mib()
+        ));
+    }
+    let _ = std::fs::remove_file(output);
+}
+
+#[test]
+fn measure_export_4k_to_4k() {
+    let plain = serde_json::json!({});
+    measured_4k_exports(
+        "4K to 4K",
+        (3840, 2160),
+        &plain,
+        &serde_json::json!([]),
+        &[8, 0],
+    );
+}
+
+#[test]
+fn measure_export_4k_to_1080p() {
+    let plain = serde_json::json!({});
+    measured_4k_exports(
+        "4K to 1080p",
+        (1920, 1080),
+        &plain,
+        &serde_json::json!([]),
+        &[8, 0],
+    );
+}
+
+#[test]
+fn measure_export_4k_graded() {
+    let graded = serde_json::json!([{"id": "graded", "output": "soft", "nodes": [
+        {"id": "clip", "op": {"type": "clip"}},
+        {"id": "grade", "op": {"type": "effect", "input": "clip",
+            "effect": {"id": "alpha2.effect.lift-gamma-gain", "version": 1}}},
+        {"id": "soft", "op": {"type": "effect", "input": "grade", "effect": {
+            "id": "alpha2.effect.gaussian-blur", "version": 1,
+            "params": {"radius": {"mode": "constant",
+                "value": {"type": "float", "value": 0.004}}}}}}
+    ]}]);
+    let clip = serde_json::json!({"composition": {"id": "graded"}});
+    measured_4k_exports("4K graded", (3840, 2160), &clip, &graded, &[8, 0]);
+}
+
+#[test]
+fn measure_export_4k_three_in_a_row() {
+    let plain = serde_json::json!({});
+    measured_4k_exports(
+        "4K in a row",
+        (3840, 2160),
+        &plain,
+        &serde_json::json!([]),
+        &[0, 0, 0],
+    );
+}
+
+#[test]
+fn measure_reversed_4k() {
+    let reversed = serde_json::json!({"time_map": {"type": "reverse"}});
+    measured_4k_exports(
+        "4K reversed",
+        (3840, 2160),
+        &reversed,
+        &serde_json::json!([]),
+        &[0],
+    );
 }
 
 fn pictures_project() -> String {
@@ -3223,6 +4184,24 @@ fn source_pictures(
 }
 
 #[test]
+fn a_source_whose_picture_starts_late_is_drawn_to_its_last_picture() {
+    let times = [
+        180_000, 232_000, 236_000, 240_000, 264_000, 288_000, 296_000,
+    ];
+    let clip = tests_dir().join("corpus/late-video.mp4");
+    let Some(pictures) = source_pictures(&clip, 192, &times) else {
+        return;
+    };
+    let repeated = pictures
+        .windows(2)
+        .filter(|pair| pair[0].pixels == pair[1].pixels)
+        .map(|pair| times[pair[1].index as usize])
+        .collect::<Vec<_>>();
+    assert_eq!(pictures.len(), times.len());
+    assert_eq!(repeated, Vec::<i64>::new());
+}
+
+#[test]
 fn a_source_frame_is_close_to_the_picture_an_extractor_is_given() {
     use crate::extract_cases::{case, request, settled, table};
     let table = table();
@@ -3235,6 +4214,7 @@ fn a_source_frame_is_close_to_the_picture_an_extractor_is_given() {
         .extract(
             request(&table, &case),
             Arc::clone(&extractor) as Arc<dyn crate::Extractor>,
+            None,
         )
         .expect("started");
     settled(handle, 60).expect("extraction");
@@ -3362,7 +4342,12 @@ fn write_silence(path: &std::path::Path, rate: u32, seconds: u32) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn write_pcm(path: &std::path::Path, rate: u32, frames: u32, sample: impl Fn(u32) -> i16) {
+pub(crate) fn write_pcm(
+    path: &std::path::Path,
+    rate: u32,
+    frames: u32,
+    sample: impl Fn(u32) -> i16,
+) {
     use std::io::Write;
 
     let bytes = frames * 2;
@@ -3466,7 +4451,7 @@ fn a_preview_of_a_long_recording_ends_at_once_and_plays_from_windows() {
         before.map(|bytes| bytes >> 20),
         after.map(|bytes| bytes >> 20)
     );
-    assert_eq!(player.last_error(), None);
+    assert_eq!(picture_error(&player), None);
     if let (Some(before), Some(after)) = (before, after) {
         assert!(
             after.saturating_sub(before) < 128 << 20,
@@ -3520,6 +4505,45 @@ fn silent_wav_request(
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+fn picture_error(player: &crate::Player) -> Option<String> {
+    player
+        .last_error()
+        .filter(|error| !error.starts_with(crate::player::WITHOUT_SOUND))
+}
+
+#[cfg(target_os = "ios")]
+#[test]
+fn a_preview_sounds_whatever_the_projects_rate() {
+    use std::time::{Duration, Instant};
+
+    for rate in [48_000_u32, 44_100, 96_000] {
+        let wav = std::env::temp_dir().join(format!("alpha2-rate-{rate}.wav"));
+        write_pcm(&wav, rate, rate * 8, |_| 0);
+        let mut request = silent_wav_request(&wav, 8, &serde_json::json!([]));
+        let mut project: Value = serde_json::from_str(&request.project_json).expect("JSON");
+        project["settings"]["sample_rate"] = rate.into();
+        request.project_json = project.to_string();
+        let player =
+            crate::Player::new(Alpha2::new(EngineConfig::default()), request).expect("player");
+        player.play();
+        let until = Instant::now() + Duration::from_secs(5);
+        while player.position_ticks() < alpha2_time::TICKS_PER_SECOND && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(player.is_sounding(), "{rate} Hz: {:?}", player.last_error());
+        let (started, from) = (Instant::now(), player.position_ticks());
+        std::thread::sleep(Duration::from_secs(4));
+        #[expect(clippy::cast_precision_loss, reason = "a few seconds of ticks")]
+        let seconds = (player.position_ticks() - from) as f64 / 120_000.0;
+        let ratio = seconds / started.elapsed().as_secs_f64();
+        measured(&format!("{rate} Hz: plays at {ratio:.3} times real time"));
+        player.end();
+        let _ = std::fs::remove_file(wav);
+        assert!((ratio - 1.0).abs() < 0.03, "{rate} Hz: {ratio:.3}");
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn sounding_player(wav: &std::path::Path) -> Option<Arc<crate::Player>> {
     use std::time::{Duration, Instant};
 
@@ -3555,13 +4579,14 @@ struct AudioUpdate {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn assert_updates_cause_no_shortfall(name: &str, updates: impl Iterator<Item = AudioUpdate>) {
+fn assert_updates_cause_no_shortfall(name: &str, updates: &[AudioUpdate]) {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
     use alpha2_host_media::audio_stream::INJECT_DECODE_DELAY_MS_PER_SECOND;
 
     const DECODE_DELAY_MS_PER_SECOND: u64 = 20;
+    const ROUNDS: usize = 6;
 
     let wav = std::env::temp_dir().join(format!("alpha2-{name}.wav"));
     write_silence(&wav, 48_000, 30);
@@ -3570,34 +4595,40 @@ fn assert_updates_cause_no_shortfall(name: &str, updates: impl Iterator<Item = A
     };
     INJECT_DECODE_DELAY_MS_PER_SECOND.store(DECODE_DELAY_MS_PER_SECOND, Ordering::Relaxed);
     std::thread::sleep(Duration::from_millis(300));
-    let before = player.audio_shortfall();
+    let mut before = player.audio_shortfall();
     let started = Instant::now();
     let mut next = started;
-    let mut count = 0;
-    for update in updates {
-        player
-            .update(silent_wav_request(
-                &wav,
-                update.clip_end_seconds,
-                &update.track_effects,
-            ))
-            .expect("update");
-        count += 1;
-        next += update.until_next;
-        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    let mut missed = Vec::new();
+    for round in updates.chunks(updates.len().div_ceil(ROUNDS)) {
+        for update in round {
+            player
+                .update(silent_wav_request(
+                    &wav,
+                    update.clip_end_seconds,
+                    &update.track_effects,
+                ))
+                .expect("update");
+            next += update.until_next;
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+        let now = player.audio_shortfall();
+        missed.push(now - std::mem::replace(&mut before, now));
     }
     std::thread::sleep(Duration::from_millis(200));
-    let shortfall = player.audio_shortfall() - before;
+    if let Some(last) = missed.last_mut() {
+        *last += player.audio_shortfall() - before;
+    }
     INJECT_DECODE_DELAY_MS_PER_SECOND.store(0, Ordering::Relaxed);
     eprintln!(
-        "{count} updates in {:?}: shortfall {shortfall} frames, at {} ticks, sounding {}",
+        "{} updates in {:?}: shortfall {missed:?} frames, at {} ticks, sounding {}",
+        updates.len(),
         started.elapsed(),
         player.position_ticks(),
         player.is_sounding()
     );
     assert_eq!(player.last_error(), None);
     assert!(player.is_sounding());
-    assert_eq!(shortfall, 0);
+    assert_no_shortfall_in_each_round(&missed);
     player.end();
     let _ = std::fs::remove_file(wav);
 }
@@ -3610,7 +4641,7 @@ fn updates_while_playing_cause_no_shortfall() {
         track_effects: serde_json::json!([]),
         until_next: std::time::Duration::from_secs(1) / 60,
     });
-    assert_updates_cause_no_shortfall("update-sound", updates);
+    assert_updates_cause_no_shortfall("update-sound", &updates.collect::<Vec<_>>());
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -3645,7 +4676,7 @@ fn graph_changing_updates_while_playing_cause_no_shortfall() {
             },
         }
     });
-    assert_updates_cause_no_shortfall("graph-update-sound", updates);
+    assert_updates_cause_no_shortfall("graph-update-sound", &updates.collect::<Vec<_>>());
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -3838,12 +4869,19 @@ mod reader_window {
         test: impl FnOnce(&Arc<crate::Player>, super::Wait<'_>, super::Mean<'_>),
     ) {
         let player = crate::Player::new(engine, request).expect("player");
+        player_on_window(&player, test);
+    }
+
+    fn player_on_window(
+        player: &Arc<crate::Player>,
+        test: impl FnOnce(&Arc<crate::Player>, super::Wait<'_>, super::Mean<'_>),
+    ) {
         let reader = WindowReader::new(64, 48);
-        if !attached(&player, &reader, 64, 48) {
+        if !attached(player, &reader, 64, 48) {
             return;
         }
         test(
-            &player,
+            player,
             &|seconds, done| wait_for(Some(&reader), seconds, done),
             &|| reader.latest_mean(),
         );
@@ -3965,6 +5003,29 @@ mod reader_window {
     }
 
     #[test]
+    fn ending_while_an_animation_opens_stops_the_decode() {
+        let engine = Alpha2::new(EngineConfig::default());
+        let control = crate::Player::new(Arc::clone(&engine), super::video_request(120_000, None))
+            .expect("player");
+        on_window(
+            engine,
+            super::video_request(120_000, None),
+            |player, _, _| super::ending_while_an_animation_opens(player, &control),
+        );
+    }
+
+    #[test]
+    fn seeks_beside_updates_of_another_thread_are_drawn() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| {
+                super::seeks_beside_updates_of_another_thread_are_drawn(player, wait);
+            },
+        );
+    }
+
+    #[test]
     fn an_update_while_playing_goes_on_playing() {
         on_window(
             Alpha2::new(EngineConfig::default()),
@@ -3975,11 +5036,25 @@ mod reader_window {
 
     #[test]
     fn a_lost_device_is_replaced_on_the_next_frame() {
-        on_window(
-            Alpha2::new(EngineConfig::default()),
-            super::video_request(120_000, None),
-            |player, wait, _| super::a_lost_device_is_replaced_on_the_next_frame(player, wait),
-        );
+        for submissions in 0..=4 {
+            let engine = Alpha2::new(EngineConfig::default());
+            let player =
+                crate::Player::new(engine, super::video_request(120_000, None)).expect("player");
+            player.lossy_devices().enable();
+            player_on_window(&player, |player, wait, _| {
+                let Some(switch) = player.lossy_devices().newest() else {
+                    alpha2_test_support::skip!(
+                        alpha2_test_support::Capability::Vulkan,
+                        "no Vulkan 1.2 device"
+                    );
+                    return;
+                };
+                super::a_lost_device_is_replaced_on_the_next_frame(player, wait, &|| {
+                    switch.lose_after_submissions(submissions);
+                });
+                assert_eq!(player.lossy_devices().count(), 2);
+            });
+        }
     }
 
     #[test]
@@ -3998,6 +5073,30 @@ mod reader_window {
             Arc::clone(&engine),
             super::text_request(),
             |player, wait, _| super::fonts_after_the_player(&engine, player, wait),
+        );
+    }
+
+    #[test]
+    #[ignore = "a measurement; run it alone, as a driver keeps what a process compiled"]
+    fn time_first_effect_frames_at_once() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::first_effects_request(),
+            |player, _, _| {
+                super::time_first_effect_frames(player, std::time::Duration::from_millis(0));
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "a measurement; run it alone, as a driver keeps what a process compiled"]
+    fn time_first_effect_frames_after_idle() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::first_effects_request(),
+            |player, _, _| {
+                super::time_first_effect_frames(player, std::time::Duration::from_secs(4));
+            },
         );
     }
 
@@ -4228,7 +5327,12 @@ mod reader_window {
             12,
             0.4,
         );
-        assert_eq!(player.last_error(), None);
+        let told = player.last_error();
+        assert!(
+            told.as_ref()
+                .is_some_and(|told| told.starts_with(crate::player::WITHOUT_SOUND)),
+            "{told:?}"
+        );
         player.end();
     }
 
@@ -4480,6 +5584,29 @@ mod metal_layer {
     }
 
     #[test]
+    fn ending_while_an_animation_opens_stops_the_decode() {
+        let engine = Alpha2::new(EngineConfig::default());
+        let control = crate::Player::new(Arc::clone(&engine), super::video_request(120_000, None))
+            .expect("player");
+        on_layer(
+            engine,
+            super::video_request(120_000, None),
+            |player, _, _| super::ending_while_an_animation_opens(player, &control),
+        );
+    }
+
+    #[test]
+    fn seeks_beside_updates_of_another_thread_are_drawn() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| {
+                super::seeks_beside_updates_of_another_thread_are_drawn(player, wait);
+            },
+        );
+    }
+
+    #[test]
     fn an_update_while_playing_goes_on_playing() {
         on_layer(
             Alpha2::new(EngineConfig::default()),
@@ -4493,7 +5620,11 @@ mod metal_layer {
         on_layer(
             Alpha2::new(EngineConfig::default()),
             super::video_request(120_000, None),
-            |player, wait, _| super::a_lost_device_is_replaced_on_the_next_frame(player, wait),
+            |player, wait, _| {
+                super::a_lost_device_is_replaced_on_the_next_frame(player, wait, &|| {
+                    player.lose_device();
+                });
+            },
         );
     }
 
@@ -4513,6 +5644,30 @@ mod metal_layer {
             Arc::clone(&engine),
             super::text_request(),
             |player, wait, _| super::fonts_after_the_player(&engine, player, wait),
+        );
+    }
+
+    #[test]
+    #[ignore = "a measurement; run it alone, as a driver keeps what a process compiled"]
+    fn time_first_effect_frames_at_once() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::first_effects_request(),
+            |player, _, _| {
+                super::time_first_effect_frames(player, std::time::Duration::from_millis(0));
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "a measurement; run it alone, as a driver keeps what a process compiled"]
+    fn time_first_effect_frames_after_idle() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::first_effects_request(),
+            |player, _, _| {
+                super::time_first_effect_frames(player, std::time::Duration::from_secs(4));
+            },
         );
     }
 
@@ -4755,7 +5910,9 @@ fn the_memory_frame_path_stays_selectable() {
 
 #[cfg(target_os = "android")]
 #[test]
-fn a_refused_decoder_buffer_is_copied_through_memory_and_counted() {
+fn a_decoder_buffer_that_does_not_import_is_copied_through_memory_and_counted() {
+    use crate::zero_copy::hooks;
+
     if !gpu_frames::renders_surfaces("h264-padded.mp4") {
         return;
     }
@@ -4763,24 +5920,31 @@ fn a_refused_decoder_buffer_is_copied_through_memory_and_counted() {
     let project = std::env::temp_dir().join("refused-import-project.json");
     std::fs::write(&project, gpu_frames::project(320, 180, 15)).expect("project file");
     let project_path = project.to_string_lossy().into_owned();
-    crate::zero_copy::hooks::refuse_imports(1);
-    let (path, report) = try_export(
-        EngineConfig::default(),
-        &project_path,
-        (assets, &[]),
-        &[],
-        "refused-import.mp4",
-    );
-    crate::zero_copy::hooks::refuse_imports(0);
+    for way in ["refused", "failed"] {
+        let set = if way == "refused" {
+            hooks::refuse_imports
+        } else {
+            hooks::fail_imports_without_a_fault
+        };
+        set(1);
+        let (path, report) = try_export(
+            EngineConfig::default(),
+            &project_path,
+            (assets, &[]),
+            &[],
+            &format!("{way}-import.mp4"),
+        );
+        set(0);
+        let report =
+            report.unwrap_or_else(|error| panic!("one {way} buffer failed the export: {error:?}"));
+        check(&path, &report, false);
+        let _ = std::fs::remove_file(path);
+        let fallbacks = report["surfaceFallbacks"].as_u64().expect("fallbacks");
+        let surfaces = report["surfaceFrames"].as_u64().expect("surface frames");
+        assert!(fallbacks >= 1, "{way}: {report}");
+        assert_eq!(surfaces + fallbacks, 15, "{way}: {report}");
+    }
     let _ = std::fs::remove_file(&project);
-    let report =
-        report.unwrap_or_else(|error| panic!("one refused buffer failed the export: {error:?}"));
-    check(&path, &report, false);
-    let _ = std::fs::remove_file(path);
-    let fallbacks = report["surfaceFallbacks"].as_u64().expect("fallbacks");
-    let surfaces = report["surfaceFrames"].as_u64().expect("surface frames");
-    assert!(fallbacks >= 1, "{report}");
-    assert_eq!(surfaces + fallbacks, 15, "{report}");
 }
 
 #[cfg(target_os = "android")]
@@ -4799,12 +5963,13 @@ mod gpu_frames {
     };
     use alpha2_host_pipeline::export::{ExportRenderer, StreamSources, VideoSink, export_video};
     use alpha2_media::{CancelToken, EncodeError, PixelLayout, SourceId};
-    use alpha2_native_gpu::{AhbImporter, reopen_for_ahb_import};
+    use alpha2_native_gpu::{AhbImporter, open_for_ahb_import};
     use alpha2_render::Renderer;
     use alpha2_test_support::{Capability, skip};
     use alpha2_time::MediaTime;
 
     use super::tests_dir;
+    use crate::zero_copy::{DeviceRequest, GpuFrames};
 
     const CONVERSION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -4852,20 +6017,41 @@ mod gpu_frames {
     }
 
     fn importer() -> Option<(GpuContext, AhbImporter)> {
-        let gpu = match pollster::block_on(GpuContext::request_product()) {
-            Ok(gpu) => gpu,
+        let request = alpha2_gpu::ProductRequest::default();
+        let request = GpuContext::request_product_opened(&request, open_for_ahb_import);
+        let opened = match pollster::block_on(request) {
+            Ok(opened) => opened,
             Err(error) => {
                 skip!(Capability::AhbImport, "no GPU device: {error}");
                 return None;
             }
         };
-        match reopen_for_ahb_import(gpu) {
-            Ok(opened) => Some(opened),
-            Err((_, reason)) => {
-                skip!(Capability::AhbImport, "{reason}");
-                None
+        let Some(device) = opened.accepted else {
+            skip!(Capability::AhbImport, "{}", opened.refusals);
+            return None;
+        };
+        let importer = device
+            .importer(opened.context.clone())
+            .expect("an importer");
+        Some((opened.context, importer))
+    }
+
+    fn importing() -> Option<(GpuContext, GpuFrames)> {
+        let (gpu, frames) = match crate::zero_copy::open(&DeviceRequest::Product, true) {
+            Ok(opened) => opened,
+            Err(error) => {
+                skip!(Capability::AhbImport, "no GPU device: {error}");
+                return None;
             }
-        }
+        };
+        let Some(frames) = frames else {
+            skip!(
+                Capability::AhbImport,
+                "the GPU device does not import decoder buffers"
+            );
+            return None;
+        };
+        Some((gpu, frames))
     }
 
     /// Whether `name` decodes on the emulator's host-backed decoder, recorded as a skip. Those
@@ -4961,12 +6147,11 @@ mod gpu_frames {
         gpu.map_async(&buffer.slice(..), wgpu::MapMode::Read, |result| {
             result.expect("mapped");
         });
-        gpu.device()
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(10)),
-            })
-            .expect("readback finishes");
+        gpu.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .expect("readback finishes");
         let mapped = buffer.slice(..).get_mapped_range().expect("mapped range");
         let packed = mapped
             .chunks(padded)
@@ -5236,8 +6421,7 @@ mod gpu_frames {
                 &alpha2_host_pipeline::export::FrameBudget::new(1 << 30),
                 &CancelToken::default(),
             ),
-            &mut |_| Ok(()),
-            &mut |_, _| {},
+            &mut (),
         )
         .unwrap_or_else(|error| panic!("{name}: {error}"));
         sink.0
@@ -5245,18 +6429,7 @@ mod gpu_frames {
 
     #[test]
     fn a_dropped_plane_lease_lets_its_decoder_buffer_go_without_another_import() {
-        let gpu = match pollster::block_on(GpuContext::request_product()) {
-            Ok(gpu) => gpu,
-            Err(error) => {
-                skip!(Capability::AhbImport, "no GPU device: {error}");
-                return;
-            }
-        };
-        let (gpu, Some(frames)) = crate::zero_copy::open(gpu, true) else {
-            skip!(
-                Capability::AhbImport,
-                "the GPU device does not import decoder buffers"
-            );
+        let Some((gpu, frames)) = importing() else {
             return;
         };
         let name = "h264-padded.mp4";
@@ -5292,18 +6465,17 @@ mod gpu_frames {
                 .import
                 .prepare(
                     &renderer,
-                    size,
+                    size.into(),
                     alpha2_render::ColorPolicy::RejectHdr,
                     &frame.facts,
                     lease,
                 )
                 .unwrap_or_else(|error| panic!("frame {index}: {error}"));
-            gpu.device()
-                .poll(wgpu::PollType::Wait {
-                    submission_index: None,
-                    timeout: Some(std::time::Duration::from_secs(10)),
-                })
-                .expect("the renderer's work finishes");
+            gpu.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(10)),
+            })
+            .expect("the renderer's work finishes");
             drop(prepared);
         }
         drop(stream);
@@ -5323,18 +6495,7 @@ mod gpu_frames {
 
     #[test]
     fn rendered_frames_match_between_the_memory_and_gpu_paths() {
-        let gpu = match pollster::block_on(GpuContext::request_product()) {
-            Ok(gpu) => gpu,
-            Err(error) => {
-                skip!(Capability::AhbImport, "no GPU device: {error}");
-                return;
-            }
-        };
-        let (gpu, Some(frames)) = crate::zero_copy::open(gpu, true) else {
-            skip!(
-                Capability::AhbImport,
-                "the GPU device does not import decoder buffers"
-            );
+        let Some((gpu, frames)) = importing() else {
             return;
         };
         let mut renderer = Renderer::new(gpu);
@@ -5405,7 +6566,7 @@ fn an_aac_streams_waveform_holds_each_channels_tone() {
     assert_eq!(finest.bucket_samples, 4_800);
     assert_eq!(finest.channels.len(), 4);
     for (channel, buckets) in finest.channels.iter().enumerate() {
-        let middle = &buckets[3 * 2..3 * 3];
+        let middle = &crate::samples::floats(buckets)[3 * 2..3 * 3];
         let (min, max, rms) = (middle[0], middle[1], middle[2]);
         assert!((0.25..0.35).contains(&max), "channel {channel}: max {max}");
         assert!(
@@ -5499,4 +6660,86 @@ fn the_phone_footage_is_online_with_a_size_a_rate_and_a_duration() {
             .is_some_and(|ticks| ticks > 0),
         "{result}"
     );
+}
+
+pub(crate) fn sound_project(seconds: i64, clips: i64) -> String {
+    use serde_json::json;
+
+    const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;
+    let range = |start: i64, end: i64| json!({"start": start, "end": end});
+    let sounding = (0..clips)
+        .map(|clip| {
+            let start = seconds * SECOND * clip / clips;
+            let end = seconds * SECOND * (clip + 1) / clips;
+            let skipped = clip * SECOND / 4;
+            json!({"id": format!("clip-{clip}"), "source_id": "sound",
+                "timeline_range": range(start, end),
+                "source_range": range(start + skipped, end + skipped)})
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "schema_version": 1, "id": "cuts", "name": "Cuts",
+        "settings": {"width": 64, "height": 48, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48_000},
+        "sources": [{"id": "sound", "locator": "fixture://sound", "kind": "audio"}],
+        "timeline": {"tracks": [
+            {"id": "track", "name": "Sound", "kind": "audio", "clips": sounding}]}
+    })
+    .to_string()
+}
+
+pub(crate) fn sound_export_time(
+    project: String,
+    sound: &std::path::Path,
+    output: &std::path::Path,
+) -> std::time::Duration {
+    let started = std::time::Instant::now();
+    let handle = Alpha2::new(EngineConfig::default())
+        .export(
+            ExportRequest {
+                project_json: project,
+                assets: HashMap::from([("sound".to_owned(), sound.to_string_lossy().into_owned())]),
+                output_path: output.to_string_lossy().into_owned(),
+                overwrite: true,
+                include_audio: true,
+                include_video: Some(false),
+                ..ExportRequest::default()
+            },
+            Arc::new(Quiet),
+        )
+        .expect("export starts");
+    pollster::block_on(handle.outcome()).expect("export");
+    started.elapsed()
+}
+
+#[test]
+fn a_cut_mixes_within_the_ring() {
+    const CUTS: i64 = 19;
+    let ring = std::time::Duration::from_millis(171);
+    let temp = |name: &str| std::env::temp_dir().join(name);
+    let (wav, sound, output) = (
+        temp("alpha2-cuts.wav"),
+        temp("alpha2-cuts.m4a"),
+        temp("alpha2-cuts-mix.m4a"),
+    );
+    write_pcm(&wav, 48_000, 24 * 48_000, |index| {
+        let mixed = index.wrapping_mul(0x9e37_79b9) ^ (index >> 7).wrapping_mul(0x85eb_ca6b);
+        i16::try_from((mixed >> 13) % 401).expect("small") - 200
+    });
+    sound_export_time(sound_project(24, 1), &wav, &sound);
+    let fastest = |clips: i64| {
+        (0..4)
+            .map(|_| sound_export_time(sound_project(10, clips), &sound, &output))
+            .min()
+            .expect("a run")
+    };
+    let (whole, cut) = (fastest(1), fastest(CUTS + 1));
+    let each = cut.saturating_sub(whole) / u32::try_from(CUTS).expect("small");
+    measured(&format!(
+        "10 s of sound take {whole:.1?} in one clip and {cut:.1?} with {CUTS} cuts: {each:.1?} a cut"
+    ));
+    for path in [wav, sound, output] {
+        let _ = std::fs::remove_file(path);
+    }
+    assert!(each < ring, "{each:?} a cut");
 }

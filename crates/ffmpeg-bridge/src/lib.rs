@@ -17,7 +17,7 @@ mod vulkan;
 
 pub use audio::{
     audio_f32_interleaved, audio_frame, channel_layout_channels, channel_layout_of,
-    codec_supports_channel_layout,
+    codec_supports_channel_layout, set_frame_layout,
 };
 pub use buffer::{
     DisplayRotation, Yuv420pFrameBuffer, Yuv420pFramePlanes, display_rotation,
@@ -27,15 +27,15 @@ pub use codec::{
     EncoderContext, SampleProfile, VideoStreamDescription, bitstream_filter_list,
     check_hardware_interop, codec_parameters_extradata, hardware_device_type_name,
     hardware_interop_refusal, muxer_accepts_codec, open_codec_context, packet_block_addition,
-    packet_bytes, packet_from_bytes, packet_has_side_data, pixel_format_name,
-    runtime_configuration, runtime_version, sample_profile, set_frame_color,
-    set_output_stream_extradata, set_packet_side_data, set_stream_codec_tag,
+    packet_bytes, packet_from_bytes, packet_has_side_data, packet_side_data, pixel_format_name,
+    runtime_configuration, runtime_version, sample_profile, set_codec_parameters_extradata,
+    set_frame_color, set_output_stream_extradata, set_packet_side_data, set_stream_codec_tag,
     set_stream_display_matrix, shrink_packet_to, take_packet_side_data, video_codec_parameters,
     vp9_frame_is_keyframe,
 };
 pub use container::{
-    CreateOutputError, CustomInput, DemuxInput, InputLocation, InputReader, OpenInputError,
-    OutputFile, PathError, file_url, open_input,
+    CreateOutputError, CustomInput, DemuxInput, IndexEntry, InputLocation, InputReader,
+    OpenInputError, OutputFile, PathError, file_url, open_input,
 };
 pub use error::{BridgeError, NativeGpuBackend, NativeGpuFailure};
 pub use frame::{
@@ -55,9 +55,10 @@ pub use scale::PackedScaler;
 #[cfg(all(target_os = "linux", feature = "hwdevice"))]
 pub use vulkan::{
     MAX_VULKAN_PLANES, VULKAN_ENCODE_INPUT_USAGE, VulkanDeviceInfo, VulkanEncodeFrameAccess,
-    VulkanFrameAccess, VulkanFrameAccessGuard, VulkanFrameDescriptor, VulkanFrameInfo,
-    VulkanFrameLease, VulkanQueueGuard, VulkanQueueLock, create_vulkan_device_context,
-    vulkan_frame_info, vulkan_frames_add_usage, vulkan_frames_usage, vulkan_get_format_callback,
+    VulkanFrameAccess, VulkanFrameAccessGuard, VulkanFrameDescriptor, VulkanFrameGateGuard,
+    VulkanFrameInfo, VulkanFrameLease, VulkanQueueGuard, VulkanQueueLock,
+    create_vulkan_device_context, vulkan_frame_info, vulkan_frames_configure, vulkan_frames_usage,
+    vulkan_get_format_callback,
 };
 
 #[cfg(test)]

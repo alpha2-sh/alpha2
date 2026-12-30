@@ -302,3 +302,27 @@ fn mp4_moov_handles_every_truncation_of_corpus_mov_files() {
         }
     }
 }
+
+#[test]
+fn a_track_without_a_layout_box_declares_nothing() {
+    let trak = |id: u32, layout: &[u8]| {
+        let mut tkhd = vec![0_u8; 84];
+        tkhd[12..16].copy_from_slice(&id.to_be_bytes());
+        let mut entry = vec![0_u8; 28];
+        entry.extend_from_slice(layout);
+        let stsd = boxed(
+            *b"stsd",
+            &[&[0, 0, 0, 0, 0, 0, 0, 1], &boxed(*b"sowt", &[&entry])],
+        );
+        let stbl = boxed(*b"stbl", &[&stsd]);
+        let mdia = boxed(*b"mdia", &[&boxed(*b"minf", &[&stbl])]);
+        boxed(*b"trak", &[&boxed(*b"tkhd", &[&tkhd]), &mdia])
+    };
+    let mpeg_5_1_d = (124 << 16) | 6;
+    let film = boxed(*b"chan", &[&[0u8; 4], &chan_body(mpeg_5_1_d, 0, &[])]);
+    let moov = boxed(*b"moov", &[&trak(1, &film), &trak(2, &[])]);
+    let declared = Some(vec!["FC", "FL", "FR", "SL", "SR", "LFE"]);
+    assert_eq!(names(mp4_moov_speakers(&moov, 1, 6)), declared);
+    assert_eq!(names(mp4_moov_speakers(&moov, 9, 6)), declared);
+    assert_eq!(names(mp4_moov_speakers(&moov, 2, 6)), None);
+}

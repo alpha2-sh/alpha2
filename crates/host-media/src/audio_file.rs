@@ -234,7 +234,11 @@ impl AudioFileSink {
             let Some(private) = encoded.encoder.codec_private() else {
                 return Ok(());
             };
-            let track = writer.add_track(&encoded_track(encoded, private))?;
+            let track = writer.add_track(&encoded_track(
+                encoded.encoder.as_ref(),
+                &encoded.config,
+                private,
+            ))?;
             encoded.track = Some(track);
             track
         };
@@ -261,6 +265,7 @@ impl AudioFileSink {
                 data: packet.data,
                 discard: (0, 0),
                 hidden: false,
+                description: 0,
             })?;
         }
         Ok(())
@@ -299,6 +304,7 @@ impl AudioFileSink {
             data: bytes::Bytes::copy_from_slice(&pcm.interleaved),
             discard: (0, 0),
             hidden: false,
+            description: 0,
         })?;
         Ok(())
     }
@@ -374,8 +380,11 @@ fn pcm_track(samples: PcmSampleFormat, sample_rate: u32, speakers: SpeakerLayout
     }
 }
 
-fn encoded_track(output: &Encoded, private: bytes::Bytes) -> TrackInfo {
-    let encoder = &output.encoder;
+pub(crate) fn encoded_track(
+    encoder: &dyn AudioEncodeBackend,
+    config: &AudioEncodeConfig,
+    private: bytes::Bytes,
+) -> TrackInfo {
     TrackInfo {
         id: TrackId(0),
         kind: TrackKind::Audio,
@@ -387,11 +396,11 @@ fn encoded_track(output: &Encoded, private: bytes::Bytes) -> TrackInfo {
         enabled: true,
         video: None,
         audio: Some(AudioTrack {
-            codec: container_audio_codec(output.config.codec),
+            codec: container_audio_codec(config.codec),
             codec_private: private,
             sample_rate: encoder.sample_rate(),
-            channels: u32::try_from(output.config.speakers.channels()).unwrap_or(u32::MAX),
-            speakers: Some(output.config.speakers),
+            channels: u32::try_from(config.speakers.channels()).unwrap_or(u32::MAX),
+            speakers: Some(config.speakers),
             bits_per_sample: None,
             priming: encoder.priming(),
             seek_preroll: None,

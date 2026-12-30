@@ -66,6 +66,39 @@ pub fn decodes_on(previous: MediaTime, requested: MediaTime) -> bool {
         && requested.ticks().saturating_sub(previous.ticks()) <= MAX_SEQUENTIAL_DECODE_GAP.ticks()
 }
 
+/// How a cursor reaches a time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Route {
+    /// Decoding every frame up to it.
+    DecodeOn,
+    /// Seeking to the keyframe before it.
+    Seek,
+}
+
+/// The route from `position`, the time a decoder shows, to `target`. `refill` is the span of the
+/// frames a seek costs until the decoder gives its first one again. `keyframe` answers the last
+/// keyframe at or before `target` the container names, and is asked only where it can matter.
+/// Without one after `position` it is [`decodes_on`]'s answer.
+#[must_use]
+pub fn route(
+    position: MediaTime,
+    target: MediaTime,
+    refill: MediaTime,
+    keyframe: impl FnOnce() -> Option<MediaTime>,
+) -> Route {
+    let gap = target.ticks().saturating_sub(position.ticks());
+    let ahead = if gap > refill.ticks() {
+        keyframe().map(|keyframe| keyframe.ticks().saturating_sub(position.ticks()))
+    } else {
+        None
+    };
+    let on = match ahead {
+        Some(ahead) if (1..=gap).contains(&ahead) => ahead <= refill.ticks(),
+        _ => decodes_on(position, target),
+    };
+    if on { Route::DecodeOn } else { Route::Seek }
+}
+
 /// The source, the clip, and the composition step reading it (none for the clip's own source).
 pub type DecodeCursorKey = (SourceId, ClipId, Option<NodeId>);
 
@@ -79,7 +112,7 @@ pub fn decode_cursor_key(need: &FrameNeed) -> DecodeCursorKey {
     )
 }
 
-/// What an export reads at once over its range, from one [`alpha2_eval::ActiveIndex`].
+/// What an export reads at once over its range.
 #[derive(Debug)]
 pub struct VisualDecodeReads {
     /// Peak decoder cursors reading at once, at least 1. Provider sources and stills open none.
@@ -88,18 +121,22 @@ pub struct VisualDecodeReads {
     pub frame_peak: usize,
     /// Peak cursors of `video` provider sources reading at once; may be 0.
     pub provider_peak: usize,
-    /// Peak cursors of image sequences reading at once; may be 0.
-    pub sequence_peak: usize,
+    /// Peak cursors of the sources that keep decoded frames, image sequences and animated images,
+    /// reading at once; may be 0.
+    pub kept_peak: usize,
     /// When each decoder cursor reads.
     pub reads: CursorReads,
+    /// The reads `reads` is made from.
+    pub source_reads: Vec<alpha2_eval::SourceRead>,
 }
 
 /// [`VisualDecodeReads`] over `export_range`.
 #[must_use]
 pub fn visual_decode_reads(
-    project: &alpha2_model::Project,
+    snapshot: &alpha2_engine::EngineProject,
     export_range: TimeRange,
 ) -> VisualDecodeReads {
+    let (project, index) = (snapshot.project(), snapshot.index());
     let frame_by_frame = |provider: Option<bool>| {
         project
             .sources
@@ -114,40 +151,33 @@ pub fn visual_decode_reads(
     let decoded = frame_by_frame(Some(false));
     let provided = frame_by_frame(Some(true));
     let framed = frame_by_frame(None);
-    let sequences = project
+    let keeping_frames = project
         .sources
         .iter()
         .filter(|source| {
             matches!(
                 source.provider,
-                Some(alpha2_model::ProviderSource::ImageSequence { .. })
+                Some(
+                    alpha2_model::ProviderSource::ImageSequence { .. }
+                        | alpha2_model::ProviderSource::AnimatedImage
+                )
             )
         })
         .map(|source| &source.id)
         .collect::<std::collections::HashSet<_>>();
-    // An export validated the project already; an index it cannot build reads nothing.
-    let Ok(index) = alpha2_eval::ActiveIndex::build(project) else {
-        return VisualDecodeReads {
-            decoder_peak: 1,
-            frame_peak: 1,
-            provider_peak: 0,
-            sequence_peak: 0,
-            reads: CursorReads::default(),
-        };
-    };
     let decoder_peak = index
         .peak_source_reads(export_range, |source| decoded.contains(source))
         .max(1);
+    let source_reads = index.source_reads(export_range, |source| decoded.contains(source));
     VisualDecodeReads {
         decoder_peak,
         frame_peak: index
             .peak_source_reads(export_range, |source| framed.contains(source))
             .max(decoder_peak),
         provider_peak: index.peak_source_reads(export_range, |source| provided.contains(source)),
-        sequence_peak: index.peak_source_reads(export_range, |source| sequences.contains(source)),
-        reads: CursorReads::new(
-            index.source_reads(export_range, |source| decoded.contains(source)),
-        ),
+        kept_peak: index.peak_source_reads(export_range, |source| keeping_frames.contains(source)),
+        reads: CursorReads::new(source_reads.clone()),
+        source_reads,
     }
 }
 
@@ -159,6 +189,18 @@ pub struct CursorReads {
     /// By start.
     spans: HashMap<DecodeCursorKey, Vec<TimeRange>>,
     sources: HashMap<SourceId, Vec<TimeRange>>,
+    starts: Vec<(MediaTime, DecodeCursorKey)>,
+}
+
+/// A cursor that starts to read ([`CursorReads::starting_within`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CursorStart {
+    /// The cursor.
+    pub cursor: DecodeCursorKey,
+    /// The time it reads from.
+    pub at: MediaTime,
+    /// Whether this is the start of a loop, reached from its end.
+    pub wrapped: bool,
 }
 
 impl CursorReads {
@@ -180,7 +222,54 @@ impl CursorReads {
         for cursor_spans in spans.values_mut().chain(sources.values_mut()) {
             cursor_spans.sort_unstable_by_key(|span| span.start());
         }
-        Self { spans, sources }
+        let mut starts = spans
+            .iter()
+            .flat_map(|(cursor, spans)| spans.iter().map(|span| (span.start(), cursor.clone())))
+            .collect::<Vec<_>>();
+        starts.sort_unstable();
+        Self {
+            spans,
+            sources,
+            starts,
+        }
+    }
+
+    /// The cursors that start to read after `now` and until `until`, the nearest first. With
+    /// `looped`, the cursors that read at its start follow once `until` is at its end or past it.
+    #[must_use]
+    pub fn starting_within(
+        &self,
+        (now, until): (MediaTime, MediaTime),
+        looped: Option<TimeRange>,
+    ) -> Vec<CursorStart> {
+        let from = self.starts.partition_point(|(start, _)| *start <= now);
+        let mut starting = self.starts[from..]
+            .iter()
+            .take_while(|(start, _)| *start <= until)
+            .take_while(|(start, _)| looped.is_none_or(|looped| *start < looped.end()))
+            .map(|(at, cursor)| CursorStart {
+                cursor: cursor.clone(),
+                at: *at,
+                wrapped: false,
+            })
+            .collect::<Vec<_>>();
+        let Some(looped) = looped.filter(|looped| looped.end() <= until) else {
+            return starting;
+        };
+        let at = looped.start();
+        let mut wrapped = self
+            .spans
+            .keys()
+            .filter(|cursor| self.next_read(cursor, at) == Some(at))
+            .map(|cursor| CursorStart {
+                cursor: cursor.clone(),
+                at,
+                wrapped: true,
+            })
+            .collect::<Vec<_>>();
+        wrapped.sort_unstable_by(|a, b| a.cursor.cmp(&b.cursor));
+        starting.append(&mut wrapped);
+        starting
     }
 
     /// Whether `cursor` has spans.
@@ -224,6 +313,34 @@ mod tests {
         TimeRange::new(MediaTime::from_ticks(start), MediaTime::from_ticks(end)).expect("range")
     }
 
+    fn snapshot(project: &str) -> alpha2_engine::EngineProject {
+        let project = alpha2_model::Project::from_json(project).expect("loads");
+        alpha2_engine::EngineProject::new(project).expect("valid")
+    }
+
+    #[test]
+    fn a_keyframe_past_the_refill_is_worth_a_seek() {
+        let gap = MAX_SEQUENTIAL_DECODE_GAP.ticks();
+        for (target, keyframe, expected) in [
+            (gap, None, Route::DecodeOn),
+            (gap + 1, None, Route::Seek),
+            (-1, None, Route::Seek),
+            (-1, Some(-1), Route::Seek),
+            (gap, Some(0), Route::DecodeOn),
+            (gap, Some(-90), Route::DecodeOn),
+            (gap, Some(100), Route::DecodeOn),
+            (gap, Some(101), Route::Seek),
+            (101, Some(101), Route::Seek),
+            (gap + 101, Some(100), Route::DecodeOn),
+        ] {
+            let ticks = MediaTime::from_ticks;
+            let route = route(MediaTime::ZERO, ticks(target), ticks(100), || {
+                keyframe.map(ticks)
+            });
+            assert_eq!(route, expected, "{target} over {keyframe:?}");
+        }
+    }
+
     #[test]
     fn decode_parallelism_counts_what_compositions_read() {
         use serde_json::json;
@@ -237,7 +354,7 @@ mod tests {
             ]}}
         ], "output": "mix"});
         let project = |clip: serde_json::Value| {
-            alpha2_model::Project::from_json(
+            snapshot(
                 &json!({
                     "schema_version": 1, "id": "p", "name": "p",
                     "settings": {"width": 64, "height": 36, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
@@ -248,7 +365,6 @@ mod tests {
                 })
                 .to_string(),
             )
-            .expect("valid")
         };
         let composed = project(json!({
             "id": "c", "source_id": "a", "composition": {"id": "quad"},
@@ -283,7 +399,7 @@ mod tests {
         };
         let track = |id: &str, clips: Vec<serde_json::Value>| json!({"id": id, "name": id, "kind": "video", "clips": clips});
         let project = |tracks: Vec<serde_json::Value>| {
-            alpha2_model::Project::from_json(
+            snapshot(
                 &json!({
                     "schema_version": 1, "id": "p", "name": "p",
                     "settings": {"width": 64, "height": 36, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
@@ -303,7 +419,6 @@ mod tests {
                 })
                 .to_string(),
             )
-            .expect("valid")
         };
         let overlapping = project(vec![
             track("v", vec![clip("a", "video", 0, 120_000)]),
@@ -317,7 +432,7 @@ mod tests {
             (reads.decoder_peak, reads.frame_peak, reads.provider_peak),
             (1, 4, 3)
         );
-        assert_eq!(reads.sequence_peak, 3);
+        assert_eq!(reads.kept_peak, 3);
         let composed = project(vec![
             track("v", vec![clip("a", "video", 0, 120_000)]),
             track("c", vec![clip("b", "layered", 0, 120_000)]),
@@ -327,7 +442,7 @@ mod tests {
             (reads.decoder_peak, reads.frame_peak, reads.provider_peak),
             (1, 2, 1)
         );
-        assert_eq!(reads.sequence_peak, 1);
+        assert_eq!(reads.kept_peak, 1);
         let following = project(vec![track(
             "s",
             vec![
@@ -341,18 +456,15 @@ mod tests {
             (reads.decoder_peak, reads.frame_peak, reads.provider_peak),
             (1, 1, 1)
         );
-        assert_eq!(reads.sequence_peak, 1);
+        assert_eq!(reads.kept_peak, 1);
         let beside_an_animation = project(vec![
             track("s", vec![clip("a", "s1", 0, 120_000)]),
             track("g", vec![clip("b", "anim", 0, 120_000)]),
         ]);
         let reads = visual_decode_reads(&beside_an_animation, range(0, 120_000));
-        assert_eq!((reads.provider_peak, reads.sequence_peak), (2, 1));
+        assert_eq!((reads.provider_peak, reads.kept_peak), (2, 2));
         let none = project(vec![track("v", vec![clip("a", "video", 0, 120_000)])]);
-        assert_eq!(
-            visual_decode_reads(&none, range(0, 120_000)).sequence_peak,
-            0
-        );
+        assert_eq!(visual_decode_reads(&none, range(0, 120_000)).kept_peak, 0);
     }
 
     #[test]
@@ -362,6 +474,7 @@ mod tests {
             clip_id: ClipId::new(clip).expect("id"),
             reader: None,
             span: range(start, end),
+            pictures: 1,
         };
         let reads = CursorReads::new(vec![
             read("a", "late", 300, 400),

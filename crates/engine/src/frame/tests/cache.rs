@@ -5,14 +5,16 @@ use std::collections::BTreeMap;
 use alpha2_eval::{ActiveClip, FrameDesc};
 use alpha2_media::SourceId;
 use alpha2_model::{CacheIntent, ClipBlendMode, ClipEffect, ClipId, EffectValue, TrackId, Vec2};
-use alpha2_render::{RenderCacheKey, RenderSize, Renderer, SourceView};
+use alpha2_render::{CpuImage, CpuRenderer, RenderCacheKey, RenderSize, Renderer, SourceView};
 use alpha2_time::MediaTime;
 
 use super::super::{FrameProvider, FrameRenderer};
+use super::text_look::{caption_track, fixture_texts};
 use super::{
-    chain, constant_params, gpu, gpu_test_lock, leak, read_rgba8, rgba_texture,
+    CaptionFrames, chain, constant_params, gpu, gpu_test_lock, leak, read_rgba8, rgba_texture,
     runtime_tint_effect, visual,
 };
+use crate::text::TextUpload;
 
 struct Source<'a> {
     id: SourceId,
@@ -61,6 +63,7 @@ fn frame(source: &SourceId, cache: CacheIntent, opacity: f32) -> FrameDesc<'stat
             masks: &[],
             matte: None,
             is_matte: false,
+            drawn: true,
             generator: None,
             plan: None,
             source_composition: None,
@@ -384,4 +387,367 @@ fn a_generated_picture_is_found_in_later_frames() {
     assert_eq!(drawn, 1);
     let (later, drawn) = render(236_000);
     assert_eq!((later, drawn), (opaque, 0), "the whole frame is found");
+}
+
+trait KeepsResults: FrameRenderer + TextUpload {
+    fn keep(&self, bytes: u64);
+    fn hits(&self) -> u64;
+    fn drawn_nodes(&self) -> u64;
+    fn pixels(&self, picture: &Self::Image) -> Vec<u8>;
+}
+
+impl KeepsResults for Renderer {
+    fn keep(&self, bytes: u64) {
+        self.set_result_cache_budget(bytes);
+    }
+
+    fn hits(&self) -> u64 {
+        self.result_cache_stats().hits
+    }
+
+    fn drawn_nodes(&self) -> u64 {
+        self.diagnostics().graph_nodes
+    }
+
+    fn pixels(&self, picture: &Self::Image) -> Vec<u8> {
+        read_rgba8(self, picture)
+    }
+}
+
+impl KeepsResults for CpuRenderer {
+    fn keep(&self, bytes: u64) {
+        self.set_result_cache_budget(bytes);
+    }
+
+    fn hits(&self) -> u64 {
+        self.result_cache_stats().hits
+    }
+
+    fn drawn_nodes(&self) -> u64 {
+        self.stats().nodes
+    }
+
+    fn pixels(&self, picture: &Self::Image) -> Vec<u8> {
+        let picture: &CpuImage = picture;
+        picture.read_rgba8()
+    }
+}
+
+pub(super) fn builtin_gpu_renderer() -> Renderer {
+    let mut renderer = Renderer::new(gpu());
+    renderer.register_builtins().expect("the built-ins compile");
+    renderer
+}
+
+const FRAME: RenderSize = RenderSize {
+    width: 160,
+    height: 90,
+};
+
+#[derive(Debug, Eq, PartialEq)]
+struct FrameWork {
+    hits: u64,
+    drawn_nodes: u64,
+}
+
+fn work_per_frame<R: KeepsResults>(
+    renderer: &R,
+    project: &crate::EngineProject,
+    budget: u64,
+    frames: &[i64],
+) -> (Vec<FrameWork>, Vec<Vec<u8>>) {
+    renderer.keep(budget);
+    let mut texts = fixture_texts();
+    frames
+        .iter()
+        .map(|index| {
+            let frame = project
+                .evaluate(MediaTime::from_ticks(index * 4_000))
+                .expect("frame");
+            texts.prepare(renderer, &frame, FRAME).expect("texts");
+            let before = (renderer.hits(), renderer.drawn_nodes());
+            let output = renderer
+                .render_frame(FRAME, &frame, &CaptionFrames(&texts))
+                .expect("frame renders");
+            (
+                FrameWork {
+                    hits: renderer.hits() - before.0,
+                    drawn_nodes: renderer.drawn_nodes() - before.1,
+                },
+                renderer.pixels(&output.texture.expect("complete")),
+            )
+        })
+        .unzip()
+}
+
+fn work_with_a_cache<R: KeepsResults>(
+    renderer: &R,
+    project: &crate::EngineProject,
+) -> Vec<FrameWork> {
+    let frames = [0, 1, 2, 3];
+    let (work, kept) = work_per_frame(renderer, project, 1 << 24, &frames);
+    let (_, live) = work_per_frame(renderer, project, 0, &frames);
+    assert_ne!(live[0], live[1], "the picture under it moves");
+    assert!(kept == live, "the cache changes a pixel");
+    work
+}
+
+pub(super) fn over_a_moving_picture(clip: &str, tracks: &str) -> crate::EngineProject {
+    let document = r##"{
+          "schema_version": 1, "id": "p", "name": "P",
+          "settings": { "width": 160, "height": 90, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48000 },
+          "sources": [ { "id": "back", "kind": "generated", "generator": { "type": "shapes", "items": [
+              { "type": "rectangle", "center": { "mode": "constant", "value": { "x": 0.5, "y": 0.5 } },
+                "size": { "mode": "constant", "value": { "x": 1, "y": 1 } } },
+              { "type": "fill", "paint": { "mode": "keyframes", "keyframes": [
+                  { "time": 0, "value": "#204060", "interpolation": { "type": "linear" } },
+                  { "time": 240000, "value": "#e0c0a0", "interpolation": { "type": "linear" } } ] } } ] } } ],
+          "timeline": { "tracks": [ { "id": "v", "name": "V", "kind": "video", "clips": [
+              { "id": "c", "source_id": "back", "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 } CLIP } ] } TRACKS ] }
+        }"##
+        .replace("CLIP", clip)
+        .replace("TRACKS", tracks);
+    let project = alpha2_model::Project::from_json(&document).expect("a valid project");
+    crate::EngineProject::new(project).expect("indexed")
+}
+
+fn a_held_shadow_is_drawn_once<R: KeepsResults>(renderer: &R) {
+    let caption = |shadows: &str| {
+        over_a_moving_picture(
+            "",
+            &caption_track(
+                &format!(
+                    r#"{{ "font_size": 0.25, "position": {{ "x": 0.5, "y": 0.5 }}, "shadows": [ {shadows} ] }}"#
+                ),
+                "HH",
+            ),
+        )
+    };
+    let shadow = r##"{ "color": "#000000", "offset": { "x": 0.1, "y": 0.1 }, "blur": 0.3 }"##;
+    let plain = work_with_a_cache(renderer, &caption(""));
+    let shadowed = work_with_a_cache(renderer, &caption(shadow));
+    for (plain, shadowed) in plain.iter().zip(&shadowed).skip(1) {
+        assert_eq!(shadowed.hits, plain.hits + 1);
+        assert_eq!(shadowed.drawn_nodes, plain.drawn_nodes);
+    }
+}
+
+#[test]
+fn a_held_captions_shadow_is_drawn_once_over_a_moving_picture() {
+    let _lock = gpu_test_lock();
+    a_held_shadow_is_drawn_once(&builtin_gpu_renderer());
+    a_held_shadow_is_drawn_once(&CpuRenderer::new(2));
+}
+
+fn a_static_mask_is_blurred_once<R: KeepsResults>(renderer: &R) {
+    let ellipse = |feather: &str| {
+        format!(
+            r#", "masks": [ {{ "shape": {{ "type": "ellipse",
+                "center": {{ "mode": "constant", "value": {{ "x": 0.5, "y": 0.5 }} }},
+                "size": {{ "mode": "constant", "value": {{ "x": 0.6, "y": 0.8 }} }} }},
+                "feather": {{ "mode": "constant", "value": {feather} }} }} ]"#
+        )
+    };
+    let sharp = work_with_a_cache(renderer, &over_a_moving_picture(&ellipse("0"), ""));
+    let soft = work_with_a_cache(renderer, &over_a_moving_picture(&ellipse("0.2"), ""));
+    for (sharp, soft) in sharp.iter().zip(&soft).skip(1) {
+        assert_eq!(soft.hits, sharp.hits + 1);
+        assert!(soft.drawn_nodes <= sharp.drawn_nodes);
+    }
+}
+
+#[test]
+fn a_static_feathered_mask_is_blurred_once_over_a_moving_picture() {
+    let _lock = gpu_test_lock();
+    a_static_mask_is_blurred_once(&builtin_gpu_renderer());
+    a_static_mask_is_blurred_once(&CpuRenderer::new(2));
+}
+
+fn a_static_adjustment_mask_is_drawn_once<R: KeepsResults>(renderer: &R) {
+    let project = |feather: &str| {
+        let document = r##"{
+          "schema_version": 1, "id": "p", "name": "P",
+          "settings": { "width": 160, "height": 90, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48000 },
+          "sources": [ { "id": "back", "kind": "generated", "generator": { "type": "shapes", "items": [
+              { "type": "rectangle", "center": { "mode": "constant", "value": { "x": 0.5, "y": 0.5 } },
+                "size": { "mode": "constant", "value": { "x": 1, "y": 1 } } },
+              { "type": "fill", "paint": { "mode": "keyframes", "keyframes": [
+                  { "time": 0, "value": "#204060", "interpolation": { "type": "linear" } },
+                  { "time": 240000, "value": "#e0c0a0", "interpolation": { "type": "linear" } } ] } } ] } },
+            { "id": "adjust", "kind": "adjustment" } ],
+          "compositions": [ { "id": "grade", "output": "e", "nodes": [
+              { "id": "clip", "op": { "type": "clip" } },
+              { "id": "e", "op": { "type": "effect", "input": "clip", "effect": {
+                  "id": "alpha2.effect.color-controls", "version": 1, "params": {
+                    "exposure": { "mode": "constant", "value": { "type": "float", "value": 0.4 } } } } } } ] } ],
+          "timeline": { "tracks": [
+            { "id": "v", "name": "V", "kind": "video", "clips": [
+              { "id": "c", "source_id": "back", "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 } } ] },
+            { "id": "a", "name": "A", "kind": "video", "clips": [
+              { "id": "g", "source_id": "adjust", "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }, "composition": { "id": "grade" },
+                "masks": [ { "shape": { "type": "ellipse",
+                    "center": { "mode": "constant", "value": { "x": 0.5, "y": 0.5 } },
+                    "size": { "mode": "constant", "value": { "x": 0.6, "y": 0.8 } } },
+                  "feather": { "mode": "constant", "value": FEATHER } } ] } ] } ] }
+        }"##
+            .replace("FEATHER", feather);
+        let project = alpha2_model::Project::from_json(&document).expect("a valid project");
+        crate::EngineProject::new(project).expect("indexed")
+    };
+    for feather in ["0", "0.2"] {
+        let work = work_with_a_cache(renderer, &project(feather));
+        for later in &work[1..] {
+            assert_eq!(later.hits, 1, "feather {feather}");
+            assert_eq!(later.drawn_nodes, 5, "feather {feather}");
+        }
+    }
+}
+
+#[test]
+fn a_static_adjustment_mask_is_drawn_once_over_a_moving_picture() {
+    let _lock = gpu_test_lock();
+    a_static_adjustment_mask_is_drawn_once(&builtin_gpu_renderer());
+    a_static_adjustment_mask_is_drawn_once(&CpuRenderer::new(2));
+}
+
+fn held_beside_moving(moving: usize, pinned: bool) -> crate::EngineProject {
+    let fill = |paint: &str| {
+        format!(
+            r#"{{ "type": "shapes", "items": [
+                {{ "type": "rectangle", "center": {{ "mode": "constant", "value": {{ "x": 0.5, "y": 0.5 }} }},
+                   "size": {{ "mode": "constant", "value": {{ "x": 0.6, "y": 0.6 }} }} }},
+                {{ "type": "fill", "paint": {paint} }} ] }}"#
+        )
+    };
+    let effect = |id: &str, effect: &str, name: &str, value: f64| {
+        format!(
+            r#"{{ "id": "{id}", "output": "e", "nodes": [ {{ "id": "clip", "op": {{ "type": "clip" }} }},
+                {{ "id": "e", "op": {{ "type": "effect", "input": "clip", "effect": {{ "id": "{effect}", "version": 1,
+                    "params": {{ "{name}": {{ "mode": "constant", "value": {{ "type": "float", "value": {value} }} }} }} }} }} }} ] }}"#
+        )
+    };
+    let track = |id: &str, composition: &str, more: &str| {
+        format!(
+            r#"{{ "id": "{id}", "name": "V", "kind": "video", "clips": [ {{ "id": "c-{id}", "source_id": "{id}",
+                "timeline_range": {{ "start": 0, "end": 240000 }}, "source_range": {{ "start": 0, "end": 240000 }},
+                "composition": {{ "id": "{composition}" }},
+                "visual": {{ "opacity": {{ "mode": "constant", "value": 0.8 }} }}{more} }} ] }}"#
+        )
+    };
+    let white = r##"{ "mode": "constant", "value": "#ffffff" }"##;
+    let mut sources = vec![format!(
+        r#"{{ "id": "held", "kind": "generated", "generator": {} }}"#,
+        fill(white)
+    )];
+    let pin = if pinned { r#", "cache": "pin""# } else { "" };
+    let mut tracks = vec![track("held", "blur", pin)];
+    for index in 0..moving {
+        let paint = format!(
+            r##"{{ "mode": "keyframes", "keyframes": [
+                {{ "time": 0, "value": "#20{index}060", "interpolation": {{ "type": "linear" }} }},
+                {{ "time": 240000, "value": "#e0{index}0a0", "interpolation": {{ "type": "linear" }} }} ] }}"##
+        );
+        let id = format!("moving{index}");
+        sources.push(format!(
+            r#"{{ "id": "{id}", "kind": "generated", "generator": {} }}"#,
+            fill(&paint)
+        ));
+        tracks.push(track(&id, "grade", ""));
+    }
+    let document = format!(
+        r#"{{ "schema_version": 1, "id": "p", "name": "P",
+            "settings": {{ "width": 160, "height": 90, "frame_rate": {{ "num": 30, "den": 1 }}, "sample_rate": 48000 }},
+            "sources": [ {} ], "compositions": [ {}, {} ], "timeline": {{ "tracks": [ {} ] }} }}"#,
+        sources.join(", "),
+        effect("blur", "alpha2.effect.gaussian-blur", "radius", 0.05),
+        effect("grade", "alpha2.effect.color-controls", "exposure", 0.4),
+        tracks.join(", ")
+    );
+    let project = alpha2_model::Project::from_json(&document).expect("a valid project");
+    crate::EngineProject::new(project).expect("indexed")
+}
+
+const FOUR_HALF_FLOAT_FRAMES: u64 = 4 * 160 * 90 * 8;
+const FOUR_FLOAT_FRAMES: u64 = 4 * 160 * 90 * 16;
+
+fn a_held_picture_stays_beside_moving_ones<R: KeepsResults>(renderer: impl Fn() -> R, budget: u64) {
+    let hits = |moving, pinned, frames: &[i64]| {
+        work_per_frame(
+            &renderer(),
+            &held_beside_moving(moving, pinned),
+            budget,
+            frames,
+        )
+        .0
+        .iter()
+        .map(|work| work.hits)
+        .collect::<Vec<_>>()
+    };
+    let frames = [0, 1, 2, 3, 4, 5];
+    for moving in 1..=6 {
+        assert_eq!(hits(moving, true, &frames)[1..], [1; 5], "pinned, {moving}");
+        assert_eq!(hits(moving, false, &frames)[2..], [1; 4], "{moving} moving");
+    }
+    assert_eq!(
+        hits(2, false, &[0, 0, 1, 1, 2, 2]),
+        [0, 1, 1, 1, 1, 1],
+        "a picture shown for two frames is found once"
+    );
+}
+
+#[test]
+fn a_held_picture_stays_in_the_cache_beside_pictures_that_change_in_every_frame() {
+    let _lock = gpu_test_lock();
+    a_held_picture_stays_beside_moving_ones(builtin_gpu_renderer, FOUR_HALF_FLOAT_FRAMES);
+    a_held_picture_stays_beside_moving_ones(|| CpuRenderer::new(2), FOUR_FLOAT_FRAMES);
+}
+
+fn a_still_effect_is_drawn_once<R: KeepsResults>(renderer: impl Fn() -> R) {
+    for (effect, time_scale) in [
+        ("wave-warp", "speed"),
+        ("ripple", "speed"),
+        ("turbulent-displace", "evolution"),
+        ("glitch", "speed"),
+        ("vhs", "speed"),
+        ("light-leak", "speed"),
+    ] {
+        for (scale, held) in [(0.0, true), (1.0, false)] {
+            let document = r##"{ "schema_version": 1, "id": "p", "name": "P",
+              "settings": { "width": 160, "height": 90, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48000 },
+              "sources": [ { "id": "s", "kind": "generated", "generator": { "type": "shapes", "items": [
+                { "type": "rectangle", "center": { "mode": "constant", "value": { "x": 0.5, "y": 0.5 } },
+                  "size": { "mode": "constant", "value": { "x": 0.6, "y": 0.6 } } },
+                { "type": "fill", "paint": { "mode": "constant", "value": "#e0c0a0" } } ] } } ],
+              "compositions": [ { "id": "k", "output": "e", "nodes": [
+                { "id": "clip", "op": { "type": "clip" } },
+                { "id": "e", "op": { "type": "effect", "input": "clip", "effect": { "id": "alpha2.effect.EFFECT", "version": 1,
+                    "params": { "PARAM": { "mode": "constant", "value": { "type": "float", "value": SCALE } } } } } } ] } ],
+              "timeline": { "tracks": [ { "id": "v", "name": "V", "kind": "video", "clips": [
+                { "id": "c", "source_id": "s", "timeline_range": { "start": 0, "end": 240000 },
+                  "source_range": { "start": 0, "end": 240000 }, "composition": { "id": "k" } } ] } ] } }"##
+                .replace("EFFECT", effect)
+                .replace("PARAM", time_scale)
+                .replace("SCALE", &format!("{scale:.1}"));
+            let project = alpha2_model::Project::from_json(&document).expect("a valid project");
+            let project = crate::EngineProject::new(project).expect("indexed");
+            let (work, _) = work_per_frame(&renderer(), &project, 1 << 24, &[30, 31, 32]);
+            for later in &work[1..] {
+                assert_eq!(
+                    later.drawn_nodes == 0,
+                    held,
+                    "{effect} at {scale}: {later:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_still_under_an_effect_whose_motion_is_off_is_found_in_later_frames() {
+    let _lock = gpu_test_lock();
+    a_still_effect_is_drawn_once(builtin_gpu_renderer);
+    a_still_effect_is_drawn_once(|| CpuRenderer::new(2));
 }

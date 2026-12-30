@@ -691,6 +691,32 @@ test("an abort seen only once the host is ready is refused before the request is
   assert.equal(lines[1], "request next.mp4");
 });
 
+test("a host whose first request is aborted while it starts serves the next one", async () => {
+  const root = await scratch("alpha2-node-aborts-at-start-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(
+    root,
+    `await new Promise((resolve) => setTimeout(resolve, 500));
+await import("./queue.mjs");
+`,
+  );
+  await writeFile(join(root, "queue.mjs"), QUEUE_HOST(log));
+  const client = new Alpha2NodeClient({ hostPath, concurrency: 1 });
+  for (const name of ["0.mp4", "1.mp4"])
+    await assert.rejects(
+      client.exportProject(
+        exportRequest(name, { signal: AbortSignal.timeout(150) }),
+      ),
+      (error) => error instanceof Alpha2AbortError,
+    );
+  assert.equal(
+    await client.exportProject(exportRequest("kept.mp4")),
+    "kept.mp4",
+  );
+  const lines = await startsIn(log);
+  assert.equal(lines.filter((line) => line.startsWith("start")).length, 1);
+});
+
 test("module calls with the same host path and concurrency share one pool, whatever decode mode each asks for", async () => {
   const root = await scratch("alpha2-node-concurrency-");
   const lock = join(root, "host.lock");
@@ -798,6 +824,7 @@ test("an export without video sends includeVideo, its PCM codec and its stems wi
 import { respond, send, serve } from ${IO};
 serve((request) => {
   writeFileSync(${JSON.stringify(recorded)}, JSON.stringify(request));
+  send({ type: "progress", requestId: request.requestId, phase: "loudness", completed: 24000, total: 48000 });
   send({ type: "progress", requestId: request.requestId, phase: "samples", completed: 24000, total: 48000 });
   respond(request, { ok: true, result: { output: request.output, frames: 0, videoPipeline: null, audioFrames: 48000, stems: [] }, hostState: "draining" });
 });
@@ -840,6 +867,7 @@ serve((request) => {
     },
   ]);
   assert.deepEqual(progress, [
+    { phase: "loudness", completed: 24_000, total: 48_000 },
     { phase: "samples", completed: 24_000, total: 48_000 },
   ]);
   assert.equal(result.videoPipeline, null);
@@ -1266,12 +1294,12 @@ serve((request) => {
 });
 `,
     );
-    const client = new Alpha2NodeClient({ hostPath: executable });
     process.env.ALPHA2_TEST_MEMORY_EVENTS = events;
     try {
       process.env.RAISE_OOM_KILL = "1";
+      const killed = new Alpha2NodeClient({ hostPath: executable });
       await assert.rejects(
-        client.exportProject(exportRequest(join(root, "output.mp4"))),
+        killed.exportProject(exportRequest(join(root, "output.mp4"))),
         (error) => {
           assert.equal(error.code, "HOST_OOM_KILLED");
           assert.equal(error.signal, "SIGKILL");
@@ -1282,8 +1310,9 @@ serve((request) => {
         },
       );
       process.env.RAISE_OOM_KILL = "0";
+      const ended = new Alpha2NodeClient({ hostPath: executable });
       await assert.rejects(
-        client.exportProject(exportRequest(join(root, "again.mp4"))),
+        ended.exportProject(exportRequest(join(root, "again.mp4"))),
         { code: "HOST_EXITED" },
       );
     } finally {
@@ -1318,6 +1347,76 @@ test("a host the loader refuses to start is HOST_LOAD_FAILED, which no retry men
     assert.equal(failureOf(error)?.phase, "prepare");
     assert.equal(retried(error), false);
   }
+});
+
+const DYING_HOST = (
+  words,
+  before = "",
+) => `import { writeFileSync } from "node:fs";
+import { serve } from ${IO};
+serve(() => process.stderr.write(${JSON.stringify(words + "\n")}, () => {
+  ${before}
+  if (process.platform === "win32") process.exit(1);
+  process.kill(process.pid, "SIGKILL");
+}));
+`;
+
+for (const words of [
+  "tool: error while loading shared libraries: libfoo.so",
+  "driver: GPU_INIT_FAILED",
+])
+  test(`a log line does not decide why a host that was ready died: ${words}`, async () => {
+    const root = await scratch("alpha2-node-misleading-");
+    const client = new Alpha2NodeClient({
+      hostPath: await fakeHost(root, DYING_HOST(words)),
+    });
+    await assert.rejects(
+      client.exportProject(exportRequest(join(root, "output.mp4"))),
+      (error) => {
+        assert.equal(error.code, "HOST_EXITED");
+        assert.ok(error.message.includes(words), error.message);
+        return true;
+      },
+    );
+  });
+
+test(
+  "an OOM-killed host that logged a loader's words is HOST_OOM_KILLED",
+  { skip: process.platform === "win32" && "Windows has no SIGKILL" },
+  async () => {
+    const root = await scratch("alpha2-node-misleading-oom-");
+    const events = join(root, "memory.events");
+    await writeFile(events, "oom_kill 1\n");
+    const client = new Alpha2NodeClient({
+      hostPath: await fakeHost(
+        root,
+        DYING_HOST(
+          "tool: error while loading shared libraries: libfoo.so",
+          `writeFileSync(${JSON.stringify(events)}, "oom_kill 2\\n");`,
+        ),
+      ),
+    });
+    await withEnv("ALPHA2_TEST_MEMORY_EVENTS", events, () =>
+      assert.rejects(
+        client.exportProject(exportRequest(join(root, "output.mp4"))),
+        { code: "HOST_OOM_KILLED" },
+      ),
+    );
+  },
+);
+
+test("the GPU exit code alone is a failed GPU start, before and after ready", async () => {
+  const root = await scratch("alpha2-node-gpu-exit-");
+  for (const [name, source] of [
+    ["starting", "process.exit(70);"],
+    ["ready", `import { serve } from ${IO};\nserve(() => process.exit(70));\n`],
+  ])
+    await assert.rejects(
+      new Alpha2NodeClient({
+        hostPath: await fakeHost(join(root, name), source),
+      }).getCapabilities(),
+      { code: "GPU_INIT_FAILED" },
+    );
 });
 
 test("the loader's refusal is told apart from a host that started and died", () => {
@@ -1633,6 +1732,87 @@ serve((request) => {
   );
 });
 
+const LOSING_HOST = (
+  log,
+  { held = 0, answerMs = 0 } = {},
+) => `import { appendFileSync, readFileSync } from "node:fs";
+import { basename } from "node:path";
+import { HOST_VERSION, respond, send, serve } from ${IO};
+const log = ${JSON.stringify(log)};
+const lost = { kind: "encoder", name: "h264_test", on: "GPU 0", reason: String(process.pid) };
+serve((request) => {
+  appendFileSync(log, process.pid + " " + basename(request.output) + "\\n");
+  const answer = () => {
+    if (readFileSync(log, "utf8").split("\\n").length <= ${held}) return void setTimeout(answer, 10);
+    send({ type: "state", state: "ready", reason: "degraded", details: { hostVersion: HOST_VERSION, degradations: [lost] } });
+    setTimeout(() => respond(request, { ok: true, result: { output: request.output } }), ${answerMs});
+  };
+  answer();
+});
+`;
+
+test("a host that lost an encoder is replaced once, and its successor with the same loss is kept", async () => {
+  const root = await scratch("alpha2-node-lost-encoder-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(root, LOSING_HOST(log));
+  const client = new Alpha2NodeClient({ hostPath, concurrency: 1 });
+  const names = ["a.mp4", "b.mp4", "c.mp4", "d.mp4"];
+  for (const name of names)
+    assert.equal(await client.exportProject(exportRequest(name)), name);
+  const served = (await startsIn(log)).map((line) => line.split(" "));
+  assert.deepEqual(
+    served.map(([, name]) => name),
+    names,
+  );
+  const [first, ...kept] = served.map(([pid]) => pid);
+  assert.ok(!kept.includes(first), kept.join());
+  assert.equal(new Set(kept).size, 1, kept.join());
+});
+
+test("two hosts that lose an encoder at the same time are both replaced", async () => {
+  const root = await scratch("alpha2-node-lost-encoders-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(root, LOSING_HOST(log, { held: 2 }));
+  const client = new Alpha2NodeClient({ hostPath, concurrency: 2 });
+  for (const pair of [
+    ["a.mp4", "b.mp4"],
+    ["c.mp4", "d.mp4"],
+    ["e.mp4", "f.mp4"],
+  ])
+    await Promise.all(
+      pair.map((name) => client.exportProject(exportRequest(name))),
+    );
+  const pids = (await startsIn(log)).map((line) => line.split(" ")[0]);
+  const first = new Set(pids.slice(0, 2));
+  const later = new Set(pids.slice(2));
+  assert.equal(first.size, 2);
+  assert.ok(
+    [...later].every((pid) => !first.has(pid)),
+    pids.join(),
+  );
+  assert.ok(later.size <= 2, pids.join());
+});
+
+test("a request that runs when the loss is announced finishes on its host", async () => {
+  const root = await scratch("alpha2-node-lost-while-running-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(root, LOSING_HOST(log, { answerMs: 300 }));
+  const client = new Alpha2NodeClient({ hostPath, concurrency: 1 });
+  const names = ["a.mp4", "b.mp4"];
+  assert.deepEqual(
+    await Promise.all(
+      names.map((name) => client.exportProject(exportRequest(name))),
+    ),
+    names,
+  );
+  const served = (await startsIn(log)).map((line) => line.split(" "));
+  assert.deepEqual(
+    served.map(([, name]) => name),
+    names,
+  );
+  assert.notEqual(served[0][0], served[1][0]);
+});
+
 const STARTED_HOST = (starts) => `import { appendFileSync } from "node:fs";
 import { respond, serve } from ${IO};
 appendFileSync(${JSON.stringify(starts)}, (process.env.ALPHA2_VIDEO_DECODE ?? "unset") + "\\n");
@@ -1721,6 +1901,17 @@ serve((request) => respond(request, { ok: true, result: { status: "ready", capab
   assert.deepEqual(await flagsOf({ origins: "none", root: "none" }), [
     ["--plugin-origins", "none", "--plugin-root", "none"],
   ]);
+  assert.deepEqual(await flagsOf({ origins: "manifest" }), [
+    ["--plugin-origins", "manifest"],
+  ]);
+  assert.throws(
+    () =>
+      new Alpha2NodeClient({
+        hostPath: process.execPath,
+        remoteMedia: { origins: "manifest" },
+      }),
+    { code: "INVALID_INPUT" },
+  );
   assert.deepEqual(
     await flagsOf({ isolation: "in-process", resourceRoot: "models" }),
     [
@@ -2016,16 +2207,20 @@ test("one probe answers every capability call for a renderer, and the environmen
       });
       assert.notEqual(software, cpu);
       assert.equal(software.renderer, "cpu");
-      // Unset, the renderer comes from the environment when the probe starts.
       const unset = new Alpha2NodeClient({ hostPath });
       const host = await unset.getCapabilities();
       assert.equal(host.renderer, "unset");
       assert.equal(await unset.getCapabilities(), host);
-      const environment = await withRendererEnv("cpu", () =>
-        unset.getCapabilities(),
+      const named = await withRendererEnv(
+        "cpu",
+        () => new Alpha2NodeClient({ hostPath }),
       );
+      const environment = await named.getCapabilities();
       assert.equal(environment.renderer, "cpu");
-      assert.notEqual(environment, host);
+      assert.equal(
+        await named.getCapabilities({ renderer: "cpu" }),
+        environment,
+      );
     }),
   );
   assert.deepEqual(await startsIn(log), [
@@ -2185,7 +2380,7 @@ test("a memory budget is checked before a host starts, and sent as given", async
   );
 });
 
-test("progress phases other than frames, samples and finalizing are refused", () => {
+test("progress phases outside the protocol are refused", () => {
   assert.throws(() =>
     parseHostMessage(
       JSON.stringify({
@@ -2509,6 +2704,45 @@ test("a request that cannot be written as JSON is refused before a host starts",
   assert.match(outcome.cause, /BigInt/);
   assert.equal(outcome.hostStarted, false);
   assert.equal(outcome.hostAlive, false);
+});
+
+test("a project's text goes into a message without a project of its own", () => {
+  const message = createRequest("still", "r-1", { stills: [] });
+  const project = { name: "\u00e9\u4e2d\ud83d\ude00", sources: [] };
+  const { data, headerBytes } = encodeMessage(message, JSON.stringify(project));
+  assert.equal(headerBytes, data.length - 8);
+  assert.deepEqual(JSON.parse(data.subarray(8).toString("utf8")), {
+    ...message,
+    project,
+  });
+  assert.throws(() => encodeMessage({ ...message, project }, "{}"), TypeError);
+  assert.throws(() => encodeMessage({}, "{}"), TypeError);
+});
+
+test("a project that cannot be written as JSON is refused as INVALID_INPUT before a host starts", async () => {
+  const root = await scratch("alpha2-node-project-bigint-");
+  const starts = join(root, "starts");
+  const client = new Alpha2NodeClient({
+    hostPath: await fakeHost(root, STARTED_HOST(starts)),
+  });
+  const bigint = exportRequest("out.mp4").project;
+  bigint.settings.width = 16n;
+  const cycle = exportRequest("out.mp4").project;
+  cycle.settings.self = cycle;
+  for (const project of [bigint, cycle])
+    for (const call of [
+      () => client.exportProject(exportRequest("out.mp4", { project })),
+      () => client.still({ project, assets: {}, time: 0 }),
+      () => client.conform({ project, assets: {} }),
+    ])
+      await assert.rejects(call(), (error) => {
+        assert.ok(error instanceof Alpha2ProjectValidationError);
+        assert.equal(error.code, "INVALID_INPUT");
+        assert.equal(error.problems.length, 1);
+        assert.match(error.problems[0], /^project cannot be written as JSON: /);
+        return true;
+      });
+  assert.deepEqual(await startsIn(starts), []);
 });
 
 test("an async onProgress that rejects fails the export as PROGRESS_CALLBACK_FAILED", async () => {
@@ -3065,6 +3299,201 @@ test(
   },
 );
 
+const FINISHING_HOST = (
+  log,
+) => `import { appendFileSync, writeFileSync } from "node:fs";
+import { progress, respond, serve } from ${IO};
+const record = (line) => appendFileSync(${JSON.stringify(log)}, line + "\\n");
+let running;
+const finish = () => {
+  if (running.operation === "still") {
+    const [first] = running.stills;
+    respond(running, { ok: false, error: { code: "CANCELLED", message: "native export was cancelled; already in place: " + first.output, details: { outputsInPlace: [first.output] } } });
+    return;
+  }
+  writeFileSync(running.output, "the finished film");
+  record("published");
+  respond(running, { ok: true, result: { output: running.output } });
+};
+serve((request) => {
+  running = request;
+  if (request.operation === "still") writeFileSync(request.stills[0].output, "first still");
+  else progress(request, { phase: "finalizing", completed: 100, total: 100 });
+  record(request.operation);
+  if (request.stills?.length === 1 || request.output?.endsWith("control.mp4")) finish();
+}, {
+  onCancel: (cancel) => {
+    record("cancel");
+    respond(cancel, { ok: true, result: { target: cancel.target, state: "running" } });
+    finish();
+  },
+});
+`;
+
+test("a cancel that arrives while the file is being finished does not hide the finished file", async () => {
+  const root = await scratch("alpha2-node-cancel-finishing-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(root, FINISHING_HOST(log));
+  const client = new Alpha2NodeClient({ hostPath });
+  const control = join(root, "control.mp4");
+  assert.equal(await client.exportProject(exportRequest(control)), control);
+
+  const output = join(root, "film.mp4");
+  await writeFile(output, "the earlier film");
+  const controller = new AbortController();
+  assert.equal(
+    await client.exportProject(
+      exportRequest(output, {
+        overwrite: true,
+        signal: controller.signal,
+        onProgress: ({ phase }) => {
+          if (phase === "finalizing") controller.abort();
+        },
+      }),
+    ),
+    output,
+  );
+  assert.deepEqual(await startsIn(log), [
+    "export",
+    "published",
+    "export",
+    "cancel",
+    "published",
+  ]);
+  assert.equal(await readFile(output, "utf8"), "the finished film");
+});
+
+test("a failed progress callback after the file is finished names the file", async () => {
+  const root = await scratch("alpha2-node-callback-finishing-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(root, FINISHING_HOST(log));
+  const client = new Alpha2NodeClient({ hostPath });
+  const failed = new Error("progress store down");
+  for (const [name, onProgress] of [
+    [
+      "thrown.mp4",
+      () => {
+        throw failed;
+      },
+    ],
+    ["rejected.mp4", () => Promise.reject(failed)],
+    [
+      "late.control.mp4",
+      () => new Promise((_, reject) => setTimeout(() => reject(failed), 200)),
+    ],
+  ]) {
+    const output = join(root, name);
+    const error = await client
+      .exportProject(exportRequest(output, { onProgress }))
+      .then(
+        () => assert.fail(`${name}: the export resolved`),
+        (cause) => cause,
+      );
+    assert.equal(error.code, "PROGRESS_CALLBACK_FAILED", name);
+    assert.equal(error.cause, failed, name);
+    assert.deepEqual(error.details, { outputsInPlace: [output] }, name);
+    assert.equal(await readFile(output, "utf8"), "the finished film", name);
+  }
+});
+
+test("a cancelled still request names the stills that are already in place", async () => {
+  const root = await scratch("alpha2-node-cancel-stills-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(root, FINISHING_HOST(log));
+  const client = new Alpha2NodeClient({ hostPath });
+  const { project, assets } = exportRequest("");
+  const [first, second] = ["a.png", "b.png"].map((name) => join(root, name));
+  const refused = (request) =>
+    client.stills({ project, assets, ...request }).then(
+      () => assert.fail("the stills resolved"),
+      (error) => error,
+    );
+  const control = await refused({ stills: [{ time: 0, output: first }] });
+  assert.equal(control.code, "CANCELLED");
+  assert.deepEqual(control.details, { outputsInPlace: [first] });
+
+  const controller = new AbortController();
+  const pending = refused({
+    stills: [
+      { time: 0, output: first },
+      { time: 1, output: second },
+    ],
+    signal: controller.signal,
+  });
+  while ((await startsIn(log)).length < 2)
+    await new Promise((next) => setTimeout(next, 10));
+  controller.abort();
+  const error = await pending;
+  assert.equal((await startsIn(log)).at(-1), "cancel");
+  assert.equal(await readFile(first, "utf8"), "first still");
+  assert.ok(error instanceof Alpha2AbortError, String(error));
+  assert.deepEqual(error.details, { outputsInPlace: [first] });
+});
+
+async function whileWritesReportLate(run) {
+  const write = HostWire.prototype.write;
+  HostWire.prototype.write = function (written, callback) {
+    write.call(
+      this,
+      written,
+      callback && ((error) => setTimeout(() => callback(error), 1_000)),
+    );
+  };
+  try {
+    return await run();
+  } finally {
+    HostWire.prototype.write = write;
+  }
+}
+
+test("a request the host reported on is cancelled by message although its write has not reported", async () => {
+  const root = await scratch("alpha2-node-late-write-cancel-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(root, CANCELLABLE_HOST(log));
+  const client = new Alpha2NodeClient({ hostPath });
+  const controller = new AbortController();
+  await assert.rejects(
+    whileWritesReportLate(() =>
+      client.exportProject(
+        exportRequest("out.mp4", {
+          signal: controller.signal,
+          onProgress: () => controller.abort(),
+        }),
+      ),
+    ),
+    (error) => error instanceof Alpha2AbortError,
+  );
+  const lines = await startsIn(log);
+  assert.match(lines[2] ?? "", /^cancel node-/, lines.join());
+  assert.equal(lines[3], "partial removed");
+  assert.ok(alive(Number(lines[0].split(" ")[1])), "the host was ended");
+});
+
+test("a request the host reported on is not run again when the host exits before its write has reported", async () => {
+  const root = await scratch("alpha2-node-late-write-exit-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(
+    root,
+    `import { appendFileSync } from "node:fs";
+import { progress, serve } from ${IO};
+serve((request) => {
+  appendFileSync(${JSON.stringify(log)}, request.operation + "\\n");
+  progress(request, { phase: "frames", completed: 0, total: 1 }, () => process.exit(3));
+});
+`,
+  );
+  const client = new Alpha2NodeClient({ hostPath });
+  const error = await whileWritesReportLate(() =>
+    client.exportProject(exportRequest("out.mp4")).then(
+      () => assert.fail("the export resolved"),
+      (cause) => cause,
+    ),
+  );
+  assert.equal(error.code, "HOST_EXITED", error.message);
+  assert.equal(error.exitCode, 3);
+  assert.deepEqual(await startsIn(log), ["export"]);
+});
+
 test(
   "a host that does not answer a cancel within the timeout is ended",
   { timeout: 30_000 },
@@ -3433,28 +3862,100 @@ process.stdout.write(JSON.stringify(result) + "\\n");
   await waitUntil(() => !alive(pid), "the host to exit after its client");
 });
 
-test("a request goes only to a host started with the environment it would start one with now", async () => {
+for (const [name, onEnd] of [
+  [
+    "draining first",
+    `drain("input-closed"); setTimeout(() => process.exit(0), 300);`,
+  ],
+  ["slowly", "setTimeout(() => process.exit(0), 300);"],
+  ["at once", "process.exit(0);"],
+])
+  test(`a request of other modes ends one idle host however long that takes: ${name}`, async () => {
+    const root = await scratch("alpha2-node-one-leaves-");
+    const log = join(root, "log");
+    const hostPath = await fakeHost(
+      root,
+      `import { appendFileSync } from "node:fs";
+import { drain, respond, serve } from ${IO};
+process.on("exit", () => appendFileSync(${JSON.stringify(log)}, "exit " + process.pid + "\\n"));
+serve((request) => setTimeout(() => respond(request, { ok: true, result: { pid: process.pid } }), 300), { onEnd: () => { ${onEnd} } });
+`,
+    );
+    const client = new Alpha2NodeClient({ hostPath, concurrency: 3 });
+    const warm = await Promise.all([1, 2, 3].map(() => exported(client)));
+    assert.equal(new Set(warm.map(({ pid }) => pid)).size, 3);
+    await exported(client, { videoDecode: "software" });
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const exits = await startsIn(log);
+    assert.equal(exits.length, 1, exits.join(", "));
+    assert.ok(
+      warm.some(({ pid }) => exits[0] === `exit ${pid}`),
+      exits[0],
+    );
+    await client.close();
+  });
+
+async function withEnv(name, value, body) {
+  const saved = process.env[name];
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+  try {
+    return await body();
+  } finally {
+    if (saved === undefined) delete process.env[name];
+    else process.env[name] = saved;
+  }
+}
+
+test("a client's hosts keep the environment the client was made with", async () => {
   const root = await scratch("alpha2-node-pool-environment-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(
+    root,
+    POOLED_HOST(
+      log,
+      "result.setting = process.env.ALPHA2_NODE_TEST_SETTING; result.status = 'ready';",
+    ),
+  );
+  const make = () => new Alpha2NodeClient({ hostPath, concurrency: 2 });
+  const client = await withEnv("ALPHA2_NODE_TEST_SETTING", "old", make);
+  await withEnv("ALPHA2_NODE_TEST_SETTING", "new", async () => {
+    const first = await exported(client);
+    assert.equal(first.setting, "old");
+    process.env.ALPHA2_NODE_TEST_SETTING = "newer";
+    const second = await exported(client);
+    assert.deepEqual([second.pid, second.setting], [first.pid, "old"]);
+    assert.equal((await exported(make())).setting, "newer");
+  });
+});
+
+test("a capability report outlives a change of an unrelated variable", async () => {
+  const root = await scratch("alpha2-node-pool-probe-environment-");
   const log = join(root, "log");
   const client = new Alpha2NodeClient({
     hostPath: await fakeHost(root, POOLED_HOST(log)),
-    concurrency: 2,
   });
-  const saved = process.env.ALPHA2_NODE_TEST_SETTING;
-  delete process.env.ALPHA2_NODE_TEST_SETTING;
-  try {
-    const first = await exported(client);
-    assert.equal((await exported(client)).pid, first.pid);
-    process.env.ALPHA2_NODE_TEST_SETTING = "1";
-    const changed = await exported(client);
-    assert.notEqual(changed.pid, first.pid);
-    assert.equal((await exported(client)).pid, changed.pid);
-    delete process.env.ALPHA2_NODE_TEST_SETTING;
-    assert.equal((await exported(client)).pid, first.pid);
-  } finally {
-    if (saved === undefined) delete process.env.ALPHA2_NODE_TEST_SETTING;
-    else process.env.ALPHA2_NODE_TEST_SETTING = saved;
-  }
+  await withEnv("ALPHA2_NODE_TEST_SETTING", "old", async () => {
+    const report = await client.getCapabilities();
+    process.env.ALPHA2_NODE_TEST_SETTING = "new";
+    assert.equal(await client.getCapabilities(), report);
+  });
+  const lines = await startsIn(log);
+  assert.equal(lines.filter((line) => line.startsWith("start")).length, 1);
+});
+
+test("a relative cache directory is resolved where the client was made", async () => {
+  const root = await scratch("alpha2-node-cache-made-");
+  const hostPath = await fakeHost(join(root, "started"), CACHE_HOST);
+  process.chdir(root);
+  const madeIn = process.cwd();
+  const client = await withEnv(
+    "ALPHA2_HOST_CACHE_DIR",
+    "some/cache",
+    () => new Alpha2NodeClient({ hostPath }),
+  );
+  process.chdir("started");
+  assert.equal((await exported(client)).cache, resolve(madeIn, "some/cache"));
 });
 
 /** Asks an extract's extractor for one `video` step and answers as the host would. */
@@ -4601,6 +5102,56 @@ test("the extract and plugin limits become serve flags", async () => {
   );
 });
 
+test("the readers option becomes serve flags and a malformed one starts no host", async () => {
+  const root = await scratch("alpha2-node-reader-flags-");
+  const starts = join(root, "starts");
+  const hostPath = await fakeHost(
+    root,
+    LOGGING_HOST(starts, join(root, "requests")),
+  );
+  const flagsOf = async (readers) => {
+    await new Alpha2NodeClient({ hostPath, readers }).getCapabilities();
+    return JSON.parse((await startsIn(starts)).at(-1));
+  };
+  assert.deepEqual(await flagsOf(undefined), []);
+  assert.deepEqual(await flagsOf({}), []);
+  assert.deepEqual(
+    await flagsOf({
+      isolation: "process",
+      memoryLimitBytes: 2 ** 26,
+      callTimeoutMs: 5_000,
+    }),
+    [
+      "--reader-isolation",
+      "process",
+      "--reader-memory-limit",
+      String(2 ** 26),
+      "--reader-call-timeout",
+      "5000",
+    ],
+  );
+  assert.deepEqual(await flagsOf({ isolation: "in-process" }), [
+    "--reader-isolation",
+    "in-process",
+  ]);
+  const started = (await startsIn(starts)).length;
+  for (const [readers, named] of [
+    ["process", "readers."],
+    [{ isolation: "worker" }, "readers.isolation"],
+    [{ memoryLimitBytes: 2 ** 26 - 1 }, "readers.memoryLimitBytes"],
+    [{ memoryLimitBytes: 2 ** 27 + 0.5 }, "readers.memoryLimitBytes"],
+    [{ callTimeoutMs: 0 }, "readers.callTimeoutMs"],
+    [{ callTimeoutMs: Infinity }, "readers.callTimeoutMs"],
+  ])
+    assert.throws(
+      () => new Alpha2NodeClient({ hostPath, readers }),
+      (error) =>
+        error.code === "INVALID_INPUT" && error.message.startsWith(named),
+      JSON.stringify(readers),
+    );
+  assert.equal((await startsIn(starts)).length, started);
+});
+
 test("an extract step timeout of Infinity waits forever", async () => {
   const root = await scratch("alpha2-node-limit-infinity-");
   const starts = join(root, "starts");
@@ -4710,4 +5261,38 @@ test("an audio-only export needs no effect asset paths", async () => {
       error.code === "MISSING_INPUT" &&
       error.message === "missing effect asset path for resource look",
   );
+});
+
+test("a request writes its project once, as a whole message would", async () => {
+  const root = await scratch("alpha2-node-project-once-");
+  const log = join(root, "log.jsonl");
+  const client = new Alpha2NodeClient({
+    hostPath: await fakeHost(root, PATHS_HOST(log)),
+  });
+  const { project } = exportRequest("out.mp4");
+  project.name = "\u00e9\u4e2d\ud83d\ude00 \u2028";
+  let writes = 0;
+  const { sources } = project;
+  project.sources = Object.defineProperty([...sources], "toJSON", {
+    value: () => {
+      writes += 1;
+      return sources;
+    },
+  });
+  for (const call of [
+    () => client.exportProject(exportRequest("out.mp4", { project })),
+    () => client.stills({ project, assets: {}, stills: [{ time: 0 }] }),
+    () => client.conform({ project, assets: {} }),
+  ]) {
+    writes = 0;
+    await call();
+    assert.equal(writes, 1);
+  }
+  const sent = (await startsIn(log))
+    .map((line) => JSON.parse(line).request)
+    .filter((request) => request !== undefined);
+  assert.equal(sent.length, 3);
+  for (const request of sent)
+    assert.deepEqual(request.project, { ...project, sources });
+  await client.close();
 });

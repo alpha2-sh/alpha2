@@ -24,7 +24,7 @@ rss=${ALPHA2_FUZZ_RSS_MB:-2560}
 
 timeout_of() {
   case $1 in
-    extension_pdf) echo "${ALPHA2_FUZZ_TIMEOUT:-120}" ;;
+    extension_pdf | extension_svg | text_raster) echo "${ALPHA2_FUZZ_TIMEOUT:-120}" ;;
     *) echo "$timeout" ;;
   esac
 }
@@ -71,7 +71,10 @@ seed() {
       cp "$corpus"/*.svg "$dir"/
       hostile "$target" "$dir"
       ;;
-    extension_animated) cp "$corpus"/*.gif "$corpus"/*.webp "$corpus"/*.png "$dir"/ ;;
+    extension_animated)
+      cp "$corpus"/*.gif "$corpus"/*.webp "$corpus"/*.png "$dir"/
+      hostile "$target" "$dir"
+      ;;
     extension_exr)
       cp "$corpus"/*.exr "$dir"/
       hostile "$target" "$dir"
@@ -187,6 +190,41 @@ seed() {
         fs.writeFileSync(`${dir}/call`, Buffer.concat([start, log, returned]));
       ' "$dir"
       ;;
+    reader_wire)
+      node -e '
+        const dir = process.argv[1];
+        const fs = require("fs");
+        const message = (value) => {
+          const payload = Buffer.from(JSON.stringify(value));
+          const head = Buffer.alloc(5);
+          head.writeUInt32LE(payload.length, 0);
+          head.writeUInt8(1, 4);
+          return Buffer.concat([head, payload]);
+        };
+        const stream = (name, ...values) =>
+          fs.writeFileSync(`${dir}/${name}`, Buffer.concat([
+            Buffer.from("running 1 test\nA2READR\n"), ...values.map(message)]));
+        const hello = { kind: "hello", wire: 1, version: "0.14.0", memory_limit: 2147483648 };
+        const picture = { width: 2, height: 2, format: "rgba8", index: 0, start: 0, end: 4000, diagnostics: [] };
+        const report = { format: "lottie", width: 2, height: 2, timing: { kind: "frames", durations: [4000, 4000] },
+          loop_count: 0, items: ["a"], item: "a", color: null, diagnostics: [] };
+        stream("start", hello);
+        stream("open", hello, { kind: "opened", sequence: 1, report, resident: 9 },
+          { kind: "opened", sequence: 2, report: { ...report, timing: { kind: "static" } }, resident: 9 });
+        stream("draw", hello,
+          { kind: "need_fonts", held: null }, { kind: "need", locator: "a.png" }, { kind: "need_region", bytes: 16 },
+          { kind: "drawn", sequence: 1, picture, place: { at: "region", offset: 0, length: 16 }, resident: 9 },
+          { kind: "drawn", sequence: 2, picture, place: { at: "stream", length: 16 }, resident: 9 },
+          { kind: "drawn", sequence: 3, picture, place: { at: "same" }, resident: 9 });
+        stream("refusals", hello,
+          { kind: "failed", sequence: 1, failure: { kind: "malformed", text: "no" } },
+          { kind: "font_read", sequence: 2, refusal: { face: 0, reason: "no" } },
+          { kind: "probed", sequence: 3, report: null }, { kind: "closed", sequence: 4, live: 0 });
+        stream("asked",
+          { kind: "open", sequence: 1, source: { format: "svg" }, bytes: 9, share: 0 },
+          { kind: "render", sequence: 2, ticks: 0, fit: [2, 2], share: 0 });
+      ' "$dir"
+      ;;
     extract_emits)
       node -e '
         const dir = process.argv[1];
@@ -269,18 +307,23 @@ seed() {
       ;;
     lut_cube) cp tests/corpus/*.cube "$dir"/ ;;
     text_raster)
-      # 16 parameter bytes (size, width, spacing, align, one stroke, a state), then the text.
       node -e '
         const [golden, dir] = process.argv.slice(1);
         const fs = require("fs");
-        const head = Buffer.from([6, 0, 40, 64, 64, 0, 0, 1, 128, 128, 128, 26, 26, 0, 255, 128]);
+        const neverInUtf8 = 0xff;
+        const request = [6, 0, 40, 64, 64, 0, 0, 1, 128];
+        const undistorted = [128, 128, 26, 26, 0, 255, 128, 26, 0, 0, 128, 128];
+        const revealed = [0, 255, 0];
+        const strokeKept = [0, 255, 0];
+        const regularWeight = [1, 0];
+        const tail = Buffer.from([neverInUtf8, ...request, ...undistorted, ...revealed, ...strokeKept, ...regularWeight]);
         JSON.parse(fs.readFileSync(golden, "utf8")).cases.forEach((test, index) => {
           const text = test.request.text ?? test.request.runs?.map((run) => run.text ?? "").join("");
-          if (text) fs.writeFileSync(`${dir}/text-${index}`, Buffer.concat([head, Buffer.from(text)]));
+          if (text) fs.writeFileSync(`${dir}/text-${index}`, Buffer.concat([Buffer.from(text), tail]));
         });
       ' tests/golden/text_raster.json "$dir"
       ;;
-    font_bytes) cp tests/fonts/*.ttf tests/fonts/*.ttc "$dir"/ ;;
+    font_bytes) cp tests/fonts/*.ttf tests/fonts/*.ttc tests/fonts/*.otf "$dir"/ ;;
     host_frames)
       # Frames as docs/host-protocol.md lays them out: one plain, one with an attachment, both.
       node -e '

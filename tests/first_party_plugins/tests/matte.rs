@@ -96,6 +96,7 @@ impl Supplier for PannedPortrait {
         let index = time.ticks() / FRAME_TICKS;
         Ok((0..FRAMES).contains(&index).then(|| SuppliedFrame {
             pts: MediaTime(index * FRAME_TICKS),
+            shown_from: MediaTime(index * FRAME_TICKS),
             width: WIDTH,
             height: HEIGHT,
             rgba: self.picture(index),
@@ -126,7 +127,7 @@ impl MediaSink for CollectMatteSink {
         _start_sample: i64,
         _frames: u32,
         _rate: u32,
-        _channels: u32,
+        _speakers: &alpha2_media::SpeakerLayout,
         _samples: &[f32],
     ) -> Result<(), String> {
         Err("unexpected audio block".to_owned())

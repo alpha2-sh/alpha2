@@ -42,6 +42,37 @@ fn an_interrupt_stops_the_call_that_waits_on_input() {
     assert!(input.read_packet().expect("a packet").is_some());
 }
 
+#[test]
+fn a_seek_after_an_interrupted_read_reads_to_the_end_of_the_file() {
+    let backward = i32::try_from(ffi::AVSEEK_FLAG_BACKWARD).expect("flag fits");
+    let packets = |input: &mut DemuxInput| {
+        std::iter::from_fn(|| input.read_packet().transpose())
+            .map(|packet| packet.map(|packet| packet.pts))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    for (name, format) in [
+        ("audio-gap.mkv", c"matroska"),
+        ("audio-flac-4.0.flac", c"flac"),
+        ("h264-bt709-res-change.ts", c"mpegts"),
+    ] {
+        let mut input = open_input(InputLocation::File(&corpus(name)), format, None)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        input.seek(-1, 0, backward).expect("seek");
+        let whole = packets(&mut input).expect("the file reads to its end");
+        input.interrupt_when(|| true);
+        input.seek(-1, 0, backward).ok();
+        let interrupted = packets(&mut input);
+        assert_eq!(
+            interrupted,
+            Err(RsmpegError::AVError(ffi::AVERROR_EXIT)),
+            "{name}"
+        );
+        input.interrupt_when(|| false);
+        input.seek(-1, 0, backward).expect("seek");
+        assert_eq!(packets(&mut input), Ok(whole), "{name}");
+    }
+}
+
 /// A JPEG with an Exif segment opens with the JPEG demuxer, not `image2`.
 #[test]
 fn a_still_opens_with_the_demuxer_its_bytes_name() {
@@ -228,80 +259,24 @@ fn a_failed_custom_read_is_kept_and_stops_the_call() {
     );
 }
 
-fn candidate(index: usize, impaired: bool, default: bool, bit_rate: i64) -> StreamCandidate {
-    StreamCandidate {
-        index,
-        impaired,
-        default,
-        bit_rate,
-    }
+fn default_audio(name: &str, usable: impl Fn(usize) -> bool) -> Option<usize> {
+    open_input(InputLocation::File(&corpus(name)), c"mov", None)
+        .expect(name)
+        .default_stream(ffi::AVMEDIA_TYPE_AUDIO, usable)
 }
 
 #[test]
-fn streams_rank_by_disposition_then_bit_rate_then_order() {
-    assert_eq!(rank_streams(&[]), None);
-    assert_eq!(
-        rank_streams(&[
-            candidate(1, false, false, 64_000),
-            candidate(2, false, false, 128_000),
-            candidate(3, false, false, 128_000),
-        ]),
-        Some(2)
-    );
-    assert_eq!(
-        rank_streams(&[
-            candidate(1, false, false, 320_000),
-            candidate(2, false, true, 64_000),
-        ]),
-        Some(2)
-    );
-    assert_eq!(
-        rank_streams(&[
-            candidate(1, true, true, 320_000),
-            candidate(2, false, false, 64_000),
-            candidate(3, true, false, 320_000),
-        ]),
-        Some(1),
-        "an impaired default ties a plain track and wins on bit rate"
-    );
-    assert_eq!(
-        rank_streams(&[
-            candidate(1, true, false, 320_000),
-            candidate(2, false, false, 64_000),
-        ]),
-        Some(2)
-    );
+fn the_default_stream_is_the_first_flagged_one_else_the_first() {
+    assert_eq!(default_audio("audio-two-streams.mov", |_| true), Some(0));
+    assert_eq!(default_audio("audio-default-second.mov", |_| true), Some(1));
+    assert_eq!(default_audio("audio-two-defaults.mov", |_| true), Some(0));
 }
 
 #[test]
-fn the_best_stream_skips_a_refused_stream_and_one_without_a_decoder() {
-    let policy = open_input(
-        InputLocation::File(&corpus("audio-disallowed-first.mov")),
-        c"mov",
-        None,
-    )
-    .expect("the MOV opens");
-    assert_eq!(
-        policy.best_stream(ffi::AVMEDIA_TYPE_AUDIO, |_| true),
-        Ok(Some(0))
-    );
-    assert_eq!(
-        policy.best_stream(ffi::AVMEDIA_TYPE_AUDIO, |index| index != 0),
-        Ok(Some(1))
-    );
-    assert_eq!(
-        policy.best_stream(ffi::AVMEDIA_TYPE_AUDIO, |_| false),
-        Ok(None)
-    );
-
-    let undecodable = open_input(
-        InputLocation::File(&corpus("audio-undecodable.mp4")),
-        c"mov",
-        None,
-    )
-    .expect("the MP4 opens");
-    assert_eq!(
-        undecodable.best_stream(ffi::AVMEDIA_TYPE_AUDIO, |_| true),
-        Ok(None)
-    );
+fn the_default_stream_is_one_the_caller_can_use() {
+    let name = "audio-disallowed-first.mov";
+    assert_eq!(default_audio(name, |index| index != 0), Some(1));
+    assert_eq!(default_audio(name, |_| false), None);
+    let second = "audio-default-second.mov";
+    assert_eq!(default_audio(second, |index| index != 1), Some(0));
 }

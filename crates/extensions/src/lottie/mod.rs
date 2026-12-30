@@ -8,7 +8,7 @@ mod device;
 mod normalize;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use kurbo::{Affine, PathEl, Shape};
 use peniko::{BlendMode as PenikoBlend, Brush, Compose, Extend, GradientKind, Mix};
 use resvg::tiny_skia::{
     self, BlendMode, Color, FillRule, GradientStop, IntRect, IntSize, LineCap, LineJoin,
-    LinearGradient, Mask, Paint, PathBuilder, PathStroker, Pixmap, PixmapPaint, Point,
+    LinearGradient, Mask, Paint, PathBuilder, PathStroker, Pixmap, PixmapMut, PixmapPaint, Point,
     RadialGradient, Shader, SpreadMode, Stroke, StrokeDash, SweepGradient, Transform,
 };
 use serde_json::Value;
@@ -29,8 +29,8 @@ use velato::{Composition, RenderSink, Renderer};
 use alpha2_model::{MAX_LOTTIE_DOCUMENT_BYTES, ProviderSource};
 
 use crate::api::{
-    Diagnostic, ExtensionError, Format, FramePixels, ProbeReport, ResourceResolver, Timing,
-    VisualFrame, VisualProvider, VisualSource,
+    Diagnostic, ExtensionError, Format, FramePixels, FrameShape, ProbeReport, ResourceResolver,
+    Timing, VisualFrame, VisualProvider, VisualSource,
 };
 use crate::budget::{MAX_HELD_PIXELS, check_canvas, check_document_size, check_image_pixels};
 
@@ -107,7 +107,7 @@ impl LottieSource {
                 .ok_or_else(|| ExtensionError::Mismatch("not a Lottie animation".into()))?;
             (json, None, Format::Lottie)
         };
-        let (mut report, depth, sanitized) = inspect(json, format)?;
+        let (mut report, held, sanitized) = inspect(json, format)?;
         if let Some(package) = &package {
             report.items.clone_from(&package.ids);
             report.item = Some(item.unwrap_or(&package.ids[0]).to_owned());
@@ -118,14 +118,13 @@ impl LottieSource {
         drop(sanitized);
         let composition = Composition::from_slice(&text)
             .map_err(|error| ExtensionError::Malformed(format!("{error:?}")))?;
-        let composition_bytes = text.len();
         drop(text);
         // Each asset is sized from its header and counted before it is decoded; assets naming one
         // file share one decode and count once.
         let mut images = HashMap::new();
         let mut decoded = HashMap::<String, Option<Arc<Pixmap>>>::new();
         let mut pixels = 0_u64;
-        for (id, asset) in &composition.images {
+        for (id, asset) in composition.images.iter().collect::<BTreeMap<_, _>>() {
             let key = asset_key(asset);
             let pixmap = if let Some(known) = decoded.get(&key) {
                 known.clone()
@@ -160,8 +159,8 @@ impl LottieSource {
         }
         Ok(Self {
             composition,
-            composition_bytes,
-            depth,
+            composition_bytes: held.composition,
+            depth: held.depth,
             renderer: Renderer::new(),
             images,
             report,
@@ -401,6 +400,11 @@ impl<'a> Package<'a> {
                 "dotLottie: the manifest lists no animation".into(),
             ));
         }
+        if ids.len() > MAX_DOTLOTTIE_FILES {
+            return Err(ExtensionError::Budget(format!(
+                "the dotLottie manifest lists more than {MAX_DOTLOTTIE_FILES} animations"
+            )));
+        }
         Ok(Self { ids, ..package })
     }
 
@@ -447,17 +451,17 @@ impl<'a> Package<'a> {
         Ok(Some(contents))
     }
 
-    /// An animation's JSON, under `a/` (version 2) or `animations/` (version 1).
     fn animation(&self, id: Option<&str>) -> Result<Value, ExtensionError> {
-        let id = match id {
-            Some(id) if self.ids.iter().any(|known| known == id) => id,
-            Some(id) => {
-                return Err(ExtensionError::Mismatch(format!(
-                    "the dotLottie package has no animation {id}"
-                )));
-            }
-            None => &self.ids[0],
-        };
+        match id {
+            Some(id) if !self.ids.iter().any(|known| known == id) => Err(ExtensionError::Mismatch(
+                format!("the dotLottie package has no animation {id}"),
+            )),
+            id => self.listed_animation(id.unwrap_or(&self.ids[0])),
+        }
+    }
+
+    /// An animation's JSON, under `a/` (version 2) or `animations/` (version 1).
+    fn listed_animation(&self, id: &str) -> Result<Value, ExtensionError> {
         let bytes = self
             .first_file(
                 &[format!("a/{id}.json"), format!("animations/{id}.json")],
@@ -478,7 +482,7 @@ impl<'a> Package<'a> {
         let mut first = None;
         for id in &self.ids {
             match self
-                .animation(Some(id))
+                .listed_animation(id)
                 .and_then(|json| inspect(json, Format::DotLottie))
             {
                 Ok((report, _, _)) => {
@@ -532,8 +536,13 @@ impl<'a> Package<'a> {
     }
 }
 
-/// The animation's report, the most offscreen layers a frame holds, and its normalized JSON.
-fn inspect(json: Value, format: Format) -> Result<(ProbeReport, u64, Value), ExtensionError> {
+struct Held {
+    /// Most offscreen layers a frame holds, each the size drawn.
+    depth: u64,
+    composition: usize,
+}
+
+fn inspect(json: Value, format: Format) -> Result<(ProbeReport, Held, Value), ExtensionError> {
     let root = json
         .as_object()
         .ok_or_else(|| ExtensionError::Malformed("the animation is not an object".into()))?;
@@ -555,7 +564,11 @@ fn inspect(json: Value, format: Format) -> Result<(ProbeReport, u64, Value), Ext
     );
     check_canvas(width, height)?;
     let (normalized, sanitized) = normalize::normalize(json)?;
-    let normalize::Normalized { diagnostics, depth } = normalized;
+    let normalize::Normalized {
+        diagnostics,
+        depth,
+        held,
+    } = normalized;
     check_held(depth, width, height)?;
     Ok((
         ProbeReport {
@@ -574,7 +587,10 @@ fn inspect(json: Value, format: Format) -> Result<(ProbeReport, u64, Value), Ext
             color: None,
             diagnostics,
         },
-        depth,
+        Held {
+            depth,
+            composition: held,
+        },
         sanitized,
     ))
 }
@@ -662,7 +678,6 @@ fn short(name: &str) -> String {
 /// An open Lottie animation; PNG assets are decoded once at open.
 struct LottieSource {
     composition: Composition,
-    /// The normalized text velato parsed, standing for the size of the composition.
     composition_bytes: usize,
     /// Most offscreen layers a frame holds, each the size drawn.
     depth: u64,
@@ -673,42 +688,61 @@ struct LottieSource {
     last: Option<VisualFrame>,
 }
 
+impl LottieSource {
+    fn frame_shape(&self, time: MediaTime, fit: (u32, u32)) -> Result<FrameShape, ExtensionError> {
+        let (index, start, end) = self.report.timing.frame_at(time);
+        let (width, height) = fitted(self.report.width, self.report.height, fit);
+        check_held(self.depth, width, height)?;
+        Ok(FrameShape {
+            width,
+            height,
+            index,
+            start,
+            end,
+        })
+    }
+}
+
 impl VisualSource for LottieSource {
     fn report(&self) -> &ProbeReport {
         &self.report
     }
 
     fn render(&mut self, time: MediaTime, fit: (u32, u32)) -> Result<VisualFrame, ExtensionError> {
-        let (index, start, end) = self.report.timing.frame_at(time);
-        let (width, height) = fitted(self.report.width, self.report.height, fit);
-        check_held(self.depth, width, height)?;
-        if let Some(last) = self
-            .last
-            .as_ref()
-            .filter(|last| last.index == index && (last.width, last.height) == (width, height))
-        {
+        let shape = self.frame_shape(time, fit)?;
+        if let Some(last) = self.last.as_ref().filter(|last| {
+            last.index == shape.index && (last.width, last.height) == (shape.width, shape.height)
+        }) {
             return Ok(last.clone());
         }
-        let mut sink = SkiaSink::new(width, height, &self.images)?;
+        let mut pixels = vec![0; shape.byte_len()];
+        self.draw(&shape, &mut pixels)?;
+        let frame = shape.with_pixels(FramePixels::Rgba8(pixels.into()), Vec::new());
+        self.last = Some(frame.clone());
+        Ok(frame)
+    }
+
+    fn shape(
+        &self,
+        time: MediaTime,
+        fit: (u32, u32),
+    ) -> Option<Result<FrameShape, ExtensionError>> {
+        Some(self.frame_shape(time, fit))
+    }
+
+    fn draw(&mut self, shape: &FrameShape, memory: &mut [u8]) -> Result<(), ExtensionError> {
+        let (width, height) = (shape.width, shape.height);
+        let mut sink = SkiaSink::new(memory, width, height, &self.images)?;
         #[allow(clippy::cast_precision_loss)]
-        let frame = self.composition.frames.start + index as f64;
+        let frame = self.composition.frames.start + shape.index as f64;
         let transform = Affine::scale_non_uniform(
             f64::from(width) / f64::from(self.report.width),
             f64::from(height) / f64::from(self.report.height),
         );
         self.renderer
             .append(&self.composition, frame, transform, 1.0, &mut sink);
-        let frame = VisualFrame {
-            width,
-            height,
-            pixels: FramePixels::Rgba8(sink.finish().into()),
-            index,
-            start,
-            end,
-            diagnostics: Vec::new(),
-        };
-        self.last = Some(frame.clone());
-        Ok(frame)
+        sink.finish();
+        Ok(())
     }
 
     fn resident_bytes(&self) -> usize {
@@ -748,6 +782,8 @@ fn fitted(width: u32, height: u32, fit: (u32, u32)) -> (u32, u32) {
 struct SkiaSink<'a> {
     width: u32,
     height: u32,
+    canvas: &'a mut [u8],
+    canvas_dirty: Option<IntRect>,
     layers: Vec<Layer>,
     images: &'a HashMap<String, Arc<Pixmap>>,
     /// An all-255 mask for a clip covering the canvas, built once a frame.
@@ -776,24 +812,22 @@ struct Layer {
 
 impl<'a> SkiaSink<'a> {
     fn new(
+        canvas: &'a mut [u8],
         width: u32,
         height: u32,
         images: &'a HashMap<String, Arc<Pixmap>>,
     ) -> Result<Self, ExtensionError> {
-        let pixmap = Pixmap::new(width, height).ok_or_else(|| {
-            ExtensionError::Budget(format!("cannot rasterize at {width}x{height}"))
-        })?;
+        if PixmapMut::from_bytes(canvas, width, height).is_none() {
+            return Err(ExtensionError::Budget(format!(
+                "cannot rasterize at {width}x{height}"
+            )));
+        }
         Ok(Self {
             width,
             height,
-            layers: vec![Layer {
-                pixmap: Some(pixmap),
-                blend: BlendMode::SourceOver,
-                alpha: 1.0,
-                clip: None,
-                bounds: IntRect::from_xywh(0, 0, width, height),
-                dirty: None,
-            }],
+            canvas,
+            canvas_dirty: None,
+            layers: Vec::new(),
             images,
             covering: None,
             pool: Vec::new(),
@@ -806,14 +840,10 @@ impl<'a> SkiaSink<'a> {
         })
     }
 
-    fn finish(mut self) -> Vec<u8> {
-        while self.layers.len() > 1 {
+    fn finish(mut self) {
+        while !self.layers.is_empty() {
             self.pop_layer();
         }
-        self.layers
-            .pop()
-            .and_then(|layer| layer.pixmap)
-            .map_or_else(Vec::new, Pixmap::take)
     }
 
     /// Composites every layer whole in tests, as the reference for bounded compositing.
@@ -825,23 +855,29 @@ impl<'a> SkiaSink<'a> {
         false
     }
 
-    /// The last layer with its own pixmap.
-    fn target(&mut self) -> Option<&mut Layer> {
-        self.layers
+    fn target(&mut self) -> (PixmapMut<'_>, &mut Option<IntRect>) {
+        let own = self
+            .layers
             .iter_mut()
             .rev()
-            .find(|layer| layer.pixmap.is_some())
+            .find_map(|layer| Some((layer.pixmap.as_mut()?.as_mut(), &mut layer.dirty)));
+        own.unwrap_or_else(|| {
+            let canvas = PixmapMut::from_bytes(self.canvas, self.width, self.height);
+            (
+                canvas.expect("the size was checked"),
+                &mut self.canvas_dirty,
+            )
+        })
     }
 
-    /// The target pixmap, marking `bounds` (device pixels, `None` for all) as drawn on.
-    fn draw_on(&mut self, bounds: Option<IntRect>) -> &mut Pixmap {
+    fn draw_on(&mut self, bounds: Option<IntRect>) -> PixmapMut<'_> {
         let canvas = IntRect::from_xywh(0, 0, self.width, self.height);
-        let layer = self.target().expect("the canvas is a layer");
-        layer.dirty = match (layer.dirty, bounds.or(canvas)) {
+        let (pixels, drawn) = self.target();
+        *drawn = match (*drawn, bounds.or(canvas)) {
             (Some(dirty), Some(bounds)) => union(dirty, bounds),
             (dirty, bounds) => dirty.or(bounds),
         };
-        layer.pixmap.as_mut().expect("a layer with a pixmap")
+        pixels
     }
 
     /// Device pixels a path in `bounds` can touch through `transform`, plus a two-pixel margin
@@ -887,7 +923,7 @@ impl<'a> SkiaSink<'a> {
             && blend == BlendMode::SourceOver
             && opaque
             && !self.whole()
-            && self.target().is_some_and(|layer| layer.dirty.is_none())
+            && self.target().1.is_none()
         {
             self.layers.push(Layer {
                 pixmap: None,
@@ -1018,9 +1054,6 @@ impl RenderSink for SkiaSink<'_> {
     }
 
     fn pop_layer(&mut self) {
-        if self.layers.len() < 2 {
-            return;
-        }
         let Some(layer) = self.layers.pop() else {
             return;
         };

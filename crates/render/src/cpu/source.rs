@@ -16,8 +16,8 @@ use super::image::{CpuImage, PixelBox};
 use super::renderer::add_elapsed;
 use crate::hdr::HdrToneMap;
 use crate::yuv::{
-    HdrHandling, PlaneStorage, PresentedEncoding, hdr_handling, presentation_uniform_bytes,
-    uniform_bytes, validate_presentation,
+    HdrHandling, ONE_SAMPLE_REDUCTION, PlaneStorage, PresentedEncoding, hdr_handling,
+    presentation_uniform_bytes, uniform_bytes, validate_presentation,
 };
 use crate::{
     ColorDiagnostic, ColorPolicy, RenderError, RenderSize, SourceAlpha, SourcePlane,
@@ -114,6 +114,12 @@ impl CpuSource {
                 .get()
                 .map_or(0, |image| image.retained_bytes()),
         }
+    }
+
+    /// This source with its picture converted now and the decoder's buffers given back.
+    #[must_use]
+    pub fn settled(&self, renderer: &CpuRenderer) -> Self {
+        Self::image(self.presented(renderer))
     }
 
     /// The picture the source shows, converting it on first use.
@@ -363,7 +369,7 @@ impl Geometry {
         }
         let wanted = |extent: f32, drawn: f32| {
             let footprint = extent / drawn;
-            if footprint > 2.0 {
+            if footprint > ONE_SAMPLE_REDUCTION {
                 (footprint - 0.0001).ceil().clamp(1.0, 8.0)
             } else {
                 1.0
@@ -663,7 +669,8 @@ impl YuvConversion {
     }
 
     /// Sampled codes decoded by range and matrix to sRGB-encoded R'G'B'.
-    #[inline]
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
     fn encoded_from(&self, codes: [f32; 3]) -> [f32; 3] {
         let yuv = [
             codes[0] * self.range_scale[0] + self.range_offset[0],
@@ -779,7 +786,8 @@ impl YuvConversion {
     }
 
     /// An opaque sample's encoded R'G'B' as stored.
-    #[inline]
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
     fn stored_opaque(&self, encoded: [f32; 3]) -> [f32; 4] {
         if self.encoded_identity {
             return [
@@ -905,10 +913,11 @@ fn present_yuv(
     {
         return image;
     }
-    if path.tables()
-        && let Some(image) = present_tables(renderer, output, &planes, conversion)
-    {
-        return image;
+    if path.tables() {
+        return match &planes.alpha {
+            Some(alpha) => present_alpha_tables(renderer, output, &planes, alpha, conversion),
+            None => present_tables(renderer, output, &planes, conversion),
+        };
     }
     let geometry = conversion.geometry;
     let alpha = conversion.alpha;
@@ -964,8 +973,14 @@ impl YuvConversion {
     /// output axis drives one source axis.
     fn axis_tap(&self, axis: usize, destination: f32, planes: &Planes<'_>) -> AxisTap {
         let geometry = &self.geometry;
-        let source = geometry.source_axis(axis);
         let source_pixel = geometry.source_coordinate(axis, destination);
+        AxisTap {
+            inside: geometry.inside_axis(axis, destination),
+            ..self.source_tap(geometry.source_axis(axis), source_pixel, planes)
+        }
+    }
+
+    fn source_tap(&self, source: usize, source_pixel: f32, planes: &Planes<'_>) -> AxisTap {
         let chroma_pixel = ((source_pixel + self.chroma_offset[source])
             * self.chroma_scale[source])
             .clamp(self.chroma_window[source], self.chroma_window[source + 2]);
@@ -975,11 +990,37 @@ impl YuvConversion {
             (planes.y.height, planes.u.height)
         };
         AxisTap {
-            inside: geometry.inside_axis(axis, destination),
-            luma: plane_tap(source_pixel / geometry.source[source], luma_size),
+            inside: true,
+            luma: plane_tap(source_pixel / self.geometry.source[source], luma_size),
             chroma: plane_tap(chroma_pixel / self.chroma_size[source], chroma_size),
         }
     }
+
+    /// Mirrors yuv-to-linear.wesl's `premultiplied_linear`.
+    fn alpha_tap(&self, axis: usize, destination: f32, planes: &Planes<'_>) -> AlphaTap {
+        let geometry = &self.geometry;
+        let source = geometry.source_axis(axis);
+        let source_pixel = geometry.source_coordinate(axis, destination);
+        let texel = source_pixel / geometry.source[source] * geometry.source[source] - 0.5;
+        let origin = texel.floor();
+        let first = geometry.visible[source];
+        let last = first + geometry.visible[source + 2] - 1.0;
+        let corner = |step: f32| {
+            let centre = (origin + step).clamp(first, last) + 0.5;
+            self.source_tap(source, centre, planes)
+        };
+        AlphaTap {
+            sample: self.source_tap(source, source_pixel, planes),
+            corners: [corner(0.0), corner(1.0)],
+            weight: texel - origin,
+        }
+    }
+}
+
+struct AlphaTap {
+    sample: AxisTap,
+    corners: [AxisTap; 2],
+    weight: f32,
 }
 
 impl Plane<'_> {
@@ -1180,22 +1221,22 @@ fn present_separable(
 }
 
 /// Taps of every filter sample of every output position along one output axis.
-struct AxisTable {
+struct AxisTable<T> {
     /// Per output position, whether its centre is inside the drawn rectangle.
     inside: Vec<bool>,
     /// Per output position, one tap per sample in grid order.
-    taps: Vec<AxisTap>,
+    taps: Vec<T>,
     samples: usize,
 }
 
-impl AxisTable {
+impl<T> AxisTable<T> {
     /// `tap` at each of `offsets` from the centre of each position `first..first + count`.
     fn new(
         geometry: &Geometry,
         axis: usize,
         (first, count): (u32, u32),
         offsets: &[f32],
-        tap: impl Fn(usize, f32) -> AxisTap,
+        tap: impl Fn(usize, f32) -> T,
     ) -> Self {
         let mut inside = Vec::with_capacity(count as usize);
         let mut taps = Vec::with_capacity(count as usize * offsets.len());
@@ -1212,19 +1253,18 @@ impl AxisTable {
         }
     }
 
-    fn at(&self, position: usize) -> &[AxisTap] {
+    fn at(&self, position: usize) -> &[T] {
         &self.taps[position * self.samples..(position + 1) * self.samples]
     }
+}
 
-    /// The first and last texel any tap reads, for luma and chroma.
-    fn reach(&self) -> [(u32, u32); 2] {
-        let span = |pick: fn(&AxisTap) -> Tap| {
-            let first = self.taps.iter().map(|tap| pick(tap).0).min().unwrap_or(0);
-            let last = self.taps.iter().map(|tap| pick(tap).1).max().unwrap_or(0);
-            (first, last)
-        };
-        [span(|tap| tap.luma), span(|tap| tap.chroma)]
-    }
+fn reach<'a>(taps: &(impl Iterator<Item = &'a AxisTap> + Clone)) -> [(u32, u32); 2] {
+    let span = |pick: fn(&AxisTap) -> Tap| {
+        let first = taps.clone().map(|tap| pick(tap).0).min().unwrap_or(0);
+        let last = taps.clone().map(|tap| pick(tap).1).max().unwrap_or(0);
+        (first, last)
+    };
+    [span(|tap| tap.luma), span(|tap| tap.chroma)]
 }
 
 /// The line of texels a fixed tap selects across the other source axis, decoded once.
@@ -1266,8 +1306,27 @@ impl Lines {
         }
     }
 
+    fn decode(&mut self, plane: &Plane<'_>, tap: Tap, component: usize, turned: bool) {
+        if turned {
+            self.columns(plane, tap, component);
+        } else {
+            self.rows(plane, tap, component);
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn sample(&self, across: Tap, weight: f32, turned: bool) -> f32 {
+        if turned {
+            self.between_columns(across)
+        } else {
+            self.between_rows(across, weight)
+        }
+    }
+
     /// `Plane::sample` from rows decoded by [`Self::rows`], at column tap `across` and `weight`.
-    #[inline]
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
     fn between_rows(&self, across: Tap, weight: f32) -> f32 {
         let (left, right) = (
             (across.0 - self.first) as usize,
@@ -1279,7 +1338,8 @@ impl Lines {
     }
 
     /// `Plane::sample` from columns lerped by [`Self::columns`], at row tap `across`.
-    #[inline]
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
     fn between_columns(&self, across: Tap) -> f32 {
         let (top, bottom) = (
             (across.0 - self.first) as usize,
@@ -1290,141 +1350,291 @@ impl Lines {
     }
 }
 
-/// Table path for the presentations `present_separable` declines, except alpha planes:
-/// quarter turns and minification. Each output axis drives one source axis, so one table per
-/// output axis holds every sample's taps; for each output row and filter row the two source
-/// lines it reads are decoded once. Every sample is evaluated in the per-pixel path's order
-/// (horizontal lerp, vertical lerp, conversion, grid sum), so the bits are the same.
-#[allow(clippy::too_many_lines)]
+struct ColorLines {
+    luma: Lines,
+    u: Lines,
+    v: Lines,
+}
+
+impl ColorLines {
+    fn new([luma, chroma]: [(u32, u32); 2]) -> Self {
+        Self {
+            luma: Lines::new(luma.0, luma.1),
+            u: Lines::new(chroma.0, chroma.1),
+            v: Lines::new(chroma.0, chroma.1),
+        }
+    }
+
+    fn decode(&mut self, planes: &Planes<'_>, tap: &AxisTap, turned: bool) {
+        self.luma.decode(&planes.y, tap.luma, 0, turned);
+        self.u.decode(&planes.u, tap.chroma, 0, turned);
+        let (plane, component) = planes.v.as_ref().map_or((&planes.u, 1), |plane| (plane, 0));
+        self.v.decode(plane, tap.chroma, component, turned);
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn codes(&self, column: &AxisTap, row: &AxisTap, turned: bool) -> [f32; 3] {
+        [
+            self.luma.sample(column.luma, row.luma.2, turned),
+            self.u.sample(column.chroma, row.chroma.2, turned),
+            self.v.sample(column.chroma, row.chroma.2, turned),
+        ]
+    }
+}
+
+struct StoredRow<'a> {
+    line: &'a mut [[u16; 4]],
+    sums: &'a mut [[f32; 4]],
+    samples: f32,
+    alpha: f32,
+}
+
+impl<'a> StoredRow<'a> {
+    fn new(line: &'a mut [[u16; 4]], sums: &'a mut [[f32; 4]], grid: [f32; 2], alpha: f32) -> Self {
+        sums.fill([0.0; 4]);
+        Self {
+            line,
+            sums,
+            samples: grid[0] * grid[1],
+            alpha,
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::float_cmp)]
+    fn add<T>(&mut self, columns: &AxisTable<T>, mut value: impl FnMut(&T) -> [f32; 4]) {
+        let (single, alpha) = (self.samples == 1.0, self.alpha);
+        let pixels = self.line.iter_mut().zip(self.sums.iter_mut());
+        for (position, (out, sum)) in pixels.enumerate() {
+            if !columns.inside[position] {
+                continue;
+            }
+            for tap in columns.at(position) {
+                let value = value(tap);
+                if single {
+                    *out = half::store4(value.map(|channel| channel * alpha));
+                } else {
+                    for (total, channel) in sum.iter_mut().zip(value) {
+                        *total += channel;
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::float_cmp)]
+    fn finish(self, inside: &[bool]) {
+        if self.samples == 1.0 {
+            return;
+        }
+        for ((out, sum), inside) in self.line.iter_mut().zip(self.sums).zip(inside) {
+            if *inside {
+                *out = half::store4(sum.map(|total| total / self.samples * self.alpha));
+            }
+        }
+    }
+}
+
 fn present_tables(
     renderer: &CpuRenderer,
     output: RenderSize,
     planes: &Planes<'_>,
     conversion: &YuvConversion,
-) -> Option<CpuImage> {
-    if conversion.alpha_plane {
-        return None;
-    }
+) -> CpuImage {
     let geometry = &conversion.geometry;
     let bounds = geometry.bounds(output);
     if bounds.is_empty() {
-        return Some(CpuImage::transparent(output));
+        return CpuImage::transparent(output);
     }
     let grid = geometry.filter_grid();
-    #[allow(clippy::float_cmp)]
-    let single = grid == [1.0, 1.0];
-    let count = grid[0] * grid[1];
-    let tap = |axis, destination| conversion.axis_tap(axis, destination, planes);
-    let columns = AxisTable::new(
-        geometry,
-        0,
-        (bounds.x, bounds.width),
-        &Geometry::grid_offsets(grid, 0),
-        tap,
-    );
-    let rows = AxisTable::new(
-        geometry,
-        1,
-        (bounds.y, bounds.height),
-        &Geometry::grid_offsets(grid, 1),
-        tap,
-    );
-    // Upright and half-turned rows fix a source row pair; quarter-turned rows fix a column pair.
-    let turned = geometry.source_axis(1) == 0;
-    let [(luma_first, luma_last), (chroma_first, chroma_last)] = columns.reach();
-    let alpha = conversion.alpha;
-    let width = bounds.width as usize;
-    let scratch = || {
-        (
-            [
-                Lines::new(luma_first, luma_last),
-                Lines::new(chroma_first, chroma_last),
-                Lines::new(chroma_first, chroma_last),
-            ],
-            vec![[0.0_f32; 4]; width],
+    let table = |axis, range| {
+        let tap = |axis, destination| conversion.axis_tap(axis, destination, planes);
+        AxisTable::new(
+            geometry,
+            axis,
+            range,
+            &Geometry::grid_offsets(grid, axis),
+            tap,
         )
     };
+    let columns = table(0, (bounds.x, bounds.width));
+    let rows = table(1, (bounds.y, bounds.height));
+    // Upright and half-turned rows fix a source row pair; quarter-turned rows fix a column pair.
+    let turned = geometry.source_axis(1) == 0;
+    let read = reach(&columns.taps.iter());
+    let width = bounds.width as usize;
     let mut pixels = renderer.frame_pool.take(bounds.pixels());
     renderer.workers.bands_with(
         &mut pixels,
         width,
-        scratch,
-        |([luma, u, v], sums), first_row, band| {
+        || (ColorLines::new(read), vec![[0.0_f32; 4]; width]),
+        |(color, sums), first_row, band| {
             band.fill([0; 4]);
-            for (index, line) in band.chunks_mut(width).enumerate() {
-                let row = first_row + index;
+            for (row, line) in (first_row..).zip(band.chunks_mut(width)) {
                 if !rows.inside[row] {
                     continue;
                 }
-                sums.fill([0.0; 4]);
+                let mut stored = StoredRow::new(line, sums, grid, conversion.alpha);
                 for row_tap in rows.at(row) {
-                    if turned {
-                        luma.columns(&planes.y, row_tap.luma, 0);
-                        u.columns(&planes.u, row_tap.chroma, 0);
-                    } else {
-                        luma.rows(&planes.y, row_tap.luma, 0);
-                        u.rows(&planes.u, row_tap.chroma, 0);
-                    }
-                    let v_plane = if conversion.interleaved {
-                        Some((&planes.u, 1))
-                    } else {
-                        planes.v.as_ref().map(|plane| (plane, 0))
-                    };
-                    if let Some((plane, component)) = v_plane {
-                        if turned {
-                            v.columns(plane, row_tap.chroma, component);
-                        } else {
-                            v.rows(plane, row_tap.chroma, component);
-                        }
-                    }
-                    for (offset, (out, sum)) in line.iter_mut().zip(sums.iter_mut()).enumerate() {
-                        if !columns.inside[offset] {
-                            continue;
-                        }
-                        for column_tap in columns.at(offset) {
-                            let sample = |lines: &Lines, across: Tap, weight: f32| {
-                                if turned {
-                                    lines.between_columns(across)
-                                } else {
-                                    lines.between_rows(across, weight)
-                                }
-                            };
-                            let codes = [
-                                sample(luma, column_tap.luma, row_tap.luma.2),
-                                sample(u, column_tap.chroma, row_tap.chroma.2),
-                                if v_plane.is_some() {
-                                    sample(v, column_tap.chroma, row_tap.chroma.2)
-                                } else {
-                                    0.0
-                                },
-                            ];
-                            let value = conversion.stored_opaque(conversion.encoded_from(codes));
-                            if single {
-                                *out = half::store4(value.map(|channel| channel * alpha));
-                            } else {
-                                for (total, channel) in sum.iter_mut().zip(value) {
-                                    *total += channel;
-                                }
-                            }
-                        }
-                    }
+                    color.decode(planes, row_tap, turned);
+                    stored.add(&columns, |column_tap| {
+                        let codes = color.codes(column_tap, row_tap, turned);
+                        conversion.stored_opaque(conversion.encoded_from(codes))
+                    });
                 }
-                if !single {
-                    for (offset, (out, sum)) in line.iter_mut().zip(sums.iter()).enumerate() {
-                        if columns.inside[offset] {
-                            *out = half::store4(sum.map(|total| total / count * alpha));
-                        }
-                    }
-                }
+                stored.finish(&columns.inside);
             }
         },
     );
-    Some(CpuImage::pooled(
-        output,
-        bounds,
-        pixels,
-        &renderer.frame_pool,
-    ))
+    CpuImage::pooled(output, bounds, pixels, &renderer.frame_pool)
+}
+
+fn present_alpha_tables(
+    renderer: &CpuRenderer,
+    output: RenderSize,
+    planes: &Planes<'_>,
+    alpha_plane: &Plane<'_>,
+    conversion: &YuvConversion,
+) -> CpuImage {
+    let geometry = &conversion.geometry;
+    let bounds = geometry.bounds(output);
+    if bounds.is_empty() {
+        return CpuImage::transparent(output);
+    }
+    let grid = geometry.filter_grid();
+    let table = |axis, range| {
+        let tap = |axis, destination| conversion.alpha_tap(axis, destination, planes);
+        AxisTable::new(
+            geometry,
+            axis,
+            range,
+            &Geometry::grid_offsets(grid, axis),
+            tap,
+        )
+    };
+    let columns = table(0, (bounds.x, bounds.width));
+    let rows = table(1, (bounds.y, bounds.height));
+    let turned = geometry.source_axis(1) == 0;
+    let taps = columns.taps.iter();
+    let read = reach(&taps.flat_map(|tap| tap.corners.iter().chain([&tap.sample])));
+    let width = bounds.width as usize;
+    let scratch = || AlphaLines {
+        alphas: [(); 2].map(|()| Lines::new(read[0].0, read[0].1)),
+        colors: [(); 3].map(|()| ColorLines::new(read)),
+        decoded: [false; 3],
+        turned,
+        sums: vec![[0.0_f32; 4]; width],
+    };
+    let mut pixels = renderer.frame_pool.take(bounds.pixels());
+    renderer
+        .workers
+        .bands_with(&mut pixels, width, scratch, |lines, first_row, band| {
+            band.fill([0; 4]);
+            for (row, line) in (first_row..).zip(band.chunks_mut(width)) {
+                if !rows.inside[row] {
+                    continue;
+                }
+                let mut sums = std::mem::take(&mut lines.sums);
+                let mut stored = StoredRow::new(line, &mut sums, grid, conversion.alpha);
+                for row_tap in rows.at(row) {
+                    if !lines.decode_visible_alpha(alpha_plane, row_tap) {
+                        continue;
+                    }
+                    stored.add(&columns, |column_tap| {
+                        let linear = lines.linear(planes, conversion, column_tap, row_tap);
+                        YuvConversion::stored_linear(linear)
+                    });
+                }
+                stored.finish(&columns.inside);
+                lines.sums = sums;
+            }
+        });
+    CpuImage::pooled(output, bounds, pixels, &renderer.frame_pool)
+}
+
+struct AlphaLines {
+    alphas: [Lines; 2],
+    colors: [ColorLines; 3],
+    decoded: [bool; 3],
+    turned: bool,
+    sums: Vec<[f32; 4]>,
+}
+
+impl AlphaLines {
+    fn decode_visible_alpha(&mut self, plane: &Plane<'_>, row: &AlphaTap) -> bool {
+        self.decoded = [false; 3];
+        for (lines, tap) in self.alphas.iter_mut().zip(&row.corners) {
+            lines.decode(plane, tap.luma, 0, self.turned);
+        }
+        let mut texels = self
+            .alphas
+            .iter()
+            .flat_map(|lines| [&lines.near, &lines.far]);
+        texels.any(|line| line.iter().any(|value| *value != 0.0))
+    }
+
+    #[inline]
+    fn rgb(
+        &mut self,
+        planes: &Planes<'_>,
+        conversion: &YuvConversion,
+        index: usize,
+        (column, row): (&AxisTap, &AxisTap),
+    ) -> [f32; 3] {
+        let color = &mut self.colors[index];
+        if !self.decoded[index] {
+            color.decode(planes, row, self.turned);
+            self.decoded[index] = true;
+        }
+        let codes = color.codes(column, row, self.turned);
+        conversion.linear_from_encoded(conversion.encoded_from(codes))
+    }
+
+    /// Mirrors yuv-to-linear.wesl's `premultiplied_linear`.
+    #[inline]
+    fn linear(
+        &mut self,
+        planes: &Planes<'_>,
+        conversion: &YuvConversion,
+        column: &AlphaTap,
+        row: &AlphaTap,
+    ) -> [f32; 4] {
+        let alphas = [0, 1].map(|down| {
+            let row = row.corners[down].luma.2;
+            [0, 1].map(|across| {
+                let column = column.corners[across].luma;
+                let value = self.alphas[down].sample(column, row, self.turned);
+                (value * conversion.alpha_scale).clamp(0.0, 1.0)
+            })
+        });
+        let every = |test: fn(f32) -> bool| alphas.as_flattened().iter().all(|alpha| test(*alpha));
+        if every(|alpha| alpha >= 1.0) {
+            let [r, g, b] = self.rgb(planes, conversion, 2, (&column.sample, &row.sample));
+            return [r, g, b, 1.0];
+        }
+        if every(|alpha| alpha <= 0.0) {
+            return [0.0; 4];
+        }
+        let texels = [0, 1].map(|down| {
+            [0, 1].map(|across| {
+                let taps = (&column.corners[across], &row.corners[down]);
+                let [r, g, b] = self.rgb(planes, conversion, down, taps);
+                let alpha = alphas[down][across];
+                [r * alpha, g * alpha, b * alpha, alpha]
+            })
+        });
+        let mix = |a: [f32; 4], b: [f32; 4], t: f32| {
+            [0, 1, 2, 3].map(|channel| a[channel] * (1.0 - t) + b[channel] * t)
+        };
+        let [[first, along_columns], [along_rows, last]] = texels;
+        let ([second, third], [x, y]) = if self.turned {
+            ([along_rows, along_columns], [row.weight, column.weight])
+        } else {
+            ([along_columns, along_rows], [column.weight, row.weight])
+        };
+        mix(mix(first, second, x), mix(third, last, x), y)
+    }
 }
 
 struct RgbaSource<'a> {
@@ -1623,7 +1833,7 @@ fn present_rgba_tables(
         tap,
     );
     let turned = geometry.source_axis(1) == 0;
-    let [(first, last), _] = columns.reach();
+    let [(first, last), _] = reach(&columns.taps.iter());
     let width = bounds.width as usize;
     let scratch = || {
         let length = (last - first + 1) as usize;

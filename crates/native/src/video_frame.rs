@@ -64,6 +64,8 @@ pub enum HardwareDecodeFallback {
     /// The stream carries alpha, which a hardware session would drop (VP9 block additions, an HEVC
     /// auxiliary layer, or an alpha plane).
     AlphaChannel,
+    /// The decoder surfaces of one frame would not fit the host's surface budget.
+    SurfaceBudget,
 }
 
 impl HardwareDecodeFallback {
@@ -82,6 +84,7 @@ impl HardwareDecodeFallback {
             Self::UnsupportedCrop => "unsupportedCrop",
             Self::ImportFailed => "importFailed",
             Self::AlphaChannel => "alphaChannel",
+            Self::SurfaceBudget => "surfaceBudget",
         }
     }
 }
@@ -646,6 +649,8 @@ impl NativeExportDecoder {
 
     /// Opens a Vulkan hardware decoder on the renderer's logical device.
     ///
+    /// The decoder and its pictures keep that device, so they and `context` may drop in any order.
+    ///
     /// # Errors
     /// Returns a native decode error if the stream lacks a compatible Vulkan configuration or the
     /// decoder cannot use the shared device.
@@ -800,20 +805,6 @@ impl NativeExportDecoder {
         self.decoder().decodes_alpha_stream()
     }
 
-    /// Effective end of the selected video source.
-    #[must_use]
-    pub fn video_duration(&self) -> Option<MediaTime> {
-        match &self.backend {
-            ExportDecoderBackend::Software(decoder) => decoder.video_duration(),
-            #[cfg(all(target_os = "linux", feature = "hwdecode"))]
-            ExportDecoderBackend::Vulkan { decoder, .. } => decoder.video_duration(),
-            #[cfg(all(target_os = "macos", feature = "hwdecode"))]
-            ExportDecoderBackend::VideoToolbox { decoder, .. } => decoder.video_duration(),
-            #[cfg(all(target_os = "windows", feature = "hwdecode"))]
-            ExportDecoderBackend::D3D12 { decoder, .. } => decoder.video_duration(),
-        }
-    }
-
     /// Drops queued packets and frames; the next frame is the one after the last returned, or the
     /// first when none was.
     ///
@@ -915,6 +906,18 @@ impl NativeExportDecoder {
         self.decoder().presentation_deadline(time)
     }
 
+    /// [`NativeDecoder::keyframe_before`].
+    #[must_use]
+    pub fn keyframe_before(&self, time: MediaTime) -> Option<MediaTime> {
+        self.decoder().keyframe_before(time)
+    }
+
+    /// [`NativeDecoder::refill`].
+    #[must_use]
+    pub fn refill(&self) -> MediaTime {
+        self.decoder().refill()
+    }
+
     const fn decoder(&self) -> &NativeDecoder {
         match &self.backend {
             ExportDecoderBackend::Software(decoder) => decoder,
@@ -966,15 +969,20 @@ impl NativeExportDecoder {
                 }
                 Ok(value)
             }
-            Err(DecodeError::Adapter(message)) if self.hardware_frames == 0 => {
+            Err(DecodeError::Adapter(message) | DecodeError::Damaged(message))
+                if self.hardware_frames == 0 =>
+            {
                 self.hardware_failure = Some(HardwareDecodeFallback::DecoderOpenFailed);
                 Err(DecodeError::Unsupported(format!(
                     "the hardware decoder failed before its first frame: {message}"
                 )))
             }
             Err(DecodeError::Unsupported(message)) => {
-                self.hardware_failure
-                    .get_or_insert(HardwareDecodeFallback::UnsupportedSurfaceFormat);
+                let reason = self
+                    .decoder()
+                    .entry_refusal
+                    .unwrap_or(HardwareDecodeFallback::UnsupportedSurfaceFormat);
+                self.hardware_failure.get_or_insert(reason);
                 Err(DecodeError::Unsupported(message))
             }
             Err(error) => Err(error),

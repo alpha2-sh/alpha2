@@ -94,54 +94,56 @@ fn a_still_request_that_fails_part_way_names_the_stills_already_in_place() {
 
 #[test]
 fn a_cancelled_still_request_names_the_stills_already_in_place() {
-    let _gpu = gpu_test_lock();
-    let directory = scratch_directory("still-cancelled");
-    let outputs = (0..30)
-        .map(|index| directory.join(format!("{index:02}.png")))
-        .collect::<Vec<_>>();
-    let id = "still-cancelled";
-    let request = parse_request(
-        &json!({
-            "protocolVersion": 2, "operation": "still", "requestId": id,
-            "project": conform_project(&json!({})),
-            "assets": {"video": corpus("parity-rgb.mov")},
-            "stills": outputs
-                .iter()
-                .enumerate()
-                .map(|(index, output)| json!({"time": index * 4_000, "output": output}))
-                .collect::<Vec<_>>(),
-        })
-        .to_string(),
-    )
-    .expect("request");
-    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
-    let first = outputs[0].clone();
-    let watcher = std::thread::spawn(move || {
-        let started = Instant::now();
-        while !first.exists() {
-            if started.elapsed() > Duration::from_secs(60) {
-                return false;
+    alpha2_test_support::in_own_process(|| {
+        let _gpu = gpu_test_lock();
+        let directory = scratch_directory("still-cancelled");
+        let outputs = (0..30)
+            .map(|index| directory.join(format!("{index:02}.png")))
+            .collect::<Vec<_>>();
+        let id = "still-cancelled";
+        let request = parse_request(
+            &json!({
+                "protocolVersion": 2, "operation": "still", "requestId": id,
+                "project": conform_project(&json!({})),
+                "assets": {"video": corpus("parity-rgb.mov")},
+                "stills": outputs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, output)| json!({"time": index * 4_000, "output": output}))
+                    .collect::<Vec<_>>(),
+            })
+            .to_string(),
+        )
+        .expect("request");
+        let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+        let first = outputs[0].clone();
+        let watcher = std::thread::spawn(move || {
+            let started = Instant::now();
+            while !first.exists() {
+                if started.elapsed() > Duration::from_secs(60) {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
             }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        crate::termination::terminations().cancel_request(id) == "running"
+            crate::termination::terminations().cancel_request(id) == "running"
+        });
+        let guard = crate::termination::terminations().begin_request(id);
+        let error = host
+            .handle(request, &mut |_| Ok(()))
+            .expect_err("cancelled after the first still");
+        drop(guard);
+        assert!(watcher.join().expect("watcher"), "the first still appeared");
+        assert_eq!(error.code, "CANCELLED", "{}", error.message);
+        assert!(
+            error.message.contains("already in place") && error.message.contains("00.png"),
+            "{}",
+            error.message
+        );
+        assert!(
+            !outputs[outputs.len() - 1].exists(),
+            "the last still is not written"
+        );
     });
-    let guard = crate::termination::terminations().begin_request(id);
-    let error = host
-        .handle(request, &mut |_| Ok(()))
-        .expect_err("cancelled after the first still");
-    drop(guard);
-    assert!(watcher.join().expect("watcher"), "the first still appeared");
-    assert_eq!(error.code, "CANCELLED", "{}", error.message);
-    assert!(
-        error.message.contains("already in place") && error.message.contains("00.png"),
-        "{}",
-        error.message
-    );
-    assert!(
-        !outputs[outputs.len() - 1].exists(),
-        "the last still is not written"
-    );
 }
 
 #[test]

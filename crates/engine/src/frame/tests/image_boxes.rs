@@ -370,3 +370,72 @@ fn a_video_in_a_box_shows_the_frames_of_its_retimed_media_node() {
         );
     }
 }
+
+#[test]
+fn a_picture_shows_where_its_box_moves_to_however_large_its_group_is() {
+    let _lock = gpu_test_lock();
+    let mut renderer = Renderer::new(gpu());
+    renderer.register_builtins().expect("built-ins compile");
+    let group = |left: i32, width: u32, place: &str, more: &str| {
+        let signed = |value: i32| c(&format!(r#""{value}px""#));
+        format!(
+            r#"{{ "type": "layout", "root": {{ "children": [ {{
+                "position": "absolute", "inset": {{ "left": {left}, "top": {top} }},
+                "width": {width}, "height": {height} {place}, "children": [
+                  {{ "width": {width}, "height": {height}, "flex_shrink": {rigid},
+                     "image": {{ "input": "photo", "fit": "fill" }} }} {more} ] }} ] }} }}"#,
+            left = signed(left),
+            top = px(40),
+            width = px(width),
+            height = px(100),
+            rigid = c("0"),
+        )
+    };
+    let moved = |left: i32| {
+        format!(
+            r#", "translate": {}"#,
+            c(&format!(r#"{{ "x": "{left}px", "y": 0 }}"#))
+        )
+    };
+    let small = format!(
+        r#"{}, "scale": {}"#,
+        moved(-10),
+        c(r#"{ "x": 0.5, "y": 0.5 }"#)
+    );
+    let far = format!(
+        r#", {{ "position": "absolute", "inset": {{ "left": {}, "top": {} }}, "width": {}, "height": {},
+               "background": {} }}"#,
+        px(0),
+        px(500),
+        px(10),
+        px(10),
+        c(r##""#ffffff""##),
+    );
+    for (what, reference, drawn) in [
+        (
+            "a wide picture panned",
+            group(-500, 960, "", ""),
+            group(0, 960, &moved(-500), ""),
+        ),
+        (
+            "a picture in a tall group",
+            group(20, 200, &small, ""),
+            group(20, 200, &small, &far),
+        ),
+    ] {
+        let [reference, drawn] = [reference, drawn].map(|generator| {
+            let project = project(&generator, STILL, "");
+            [on_gpu(&renderer, &project, 0), on_cpu(&project, 0)]
+        });
+        for (name, (reference, drawn)) in ["gpu", "cpu"].iter().zip(reference.iter().zip(&drawn)) {
+            let apart = reference
+                .iter()
+                .zip(drawn)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max();
+            assert!(apart <= Some(2), "{what}, {name}: {apart:?}");
+            let colors = reference.as_chunks::<4>().0;
+            assert!(colors.contains(&GREEN) && colors.contains(&WHITE), "{what}");
+        }
+    }
+}

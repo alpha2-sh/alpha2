@@ -13,6 +13,7 @@ import {
 } from "mediabunny";
 
 import { runExtractor } from "../dist/extract.js";
+import { decodeRefusalMessage, needsPlanes } from "../dist/hdr-frames.js";
 
 const FPS = 25;
 const FRAMES = 6;
@@ -30,6 +31,14 @@ function reset() {
     softwareFailsFrom: undefined,
     browserFails: false,
     formats: { "prefer-software": "I420", "no-preference": "NV12" },
+    colorSpace: {
+      primaries: "bt709",
+      transfer: "bt709",
+      matrix: "bt709",
+      fullRange: false,
+    },
+    declared: undefined,
+    drawn: [],
     copyFailures: 0,
     copyAttempts: 0,
     openFrames: 0,
@@ -69,10 +78,7 @@ class TestVideoFrame {
       height: this.codedHeight,
     };
     this.colorSpace = {
-      primaries: "bt709",
-      transfer: "bt709",
-      matrix: "bt709",
-      fullRange: false,
+      ...script.colorSpace,
       toJSON() {
         return { ...this };
       },
@@ -143,6 +149,31 @@ class ScriptedDecoder extends CustomVideoDecoder {
   close() {}
 }
 
+class TestCanvas {
+  constructor(width, height) {
+    Object.assign(this, { width, height });
+  }
+  getContext() {
+    let pixels;
+    const canvas = this;
+    return {
+      canvas,
+      clearRect() {
+        pixels = "cleared";
+      },
+      drawImage(frame, x, y, width, height) {
+        assert.equal(pixels, "cleared");
+        script.drawn.push([x, y, width, height]);
+        pixels = new Uint8ClampedArray(width * height * 4).fill(
+          frame.timestamp / 40_000,
+        );
+      },
+      getImageData: () => ({ data: pixels }),
+    };
+  }
+}
+
+globalThis.OffscreenCanvas = TestCanvas;
 globalThis.VideoFrame = TestVideoFrame;
 globalThis.VideoDecoder = {
   isConfigSupported: async (config) => {
@@ -207,8 +238,20 @@ function binding(needs, supplied) {
           need === undefined ? { step: "done" } : { step: "need", need },
         );
       }
-      supplyYuvFrame(pts, format) {
-        supplied.push({ pts: Number(pts), format });
+      sourceColorMetadata() {
+        return script.declared && JSON.stringify(script.declared);
+      }
+      supplySourceRgbaFrame(pts, slack, width, height, rgba, ...shown) {
+        assert.equal(rgba.length, width * height * 4);
+        supplied.push({
+          pts: Number(pts),
+          slack: Number(slack),
+          format: `rgba ${width}x${height} of ${rgba[0]}`,
+          shown,
+        });
+      }
+      supplyYuvFrame(pts, slack, format) {
+        supplied.push({ pts: Number(pts), slack: Number(slack), format });
       }
       supplyEnd() {
         supplied.push("end");
@@ -270,7 +313,11 @@ async function run(needs = forwardPass) {
 }
 
 const frames = (order, format) => [
-  ...order.map((frame) => ({ pts: frame * TICKS_PER_FRAME, format })),
+  ...order.map((frame) => ({
+    pts: frame * TICKS_PER_FRAME,
+    slack: 61,
+    format,
+  })),
   "end",
 ];
 const ascending = Array.from({ length: FRAMES }, (_, frame) => frame);
@@ -391,16 +438,157 @@ test("a frame the browser can never read back fails the run, coded, with the cau
   assert.equal(script.openFrames, 0);
 });
 
-test("frames without planes are refused, naming what the decoder gave", async () => {
-  reset();
-  script.softwareListed = false;
-  script.formats["no-preference"] = "RGBA";
-  await assert.rejects(run(), (error) => {
-    assert.equal(error.code, "PLANAR_DECODE_UNAVAILABLE");
-    assert.equal(error.facts.frameFormat, "RGBA");
-    assert.equal(error.facts.softwareDecoder, "none");
-    assert.equal(error.cause.code, "NON_PLANAR_FRAME");
-    return true;
+const SDR = {
+  dynamic_range: "sdr",
+  matrix: "bt709",
+  primaries: "bt709",
+  range: "limited",
+  transfer: "bt709",
+};
+
+for (const [format, reported] of [
+  ["BGRX", "BGRX"],
+  [null, "opaque"],
+])
+  test(`an SDR frame without planes is supplied as the browser's pixels (${reported})`, async () => {
+    reset();
+    script.formats["prefer-software"] = format;
+    const { result, supplied } = await run();
+    assert.deepEqual(supplied, [
+      ...ascending.map((frame) => ({
+        pts: frame * TICKS_PER_FRAME,
+        slack: 61,
+        format: `rgba ${WIDTH}x${HEIGHT} of ${frame}`,
+        shown: [WIDTH, HEIGHT, 0, false],
+      })),
+      "end",
+    ]);
+    assert.deepEqual(script.drawn[0], [0, 0, WIDTH, HEIGHT]);
+    assert.deepEqual(result.sourceDecode.v, {
+      hardwareAcceleration: "prefer-software",
+      frameFormat: reported,
+    });
+    assert.equal(script.openFrames, 0);
   });
-  assert.equal(script.openFrames, 0);
+
+for (const [what, prepare] of [
+  [
+    "an HDR frame",
+    () => {
+      script.colorSpace = {
+        primaries: "bt2020",
+        transfer: "pq",
+        matrix: "bt2020-ncl",
+        fullRange: false,
+      };
+    },
+  ],
+  [
+    "a frame of a source with a color of the project's own",
+    () => {
+      script.declared = { ...SDR, range: "full" };
+    },
+  ],
+])
+  test(`${what} without planes is refused, naming what the decoder gave`, async () => {
+    reset();
+    script.softwareListed = false;
+    script.formats["no-preference"] = "RGBA";
+    prepare();
+    await assert.rejects(run(), (error) => {
+      assert.equal(error.code, "PLANAR_DECODE_UNAVAILABLE");
+      assert.equal(error.facts.frameFormat, "RGBA");
+      assert.equal(error.facts.softwareDecoder, "none");
+      assert.equal(error.cause.code, "NON_PLANAR_FRAME");
+      return true;
+    });
+    assert.deepEqual(script.drawn, []);
+    assert.equal(script.openFrames, 0);
+  });
+
+test("a frame needs planes for HDR and for a color its track does not state", () => {
+  const stream = {
+    primaries: "bt709",
+    transfer: "bt709",
+    matrix: "bt709",
+    fullRange: false,
+  };
+  assert.equal(needsPlanes(SDR, stream, null), false);
+  assert.equal(needsPlanes(SDR, undefined, null), false);
+  assert.equal(needsPlanes(SDR, stream, SDR), false);
+  assert.equal(needsPlanes(SDR, undefined, SDR), true);
+  assert.equal(needsPlanes(SDR, { ...stream, matrix: null }, SDR), true);
+  for (const other of [
+    { matrix: "bt601" },
+    { primaries: "bt601" },
+    { transfer: "srgb" },
+    { range: "full" },
+  ])
+    assert.equal(
+      needsPlanes({ ...SDR, ...other }, stream, { ...SDR, ...other }),
+      true,
+    );
+  const hdr = { ...SDR, transfer: "hlg", dynamic_range: "hdr" };
+  assert.equal(needsPlanes(hdr, { ...stream, transfer: "hlg" }, null), true);
+});
+
+test("a refusal advises only a conversion that changes what the browser refused", () => {
+  const advice = (facts) =>
+    decodeRefusalMessage("clip", { kind: "video", ...facts }).split(". ")[1];
+  const native = "or export with the native host.";
+  const opaque = { frameFormat: null, softwareDecoder: "opaque" };
+  const hardwareOnly = { frameFormat: null, softwareDecoder: "none" };
+  for (const [facts, expected] of [
+    [
+      { codec: "avc1.640028", bitDepth: 8, transfer: "bt709", ...opaque },
+      `Use another browser ${native}`,
+    ],
+    [
+      { codec: "avc1.640028", bitDepth: 8, transfer: "bt709", ...hardwareOnly },
+      `Use another browser ${native}`,
+    ],
+    [
+      {
+        codec: "av01.0.04M.10",
+        bitDepth: 10,
+        transfer: "hlg",
+        ...hardwareOnly,
+      },
+      `Use another browser ${native}`,
+    ],
+    [
+      { codec: "hvc1.2.4.L93.B0", bitDepth: 10, transfer: "pq", ...opaque },
+      `Use another browser ${native}`,
+    ],
+    [
+      {
+        codec: "hvc1.2.4.L93.B0",
+        bitDepth: 10,
+        transfer: "pq",
+        ...hardwareOnly,
+      },
+      `Convert it to H.264 High 10 or AV1 10-bit, use another browser, ${native}`,
+    ],
+    [
+      { codec: "avc1.6E0028", bitDepth: 10, transfer: "bt709" },
+      `Convert it to 8-bit 4:2:0 H.264 or AV1, use another browser, ${native}`,
+    ],
+    [
+      { codec: "avc1.6E0028", bitDepth: 10, transfer: "hlg" },
+      `Convert it to AV1 10-bit, use another browser, ${native}`,
+    ],
+    [
+      { codec: "avc1.640028", bitDepth: 8, transfer: "bt709" },
+      `Convert it to AV1, use another browser, ${native}`,
+    ],
+    [
+      { codec: "av01.0.04M.08", bitDepth: 8, transfer: "bt709" },
+      `Convert it to H.264, use another browser, ${native}`,
+    ],
+    [
+      { codec: "hvc1.1.6.L93.B0", bitDepth: 8, transfer: "bt709" },
+      `Convert it to H.264 or AV1, use another browser, ${native}`,
+    ],
+  ])
+    assert.equal(advice(facts), expected, JSON.stringify(facts));
 });

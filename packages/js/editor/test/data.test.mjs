@@ -6,6 +6,8 @@ import {
   dataValue,
   isDataBound,
   moveKeyframe,
+  parseDocument,
+  serializeDocument,
   EditorError,
 } from "../dist/index.js";
 
@@ -113,7 +115,7 @@ test("data.put is validated like every command", () => {
     dataSet: { ...levels("a"), values: [0] },
   });
   assert.equal(result.ok, false);
-  assert.equal(result.error.code, "invalid_project");
+  assert.equal(result.error.code, "invalid_result");
   assert.match(result.error.message, /data set a/);
 });
 
@@ -306,4 +308,183 @@ test("dataValue emits measure when given and omits it when undefined", () => {
     editor.query().clips.get("d").clip.visual.scale.measure,
     "extent",
   );
+});
+
+function editorWhereDFollowsC() {
+  const editor = createEditor({ document: document([points("track")]) });
+  assert.ok(editor.dispatch(bindPosition("d", follow("track"))).ok);
+  return editor;
+}
+const both = (editor, commands) =>
+  editor.dispatch({ type: "transaction", commands });
+const why = (result) => `${result.error?.code}: ${result.error?.message}`;
+
+test("the reader deleted before the clip it reads through is accepted", () => {
+  const clips = both(editorWhereDFollowsC(), [
+    { type: "clip.delete", id: "d" },
+    { type: "clip.delete", id: "c" },
+  ]);
+  assert.ok(clips.ok, why(clips));
+  const tracks = both(editorWhereDFollowsC(), [
+    { type: "track.remove", id: "v2" },
+    { type: "track.remove", id: "v1" },
+  ]);
+  assert.ok(tracks.ok, why(tracks));
+});
+
+test("a transaction that deletes a clip and its reader is accepted in either order", () => {
+  const clips = both(editorWhereDFollowsC(), [
+    { type: "clip.delete", id: "c" },
+    { type: "clip.delete", id: "d" },
+  ]);
+  assert.ok(clips.ok, why(clips));
+});
+
+test("a transaction that removes both tracks is accepted in either order", () => {
+  const tracks = both(editorWhereDFollowsC(), [
+    { type: "track.remove", id: "v1" },
+    { type: "track.remove", id: "v2" },
+  ]);
+  assert.ok(tracks.ok, why(tracks));
+});
+
+test("a ripple delete of a matted clip and its matte is accepted in either order", () => {
+  for (const ripple of [false, true])
+    for (const order of [
+      ["d", "c"],
+      ["c", "d"],
+    ]) {
+      const editor = createEditor({ document: document() });
+      assert.ok(
+        editor.dispatch({
+          type: "clip.update",
+          id: "d",
+          patch: { matte: { source: "c", mode: "luma" } },
+        }).ok,
+      );
+      const result = both(
+        editor,
+        order.map((id) => ({ type: "clip.delete", id, ripple })),
+      );
+      assert.ok(result.ok, `${order}, ripple ${ripple}: ${why(result)}`);
+    }
+});
+
+test("two clips that read through each other can be deleted together", () => {
+  const editor = createEditor({ document: document([points("track")]) });
+  for (const [id, via] of [
+    ["c", "d"],
+    ["d", "c"],
+  ]) {
+    const bound = editor.dispatch(
+      bindPosition(id, follow("track", via, "picture")),
+    );
+    assert.ok(bound.ok, `the binding is not valid: ${why(bound)}`);
+  }
+  const refusals = [
+    ["c", "d"],
+    ["d", "c"],
+  ].map((order) => {
+    const result = editor.canExecute({
+      type: "transaction",
+      commands: order.map((id) => ({ type: "clip.delete", id })),
+    });
+    return result.ok ? "accepted" : `${order}: ${why(result)}`;
+  });
+  assert.deepEqual(refusals, ["accepted", "accepted"]);
+});
+
+test("a data set or source is removed in one transaction with what reads it, in either order", () => {
+  const removeSet = { type: "data.remove", id: "track" };
+  const unbind = bindPosition("d", {
+    mode: "constant",
+    value: { x: 0.5, y: 0.5 },
+  });
+  const reader = editorWhereDFollowsC();
+  assert.ok(both(reader, [removeSet, unbind]).ok);
+  const alone = both(editorWhereDFollowsC(), [removeSet]);
+  assert.equal(alone.error.code, "data_referenced");
+  assert.equal(
+    alone.error.message,
+    "Data set track is read by clip d visual.position",
+  );
+  assert.equal(alone.error.entityId, "track");
+  assert.deepEqual(
+    alone.error.details.references.map((r) => r.property),
+    ["visual.position"],
+  );
+
+  const anchored = () =>
+    createEditor({ document: document([points("track", "s2")]) });
+  const removeSource = { type: "asset.remove", id: "s2" };
+  assert.ok(both(anchored(), [removeSource, removeSet]).ok);
+  const kept = both(anchored(), [removeSource]);
+  assert.equal(kept.error.code, "data_referenced");
+  assert.equal(kept.error.message, "Data sets track are anchored to source s2");
+  assert.equal(kept.error.entityId, "s2");
+  assert.deepEqual(kept.error.details, { dataSets: ["track"] });
+});
+
+test("deleting a matte is refused with one code, with and without ripple", () => {
+  const editor = createEditor({ document: document() });
+  assert.ok(
+    editor.dispatch({
+      type: "clip.update",
+      id: "d",
+      patch: { matte: { source: "c", mode: "luma" } },
+    }).ok,
+  );
+  for (const ripple of [false, true]) {
+    const refused = editor.canExecute({ type: "clip.delete", id: "c", ripple });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.error.code, "matte_source");
+    assert.equal(refused.error.message, "clip c is another clip's matte");
+    assert.equal(refused.error.entityId, "c");
+  }
+});
+
+test("opening and putting a data set makes no key or descriptor per number", () => {
+  const channels = Array.from({ length: 56 }, (_, index) => `c${index}`);
+  const times = Array.from({ length: 1_000 }, (_, index) => index * 4_000);
+  const large = {
+    ...points("faces"),
+    channels,
+    times,
+    values: Array(times.length * channels.length * 2).fill(0.1),
+  };
+  const numbers = large.values.length;
+  const { getOwnPropertyDescriptor } = Object;
+  const { ownKeys } = Reflect;
+  const perNumber = (run) => {
+    let made = 0;
+    Object.getOwnPropertyDescriptor = (...args) => {
+      made += 1;
+      return getOwnPropertyDescriptor(...args);
+    };
+    Reflect.ownKeys = (value) => {
+      const keys = ownKeys(value);
+      made += keys.length;
+      return keys;
+    };
+    try {
+      run();
+    } finally {
+      Object.getOwnPropertyDescriptor = getOwnPropertyDescriptor;
+      Reflect.ownKeys = ownKeys;
+    }
+    return made / numbers;
+  };
+  const text = serializeDocument(document([large]));
+  let opened;
+  assert.ok(perNumber(() => (opened = parseDocument(text))) < 0.01);
+  assert.deepEqual(opened.project.data[0].values, large.values);
+  const editor = createEditor({ document: document() });
+  let put;
+  assert.ok(
+    perNumber(() => {
+      put = editor.dispatch({ type: "data.put", dataSet: large });
+    }) < 0.01,
+  );
+  assert.ok(put.ok, put.error?.message);
+  assert.ok(!Object.isFrozen(large.values));
 });

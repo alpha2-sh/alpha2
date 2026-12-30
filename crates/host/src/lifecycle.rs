@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::PROTOCOL_VERSION;
+use crate::frame_output::unsent_attachment_bytes;
 use crate::serve_io::Responder;
 
 /// How long a draining host keeps answering `HOST_RETIRING` for a client that has not closed its
@@ -18,7 +19,7 @@ pub(crate) const DRAIN_GRACE: Duration = Duration::from_secs(5);
 
 const DEFAULT_MAX_MEMORY_SHARE: f64 = 0.5;
 const DEFAULT_MAX_MEMORY_GROWTH_BYTES: u64 = 1 << 30;
-const DEFAULT_MAX_REQUESTS: u64 = 1000;
+const DEFAULT_MAX_REQUESTS: u64 = 100_000;
 const DEFAULT_MAX_HANDLES: u64 = 4096;
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_MAX_RUNNING: usize = 1;
@@ -124,8 +125,6 @@ pub(crate) struct SoftLimits {
     pub max_requests: Option<u64>,
     pub max_handles: Option<u64>,
     pub idle_timeout: Option<Duration>,
-    /// Whether a degradation a new process would not have drains the host.
-    pub drain_degraded: bool,
 }
 
 impl Default for SoftLimits {
@@ -140,7 +139,6 @@ impl Default for SoftLimits {
             max_requests: Some(DEFAULT_MAX_REQUESTS),
             max_handles: Some(handles.max(1)),
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
-            drain_degraded: true,
         }
     }
 }
@@ -153,7 +151,6 @@ impl SoftLimits {
         max_requests: None,
         max_handles: None,
         idle_timeout: None,
-        drain_degraded: false,
     };
 
     /// Reads `serve`'s flags over the defaults; `0` turns a limit off.
@@ -239,9 +236,6 @@ impl SoftLimits {
         {
             return Some(DrainReason::Handles);
         }
-        if self.drain_degraded && usage.degraded {
-            return Some(DrainReason::Degraded);
-        }
         None
     }
 }
@@ -271,7 +265,6 @@ pub(crate) enum DrainReason {
     MemoryGrowth,
     Requests,
     Handles,
-    Degraded,
     Idle,
     DeviceLost,
     ThreadsAbandoned,
@@ -279,6 +272,7 @@ pub(crate) enum DrainReason {
     InputClosed,
     /// A request panicked; shared state may be as the unwind left it.
     Defect,
+    Replaced,
 }
 
 impl DrainReason {
@@ -288,13 +282,13 @@ impl DrainReason {
             Self::MemoryGrowth => "memory-growth",
             Self::Requests => "requests",
             Self::Handles => "handles",
-            Self::Degraded => "degraded",
             Self::Idle => "idle",
             Self::DeviceLost => "device-lost",
             Self::ThreadsAbandoned => "threads-abandoned",
             Self::Terminating => "terminating",
             Self::InputClosed => "input-closed",
             Self::Defect => "defect",
+            Self::Replaced => "replaced",
         }
     }
 
@@ -321,12 +315,14 @@ struct Life {
     /// A request's panic was caught.
     defect: bool,
     renderer: Option<RendererFacts>,
+    degradations_sent: usize,
 }
 
 /// Shared by the request thread, which changes it, and the reader thread, which answers `status`.
 pub(crate) struct Lifecycle {
     limits: SoftLimits,
     life: Mutex<Life>,
+    degradations: fn() -> Vec<Value>,
 }
 
 impl Lifecycle {
@@ -334,6 +330,11 @@ impl Lifecycle {
         Self {
             limits,
             life: Mutex::default(),
+            degradations: if cfg!(test) {
+                Vec::new
+            } else {
+                process_degradations
+            },
         }
     }
 
@@ -358,11 +359,11 @@ impl Lifecycle {
         self.lock().draining
     }
 
-    /// Records the renderer. Making it grows the process, so the memory baseline is taken again.
     pub(crate) fn set_renderer(&self, facts: RendererFacts) {
         let mut life = self.lock();
-        life.renderer = Some(facts);
-        life.baseline_footprint = None;
+        if life.renderer.replace(facts).is_none() {
+            life.baseline_footprint = None;
+        }
     }
 
     pub(crate) fn record_defect(&self) {
@@ -417,9 +418,41 @@ impl Lifecycle {
         out.send(&self.state_message())
     }
 
+    pub(crate) fn announce_degradations(
+        &self,
+        out: &Responder,
+    ) -> Result<(), crate::protocol::HostError> {
+        self.announce(&(self.degradations)(), out)
+    }
+
+    fn announce(
+        &self,
+        degradations: &[Value],
+        out: &Responder,
+    ) -> Result<(), crate::protocol::HostError> {
+        {
+            let mut life = self.lock();
+            if life.draining.is_some() || degradations.len() <= life.degradations_sent {
+                return Ok(());
+            }
+            life.degradations_sent = degradations.len();
+        }
+        let mut message = self.state_message_with(degradations);
+        if message["state"] == HostState::Ready.as_str() {
+            message["reason"] = json!("degraded");
+        }
+        out.send(&message)
+    }
+
     /// `{type: "state", state, reason, details}` as the host is now.
     pub(crate) fn state_message(&self) -> Value {
-        let mut message = self.status();
+        let degradations = (self.degradations)();
+        self.lock().degradations_sent = degradations.len();
+        self.state_message_with(&degradations)
+    }
+
+    fn state_message_with(&self, degradations: &[Value]) -> Value {
+        let mut message = self.status_with(degradations);
         message["protocolVersion"] = json!(PROTOCOL_VERSION);
         message["type"] = json!("state");
         message
@@ -427,10 +460,13 @@ impl Lifecycle {
 
     /// `{state, reason, details}` as the host is now.
     pub(crate) fn status(&self) -> Value {
+        self.status_with(&(self.degradations)())
+    }
+
+    fn status_with(&self, degradations: &[Value]) -> Value {
         let memory = alpha2_os::process_memory();
         let capacity = alpha2_os::memory_capacity().effective_limit();
         let handles = alpha2_os::open_handles();
-        let degradations = degradations();
         let life = self.lock();
         let (state, reason) = match life.draining {
             Some((reason, _)) => (HostState::Draining, reason.as_str()),
@@ -469,18 +505,20 @@ struct Usage {
     footprint: Option<u64>,
     capacity: Option<u64>,
     handles: Option<u64>,
-    degraded: bool,
 }
 
 impl Usage {
     fn now() -> Self {
         Self {
-            footprint: footprint_bytes(),
+            footprint: kept_bytes(footprint_bytes()),
             capacity: alpha2_os::memory_capacity().effective_limit(),
             handles: alpha2_os::open_handles(),
-            degraded: !degradations().is_empty(),
         }
     }
+}
+
+fn kept_bytes(footprint: Option<u64>) -> Option<u64> {
+    footprint.map(|bytes| bytes.saturating_sub(unsent_attachment_bytes()))
 }
 
 /// The footprint, else resident memory where the system reports no footprint.
@@ -490,12 +528,29 @@ fn footprint_bytes() -> Option<u64> {
 }
 
 /// What this process has lost that a new process would have again.
-fn degradations() -> Vec<String> {
-    #[allow(unused_mut)]
-    let mut lost = crate::render_cache::abandoned_directory_reasons();
-    #[cfg(all(target_os = "windows", feature = "hwencode"))]
-    lost.extend(alpha2_native::d3d12va_timeouts());
-    lost
+fn process_degradations() -> Vec<Value> {
+    let encoders = alpha2_host_media::probe_cache::lost_encoders()
+        .into_iter()
+        .map(|lost| {
+            json!({
+                "kind": "encoder",
+                "name": lost.name,
+                "on": lost.on,
+                "reason": lost.reason,
+            })
+        });
+    crate::render_cache::abandoned_directories()
+        .iter()
+        .map(|directory| {
+            json!({
+                "kind": "render-cache",
+                "name": directory.display().to_string(),
+                "on": null,
+                "reason": "a thread is stuck in its filesystem",
+            })
+        })
+        .chain(encoders)
+        .collect()
 }
 
 static ANNOUNCED: OnceLock<(Arc<Lifecycle>, Arc<Responder>)> = OnceLock::new();
@@ -510,8 +565,8 @@ pub(crate) fn served() -> Option<&'static (Arc<Lifecycle>, Arc<Responder>)> {
     ANNOUNCED.get()
 }
 
-/// Writes the `terminating` state message, when `serve` installed one and no other thread holds
-/// the output. Nothing may depend on it: the client may have closed the pipe or stopped reading.
+const LAST_STATE_WAIT: Duration = Duration::from_secs(1);
+
 pub(crate) fn announce_termination() {
     if let Some((lifecycle, out)) = ANNOUNCED.get() {
         {
@@ -521,7 +576,7 @@ pub(crate) fn announce_termination() {
             }
             life.draining = Some((DrainReason::Terminating, Instant::now()));
         }
-        let _ = out.try_send(&lifecycle.state_message());
+        let _ = out.send_within(&lifecycle.state_message(), LAST_STATE_WAIT);
     }
 }
 
@@ -727,13 +782,43 @@ mod tests {
     }
 
     #[test]
+    fn an_encoder_turned_off_by_a_probe_timeout_is_named_as_lost() {
+        use alpha2_host_media::probe_cache::{Keep, KeptAnswers, bounded_kept_probe};
+        static ANSWER: Mutex<KeptAnswers<(), Result<(), String>>> = Mutex::new(KeptAnswers::new());
+        let ask = |limit, probe: Box<dyn FnOnce() + Send>| {
+            bounded_kept_probe(&ANSWER, "a_test_encoder", "a GPU", limit, move || {
+                probe();
+                (Ok(()), Keep::Process)
+            })
+        };
+        let (finish, held) = std::sync::mpsc::channel::<()>();
+        let refusal = ask(
+            Duration::from_millis(50),
+            Box::new(move || {
+                let _ = held.recv();
+            }),
+        )
+        .expect_err("a probe held past its limit");
+        finish.send(()).expect("the probe still runs");
+        let again = ask(Duration::from_secs(5), Box::new(|| ()));
+        assert_eq!(again, Err(refusal), "a healthy probe is not asked");
+        assert!(
+            process_degradations()
+                .iter()
+                .any(|lost| lost["kind"] == "encoder"
+                    && lost["name"] == "a_test_encoder"
+                    && lost["on"] == "a GPU"),
+            "a new process would have the encoder again"
+        );
+    }
+
+    #[test]
     fn each_soft_limit_drains_the_host() {
         const MIB: u64 = 1 << 20;
-        let usage = |footprint: u64, handles: u64, degraded: bool| Usage {
+        let usage = |footprint: u64, handles: u64| Usage {
             footprint: Some(footprint * MIB),
             capacity: Some(1000 * MIB),
             handles: Some(handles),
-            degraded,
         };
         let limits = SoftLimits {
             max_memory_share: Some(0.5),
@@ -741,38 +826,49 @@ mod tests {
             max_requests: Some(2),
             max_handles: Some(50),
             idle_timeout: None,
-            drain_degraded: true,
         };
         let lifecycle = Lifecycle::new(limits);
         lifecycle.begin_request();
         let _ = lifecycle.end_request();
         lifecycle.lock().baseline_footprint = Some(200 * MIB);
-        assert_eq!(lifecycle.over_limit(&usage(300, 50, false)), None);
+        assert_eq!(lifecycle.over_limit(&usage(300, 50)), None);
         assert_eq!(
-            lifecycle.over_limit(&usage(501, 0, false)),
+            lifecycle.over_limit(&usage(501, 0)),
             Some(DrainReason::Memory)
         );
         assert_eq!(
-            lifecycle.over_limit(&usage(301, 0, false)),
+            lifecycle.over_limit(&usage(301, 0)),
             Some(DrainReason::MemoryGrowth)
         );
         assert_eq!(
-            lifecycle.over_limit(&usage(300, 51, false)),
+            lifecycle.over_limit(&usage(300, 51)),
             Some(DrainReason::Handles)
-        );
-        assert_eq!(
-            lifecycle.over_limit(&usage(300, 0, true)),
-            Some(DrainReason::Degraded)
         );
         lifecycle.begin_request();
         let _ = lifecycle.end_request();
         assert_eq!(
-            lifecycle.over_limit(&usage(300, 0, false)),
+            lifecycle.over_limit(&usage(300, 0)),
             Some(DrainReason::Requests)
         );
         let off = Lifecycle::new(SoftLimits::OFF);
-        assert_eq!(off.over_limit(&usage(999, 1 << 20, false)), None);
-        assert_eq!(off.over_limit(&usage(999, 0, true)), None);
+        assert_eq!(off.over_limit(&usage(999, 1 << 20)), None);
+    }
+
+    #[test]
+    fn by_default_a_host_serves_a_hundred_thousand_requests() {
+        let options = ServeOptions::from_args(args("")).expect("no flags");
+        let lifecycle = Lifecycle::new(options.limits);
+        let usage = Usage {
+            footprint: Some(1 << 20),
+            capacity: Some(1 << 30),
+            handles: Some(1),
+        };
+        for served in 1..100_000 {
+            lifecycle.begin_request();
+            assert_eq!(lifecycle.end_with(&usage), None, "after {served}");
+        }
+        lifecycle.begin_request();
+        assert_eq!(lifecycle.end_with(&usage), Some(DrainReason::Requests));
     }
 
     #[test]
@@ -782,7 +878,6 @@ mod tests {
             footprint: Some(footprint * MIB),
             capacity: Some(1000 * MIB),
             handles: Some(handles),
-            degraded: false,
         };
         let limits = SoftLimits {
             max_memory_share: Some(0.5),
@@ -790,7 +885,6 @@ mod tests {
             max_requests: None,
             max_handles: Some(50),
             idle_timeout: None,
-            drain_degraded: true,
         };
         let lifecycle = Lifecycle::new(limits);
         lifecycle.begin_request();
@@ -812,7 +906,6 @@ mod tests {
         handles.begin_request();
         assert_eq!(handles.end_with(&usage(10, 51)), None);
         assert_eq!(handles.end_with(&usage(10, 51)), Some(DrainReason::Handles));
-        // The count and degradations are this host's whatever runs.
         let counted = Lifecycle::new(SoftLimits {
             max_requests: Some(1),
             ..limits
@@ -832,7 +925,6 @@ mod tests {
             footprint: Some(footprint * MIB),
             capacity: Some(1000 * MIB),
             handles: Some(1),
-            degraded: false,
         };
         let lifecycle = Lifecycle::new(SoftLimits {
             max_memory_growth_bytes: Some(100 * MIB),
@@ -853,6 +945,35 @@ mod tests {
         lifecycle.begin_request();
         assert_eq!(
             lifecycle.end_with(&usage(501)),
+            Some(DrainReason::MemoryGrowth)
+        );
+    }
+
+    #[test]
+    fn a_reply_that_waits_for_its_client_is_no_memory_growth() {
+        const MIB: u64 = 1 << 20;
+        let usage = |footprint: u64| Usage {
+            footprint: kept_bytes(Some(footprint * MIB)),
+            capacity: None,
+            handles: None,
+        };
+        let lifecycle = Lifecycle::new(SoftLimits {
+            max_memory_growth_bytes: Some(300 * MIB),
+            ..SoftLimits::OFF
+        });
+        lifecycle.lock().baseline_footprint = Some(200 * MIB);
+        let reply = crate::frame_output::UnsentAttachment::from(
+            alpha2_host_protocol::host_frames::Attachment {
+                kind: "image/png".to_owned(),
+                bytes: vec![0; 600 << 20],
+            },
+        );
+        lifecycle.begin_request();
+        assert_eq!(lifecycle.end_with(&usage(900)), None);
+        drop(reply);
+        lifecycle.begin_request();
+        assert_eq!(
+            lifecycle.end_with(&usage(900)),
             Some(DrainReason::MemoryGrowth)
         );
     }
@@ -894,6 +1015,37 @@ mod tests {
                 "{details}"
             );
         }
+    }
+
+    #[test]
+    fn a_new_loss_is_announced_once_and_the_host_stays_ready() {
+        let loss = |name: &str| json!({ "kind": "encoder", "name": name, "on": "a GPU" });
+        let captured = crate::serve_io::Captured::default();
+        let out = captured.responder();
+        let lifecycle = Lifecycle::new(SoftLimits::default());
+        let announced = || crate::serve_io::messages_of(&captured.bytes());
+        lifecycle.announce(&[], &out).expect("announce");
+        assert_eq!(announced().len(), 0);
+        let first = [loss("a_vaapi")];
+        lifecycle.announce(&first, &out).expect("announce");
+        lifecycle.announce(&first, &out).expect("announce");
+        let messages = announced();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].0["type"], "state");
+        assert_eq!(messages[0].0["state"], "ready");
+        assert_eq!(messages[0].0["reason"], "degraded");
+        assert_eq!(messages[0].0["details"]["degradations"], json!(first));
+        assert_eq!(lifecycle.state(), HostState::Ready);
+        let second = [loss("a_vaapi"), loss("b_vaapi")];
+        lifecycle.announce(&second, &out).expect("announce");
+        let messages = announced();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].0["details"]["degradations"], json!(second));
+        lifecycle.drain(DrainReason::Idle, &out).expect("drain");
+        lifecycle
+            .announce(&[loss("a"), loss("b"), loss("c")], &out)
+            .expect("announce");
+        assert_eq!(announced().len(), 3, "a draining host says nothing more");
     }
 
     #[test]

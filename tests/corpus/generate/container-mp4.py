@@ -23,6 +23,8 @@ import tempfile
 REMUXED_CODECS = {"h264", "hevc", "av1", "vp9", "mpeg4", "prores", "aac", "opus"}
 SHOWN_PACKETS = 8
 FRAGMENTED = "container-mp4-fragmented.mp4"
+# FFmpeg's parser cuts these samples, which hold several frames each, into packets of one frame.
+MANY_FRAMES = {"audio-eac3-three-blocks.mp4"}
 
 
 FFPROBE = "ffprobe"
@@ -178,11 +180,27 @@ def speakers(layout):
     return LAYOUTS[layout].split("+")
 
 
+def whole_samples(path, frames):
+    """The samples of a file of one track, each lasting as long as its `frames`."""
+    _, out, _ = probe(path, "-fflags", "+noparse", "-show_packets", "-show_data_hash", "SHA256")
+    samples = json.loads(out)["packets"]
+    frames = iter(frames)
+    for sample in samples:
+        size = sample["duration"] = 0
+        while size < int(sample["size"]):
+            frame = next(frames)
+            size += int(frame["size"])
+            sample["duration"] += frame["duration"]
+    return samples
+
+
 def facts(path):
     code, out, err = probe(path, "-show_streams", "-show_packets", "-show_data_hash", "SHA256")
     if code != 0:
         return {"error": err.splitlines()[-1] if err else f"ffprobe exit {code}"}
     report = json.loads(out)
+    if os.path.basename(path) in MANY_FRAMES:
+        report["packets"] = whole_samples(path, report["packets"])
     entries = entry_boxes(path)
     tracks = []
     for stream in report.get("streams", []):
@@ -270,7 +288,7 @@ def main():
     global FFPROBE, FFMPEG
     corpus, FFPROBE, expected = sys.argv[1], sys.argv[2], sys.argv[3]
     FFMPEG = os.path.join(os.path.dirname(FFPROBE), "ffmpeg")
-    names = sorted(name for name in os.listdir(corpus) if name.endswith((".mp4", ".mov", ".m4a")))
+    names = sorted(name for name in os.listdir(corpus) if name.endswith((".mp4", ".mov", ".m4a")) and "-cut-" not in name)
     version = subprocess.run([FFPROBE, "-version"], capture_output=True, text=True, check=True).stdout.split()[2]
     files = {}
     with tempfile.TemporaryDirectory() as scratch:

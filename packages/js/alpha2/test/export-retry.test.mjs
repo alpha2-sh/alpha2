@@ -8,7 +8,10 @@ import {
   RETRY_PROFILES,
 } from "../dist/export-retry.js";
 import { Alpha2Exporter, exportToSink } from "../dist/exporter.js";
-import { classifyBrowserFailure } from "../dist/export-failure.js";
+import {
+  classifyBrowserFailure,
+  failureForCode,
+} from "../dist/export-failure.js";
 
 const [DEFAULT, REDUCED, MINIMAL] = RETRY_PROFILES;
 const failed = (code, profile = DEFAULT, extra = {}, attempt = {}) => ({
@@ -70,6 +73,22 @@ test("the retry decisions corpus", () => {
   }
 });
 
+test("an audio track the file does not have is not tried again", () => {
+  const decided = (code) =>
+    decideRetry([
+      {
+        ...failed(code),
+        failure: failureForCode(code, {
+          message: code,
+          origin: "browser",
+          phase: "decode",
+        }),
+      },
+    ]).retry;
+  assert.equal(decided("AUDIO_STREAM_MISSING"), false);
+  assert.equal(decided("FRAME_UNREADABLE"), true);
+});
+
 test("a failure a retry cannot help is final", () => {
   for (const code of [
     "CANCELLED",
@@ -87,6 +106,20 @@ test("a failure a retry cannot help is final", () => {
     isRetryableFailure(
       failed("UNKNOWN", DEFAULT, { phase: "download" }).failure,
     ),
+    false,
+  );
+});
+
+test("a damaged source stops at the first attempt", () => {
+  const failure = classifyBrowserFailure(
+    Object.assign(new Error("damaged media: corrupt input at video packet"), {
+      code: "MEDIA_DAMAGED",
+    }),
+    { operation: "export", backend: "native", phase: "decode" },
+  );
+  assert.equal(failure.code, "INVALID_INPUT");
+  assert.equal(
+    decideRetry([{ ...failed(failure.code), failure }]).retry,
     false,
   );
 });

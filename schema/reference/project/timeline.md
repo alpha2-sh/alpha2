@@ -30,7 +30,7 @@ A homogeneous visual or audio timeline lane.
 
 A stable timeline-track identifier.
 
-Type: `string`; length >= 1.
+Type: `string`; length >= 1, length <= 256.
 
 ## TrackKind
 
@@ -67,7 +67,7 @@ A reference to a source over independent timeline and source ranges.
 
 A stable timeline-clip identifier.
 
-Type: `string`; length >= 1.
+Type: `string`; length >= 1, length <= 256.
 
 ## TimeRange
 

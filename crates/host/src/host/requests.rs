@@ -3,9 +3,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use crate::assets::{ProxyRequest, ResolvedMedia, blocking_summary};
-use crate::error::HostPipelineError;
 use crate::protocol::{HostError, RateRequest, Request};
 use crate::request_inputs::RequestInputs;
+use crate::request_project::RequestProject;
 use alpha2_host_media::remote::SourceLocation;
 use alpha2_model::{MediaFingerprint, Project};
 use alpha2_native::{ExistingOutput, NativeVideoCodec, OutputTarget};
@@ -53,28 +53,6 @@ const fn existing_output(overwrite: bool) -> ExistingOutput {
     } else {
         ExistingOutput::Refuse
     }
-}
-
-/// Given a `size`, the same document at that canvas size.
-///
-/// # Errors
-/// `INVALID_INPUT` when the document is not a JSON object with settings.
-pub(crate) fn still_project(
-    project: &str,
-    size: Option<crate::protocol::StillSize>,
-) -> Result<String, HostError> {
-    let Some(size) = size else {
-        return Ok(project.to_owned());
-    };
-    let mut document: Value = serde_json::from_str(project)
-        .map_err(|error| HostError::invalid_input(format!("invalid project: {error}")))?;
-    let settings = document
-        .get_mut("settings")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| HostError::invalid_input("invalid project: settings is not an object"))?;
-    settings.insert("width".to_owned(), json!(size.width));
-    settings.insert("height".to_owned(), json!(size.height));
-    Ok(document.to_string())
 }
 
 pub(crate) fn written_path(path: &Path) -> String {
@@ -203,10 +181,10 @@ impl Host {
         let outputs = std::iter::once(output.path.as_path())
             .chain(stem_outputs)
             .collect::<Vec<_>>();
-        let project = project.text();
+        let text = project.text();
         self.begin_export(
             &ExportRequestFacts {
-                project,
+                project: text,
                 assets: &assets,
                 start_ticks,
                 end_ticks,
@@ -219,13 +197,15 @@ impl Host {
             },
             memory,
         )?;
+        let project =
+            RequestProject::read(text).map_err(|error| self.attach_failure(error.into(), None))?;
         let PreparedRequest {
             resolved,
             selections,
             released,
             provider_files,
         } = self.prepare_request(
-            project,
+            project.document(),
             &RequestInputs {
                 assets: &assets,
                 proxies: &proxies,
@@ -243,7 +223,7 @@ impl Host {
         let render_cache_unavailable = render_cache.and_then(|request| {
             self.open_render_cache(
                 request,
-                project,
+                text,
                 &resolved.paths,
                 &provider_files,
                 &effect_assets,
@@ -255,7 +235,7 @@ impl Host {
         let stems_cancel = crate::termination::export_cancel();
         let exported = self
             .render_stems(
-                project,
+                &project,
                 &resolved.paths,
                 (start_ticks, end_ticks, frame_rate),
                 stems,
@@ -294,6 +274,9 @@ impl Host {
             .map(|mut result| {
                 result["media"] = Value::Object(selections);
                 result["memoryPolicy"] = self.memory.to_json();
+                if let Some(remote) = &self.remote {
+                    remote.add_performance(&mut result);
+                }
                 result["idleBytesReleasedAtStart"] = json!(released);
                 let (diagnostics, omitted) = self.failure.provider_diagnostics();
                 result["providerDiagnostics"] = diagnostics;
@@ -317,7 +300,7 @@ impl Host {
     /// media, checks provider files, and releases what the renderer keeps only for reuse.
     fn prepare_request(
         &mut self,
-        project: &str,
+        project: &Project,
         inputs: &RequestInputs<'_>,
         media: crate::protocol::ExportMedia,
         outputs: &[&Path],
@@ -336,9 +319,7 @@ impl Host {
         }
         let resolved =
             self.conform_export(project, inputs.assets, inputs.proxies, inputs.frames, media)?;
-        Project::from_json(project)
-            .map_err(HostPipelineError::from_error)
-            .and_then(|parsed| crate::providers::check_resources(&parsed, inputs.resources))
+        crate::providers::check_resources(project, inputs.resources)
             .map_err(|error| self.attach_failure(HostError::from(error), None))?;
         let selections = media_selections(&resolved.report);
         // A resident host's last request must not crowd this one; a running one keeps its pools.
@@ -358,6 +339,7 @@ impl Host {
                 .map_err(|error| self.attach_failure(error, None))?,
         };
         self.conformed_video_frames = Some(resolved.video_frames.clone());
+        self.opaque_sources.clone_from(&resolved.opaque_sources);
         Ok(PreparedRequest {
             resolved,
             selections,
@@ -384,8 +366,10 @@ impl Host {
             remote_content_hash,
             ..
         } = request;
-        let project = still_project(project.text(), size)?;
         self.begin_request(crate::memory::MemoryRequest::default(), None)?;
+        let project =
+            RequestProject::read_at(project.text(), size.map(|size| (size.width, size.height)))
+                .map_err(|error| self.attach_failure(error.into(), None))?;
         let outputs = stills
             .iter()
             .filter_map(|still| still.output.as_deref())
@@ -396,7 +380,7 @@ impl Host {
             released,
             provider_files,
         } = self.prepare_request(
-            &project,
+            project.document(),
             &RequestInputs {
                 assets: &assets,
                 proxies: &proxies,
@@ -416,12 +400,14 @@ impl Host {
             .and_then(|fonts| {
                 self.provider_files.fonts = fonts;
                 self.render_stills(
-                    &project,
-                    &resolved.paths,
-                    &effect_assets,
-                    effects,
+                    crate::still_session::StillInputs {
+                        project,
+                        assets: &resolved.paths,
+                        effect_assets: &effect_assets,
+                        effects,
+                        alpha,
+                    },
                     &stills,
-                    alpha,
                     existing_output(overwrite),
                     &mut written,
                 )
@@ -429,15 +415,17 @@ impl Host {
             .map(|mut result| {
                 result["media"] = Value::Object(selections);
                 result["idleBytesReleasedAtStart"] = json!(released);
+                let (diagnostics, omitted) = self.failure.provider_diagnostics();
+                result["providerDiagnostics"] = diagnostics;
+                result["providerDiagnosticsOmitted"] = json!(omitted);
                 result["decodeDiagnostics"] = self.failure.decode_diagnostics();
                 result
             });
         self.end_export();
         rendered.map_err(|error| {
-            HostError::from(
-                crate::termination::cancelled_by_request_or_termination(error)
-                    .already_in_place(&written),
-            )
+            let error = crate::termination::cancelled_by_request_or_termination(error)
+                .already_in_place(&written);
+            crate::remote_media::name_source(HostError::from(error), &assets)
         })
     }
 
@@ -446,7 +434,7 @@ impl Host {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn extract_media(
         &mut self,
-        project: &str,
+        project: &RequestProject,
         assets: &HashMap<String, alpha2_host_protocol::requests::MediaLocation>,
         proxies: &HashMap<String, Vec<ProxyRequest>>,
         frames: &HashMap<String, Vec<Option<PathBuf>>>,
@@ -473,7 +461,7 @@ impl Host {
                 remote_content_hash,
             )?;
             let resolved = request_media(
-                project,
+                project.document(),
                 assets,
                 proxies,
                 frames,
@@ -496,7 +484,7 @@ impl Host {
             provider_files,
             ..
         } = self.prepare_request(
-            project,
+            project.document(),
             &RequestInputs {
                 assets,
                 proxies,
@@ -554,10 +542,7 @@ impl Host {
         self.release_result_cache();
         self.remote = None;
         self.conformed_video_frames = None;
-        *self
-            .largest_video_frames
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.opaque_sources.clear();
         self.render_cache = None;
         self.input_policy = crate::config::VideoInputPolicy::Auto;
         self.strategy = crate::config::ExportStrategy::Render;

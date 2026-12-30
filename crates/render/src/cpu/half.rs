@@ -8,6 +8,8 @@
 
 use std::sync::OnceLock;
 
+use super::instructions::Loop;
+
 /// `value` rounded toward zero to a half float, as bits.
 ///
 /// Subnormals are kept (step 2^-24), finite overflow becomes the largest finite half, and
@@ -60,32 +62,61 @@ fn store_slow(bits: u32) -> u16 {
     sign
 }
 
-const SMALLEST_NORMAL: f32 = 1.0 / 16_384.0;
+pub(crate) const ONE: u16 = 0x3c00;
 
-const SUBNORMAL_STEPS: f32 = 16_777_216.0;
-
-/// Mirrors composite.wesl's `stored_half`: `value` rounded to the nearest half, ties to even.
+/// Mirrors composite.wesl's `stored_half`, then [`store`]: rounds to the nearest, ties to even.
 #[must_use]
-#[inline]
-pub(crate) fn nearest(value: f32) -> f32 {
-    if value.abs() >= SMALLEST_NORMAL {
-        let bits = value.to_bits();
-        f32::from_bits(bits.wrapping_add(0x0fff + ((bits >> 13) & 1)) & 0xffff_e000)
-    } else {
-        (value * SUBNORMAL_STEPS).round_ties_even() * (1.0 / SUBNORMAL_STEPS)
-    }
-}
-
-#[must_use]
-#[inline]
+#[inline(always)]
+#[allow(clippy::inline_always)]
 pub(crate) fn store_nearest(value: f32) -> u16 {
-    store(nearest(value))
+    const SMALLEST_NORMAL: u32 = 0x3880_0000;
+    const INFINITY: u32 = 0x7f80_0000;
+    const SUBNORMAL_STEPS: f32 = 16_777_216.0;
+    // From here to twice as much a float's unit is 1, so an addition rounds to whole numbers.
+    const WHOLE_NUMBERS: f32 = 8_388_608.0;
+    let sign = (value.to_bits() >> 16) & 0x8000;
+    let bits = value.to_bits() & 0x7fff_ffff;
+    let rounded = bits + 0x0fff + ((bits >> 13) & 1);
+    let normal = (rounded >> 13).wrapping_sub(112 << 10);
+    let finite = if rounded >= 0x4780_0000 {
+        0x7bff
+    } else {
+        normal
+    };
+    let infinite = if rounded >= INFINITY { 0x7c00 } else { finite };
+    let steps = f32::from_bits(bits) * SUBNORMAL_STEPS + WHOLE_NUMBERS;
+    let subnormal = steps.to_bits().wrapping_sub(WHOLE_NUMBERS.to_bits());
+    let number = if bits < SMALLEST_NORMAL {
+        subnormal
+    } else {
+        infinite
+    };
+    let half = if bits > INFINITY { 0x7e00 } else { number };
+    #[allow(clippy::cast_possible_truncation)]
+    let half = (sign | half) as u16;
+    half
 }
 
 #[must_use]
 #[inline]
 pub(crate) fn store4_nearest(value: [f32; 4]) -> [u16; 4] {
     value.map(store_nearest)
+}
+
+pub(crate) struct StoreRow<'a> {
+    pub(crate) values: &'a [[f32; 4]],
+    pub(crate) stored: &'a mut [[u16; 4]],
+}
+
+impl Loop for StoreRow<'_> {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn run(self) {
+        let stored = self.stored.as_flattened_mut().iter_mut();
+        for (stored, value) in stored.zip(self.values.as_flattened()) {
+            *stored = store_nearest(*value);
+        }
+    }
 }
 
 /// The four components of a pixel, stored.
@@ -105,6 +136,23 @@ pub(crate) fn store4(value: [f32; 4]) -> [u16; 4] {
 #[inline]
 pub(crate) fn load(bits: u16) -> f32 {
     table()[usize::from(bits)]
+}
+
+pub(crate) fn load_row(stored: &[[u16; 4]], out: &mut [[f32; 4]]) {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        // `half` converts with the CPU's own instruction where it has one, exactly either way.
+        use ::half::slice::{HalfBitsSliceExt as _, HalfFloatSliceExt as _};
+        let stored: &[::half::f16] = stored.as_flattened().reinterpret_cast();
+        stored.convert_to_f32_slice(out.as_flattened_mut());
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let table = table();
+        for (pixel, bits) in out.iter_mut().zip(stored) {
+            *pixel = bits.map(|bits| table[usize::from(bits)]);
+        }
+    }
 }
 
 /// The four components of a stored pixel.
@@ -321,4 +369,43 @@ mod tests {
         assert_eq!(unorm8(2.0), 255);
         assert_eq!(unorm8(unorm8_value(77)), 77);
     }
+
+    // Mirrors composite.wesl's `stored_half`.
+    fn stored_half(value: f32) -> u16 {
+        let steps = 16_777_216.0;
+        let nearest = if value.abs() >= 1.0 / 16_384.0 {
+            let bits = value.to_bits();
+            f32::from_bits(bits.wrapping_add(0x0fff + ((bits >> 13) & 1)) & 0xffff_e000)
+        } else {
+            (value * steps).round_ties_even() / steps
+        };
+        super::store(nearest)
+    }
+
+    #[test]
+    fn rounding_without_branches_is_the_shaders() {
+        let ends = [
+            0,
+            0x3300_0000,
+            0x3880_0000,
+            0x477f_f000,
+            0x4780_0000,
+            0x7f7f_f000,
+        ];
+        let near = |end: u32| (0..64).map(move |step| end.wrapping_add(step).wrapping_sub(32));
+        let spread = (0..=u32::MAX).step_by(STRIDE);
+        for bits in ends
+            .into_iter()
+            .chain([0x7f80_0000])
+            .flat_map(near)
+            .chain(spread)
+        {
+            for bits in [bits, bits | 0x8000_0000] {
+                let value = f32::from_bits(bits);
+                assert_eq!(store_nearest(value), stored_half(value), "{bits:#x}");
+            }
+        }
+    }
+
+    const STRIDE: usize = 4_099;
 }

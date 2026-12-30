@@ -5,11 +5,16 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Hint shown when the build cannot find the pinned `FFmpeg` headers.
-pub const FFMPEG_SDK_HINT: &str = "The native GPU interop shims need the pinned FFmpeg SDK headers, \
-    including Vulkan. Run scripts/fetch-ffmpeg-sdk.sh <target> and point \
-    FFMPEG_PKG_CONFIG_PATH at its lib/pkgconfig (on Windows, FFMPEG_INCLUDE_DIR at its \
-    include and FFMPEG_LIBS_DIR at its lib), or build without the hwdecode and hwencode features.";
+/// Hint shown when the build cannot find or use the `FFmpeg` headers.
+pub const FFMPEG_SDK_HINT: &str = "alpha2 builds against FFmpeg 8.1 or a later 8.x release \
+    (libavutil 60.13.100 or newer) with its headers. Point FFMPEG_PKG_CONFIG_PATH at its \
+    lib/pkgconfig (on Windows, FFMPEG_INCLUDE_DIR at its include and FFMPEG_LIBS_DIR at its lib); \
+    in a checkout of alpha2, scripts/fetch-ffmpeg-sdk.sh <target> downloads the pinned one.";
+
+/// What follows [`FFMPEG_SDK_HINT`] when a shim for hardware frames does not compile.
+pub const FFMPEG_HARDWARE_HINT: &str = "The shims for hardware frames also need FFmpeg's hardware \
+    headers, and on Linux those of Vulkan; a build without the hwdecode and hwencode features \
+    leaves them out.";
 
 /// Directory of the C headers shared by `alpha2-ffmpeg-bridge` and `alpha2-native-gpu` (the
 /// Vulkan frame ABI and the run-time loader), so both sides of the ABI compile one file.

@@ -63,6 +63,9 @@ class FakeVideo extends EventTarget {
   get src() {
     return this._src;
   }
+  set currentTime(_seconds) {
+    setTimeout(() => this.dispatchEvent(new Event("seeked")), 0);
+  }
   cloneNode() {
     const behaviour = this.cloneBehaviour;
     const clone = new FakeVideo({
@@ -167,7 +170,8 @@ globalThis.VideoFrame = TestVideoFrame;
 
 /**
  * The stand-in H.264 decoder: `"decodes"` every packet, `"opaque"` gives frames with no format,
- * `"fails"` on the first packet, or `"unsupported"` refuses the config.
+ * `"fails"` on the first packet though that packet alone decodes, `"claims"` a config it decodes no
+ * packet of, or `"unsupported"` refuses the config.
  */
 const webCodecs = { mode: "unsupported" };
 
@@ -180,7 +184,7 @@ class StandInDecoder extends CustomVideoDecoder {
   init() {}
   decode(packet) {
     decodes.count += 1;
-    if (webCodecs.mode === "fails") {
+    if (webCodecs.mode === "fails" || webCodecs.mode === "claims") {
       this.onError(new DOMException("Decoding error.", "EncodingError"));
       return;
     }
@@ -204,13 +208,29 @@ registerDecoder(StandInDecoder);
 
 async function withVideoDecoder(mode, body) {
   webCodecs.mode = mode;
-  globalThis.VideoDecoder = {
-    isConfigSupported: async (config) => ({ supported: false, config }),
+  globalThis.EncodedVideoChunk = class {};
+  globalThis.VideoDecoder = class {
+    static isConfigSupported = async (config) => ({ supported: false, config });
+    #callbacks;
+    constructor(callbacks) {
+      this.#callbacks = callbacks;
+    }
+    configure() {}
+    decode() {
+      if (mode === "claims")
+        this.#callbacks.error(new DOMException("Failed", "EncodingError"));
+      else this.#callbacks.output({ close() {} });
+    }
+    flush() {
+      return Promise.resolve();
+    }
+    close() {}
   };
   try {
     return await body();
   } finally {
     webCodecs.mode = "unsupported";
+    delete globalThis.EncodedVideoChunk;
     delete globalThis.VideoDecoder;
   }
 }
@@ -373,6 +393,34 @@ audioTest(
 );
 
 audioTest(
+  "a video WebCodecs claims but cannot decode, and the media element does not support, is unsupported",
+  async () => {
+    element = {
+      duration: NaN,
+      videoWidth: 0,
+      videoHeight: 0,
+      error: { code: 4, message: "DEMUXER_ERROR_NO_SUPPORTED_STREAMS" },
+    };
+    const library = new AssetLibrary();
+    const imported = await file(
+      "h264-bt709-copy.mp4",
+      "claimed.mp4",
+      "video/mp4",
+    );
+    await withVideoDecoder("claims", () =>
+      assert.rejects(library.importFile(imported), (error) => {
+        assert.equal(error.code, "unsupported_media");
+        assert.match(error.message, /^claimed\.mp4 is video \(H\.264, 8-bit\)/);
+        assert.equal(error.cause.code, "DECODE_UNAVAILABLE");
+        assert.match(error.cause.facts.codec, /^avc1\./);
+        return true;
+      }),
+    );
+    library.dispose();
+  },
+);
+
+audioTest(
   "an import whose decode is aborted rejects with the abort's reason",
   async () => {
     element = {
@@ -484,7 +532,6 @@ audioTest(
       videoWidth: 64,
       videoHeight: 36,
       readyState: 4,
-      currentTime: 0.25,
       clone: "loads",
     };
     made.length = 0;

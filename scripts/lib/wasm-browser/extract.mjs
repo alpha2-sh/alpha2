@@ -1,6 +1,8 @@
 // runExtractor drives the engine's session in wasm over frames the browser decodes, in software
 // where it can and by its own choice of decoder otherwise.
 
+import { BARS } from "./bars.mjs";
+
 const prelude = `
 const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
@@ -43,9 +45,15 @@ const softwareRefused = (softwareListed) => `
 }
 `;
 
+const shownFrom = `
+/** @param {{ slack: number, frames: [number, string][] }} stream */
+const shownFrom = ({ slack, frames }) => frames.map(([time, hash]) => [Math.max(0, time - slack), hash]);
+`;
+
 // The digest fixture: one scalars sample per frame, the bytes' FNV-1a hash in two halves.
 export function extractDigest(decoderWrapper = "", wrapperRan = "true") {
   return `${prelude}${decoderWrapper}
+await skipConvertedPlanes();
 const fnv1a = (bytes) => {
   let hash = 0x811c9dc5;
   for (const byte of bytes) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
@@ -65,6 +73,7 @@ const digest = {
   },
 };
 const pinned = await (await fetch("/tests/golden/extract-recipe.json")).json();
+${shownFrom}
 const expectedProgress = (times, end) => {
   const report = (stage, completed, covered) =>
     ({ phase: "extract", stage, pass: 0, completed, total: null, covered, span: end });
@@ -108,8 +117,8 @@ for (const name of Object.keys(pinned)) {
     (Math.round(set.values[index * 2] * 65536) * 65536 + Math.round(set.values[index * 2 + 1] * 65536))
       .toString(16).padStart(8, "0"),
   ]);
-  ok &&= JSON.stringify(found[name]) === JSON.stringify(pinned[name]);
-  const expected = expectedProgress(pinned[name].map(([time]) => time), 40000).map(sorted);
+  ok &&= JSON.stringify(found[name]) === JSON.stringify(shownFrom(pinned[name]));
+  const expected = expectedProgress(pinned[name].frames.map(([time]) => time), 40000).map(sorted);
   const differs = expected.findIndex((report, index) => report !== sorted(heard[index]));
   if (differs >= 0 || heard.length !== expected.length) {
     ok = false;
@@ -248,9 +257,70 @@ report({ ok: set.times.length === 10 && set.values.every((value) => value === 1)
 `;
 }
 
+export function extractSourceLuma() {
+  return `${BARS}
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { runExtractor } = await import("alpha2/extract");
+const deliver = async (name, size) => {
+  /** @type {any} */
+  let seen;
+  const result = await runExtractor({
+    binding: wasm, media: { s: await mediaFile(name) },
+    project: /** @type {any} */ ({ schema_version: 1, id: "bars", name: "Bars", settings: settings(256, 144),
+      sources: [{ id: "s", locator: "fixture://s", kind: "video" }], timeline: { tracks: [] } }),
+    request: { extractor: "alpha2.test.luma", version: 1,
+      input: { from: "source", source_id: "s", range: { start: 0, end: STEP }, size }, outputs: { one: "frames" } },
+  }, {
+    describe: () => ({ id: "alpha2.test.luma", version: 1,
+      input: { media: "video", from: ["source"], format: "luma8", max_size: 960 }, params_schema: { type: "object" },
+      outputs: [{ name: "one", kind: "scalars", channels: ["one"], interpolation: "hold" }] }),
+    video(frame, out) {
+      seen ??= { width: frame.width, height: frame.height, data: frame.data.slice() };
+      out.sample("one", frame.time, [0]);
+    },
+  });
+  return { ...seen, format: result.sourceDecode?.s.frameFormat };
+};
+const lumaOf = ([red, green, blue]) => 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+const expected = [...GRAY, ...BARS.map(lumaOf)];
+const bands = ({ width, height, data }) => expected.map((_, index) => {
+  const band = width / 8, left = (index % 8) * band + 4, top = index < 8 ? 4 : height / 2 + 4;
+  let sum = 0, count = 0;
+  for (let y = top; y < top + height / 2 - 8; y += 1)
+    for (let x = left; x < left + band - 8; x += 1) { sum += data[y * width + x]; count += 1; }
+  return sum / count;
+});
+const read = async () => {
+  const rows = {};
+  for (const [name, size] of /** @type {[string, number][]} */ ([["h264-bars-bt601.mp4", 256], ["h264-bars-sar.mp4", 512]])) {
+    const seen = await deliver(name, size);
+    const got = bands(seen);
+    rows[name] = { shown: seen.width + "x" + seen.height, format: seen.format,
+      off: Math.max(...got.map((value, band) => Math.abs(value - expected[band]))) };
+  }
+  const { width, height, data } = await deliver("h264-bt709-transverse.mp4", 64);
+  return { rows, turned: { width, height, data } };
+};
+const own = await read();
+Object.defineProperty(VideoFrame.prototype, "format", { get: () => null });
+const converted = await read();
+const turnedOff = own.turned.data.reduce((sum, value, index) => sum + Math.abs(value - converted.turned.data[index]), 0)
+  / own.turned.data.length;
+const right = ({ rows }) => rows["h264-bars-bt601.mp4"].shown === "256x144" && rows["h264-bars-sar.mp4"].shown === "512x144"
+  && Object.values(rows).every(({ off }) => off <= 3);
+report({
+  ok: right(own) && right(converted) && Object.values(converted.rows).every(({ format }) => format === "opaque")
+    && own.turned.width === converted.turned.width && own.turned.height === converted.turned.height && turnedOff <= 3,
+  own: own.rows, converted: converted.rows, turned: [own.turned.width, own.turned.height, turnedOff],
+});
+`;
+}
+
 // The digest fixture plugin's wasm artifact, loaded from its manifest, gives the native bytes.
 export function pluginDigest() {
   return `${prelude}
+await skipConvertedPlanes();
 const { loadPlugin } = await import("alpha2/plugins");
 const manifestUrl = "/plugins/target/browser-fixtures/fixtures/digest/manifest.json";
 const manifestBytes = await (await fetch(manifestUrl)).arrayBuffer();
@@ -264,6 +334,7 @@ try {
 }
 const plugin = await loadPlugin(wasm, manifestUrl, sha256);
 const pinned = await (await fetch("/tests/golden/extract-recipe.json")).json();
+${shownFrom}
 const name = "h264-bt709-copy.mp4";
 const { dataSets } = await runExtractor({
   binding: wasm, project, media: { v: await media(name) },
@@ -280,7 +351,7 @@ const found = set.times.map((time, index) => [
     .toString(16).padStart(8, "0"),
 ]);
 report({
-  ok: refused === "PLUGIN_HASH_MISMATCH" && JSON.stringify(found) === JSON.stringify(pinned[name])
+  ok: refused === "PLUGIN_HASH_MISMATCH" && JSON.stringify(found) === JSON.stringify(shownFrom(pinned[name]))
     && set.made_by.plugin?.artifact_sha256 === plugin.artifactSha256
     && set.made_by.plugin?.manifest_sha256 === plugin.manifestSha256,
   refused, found, madeBy: set.made_by,
@@ -290,6 +361,7 @@ report({
 
 export function pluginConformance() {
   return `${prelude}
+await skipConvertedPlanes();
 const { engineTimelineAudio, mediaAudioSupply } = await import("alpha2/extract");
 const { loadPlugin } = await import("alpha2/plugins");
 const { applyEdit } = await import("alpha2/apply-edit");
@@ -506,7 +578,7 @@ try {
     binding: wasm,
     project,
     request: {
-      input: { from: "timeline", range: { start: 1_200_000, end: 1_220_000 }, size: 64, frame_rate: { num: 30, den: 1 } },
+      input: { from: "timeline", range: { start: 1_200_000, end: 1_220_000 }, size: 64, frame_rate: { num: 24, den: 1 } },
     },
     timelineFrame: (_time, width, height) => ({ width, height, rgba: new Uint8Array(width * height * 4) }),
   }, matteBox);
@@ -523,12 +595,13 @@ if (skipped !== undefined) {
   const matteOut = matteResult.outputs.matte;
   if (matteOut?.kind !== "video_matte") throw new Error("expected video_matte output");
   const input = new Input({ source: new BlobSource(matteOut.blob), formats: ALL_FORMATS });
-  let firstTimestamp = -1;
+  const matteTicks = [];
   try {
     const track = await input.getPrimaryVideoTrack();
     if (track === null) throw new Error("matte MP4 has no video track");
-    const packet = await new EncodedPacketSink(track).getFirstPacket();
-    firstTimestamp = packet?.timestamp ?? -1;
+    for await (const packet of new EncodedPacketSink(track).packets())
+      matteTicks.push(Math.round(packet.timestamp * 120_000));
+    matteTicks.sort((a, b) => a - b);
   } finally {
     input.dispose();
   }
@@ -541,8 +614,8 @@ if (skipped !== undefined) {
       && (matteOut.codec === "h264" || matteOut.codec === "vp9" || matteOut.codec === "av1")
       && matteOut.width === 256
       && matteOut.height === 256
-      && matteOut.frames === 5
-      && firstTimestamp === 0,
+      && matteOut.frames === 4
+      && JSON.stringify(matteTicks) === JSON.stringify([0, 5000, 10_000, 15_000]),
     audioFrames: audioOut.frames,
     leadingZero,
     scaledLeft,
@@ -550,7 +623,7 @@ if (skipped !== undefined) {
     oddMatteCode,
     codec: matteOut.codec,
     matteFrames: matteOut.frames,
-    firstTimestamp,
+    matteTicks,
   });
 }
 `;

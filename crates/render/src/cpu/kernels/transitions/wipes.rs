@@ -1,36 +1,41 @@
 //! The "Wipes" group's kernels.
 
-use super::shapes::gl_aa_step;
 use super::{
     KernelContext, PI, Rgba, Transition, Vec2, atan2f, builtin_aa_pulse, builtin_aa_smoothstep,
     builtin_aa_step, builtin_angle_width, builtin_smoothstep, cosf, dot, fract, fwidth_fine,
-    gl_from_color, gl_to_color, gl_uv, l1_direction, length, mix, mix4, pcg, select, sinf,
-    smoothstep, step, sub, transition_row,
+    gl_aa_step, gl_from_color, gl_quad, gl_uv, l1_direction, length, mix, mix4, pcg, quad, select,
+    sinf, smoothstep, step, sub, transition_row,
 };
 use crate::cpu::kernels::{
     builtin_cell, builtin_hash, builtin_hash3, builtin_unit, builtin_value_noise,
 };
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
-    ("wipe-up", Transition(wipe_up)),
-    ("wipe-down", Transition(wipe_down)),
-    ("wipe-left", Transition(wipe_left)),
-    ("wipe-right", Transition(wipe_right)),
-    ("window-blinds", Transition(window_blinds)),
-    ("window-slice", Transition(window_slice)),
-    ("wind", Transition(wind)),
-    ("pinwheel", Transition(pinwheel)),
-    ("heart", Transition(heart)),
-    ("horizontal-open", Transition(horizontal_open)),
-    ("horizontal-close", Transition(horizontal_close)),
-    ("vertical-open", Transition(vertical_open)),
-    ("vertical-close", Transition(vertical_close)),
-    ("screen-melt", Transition(screen_melt)),
-    ("squares-wire", Transition(squares_wire)),
-    ("static-wipe", Transition(static_wipe)),
-    ("zoom-left-wipe", Transition(zoom_left_wipe)),
-    ("zoom-right-wipe", Transition(zoom_right_wipe)),
-    ("gradient-wipe", Transition(gradient_wipe)),
+    ("wipe-up", Transition::within_inputs(wipe_up)),
+    ("wipe-down", Transition::within_inputs(wipe_down)),
+    ("wipe-left", Transition::within_inputs(wipe_left)),
+    ("wipe-right", Transition::within_inputs(wipe_right)),
+    ("window-blinds", Transition::within_inputs(window_blinds)),
+    ("window-slice", Transition::within_inputs(window_slice)),
+    ("wind", Transition::within_inputs(wind)),
+    ("pinwheel", Transition::within_inputs(pinwheel)),
+    ("heart", Transition::within_inputs(heart)),
+    (
+        "horizontal-open",
+        Transition::within_inputs(horizontal_open),
+    ),
+    (
+        "horizontal-close",
+        Transition::within_inputs(horizontal_close),
+    ),
+    ("vertical-open", Transition::within_inputs(vertical_open)),
+    ("vertical-close", Transition::within_inputs(vertical_close)),
+    ("screen-melt", Transition::anywhere(screen_melt)),
+    ("squares-wire", Transition::within_inputs(squares_wire)),
+    ("static-wipe", Transition::anywhere(static_wipe)),
+    ("zoom-left-wipe", Transition::anywhere(zoom_left_wipe)),
+    ("zoom-right-wipe", Transition::anywhere(zoom_right_wipe)),
+    ("gradient-wipe", Transition::within_inputs(gradient_wipe)),
 ];
 
 /// The four wipes: `edge(uv)` against progress, antialiased over the pixel footprint.
@@ -42,11 +47,9 @@ fn wipe(
     edge: impl Fn(Vec2) -> f32,
 ) {
     let progress = context.progress();
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| progress - edge(gl_uv(uv)));
-        let uv = gl_uv(uv);
-        let mask = builtin_aa_step(edge(uv), progress, width);
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
+    transition_row(context, y, x0, out, |x, _| {
+        let mask = gl_aa_step(context, x, y, |uv| (edge(uv), progress));
+        mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
 
@@ -70,14 +73,13 @@ fn window_blinds(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba])
     let progress = context.progress();
     let stripe = |uv: Vec2| uv[1] * 50.0 * progress;
     let settle = smoothstep(0.8, 1.0, progress);
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| stripe(gl_uv(uv)));
-        let uv = gl_uv(uv);
-        let coverage = builtin_aa_pulse(stripe(uv), 0.5, width);
+    transition_row(context, y, x0, out, |x, _| {
+        let (stripes, width) = gl_quad(context, x, y, stripe);
+        let coverage = builtin_aa_pulse(stripes, 0.5, width);
         let phase = progress * (1.0 + 0.5 * coverage);
         let amount = mix(phase, progress, settle);
         // `amount` exceeds 1 while the stripes run ahead, so clamp to premultiplied range.
-        let mixed = mix4(gl_from_color(context, uv), gl_to_color(context, uv), amount);
+        let mixed = mix4(context.from_here(x, y), context.to_here(x, y), amount);
         let alpha = mixed[3].clamp(0.0, 1.0);
         [
             mixed[0].max(0.0).min(alpha),
@@ -99,7 +101,7 @@ fn window_slice(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) 
     };
     // Only the mask is integrated, keeping image details at pixel centres.
     let count = context.max_filter_samples().clamp(1.0, 16.0);
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let mut mask = 0.0;
         for i in 0..count as u32 {
@@ -107,7 +109,7 @@ fn window_slice(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) 
             mask += mask_at(uv[0] + offset);
         }
         mask /= count;
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
+        mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
 
@@ -121,15 +123,15 @@ fn wind(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         let row = (uv_y * resolution[1]).floor().max(0.0) as u32;
         (pcg(row) >> 8) as f32 / 16_777_216.0
     };
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
-        let x = select(uv[0], 1.0 - uv[0], reversed);
+        let along = select(uv[0], 1.0 - uv[0], reversed);
         let mask = builtin_smoothstep(
             0.0,
             -size,
-            x * (1.0 - size) + size * random(uv[1]) - progress * (1.0 + size),
+            along * (1.0 - size) + size * random(uv[1]) - progress * (1.0 + size),
         );
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
+        mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
 
@@ -141,7 +143,7 @@ fn pinwheel(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     #[allow(clippy::approx_constant)]
     let period = 3.1415_f32 / 4.0;
     let duty = (progress / period).clamp(0.0, 1.0);
-    transition_row(context, y, x0, out, |_, uv| {
+    transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let circle_position = atan2f(uv[1] - 0.5, uv[0] - 0.5) + progress * speed;
         let mask = builtin_aa_pulse(
@@ -149,7 +151,7 @@ fn pinwheel(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
             duty,
             builtin_angle_width(sub(uv, [0.5, 0.5]), resolution) / period,
         );
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
+        mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
 
@@ -174,19 +176,9 @@ fn heart(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
     let size = progress.max(HEART_SMALLEST_SIZE);
     let center = [0.5, 0.4];
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| {
-            let (edge, value) = heart_terms(gl_uv(uv), center, size);
-            value - edge
-        });
-        let uv = gl_uv(uv);
-        let mask = if progress == 0.0 {
-            0.0
-        } else {
-            let (edge, value) = heart_terms(uv, center, size);
-            builtin_aa_step(edge, value, width)
-        };
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
+    transition_row(context, y, x0, out, |x, _| {
+        let mask = gl_aa_step(context, x, y, |uv| heart_terms(uv, center, size));
+        mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }
 
@@ -209,11 +201,10 @@ fn barn_door(
         }
     };
     let (edge0, edge1) = if opening { (0.0, 0.5) } else { (0.5, 0.0) };
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| s(gl_uv(uv)));
-        let uv = gl_uv(uv);
-        let amount = builtin_aa_smoothstep(edge0, edge1, s(uv), width);
-        mix4(gl_from_color(context, uv), gl_to_color(context, uv), amount)
+    transition_row(context, y, x0, out, |x, _| {
+        let (opened, width) = gl_quad(context, x, y, s);
+        let amount = builtin_aa_smoothstep(edge0, edge1, opened, width);
+        mix4(context.from_here(x, y), context.to_here(x, y), amount)
     });
 }
 
@@ -257,7 +248,7 @@ fn screen_melt(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         let landed = (0.5 + (phase + uv[1] - 1.0) / width).clamp(0.0, 1.0);
         mix4(
             gl_from_color(context, [uv[0], uv[1] + phase]),
-            gl_to_color(context, uv),
+            context.to_here(x, y),
             landed,
         )
     });
@@ -271,19 +262,15 @@ fn squares_wire(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) 
     let offset = context.float("smoothness");
     let d = v[0] * 0.5 + v[1] * 0.5;
     let front = |p: Vec2| v[0] * p[0] + v[1] * p[1] - (d - 0.5 + progress * (1.0 + offset));
-    transition_row(context, y, x0, out, |x, uv| {
-        let width = [
-            fwidth_fine(context.size, x, y, |uv| gl_uv(uv)[0] * squares[0]),
-            fwidth_fine(context.size, x, y, |uv| gl_uv(uv)[1] * squares[1]),
-        ];
-        let front_width = fwidth_fine(context.size, x, y, |uv| front(gl_uv(uv)));
-        let p = gl_uv(uv);
-        let grid = [p[0] * squares[0], p[1] * squares[1]];
-        let pr = builtin_aa_smoothstep(-offset, 0.0, front(p), front_width);
+    transition_row(context, y, x0, out, |x, _| {
+        let ((grid, passed), (width, front_width)) = gl_quad(context, x, y, |p| {
+            ([p[0] * squares[0], p[1] * squares[1]], front(p))
+        });
+        let pr = builtin_aa_smoothstep(-offset, 0.0, passed, front_width);
         let gap = pr / 2.0;
         let a = builtin_aa_pulse(grid[0] - gap, 1.0 - pr, width[0])
             * builtin_aa_pulse(grid[1] - gap, 1.0 - pr, width[1]);
-        mix4(gl_from_color(context, p), gl_to_color(context, p), a)
+        mix4(context.from_here(x, y), context.to_here(x, y), a)
     });
 }
 
@@ -294,15 +281,10 @@ fn static_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let resolution = context.resolution();
     let salt = progress.to_bits();
     let edge = |uv: Vec2| select(uv[1], 1.0 - uv[1], up_to_down);
-    let size = context.size;
     transition_row(context, y, x0, out, |x, uv| {
-        let mix_ratio = 1.0 - gl_aa_step(size, x, y, |uv| (progress, edge(uv)));
+        let mix_ratio = 1.0 - gl_aa_step(context, x, y, |uv| (progress, edge(uv)));
         let uv = gl_uv(uv);
-        let wiped = mix4(
-            gl_from_color(context, uv),
-            gl_to_color(context, uv),
-            mix_ratio,
-        );
+        let wiped = mix4(context.from_here(x, y), context.to_here(x, y), mix_ratio);
         let envelope = builtin_smoothstep(progress - span, progress, edge(uv))
             * (1.0 - builtin_smoothstep(progress, progress + span, edge(uv)));
         let value = builtin_unit(builtin_hash3(
@@ -328,9 +310,7 @@ fn zoom_wipe(
     let quick = context.float("zoom_quickness").clamp(0.0, 0.5);
     let amount = builtin_smoothstep(0.0, quick, progress);
     let zoom = select(amount, 1.0 - amount, amount < 0.5);
-    let size = context.size;
     transition_row(context, y, x0, out, |x, uv| {
-        let wiped = gl_aa_step(size, x, y, |uv| (edge(uv), t));
         let uv = gl_uv(uv);
         if progress < 0.5 {
             gl_from_color(
@@ -338,7 +318,8 @@ fn zoom_wipe(
                 [0.5 + (uv[0] - 0.5) * zoom, 0.5 + (uv[1] - 0.5) * zoom],
             )
         } else {
-            mix4(gl_from_color(context, uv), gl_to_color(context, uv), wiped)
+            let wiped = gl_aa_step(context, x, y, |uv| (edge(uv), t));
+            mix4(context.from_here(x, y), context.to_here(x, y), wiped)
         }
     });
 }
@@ -352,12 +333,15 @@ fn zoom_right_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba
 }
 
 /// `wipe_value`: the gradient at `p`, in height units about the center.
-fn gradient_value(p: Vec2, pattern: u32, angle: f32, noise_scale: f32, seed: u32) -> f32 {
+fn gradient_value(
+    p: Vec2,
+    pattern: u32,
+    (angle, along): (f32, Vec2),
+    noise_scale: f32,
+    seed: u32,
+) -> f32 {
     match pattern {
-        0 => {
-            let radians = angle * PI / 180.0;
-            dot(p, [cosf(radians), -sinf(radians)])
-        }
+        0 => dot(p, along),
         2 => fract(atan2f(-p[1], p[0]) / core::f32::consts::TAU - angle / 360.0),
         3 => p[0].abs() + p[1].abs(),
         4 => {
@@ -382,12 +366,14 @@ fn gradient_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba])
         .clamp(0.0, 16_777_215.0) as u32;
     let reversed = context.boolean("reversed");
     let resolution = context.resolution();
+    let radians = angle * PI / 180.0;
+    let direction = (angle, [cosf(radians), -sinf(radians)]);
     let value_at = |uv: Vec2| {
         let p = [
             (uv[0] - center[0]) * (resolution[0] / resolution[1]),
             (uv[1] - center[1]) * 1.0,
         ];
-        gradient_value(p, pattern, angle, noise_scale, seed)
+        gradient_value(p, pattern, direction, noise_scale, seed)
     };
     let c = [
         value_at([0.0, 0.0]),
@@ -409,14 +395,16 @@ fn gradient_wipe(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba])
     };
     let t = progress * (1.0 + softness);
     transition_row(context, y, x0, out, |x, uv| {
-        let width = fwidth_fine(context.size, x, y, |uv| t - gradient(uv));
-        let value = gradient(uv);
-        let hard = builtin_aa_step(value, t, width);
-        let soft = builtin_smoothstep(value, value + softness, t);
-        mix4(
-            context.from_color(uv),
-            context.to_color(uv),
-            select(soft, hard, softness == 0.0),
-        )
+        let wiped = if softness == 0.0 {
+            let ([value, _], [_, width]) = quad(context.size, x, y, |uv| {
+                let value = gradient(uv);
+                [value, t - value]
+            });
+            builtin_aa_step(value, t, width)
+        } else {
+            let value = gradient(uv);
+            builtin_smoothstep(value, value + softness, t)
+        };
+        mix4(context.from_here(x, y), context.to_here(x, y), wiped)
     });
 }

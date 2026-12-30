@@ -1,13 +1,30 @@
 import type {
+  ClipEffect,
   Composition,
   CompositionNode,
+  DataSet,
   EffectResource,
   MediaSource,
   Project,
 } from "alpha2/project";
+import { dataReferences } from "alpha2/project";
 import { type Command, executeCommand } from "./commands.js";
 import { findComposition, freeCompositionId } from "./compositions.js";
 import type { EditorDocument } from "./document.js";
+import { generatorEffect, nodeEffect } from "./effects.js";
+
+/**
+ * A data set a preset reads, without its samples: they belong to one recording, so the target
+ * project brings its own set under the same id.
+ */
+export interface PresetDataSet {
+  readonly id: string;
+  readonly kind: DataSet["kind"];
+  readonly anchor: DataSet["anchor"];
+  /** Channel names; absent for kinds without channels. */
+  readonly channels?: readonly string[];
+  readonly made_by?: DataSet["made_by"];
+}
 
 /**
  * A reusable group: the composition a group node draws, the compositions it uses, and what it needs
@@ -15,11 +32,11 @@ import type { EditorDocument } from "./document.js";
  */
 export interface GraphPreset {
   readonly format: "alpha2-graph-preset";
-  readonly version: 1;
+  readonly version: 2;
   readonly name: string;
   /** The group's composition first, then those its group nodes and composition sources use. */
   readonly compositions: readonly Composition[];
-  /** Media, effect resources, and effects its nodes read. */
+  /** What its nodes and the generated sources they show read. */
   readonly requires: {
     readonly sources: readonly MediaSource[];
     readonly resources: readonly EffectResource[];
@@ -27,6 +44,7 @@ export interface GraphPreset {
       readonly id: string;
       readonly version: number;
     }[];
+    readonly data: readonly PresetDataSet[];
   };
 }
 
@@ -38,6 +56,8 @@ export interface PresetShortfall {
   readonly resources: readonly string[];
   /** Effects the engine does not run, as `id@version`. */
   readonly effects: readonly string[];
+  /** Ids of data sets that the project lacks. */
+  readonly data: readonly string[];
 }
 
 /** The preset of composition `id`: it, every composition it uses, and what they read. */
@@ -50,6 +70,19 @@ export function graphPreset(
   const sources = new Map<string, MediaSource>();
   const resources = new Map<string, EffectResource>();
   const effects = new Map<string, { id: string; version: number }>();
+  const uses = (effect: ClipEffect | undefined) => {
+    if (!effect) return;
+    effects.set(`${effect.id}@${effect.version}`, {
+      id: effect.id,
+      version: effect.version,
+    });
+    for (const resource of Object.values(effect.resources ?? {})) {
+      const found = (project.effect_resources ?? []).find(
+        (r) => r.id === resource,
+      );
+      if (found) resources.set(found.id, found);
+    }
+  };
   const pending = [id];
   while (pending.length) {
     const current = findComposition(project, pending.shift()!);
@@ -63,18 +96,7 @@ export function graphPreset(
         if (source?.composition) pending.push(source.composition);
         else if (source) sources.set(source.id, source);
       }
-      if (op.type === "effect" || op.type === "transition") {
-        effects.set(`${op.effect.id}@${op.effect.version}`, {
-          id: op.effect.id,
-          version: op.effect.version,
-        });
-        for (const resource of Object.values(op.effect.resources ?? {})) {
-          const found = (project.effect_resources ?? []).find(
-            (r) => r.id === resource,
-          );
-          if (found) resources.set(found.id, found);
-        }
-      }
+      uses(nodeEffect(op));
     }
   }
   // Composition sources the preset's compositions read travel with it.
@@ -86,22 +108,52 @@ export function graphPreset(
         );
         if (source?.composition) sources.set(source.id, source);
       }
+  for (const source of sources.values())
+    uses(generatorEffect(source.generator));
   return {
     format: "alpha2-graph-preset",
-    version: 1,
+    version: 2,
     name,
     compositions,
     requires: {
       sources: [...sources.values()],
       resources: [...resources.values()],
       effects: [...effects.values()],
+      data: presetData(project, compositions, sources),
     },
   };
 }
 
+function presetData(
+  project: Project,
+  compositions: readonly Composition[],
+  sources: ReadonlyMap<string, MediaSource>,
+): PresetDataSet[] {
+  const drawn = new Set(compositions.map((composition) => composition.id));
+  const read = new Set(
+    dataReferences(project)
+      .filter(
+        ({ owner }) =>
+          (owner.kind === "node" && drawn.has(owner.composition)) ||
+          (owner.kind === "source" && sources.has(owner.source)),
+      )
+      .map((reference) => reference.data),
+  );
+  return (project.data ?? [])
+    .filter((set) => read.has(set.id))
+    .map((set) => ({
+      id: set.id,
+      kind: set.kind,
+      anchor: set.anchor,
+      ...("channels" in set ? { channels: set.channels } : {}),
+      ...(set.made_by == null ? {} : { made_by: set.made_by }),
+    }));
+}
+
 /**
- * What `preset` needs that `document`'s project lacks: file-backed sources and effect resources by
- * id (composition sources it brings are not missing), and effects `runs` says the engine lacks.
+ * What `preset` needs that `document`'s project lacks: file-backed sources, effect resources and
+ * data sets by id (composition sources it brings are not missing), and effects `runs` says the
+ * engine lacks.
  */
 export function presetShortfall(
   document: EditorDocument,
@@ -126,6 +178,9 @@ export function presetShortfall(
     effects: preset.requires.effects
       .filter((effect) => !runs(effect.id, effect.version))
       .map((effect) => `${effect.id}@${effect.version}`),
+    data: preset.requires.data
+      .filter((set) => !(project.data ?? []).some((d) => d.id === set.id))
+      .map((set) => set.id),
   };
 }
 

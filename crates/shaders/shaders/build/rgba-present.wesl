@@ -39,8 +39,6 @@ fn fs(@location(0) uv: vec2f) -> @location(0) vec4f {
     if !inside {
         return vec4f(0.0);
     }
-    // Beyond 2x minification, average up to 8 x 8 stored samples within the quality budget, as
-    // the composite does, to avoid moire. Up to 2x one bilinear sample suffices.
     let grid = filter_grid();
     if all(grid == vec2f(1.0)) {
         return stored_sample(source_pixel_at(destination));
@@ -55,18 +53,19 @@ fn fs(@location(0) uv: vec2f) -> @location(0) vec4f {
     return sum / (grid.x * grid.y);
 }
 
+const ONE_SAMPLE_REDUCTION: f32 = 1.4;
+
 // Source pixels per output pixel along each output axis, accounting for quarter turns.
 fn filter_grid() -> vec2f {
     var extent = params.visible_rect.zw;
     if (params.orientation & 1u) != 0u {
         extent = extent.yx;
     }
-    // One bilinear sample covers 2x, so the grid starts beyond that.
     let footprint = extent / params.draw_rect.zw;
     let wanted = select(
         vec2f(1.0),
         clamp(ceil(footprint - 0.0001), vec2f(1.0), vec2f(8.0)),
-        footprint > vec2f(2.0),
+        footprint > vec2f(ONE_SAMPLE_REDUCTION),
     );
     let budget = clamp(params.max_filter_samples, 1.0, 64.0);
     let columns = min(wanted.x, budget);

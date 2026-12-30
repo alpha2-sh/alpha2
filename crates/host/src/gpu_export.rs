@@ -20,15 +20,15 @@ use crate::gpu_output::GpuOutputRefusal;
 use crate::host::{Host, cancelled_export, effective_range_json, normalize_export_audio};
 use crate::metrics::{
     ExportMetrics, VideoPipeline, export_metrics_json, frames_per_second, gpu_encode_frame_bound,
-    gpu_encode_pipeline_limits,
+    gpu_encode_least_bytes, gpu_encode_pipeline_limits,
 };
 use crate::protocol::{HostError, LoudnessRequest};
 use crate::trace::{AudioBlockTrace, ExportTrace, VideoFrameTrace};
 use crate::yuv_transcode::{TranscodeFrame, TranscodePlan};
-use alpha2_audio::TransportState;
 use alpha2_engine::{
     AudioRenderer, EngineProject, ExportStepTimings, Exporter, FramesWithText, QualityProfile,
 };
+use alpha2_host_pipeline::AudioAhead;
 use alpha2_media::{EncodeEvent, SpeakerLayout};
 use alpha2_native::{
     AudioStreamConfig, HardwareEncodeCapability, HardwareEncodeDevice, HardwareEncodeOpenError,
@@ -182,6 +182,9 @@ impl Host {
         pinned: Option<&str>,
     ) -> Result<(HardwareEncodeDevice, HardwareEncodeCapability), GpuOutputRefusal> {
         crate::heartbeat::request_step(crate::heartbeat::RequestSide::Output, "encoder probe");
+        if self.input_policy == crate::config::VideoInputPolicy::CpuReadback && pinned.is_none() {
+            return Err(GpuOutputRefusal::unavailable("inputPolicy is cpu-readback"));
+        }
         // macOS has one encoder, whose codec is checked below.
         let asked = cfg!(any(target_os = "windows", target_os = "linux")).then_some(codec);
         let device = self.hardware_encode_device();
@@ -262,7 +265,7 @@ impl Host {
 
     /// On Linux also whatever keeps `FFmpeg` from opening a video session on the shared device.
     #[cfg_attr(not(target_os = "linux"), allow(clippy::unused_self))]
-    fn gpu_encode_gate(&self) -> Result<(), String> {
+    pub(crate) fn gpu_encode_gate(&self) -> Result<(), String> {
         #[cfg(target_os = "linux")]
         let hazard = self
             .shared_vulkan
@@ -271,6 +274,37 @@ impl Host {
         #[cfg(not(target_os = "linux"))]
         let hazard = None;
         crate::config::configured_gpu_encode(hazard)
+    }
+
+    #[cfg_attr(
+        not(target_os = "windows"),
+        expect(
+            clippy::unused_self,
+            reason = "only Windows keeps answers between runs"
+        )
+    )]
+    pub(crate) fn encode_session_refused(&self, codec: alpha2_native::NativeVideoCodec) {
+        #[cfg(target_os = "windows")]
+        if let Some(shared) = &self.shared_d3d12 {
+            crate::d3d12va_probe::session_refused(shared, codec);
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = codec;
+    }
+
+    fn only_the_gpu_path_encodes(
+        &self,
+        capability: &HardwareEncodeCapability,
+        pinned: Option<&str>,
+    ) -> bool {
+        self.input_policy == crate::config::VideoInputPolicy::GpuRequired
+            || pinned.is_some() && capability.gpu_input_only
+            || !alpha2_native::first_video_encoder(
+                capability.codec,
+                pinned,
+                alpha2_native::EncoderProof::TestEncode,
+            )
+            .is_ok_and(|encoder| encoder.hardware_accelerated)
     }
 
     /// Renders into the backend's NV12 plane textures, hands them to an encoder surface, and muxes
@@ -284,6 +318,7 @@ impl Host {
         project: &alpha2_model::Project,
         snapshot: &EngineProject,
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
+        decode_sources: &crate::export_decode::DecodeSourcePlan,
         range: TimeRange,
         rate: FrameRate,
         has_audio: bool,
@@ -295,6 +330,7 @@ impl Host {
         output: &alpha2_native::OutputTarget,
         (started, encoder_probe): (Instant, std::time::Duration),
         (device, capability): (&HardwareEncodeDevice, &HardwareEncodeCapability),
+        requested_video_encoder: Option<&str>,
         transcode: &Result<TranscodePlan, String>,
         pipeline_failure: &PipelineFailure,
         progress: &mut dyn FnMut(crate::protocol::Progress) -> Result<(), HostError>,
@@ -317,16 +353,21 @@ impl Host {
         let total_frames = exporter.progress().total;
         // The whole in-flight budget buys the plane ring and encoder surfaces. A budget too small
         // refuses before the output exists.
-        let pipeline_limits = gpu_encode_pipeline_limits(
-            capability,
-            size,
-            self.memory.in_flight_budget(),
-            configured_encode_channel_depth(),
-        )
-        .map_err(GpuEncodeOutcome::Unavailable)?;
+        let budget = self.memory.in_flight_budget().raised_on_gpu(
+            gpu_encode_least_bytes(capability, size),
+            self.gpu_renderer().gpu_memory_budget(),
+            || self.only_the_gpu_path_encodes(capability, requested_video_encoder),
+        );
+        let pipeline_limits =
+            gpu_encode_pipeline_limits(capability, size, budget, configured_encode_channel_depth())
+                .map_err(GpuEncodeOutcome::Unavailable)?;
 
         let open_started = Instant::now();
         crate::heartbeat::request_step(crate::heartbeat::RequestSide::Output, "encoder open");
+        #[cfg(target_os = "windows")]
+        if let Some(shared) = &self.shared_d3d12 {
+            crate::d3d12va_probe::session_opens(shared, capability.codec);
+        }
         let (session, mut input) = device
             .open(&HardwareEncodeRequest {
                 width: size.width,
@@ -344,6 +385,11 @@ impl Host {
                     bit_rate: audio_rate.bitrate,
                 }),
             })
+            .inspect_err(|error| {
+                if !matches!(error, HardwareEncodeOpenError::Busy(_)) {
+                    self.encode_session_refused(capability.codec);
+                }
+            })
             .map_err(|error| match error {
                 HardwareEncodeOpenError::Refused(reason) => GpuEncodeOutcome::Unavailable(reason),
                 HardwareEncodeOpenError::Busy(reason) => GpuEncodeOutcome::Busy(reason),
@@ -352,6 +398,24 @@ impl Host {
                 }
             })?;
         let encoder_open = open_started.elapsed();
+        #[cfg(target_os = "windows")]
+        let progress = &mut |reported: crate::protocol::Progress| {
+            if let Some(shared) = &self.shared_d3d12
+                && reported.phase != crate::protocol::ProgressPhase::Loudness
+                && reported.completed > 0
+            {
+                crate::d3d12va_probe::session_encoded(shared, capability.codec);
+            }
+            progress(reported)
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(shared) = &self.shared_vulkan {
+            self.note_vulkan_encoded(crate::smaller_export::LargestEncoded {
+                vendor: shared.gpu().adapter().get_info().vendor,
+                width: size.width,
+                height: size.height,
+            });
+        }
         let gpu_selection = session.selection().clone();
         self.failure.note(
             "videoPipeline",
@@ -370,8 +434,8 @@ impl Host {
         let _ = self.gpu_renderer().take_gpu_submission_stats();
         let cancel = crate::termination::export_cancel();
         let plan = crate::export_decode::ExportDecodePlan::new(
-            self.export_codec_split(project, assets, range, true, (false, None)),
-            self.export_providers(project, size),
+            self.export_codec_split(decode_sources, (false, None)),
+            self.export_providers(snapshot, size),
         );
         let decode_lookahead = plan.decode_lookahead;
         let codec_threads = plan.codec_threads;
@@ -386,7 +450,7 @@ impl Host {
                 "encodeChannelDepth": pipeline_limits.encode_channel_depth,
             }),
         );
-        let mut gpu_frames = self.export_gpu_frames(size, project);
+        let mut gpu_frames = self.export_gpu_frames(size, snapshot);
         let mut decode_worker = DecodeWorker::spawn(
             project,
             assets,
@@ -423,6 +487,7 @@ impl Host {
             codec_threads_allocated: codec_threads.allocated_threads,
             source_frame_pixels: plan.source_frame_pixels,
             source_probe: plan.source_probe,
+            hardware_fallbacks: plan.hardware_fallbacks.clone(),
             trace: ExportTrace::from_env(started),
             phases: crate::metrics::PhaseTimings {
                 encoder_probe: Some(encoder_probe),
@@ -432,7 +497,7 @@ impl Host {
             ..ExportMetrics::default()
         };
         self.prepare_project_pipelines(snapshot, &mut metrics);
-        let mut audio_sources = has_audio
+        let audio_sources = has_audio
             .then(|| {
                 crate::audio::windowed_audio_sources(
                     project,
@@ -467,12 +532,15 @@ impl Host {
                     snapshot,
                     project,
                     assets,
-                    audio_start_sample,
-                    audio_frames,
+                    alpha2_engine::ExportAudioWindow {
+                        start_sample: audio_start_sample,
+                        frames: audio_frames,
+                    },
                     request,
                     &cancel,
                     self.memory.audio_window.byte_budget(),
                     &self.failure.decoding(),
+                    progress,
                 )
                 .map_err(GpuEncodeOutcome::failed)?,
             ),
@@ -484,6 +552,16 @@ impl Host {
             (None, _) => None,
         };
         metrics.phases.loudness = loudness_started.elapsed();
+        let mut sound = crate::audio::export_sound(
+            audio_renderer.take().zip(audio_sources),
+            snapshot,
+            alpha2_engine::ExportAudioWindow {
+                start_sample: audio_start_sample,
+                frames: audio_frames,
+            },
+            &cancel,
+        )
+        .map_err(GpuEncodeOutcome::failed)?;
         let mut audio_produced = 0_usize;
 
         // Set when the run stopped itself, so the report names the cancel instead of the encode
@@ -510,44 +588,9 @@ impl Host {
                 };
                 if !take_video {
                     self.failure.enter(ExportPhase::Decode, None);
-                    let count = (audio_frames - audio_produced).min(4_096);
-                    let renderer = audio_renderer.as_mut().ok_or_else(|| {
-                        HostPipelineError::new("audio renderer was not initialized")
-                    })?;
-                    let sources = audio_sources.as_mut().ok_or_else(|| {
-                        HostPipelineError::new("audio sources were not initialized")
-                    })?;
-                    let absolute = audio_start_sample
-                        .saturating_add(i64::try_from(audio_produced).unwrap_or(i64::MAX));
-                    let needs = renderer
-                        .audio_needs(snapshot, absolute, count)
-                        .map_err(HostPipelineError::from_error)?;
-                    let decode_started = Instant::now();
-                    crate::heartbeat::request_step(
-                        crate::heartbeat::RequestSide::Input,
-                        "audio windows",
-                    );
-                    sources
-                        .prepare(&needs, &cancel)
-                        .map_err(crate::audio::window_error)?;
-                    metrics.audio_decode = metrics
-                        .audio_decode
-                        .saturating_add(decode_started.elapsed());
-                    metrics.peak_audio_window_bytes =
-                        metrics.peak_audio_window_bytes.max(sources.peak_bytes());
-                    let mix_started = Instant::now();
-                    let status = renderer
-                        .render(snapshot, absolute, count, sources, TransportState::Playing)
-                        .map_err(HostPipelineError::from_error)?;
-                    metrics.audio_mix = metrics.audio_mix.saturating_add(mix_started.elapsed());
-                    if !status.missing_sources.is_empty() {
-                        return Err(HostPipelineError::missing_input(format!(
-                            "native audio mix is missing sources: {:?}",
-                            status.missing_sources
-                        )));
-                    }
-                    let mut block = renderer.block(&status);
-                    block.start_sample = i64::try_from(audio_produced).unwrap_or(i64::MAX);
+                    self.watch_submissions();
+                    let block = crate::audio::next_export_block(sound.as_mut(), &mut metrics)?;
+                    let frames = block.frames();
                     let event = EncodeEvent::Audio(block);
                     let event_bytes = encode_event_bytes(&event);
                     let queue_started = Instant::now();
@@ -583,7 +626,7 @@ impl Host {
                         progress,
                         &mut metrics,
                     )?;
-                    audio_produced += count;
+                    audio_produced += frames;
                     continue;
                 }
 
@@ -598,6 +641,7 @@ impl Host {
                     if let Some(decoded) = decode_worker.result_timeout(WORKER_RETRY_INTERVAL)? {
                         break decoded;
                     }
+                    self.watch_submissions();
                 };
                 metrics.decode_wait = metrics.decode_wait.saturating_add(decode_wait.elapsed());
                 if let Some(sink) = metrics.trace.as_ref() {
@@ -741,10 +785,11 @@ impl Host {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(time) = exporter.pending_time() {
                         texts
-                            .prepare_at(self.gpu_renderer(), snapshot, time, size)
+                            .prepare_at_until(self.gpu_renderer(), snapshot, time, size, &cancel)
                             .map_err(HostPipelineError::from_error)?;
                     }
-                    let frame_provider = FramesWithText::new(&gpu_frames, &texts);
+                    let frame_provider =
+                        FramesWithText::new(&gpu_frames, &texts).with_stop(&cancel);
                     self.failure.enter(ExportPhase::Render, Some(frame_index));
                     exporter
                         .render_next_nv12_timed(
@@ -835,6 +880,7 @@ impl Host {
             self.gpu_renderer()
                 .confirm_gpu_work()
                 .map_err(HostPipelineError::from_error)?;
+            audio_renderer = sound.take().map(AudioAhead::finish).transpose()?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -939,7 +985,8 @@ impl Host {
         result["yuvTranscodeIneligible"] = json!(transcode.as_ref().err());
         result["effectiveRange"] = effective_range_json(effective_range);
         result["color"] = self.color_pipeline_json(project.settings.color);
-        result["loudness"] = crate::host::finish_loudness(loudness_report, audio_renderer.as_ref());
+        result["loudness"] =
+            crate::host::finish_loudness(loudness_report.as_ref(), audio_renderer.as_ref());
         result["videoRateControl"] = video_rate.to_json(&gpu_selection);
         result["videoDecodeMode"] = json!(self.decode_policy.as_str());
         result["videoDecodeBackend"] = json!(alpha2_native::hardware_decode_backend());

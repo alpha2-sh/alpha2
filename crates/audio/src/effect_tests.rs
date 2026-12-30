@@ -117,7 +117,7 @@ fn the_compressor_with_defaults_is_the_compressor_it_was() {
 fn steady_gain_db(processor: &mut dyn Processor, level_db: f64) -> f64 {
     processor.prepare(RATE, 4_096);
     let level = libm::pow(10.0, level_db / 20.0) as f32;
-    let settle = (processor.history_samples() as usize).max(4_096) * 2;
+    let settle = (processor.history_samples(SettlingHorizon::Exact) as usize).max(4_096) * 2;
     let output = mono(processor, &vec![level; settle]);
     20.0 * libm::log10(f64::from(output[settle - 1]) / f64::from(level))
 }

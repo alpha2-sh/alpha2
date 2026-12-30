@@ -7,16 +7,17 @@ use super::descriptor::{
     VideoFormat, plain_text,
 };
 use super::manifest::{PlaceStep, PluginKind, Refusal};
+use super::params::params_problem;
 use super::pixels::{luma8_from_rgba8, luma8_into};
 use crate::AudioTap;
-use alpha2_media::SourceId;
+use alpha2_media::{SourceId, SpeakerLayout};
 use alpha2_model::{
-    AudioNodeRef, DataAnchor, DataInterval, DataKind, DataSamples, DataSet, DataSetId, DataValues,
-    DataWord, MadeBy, MediaKind, Project,
+    AudioNodeRef, DataAnchor, DataInterpolation, DataInterval, DataKind, DataSamples, DataSet,
+    DataSetId, DataValues, DataWord, MadeBy, MediaKind, Project,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 /// Where a source frame is asked for, relative to what the pass has seen.
@@ -49,8 +50,8 @@ pub enum Need {
     SourceAudio {
         /// The source.
         source: SourceId,
-        /// Its audio stream ordinal.
-        stream: u32,
+        /// Its audio stream ordinal, the default track when absent.
+        stream: Option<u32>,
         /// The first frame, in samples at `rate` from source time zero.
         start_sample: i64,
         /// How many frames.
@@ -91,6 +92,10 @@ pub enum Need {
 pub struct SuppliedFrame {
     /// The frame's presentation time on the input's clock.
     pub pts: MediaTime,
+    /// The first time a player shows the frame at, `pts` or earlier: a source's frame is shown
+    /// from [`alpha2_time::presentation_slack`] before its rounded `pts`. A `hold` value emitted
+    /// at `pts` starts here.
+    pub shown_from: MediaTime,
     /// Width in pixels.
     pub width: u32,
     /// Height in pixels.
@@ -102,10 +107,18 @@ pub struct SuppliedFrame {
 /// A supplied audio block: planar f32, channel after channel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SuppliedAudio {
-    /// The channel count.
-    pub channels: u32,
+    /// The speaker of each channel, in channel order.
+    pub speakers: SpeakerLayout,
     /// `channels * frames` samples.
     pub samples: Vec<f32>,
+}
+
+impl SuppliedAudio {
+    /// The channel count.
+    #[must_use]
+    pub fn channels(&self) -> u32 {
+        u32::try_from(self.speakers.channels()).unwrap_or(u32::MAX)
+    }
 }
 
 enum Placement<'a> {
@@ -256,6 +269,8 @@ pub enum RequestError {
     WrongExtractor,
     /// The descriptor breaks a rule (outputs, block size, size).
     InvalidDescriptor(String),
+    /// The params break the descriptor's `params_schema`.
+    InvalidParams(String),
     /// The request reads an input the descriptor does not, or a source the project lacks or
     /// that cannot feed the input.
     InvalidInput(String),
@@ -278,6 +293,7 @@ impl fmt::Display for RequestError {
                 formatter.write_str("the request names another extractor or version")
             }
             Self::InvalidDescriptor(why) => write!(formatter, "invalid descriptor: {why}"),
+            Self::InvalidParams(why) => write!(formatter, "invalid params: {why}"),
             Self::InvalidInput(why) => write!(formatter, "invalid input: {why}"),
             Self::InvalidRange => {
                 formatter.write_str("the range is empty or negative, or a pass starts outside it")
@@ -316,6 +332,15 @@ pub enum SessionError {
     InvalidResult(String),
     /// A requested media output received no frames or audio samples.
     EmptyOutput(String),
+    /// A requested audio output whose range is more sound than a WAV file holds.
+    OutputTooLarge {
+        /// The output's name.
+        output: String,
+        /// The size of the file.
+        bytes: u64,
+        /// The longest range that fits, in ticks.
+        longest_ticks: i64,
+    },
 }
 
 impl fmt::Display for SessionError {
@@ -328,6 +353,19 @@ impl fmt::Display for SessionError {
             Self::InvalidResult(why) => write!(formatter, "invalid result: {why}"),
             Self::EmptyOutput(output) => {
                 write!(formatter, "processor emitted no output for {output}")
+            }
+            Self::OutputTooLarge {
+                output,
+                bytes,
+                longest_ticks,
+            } => {
+                let minutes = longest_ticks / TICKS_PER_SECOND / 60;
+                write!(
+                    formatter,
+                    "output {output} would be a WAV file of {bytes} bytes, more than the 4 GiB one \
+                     holds; at its rate and channels the longest range is {minutes} minutes \
+                     ({longest_ticks} ticks)"
+                )
             }
         }
     }
@@ -484,6 +522,8 @@ impl GpuHints {
 /// What the extractor is told when the run begins.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunContext {
+    /// The request's params, which fit the descriptor's `params_schema`.
+    pub params: serde_json::Map<String, serde_json::Value>,
     /// The interval read.
     pub range: TimeRange,
     /// The passes, in order.
@@ -515,7 +555,7 @@ enum Input {
     },
     SourceAudio {
         source: SourceId,
-        stream: u32,
+        stream: Option<u32>,
         rate: u32,
         channels: AudioChannels,
         block: u32,
@@ -590,8 +630,8 @@ pub(crate) struct InputStepper {
     progress: Vec<PassProgress>,
     delivered: Option<MediaTime>,
     delivered_audio: Option<(i64, i64, u32)>,
-    delivered_pts: HashSet<MediaTime>,
-    delivered_audio_channels: Option<u32>,
+    shown_from: HashMap<MediaTime, MediaTime>,
+    delivered_speakers: Option<SpeakerLayout>,
 }
 
 /// One run of an extractor over a range, driven by the host.
@@ -886,7 +926,7 @@ impl InputStepper {
                     }
                     Input::SourceAudio {
                         source,
-                        stream: read.stream.unwrap_or(0),
+                        stream: read.stream,
                         rate,
                         channels: layout,
                         block: *block_frames,
@@ -923,8 +963,8 @@ impl InputStepper {
             phase: Phase::BeforePass(0),
             delivered: None,
             delivered_audio: None,
-            delivered_pts: HashSet::new(),
-            delivered_audio_channels: None,
+            shown_from: HashMap::new(),
+            delivered_speakers: None,
         };
         stepper.progress = (0..stepper.passes.len())
             .map(|pass| PassProgress {
@@ -937,7 +977,10 @@ impl InputStepper {
         Ok((stepper, source))
     }
 
-    pub(crate) fn context(&self) -> RunContext {
+    pub(crate) fn context(
+        &self,
+        params: &serde_json::Map<String, serde_json::Value>,
+    ) -> RunContext {
         let (video, audio, frame_rate) = match &self.input {
             Input::SourceVideo {
                 size, format, grid, ..
@@ -959,6 +1002,7 @@ impl InputStepper {
             } => (None, Some((*rate, *channels, *block)), None),
         };
         RunContext {
+            params: params.clone(),
             range: self.range,
             passes: self.passes.clone(),
             from: self.from,
@@ -1016,12 +1060,12 @@ impl InputStepper {
         self.delivered_audio
     }
 
-    pub(crate) const fn delivered_pts(&self) -> &HashSet<MediaTime> {
-        &self.delivered_pts
+    pub(crate) fn delivered_frame(&self, pts: MediaTime) -> bool {
+        self.shown_from.contains_key(&pts)
     }
 
-    pub(crate) const fn delivered_audio_channels(&self) -> Option<u32> {
-        self.delivered_audio_channels
+    pub(crate) const fn delivered_speakers(&self) -> Option<&SpeakerLayout> {
+        self.delivered_speakers.as_ref()
     }
 
     pub(crate) const fn is_done(&self) -> bool {
@@ -1030,6 +1074,16 @@ impl InputStepper {
 
     pub(crate) fn mark_finished(&mut self) {
         self.phase = Phase::Finished;
+    }
+
+    pub(crate) const fn wanted_audio_rate(&self) -> Option<u32> {
+        match &self.phase {
+            Phase::Waiting(
+                _,
+                Need::SourceAudio { rate, .. } | Need::TimelineAudio { rate, .. },
+            ) => Some(*rate),
+            _ => None,
+        }
     }
 
     pub(crate) fn sample_span(&self, rate: u32) -> (i64, i64) {
@@ -1304,6 +1358,11 @@ impl InputStepper {
                 "the frame is not the asked time".to_owned(),
             ));
         }
+        if frame.shown_from > frame.pts {
+            return Err(SessionError::UnexpectedSupply(
+                "the frame is shown only after its own time".to_owned(),
+            ));
+        }
         let Pass { direction, .. } = self.passes[cursor.pass];
         if let Some(FrameFrom::After(previous)) = from {
             let ordered = match direction {
@@ -1325,7 +1384,7 @@ impl InputStepper {
             return Ok(());
         }
         self.delivered = Some(frame.pts);
-        self.delivered_pts.insert(frame.pts);
+        self.shown_from.insert(frame.pts, frame.shown_from);
         let bytes = match (placement, format) {
             (Placement::Placed, _) => Vec::new(),
             (Placement::Into(buffer), VideoFormat::Rgba8) => {
@@ -1440,17 +1499,12 @@ impl InputStepper {
                 "a frame is asked for".to_owned(),
             ));
         };
-        if block.channels == 0
-            || (channels == AudioChannels::Mono && block.channels != 1)
-            || block.channels > u32::try_from(alpha2_media::MAX_AUDIO_CHANNELS).unwrap_or(u32::MAX)
-        {
+        if channels == AudioChannels::Mono && block.channels() != 1 {
             return Err(SessionError::UnexpectedSupply(
                 "the block's channel count does not answer the need".to_owned(),
             ));
         }
-        if block.samples.len()
-            != usize::try_from(block.channels).unwrap_or(0) * usize::try_from(frames).unwrap_or(0)
-        {
+        if block.samples.len() != block.speakers.channels() * usize::try_from(frames).unwrap_or(0) {
             return Err(SessionError::UnexpectedSupply(
                 "the block is not channels * frames samples".to_owned(),
             ));
@@ -1467,7 +1521,7 @@ impl InputStepper {
             Direction::Backward => alpha2_media::sample_ticks_floor(start_sample, rate),
         }));
         self.delivered_audio = Some((start_sample, end_sample, rate));
-        self.delivered_audio_channels = Some(block.channels);
+        self.delivered_speakers.get_or_insert(block.speakers);
         let next = match direction {
             Direction::Forward => end_sample,
             Direction::Backward => start_sample,
@@ -1477,7 +1531,7 @@ impl InputStepper {
             start: MediaTime(alpha2_media::sample_ticks_floor(start_sample, rate)),
             frames,
             rate,
-            channels: block.channels,
+            channels: block.channels(),
             samples: block.samples,
         });
         self.phase = Phase::Delivering(
@@ -1504,6 +1558,9 @@ impl ExtractSession {
         validate_descriptor(descriptor, PluginKind::Extractor)?;
         if request.extractor != descriptor.id || request.version != descriptor.version {
             return Err(RequestError::WrongExtractor);
+        }
+        if let Some(why) = params_problem(&descriptor.params_schema, &request.params) {
+            return Err(RequestError::InvalidParams(why));
         }
         let (stepper, source) = InputStepper::new(project, descriptor, &request.input)?;
         let mut ids = HashSet::new();
@@ -1539,7 +1596,7 @@ impl ExtractSession {
     /// The run's context, for the extractor's `begin`.
     #[must_use]
     pub fn context(&self) -> RunContext {
-        self.stepper.context()
+        self.stepper.context(&self.request.params)
     }
 
     /// The descriptor the session runs.
@@ -1738,7 +1795,7 @@ impl ExtractSession {
                         }
                     }
                 }
-                let inside = (range.contains(*time) || self.stepper.delivered_pts().contains(time))
+                let inside = (range.contains(*time) || self.stepper.delivered_frame(*time))
                     && time.ticks() >= 0;
                 if !inside {
                     return Err("the time is outside the range".to_owned());
@@ -1805,8 +1862,8 @@ impl ExtractSession {
         Ok(())
     }
 
-    /// The recorded outputs as data sets: merged across passes, sorted, with `made_by` set and
-    /// `made_from` left for the surface helper.
+    /// The recorded outputs as data sets, sorted by output name: merged across passes, their
+    /// items in time order, with `made_by` set and `made_from` left for the surface helper.
     ///
     /// # Errors
     /// [`SessionError::InvalidResult`] before [`Step::Done`], for a time emitted twice, or for a
@@ -1831,7 +1888,7 @@ impl ExtractSession {
                 .cloned()
                 .ok_or_else(|| SessionError::InvalidResult(format!("undeclared output {name}")))?;
             let gathered = self.gathered.remove(name).unwrap_or_default();
-            let values = Self::values_of(&output, id, gathered)?;
+            let values = self.values_of(&output, id, gathered)?;
             let set = DataSet {
                 id: id.clone(),
                 anchor: self.anchor.clone(),
@@ -1847,7 +1904,18 @@ impl ExtractSession {
         Ok(sets)
     }
 
+    fn hold_starts(&self, samples: &mut [(MediaTime, Vec<Option<f32>>)]) {
+        let mut earliest = MediaTime::ZERO;
+        for (time, _) in samples {
+            if let Some(shown_from) = self.stepper.shown_from.get(time) {
+                *time = (*shown_from).max(earliest);
+            }
+            earliest = MediaTime(time.ticks().saturating_add(1));
+        }
+    }
+
     fn values_of(
+        &self,
         output: &DataOutputSpec,
         id: &DataSetId,
         mut gathered: Gathered,
@@ -1866,8 +1934,12 @@ impl ExtractSession {
                         pair[0].0.ticks()
                     )));
                 }
+                let interpolation = output.interpolation.unwrap_or_default();
+                if interpolation == DataInterpolation::Hold {
+                    self.hold_starts(&mut gathered.samples);
+                }
                 let samples = DataSamples {
-                    interpolation: output.interpolation.unwrap_or_default(),
+                    interpolation,
                     channels: output.channels.clone(),
                     times: gathered.samples.iter().map(|(time, _)| *time).collect(),
                     values: gathered

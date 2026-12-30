@@ -313,8 +313,8 @@ fn an_svg_reads_a_registered_image_once_however_often_it_is_drawn() {
     assert_eq!(asked, 1);
     let held = small.expect("opens").resident_bytes();
     assert!(
-        (1 << 20..2 << 20).contains(&held),
-        "one copy of the bytes is held: {held}"
+        (1 << 20..8 << 20).contains(&held),
+        "one copy of the bytes is held, and 10,000 elements: {held}"
     );
     // 10,000 draws of 512 x 512 declare 2.6 billion pixels.
     let (large, asked) = open(512);
@@ -444,23 +444,33 @@ fn an_animation_is_sized_and_budgeted_from_its_headers_before_anything_is_decode
     webp[4..8].copy_from_slice(&size.to_le_bytes());
     assert!(matches!(probe(&webp), Err(ExtensionError::Budget(_))));
     assert!(matches!(
-        probe(&declared_gif(65_535, 65_535, 2, (1, 1))),
+        probe(&super::hostile::declared_gif(65_535, 65_535, 2, (1, 1))),
         Err(ExtensionError::Budget(_))
     ));
     // 129 whole frames of a 4096x4096 canvas are more than one pass may decode.
     assert!(matches!(
-        probe(&declared_gif(4_096, 4_096, 129, (4_096, 4_096))),
+        probe(&super::hostile::declared_gif(
+            4_096,
+            4_096,
+            129,
+            (4_096, 4_096)
+        )),
         Err(ExtensionError::Budget(_))
     ));
     assert_eq!(
-        probe(&declared_gif(4_096, 4_096, 128, (4_096, 4_096)))
-            .expect("exactly 2^31 pixels")
-            .timing
-            .frame_count(),
+        probe(&super::hostile::declared_gif(
+            4_096,
+            4_096,
+            128,
+            (4_096, 4_096)
+        ))
+        .expect("exactly 2^31 pixels")
+        .timing
+        .frame_count(),
         128
     );
     assert!(matches!(
-        probe(&declared_gif(
+        probe(&super::hostile::declared_gif(
             16,
             16,
             crate::MAX_ANIMATION_FRAMES + 1,
@@ -471,7 +481,9 @@ fn an_animation_is_sized_and_budgeted_from_its_headers_before_anything_is_decode
 
     // Each frame costs its own pixels, not the canvas.
     let canvas = |width, height| {
-        move |frames: usize| -> Arc<[u8]> { declared_gif(width, height, frames, (1, 1)).into() }
+        move |frames: usize| -> Arc<[u8]> {
+            super::hostile::declared_gif(width, height, frames, (1, 1)).into()
+        }
     };
     let report = probe(&canvas(7_680, 4_320)(crate::MAX_ANIMATION_FRAMES)).expect("probe");
     assert_eq!(report.timing.frame_count(), crate::MAX_ANIMATION_FRAMES);
@@ -537,4 +549,135 @@ fn a_webp_frame_is_the_rectangle_its_header_declares_within_the_canvas() {
         registry.probe(&outside).expect("claimed"),
         Err(ExtensionError::Malformed(_))
     ));
+}
+
+#[cfg(feature = "svg")]
+fn svg_of_rasters(format: &str, raster: &[u8], copies: usize) -> String {
+    use base64::Engine as _;
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{}</svg>"#,
+        format!(
+            r#"<image href="data:image/{format};base64,{}" width="10" height="10"/>"#,
+            base64::engine::general_purpose::STANDARD.encode(raster)
+        )
+        .repeat(copies)
+    )
+}
+
+#[cfg(feature = "svg")]
+#[track_caller]
+fn decodes_too_many_pixels(document: String) {
+    let opened = Registry::with_defaults().open(
+        &ProviderSource::Svg,
+        Some(document.into_bytes().into()),
+        Arc::new(NoResources),
+    );
+    assert!(
+        matches!(&opened, Err(ExtensionError::Budget(says)) if says.contains("pixels one source may")),
+        "{:?}",
+        opened.err()
+    );
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_gif_is_budgeted_by_the_size_its_decoder_reads() {
+    let gif = |declared: u16| {
+        let side = 3000_u16;
+        let mut file = Vec::new();
+        let mut encoder =
+            gif::Encoder::new(&mut file, side, side, &[0, 0, 0, 255, 255, 255]).expect("encoder");
+        encoder
+            .write_frame(&gif::Frame {
+                width: side,
+                height: side,
+                buffer: vec![0; usize::from(side) * usize::from(side)].into(),
+                ..gif::Frame::default()
+            })
+            .expect("frame");
+        drop(encoder);
+        // GIF89a 18: the logical screen size, which the frame does not have to fit in.
+        file[6..8].copy_from_slice(&declared.to_le_bytes());
+        file[8..10].copy_from_slice(&declared.to_le_bytes());
+        file
+    };
+    for declared in [3000, 1] {
+        decodes_too_many_pixels(svg_of_rasters("gif", &gif(declared), 40));
+    }
+}
+
+#[cfg(feature = "svg")]
+fn webp_with_a_larger_picture(side: u16) -> Vec<u8> {
+    let mut picture = vec![0, 0, 0, 0x9d, 0x01, 0x2a];
+    picture.extend_from_slice(&side.to_le_bytes());
+    picture.extend_from_slice(&side.to_le_bytes());
+    picture.extend_from_slice(&[0; 16]);
+    let mut body = b"WEBPVP8X\x0a\0\0\0".to_vec();
+    body.extend_from_slice(&[0; 10]);
+    body.extend_from_slice(b"VP8 ");
+    body.extend_from_slice(&u32::try_from(picture.len()).expect("small").to_le_bytes());
+    body.extend_from_slice(&picture);
+    let mut file = b"RIFF".to_vec();
+    file.extend_from_slice(&u32::try_from(body.len()).expect("small").to_le_bytes());
+    file.extend_from_slice(&body);
+    file
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_webp_is_budgeted_by_the_picture_it_holds() {
+    decodes_too_many_pixels(svg_of_rasters(
+        "webp",
+        &webp_with_a_larger_picture(3000),
+        40,
+    ));
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_page_scanned_at_600_dpi_is_drawn_inside_an_svg() {
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, 5100, 6600);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::One);
+    let mut writer = encoder.write_header().expect("header");
+    writer
+        .write_image_data(&vec![0; 5100_usize.div_ceil(8) * 6600])
+        .expect("pixels");
+    writer.finish().expect("png");
+    let mut source = Registry::with_defaults()
+        .open(
+            &ProviderSource::Svg,
+            Some(svg_of_rasters("png", &png, 1).into_bytes().into()),
+            Arc::new(NoResources),
+        )
+        .expect("opens");
+    assert_eq!(source.report().diagnostics, []);
+    let frame = source.render(ms(0), (0, 0)).expect("frame");
+    let pixels = frame.pixels.rgba8().expect("rgba8");
+    assert_eq!(pixels[4 * (5 * 100 + 5)..][..4], [0, 0, 0, 255]);
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn decoding_the_rasters_of_an_svg_counts_towards_its_drawing() {
+    let mut heavy = webp_with_a_larger_picture(4000);
+    let end = heavy.len();
+    heavy.resize(end + (6 << 20), 0x55);
+    let chunk = u32::try_from(heavy.len() - 38).expect("small");
+    heavy[34..38].copy_from_slice(&chunk.to_le_bytes());
+    let open = |copies| {
+        Registry::with_defaults().open(
+            &ProviderSource::Svg,
+            Some(svg_of_rasters("webp", &heavy, copies).into_bytes().into()),
+            Arc::new(NoResources),
+        )
+    };
+    open(1).expect("one opens");
+    let refused = open(3);
+    assert!(
+        matches!(&refused, Err(ExtensionError::Budget(says)) if says.contains("times its canvas") && says.contains("image")),
+        "{:?}",
+        refused.err()
+    );
 }

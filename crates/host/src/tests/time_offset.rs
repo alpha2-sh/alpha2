@@ -22,7 +22,7 @@ fn a_shifted_clip_read_is_the_picture_of_a_media_node_at_that_time() {
         let output = directory.join(format!("{name}.mp4"));
         let mut host = create_host(VideoDecodePolicy::Software).expect("host");
         host.export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(&assets),
             &HashMap::new(),
             Vec::new(),

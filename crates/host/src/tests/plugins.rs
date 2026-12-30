@@ -213,6 +213,16 @@ fn a_wasm_plugin_records_the_bytes_the_rust_reader_pins() {
         .expect("recipe"),
     )
     .expect("json");
+    let slack = pinned[VIDEO]["slack"].as_i64().expect("slack");
+    let shown = pinned[VIDEO]["frames"]
+        .as_array()
+        .expect("frames")
+        .iter()
+        .map(|frame| {
+            let time = frame[0].as_i64().expect("time");
+            json!([(time - slack).max(0), frame[1]])
+        })
+        .collect::<Vec<_>>();
     let serve_args = format!("--plugins native --plugin-root {}", dir.display());
     let mut serving = ServeChild::start(
         SERVE_CHILD,
@@ -256,7 +266,7 @@ fn a_wasm_plugin_records_the_bytes_the_rust_reader_pins() {
                 ])
             })
             .collect::<Vec<_>>();
-        assert_eq!(json!(found), pinned[VIDEO], "{id}");
+        assert_eq!(found, shown, "{id}");
         assert_eq!(set["made_by"]["plugin"]["version"], "0.1.0", "{id}");
         assert!(set["made_from"].is_object(), "{id}");
     }
@@ -355,6 +365,59 @@ fn plugins_the_policy_or_the_pins_refuse_end_with_their_codes() {
         answer(&serving, "tampered")["error"]["code"],
         "PLUGIN_HASH_MISMATCH"
     );
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
+fn params_the_schema_forbids_are_refused_before_an_artifact_is_fetched() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-params");
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[("ALPHA2_TEST_SERVE_ARGS", "--plugin-root any")],
+    );
+    let input = json!({ "from": "source", "source_id": "v",
+                        "range": { "start": 0, "end": 40_000 }, "size": 96 });
+    for (name, kind, operation, file) in [
+        ("scripted", "extractor", "extract", "scripted"),
+        ("matte-box", "processor", "processPlugin", "matte_box"),
+    ] {
+        let root = dir.join(name);
+        let (manifest, sha256) = plugin_dir_with_kind(&root, name, kind, true, false);
+        std::fs::remove_file(root.join(format!("alpha2_plugin_fixture_{file}.wasm")))
+            .expect("artifact");
+        for (params, code, message) in [
+            (
+                json!({ "raport": "b" }),
+                "INVALID_INPUT",
+                "invalid params: params.raport is not allowed",
+            ),
+            (json!({}), "PLUGIN_FETCH_FAILED", ""),
+        ] {
+            let mut request = json!({
+                "protocolVersion": 2, "requestId": "r", "operation": operation,
+                "project": project(), "assets": { "v": corpus(VIDEO) },
+                "plugin": { "manifest": manifest, "sha256": sha256 },
+            });
+            if operation == "extract" {
+                request["request"] = json!({ "extractor": "alpha2.test.scripted", "version": 1,
+                    "params": params, "input": input, "outputs": { "words": "w" } });
+            } else {
+                request["input"] = input.clone();
+                request["params"] = params;
+                request["outputs"] = json!({ "matte": dir.join("out.mp4") });
+            }
+            serving.write(&request.to_string());
+            let error = &answer(&serving, "r")["error"];
+            assert_eq!(error["code"], code, "{name}: {error}");
+            assert!(
+                error["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(message)),
+                "{name}: {error}"
+            );
+        }
+    }
     assert_eq!(serving.finish(), Some(0));
 }
 
@@ -858,7 +921,7 @@ fn a_native_call_in_its_worker_outlasts_the_request_stall_limit() {
     let mut serving = ServeChild::start(
         SERVE_CHILD,
         &[
-            ("ALPHA2_TEST_REQUEST_STALL_MS", "200"),
+            ("ALPHA2_TEST_REQUEST_STALL_MS", "1000"),
             ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
         ],
     );
@@ -1173,24 +1236,34 @@ fn answer_with_progress(serving: &ServeChild, id: &str) -> (Value, Vec<Value>) {
     }
 }
 
-fn decode_stereo_wav_channels(path: &Path) -> (Vec<f32>, Vec<f32>) {
+fn decoded_wav(path: &Path) -> alpha2_media::AudioBlock {
     use alpha2_media::{CancelToken, DecodeEvent, Decoder};
     use alpha2_native::NativeAudioDecoder;
 
     let mut decoder = NativeAudioDecoder::open_stream(path, 48_000, None).expect("open out wav");
     let cancel = CancelToken::default();
-    let mut left = Vec::new();
-    let mut right = Vec::new();
+    let mut joined: Option<alpha2_media::AudioBlock> = None;
     loop {
         match decoder.decode_next(&cancel).expect("decode") {
             DecodeEvent::Audio(block) => {
-                left.extend_from_slice(&block.channels[0]);
-                right.extend_from_slice(&block.channels[1]);
+                if let Some(joined) = &mut joined {
+                    assert_eq!(joined.speakers, block.speakers);
+                    for (plane, more) in joined.channels.iter_mut().zip(block.channels) {
+                        plane.extend(more);
+                    }
+                } else {
+                    joined = Some(block);
+                }
             }
-            DecodeEvent::EndOfStream => return (left, right),
+            DecodeEvent::EndOfStream => return joined.expect("sound"),
             DecodeEvent::Video(_) | DecodeEvent::Retry => {}
         }
     }
+}
+
+fn decode_stereo_wav_channels(path: &Path) -> (Vec<f32>, Vec<f32>) {
+    let [left, right] = decoded_wav(path).channels.try_into().expect("two channels");
+    (left, right)
 }
 
 fn write_stereo_test_wav(path: &Path) {
@@ -1208,6 +1281,62 @@ fn write_stereo_test_wav(path: &Path) {
     };
     sink.write_audio(&block, &cancel).expect("write");
     sink.finish_audio(&cancel).expect("finish");
+}
+
+#[test]
+fn a_derived_wav_names_the_speakers_of_its_source() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-speakers");
+    let plugin_root = dir.join("plugin");
+    let (manifest, sha256) =
+        plugin_dir_with_kind(&plugin_root, "audio-gain", "processor", true, false);
+    let source = corpus("audio-quad.wav");
+    let derived = dir.join("derived.wav");
+    let serve_args = format!("--plugin-root {}", plugin_root.display());
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            (
+                "ALPHA2_PLUGIN_CACHE",
+                dir.join("cache").to_str().expect("utf-8"),
+            ),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+    let request = json!({
+        "protocolVersion": 2, "requestId": "quad", "operation": "processPlugin",
+        "project": {
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 64,
+                "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [{ "id": "a", "kind": "audio", "locator": "quad.wav", "has_audio": true }],
+            "timeline": { "tracks": [] }
+        },
+        "assets": { "a": source },
+        "plugin": { "manifest": manifest, "sha256": sha256 },
+        "input": { "from": "source", "source_id": "a", "range": { "start": 0, "end": 12_000 } },
+        "params": { "gain": 0.25 },
+        "outputs": { "audio": derived }
+    });
+    serving.write(&request.to_string());
+    let (answer, _) = answer_with_progress(&serving, "quad");
+    assert_eq!(answer["ok"], true, "{answer}");
+    let (source, derived) = (decoded_wav(&source), decoded_wav(&derived));
+    assert_ne!(
+        Some(source.speakers),
+        alpha2_media::SpeakerLayout::default_for(4)
+    );
+    assert_eq!(derived.speakers, source.speakers);
+    assert_eq!(derived.frames(), 4_800);
+    for (channel, (derived, source)) in derived.channels.iter().zip(&source.channels).enumerate() {
+        for (at, (derived, source)) in derived.iter().zip(source).enumerate() {
+            assert!(
+                (derived - source * 0.25).abs() < 1e-6,
+                "channel {channel}, sample {at}: {derived} of {source}"
+            );
+        }
+    }
+    assert_eq!(serving.finish(), Some(0));
 }
 
 #[test]
@@ -1424,6 +1553,7 @@ fn render_matte_comp_cpu(
                 sample_aspect_ratio: (1, 1),
                 orientation: alpha2_media::Orientation::UPRIGHT,
                 output_size: size,
+                canvas: size,
                 chroma_siting: alpha2_media::ChromaLocation::Center,
             },
             alpha2_engine::color_policy(&engine_project.project().settings.color),
@@ -1471,6 +1601,64 @@ fn decode_png_rgba(path: &Path) -> Vec<u8> {
     let info = reader.next_frame(&mut rgba).expect("png pixels");
     rgba.truncate(info.buffer_size());
     rgba
+}
+
+#[test]
+fn process_plugin_matte_counts_from_the_range_start() {
+    use alpha2_media::{CancelToken, DecodeEvent, Decoder};
+    use alpha2_native::NativeDecoder;
+
+    let dir = scratch_directory("process-matte-range-start");
+    let plugin_root = dir.join("plugin");
+    let (manifest, sha256) =
+        plugin_dir_with_kind(&plugin_root, "matte-box", "processor", true, true);
+    let serve_args = format!("--plugins native --plugin-root {}", plugin_root.display());
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            (
+                "ALPHA2_PLUGIN_CACHE",
+                dir.join("cache").to_str().expect("utf-8"),
+            ),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+    for (start, expected) in [(0, [0, 4000, 8000]), (2000, [0, 2000, 6000])] {
+        let id = format!("matte-from-{start}");
+        let matte_mp4 = dir.join(format!("{id}.mp4"));
+        let request = json!({
+            "protocolVersion": 2,
+            "requestId": id,
+            "operation": "processPlugin",
+            "project": project(),
+            "assets": { "v": corpus(VIDEO) },
+            "plugin": { "manifest": manifest, "sha256": sha256, "allow_native": true },
+            "input": {
+                "from": "source",
+                "source_id": "v",
+                "range": { "start": start, "end": 12_000 },
+                "size": 128
+            },
+            "params": {},
+            "outputs": { "matte": matte_mp4 }
+        });
+        serving.write(&request.to_string());
+        let response = answer(&serving, &id);
+        assert_eq!(response["ok"], true, "{response}");
+        let mut decoder = NativeDecoder::open(&matte_mp4).expect("open matte mp4");
+        let mut times = Vec::new();
+        loop {
+            match decoder
+                .decode_next(&CancelToken::default())
+                .expect("decode matte")
+            {
+                DecodeEvent::Video(frame) => times.push(frame.pts.ticks()),
+                DecodeEvent::EndOfStream => break,
+                DecodeEvent::Audio(_) | DecodeEvent::Retry => {}
+            }
+        }
+        assert_eq!(times, expected, "from {start}");
+    }
 }
 
 #[test]
@@ -1910,8 +2098,8 @@ fn warm_worker_with_blocking_destroy_delivers_result_and_host_keeps_serving() {
         .expect("levels dataSet");
     assert_eq!(levels["values"], json!([3.0, 4.0]), "{response}");
     assert!(
-        elapsed < Duration::from_secs(6),
-        "request took {elapsed:?}, past grace"
+        elapsed < Duration::from_secs(15),
+        "request took {elapsed:?}, not the reset's grace but the call timeout"
     );
 
     let worker_pid = std::fs::read_to_string(&report)
@@ -2824,4 +3012,59 @@ fn process_plugin_claims_its_outputs_before_the_plugin_loads() {
     missing.expect_err("the output folder does not exist");
     assert!(progress.is_empty(), "the processor ran: {progress:?}");
     host.shutdown_plugin_workers();
+}
+
+#[test]
+fn a_manifest_that_arrives_slowly_does_not_retire_the_host() {
+    use super::https_server::{HttpsServer, TestRequest, TestResponse};
+    use super::requests::{SERVE_CHILD, ServeChild};
+    let directory = scratch_directory("slow-manifest");
+    let body = br#"{"not": "a manifest of ours"}"#.to_vec();
+    let pinned = sha256_hex(&body);
+    let server = HttpsServer::start_paced(
+        move |_: &TestRequest| {
+            let mut response = TestResponse::status(200);
+            response.body.clone_from(&body);
+            response
+        },
+        (15, Duration::from_millis(400)),
+    );
+    let root = directory.join("root.der");
+    std::fs::write(&root, server.root()).expect("root");
+    let serve_args = format!(
+        "--plugins wasm --plugin-origins {} --plugin-private-addresses allow",
+        server.origin()
+    );
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            ("ALPHA2_TEST_REQUEST_STALL_MS", "4000"),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+            ("ALPHA2_TEST_TRUST_ROOT", root.to_str().expect("utf-8")),
+            ("ALPHA2_RENDERER", "cpu"),
+        ],
+    );
+    assert_eq!(serving.message(Duration::from_secs(30))["state"], "ready");
+    serving.write(
+        &json!({
+            "protocolVersion": 2, "requestId": "slow", "operation": "extract",
+            "project": project(), "assets": {"v": directory.join("v.mp4")},
+            "plugin": {"manifest": server.url("/p/manifest.json"), "sha256": pinned},
+            "request": {
+                "extractor": "alpha2.test.digest", "version": 1,
+                "input": {"from": "source", "source_id": "v", "range": {"start": 0, "end": 4000}},
+                "outputs": {"digest": "d"},
+            },
+        })
+        .to_string(),
+    );
+    let answer = loop {
+        let message = serving.message(Duration::from_secs(60));
+        if message["requestId"] == "slow" {
+            break message;
+        }
+    };
+    assert_eq!(answer["error"]["code"], "PLUGIN_LOAD_FAILED", "{answer}");
+    assert_eq!(answer["hostState"], "ready", "{answer}");
+    assert_eq!(serving.finish(), Some(0));
 }

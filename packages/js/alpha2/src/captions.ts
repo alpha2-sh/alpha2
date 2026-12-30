@@ -47,7 +47,8 @@ export interface CaptionImportNotes {
  *
  * A WebVTT voice sets the cue's `speaker`. Voices, `<c.class>`, `<b>`, `<i>` and `<u>` become run
  * classes, and inline timestamps split the cue into runs timed from its start. Other markup is
- * dropped.
+ * dropped. In WebVTT text and voice names, numeric character references and the names of HTML 4 and
+ * `&apos;` are read; another name stays as written.
  *
  * @throws For an unknown format, a WebVTT file without its header, a file over
  * `MAX_CAPTION_FILE_BYTES` or `MAX_CAPTION_FILE_CUES`, or cues needing more than `MAX_TRACKS`

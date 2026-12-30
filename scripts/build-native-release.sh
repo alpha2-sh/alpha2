@@ -22,7 +22,7 @@ target=${2:-$(detect_target)}
 case "$mode" in
   bundled) ;;
   thin)
-    echo "thin archives were removed: they loaded a system FFmpeg 8 that no supported system ships; build alpha2-host from source (cargo install alpha2-host) to use a system FFmpeg" >&2
+    echo "thin archives were removed: they loaded a system FFmpeg 8 that no supported system ships; build alpha2-host from source (cargo install alpha2-host) to use a system FFmpeg 8.1 or later 8.x" >&2
     exit 1
     ;;
   *) echo "usage: build-native-release.sh [bundled] [target]" >&2; exit 1 ;;
@@ -223,7 +223,7 @@ $patch_list
 
 The complete build scripts are published in the SDK repository. The exact
 configuration/runtime audit is included beside this file. The shared libraries
-may be replaced by ABI-compatible FFmpeg 8 builds.
+may be replaced by builds of the same FFmpeg 8.1.x series and configuration.
 EOF
 
   case "$platform" in

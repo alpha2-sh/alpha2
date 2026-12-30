@@ -32,9 +32,12 @@ export type ExtensionTiming =
 
 /** A provider notice worth showing the user. */
 export type ExtensionDiagnostic =
+  /** `frames` frames, the first at index `first_frame`, declare 10 ms or less and show for 100 ms. */
   | {
       readonly kind: "normalized_delay";
-      readonly frame: number;
+      readonly first_frame: number;
+      readonly frames: number;
+      /** The shortest of their declared delays. */
       readonly declared_ms: number;
     }
   | { readonly kind: "missing_font"; readonly families: string }
@@ -152,7 +155,12 @@ interface WasmExtensionRegistry {
   registerFont(bytes: Uint8Array): void;
   clearFonts(): void;
   openNeeds(provider: string): string;
-  open(provider: string, bytes: Uint8Array | undefined): number;
+  open(
+    provider: string,
+    bytes: Uint8Array | undefined,
+    frameShareBytes: number | undefined,
+  ): number;
+  setFrameShare(handle: number, bytes: number): void;
   needs(handle: number, timeTicks: bigint): string;
   residentBytes(handle: number): number;
   sharedBytes(handle: number): number;
@@ -582,16 +590,35 @@ export class Extensions {
    * Opens a provider source. LaTeX takes no bytes. Image sequences take none either; their frames
    * are registered resources (see {@link openNeeds} and {@link withResources}). The source's module
    * must be loaded: {@link probe} loads it for the bytes it claims, {@link prepare} for a source.
+   * An animated image or image sequence keeps at most `frameShareBytes` of decoded frames; see
+   * {@link ExtensionSource.setFrameShare}.
    *
    * @throws When the source cannot be opened.
    */
-  open(provider: ProviderSource, bytes?: Uint8Array): ExtensionSource {
+  open(
+    provider: ProviderSource,
+    bytes?: Uint8Array,
+    frameShareBytes: number = MAX_FRAME_SHARE_BYTES,
+  ): ExtensionSource {
     const session = this.#session(moduleFor(provider));
     return session.call((wasm) => {
-      const handle = wasm.open(JSON.stringify(provider), bytes);
+      const handle = wasm.open(
+        JSON.stringify(provider),
+        bytes,
+        frameShare(frameShareBytes),
+      );
       return new ExtensionSource(session.calls, handle);
     });
   }
+}
+
+/** The most decoded frame bytes one source keeps, and what it keeps unless told otherwise. */
+export const MAX_FRAME_SHARE_BYTES = 256 * 1024 * 1024;
+
+function frameShare(bytes: number): number {
+  if (!(bytes >= 0))
+    throw new RangeError("a frame share must be a number of bytes");
+  return Math.floor(Math.min(bytes, MAX_FRAME_SHARE_BYTES));
 }
 
 /** An opened source that renders frames by source tick. */
@@ -676,8 +703,8 @@ export class ExtensionSource {
   }
 
   /**
-   * Module memory the source holds between renders (decoded frames, last output, file bytes). 0 for
-   * stale or released sources.
+   * Module memory the source holds between renders (decoded frames, converted documents, last
+   * output, file bytes). 0 for stale or released sources.
    */
   get residentBytes(): number {
     const handle = this.#handle;
@@ -703,6 +730,24 @@ export class ExtensionSource {
     )
       return 0;
     return this.#calls.call((wasm) => wasm.sharedBytes(handle));
+  }
+
+  /**
+   * Lets an animated image or image sequence, with its {@link reader} readers, keep at most `bytes`
+   * of decoded frames from the next render on, the file of an animated image counted. The frame
+   * shown last stays even past it, and a frame given up is decoded again when shown. Does nothing
+   * for stale or released sources.
+   */
+  setFrameShare(bytes: number): void {
+    const share = frameShare(bytes);
+    const handle = this.#handle;
+    if (
+      handle === null ||
+      this.#failed !== null ||
+      this.#generation !== this.#calls.generation()
+    )
+      return;
+    this.#calls.call((wasm) => wasm.setFrameShare(handle, share));
   }
 
   /**

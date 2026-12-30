@@ -698,6 +698,8 @@ fn write_png(path: &Path, size: (u32, u32), pixels: &[u8]) {
 
 #[cfg(test)]
 mod tests {
+    use alpha2_test_support::{ScratchDir, scratch_dir};
+
     use super::*;
 
     #[test]
@@ -709,14 +711,8 @@ mod tests {
         assert!(!update_requested(None));
     }
 
-    fn scratch(test: &str) -> PathBuf {
-        let directory = std::env::temp_dir().join(format!(
-            "alpha2-golden-support-{}-{test}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).expect("scratch directory");
-        directory
+    fn scratch(test: &str) -> ScratchDir {
+        scratch_dir(&format!("golden-support-{test}"))
     }
 
     fn image(left: u8, right: u8) -> Vec<u8> {

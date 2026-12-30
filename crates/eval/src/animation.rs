@@ -1,11 +1,13 @@
 use crate::keyed::{self, NumberSegment, Segment};
 use crate::{EvaluatedVisual, SampleContext};
+use alpha2_geometry::spatial::PathMeasure;
 use alpha2_model::{
     Animated, AnimatedPoint, EffectValue, Extrapolation, GradientStop, Insets, Interpolation,
     Keyframe, LayoutLength, LayoutOffset, LayoutSize, MotionPath, Orient, Paint, Path,
     PointKeyframe, Vec2, VisualProperties,
 };
 use alpha2_time::MediaTime;
+use std::sync::Arc;
 
 /// Evaluates visual properties at a timestamp. `aspect` is the canvas width over height, used
 /// to measure motion along spatial curves; `context` resolves data bindings.
@@ -18,15 +20,39 @@ pub fn sample_visual(
     aspect: f64,
     context: &SampleContext<'_>,
 ) -> EvaluatedVisual {
+    let measure = path_measure(&properties.position, aspect, context);
+    sample_measured(properties, measure.as_deref(), time, aspect, context)
+}
+
+pub(crate) fn sample_measured(
+    properties: &VisualProperties,
+    measure: Option<&PathMeasure>,
+    time: MediaTime,
+    aspect: f64,
+    context: &SampleContext<'_>,
+) -> EvaluatedVisual {
     let rotation = evaluate_scalar(&properties.rotation_degrees, time, context);
+    let on_path = match (&properties.position, measure) {
+        (AnimatedPoint::Path(motion), Some(measure)) => {
+            Some(place_on_path(motion, measure, time, aspect, context))
+        }
+        _ => None,
+    };
     EvaluatedVisual {
-        position: sample_point(&properties.position, time, aspect, context),
+        position: on_path.map_or_else(
+            || sample_point(&properties.position, time, aspect, context),
+            |(position, _)| position,
+        ),
         anchor: properties.anchor,
         scale: evaluate_vec2(&properties.scale, time, context),
         rotation_degrees: match properties.orient {
             Orient::None => rotation,
             Orient::Path => finite_f32(
-                f64::from(rotation) + path_angle(&properties.position, time, aspect, context),
+                f64::from(rotation)
+                    + on_path.map_or_else(
+                        || path_angle(&properties.position, time, aspect, context),
+                        |(_, angle)| angle,
+                    ),
             ),
         },
         opacity: evaluate_scalar(&properties.opacity, time, context).clamp(0.0, 1.0),
@@ -73,6 +99,35 @@ pub(crate) fn motion_segments(
     (segments, subpath.closed)
 }
 
+pub(crate) fn path_measure(
+    position: &AnimatedPoint,
+    aspect: f64,
+    context: &SampleContext<'_>,
+) -> Option<Arc<PathMeasure>> {
+    let AnimatedPoint::Path(motion) = position else {
+        return None;
+    };
+    let aspect = screen_aspect(aspect);
+    let (segments, closed) = motion_segments(motion, aspect);
+    Some(match context.path_measures() {
+        Some(measures) => measures.of(motion, aspect, segments, closed),
+        None => crate::path_measures::measured(segments, closed),
+    })
+}
+
+fn place_on_path(
+    motion: &MotionPath,
+    measure: &PathMeasure,
+    time: MediaTime,
+    aspect: f64,
+    context: &SampleContext<'_>,
+) -> (Vec2, f64) {
+    let distance = f64::from(evaluate_scalar(&motion.distance, time, context));
+    let (at, direction) = measure.at(distance);
+    let position = Vec2::new(finite_f32(at.x / screen_aspect(aspect)), finite_f32(at.y));
+    (position, degrees(direction))
+}
+
 fn degrees(direction: alpha2_geometry::kurbo::Vec2) -> f64 {
     if direction.x == 0.0 && direction.y == 0.0 {
         0.0
@@ -102,11 +157,10 @@ pub fn path_angle(
         AnimatedPoint::Constant { .. } | AnimatedPoint::Data(_) | AnimatedPoint::Split { .. } => {
             0.0
         }
-        AnimatedPoint::Path(motion) => {
-            let (segments, closed) = motion_segments(motion, aspect);
-            let distance = f64::from(evaluate_scalar(&motion.distance, time, context));
-            degrees(alpha2_geometry::spatial::along_path(&segments, closed, distance).1)
-        }
+        AnimatedPoint::Path(motion) => path_measure(animation, aspect, context)
+            .map_or(0.0, |measure| {
+                place_on_path(motion, &measure, time, aspect, context).1
+            }),
         AnimatedPoint::Keyframes {
             keyframes,
             before,
@@ -345,13 +399,10 @@ fn moving_point(
             let [x, y] = channel_values(channels, time, context);
             Vec2::new(x, y)
         }
-        AnimatedPoint::Path(motion) => {
-            let aspect = screen_aspect(aspect);
-            let (segments, closed) = motion_segments(motion, aspect);
-            let distance = f64::from(evaluate_scalar(&motion.distance, time, context));
-            let (at, _) = alpha2_geometry::spatial::along_path(&segments, closed, distance);
-            Vec2::new(finite_f32(at.x / aspect), finite_f32(at.y))
-        }
+        AnimatedPoint::Path(motion) => path_measure(animation, aspect, context)
+            .map_or_else(Vec2::default, |measure| {
+                place_on_path(motion, &measure, time, aspect, context).0
+            }),
         AnimatedPoint::Keyframes {
             keyframes,
             before,

@@ -7,33 +7,48 @@ Part of [alpha2](https://github.com/alpha2-sh/alpha2), a media engine that rende
 - [Documentation](https://docs.rs/alpha2-extensions)
 - [Repository](https://github.com/alpha2-sh/alpha2)
 
+## Raster size
+
+Hosts draw SVG, PDF and LaTeX sources once, at the size that fits the output. `alpha2-host`, the mobile engine and the browser editor draw each frame of a Lottie animation at the size its picture is stored at, so it is resampled only once. That is the size that fits the output divided by 1, 2, 4, 8 or 16, whichever is the largest divisor that leaves at least twice the pixels, per axis, of the largest scale a clip shows the source at. A Lottie source is drawn at the full size if a composition reads it, or if one of its clips has a composition, masks, a correction or mixed frames.
+
 ## Source limits
 
-Every provider refuses a source past a limit with a typed error before it does the work: `Budget` (shown as `too large: ...`, naming the limit), `Malformed` or `Unsupported`. Native hosts and the browser module run the same code, so they refuse the same files. The limits model the exact converter versions this crate requires.
+Every provider refuses a source past a limit with a typed error before it does the work: `Budget` (shown as `too large: ...`, naming the limit), `Malformed` or `Unsupported`. Native hosts and the browser module run the same code, so they refuse the same files. `alpha2-host` opens SVG, PDF, Lottie and LaTeX sources in a process of its own, which adds a limit of memory and one of time to each ([Security: Readers](https://github.com/alpha2-sh/alpha2/blob/main/docs/security.md#readers)); that refusal is `ExtensionError::Reader`. A caller of this crate applies such limits itself, through its own `SourceOpener`. The limits model the exact converter versions this crate requires.
 
 | Applies to | Limit | Refusal |
 | --- | --- | --- |
 | Every source | canvas at most 16,384 a side and 7680x4320 in all | `Budget` |
 | Every source | drawing one frame costs at most 256 canvases of blended fill (a canvas counts as at least 1920x1080), counting area, path edges, edges that share rows, dashes and gradient stops (a fill or stroke with a gradient of `n` stops, `n` above 2, costs `1 + n / 12` fills) | `Budget`, naming the costliest part |
 | Every source | images one source decodes: 4 canvases of pixels and 256 MiB of image bytes | `Budget` |
+| SVG, PDF | one raster image: 16,384 a side and 2^26 pixels, at the size its decoder reads (a 600 dpi page is 33.7 million); decoding it at every draw counts towards the drawing cost | left out and reported as `MissingImage` |
 | Every source | pixels held at once (filter results, offscreen layers): 2^28 | `Budget` |
 | Animated images | 10,000 frames and 2^31 pixels in all | `Budget` |
-| Files a native host reads (image sequence frames, files a document names) | 256 MiB each, and a regular file | `Budget`; a path that is not a regular file is `MissingResource`, refused before it is opened |
+| Animated images and image sequences | decoded frames kept: the share the host gives each source, 256 MiB by default, the file of an animated image counted | frames past it are decoded again when shown |
+| Every file | 256 MiB, or the smaller limit its format has below; on native hosts, image sequence frames and files a document names included, a regular file | `Budget`; a path that is not a regular file is `MissingResource`, refused before it is opened |
 | SVG | 32 MiB of text with its nested SVG images and expanded entities; entities 10 deep | `Budget`; an entity loop is `Malformed` |
 | SVG | 4,000,000 parsed nodes, 1,000,000 converted elements, 256 levels deep (a paint server, mask, clip path or filter reference counts 4) | `Budget` |
-| SVG | 2^27 reading steps (ancestry, `use` copies, markers, arcs, text layout, style matching, and the path points and gradient stops of every `use` copy and every element painted with a gradient), a selector reaching at most 512 elements | `Budget` |
-| SVG | 256 MiB of converted path points and gradient stops, every `use` copy and every element's copy of a gradient counted | `Budget` |
-| SVG | a paint server, mask, clip path, filter or template that refers to itself, or a `use` that copies itself through another element | `Malformed` |
+| SVG | 2^27 reading steps (ancestry, `use` copies, markers, references, arcs, text layout with the text a `tref` copies, reading and matching styles, and the path points, gradient stops, and dash and font lists of every copy and every element that uses them; and the pairs of gradients, patterns, clip paths, masks or filters with their uses, of filter inputs with primitives, and of text spans with the characters beside them), a selector reaching at most 512 elements | `Budget` |
+| SVG | 256 MiB of converted elements, path points, gradient stops, and dash and font lists, about 512 bytes a shape; every `use` copy counts, every element's copy of a gradient or list, and every pattern, mask, clip path or filter an element does not share because one of its units is the element's bounding box | `Budget` |
+| SVG | 256 MiB of style rules, each selector of a list with its own copy of the declarations, and as much of elements with their attributes and the text of the styles on each, every `use` copy counted | `Budget` |
+| SVG | a paint server, mask, clip path, filter or template that refers to itself, also from an element that paints nothing, or a `use` that copies itself through another element | `Malformed` |
 | SVG | 4,000,000 drawn nodes; coordinates within 262,144 px of what they are drawn onto (2^25 along an axis, 2^30 for layers and filter regions) | `Budget` |
-| Lottie | 16 MiB animation; a dotLottie package of 256 MiB, 1,024 files and a 1 MiB directory | `Budget` |
-| Lottie | 100,000 draws, 512 offscreen layers, 64 levels, 1,000 repeater copies and polystar points; nested layers holding at most 2^28 pixels at the size drawn | `Budget` |
+| Lottie | 16 MiB animation; a dotLottie package of 256 MiB, 1,024 files, 1,024 listed animations and a 1 MiB directory | `Budget` |
+| Lottie | 100,000 draws, 512 offscreen layers, 64 levels, 1,000 repeater copies and polystar points; nested layers holding at most 2^28 pixels at the size drawn; one frame counts the layers shown at it, a precomposition its own worst frame | `Budget` |
 | Lottie | 2,000,000 layer transform evaluations per frame (each layer counts its parent chain again) | `Budget` |
+| Lottie | 256 MiB of paths and color stops copied per frame: each path as it is evaluated, each trim's paths four times with those of the layer before it, each gradient's stops for every draw and repeater copy; a trimmed path 10^9 units large | `Budget` |
 | Lottie | gradients whose import takes more than 2^24 steps (each color stop against each alpha stop, per value and keyframe) | `Budget` |
 | Lottie | a shape whose type is not a name | `Malformed` |
-| PDF | 262,144 paths, glyphs and images per page, every form, pattern, soft mask and Type 3 glyph invocation counted; content streams inflating to 32 MiB together and all streams to 256 MiB, counting what the filters before an image codec decode; streams 256 deep | `Budget`; a form that invokes itself is `Budget` |
-| PDF | image size from the codec's own header (JPEG, JPEG 2000, JBIG2, CCITT); 256 MiB of image data per draw | `Budget`; a CCITT image without a row count is `Budget` |
+| PDF | before the document is read: cross-reference and object streams decoding to 256 MiB together, 2,097,152 table entries, 4,194,304 objects, 262,144 kids of page trees; objects that overlap are read four times the file | `Budget`; so is an object stream whose filter or length is behind a reference that cannot be followed, or, in an encrypted document, one whose key cannot be made from a direct `/Encrypt` dictionary and `/ID` |
+| PDF | what reading the document builds for its pages: 512 MiB of dictionaries, the resources a page names or inherits counted for every page (2,000 pages that share 3,000 names pass, 20,000 names do not), 256 MiB of text read, 262,144 pages when many nodes list the same ones | `Budget` |
+| PDF | 262,144 paths, glyphs and images per page, every form, pattern, soft mask, annotation appearance and Type 3 glyph invocation counted; content streams inflating to 32 MiB together (a stream the page lists twice counts twice) and all streams to 256 MiB, counting what the filters before an image codec decode; streams 64 deep | `Budget`; a form that invokes itself is `Budget` |
+| PDF | drawing a page: 256 MiB of streams and dictionaries read, each form, tiling pattern, soft mask, glyph procedure, shading, function and image counted every time it is used; 64 MiB of paths and dash arrays written, at least 128 bytes for each element; a tiling pattern costs its content again for each place it is painted at, each glyph being one | `Budget` |
+| PDF | images decode to 132,710,400 pixels, counted for each object and for each draw, masks and JBIG2 regions included, at the size the codec's own header gives (JPEG, JPEG 2000, JBIG2, CCITT); their samples and the picture made from them count towards the 256 MiB of the streams, 4 bytes a pixel for a bilevel scan and 6 for 8-bit color, JPEG 2000 planes at 4 bytes and JBIG2 globals besides; 256 MiB of image data per page | `Budget`; a CCITT image without a row count is `Budget` |
+| PDF | what is built for each font dictionary counts towards the 256 MiB of the streams, even when fonts share it: 4 bytes for each byte of its character maps, 32 for each glyph its `/W` and `/W2` cover | `Budget` |
+| PDF | outlining the glyphs a page shows, each counted every time it is shown: 67,108,864 points, components, and 4-byte steps of the font's charstrings; 64 MiB of outlines, those of stroked and clipping glyphs counted with the page's paths; a glyph that runs its TrueType instructions counts 32,768, a Type 1 glyph whose charstring cannot be followed 250,000 | `Budget` |
+| PDF | the symbols, patterns, and Huffman tables of a JBIG2 image and its globals: their bitmaps, each placed instance, and each halftone cell count towards the page's 132,710,400 pixels and 256 MiB | `Budget` |
+| PDF | JBIG2 symbols that are refined or combined from others, or coded with Huffman tables of the file's own | `Budget` |
 | PDF | an image codec followed by another filter | `Unsupported` |
-| OpenEXR | the largest block of a part at most 256 MiB; all blocks of a part, every channel counted, at most 1 GiB | `Budget` |
+| OpenEXR | the largest block of the shown part at most 256 MiB; all its blocks, every channel counted, at most 1 GiB | `Budget` |
 | OpenEXR | a second channel list | `Malformed` |
 | LaTeX | 4,096 bytes of formula | `Budget` |
 | LaTeX | a font size not above 0 or past 1,024 | `Malformed` |

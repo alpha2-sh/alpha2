@@ -15,8 +15,8 @@ use std::{
 };
 
 use alpha2_ffmpeg_bridge::{
-    BridgeError, VulkanDeviceInfo, VulkanFrameAccess, VulkanFrameAccessGuard, VulkanFrameLease,
-    VulkanQueueLock, create_vulkan_device_context,
+    BridgeError, VulkanDeviceInfo, VulkanFrameAccess, VulkanFrameAccessGuard, VulkanFrameGateGuard,
+    VulkanFrameLease, VulkanQueueLock, create_vulkan_device_context,
 };
 use alpha2_gpu::{ExternalQueueLock, GpuContext};
 use ash::vk::{self, Handle};
@@ -133,13 +133,29 @@ pub(crate) mod inject {
         TicketPoll,
         TicketReset,
         Release,
+        Signal,
     }
 
     thread_local! {
-        static COUNTDOWNS: [Cell<u32>; 4] =
-            const { [Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(0)] };
-        static STATUSES: [Cell<i32>; 4] =
-            const { [Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(0)] };
+        static ACQUIRED: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(crate) fn after_each_acquire(then: impl FnMut() + 'static) {
+        ACQUIRED.with(|slot| *slot.borrow_mut() = Some(Box::new(then)));
+    }
+
+    pub(super) fn acquired() {
+        ACQUIRED.with(|slot| {
+            if let Some(then) = slot.borrow_mut().as_mut() {
+                then();
+            }
+        });
+    }
+
+    thread_local! {
+        static COUNTDOWNS: [Cell<u32>; 5] = const { [const { Cell::new(0) }; 5] };
+        static STATUSES: [Cell<i32>; 5] = const { [const { Cell::new(0) }; 5] };
     }
 
     /// Fails the `nth` (1-based) next call of `hook` on this thread with a lost device.
@@ -246,6 +262,36 @@ unsafe fn ticket_poll(ticket: *const c_void, status: &mut i32) -> i32 {
     }
     // SAFETY: the caller's contract.
     unsafe { alpha2_native_gpu_vulkan_ticket_poll(ticket, status) }
+}
+
+/// Calls `alpha2_native_gpu_vulkan_signal`, or fails first where [`inject`] asks.
+///
+/// # Safety
+/// `signal.semaphore` is a live timeline of `lease.frame`'s device, and work already submitted
+/// takes it to `signal.acquired_value`.
+unsafe fn submit_signal(
+    lease: &mut LeaseAccess<'_>,
+    signal: &StagedSignal,
+    status: &mut i32,
+) -> i32 {
+    #[cfg(test)]
+    if let Some(step) = inject::fails(
+        inject::Hook::Signal,
+        crate::interop::ALPHA2_GPU_STEP_QUEUE_SUBMIT,
+        status,
+    ) {
+        return step;
+    }
+    // SAFETY: the caller's contract; the guard holds the frame's and the queue's locks.
+    unsafe {
+        alpha2_native_gpu_vulkan_signal(
+            lease.frame.access_mut(),
+            signal.semaphore,
+            signal.acquired_value,
+            signal.signal_value,
+            status,
+        )
+    }
 }
 
 /// Calls `alpha2_native_gpu_vulkan_ticket_reset`, or fails first where [`inject`] asks.
@@ -872,9 +918,31 @@ fn activated_validation_layer(
         .map(|layer| VulkanLayerVersion::from_packed(layer.spec_version))
 }
 
+fn family_reports_decode_status(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+    family: u32,
+) -> bool {
+    // SAFETY: `physical` was enumerated from `instance`, which is alive for both calls.
+    let count = unsafe { instance.get_physical_device_queue_family_properties2_len(physical) };
+    let mut statuses = vec![vk::QueueFamilyQueryResultStatusPropertiesKHR::default(); count];
+    let mut families: Vec<_> = statuses
+        .iter_mut()
+        .map(|status| vk::QueueFamilyProperties2::default().push_next(status))
+        .collect();
+    // SAFETY: as above; `families` has the length the driver gave.
+    unsafe { instance.get_physical_device_queue_family_properties2(physical, &mut families) };
+    drop(families);
+    statuses
+        .get(family as usize)
+        .is_some_and(|status| status.query_result_status_support == vk::TRUE)
+}
+
 /// The Vulkan-only HAL instance the shared device is made on, built through `wgpu-hal`
 /// directly because it shares no DX12 compiler and has its own flags.
 fn hal_instance() -> Result<wgpu_hal::vulkan::Instance, SharedVulkanError> {
+    #[cfg(test)]
+    HAL_INSTANCES.with(|made| made.set(made.get() + 1));
     let hal_desc = wgpu_hal::InstanceDescriptor {
         name: "alpha2 shared Vulkan decode",
         flags: wgpu::InstanceFlags::from_env_or_default(),
@@ -887,6 +955,73 @@ fn hal_instance() -> Result<wgpu_hal::vulkan::Instance, SharedVulkanError> {
     unsafe {
         wgpu_hal::vulkan::Instance::init(&hal_desc)
             .map_err(|error| SharedVulkanError(format!("Vulkan instance: {error}")))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static HAL_INSTANCES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+type ExposedVulkanAdapter = wgpu_hal::ExposedAdapter<wgpu_hal::api::Vulkan>;
+
+struct VulkanAdapters {
+    exposed: Vec<ExposedVulkanAdapter>,
+    instance: Option<wgpu_hal::vulkan::Instance>,
+    _turn: alpha2_gpu::AcquisitionGuard,
+}
+
+impl VulkanAdapters {
+    fn unlisted() -> Self {
+        Self {
+            exposed: Vec::new(),
+            instance: None,
+            _turn: alpha2_gpu::serialize_acquisition(),
+        }
+    }
+
+    fn listed(&mut self) -> Result<&mut Vec<ExposedVulkanAdapter>, SharedVulkanError> {
+        if self.exposed.is_empty() {
+            let instance = match self.instance.take() {
+                Some(instance) => instance,
+                None => hal_instance()?,
+            };
+            // SAFETY: adapter enumeration does not require a surface.
+            self.exposed = unsafe { instance.enumerate_adapters(None) };
+            self.instance = Some(instance);
+        }
+        Ok(&mut self.exposed)
+    }
+
+    fn take(&mut self, index: usize) -> Result<ExposedVulkanAdapter, SharedVulkanError> {
+        let exposed = self.listed()?;
+        let count = exposed.len();
+        if index >= count {
+            return Err(SharedVulkanError(format!(
+                "there is no Vulkan adapter {index}; there are {count}"
+            )));
+        }
+        let taken = exposed.swap_remove(index);
+        exposed.clear();
+        Ok(taken)
+    }
+
+    fn take_wgpu_instance(&mut self) -> Result<wgpu::Instance, SharedVulkanError> {
+        let instance = self
+            .instance
+            .take()
+            .ok_or_else(|| SharedVulkanError("the Vulkan instance is gone".to_owned()))?;
+        // SAFETY: the HAL instance owns its loader and Vulkan instance.
+        Ok(unsafe { wgpu::Instance::from_hal::<wgpu_hal::api::Vulkan>(instance) })
+    }
+
+    fn candidates(&mut self) -> Result<Vec<VulkanCandidate>, SharedVulkanError> {
+        Ok(self
+            .listed()?
+            .iter()
+            .enumerate()
+            .map(|(index, exposed)| VulkanCandidate::of(index, exposed))
+            .collect())
     }
 }
 
@@ -1155,12 +1290,12 @@ fn retire(tickets: impl IntoIterator<Item = PooledTicket>) {
 pub struct VulkanImportLease {
     frame: Arc<VulkanFrameLease>,
     _texture: wgpu::Texture,
+    tickets: Arc<ImportTicketPool>,
     gpu: GpuContext,
     batch: Arc<VulkanSubmissionBatch>,
-    tickets: Arc<ImportTicketPool>,
     /// Taken only by the drop, which returns it to `tickets`; used only through [`Self::lock`].
     ticket: Option<PooledTicket>,
-    staged_signals: Mutex<Vec<StagedSignal>>,
+    promise: Mutex<Promise>,
     queued: AtomicBool,
     acquired: AtomicBool,
     released: AtomicBool,
@@ -1172,6 +1307,12 @@ struct StagedSignal {
     semaphore: u64,
     acquired_value: u64,
     signal_value: u64,
+}
+
+#[derive(Debug, Default)]
+struct Promise {
+    signals: Vec<StagedSignal>,
+    on_queue: bool,
 }
 
 #[derive(Default)]
@@ -1189,7 +1330,7 @@ impl VulkanSubmissionBatch {
         }
     }
 
-    fn flush(&self) -> Result<(), BridgeError> {
+    fn flush(&self) -> Result<Option<VulkanFrameGateGuard>, BridgeError> {
         let leases = self
             .pending
             .lock()
@@ -1199,7 +1340,7 @@ impl VulkanSubmissionBatch {
             .filter(|lease| !lease.acquired.load(Ordering::Acquire))
             .collect::<Vec<_>>();
         if leases.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         // Draining cleared the queue, so leases still unacquired after a failure must be
         // re-enqueueable.
@@ -1217,7 +1358,10 @@ impl VulkanSubmissionBatch {
 
 // Acquire and stage each frame's timeline signal under `FFmpeg`'s frame lock so an intervening
 // decode cannot transition the image to DPB layout mid-sample (VUID-vkCmdDraw-None-09600).
-fn flush_leases(leases: &[Arc<VulkanImportLease>]) -> Result<(), BridgeError> {
+fn flush_leases(
+    leases: &[Arc<VulkanImportLease>],
+) -> Result<Option<VulkanFrameGateGuard>, BridgeError> {
+    let gate = leases.first().and_then(|lease| lease.frame.lock_gate());
     for lease in leases {
         let mut access = lease.lock()?;
         if lease.acquired.load(Ordering::Acquire) {
@@ -1232,12 +1376,13 @@ fn flush_leases(leases: &[Arc<VulkanImportLease>]) -> Result<(), BridgeError> {
         }
         lease.acquired.store(true, Ordering::Release);
         access.frame.commit();
-        // SAFETY: staging records as the frame's timeline values the signals added to the
-        // renderer's next submission, which samples this frame; the layouts stay those the
-        // acquire recorded.
-        lease.stage_submission_signal(unsafe { access.frame.access_mut() })?;
+        // SAFETY: the frame's last sampling submission, or the lease, signals the recorded values.
+        lease.promise_signals(unsafe { access.frame.access_mut() })?;
+        drop(access);
+        #[cfg(test)]
+        inject::acquired();
     }
-    Ok(())
+    Ok(gate)
 }
 
 // SAFETY: shared state is behind locks. The ticket's Vulkan objects are used only through
@@ -1278,46 +1423,51 @@ impl VulkanImportLease {
         self.retained_bytes
     }
 
-    /// Timeline signals this lease has staged on the wgpu queue: nonzero only between staging
-    /// the sampling submission and its completion. A nonzero count when the next frame starts
-    /// staging means a stale signal would ride on it.
-    #[must_use]
-    pub fn staged_signals(&self) -> usize {
-        self.staged_signals
+    fn promise(&self) -> std::sync::MutexGuard<'_, Promise> {
+        self.promise
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
     }
 
-    /// Queues this import for the next [`Self::flush_submission`], which acquires the frame and
-    /// adds its timeline signals to the sampling wgpu submission. Queuing twice is harmless.
+    /// Timeline signals this lease has staged on the wgpu queue: nonzero only between
+    /// [`Self::release_with_next_submission`] and the completion of that submission. A nonzero
+    /// count when the next frame starts staging means a stale signal would ride on it.
+    #[must_use]
+    pub fn staged_signals(&self) -> usize {
+        let promise = self.promise();
+        if promise.on_queue {
+            promise.signals.len()
+        } else {
+            0
+        }
+    }
+
+    /// Queues this import for the next [`Self::flush_submission`], which acquires the frame.
+    /// Queuing twice is harmless.
     pub fn prepare_submission(self: &Arc<Self>) {
         self.batch.enqueue(self);
     }
 
     /// Acquires every queued import of this context, one native submission per frame under that
-    /// frame's lock, and stages the signals of the sampling wgpu submission.
+    /// frame's lock, and records the timeline values its last sampling submission will signal.
+    ///
+    /// No decoder of the device submits until the returned guard drops. Keep it until the last
+    /// sampling submission is made, since a transfer that waits for such a value would stop the
+    /// queue the signal comes from.
     ///
     /// # Errors
-    /// Returns an error if a frame cannot be locked, its acquire fails, or its signals cannot be
-    /// staged. Imports not yet acquired can be queued again for a retry.
-    pub fn flush_submission(&self) -> Result<(), BridgeError> {
+    /// Returns an error if a frame cannot be locked, its acquire fails, or it has no timeline.
+    /// Imports not yet acquired can be queued again for a retry.
+    pub fn flush_submission(&self) -> Result<Option<VulkanFrameGateGuard>, BridgeError> {
         self.batch.flush()
     }
 
-    /// Stages the sampling submission's timeline signals and records them as the frame's values.
-    /// `access` is the frame's lock, held since the acquire.
-    fn stage_submission_signal(&self, access: &mut VulkanFrameAccess) -> Result<(), BridgeError> {
-        let mut staged = self
-            .staged_signals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    fn promise_signals(&self, access: &mut VulkanFrameAccess) -> Result<(), BridgeError> {
+        let mut promise = self.promise();
+        let staged = &mut promise.signals;
         if !staged.is_empty() || self.released.load(Ordering::Acquire) {
             return Ok(());
         }
-        // SAFETY: the queue was created from this context's Vulkan OpenDevice.
-        let queue = unsafe { self.gpu.queue().as_hal::<wgpu_hal::api::Vulkan>() }
-            .ok_or(BridgeError::InvalidInput("renderer queue is not Vulkan"))?;
         let descriptor = access.frame_mut();
         for index in 0..descriptor.images.len() {
             if descriptor.images[index] == 0 {
@@ -1343,10 +1493,6 @@ impl VulkanImportLease {
             }
         }
         for signal in &*staged {
-            queue.add_signal_semaphore(
-                vk::Semaphore::from_raw(signal.semaphore),
-                Some(signal.signal_value),
-            );
             for index in 0..descriptor.images.len() {
                 if descriptor.semaphores[index] == signal.semaphore {
                     descriptor.semaphore_values[index] = signal.signal_value;
@@ -1356,11 +1502,83 @@ impl VulkanImportLease {
         Ok(())
     }
 
-    /// Records that the wgpu submission sampling this import was made.
+    /// Has the next wgpu submission, the last that samples this import, signal the values that
+    /// [`Self::flush_submission`] recorded. Call it in that submission's hold of the queue lock.
+    pub fn release_with_next_submission(&self) {
+        let mut promise = self.promise();
+        if promise.on_queue || self.released.load(Ordering::Acquire) {
+            return;
+        }
+        // SAFETY: the queue belongs to the shared Vulkan device.
+        let Some(queue) = (unsafe { self.gpu.queue().as_hal::<wgpu_hal::api::Vulkan>() }) else {
+            return;
+        };
+        for signal in &promise.signals {
+            queue.add_signal_semaphore(
+                vk::Semaphore::from_raw(signal.semaphore),
+                Some(signal.signal_value),
+            );
+        }
+        promise.on_queue = !promise.signals.is_empty();
+    }
+
+    /// The driver did not take the submission of [`Self::release_with_next_submission`]: signals
+    /// the frame's values without it. Call it in the same hold of the queue lock, under the guard
+    /// of [`Self::flush_submission`].
+    pub fn submission_refused(&self) {
+        let Ok(mut access) = self.lock() else {
+            return;
+        };
+        if self.released.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let promise = std::mem::take(&mut *self.promise());
+        for signal in &promise.signals {
+            self.take_off_queue(signal);
+            self.raise(&mut access, signal);
+        }
+    }
+
+    fn take_off_queue(&self, signal: &StagedSignal) -> bool {
+        // SAFETY: the queue belongs to the shared Vulkan device.
+        unsafe { self.gpu.queue().as_hal::<wgpu_hal::api::Vulkan>() }.is_some_and(|queue| {
+            queue.remove_signal_semaphore(vk::Semaphore::from_raw(signal.semaphore))
+        })
+    }
+
+    fn raise(&self, access: &mut LeaseAccess<'_>, signal: &StagedSignal) {
+        let mut status = 0;
+        // SAFETY: the guard holds the frame's and queue's locks; the timeline is the frame's own.
+        if unsafe { submit_signal(access, signal, &mut status) } == 0 {
+            return;
+        }
+        // SAFETY: the shared device is always Vulkan.
+        let Some(device) = (unsafe { self.gpu.device().as_hal::<wgpu_hal::api::Vulkan>() }) else {
+            return;
+        };
+        let device = device.raw_device();
+        let semaphores = [vk::Semaphore::from_raw(signal.semaphore)];
+        let values = [signal.acquired_value];
+        let acquired = vk::SemaphoreWaitInfo::default()
+            .semaphores(&semaphores)
+            .values(&values);
+        let timeout = u64::try_from(wait_timeout().as_nanos()).unwrap_or(u64::MAX);
+        // SAFETY: the frame's live timeline, which nothing else signals once its acquire has.
+        unsafe {
+            if device.wait_semaphores(&acquired, timeout).is_ok() {
+                let _ = device.signal_semaphore(
+                    &vk::SemaphoreSignalInfo::default()
+                        .semaphore(semaphores[0])
+                        .value(signal.signal_value),
+                );
+            }
+        }
+    }
+
+    /// Records that the last wgpu submission sampling this import was made.
     ///
-    /// If the frame's signals were staged on it, the frame already records its value and
-    /// layout. Otherwise the planes are returned to `FFmpeg`'s layout in a submission of their
-    /// own.
+    /// If that submission signals the frame's values, nothing is left to do. Otherwise they are
+    /// signalled, or the planes returned to `FFmpeg`'s layout, in a submission of its own.
     ///
     /// # Errors
     /// Returns an error if the frame can no longer be locked or submitted.
@@ -1368,18 +1586,21 @@ impl VulkanImportLease {
         if self.released.load(Ordering::Acquire) {
             return Ok(());
         }
-        if !self
-            .staged_signals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
-        {
+        if self.promise().on_queue {
             self.released.store(true, Ordering::Release);
             return Ok(());
         }
         let mut access = self.lock()?;
         // Decided under the frame's lock, so a lease two callers reach is released once.
         if self.released.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let promise = std::mem::take(&mut *self.promise());
+        if !promise.signals.is_empty() {
+            for signal in &promise.signals {
+                self.raise(&mut access, signal);
+            }
+            self.released.store(true, Ordering::Release);
             return Ok(());
         }
         let mut status = 0;
@@ -1398,12 +1619,10 @@ impl VulkanImportLease {
 impl Drop for VulkanImportLease {
     /// Leaves the frame in a state `FFmpeg` can continue from, and returns the ticket.
     ///
-    /// An acquired lease whose sampling submission never released it still owes the frame its
-    /// signal. If the signal was staged, the frame records that value and a later decode may
-    /// already wait on it, so removing the signal alone would hang the decode queue. Under the
-    /// frame's lock (held by `FFmpeg` from reading the value to submitting its wait), an
-    /// unsubmitted signal is taken off wgpu's queue and raised by a submission of its own after
-    /// the acquire. A lease with nothing staged releases the frame from its current state.
+    /// An acquired lease that was never released still owes the frame the values it records, which
+    /// a later decode may already wait for, so it signals them itself. Signals no longer on wgpu's
+    /// queue went with a submission. A lease that promised nothing releases the frame from its
+    /// current state.
     ///
     /// The ticket goes back to the pool, which reuses it only after every fence it submitted
     /// has signalled, since an acquire may still be waiting on the decoder.
@@ -1411,47 +1630,25 @@ impl Drop for VulkanImportLease {
         let Some(pooled) = self.ticket.take() else {
             return;
         };
-        if self.acquired.load(Ordering::Acquire) && !self.released.load(Ordering::Acquire) {
-            let staged = std::mem::take(
-                self.staged_signals
-                    .get_mut()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
-            if let Ok(frame) = self.frame.lock_access() {
-                // The drop has the lease, and so its ticket, to itself.
-                let mut lease = LeaseAccess {
-                    frame,
-                    ticket: pooled.ticket,
-                };
-                if staged.is_empty() {
-                    let mut status = 0;
-                    // SAFETY: the ticket is this frame's and the guard holds its lock.
-                    if unsafe { release(&mut lease, &mut status) } == 0 {
-                        lease.frame.commit();
-                    }
-                } else {
-                    // SAFETY: the queue belongs to the shared Vulkan device.
-                    let queue = unsafe { self.gpu.queue().as_hal::<wgpu_hal::api::Vulkan>() };
-                    for signal in &staged {
-                        let unsubmitted = queue.as_ref().is_some_and(|queue| {
-                            queue.remove_signal_semaphore(vk::Semaphore::from_raw(signal.semaphore))
-                        });
-                        if unsubmitted {
-                            let mut status = 0;
-                            // SAFETY: the guard holds the frame's and queue's locks; the
-                            // semaphore is the frame's timeline, which the acquire takes to
-                            // `acquired_value`.
-                            let _ = unsafe {
-                                alpha2_native_gpu_vulkan_signal(
-                                    lease.frame.access_mut(),
-                                    signal.semaphore,
-                                    signal.acquired_value,
-                                    signal.signal_value,
-                                    &raw mut status,
-                                )
-                            };
-                        }
-                    }
+        if self.acquired.load(Ordering::Acquire)
+            && !self.released.load(Ordering::Acquire)
+            && let Ok(frame) = self.frame.lock_access()
+        {
+            let mut lease = LeaseAccess {
+                frame,
+                ticket: pooled.ticket,
+            };
+            let promise = std::mem::take(&mut *self.promise());
+            if promise.signals.is_empty() {
+                let mut status = 0;
+                // SAFETY: the ticket is this frame's and the guard holds its lock.
+                if unsafe { release(&mut lease, &mut status) } == 0 {
+                    lease.frame.commit();
+                }
+            }
+            for signal in &promise.signals {
+                if !promise.on_queue || self.take_off_queue(signal) {
+                    self.raise(&mut lease, signal);
                 }
             }
         }
@@ -1593,7 +1790,6 @@ pub struct SharedVulkanContext {
     // Fields drop in order; idle import tickets are Vulkan objects of the device, so they go
     // first.
     import_tickets: Arc<ImportTicketPool>,
-    // Drop FFmpeg references before wgpu destroys the raw device.
     ffmpeg_device: AVHWDeviceContext,
     gpu: GpuContext,
     submission_batch: Arc<VulkanSubmissionBatch>,
@@ -1602,6 +1798,7 @@ pub struct SharedVulkanContext {
     encode_codecs: Vec<&'static str>,
     encode_extents: Vec<(&'static str, VideoEncodeExtent)>,
     validation_layer: Option<VulkanLayerVersion>,
+    reports_decode_status: bool,
 }
 
 impl fmt::Debug for SharedVulkanContext {
@@ -1638,19 +1835,49 @@ impl SharedVulkanContext {
     /// # Errors
     /// Returns why the adapter cannot carry the shared device, or the failing initialization
     /// step.
-    #[allow(clippy::too_many_lines)]
     pub fn create_on(index: usize) -> Result<Self, SharedVulkanError> {
-        let _turn = alpha2_gpu::serialize_acquisition();
-        let hal_instance = hal_instance()?;
-        // SAFETY: adapter enumeration does not require a surface.
-        let mut adapters = unsafe { hal_instance.enumerate_adapters(None) };
-        if index >= adapters.len() {
-            return Err(SharedVulkanError(format!(
-                "there is no Vulkan adapter {index}; there are {}",
-                adapters.len()
-            )));
-        }
-        let exposed = adapters.swap_remove(index);
+        Self::create_from(&mut VulkanAdapters::unlisted(), index)
+    }
+
+    fn create_from(adapters: &mut VulkanAdapters, index: usize) -> Result<Self, SharedVulkanError> {
+        Self::create_adopting(adapters, index, |_, open, _, _| Ok(open))
+    }
+
+    /// [`Self::create_on`] for tests, with the switch that loses the device as `wgpu` sees it.
+    ///
+    /// # Errors
+    /// As [`Self::create_on`].
+    #[cfg(feature = "lossy-device")]
+    #[doc(hidden)]
+    pub fn create_lossy_on(
+        index: usize,
+    ) -> Result<(Self, alpha2_gpu::lossy::LossSwitch), SharedVulkanError> {
+        let mut switch = None;
+        let mut adapters = VulkanAdapters::unlisted();
+        let context =
+            Self::create_adopting(&mut adapters, index, |adapter, open, features, limits| {
+                // SAFETY: the device is from this adapter with these features, limits and queue 0.
+                let (open, made) =
+                    unsafe { alpha2_gpu::lossy::make_lossy(adapter, open, features, limits) }?;
+                switch = Some(made);
+                Ok(open)
+            })?;
+        Ok((context, switch.expect("the device was adopted")))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn create_adopting(
+        adapters: &mut VulkanAdapters,
+        index: usize,
+        adopt: impl FnOnce(
+            &wgpu_hal::vulkan::Adapter,
+            wgpu_hal::OpenDevice<wgpu_hal::api::Vulkan>,
+            wgpu::Features,
+            &wgpu::Limits,
+        )
+            -> Result<wgpu_hal::OpenDevice<wgpu_hal::api::Vulkan>, wgpu_hal::DeviceError>,
+    ) -> Result<Self, SharedVulkanError> {
+        let exposed = adapters.take(index)?;
         let physical = exposed.adapter.raw_physical_device();
         let shared_instance = exposed.adapter.shared_instance();
         let raw_instance = shared_instance.raw_instance().handle();
@@ -1673,6 +1900,8 @@ impl SharedVulkanContext {
             decode_codecs,
             encode_codecs,
         } = plan;
+        let reports_decode_status =
+            family_reports_decode_status(shared_instance.raw_instance(), physical, decode_family);
         let graphics_family = 0;
         // Queried only once the device is known to expose the video queue and codec encode
         // extensions (otherwise the loader trampoline has no function behind it), and before
@@ -1744,6 +1973,7 @@ impl SharedVulkanContext {
                 })),
             )
         }
+        .and_then(|open| adopt(&exposed.adapter, open, required_features, &required_limits))
         .map_err(|error| SharedVulkanError(format!("shared Vulkan device: {error}")))?;
         let raw_device = open.device.raw_device().handle();
         let device_extensions = open
@@ -1757,41 +1987,7 @@ impl SharedVulkanContext {
             .iter()
             .map(|name| name.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
-        // SAFETY: the instance, physical device, and device are the ones wgpu just opened with
-        // these queues and extensions, and `Self` drops the `FFmpeg` context first.
-        let ffmpeg_device = unsafe {
-            create_vulkan_device_context(&VulkanDeviceInfo {
-                instance: raw_instance.as_raw(),
-                physical_device: physical.as_raw(),
-                device: raw_device.as_raw(),
-                graphics_queue_family: 0,
-                graphics_queue_count: 1,
-                decode_queue_family: decode_family,
-                decode_queue_count: 1,
-                decode_video_caps: decode_caps.as_raw(),
-                encode_queue_family: encode_family.unwrap_or(0),
-                encode_queue_count: u32::from(encode_family.is_some()),
-                encode_video_caps: encode_family
-                    .map_or(0, |_| encode_operations(&encode_codecs).as_raw()),
-                core_features: [
-                    core.shader_image_gather_extended,
-                    core.fragment_stores_and_atomics,
-                    core.shader_int64,
-                    core.vertex_pipeline_stores_and_atomics,
-                ],
-                timeline_semaphore: 1,
-                synchronization2: u32::from(ffmpeg_features.synchronization2),
-                sampler_ycbcr_conversion: u32::from(ffmpeg_features.sampler_ycbcr_conversion),
-                video_maintenance1: u32::from(ffmpeg_features.video_maintenance1),
-                video_decode_vp9: u32::from(ffmpeg_features.video_decode_vp9),
-                instance_extensions,
-                device_extensions,
-            })
-        }
-        .map_err(|error| SharedVulkanError(format!("FFmpeg Vulkan device: {error}")))?;
-        // SAFETY: the adapter and instance originate from the same HAL object.
-        let wgpu_instance =
-            unsafe { wgpu::Instance::from_hal::<wgpu_hal::api::Vulkan>(hal_instance) };
+        let wgpu_instance = adapters.take_wgpu_instance()?;
         // SAFETY: `exposed` was enumerated from the HAL instance `wgpu_instance` now wraps.
         let adapter = unsafe { wgpu_instance.create_adapter_from_hal(exposed) };
         let descriptor = wgpu::DeviceDescriptor {
@@ -1803,6 +1999,41 @@ impl SharedVulkanContext {
         // SAFETY: OpenDevice has the descriptor's exact features and limits.
         let (device, queue) = unsafe { adapter.create_device_from_hal(open, &descriptor) }
             .map_err(|error| SharedVulkanError(format!("wgpu adoption: {error}")))?;
+        // SAFETY: the instance, physical device, and device are the ones wgpu just opened with
+        // these queues and extensions, and the owner keeps the device, which keeps the instance.
+        let ffmpeg_device = unsafe {
+            create_vulkan_device_context(
+                &VulkanDeviceInfo {
+                    instance: raw_instance.as_raw(),
+                    physical_device: physical.as_raw(),
+                    device: raw_device.as_raw(),
+                    graphics_queue_family: 0,
+                    graphics_queue_count: 1,
+                    decode_queue_family: decode_family,
+                    decode_queue_count: 1,
+                    decode_video_caps: decode_caps.as_raw(),
+                    encode_queue_family: encode_family.unwrap_or(0),
+                    encode_queue_count: u32::from(encode_family.is_some()),
+                    encode_video_caps: encode_family
+                        .map_or(0, |_| encode_operations(&encode_codecs).as_raw()),
+                    core_features: [
+                        core.shader_image_gather_extended,
+                        core.fragment_stores_and_atomics,
+                        core.shader_int64,
+                        core.vertex_pipeline_stores_and_atomics,
+                    ],
+                    timeline_semaphore: 1,
+                    synchronization2: u32::from(ffmpeg_features.synchronization2),
+                    sampler_ycbcr_conversion: u32::from(ffmpeg_features.sampler_ycbcr_conversion),
+                    video_maintenance1: u32::from(ffmpeg_features.video_maintenance1),
+                    video_decode_vp9: u32::from(ffmpeg_features.video_decode_vp9),
+                    instance_extensions,
+                    device_extensions,
+                },
+                Box::new(device.clone()),
+            )
+        }
+        .map_err(|error| SharedVulkanError(format!("FFmpeg Vulkan device: {error}")))?;
         // wgpu and FFmpeg submit to the same graphics queue, which Vulkan requires to be
         // externally synchronized, so both take the same lock.
         let queue_lock: Arc<dyn ExternalQueueLock> = Arc::new(SharedQueueLock(
@@ -1824,6 +2055,7 @@ impl SharedVulkanContext {
             encode_extents,
             encode_codecs,
             validation_layer,
+            reports_decode_status,
         })
     }
 
@@ -1834,6 +2066,8 @@ impl SharedVulkanContext {
     }
 
     /// `FFmpeg` device reference for one decoder session.
+    ///
+    /// It keeps the Vulkan device, so it and everything made from it may outlive this context.
     #[must_use]
     pub fn ffmpeg_device(&self) -> AVHWDeviceContext {
         self.ffmpeg_device.clone()
@@ -1868,6 +2102,16 @@ impl SharedVulkanContext {
         self.validation_layer
     }
 
+    /// Whether the device is lost, asked of the driver: `FFmpeg` reports a call on a lost device like
+    /// any refused one.
+    #[must_use]
+    pub fn device_lost(&self) -> bool {
+        matches!(
+            self.gpu.poll(wgpu::PollType::Poll),
+            Err(alpha2_gpu::GpuPollError::DeviceLost)
+        )
+    }
+
     /// Why `FFmpeg` must not open a video session on this device, or `None` when it may.
     ///
     /// Validation layers older than [`VulkanLayerVersion::VIDEO_SESSIONS`] crash or hang in
@@ -1883,6 +2127,15 @@ impl SharedVulkanContext {
                     VulkanLayerVersion::VIDEO_SESSIONS
                 )
             })
+    }
+
+    /// Whether the driver says of each decoded picture if the decode succeeded
+    /// (`VkQueueFamilyQueryResultStatusPropertiesKHR::queryResultStatusSupport`).
+    ///
+    /// Without it a damaged picture leaves the device unnoticed.
+    #[must_use]
+    pub const fn reports_decode_status(&self) -> bool {
+        self.reports_decode_status
     }
 
     /// Video-encode codecs this device created a queue and extensions for. Empty without an
@@ -2082,7 +2335,7 @@ impl SharedVulkanContext {
             batch: Arc::clone(&self.submission_batch),
             tickets: Arc::clone(&self.import_tickets),
             ticket: Some(ticket),
-            staged_signals: Mutex::new(Vec::new()),
+            promise: Mutex::default(),
             queued: AtomicBool::new(false),
             acquired: AtomicBool::new(false),
             released: AtomicBool::new(false),
@@ -2265,7 +2518,7 @@ impl VideoPlan {
 /// [`video_plan`] for `exposed`, read from its instance.
 fn adapter_video_plan(
     instance: &ash::Instance,
-    exposed: &wgpu_hal::ExposedAdapter<wgpu_hal::api::Vulkan>,
+    exposed: &ExposedVulkanAdapter,
 ) -> Result<VideoPlan, String> {
     let physical = exposed.adapter.raw_physical_device();
     // SAFETY: `physical` was enumerated from this instance.
@@ -2316,43 +2569,39 @@ pub struct VulkanCandidate {
     pub encode_codecs: Vec<&'static str>,
 }
 
+impl VulkanCandidate {
+    fn of(index: usize, exposed: &ExposedVulkanAdapter) -> Self {
+        let instance = exposed.adapter.shared_instance().raw_instance();
+        let physical = exposed.adapter.raw_physical_device();
+        // SAFETY: the instance is alive for the call; enumeration has no other precondition.
+        let loader_index = unsafe { instance.enumerate_physical_devices() }
+            .ok()
+            .and_then(|order| order.iter().position(|device| *device == physical));
+        let plan = adapter_video_plan(instance, exposed);
+        Self {
+            index,
+            loader_index,
+            name: exposed.info.name.clone(),
+            device_type: exposed.info.device_type,
+            decode_codecs: plan
+                .as_ref()
+                .map(|plan| plan.decode_codecs.clone())
+                .unwrap_or_default(),
+            encode_codecs: plan
+                .as_ref()
+                .map(|plan| plan.encode_codecs.clone())
+                .unwrap_or_default(),
+            shares: plan.map(|_| ()),
+        }
+    }
+}
+
 /// Every Vulkan adapter, in enumeration order, with what it offers the shared device.
 ///
 /// # Errors
 /// Returns why there is no Vulkan instance.
 pub fn vulkan_candidates() -> Result<Vec<VulkanCandidate>, SharedVulkanError> {
-    let _turn = alpha2_gpu::serialize_acquisition();
-    let hal_instance = hal_instance()?;
-    // SAFETY: adapter enumeration does not require a surface.
-    let adapters = unsafe { hal_instance.enumerate_adapters(None) };
-    Ok(adapters
-        .iter()
-        .enumerate()
-        .map(|(index, exposed)| {
-            let instance = exposed.adapter.shared_instance().raw_instance();
-            let physical = exposed.adapter.raw_physical_device();
-            // SAFETY: the instance is alive for the call; enumeration has no other precondition.
-            let loader_index = unsafe { instance.enumerate_physical_devices() }
-                .ok()
-                .and_then(|order| order.iter().position(|device| *device == physical));
-            let plan = adapter_video_plan(instance, exposed);
-            VulkanCandidate {
-                index,
-                loader_index,
-                name: exposed.info.name.clone(),
-                device_type: exposed.info.device_type,
-                decode_codecs: plan
-                    .as_ref()
-                    .map(|plan| plan.decode_codecs.clone())
-                    .unwrap_or_default(),
-                encode_codecs: plan
-                    .as_ref()
-                    .map(|plan| plan.encode_codecs.clone())
-                    .unwrap_or_default(),
-                shares: plan.map(|_| ()),
-            }
-        })
-        .collect())
+    VulkanAdapters::unlisted().candidates()
 }
 
 /// The record the adapter choice ranks `candidate` by. GPU decode and encode both need the
@@ -2416,13 +2665,17 @@ pub fn choose_shared_vulkan(
     decode_allowed: bool,
     wanted: bool,
 ) -> Result<SharedVulkanChoice, SharedVulkanError> {
-    let candidates = vulkan_candidates()?;
+    let mut adapters = VulkanAdapters::unlisted();
+    let candidates = adapters.candidates()?;
     Ok(choose_over(
         candidates,
         policy,
         decode_allowed,
         wanted,
-        |index| SharedVulkanContext::create_on(index).map_err(|error| error.to_string()),
+        |index| {
+            SharedVulkanContext::create_from(&mut adapters, index)
+                .map_err(|error| error.to_string())
+        },
     ))
 }
 
@@ -2549,6 +2802,10 @@ pub fn shared_device_index() -> Result<usize, SharedVulkanError> {
 #[cfg(test)]
 #[path = "vulkan_failure_tests.rs"]
 mod failure_tests;
+
+#[cfg(test)]
+#[path = "vulkan_gate_tests.rs"]
+mod gate_tests;
 
 #[cfg(test)]
 #[path = "vulkan_tests.rs"]

@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
 
+use alpha2_media::{Speaker, SpeakerLayout};
 use alpha2_model::Project;
 use alpha2_time::MediaTime;
 use serde_json::json;
 
 use crate::extract::{
-    Descriptor, MaskFormat, Need, RequestError, SessionError, Step, SuppliedAudio, SuppliedFrame,
+    Descriptor, MaskFormat, Need, OutputSpec, RequestError, SessionError, Step, SuppliedAudio,
+    SuppliedFrame,
 };
 
 use super::{
@@ -15,7 +17,7 @@ use super::{
 
 #[derive(Default)]
 struct RecordingSink {
-    audio: Vec<(String, i64, u32, u32, u32, Vec<f32>)>,
+    audio: Vec<(String, i64, u32, u32, SpeakerLayout, Vec<f32>)>,
     masks: Vec<(String, MediaTime, u32, u32, Vec<u8>)>,
 }
 
@@ -26,7 +28,7 @@ impl MediaSink for RecordingSink {
         start_sample: i64,
         frames: u32,
         rate: u32,
-        channels: u32,
+        speakers: &SpeakerLayout,
         samples: &[f32],
     ) -> Result<(), String> {
         self.audio.push((
@@ -34,7 +36,7 @@ impl MediaSink for RecordingSink {
             start_sample,
             frames,
             rate,
-            channels,
+            *speakers,
             samples.to_vec(),
         ));
         Ok(())
@@ -141,6 +143,36 @@ fn rejects_extractor_data_descriptor() {
 }
 
 #[test]
+fn a_block_with_the_source_channels_feeds_the_speakers_delivered_first() {
+    let request: ProcessRequest = serde_json::from_value(json!({
+        "processor": "com.example.gain",
+        "version": 1,
+        "input": { "from": "timeline", "range": { "start": 0, "end": 2400 } },
+        "outputs": ["audio"]
+    }))
+    .expect("request");
+    let mut session =
+        ProcessSession::new(&project(), &audio_descriptor(), request).expect("session");
+    assert!(matches!(session.next(), Step::PassBoundary { pass: 0, .. }));
+    let Step::Need(Need::TimelineAudio { frames, .. }) = session.next() else {
+        panic!("expected audio need");
+    };
+    let backs = SpeakerLayout::new(&[Speaker::BackLeft, Speaker::BackRight]).expect("a layout");
+    session
+        .supply_audio(SuppliedAudio {
+            speakers: backs,
+            samples: vec![0.5; (frames * 2) as usize],
+        })
+        .expect("supply");
+    assert!(matches!(session.next(), Step::Deliver(_)));
+    let mut sink = RecordingSink::default();
+    session
+        .emit(&[audio_block(0, 4, 2)], &mut sink)
+        .expect("emit");
+    assert_eq!(sink.audio[0].4, backs);
+}
+
+#[test]
 fn validates_audio_monotonicity_finiteness_and_riff_cap() {
     let request: ProcessRequest = serde_json::from_value(json!({
         "processor": "com.example.gain",
@@ -157,7 +189,7 @@ fn validates_audio_monotonicity_finiteness_and_riff_cap() {
     };
     session
         .supply_audio(SuppliedAudio {
-            channels: 2,
+            speakers: SpeakerLayout::STEREO,
             samples: vec![0.5; (frames * 2) as usize],
         })
         .expect("supply");
@@ -243,6 +275,7 @@ fn validates_matte_dimensions_max_size_and_monotonic_delivered_times() {
         session
             .supply_video(SuppliedFrame {
                 pts: time,
+                shown_from: time,
                 width: 64,
                 height: 64,
                 rgba: vec![255; 64 * 64 * 4],
@@ -339,6 +372,7 @@ fn refuses_odd_matte_dimensions_and_accepts_even_4x4() {
     session
         .supply_video(SuppliedFrame {
             pts: time,
+            shown_from: time,
             width: 64,
             height: 64,
             rgba: vec![255; 64 * 64 * 4],
@@ -422,7 +456,7 @@ fn enforces_audio_range_bounds_and_in_pass_delivered_end() {
     assert_eq!((start_sample, frames), (48_000, 480));
     session
         .supply_audio(SuppliedAudio {
-            channels: 2,
+            speakers: SpeakerLayout::STEREO,
             samples: vec![0.1; (frames * 2) as usize],
         })
         .expect("supply 1");
@@ -455,7 +489,7 @@ fn enforces_audio_range_bounds_and_in_pass_delivered_end() {
     assert_eq!((start_sample, frames), (48_480, 480));
     session
         .supply_audio(SuppliedAudio {
-            channels: 2,
+            speakers: SpeakerLayout::STEREO,
             samples: vec![0.1; (frames * 2) as usize],
         })
         .expect("supply 2");
@@ -533,7 +567,7 @@ fn finish_fails_empty_requested_output_and_allows_empty_unrequested_output() {
         };
         session
             .supply_audio(SuppliedAudio {
-                channels: 2,
+                speakers: SpeakerLayout::STEREO,
                 samples: vec![0.1; (frames * 2) as usize],
             })
             .expect("supply");
@@ -599,6 +633,7 @@ fn finish_fails_empty_requested_matte_output() {
     session
         .supply_video(SuppliedFrame {
             pts: time,
+            shown_from: time,
             width: 64,
             height: 64,
             rgba: vec![255; 64 * 64 * 4],
@@ -648,6 +683,7 @@ fn check_emit_validates_metadata_without_payload() {
     session
         .supply_video(SuppliedFrame {
             pts: time,
+            shown_from: time,
             width: 64,
             height: 64,
             rgba: vec![0; 64 * 64 * 4],
@@ -703,7 +739,7 @@ fn check_emit_validates_metadata_without_payload() {
 }
 
 #[test]
-fn rejects_audio_exceeding_riff_limit_within_long_range() {
+fn a_block_past_a_wav_at_a_higher_rate_than_delivered_is_refused() {
     let request: ProcessRequest = serde_json::from_value(json!({
         "processor": "com.example.gain",
         "version": 1,
@@ -711,6 +747,60 @@ fn rejects_audio_exceeding_riff_limit_within_long_range() {
             "from": "timeline",
             "range": { "start": 0, "end": 1_800_000_000 },
             "passes": [{ "start": 1_799_999_999, "direction": "backward" }]
+        },
+        "outputs": ["audio"]
+    }))
+    .expect("request");
+    let mut descriptor = audio_descriptor();
+    let OutputSpec::Audio { sample_rate, .. } = &mut descriptor.outputs[0] else {
+        panic!("an audio output");
+    };
+    *sample_rate = None;
+    let mut session = ProcessSession::new(&project(), &descriptor, request).expect("session");
+    assert!(matches!(session.next(), Step::PassBoundary { pass: 0, .. }));
+    let Step::Need(Need::TimelineAudio {
+        start_sample,
+        frames,
+        ..
+    }) = session.next()
+    else {
+        panic!("expected audio need");
+    };
+    session
+        .supply_audio(SuppliedAudio {
+            speakers: SpeakerLayout::MONO,
+            samples: vec![0.0; frames as usize],
+        })
+        .expect("supply");
+    assert!(matches!(session.next(), Step::Deliver(_)));
+    let mut sink = RecordingSink::default();
+    let over_riff = ProcessEmit::AudioBlock {
+        output: "audio".into(),
+        start_sample: start_sample * 2,
+        frames: 4,
+        rate: 96_000,
+        channels: 1,
+        samples: vec![0.0; 4],
+    };
+    let err = session
+        .emit(&[over_riff], &mut sink)
+        .expect_err("over RIFF limit must fail");
+    let ProcessEmitError::Session(SessionError::OutputTooLarge { output, bytes, .. }) = err else {
+        panic!("expected OutputTooLarge, got {err:?}");
+    };
+    assert_eq!(output, "audio");
+    assert!(bytes > super::MAX_WAV_RIFF_BYTES, "{bytes}");
+}
+
+fn refused_at(minutes: i64, at_minute: i64) -> Option<(&'static str, SessionError)> {
+    let minute = 60 * alpha2_time::TICKS_PER_SECOND;
+    let request: ProcessRequest = serde_json::from_value(json!({
+        "processor": "com.example.gain",
+        "version": 1,
+        "input": {
+            "from": "timeline",
+            "range": { "start": 0, "end": minutes * minute },
+            "passes": [{ "start": at_minute * minute, "direction": "forward" }]
         },
         "outputs": ["audio"]
     }))
@@ -726,27 +816,41 @@ fn rejects_audio_exceeding_riff_limit_within_long_range() {
     else {
         panic!("expected audio need");
     };
-    session
-        .supply_audio(SuppliedAudio {
-            channels: 2,
-            samples: vec![0.0; (frames * 2) as usize],
-        })
-        .expect("supply");
+    if let Err(error) = session.supply_audio(SuppliedAudio {
+        speakers: SpeakerLayout::default_for(6).expect("a layout"),
+        samples: vec![0.0; (frames * 6) as usize],
+    }) {
+        return Some(("supply", error));
+    }
     assert!(matches!(session.next(), Step::Deliver(_)));
-    let mut sink = RecordingSink::default();
-    let over_riff = ProcessEmit::AudioBlock {
-        output: "audio".into(),
-        start_sample,
-        frames: 4,
-        rate: 48_000,
-        channels: 2,
-        samples: vec![0.0; 8],
-    };
-    let err = session
-        .emit(&[over_riff], &mut sink)
-        .expect_err("over RIFF limit must fail");
-    let ProcessEmitError::Session(SessionError::InvalidEmit { reason, .. }) = err else {
-        panic!("expected InvalidEmit, got {err:?}");
-    };
-    assert!(reason.contains("RIFF"), "expected RIFF error, got {reason}");
+    match session.emit(
+        &[audio_block(start_sample, frames, 6)],
+        &mut RecordingSink::default(),
+    ) {
+        Ok(()) => None,
+        Err(ProcessEmitError::Session(error)) => Some(("emit", error)),
+        Err(error) => panic!("{error:?}"),
+    }
+}
+
+#[test]
+fn a_sound_too_long_for_a_wav_is_refused_at_its_first_block() {
+    assert_eq!(refused_at(60, 0), None);
+    assert_eq!(refused_at(60, 59), None);
+    for at_minute in [0, 63] {
+        let (when, error) = refused_at(70, at_minute).expect("refused");
+        assert_eq!(when, "supply");
+        let SessionError::OutputTooLarge {
+            output,
+            longest_ticks,
+            ..
+        } = &error
+        else {
+            panic!("expected OutputTooLarge, got {error:?}");
+        };
+        assert_eq!(output, "audio");
+        let minutes = longest_ticks / alpha2_time::TICKS_PER_SECOND / 60;
+        assert_eq!(minutes, 62);
+        assert_eq!(refused_at(minutes, 0), None, "what the message names fits");
+    }
 }

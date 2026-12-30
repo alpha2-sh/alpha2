@@ -789,7 +789,7 @@ async function main() {
       const worker = createWorkerPreview(new EditorWorker(), {
         runtimeAssets: { wasmUrl },
       });
-      await worker.replaceProject(editor.document.project, 1);
+      await worker.replaceProject(JSON.stringify(editor.document.project), 1);
       const first = await worker.seek(0);
       const videoFile = new File(
         [
@@ -848,7 +848,7 @@ async function main() {
           ],
         },
       };
-      await worker.replaceProject(project, 2, [
+      await worker.replaceProject(JSON.stringify(project), 2, [
         {
           id: "v",
           kind: "video",

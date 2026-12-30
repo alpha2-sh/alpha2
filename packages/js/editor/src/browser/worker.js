@@ -15,7 +15,10 @@ import { hasContent } from "./runtime/content.js";
 const INSTALLED = Symbol.for("alpha2.editorWorker");
 /** How long `WorkerPreview.dispose()` waits for the worker's reply before terminating it. */
 const DISPOSE_REPLY_MS = 1000;
-/** Active milliseconds a request may wait for its reply, by type; others take the default. */
+/**
+ * Active milliseconds the worker may take for a request once it answered those before it, by type;
+ * others take the default.
+ */
 const REQUEST_TIMEOUT_MS = Object.freeze({
   init: 60_000,
   "replace-project": 60_000,
@@ -127,15 +130,16 @@ function serveEditorWorker(scope) {
             for (const asset of request.assets ?? [])
               assets.set(asset.id, reviveAssetFiles(asset));
             if (request.fonts) engine.setCaptionFonts(request.fonts);
-            currentProject = request.project;
-            if (hasContent(currentProject)) engine.loadProject(request.project);
+            currentProject = JSON.parse(request.json);
+            if (hasContent(currentProject))
+              engine.loadProject(currentProject, "preview", request.json);
             const renderSize = sizeCanvas();
             // Sources are fitted in document space; the render scales them.
             pixels.setOutputSize(
-              request.project.settings.width,
-              request.project.settings.height,
+              currentProject.settings.width,
+              currentProject.settings.height,
             );
-            audio.configure(engine.audioEngine, request.project);
+            audio.configure(engine.audioEngine, currentProject);
             revision = request.revision;
             scope.postMessage({ ...response, ok: true, value: { renderSize } });
             return;
@@ -150,6 +154,7 @@ function serveEditorWorker(scope) {
               : await engine.render(request.tick / 120000, {
                   generation,
                   context: context(),
+                  capture: bitmapOutput,
                   ...(request.provisional === true
                     ? {
                         onProvisional: () => {
@@ -200,6 +205,8 @@ function serveEditorWorker(scope) {
             const renderSize = sizeCanvas();
             scope.postMessage({ ...response, ok: true, value: { renderSize } });
             return;
+          } else if (type === "set-idle") {
+            engine.setIdle(request.idle);
           } else if (type === "set-preview-shutter-samples") {
             engine.setPreviewShutterSamples(request.samples);
           } else if (type === "warm-file") {
@@ -396,6 +403,7 @@ export function createWorkerPreview(
       }
     });
   };
+  let answered = Promise.resolve();
   const call = (type, body, transfer, onProvisional) => {
     if (disposed) return Promise.reject(new Error("Worker preview disposed"));
     if (failure) return Promise.reject(failure);
@@ -403,15 +411,18 @@ export function createWorkerPreview(
       requestTimeoutMs ??
       REQUEST_TIMEOUT_MS[type] ??
       DEFAULT_REQUEST_TIMEOUT_MS;
-    return withinActiveTime(
-      send(type, body, transfer, onProvisional),
-      limit,
-      () =>
-        fail(
-          `The preview worker did not answer ${type} within ${limit / 1000} s of active time`,
-          "worker_timeout",
+    const reply = send(type, body, transfer, onProvisional);
+    answered = answered
+      .then(() =>
+        withinActiveTime(reply, limit, () =>
+          fail(
+            `The preview worker did not answer ${type} within ${limit / 1000} s of active time`,
+            "worker_timeout",
+          ),
         ),
-    );
+      )
+      .catch(() => {});
+    return reply;
   };
   const ready = call(
     "init",
@@ -431,7 +442,7 @@ export function createWorkerPreview(
   return {
     ready,
     async replaceProject(
-      project,
+      json,
       nextRevision,
       assets = [],
       fonts = [],
@@ -439,7 +450,7 @@ export function createWorkerPreview(
     ) {
       await ready;
       revision = nextRevision;
-      return call("replace-project", { project, assets, fonts, keep });
+      return call("replace-project", { json, assets, fonts, keep });
     },
     async seek(tick, { onProvisional } = {}) {
       await ready;
@@ -457,6 +468,10 @@ export function createWorkerPreview(
     async setPreviewShutterSamples(samples) {
       await ready;
       return call("set-preview-shutter-samples", { samples });
+    },
+    async setIdle(idle) {
+      await ready;
+      return call("set-idle", { idle });
     },
     async setTracing(options) {
       await ready;

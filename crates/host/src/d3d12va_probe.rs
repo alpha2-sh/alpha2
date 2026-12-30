@@ -2,15 +2,18 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use alpha2_gpu::GpuContext;
-use alpha2_host_media::probe_cache::{ChildProbeEnd, KeptAnswers};
+use alpha2_host_media::probe_cache::{
+    ChildProbeEnd, Keep, LostEncoder, SharedAnswers, record_lost_encoder,
+};
 use alpha2_native::{D3D12EncodeProbe, NativeVideoCodec};
 use alpha2_native_gpu::{D3D12EncodeCodec, SharedD3D12Context};
 use serde_json::{Value, json};
 
+use crate::d3d12va_store::{Store, StoreKey};
 use crate::protocol::HostError;
 
 pub const SUBCOMMAND: &str = "probe-d3d12va-encode";
@@ -24,7 +27,9 @@ type Key = (u64, NativeVideoCodec);
 
 type Answer = Result<D3D12EncodeProbe, String>;
 
-static ANSWERS: Mutex<KeptAnswers<Key, Answer>> = Mutex::new(KeptAnswers::new());
+static ANSWERS: SharedAnswers<Key, Answer> = SharedAnswers::new();
+
+static UNPROVEN: Mutex<Vec<(Key, StoreKey)>> = Mutex::new(Vec::new());
 
 pub const fn d3d12_codec(codec: NativeVideoCodec) -> Option<D3D12EncodeCodec> {
     match codec {
@@ -52,69 +57,142 @@ fn test_encode(
     shared: &SharedD3D12Context,
     codec: NativeVideoCodec,
 ) -> Result<D3D12EncodeProbe, String> {
-    let luid = shared
-        .adapter()
-        .ok_or_else(|| "the renderer's adapter has no DXGI identity".to_owned())?
-        .luid;
-    // Held across the child, so one adapter and codec is only ever asked once.
-    let mut answers = ANSWERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(answer) = answers.get(&(luid, codec)) {
-        return answer;
-    }
-    let (answer, end) = run_child(luid, codec, alpha2_native_gpu::d3d12_wait_timeout(), None);
-    answers.record((luid, codec), &answer, end.keep());
-    answer
+    let device = ProbedDevice::of(shared)
+        .ok_or_else(|| "the renderer's adapter has no DXGI identity".to_owned())?;
+    ANSWERS.ask(&(device.luid, codec), || {
+        device.answer(codec, alpha2_native_gpu::d3d12_wait_timeout())
+    })
 }
 
-pub struct Prewarm(Vec<std::thread::JoinHandle<(Key, Answer, ChildProbeEnd)>>);
+#[derive(Clone, Debug)]
+struct ProbedDevice {
+    luid: u64,
+    vendor_device: (u32, u32),
+    adapter: String,
+    driver: String,
+}
+
+impl ProbedDevice {
+    fn of(shared: &SharedD3D12Context) -> Option<Self> {
+        let identity = shared.adapter()?;
+        let gpu = shared.gpu();
+        let capabilities = gpu.capabilities();
+        Some(Self {
+            luid: identity.luid,
+            vendor_device: identity.vendor_device,
+            adapter: capabilities.adapter_name.clone(),
+            driver: capabilities.driver.clone(),
+        })
+    }
+
+    fn answer(&self, codec: NativeVideoCodec, timeout: Duration) -> (Answer, Keep) {
+        let stored = store().map(|store| (store, self.store_key(codec)));
+        if let Some((store, key)) = &stored
+            && let Some(Ok(probe)) = store.read(key).map(|answer| answer_from_json(&answer))
+        {
+            unproven().push(((self.luid, codec), key.clone()));
+            return (Ok(probe), Keep::Process);
+        }
+        let (answer, end) = run_child(self.luid, codec, timeout, None);
+        note_loss(codec, &self.adapter, &answer, end);
+        if let Some((store, key)) = &stored {
+            let usable = answer
+                .as_ref()
+                .is_ok_and(|probe| probe.first_packet_decodes().is_ok());
+            store.record(key, usable.then(|| answer_json(&answer)).as_ref());
+        }
+        (answer, end.keep())
+    }
+
+    fn store_key(&self, codec: NativeVideoCodec) -> StoreKey {
+        StoreKey {
+            adapter: self.adapter.clone(),
+            vendor_device: self.vendor_device,
+            driver: self.driver.clone(),
+            system: alpha2_os::os_version().to_owned(),
+            ffmpeg: alpha2_native::ffmpeg_runtime_identity().version,
+            host: env!("CARGO_PKG_VERSION").to_owned(),
+            codec: codec.as_str(),
+        }
+    }
+}
+
+fn store() -> Option<&'static Store> {
+    static STORE: OnceLock<Option<Store>> = OnceLock::new();
+    STORE
+        .get_or_init(|| {
+            if cfg!(test) {
+                return None;
+            }
+            Store::under(&alpha2_os::host_cache_directory()?)
+        })
+        .as_ref()
+}
+
+fn unproven() -> std::sync::MutexGuard<'static, Vec<(Key, StoreKey)>> {
+    UNPROVEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub fn session_opens(shared: &SharedD3D12Context, codec: NativeVideoCodec) {
+    let luid = shared.adapter().map(|identity| identity.luid);
+    if let Some(((_, _), stored)) = unproven()
+        .iter()
+        .find(|((adapter, tested), _)| Some(*adapter) == luid && *tested == codec)
+        && let Some(store) = store()
+    {
+        store.set_trial(stored);
+    }
+}
+
+pub fn session_encoded(shared: &SharedD3D12Context, codec: NativeVideoCodec) {
+    if let (Some((_, stored)), Some(store)) = (take_unproven(shared, codec), store()) {
+        store.clear_trial(&stored);
+    }
+}
+
+pub fn session_refused(shared: &SharedD3D12Context, codec: NativeVideoCodec) {
+    if let (Some((key, stored)), Some(store)) = (take_unproven(shared, codec), store()) {
+        store.remove(&stored);
+        ANSWERS.forget(&key);
+    }
+}
+
+fn take_unproven(shared: &SharedD3D12Context, codec: NativeVideoCodec) -> Option<(Key, StoreKey)> {
+    let luid = shared.adapter()?.luid;
+    let mut unproven = unproven();
+    let at = unproven.iter().position(|(key, _)| *key == (luid, codec))?;
+    Some(unproven.swap_remove(at))
+}
+
+fn note_loss(codec: NativeVideoCodec, adapter: &str, answer: &Answer, end: ChildProbeEnd) {
+    if let (ChildProbeEnd::TimedOut, Err(reason)) = (end, answer) {
+        record_lost_encoder(LostEncoder {
+            name: format!("{}_d3d12va", codec.as_str()),
+            on: adapter.to_owned(),
+            reason: reason.clone(),
+        });
+    }
+}
 
 /// A child spends most of its time opening the device (`wgpu` asks every DX12 adapter, which wakes
 /// a sleeping discrete GPU), so it runs while the host makes its renderer.
-pub fn start_prewarm(
-    shared: &SharedD3D12Context,
-    codecs: &[NativeVideoCodec],
-    timeout: Duration,
-) -> Prewarm {
-    let Some(identity) = shared.adapter() else {
-        return Prewarm(Vec::new());
+pub fn start_prewarm(shared: &SharedD3D12Context, codecs: &[NativeVideoCodec], timeout: Duration) {
+    let Some(device) = ProbedDevice::of(shared) else {
+        return;
     };
-    let luid = identity.luid;
-    let answers = ANSWERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    Prewarm(
-        codecs
-            .iter()
-            .copied()
-            .filter(|codec| answers.get(&(luid, *codec)).is_none())
-            .filter_map(|codec| {
-                std::thread::Builder::new()
-                    .name(format!("alpha2 {} test encode", codec.as_str()))
-                    .spawn(move || {
-                        let (answer, end) = run_child(luid, codec, timeout, None);
-                        ((luid, codec), answer, end)
-                    })
-                    .ok()
-            })
-            .collect(),
-    )
-}
-
-impl Prewarm {
-    pub fn finish(self) {
-        let answered: Vec<(Key, Answer, ChildProbeEnd)> = self
-            .0
-            .into_iter()
-            .filter_map(|child| child.join().ok())
-            .collect();
-        let mut answers = ANSWERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (key, answer, end) in answered {
-            answers.record(key, &answer, end.keep());
-        }
+    for &codec in codecs {
+        let Some(running) = ANSWERS.begin((device.luid, codec)) else {
+            continue;
+        };
+        let device = device.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("alpha2 {} test encode", codec.as_str()))
+            .spawn(move || {
+                let (answer, keep) = device.answer(codec, timeout);
+                running.answer(&answer, keep);
+            });
     }
 }
 
@@ -304,10 +382,7 @@ fn child_arguments(luid: u64, codec: NativeVideoCodec, size: Option<(u32, u32)>)
 
 #[cfg(test)]
 pub fn answer(luid: u64, codec: NativeVideoCodec) -> Option<Result<D3D12EncodeProbe, String>> {
-    ANSWERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&(luid, codec))
+    ANSWERS.kept(&(luid, codec))
 }
 
 #[cfg(test)]
@@ -700,17 +775,40 @@ mod tests {
 
     #[test]
     fn a_busy_child_is_asked_again_and_a_hung_one_is_kept() {
-        let mut answers = KeptAnswers::new();
+        let answers = SharedAnswers::new();
         let key = (0xAB12C, NativeVideoCodec::H264);
-        let (answer, end) = run_child(key.0, key.1, Duration::from_secs(60), Some("busy"));
-        assert_eq!(end, ChildProbeEnd::Answered { busy: true }, "{answer:?}");
-        answers.record(key, &answer, end.keep());
-        assert_eq!(answers.get(&key), None, "a busy device is asked again");
-        let (answer, end) = run_child(key.0, key.1, Duration::from_millis(200), Some("hang"));
-        assert_eq!(end, ChildProbeEnd::TimedOut, "{answer:?}");
-        answers.record(key, &answer, end.keep());
+        let adapter = "an adapter with a hung child";
+        let ask = |timeout, fault, expected| {
+            answers.ask(&key, || {
+                let (answer, end) = run_child(key.0, key.1, timeout, Some(fault));
+                assert_eq!(end, expected, "{answer:?}");
+                note_loss(key.1, adapter, &answer, end);
+                (answer, end.keep())
+            })
+        };
+        let _ = ask(
+            Duration::from_secs(60),
+            "busy",
+            ChildProbeEnd::Answered { busy: true },
+        );
+        assert_eq!(answers.kept(&key), None, "a busy device is asked again");
+        let lost = || {
+            alpha2_host_media::probe_cache::lost_encoders()
+                .into_iter()
+                .find(|lost| lost.on == adapter)
+        };
+        assert_eq!(lost(), None);
+        let answer = ask(Duration::from_millis(200), "hang", ChildProbeEnd::TimedOut);
         assert_eq!(
-            answers.get(&key),
+            lost(),
+            Some(LostEncoder {
+                name: "h264_d3d12va".to_owned(),
+                on: adapter.to_owned(),
+                reason: answer.clone().expect_err("hung"),
+            })
+        );
+        assert_eq!(
+            answers.kept(&key),
             Some(answer),
             "a hung child turns the path off"
         );

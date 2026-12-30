@@ -561,8 +561,9 @@ fn words_mapped_through_a_long_loop_stop_at_the_word_limit() {
     assert_eq!(
         refused.err().map(|error| error.to_string()),
         Some(
-            "cannot index invalid project: track t-subs derives more than 65536 caption cues or \
-             maps more than 200000 words"
+            "cannot index invalid project: track t-subs derives more than 65536 caption cues, \
+             maps more than 200000 words, or brings the project's caption tracks past 400000 \
+             mapped words"
                 .to_owned()
         )
     );
@@ -1068,4 +1069,339 @@ fn a_word_speaker_of_one_to_the_most_bytes_labels_its_cue() {
             .collect();
         assert_eq!(texts, [format!("{speaker}: hello.")]);
     }
+}
+
+fn cut_talk(words: usize, clips: usize) -> Project {
+    let ticks = |value: usize| i64::try_from(value).expect("small");
+    let word = 48_000;
+    let length = ticks(words) * word;
+    let spoken = (0..ticks(words))
+        .map(|at| json!({ "start": at * word, "end": at * word + 40_000, "text": "word" }))
+        .collect::<Vec<_>>();
+    let edge = |at: usize| length / 4_000 * ticks(at) / ticks(clips) * 4_000;
+    let shown = (0..clips)
+        .map(|at| {
+            let range = json!({ "start": edge(at), "end": edge(at + 1) });
+            json!({ "id": format!("c{at}"), "source_id": "v", "timeline_range": range, "source_range": range })
+        })
+        .collect::<Vec<_>>();
+    let tracks = json!([
+        { "id": "t", "name": "T", "kind": "video", "clips": shown },
+        { "id": "s", "name": "S", "kind": "caption",
+          "captions": { "from_words": { "data": "speech", "track": "t", "max_chars": 40 } } }]);
+    let document = json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+        "data": [{ "id": "speech", "anchor": { "type": "source", "source_id": "v" }, "kind": "words", "words": spoken }],
+        "timeline": { "tracks": tracks }
+    });
+    Project::from_json(&document.to_string()).expect("valid")
+}
+
+#[test]
+fn deriving_captions_scales_with_the_words_and_the_clips() {
+    alpha2_scaling_support::assert_linear_shared(
+        "captions from words",
+        200,
+        |clips| cut_talk(clips * 8, clips),
+        |project| {
+            let track = &project.timeline.tracks[1];
+            crate::caption_cues(
+                project,
+                &track.id,
+                track.captions.as_ref().expect("captions"),
+            )
+            .expect("cues")
+        },
+    );
+}
+
+#[test]
+fn the_words_of_a_range_are_those_whose_middle_it_holds() {
+    let mut state = 1_u64;
+    let mut below = |limit: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        i64::try_from((state >> 33) % limit).expect("small")
+    };
+    for longest in [1, 50, 5_000] {
+        let mut words = (0..400)
+            .map(|_| {
+                let start = below(10_000);
+                alpha2_model::DataWord {
+                    start: MediaTime(start),
+                    end: MediaTime(start + 1 + below(longest)),
+                    ..serde_json::from_value(json!({ "start": 0, "end": 1, "text": "a" }))
+                        .expect("a word")
+                }
+            })
+            .collect::<Vec<_>>();
+        words.sort_by_key(|word| (word.start, word.end));
+        let by_middle = crate::captions::WordsByMiddle::new(&words);
+        for _ in 0..200 {
+            let start = below(12_000);
+            let range = TimeRange::new(MediaTime(start), MediaTime(start + 1 + below(800)))
+                .expect("a range");
+            let middle = |word: &alpha2_model::DataWord| {
+                MediaTime(i64::midpoint(word.start.ticks(), word.end.ticks()))
+            };
+            assert!(
+                by_middle
+                    .inside(range)
+                    .eq(words.iter().filter(|word| range.contains(middle(word)))),
+                "{range:?} of words up to {longest} ticks long"
+            );
+        }
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn held_numbers(times: &[i64]) -> Value {
+    json!([{ "id": "frames", "anchor": { "type": "source", "source_id": "v1" }, "kind": "scalars",
+             "interpolation": "hold", "channels": ["n"], "times": times,
+             "values": (0..times.len()).map(|frame| frame as f32).collect::<Vec<_>>() }])
+}
+
+#[test]
+fn a_split_of_a_slowed_clip_keeps_its_held_values() {
+    use crate::edit::{EditRequest, apply};
+    let mut wrong = Vec::new();
+    let speeds = [(1, 3), (2, 3), (1, 2), (3, 4)];
+    let shown = ["forward", "reverse"]
+        .into_iter()
+        .flat_map(|map| speeds.map(|(num, den)| (map, num, den)));
+    for (map, num, den) in shown {
+        let source = 48_000 * num;
+        let project = project(
+            (30, 1),
+            &held_numbers(&(0..60).map(|frame| frame * 4_000).collect::<Vec<_>>()),
+            |document| {
+                opacity_follows(document);
+                let clip = &mut document["timeline"]["tracks"][0]["clips"][0];
+                clip["timeline_range"] = json!({ "start": 0, "end": 48_000 * den });
+                clip["source_range"] = json!({ "start": 0, "end": source });
+                clip["time_map"] = json!({ "type": map });
+            },
+        );
+        let read = |project: &Project, tick: i64| {
+            let index = ActiveIndex::build(project).expect("index");
+            let clip = project.timeline.tracks[0]
+                .clips
+                .iter()
+                .find(|clip| clip.timeline_range.contains(MediaTime(tick)))
+                .expect("a clip");
+            sample_scalar(
+                &clip.visual.rotation_degrees,
+                MediaTime(tick),
+                &index.sample_context(project),
+            )
+        };
+        for cut in 1..=4_i64 {
+            let edit: EditRequest = serde_json::from_value(json!({ "op": "split_at",
+                "times": { "list": [cut * 4_000], "anchor": { "type": "timeline" } },
+                "target": { "clips": ["c1"] } }))
+            .expect("edit");
+            let (split, _) = apply(&project, &edit).expect("splits");
+            let late = (0..12 * den)
+                .filter(|frame| {
+                    let tick = frame * 4_000;
+                    (read(&project, tick) - read(&split, tick)).abs() > 0.5
+                })
+                .collect::<Vec<_>>();
+            if !late.is_empty() {
+                wrong.push(format!(
+                    "{map} at {num}/{den} speed cut at frame {cut}: frames {late:?}"
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "kept frames read another sample: {wrong:#?}"
+    );
+}
+
+#[test]
+fn a_split_keeps_when_a_held_key_of_a_slowed_composition_comes() {
+    use crate::edit::{EditRequest, apply};
+    let keys = (0..12)
+        .map(
+            |key| json!({ "time": key * 4_000, "value": key, "interpolation": { "type": "hold" } }),
+        )
+        .collect::<Vec<_>>();
+    let mut wrong = Vec::new();
+    for (num, den) in [(1, 3), (2, 3), (1, 2)] {
+        let project = project((30, 1), &json!([]), |document| {
+            document["compositions"] = json!([{ "id": "look", "output": "turned", "nodes": [
+                { "id": "clip", "op": { "type": "clip" } },
+                { "id": "turned", "op": { "type": "transform", "input": "clip", "transform": {
+                    "rotation_degrees": { "mode": "keyframes", "keyframes": keys } } } }] }]);
+            document["timeline"]["tracks"][0]["clips"][0]["composition"] =
+                json!({ "id": "look", "scale": { "num": num, "den": den } });
+        });
+        let turned = |project: &Project, tick: i64| {
+            let index = ActiveIndex::build(project).expect("index");
+            let frame = crate::evaluate(project, &index, MediaTime(tick)).expect("frame");
+            let shown = frame.visual[0].composition.expect("a composition");
+            let alpha2_model::NodeOp::Transform { transform, .. } =
+                &project.compositions[0].nodes[1].op
+            else {
+                panic!("a transform");
+            };
+            sample_scalar(
+                &transform.rotation_degrees,
+                shown.time(),
+                &index.sample_context(project),
+            )
+        };
+        for cut in 1..=3_i64 {
+            let edit: EditRequest = serde_json::from_value(json!({ "op": "split_at",
+                "times": { "list": [cut * 4_000], "anchor": { "type": "timeline" } },
+                "target": { "clips": ["c1"] } }))
+            .expect("edit");
+            let (split, _) = apply(&project, &edit).expect("splits");
+            let late = (0..36)
+                .filter(|frame| {
+                    let tick = frame * 4_000;
+                    (turned(&project, tick) - turned(&split, tick)).abs() > 0.5
+                })
+                .collect::<Vec<_>>();
+            if !late.is_empty() {
+                wrong.push(format!("{num}/{den} cut at frame {cut}: frames {late:?}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a held key comes at another frame: {wrong:#?}"
+    );
+}
+
+#[test]
+fn lost_samples_read_alike_with_and_without_the_index_of_known_ones() {
+    let lost_every = |step: usize, offset: usize| {
+        (0..12)
+            .map(|sample| {
+                (sample % step == offset).then(|| f32::from(u8::try_from(sample).expect("small")))
+            })
+            .collect::<Vec<_>>()
+    };
+    for channels in [
+        [lost_every(3, 2), lost_every(5, 0)],
+        [lost_every(1, 0), lost_every(20, 13)],
+        [lost_every(20, 11), lost_every(20, 0)],
+    ] {
+        for interpolation in [
+            alpha2_model::DataInterpolation::Hold,
+            alpha2_model::DataInterpolation::Linear,
+        ] {
+            let samples = alpha2_model::DataSamples {
+                interpolation,
+                channels: vec!["x".to_owned(), "y".to_owned()],
+                times: (0..12).map(|sample| MediaTime(10 * sample + 5)).collect(),
+                values: (0..12)
+                    .flat_map(|sample| [channels[0][sample], channels[1][sample]])
+                    .collect(),
+            };
+            let known = crate::data::KnownSamples::default();
+            for channel in 0..2 {
+                for tick in 0..130 {
+                    assert_eq!(
+                        known.sample(&samples, channel, 1, MediaTime(tick)),
+                        crate::sample_channel(&samples, channel, 1, MediaTime(tick)),
+                        "channel {channel} at {tick}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[expect(clippy::cast_precision_loss, reason = "a small whole number")]
+fn cpu_ms<T>(mut work: impl FnMut() -> T) -> f64 {
+    let now = || {
+        std::fs::read_to_string("/proc/thread-self/schedstat")
+            .expect("schedstat")
+            .split(' ')
+            .next()
+            .and_then(|value| value.parse::<u64>().ok())
+            .expect("nanoseconds")
+    };
+    (0..3)
+        .map(|_| {
+            let (before, mut runs) = (now(), 0_u32);
+            while now() - before < 100_000_000 {
+                for _ in 0..4 {
+                    std::hint::black_box(work());
+                }
+                runs += 4;
+            }
+            (now() - before) as f64 / 1e6 / f64::from(runs)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[cfg(target_os = "linux")]
+fn long_document(clips: i64, data: &Value) -> String {
+    let clips = (0..clips)
+        .map(|at| {
+            let range = json!({ "start": at * 40_000, "end": (at + 1) * 40_000 });
+            json!({ "id": format!("c{at}"), "source_id": "v", "timeline_range": range, "source_range": range,
+                "visual": { "opacity": { "mode": "keyframes", "keyframes": [
+                    { "time": 0, "value": 0.0, "interpolation": { "type": "linear" } },
+                    { "time": 8_000, "value": 1.0, "interpolation": { "type": "hold" } }] } } })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+        "data": data,
+        "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": clips }] }
+    })
+    .to_string()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "a measurement, for a release build"]
+#[expect(clippy::cast_precision_loss, reason = "a small whole number")]
+fn loading_and_indexing_reads_and_checks_a_document_once() {
+    let samples = 300_000_i64;
+    let points = json!([{ "id": "track", "anchor": { "type": "source", "source_id": "v" }, "kind": "points",
+        "interpolation": "linear", "channels": ["a"],
+        "times": (0..samples).map(|at| at * 4_000).collect::<Vec<_>>(),
+        "values": (0..samples * 2).map(|at| f64::from(u32::try_from(at % 9_973).expect("small")) / 9_973.0).collect::<Vec<_>>() }]);
+    let words = json!([{ "id": "speech", "anchor": { "type": "source", "source_id": "v" }, "kind": "words",
+        "words": (0..10_000).map(|at| json!({ "start": at * 40_000, "end": at * 40_000 + 30_000, "text": "word" })).collect::<Vec<_>>() }]);
+    let mut wasted = Vec::new();
+    for (name, text) in [
+        ("300,000 points, 2,000 clips", long_document(2_000, &points)),
+        ("10,000 words, 1,000 clips", long_document(1_000, &words)),
+        ("4,000 clips", long_document(4_000, &json!([]))),
+        ("100 clips", long_document(100, &json!([]))),
+    ] {
+        let parse = cpu_ms(|| serde_json::from_str::<Project>(&text).expect("valid"));
+        let project = alpha2_model::ValidProject::from_json(&text).expect("valid");
+        let build = cpu_ms(|| ActiveIndex::build(&project).expect("index"));
+        let validate = cpu_ms(|| project.validate().expect("valid"));
+        let index = build - validate;
+        let both = cpu_ms(|| {
+            let loaded = alpha2_model::ValidProject::from_json(&text).expect("valid");
+            ActiveIndex::of_valid(&loaded).expect("index")
+        });
+        let share = (both - parse - index) / both * 100.0;
+        println!(
+            "{name}: {:.2} MB, parse and check {parse:.3} ms, index {index:.3} ms, both {both:.3} ms, a second check would take {validate:.3} ms: {share:.0} % is neither",
+            text.len() as f64 / 1e6
+        );
+        wasted.push(share);
+    }
+    assert!(
+        wasted.iter().all(|share| *share < 10.0),
+        "{wasted:?} percent"
+    );
 }

@@ -1,5 +1,6 @@
 // Plugin manifests, read by `alpha2_engine::extract::PluginManifest::from_json` in the binding.
 
+import type { KnownErrorCode } from "./export-failure.js";
 import type { PluginDescriptor } from "./extractor.js";
 
 /** The ABI this build implements. */
@@ -52,11 +53,11 @@ export const MAX_RESOURCE_WHEN_VALUES = 16;
  * `PLUGIN_RESOURCE_INVALID`.
  */
 export class PluginError extends Error {
-  readonly code: string;
+  readonly code: KnownErrorCode;
   readonly details?: Readonly<Record<string, unknown>>;
 
   constructor(
-    code: string,
+    code: KnownErrorCode,
     message: string,
     options?: ErrorOptions & {
       readonly details?: Readonly<Record<string, unknown>>;
@@ -196,6 +197,7 @@ export function resolveLazyResources(
 export interface PluginBinding {
   parsePluginManifest(text: string): string;
   pluginDescriptor(text: string): string;
+  pluginOutputCaps(descriptor: string): string;
   preparePluginModule(bytes: Uint8Array, memoryBytes: number): Uint8Array;
 }
 
@@ -261,11 +263,11 @@ export function readPluginDescriptor(
   return JSON.parse(read) as PluginDescriptor;
 }
 
-const MODULE_CODES = new Set([
+const MODULE_CODES = [
   "PLUGIN_UNSUPPORTED_FEATURE",
   "PLUGIN_LOAD_FAILED",
   "PLUGIN_LIMIT",
-]);
+] as const satisfies readonly KnownErrorCode[];
 
 /**
  * Checks a wasm module with the engine's check, as every native loader does, and returns it with
@@ -285,11 +287,9 @@ export function preparePluginModule(
   } catch (cause) {
     const message = bindingMessage(cause);
     if (message === undefined) throw cause;
-    const code = (cause as { code?: unknown }).code;
+    const { code } = cause as { code?: unknown };
     throw new PluginError(
-      typeof code === "string" && MODULE_CODES.has(code)
-        ? code
-        : "PLUGIN_LOAD_FAILED",
+      MODULE_CODES.find((known) => known === code) ?? "PLUGIN_LOAD_FAILED",
       message,
       { cause },
     );

@@ -239,8 +239,8 @@ fn a_baked_parameter_at_its_bound_renders_as_the_live_binding() {
         alpha2_render::CpuImage::from_premultiplied_rgba8(size, &picture()).expect("picture"),
     ));
     let canvas = RenderSize::new(W, H).expect("size");
-    let projects =
-        [live, baked].map(|project| crate::EngineProject::new(project).expect("indexed"));
+    let projects = [live, baked.into_project()]
+        .map(|project| crate::EngineProject::new(project).expect("indexed"));
     for tick in [0, 15_000, 30_000, 41_000, 60_000, 75_000, 100_000] {
         let [live, baked] = projects.each_ref().map(|project| {
             let frame = project.evaluate(MediaTime(tick)).expect("frame");
@@ -484,8 +484,8 @@ fn a_mask_path_on_four_points_masks_the_square_they_outline_live_and_baked() {
             &written["timeline"]["tracks"][0]["clips"][0]["masks"][0]["shape"]["path"]
         };
         assert_eq!(path["mode"], "keyframes", "retimed {retimed}");
-        let projects =
-            [live, baked].map(|project| crate::EngineProject::new(project).expect("indexed"));
+        let projects = [live, baked.into_project()]
+            .map(|project| crate::EngineProject::new(project).expect("indexed"));
         for (tick, ((left, top, right, bottom), within)) in [(30_000, early), (90_000, late)] {
             let pixels = draw(&projects[0], tick);
             let (middle_x, middle_y) =

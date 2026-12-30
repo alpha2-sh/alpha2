@@ -87,6 +87,7 @@ _CODE_CLASSES: dict[str, tuple[str, str]] = {
     "MEDIA_RANGE_UNSUPPORTED": _PERMANENT,
     "MEDIA_REJECTED": _PERMANENT,
     "MEDIA_CHANGED": _PERMANENT,
+    "MEDIA_DAMAGED": _PERMANENT,
     "CANCELLED": ("CANCELLED", "unknown"),
     "RESOURCE_LIMIT": ("RESOURCE_LIMIT", "unknown"),
     "GPU_INIT_FAILED": _UNKNOWN,
@@ -252,17 +253,20 @@ class Alpha2ProjectValidationError(Alpha2HostError):
 
 
 class Alpha2AbortError(Alpha2HostError):
-    """The request was cancelled (``ABORTED``); its host has ended and removed its partial file."""
+    """The request was cancelled (``ABORTED``) and its partial file removed.
 
-    def __init__(self) -> None:
-        super().__init__("ABORTED", "alpha2 export was aborted")
+    ``details["outputsInPlace"]`` lists the files it had already finished, if any.
+    """
+
+    def __init__(self, details: dict[str, Any] | None = None) -> None:
+        super().__init__("ABORTED", "alpha2 export was aborted", details=details)
 
 
 class Alpha2HostInstallError(Exception):
     """An :func:`alpha2.install_host` failure. Nothing it was installing is left in the cache.
 
-    ``code`` is ``UNSUPPORTED_PLATFORM``, ``DOWNLOAD_FAILED``, ``CHECKSUM_MISMATCH``,
-    ``EXTRACT_FAILED`` or ``ABORTED``.
+    ``code`` is ``UNSUPPORTED_PLATFORM``, ``CACHE_NOT_WRITABLE``, ``DOWNLOAD_FAILED``,
+    ``CHECKSUM_MISMATCH``, ``EXTRACT_FAILED`` or ``ABORTED``.
     """
 
     code: str
@@ -274,8 +278,8 @@ class Alpha2HostInstallError(Exception):
 
 
 class Alpha2EditError(ValueError):
-    """An edit operation that refused (``code`` ``INVALID_INPUT``), or an edited project that failed
-    validation, which is a defect (``INTERNAL``).
+    """An edit operation that refused (``code`` ``INVALID_INPUT``), or an edited project that breaks
+    a rule other than a limit, which is a defect (``INTERNAL``).
 
     ``refusal`` names why in snake case: ``invalid_project``, ``invalid_request``,
     ``unknown_data``, ``wrong_kind``, ``unknown_target``, ``empty_target``, ``missing_anchor``,

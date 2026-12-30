@@ -1,6 +1,41 @@
-use super::*;
+use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-fn track(kind: TrackKind, enabled: bool, default: bool) -> TrackInfo {
+use super::*;
+use crate::mp4::tests::cut::packets_to_the_cut;
+
+pub(crate) struct CountedReads {
+    inner: Cursor<Vec<u8>>,
+    read: Arc<AtomicU64>,
+}
+
+impl CountedReads {
+    pub(crate) fn of(data: Vec<u8>) -> (Self, Arc<AtomicU64>) {
+        let read = Arc::new(AtomicU64::new(0));
+        let source = Self {
+            inner: Cursor::new(data),
+            read: Arc::clone(&read),
+        };
+        (source, read)
+    }
+}
+
+impl Read for CountedReads {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.read.fetch_add(read as u64, Ordering::Relaxed);
+        Ok(read)
+    }
+}
+
+impl Seek for CountedReads {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+fn track(kind: TrackKind, codec: AudioCodec, default: bool) -> TrackInfo {
     TrackInfo {
         id: TrackId(1),
         kind,
@@ -9,23 +44,36 @@ fn track(kind: TrackKind, enabled: bool, default: bool) -> TrackInfo {
         language: None,
         title: None,
         default,
-        enabled,
+        enabled: false,
         video: None,
-        audio: None,
+        audio: (kind == TrackKind::Audio).then(|| AudioTrack {
+            codec,
+            codec_private: Bytes::new(),
+            sample_rate: 48_000,
+            channels: 1,
+            speakers: None,
+            bits_per_sample: None,
+            priming: 0,
+            seek_preroll: None,
+        }),
     }
 }
 
 #[test]
-fn the_default_track_is_the_first_enabled_default_else_the_first() {
+fn the_default_track_is_the_first_flagged_one_else_the_first_that_plays() {
+    let other = AudioCodec::Other(FourCc(*b"ima4"));
+    assert!(AudioCodec::Other(FourCc(*b"alaw")).is_source_sound());
     let tracks = [
-        track(TrackKind::Video, true, false),
-        track(TrackKind::Audio, true, false),
-        track(TrackKind::Audio, false, true),
-        track(TrackKind::Audio, true, true),
+        track(TrackKind::Video, other, false),
+        track(TrackKind::Audio, other, true),
+        track(TrackKind::Audio, AudioCodec::Dts, false),
+        track(TrackKind::Audio, AudioCodec::Mp2, true),
+        track(TrackKind::Audio, AudioCodec::Aac, true),
     ];
     assert_eq!(default_track(&tracks, TrackKind::Audio), Some(3));
+    assert_eq!(default_track(&tracks[..3], TrackKind::Audio), Some(2));
+    assert_eq!(default_track(&tracks[..2], TrackKind::Audio), None);
     assert_eq!(default_track(&tracks, TrackKind::Video), Some(0));
-    assert_eq!(default_track(&tracks[..2], TrackKind::Audio), Some(1));
     assert_eq!(default_track(&tracks, TrackKind::Other), None);
 }
 
@@ -56,4 +104,150 @@ fn files_are_recognized_by_their_first_bytes() {
             ),
         }
     }
+}
+
+fn readable_corpus() -> Vec<(String, std::path::PathBuf)> {
+    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
+    let mut files = std::fs::read_dir(corpus)
+        .expect("corpus")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.is_file() && open(path).is_ok())
+        .map(|path| {
+            let name = path.file_name().expect("name").to_string_lossy();
+            (name.into_owned(), path)
+        })
+        .collect::<Vec<_>>();
+    files.sort();
+    files
+}
+
+/// Where the packets [`ContainerReader::next_packet`] hands out end. Ogg packets are timed
+/// without the samples they discard.
+pub(crate) fn end_of_packets(
+    name: &str,
+    reader: &mut dyn ContainerReader,
+    track: &TrackInfo,
+) -> Option<i64> {
+    reader.seek(track.id, i64::MIN).expect("seek");
+    let rate = track.audio.as_ref().map_or(1, |audio| audio.sample_rate);
+    let mut latest = None;
+    for packet in packets_to_the_cut(reader, track.id).0 {
+        if packet.hidden {
+            continue;
+        }
+        let discard = if std::path::Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext == "ogg")
+        {
+            0
+        } else {
+            packet.discard.1
+        };
+        let discard = audio::rescale(discard.into(), track.timescale.into(), rate.into());
+        latest = latest.max(Some(packet.pts + packet.duration - discard));
+    }
+    latest
+}
+
+#[test]
+fn a_presented_end_is_where_the_last_packet_ends() {
+    let files = readable_corpus();
+    assert!(files.len() > 100, "{}", files.len());
+    let mut cut_by_edits = Vec::new();
+    let mut failures = Vec::new();
+    for (name, path) in &files {
+        let mut walked = open(path).expect(name);
+        let mut reader = open(path).expect(name);
+        for track in reader.tracks().to_vec() {
+            let mut expected = end_of_packets(name, walked.as_mut(), &track);
+            let found = reader.presented_end(track.id).expect(name);
+            if let Ok(mp4) = Mp4Reader::open(path)
+                && let Some(limit) = mp4.edit_end(track.id)
+                && expected.is_some_and(|end| end > limit)
+            {
+                expected = Some(limit);
+                cut_by_edits.push(name.as_str());
+            }
+            if found != expected {
+                failures.push(format!(
+                    "{name} track {}: {found:?}, its packets end at {expected:?}",
+                    track.id.0
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(
+        cut_by_edits,
+        [
+            "audio-ac3-5.1.mp4",
+            "audio-eac3-5.0.mp4",
+            "audio-eac3-three-blocks.mp4",
+            "h264-frame-count-2398.mp4"
+        ]
+    );
+}
+
+#[test]
+fn presented_ends_of_known_files() {
+    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
+    for (name, ticks) in [
+        ("audio-he-aac-v2.m4a", 256_000),
+        ("audio-opus-5.1-continued.ogg", 37_620),
+        ("audio-quad.wav", 12_000),
+        ("audio-mp3-lame.mp3", 63_007),
+        ("h264-bt709-copy.mp4", 240_000),
+        ("cfr-bt709-limited.mp4", 48_048),
+        ("h264-two-edits.mp4", 124_000),
+        ("audio-ac3-5.1.mp4", 59_280),
+    ] {
+        let mut reader = open(&corpus.join(name)).expect(name);
+        let end = reader
+            .tracks()
+            .to_vec()
+            .iter()
+            .filter_map(|track| {
+                let end = reader.presented_end(track.id).expect(name)?;
+                Some(audio::rescale(end, 120_000, track.timescale.into()))
+            })
+            .max();
+        assert_eq!(end, Some(ticks), "{name}");
+    }
+}
+
+pub(crate) fn check_failed_reads(data: &[u8]) -> usize {
+    let mut whole = open_source(Box::new(Cursor::new(data.to_vec()))).expect("a container");
+    let tracks = whole.tracks().to_vec();
+    let ends = tracks
+        .iter()
+        .map(|track| whole.presented_end(track.id).expect("an end"))
+        .collect::<Vec<_>>();
+    let mut failures = 0;
+    for part in 0..=16 {
+        let at = (data.len() as u64 - 1) * part / 16;
+        let (source, failed) = alpha2_test_support::FailsOnce::at(at, data.to_vec());
+        let failed = || failed.load(Ordering::Relaxed);
+        let opened = open_source(Box::new(source));
+        if failed() {
+            assert!(matches!(opened, Err(DemuxError::Io(_))), "open: byte {at}");
+            continue;
+        }
+        let mut reader = opened.expect("a container");
+        for (track, end) in tracks.iter().zip(&ends) {
+            let before = failed();
+            let found = reader.presented_end(track.id);
+            if failed() == before {
+                assert_eq!(found.expect("an end"), *end, "byte {at}");
+                continue;
+            }
+            assert!(
+                matches!(found, Err(DemuxError::Io(_))),
+                "byte {at}: {found:?}"
+            );
+            let again = reader.presented_end(track.id).expect("an end");
+            assert_eq!(again, *end, "byte {at}, asked again");
+            failures += 1;
+        }
+    }
+    failures
 }

@@ -160,7 +160,7 @@ if (names.some((name) => name.startsWith("plugin-"))) {
 
 const HELD_FILES = "/__held/";
 const HELD_FILE_BYTES = 64 * 1024 * 1024;
-/** @type {Map<string, { bytes: Buffer, ranges: [number, number][] }>} */
+/** @type {Map<string, { bytes: Buffer, ranges: [number, number][], failing: number, status: number, refused: number, hangs: boolean }>} */
 const heldFiles = new Map();
 
 /**
@@ -181,7 +181,14 @@ async function heldFile(request, response, url) {
       }
       parts.push(part);
     }
-    heldFiles.set(url.pathname, { bytes: Buffer.concat(parts), ranges: [] });
+    heldFiles.set(url.pathname, {
+      bytes: Buffer.concat(parts),
+      ranges: [],
+      failing: 0,
+      status: 503,
+      refused: 0,
+      hangs: false,
+    });
     response.writeHead(204).end();
     return null;
   }
@@ -192,11 +199,32 @@ async function heldFile(request, response, url) {
   }
   if (url.searchParams.has("ranges")) {
     response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify(held.ranges));
+    response.end(
+      JSON.stringify(
+        url.searchParams.get("ranges") === "refused"
+          ? held.refused
+          : held.ranges,
+      ),
+    );
+    return null;
+  }
+  if (request.method === "POST") {
+    held.failing = Number(url.searchParams.get("fail"));
+    held.status = Number(url.searchParams.get("status") ?? 503);
+    held.refused = 0;
+    held.hangs = url.searchParams.has("hang");
+    response.writeHead(204).end();
     return null;
   }
   const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? "");
   if (range) held.ranges.push([Number(range[1]), Number(range[2])]);
+  if (held.hangs) return null;
+  if (range && held.failing > 0) {
+    held.failing -= 1;
+    held.refused += 1;
+    response.writeHead(held.status).end();
+    return null;
+  }
   await delay(Number(url.searchParams.get("delay") ?? 0));
   return held.bytes;
 }
@@ -219,6 +247,10 @@ const server = createServer(async (request, response) => {
     response.end(
       probePage({ engineModule: "/packages/js/alpha2/wasm/alpha2_wasm.js" }),
     );
+    return;
+  }
+  if (url.pathname === "/favicon.ico") {
+    response.writeHead(204).end();
     return;
   }
   const name = url.pathname.slice(1);
@@ -295,7 +327,9 @@ const server = createServer(async (request, response) => {
       return;
     }
     response.end(bytes);
-  } catch {
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      process.stderr.write(`server: ${url.pathname}: ${error.stack}\n`);
     response.writeHead(404).end();
   }
 });

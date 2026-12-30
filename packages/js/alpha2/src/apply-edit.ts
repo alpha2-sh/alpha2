@@ -6,7 +6,8 @@
  * render as before for clip picture and sound, clip keyframes, captions, timeline-anchored data and
  * track and master automation; a matte or a `via` binding follows the part beside it or the edit is
  * refused (`matte_source`, `read_through`). `split_at` leaves out cuts it cannot make exactly
- * (`report.skipped`); `remove_ranges` refuses them. The result is canonical on every runtime.
+ * (`report.skipped`); `remove_ranges` drops a transition it crosses (`report.transitions`) and
+ * refuses the rest. The result is canonical on every runtime.
  *
  * ```ts
  * const { project: tight } = applyEdit(wasm, project, {
@@ -60,17 +61,32 @@ export type EditRequest =
     }
   | {
       readonly op: "bake";
-      /** Property paths use the lint path syntax (`visual.position`, `effect.params.radius`). */
-      readonly targets: readonly (
-        | { readonly clip: string; readonly property: string }
-        | {
-            readonly composition: string;
-            readonly node: string;
-            readonly property: string;
-          }
-        | { readonly track: string; readonly property: string }
-      )[];
+      readonly targets: readonly BakeTarget[];
     };
+
+/**
+ * A value or caption track to bake: any property `bindableProperties` of `alpha2/project` lists
+ * except `visual.correction`, on its owner. Property paths use the lint path syntax
+ * (`visual.position`, `effect.params.radius`, `audio.effects[0].mix`).
+ */
+export type BakeTarget =
+  | { readonly clip: string; readonly property: string }
+  | {
+      readonly composition: string;
+      readonly node: string;
+      readonly property: string;
+    }
+  | { readonly track: string; readonly property: string }
+  | {
+      readonly transition: {
+        readonly track: string;
+        readonly from: string;
+        readonly to: string;
+      };
+      readonly property: string;
+    }
+  | { readonly master: true; readonly property: string }
+  | { readonly bus: string; readonly property: string };
 
 /** What an operation changed, so a caller can show and select it. */
 export interface EditReport {
@@ -101,6 +117,15 @@ export interface EditReport {
   readonly cues?: readonly {
     readonly track: string;
     readonly removed: readonly number[];
+  }[];
+  /**
+   * Transitions the operation dropped because a removed range crosses them, by their clips' old
+   * ids; absent when it dropped none.
+   */
+  readonly transitions?: readonly {
+    readonly track: string;
+    readonly from: string;
+    readonly to: string;
   }[];
 }
 
@@ -144,8 +169,8 @@ export interface ApplyEditBinding {
  * Applies `request` to `project`; neither is changed.
  *
  * @throws An `Alpha2Error` with code `INVALID_INPUT` for an invalid project or request and for
- * every refusal (`ALPHA2_ERROR` for an edited project that fails validation, a defect);
- * `details.refusal` names why.
+ * every refusal, a result past a limit of the document included (`ALPHA2_ERROR` for an edited
+ * project that breaks any other rule, a defect); `details.refusal` names why.
  */
 export function applyEdit(
   binding: ApplyEditBinding,

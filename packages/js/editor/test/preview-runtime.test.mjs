@@ -84,6 +84,7 @@ async function session({
   document,
   previewScale,
   previewShutterSamples,
+  workerRequestTimeoutMs,
 } = {}) {
   resetPageGpuLosses();
   const reported = [];
@@ -98,6 +99,7 @@ async function session({
     onError: (error) => reported.push(error),
     ...(previewScale === undefined ? {} : { previewScale }),
     ...(previewShutterSamples === undefined ? {} : { previewShutterSamples }),
+    ...(workerRequestTimeoutMs === undefined ? {} : { workerRequestTimeoutMs }),
   });
   return { editor, bridge, reported };
 }
@@ -358,7 +360,7 @@ test(
     const recovered = latestEngine();
     assert.notEqual(recovered, lostEngine);
     const from = bridge.tick;
-    await settle(120);
+    await until(() => bridge.tick > from && recovered.renders.length >= 2);
     assert.equal(bridge.playing, true, "playback goes on");
     assert.ok(
       bridge.tick > from,
@@ -391,17 +393,19 @@ test(
     const { editor, bridge, reported } = await session();
     addColor(editor);
     await bridge.bindPreview(new FakeCanvas(64, 36));
+    let failure = "injected render failure";
     latestEngine().render = async () => {
-      throw new Error("injected render failure");
+      throw new Error(failure);
     };
     await assert.rejects(bridge.seek(0), /injected render failure/);
     await settle();
     assert.deepEqual(reported, []);
+    failure = "another render failure";
     ok(editor.dispatch({ type: "project.update", patch: { name: "edited" } }));
     await settle(40);
     assert.deepEqual(
       reported.map((e) => e.message),
-      ["injected render failure"],
+      ["another render failure"],
     );
     await bridge.dispose();
     editor.dispose();
@@ -468,7 +472,7 @@ function frameClock(policy, frameRate, rate, tick) {
   const waits = policy === "preserve_every_video_frame";
   let first = true;
   return {
-    step(now, heard, presented) {
+    step(now, heard, waiting, presented) {
       if (first) first = false;
       else if (!waits || presented) at += 4000 * Math.sign(rate);
       return { tick: at, waitForFrame: waits, free() {} };
@@ -476,6 +480,25 @@ function frameClock(policy, frameRate, rate, tick) {
     free() {},
   };
 }
+
+test(
+  "the preview's renderer is idle only while nothing plays",
+  { skip },
+  async () => {
+    const { editor, bridge } = await session();
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    await bridge.seek(0);
+    const engine = latestEngine();
+    assert.equal(engine.idle, true);
+    await bridge.play();
+    assert.equal(engine.idle, false);
+    bridge.pause();
+    assert.equal(engine.idle, true);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
 
 test(
   "a waiting policy asks for each frame once and moves on only after it is shown",
@@ -572,13 +595,13 @@ test(
           },
         }),
       );
-      await settle(60);
+      await until(() => engine.loads.length > loads);
       assert.ok(engine.loads.length > loads, "the edited project is loaded");
       const edited = engine.loads.at(-1);
       assert.equal(edited.timeline.tracks.length, 2);
       const from = bridge.tick;
       const drawn = engine.renders.length;
-      await settle(80);
+      await until(() => bridge.tick !== from && engine.renders.length > drawn);
       assert.equal(bridge.playing, true, "playback goes on");
       assert.notEqual(bridge.tick, from, "the time moves on");
       assert.ok(engine.renders.length > drawn, "frames are drawn");
@@ -908,6 +931,120 @@ test(
 );
 
 test(
+  "playback ends with what is shown, not with a hidden clip kept as a matte",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await session();
+    const trackId = addColor(editor);
+    const [shown] = editor.document.project.timeline.tracks[0].clips;
+    const matte = { ...shown, id: "matte" };
+    ok(
+      editor.dispatch({
+        type: "transaction",
+        commands: [
+          {
+            type: "track.add",
+            track: { id: "mattes", kind: "video", name: "V2", clips: [matte] },
+          },
+          { type: "clip.trim", id: shown.id, edge: "end", at: 40000 },
+          {
+            type: "clip.update",
+            id: shown.id,
+            patch: { matte: { source: "matte", mode: "alpha" } },
+          },
+          {
+            type: "track.metadata",
+            id: "mattes",
+            patch: { enabled: false },
+          },
+        ],
+      }),
+    );
+    assert.equal(editor.document.project.timeline.tracks[0].id, trackId);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    await bridge.seek(36000);
+    await bridge.play(1);
+    await settle(150);
+    assert.equal(bridge.playing, false);
+    assert.equal(bridge.tick, 36000);
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a load sends the worker its project as one text, also with another node shown",
+  { skip },
+  async () => {
+    const worker = workingWorker();
+    const { editor, bridge, reported } = await session({
+      workerFactory: () => worker,
+    });
+    const trackId = addColor(editor);
+    const [{ id }] = editor.document.project.timeline.tracks[0].clips;
+    ok(
+      editor.dispatch({
+        type: "transaction",
+        commands: [
+          {
+            type: "composition.add",
+            composition: {
+              id: "look",
+              nodes: [
+                { id: "clip", op: { type: "clip" } },
+                {
+                  id: "out",
+                  op: { type: "merge", layers: [{ input: "clip" }] },
+                },
+              ],
+              output: "out",
+            },
+          },
+          { type: "clip.update", id, patch: { composition: { id: "look" } } },
+        ],
+      }),
+    );
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    assert.equal(await bridge.seek(0), true);
+    const loads = () =>
+      worker.requests.filter(({ type }) => type === "replace-project");
+    const outputs = () =>
+      loads().map(({ json }) => JSON.parse(json).compositions[0].output);
+    const first = loads().length;
+    const { stringify } = JSON;
+    let written = 0;
+    JSON.stringify = (value, ...rest) => {
+      if (value?.timeline || value?.project?.timeline) written += 1;
+      return stringify(value, ...rest);
+    };
+    try {
+      const target = {
+        compositionId: editor.document.project.compositions[0].id,
+        nodeId: "clip",
+      };
+      for (const shown of [target, null]) {
+        bridge.setPreviewOutput(shown);
+        assert.equal(await bridge.seek(0), true);
+      }
+      assert.deepEqual(outputs().slice(first), ["clip", "out"]);
+      assert.equal(written, 1, "the document's own text is kept");
+      written = 0;
+      ok(editor.dispatch(fader(trackId, 0.5)));
+      assert.equal(await bridge.seek(0), true);
+      assert.equal(loads().length, first + 3);
+      assert.equal(written, 1);
+      assert.equal(latestEngine().loadedText, loads().at(-1).json);
+    } finally {
+      JSON.stringify = stringify;
+    }
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
   "an edit is drawn while playback stays on one frame",
   { skip },
   async (t) => {
@@ -1002,7 +1139,7 @@ for (const [name, edit, revert] of [
         const loads = worker.requests.filter(
           ({ type }) => type === "replace-project",
         );
-        assert.equal(gainOf(loads.at(-1).project), 0.8);
+        assert.equal(gainOf(JSON.parse(loads.at(-1).json)), 0.8);
         const types = worker.requests.map(({ type }) => type);
         assert.ok(
           types.lastIndexOf("seek") > types.lastIndexOf("replace-project"),
@@ -1186,7 +1323,7 @@ test(
     });
     try {
       await bridge.play(1);
-      await settle(150);
+      await until(() => engine.renders.length >= from + 3);
       bridge.pause();
     } finally {
       globalThis.stubEngine.clock = null;
@@ -1950,3 +2087,408 @@ test(
     editor.dispose();
   },
 );
+
+function frameStepClock(policy, frameRate, rate, tick) {
+  let at = tick;
+  return {
+    step: () => ({ tick: (at += 4000), waitForFrame: false, free() {} }),
+    free() {},
+  };
+}
+
+async function workerOnStub() {
+  const { installEditorWorker } = await import("../dist/browser/worker.js");
+  const scope = { onmessage: null, postMessage: null };
+  const worker = {
+    onmessage: null,
+    onerror: null,
+    postMessage: (data) => queueMicrotask(() => scope.onmessage?.({ data })),
+    terminate() {},
+  };
+  scope.postMessage = (data) =>
+    queueMicrotask(() => worker.onmessage?.({ data }));
+  installEditorWorker(scope);
+  return worker;
+}
+
+async function until(reached) {
+  for (let wait = 0; wait < 200 && !reached(); wait += 1) await settle(10);
+}
+
+for (const threaded of [false, true])
+  test(
+    `a pause while a playback frame is being drawn leaves the frame at the playhead on screen${threaded ? ", drawn by a worker" : ""}`,
+    { skip },
+    async (t) => {
+      const worker = threaded ? await workerOnStub() : null;
+      const { editor, bridge, reported } = await session(
+        worker ? { workerFactory: () => worker } : {},
+      );
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.equal(bridge.previewBackend, threaded ? "worker" : "main-thread");
+      assert.equal(await bridge.seek(0), true);
+      const engine = globalThis.stubEngine.engines
+        .filter((made) => made.renders.length > 0)
+        .at(-1);
+      const onScreen = () => Math.round(engine.renders.at(-1).seconds * 120000);
+      assert.equal(onScreen(), 0);
+      globalThis.stubEngine.clock = frameStepClock;
+      t.after(() => (globalThis.stubEngine.clock = null));
+      const reached = heldRenders(t);
+      await bridge.play();
+      (await reached(1)).end();
+      const cut = await reached(2);
+      bridge.pause();
+      await settle(20);
+      assert.equal(cut.ended, true, "the pause stops the frame being drawn");
+      const again = await reached(3);
+      assert.equal(again.tick, bridge.tick);
+      again.end();
+      await settle(20);
+      assert.equal(onScreen(), bridge.tick);
+      assert.deepEqual(reported, []);
+      await bridge.dispose();
+      editor.dispose();
+    },
+  );
+
+test(
+  "a pause between two playback frames leaves nothing to draw",
+  { skip },
+  async (t) => {
+    const { editor, bridge, reported } = await session();
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    await bridge.seek(0);
+    const engine = latestEngine();
+    globalThis.stubEngine.clock = (policy, frameRate, rate, tick) => ({
+      step: () => ({ tick: tick + 4000, waitForFrame: false, free() {} }),
+      free() {},
+    });
+    t.after(() => (globalThis.stubEngine.clock = null));
+    const reached = heldRenders(t);
+    await bridge.play();
+    (await reached(1)).end();
+    await settle(20);
+    bridge.pause();
+    await settle(20);
+    await reached(1);
+    assert.equal(
+      Math.round(engine.renders.at(-1).seconds * 120000),
+      bridge.tick,
+    );
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "pauses at random moments of a 30 fps preview leave the frame at the playhead on screen",
+  { skip },
+  async (t) => {
+    const { PlaybackClock } = await engineWasm();
+    globalThis.stubEngine.clock = (policy, frameRate, rate, tick, now) =>
+      new PlaybackClock(policy, frameRate.num, frameRate.den, rate, tick, now);
+    t.after(() => (globalThis.stubEngine.clock = null));
+    t.after(() => (globalThis.stubEngine.render = null));
+    const wrong = {};
+    for (const drawMs of [2, 10, 20, 45]) {
+      const { editor, bridge } = await session();
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      const engine = latestEngine();
+      globalThis.stubEngine.render = async (made, seconds, options) => {
+        const until = performance.now() + drawMs;
+        while (performance.now() < until) {
+          await settle(1);
+          if (options.generation !== made.generation)
+            return { rendered: false, unchanged: false };
+        }
+      };
+      let behind = 0;
+      for (let turn = 0; turn < 10; turn += 1) {
+        await bridge.seek(0);
+        await bridge.play();
+        await settle(100 + ((turn * 37) % 67));
+        bridge.pause();
+        const shown = () => Math.round(engine.renders.at(-1).seconds * 120000);
+        await until(() => shown() === bridge.tick);
+        if (shown() !== bridge.tick) behind += 1;
+      }
+      wrong[drawMs] = behind;
+      await bridge.dispose();
+      editor.dispose();
+    }
+    assert.deepEqual(wrong, { 2: 0, 10: 0, 20: 0, 45: 0 });
+  },
+);
+
+function pageOf(t) {
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  globalThis.document = page;
+  t.after(() => delete globalThis.document);
+  return (hidden) => {
+    page.hidden = hidden;
+    page.dispatchEvent(new Event("visibilitychange"));
+  };
+}
+
+async function shownPreview(threaded) {
+  const worker = threaded ? await workerOnStub() : null;
+  const made = await session(worker ? { workerFactory: () => worker } : {});
+  const { editor, bridge } = made;
+  addColor(editor);
+  await bridge.bindPreview(new FakeCanvas(64, 36));
+  assert.equal(bridge.previewBackend, threaded ? "worker" : "main-thread");
+  assert.equal(await bridge.seek(0), true);
+  const engine = globalThis.stubEngine.engines
+    .filter(({ renders }) => renders.length > 0)
+    .at(-1);
+  const clipOf = (project) => project.timeline.tracks[0].clips[0];
+  const opacityOf = (project) => clipOf(project).visual?.opacity?.value ?? 1;
+  return {
+    ...made,
+    fade: (value) =>
+      ok(
+        editor.dispatch({
+          type: "clip.update",
+          id: clipOf(editor.document.project).id,
+          patch: { visual: { opacity: { mode: "constant", value } } },
+        }),
+      ),
+    onScreen: () => opacityOf(engine.renders.at(-1).project),
+    wanted: () => opacityOf(editor.document.project),
+  };
+}
+
+function holdNextRender(t) {
+  const held = { started: false, cut: false, end: () => (ending = true) };
+  let ending = false;
+  globalThis.stubEngine.render = async (engine, _seconds, { generation }) => {
+    globalThis.stubEngine.render = null;
+    held.started = true;
+    while (!ending) {
+      if (generation !== engine.generation) {
+        held.cut = true;
+        return { rendered: false, unchanged: false };
+      }
+      await settle(1);
+    }
+  };
+  t.after(() => (globalThis.stubEngine.render = null));
+  return held;
+}
+
+const interruptions = {
+  "(control: nothing interrupts it)": () => {},
+  "when pause() is called while it is drawn": ({ bridge }) => bridge.pause(),
+  "when the page is hidden for a moment while it is drawn": ({ show }) => {
+    show(true);
+    show(false);
+  },
+};
+for (const threaded of [false, true])
+  for (const [when, interrupt] of Object.entries(interruptions))
+    test(
+      `an edit made while paused reaches the screen${threaded ? ", drawn by a worker" : ""} ${when}`,
+      { skip },
+      async (t) => {
+        const turn = pageOf(t);
+        const { editor, bridge, reported, fade, onScreen, wanted } =
+          await shownPreview(threaded);
+        assert.equal(bridge.playing, false);
+        const drawing = holdNextRender(t);
+        fade(0.5);
+        for (let i = 0; i < 200 && !drawing.started; i += 1) await settle(1);
+        assert.ok(drawing.started);
+        interrupt({ bridge, show: turn });
+        await settle(20);
+        drawing.end();
+        await until(() => onScreen() === wanted());
+        await bridge.dispose();
+        await editor.dispose();
+        assert.equal(onScreen(), wanted());
+        assert.deepEqual(reported, []);
+      },
+    );
+
+for (const threaded of [false, true])
+  test(
+    `a playback frame that fails is reported once${threaded ? ", drawn by a worker" : ""}`,
+    { skip },
+    async (t) => {
+      const { editor, bridge, reported } = await shownPreview(threaded);
+      globalThis.stubEngine.clock = (policy, frameRate, rate, tick) => {
+        let at = tick;
+        return {
+          step: () => ({
+            tick: (at += 4000) % 60000,
+            waitForFrame: false,
+            free() {},
+          }),
+          free() {},
+        };
+      };
+      t.after(() => {
+        globalThis.stubEngine.clock = null;
+        globalThis.stubEngine.render = null;
+      });
+      await bridge.play(1, { loop: true });
+      await settle(40);
+      globalThis.stubEngine.render = async () => {
+        throw Object.assign(new Error("the frame failed"), {
+          code: "GPU_VALIDATION",
+        });
+      };
+      await until(() => reported.length > 0);
+      await settle(50);
+      assert.equal(bridge.playing, false);
+      assert.deepEqual(
+        reported.map(({ code }) => code),
+        ["GPU_VALIDATION"],
+      );
+      await bridge.dispose();
+      await editor.dispose();
+    },
+  );
+
+for (const [what, code] of [
+  ["a source this browser cannot hand over", "PLANAR_DECODE_UNAVAILABLE"],
+  ["a video its media element refused", "unsupported_codec"],
+  ["a source whose bytes cannot be read", undefined],
+])
+  test(
+    `${what} is reported once by the main renderer, which holds the last frame and says why`,
+    { skip },
+    async (t) => {
+      const { editor, bridge, reported } = await session();
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.equal(await bridge.seek(0), true);
+      globalThis.stubEngine.clock = frameClock;
+      globalThis.stubEngine.render = async () => {
+        throw Object.assign(new Error("clip cannot be shown"), { code });
+      };
+      t.after(() => {
+        globalThis.stubEngine.clock = null;
+        globalThis.stubEngine.render = null;
+      });
+      const answers = [];
+      for (const tick of [4000, 8000, 12000])
+        answers.push(
+          await bridge.seek(tick).then(
+            (shown) => shown,
+            () => "rejected",
+          ),
+        );
+      const issue = bridge.previewIssue;
+      await bridge.play();
+      await settle(40);
+      const plays = bridge.playing;
+      bridge.pause();
+      assert.deepEqual(answers, ["rejected", false, false]);
+      assert.equal(issue, "clip cannot be shown");
+      assert.equal(plays, true);
+      assert.equal(reported.length, 0);
+      await bridge.dispose();
+      editor.dispose();
+    },
+  );
+
+test(
+  "a preview worker that crashes while idle is reported once, as preview_worker_failed",
+  { skip },
+  async () => {
+    for (const act of ["pause", "play"]) {
+      let worker;
+      const { editor, bridge, reported } = await session({
+        workerFactory: () => (worker = workingWorker()),
+      });
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.equal(await bridge.seek(0), true);
+      assert.equal(bridge.previewBackend, "worker");
+      worker.onerror({ message: "the worker ran out of memory" });
+      if (act === "pause") bridge.pause();
+      else {
+        await bridge.play();
+        await settle(30);
+        bridge.pause();
+      }
+      await bridge.seek(4000);
+      assert.equal(bridge.previewBackend, "main-thread");
+      const codes = reported.map((error) => [error.name, error.code]);
+      assert.deepEqual(codes, [["EditorError", "preview_worker_failed"]]);
+      await bridge.dispose();
+      editor.dispose();
+    }
+  },
+);
+
+test(
+  "disposing the bridge while its worker is busy reports nothing",
+  { skip },
+  async () => {
+    const busy = () => {
+      const worker = workingWorker();
+      const post = worker.postMessage;
+      worker.postMessage = (message) => {
+        if (message.type !== "cancel" && message.type !== "dispose")
+          post(message);
+      };
+      return worker;
+    };
+    const { editor, bridge, reported } = await session({ workerFactory: busy });
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    assert.equal(await bridge.seek(0), true);
+    await bridge.dispose();
+    await settle(20);
+    assert.deepEqual(reported.map(String), []);
+    editor.dispose();
+  },
+);
+
+test("a drag over a worker that hangs is reported once", { skip }, async () => {
+  let hung = false;
+  const hanging = () => {
+    const worker = workingWorker();
+    const post = worker.postMessage;
+    worker.postMessage = (message) => {
+      if (!hung) return post(message);
+      if (message.type === "seek")
+        queueMicrotask(() =>
+          worker.onmessage({
+            data: {
+              type: "provisional-frame",
+              sessionId: message.sessionId,
+              requestId: message.requestId,
+              bitmap: { close() {} },
+            },
+          }),
+        );
+    };
+    return worker;
+  };
+  const { editor, bridge, reported } = await session({
+    workerFactory: hanging,
+    workerRequestTimeoutMs: 200,
+  });
+  addColor(editor);
+  await bridge.bindPreview(new FakeCanvas(64, 36));
+  assert.equal(await bridge.seek(0), true);
+  hung = true;
+  const drag = [];
+  for (let tick = 4000; tick <= 20000; tick += 4000) {
+    drag.push(bridge.seek(tick));
+    await settle(5);
+  }
+  await Promise.allSettled(drag);
+  await settle(300);
+  const codes = reported.map((error) => error.code);
+  assert.deepEqual(codes, ["preview_worker_failed"]);
+  await bridge.dispose();
+  editor.dispose();
+});

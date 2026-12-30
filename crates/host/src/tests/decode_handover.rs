@@ -54,6 +54,7 @@ impl Cut {
                 MediaTime::from_ticks((self.at + self.frames) * FRAME),
             )
             .expect("span"),
+            pictures: 1,
         }
     }
 }
@@ -67,12 +68,14 @@ fn cut_state(sessions: usize) -> ExportDecodeState {
         ("video-source".to_owned(), corpus("h264-bt709-copy.mp4")),
         ("other".to_owned(), corpus("h264-long-gop.mp4")),
         ("third".to_owned(), corpus("h264-long-gop.mp4")),
+        ("joined".to_owned(), corpus("h264-two-parts.mp4")),
+        ("ten-bit".to_owned(), corpus("h264-two-parts-ten-bit.mp4")),
     ]);
     let locations = crate::tests::locations(&assets);
     let mut state =
         ExportDecodeState::new_with_limits(&project, &locations, 1, sessions, 128 << 20)
             .expect("decode state");
-    for added in ["other", "third"] {
+    for added in ["other", "third", "joined", "ten-bit"] {
         let source = SourceId::new(added).expect("source ID");
         state.paths.insert(source.clone(), locations[added].clone());
         state.kinds.insert(source, MediaKind::Video);
@@ -83,6 +86,8 @@ fn cut_state(sessions: usize) -> ExportDecodeState {
 #[derive(Debug, Default)]
 struct Decoded {
     pictures: Vec<Vec<(String, Vec<u8>)>>,
+    hardware_pictures: HashMap<String, i64>,
+    most_sessions: usize,
     seeks: u64,
 }
 
@@ -110,6 +115,7 @@ fn decode_cuts(state: &mut ExportDecodeState, cuts: &[Cut], knows_reads: bool) -
                     source_id,
                     media_time,
                     following: false,
+                    reduction: 1,
                 })
             })
             .collect();
@@ -136,14 +142,19 @@ fn decode_cuts(state: &mut ExportDecodeState, cuts: &[Cut], knows_reads: bool) -
             )
             .expect("decodes");
         assert!(state.decoders.len() <= state.max_sessions, "frame {frame}");
+        decoded.most_sessions = decoded.most_sessions.max(state.decoders.len());
         decoded.seeks += set.stage_timings.seeks;
+        for frame in set.frames.iter().filter(|frame| frame.frame.is_hardware()) {
+            *decoded
+                .hardware_pictures
+                .entry(frame.clip.as_str().to_owned())
+                .or_default() += 1;
+        }
         decoded.pictures.push(
             set.frames
                 .iter()
                 .map(|frame| {
-                    let alpha2_native::NativeVideoFrame::Cpu(picture) = &*frame.frame else {
-                        panic!("a software session decodes on the CPU");
-                    };
+                    let picture = frame.frame.to_cpu().expect("a picture in memory");
                     let bytes = picture
                         .planes
                         .iter()
@@ -266,6 +277,174 @@ fn a_reverse_cut_hands_over_its_session_without_its_window() {
     assert!(state.reverse_windows_built > 0);
     assert!(state.reverse_windows.is_empty());
     assert_eq!(state.reverse_cache_bytes, 0);
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+mod hardware {
+    use super::*;
+
+    fn hardware_cut_state() -> Option<ExportDecodeState> {
+        let host = create_gpu_test_host(VideoDecodePolicy::Auto).expect("host");
+        if !host.hardware_decode_ready() {
+            alpha2_test_support::skip!(
+                alpha2_test_support::Capability::HardwareDecodeImport,
+                "this host decodes nothing in hardware"
+            );
+            return None;
+        }
+        let mut state = cut_state(8);
+        #[cfg(target_os = "linux")]
+        {
+            state.shared_vulkan = host.decode_vulkan();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            state.shared_metal = host.decode_metal();
+        }
+        #[cfg(target_os = "windows")]
+        {
+            state.shared_d3d12 = host.decode_d3d12();
+        }
+        Some(state)
+    }
+
+    fn assert_only_forward_cuts_decode_in_hardware(
+        state: &ExportDecodeState,
+        cuts: &[Cut],
+        decoded: &Decoded,
+    ) {
+        assert!(state.software_only.is_empty(), "hardware never failed");
+        for cut in cuts {
+            let expected = if cut.backward { 0 } else { cut.frames };
+            assert_eq!(
+                decoded
+                    .hardware_pictures
+                    .get(cut.clip)
+                    .copied()
+                    .unwrap_or(0),
+                expected,
+                "cut {}: {:?}",
+                cut.clip,
+                decoded.hardware_pictures
+            );
+        }
+    }
+
+    #[test]
+    fn a_joined_file_decodes_in_hardware_over_the_join() {
+        let _gpu = gpu_test_lock();
+        let Some(mut state) = hardware_cut_state() else {
+            return;
+        };
+        let cuts = [cut("a", "joined", 0, 60, 0), cut("b", "joined", 60, 15, 45)];
+        let decoded = decode_cuts(&mut state, &cuts, true);
+        assert_only_forward_cuts_decode_in_hardware(&state, &cuts, &decoded);
+    }
+
+    #[test]
+    fn a_later_part_the_device_does_not_decode_goes_on_in_software() {
+        let _gpu = gpu_test_lock();
+        let Some(mut state) = hardware_cut_state() else {
+            return;
+        };
+        let cuts = [cut("a", "ten-bit", 0, 60, 0)];
+        let decoded = decode_cuts(&mut state, &cuts, true);
+        let hardware = decoded.hardware_pictures.get("a").copied().unwrap_or(0);
+        if hardware == 60 {
+            eprintln!("this device decodes 10-bit H.264");
+            return;
+        }
+        assert!((29..=30).contains(&hardware), "{hardware}");
+        assert_eq!(
+            state.hardware_fallbacks.entries().collect::<Vec<_>>(),
+            [("decoderOpenFailed", 1)]
+        );
+        let software = decode_cuts(&mut cut_state(8), &cuts, true);
+        let differ = (30..60)
+            .filter(|&frame| decoded.pictures[frame] != software.pictures[frame])
+            .count();
+        assert_eq!(differ, 0);
+    }
+
+    #[test]
+    fn a_cut_after_a_reversed_one_decodes_in_hardware_again() {
+        let _gpu = gpu_test_lock();
+        let Some(mut state) = hardware_cut_state() else {
+            return;
+        };
+        let cuts = [
+            cut("a", "video-source", 0, 9, 0),
+            Cut {
+                backward: true,
+                ..cut("b", "video-source", 9, 9, 20)
+            },
+            cut("c", "video-source", 18, 9, 21),
+        ];
+        let decoded = decode_cuts(&mut state, &cuts, true);
+        assert_only_forward_cuts_decode_in_hardware(&state, &cuts, &decoded);
+    }
+
+    #[test]
+    fn cuts_forward_and_reversed_in_turn_share_one_session_each() {
+        let _gpu = gpu_test_lock();
+        let Some(mut state) = hardware_cut_state() else {
+            return;
+        };
+        let clips = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+        let cuts = std::iter::zip(0.., clips)
+            .map(|(place, clip)| Cut {
+                backward: place % 2 == 1,
+                ..cut(clip, "video-source", place * 9, 9, 10 + place * 2)
+            })
+            .collect::<Vec<_>>();
+        let decoded = decode_cuts(&mut state, &cuts, true);
+        assert_only_forward_cuts_decode_in_hardware(&state, &cuts, &decoded);
+        assert_eq!(decoded.most_sessions, 2);
+        assert_eq!(state.session_reopens, 0);
+    }
+
+    #[test]
+    fn a_reversed_cut_past_the_reverse_surfaces_leaves_the_hardware_session_parked() {
+        let _gpu = gpu_test_lock();
+        let Some(mut state) = hardware_cut_state() else {
+            return;
+        };
+        state.reverse_hardware_surfaces = 4;
+        let cuts = [
+            cut("a", "video-source", 0, 9, 0),
+            Cut {
+                backward: true,
+                ..cut("b", "video-source", 9, 10, 20)
+            },
+            cut("c", "video-source", 19, 9, 21),
+        ];
+        let decoded = decode_cuts(&mut state, &cuts, true);
+        assert_only_forward_cuts_decode_in_hardware(&state, &cuts, &decoded);
+        assert_eq!(state.handovers, 1, "c takes the session of a");
+    }
+
+    #[test]
+    fn a_reversed_cut_within_the_reverse_surfaces_takes_the_hardware_session() {
+        let _gpu = gpu_test_lock();
+        let Some(mut state) = hardware_cut_state() else {
+            return;
+        };
+        state.reverse_hardware_surfaces = 10;
+        let cuts = [
+            cut("a", "video-source", 0, 9, 0),
+            Cut {
+                backward: true,
+                ..cut("b", "video-source", 9, 10, 20)
+            },
+        ];
+        let decoded = decode_cuts(&mut state, &cuts, true);
+        assert_eq!(decoded.hardware_pictures["b"], 10);
+        assert_eq!(state.handovers, 1);
+        assert_eq!(decoded.most_sessions, 1);
+    }
 }
 
 #[test]

@@ -45,6 +45,11 @@ export interface AudioLayoutBinding {
   aacProgramConfigElements(config: Uint8Array): string | undefined;
   aacAudioSpeakers(config: Uint8Array): string | undefined;
   aacParametricStereo(config?: Uint8Array): string;
+  audioSeekPreroll(
+    codec: string | undefined,
+    config: Uint8Array | undefined,
+    rate: number,
+  ): number;
   ac3AudioSpeakers(packet: Uint8Array): string[] | undefined;
   dtsAudioSpeakers(packet: Uint8Array): string[] | undefined;
   opusMappingFamily(description?: Uint8Array): number;

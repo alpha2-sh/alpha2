@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender};
 
 use alpha2_engine::extract::{
-    AudioInput, Descriptor, Direction, Emitter, ExtractRequest as RunRequest, Extractor as Engine,
-    ExtractorError, InputSpec, Need, PassInfo, RunContext, SuppliedAudio, SuppliedFrame, Supplier,
-    VideoInput, client_context_json, delivered_size, emit_from_json,
+    AudioInput, Descriptor, Direction, DriveError, Emitter, ExtractRequest as RunRequest,
+    Extractor as Engine, ExtractorError, InputSpec, Need, PassInfo, RunContext, SuppliedAudio,
+    SuppliedFrame, Supplier, VideoInput, client_context_json, delivered_size, emit_from_json,
 };
 use alpha2_host_media::audio_stream::{AudioBackends, AudioStream, PcmOnly, WithPcm};
 use alpha2_host_media::video_stream::{DecodePreference, StreamOptions, VideoStream};
@@ -20,7 +20,12 @@ use alpha2_render::CpuRenderer;
 use alpha2_time::MediaTime;
 
 use crate::error::Alpha2Error;
+use crate::export::failed as failed_run;
+use crate::export_audio::mix_error;
+use crate::handover::Put;
+use crate::inputs::{Reads, RequestInputs};
 use crate::job::Job;
+use crate::run_progress::{ProgressReporter, RunProgress};
 use crate::session::{Alpha2, StillsRequest};
 
 /// Why an app's extractor step failed; the run ends with `EXTRACTOR_FAILED`.
@@ -57,7 +62,7 @@ pub struct ExtractVideoFrame {
     pub data: Vec<u8>,
 }
 
-/// A delivered audio block: planar f32, channel after channel.
+/// A delivered audio block: planar little-endian 32-bit floats, channel after channel.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ExtractAudioBlock {
     /// The tick at or before the first sample.
@@ -70,8 +75,8 @@ pub struct ExtractAudioBlock {
     pub rate: u32,
     /// Channels in the block.
     pub channels: u32,
-    /// `frames * channels` samples.
-    pub samples: Vec<f32>,
+    /// The bytes of `frames * channels` samples.
+    pub samples: Vec<u8>,
 }
 
 /// An extractor the app writes. Emits are a JSON array in the host protocol's form:
@@ -82,7 +87,7 @@ pub struct ExtractAudioBlock {
 pub trait Extractor: Send + Sync {
     /// The descriptor, as JSON.
     fn describe(&self) -> String;
-    /// The run begins with its context JSON: range, passes, clock, delivered video or audio.
+    /// The run begins with its context JSON: params, range, passes, clock, delivered video or audio.
     ///
     /// # Errors
     /// The extractor cannot run.
@@ -211,7 +216,7 @@ impl Engine for Foreign {
                 frames: block.frames,
                 rate: block.rate,
                 channels: block.channels,
-                samples: block.samples.clone(),
+                samples: crate::samples::bytes(block.samples.iter().copied()),
             })
             .map_err(failed)?;
         emits(&json, out)
@@ -267,7 +272,7 @@ impl TimelineFrames {
                 (video, preference),
                 &budget,
                 times,
-                sink,
+                |index, frame, _| sink(index, frame).map(|()| Put::Taken),
             )
             .map(drop)
         })
@@ -295,6 +300,7 @@ impl TimelineFrames {
                         let (time, size, pixels) = frame?;
                         let frame = SuppliedFrame {
                             pts: time,
+                            shown_from: time,
                             width: size.width,
                             height: size.height,
                             rgba: alpha2_host_media::tools::unpremultiplied(pixels),
@@ -327,23 +333,24 @@ impl TimelineFrames {
         })
     }
 
-    fn frame(&self, time: MediaTime) -> Result<SuppliedFrame, String> {
-        const STOPPED: &str = "the timeline renderer has stopped";
-        let times = self.times.as_ref().ok_or(STOPPED)?;
+    fn frame(&self, time: MediaTime) -> Result<SuppliedFrame, Alpha2Error> {
+        let stopped = || failed_run("ALPHA2_ERROR", "the timeline renderer has stopped");
+        let times = self.times.as_ref().ok_or_else(stopped)?;
         if times.send((0, time.ticks())).is_err() {
             // The renderer returned; its failure, if it had one, waits in the channel.
             return match self.frames.recv() {
-                Ok(Err(error)) => Err(error.to_string()),
-                _ => Err(STOPPED.to_owned()),
+                Ok(Err(error)) => Err(error),
+                _ => Err(stopped()),
             };
         }
         match self.frames.recv() {
             Ok(Ok(mut frame)) => {
                 frame.pts = time;
+                frame.shown_from = time;
                 Ok(frame)
             }
-            Ok(Err(error)) => Err(error.to_string()),
-            Err(_) => Err(STOPPED.to_owned()),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(stopped()),
         }
     }
 }
@@ -364,9 +371,9 @@ struct TimelineAudio {
 }
 
 impl TimelineAudio {
-    fn block(&mut self, need: &Need) -> Result<SuppliedAudio, String> {
+    fn block(&mut self, need: &Need) -> Result<SuppliedAudio, Alpha2Error> {
         let Need::TimelineAudio { rate, tap, .. } = need else {
-            return Err("not a timeline audio need".into());
+            return Err(failed_run("INTERNAL", "not a timeline audio need"));
         };
         let supplier = match &mut self.supplier {
             Some(supplier) => supplier,
@@ -379,10 +386,10 @@ impl TimelineAudio {
                         self.project.settings.sample_rate,
                         crate::export::AUDIO_WINDOW_BYTES,
                     ),
-                )
-                .map_err(|error| error.to_string())?;
+                    None,
+                )?;
                 let snapshot = alpha2_engine::EngineProject::new(self.project.clone())
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
                 empty.insert(
                     TimelineAudioSupplier::new(
                         snapshot,
@@ -391,17 +398,11 @@ impl TimelineAudio {
                         windows,
                         self.cancel.clone(),
                     )
-                    .map_err(|error| error.to_string())?,
+                    .map_err(mix_error)?,
                 )
             }
         };
-        supplier.supply(need).map_err(|error| match error {
-            alpha2_host_pipeline::ProjectAudioError::Sources(error) => error.to_string(),
-            alpha2_host_pipeline::ProjectAudioError::MissingSources(sources) => {
-                format!("the timeline's audio mix is missing sources: {sources:?}")
-            }
-            other => other.to_string(),
-        })
+        supplier.supply(need).map_err(mix_error)
     }
 }
 
@@ -409,32 +410,70 @@ pub(crate) struct MobileSupplier<'a> {
     reader: ReaderSupplier<'a, VideoStream, AudioStream>,
     timeline: Option<TimelineFrames>,
     timeline_audio: Option<TimelineAudio>,
+    gate: Arc<crate::session::PauseGate>,
     cancel: CancelToken,
+    failure: Option<Alpha2Error>,
+}
+
+pub(crate) trait RunSupplier: Supplier {
+    fn take_error(&mut self, message: String) -> Alpha2Error {
+        failed_run("ALPHA2_ERROR", message)
+    }
+}
+
+impl RunSupplier for MobileSupplier<'_> {
+    fn take_error(&mut self, message: String) -> Alpha2Error {
+        let failure = self
+            .failure
+            .take()
+            .or_else(|| self.reader.take_failure().map(Alpha2Error::from));
+        if self.cancel.is_cancelled() {
+            return Alpha2Error::Aborted;
+        }
+        failure.unwrap_or_else(|| failed_run("ALPHA2_ERROR", message))
+    }
+}
+
+impl MobileSupplier<'_> {
+    fn keep<T>(&mut self, answer: Result<T, Alpha2Error>) -> Result<T, String> {
+        answer.map_err(|error| {
+            let message = error.to_string();
+            self.failure = Some(error);
+            message
+        })
+    }
 }
 
 impl Supplier for MobileSupplier<'_> {
     fn frame(&mut self, need: &Need) -> Result<Option<SuppliedFrame>, String> {
+        self.gate.wait(&self.cancel);
         match need {
             Need::TimelineFrame { .. } if self.cancel.is_cancelled() => {
                 Err("the extraction was cancelled".into())
             }
-            Need::TimelineFrame { time, .. } => self
-                .timeline
-                .as_ref()
-                .ok_or("this run reads no timeline")?
-                .frame(*time)
-                .map(Some),
+            Need::TimelineFrame { time, .. } => {
+                let answer = self
+                    .timeline
+                    .as_ref()
+                    .ok_or("this run reads no timeline")?
+                    .frame(*time);
+                self.keep(answer).map(Some)
+            }
             _ => self.reader.frame(need),
         }
     }
 
     fn audio(&mut self, need: &Need) -> Result<SuppliedAudio, String> {
+        self.gate.wait(&self.cancel);
         match need {
-            Need::TimelineAudio { .. } => self
-                .timeline_audio
-                .as_mut()
-                .ok_or("this run reads no timeline")?
-                .block(need),
+            Need::TimelineAudio { .. } => {
+                let answer = self
+                    .timeline_audio
+                    .as_mut()
+                    .ok_or("this run reads no timeline")?
+                    .block(need);
+                self.keep(answer)
+            }
             _ => self.reader.audio(need),
         }
     }
@@ -452,33 +491,65 @@ pub(crate) struct MediaInputs<'a> {
     pub pcm_audio_fallback: bool,
 }
 
+impl MediaInputs<'_> {
+    fn source_path(&self, id: &SourceId) -> Result<std::path::PathBuf, Alpha2Error> {
+        self.assets
+            .get(id.as_str())
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| crate::inputs::no_path("source", id.as_str()))
+    }
+
+    fn require(&self) -> Result<(), Alpha2Error> {
+        if self.input.source_id.is_some() {
+            return Ok(());
+        }
+        let files = RequestInputs {
+            assets: self.assets,
+            frames: self.frames,
+            resources: self.resources,
+            effect_assets: self.effect_assets,
+        };
+        files.require(
+            self.project,
+            Reads {
+                pictures: matches!(self.descriptor_input, InputSpec::Video { .. }),
+                sound: matches!(self.descriptor_input, InputSpec::Audio { .. }),
+            },
+        )
+    }
+}
+
+fn reading(declared_color: Option<alpha2_media::ColorMetadata>) -> StreamOptions {
+    StreamOptions {
+        preference: DecodePreference::SoftwareFirst,
+        in_memory: true,
+        declared_color,
+        ..StreamOptions::default()
+    }
+}
+
 pub(crate) fn open_supplier<'a>(
     session: &Alpha2,
     renderer: &'a CpuRenderer,
     inputs: &MediaInputs<'_>,
     cancel: &CancelToken,
 ) -> Result<MobileSupplier<'a>, Alpha2Error> {
-    let path = |id: &SourceId| {
-        inputs
-            .assets
-            .get(id.as_str())
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| Alpha2Error::Failed {
-                details: None,
-                code: "MISSING_INPUT".into(),
-                reason: format!("no media for source {id}"),
-            })
-    };
+    inputs.require()?;
     let source = inputs.input.source_id.clone();
     let video = match (&source, inputs.descriptor_input, session.video_backends()) {
         (Some(id), InputSpec::Video { .. }, Some(backends)) => {
-            let options = StreamOptions {
-                preference: DecodePreference::Software,
-                declared_color: inputs.project.declared_video_color(id),
-                ..StreamOptions::default()
-            };
-            let stream = VideoStream::open_file(&path(id)?, backends, options)?;
-            Some(VideoReader::new(stream, id.clone(), cancel.clone()))
+            let color = inputs.project.declared_video_color(id);
+            let stream =
+                VideoStream::open_file(&inputs.source_path(id)?, backends, reading(color))?;
+            let slack = stream.presentation_slack();
+            let reads = inputs.input.into();
+            Some(VideoReader::new(
+                stream,
+                id.clone(),
+                slack,
+                reads,
+                cancel.clone(),
+            ))
         }
         (Some(_), InputSpec::Video { .. }, None) => {
             return Err(Alpha2Error::Unsupported {
@@ -500,8 +571,8 @@ pub(crate) fn open_supplier<'a>(
                 .or(*sample_rate)
                 .unwrap_or(inputs.project.settings.sample_rate);
             let stream = AudioStream::open_file(
-                &path(id)?,
-                backends.as_ref(),
+                &inputs.source_path(id)?,
+                backends,
                 rate,
                 inputs.input.stream,
                 alpha2_host_media::recovery::DecodePolicy::default(),
@@ -555,7 +626,9 @@ pub(crate) fn open_supplier<'a>(
         reader: ReaderSupplier::new(renderer, video, audio),
         timeline,
         timeline_audio,
+        gate: session.pause_gate(),
         cancel: cancel.clone(),
+        failure: None,
     })
 }
 
@@ -564,7 +637,7 @@ fn extract(
     session: &Alpha2,
     request: &ExtractRequest,
     extractor: &mut dyn Engine,
-    cancel: &CancelToken,
+    (progress, cancel): (&ProgressReporter, &CancelToken),
 ) -> Result<Vec<alpha2_model::DataSet>, Alpha2Error> {
     let invalid = |error: &dyn std::fmt::Display| Alpha2Error::invalid(error.to_string());
     let project = Project::from_json(&request.project_json).map_err(|error| invalid(&error))?;
@@ -577,7 +650,7 @@ fn extract(
         .map(serde_json::from_str)
         .transpose()
         .map_err(|error| invalid(&error))?;
-    let renderer = CpuRenderer::new(1);
+    let renderer = CpuRenderer::new(crate::export::plugin_draw_threads());
     let mut supplier = open_supplier(
         session,
         &renderer,
@@ -600,34 +673,36 @@ fn extract(
         extractor,
         &mut supplier,
         made_from.as_ref(),
+        &mut |session| {
+            progress.report(session.stage(), session.progress(), cancel);
+            if cancel.is_cancelled() {
+                return Err(DriveError::Stopped("cancelled".into()));
+            }
+            Ok(())
+        },
     )
     .map_err(|error| match error {
         RunError::Request(error) => Alpha2Error::invalid(error.to_string()),
-        RunError::Drive(alpha2_engine::extract::DriveError::Extractor(error))
-            if error.code == Some("CANCELLED") =>
-        {
+        RunError::Drive(DriveError::Extractor(error)) if error.code == Some("CANCELLED") => {
             Alpha2Error::Aborted
         }
-        RunError::Drive(alpha2_engine::extract::DriveError::Extractor(error)) => {
-            Alpha2Error::Failed {
-                details: error
-                    .details
-                    .map(|details| serde_json::Value::Object(details).to_string()),
-                code: error.code.unwrap_or("EXTRACTOR_FAILED").into(),
-                reason: error.message,
-            }
-        }
-        RunError::Drive(alpha2_engine::extract::DriveError::Session(error)) => {
-            Alpha2Error::Failed {
-                details: None,
-                code: "INVALID_EMIT".into(),
-                reason: error.to_string(),
-            }
-        }
+        RunError::Drive(DriveError::Extractor(error)) => Alpha2Error::Failed {
+            details: error
+                .details
+                .map(|details| serde_json::Value::Object(details).to_string()),
+            code: error.code.unwrap_or("EXTRACTOR_FAILED").into(),
+            reason: error.message,
+        },
+        RunError::Drive(DriveError::Session(error)) => Alpha2Error::Failed {
+            details: None,
+            code: "INVALID_EMIT".into(),
+            reason: error.to_string(),
+        },
         RunError::Drive(error) if cancel.is_cancelled() => {
             let _ = error;
             Alpha2Error::Aborted
         }
+        RunError::Drive(DriveError::Supplier(message)) => supplier.take_error(message),
         RunError::Drive(error) => Alpha2Error::Failed {
             details: None,
             code: "ALPHA2_ERROR".into(),
@@ -659,6 +734,7 @@ impl Alpha2 {
         self: Arc<Self>,
         request: ExtractRequest,
         make: MakeExtractor,
+        progress: Option<Arc<dyn RunProgress>>,
     ) -> Result<Arc<ExtractionHandle>, Alpha2Error> {
         let problems = crate::session::project_problems(&request.project_json);
         if !problems.is_empty() {
@@ -669,9 +745,11 @@ impl Alpha2 {
             gate: self.pause_gate(),
         });
         let cancel = handle.job.cancel_token().clone();
+        let reporter = ProgressReporter::new(progress);
         handle.job.spawn("alpha2-extract", move || {
             let mut built = make(&cancel)?;
-            let mut sets = match extract(&self, &request, &mut *built.extractor, &cancel) {
+            let ran = extract(&self, &request, &mut *built.extractor, (&reporter, &cancel));
+            let mut sets = match reporter.failure().map_or(ran, Err) {
                 Ok(sets) => sets,
                 Err(error) => {
                     built.extractor.discard();
@@ -735,15 +813,18 @@ impl ExtractionHandle {
 
 #[uniffi::export]
 impl Alpha2 {
-    /// Starts `extractor` over `request` on a library thread; the extractor is called there.
+    /// Starts `extractor` over `request` on a library thread; the extractor and `progress` are
+    /// called there.
     ///
     /// # Errors
     /// [`Alpha2Error::InvalidInput`] for an invalid project. Later failures are what
     /// [`ExtractionHandle::outcome`] returns.
+    #[uniffi::method(default(progress = None))]
     pub fn extract(
         self: Arc<Self>,
         request: ExtractRequest,
         extractor: Arc<dyn Extractor>,
+        progress: Option<Arc<dyn RunProgress>>,
     ) -> Result<Arc<ExtractionHandle>, Alpha2Error> {
         let descriptor: Descriptor = serde_json::from_str(&extractor.describe())
             .map_err(|error| Alpha2Error::invalid(format!("invalid descriptor: {error}")))?;
@@ -757,6 +838,7 @@ impl Alpha2 {
                     }),
                 })
             }),
+            progress,
         )
     }
 }
@@ -766,6 +848,10 @@ mod tests {
     use std::sync::OnceLock;
     use std::time::Duration;
 
+    use alpha2_container::Packet;
+    use alpha2_host_media::video_stream::{
+        BackendError, BackendKind, Poll, Submit, VideoBackends, VideoDecodeBackend,
+    };
     use alpha2_render::RenderSize;
 
     use super::*;
@@ -826,7 +912,9 @@ mod tests {
         });
         let error = answer.expect_err("fails");
         assert!(
-            error.contains("effect resource look has no asset path"),
+            error
+                .to_string()
+                .contains("effect resource look has no asset path"),
             "{error}"
         );
     }
@@ -840,7 +928,11 @@ mod tests {
                 frames.frame(at(1)),
                 frames.frame(at(2)),
             ]
-            .map(|answer| answer.map(|frame| frame.width))
+            .map(|answer| {
+                answer
+                    .map(|frame| frame.width)
+                    .map_err(|error| error.to_string())
+            })
         });
         assert_eq!(answers[0], Ok(1));
         let failure = answers[1].clone().expect_err("fails");
@@ -873,7 +965,8 @@ mod tests {
             frames.frame(at(0)).map(|_| ())
         });
         let error = answer.expect_err("fails");
-        assert!(error.contains("render broke"), "{error}");
+        assert_eq!(error.code(), "INTERNAL");
+        assert!(error.to_string().contains("render broke"), "{error}");
     }
 
     #[test]
@@ -977,7 +1070,7 @@ mod tests {
     #[test]
     fn a_timeline_extraction_reads_every_frame() {
         let handle = engine()
-            .extract(request(""), Arc::new(Mean::default()))
+            .extract(request(""), Arc::new(Mean::default()), None)
             .expect("started");
         let sets = outcome(handle).expect("data");
         assert!(
@@ -991,11 +1084,14 @@ mod tests {
         let resources =
             r#""effect_resources":[{"id":"look","kind":"lut3d","locator":"look.cube"}],"#;
         let handle = engine()
-            .extract(request(resources), Arc::new(Mean::default()))
+            .extract(request(resources), Arc::new(Mean::default()), None)
             .expect("started");
-        let error = outcome(handle).expect_err("fails").to_string();
+        let error = outcome(handle).expect_err("fails");
+        assert_eq!(error.code(), "MISSING_INPUT");
         assert!(
-            error.contains("effect resource look has no asset path"),
+            error
+                .to_string()
+                .contains("effect resource look has no asset path"),
             "{error}"
         );
     }
@@ -1004,7 +1100,11 @@ mod tests {
     fn a_cancel_during_a_timeline_extraction_aborts_it() {
         let extractor = Arc::new(Mean::default());
         let handle = engine()
-            .extract(request(""), Arc::clone(&extractor) as Arc<dyn Extractor>)
+            .extract(
+                request(""),
+                Arc::clone(&extractor) as Arc<dyn Extractor>,
+                None,
+            )
             .expect("started");
         // The run may already be past its first frame; a cancel from there on still aborts it.
         let _ = extractor.cancel.set(Arc::clone(&handle));
@@ -1057,7 +1157,7 @@ mod tests {
         };
         let extractor = Arc::new(crate::extract_cases::Digest::new(&case));
         let handle = engine()
-            .extract(request, Arc::clone(&extractor) as Arc<dyn Extractor>)
+            .extract(request, Arc::clone(&extractor) as Arc<dyn Extractor>, None)
             .expect("started");
         let outcome = crate::extract_cases::settled(handle, 120);
         assert!(outcome.is_ok(), "{outcome:?}");
@@ -1074,6 +1174,32 @@ mod tests {
     }
 
     #[test]
+    fn params_the_schema_forbids_are_refused() {
+        use crate::extract_cases::{Digest, case, request, settled, table};
+        let table = table();
+        let mut case = case(&table, "digest-timeline-audio");
+        case["extractor"]["client"]["params_schema"] = serde_json::json!({
+            "type": "object", "properties": {}, "additionalProperties": false
+        });
+        let mut refused = request(&table, &case);
+        let mut parsed: serde_json::Value =
+            serde_json::from_str(&refused.request_json).expect("request");
+        parsed["params"] = serde_json::json!({ "gian": 1 });
+        refused.request_json = parsed.to_string();
+        let handle = engine()
+            .extract(refused, Arc::new(Digest::new(&case)), None)
+            .expect("started");
+        let error = settled(handle, 60).expect_err("refused");
+        assert_eq!(error.code(), "INVALID_INPUT");
+        assert!(
+            error
+                .to_string()
+                .contains("invalid params: params.gian is not allowed"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn an_unknown_node_is_refused_before_anything_is_decoded() {
         use crate::extract_cases::{Digest, case, request, settled, table};
         let table = table();
@@ -1083,7 +1209,7 @@ mod tests {
             *path = "/nowhere/speech.wav".into();
         }
         let handle = engine()
-            .extract(request, Arc::new(Digest::new(&case)))
+            .extract(request, Arc::new(Digest::new(&case)), None)
             .expect("started");
         match settled(handle, 60) {
             Err(Alpha2Error::InvalidInput { problems }) => {
@@ -1103,7 +1229,7 @@ mod tests {
         use crate::extract_cases::{case, request, settled, table, tests_dir};
         let table = table();
         let case = case(&table, "plugin-digest-timeline-cpu");
-        let dir = std::env::temp_dir().join(format!("alpha2-mobile-plugin-{}", std::process::id()));
+        let dir = alpha2_test_support::scratch_dir("mobile-plugin");
         let (manifest, sha256) = alpha2_test_support::extract::pack_plugin(
             &tests_dir().join(".."),
             &dir,
@@ -1116,11 +1242,10 @@ mod tests {
         )
         .expect("the plugin loads");
         let handle = engine()
-            .extract_plugin(request(&table, &case), plugin)
+            .extract_plugin(request(&table, &case), plugin, None)
             .expect("started");
         let sets: serde_json::Value =
             serde_json::from_str(&settled(handle, 120).expect("data")).expect("json");
-        let _ = std::fs::remove_dir_all(dir);
         assert_eq!(
             alpha2_test_support::extract::data_hash(&sets),
             case["sha256"].as_str().expect("sha256")
@@ -1142,8 +1267,7 @@ mod tests {
         case["request"]["extractor"] = serde_json::json!("alpha2.test.supplied");
         case["request"]["outputs"] = serde_json::json!({ "files": "files" });
         case["request"]["params"] = serde_json::json!({ "read": read });
-        let dir =
-            std::env::temp_dir().join(format!("alpha2-mobile-supplied-{}", std::process::id()));
+        let dir = alpha2_test_support::scratch_dir("mobile-supplied");
         let (manifest, sha256) = alpha2_test_support::extract::pack_plugin(
             &tests_dir().join(".."),
             &dir,
@@ -1157,7 +1281,7 @@ mod tests {
                 .map(|(slot, path)| ((*slot).to_owned(), path.to_string_lossy().into_owned()))
                 .collect(),
         )?;
-        let handle = engine().extract_plugin(request(&table, &case), plugin)?;
+        let handle = engine().extract_plugin(request(&table, &case), plugin, None)?;
         let sets = settled(handle, 120)?;
         Ok(serde_json::from_str(&sets).expect("json"))
     }
@@ -1168,7 +1292,7 @@ mod tests {
     ))]
     #[test]
     fn an_app_fills_resource_slots_and_its_data_records_what_was_read() {
-        let dir = std::env::temp_dir().join(format!("alpha2-mobile-slots-{}", std::process::id()));
+        let dir = alpha2_test_support::scratch_dir("mobile-slots");
         std::fs::create_dir_all(dir.join("extra")).expect("dir");
         std::fs::write(dir.join("model.bin"), b"\x01\x02w").expect("model");
         std::fs::write(dir.join("extra/a.txt"), b"alpha").expect("file");
@@ -1211,13 +1335,12 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn an_extractor_whose_making_panics_settles_as_internal() {
         let handle = engine()
-            .start_extraction(request(""), Box::new(|_| panic!("no extractor")))
+            .start_extraction(request(""), Box::new(|_| panic!("no extractor")), None)
             .expect("started");
         match outcome(handle) {
             Err(Alpha2Error::Failed { code, reason, .. }) => {
@@ -1281,6 +1404,7 @@ mod tests {
                         extractor: Box::new(Detailed(descriptor)),
                     })
                 }),
+                None,
             )
             .expect("started");
         match outcome(handle) {
@@ -1330,6 +1454,7 @@ mod tests {
                     kind,
                     size: (video.width, video.height),
                     out: std::collections::VecDeque::new(),
+                    ended: false,
                 }))
             }
         }
@@ -1365,6 +1490,7 @@ mod tests {
             kind: BackendKind,
             size: (u32, u32),
             out: std::collections::VecDeque<i64>,
+            ended: bool,
         }
 
         fn plane(value: u8, width: u32, height: u32) -> Plane {
@@ -1389,7 +1515,11 @@ mod tests {
 
             fn receive(&mut self, _wait: bool) -> Result<Poll, BackendError> {
                 let Some(pts) = self.out.pop_front() else {
-                    return Ok(Poll::Pending);
+                    return Ok(if self.ended {
+                        Poll::Drained
+                    } else {
+                        Poll::Pending
+                    });
                 };
                 let (width, height) = self.size;
                 let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
@@ -1416,10 +1546,12 @@ mod tests {
             }
 
             fn finish_input(&mut self) -> Result<(), BackendError> {
+                self.ended = true;
                 Ok(())
             }
 
             fn flush(&mut self) -> Result<(), BackendError> {
+                self.ended = false;
                 self.out.clear();
                 Ok(())
             }
@@ -1459,12 +1591,16 @@ mod tests {
         }
     }
 
-    fn source_reds(color: Option<alpha2_media::ColorMetadata>) -> Vec<u8> {
+    fn gray_engine() -> Arc<Alpha2> {
+        engine_with(Arc::new(flat_gray::Media))
+    }
+
+    fn engine_with(video_decoders: Arc<dyn VideoBackends>) -> Arc<Alpha2> {
         let media = Arc::new(flat_gray::Media);
         let platform = crate::platform::MediaPlatform {
             name: "test",
             media: crate::export::MediaBackends {
-                video_decoders: media.clone(),
+                video_decoders,
                 audio_decoders: media.clone(),
                 video_encoders: media.clone(),
                 audio_encoders: media,
@@ -1472,13 +1608,21 @@ mod tests {
             video_codecs: Vec::new,
             audio_codecs: Vec::new,
         };
-        let engine = Alpha2::with_platform(
+        Alpha2::with_platform(
             EngineConfig {
                 renderer: RendererMode::Cpu,
                 ..EngineConfig::default()
             },
             Arc::new(platform),
-        );
+        )
+    }
+
+    fn extract_source(
+        engine: &Arc<Alpha2>,
+        color: Option<alpha2_media::ColorMetadata>,
+        extractor: &Arc<FirstRed>,
+        progress: Option<Arc<dyn RunProgress>>,
+    ) -> Arc<ExtractionHandle> {
         let mut project = serde_json::json!({
             "schema_version": 1, "id": "p", "name": "P",
             "settings": { "width": 320, "height": 180, "frame_rate": { "num": 30, "den": 1 },
@@ -1504,14 +1648,183 @@ mod tests {
             effects_json: None,
             effect_assets: HashMap::new(),
         };
+        Arc::clone(engine)
+            .extract(
+                request,
+                Arc::clone(extractor) as Arc<dyn Extractor>,
+                progress,
+            )
+            .expect("started")
+    }
+
+    fn source_reds(color: Option<alpha2_media::ColorMetadata>) -> Vec<u8> {
         let extractor = Arc::new(FirstRed::default());
-        let handle = engine
-            .extract(request, Arc::clone(&extractor) as Arc<dyn Extractor>)
-            .expect("started");
-        outcome(handle).expect("data");
+        outcome(extract_source(&gray_engine(), color, &extractor, None)).expect("data");
         let reds = extractor.0.lock().expect("lock").clone();
         assert!(!reds.is_empty(), "the source frames reach the extractor");
         reds
+    }
+
+    #[derive(Default)]
+    struct HardwareOnly(std::sync::Mutex<Vec<BackendKind>>);
+
+    impl VideoBackends for HardwareOnly {
+        fn open(
+            &self,
+            track: &alpha2_container::TrackInfo,
+            kind: BackendKind,
+        ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+            self.0.lock().expect("lock").push(kind);
+            match kind {
+                BackendKind::Hardware => VideoBackends::open(&flat_gray::Media, track, kind),
+                BackendKind::Software => Err(BackendError::Unsupported(
+                    "the software decoder refuses this stream's parameter sets".into(),
+                )),
+            }
+        }
+    }
+
+    struct BreaksMidRun;
+
+    struct BreaksAfter {
+        packets_left: usize,
+        session: Box<dyn VideoDecodeBackend>,
+    }
+
+    impl VideoBackends for BreaksMidRun {
+        fn open(
+            &self,
+            track: &alpha2_container::TrackInfo,
+            kind: BackendKind,
+        ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+            Ok(Box::new(BreaksAfter {
+                packets_left: 4,
+                session: VideoBackends::open(&flat_gray::Media, track, kind)?,
+            }))
+        }
+    }
+
+    impl VideoDecodeBackend for BreaksAfter {
+        fn kind(&self) -> BackendKind {
+            self.session.kind()
+        }
+
+        fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+            self.packets_left = self
+                .packets_left
+                .checked_sub(1)
+                .ok_or_else(|| BackendError::Corrupt("a damaged picture".into()))?;
+            self.session.submit(packet)
+        }
+
+        fn receive(&mut self, wait: bool) -> Result<Poll, BackendError> {
+            self.session.receive(wait)
+        }
+
+        fn presentation_order(&self) -> bool {
+            self.session.presentation_order()
+        }
+
+        fn finish_input(&mut self) -> Result<(), BackendError> {
+            self.session.finish_input()
+        }
+
+        fn flush(&mut self) -> Result<(), BackendError> {
+            self.session.flush()
+        }
+    }
+
+    #[test]
+    fn a_source_that_fails_mid_run_keeps_its_code() {
+        let extractor = Arc::new(FirstRed::default());
+        let engine = engine_with(Arc::new(BreaksMidRun));
+        let error =
+            outcome(extract_source(&engine, None, &extractor, None)).expect_err("a broken source");
+        assert!(!extractor.0.lock().expect("lock").is_empty(), "mid-run");
+        assert_eq!(error.code(), "MEDIA_DAMAGED", "{error}");
+    }
+
+    struct Pictures(std::sync::atomic::AtomicUsize);
+
+    impl crate::FramesListener for Pictures {
+        fn on_frame(&self, _frame: crate::FrameResult) -> Result<(), crate::ListenerFailure> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn on_failed(
+            &self,
+            index: u32,
+            code: String,
+            message: String,
+        ) -> Result<(), crate::ListenerFailure> {
+            panic!("{index}: {code}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_source_only_the_hardware_reads_is_extracted_as_it_is_drawn() {
+        let decoders = Arc::new(HardwareOnly::default());
+        let engine = engine_with(decoders.clone());
+        let project = serde_json::json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 320, "height": 180, "frame_rate": { "num": 30, "den": 1 },
+                "sample_rate": 48000 },
+            "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+            "timeline": { "tracks": [] }
+        })
+        .to_string();
+        let file = crate::extract_cases::tests_dir().join("corpus/hevc-main10-hlg.mp4");
+        let assets = HashMap::from([("v".to_owned(), file.to_string_lossy().into_owned())]);
+
+        let listener = Arc::new(Pictures(std::sync::atomic::AtomicUsize::new(0)));
+        let drawn = engine
+            .frames(
+                crate::FramesRequest {
+                    project_json: project.clone(),
+                    assets: assets.clone(),
+                    from: crate::FramesFrom::Source {
+                        source_id: "v".into(),
+                    },
+                    size: 64,
+                    entries: vec![crate::FrameEntry {
+                        time_ticks: 4_000,
+                        path: None,
+                    }],
+                    ..crate::FramesRequest::default()
+                },
+                listener.clone(),
+            )
+            .expect("started");
+        pollster::block_on(drawn.outcome()).expect("control: it is drawn");
+        assert_eq!(listener.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            std::mem::take(&mut *decoders.0.lock().expect("lock")),
+            [BackendKind::Hardware]
+        );
+
+        let extractor = Arc::new(FirstRed::default());
+        let handle = engine
+            .extract(
+                ExtractRequest {
+                    project_json: project,
+                    request_json: r#"{"extractor":"com.example.first","version":1,
+                        "input":{"from":"source","source_id":"v","range":{"start":0,"end":48000},
+                          "size":64},
+                        "outputs":{"red":"red"}}"#
+                        .into(),
+                    assets,
+                    ..ExtractRequest::default()
+                },
+                Arc::clone(&extractor) as Arc<dyn Extractor>,
+                None,
+            )
+            .expect("started");
+        outcome(handle).expect("it is extracted");
+        assert_eq!(
+            *decoders.0.lock().expect("lock"),
+            [BackendKind::Software, BackendKind::Hardware]
+        );
     }
 
     #[test]
@@ -1535,5 +1848,103 @@ mod tests {
             reds.iter().all(|&red| red < flat_gray::LUMA - 4),
             "limited range stretches the gray down: {reds:?}"
         );
+    }
+
+    #[test]
+    fn a_paused_engine_holds_a_source_extraction() {
+        let engine = gray_engine();
+        engine.pause();
+        let extractor = Arc::new(FirstRed::default());
+        let handle = extract_source(&engine, None, &extractor, None);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!handle.is_finished());
+        assert_eq!(extractor.0.lock().expect("lock").len(), 0);
+        engine.resume();
+        outcome(handle).expect("data");
+        assert!(!extractor.0.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn a_cancel_ends_a_held_source_extraction() {
+        let engine = gray_engine();
+        engine.pause();
+        let extractor = Arc::new(FirstRed::default());
+        let handle = extract_source(&engine, None, &extractor, None);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        handle.cancel();
+        let ended = outcome(handle);
+        assert!(matches!(ended, Err(Alpha2Error::Aborted)), "{ended:?}");
+        assert_eq!(extractor.0.lock().expect("lock").len(), 0);
+    }
+
+    #[derive(Default)]
+    struct Events {
+        events: std::sync::Mutex<Vec<crate::RunProgressEvent>>,
+        most: Option<usize>,
+    }
+
+    impl RunProgress for Events {
+        fn on_progress(
+            &self,
+            event: crate::RunProgressEvent,
+        ) -> Result<(), crate::ProgressFailure> {
+            let mut events = self.events.lock().expect("lock");
+            events.push(event);
+            if self.most.is_some_and(|most| events.len() >= most) {
+                return Err(crate::ProgressFailure::Failed {
+                    reason: "the app closed the page".into(),
+                });
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_extraction_reports_each_delivery() {
+        let (progress, extractor) = (Arc::new(Events::default()), Arc::new(FirstRed::default()));
+        let handle = extract_source(
+            &gray_engine(),
+            None,
+            &extractor,
+            Some(Arc::clone(&progress) as Arc<dyn RunProgress>),
+        );
+        let data = outcome(handle).expect("data");
+        let report = |stage: &str, completed: u64, covered: u64| crate::RunProgressEvent {
+            stage: stage.into(),
+            pass: 0,
+            completed,
+            total: None,
+            covered,
+            span: 40_000,
+        };
+        let mut expected = vec![report("begin", 0, 0), report("pass", 0, 0)];
+        expected.extend((0..4).map(|frame| report("pass", frame + 1, frame * 12_000)));
+        expected.push(report("end", 4, 40_000));
+        assert_eq!(*progress.events.lock().expect("lock"), expected);
+        let unheard = extract_source(&gray_engine(), None, &extractor, None);
+        assert_eq!(outcome(unheard).expect("data"), data);
+    }
+
+    #[test]
+    fn a_failing_progress_callback_ends_the_extraction() {
+        let progress = Arc::new(Events {
+            most: Some(4),
+            ..Events::default()
+        });
+        let extractor = Arc::new(FirstRed::default());
+        let handle = extract_source(
+            &gray_engine(),
+            None,
+            &extractor,
+            Some(Arc::clone(&progress) as Arc<dyn RunProgress>),
+        );
+        let ended = outcome(handle);
+        assert!(
+            matches!(&ended, Err(Alpha2Error::Failed { code, reason, .. })
+                if code == "PROGRESS_CALLBACK_FAILED" && reason.contains("closed the page")),
+            "{ended:?}"
+        );
+        assert_eq!(progress.events.lock().expect("lock").len(), 4);
+        assert_eq!(extractor.0.lock().expect("lock").len(), 2);
     }
 }

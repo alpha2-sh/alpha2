@@ -502,6 +502,66 @@ test("without a writable origin-private file system a proxy is kept in memory, w
   }
 });
 
+function refusedOrigin() {
+  const opfs = origin();
+  globalThis.navigator.storage.getDirectory = async () => {
+    throw new DOMException("The operation is insecure.", "SecurityError");
+  };
+  return opfs;
+}
+
+for (const [page, open] of [
+  ["without files it can write", () => origin({ writable: false })],
+  ["whose private storage is refused", refusedOrigin],
+])
+  test(`the proxies kept in the memory of a page ${page} stay within the limit together, and a removal frees room`, async () => {
+    const opfs = open();
+    try {
+      const { ProxyStore } = await storeModule();
+      const memoryLimit = 64 * MiB;
+      const store = new ProxyStore({ memoryLimit });
+      const make = async (digit) =>
+        store.generate(await original(30), made_from(digit.repeat(64))).then(
+          () => "made",
+          (error) => error.code,
+        );
+      const answers = [];
+      for (const digit of "0123456789") answers.push(await make(digit));
+      const kept = await store.list();
+      const bytes = kept.reduce((sum, proxy) => sum + proxy.bytes, 0);
+      assert.deepEqual(opfs.files(), []);
+      assert.ok(kept.length > 1);
+      assert.ok(bytes <= memoryLimit, `${bytes} bytes are kept in memory`);
+      assert.deepEqual(
+        answers,
+        [..."0123456789"].map((_, at) =>
+          at < kept.length ? "made" : "resource_limit",
+        ),
+      );
+      await store.remove(["0".repeat(64)]);
+      assert.equal(await make("9"), "made");
+      assert.equal(await make("0"), "resource_limit");
+    } finally {
+      opfs.close();
+    }
+  });
+
+test("a proxy in memory made again does not count the one it replaces", async () => {
+  const opfs = origin({ writable: false });
+  try {
+    const { ProxyStore } = await storeModule();
+    const store = new ProxyStore({ memoryLimit: 64 * MiB });
+    const file = await original(60);
+    const media = made_from("a".repeat(64));
+    for (const longEdge of [320, 160, 320, 160]) {
+      await store.generate(file, media, { longEdge });
+      assert.equal((await store.list()).length, 1);
+    }
+  } finally {
+    opfs.close();
+  }
+});
+
 test("kept proxies are listed and removed, except one a page holds in use", async () => {
   const opfs = origin();
   try {
@@ -957,6 +1017,39 @@ async function clipSession() {
   };
 }
 
+for (const [page, open, onDisk] of [
+  ["whose private storage is refused", refusedOrigin, false],
+  ["that can write files (control)", () => origin(), true],
+])
+  test(
+    `a bridge making a proxy of every import in a page ${page} holds at most 512 MiB of them in memory`,
+    { skip },
+    async () => {
+      const opfs = open();
+      try {
+        const { bridge, close } = await clipSession();
+        for (const digit of "bcdef") {
+          const clip = await original(FRAMES, `${digit}.mp4`);
+          clip.fingerprint = made_from(digit.repeat(64));
+          const {
+            assetIds: [id],
+          } = await bridge.importFiles([clip]);
+          await bridge.generateProxy(id).catch((error) => {
+            assert.equal(error.code, "resource_limit");
+          });
+        }
+        const listed = await bridge.listProxies();
+        const bytes = listed.reduce((sum, proxy) => sum + proxy.bytes, 0);
+        assert.equal(opfs.files().length > 0, onDisk);
+        assert.ok(listed.length === 5 || !onDisk);
+        assert.ok(onDisk || bytes <= 512 * MiB, `${bytes} bytes in memory`);
+        await close();
+      } finally {
+        opfs.close();
+      }
+    },
+  );
+
 test(
   "the bridge replaces the proxy it reads itself when asked for another size",
   { skip },
@@ -1196,3 +1289,92 @@ test("a proxy cancelled while it is set up is never converted, and a cancel reje
     opfs.close();
   }
 });
+
+function placeClip(editor, id) {
+  const trackId = crypto.randomUUID();
+  const span = { start: 0, end: 120000 };
+  const placed = editor.dispatch({
+    type: "transaction",
+    commands: [
+      {
+        type: "track.add",
+        track: { id: trackId, kind: "video", name: "V", clips: [] },
+      },
+      {
+        type: "clip.insert",
+        trackId,
+        clip: {
+          id: crypto.randomUUID(),
+          source_id: id,
+          timeline_range: span,
+          source_range: span,
+          time_map: { type: "forward" },
+        },
+      },
+    ],
+  });
+  assert.ok(placed.ok, placed.error?.message);
+}
+
+for (const [what, media, offline] of [
+  ["an online source's proxy the preview shows", "proxies", false],
+  ["an online source's proxy the preview does not show", "original", false],
+  ["the proxy that stands in for an offline source", "original", true],
+])
+  test(`removeProxies removes ${what}`, { skip }, async () => {
+    const { FakeCanvas } = await import("./support/preview-stubs.mjs");
+    const opfs = origin();
+    try {
+      const { editor, bridge, id, close } = await clipSession();
+      placeClip(editor, id);
+      await bridge.bindPreview(new FakeCanvas(WIDTH, HEIGHT));
+      await bridge.generateProxy(id);
+      if (offline) {
+        const asset = editor.document.assets[id];
+        const put = editor.dispatch({
+          type: "asset.put",
+          asset: { ...asset, missing: true },
+        });
+        assert.ok(put.ok, put.error?.message);
+      }
+      bridge.setPreviewMedia(media);
+      assert.equal(await bridge.seek(0), true);
+      assert.equal(
+        bridge.proxyStatus(id).reading,
+        offline || media === "proxies" ? "proxy" : "original",
+      );
+      assert.deepEqual(await bridge.removeProxies([hashA]), {
+        removed: [hashA],
+        inUse: [],
+      });
+      assert.deepEqual(opfs.files(), []);
+      assert.equal(bridge.proxyStatus(id).available, false);
+      await close();
+    } finally {
+      opfs.close();
+    }
+  });
+
+test(
+  "removing a proxy while it is being adopted removes it",
+  { skip },
+  async () => {
+    const opfs = origin();
+    try {
+      const first = await clipSession();
+      await first.bridge.generateProxy(first.id);
+      await first.close();
+      const { editor, bridge, id, close } = await clipSession();
+      placeClip(editor, id);
+      const conform = bridge.conform("preview_proxy");
+      const removal = bridge.removeProxies([hashA]);
+      await conform;
+      assert.deepEqual(await removal, { removed: [hashA], inUse: [] });
+      assert.deepEqual(opfs.files(), []);
+      assert.equal(bridge.proxyStatus(id).available, false);
+      await close();
+    } finally {
+      opfs.close();
+    }
+  },
+);

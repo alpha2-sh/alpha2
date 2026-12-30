@@ -31,6 +31,17 @@ fn read_descriptor(text: &str) -> Result<String, BindingError> {
         .map_err(|error| BindingError::new(Code::ALPHA2_ERROR, error.to_string()))
 }
 
+fn read_output_caps(text: &str) -> Result<String, BindingError> {
+    let descriptor: Descriptor = serde_json::from_str(text).map_err(|error| {
+        BindingError::new(
+            Code::INVALID_INPUT,
+            format!("the descriptor does not parse: {error}"),
+        )
+    })?;
+    serde_json::to_string(&descriptor.output_caps())
+        .map_err(|error| BindingError::new(Code::ALPHA2_ERROR, error.to_string()))
+}
+
 /// Reads and checks a plugin manifest given as text, as every native loader does, and returns
 /// it as the engine's canonical JSON: the descriptor's defaults filled in, `null` options left
 /// out.
@@ -53,6 +64,18 @@ pub fn parse_plugin_manifest(text: &str) -> Result<String, JsValue> {
 #[wasm_bindgen(js_name = pluginDescriptor)]
 pub fn plugin_descriptor(text: &str) -> Result<String, JsValue> {
     read_descriptor(text).map_err(JsValue::from)
+}
+
+/// What one plugin call may emit to each output of a descriptor, as a JSON array of
+/// `{ name, items, kind }` in the order of `outputs`. `kind` is `sample`, `word`, `interval`,
+/// `audio` or `video_matte`.
+///
+/// # Errors
+/// `INVALID_INPUT` for text that is not a descriptor.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen(js_name = pluginOutputCaps)]
+pub fn plugin_output_caps(text: &str) -> Result<String, JsValue> {
+    read_output_caps(text).map_err(JsValue::from)
 }
 
 #[expect(
@@ -93,6 +116,7 @@ pub fn prepare_plugin_module(bytes: &[u8], memory_bytes: f64) -> Result<Vec<u8>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alpha2_engine::extract::fixtures::WasmPluginModule;
 
     fn complete() -> serde_json::Value {
         let corpus: Vec<serde_json::Value> = serde_json::from_str(include_str!(
@@ -167,15 +191,39 @@ mod tests {
     }
 
     #[test]
-    fn a_module_takes_the_plugin_load_codes_and_the_memory_cap() {
-        const HEADER: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-        let plain = [&HEADER[..], &[0x05, 0x03, 0x01, 0x00, 0x01]].concat();
-        let shared = [&HEADER[..], &[0x05, 0x04, 0x01, 0x03, 0x01, 0x01]].concat();
-        let capped = prepare_module(&plain, f64::from(1 << 20)).expect("capped");
+    fn output_caps_name_each_outputs_kind_and_most_records() {
+        let mut descriptor = complete()["descriptor"].clone();
+        descriptor["outputs"] = serde_json::json!([
+            { "name": "at", "kind": "points", "channels": ["a", "b"] },
+            { "name": "said", "kind": "words" },
+            { "name": "mask", "kind": "video_matte", "format": "luma8" },
+        ]);
+        let caps = read_output_caps(&descriptor.to_string()).expect("caps");
         assert_eq!(
-            capped,
-            [&HEADER[..], &[0x05, 0x04, 0x01, 0x01, 0x01, 0x10]].concat()
+            serde_json::from_str::<serde_json::Value>(&caps).expect("json"),
+            serde_json::json!([
+                { "name": "at", "items": alpha2_model::MAX_DATA_VALUES / 4, "kind": "sample" },
+                { "name": "said", "items": alpha2_model::MAX_DATA_WORDS, "kind": "word" },
+                { "name": "mask", "items": 65_536, "kind": "video_matte" },
+            ])
         );
+        let refused = read_output_caps("{}").expect_err("not a descriptor");
+        assert_eq!(refused.code, Code::INVALID_INPUT);
+    }
+
+    #[test]
+    fn a_module_takes_the_plugin_load_codes_and_the_memory_cap() {
+        let with_memory = |memory: &[u8]| {
+            WasmPluginModule {
+                memory: memory.to_vec(),
+                ..WasmPluginModule::default()
+            }
+            .bytes()
+        };
+        let plain = with_memory(&[0x01, 0x00, 0x01]);
+        let shared = with_memory(&[0x01, 0x03, 0x01, 0x01]);
+        let capped = prepare_module(&plain, f64::from(1 << 20)).expect("capped");
+        assert_eq!(capped, with_memory(&[0x01, 0x01, 0x01, 0x10]));
         let refused = prepare_module(&shared, f64::from(1 << 20)).expect_err("shared");
         assert_eq!(refused.code.as_str(), "PLUGIN_UNSUPPORTED_FEATURE");
         let refused = prepare_module(b"nope", f64::from(1 << 20)).expect_err("garbage");

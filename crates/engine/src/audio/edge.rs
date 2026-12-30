@@ -1,6 +1,6 @@
 //! The edges of the routing graph: what a sum reads from a track or bus, delayed where needed.
 
-use alpha2_audio::DelayLine;
+use alpha2_audio::{DelayLine, StateBlob, StateError};
 use alpha2_eval::{SampleContext, next_knot, sample_scalar};
 use alpha2_model::{Animated, MAX_CHAIN_EFFECTS, MAX_GAIN, SendTap};
 
@@ -83,6 +83,14 @@ impl DelayedTap {
     pub(super) fn reset(&mut self) {
         self.line.reset();
         self.delayed_this_block = false;
+    }
+
+    pub(super) fn save_state(&self) -> StateBlob {
+        self.line.save_state()
+    }
+
+    pub(super) fn load_state(&mut self, state: &StateBlob) -> Result<(), StateError> {
+        self.line.load_state(state)
     }
 }
 

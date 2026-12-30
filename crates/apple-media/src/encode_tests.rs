@@ -127,13 +127,14 @@ fn encode(
         .open(path)
         .map_err(|error| error.to_string())?;
     let writer = Box::new(Mp4Writer::create(file, Mp4Flavor::Mp4));
-    let mut sink = EncodeSink::new(
+    let (mut sink, sound) = EncodeSink::new(
         writer,
         video,
         config,
         Some((audio, audio_config)),
         alpha2_media::CancelToken::default(),
     );
+    let mut sound = sound.expect("a sound lane");
     let (name, hardware, _) = sink.video_encoder();
     let encoder = (name.to_owned(), hardware);
     let cancel = CancelToken::default();
@@ -142,9 +143,13 @@ fn encode(
             .map_err(|error| error.to_string())?;
     }
     for block in tone_blocks() {
-        sink.write_audio(&block, &cancel)
+        sound
+            .write_audio(&block, &cancel)
             .map_err(|error| error.to_string())?;
     }
+    sound
+        .finish_audio(&cancel)
+        .map_err(|error| error.to_string())?;
     sink.finish().map_err(|error| error.to_string())?;
     Ok(encoder)
 }
@@ -215,7 +220,7 @@ fn check(path: &std::path::Path, layout: PixelLayout, tolerance: f64) -> Vec<Str
     let cancel = CancelToken::default();
     let mut audio = AudioStream::open_file(
         path,
-        &WithPcm(AppleAudio),
+        std::sync::Arc::new(WithPcm(AppleAudio)),
         RATE,
         None,
         DecodePolicy::default(),
@@ -494,7 +499,7 @@ fn encode_through_a_loss(
         .open(path)
         .expect("output");
     let writer = Box::new(Mp4Writer::create(file, Mp4Flavor::Mp4));
-    let mut sink = EncodeSink::new(
+    let (mut sink, _) = EncodeSink::new(
         writer,
         Box::new(encoder),
         config,
@@ -648,7 +653,7 @@ fn encode_lending(path: &std::path::Path, lose_after_lend: Option<u64>) -> Vec<u
         .open(path)
         .expect("output");
     let writer = Box::new(Mp4Writer::create(file, Mp4Flavor::Mp4));
-    let mut sink = EncodeSink::new(
+    let (mut sink, _) = EncodeSink::new(
         writer,
         Box::new(encoder),
         config,
@@ -718,7 +723,7 @@ fn a_dropped_lent_buffer_gives_back_its_place_in_flight() {
 }
 
 #[test]
-fn only_eight_bit_video_range_encoders_lend() {
+fn video_range_encoders_lend() {
     let full = VideoEncodeConfig {
         color: ColorMetadata {
             range: alpha2_media::ColorRange::Full,
@@ -738,7 +743,7 @@ fn only_eight_bit_video_range_encoders_lend() {
     for (name, config, lends) in [
         ("8-bit video range", h264_config(WIDTH, HEIGHT, false), true),
         ("full range", full, false),
-        ("P010", ten_bit, false),
+        ("P010", ten_bit, true),
     ] {
         let mut encoder = VideoToolboxEncoder::open(&config).expect(name);
         assert_eq!(encoder.lender().is_some(), lends, "{name}");
@@ -798,7 +803,7 @@ fn full_range_h264_matte_round_trips_black_white_and_mid_gray() {
         .expect("file");
     let writer = Box::new(Mp4Writer::create(file, Mp4Flavor::Mp4));
     let cancel = CancelToken::default();
-    let mut sink = EncodeSink::new(writer, video, config, None, cancel.clone());
+    let (mut sink, _) = EncodeSink::new(writer, video, config, None, cancel.clone());
 
     let mut luma = vec![0_u8; 256 * 256];
     for y in 64..160 {

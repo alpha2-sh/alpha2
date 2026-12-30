@@ -1,6 +1,15 @@
 //! PDF pages, checked by [`scan`], converted to SVG by hayro-svg, and drawn by the SVG provider.
 
+pub(crate) mod arithmetic;
+mod content;
+mod font_tables;
+mod glyphs;
+mod jbig2;
+mod load;
+mod pages;
+mod programs;
 mod scan;
+mod type1;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -69,6 +78,7 @@ fn looks_like_pdf(bytes: &[u8]) -> bool {
 /// Parses a document within its size and page limits.
 fn load(bytes: Arc<[u8]>) -> Result<Pdf, ExtensionError> {
     check_document_size(&any_page(), &bytes, bytes.len() as u64)?;
+    load::check_tables(&bytes)?;
     let pdf = Pdf::new(Arc::new(bytes)).map_err(|error| match error {
         LoadPdfError::Decryption(DecryptionError::PasswordProtected) => {
             ExtensionError::Unsupported("the PDF is password-protected".into())

@@ -10,7 +10,7 @@ use alpha2_render::decoded::{
 };
 use alpha2_render::{
     ColorPolicy, ExternalTextureLease, GpuVideoPlanes, PendingSourceWork, PreparedSourceTexture,
-    RenderSize, RenderedTexture, Renderer, SourcePresentation, SourceView,
+    RenderSize, RenderedTexture, Renderer, SourceFit, SourcePresentation, SourceView,
 };
 
 use alpha2_host_media::video_stream::{FrameFacts, SurfaceLease};
@@ -54,20 +54,20 @@ impl StoredFrame for GpuSource {
     }
 }
 
-/// Uploads a decoded frame for the GPU renderer, drawn at `size`.
+/// Uploads a decoded frame for the GPU renderer, stored as `fit` says.
 ///
 /// # Errors
 /// An HDR frame the color policy refuses, a plane count that does not match the pixel format,
 /// an unsupported format, or a renderer failure.
 pub fn prepare_gpu(
     renderer: &Renderer,
-    size: RenderSize,
+    fit: SourceFit,
     color: ColorPolicy,
     frame: &DecodedVideoFrame,
 ) -> Result<GpuSource, String> {
     refuse_hdr(color, frame.color)?;
     let coded = coded_size(frame)?;
-    let presentation = presentation(frame, size);
+    let presentation = presentation(frame, fit);
     let prepared = match frame.pixel_format {
         PixelFormat::Yuv(format) => {
             if frame.planes.len() != format.plane_count() {
@@ -110,7 +110,7 @@ pub fn prepare_gpu(
         }
         other => return Err(format!("the decoder returned {other:?}")),
     };
-    Ok(gpu_source(prepared, size))
+    Ok(gpu_source(prepared, presentation.output_size))
 }
 
 fn gpu_source(prepared: PreparedSourceTexture, size: RenderSize) -> GpuSource {
@@ -125,7 +125,7 @@ fn gpu_source(prepared: PreparedSourceTexture, size: RenderSize) -> GpuSource {
     }
 }
 
-/// Prepares a frame whose planes are already GPU textures, drawn at `size`; `lease` keeps what
+/// Prepares a frame whose planes are already GPU textures, stored as `fit` says; `lease` keeps what
 /// the planes need until the renderer's work on them completes.
 ///
 /// # Errors
@@ -133,27 +133,28 @@ fn gpu_source(prepared: PreparedSourceTexture, size: RenderSize) -> GpuSource {
 /// failure.
 pub fn prepare_gpu_planes(
     renderer: &Renderer,
-    size: RenderSize,
+    fit: SourceFit,
     color: ColorPolicy,
     facts: &FrameFacts,
     planes: GpuVideoPlanes<'_>,
     lease: Arc<dyn ExternalTextureLease>,
 ) -> Result<GpuSource, String> {
     refuse_hdr(color, planes.color)?;
-    let presentation = SourcePresentation {
-        output_size: size,
+    let presentation = fit.stored(SourcePresentation {
+        output_size: fit.canvas,
+        canvas: fit.canvas,
         visible_rect: facts.visible_rect,
         orientation: facts.orientation,
         sample_aspect_ratio: (facts.sample_aspect_ratio.num, facts.sample_aspect_ratio.den),
         chroma_siting: facts.chroma_location,
-    };
+    });
     let (prepared, diagnostics) = renderer
         .prepare_gpu_yuv_presented(planes, presentation, color, lease, None)
         .map_err(|error| error.to_string())?;
     if skipped_hdr(&diagnostics) {
         return Err("the project skips HDR sources".into());
     }
-    Ok(gpu_source(prepared, size))
+    Ok(gpu_source(prepared, presentation.output_size))
 }
 
 /// Why a decoder surface did not become a GPU source.
@@ -162,9 +163,10 @@ pub enum SurfaceImportError {
     /// The device cannot import this surface, and is fine: the stream's frames can still be
     /// decoded into memory.
     Refused(String),
-    /// The import failed; `fault` says what it tells about the device.
+    /// The import failed. Without a `fault` the stream's frames can still be decoded into memory,
+    /// as after a refusal.
     Failed {
-        /// A lost, hung or timed-out device, or exhausted memory.
+        /// A lost, hung or timed-out device, or exhausted memory: the export ends.
         fault: Option<alpha2_media::GpuFault>,
         /// Why.
         message: String,
@@ -184,7 +186,7 @@ impl std::error::Error for SurfaceImportError {}
 /// Turns a platform decoder's surfaces into GPU sources: the GPU renderer's path for frames that
 /// stay on the GPU, made by the platform that decodes them.
 pub trait SurfaceImport: Send + Sync {
-    /// The surface `lease` of a frame with `facts`, prepared for `renderer` at `size`.
+    /// The surface `lease` of a frame with `facts`, prepared for `renderer` and stored as `fit` says.
     ///
     /// # Errors
     /// [`SurfaceImportError::Refused`] for a surface the device cannot import; otherwise a
@@ -192,7 +194,7 @@ pub trait SurfaceImport: Send + Sync {
     fn prepare(
         &self,
         renderer: &Renderer,
-        size: RenderSize,
+        fit: SourceFit,
         color: ColorPolicy,
         facts: &FrameFacts,
         lease: &Arc<dyn SurfaceLease>,

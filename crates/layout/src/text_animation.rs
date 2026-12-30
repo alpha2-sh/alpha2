@@ -11,7 +11,8 @@
 
 use alpha2_eval::{SampledAnimator, SampledSelector};
 use alpha2_model::{
-    Easing, RangeOrder, RangeShape, RangeUnits, RunState, RunTime, TextRun, TextUnit,
+    Easing, RangeOrder, RangeShape, RangeUnits, RunState, RunTime, TextAnimator, TextRun,
+    TextSelector, TextUnit,
 };
 use alpha2_text::{
     ClusterState, ColorMix, MAX_CLUSTER_SCALE, RevealEdge, StrokeWidthMix, TextLayout,
@@ -138,11 +139,18 @@ fn units_of(layout: &TextLayout, based_on: TextUnit) -> (Vec<Option<u32>>, u32) 
 /// `e` in unit space, `s <= e`.
 #[allow(clippy::cast_precision_loss, clippy::many_single_char_names)]
 fn range_value(shape: RangeShape, unit: u32, s: f32, e: f32) -> f32 {
+    let i = unit as f32;
     #[allow(clippy::float_cmp)]
     if e == s {
-        return 0.0;
+        let after = if i + 0.5 > s { 1.0 } else { 0.0 };
+        return match shape {
+            RangeShape::RampUp => after,
+            RangeShape::RampDown => 1.0 - after,
+            RangeShape::Square | RangeShape::Triangle | RangeShape::Round | RangeShape::Smooth => {
+                0.0
+            }
+        };
     }
-    let i = unit as f32;
     let ramp = || (i + 0.5 - s) / (e - s);
     let triangle = |u: f32| {
         if (0.0..=1.0).contains(&u) {
@@ -199,6 +207,28 @@ fn run_of_clusters(layout: &TextLayout, runs: &[TextRun]) -> Vec<Option<usize>> 
             (run < runs.len()).then_some(run)
         })
         .collect()
+}
+
+pub(crate) fn timing_moment(
+    runs: &[TextRun],
+    animators: &[TextAnimator],
+    time: MediaTime,
+) -> Option<MediaTime> {
+    let ramp = animators
+        .iter()
+        .filter_map(|animator| match &animator.selector {
+            TextSelector::Timing { ramp, .. } => Some(ramp.ticks().max(0)),
+            _ => None,
+        })
+        .max()?;
+    let spans = || runs.iter().filter_map(|run| run.time);
+    let before = spans().map(|span| span.start.ticks()).min()?;
+    let settled = spans().map(|span| span.end.ticks()).max()?;
+    let moment = time
+        .ticks()
+        .min(settled.saturating_add(ramp))
+        .max(before.saturating_sub(1));
+    Some(MediaTime::from_ticks(moment))
 }
 
 /// A Timing selector's selection of each cluster at `time`.
@@ -565,7 +595,7 @@ fn widened(mix: Option<StrokeWidthMix>, reach: f32, weight: f32) -> StrokeWidthM
     });
     StrokeWidthMix {
         keep: mix.keep * (1.0 - weight),
-        add: mix.add * (1.0 - weight) + reach.min(crate::MAX_STROKE_PIXELS) * weight,
+        add: mix.add * (1.0 - weight) + reach * weight,
     }
 }
 

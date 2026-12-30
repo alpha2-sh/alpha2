@@ -306,9 +306,44 @@ fn a_document_file_past_its_limit_is_refused_before_it_is_read() {
             &path.clone().into(),
             &alpha2_model::ProviderSource::Svg
         )
-        .expect("read"),
-        b"<svg/>"
+        .expect("read")[..],
+        *b"<svg/>"
     );
+}
+
+#[test]
+#[cfg(feature = "extensions")]
+fn an_animated_image_or_exr_file_past_256_mib_is_refused_before_it_is_read() {
+    const LENGTH: u64 = 1 << 30;
+    let directory = scratch_directory("streamed-limit");
+    let exr = alpha2_model::ProviderSource::Exr { primaries: None };
+    let animated = alpha2_model::ProviderSource::AnimatedImage;
+    let mut read = Vec::new();
+    for (name, head, spec) in [
+        ("huge.gif", &b"GIF89a"[..], &animated),
+        ("huge.png", &b"\x89PNG\r\n\x1a\n"[..], &animated),
+        ("huge.webp", &b"RIFF\0\0\0\0WEBPVP8X"[..], &animated),
+        ("huge.exr", &b"\x76\x2f\x31\x01"[..], &exr),
+        ("huge.svg", &b"<svg"[..], &alpha2_model::ProviderSource::Svg),
+    ] {
+        let path = directory.join(name);
+        sparse_tebibyte(&path, head);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("file")
+            .set_len(LENGTH)
+            .expect("shorter");
+        let answer = match alpha2_host_pipeline::providers::read_source(&path.into(), spec) {
+            Ok(bytes) => format!("{} bytes in memory", bytes.len()),
+            Err(error) => error.to_string(),
+        };
+        if !answer.contains(&format!("{LENGTH} bytes, more than the")) {
+            read.push(format!("{name}: {answer}"));
+        }
+    }
+    std::fs::remove_dir_all(&directory).ok();
+    assert!(read.is_empty(), "read whole: {read:?}");
 }
 
 #[test]
@@ -483,6 +518,66 @@ fn exr_sources_export_as_linear_light() {
     std::fs::remove_dir_all(&directory).ok();
 }
 
+#[cfg(feature = "extensions")]
+pub(super) fn sticker_project(scales: &[f64]) -> Project {
+    let clips = scales
+        .iter()
+        .enumerate()
+        .map(|(index, scale)| {
+            json!({"id": format!("c{index}"), "source_id": "sticker",
+                   "timeline_range": {"start": 240_000 * index, "end": 240_000 * (index + 1)},
+                   "source_range": {"start": 0, "end": 240_000},
+                   "visual": {"scale": {"mode": "constant", "value": {"x": scale, "y": scale}}}})
+        })
+        .collect::<Vec<_>>();
+    Project::from_json(
+        &json!({
+            "schema_version": 1, "id": "sticker", "name": "Sticker",
+            "settings": {"width": 1080, "height": 1920, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
+            "sources": [{"id": "sticker", "locator": "asset://sticker", "kind": "video",
+                         "provider": {"format": "lottie"}}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": clips}]}
+        })
+        .to_string(),
+    )
+    .expect("project")
+}
+
+#[test]
+#[cfg(feature = "extensions")]
+fn a_small_sticker_is_drawn_small() {
+    let sticker = 160.0 / 1080.0;
+    for (scales, width) in [
+        (vec![sticker], 540),
+        (vec![0.05], 135),
+        (vec![1.0], 1080),
+        (vec![sticker, 1.0], 1080),
+    ] {
+        let media = alpha2_host_pipeline::providers::ProviderMedia::new(
+            source_opener(),
+            &engine_project(&sticker_project(&scales)),
+            alpha2_host_pipeline::providers::ProviderFiles {
+                originals: HashMap::from([(
+                    "sticker".to_owned(),
+                    extension_corpus("moving.json").into(),
+                )]),
+                ..Default::default()
+            },
+            (1080, 1920),
+            u64::MAX,
+        );
+        let drawn = media
+            .frame(
+                &provider_reader("sticker", "c0"),
+                MediaTime::ZERO,
+                0,
+                &CancelToken::default(),
+            )
+            .expect("a frame");
+        assert_eq!(drawn.visible_rect.width, width, "{scales:?}");
+    }
+}
+
 /// Two frames of a still must share the decoded halves, not each hold a 66 MB (4K) byte copy.
 #[test]
 #[cfg(all(feature = "extensions", target_endian = "little"))]
@@ -504,7 +599,8 @@ fn an_exr_frame_is_handed_over_without_copying_its_halves() {
     )
     .expect("project");
     let media = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &project,
+        source_opener(),
+        &engine_project(&project),
         alpha2_host_pipeline::providers::ProviderFiles {
             originals: HashMap::from([("still".to_owned(), extension_corpus("half.exr").into())]),
             ..Default::default()
@@ -513,9 +609,16 @@ fn an_exr_frame_is_handed_over_without_copying_its_halves() {
         u64::MAX,
     );
     let still = provider_reader("still", "a");
-    let first = media.frame(&still, MediaTime::ZERO, 0).expect("frame 0");
+    let first = media
+        .frame(&still, MediaTime::ZERO, 0, &CancelToken::default())
+        .expect("frame 0");
     let second = media
-        .frame(&still, MediaTime::from_ticks(12_000), 1)
+        .frame(
+            &still,
+            MediaTime::from_ticks(12_000),
+            1,
+            &CancelToken::default(),
+        )
         .expect("frame 1");
     assert_eq!(first.pixel_format, PixelFormat::LinearRgbaF16);
     let (plane, again) = (&first.planes[0], &second.planes[0]);
@@ -537,7 +640,8 @@ fn an_exr_frame_is_handed_over_without_copying_its_halves() {
 fn a_sequence_frame_is_handed_over_premultiplied_without_copying_its_pixels() {
     let project = Project::from_json(&extension_project().to_string()).expect("project");
     let media = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &project,
+        source_opener(),
+        &engine_project(&project),
         alpha2_host_pipeline::providers::ProviderFiles {
             frames: HashMap::from([(
                 "seq".to_owned(),
@@ -551,9 +655,16 @@ fn a_sequence_frame_is_handed_over_premultiplied_without_copying_its_pixels() {
         u64::MAX,
     );
     let seq = provider_reader("seq", "a");
-    let first = media.frame(&seq, MediaTime::ZERO, 0).expect("frame 0");
+    let first = media
+        .frame(&seq, MediaTime::ZERO, 0, &CancelToken::default())
+        .expect("frame 0");
     let held = media
-        .frame(&seq, MediaTime::from_ticks(4_000), 1)
+        .frame(
+            &seq,
+            MediaTime::from_ticks(4_000),
+            1,
+            &CancelToken::default(),
+        )
         .expect("frame 1");
     assert_eq!(first.pixel_format, PixelFormat::Rgba8Premultiplied);
     let (plane, again) = (&first.planes[0], &held.planes[0]);
@@ -623,7 +734,8 @@ fn a_sequence_frame_file_past_the_image_limit_is_refused_before_it_is_read() {
         (8..=10).map(|number| Some(extension_corpus(&format!("sequence_{number:04}.png")))),
     );
     let media = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &project,
+        source_opener(),
+        &engine_project(&project),
         alpha2_host_pipeline::providers::ProviderFiles {
             frames: HashMap::from([("seq".to_owned(), frames)]),
             ..Default::default()
@@ -634,7 +746,7 @@ fn a_sequence_frame_file_past_the_image_limit_is_refused_before_it_is_read() {
     let seq = provider_reader("seq", "a");
     let before = bytes_this_thread_read();
     let error = media
-        .frame(&seq, MediaTime::ZERO, 0)
+        .frame(&seq, MediaTime::ZERO, 0, &CancelToken::default())
         .expect_err("not a picture");
     let read = bytes_this_thread_read() - before;
     std::fs::remove_dir_all(&directory).ok();
@@ -666,6 +778,65 @@ fn a_resource_that_is_not_a_regular_file_is_refused_without_opening_it() {
     std::fs::remove_dir_all(&directory).ok();
     let error = read.expect_err("a pipe is not a resource file");
     assert!(error.to_string().contains("not a regular file"), "{error}");
+}
+
+#[test]
+#[cfg(all(unix, feature = "extensions"))]
+fn a_provider_source_that_is_not_a_regular_file_is_refused_without_opening_it() {
+    let directory = scratch_directory("source-fifo");
+    let fifo = directory.join("film.gif");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let (done, outcome) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let read = alpha2_host_pipeline::providers::read_source(
+            &fifo.into(),
+            &alpha2_model::ProviderSource::AnimatedImage,
+        );
+        done.send(read.map(|bytes| bytes.len())).ok();
+    });
+    let read = outcome.recv_timeout(std::time::Duration::from_secs(10));
+    std::fs::remove_dir_all(&directory).ok();
+    let error = read
+        .expect("the read returns without a writer")
+        .expect_err("a pipe is not a source file");
+    assert!(
+        matches!(&error, alpha2_host_pipeline::providers::SourceReadError::Extension(
+            alpha2_extensions::ExtensionError::MissingResource(message)
+        ) if message.contains("not a regular file")),
+        "{error}"
+    );
+}
+
+#[test]
+#[cfg(feature = "extensions")]
+fn an_animated_image_of_exactly_256_mib_is_read_whole() {
+    const LIMIT: u64 = 256 << 20;
+    let directory = scratch_directory("source-limit");
+    let path = directory.join("film.gif");
+    sparse_tebibyte(&path, b"GIF89a");
+    let read = |length: u64| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("file")
+            .set_len(length)
+            .expect("length");
+        alpha2_host_pipeline::providers::read_source(
+            &path.clone().into(),
+            &alpha2_model::ProviderSource::AnimatedImage,
+        )
+        .map(|bytes| (bytes.len() as u64, bytes[..6].to_vec()))
+    };
+    let whole = read(LIMIT);
+    let past = read(LIMIT + 1);
+    std::fs::remove_dir_all(&directory).ok();
+    assert_eq!(whole.expect("read"), (LIMIT, b"GIF89a".to_vec()));
+    let error = past.expect_err("one byte past the limit");
+    assert!(error.to_string().contains("animated image"), "{error}");
 }
 
 #[test]
@@ -705,7 +876,8 @@ fn a_sequence_reads_each_frame_file_when_the_export_shows_it() {
         .collect::<Vec<_>>();
     let project = Project::from_json(&extension_project().to_string()).expect("project");
     let media = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &project,
+        source_opener(),
+        &engine_project(&project),
         alpha2_host_pipeline::providers::ProviderFiles {
             frames: HashMap::from([("seq".to_owned(), paths.clone())]),
             ..Default::default()
@@ -715,16 +887,28 @@ fn a_sequence_reads_each_frame_file_when_the_export_shows_it() {
     );
     let seq = provider_reader("seq", "seq-clip");
     std::fs::remove_file(paths[3].as_ref().expect("path")).expect("remove");
-    let first = media.frame(&seq, MediaTime::ZERO, 0).expect("frame 0");
+    let first = media
+        .frame(&seq, MediaTime::ZERO, 0, &CancelToken::default())
+        .expect("frame 0");
     assert_eq!(
         (first.visible_rect.width, first.visible_rect.height),
         (48, 32)
     );
     media
-        .frame(&seq, MediaTime::from_ticks(24_000), 2)
+        .frame(
+            &seq,
+            MediaTime::from_ticks(24_000),
+            2,
+            &CancelToken::default(),
+        )
         .expect("frame 2");
     let error = media
-        .frame(&seq, MediaTime::from_ticks(36_000), 3)
+        .frame(
+            &seq,
+            MediaTime::from_ticks(36_000),
+            3,
+            &CancelToken::default(),
+        )
         .expect_err("frame 3 is gone");
     assert!(error.message.contains("sequence_0010.png"), "{error}");
     std::fs::remove_dir_all(&directory).ok();
@@ -836,6 +1020,80 @@ fn provider_diagnostics_are_reported_with_the_export_and_its_failure() {
         failure["diagnostics"]["providerDiagnostics"], expected,
         "{failure}"
     );
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+#[cfg(feature = "extensions")]
+#[test]
+fn a_gif_with_short_delays_does_not_hide_the_missing_image_of_another_source() {
+    const FRAMES: u16 = 300;
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("notes-of-one-gif");
+    let svg = directory.join("badge.svg");
+    std::fs::write(
+        &svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"><image href="art/badge.png" x="0" y="0" width="96" height="64"/></svg>"#,
+    )
+    .expect("svg");
+    let gif = |delay: u8| {
+        let mut bytes = b"GIF89a\x40\0\x40\0\x80\0\0\x10\x20\x30\xff\xff\xff".to_vec();
+        for frame in 0..FRAMES {
+            let [x, _] = (frame % 64).to_le_bytes();
+            bytes.extend_from_slice(&[0x21, 0xf9, 4, 4, delay, 0, 0, 0]);
+            bytes.extend_from_slice(&[0x2c, x, 0, 0, 0, 1, 0, 1, 0, 0]);
+            bytes.extend_from_slice(&[2, 2, 0x44, 1, 0]);
+        }
+        bytes.push(0x3b);
+        let path = directory.join(format!("delay-{delay}.gif"));
+        std::fs::write(&path, bytes).expect("gif");
+        path
+    };
+    let clip = |source: &str, start: i64| {
+        json!({"id": format!("c-{source}"), "source_id": source,
+               "timeline_range": {"start": start, "end": start + 120_000},
+               "source_range": {"start": 0, "end": 120_000}})
+    };
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    for delay in [10, 0] {
+        let result = host
+            .handle(
+                parse_request(
+                    &json!({
+                        "protocolVersion": 2, "requestId": "notes", "operation": "export",
+                        "project": {
+                            "schema_version": 1, "id": "notes", "name": "Notes",
+                            "settings": {"width": 96, "height": 64, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+                            "sources": [
+                                {"id": "gif", "locator": "asset://gif", "kind": "video", "provider": {"format": "animated_image"}},
+                                {"id": "badge", "locator": "asset://badge", "kind": "image", "provider": {"format": "svg"}}
+                            ],
+                            "timeline": {"tracks": [{"id": "v1", "name": "V1", "kind": "video",
+                                "clips": [clip("gif", 0), clip("badge", 120_000)]}]}
+                        },
+                        "assets": {"gif": gif(delay), "badge": svg},
+                        "startTicks": 0, "endTicks": 240_000,
+                        "frameRate": {"num": 10, "den": 1},
+                        "includeAudio": false,
+                        "videoCodec": "mpeg4-part2",
+                        "output": directory.join(format!("{delay}.mp4"))
+                    })
+                    .to_string(),
+                )
+                .expect("request"),
+                &mut |_| Ok(()),
+            )
+            .expect("export");
+        let notes = result["providerDiagnostics"].as_array().expect("notes");
+        let named = notes.contains(
+            &json!({"source": "badge", "kind": "missing_image", "href": "art/badge.png"}),
+        );
+        assert!(named, "delay {delay}: {notes:?}");
+        let normalized = notes
+            .iter()
+            .filter(|note| note["kind"] == "normalized_delay")
+            .count();
+        assert_eq!(normalized, usize::from(delay == 0), "delay {delay}");
+    }
     std::fs::remove_dir_all(&directory).ok();
 }
 
@@ -966,10 +1224,20 @@ fn svg_sources_holding_images_are_closed_for_the_budget_once_off_screen() {
         .to_string(),
     )
     .expect("project");
-    let media =
-        alpha2_host_pipeline::providers::ProviderMedia::new(&project, files, (96, 64), 3 << 19);
+    let media = alpha2_host_pipeline::providers::ProviderMedia::new(
+        source_opener(),
+        &engine_project(&project),
+        files,
+        (96, 64),
+        3 << 19,
+    );
     media
-        .frame(&provider_reader("a", "ca"), MediaTime::ZERO, 0)
+        .frame(
+            &provider_reader("a", "ca"),
+            MediaTime::ZERO,
+            0,
+            &CancelToken::default(),
+        )
         .expect("a");
     assert!(
         media.resident_bytes() > 1 << 20,
@@ -977,7 +1245,12 @@ fn svg_sources_holding_images_are_closed_for_the_budget_once_off_screen() {
         media.resident_bytes()
     );
     media
-        .frame(&provider_reader("b", "cb"), MediaTime::ZERO, 5)
+        .frame(
+            &provider_reader("b", "cb"),
+            MediaTime::ZERO,
+            5,
+            &CancelToken::default(),
+        )
         .expect("b");
     assert_eq!(media.open_sources(), 1, "a was last shown at frame 0");
     assert!(
@@ -1048,7 +1321,8 @@ fn readers_of_one_animated_image_keep_their_own_positions() {
     let path = directory.join("long.png");
     write_paced_apng(&path, 8, 60);
     let media = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &two_reader_project(),
+        source_opener(),
+        &engine_project(&two_reader_project()),
         alpha2_host_pipeline::providers::ProviderFiles {
             originals: HashMap::from([
                 ("anim".to_owned(), path.into()),
@@ -1063,7 +1337,12 @@ fn readers_of_one_animated_image_keep_their_own_positions() {
     for frame in 0..30_u64 {
         for (clip, index) in [("a", frame), ("b", frame + 30)] {
             let shown = media
-                .frame(&provider_reader("anim", clip), at(index), frame)
+                .frame(
+                    &provider_reader("anim", clip),
+                    at(index),
+                    frame,
+                    &CancelToken::default(),
+                )
                 .expect("frame");
             assert_eq!(
                 shown.planes[0].bytes[0],
@@ -1075,7 +1354,12 @@ fn readers_of_one_animated_image_keep_their_own_positions() {
     assert_eq!(media.open_sources(), 2, "one animation per reader");
     for clip in ["l", "m"] {
         media
-            .frame(&provider_reader("logo", clip), MediaTime::ZERO, 30)
+            .frame(
+                &provider_reader("logo", clip),
+                MediaTime::ZERO,
+                30,
+                &CancelToken::default(),
+            )
             .expect("logo");
     }
     assert_eq!(media.open_sources(), 3, "one SVG for its readers");
@@ -1097,6 +1381,15 @@ fn readers_of_one_animated_image_share_its_decode_and_kept_frames() {
         ]),
         ..Default::default()
     };
+    let media_within = |budget| {
+        alpha2_host_pipeline::providers::ProviderMedia::new(
+            source_opener(),
+            &engine_project(&two_reader_project()),
+            files(),
+            (96, 64),
+            budget,
+        )
+    };
     let decoded = std::rc::Rc::new(std::cell::Cell::new(0_u64));
     let counter = std::rc::Rc::clone(&decoded);
     let _watch = alpha2_extensions::watch_progress(move || counter.set(counter.get() + 1));
@@ -1107,7 +1400,12 @@ fn readers_of_one_animated_image_share_its_decode_and_kept_frames() {
                  index: u64,
                  frame| {
         let shown = media
-            .frame(&reader(reader_index), at(index), frame)
+            .frame(
+                &reader(reader_index),
+                at(index),
+                frame,
+                &CancelToken::default(),
+            )
             .expect("frame");
         assert_eq!(
             shown.planes[0].bytes[0],
@@ -1116,12 +1414,7 @@ fn readers_of_one_animated_image_share_its_decode_and_kept_frames() {
         );
     };
 
-    let one = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &two_reader_project(),
-        files(),
-        (96, 64),
-        u64::MAX,
-    );
+    let one = media_within(u64::MAX);
     shown(&one, 0, 0, 0);
     let one_reader = one.resident_bytes();
     assert_eq!(
@@ -1131,12 +1424,7 @@ fn readers_of_one_animated_image_share_its_decode_and_kept_frames() {
     );
 
     decoded.set(0);
-    let media = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &two_reader_project(),
-        files(),
-        (96, 64),
-        u64::MAX,
-    );
+    let media = media_within(u64::MAX);
     for index in 0..READERS {
         shown(&media, index, index * 5, 0);
     }
@@ -1162,12 +1450,7 @@ fn readers_of_one_animated_image_share_its_decode_and_kept_frames() {
     }
     assert_eq!(decoded.get(), u64::from(FRAMES));
 
-    let tight = alpha2_host_pipeline::providers::ProviderMedia::new(
-        &two_reader_project(),
-        files(),
-        (96, 64),
-        1,
-    );
+    let tight = media_within(1);
     for index in 0..READERS {
         shown(&tight, index, index, index);
     }
@@ -1191,7 +1474,8 @@ fn readers_opening_at_once_decode_an_animated_image_once() {
     let path = directory.join("long.png");
     write_paced_apng(&path, 8, FRAMES);
     let media = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
-        &two_reader_project(),
+        source_opener(),
+        &engine_project(&two_reader_project()),
         alpha2_host_pipeline::providers::ProviderFiles {
             originals: HashMap::from([
                 ("anim".to_owned(), path.into()),
@@ -1221,7 +1505,12 @@ fn readers_opening_at_once_decode_an_animated_image_once() {
                     released.recv().ok();
                 }
             });
-            media.frame(&provider_reader("anim", "a"), MediaTime::ZERO, 0)
+            media.frame(
+                &provider_reader("anim", "a"),
+                MediaTime::ZERO,
+                0,
+                &CancelToken::default(),
+            )
         })
     };
     entered_rx
@@ -1240,6 +1529,7 @@ fn readers_opening_at_once_decode_an_animated_image_once() {
                 &provider_reader("anim", "b"),
                 MediaTime::from_ticks(12_000),
                 0,
+                &CancelToken::default(),
             )
         })
     };
@@ -1274,7 +1564,8 @@ fn different_provider_sources_are_drawn_at_once() {
     let path = directory.join("long.png");
     write_paced_apng(&path, 8, 4);
     let media = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
-        &two_reader_project(),
+        source_opener(),
+        &engine_project(&two_reader_project()),
         alpha2_host_pipeline::providers::ProviderFiles {
             originals: HashMap::from([
                 ("anim".to_owned(), path.into()),
@@ -1301,7 +1592,12 @@ fn different_provider_sources_are_drawn_at_once() {
                     released.recv().ok();
                 }
             });
-            media.frame(&provider_reader("anim", "a"), MediaTime::ZERO, 0)
+            media.frame(
+                &provider_reader("anim", "a"),
+                MediaTime::ZERO,
+                0,
+                &CancelToken::default(),
+            )
         })
     };
     entered_rx
@@ -1309,7 +1605,14 @@ fn different_provider_sources_are_drawn_at_once() {
         .expect("the animation started decoding");
     let logo = {
         let media = Arc::clone(&media);
-        std::thread::spawn(move || media.frame(&provider_reader("logo", "l"), MediaTime::ZERO, 0))
+        std::thread::spawn(move || {
+            media.frame(
+                &provider_reader("logo", "l"),
+                MediaTime::ZERO,
+                0,
+                &CancelToken::default(),
+            )
+        })
     };
     let started = Instant::now();
     while !logo.is_finished() && started.elapsed() < Duration::from_secs(10) {
@@ -1375,18 +1678,37 @@ fn the_provider_sources_an_export_keeps_open_hold_at_most_their_budget() {
     };
     let source = |id: &str| provider_reader(id, &format!("{id}-clip"));
     let at = |ms: i64| MediaTime::from_ticks(ms * 120);
-    let unbounded =
-        alpha2_host_pipeline::providers::ProviderMedia::new(&project, files(), (96, 64), u64::MAX);
-    unbounded.frame(&source("gif"), at(0), 0).expect("gif");
+    let unbounded = alpha2_host_pipeline::providers::ProviderMedia::new(
+        source_opener(),
+        &engine_project(&project),
+        files(),
+        (96, 64),
+        u64::MAX,
+    );
+    unbounded
+        .frame(&source("gif"), at(0), 0, &CancelToken::default())
+        .expect("gif");
     let one_gif = unbounded.resident_bytes();
     assert!(one_gif > 0);
-    unbounded.frame(&source("logo"), at(0), 0).expect("logo");
+    unbounded
+        .frame(&source("logo"), at(0), 0, &CancelToken::default())
+        .expect("logo");
     let logo = unbounded.resident_bytes() - one_gif;
     assert!(logo > 0 && logo < one_gif);
-    let media =
-        alpha2_host_pipeline::providers::ProviderMedia::new(&project, files(), (96, 64), one_gif);
-    let reference =
-        alpha2_host_pipeline::providers::ProviderMedia::new(&project, files(), (96, 64), u64::MAX);
+    let media = alpha2_host_pipeline::providers::ProviderMedia::new(
+        source_opener(),
+        &engine_project(&project),
+        files(),
+        (96, 64),
+        one_gif,
+    );
+    let reference = alpha2_host_pipeline::providers::ProviderMedia::new(
+        source_opener(),
+        &engine_project(&project),
+        files(),
+        (96, 64),
+        u64::MAX,
+    );
     // (output frame, the sources it shows at a source time, what stays open after it)
     let frames: [(u64, &[&str], i64, u64); 9] = [
         (0, &["gif"], 0, one_gif),
@@ -1402,9 +1724,11 @@ fn the_provider_sources_an_export_keeps_open_hold_at_most_their_budget() {
     ];
     for (frame, shown, time, open) in frames {
         for id in shown {
-            let got = media.frame(&source(id), at(time), frame).expect("frame");
+            let got = media
+                .frame(&source(id), at(time), frame, &CancelToken::default())
+                .expect("frame");
             let expected = reference
-                .frame(&source(id), at(time), frame)
+                .frame(&source(id), at(time), frame, &CancelToken::default())
                 .expect("reference");
             assert_eq!(
                 got.planes[0].bytes, expected.planes[0].bytes,
@@ -1646,7 +1970,8 @@ fn a_provider_only_shard_decodes_beside_the_decoder_shard() {
     }))
     .expect("project");
     let providers = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
-        &project,
+        source_opener(),
+        &engine_project(&project),
         alpha2_host_pipeline::providers::ProviderFiles {
             frames: sources
                 .iter()
@@ -1677,6 +2002,7 @@ fn a_provider_only_shard_decodes_beside_the_decoder_shard() {
         source_id: SourceId::new(source).expect("source ID"),
         media_time: MediaTime::ZERO,
         following: false,
+        reduction: 1,
     };
     worker
         .send(DecodeJob {
@@ -1789,7 +2115,8 @@ fn sequences_shown_together_keep_their_share_of_the_provider_budget() {
             })
             .collect();
         ProviderMedia::new(
-            &project,
+            source_opener(),
+            &engine_project(&project),
             ProviderFiles {
                 frames,
                 ..Default::default()
@@ -1803,7 +2130,9 @@ fn sequences_shown_together_keep_their_share_of_the_provider_budget() {
     let peak_after_playing = |media: &ProviderMedia, ids: &[&str]| {
         for frame in 0..4 {
             for id in ids {
-                media.frame(&reader(id), at(frame), frame).expect("frame");
+                media
+                    .frame(&reader(id), at(frame), frame, &CancelToken::default())
+                    .expect("frame");
             }
         }
         media.peak_bytes() / SEQUENCE_FRAME_BYTES
@@ -1813,18 +2142,22 @@ fn sequences_shown_together_keep_their_share_of_the_provider_budget() {
     let unshared = media(budget);
     assert_eq!(peak_after_playing(&unshared, &FOUR_SEQUENCES), 16);
     let shared = media(budget);
-    shared.share_budget_between_sequences(4);
+    shared.share_budget(4);
     assert_eq!(peak_after_playing(&shared, &FOUR_SEQUENCES), 8);
 
     let alone = media(budget);
-    alone.share_budget_between_sequences(1);
+    alone.share_budget(1);
     assert_eq!(peak_after_playing(&alone, &["s1"]), 4);
 
     let tight = media(1);
-    tight.share_budget_between_sequences(4);
+    tight.share_budget(4);
     assert_eq!(peak_after_playing(&tight, &FOUR_SEQUENCES), 4);
-    let held = tight.frame(&reader("s1"), at(3), 4).expect("held");
-    let again = tight.frame(&reader("s1"), at(3), 5).expect("held again");
+    let held = tight
+        .frame(&reader("s1"), at(3), 4, &CancelToken::default())
+        .expect("held");
+    let again = tight
+        .frame(&reader("s1"), at(3), 5, &CancelToken::default())
+        .expect("held again");
     assert_eq!(
         held.planes[0].bytes.as_ptr(),
         again.planes[0].bytes.as_ptr(),
@@ -1862,4 +2195,83 @@ fn an_export_fits_the_sequences_it_shows_together_in_the_provider_budget() {
         std::fs::read(directory.join("tight.mp4")).expect("tight"),
     );
     std::fs::remove_dir_all(&directory).ok();
+}
+
+#[cfg(feature = "extensions")]
+#[test]
+fn an_export_fits_the_animated_images_it_shows_together_in_the_provider_budget() {
+    const SIDE: u32 = 128;
+    const FRAMES: u32 = 64;
+    const SHOWN: u64 = 4;
+    const FRAME_BYTES: u64 = SIDE as u64 * SIDE as u64 * 4;
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("animation-budget");
+    let asset = directory.join("flat.png");
+    let mut encoder = png::Encoder::new(std::fs::File::create(&asset).expect("file"), SIDE, SIDE);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_animated(FRAMES, 0).expect("animated");
+    encoder.set_frame_delay(1, 10).expect("delay");
+    let mut writer = encoder.write_header().expect("header");
+    for frame in 0..FRAMES {
+        let shade = u8::try_from(frame * 4).expect("shade");
+        writer
+            .write_image_data(&[shade, 255 - shade, 128, 255].repeat((SIDE * SIDE) as usize))
+            .expect("frame");
+    }
+    writer.finish().expect("animation");
+    let file_bytes = std::fs::metadata(&asset).expect("size").len();
+    let ids = (0..SHOWN).map(|id| format!("a{id}")).collect::<Vec<_>>();
+    let end = i64::from(FRAMES) * 12_000;
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let mut export = |name: &str, memory: &Value| {
+        let request = json!({
+            "protocolVersion": 2, "requestId": name, "operation": "export",
+            "project": {
+                "schema_version": 1, "id": "animations", "name": "Animations",
+                "settings": {"width": 96, "height": 64, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+                "sources": ids.iter().map(|id| json!({
+                    "id": id, "locator": format!("asset://{id}"), "kind": "video",
+                    "provider": {"format": "animated_image"}
+                })).collect::<Vec<_>>(),
+                "timeline": {"tracks": ids.iter().map(|id| json!({
+                    "id": format!("t-{id}"), "name": id, "kind": "video", "clips": [{
+                        "id": format!("c-{id}"), "source_id": id,
+                        "timeline_range": {"start": 0, "end": end},
+                        "source_range": {"start": 0, "end": end}}]
+                })).collect::<Vec<_>>()}
+            },
+            "assets": ids.iter().map(|id| (id.clone(), json!(asset))).collect::<serde_json::Map<_, _>>(),
+            "startTicks": 0, "endTicks": end,
+            "frameRate": {"num": 10, "den": 1},
+            "videoCodec": "mpeg4-part2",
+            "memory": memory,
+            "output": directory.join(format!("{name}.mp4"))
+        });
+        host.handle(
+            parse_request(&request.to_string()).expect("request"),
+            &mut |_| Ok(()),
+        )
+        .expect("export")
+    };
+    let budget = 4 * SHOWN * FRAME_BYTES;
+    let peak = |result: &Value| {
+        result["performance"]["peakProviderSourceBytes"]
+            .as_u64()
+            .expect("peak")
+    };
+    let roomy = peak(&export("roomy", &json!({})));
+    let tight = peak(&export("tight", &json!({"providerSourceBytes": budget})));
+    assert_eq!(
+        std::fs::read(directory.join("roomy.mp4")).expect("roomy"),
+        std::fs::read(directory.join("tight.mp4")).expect("tight"),
+    );
+    std::fs::remove_dir_all(&directory).ok();
+    let files_and_decoders = SHOWN * (file_bytes + FRAME_BYTES);
+    assert!(tight < roomy, "{tight} bytes held, {roomy} by default");
+    let allowed = budget + files_and_decoders;
+    assert!(
+        tight <= allowed,
+        "{tight} bytes held, {} times the budget of {budget}",
+        tight / budget
+    );
 }

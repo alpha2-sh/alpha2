@@ -11,6 +11,8 @@ import {
   decodeRecords,
   loadPlugin,
 } from "../dist/plugins.js";
+import { EmitCollector } from "../dist/plugin-emits.js";
+import { runExtractor } from "../dist/extract.js";
 import {
   missingCapability,
   recordSkip,
@@ -165,6 +167,9 @@ async function hostedPlugin({
   fields = "",
   memory = "128",
   features = 0,
+  abi = '(func (export "alpha2_abi") (result i32) i32.const 1)',
+  emit = "(func $emit (param i32 i32) (result i32))",
+  videoExport = "alpha2_video",
 } = {}) {
   const binaryen = (await import("binaryen")).default;
   const json = JSON.stringify(DESCRIPTOR);
@@ -172,19 +177,19 @@ async function hostedPlugin({
   const module = binaryen.parseText(`(module
     (import "alpha2" "fail" (func $fail (param i32 i32)))
     (import "alpha2" "log" (func $log (param i32 i32 i32)))
-    (import "alpha2" "emit" (func $emit (param i32 i32) (result i32)))
+    (import "alpha2" "emit" ${emit})
     (import "alpha2" "resource_size" (func $size (param i32 i32) (result i64)))
     (import "alpha2" "resource_read" (func $read (param i32 i32 i32 i32) (result i32)))
     (memory (export "memory") ${memory})
     ${fields}
     (data (${memory.startsWith("i64") ? "i64" : "i32"}.const 0) "${json.replaceAll('"', "\\22")}")
-    (func (export "alpha2_abi") (result i32) i32.const 1)
+    ${abi}
     (func (export "alpha2_describe") (result i64) ${describe ?? `i64.const ${packed}`})
     (func (export "alpha2_alloc") (param i32 i32) (result i32) ${alloc})
     (func (export "alpha2_free") (param i32 i32 i32))
     (func (export "alpha2_begin") (param i32 i32) (result i32) (local $i i32) ${begin})
     (func (export "alpha2_pass") (param i32 i32) (result i32) i32.const 0)
-    (func (export "alpha2_video") (param i64 i32 i32 i32 i32 i32) (result i32) (local $i i32) ${video})
+    (func (export "${videoExport}") (param i64 i32 i32 i32 i32 i32) (result i32) (local $i i32) ${video})
     (func (export "alpha2_audio") (param i64 i64 i32 i32 i32 i32 i32) (result i32) i32.const 0)
     (func (export "alpha2_end") (result i32) (local $i i32) (local $at i32) ${end}))`);
   module.setFeatures(
@@ -193,6 +198,7 @@ async function hostedPlugin({
       binaryen.Features.RelaxedSIMD |
       binaryen.Features.MultiMemory |
       binaryen.Features.Memory64 |
+      binaryen.Features.ReferenceTypes |
       features,
   );
   const wasm = module.emitBinary();
@@ -352,7 +358,7 @@ test("a describe cannot grow memory past memoryBytes", { skip }, async () => {
   const grow = "(drop (memory.grow (i32.const 1000)))";
   await assert.rejects(
     hostedPlugin({ describe: `${grow} unreachable`, options: { memoryBytes } }),
-    (error) => error.code === "PLUGIN_TRAPPED",
+    (error) => error.code === "PLUGIN_LIMIT",
   );
   await hostedPlugin({
     describe: `${grow} i64.const ${packed}`,
@@ -368,7 +374,7 @@ test(
       hostedPlugin({ describe: "unreachable" }),
       (error) =>
         error.code === "PLUGIN_TRAPPED" &&
-        /describe trapped/.test(error.message),
+        /describe failed: the plugin trapped/.test(error.message),
     );
     const trapping = await hostedPlugin({ alloc: "unreachable" });
     const extractor = trapping.extractor();
@@ -895,5 +901,424 @@ test(
       checked.some((name) => name.startsWith("first-party/")),
       checked.join(", "),
     );
+  },
+);
+
+async function twoVideoCalls(video, fields = "") {
+  const extractor = (await hostedPlugin({ video, fields })).extractor();
+  await extractor.begin(CONTEXT);
+  const taken = [];
+  const out = { sample: (...args) => taken.push(args) };
+  const outcomes = [];
+  for (let time = 0; time < 2; time += 1) {
+    try {
+      extractor.video({ ...FRAME, time }, out);
+      outcomes.push("ok");
+    } catch (error) {
+      outcomes.push(`${error.code}: ${error.message}`);
+    }
+  }
+  return { taken, outcomes };
+}
+
+const watBytes = (bytes) =>
+  [...bytes].map((byte) => `\\${byte.toString(16).padStart(2, "0")}`).join("");
+
+const sampleRecord = (output, value) =>
+  record(
+    1,
+    output,
+    fields((w) => {
+      w.i64(0);
+      w.u32(1);
+      w.u32(0);
+      w.f32(value);
+    }),
+  );
+
+const REFUSED = "(call $emit (i32.const 80000) (i32.const 8))";
+
+test(
+  "a refused batch fails the call whatever the plugin returns",
+  { skip },
+  async () => {
+    const good = sampleRecord(0, 0.5);
+    const control = await twoVideoCalls(
+      `(call $emit (i32.const 90000) (i32.const ${good.length}))`,
+      `(data (i32.const 90000) "${watBytes(good)}")`,
+    );
+    assert.deepEqual(control, {
+      taken: [
+        ["levels", 0, [0.5]],
+        ["levels", 0, [0.5]],
+      ],
+      outcomes: ["ok", "ok"],
+    });
+    const unknown = "INVALID_EMIT: record 0: unknown record tag";
+    for (const video of [`(drop ${REFUSED}) i32.const 0`, REFUSED])
+      assert.deepEqual(await twoVideoCalls(video), {
+        taken: [],
+        outcomes: [unknown, unknown],
+      });
+    assert.deepEqual(
+      (await twoVideoCalls("(call $emit (i32.const -8) (i32.const 8))"))
+        .outcomes,
+      Array(2).fill(
+        "INVALID_EMIT: the records lie outside the module's memory",
+      ),
+    );
+  },
+);
+
+test(
+  "an emit after a refused one traps and ends with INVALID_EMIT",
+  { skip },
+  async () => {
+    const { outcomes } = await twoVideoCalls(
+      `(drop ${REFUSED}) (loop $l (drop ${REFUSED}) (br $l)) unreachable`,
+    );
+    assert.equal(outcomes[0], "INVALID_EMIT: record 0: unknown record tag");
+  },
+);
+
+test(
+  "a call is not blamed for the refused emit or the message of the call before",
+  { skip },
+  async () => {
+    const { outcomes } = await twoVideoCalls(
+      `(if (i64.eqz (local.get 0))
+         (then
+           (i32.store8 (i32.const 90000) (i32.const 120))
+           (call $fail (i32.const 90000) (i32.const 1))
+           (drop ${REFUSED})
+           (return (i32.const 0))))
+       i32.const 1`,
+    );
+    assert.deepEqual(outcomes, [
+      "INVALID_EMIT: record 0: unknown record tag",
+      "EXTRACTOR_FAILED: the plugin failed without saying why",
+    ]);
+  },
+);
+
+const wordRecord = (text) =>
+  record(
+    2,
+    1,
+    fields((w) => {
+      w.i64(0);
+      w.i64(1);
+      w.u32(text.length);
+      w.u32(0xffffffff);
+      w.text(text);
+    }),
+  );
+
+const samplesRecord = (values, lost = []) =>
+  record(
+    1,
+    0,
+    fields((w) => {
+      w.i64(0);
+      w.u32(values.length);
+      for (let at = 0; at < Math.ceil(values.length / 32); at += 1)
+        w.u32(lost[at] ?? 0);
+      for (const value of values) w.f32(value);
+    }),
+  );
+
+const scoredRecord = (score) =>
+  record(
+    3,
+    2,
+    fields((w) => {
+      w.i64(0);
+      w.i64(1);
+      w.u32(1);
+      w.f32(score);
+      w.u32(0xffffffff);
+    }),
+  );
+
+test("a call's emits are held to its outputs, their kinds and their caps", () => {
+  const caps = [
+    { name: "at", items: 3, kind: "sample" },
+    { name: "said", items: 3, kind: "word" },
+    { name: "quiet", items: 3, kind: "interval" },
+  ];
+  const outcome = (...batches) => {
+    const collector = new EmitCollector(caps, 2000);
+    const statuses = batches.map((batch) =>
+      collector.emit(new Uint8Array(batch)),
+    );
+    const { records, refusal } = collector.take();
+    assert.equal(refusal?.code, refusal && "INVALID_EMIT");
+    return [statuses, records.length, refusal?.message];
+  };
+  const good = samplesRecord([1]);
+  assert.deepEqual(outcome(good, [...good, ...good]), [[0, 0], 3, undefined]);
+  assert.deepEqual(outcome(samplesRecord([Number.NaN], [1]))[0], [0]);
+  assert.deepEqual(outcome(samplesRecord(Array(256).fill(0)))[0], [0]);
+  assert.deepEqual(outcome(wordRecord("a".repeat(256)))[0], [0]);
+  for (const [batch, reason] of [
+    [
+      sampleRecord(3, 0),
+      "the plugin emitted to output 3, which it does not declare",
+    ],
+    [
+      sampleRecord(1, 0),
+      "the plugin emitted an incompatible record to word output said",
+    ],
+    [
+      [...good, ...good, ...good],
+      "the plugin emitted more than 3 items to output at in one call",
+    ],
+    [
+      samplesRecord(Array(257).fill(0)),
+      "record 0: a sample has more values than the host takes",
+    ],
+    [
+      wordRecord("a".repeat(257)),
+      "record 0: a text is longer than the host takes",
+    ],
+    [
+      samplesRecord([1], [2]),
+      "record 0: a lost mask marks a value past the count",
+    ],
+    [samplesRecord([Number.NaN]), "record 0: value 0 is not finite"],
+    [
+      scoredRecord(Number.POSITIVE_INFINITY),
+      "record 0: the score is not finite",
+    ],
+    [
+      record(1, 0, new Uint8Array(2001)),
+      "the plugin emitted more than 2000 bytes in one call",
+    ],
+  ])
+    assert.deepEqual(outcome(good, batch, good), [[0, 1, 1], 1, reason]);
+});
+
+test("a call after a refused one starts with nothing counted", () => {
+  const collector = new EmitCollector([
+    { name: "at", items: 1, kind: "sample" },
+  ]);
+  const good = new Uint8Array(samplesRecord([1]));
+  assert.deepEqual([collector.emit(good), collector.emit(good)], [0, 1]);
+  collector.take();
+  assert.equal(collector.emit(good), 0);
+  assert.equal(collector.take().refusal, undefined);
+});
+
+const codeOf = (run) =>
+  run.then(
+    () => "ok",
+    (error) => `${error.code}: ${error.message.split("\n")[0]}`,
+  );
+
+test(
+  "a module that fails while it is instantiated rejects with PLUGIN_LOAD_FAILED",
+  { skip },
+  async () => {
+    const started = (body) => `(func $f ${body}) (start $f)`;
+    assert.equal(await codeOf(hostedPlugin({ fields: started("") })), "ok");
+    const failed =
+      "PLUGIN_LOAD_FAILED: the module did not start: RuntimeError: unreachable";
+    assert.equal(
+      await codeOf(hostedPlugin({ fields: started("unreachable") })),
+      failed,
+    );
+    assert.equal(
+      await codeOf(
+        hostedPlugin({
+          abi: '(func (export "alpha2_abi") (result i32) unreachable)',
+        }),
+      ),
+      failed,
+    );
+  },
+);
+
+test(
+  "a module that is not one of the plugin ABI is refused when it is loaded",
+  { skip },
+  async () => {
+    for (const [change, refusal] of [
+      [
+        { abi: '(func (export "alpha2_abi") (result i32) i32.const 2)' },
+        "PLUGIN_ABI_UNSUPPORTED: the module implements alpha2-plugin/2",
+      ],
+      [
+        { abi: '(global (export "alpha2_abi") i32 (i32.const 1))' },
+        "PLUGIN_LOAD_FAILED: the module does not export the function alpha2_abi",
+      ],
+      [
+        { videoExport: "other" },
+        "PLUGIN_LOAD_FAILED: the module does not export the function alpha2_video",
+      ],
+      [
+        { emit: "(func $emit (param i32) (result i32))" },
+        "PLUGIN_LOAD_FAILED: the module's import emit has another type than alpha2-plugin/1",
+      ],
+      [
+        { emit: "(global $emit i32)" },
+        "PLUGIN_UNSUPPORTED_FEATURE: the module imports alpha2.emit; plugins import only the alpha2 host functions",
+      ],
+    ])
+      assert.equal(await codeOf(hostedPlugin(change)), refusal);
+  },
+);
+
+async function videoCodes(video, change = {}) {
+  const extractor = (await hostedPlugin({ video, ...change })).extractor();
+  await extractor.begin(CONTEXT);
+  const codes = [];
+  for (let time = 0; time < 2; time += 1)
+    codes.push(
+      await codeOf((async () => extractor.video({ ...FRAME, time }, {}))()),
+    );
+  return codes.map((code) => code.split(":")[0]);
+}
+
+const orTrap = (grow) =>
+  `(if (i32.eq ${grow} (i32.const -1)) (then unreachable)) i32.const 0`;
+const growMemory = (pages) => `(memory.grow (i32.const ${pages}))`;
+const growTable = (elements) =>
+  `(table.grow $t (ref.null func) (i32.const ${elements}))`;
+
+test(
+  "a trap after a growth the caps refused ends with PLUGIN_LIMIT, any other with PLUGIN_TRAPPED",
+  { skip },
+  async () => {
+    const options = { memoryBytes: 16 * 1024 * 1024 };
+    const table = {
+      fields: "(table $t 1 funcref) (table $u 1000000 funcref)",
+    };
+    for (const [name, video, change, codes] of [
+      ["a trap", "unreachable", {}, ["PLUGIN_TRAPPED", "PLUGIN_TRAPPED"]],
+      ["growth that fits", orTrap(growMemory(16)), { options }, ["ok", "ok"]],
+      [
+        "growth past the cap",
+        orTrap(growMemory(200)),
+        { options },
+        ["PLUGIN_LIMIT", "PLUGIN_LIMIT"],
+      ],
+      [
+        "growth past the module's own maximum",
+        orTrap(growMemory(2)),
+        { options, memory: "128 129" },
+        ["PLUGIN_TRAPPED", "PLUGIN_TRAPPED"],
+      ],
+      ["elements that fit", orTrap(growTable(10)), table, ["ok", "ok"]],
+      [
+        "elements past the bound of all tables",
+        orTrap(growTable(48_600)),
+        table,
+        ["PLUGIN_LIMIT", "PLUGIN_LIMIT"],
+      ],
+      [
+        "a trap in the call after a refused growth",
+        `(if (i64.eqz (local.get 0))
+           (then (drop ${growMemory(200)}) (return (i32.const 0))))
+         unreachable`,
+        { options },
+        ["ok", "PLUGIN_TRAPPED"],
+      ],
+    ])
+      assert.deepEqual(await videoCodes(video, change), codes, name);
+  },
+);
+
+test(
+  "an ABI export that traps after a refused growth ends with PLUGIN_LIMIT",
+  { skip },
+  async () => {
+    const code = await codeOf(
+      hostedPlugin({
+        options: { memoryBytes: 16 * 1024 * 1024 },
+        abi: `(func (export "alpha2_abi") (result i32) ${orTrap(growMemory(200))})`,
+      }),
+    );
+    assert.equal(
+      code,
+      "PLUGIN_LIMIT: the plugin needed more than 16777216 bytes of memory",
+    );
+  },
+);
+
+test(
+  "an extractor made with other params than the request's is refused",
+  { skip },
+  async () => {
+    const plugin = await hostedPlugin();
+    const extractor = plugin.extractor({ level: 1 });
+    await assert.rejects(extractor.begin({ ...CONTEXT, params: {} }), {
+      code: "INVALID_INPUT",
+      message: "the plugin was made with other params than the request's",
+    });
+    await extractor.begin({ ...CONTEXT, params: { level: 1 } });
+    await plugin.extractor().begin({ ...CONTEXT, params: { level: 2 } });
+  },
+);
+
+async function abortedInDownload(options) {
+  const controller = new AbortController();
+  const plugin = await hostedPlugin({
+    resources: [
+      {
+        name: "model",
+        url: "model.bin",
+        sha256: "0".repeat(64),
+        bytes: 4,
+        lazy: true,
+      },
+    ],
+    serve: (body) => {
+      if (body !== undefined) return new Response(body);
+      setImmediate(() => controller.abort(new Error("closed")));
+      return new Promise(() => {});
+    },
+  });
+  return codeOf(
+    runExtractor(
+      {
+        binding: await binding(),
+        project: {
+          schema_version: 1,
+          id: "p",
+          name: "P",
+          settings: {
+            width: 64,
+            height: 36,
+            frame_rate: { num: 30, den: 1 },
+            sample_rate: 48_000,
+          },
+          sources: [{ id: "v", kind: "video", locator: "v.mp4" }],
+          timeline: { tracks: [] },
+        },
+        media: { v: new Blob([]) },
+        signal: controller.signal,
+        request: {
+          extractor: DESCRIPTOR.id,
+          version: 1,
+          input: {
+            from: "source",
+            source_id: "v",
+            range: { start: 0, end: 8_000 },
+          },
+          outputs: { levels: "d" },
+        },
+      },
+      plugin.extractor({}, options?.(controller.signal)),
+    ),
+  );
+}
+
+test(
+  "an abort during a lazy download ends runExtractor with ABORTED",
+  { skip },
+  async () => {
+    const cancelled = "ABORTED: the extraction was cancelled";
+    assert.equal(await abortedInDownload(), cancelled);
+    assert.equal(await abortedInDownload((signal) => ({ signal })), cancelled);
   },
 );

@@ -66,6 +66,13 @@ unsafe extern "C" {
     fn CVBufferSetAttachment(buffer: CVPixelBufferRef, key: CFTypeRef, value: CFTypeRef, mode: u32);
 }
 
+#[link(name = "IOSurface", kind = "framework")]
+unsafe extern "C" {
+    fn IOSurfaceLookup(id: u32) -> CFTypeRef;
+    fn IOSurfaceGetWidth(surface: CFTypeRef) -> usize;
+    fn IOSurfaceGetHeight(surface: CFTypeRef) -> usize;
+}
+
 /// The renderer's `Metal` device as the host shares it, or `None` (a recorded skip).
 fn shared_context() -> Option<SharedMetalContext> {
     shared_context_without(wgpu::Features::empty())
@@ -398,7 +405,8 @@ fn sample(
         .map_async(&read.slice(..), wgpu::MapMode::Read, |result| {
             result.expect("map");
         });
-    device
+    context
+        .gpu
         .poll(wgpu::PollType::Wait {
             submission_index: Some(submitted),
             timeout: Some(std::time::Duration::from_secs(10)),
@@ -632,7 +640,8 @@ fn clear_planes(
         });
     }
     let submitted = context.gpu.submit([encoder.finish()]);
-    device
+    context
+        .gpu
         .poll(wgpu::PollType::Wait {
             submission_index: Some(submitted),
             timeout: Some(std::time::Duration::from_secs(10)),
@@ -691,7 +700,50 @@ fn a_render_into_the_encoder_planes_is_what_the_pixel_buffer_holds() {
 }
 
 #[test]
-fn only_an_iosurface_backed_eight_bit_video_range_buffer_is_an_encoder_target() {
+fn a_render_into_ten_bit_encoder_planes_is_what_the_pixel_buffer_holds() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    for (width, height) in [(64_usize, 32_usize), (66, 34)] {
+        for [luma, u, v] in [[64_u16, 512, 960], [1023, 0, 1], [0, 1023, 511]] {
+            let kept = pixel_buffer(width, height, PIXEL_FORMAT_420_10_VIDEO_RANGE, true);
+            validated(&context, || {
+                // SAFETY: `kept` is a live buffer for the call.
+                let planes =
+                    unsafe { context.pixel_buffer_planes(kept.0) }.expect("encoder planes");
+                assert_eq!(planes.luma.format(), wgpu::TextureFormat::R16Uint);
+                assert_eq!(planes.chroma.format(), wgpu::TextureFormat::Rg16Uint);
+                let stored = |code: u16| f64::from(code << 6);
+                clear_planes(&context, &planes, stored(luma), (stored(u), stored(v)));
+            });
+            let mismatches = with_planes(&kept, |plane, bytes, stride| {
+                let (columns, rows, expected) = if plane == 0 {
+                    (width, height, vec![luma])
+                } else {
+                    (width.div_ceil(2), height.div_ceil(2), vec![u, v])
+                };
+                let expected = expected
+                    .iter()
+                    .flat_map(|code| (code << 6).to_le_bytes())
+                    .collect::<Vec<_>>();
+                bytes
+                    .chunks(stride)
+                    .take(rows)
+                    .flat_map(|row| row[..columns * expected.len()].chunks(expected.len()))
+                    .filter(|sample| *sample != expected)
+                    .count()
+            });
+            assert_eq!(
+                mismatches,
+                [0, 0],
+                "{width}x{height}: samples the render did not write"
+            );
+        }
+    }
+}
+
+#[test]
+fn only_an_iosurface_backed_video_range_buffer_is_an_encoder_target() {
     let Some(context) = shared_context() else {
         return;
     };
@@ -699,8 +751,8 @@ fn only_an_iosurface_backed_eight_bit_video_range_buffer_is_an_encoder_target() 
         ("420f", pixel_buffer(64, 32, NV12_FULL, true), -2),
         ("BGRA", pixel_buffer(64, 32, BGRA, true), -2),
         (
-            "x420",
-            pixel_buffer(64, 32, PIXEL_FORMAT_420_10_VIDEO_RANGE, true),
+            "xf20",
+            pixel_buffer(64, 32, PIXEL_FORMAT_420_10_FULL_RANGE, true),
             -2,
         ),
         (
@@ -772,7 +824,7 @@ fn helper_codes_have_words() {
             "Metal returned no texture",
             "no IOSurface",
             "not two planes",
-            "not 8-bit video-range NV12",
+            "not video-range NV12 or P010",
             "bad argument",
         ]
     );
@@ -897,4 +949,77 @@ impl crate::conformance::Backend for Conformance {
 #[test]
 fn the_metal_import_keeps_the_interop_contract() {
     crate::conformance::check::<Conformance>();
+}
+
+fn surface_id(buffer: &PixelBuffer) -> u32 {
+    // SAFETY: a live buffer.
+    unsafe { pixel_buffer_surface_id(buffer.0) }.expect("an IOSurface")
+}
+
+const SIZE_OF_THIS_TEST_ONLY: (usize, usize) = (3_838, 2_158);
+
+fn living(ids: &[u32]) -> usize {
+    ids.iter()
+        .filter(|id| {
+            // SAFETY: a lookup by number, whose +1 result is released before returning.
+            unsafe {
+                let surface = IOSurfaceLookup(**id);
+                if surface.is_null() {
+                    return false;
+                }
+                let size = (IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface));
+                CFRelease(surface);
+                size == SIZE_OF_THIS_TEST_ONLY
+            }
+        })
+        .count()
+}
+
+fn left_after_a_while(ids: &[u32]) -> usize {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let left = living(ids);
+        if left == 0 || std::time::Instant::now() >= deadline {
+            return left;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn imported_surfaces_go_with_their_frames() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let buffer = || {
+        pixel_buffer(
+            SIZE_OF_THIS_TEST_ONLY.0,
+            SIZE_OF_THIS_TEST_ONLY.1,
+            NV12_VIDEO,
+            true,
+        )
+    };
+    let held = buffer();
+    let held_id = surface_id(&held);
+    let held = import(&context, held).expect("imports");
+    let never_imported = (0..8).map(|_| surface_id(&buffer())).collect::<Vec<_>>();
+    assert_eq!(left_after_a_while(&never_imported), 0);
+    let imported = (0..8)
+        .map(|_| {
+            let buffer = buffer();
+            let id = surface_id(&buffer);
+            drop(import(&context, buffer).expect("imports"));
+            id
+        })
+        .collect::<Vec<_>>();
+    context
+        .gpu
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    context.flush_imports();
+    assert_eq!(left_after_a_while(&imported), 0);
+    assert_eq!(living(&[held_id]), 1, "a held import keeps its surface");
+    drop(held);
+    context.flush_imports();
+    assert_eq!(left_after_a_while(&[held_id]), 0);
 }

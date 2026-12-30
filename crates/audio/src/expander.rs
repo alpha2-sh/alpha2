@@ -7,7 +7,8 @@ use crate::compressor::{
     DetectorFilter, clamped_ratio, clamped_threshold, detected_peak, finite, positive,
 };
 use crate::control::Ramp;
-use crate::{Biquad, ProcessCtx, Processor, StateBlob, StateError};
+use crate::processor::settling_samples;
+use crate::{Biquad, ProcessCtx, Processor, SettlingHorizon, StateBlob, StateError};
 
 /// Deepest attenuation an expander renders, in decibels.
 pub const MAX_EXPANDER_RANGE_DB: f32 = 96.0;
@@ -290,12 +291,17 @@ impl Processor for Expander {
         self.latency
     }
 
-    fn history_samples(&self) -> u32 {
-        crate::processor::settling_samples(f64::from(
-            self.attack_coefficient.max(self.release_coefficient),
-        ))
+    fn history_samples(&self, horizon: SettlingHorizon) -> u32 {
+        settling_samples(
+            f64::from(self.attack_coefficient.max(self.release_coefficient)),
+            horizon,
+        )
         .saturating_add(self.hold_samples)
-        .saturating_add(self.filter.as_ref().map_or(0, Processor::history_samples))
+        .saturating_add(
+            self.filter
+                .as_ref()
+                .map_or(0, |filter| filter.history_samples(horizon)),
+        )
     }
 
     fn save_state(&self) -> StateBlob {

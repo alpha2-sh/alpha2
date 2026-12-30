@@ -10,12 +10,13 @@ use alpha2_host_media::partial::{ExistingOutput, OutputTarget};
 use alpha2_host_media::probe::ProbeError;
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{MediaKind, Project};
-use alpha2_time::MediaTime;
 
 use crate::diagnostics::ListenerFailure;
 use crate::error::Alpha2Error;
+use crate::handover::{Handover, Put};
 use crate::job::Job;
 use crate::session::{Alpha2, StillSize, StillsRequest, project_problems};
+use crate::stills::Frame;
 
 /// One picture [`Alpha2::frames`] makes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
@@ -109,9 +110,15 @@ pub struct FramesSummary {
     pub renderer_open_ms: Option<f64>,
     /// From the start of the work to its last picture.
     pub elapsed_ms: f64,
+    /// What the pictures lack, as JSON: `providerDiagnostics`, `providerDiagnosticsOmitted`,
+    /// `decodeDiagnostics` and `unmatchedFontFamilies`, as an export's report has them.
+    pub report_json: String,
 }
 
-/// Receives the pictures of [`Alpha2::frames`] on its library thread, as each is made.
+/// Receives the pictures of [`Alpha2::frames`] on a library thread of its own, one at a time and
+/// in order, while the next picture is drawn. A callback may use the session and wait for its
+/// answer, another [`Alpha2::frames`] included, but not for the outcome of its own run, which
+/// ends after the callback.
 #[uniffi::export(with_foreign)]
 pub trait FramesListener: Send + Sync {
     /// One picture.
@@ -136,7 +143,7 @@ pub struct FramesHandle {
 
 #[uniffi::export]
 impl FramesHandle {
-    /// Stops after the picture in hand; [`Self::outcome`] then returns [`Alpha2Error::Aborted`].
+    /// Stops after the callback that is running, if one is; [`Self::outcome`] then returns [`Alpha2Error::Aborted`].
     pub fn cancel(&self) {
         self.job.cancel_token().cancel();
         self.gate.wake();
@@ -255,6 +262,7 @@ fn check(request: &FramesRequest) -> Result<Pictured, Alpha2Error> {
             _ => {}
         }
     }
+    request.inputs().refuse_outputs(paths)?;
     crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
     let project = Project::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
@@ -286,8 +294,6 @@ fn check(request: &FramesRequest) -> Result<Pictured, Alpha2Error> {
     }
 }
 
-type Picture = Result<(MediaTime, (u32, u32), Vec<u8>), Alpha2Error>;
-
 struct Delivery<'a> {
     request: &'a FramesRequest,
     listener: &'a dyn FramesListener,
@@ -296,7 +302,7 @@ struct Delivery<'a> {
 }
 
 impl Delivery<'_> {
-    fn deliver(&mut self, index: usize, picture: Picture) {
+    fn deliver(&mut self, index: usize, picture: Frame) {
         let entry = &self.request.entries[index];
         let index = u32::try_from(index).unwrap_or(u32::MAX);
         let existing = if self.request.overwrite {
@@ -304,7 +310,9 @@ impl Delivery<'_> {
         } else {
             ExistingOutput::Refuse
         };
-        let made = picture.and_then(|(frame_time, (width, height), pixels)| {
+        let made = picture.and_then(|(frame_time, size, pixels)| {
+            let (width, height) = (size.width, size.height);
+            let pixels = alpha2_host_media::tools::unpremultiplied(pixels);
             let pixels = match &entry.path {
                 Some(path) => {
                     alpha2_host_media::write_png(
@@ -396,27 +404,50 @@ fn draw(
         made: 0,
         failed: 0,
     };
-    let drawn = crate::stills::render_each(
-        stills,
-        (&session.gate, cancel),
-        (&session.kept, &session.config, &session.fonts),
-        (session.video.clone(), session.preference),
-        &session.budget,
-        times,
-        |index, frame| {
-            delivery.deliver(
-                index,
-                frame.map(|(frame_time, size, pixels)| {
-                    (
-                        frame_time,
-                        (size.width, size.height),
-                        alpha2_host_media::tools::unpremultiplied(pixels),
-                    )
-                }),
-            );
-            Ok(())
-        },
-    )?;
+    let handover = Handover::new();
+    let drawn = std::thread::scope(|scope| {
+        let delivering = std::thread::Builder::new()
+            .name("alpha2-frames-out".into())
+            .spawn_scoped(scope, || {
+                handover.each(|(index, picture)| {
+                    if !cancel.is_cancelled() {
+                        delivery.deliver(index, picture);
+                    }
+                });
+            })
+            .map_err(|error| {
+                crate::export::failed(
+                    "RESOURCE_LIMIT",
+                    format!("cannot start the delivery thread: {error}"),
+                )
+            })?;
+        let sender = handover.sender();
+        let drawn = crate::stills::render_each(
+            stills,
+            (&session.gate, cancel),
+            (&session.kept, &session.config, &session.fonts),
+            (session.video.clone(), session.preference),
+            &session.budget,
+            times,
+            |index, picture, gives_way| {
+                let put = handover.put((index, picture), gives_way, cancel)?;
+                Ok(match put {
+                    Put::Taken => Put::Taken,
+                    Put::Back((_, picture)) => Put::Back(picture),
+                })
+            },
+        );
+        drop(sender);
+        if let Err(panic) = delivering.join() {
+            std::panic::resume_unwind(panic);
+        }
+        if cancel.is_cancelled() {
+            return Err(Alpha2Error::Aborted);
+        }
+        drawn
+    })?;
+    let mut report = serde_json::json!({});
+    drawn.notes.write_into(&mut report);
     Ok(FramesSummary {
         made: delivery.made,
         failed: delivery.failed,
@@ -424,13 +455,14 @@ fn draw(
         gpu_unavailable: drawn.gpu_unavailable,
         renderer_open_ms: drawn.opened_in.map(|opened| opened.as_secs_f64() * 1000.0),
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+        report_json: report.to_string(),
     })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Shown {
     pub(crate) size: (u32, u32),
-    pub(crate) duration_ticks: Option<i64>,
+    pub(crate) end_ticks: Option<i64>,
 }
 
 fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Error> {
@@ -453,18 +485,15 @@ fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Er
                 format!("{}: no picture to read", path.display()),
             )
         })?;
-    let duration_ticks = probe
-        .tracks
-        .iter()
-        .find(|track| track.video.is_some())
-        .and_then(|track| track.duration_ticks)
-        .or(probe
-            .fingerprint
-            .duration_ticks
-            .map(alpha2_time::MediaTime::ticks));
+    let mut pictures = probe.tracks.iter().filter(|track| track.video.is_some());
+    let end_ticks = pictures
+        .clone()
+        .find(|track| track.default)
+        .or_else(|| pictures.next())
+        .and_then(|track| track.end_ticks);
     Ok(Shown {
         size: (video.width, video.height),
-        duration_ticks,
+        end_ticks,
     })
 }
 
@@ -482,7 +511,7 @@ pub(crate) fn clip_project(
     let (width, height) = delivered_size(shown.size, size);
     let end = match kind {
         MediaKind::Image => 1,
-        _ => shown.duration_ticks.unwrap_or(i64::MAX / 2).max(1),
+        _ => shown.end_ticks.unwrap_or(i64::MAX / 2).max(1),
     };
     let mut settings = serde_json::to_value(&project.settings).map_err(internal)?;
     settings["width"] = width.into();
@@ -506,9 +535,9 @@ fn internal(error: impl std::fmt::Display) -> Alpha2Error {
 }
 
 pub(crate) fn clip_time(kind: MediaKind, shown: Shown, time: i64) -> i64 {
-    match (kind, shown.duration_ticks) {
+    match (kind, shown.end_ticks) {
         (MediaKind::Image, _) => 0,
-        (_, Some(duration)) => time.min(duration - 1).max(0),
+        (_, Some(end)) => time.min(end - 1).max(0),
         (_, None) => time,
     }
 }
@@ -524,9 +553,7 @@ fn source(
         .assets
         .get(id.as_str())
         .map(PathBuf::from)
-        .ok_or_else(|| {
-            crate::export::failed("MISSING_INPUT", format!("no media for source {id}"))
-        })?;
+        .ok_or_else(|| crate::inputs::no_path("source", id.as_str()))?;
     let shown = shown(&path, cancel)?;
     let project = Project::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;

@@ -12,18 +12,20 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use alpha2_audio::{ProcessCtx, TransportState};
-use alpha2_engine::{AudioRenderer, EngineProject, NodeLevels};
-use alpha2_media::{AudioBlock, CancelToken, DecodeError};
+use alpha2_audio::{ProcessCtx, SettlingHorizon, TransportState};
+use alpha2_engine::{AudioCheckpoint, AudioRenderer, EngineProject, NodeLevels};
+use alpha2_media::{AudioBlock, CancelToken};
 
-use crate::project_audio::ProjectAudioSources;
+use crate::project_audio::{
+    ProjectAudioError, ProjectAudioSources, search_project_audio, settle_project_audio,
+};
 use alpha2_host_media::{CpalHostError, CpalOutputHost, RealtimeAudioSource};
 
 mod run;
 mod warmup;
 
 use run::MixRun;
-use warmup::{Place, SecondMix};
+use warmup::{LoopStart, Place, SecondMix};
 
 /// Stereo frames the ring holds: a fifth of a second at 48 kHz, enough to ride out a busy mix
 /// thread without delaying a seek much.
@@ -31,6 +33,8 @@ const RING_FRAMES: usize = 1 << 13;
 
 /// Frames mixed at a time.
 const MIX_BLOCK: usize = 1024;
+
+const OUTPUT_SAYS_ITS_DELAY_WITHIN: Duration = Duration::from_millis(250);
 
 /// The levels of one mixed block.
 #[derive(Clone, Debug, PartialEq)]
@@ -106,9 +110,9 @@ impl Ring {
 struct RingSource(Arc<Ring>);
 
 impl RealtimeAudioSource for RingSource {
-    fn render(&mut self, _ctx: &ProcessCtx, output: &mut [&mut [f32]]) {
+    fn render(&mut self, _ctx: &ProcessCtx, [left, right]: [&mut [f32]; 2]) {
         let ring = &self.0;
-        let frames = output.first().map_or(0, |plane| plane.len());
+        let frames = left.len();
         let read = ring
             .read
             .load(Ordering::Acquire)
@@ -116,14 +120,10 @@ impl RealtimeAudioSource for RingSource {
         let available = ring.written.load(Ordering::Acquire) - read;
         let taken = usize::try_from(available).unwrap_or(usize::MAX).min(frames);
         for index in 0..taken {
-            let frame = ring.get(read + index as u64);
-            for (channel, plane) in output.iter_mut().enumerate() {
-                plane[index] = frame[channel.min(1)];
-            }
+            [left[index], right[index]] = ring.get(read + index as u64);
         }
-        for plane in output.iter_mut() {
-            plane[taken..].fill(0.0);
-        }
+        left[taken..].fill(0.0);
+        right[taken..].fill(0.0);
         ring.read.store(read + taken as u64, Ordering::Release);
         if taken < frames {
             ring.short
@@ -138,6 +138,18 @@ pub struct Mixer<S> {
     renderer: AudioRenderer,
     sources: S,
     levels: bool,
+    mixed_to: Option<i64>,
+    loops_from: Option<i64>,
+    loop_start: Option<AudioCheckpoint>,
+    loop_start_is_of_an_older_project: bool,
+    followed: bool,
+}
+
+fn live_renderer(snapshot: &EngineProject) -> Result<AudioRenderer, String> {
+    let mut renderer =
+        AudioRenderer::new(snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
+    renderer.set_settling_horizon(SettlingHorizon::Live);
+    Ok(renderer)
 }
 
 impl<S: ProjectAudioSources> Mixer<S> {
@@ -145,18 +157,19 @@ impl<S: ProjectAudioSources> Mixer<S> {
     ///
     /// # Errors
     /// The renderer's refusal of the project.
-    pub fn new(snapshot: EngineProject, sources: S) -> Result<Self, String> {
-        Self::over(Arc::new(snapshot), sources)
-    }
-
-    fn over(snapshot: Arc<EngineProject>, sources: S) -> Result<Self, String> {
-        let renderer =
-            AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
+    pub fn new(snapshot: impl Into<Arc<EngineProject>>, sources: S) -> Result<Self, String> {
+        let snapshot = snapshot.into();
+        let renderer = live_renderer(&snapshot)?;
         Ok(Self {
             snapshot,
             renderer,
             sources,
             levels: false,
+            mixed_to: None,
+            loops_from: None,
+            loop_start: None,
+            loop_start_is_of_an_older_project: false,
+            followed: false,
         })
     }
 
@@ -179,66 +192,109 @@ impl<S: ProjectAudioSources> Mixer<S> {
     /// The renderer's refusal of the project; the mix is then unchanged.
     pub fn replace(
         &mut self,
-        snapshot: EngineProject,
+        snapshot: impl Into<Arc<EngineProject>>,
         rebind: impl FnOnce(&mut S),
     ) -> Result<(), String> {
-        self.replace_shared(Arc::new(snapshot), rebind)
-    }
-
-    fn follow(&mut self, replacement: &Replacement<S>) -> bool {
-        let follows = self.renderer.follow(&replacement.snapshot);
-        if follows {
-            self.snapshot = Arc::clone(&replacement.snapshot);
-            replacement.rebind(&mut self.sources);
-        }
-        follows
-    }
-
-    fn replace_shared(
-        &mut self,
-        snapshot: Arc<EngineProject>,
-        rebind: impl FnOnce(&mut S),
-    ) -> Result<(), String> {
-        if !self.renderer.follow(&snapshot) {
-            let mut renderer =
-                AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
+        let snapshot = snapshot.into();
+        if self.renderer.follow(&snapshot) {
+            self.loop_start_is_of_an_older_project = true;
+            self.followed = true;
+        } else {
+            let mut renderer = live_renderer(&snapshot)?;
             renderer.set_levels(self.levels);
             self.renderer = renderer;
+            self.mixed_to = None;
+            self.loop_start = None;
         }
         self.snapshot = snapshot;
         rebind(&mut self.sources);
         Ok(())
     }
 
-    fn settle(&mut self, at: i64, cancel: &CancelToken) -> Result<(), String> {
-        let mut settling = self
-            .renderer
-            .begin_settling(at)
-            .map_err(|error| error.to_string())?;
-        while !settling.is_done() {
-            if cancel.is_cancelled() {
-                return Err(DecodeError::Cancelled.to_string());
-            }
-            let needs = self
-                .renderer
-                .settling_needs(&self.snapshot, &settling)
-                .map_err(|error| error.to_string())?;
-            self.sources
-                .prepare(&needs, cancel)
-                .map_err(|error| error.to_string())?;
-            self.renderer
-                .step_settling(
-                    &self.snapshot,
-                    &mut settling,
-                    &self.sources,
-                    TransportState::Playing,
-                )
-                .map_err(|error| error.to_string())?;
+    fn follow(&mut self, replacement: &Replacement<S>) -> bool {
+        let follows = self.renderer.follow(&replacement.snapshot);
+        if follows {
+            self.loop_start_is_of_an_older_project = true;
+            self.followed = true;
+            self.snapshot = Arc::clone(&replacement.snapshot);
+            replacement.rebind(&mut self.sources);
         }
+        follows
+    }
+
+    fn settle(&mut self, at: i64, cancel: &CancelToken) -> Result<(), String> {
+        settle_project_audio(
+            &mut self.renderer,
+            &self.snapshot,
+            &mut self.sources,
+            at,
+            cancel,
+            || Ok::<_, ProjectAudioError>(()),
+        )
+        .map(drop)
+        .map_err(message_of)
+    }
+
+    fn search(&mut self, at: i64, cancel: &CancelToken) -> Result<(), String> {
+        search_project_audio(
+            &mut self.renderer,
+            &self.snapshot,
+            &mut self.sources,
+            at,
+            cancel,
+        )
+        .map(drop)
+        .map_err(message_of)
+    }
+
+    fn settle_unless_mixed_to(&mut self, at: i64, cancel: &CancelToken) -> Result<(), String> {
+        let followed = std::mem::take(&mut self.followed);
+        if self.mixed_to == Some(at) {
+            return if followed {
+                self.search(at, cancel)
+            } else {
+                Ok(())
+            };
+        }
+        self.mixed_to = None;
+        let kept = self.loop_start.as_ref().filter(|kept| kept.sample() == at);
+        if kept.is_some_and(|kept| self.renderer.restore(kept)) {
+            self.search(at, cancel)?;
+        } else {
+            self.settle(at, cancel)?;
+            if self.loops_from == Some(at) {
+                let settled = self.renderer.checkpoint();
+                self.keep_loop_start(settled);
+            }
+        }
+        self.mixed_to = Some(at);
         Ok(())
     }
 
-    /// The mix of `frames` frames, at most 1,024, from project sample `at`.
+    /// Mixes a range that starts at project sample `start` over and over, or straight on: the
+    /// effects settled at the start of a loop are kept for each return to it.
+    pub fn set_loop_start(&mut self, start: Option<i64>) {
+        if self.loops_from != start {
+            self.loops_from = start;
+            self.loop_start = None;
+        }
+    }
+
+    fn keep_loop_start(&mut self, settled: Option<AudioCheckpoint>) {
+        self.loop_start = settled;
+        self.loop_start_is_of_an_older_project = false;
+    }
+
+    fn loop_start_to_settle(&self) -> Option<i64> {
+        let start = self.loops_from?;
+        let kept = self.loop_start.is_some() && !self.loop_start_is_of_an_older_project;
+        let reaches_back = self.renderer.required_lookahead_samples() > 0
+            || (start > 0 && self.renderer.required_history_samples() > 0);
+        (!kept && reaches_back).then_some(start)
+    }
+
+    /// The mix of `frames` frames, at most 1,024, from project sample `at`. A block that does not
+    /// start where the last one ended settles the effects first, one block of history at a time.
     ///
     /// # Errors
     /// What making the sources ready or rendering met, or a cancel by `cancel`.
@@ -249,6 +305,8 @@ impl<S: ProjectAudioSources> Mixer<S> {
         cancel: &CancelToken,
     ) -> Result<AudioBlock, String> {
         let frames = frames.min(MIX_BLOCK);
+        self.settle_unless_mixed_to(at, cancel)?;
+        self.mixed_to = None;
         let needs = self
             .renderer
             .audio_needs(&self.snapshot, at, frames)
@@ -266,7 +324,16 @@ impl<S: ProjectAudioSources> Mixer<S> {
                 TransportState::Playing,
             )
             .map_err(|error| error.to_string())?;
+        self.mixed_to = i64::try_from(frames).ok().map(|frames| at + frames);
         Ok(self.renderer.block(&status))
+    }
+}
+
+fn message_of(error: ProjectAudioError) -> String {
+    match error {
+        ProjectAudioError::Engine(error) => error.to_string(),
+        ProjectAudioError::Sources(error) => error.to_string(),
+        error => error.to_string(),
     }
 }
 
@@ -321,6 +388,7 @@ struct Control<S> {
     ended: bool,
     replacement: Option<Replacement<S>>,
     second: SecondMix<S>,
+    loop_start: Option<LoopStart>,
     replacement_error: Option<ReplacementError>,
     looped: Option<(i64, i64)>,
     levels: Option<bool>,
@@ -391,6 +459,7 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
                 ended: false,
                 replacement: None,
                 second: SecondMix::Absent,
+                loop_start: None,
                 replacement_error: None,
                 looped,
                 levels: None,
@@ -453,9 +522,13 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
         written
     }
 
-    fn replace(&self, snapshot: EngineProject, rebind: impl Fn(&mut S) + Send + Sync + 'static) {
+    fn replace(
+        &self,
+        snapshot: impl Into<Arc<EngineProject>>,
+        rebind: impl Fn(&mut S) + Send + Sync + 'static,
+    ) {
         let replacement = Replacement {
-            snapshot: Arc::new(snapshot),
+            snapshot: snapshot.into(),
             rebinds: vec![Arc::new(rebind) as Rebind<S>],
         };
         let (control, changed) = &*self.control;
@@ -514,6 +587,7 @@ pub struct PreviewAudio<S> {
     looped: Option<(i64, i64)>,
     start_sample: i64,
     origin: u64,
+    offset_ms: i32,
 }
 
 impl<S> std::fmt::Debug for PreviewAudio<S> {
@@ -537,12 +611,13 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     /// No output device, none at the project rate, or a platform without audio output for this
     /// process (Android before the app hands over its context).
     pub fn start(
-        snapshot: EngineProject,
+        snapshot: impl Into<Arc<EngineProject>>,
         sources: S,
         start_sample: i64,
         looped: Option<(i64, i64)>,
         levels: bool,
     ) -> Result<Self, CpalHostError> {
+        let snapshot = snapshot.into();
         let rate = snapshot.project().settings.sample_rate;
         let ring = Arc::new(Ring::new());
         let host = open_output(RingSource(Arc::clone(&ring)), rate)?;
@@ -557,6 +632,7 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
             looped,
             start_sample,
             origin: 0,
+            offset_ms: 0,
         };
         audio.begin()?;
         Ok(audio)
@@ -566,7 +642,10 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     fn begin(&self) -> Result<(), CpalHostError> {
         let until = Instant::now() + Duration::from_millis(200);
         let wanted = self.origin + (MIX_BLOCK * 2) as u64;
-        while self.mix.ring.written.load(Ordering::Acquire) < wanted && Instant::now() < until {
+        while self.mix.ring.written.load(Ordering::Acquire) < wanted
+            && self.stopped().is_none()
+            && Instant::now() < until
+        {
             std::thread::sleep(Duration::from_millis(1));
         }
         self.host.play()
@@ -602,7 +681,7 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     /// [`Self::reposition`] takes the newest project over at once.
     pub fn replace(
         &self,
-        snapshot: EngineProject,
+        snapshot: impl Into<Arc<EngineProject>>,
         rebind: impl Fn(&mut S) + Send + Sync + 'static,
     ) {
         self.mix.replace(snapshot, rebind);
@@ -615,20 +694,46 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
         self.mix.set_loop(self.looped);
     }
 
-    /// The project sample the listener hears now: where playing started, plus what the device
-    /// took since, less the output's latency, taken round the loop if one is set.
-    #[must_use]
-    pub fn heard_sample(&self) -> i64 {
-        looped_sample(self.heard_run_sample(), self.looped)
+    /// Counts the sound as heard `ms` milliseconds later than the system says (earlier when
+    /// negative), for a delay it does not report, such as a wireless headset's.
+    pub fn set_offset(&mut self, ms: i32) {
+        self.offset_ms = ms;
     }
 
-    /// The sample [`Self::heard_sample`] would be if the loop did not wrap: it only grows while
-    /// playing, by what the device took.
+    /// The project sample the listener hears now: [`Self::heard_run_sample`], not before where
+    /// playing started, and taken round the loop if one is set.
+    #[must_use]
+    pub fn heard_sample(&self) -> i64 {
+        looped_sample(self.heard_run_sample().max(self.start_sample), self.looped)
+    }
+
+    /// What the listener hears now if the loop did not wrap: [`Self::taken_run_sample`] less the
+    /// output's delay. Until the first sample is heard it is before where playing started.
     #[must_use]
     pub fn heard_run_sample(&self) -> i64 {
+        self.taken_run_sample() - self.behind_taken()
+    }
+
+    /// The sample the device takes next if the loop did not wrap. It only grows while playing.
+    #[must_use]
+    pub fn taken_run_sample(&self) -> i64 {
+        self.start_sample + self.taken()
+    }
+
+    fn taken(&self) -> i64 {
         let read = self.mix.ring.read.load(Ordering::Acquire);
-        let taken = i64::try_from(read.saturating_sub(self.origin)).unwrap_or(i64::MAX);
-        self.start_sample + taken - i64::from(self.host.latency_samples())
+        i64::try_from(read.saturating_sub(self.origin)).unwrap_or(i64::MAX)
+    }
+
+    fn behind_taken(&self) -> i64 {
+        let rate = self.host.sample_rate();
+        let output = match self.host.output_delay() {
+            Some(delay) => samples_in(delay, rate),
+            None if self.taken() < samples_in(OUTPUT_SAYS_ITS_DELAY_WITHIN, rate) => self.taken(),
+            None => 0,
+        };
+        let offset = i64::from(self.offset_ms) * i64::from(rate) / 1_000;
+        output + i64::from(self.host.latency_samples()) + offset
     }
 
     /// Whether the ring holds mixed samples the device has not taken.
@@ -668,6 +773,19 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
         lock(&self.mix.failure).clone()
     }
 
+    /// The failure the mix gave up on, `None` while it goes on. A mix that gave up stays silent
+    /// at every place.
+    #[must_use]
+    pub fn stopped(&self) -> Option<MixFailure> {
+        self.last_error().filter(|failure| failure.stopped)
+    }
+
+    /// Ends the output as a device that went away does; see [`CpalOutputHost::lose_output`].
+    #[cfg(feature = "test-hooks")]
+    pub fn lose_output(&self, disconnected: bool) {
+        self.host.lose_output(disconnected);
+    }
+
     /// Measures the levels of every track, bus and the master in each block mixed from now on,
     /// or stops and drops the levels not handed out.
     pub fn set_levels(&self, enabled: bool) {
@@ -680,8 +798,13 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     pub fn levels_heard(&self) -> Vec<BlockLevels> {
         let read = self.mix.ring.read.load(Ordering::Acquire);
         self.mix
-            .levels_before(read.saturating_sub(u64::from(self.host.latency_samples())))
+            .levels_before(read.saturating_add_signed(-self.behind_taken()))
     }
+}
+
+fn samples_in(time: Duration, sample_rate: u32) -> i64 {
+    let samples = time.as_micros() * u128::from(sample_rate) / 1_000_000;
+    i64::try_from(samples).unwrap_or(i64::MAX)
 }
 
 /// Where `sample`, counted on as if `looped` did not wrap, falls within the loop.

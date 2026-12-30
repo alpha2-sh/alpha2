@@ -11,19 +11,20 @@
 
 use alpha2_media::SourceId;
 use alpha2_model::{
-    Animated, AnimatedPoint, ClipBlendMode, ClipEffect, Composition, CompositionId,
-    CompositionReads, EffectValue, Generator, Keyframe, MAX_COMPOSITION_DEPTH, MAX_INLINED_NODES,
-    MatteMode, MediaKind, MediaSource, NodeId, NodeOp, NodeTimeMap, Paint, ShapeMask,
-    VisualProperties,
+    Animated, ClipBlendMode, ClipEffect, Composition, CompositionId, CompositionReads, EffectValue,
+    Generator, MAX_COMPOSITION_DEPTH, MAX_INLINED_NODES, MatteMode, MediaKind, MediaSource, NodeId,
+    NodeOp, NodeTimeMap, ShapeMask, VisualProperties,
 };
 use alpha2_time::MediaTime;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use crate::held_bytes::HeldBytes as _;
 use crate::{GeneratorPlan, ImagePicture};
 
-/// Most bytes all compiled composition plans of one project may hold together, estimated per
-/// [`Step`] (node path plus settings heap). Past this none draws ([`PlanError::TooLarge`]).
+/// Most bytes all compiled composition plans of one project may hold together: every [`Step`] with
+/// its node path and settings, and the paths and time maps of the nodes data is read
+/// through. Past this none draws ([`PlanError::TooLarge`]).
 pub const MAX_PLAN_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A composition's output, drawn by steps in dependency order.
@@ -90,12 +91,11 @@ impl CompositionPlan {
     /// The effect, transition and generator effect invocations the steps run, in step order.
     pub fn effects(&self) -> impl Iterator<Item = &ClipEffect> {
         self.steps.iter().filter_map(|step| match &step.op {
-            StepOp::Effect { effect, .. }
-            | StepOp::Transition { effect, .. }
-            | StepOp::Generator {
-                generator: Generator::Effect { effect },
-                ..
-            } => Some(effect),
+            StepOp::Effect { effect, .. } | StepOp::Transition { effect, .. } => Some(effect),
+            StepOp::Generator { generator, .. } => match &**generator {
+                Generator::Effect { effect } => Some(effect),
+                _ => None,
+            },
             _ => None,
         })
     }
@@ -306,8 +306,8 @@ pub enum StepOp {
     },
     /// A picture the engine draws (a generator node, or a media node naming a generated source).
     Generator {
-        /// What it draws.
-        generator: Generator,
+        /// What it draws, one allocation for every step that draws one source.
+        generator: Arc<Generator>,
         /// Picture time at composition time zero: a media node's start, zero for a generator node.
         start: MediaTime,
         /// Planned tree for a shapes or layout generator.
@@ -450,14 +450,38 @@ pub enum PlanError {
 pub(crate) struct PlanBudget {
     left: u64,
     exceeded: bool,
+    counted: HashMap<*const Generator, Arc<Generator>>,
 }
 
 impl PlanBudget {
-    pub(crate) const fn new(bytes: u64) -> Self {
+    pub(crate) fn new(bytes: u64) -> Self {
         Self {
             left: bytes,
             exceeded: false,
+            counted: HashMap::new(),
         }
+    }
+
+    fn take_step(&mut self, step: &Step) -> Result<(), PlanError> {
+        self.take(step_bytes(step))?;
+        if let Some((generator, bytes)) = generator_bytes(step)
+            && self
+                .counted
+                .insert(Arc::as_ptr(generator), Arc::clone(generator))
+                .is_none()
+        {
+            self.take(bytes)?;
+        }
+        Ok(())
+    }
+
+    fn take(&mut self, bytes: usize) -> Result<(), PlanError> {
+        let left = u64::try_from(bytes)
+            .ok()
+            .and_then(|bytes| self.left.checked_sub(bytes));
+        self.exceeded |= left.is_none();
+        self.left = left.ok_or(PlanError::TooLarge)?;
+        Ok(())
     }
 
     /// Whether a plan needed more than was left.
@@ -470,9 +494,29 @@ impl PlanBudget {
 pub(crate) struct Lookup<'a> {
     compositions: HashMap<&'a CompositionId, &'a Composition>,
     sources: HashMap<&'a SourceId, &'a MediaSource>,
+    generators: HashMap<&'a SourceId, SharedGenerator>,
     reads: CompositionReads<'a>,
     /// The project canvas in pixels.
     canvas: (u32, u32),
+}
+
+#[derive(Clone)]
+pub(crate) struct SharedGenerator {
+    pub(crate) generator: Arc<Generator>,
+    pub(crate) plan: Option<Arc<GeneratorPlan>>,
+}
+
+impl SharedGenerator {
+    fn new(
+        generator: &Generator,
+        canvas: (u32, u32),
+        pictures: &BTreeMap<String, ImagePicture>,
+    ) -> Self {
+        Self {
+            generator: Arc::new(generator.clone()),
+            plan: GeneratorPlan::with_images(generator, canvas, pictures).map(Arc::new),
+        }
+    }
 }
 
 impl<'a> Lookup<'a> {
@@ -489,9 +533,21 @@ impl<'a> Lookup<'a> {
         Self {
             compositions,
             sources: sources.iter().map(|source| (&source.id, source)).collect(),
+            generators: sources
+                .iter()
+                .filter_map(|source| {
+                    let generator = source.generator.as_ref()?;
+                    let shared = SharedGenerator::new(generator, canvas, &BTreeMap::new());
+                    Some((&source.id, shared))
+                })
+                .collect(),
             reads,
             canvas,
         }
+    }
+
+    pub(crate) fn generator(&self, source: &SourceId) -> Option<&SharedGenerator> {
+        self.generators.get(source)
     }
 
     /// What each composition reads.
@@ -639,14 +695,23 @@ impl<'a> Planner<'a, '_> {
             .ok_or(PlanError::NoOutput)?;
         for node in &scope.composition.nodes {
             if let NodeOp::Clip {} = &node.op {
-                self.clip_nodes.push(format!("{}{}", scope.prefix, node.id));
+                let path = format!("{}{}", scope.prefix, node.id);
+                self.budget.take(size_of::<String>() + path.held())?;
+                self.clip_nodes.push(path);
             }
             if let NodeOp::Media {
                 start, time_map, ..
             } = &node.op
             {
                 let path = format!("{}{}", scope.prefix, node.id);
+                self.budget
+                    .take(size_of::<(String, MediaTime)>() + path.held())?;
                 if let Some(map) = time_map {
+                    self.budget.take(
+                        size_of::<(String, Arc<NodeTimeMap>)>()
+                            + path.held()
+                            + time_map_bytes(Some(map)),
+                    )?;
                     self.media_time_maps
                         .push((path.clone(), Arc::new(map.clone())));
                 }
@@ -702,20 +767,6 @@ impl<'a> Planner<'a, '_> {
             done.insert(current, step);
         }
         Ok(done[id])
-    }
-
-    fn generator_step(
-        &self,
-        generator: &Generator,
-        start: MediaTime,
-        time_map: Option<Arc<NodeTimeMap>>,
-    ) -> StepOp {
-        generator_step(
-            generator.clone(),
-            (start, time_map),
-            (Vec::new(), &BTreeMap::new()),
-            self.lookup.canvas,
-        )
     }
 
     fn image_picture(
@@ -817,10 +868,10 @@ impl<'a> Planner<'a, '_> {
                 }
                 let generator = source
                     .filter(|source| source.kind == MediaKind::Generated)
-                    .and_then(|source| source.generator.as_ref());
+                    .and_then(|source| self.lookup.generator(&source.id));
                 let time_map = time_map.as_ref().map(|map| Arc::new(map.clone()));
                 match generator {
-                    Some(generator) => self.generator_step(generator, *start, time_map),
+                    Some(shared) => generator_step(shared.clone(), (*start, time_map), Vec::new()),
                     None => StepOp::Media {
                         source_id: source_id.clone(),
                         start: *start,
@@ -851,10 +902,9 @@ impl<'a> Planner<'a, '_> {
                     .map(|(name, input)| (name.clone(), at(input)))
                     .collect();
                 generator_step(
-                    generator.clone(),
+                    SharedGenerator::new(generator, self.lookup.canvas, &pictures),
                     (MediaTime::ZERO, None),
-                    (steps, &pictures),
-                    self.lookup.canvas,
+                    steps,
                 )
             }
             NodeOp::Effect {
@@ -929,12 +979,7 @@ impl<'a> Planner<'a, '_> {
         if self.steps.len() >= MAX_INLINED_NODES {
             return Err(PlanError::TooLarge);
         }
-        let bytes = step_bytes(&step);
-        if bytes > self.budget.left {
-            self.budget.exceeded = true;
-            return Err(PlanError::TooLarge);
-        }
-        self.budget.left -= bytes;
+        self.budget.take_step(&step)?;
         self.steps.push(step);
         Ok(self.steps.len() - 1)
     }
@@ -1011,13 +1056,8 @@ impl<'a> Planner<'a, '_> {
             RunClock::Map(map) => Some(&**map),
             RunClock::Start(_) => None,
         };
-        let bytes =
-            u64::try_from(size_of::<MappedSteps>() + time_map_bytes(map)).unwrap_or(u64::MAX);
-        if bytes > self.budget.left {
-            self.budget.exceeded = true;
-            return Err(PlanError::TooLarge);
-        }
-        self.budget.left -= bytes;
+        self.budget
+            .take(size_of::<MappedSteps>() + time_map_bytes(map))?;
         let index = self.mapped.len();
         self.mapped.push(MappedSteps {
             steps: self.steps.len()..self.steps.len(),
@@ -1089,255 +1129,63 @@ fn controlled(scope: &Scope<'_>, node: &NodeId, effect: &ClipEffect) -> ClipEffe
     effect
 }
 
-/// Bytes `step` holds, as [`MAX_PLAN_BYTES`] counts them.
-fn step_bytes(step: &Step) -> u64 {
+fn step_bytes(step: &Step) -> usize {
     let heap = match &step.op {
         StepOp::Clip | StepOp::ShiftedClip { .. } | StepOp::Matte { .. } => 0,
         StepOp::Media {
             source_id,
             time_map,
             ..
-        } => source_id.as_str().len() + time_map_bytes(time_map.as_deref()),
+        } => source_id.held() + time_map_bytes(time_map.as_deref()),
         StepOp::Generator {
-            generator,
-            time_map,
-            inputs,
-            ..
-        } => {
-            generator_bytes(generator)
-                + time_map_bytes(time_map.as_deref())
-                + inputs
-                    .iter()
-                    .map(|(name, _)| name.len() + size_of::<(String, usize)>())
-                    .sum::<usize>()
-        }
-        StepOp::Effect { effect, inputs, .. } => {
-            effect_bytes(effect)
-                + inputs
-                    .iter()
-                    .map(|(name, _)| name.len() + size_of::<(String, usize)>())
-                    .sum::<usize>()
-        }
+            time_map, inputs, ..
+        } => time_map_bytes(time_map.as_deref()) + inputs.held(),
+        StepOp::Effect { effect, inputs, .. } => effect.held() + inputs.held(),
         StepOp::Transition {
             effect, progress, ..
-        } => effect_bytes(effect) + keyframe_bytes(progress),
-        StepOp::Transform { transform, .. } => transform_bytes(transform),
+        } => effect.held() + progress.held(),
+        StepOp::Transform { transform, .. } => transform.held(),
         StepOp::Merge { layers } => layers
             .iter()
-            .map(|layer| size_of::<StepLayer>() + keyframe_bytes(&layer.opacity))
+            .map(|layer| size_of::<StepLayer>() + layer.opacity.held())
             .sum(),
-        StepOp::ShapeMask { masks, .. } => masks.iter().map(mask_bytes).sum(),
-        StepOp::KeyMix { opacity, .. } => keyframe_bytes(opacity),
+        StepOp::ShapeMask { masks, .. } => masks.held(),
+        StepOp::KeyMix { opacity, .. } => opacity.held(),
     };
-    u64::try_from(size_of::<Step>() + step.node.as_str().len() + heap).unwrap_or(u64::MAX)
+    size_of::<Step>() + step.node.held() + heap
 }
+
+fn generator_bytes(step: &Step) -> Option<(&Arc<Generator>, usize)> {
+    let StepOp::Generator {
+        generator, plan, ..
+    } = &step.op
+    else {
+        return None;
+    };
+    let copies = if plan.is_some() { TREE_AND_ITS_PLAN } else { 1 };
+    Some((
+        generator,
+        size_of::<Generator>() + copies * generator.held(),
+    ))
+}
+
+const TREE_AND_ITS_PLAN: usize = 2;
 
 fn time_map_bytes(map: Option<&NodeTimeMap>) -> usize {
-    map.map_or(0, |map| {
-        size_of::<NodeTimeMap>() + map.keyframes.len() * size_of::<alpha2_model::TimeKeyframe>()
-    })
-}
-
-/// The heap an animated value's keyframes take; none for a constant.
-fn keyframe_bytes<T>(value: &Animated<T>) -> usize {
-    match value {
-        Animated::Constant { .. } => 0,
-        Animated::Keyframes { keyframes, .. } => keyframes.len() * size_of::<Keyframe<T>>(),
-        Animated::Split { channels } => channel_bytes(channels),
-        Animated::Data(binding) => binding.channel.len(),
-    }
-}
-
-fn channel_bytes(channels: &[Animated<f32>]) -> usize {
-    channels
-        .iter()
-        .map(|channel| size_of::<Animated<f32>>() + keyframe_bytes(channel))
-        .sum()
-}
-
-fn effect_bytes(effect: &ClipEffect) -> usize {
-    effect.id.len()
-        + effect
-            .params
-            .iter()
-            .map(|(name, value)| {
-                name.len() + size_of::<Animated<EffectValue>>() + keyframe_bytes(value)
-            })
-            .sum::<usize>()
-        + effect
-            .resources
-            .iter()
-            .map(|(name, id)| name.len() + id.as_str().len())
-            .sum::<usize>()
-}
-
-fn transform_bytes(transform: &VisualProperties) -> usize {
-    point_bytes(&transform.position)
-        + keyframe_bytes(&transform.scale)
-        + keyframe_bytes(&transform.rotation_degrees)
-        + keyframe_bytes(&transform.opacity)
-}
-
-fn mask_bytes(mask: &ShapeMask) -> usize {
-    size_of::<ShapeMask>() + geometry_bytes(&mask.shape) + keyframe_bytes(&mask.feather)
-}
-
-fn point_bytes(point: &AnimatedPoint) -> usize {
-    match point {
-        AnimatedPoint::Constant { .. } | AnimatedPoint::Data(_) => 0,
-        AnimatedPoint::Split { channels } => channel_bytes(channels),
-        AnimatedPoint::Path(motion) => {
-            keyframe_bytes(&motion.distance)
-                + motion.path.vertex_count() * size_of::<alpha2_model::PathVertex>()
-        }
-        AnimatedPoint::Keyframes { keyframes, .. } => {
-            keyframes.len() * size_of::<alpha2_model::PointKeyframe>()
-        }
-    }
-}
-
-fn path_bytes(path: &Animated<alpha2_model::Path>) -> usize {
-    let one = |path: &alpha2_model::Path| {
-        path.subpaths.len() * size_of::<alpha2_model::Subpath>()
-            + path.vertex_count() * size_of::<alpha2_model::PathVertex>()
-    };
-    match path {
-        Animated::Data(_) | Animated::Split { .. } => 0,
-        Animated::Constant { value } => one(value),
-        Animated::Keyframes { keyframes, .. } => keyframes
-            .iter()
-            .map(|keyframe| size_of::<Keyframe<alpha2_model::Path>>() + one(&keyframe.value))
-            .sum(),
-    }
-}
-
-fn geometry_bytes(geometry: &alpha2_model::ShapeGeometry) -> usize {
-    use alpha2_model::ShapeGeometry;
-    match geometry {
-        ShapeGeometry::Rectangle(rectangle) => {
-            point_bytes(&rectangle.center)
-                + keyframe_bytes(&rectangle.size)
-                + keyframe_bytes(&rectangle.corner_radius)
-                + keyframe_bytes(&rectangle.rotation_degrees)
-        }
-        ShapeGeometry::Ellipse(ellipse) => {
-            point_bytes(&ellipse.center)
-                + keyframe_bytes(&ellipse.size)
-                + keyframe_bytes(&ellipse.rotation_degrees)
-        }
-        ShapeGeometry::Polystar(star) => {
-            point_bytes(&star.center)
-                + keyframe_bytes(&star.points)
-                + keyframe_bytes(&star.outer_radius)
-                + keyframe_bytes(&star.inner_radius)
-                + keyframe_bytes(&star.outer_roundness)
-                + keyframe_bytes(&star.inner_roundness)
-                + keyframe_bytes(&star.rotation_degrees)
-        }
-        ShapeGeometry::Path(path) => path_bytes(&path.path),
-    }
-}
-
-fn paint_bytes(paint: &Paint) -> usize {
-    match paint {
-        Paint::Solid { .. } => 0,
-        Paint::LinearGradient { stops, .. }
-        | Paint::RadialGradient { stops, .. }
-        | Paint::ConicGradient { stops, .. } => {
-            stops.len() * size_of::<alpha2_model::GradientStop>()
-        }
-    }
-}
-
-fn animated_paint_bytes(paint: &Animated<Paint>) -> usize {
-    match paint {
-        Animated::Data(_) | Animated::Split { .. } => 0,
-        Animated::Constant { value } => paint_bytes(value),
-        Animated::Keyframes { keyframes, .. } => keyframes
-            .iter()
-            .map(|keyframe| size_of::<Keyframe<Paint>>() + paint_bytes(&keyframe.value))
-            .sum(),
-    }
-}
-
-/// Approximate bytes a content tree holds. Its plan holds about as much again.
-fn shape_items_bytes(items: &[alpha2_model::ShapeItem]) -> usize {
-    use alpha2_model::{ShapeGeometry, ShapeItem};
-    items
-        .iter()
-        .map(|item| {
-            size_of::<ShapeItem>()
-                + match item {
-                    ShapeItem::Group { items, transform } => {
-                        shape_items_bytes(items)
-                            + keyframe_bytes(&transform.anchor)
-                            + point_bytes(&transform.position)
-                            + keyframe_bytes(&transform.scale)
-                            + keyframe_bytes(&transform.rotation_degrees)
-                            + keyframe_bytes(&transform.opacity)
-                    }
-                    ShapeItem::Rectangle(geometry) => {
-                        geometry_bytes(&ShapeGeometry::Rectangle(geometry.clone()))
-                    }
-                    ShapeItem::Ellipse(geometry) => {
-                        geometry_bytes(&ShapeGeometry::Ellipse(geometry.clone()))
-                    }
-                    ShapeItem::Polystar(geometry) => {
-                        geometry_bytes(&ShapeGeometry::Polystar(geometry.clone()))
-                    }
-                    ShapeItem::Path(geometry) => path_bytes(&geometry.path),
-                    ShapeItem::Fill { paint, opacity, .. } => {
-                        animated_paint_bytes(paint) + keyframe_bytes(opacity)
-                    }
-                    ShapeItem::Stroke(stroke) => {
-                        animated_paint_bytes(&stroke.paint)
-                            + keyframe_bytes(&stroke.width)
-                            + keyframe_bytes(&stroke.opacity)
-                            + stroke.dash.as_ref().map_or(0, |dash| {
-                                dash.pattern
-                                    .iter()
-                                    .map(|entry| size_of::<Animated<f32>>() + keyframe_bytes(entry))
-                                    .sum::<usize>()
-                                    + keyframe_bytes(&dash.offset)
-                            })
-                    }
-                    ShapeItem::Trim(trim) => {
-                        keyframe_bytes(&trim.start)
-                            + keyframe_bytes(&trim.end)
-                            + keyframe_bytes(&trim.offset)
-                    }
-                }
-        })
-        .sum()
+    map.map_or(0, |map| size_of::<NodeTimeMap>() + map.held())
 }
 
 fn generator_step(
-    generator: Generator,
+    SharedGenerator { generator, plan }: SharedGenerator,
     (start, time_map): (MediaTime, Option<Arc<NodeTimeMap>>),
-    (inputs, pictures): (Vec<(String, usize)>, &BTreeMap<String, ImagePicture>),
-    canvas: (u32, u32),
+    inputs: Vec<(String, usize)>,
 ) -> StepOp {
-    let plan = GeneratorPlan::with_images(&generator, canvas, pictures).map(Arc::new);
     StepOp::Generator {
         generator,
         start,
         plan,
         time_map,
         inputs,
-    }
-}
-
-fn generator_bytes(generator: &Generator) -> usize {
-    match generator {
-        Generator::Fill { paint } => paint_bytes(paint),
-        // Counted twice: the items and their plan.
-        Generator::Shapes { items } => 2 * shape_items_bytes(items),
-        Generator::Text { text, style } => {
-            text.len() + style.font_family.as_ref().map_or(0, String::len)
-        }
-        // Counted twice: the tree and its plan.
-        Generator::Layout { root } => 2 * crate::layout::layout_bytes(root, &shape_items_bytes),
-        Generator::Effect { effect } => effect_bytes(effect),
     }
 }
 

@@ -147,7 +147,8 @@ class AudioExportResult(TypedDict):
     performance: dict[str, Any]
     """``setupMs``, ``loudnessMs``, ``audioDecodeMs``, ``audioMixMs``, ``audioWriteMs``,
     ``finishMs``, ``peakAudioWindowBytes`` and ``realTimeFactor`` (seconds of sound written per
-    second the export took)."""
+    second the export took); with ``https:`` media also ``remoteBytes``, ``remoteRequests``,
+    ``remoteRetries`` and ``remoteReadWaitMs``."""
     decodeDiagnostics: list[Any]
 
 
@@ -219,6 +220,8 @@ class ExportResult(TypedDict):
     yuvTranscodeIneligible: str | None
     videoEncoderLibrary: NotRequired[dict[str, Any] | None]
     videoRateControl: dict[str, Any] | None
+    """The rate asked for and what the encoder ran. ``modeRefused`` says why it runs another mode
+    than ``mode``, else ``None``."""
     audioRateControl: dict[str, Any] | None
     loudness: dict[str, Any] | None
     color: dict[str, Any]
@@ -272,6 +275,8 @@ class StillResult(TypedDict):
     timings: StillTimings
     media: dict[str, Any]
     """What each source read, by source id."""
+    providerDiagnostics: list[dict[str, Any]]
+    providerDiagnosticsOmitted: int
     decodeDiagnostics: list[Any]
     unmatchedFontFamilies: list[str]
     """As :attr:`ExportResult.unmatchedFontFamilies`."""

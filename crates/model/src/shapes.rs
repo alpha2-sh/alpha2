@@ -218,6 +218,7 @@ impl<'de> Deserialize<'de> for PathGeometry {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(deserialize_with = "crate::bounded::unique_value")]
             path: serde_json::Value,
         }
         let Wire { mut path } = Wire::deserialize(deserializer)?;
@@ -479,6 +480,9 @@ pub enum LineCap {
 }
 
 /// A dash pattern.
+///
+/// A pattern shorter than half a pixel, or with more than 100,000 dashes in one stroke or 200,000
+/// in one picture, is drawn as an even stroke at the share of the line its dashes cover.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

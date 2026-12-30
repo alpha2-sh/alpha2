@@ -4,20 +4,20 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use alpha2_media::YuvEncoding;
+use alpha2_media::{CancelToken, YuvEncoding};
 use web_time::Instant;
 
 use super::CpuRenderer;
 use super::composite::{CompositeSettings, LayerInput, composite};
 use super::half;
 use super::image::{CpuImage, PixelBox};
-use super::kernels::{CpuLut, KernelContext};
+use super::kernels::{CpuLut, KernelContext, KernelScratch};
 use super::renderer::add_elapsed;
 use crate::graph::{RenderGraph, RenderNode, RenderNodeId};
 use crate::graph_cache::renderer_node_key;
 use crate::{
     CacheEligibility, CacheIntent, EffectId, EffectKind, EffectParams, EffectResources,
-    EffectRuntime, GraphError, RenderCacheKey, RenderError, Yuv420pTargets,
+    EffectRuntime, GraphError, RenderCacheKey, RenderError, RenderSize, Yuv420pTargets,
 };
 
 struct KernelNode<'a> {
@@ -63,6 +63,7 @@ impl CpuRenderer {
                 release_inputs(graph, &plan.last_use, &mut outputs, node, position);
                 continue;
             }
+            graph.check_stop()?;
             let node_started = Instant::now();
             let image = match &graph.nodes[node.index] {
                 RenderNode::Source(view) => {
@@ -77,7 +78,7 @@ impl CpuRenderer {
                     resources,
                     runtime,
                 } => Arc::new(self.draw_kernel(
-                    graph,
+                    graph.extent(node),
                     &outputs,
                     &KernelNode {
                         effect,
@@ -98,7 +99,7 @@ impl CpuRenderer {
                     resources,
                     runtime,
                 } => Arc::new(self.draw_kernel(
-                    graph,
+                    graph.extent(node),
                     &outputs,
                     &KernelNode {
                         effect,
@@ -117,7 +118,7 @@ impl CpuRenderer {
                     resources,
                     runtime,
                 } => Arc::new(self.draw_kernel(
-                    graph,
+                    graph.extent(node),
                     &outputs,
                     &KernelNode {
                         effect,
@@ -130,14 +131,18 @@ impl CpuRenderer {
                         runtime: *runtime,
                     },
                 )?),
-                RenderNode::Vector { scene } => Arc::new(super::vector::draw(
-                    &self.workers,
-                    &self.frame_pool,
-                    &self.coverage,
-                    scene,
-                    graph.size,
-                    blend_space,
-                )?),
+                RenderNode::Vector { scene } => {
+                    let stop = graph.stop.as_ref();
+                    Arc::new(super::vector::draw(
+                        &self.workers,
+                        &self.frame_pool,
+                        &self.coverage,
+                        scene,
+                        graph.size,
+                        blend_space,
+                        &|| stop.is_some_and(CancelToken::is_cancelled),
+                    )?)
+                }
                 RenderNode::Composite { layers, background } => {
                     let inputs = layers
                         .iter()
@@ -246,7 +251,7 @@ impl CpuRenderer {
 
     fn draw_kernel(
         &self,
-        graph: &RenderGraph<'_>,
+        extent: RenderSize,
         outputs: &[Option<Arc<CpuImage>>],
         node: &KernelNode<'_>,
     ) -> Result<CpuImage, GraphError> {
@@ -294,11 +299,11 @@ impl CpuRenderer {
                 .ok_or(RenderError::MissingEffectInput)?;
             inputs.push((spec.name.as_str(), output(outputs, *input)));
         }
-        let transparent = CpuImage::transparent(graph.size);
+        let transparent = CpuImage::transparent(extent);
         let source_a = node.source_a.map_or(&transparent, |id| output(outputs, id));
         let source_b = node.source_b.map_or(source_a, |id| output(outputs, id));
         let context = KernelContext {
-            size: graph.size,
+            size: extent,
             definition,
             params: node.params,
             runtime: node.runtime,
@@ -308,47 +313,43 @@ impl CpuRenderer {
             texels: [source_a.texels(), source_b.texels()],
             inputs: &inputs,
             resources: &resources,
+            instructions: self.instructions,
         };
         let kernel = entry.kernel;
-        // Kernel bounds are in input pixels, which match the output only at output size. A source
-        // presented at another size is sampled in uv and can reach every pixel.
-        let matching = [source_a, source_b]
+        let same_pixels = [source_a, source_b]
             .into_iter()
             .chain(inputs.iter().map(|(_, image)| *image))
-            .all(|image| image.size() == graph.size);
-        let bounds = if matching {
+            .all(|image| image.size() == extent);
+        let bounds = if same_pixels || kernel.bounds_resample() {
             kernel.bounds(&context)
         } else {
-            PixelBox::whole(graph.size)
+            PixelBox::whole(extent)
         }
-        .intersect(PixelBox::whole(graph.size));
+        .intersect(PixelBox::whole(extent));
         if bounds.is_empty() {
-            return Ok(CpuImage::transparent(graph.size));
+            return Ok(CpuImage::transparent(extent));
         }
         let width = bounds.width as usize;
         let mut pixels = self.frame_pool.take(bounds.pixels());
-        self.workers.bands_with(
+        self.workers.weighted_bands_with(
             &mut pixels,
             width,
-            || vec![[0.0_f32; 4]; width],
-            |row, first_row, band| {
+            width * kernel.samples_per_pixel(&context),
+            || (vec![[0.0_f32; 4]; width], KernelScratch::default()),
+            |(row, scratch), first_row, band| {
                 row.fill([0.0; 4]);
                 for (index, line) in band.chunks_mut(width).enumerate() {
                     #[allow(clippy::cast_possible_truncation)]
                     let y = bounds.y + (first_row + index) as u32;
-                    kernel.row(&context, y, bounds.x, row);
-                    for (out, value) in line.iter_mut().zip(row.iter()) {
-                        *out = half::store4_nearest(*value);
-                    }
+                    kernel.row(&context, scratch, y, bounds.x, row);
+                    self.instructions.run(half::StoreRow {
+                        values: row,
+                        stored: line,
+                    });
                 }
             },
         );
-        Ok(CpuImage::pooled(
-            graph.size,
-            bounds,
-            pixels,
-            &self.frame_pool,
-        ))
+        Ok(CpuImage::pooled(extent, bounds, pixels, &self.frame_pool))
     }
 
     /// Stores drawn results unless the cache was cleared since `clears` was read with the lookups;
@@ -392,6 +393,7 @@ impl CpuRenderer {
             return cached;
         }
         cached.clears = cache.clears();
+        cache.next_graph();
         let eligibility = graph.eligibility();
         let (mut hits, mut misses, mut ineligible) = (0, 0, 0);
         cached.needed = vec![false; count];

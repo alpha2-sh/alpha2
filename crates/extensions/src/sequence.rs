@@ -14,7 +14,7 @@ use crate::api::{
     Diagnostic, ExtensionError, Format, FramePixels, LinearColor, ProbeReport, SharedResolver,
     Timing, VisualFrame, VisualSource, premultiply,
 };
-use crate::budget::{DEFAULT_FRAME_BUDGET, check_canvas};
+use crate::budget::{FrameShare, check_canvas};
 use crate::raster::decode_png;
 
 /// Opens an image sequence of `frames` in play order (`None` for a gap). Only the first frame is
@@ -35,18 +35,17 @@ pub fn open_sequence(
         missing,
         primaries,
         resolver,
-        DEFAULT_FRAME_BUDGET,
+        FrameShare::default(),
     )
 }
 
-/// [`open_sequence`] keeping at most `budget` decoded bytes, plus the frame last shown.
 pub(crate) fn open_within(
     frames: &[Option<String>],
     rate: FrameRate,
     missing: MissingFrames,
     primaries: Option<LinearPrimaries>,
     resolver: SharedResolver,
-    budget: usize,
+    share: FrameShare,
 ) -> Result<Box<dyn VisualSource>, ExtensionError> {
     let first = frames
         .first()
@@ -85,7 +84,7 @@ pub(crate) fn open_within(
         report,
         kept: VecDeque::new(),
         kept_bytes: 0,
-        budget,
+        share,
     };
     source.keep(0, Arc::new(first));
     Ok(Box::new(source))
@@ -155,11 +154,9 @@ struct SequenceSource {
     resolver: SharedResolver,
     missing: MissingFrames,
     report: ProbeReport,
-    /// Recently decoded frames by index, newest last.
     kept: VecDeque<(usize, Arc<Decoded>)>,
     kept_bytes: usize,
-    /// The newest frame is kept whatever its size.
-    budget: usize,
+    share: FrameShare,
 }
 
 impl SequenceSource {
@@ -180,7 +177,7 @@ impl SequenceSource {
     fn keep(&mut self, index: usize, decoded: Arc<Decoded>) {
         self.kept_bytes += decoded.bytes();
         self.kept.push_back((index, decoded));
-        while self.kept.len() > 1 && self.kept_bytes > self.budget {
+        while self.kept.len() > 1 && self.kept_bytes > self.share.bytes() {
             if let Some((_, oldest)) = self.kept.pop_front() {
                 self.kept_bytes -= oldest.bytes();
             }
@@ -188,8 +185,12 @@ impl SequenceSource {
     }
 
     fn decoded(&mut self, index: usize) -> Result<Arc<Decoded>, ExtensionError> {
-        if let Some((_, decoded)) = self.kept.iter().find(|(kept, _)| *kept == index) {
-            return Ok(Arc::clone(decoded));
+        if let Some(at) = self.kept.iter().position(|(kept, _)| *kept == index)
+            && let Some((_, decoded)) = self.kept.remove(at)
+        {
+            self.kept_bytes -= decoded.bytes();
+            self.keep(index, Arc::clone(&decoded));
+            return Ok(decoded);
         }
         let (width, height) = (self.report.width, self.report.height);
         let decoded = if let Some(locator) = &self.frames[index] {

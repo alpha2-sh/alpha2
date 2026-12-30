@@ -13,6 +13,7 @@ The result is a plain ``dict`` in the shape of :class:`alpha2.types.Project`: ed
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
@@ -20,6 +21,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from . import _native
+from ._project import project_text
 from .diagnostics import diagnose_project
 
 if TYPE_CHECKING:
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
         Generator,
         Project,
         Rgb,
+        Shutter,
         SpeakerLabel,
         TextRun,
         TextStyle,
@@ -160,14 +163,17 @@ def to_ticks(time: Time) -> int:
     return seconds_to_ticks(time)
 
 
+def _end(at: Time, duration: Time) -> int:
+    start, length = to_ticks(at), to_ticks(duration)
+    if isinstance(at, Ticks) or isinstance(duration, Ticks):
+        return start + length
+    return to_ticks(at + duration)
+
+
 def validate_project(project: Mapping[str, Any]) -> list[str]:
     """Why the engine refuses ``project``, one ``path: message`` line per error; empty when it is
     valid. :func:`alpha2.diagnose_project` answers the same errors with codes, help and fixes."""
-    try:
-        text = json.dumps(project, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    except (TypeError, ValueError) as error:
-        return [f"project cannot be written as JSON: {error}"]
-    return list(_native.validate_project_json(text))
+    return project_text(project).problems
 
 
 def _refusal(project: Mapping[str, Any], problems: list[str]) -> ValueError:
@@ -185,10 +191,9 @@ def lint_project(project: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     Raises ``ValueError`` with the diagnostics' text for a project that does not validate.
     """
-    problems = validate_project(project)
+    text, problems, _ = project_text(project)
     if problems:
         raise _refusal(project, problems)
-    text = json.dumps(project, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     return cast("list[dict[str, Any]]", json.loads(_native.lint_project_json(text)))
 
 
@@ -295,7 +300,9 @@ class ProjectBuilder:
     """Builds one project document. Nothing is checked until :meth:`build` validates the whole.
 
     ``frame_rate`` is frames per second or an exact rational ``(num, den)``, such as
-    ``(30000, 1001)``. ``ids`` makes generated ids (default :func:`sequential_ids`); explicit and
+    ``(30000, 1001)``. ``shutter`` is the part of each frame over which clips and transform nodes
+    marked ``motion_blur`` are averaged (default: 180 degrees centered on the frame time, 16
+    samples). ``ids`` makes generated ids (default :func:`sequential_ids`); explicit and
     generated ids mix freely.
     """
 
@@ -309,6 +316,7 @@ class ProjectBuilder:
         id: str = "project",
         sample_rate: int = 48_000,
         background: Rgb | None = None,
+        shutter: Shutter | None = None,
         ids: IdGenerator | None = None,
     ) -> None:
         num, den = frame_rate if isinstance(frame_rate, tuple) else (frame_rate, 1)
@@ -320,6 +328,8 @@ class ProjectBuilder:
         }
         if background is not None:
             self._settings["background"] = background
+        if shutter is not None:
+            self._settings["shutter"] = shutter
         self._id = id
         self._name = name
         self._ids = ids or sequential_ids()
@@ -414,7 +424,7 @@ class ProjectBuilder:
         problems = validate_project(project)
         if problems:
             raise _refusal(project, problems)
-        return cast("Project", project)
+        return cast("Project", copy.deepcopy(project))
 
     def _track(
         self, kind: Literal["video", "audio"], id: str | None, name: str | None
@@ -493,7 +503,9 @@ class TrackBuilder:
     ) -> str:
         """Places a clip of ``source``; returns its id.
 
-        ``source_duration`` defaults to ``duration``; twice ``duration`` plays twice as fast, and
+        In seconds the clip ends at ``at + duration``, rounded once, so it meets a clip placed
+        there. ``source_duration`` defaults to ``duration`` and plays at exactly normal speed when
+        the two are the same; twice ``duration`` plays twice as fast, and
         ``preserve_pitch`` then time-stretches instead of resampling. ``pitch_cents`` (-2400 to
         2400) shifts the pitch without changing the length: from the source's pitch with
         ``preserve_pitch``, else from the pitch the speed gives. It suits speech and intervals of
@@ -515,9 +527,12 @@ class TrackBuilder:
         if effects and fields.get("composition") is not None:
             raise ValueError("a clip shows one composition: give effects or composition, not both")
         start = to_ticks(at)
-        length = to_ticks(duration)
+        end = _end(at, duration)
         source_start = to_ticks(source_in)
-        source_length = to_ticks(source_duration if source_duration is not None else duration)
+        source_length = duration if source_duration is None else source_duration
+        source_end = _end(source_in, source_length)
+        if source_length == duration:
+            source_end = source_start + (end - start)
         clip_id = self._project._claim("clip", id)
         clip: dict[str, Any] = dict(fields)
         if effects:
@@ -532,8 +547,8 @@ class TrackBuilder:
             {
                 "id": clip_id,
                 "source_id": source,
-                "timeline_range": {"start": start, "end": start + length},
-                "source_range": {"start": source_start, "end": source_start + source_length},
+                "timeline_range": {"start": start, "end": end},
+                "source_range": {"start": source_start, "end": source_end},
             }
         )
         self._clips.append(clip)
@@ -616,10 +631,10 @@ class CaptionTrackBuilder:
     ) -> CaptionTrackBuilder:
         """Shows ``text`` from ``at`` for ``duration``. ``text`` is a string or runs (a run's
         ``time`` is ticks from the cue's start, for karaoke). ``style`` names one of the track's
-        styles. Cues may be added in any order."""
-        start = to_ticks(at)
+        styles. In seconds the cue ends at ``at + duration``, rounded once, so it meets a cue
+        placed there. Cues may be added in any order."""
         cue: dict[str, Any] = {
-            "timeline_range": {"start": start, "end": start + to_ticks(duration)},
+            "timeline_range": {"start": to_ticks(at), "end": _end(at, duration)},
             "text": text if isinstance(text, str) else [dict(run) for run in text],
         }
         if speaker is not None:

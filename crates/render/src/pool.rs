@@ -6,10 +6,56 @@ use crate::Shared;
 use crate::recent_use::RecentPeaks;
 use crate::retire::{Retired, Retirement};
 
+pub(crate) fn buffer_with_contents(
+    device: &wgpu::Device,
+    label: &str,
+    contents: &[u8],
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    let size = u64::try_from(contents.len())
+        .expect("a slice's length fits u64")
+        .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage,
+        mapped_at_creation: size > 0,
+    });
+    if size > 0
+        && let Ok(mut mapped) = buffer.get_mapped_range_mut(..)
+    {
+        mapped.slice(..contents.len()).copy_from_slice(contents);
+        drop(mapped);
+        buffer.unmap();
+    }
+    buffer
+}
+
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct TextureKey {
     size: RenderSize,
     format: wgpu::TextureFormat,
+    role: TextureRole,
+}
+
+#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
+enum TextureRole {
+    Sampled,
+    ReadBack,
+}
+
+impl TextureRole {
+    const fn usage(self) -> wgpu::TextureUsages {
+        match self {
+            Self::Sampled => wgpu::TextureUsages::RENDER_ATTACHMENT
+                .union(wgpu::TextureUsages::TEXTURE_BINDING)
+                .union(wgpu::TextureUsages::COPY_SRC)
+                .union(wgpu::TextureUsages::COPY_DST),
+            Self::ReadBack => {
+                wgpu::TextureUsages::RENDER_ATTACHMENT.union(wgpu::TextureUsages::COPY_SRC)
+            }
+        }
+    }
 }
 
 /// Observable allocation counters for the intermediate texture pool.
@@ -293,7 +339,27 @@ impl TexturePool {
         format: wgpu::TextureFormat,
         label: &'static str,
     ) -> TextureLease {
-        let key = TextureKey { size, format };
+        let role = TextureRole::Sampled;
+        self.acquire_key(device, TextureKey { size, format, role }, label)
+    }
+
+    pub(crate) fn acquire_for_readback(
+        self: &Shared<Self>,
+        device: &wgpu::Device,
+        size: RenderSize,
+        format: wgpu::TextureFormat,
+        label: &'static str,
+    ) -> TextureLease {
+        let role = TextureRole::ReadBack;
+        self.acquire_key(device, TextureKey { size, format, role }, label)
+    }
+
+    fn acquire_key(
+        self: &Shared<Self>,
+        device: &wgpu::Device,
+        key: TextureKey,
+        label: &'static str,
+    ) -> TextureLease {
         let (texture, generation) = {
             let mut state = self
                 .state
@@ -324,7 +390,7 @@ impl TexturePool {
             state.created = state.created.saturating_add(1);
             drop(state);
             let generation = self.retirement.generation();
-            let texture = create_texture(device, size, format, label);
+            let texture = create_texture(device, key, label);
             self.retirement.bind_groups.adopt_texture(&texture);
             let view = default_view(&texture);
             ((texture, view), generation)
@@ -442,7 +508,8 @@ impl UploadTexturePool {
         format: wgpu::TextureFormat,
         label: &'static str,
     ) -> UploadTexture {
-        let key = TextureKey { size, format };
+        let role = TextureRole::Sampled;
+        let key = TextureKey { size, format, role };
         let reused = {
             let mut state = self
                 .state
@@ -1056,14 +1123,10 @@ thread_local! {
 
 fn create_texture(
     device: &wgpu::Device,
-    size: RenderSize,
-    format: wgpu::TextureFormat,
+    TextureKey { size, format, role }: TextureKey,
     label: &'static str,
 ) -> wgpu::Texture {
-    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
-        | wgpu::TextureUsages::TEXTURE_BINDING
-        | wgpu::TextureUsages::COPY_SRC
-        | wgpu::TextureUsages::COPY_DST;
+    let usage = role.usage();
     #[cfg(test)]
     let usage = if INVALID_TEXTURES.get() > 0 {
         INVALID_TEXTURES.set(INVALID_TEXTURES.get() - 1);

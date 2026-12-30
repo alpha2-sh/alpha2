@@ -12,11 +12,14 @@ use std::collections::{HashMap, HashSet};
 
 use resvg::usvg::roxmltree::{Document, Node, NodeId};
 
+use super::names::{
+    Element, Property, attributes, copied, dashes, declaration, decorates, families,
+    filter_functions, ids, in_text, links, may_hide, may_shrink_to_nothing, numbers, outer_paint,
+    uses_inside, values, variations,
+};
 use super::path_data::{PathData, path_data, points};
+use super::styles::{reading_steps, rule_bytes};
 use crate::api::ExtensionError;
-
-const SVG_NS: &str = "http://www.w3.org/2000/svg";
-const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 
 /// Cost of one ancestry level per element for property inheritance (about 18 ns natively, three
 /// selector steps).
@@ -42,13 +45,18 @@ const SHAPE_VERTICES: u64 = 16;
 /// 1.4 us a character natively.
 const TEXT_CHAR_STEPS: u64 = 190;
 
-/// Bytes of a `data:` URL per step. usvg decodes the URL again for every element that draws it,
-/// about 1 ns a byte natively.
-const DATA_URL_BYTES_PER_STEP: u64 = 8;
+/// Bytes per step of a `data:` URL, which usvg decodes again for every element that draws it, and
+/// of a value it copies or compares.
+const TEXT_BYTES_PER_STEP: u64 = 8;
+
+const LISTED_BYTES_PER_STEP: u64 = 2;
 
 /// Character pairs of one `<text>` element per step. usvg's horizontal layout walks a chunk from
 /// its start for every cluster, about 0.5 ns per pair of characters natively.
 const TEXT_PAIRS_PER_STEP: u64 = 15;
+
+/// Steps for a character shaped again: usvg shapes a whole chunk of text for each span in it.
+const TEXT_RESHAPED_STEPS: u64 = 47;
 
 /// Bytes a path point can take in usvg's tree: the point and its verb, twice over because
 /// tiny-skia's path builder grows its vectors by doubling and does not shrink them.
@@ -56,71 +64,45 @@ const POINT_BYTES: u64 = 2
     * (std::mem::size_of::<tiny_skia_path::Point>()
         + std::mem::size_of::<tiny_skia_path::PathVerb>()) as u64;
 
+/// Bytes usvg holds for a character of a `<text>`, its outline included.
+const TEXT_CHAR_BYTES: u64 = 640;
+
+/// Bytes usvg holds for a run of a `<text>` with its own position or style: a chunk, its span, the
+/// span laid out, and a path.
+const TEXT_RUN_BYTES: u64 = 3072;
+
+/// Times usvg keeps the paints and stroke of a run besides once for each path it draws: in the
+/// span, and in the span laid out.
+const TEXT_RUN_PAINTS: u64 = 2;
+
+/// usvg keeps a decorated run's paint for the text and for each of its three possible lines.
+const DECORATED_PAINTS: u64 = 4;
+
+const LENGTH_STEPS: u64 = 8;
+
+const LENGTHS_COPIED_PER_STEP: u64 = 8;
+
+const LENGTH_BYTES: u64 = std::mem::size_of::<f32>() as u64;
+
+/// usvg holds an entry and a separately allocated name for each font family.
+const FAMILY_BYTES: u64 = 56;
+
+const FAMILY_BYTES_PER_STEP: u64 = 2;
+
+const VARIATION_STEPS: u64 = 16;
+
+const VARIATION_BYTES: u64 = std::mem::size_of::<resvg::usvg::FontVariation>() as u64;
+
+const FILTER_FUNCTION_STEPS: u64 = 160;
+
+/// Bytes of the filter usvg makes of one filter function, its primitive and their names.
+const FILTER_FUNCTION_BYTES: u64 = (std::mem::size_of::<resvg::usvg::filter::Filter>()
+    + std::mem::size_of::<resvg::usvg::filter::Primitive>()
+    + 128) as u64;
+
 const STOP_BYTES: u64 = std::mem::size_of::<resvg::usvg::Stop>() as u64;
 
 const STOP_MOVES_PER_STEP: u64 = 16;
-
-/// A property whose value can name another element.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Property {
-    Marker,
-    Fill,
-    Stroke,
-    Mask,
-    ClipPath,
-    Filter,
-}
-
-const PROPERTIES: [(&str, Property); 9] = [
-    ("marker", Property::Marker),
-    ("marker-start", Property::Marker),
-    ("marker-mid", Property::Marker),
-    ("marker-end", Property::Marker),
-    ("fill", Property::Fill),
-    ("stroke", Property::Stroke),
-    ("mask", Property::Mask),
-    ("clip-path", Property::ClipPath),
-    ("filter", Property::Filter),
-];
-
-fn property(name: &str) -> Option<Property> {
-    PROPERTIES
-        .iter()
-        .find(|(known, _)| *known == name)
-        .map(|(_, property)| *property)
-}
-
-/// Elements usvg draws with a fill or stroke paint.
-fn paints(name: &str) -> bool {
-    matches!(
-        name,
-        "path"
-            | "rect"
-            | "circle"
-            | "ellipse"
-            | "line"
-            | "polyline"
-            | "polygon"
-            | "text"
-            | "tspan"
-            | "textPath"
-            | "tref"
-    )
-}
-
-fn paint_server(name: &str) -> bool {
-    matches!(name, "pattern" | "linearGradient" | "radialGradient")
-}
-
-/// The ids every `url(#id)` in a property value names.
-fn urls(value: &str) -> impl Iterator<Item = &str> {
-    value.split("url(").skip(1).filter_map(|rest| {
-        rest[..rest.find(')')?]
-            .trim()
-            .trim_matches(['"', '\''])
-            .strip_prefix('#')
-    })
-}
 
 #[derive(Clone, Copy)]
 pub(super) struct Allowance {
@@ -144,6 +126,50 @@ pub(super) struct Conversion {
     pub(super) held_bytes: u64,
 }
 
+/// Pairs per step of a use of a gradient, pattern, clip path, mask or filter and one usvg made: it
+/// looks each up among those it has collected.
+const SERVER_PAIRS_PER_STEP: u64 = 32;
+
+/// Pairs per step of a filter primitive's input and a primitive: usvg looks results up by name.
+const INPUT_PAIRS_PER_STEP: u64 = 2;
+
+/// Steps for an element usvg passes while it looks for a reference back to a pattern, clip path,
+/// mask or filter.
+const SCAN_STEPS: u64 = 2;
+
+const NAME_STEPS: u64 = 16;
+
+/// Bytes of an element in the document usvg reads into before it converts, in a vector that grows
+/// by doubling, and those of each attribute or style declaration on it.
+const READ_ELEMENT_BYTES: u64 = 96;
+const READ_ATTRIBUTE_BYTES: u64 = 64;
+
+/// Bytes of a style declaration's value besides its text: usvg copies each onto the element.
+const READ_VALUE_BYTES: u64 = 32;
+
+const DECLARATION_STEPS: u64 = 8;
+
+/// Bytes usvg's tree takes for one element.
+fn tree_bytes(element: Element) -> u64 {
+    match element {
+        Element::BasicShape
+        | Element::Image
+        | Element::Line
+        | Element::Path
+        | Element::Polyline
+        | Element::Text => 512,
+        Element::ClipPath
+        | Element::Filter
+        | Element::FilterImage
+        | Element::FilterPrimitive
+        | Element::Mask
+        | Element::Pattern => 352,
+        Element::Group | Element::Marker | Element::Use => 272,
+        Element::LinearGradient | Element::RadialGradient => 160,
+        Element::Stop | Element::TextPath | Element::TextReference | Element::TextSpan => 0,
+    }
+}
+
 /// Counts the conversion cost of `doc`, refusing it past its allowance.
 pub(super) fn conversion(
     doc: &Document,
@@ -151,10 +177,21 @@ pub(super) fn conversion(
 ) -> Result<Conversion, ExtensionError> {
     let mut count = Count::new(allowance);
     count.match_styles(doc)?;
-    count.index(doc);
+    count.index(doc)?;
     let root = count.subtree(doc.root(), 0, 0)?;
+    let compared = root
+        .servers
+        .iter()
+        .zip(count.servers_shared)
+        .map(|(servers, shared)| {
+            servers
+                .uses
+                .saturating_mul(servers.made.saturating_add(shared))
+        })
+        .fold(0, u64::saturating_add);
     let steps = root
         .cost()
+        .saturating_add(compared / SERVER_PAIRS_PER_STEP)
         .saturating_add(count.resolving)
         .saturating_add(count.matching);
     if steps > count.budget {
@@ -183,15 +220,23 @@ fn too_many() -> ExtensionError {
 fn too_costly(budget: u64) -> ExtensionError {
     ExtensionError::Budget(format!(
         "reading the SVG takes more than {budget} steps (its elements, each as deep as it nests, \
-         its `use` copies, markers, and references, its paths' arcs, and its style rules matched \
+         its `use` copies, markers, and references, its paths' arcs, and its styles read and matched \
          against each element)"
     ))
 }
 
 fn too_much_held(budget: u64) -> ExtensionError {
     ExtensionError::Budget(format!(
-        "the SVG converts to more than {budget} bytes of path points and gradient stops with its \
-         `use` copies, markers, and the paths that hold each gradient"
+        "the SVG converts to more than {budget} bytes of elements, path points, gradient stops, and \
+         dash and font lists with its `use` copies, markers, and references, and the paths that \
+         hold each paint and list"
+    ))
+}
+
+fn too_much_read(budget: u64) -> ExtensionError {
+    ExtensionError::Budget(format!(
+        "the SVG's style rules, or its elements with the styles of each and its `use` copies, take \
+         more than {budget} bytes to read"
     ))
 }
 
@@ -214,8 +259,44 @@ struct Subtree {
     /// Selector matching, declarations, `<use>` loop checks, path points, and gradient stops.
     work: u64,
     held_bytes: u64,
+    read_bytes: u64,
+    linked: u64,
+    scanning: u64,
+    servers: [Servers; Server::KINDS],
     /// Levels reached, itself included.
     height: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Servers {
+    uses: u64,
+    made: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Server {
+    ClipPath,
+    Filter,
+    LinearGradient,
+    Mask,
+    Pattern,
+    RadialGradient,
+}
+
+impl Server {
+    const KINDS: usize = Self::RadialGradient as usize + 1;
+
+    fn of(element: Element) -> Option<Self> {
+        Some(match element {
+            Element::ClipPath => Self::ClipPath,
+            Element::Filter => Self::Filter,
+            Element::LinearGradient => Self::LinearGradient,
+            Element::Mask => Self::Mask,
+            Element::Pattern => Self::Pattern,
+            Element::RadialGradient => Self::RadialGradient,
+            _ => return None,
+        })
+    }
 }
 
 /// A subtree being counted, with the references, markers and `<use>` copies on the path when it
@@ -224,6 +305,30 @@ struct Subtree {
 enum Counted {
     Counting(Enclosing),
     Done(Subtree),
+}
+
+#[derive(Clone, Copy, Default)]
+struct Styling {
+    steps: u64,
+    bytes: u64,
+}
+
+impl Styling {
+    fn declares(&mut self, declarations: &[simplecss::Declaration<'_>]) {
+        let count = declarations.len() as u64;
+        let text = declarations
+            .iter()
+            .map(|declared| declared.value.len() as u64)
+            .sum::<u64>();
+        self.steps = self
+            .steps
+            .saturating_add(count.saturating_mul(DECLARATION_STEPS))
+            .saturating_add(text / TEXT_BYTES_PER_STEP);
+        self.bytes = self
+            .bytes
+            .saturating_add(count.saturating_mul(READ_ATTRIBUTE_BYTES + READ_VALUE_BYTES))
+            .saturating_add(text);
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -240,32 +345,73 @@ struct Stops {
     removal_moves: u64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Reference {
-    Owned,
-    Shared,
-    /// A paint server a fill or stroke names, which holds its own copy of the gradient stops.
-    Paint,
+    Copied(u64),
+    Shared(u64),
+    Template,
 }
 
-/// What an element and its ancestors name that its content uses: markers, and the paints a
-/// fill or stroke inherits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Paint {
+    Server(NodeId),
+    Outer(Property),
+}
+
+impl Paint {
+    fn order(self) -> usize {
+        match self {
+            Self::Outer(Property::Fill) => 0,
+            Self::Outer(_) => 1,
+            Self::Server(target) => 2 + target.get_usize(),
+        }
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct Context {
     markers: Vec<NodeId>,
+    fills: Vec<Paint>,
+    strokes: Vec<Paint>,
+    wrapping: Wrapping,
+    lists: Lists,
+    decorated: bool,
+    positions: u64,
+    outer: Outer,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+struct Wrapping {
+    targets: Vec<(Property, NodeId)>,
+    functions: u64,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct Lists {
+    dashes: u64,
+    family_bytes: u64,
+    variations: u64,
+}
+
+/// The paints and dashes of the element whose marker or `<use>` copy is drawn, which usvg copies
+/// into its state there.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+struct Outer {
     fills: Vec<NodeId>,
     strokes: Vec<NodeId>,
+    dashes: u64,
 }
 
 struct Count<'a> {
     budget: u64,
     depth_limit: usize,
     held_budget: u64,
-    /// Style matching cost per element.
-    styles: HashMap<NodeId, u64>,
-    /// Declarations of [`PROPERTIES`] that matching style rules make, per element. A fill or
-    /// stroke value that names nothing is kept empty.
-    styled: HashMap<NodeId, Vec<(Property, String)>>,
+    styles: HashMap<NodeId, Styling>,
+    rules: Vec<Vec<(Property, &'a str)>>,
+    styled: HashMap<NodeId, Vec<usize>>,
+    declared: HashMap<NodeId, Vec<(Property, &'a str)>>,
+    may_be_hidden: HashSet<NodeId>,
+    text_may_vanish: bool,
     /// Counted subtrees per (element, context). usvg leaves out a marker inside itself, so a
     /// subtree reached again through a marker counts as empty; through a reference or a `<use>`
     /// copy it is a ring.
@@ -274,14 +420,22 @@ struct Count<'a> {
     ids: HashMap<&'a str, NodeId>,
     /// Every element carrying each id; a reference may resolve to any of them.
     all_ids: HashMap<&'a str, Vec<NodeId>>,
+    inherits_wrapping: bool,
+    names_outer_paint: bool,
     contexts: Vec<Context>,
     context_ids: HashMap<Context, usize>,
     /// The context each referenced element's ancestors give its content.
     outside: HashMap<NodeId, usize>,
     /// References, markers and `<use>` copies on the path being counted.
     entered: Enclosing,
+    markers_entered: Vec<NodeId>,
     /// Paint servers and templates usvg converts once and shares.
     shared: HashSet<NodeId>,
+    read: HashMap<NodeId, u64>,
+    namers: HashMap<(Property, NodeId), Vec<NodeId>>,
+    users: HashMap<NodeId, Vec<NodeId>>,
+    servers_made: HashSet<NodeId>,
+    servers_shared: [u64; Server::KINDS],
     /// Steps spent resolving the paints contexts name, one per candidate element.
     resolving: u64,
     /// Steps the metered pass over the style rules spent.
@@ -290,7 +444,10 @@ struct Count<'a> {
     descendants: HashMap<NodeId, u64>,
     used_inside: HashMap<NodeId, HashSet<NodeId>>,
     paths: HashMap<NodeId, PathData>,
+    characters: HashMap<NodeId, u64>,
+    nodes: u64,
     stops: HashMap<NodeId, Stops>,
+    shareable: HashMap<NodeId, bool>,
 }
 
 impl<'a> Count<'a> {
@@ -300,57 +457,158 @@ impl<'a> Count<'a> {
             depth_limit: allowance.depth,
             held_budget: allowance.held_bytes,
             styles: HashMap::new(),
+            rules: Vec::new(),
             styled: HashMap::new(),
+            declared: HashMap::new(),
+            may_be_hidden: HashSet::new(),
+            text_may_vanish: false,
             subtrees: HashMap::new(),
             ids: HashMap::new(),
             all_ids: HashMap::new(),
+            inherits_wrapping: false,
+            names_outer_paint: false,
             contexts: vec![Context::default()],
             context_ids: HashMap::from([(Context::default(), 0)]),
             outside: HashMap::new(),
             entered: Enclosing::default(),
+            markers_entered: Vec::new(),
             shared: HashSet::new(),
+            read: HashMap::new(),
+            namers: HashMap::new(),
+            users: HashMap::new(),
+            servers_made: HashSet::new(),
+            servers_shared: [0; Server::KINDS],
             resolving: 0,
             matching: 0,
             descendants: HashMap::new(),
             used_inside: HashMap::new(),
             paths: HashMap::new(),
+            characters: HashMap::new(),
+            nodes: 0,
             stops: HashMap::new(),
+            shareable: HashMap::new(),
         }
     }
 
-    fn index(&mut self, doc: &'a Document<'_>) {
+    fn index(&mut self, doc: &'a Document<'_>) -> Result<(), ExtensionError> {
+        let mut read = 0_u64;
         for node in doc.descendants() {
+            self.nodes += 1;
             if let Some(id) = node.attribute("id") {
                 // As in usvg, a `<use>` links to the first element carrying it.
                 self.ids.entry(id).or_insert(node.id());
+            }
+            for id in ids(node) {
                 self.all_ids.entry(id).or_default().push(node.id());
             }
+            let mut declared = Vec::new();
+            let mut hidden = false;
+            for (name, value) in attributes(node) {
+                declared.extend(Property::named(name).map(|property| (property, value)));
+                hidden |= may_hide(name, value);
+                self.text_may_vanish |= may_shrink_to_nothing(name, value);
+            }
+            if let Some(style) = node.attribute("style") {
+                let steps = reading_steps(style);
+                read = read.saturating_add(steps);
+                if read > self.budget {
+                    return Err(too_costly(self.budget));
+                }
+                let declarations: Vec<_> = simplecss::DeclarationTokenizer::from(style).collect();
+                let styling = self.styles.entry(node.id()).or_default();
+                styling.steps = styling.steps.saturating_add(steps);
+                styling.declares(&declarations);
+                for simplecss::Declaration { name, value, .. } in declarations {
+                    declared.extend(declaration(name, value));
+                    hidden |= may_hide(name, value);
+                    self.text_may_vanish |= may_shrink_to_nothing(name, value);
+                }
+            }
+            if hidden {
+                self.may_be_hidden.insert(node.id());
+            }
+            if !declared.is_empty() {
+                self.declared.insert(node.id(), declared);
+            }
         }
+        self.matching = self.matching.saturating_add(read);
+        for &(property, value) in self.declared.values().chain(&self.rules).flatten() {
+            self.inherits_wrapping |= wraps(property) && value == "inherit";
+            self.names_outer_paint |= property.paints() && outer_paint(value).is_some();
+        }
+        for node in doc.descendants().filter(Node::is_element) {
+            for name in self.names(node)? {
+                self.namers.entry(name).or_default().push(node.id());
+            }
+            if let Some(link) = self
+                .link(node)
+                .filter(|_| Element::of(node) == Some(Element::Use))
+            {
+                self.users.entry(link.id()).or_default().push(node.id());
+            }
+        }
+        Ok(())
     }
 
     /// Matches every style rule against every element as usvg will, stopping once the budget is
     /// spent.
     fn match_styles(&mut self, doc: &'a Document<'_>) -> Result<(), ExtensionError> {
         let mut sheet = simplecss::StyleSheet::new();
+        let (mut read, mut bytes) = (0_u64, 0_u64);
         for node in doc.descendants().filter(|node| node.has_tag_name("style")) {
             if !matches!(node.attribute("type"), None | Some("text/css")) {
                 continue;
             }
             if let Some(text) = node.text() {
+                read = read.saturating_add(reading_steps(text));
+                bytes = bytes.saturating_add(rule_bytes(text));
+                if read > self.budget / 2 {
+                    return Err(too_costly(self.budget));
+                }
+                if bytes > self.held_budget {
+                    return Err(too_much_read(self.held_budget));
+                }
                 sheet.parse_more(text);
             }
         }
+        // usvg reads and matches the rules again, so this pass may spend half the budget and counts
+        // too.
+        self.matching = read.saturating_mul(2);
         if sheet.rules.is_empty() {
             return Ok(());
         }
-        // usvg matches the rules again, so this pass may spend half the budget and counts too.
+        self.rules = sheet
+            .rules
+            .iter()
+            .map(|rule| {
+                rule.declarations
+                    .iter()
+                    .filter_map(|declared| declaration(declared.name, declared.value))
+                    .collect()
+            })
+            .collect();
+        let declares = |rule: &simplecss::Rule<'_>, tells: fn(&str, &str) -> bool| {
+            rule.declarations
+                .iter()
+                .any(|declared| tells(declared.name, declared.value))
+        };
+        let hiding: Vec<_> = sheet
+            .rules
+            .iter()
+            .map(|rule| declares(rule, may_hide))
+            .collect();
+        self.text_may_vanish = sheet
+            .rules
+            .iter()
+            .any(|rule| declares(rule, may_shrink_to_nothing));
         let meter = Meter {
-            left: std::cell::Cell::new(self.budget / 2),
+            left: std::cell::Cell::new(self.budget / 2 - read),
             deep: std::cell::Cell::new(false),
         };
         for node in doc.descendants().filter(Node::is_element) {
             let before = meter.left.get();
-            for rule in &sheet.rules {
+            let mut styling = Styling::default();
+            for (at, rule) in sheet.rules.iter().enumerate() {
                 if !meter.spend(1) {
                     return Err(too_costly(self.budget));
                 }
@@ -363,20 +621,15 @@ impl<'a> Count<'a> {
                     if !meter.spend(u64::try_from(rule.declarations.len()).unwrap_or(u64::MAX)) {
                         return Err(too_costly(self.budget));
                     }
-                    for declaration in &rule.declarations {
-                        let Some(property) = property(declaration.name) else {
-                            continue;
-                        };
-                        let value = declaration.value;
-                        let kept = if value.contains("url(") || value.trim() == "inherit" {
-                            value.to_owned()
-                        } else {
-                            String::new()
-                        };
-                        self.styled
-                            .entry(node.id())
-                            .or_default()
-                            .push((property, kept));
+                    styling.declares(&rule.declarations);
+                    if bytes.saturating_add(styling.bytes) > self.held_budget {
+                        return Err(too_much_read(self.held_budget));
+                    }
+                    if hiding[at] {
+                        self.may_be_hidden.insert(node.id());
+                    }
+                    if !self.rules[at].is_empty() {
+                        self.styled.entry(node.id()).or_default().push(at);
                     }
                 }
                 if meter.deep.get() {
@@ -388,10 +641,14 @@ impl<'a> Count<'a> {
                     return Err(too_costly(self.budget));
                 }
             }
-            self.styles.insert(node.id(), before - meter.left.get());
+            bytes = bytes.saturating_add(styling.bytes);
+            styling.steps = styling.steps.saturating_add(before - meter.left.get());
+            self.styles.insert(node.id(), styling);
         }
         // usvg's matching is added per converted copy in the subtree walk.
-        self.matching = self.budget / 2 - meter.left.get();
+        self.matching = self
+            .matching
+            .saturating_add(self.budget / 2 - read - meter.left.get());
         Ok(())
     }
 
@@ -427,13 +684,9 @@ impl<'a> Count<'a> {
         }
         self.subtrees.insert(key, Counted::Counting(self.entered));
         let own = if node.is_element() {
-            // usvg keeps only SVG or unnamespaced elements, and drops `<style>`.
-            if !matches!(node.tag_name().namespace(), None | Some(SVG_NS))
-                || node.tag_name().name() == "style"
-            {
-                Subtree::default()
-            } else {
-                self.element(node, level, inherited)?
+            match Element::of(node) {
+                Some(element) => self.element(node, element, level, inherited)?,
+                None => Subtree::default(),
             }
         } else {
             // The document root's children are at its own level.
@@ -441,10 +694,8 @@ impl<'a> Count<'a> {
             for child in node.children().filter(Node::is_element) {
                 let child = self.subtree(child, level, inherited)?;
                 subtree.depths = subtree.depths.saturating_add(child.depths);
-                subtree.elements = subtree.elements.saturating_add(child.elements);
-                subtree.work = subtree.work.saturating_add(child.work);
-                subtree.held_bytes = subtree.held_bytes.saturating_add(child.held_bytes);
                 subtree.height = subtree.height.max(child.height);
+                subtree.take(child, 1);
                 self.within_budget(&subtree)?;
             }
             subtree
@@ -458,6 +709,7 @@ impl<'a> Count<'a> {
     fn element(
         &mut self,
         node: Node<'a, '_>,
+        element: Element,
         level: usize,
         inherited: usize,
     ) -> Result<Subtree, ExtensionError> {
@@ -465,120 +717,362 @@ impl<'a> Count<'a> {
         if self.resolving > self.budget {
             return Err(too_costly(self.budget));
         }
+        let styling = self.styles.get(&node.id()).copied().unwrap_or_default();
+        let read = attributes(node).count() as u64;
         let mut subtree = Subtree {
             elements: 1,
-            work: self.styles.get(&node.id()).copied().unwrap_or(0),
+            work: styling.steps,
+            held_bytes: tree_bytes(element),
+            read_bytes: (READ_ELEMENT_BYTES + read * READ_ATTRIBUTE_BYTES)
+                .saturating_add(styling.bytes),
             height: 1,
             ..Subtree::default()
         };
-        let name = node.tag_name().name();
-        if name == "use" {
+        if element == Element::Use {
             if let Some(link) = self.link(node) {
                 // usvg checks the copy's descendants for a `<use>` naming it.
                 let checked = *self.descendants.entry(link.id()).or_insert_with(|| {
                     u64::try_from(link.descendants().count()).unwrap_or(u64::MAX)
                 });
                 subtree.work = subtree.work.saturating_add(checked);
+                let inside = self.within(here, self.outer(here));
                 self.entered.uses += 1;
-                let copy = self.subtree(link, level + 1, here);
+                let copy = self.subtree(link, level + 1, inside);
                 self.entered.uses -= 1;
                 subtree.add(copy?);
             }
         } else {
             for child in node.children().filter(Node::is_element) {
-                let child = self.subtree(child, level + 1, here)?;
+                let drawn = draws_in_place(child);
+                let mut child = self.subtree(child, level + 1, here)?;
+                if !drawn {
+                    child.servers = Default::default();
+                }
                 subtree.add(child);
                 self.within_budget(&subtree)?;
             }
         }
-        if matches!(name, "image" | "feImage")
-            && let Some(href) = node
-                .attribute((XLINK_NS, "href"))
-                .or_else(|| node.attribute("href"))
-                .filter(|href| href.trim_start().starts_with("data:"))
-        {
-            let bytes = u64::try_from(href.len()).unwrap_or(u64::MAX);
-            subtree.work = subtree.work.saturating_add(bytes / DATA_URL_BYTES_PER_STEP);
-        }
-        if name == "text" {
-            // Every glyph becomes an outline, whether or not a font is registered here.
-            let chars: u64 = node
-                .descendants()
-                .filter(Node::is_text)
-                .map(|text| text.text().map_or(0, |text| text.chars().count() as u64))
-                .sum();
-            let pairs = chars.saturating_mul(chars) / 2;
-            subtree.elements = subtree.elements.saturating_add(chars);
-            subtree.work = subtree
-                .work
-                .saturating_add(chars.saturating_mul(TEXT_CHAR_STEPS))
-                .saturating_add(pairs / TEXT_PAIRS_PER_STEP);
-            self.within_budget(&subtree)?;
-        }
-        self.charge_geometry(node, &mut subtree);
+        self.charge_own(node, element, &mut subtree);
+        let copied = if element == Element::TextReference && in_text(node) {
+            self.characters_copied(node)
+        } else {
+            0
+        };
+        let runs = Runs::of(node, element, &self.contexts[here], copied);
+        self.charge_lists(element, here, runs, &mut subtree);
         self.within_budget(&subtree)?;
-        if let Some(vertices) = self.vertices(node) {
+        if let Some(vertices) = self.vertices(node, element) {
             for marker in self.contexts[here].markers.clone() {
                 let Some(marker) = node.document().get_node(marker) else {
                     continue;
                 };
+                if self.markers_entered.contains(&marker.id()) {
+                    continue;
+                }
                 let outside = self.outside_context(marker);
+                let inside = self.within(outside, self.outer(here));
                 self.entered.markers += 1;
-                let instance = self.subtree(marker, level + 1, outside);
+                self.markers_entered.push(marker.id());
+                let instance = self.subtree(marker, level + 1, inside);
+                self.markers_entered.pop();
                 self.entered.markers -= 1;
-                subtree.add_copies(instance?, vertices);
+                subtree.add_copies(instance?.converted_again(), vertices);
+                let dashes = self.contexts[here].lists.dashes;
+                subtree.charge_work(dashes.saturating_mul(vertices) / LENGTHS_COPIED_PER_STEP);
                 self.within_budget(&subtree)?;
             }
         }
-        for (target, reference) in self.referenced(node, here, &mut subtree) {
-            let Some(target) = node.document().get_node(target) else {
-                continue;
-            };
-            if reference == Reference::Paint && gradient(target.tag_name().name()) {
-                let stops = self.stops(target);
-                subtree.charge_stops(stops.count);
+        for (target, reference) in self.referenced(node, element, inherited, here, runs) {
+            if let Some(target) = node.document().get_node(target) {
+                self.charge_reference(target, reference, level, here, &mut subtree)?;
             }
-            let outside = self.outside_context(target);
-            self.entered.references += 1;
-            let counted = self.subtree(target, level + REFERENCE_LEVELS, outside);
-            self.entered.references -= 1;
-            let counted = counted?;
-            if reference != Reference::Owned && !self.shared.insert(target.id()) {
-                subtree.height = subtree.height.max(counted.height + REFERENCE_LEVELS);
-            } else {
-                subtree.add(counted);
-                subtree.height = subtree.height.max(counted.height + REFERENCE_LEVELS);
-            }
-            self.within_budget(&subtree)?;
         }
+        self.charge_scan(node, element, level, &mut subtree)?;
         Ok(subtree)
     }
 
-    fn charge_geometry(&mut self, node: Node<'a, '_>, subtree: &mut Subtree) {
-        let name = node.tag_name().name();
-        let path = self.path(node);
-        subtree.charge_points(path.points);
-        subtree.work = subtree.work.saturating_add(path.steps);
-        if matches!(name, "polyline" | "polygon") {
-            subtree.charge_points(node.attribute("points").map_or(0, points));
-        }
-        // A text path reads the path it follows again.
-        if name == "textPath"
-            && let Some(link) = self.named(node)
-        {
-            let path = self.path(link);
-            subtree.charge_points(path.points);
-            subtree.work = subtree.work.saturating_add(path.steps);
-        }
-        if gradient(name) {
-            let stops = self.stops(node);
-            if stops.from_template {
-                subtree.charge_stops(stops.count);
+    fn charge_reference(
+        &mut self,
+        target: Node<'a, '_>,
+        reference: Reference,
+        level: usize,
+        here: usize,
+        subtree: &mut Subtree,
+    ) -> Result<(), ExtensionError> {
+        subtree.charge_work(1);
+        let outside = self.outside_context(target);
+        let inside = self.within(outside, self.contexts[here].outer.clone());
+        self.entered.references += 1;
+        let counted = self.subtree(target, level + REFERENCE_LEVELS, inside);
+        self.entered.references -= 1;
+        let counted = counted?.converted_again();
+        let kind = Element::of(target);
+        let gradient = kind.is_some_and(Element::is_gradient);
+        match reference {
+            Reference::Copied(copies) if !gradient => subtree.add_copies(counted, copies),
+            _ => {
+                if self.shared.insert(target.id()) {
+                    subtree.add(counted);
+                } else {
+                    // usvg shares it unless it comes out empty, which costs the same again.
+                    subtree.pass(counted);
+                }
             }
-            subtree.work = subtree
-                .work
-                .saturating_add(stops.removal_moves / STOP_MOVES_PER_STEP);
         }
+        let copies = match reference {
+            Reference::Copied(copies) | Reference::Shared(copies) => copies,
+            Reference::Template => 0,
+        };
+        if gradient {
+            let stops = self.stops(target);
+            subtree.charge_stops(stops.count.saturating_mul(copies));
+        }
+        if let Some(server) = kind.and_then(Server::of).filter(|_| copies > 0) {
+            subtree.servers[server as usize].uses += copies;
+            if matches!(reference, Reference::Copied(_)) {
+                subtree.servers[server as usize].made += copies;
+            } else if self.servers_made.insert(target.id()) {
+                self.servers_shared[server as usize] += 1;
+            }
+        }
+        subtree.height = subtree.height.max(counted.height + REFERENCE_LEVELS);
+        self.within_budget(subtree)
+    }
+
+    /// usvg looks through every pattern, clip path, mask and filter, and what the elements in it
+    /// name, for a reference back, and starts over for each it cuts.
+    fn charge_scan(
+        &mut self,
+        node: Node<'a, '_>,
+        element: Element,
+        level: usize,
+        subtree: &mut Subtree,
+    ) -> Result<(), ExtensionError> {
+        for (_, target) in self.names(node)? {
+            if let Some(target) = node.document().get_node(target) {
+                let read = self.elements_read(target, level)?;
+                subtree.linked = subtree.linked.saturating_add(read);
+            }
+        }
+        let scanned: &[Property] = match element {
+            Element::ClipPath => &[Property::ClipPath],
+            Element::Filter => &[Property::Filter],
+            Element::Mask => &[Property::Mask],
+            Element::Pattern => &[Property::Fill, Property::Stroke],
+            _ => return Ok(()),
+        };
+        let read = self.elements_read(node, level)?;
+        let passed = read
+            .saturating_mul(scanned.len() as u64)
+            .saturating_add(subtree.linked);
+        subtree.scanning = subtree
+            .scanning
+            .saturating_add(passed.saturating_mul(SCAN_STEPS));
+        for &property in scanned {
+            if self.is_named_back(node, property)? {
+                return Err(ring());
+            }
+        }
+        Ok(())
+    }
+
+    fn is_named_back(
+        &mut self,
+        node: Node<'a, '_>,
+        property: Property,
+    ) -> Result<bool, ExtensionError> {
+        let Some(namers) = self.namers.get(&(property, node.id())) else {
+            return Ok(false);
+        };
+        let mut upward = namers.clone();
+        let mut named = HashSet::from([node.id()]);
+        let mut visited = HashSet::new();
+        let mut downward = vec![node];
+        while let Some(at) = downward.pop() {
+            let Some(element) = Element::of(at).filter(|_| visited.insert(at.id())) else {
+                continue;
+            };
+            self.resolve()?;
+            for (by, target) in self.names(at)? {
+                if by == property {
+                    named.insert(target);
+                }
+            }
+            if element == Element::Use {
+                downward.extend(self.link(at));
+            } else {
+                downward.extend(at.children());
+            }
+        }
+        visited.clear();
+        while let Some(at) = upward.pop() {
+            if !visited.insert(at) {
+                continue;
+            }
+            self.resolve()?;
+            if named.contains(&at) {
+                return Ok(true);
+            }
+            upward.extend(self.users.get(&at).into_iter().flatten());
+            let parent = node.document().get_node(at).and_then(|at| at.parent());
+            upward.extend(parent.map(|parent| parent.id()));
+        }
+        Ok(false)
+    }
+
+    fn resolve(&mut self) -> Result<(), ExtensionError> {
+        self.resolving = self.resolving.saturating_add(1);
+        if self.resolving > self.budget {
+            return Err(too_costly(self.budget));
+        }
+        Ok(())
+    }
+
+    fn names(&mut self, node: Node<'a, '_>) -> Result<Vec<(Property, NodeId)>, ExtensionError> {
+        let declarations: Vec<_> = self
+            .declarations(node.id())
+            .filter(|(property, _)| property.paints() || wraps(*property))
+            .collect();
+        let mut found = Vec::new();
+        for (property, value) in declarations {
+            for id in property.targets(value) {
+                let targets = self.all_ids.get(id).map_or(&[][..], Vec::as_slice);
+                self.resolving = self
+                    .resolving
+                    .saturating_add((targets.len() as u64).saturating_mul(NAME_STEPS));
+                if self.resolving > self.budget {
+                    return Err(too_costly(self.budget));
+                }
+                found.extend(targets.iter().map(|&target| (property, target)));
+            }
+        }
+        Ok(found)
+    }
+
+    fn elements_read(&mut self, node: Node<'a, '_>, level: usize) -> Result<u64, ExtensionError> {
+        if let Some(&known) = self.read.get(&node.id()) {
+            return Ok(known);
+        }
+        if level >= self.depth_limit {
+            return Err(too_deep(self.depth_limit));
+        }
+        self.read.insert(node.id(), 1);
+        let mut elements = 1_u64;
+        if Element::of(node) == Some(Element::Use) {
+            if let Some(link) = self.link(node) {
+                elements = elements.saturating_add(self.elements_read(link, level + 1)?);
+            }
+        } else {
+            for child in node
+                .children()
+                .filter(|&child| Element::of(child).is_some())
+            {
+                elements = elements.saturating_add(self.elements_read(child, level + 1)?);
+            }
+        }
+        self.read.insert(node.id(), elements);
+        Ok(elements)
+    }
+
+    fn charge_own(&mut self, node: Node<'a, '_>, element: Element, subtree: &mut Subtree) {
+        match element {
+            Element::Path | Element::Polyline => subtree.charge_path(self.path(node)),
+            Element::TextPath => {
+                // A text path reads the path it follows again.
+                for link in self.linked(node) {
+                    subtree.charge_path(self.path(link));
+                }
+            }
+            Element::LinearGradient | Element::RadialGradient => {
+                let stops = self.stops(node);
+                if stops.from_template {
+                    subtree.charge_stops(stops.count);
+                }
+                subtree.charge_work(stops.removal_moves / STOP_MOVES_PER_STEP);
+            }
+            Element::Image | Element::FilterImage => {
+                let bytes = values(node, "href")
+                    .filter(|href| href.trim_start().starts_with("data:"))
+                    .map(|href| href.len() as u64)
+                    .sum::<u64>();
+                subtree.charge_work(bytes / TEXT_BYTES_PER_STEP);
+            }
+            Element::Text => {
+                // Every glyph becomes an outline, whether or not a font is registered here.
+                let mut chars = characters(node);
+                for inner in node.descendants() {
+                    if Element::of(inner) == Some(Element::TextReference) {
+                        subtree.charge_work(self.passed_to_copy(inner));
+                        chars = chars.saturating_add(self.characters_copied(inner));
+                    }
+                }
+                let pairs = chars.saturating_mul(chars) / 2;
+                subtree.elements = subtree.elements.saturating_add(chars);
+                subtree.hold(chars, TEXT_CHAR_BYTES);
+                subtree.charge_work(chars.saturating_mul(TEXT_CHAR_STEPS));
+                subtree.charge_work(pairs / TEXT_PAIRS_PER_STEP);
+                let mut chunks = Chunks::default();
+                self.chunks(node, true, &mut chunks);
+                chunks.close();
+                subtree.charge_work(chunks.reshaped.saturating_mul(TEXT_RESHAPED_STEPS));
+            }
+            Element::Filter => {
+                let inputs = node
+                    .descendants()
+                    .map(|primitive| {
+                        values(primitive, "in").count() + values(primitive, "in2").count()
+                    })
+                    .sum::<usize>() as u64;
+                let primitives = node.children().filter(Node::is_element).count() as u64;
+                subtree.charge_work(inputs.saturating_mul(primitives) / INPUT_PAIRS_PER_STEP);
+            }
+            Element::BasicShape
+            | Element::ClipPath
+            | Element::FilterPrimitive
+            | Element::Group
+            | Element::Line
+            | Element::Marker
+            | Element::Mask
+            | Element::Pattern
+            | Element::Stop
+            | Element::TextReference
+            | Element::TextSpan
+            | Element::Use => {}
+        }
+    }
+
+    fn charge_lists(&self, element: Element, here: usize, runs: Runs, subtree: &mut Subtree) {
+        let context = &self.contexts[here];
+        let Lists {
+            dashes,
+            family_bytes,
+            variations,
+        } = context.lists;
+        subtree.charge_work(context.outer.dashes / LENGTHS_COPIED_PER_STEP);
+        if element.paints() || element == Element::Use {
+            subtree.charge_work(dashes.saturating_mul(LENGTH_STEPS));
+        }
+        if element.paints() {
+            let copied = dashes.saturating_mul(runs.paints());
+            subtree.charge_work(copied / LENGTHS_COPIED_PER_STEP);
+            subtree.hold(copied, LENGTH_BYTES);
+        }
+        if let Runs::Text { runs, .. } = runs {
+            subtree.hold(runs, TEXT_RUN_BYTES);
+            let read = family_bytes.saturating_mul(runs + 1);
+            subtree.charge_work(read / FAMILY_BYTES_PER_STEP);
+            subtree.hold(runs, family_bytes);
+            subtree.charge_work(variations.saturating_mul(VARIATION_STEPS));
+            let copied = variations.saturating_mul(TEXT_RUN_PAINTS);
+            subtree.hold(copied.saturating_mul(runs), VARIATION_BYTES);
+        }
+        let functions = context.wrapping.functions;
+        subtree.elements = subtree.elements.saturating_add(functions);
+        subtree.charge_work(functions.saturating_mul(FILTER_FUNCTION_STEPS));
+        subtree.hold(functions, FILTER_FUNCTION_BYTES);
+        let made = &mut subtree.servers[Server::Filter as usize];
+        made.uses = made.uses.saturating_add(functions);
+        made.made = made.made.saturating_add(functions);
     }
 
     /// Refuses a subtree being counted as soon as it is past the step or element budget.
@@ -596,173 +1090,434 @@ impl<'a> Count<'a> {
         if subtree.held_bytes > self.held_budget {
             return Err(too_much_held(self.held_budget));
         }
+        if subtree.read_bytes > self.held_budget {
+            return Err(too_much_read(self.held_budget));
+        }
         Ok(())
     }
 
     /// The elements usvg converts in place of `node`'s references, and how each is converted.
-    /// Every candidate an id could resolve to counts, at one step each.
+    /// Every candidate an id could resolve to counts.
     fn referenced(
-        &self,
-        node: Node<'_, '_>,
+        &mut self,
+        node: Node<'a, '_>,
+        element: Element,
+        inherited: usize,
         here: usize,
-        subtree: &mut Subtree,
+        runs: Runs,
     ) -> Vec<(NodeId, Reference)> {
-        let name = node.tag_name().name();
         let mut found = Vec::new();
-        let mut add =
-            |id: &str, accept: fn(&str) -> bool, shared: Reference, found: &mut Vec<_>| {
-                for &target in self.all_ids.get(id).into_iter().flatten() {
-                    subtree.work = subtree.work.saturating_add(1);
-                    let Some(element) = node.document().get_node(target) else {
-                        continue;
-                    };
-                    if accept(element.tag_name().name()) {
-                        found.push((target, shared));
+        for (_, target) in self.wrapping(node, inherited).targets {
+            found.push((target, self.converted(node, target, 1)));
+        }
+        if element.paints() {
+            let Context {
+                fills,
+                strokes,
+                outer,
+                ..
+            } = self.contexts[here].clone();
+            let copies = runs.paints();
+            for paint in fills.into_iter().chain(strokes) {
+                match paint {
+                    Paint::Server(target) => {
+                        found.push((target, self.converted(node, target, copies)));
+                    }
+                    // usvg moves an outer paint to where it is drawn, in a copy of its own.
+                    Paint::Outer(property) => {
+                        let targets = if property == Property::Fill {
+                            &outer.fills
+                        } else {
+                            &outer.strokes
+                        };
+                        found.extend(targets.iter().map(|&target| {
+                            let reference = match self.converted(node, target, copies) {
+                                Reference::Shared(copies) => Reference::Copied(copies),
+                                reference => reference,
+                            };
+                            (target, reference)
+                        }));
                     }
                 }
-            };
-        for (property, value) in self.declarations(node) {
-            let accept: fn(&str) -> bool = match property {
-                Property::Mask => |name| name == "mask",
-                Property::ClipPath => |name| name == "clipPath",
-                Property::Filter => |name| name == "filter",
-                Property::Marker | Property::Fill | Property::Stroke => continue,
-            };
-            for id in urls(value) {
-                add(id, accept, Reference::Owned, &mut found);
             }
         }
-        if paints(name) {
-            let context = &self.contexts[here];
-            for &target in context.fills.iter().chain(&context.strokes) {
-                found.push((target, Reference::Paint));
+        let empty = node.children().all(|child| Element::of(child).is_none());
+        let (accept, reference): (fn(Element) -> bool, _) = match element {
+            // usvg converts a template's content again for each element without its own.
+            Element::Pattern if empty => {
+                (|target| target == Element::Pattern, Reference::Copied(1))
+            }
+            Element::Filter if empty => (|target| target == Element::Filter, Reference::Copied(1)),
+            // A pattern or gradient takes what it lacks from the one it names.
+            Element::Pattern | Element::LinearGradient | Element::RadialGradient => {
+                (Element::is_paint_server, Reference::Template)
+            }
+            Element::FilterImage => (|_| true, Reference::Copied(1)),
+            _ => return found,
+        };
+        for target in self.linked(node) {
+            if Element::of(target).is_some_and(accept) {
+                found.push((target.id(), reference));
             }
         }
-        let href = node
-            .attribute((XLINK_NS, "href"))
-            .or_else(|| node.attribute("href"))
-            .and_then(|href| href.trim().strip_prefix('#'));
-        if let Some(id) = href {
-            if paint_server(name) {
-                // A pattern or gradient takes what it lacks from the one it names.
-                add(id, paint_server, Reference::Shared, &mut found);
-            } else if name == "feImage" {
-                add(id, |_| true, Reference::Owned, &mut found);
+        found
+    }
+
+    fn converted(&mut self, node: Node<'a, '_>, target: NodeId, copies: u64) -> Reference {
+        let shares = node
+            .document()
+            .get_node(target)
+            .is_some_and(|target| self.shares(target));
+        if shares {
+            Reference::Shared(copies)
+        } else {
+            Reference::Copied(copies)
+        }
+    }
+
+    /// usvg shares a gradient, pattern, clip path, mask or filter between the elements that name it unless
+    /// one of its units is the bounding box of the element.
+    fn shares(&mut self, target: Node<'a, '_>) -> bool {
+        if let Some(&known) = self.shareable.get(&target.id()) {
+            return known;
+        }
+        let units: &[(&str, bool)] = match Element::of(target) {
+            Some(Element::ClipPath) => &[("clipPathUnits", true)],
+            Some(Element::Filter) => &[("filterUnits", false), ("primitiveUnits", true)],
+            Some(Element::LinearGradient | Element::RadialGradient) => &[("gradientUnits", false)],
+            Some(Element::Mask) => &[("maskUnits", false), ("maskContentUnits", true)],
+            Some(Element::Pattern) => &[("patternUnits", false), ("patternContentUnits", true)],
+            _ => &[("", false)],
+        };
+        let shares = units
+            .iter()
+            .all(|&(name, default)| self.in_user_space(target, name, default));
+        self.shareable.insert(target.id(), shares);
+        shares
+    }
+
+    fn in_user_space(&self, target: Node<'a, '_>, name: &str, default: bool) -> bool {
+        let kind = Element::of(target);
+        let gradient = kind.is_some_and(Element::is_gradient);
+        let inherits = gradient || matches!(kind, Some(Element::Filter | Element::Pattern));
+        let gives = |template: &Node<'_, '_>| {
+            let template = Element::of(*template);
+            template == kind || gradient && template.is_some_and(Element::is_gradient)
+        };
+        let mut visited = HashSet::new();
+        let mut next = vec![target];
+        while let Some(at) = next.pop() {
+            if !visited.insert(at.id()) {
+                continue;
+            }
+            let user_space = match values(at, name).next() {
+                Some("userSpaceOnUse") => true,
+                Some("objectBoundingBox") => false,
+                Some(_) => default,
+                None => {
+                    let mut templates = if inherits {
+                        self.linked(at)
+                    } else {
+                        Vec::new()
+                    };
+                    let named = templates.len();
+                    templates.retain(gives);
+                    let ends = templates.is_empty() || templates.len() < named;
+                    next.extend(templates);
+                    !ends || default
+                }
+            };
+            if !user_space {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn wrapping(&self, node: Node<'_, '_>, inherited: usize) -> Wrapping {
+        let mut found = Wrapping::default();
+        for (property, value) in self.declarations(node.id()) {
+            if !wraps(property) {
+                continue;
+            }
+            if value == "inherit" {
+                let parent = &self.contexts[inherited].wrapping;
+                let targets = parent.targets.iter();
+                found
+                    .targets
+                    .extend(targets.filter(|(known, _)| *known == property));
+                if property == Property::Filter {
+                    found.functions = found.functions.max(parent.functions);
+                }
+                continue;
+            }
+            if property == Property::Filter {
+                found.functions = found.functions.max(filter_functions(value));
+            }
+            for id in property.targets(value) {
+                for target in self.candidates(node, id) {
+                    let accepted = matches!(
+                        (property, Element::of(target)),
+                        (Property::Mask, Some(Element::Mask))
+                            | (Property::ClipPath, Some(Element::ClipPath))
+                            | (Property::Filter, Some(Element::Filter))
+                    );
+                    if accepted {
+                        found.targets.push((property, target.id()));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    fn candidates<'n, 'input: 'n>(
+        &self,
+        node: Node<'n, 'input>,
+        id: &str,
+    ) -> impl Iterator<Item = Node<'n, 'input>> {
+        self.all_ids
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(move |&target| node.document().get_node(target))
+    }
+
+    fn linked<'input>(&self, node: Node<'a, 'input>) -> Vec<Node<'a, 'input>> {
+        let mut found = Vec::new();
+        for id in links(node) {
+            for target in self.candidates(node, id) {
+                if !found.contains(&target) {
+                    found.push(target);
+                }
             }
         }
         found
     }
 
     fn path(&mut self, node: Node<'_, '_>) -> PathData {
-        if node.tag_name().name() != "path" {
-            return PathData::default();
+        match Element::of(node) {
+            Some(Element::Path) => *self.paths.entry(node.id()).or_insert_with(|| {
+                values(node, "d")
+                    .next()
+                    .map_or_else(PathData::default, path_data)
+            }),
+            Some(Element::Polyline) => {
+                let points = values(node, "points").next().map_or(0, points);
+                PathData {
+                    vertices: points,
+                    points,
+                    steps: 0,
+                }
+            }
+            _ => PathData::default(),
         }
-        *self
-            .paths
-            .entry(node.id())
-            .or_insert_with(|| node.attribute("d").map(path_data).unwrap_or_default())
+    }
+
+    fn characters_copied(&mut self, node: Node<'_, '_>) -> u64 {
+        let target = copied(node).and_then(|id| self.ids.get(id).copied());
+        let Some(target) = target else {
+            return 0;
+        };
+        *self.characters.entry(target).or_insert_with(|| {
+            let target = node.document().get_node(target);
+            target.map_or(0, characters)
+        })
+    }
+
+    fn passed_to_copy(&self, node: Node<'_, '_>) -> u64 {
+        let Some(id) = copied(node) else {
+            return 0;
+        };
+        self.ids
+            .get(id)
+            .map_or(self.nodes, |target| target.get_usize() as u64)
+    }
+
+    fn chunks(&mut self, node: Node<'_, '_>, splits: bool, chunks: &mut Chunks) {
+        if splits && self.starts_chunk(node) {
+            chunks.close();
+        }
+        for child in node.children() {
+            if child.is_text() {
+                chunks.add(count_characters(child));
+            } else if Element::of(child) == Some(Element::TextReference) {
+                chunks.add(self.characters_copied(child));
+            } else if matches!(
+                Element::of(child),
+                Some(Element::TextPath | Element::TextSpan)
+            ) {
+                // usvg drops the text of a `textPath` it cannot follow.
+                let splits = splits && Element::of(child) == Some(Element::TextSpan);
+                self.chunks(child, splits, chunks);
+            }
+        }
+    }
+
+    fn starts_chunk(&self, node: Node<'_, '_>) -> bool {
+        let positioned = ["x", "y"].into_iter().any(|name| {
+            let list = values(node, name).next();
+            list.is_some_and(|list| numbers(list) > 0)
+        });
+        positioned
+            && !self.text_may_vanish
+            && !self.may_be_hidden.contains(&node.id())
+            && node
+                .children()
+                .find(|child| child.is_text() || child.is_element())
+                .and_then(|child| child.text().filter(|_| child.is_text()))
+                .is_some_and(|text| !text.trim().is_empty())
     }
 
     /// Marker vertices of a shape element; `None` for other elements.
-    fn vertices(&mut self, node: Node<'_, '_>) -> Option<u64> {
-        match node.tag_name().name() {
-            "path" => Some(self.path(node).vertices),
-            "polyline" | "polygon" => Some(node.attribute("points").map_or(0, points)),
-            "line" => Some(2),
-            "rect" | "circle" | "ellipse" => Some(SHAPE_VERTICES),
+    fn vertices(&mut self, node: Node<'_, '_>, element: Element) -> Option<u64> {
+        match element {
+            Element::Path | Element::Polyline => Some(self.path(node).vertices),
+            Element::Line => Some(2),
+            Element::BasicShape => Some(SHAPE_VERTICES),
             _ => None,
         }
     }
 
-    /// Declarations of [`PROPERTIES`] on `node` by attribute, `style`, or the style sheet. Every
+    /// Declarations of a [`Property`] on an element by attribute, `style`, or the style sheet. Every
     /// value counts, whichever usvg would apply.
-    fn declarations<'n>(&'n self, node: Node<'n, '_>) -> Vec<(Property, &'n str)> {
-        let mut values: Vec<(Property, &str)> = PROPERTIES
-            .iter()
-            .filter_map(|(name, property)| Some((*property, node.attribute(*name)?)))
-            .collect();
-        if let Some(style) = node.attribute("style") {
-            values.extend(
-                simplecss::DeclarationTokenizer::from(style).filter_map(|declaration| {
-                    Some((property(declaration.name)?, declaration.value))
-                }),
-            );
-        }
-        if let Some(styled) = self.styled.get(&node.id()) {
-            values.extend(
-                styled
-                    .iter()
-                    .map(|(property, value)| (*property, value.as_str())),
-            );
-        }
-        values
+    fn declarations(&self, element: NodeId) -> impl Iterator<Item = (Property, &'a str)> {
+        let styled = self.styled.get(&element).into_iter().flatten();
+        self.declared
+            .get(&element)
+            .into_iter()
+            .chain(styled.map(|&rule| &self.rules[rule]))
+            .flatten()
+            .copied()
     }
 
-    /// The context below `node`: `inherited` plus the markers it names, with the fill and stroke
-    /// paints it names in place of the inherited ones.
     fn context(&mut self, inherited: usize, node: Node<'_, '_>) -> usize {
-        let declarations = self.declarations(node);
-        if declarations.is_empty() {
+        let declarations: Vec<_> = self.declarations(node.id()).collect();
+        let positions = match Element::of(node) {
+            Some(Element::Text) => positioned(node),
+            Some(Element::TextSpan | Element::TextReference) => self.contexts[inherited]
+                .positions
+                .saturating_add(positioned(node)),
+            _ => self.contexts[inherited].positions,
+        };
+        let from = &self.contexts[inherited];
+        if declarations.is_empty()
+            && from.wrapping == Wrapping::default()
+            && from.positions == positions
+        {
             return inherited;
         }
-        let mut next = self.contexts[inherited].clone();
-        let paint = |wanted: Property, inherited: &mut Vec<NodeId>| {
-            let mut declared = false;
-            let mut inherits = false;
-            let mut named = Vec::new();
-            for (property, value) in &declarations {
-                if *property != wanted {
-                    continue;
+        let mut next = from.clone();
+        next.positions = positions;
+        next.wrapping = self.wrapping(node, inherited);
+        let declared = |wanted: Property| {
+            declarations
+                .iter()
+                .filter(move |(property, _)| *property == wanted)
+                .map(|(_, value)| *value)
+        };
+        // usvg paints a decoration as the element that declares it, or as the `<text>`.
+        let keeps = next.decorated;
+        next.decorated |= declared(Property::Decoration).any(decorates);
+        let mut resolved = 0;
+        for (property, paints) in [
+            (Property::Fill, &mut next.fills),
+            (Property::Stroke, &mut next.strokes),
+        ] {
+            let mut values = declared(property).peekable();
+            if values.peek().is_none() {
+                continue;
+            }
+            if !keeps && !declared(property).any(|value| value.trim() == "inherit") {
+                paints.clear();
+            }
+            for value in values {
+                paints.extend(outer_paint(value).map(Paint::Outer));
+                for id in property.targets(value) {
+                    for target in self.candidates(node, id) {
+                        resolved += 1;
+                        if Element::of(target).is_some_and(Element::is_paint_server) {
+                            paints.push(Paint::Server(target.id()));
+                        }
+                    }
                 }
-                declared = true;
-                inherits |= value.trim() == "inherit";
-                named.extend(urls(value));
             }
-            if declared && !inherits {
-                inherited.clear();
-            }
-            named
-        };
-        let fills = paint(Property::Fill, &mut next.fills);
-        let strokes = paint(Property::Stroke, &mut next.strokes);
-        let markers: Vec<NodeId> = declarations
-            .iter()
-            .filter(|(property, _)| *property == Property::Marker)
-            .flat_map(|(_, value)| urls(value))
-            .filter_map(|id| {
-                let marker = node.document().get_node(*self.ids.get(id)?)?;
-                (marker.tag_name().name() == "marker").then_some(marker.id())
-            })
-            .collect();
-        let resolve = |ids: Vec<&str>, resolving: &mut u64| -> Vec<NodeId> {
-            ids.into_iter()
-                .flat_map(|id| self.all_ids.get(id).into_iter().flatten().copied())
-                .inspect(|_| *resolving = resolving.saturating_add(1))
-                .filter(|target| {
-                    node.document()
-                        .get_node(*target)
-                        .is_some_and(|target| paint_server(target.tag_name().name()))
-                })
-                .collect()
-        };
-        let mut resolving = self.resolving;
-        next.fills.extend(resolve(fills, &mut resolving));
-        next.strokes.extend(resolve(strokes, &mut resolving));
-        self.resolving = resolving;
-        next.markers.extend(markers);
-        for set in [&mut next.markers, &mut next.fills, &mut next.strokes] {
-            set.sort_unstable_by_key(|node| node.get_usize());
-            set.dedup();
+            paints.sort_unstable_by_key(|paint| paint.order());
+            paints.dedup();
         }
-        if next == self.contexts[inherited] {
-            return inherited;
+        let longest = |property: Property, inherited: u64, measure: fn(&str) -> u64| {
+            declared(property)
+                .map(|value| match value.trim() {
+                    "inherit" => inherited,
+                    _ => measure(value),
+                })
+                .max()
+                .map_or(inherited, |longest| {
+                    longest.max(if keeps { inherited } else { 0 })
+                })
+        };
+        next.lists = Lists {
+            dashes: longest(Property::Dashes, next.lists.dashes, dashes),
+            family_bytes: longest(Property::FontFamily, next.lists.family_bytes, |value| {
+                (value.len() as u64).saturating_add(families(value).saturating_mul(FAMILY_BYTES))
+            }),
+            variations: longest(Property::FontVariations, next.lists.variations, variations),
+        };
+        let markers = declared(Property::Marker)
+            .flat_map(|value| Property::Marker.targets(value))
+            .flat_map(|id| self.candidates(node, id))
+            .filter(|target| Element::of(*target) == Some(Element::Marker))
+            .map(|marker| marker.id());
+        next.markers.extend(markers);
+        next.markers.sort_unstable_by_key(|node| node.get_usize());
+        next.markers.dedup();
+        self.resolving = self.resolving.saturating_add(resolved);
+        self.known(next)
+    }
+
+    fn known(&mut self, context: Context) -> usize {
+        if let Some(&known) = self.context_ids.get(&context) {
+            return known;
         }
         let index = self.contexts.len();
-        let index = *self.context_ids.entry(next.clone()).or_insert(index);
-        if index == self.contexts.len() {
-            self.contexts.push(next);
-        }
+        self.context_ids.insert(context.clone(), index);
+        self.contexts.push(context);
         index
+    }
+
+    fn outer(&self, here: usize) -> Outer {
+        let context = &self.contexts[here];
+        let resolved = |paints: &[Paint]| {
+            if !self.names_outer_paint {
+                return Vec::new();
+            }
+            let mut found = Vec::new();
+            for paint in paints {
+                match paint {
+                    Paint::Server(target) => found.push(*target),
+                    Paint::Outer(Property::Fill) => found.extend(&context.outer.fills),
+                    Paint::Outer(_) => found.extend(&context.outer.strokes),
+                }
+            }
+            found.sort_unstable_by_key(|node| node.get_usize());
+            found.dedup();
+            found
+        };
+        Outer {
+            fills: resolved(&context.fills),
+            strokes: resolved(&context.strokes),
+            dashes: context.lists.dashes,
+        }
+    }
+
+    fn within(&mut self, context: usize, outer: Outer) -> usize {
+        if self.contexts[context].outer == outer {
+            return context;
+        }
+        self.known(Context {
+            outer,
+            ..self.contexts[context].clone()
+        })
     }
 
     /// A marker's or referenced element's content uses its own ancestors' context, not that of
@@ -784,13 +1539,8 @@ impl<'a> Count<'a> {
         context
     }
 
-    /// The element `node`'s `xlink:href` or `href` names, resolved as usvg resolves a `<use>`.
     fn named<'input>(&self, node: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
-        let href = node
-            .attribute((XLINK_NS, "href"))
-            .or_else(|| node.attribute("href"))?;
-        let id = href.trim().strip_prefix('#')?.trim_end();
-        node.document().get_node(*self.ids.get(id)?)
+        node.document().get_node(*self.ids.get(copied(node)?)?)
     }
 
     /// The element a `<use>` copies. As in usvg, a `<use>` of itself, or of an element holding a
@@ -801,10 +1551,7 @@ impl<'a> Count<'a> {
             return None;
         }
         if !self.used_inside.contains_key(&link.id()) {
-            let named = link
-                .descendants()
-                .skip(1)
-                .filter(|inner| inner.has_tag_name((SVG_NS, "use")))
+            let named = uses_inside(link)
                 .filter_map(|inner| self.named(inner))
                 .map(|named| named.id())
                 .collect();
@@ -824,37 +1571,125 @@ impl<'a> Count<'a> {
             return known;
         }
         let mut visited = HashSet::new();
-        let mut at = Some(node);
+        let mut next = vec![node];
         let mut found = Stops::default();
-        while let Some(gradient_node) = at.filter(|at| visited.insert(at.id())) {
-            if !gradient(gradient_node.tag_name().name()) {
-                break;
+        while let Some(at) = next.pop() {
+            if !Element::of(at).is_some_and(Element::is_gradient) || !visited.insert(at.id()) {
+                continue;
             }
-            let stops: Vec<_> = gradient_node
+            let stops: Vec<_> = at
                 .children()
-                .filter(|child| {
-                    child.is_element()
-                        && matches!(child.tag_name().namespace(), None | Some(SVG_NS))
-                        && child.tag_name().name() == "stop"
-                })
+                .filter(|child| Element::of(*child) == Some(Element::Stop))
                 .collect();
-            if !stops.is_empty() {
-                found = Stops {
-                    count: stops.len() as u64,
-                    from_template: gradient_node != node,
-                    removal_moves: repeated_offset_moves(&stops),
-                };
-                break;
+            if stops.is_empty() {
+                next.extend(self.linked(at));
+                continue;
             }
-            at = self.named(gradient_node);
+            found = Stops {
+                count: found.count.max(stops.len() as u64),
+                from_template: at != node,
+                removal_moves: found.removal_moves.max(repeated_offset_moves(&stops)),
+            };
         }
         self.stops.insert(node.id(), found);
         found
     }
 }
 
-fn gradient(name: &str) -> bool {
-    matches!(name, "linearGradient" | "radialGradient")
+#[derive(Clone, Copy)]
+enum Runs {
+    Shape,
+    Text {
+        chars: u64,
+        runs: u64,
+        decorated: bool,
+    },
+}
+
+impl Runs {
+    fn of(node: Node<'_, '_>, element: Element, context: &Context, copied: u64) -> Self {
+        if !matches!(
+            element,
+            Element::Text | Element::TextPath | Element::TextReference | Element::TextSpan
+        ) {
+            return Self::Shape;
+        }
+        let (mut chars, mut texts) = (0_u64, 0_u64);
+        for text in node.children().filter(Node::is_text) {
+            chars = chars.saturating_add(count_characters(text));
+            texts += 1;
+        }
+        if element == Element::TextReference {
+            (chars, texts) = (copied, 1);
+        }
+        Self::Text {
+            chars,
+            runs: chars.min(texts.saturating_add(context.positions)),
+            decorated: context.decorated,
+        }
+    }
+
+    fn paints(self) -> u64 {
+        match self {
+            Self::Shape => 1,
+            Self::Text {
+                chars,
+                runs,
+                decorated,
+            } => runs
+                .saturating_mul(TEXT_RUN_PAINTS)
+                .saturating_add(chars)
+                .saturating_mul(if decorated { DECORATED_PAINTS } else { 1 })
+                .max(1),
+        }
+    }
+}
+
+/// Whether usvg converts the content of `node` where it stands, not only where something names it.
+fn draws_in_place(node: Node<'_, '_>) -> bool {
+    let names_only = matches!(node.tag_name().name(), "defs" | "marker" | "symbol");
+    !names_only && Element::of(node).and_then(Server::of).is_none()
+}
+
+fn count_characters(text: Node<'_, '_>) -> u64 {
+    text.text().map_or(0, |text| text.chars().count() as u64)
+}
+
+fn characters(node: Node<'_, '_>) -> u64 {
+    let texts = node.descendants().filter(Node::is_text);
+    texts.map(count_characters).sum()
+}
+
+#[derive(Default)]
+struct Chunks {
+    chars: u64,
+    spans: u64,
+    reshaped: u64,
+}
+
+impl Chunks {
+    fn add(&mut self, chars: u64) {
+        self.chars = self.chars.saturating_add(chars);
+        self.spans += 1;
+    }
+
+    fn close(&mut self) {
+        let again = self.spans.saturating_sub(1).saturating_mul(self.chars);
+        self.reshaped = self.reshaped.saturating_add(again);
+        (self.chars, self.spans) = (0, 0);
+    }
+}
+
+fn positioned(node: Node<'_, '_>) -> u64 {
+    let entries = |name| values(node, name).next().map_or(0, numbers);
+    entries("x").max(entries("y")).saturating_sub(1)
+}
+
+fn wraps(property: Property) -> bool {
+    matches!(
+        property,
+        Property::ClipPath | Property::Filter | Property::Mask
+    )
 }
 
 /// Stops usvg 0.47 moves while it removes the middle of every three stops at one offset, one
@@ -867,8 +1702,8 @@ fn repeated_offset_moves(stops: &[Node<'_, '_>]) -> u64 {
     let mut kept: Vec<f32> = Vec::new();
     let mut moves = 0_u64;
     for (at, stop) in stops.iter().enumerate() {
-        let offset = stop
-            .attribute("offset")
+        let offset = values(*stop, "offset")
+            .next()
             .and_then(|value| svgtypes::Length::from_str(value).ok())
             .map_or(previous, |length| match length.unit {
                 svgtypes::LengthUnit::None => length.number,
@@ -904,6 +1739,16 @@ impl Subtree {
         self.depths
             .saturating_mul(DEPTH_STEP)
             .saturating_add(self.work)
+            .saturating_add(self.scanning)
+    }
+
+    fn converted_again(self) -> Self {
+        Self {
+            read_bytes: 0,
+            linked: 0,
+            scanning: 0,
+            ..self
+        }
     }
 
     fn add(&mut self, child: Self) {
@@ -920,28 +1765,54 @@ impl Subtree {
                 .saturating_add(child.elements)
                 .saturating_mul(copies),
         );
-        self.elements = self
-            .elements
-            .saturating_add(child.elements.saturating_mul(copies));
-        self.work = self.work.saturating_add(child.work.saturating_mul(copies));
-        self.held_bytes = self
-            .held_bytes
-            .saturating_add(child.held_bytes.saturating_mul(copies));
+        self.take(child, copies);
         self.height = self.height.max(child.height + 1);
     }
 
+    fn take(&mut self, child: Self, copies: u64) {
+        let add = |own: &mut u64, child: u64| {
+            *own = own.saturating_add(child.saturating_mul(copies));
+        };
+        add(&mut self.elements, child.elements);
+        add(&mut self.work, child.work);
+        add(&mut self.held_bytes, child.held_bytes);
+        add(&mut self.read_bytes, child.read_bytes);
+        add(&mut self.linked, child.linked);
+        add(&mut self.scanning, child.scanning);
+        for (own, child) in self.servers.iter_mut().zip(child.servers) {
+            add(&mut own.uses, child.uses);
+            add(&mut own.made, child.made);
+        }
+    }
+
+    fn pass(&mut self, shared: Self) {
+        self.charge_work(shared.cost());
+        for (own, shared) in self.servers.iter_mut().zip(shared.servers) {
+            own.uses = own.uses.saturating_add(shared.uses);
+        }
+    }
+
+    fn charge_work(&mut self, steps: u64) {
+        self.work = self.work.saturating_add(steps);
+    }
+
+    fn charge_path(&mut self, path: PathData) {
+        self.charge_points(path.points);
+        self.charge_work(path.steps);
+    }
+
+    fn hold(&mut self, count: u64, bytes: u64) {
+        self.held_bytes = self.held_bytes.saturating_add(count.saturating_mul(bytes));
+    }
+
     fn charge_points(&mut self, points: u64) {
-        self.work = self.work.saturating_add(points);
-        self.held_bytes = self
-            .held_bytes
-            .saturating_add(points.saturating_mul(POINT_BYTES));
+        self.charge_work(points);
+        self.hold(points, POINT_BYTES);
     }
 
     fn charge_stops(&mut self, stops: u64) {
-        self.work = self.work.saturating_add(stops);
-        self.held_bytes = self
-            .held_bytes
-            .saturating_add(stops.saturating_mul(STOP_BYTES));
+        self.charge_work(stops);
+        self.hold(stops, STOP_BYTES);
     }
 }
 
@@ -1010,10 +1881,19 @@ impl simplecss::Element for Styled<'_, '_, '_> {
 
     fn attribute_matches(&self, local_name: &str, operator: simplecss::AttributeOperator) -> bool {
         self.look()
-            && self
-                .node
-                .attribute(local_name)
-                .is_some_and(|value| operator.matches(value))
+            && self.node.attribute(local_name).is_some_and(|value| {
+                let steps = match operator {
+                    simplecss::AttributeOperator::Exists => 0,
+                    simplecss::AttributeOperator::Contains(_) => {
+                        value.len() as u64 / LISTED_BYTES_PER_STEP
+                    }
+                    simplecss::AttributeOperator::Matches(sought)
+                    | simplecss::AttributeOperator::StartsWith(sought) => {
+                        value.len().min(sought.len()) as u64 / TEXT_BYTES_PER_STEP
+                    }
+                };
+                self.meter.spend(steps) && operator.matches(value)
+            })
     }
 
     fn pseudo_class_matches(&self, class: simplecss::PseudoClass) -> bool {
@@ -1148,7 +2028,7 @@ mod tests {
             let doc = parse(text);
             let mut count = Count::new(Allowance::UNBOUNDED);
             count.match_styles(&doc).expect("matched");
-            count.index(&doc);
+            count.index(&doc).expect("indexed");
             count.subtree(doc.root(), 0, 0).expect("counted").elements
         };
         let svg = |body: &str| {
@@ -1265,7 +2145,7 @@ mod tests {
             ..Allowance::UNBOUNDED
         });
         count.match_styles(&doc).expect("matched");
-        count.index(&doc);
+        count.index(&doc).expect("indexed");
         let result = count.subtree(doc.root(), 0, 0);
         (
             result,
@@ -1435,14 +2315,18 @@ mod tests {
                 .held_bytes
         };
         let path = r#"<path id="p" d="M 0 0 C 1 1 2 2 3 3 C 4 4 5 5 6 6"/>"#;
-        assert_eq!(held(path), (1 + 2 * 3) * POINT_BYTES);
+        let root = held("");
+        let drawn = tree_bytes(Element::Path);
+        assert_eq!(held(path) - root, drawn + (1 + 2 * 3) * POINT_BYTES);
+        let text = |element: &str| held(&format!("{path}<text>{element}</text>"));
         assert_eq!(
-            held(&format!(
-                r##"{path}<text><textPath href="#p">a</textPath></text>"##
-            )),
-            2 * (1 + 2 * 3) * POINT_BYTES
+            text(r##"<textPath href="#p">a</textPath>"##) - text("<tspan>a</tspan>"),
+            (1 + 2 * 3) * POINT_BYTES
         );
-        assert_eq!(held(r#"<polygon points="0,0 1,1 2,2"/>"#), 3 * POINT_BYTES);
+        assert_eq!(
+            held(r#"<polygon points="0,0 1,1 2,2"/>"#) - root,
+            drawn + 3 * POINT_BYTES
+        );
     }
 
     fn gradient_document(stop: &str, stops: usize, rects: usize) -> String {
@@ -1552,7 +2436,10 @@ mod tests {
         };
         let template = held("");
         let inheriting = held(r##"<linearGradient id="g" href="#t"/>"##);
-        assert_eq!(inheriting - template, 2 * STOP_BYTES);
+        assert_eq!(
+            inheriting - template,
+            2 * STOP_BYTES + 2 * tree_bytes(Element::LinearGradient)
+        );
         let painted = held(
             r##"<linearGradient id="g" href="#t"/><rect fill="url(#g)"/><rect fill="url(#g)"/>"##,
         );
@@ -1566,5 +2453,556 @@ mod tests {
         );
         let counted = conversion(&doc, FULL).expect("opens");
         assert_eq!(counted.depth, 5);
+    }
+
+    #[test]
+    fn a_reference_counts_in_every_spelling_usvg_reads() {
+        let elements = |rect: &str, id: &str| {
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:z="urn:z"><mask id="{id}"><rect/><rect/><rect/></mask><rect {rect}/></svg>"#
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        let plain = elements(r#"mask="url(#m)""#, "m");
+        assert!(plain > elements("", "m"), "the control counts the mask");
+        let mut missed = Vec::new();
+        for (rect, id) in [
+            (r#"mask="url( '#m' )""#, "m"),
+            (r#"mask="url(' #m')""#, "m"),
+            (r#"mask="url('#m ')""#, "m"),
+            (r#"mask="url('#m)x')""#, "m)x"),
+            (r#"z:mask="none" mask="url(#m)""#, "m"),
+            (r#"xml:mask="url(#m)""#, "m"),
+        ] {
+            if elements(rect, id) != plain {
+                missed.push(rect);
+            }
+        }
+        assert_eq!(
+            missed,
+            Vec::<&str>::new(),
+            "references the model does not see"
+        );
+    }
+
+    #[test]
+    fn an_element_answers_to_every_id_usvg_gives_it() {
+        let elements = |mask: &str, named: &str| {
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:z="urn:z"><mask {mask}><rect/><rect/><rect/></mask><rect mask="url(#{named})"/></svg>"#
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        let none = elements(r#"id="m""#, "other");
+        let plain = elements(r#"id="m""#, "m");
+        assert!(plain > none);
+        for (mask, named) in [
+            (r#"xml:id="m""#, "m"),
+            (r#"id="m" xml:id="n""#, "m"),
+            (r#"id="m" xml:id="n""#, "n"),
+            (r#"xml:id="n" id="m""#, "m"),
+            (r#"z:id="n" id="m""#, "m"),
+        ] {
+            assert_eq!(elements(mask, named), plain, "{mask} as {named}");
+        }
+        let copies = |id: &str| {
+            counted(&format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:z="urn:z"><g {id}><rect/><rect/></g><use href="#g"/></svg>"##
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        assert_eq!(copies(r#"id="g""#), copies(r#"xml:id="g""#));
+        assert_eq!(copies(r#"id="g""#), copies(r#"z:id="g" id="x""#));
+    }
+
+    #[test]
+    fn the_first_href_of_a_filter_image_counts() {
+        let elements = |href: &str| {
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><g id="m"><rect/><rect/><rect/></g><filter id="f"><feImage {href}/></filter><rect filter="url(#f)"/></svg>"#
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        let one = elements(r##"href="#m""##);
+        assert!(one > elements(""), "the control counts the group");
+        assert_eq!(elements(r##"href="#m" xlink:href="#none""##), one);
+        assert_eq!(elements(r##"href="#m" xlink:href="#m""##), one);
+    }
+
+    fn converted(text: &str) -> resvg::usvg::Tree {
+        resvg::usvg::Tree::from_str(text, &resvg::usvg::Options::default()).expect("converts")
+    }
+
+    #[test]
+    fn an_inherited_filter_template_is_counted_for_each_filter() {
+        use std::fmt::Write as _;
+        let (primitives, filters) = (500, 100);
+        let mut text = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><filter id="t">{}</filter>"#,
+            r#"<feGaussianBlur stdDeviation="1"/>"#.repeat(primitives)
+        );
+        for at in 0..filters {
+            let _ = write!(
+                text,
+                r##"<filter id="f{at}" href="#t"/><rect width="50" height="50" filter="url(#f{at})"/>"##
+            );
+        }
+        text.push_str("</svg>");
+        let materialized: usize = converted(&text)
+            .filters()
+            .iter()
+            .map(|filter| filter.primitives().len())
+            .sum();
+        assert_eq!(materialized, primitives * filters);
+        let elements = counted(&text).0.expect("counted").elements;
+        assert!(
+            elements >= materialized as u64,
+            "{elements} elements counted for {materialized} primitives"
+        );
+    }
+
+    #[test]
+    fn a_reference_inherited_from_the_parent_is_counted_again() {
+        let elements = |body: &str| {
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><mask id="m"><rect/><rect/><rect/></mask>{body}</svg>"#
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        let mask = 4;
+        let alone = elements("<g><rect/></g>");
+        assert_eq!(elements(r#"<g mask="url(#m)"><rect/></g>"#), alone + mask);
+        assert_eq!(
+            elements(r#"<g mask="url(#m)"><rect mask="inherit"/></g>"#),
+            alone + 2 * mask
+        );
+        assert_eq!(
+            elements(
+                r##"<defs><g id="g" mask="inherit"><rect mask="inherit"/></g></defs><use mask="url(#m)" href="#g"/>"##
+            ),
+            elements(r##"<defs><g id="g"><rect/></g></defs><use href="#g"/>"##) + 3 * mask
+        );
+    }
+
+    #[test]
+    fn a_pattern_is_charged_for_every_shape_it_paints() {
+        let pattern = |attributes: &str, rects: usize| {
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><defs><pattern id="p" width="1" height="1" {attributes}><rect/><rect/><rect/><rect/></pattern><pattern id="t" patternUnits="userSpaceOnUse"/></defs>{}</svg>"#,
+                r#"<rect width="1" height="1" fill="url(#p)"/>"#.repeat(rects)
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        for (copied, elements) in [
+            ("", 5),
+            (
+                r#"patternUnits="userSpaceOnUse" patternContentUnits="objectBoundingBox""#,
+                5,
+            ),
+            (r##"href="#t" patternUnits="objectBoundingBox""##, 6),
+        ] {
+            assert_eq!(
+                pattern(copied, 10) - pattern(copied, 1),
+                9 * (1 + elements),
+                "{copied}"
+            );
+        }
+        for shared in [r#"patternUnits="userSpaceOnUse""#, r##"href="#t""##] {
+            assert_eq!(pattern(shared, 10) - pattern(shared, 1), 9, "{shared}");
+        }
+    }
+
+    #[test]
+    fn a_clip_path_mask_or_filter_is_charged_for_every_element_unless_usvg_shares_it() {
+        let elements = |target: &str, name: &str, uses: usize| {
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg">{target}{}</svg>"#,
+                format!(r#"<rect {name}="url(#t)"/>"#).repeat(uses)
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        for (target, name, copied) in [
+            (r#"<clipPath id="t"><rect/></clipPath>"#, "clip-path", false),
+            (
+                r#"<clipPath id="t" clipPathUnits="objectBoundingBox"><rect/></clipPath>"#,
+                "clip-path",
+                true,
+            ),
+            (r#"<mask id="t"><rect/></mask>"#, "mask", true),
+            (
+                r#"<mask id="t" maskUnits="userSpaceOnUse"><rect/></mask>"#,
+                "mask",
+                false,
+            ),
+            (
+                r##"<mask id="t" href="#u"><rect/></mask><mask id="u" maskUnits="userSpaceOnUse"/>"##,
+                "mask",
+                true,
+            ),
+            (r#"<filter id="t"><feFlood/></filter>"#, "filter", true),
+            (
+                r##"<filter id="t" href="#u"><feFlood/></filter><filter id="u" filterUnits="userSpaceOnUse"/>"##,
+                "filter",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                elements(target, name, 10) - elements(target, name, 1),
+                9 * if copied { 3 } else { 1 },
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pattern_without_content_converts_its_templates_again() {
+        let elements = |patterns: usize| {
+            let named = (0..patterns).fold(String::new(), |named, at| {
+                named + &format!(r##"<pattern id="p{at}" href="#t"/><rect fill="url(#p{at})"/>"##)
+            });
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><pattern id="t" patternUnits="userSpaceOnUse"><rect/><rect/></pattern>{named}</svg>"#
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        assert_eq!(elements(10) - elements(1), 9 * (2 + 1 + 2 * 3));
+    }
+
+    fn held_bytes(body: &str) -> u64 {
+        let text = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{body}</svg>"#);
+        conversion(&parse(&text), Allowance::UNBOUNDED)
+            .expect("counted")
+            .held_bytes
+    }
+
+    #[test]
+    fn an_inherited_dash_list_is_charged_for_every_stroke() {
+        let held = |style: &str, entries: u64| {
+            let dashes = "1 ".repeat(usize::try_from(entries).expect("fits"));
+            held_bytes(&format!(
+                "<style>{}</style>{}{}</g>",
+                style.replace("DASHES", &dashes),
+                if style.is_empty() {
+                    format!(r#"<g stroke="red" stroke-dasharray="{dashes}">"#)
+                } else {
+                    r#"<g stroke="red">"#.to_owned()
+                },
+                r#"<path d="M0 0h9"/>"#.repeat(200)
+            ))
+        };
+        for style in [
+            "",
+            "path{stroke-dasharray:DASHES}",
+            "g{stroke-dasharray:DASHES}",
+        ] {
+            let entries = if style.is_empty() {
+                100_000
+            } else {
+                10_000_u64
+            };
+            assert!(
+                held(style, entries) >= held(style, 10) + 200 * LENGTH_BYTES * (entries - 10),
+                "{style}"
+            );
+        }
+        assert_eq!(
+            held("", 11) - held("", 10),
+            200 * 12 * LENGTH_BYTES,
+            "usvg doubles an odd list"
+        );
+    }
+
+    #[test]
+    fn an_inherited_font_list_is_charged_for_every_text() {
+        let held = |list: &str| {
+            held_bytes(&format!(
+                r"<g {list}>{}</g>",
+                "<text><tspan>a</tspan></text>".repeat(200)
+            ))
+        };
+        let families = |count: usize| {
+            held(&format!(
+                r#"font-family="{}""#,
+                vec!["serif"; count].join(",")
+            ))
+        };
+        assert!(families(10_000) >= families(10) + 200 * FAMILY_BYTES * 9_990);
+        let shorthand = |count: usize| {
+            held(&format!(
+                r#"style="font: 12px {}""#,
+                vec!["serif"; count].join(",")
+            ))
+        };
+        assert!(shorthand(10_000) >= shorthand(10) + 200 * FAMILY_BYTES * 9_990);
+        let variations = |count: usize| {
+            held(&format!(
+                r#"font-variation-settings="{}""#,
+                vec!["'wght' 1"; count].join(",")
+            ))
+        };
+        assert!(variations(10_000) >= variations(10) + 200 * VARIATION_BYTES * 9_990);
+    }
+
+    #[test]
+    fn filter_functions_are_charged_for_every_element_they_filter() {
+        let held = |functions: usize| {
+            held_bytes(&format!(
+                "<style>path{{filter:{}}}</style>{}",
+                "blur(1) ".repeat(functions),
+                r#"<path d="M0 0h9"/>"#.repeat(200)
+            ))
+        };
+        assert_eq!(held(1_000) - held(10), 200 * 990 * FILTER_FUNCTION_BYTES);
+    }
+
+    #[test]
+    fn context_paints_are_charged_where_a_marker_copies_them() {
+        use std::fmt::Write as _;
+        let stops = (0..2000).fold(String::new(), |mut stops, at| {
+            let _ = write!(stops, r#"<stop offset="{}"/>"#, f64::from(at) / 2000.0);
+            stops
+        });
+        let gradient = format!(
+            r#"<linearGradient id="g" gradientUnits="userSpaceOnUse">{stops}</linearGradient>"#
+        );
+        for body in [
+            format!(
+                r#"<marker id="m" overflow="visible" markerUnits="userSpaceOnUse"><rect width="1" height="1" fill="context-stroke"/></marker><path d="M0 0 {}" stroke="url(#g)" fill="none" marker-mid="url(#m)"/>"#,
+                "L1 1 ".repeat(50)
+            ),
+            format!(
+                r#"<defs><rect id="r" width="1" height="1" fill="context-fill"/></defs>{}"#,
+                r##"<use href="#r" fill="url(#g)"/>"##.repeat(50)
+            ),
+            format!(
+                r##"<defs><g id="r"><use href="#s"/></g><rect id="s" width="1" height="1"/></defs><g fill="context-stroke" stroke="url(#g)">{}</g>"##,
+                r##"<use href="#r"/>"##.repeat(50)
+            ),
+        ] {
+            let text = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{gradient}{body}</svg>"#
+            );
+            let materialized = held(&text).1;
+            assert!(materialized >= 49 * 2000, "{materialized}: {body}");
+            let charged = counted(&text).0.expect("counted").held_bytes;
+            assert!(
+                charged >= materialized * STOP_BYTES,
+                "{charged} bytes charged for {materialized} stops: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shared_pattern_behind_a_context_paint_is_charged_for_each_copy() {
+        let elements = |uses: usize| {
+            counted(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><pattern id="p" patternUnits="userSpaceOnUse"><rect/><rect/></pattern><defs><rect id="r" fill="context-fill"/></defs><g fill="url(#p)">{}</g></svg>"#,
+                r##"<use href="#r"/>"##.repeat(uses)
+            ))
+            .0
+            .expect("counted")
+            .elements
+        };
+        assert_eq!(elements(10) - elements(1), 9 * (2 + 3));
+    }
+
+    #[test]
+    fn a_text_keeps_a_paint_for_each_run_and_decoration() {
+        let stops = |text: &str| {
+            let body = format!(
+                r#"<linearGradient id="g"><stop/><stop offset="1"/></linearGradient><rect fill="url(#g)"/>{text}"#
+            );
+            held_bytes(&body) - held_bytes(&body.replace(text, &text.replace("url(#g)", "red")))
+        };
+        let copies = 2 * STOP_BYTES;
+        assert_eq!(stops(r#"<text fill="url(#g)">ab</text>"#), (2 + 2) * copies);
+        assert_eq!(
+            stops(r#"<text x="1 2 3" fill="url(#g)">ab</text>"#),
+            (2 * 2 + 2) * copies
+        );
+        assert_eq!(
+            stops(r#"<text><a fill="url(#g)">ab</a></text>"#),
+            (2 + 2) * copies
+        );
+        assert_eq!(
+            stops(r#"<g text-decoration="underline"><text fill="url(#g)">ab</text></g>"#),
+            DECORATED_PAINTS * (2 + 2) * copies
+        );
+        assert_eq!(
+            stops(
+                r#"<text fill="url(#g)" text-decoration="underline"><tspan fill="red">ab</tspan></text>"#
+            ),
+            (1 + DECORATED_PAINTS * (2 + 2)) * copies
+        );
+    }
+
+    fn refused(text: &str) -> String {
+        let error = conversion(&parse(text), FULL).err().expect("refused");
+        error.to_string()
+    }
+
+    fn styled(sheet: &str, body: &str) -> String {
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg"><style>{sheet}</style>{body}</svg>"#)
+    }
+
+    #[test]
+    fn styles_are_charged_for_the_text_read_again_at_each_declaration() {
+        let steps = "takes more than 134217728 steps";
+        let sheet = |rules: usize| styled(&"a{b:c}".repeat(rules), "");
+        assert!(conversion(&parse(&sheet(1_000)), FULL).is_ok());
+        let error = refused(&sheet(100_000));
+        assert!(error.contains(steps), "{error}");
+        let attribute = |declarations: usize, uses: usize| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" style="{}"/>{}</svg>"#,
+                "fill:red;".repeat(declarations),
+                r##"<use href="#r"/>"##.repeat(uses)
+            )
+        };
+        assert!(conversion(&parse(&attribute(100, 100)), FULL).is_ok());
+        for (declarations, uses) in [(100_000, 0), (1_000, 1_000)] {
+            let error = refused(&attribute(declarations, uses));
+            assert!(error.contains(steps), "{error}");
+        }
+    }
+
+    #[test]
+    fn styles_are_charged_for_the_copies_made_of_them() {
+        let bytes = "take more than 268435456 bytes to read";
+        let selectors = |selectors: usize, declarations: usize| {
+            styled(
+                &format!(
+                    "{}a{{{}}}",
+                    "a,".repeat(selectors),
+                    "b:c;\n".repeat(declarations)
+                ),
+                "",
+            )
+        };
+        assert!(conversion(&parse(&selectors(100, 100)), FULL).is_ok());
+        let error = refused(&selectors(5_000, 5_000));
+        assert!(error.contains(bytes), "{error}");
+        let values = |length: usize| {
+            styled(
+                &format!("rect{{fill:{}}}", "a".repeat(length)),
+                &"<rect/>".repeat(1_000),
+            )
+        };
+        assert!(conversion(&parse(&values(100)), FULL).is_ok());
+        let error = refused(&values(1 << 20));
+        assert!(error.contains(bytes), "{error}");
+        let class = |names: usize| {
+            styled(
+                &".a{fill:red}\n".repeat(1_000),
+                &format!(r#"<rect class="{}"/>"#, "b ".repeat(names)),
+            )
+        };
+        assert!(conversion(&parse(&class(10)), FULL).is_ok());
+        let error = refused(&class(1_000_000));
+        assert!(error.contains("steps"), "{error}");
+    }
+
+    #[test]
+    fn attributes_are_charged_for_every_use_copy() {
+        let read = |uses: usize| {
+            let text = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" x="1" y="1" fill="red"/>{}</svg>"#,
+                r##"<use href="#r"/>"##.repeat(uses)
+            );
+            counted(&text).0.expect("counted").read_bytes
+        };
+        assert_eq!(
+            read(10) - read(1),
+            9 * (2 * READ_ELEMENT_BYTES + (1 + 4) * READ_ATTRIBUTE_BYTES)
+        );
+    }
+
+    #[test]
+    fn text_is_charged_for_every_span_shaped_with_it() {
+        let reshaped = |head: &str, text: &str| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg">{head}<text>{text}</text></svg>"#
+            );
+            let doc = parse(&svg);
+            let mut count = Count::new(Allowance::UNBOUNDED);
+            count.match_styles(&doc).expect("matched");
+            count.index(&doc).expect("indexed");
+            let text = doc
+                .descendants()
+                .find(|node| Element::of(*node) == Some(Element::Text))
+                .expect("a text");
+            let mut chunks = Chunks::default();
+            count.chunks(text, true, &mut chunks);
+            chunks.close();
+            chunks.reshaped
+        };
+        let apart = r#"<tspan x="1">ab</tspan><tspan>c</tspan><tspan y="2">de</tspan>f"#;
+        assert_eq!(reshaped("", "abcdef"), 0);
+        assert_eq!(reshaped("", "<tspan>ab</tspan><tspan>c</tspan>def"), 2 * 6);
+        assert_eq!(reshaped("", apart), 3 + 3);
+        assert_eq!(reshaped("<style>tspan{font-size:9px}</style>", apart), 6);
+        for whole in [
+            apart.replace("y=\"2\"", "y=\"\""),
+            apart.replace("y=\"2\"", "y=\"2\" display=\"none\""),
+            apart.replace("y=\"2\"", "y=\"2\" style=\"transform:scale(0)\""),
+            apart.replace("y=\"2\"", "y=\"2\" systemLanguage=\"xx\""),
+            apart.replace("<tspan y=\"2\">", "<tspan y=\"2\"><title/> "),
+            apart.replace(
+                "<tspan y=\"2\">de</tspan>",
+                "<textPath><tspan y=\"2\">de</tspan></textPath>",
+            ),
+        ] {
+            let spaces = whole.matches("> ").count() as u64;
+            assert_eq!(reshaped("", &whole), 3 * (6 + spaces), "{whole}");
+        }
+        for head in [
+            "<style>tspan{display:none}</style>",
+            "<style>text{font:0 a}</style>",
+            r#"<g font-size="50%"/>"#,
+        ] {
+            assert_eq!(reshaped(head, apart), 3 * 6, "{head}");
+        }
+
+        let spans = |start: &str, spans: usize| {
+            let text = format!("<text>{}</text>", start.repeat(spans));
+            conversion(&parse(&styled("", &text)), FULL)
+        };
+        assert!(spans(r#"<tspan x="1">abcdefghij</tspan>"#, 1_000).is_ok());
+        assert!(spans("<tspan>a</tspan>", 1_000).is_ok());
+        assert!(spans("<tspan>a</tspan>", 2_000).is_err());
+    }
+
+    #[test]
+    fn a_tref_is_charged_for_what_it_copies_and_passes() {
+        let steps = |inner: &str| {
+            let text = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg">{}<g id="last">ab<title>cd</title></g><text>{inner}</text></svg>"#,
+                "<g/>".repeat(100_000)
+            );
+            conversion(&parse(&text), Allowance::UNBOUNDED)
+                .expect("counted")
+                .steps
+        };
+        let copies = r##"<tref href="#last"/>"##.repeat(200);
+        let passed = steps(&copies) - steps(&"<tspan>abcd</tspan>".repeat(200));
+        assert!((20_000_000..20_100_000).contains(&passed), "{passed}");
+        let missing = steps(r##"<tref href="#none"/>"##) - steps("<tref/>");
+        assert_eq!(missing, 100_000 + 8);
     }
 }

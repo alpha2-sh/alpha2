@@ -1,23 +1,24 @@
 //! Diagnostics for compose specs and templates: every shape problem the walker sees, the
 //! compiler's refusal at its place, its warnings, and advice on names.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use alpha2_diagnose::advise::{self, Advisor, Context};
 use alpha2_diagnose::codes::SHAPE_UNKNOWN_TAG;
 use alpha2_diagnose::run::{self, Judged, Pack};
 use alpha2_diagnose::schema::Schema;
-use alpha2_diagnose::shape::Finding;
 use alpha2_diagnose::suggest::{self, Suggestion};
 use alpha2_diagnose::write::quote;
-use alpha2_diagnose::{Code, Diagnostic, Edit, Fix, Node, Options, Path, Report, Severity, read};
+use alpha2_diagnose::{
+    Code, Diagnostic, Edit, Findings, Fix, Node, Options, Path, Report, Severity, read,
+};
 use alpha2_model::EffectKind;
 use serde::Deserialize;
 use serde::de::Error as _;
 use serde_json::{Map, Value};
 
 use crate::template::{self, BindOptions};
-use crate::{ComposeError, Facts, THEMES, VideoSpec};
+use crate::{ComposeError, Facts, THEMES, TextFont, VideoSpec};
 
 /// The compose compiler refuses the spec here.
 pub static COMPOSE_REFUSED: Code = Code {
@@ -147,6 +148,22 @@ pub static LINT_CAPTIONS_WITHOUT_WORD_TIMES: Code = Code {
     summary: "A caption style that highlights words was given captions without word times, so they draw as bold.",
 };
 
+/// A trim ends after the file does.
+pub static LINT_TRIM_PAST_END: Code = Code {
+    name: "lint.trim_past_end",
+    severity: Severity::Warning,
+    level: 2,
+    summary: "A trim ends after the file does, so it ends with the file.",
+};
+
+/// A field of a video written on a still.
+pub static LINT_FIELD_WITHOUT_EFFECT: Code = Code {
+    name: "lint.field_without_effect",
+    severity: Severity::Warning,
+    level: 2,
+    summary: "A field of a video on a node that shows a still, where it changes nothing.",
+};
+
 /// Every code the compose and template diagnostics use.
 pub static CODES: &[&Code] = &[
     &COMPOSE_REFUSED,
@@ -165,6 +182,8 @@ pub static CODES: &[&Code] = &[
     &LINT_STARTS_AFTER_END,
     &LINT_SKIPPED_CAPTION_BLOCKS,
     &LINT_CAPTIONS_WITHOUT_WORD_TIMES,
+    &LINT_TRIM_PAST_END,
+    &LINT_FIELD_WITHOUT_EFFECT,
 ];
 
 /// What a spec's diagnosis takes besides the text. As JSON:
@@ -176,8 +195,8 @@ pub struct SpecOptions {
     /// Facts about the files the spec names. With them the spec is compiled; without, it is
     /// compiled only when it names no files.
     pub facts: Option<Facts>,
-    /// Font files for text that must fit, in fallback order. Not read from JSON.
-    pub fonts: Vec<Arc<[u8]>>,
+    /// The faces text is measured with, in fallback order. Not read from JSON.
+    pub fonts: Vec<TextFont>,
     /// Node templates the spec may name, by their header ids.
     pub templates: Vec<Value>,
     /// A theme replacing the one the spec names.
@@ -267,7 +286,7 @@ pub fn diagnose_json(document: &str, text: &str, options: &str) -> Result<String
     diagnose_json_with_fonts(document, text, options, &[])
 }
 
-/// [`diagnose_json`] with font files a spec's text is measured with when it is compiled, in
+/// [`diagnose_json`] with the faces a spec's text is measured with when it is compiled, in
 /// fallback order, as [`crate::compile_json`] takes them. A template ignores them.
 ///
 /// # Errors
@@ -279,7 +298,7 @@ pub fn diagnose_json_with_fonts(
     document: &str,
     text: &str,
     options: &str,
-    fonts: &[Arc<[u8]>],
+    fonts: &[TextFont],
 ) -> Result<String, ComposeError> {
     let options = if options.trim().is_empty() {
         "{}"
@@ -398,7 +417,7 @@ struct SpecPack<'a> {
 }
 
 impl SpecPack<'_> {
-    fn refuse(&self, judged: &Judged<'_>, error: &ComposeError, out: &mut Vec<Finding>) -> bool {
+    fn refuse(&self, judged: &Judged<'_>, error: &ComposeError, out: &mut Findings) -> bool {
         let diagnostic = placed(
             &COMPOSE_REFUSED,
             judged.tree,
@@ -440,13 +459,13 @@ impl SpecPack<'_> {
                     ));
                 }
             }
-            out.push(Finding::bare(diagnostic));
+            out.push_bare(diagnostic);
         }
         false
     }
 
     fn bound(&self, value: &Value) -> Result<Value, ComposeError> {
-        template::bind(
+        template::bind_as_compiled(
             value,
             &Value::Null,
             &BindOptions {
@@ -476,12 +495,12 @@ impl Pack for SpecPack<'_> {
         vec![&ProjectTopics, &self.names]
     }
 
-    fn judge(&self, judged: &Judged<'_>, out: &mut Vec<Finding>) -> bool {
+    fn judge(&self, judged: &Judged<'_>, out: &mut Findings) -> bool {
         let value = match written_value(judged) {
             Ok(value) => value,
             Err(diagnostic) => {
                 if !judged.covered(&diagnostic.path) {
-                    out.push(Finding::bare(*diagnostic));
+                    out.push_bare(*diagnostic);
                 }
                 return false;
             }
@@ -510,21 +529,21 @@ impl Pack for SpecPack<'_> {
                     .map(|media| media.path.as_str())
                     .chain(needed.texts.iter().map(String::as_str))
                     .collect();
-                out.push(Finding::bare(
-                        Diagnostic::new(
-                            &COMPOSE_NOT_COMPILED,
-                            judged.root.clone(),
-                            format!(
-                                "the spec names {} and no facts were given, so it was parsed and not compiled",
-                                suggest::listed(files.iter().copied(), 4)
-                            ),
-                        )
-                        .help("give `facts` for every file `requirements` lists to compile it")
-                        .data(Node::map([(
-                            "files",
-                            Node::from(files.iter().map(|file| Node::text(*file)).collect::<Vec<_>>()),
-                        )])),
-                    ));
+                out.push_bare(
+                    Diagnostic::new(
+                        &COMPOSE_NOT_COMPILED,
+                        judged.root.clone(),
+                        format!(
+                            "the spec names {} and no facts were given, so it was parsed and not compiled",
+                            suggest::listed(files.iter().copied(), 4)
+                        ),
+                    )
+                    .help("give `facts` for every file `requirements` lists to compile it")
+                    .data(Node::map([(
+                        "files",
+                        Node::from(files.iter().map(|file| Node::text(*file)).collect::<Vec<_>>()),
+                    )])),
+                );
                 return true;
             }
             &default_facts
@@ -537,13 +556,13 @@ impl Pack for SpecPack<'_> {
             return self.refuse(judged, &ComposeError::new("spec", error.to_string()), out);
         }
         for warning in &compiled.warnings {
-            out.push(Finding::bare(placed(
+            out.push_bare(placed(
                 warning.code,
                 judged.tree,
                 judged.root,
                 &warning.path,
                 &warning.message,
-            )));
+            ));
         }
         true
     }
@@ -604,19 +623,25 @@ impl Pack for TemplatePack<'_> {
         None
     }
 
-    fn judge(&self, judged: &Judged<'_>, out: &mut Vec<Finding>) -> bool {
+    fn judge(&self, judged: &Judged<'_>, out: &mut Findings) -> bool {
         let value = match written_value(judged) {
             Ok(value) => value,
             Err(diagnostic) => {
                 if !judged.covered(&diagnostic.path) {
-                    out.push(Finding::bare(*diagnostic));
+                    out.push_bare(*diagnostic);
                 }
                 return false;
             }
         };
-        let issues = template::lint(&value, self.options.data.as_ref(), &self.options.templates);
-        let accepted = !issues.iter().any(Diagnostic::is_error);
-        for issue in issues {
+        let issues = template::issues(
+            &value,
+            self.options.data.as_ref(),
+            &self.options.templates,
+            judged.written.len(),
+        );
+        out.add_dropped(issues.found.dropped());
+        for finding in issues.found.into_kept() {
+            let issue = finding.diagnostic;
             let diagnostic = if issue.path.root_name() == judged.root.root_name() {
                 let code = CODES
                     .iter()
@@ -633,9 +658,9 @@ impl Pack for TemplatePack<'_> {
             } else {
                 issue
             };
-            out.push(Finding::bare(diagnostic));
+            out.push_bare(diagnostic);
         }
-        accepted
+        !issues.refused
     }
 }
 

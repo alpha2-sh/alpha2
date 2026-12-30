@@ -3,7 +3,9 @@
 //! deadline or a cancel, checked at every epoch deadline, and NaNs are canonicalized so results do
 //! not depend on the CPU.
 
-use std::sync::{Mutex, OnceLock};
+use std::panic::AssertUnwindSafe;
+use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use alpha2_engine::extract::{
@@ -18,6 +20,7 @@ use wasmtime::{
     TypedFunc, UpdateDeadline,
 };
 
+use super::module_cache::ModuleFile;
 use super::resources::ResourceReader;
 use super::{
     Call, Collected, LogBudget, MAX_FAIL_BYTES, MAX_LOG_BYTES, MAX_MEMORY_BYTES, OutputCap,
@@ -28,10 +31,47 @@ use super::{
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 /// Epoch ticks between two checks of a running call's deadline and cancel, 50 ms.
 const CHECK_TICKS: u64 = 5;
-/// Compiled modules kept by artifact hash, most recent last.
 const KEPT_MODULES: usize = 8;
+const CANCEL_POLL: Duration = Duration::from_millis(50);
 
-fn engine() -> Result<&'static Engine, PluginError> {
+struct RunningCalls {
+    count: Mutex<usize>,
+    begun: Condvar,
+}
+
+static RUNNING_CALLS: RunningCalls = RunningCalls {
+    count: Mutex::new(0),
+    begun: Condvar::new(),
+};
+
+impl RunningCalls {
+    fn wait_for_one(&self) {
+        drop(
+            self.begun
+                .wait_while(locked(&self.count), |count| *count == 0)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+}
+
+#[must_use]
+struct EpochTicks;
+
+impl EpochTicks {
+    fn while_running() -> Self {
+        *locked(&RUNNING_CALLS.count) += 1;
+        RUNNING_CALLS.begun.notify_one();
+        Self
+    }
+}
+
+impl Drop for EpochTicks {
+    fn drop(&mut self) {
+        *locked(&RUNNING_CALLS.count) -= 1;
+    }
+}
+
+pub(super) fn engine() -> Result<&'static Engine, PluginError> {
     static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
     ENGINE
         .get_or_init(|| {
@@ -42,6 +82,8 @@ fn engine() -> Result<&'static Engine, PluginError> {
                 .cranelift_nan_canonicalization(true)
                 .wasm_features(allowed, true)
                 .wasm_features(!allowed, false);
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            config.parallel_compilation(false);
             // Apps on iOS may not generate code at run time; the interpreter runs the module.
             #[cfg(target_os = "ios")]
             config
@@ -52,9 +94,15 @@ fn engine() -> Result<&'static Engine, PluginError> {
             std::thread::Builder::new()
                 .name("alpha2-plugin-epoch".to_owned())
                 .spawn(move || {
-                    while let Some(engine) = ticking.upgrade() {
+                    loop {
+                        RUNNING_CALLS.wait_for_one();
+                        let Some(engine) = ticking.upgrade() else {
+                            return;
+                        };
                         engine.increment_epoch();
                         drop(engine);
+                        #[cfg(test)]
+                        test_hooks::ticked();
                         std::thread::sleep(EPOCH_TICK);
                     }
                 })
@@ -73,35 +121,202 @@ pub(super) fn check_module(module: &[u8]) -> Result<(), PluginError> {
     check_plugin_module(module).map_err(|error| PluginError::new(error.code(), error.message()))
 }
 
-fn compiled(sha256: &str, bytes: &[u8]) -> Result<Module, PluginError> {
-    static MODULES: Mutex<Vec<(String, Module)>> = Mutex::new(Vec::new());
-    {
-        let mut modules = MODULES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(at) = modules.iter().position(|(hash, _)| hash == sha256) {
-            let kept = modules.remove(at);
-            let module = kept.1.clone();
-            modules.push(kept);
-            return Ok(module);
+type Compiled = Result<Module, PluginError>;
+
+#[derive(Default)]
+struct CompileSlot {
+    outcome: Mutex<Option<Compiled>>,
+    told: Condvar,
+}
+
+impl CompileSlot {
+    fn tell(&self, outcome: Compiled) {
+        *locked(&self.outcome) = Some(outcome);
+        self.told.notify_all();
+    }
+
+    fn wait(&self, cancel: &CancelToken) -> Compiled {
+        let mut outcome = locked(&self.outcome);
+        loop {
+            if cancel.is_cancelled() {
+                return Err(PluginError::new(
+                    super::CANCELLED,
+                    "the plugin load was cancelled",
+                ));
+            }
+            if let Some(outcome) = &*outcome {
+                return outcome.clone();
+            }
+            outcome = self
+                .told
+                .wait_timeout(outcome, CANCEL_POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
     }
-    let module = Module::new(engine()?, bytes)
-        .map_err(|error| PluginError::new(codes::LOAD_FAILED, format!("wasmtime: {error}")))?;
-    let mut modules = MODULES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(at) = modules.iter().position(|(hash, _)| hash == sha256) {
-        let kept = modules.remove(at);
-        let cached = kept.1.clone();
-        modules.push(kept);
-        return Ok(cached);
+}
+
+enum Kept {
+    Running(Arc<CompileSlot>),
+    Ready(Module),
+}
+
+static MODULES: Mutex<Vec<(String, Kept)>> = Mutex::new(Vec::new());
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn compile(sha256: &str, bytes: &[u8]) -> Compiled {
+    #[cfg(test)]
+    test_hooks::compiling(sha256);
+    #[cfg(not(test))]
+    let _ = sha256;
+    Module::new(engine()?, bytes)
+        .map_err(|error| PluginError::new(codes::LOAD_FAILED, format!("wasmtime: {error}")))
+}
+
+fn keep(sha256: &str, outcome: &Compiled) {
+    let mut modules = locked(&MODULES);
+    modules.retain(|(hash, _)| hash != sha256);
+    if let Ok(module) = outcome {
+        let ready = |kept: &(String, Kept)| matches!(kept.1, Kept::Ready(_));
+        if modules.iter().filter(|kept| ready(kept)).count() >= KEPT_MODULES
+            && let Some(oldest) = modules.iter().position(ready)
+        {
+            modules.remove(oldest);
+        }
+        modules.push((sha256.to_owned(), Kept::Ready(module.clone())));
     }
-    if modules.len() >= KEPT_MODULES {
-        modules.remove(0);
+}
+
+fn start_compile(
+    sha256: &str,
+    bytes: &[u8],
+    cache: Option<&Path>,
+) -> Result<Arc<CompileSlot>, PluginError> {
+    let file = match cache {
+        Some(directory) => Some(ModuleFile::new(directory, engine()?, sha256)),
+        None => None,
+    };
+    let slot = Arc::new(CompileSlot::default());
+    let (told, sha256, bytes) = (Arc::clone(&slot), sha256.to_owned(), bytes.to_vec());
+    std::thread::Builder::new()
+        .name("alpha2-plugin-compile".to_owned())
+        .spawn(move || {
+            let stored = file.as_ref().zip(engine().ok()).and_then(|(file, engine)| {
+                std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    test_hooks::loading(&sha256);
+                    file.load(engine)
+                }))
+                .unwrap_or_default()
+            });
+            let to_store = file.filter(|_| stored.is_none());
+            let outcome = stored.map_or_else(
+                || {
+                    std::panic::catch_unwind(|| compile(&sha256, &bytes)).unwrap_or_else(|_| {
+                        Err(PluginError::new(
+                            codes::LOAD_FAILED,
+                            "wasmtime panicked while it compiled the module",
+                        ))
+                    })
+                },
+                Ok,
+            );
+            keep(&sha256, &outcome);
+            let compiled = outcome.as_ref().ok().cloned();
+            told.tell(outcome);
+            if let Some((file, module)) = to_store.zip(compiled) {
+                file.store(&module);
+            }
+        })
+        .map_err(|error| {
+            PluginError::new(codes::LOAD_FAILED, format!("the compile thread: {error}"))
+        })?;
+    Ok(slot)
+}
+
+fn compiled(sha256: &str, bytes: &[u8], cache: Option<&Path>, cancel: &CancelToken) -> Compiled {
+    let slot = {
+        let mut modules = locked(&MODULES);
+        if let Some(at) = modules.iter().position(|(hash, _)| hash == sha256) {
+            let kept = modules.remove(at);
+            let running = match &kept.1 {
+                Kept::Running(slot) => Ok(Arc::clone(slot)),
+                Kept::Ready(module) => Err(module.clone()),
+            };
+            modules.push(kept);
+            match running {
+                Ok(slot) => slot,
+                Err(module) => return Ok(module),
+            }
+        } else {
+            let slot = start_compile(sha256, bytes, cache)?;
+            modules.push((sha256.to_owned(), Kept::Running(Arc::clone(&slot))));
+            slot
+        }
+    };
+    slot.wait(cancel)
+}
+
+#[cfg(test)]
+pub(super) mod test_hooks {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    static HELD: Mutex<Option<HashMap<String, Receiver<()>>>> = Mutex::new(None);
+    static TICKS: AtomicU64 = AtomicU64::new(0);
+    static COMPILES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub(in super::super) fn hold_next_compile_until_dropped(sha256: &str) -> Sender<()> {
+        let (release, held) = channel();
+        super::locked(&HELD)
+            .get_or_insert_default()
+            .insert(sha256.to_owned(), held);
+        release
     }
-    modules.push((sha256.to_owned(), module.clone()));
-    Ok(module)
+
+    pub(super) fn ticked() {
+        TICKS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(in super::super) fn ticks() -> u64 {
+        TICKS.load(Ordering::SeqCst)
+    }
+
+    pub(in super::super) fn compiles(sha256: &str) -> usize {
+        super::locked(&COMPILES)
+            .iter()
+            .filter(|hash| *hash == sha256)
+            .count()
+    }
+
+    pub(in super::super) fn forget(sha256: &str) {
+        super::locked(&super::MODULES).retain(|(hash, _)| hash != sha256);
+    }
+
+    pub(in super::super) fn panic_in_loads_of(sha256: &str) {
+        super::locked(&PANICS).push(sha256.to_owned());
+    }
+
+    pub(super) fn loading(sha256: &str) {
+        let panics = super::locked(&PANICS).iter().any(|hash| hash == sha256);
+        assert!(!panics, "injected into the load");
+    }
+
+    pub(super) fn compiling(sha256: &str) {
+        super::locked(&COMPILES).push(sha256.to_owned());
+        let held = super::locked(&HELD)
+            .as_mut()
+            .and_then(|held| held.remove(sha256));
+        if let Some(held) = held {
+            let _ = held.recv();
+        }
+    }
 }
 
 /// Which limit refused a memory or table the module asked for.
@@ -348,7 +563,7 @@ impl WasmTransport {
         cancel: CancelToken,
     ) -> Result<Self, PluginError> {
         check_module(bytes)?;
-        let module = compiled(sha256, bytes)?;
+        let module = compiled(sha256, bytes, policy.module_cache.as_deref(), &cancel)?;
         let failed = |error: wasmtime::Error| {
             PluginError::new(
                 codes::LOAD_FAILED,
@@ -376,6 +591,7 @@ impl WasmTransport {
         store.limiter(|state| &mut state.limiter);
         store.epoch_deadline_callback(|mut state| Ok(check_call(state.data_mut())));
         store.set_epoch_deadline(CHECK_TICKS);
+        let _ticks = EpochTicks::while_running();
         let instance: Instance = match linker()?.instantiate(&mut store, &module) {
             Ok(instance) => instance,
             Err(error) => {
@@ -451,18 +667,19 @@ impl WasmTransport {
     }
 
     /// Starts a call: a fresh deadline, and no refusal left from an earlier call.
-    fn start_call(&mut self) {
+    fn start_call(&mut self) -> EpochTicks {
         self.store.set_epoch_deadline(CHECK_TICKS);
         let state = self.store.data_mut();
         state.ends = deadline_from_now(self.deadline);
         state.cancelled = false;
         state.limiter.hit = None;
         state.reader.start_call(Some((state.ends, self.deadline)));
+        EpochTicks::while_running()
     }
 
     /// Runs `call` and turns its status into the call's outcome.
     fn run(&mut self, call: impl FnOnce(&mut Self) -> wasmtime::Result<i32>) -> Call {
-        self.start_call();
+        let _ticks = self.start_call();
         match call(self) {
             Ok(status) => {
                 let state = self.store.data_mut();
@@ -484,7 +701,7 @@ impl WasmTransport {
         call: impl FnOnce(&mut Self, i32) -> wasmtime::Result<i32>,
     ) -> Call {
         let len = to_i32(bytes.len())?;
-        self.start_call();
+        let _ticks = self.start_call();
         let alloc = self.exports.alloc.clone();
         let offset = match alloc.call(&mut self.store, (len, align)) {
             Ok(0) if len > 0 => {
@@ -529,7 +746,7 @@ fn deadline_from_now(deadline: Duration) -> Instant {
 impl Transport for WasmTransport {
     fn describe(&mut self) -> Result<String, PluginError> {
         let failed = |why: String| PluginError::new(codes::DESCRIPTOR_MISMATCH, why);
-        self.start_call();
+        let _ticks = self.start_call();
         let describe = self.exports.describe.clone();
         let packed = match describe.call(&mut self.store, ()) {
             Ok(packed) => packed.cast_unsigned(),

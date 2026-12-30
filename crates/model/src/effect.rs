@@ -124,11 +124,12 @@ impl EffectValue {
 pub struct ClipEffect {
     /// Stable effect definition identifier. Ids under `alpha2.` name built-ins
     /// (`schema/effects.v1.json`): validation checks such an invocation's version, kind,
-    /// parameters, inputs and resources against its definition.
+    /// parameters, inputs and resources against its definition. At most 256 bytes.
     pub id: String,
     /// Exact effect definition version required by the project.
     pub version: u32,
     /// Named parameter values, constant or keyframed. Omitted entries use definition defaults.
+    /// A name has at most 256 bytes.
     ///
     /// Keyframe times are composition times in a composition node, timeline times in a
     /// timeline transition and picture times in a generator, whose parameters take no data. A
@@ -137,7 +138,8 @@ pub struct ClipEffect {
     /// is an error.
     #[serde(default)]
     pub params: BTreeMap<String, Animated<EffectValue>>,
-    /// Named external resources matched against the effect definition.
+    /// Named external resources matched against the effect definition. A name has at most 256
+    /// bytes.
     #[serde(default)]
     pub resources: BTreeMap<String, EffectResourceId>,
 }
@@ -145,6 +147,7 @@ pub struct ClipEffect {
 impl ClipEffect {
     pub(crate) fn is_valid(&self) -> bool {
         !self.id.is_empty()
+            && self.id.len() <= crate::MAX_ID_BYTES
             && self.version > 0
             && self
                 .params
@@ -157,13 +160,12 @@ impl ClipEffect {
     }
 }
 
-/// Whether `name` can name a parameter, resource or named input: an ASCII letter or `_`,
-/// then letters, digits or `_`.
 pub(crate) fn valid_binding_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes
         .next()
         .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && name.len() <= crate::MAX_ID_BYTES
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 

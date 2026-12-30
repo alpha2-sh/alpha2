@@ -2,9 +2,9 @@
 
 use alpha2_gpu::CapabilityTier;
 use alpha2_shaders::{
-    CHROMA_KEY_BODY, EFFECT_HELPERS, EXPANDED_EFFECT, FOCUS_COMBINE, GAUSSIAN_BLUR,
-    GL_TRANSITION_ENTRY, GLOW_COMBINE, GLOW_THRESHOLD, LUT_3D_BODY, SHADOW_COMBINE, SHADOW_OFFSET,
-    TRANSITION_HELPERS, UNSHARP_COMBINE,
+    CHROMA_KEY_BODY, EFFECT_HELPERS, ENLARGE, EXPANDED_EFFECT, FOCUS_COMBINE, GAUSSIAN_BLUR,
+    GL_TRANSITION_ENTRY, GLOW_COMBINE, GLOW_THRESHOLD, LUT_3D_BODY, REDUCE, SHADOW_COMBINE,
+    SHADOW_OFFSET, TRANSITION_HELPERS, UNSHARP_COMBINE,
 };
 
 use crate::{
@@ -29,6 +29,10 @@ pub const GAUSSIAN_BLUR_ID: &str = "alpha2.effect.gaussian-blur";
 
 /// Internal stable identifier of one separable Gaussian-blur pass.
 pub(crate) const GAUSSIAN_BLUR_PASS_ID: &str = "alpha2.internal.gaussian-blur-pass";
+
+pub(crate) const REDUCE_ID: &str = "alpha2.internal.reduce";
+
+pub(crate) const ENLARGE_ID: &str = "alpha2.internal.enlarge";
 
 /// Stable identifier of the built-in glow effect.
 pub const GLOW_ID: &str = "alpha2.effect.glow";
@@ -208,6 +212,7 @@ pub fn chroma_key_definition() -> EffectDef {
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(CHROMA_KEY_BODY),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: Some(
@@ -236,6 +241,7 @@ pub fn gaussian_blur_definition() -> EffectDef {
         )],
         resources: Vec::new(),
         wgsl_body: effect_body(EXPANDED_EFFECT),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: Some(
@@ -251,6 +257,8 @@ pub(crate) fn gaussian_blur_pass_definition() -> EffectDef {
         kind: EffectKind::Effect,
         inputs: Vec::new(),
         params: vec![
+            vec2("scale", [1.0, 1.0]),
+            vec2("origin", [0.0, 0.0]),
             vec2("step", [0.0, 0.0]),
             float_step(
                 "sigma",
@@ -262,9 +270,41 @@ pub(crate) fn gaussian_blur_pass_definition() -> EffectDef {
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(GAUSSIAN_BLUR),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,
+    }
+}
+
+fn reduce_definition() -> EffectDef {
+    EffectDef {
+        id: REDUCE_ID.into(),
+        ..simple_effect(
+            "reduce",
+            REDUCE,
+            vec![
+                vec2("scale", [1.0, 1.0]),
+                vec2("origin", [0.0, 0.0]),
+                vec2("reach", [0.0, 0.0]),
+                float("taps", 1.0, 1.0, crate::gaussian_blur::MOST_REDUCING_TAPS),
+            ],
+        )
+    }
+}
+
+fn enlarge_definition() -> EffectDef {
+    EffectDef {
+        id: ENLARGE_ID.into(),
+        ..simple_effect(
+            "enlarge",
+            ENLARGE,
+            vec![
+                vec2("scale", [1.0, 1.0]),
+                vec2("origin", [0.0, 0.0]),
+                vec2("texel", [1.0, 1.0]),
+            ],
+        )
     }
 }
 
@@ -293,7 +333,8 @@ pub fn glow_definition() -> EffectDef {
             ),
             float("knee", 0.0, 0.0, 1.0).describe(
                 "Width of brightness over which the glow fades in around `threshold`, \
-                 starting half of it below; 0 is a hard threshold.",
+                 starting half of it below; 0 is a hard threshold. It counts up to twice \
+                 `threshold`, so black never glows.",
             ),
             color("color", [1.0, 1.0, 1.0, 1.0]).describe(
                 "Tint of the glow added back, its alpha a strength; white keeps the picture's \
@@ -302,6 +343,7 @@ pub fn glow_definition() -> EffectDef {
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(EXPANDED_EFFECT),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: Some(
@@ -340,6 +382,7 @@ fn glow_combine_definition() -> EffectDef {
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(GLOW_COMBINE),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,
@@ -358,6 +401,7 @@ fn unsharp_combine_definition() -> EffectDef {
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(UNSHARP_COMBINE),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,
@@ -385,6 +429,7 @@ fn focus_combine_definition() -> EffectDef {
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(FOCUS_COMBINE),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,
@@ -415,6 +460,7 @@ fn shadow_combine_definition() -> EffectDef {
         params: vec![boolean("shadow_only", false)],
         resources: Vec::new(),
         wgsl_body: effect_body(SHADOW_COMBINE),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,
@@ -438,6 +484,7 @@ pub fn lut_3d_definition() -> EffectDef {
             kind: EffectResourceKind::Lut3d,
         }],
         wgsl_body: effect_body(LUT_3D_BODY),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: Some(
@@ -453,6 +500,8 @@ pub fn lut_3d_definition() -> EffectDef {
 pub(crate) fn internal_effect_definitions() -> Vec<EffectDef> {
     let mut definitions = vec![
         gaussian_blur_pass_definition(),
+        reduce_definition(),
+        enlarge_definition(),
         glow_threshold_definition(),
         glow_combine_definition(),
         shadow_offset_definition(),
@@ -505,13 +554,19 @@ impl Renderer {
         self.register_builtin_definition(chroma_key_definition())
     }
 
-    /// Registers the public Gaussian blur and its internal pass.
+    /// Registers the public Gaussian blur and its internal passes.
     ///
     /// # Errors
     /// Returns schema diagnostics when registration fails.
     pub fn register_builtin_gaussian_blur(&mut self) -> Result<EffectId, ShaderDiagnostics> {
-        let internal = self.register_builtin_definition(gaussian_blur_pass_definition())?;
-        self.effects_mut().mark_internal(internal);
+        for definition in [
+            gaussian_blur_pass_definition(),
+            reduce_definition(),
+            enlarge_definition(),
+        ] {
+            let internal = self.register_builtin_definition(definition)?;
+            self.effects_mut().mark_internal(internal);
+        }
         self.register_builtin_definition(gaussian_blur_definition())
     }
 
@@ -542,6 +597,11 @@ impl EffectDef {
         self.description = Some(text.into());
         self
     }
+
+    pub(crate) fn with_time_scale(mut self, param: &str) -> Self {
+        self.time_scale = Some(param.into());
+        self
+    }
 }
 
 impl ParamSpec {
@@ -565,6 +625,7 @@ pub(crate) fn simple_effect(name: &str, body: &str, params: Vec<ParamSpec>) -> E
         params,
         resources: Vec::new(),
         wgsl_body: effect_body(body),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,
@@ -587,6 +648,7 @@ pub(crate) fn transition(
         params,
         resources: Vec::new(),
         wgsl_body: format!("{TRANSITION_HELPERS}\n{GL_TRANSITION_ENTRY}\n{body}"),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(format!(
             "MIT; Author: {author}; Source: {GL_TRANSITIONS_BASE}{source}"
@@ -606,6 +668,7 @@ pub(crate) fn original_transition(name: &str, body: &str, params: Vec<ParamSpec>
         params,
         resources: Vec::new(),
         wgsl_body: format!("{TRANSITION_HELPERS}\n{body}"),
+        time_scale: None,
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: None,

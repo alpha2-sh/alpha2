@@ -76,17 +76,17 @@ pub(super) fn child_output(command: &mut Command, what: &str) -> std::process::O
     output
 }
 
-/// Runs `test`, an ignored `*_child` test of this module, in a child process, which keeps a
+/// Runs `test`, an ignored `*_child` test of `module`, in a child process, which keeps a
 /// short wait timeout contained and fails if it outlives [`CHILD_DEADLINE`].
 ///
 /// Every test here that makes a shared device runs this way, one device per process: two
 /// devices in one process can deadlock the NVIDIA driver between one's `vkDestroyDevice` and
 /// the other's `vkCreateImageView`. Hosts make one shared device per process.
-fn run_child(test: &str) {
+pub(super) fn run_child_of(module: &str, test: &str) {
     let output = child_output(
         Command::new(std::env::current_exe().expect("test executable")).args([
             "--exact",
-            &format!("vulkan::failure_tests::{test}"),
+            &format!("vulkan::{module}::{test}"),
             "--ignored",
             "--nocapture",
             "--test-threads=1",
@@ -95,6 +95,10 @@ fn run_child(test: &str) {
     );
     eprint!("{}", String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "{test} failed: {}", output.status);
+}
+
+fn run_child(test: &str) {
+    run_child_of("failure_tests", test);
 }
 
 #[test]
@@ -115,7 +119,7 @@ fn frames(context: &SharedVulkanContext, count: usize, usage: Option<u32>) -> Ve
         data.initial_pool_size = 0;
     }
     if let Some(usage) = usage {
-        alpha2_ffmpeg_bridge::vulkan_frames_add_usage(&mut frames, usage).expect("usage");
+        alpha2_ffmpeg_bridge::vulkan_frames_configure(&mut frames, usage).expect("usage");
     }
     frames.init().expect("frames context");
     (0..count)
@@ -151,7 +155,7 @@ fn pool_usage_child() {
             data.initial_pool_size = 0;
         }
         if let Some(usage) = usage {
-            alpha2_ffmpeg_bridge::vulkan_frames_add_usage(&mut frames, usage).expect("usage");
+            alpha2_ffmpeg_bridge::vulkan_frames_configure(&mut frames, usage).expect("usage");
         }
         frames.init().expect("frames context");
         alpha2_ffmpeg_bridge::vulkan_frames_usage(&frames)
@@ -315,12 +319,11 @@ fn rejected_render_copy_child() {
     let signal = Arc::clone(&done);
     gpu.submit([]);
     gpu.on_submitted_work_done(move || signal.store(true, Ordering::Release));
-    gpu.device()
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(Duration::from_secs(5)),
-        })
-        .expect("the queue drains");
+    gpu.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(Duration::from_secs(5)),
+    })
+    .expect("the queue drains");
     assert!(done.load(Ordering::Acquire));
     copier.finish().expect("no copy is left waiting");
 }
@@ -345,11 +348,25 @@ fn timeline(frame: &VulkanFrameLease) -> (u64, u64) {
 }
 
 fn staged(lease: &VulkanImportLease) -> Vec<StagedSignal> {
-    lease
-        .staged_signals
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    lease.promise().signals.clone()
+}
+
+fn sample_last(gpu: &GpuContext, leases: &[&VulkanImportLease]) -> bool {
+    gpu.submit_last(
+        [],
+        false,
+        || {
+            for lease in leases {
+                lease.release_with_next_submission();
+            }
+        },
+        || {
+            for lease in leases {
+                lease.submission_refused();
+            }
+        },
+    )
+    .accepted
 }
 
 /// Sampled frames from a decoder-like pool, imported.
@@ -428,6 +445,134 @@ fn dropped_frame_rollback_child() {
         (2, 1, 1, 0),
         "{stats:?}"
     );
+}
+
+fn decode_queue(gpu: &GpuContext) -> vk::Queue {
+    // SAFETY: the shared context is always Vulkan, and `gpu` keeps the instance alive.
+    let adapter = unsafe { gpu.adapter().as_hal::<wgpu_hal::api::Vulkan>() }.expect("Vulkan");
+    // SAFETY: the physical device belongs to the instance.
+    let families = unsafe {
+        adapter
+            .shared_instance()
+            .raw_instance()
+            .get_physical_device_queue_family_properties(adapter.raw_physical_device())
+    };
+    let family = families
+        .iter()
+        .position(|family| {
+            family
+                .queue_flags
+                .contains(vk::QueueFlags::VIDEO_DECODE_KHR)
+        })
+        .expect("a decode family");
+    // SAFETY: the shared device was created with one queue of this family.
+    unsafe { raw_device(gpu).get_device_queue(u32::try_from(family).expect("family"), 0) }
+}
+
+fn decode_a_picture_that_refers_to(
+    device: &ash::Device,
+    queue: vk::Queue,
+    frame: &VulkanFrameLease,
+) {
+    let mut access = frame.lock_access().expect("frame access");
+    // SAFETY: the values recorded are those of the submission below.
+    let descriptor = unsafe { access.access_mut() }.frame_mut();
+    let (semaphore, value) = (descriptor.semaphores[0], descriptor.semaphore_values[0]);
+    let semaphores = [vk::Semaphore::from_raw(semaphore)];
+    let (waits, signals) = ([value], [value + 1]);
+    let mut values = vk::TimelineSemaphoreSubmitInfo::default()
+        .wait_semaphore_values(&waits)
+        .signal_semaphore_values(&signals);
+    let submit = vk::SubmitInfo::default()
+        .wait_semaphores(&semaphores)
+        .wait_dst_stage_mask(&[vk::PipelineStageFlags::ALL_COMMANDS])
+        .signal_semaphores(&semaphores)
+        .push_next(&mut values);
+    // SAFETY: the test alone uses the decode queue, and the semaphore is the live frame's.
+    unsafe { device.queue_submit(queue, &[submit], vk::Fence::null()) }.expect("a decode");
+    for index in 0..descriptor.images.len() {
+        if descriptor.semaphores[index] == semaphore {
+            descriptor.semaphore_values[index] = value + 1;
+        }
+    }
+    access.commit();
+}
+
+#[test]
+fn decodes_between_two_acquires_of_one_render_do_not_stop_the_queues() {
+    run_child("decodes_between_acquires_child");
+}
+
+#[test]
+#[ignore = "run by decodes_between_two_acquires_of_one_render_do_not_stop_the_queues"]
+fn decodes_between_acquires_child() {
+    use std::sync::mpsc::channel;
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let gpu = context.gpu();
+    let device = raw_device(&gpu);
+    let mut sources = imports(&context, 2);
+    let second = sources.pop().expect("second");
+    let first = sources.pop().expect("first");
+    let (after_first, first_acquired) = channel();
+    let (submitted, both_submitted) = channel();
+    let decoder = std::thread::spawn({
+        let (device, queue) = (device.clone(), decode_queue(&gpu));
+        let frames = [Arc::clone(&first.frame), Arc::clone(&second.frame)];
+        move || {
+            first_acquired.recv().expect("the first acquire");
+            for frame in &frames {
+                decode_a_picture_that_refers_to(&device, queue, frame);
+            }
+            let _ = submitted.send(());
+        }
+    });
+    let mut count = 0;
+    inject::after_each_acquire(move || {
+        count += 1;
+        if count == 1 {
+            after_first.send(()).expect("the decoder");
+            let _ended_by_the_gate = both_submitted.recv_timeout(Duration::from_secs(1)).is_err();
+        }
+    });
+    first.imported.lease.prepare_submission();
+    second.imported.lease.prepare_submission();
+    first
+        .imported
+        .lease
+        .flush_submission()
+        .expect("both frames acquire");
+    let signals = staged(&first.imported.lease);
+    assert!(sample_last(
+        &gpu,
+        &[&first.imported.lease, &second.imported.lease]
+    ));
+    decoder.join().expect("decoder");
+    let (semaphore, last) = timeline(&second.frame);
+    if reaches(&device, semaphore, last, Duration::from_secs(5)) {
+        return;
+    }
+    // SAFETY: the live timeline of the first frame, below the value it is raised to.
+    let _ = unsafe {
+        device.signal_semaphore(
+            &vk::SemaphoreSignalInfo::default()
+                .semaphore(vk::Semaphore::from_raw(signals[0].semaphore))
+                .value(signals[0].signal_value),
+        )
+    };
+    eprintln!(
+        "the queues stood still: the first decode waits for the render, the render for the second \
+         decode, and that one is behind the first in the decode queue; raising the first frame's \
+         signal by hand {} them",
+        if reaches(&device, semaphore, last, Duration::from_secs(5)) {
+            "frees"
+        } else {
+            "does not free"
+        }
+    );
+    // Unwinding would free the frames, and FFmpeg waits for their last values without a limit.
+    std::process::exit(1);
 }
 
 #[test]
@@ -512,15 +657,128 @@ fn raised_signal_child() {
         Duration::from_secs(5)
     ));
     gpu.submit([]);
-    gpu.device()
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(Duration::from_secs(5)),
-        })
-        .expect("the queue drains");
+    gpu.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(Duration::from_secs(5)),
+    })
+    .expect("the queue drains");
     let stats = context.import_ticket_stats();
     assert_eq!((stats.created, stats.abandoned), (1, 0), "{stats:?}");
     drop(frame);
+}
+
+#[test]
+fn a_frame_whose_sampling_submission_the_driver_refused_still_gets_its_signal() {
+    run_child("refused_submission_signal_child");
+}
+
+fn acquired_import(context: &SharedVulkanContext) -> (Import, StagedSignal) {
+    let source = imports(context, 1).remove(0);
+    source.imported.lease.prepare_submission();
+    source
+        .imported
+        .lease
+        .flush_submission()
+        .expect("the frame acquires");
+    let signals = staged(&source.imported.lease);
+    assert_eq!(signals.len(), 1, "{signals:?}");
+    assert_eq!(
+        timeline(&source.frame),
+        (signals[0].semaphore, signals[0].signal_value)
+    );
+    (source, signals[0])
+}
+
+fn assert_raised(context: &SharedVulkanContext, signal: StagedSignal, what: &str) {
+    let device = raw_device(&context.gpu());
+    let raised = reaches(
+        &device,
+        signal.semaphore,
+        signal.signal_value,
+        Duration::from_secs(1),
+    );
+    if !raised {
+        eprintln!("{what}: nothing signals the value the frame records");
+        std::process::exit(1);
+    }
+}
+
+#[test]
+#[ignore = "run by a_frame_whose_sampling_submission_the_driver_refused_still_gets_its_signal"]
+fn refused_submission_signal_child() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    set_wait_timeout(Duration::from_secs(2));
+    let (dropped, signal) = acquired_import(&context);
+    let frame = Arc::clone(&dropped.frame);
+    drop(dropped);
+    assert_raised(&context, signal, "a lease dropped before its submission");
+    drop(frame);
+
+    for native_queue_refuses in [false, true] {
+        let (source, signal) = acquired_import(&context);
+        let lease = &source.imported.lease;
+        lease.release_with_next_submission();
+        assert_eq!(lease.staged_signals(), 1);
+        assert!(lease.take_off_queue(&signal));
+        if native_queue_refuses {
+            inject::fail_nth(Hook::Signal, 1);
+        }
+        lease.submission_refused();
+        assert_raised(&context, signal, "a refused submission");
+        assert_eq!(lease.staged_signals(), 0);
+        lease.submitted().expect("nothing is left to do");
+    }
+}
+
+#[test]
+fn a_refused_last_submission_is_told_to_its_leases_once_and_the_frames_go_on() {
+    run_child("refused_last_submission_child");
+}
+
+#[test]
+#[ignore = "run by a_refused_last_submission_is_told_to_its_leases_once_and_the_frames_go_on"]
+fn refused_last_submission_child() {
+    let made = crate::shared_device_index()
+        .and_then(SharedVulkanContext::create_lossy_on)
+        .map_err(|error| error.to_string());
+    let Some((context, switch)) =
+        alpha2_test_support::available!(alpha2_test_support::Capability::VulkanVideo, made)
+    else {
+        return;
+    };
+    let gpu = context.gpu();
+    gpu.set_diagnostic_handler(|_| ());
+    let (source, signal) = acquired_import(&context);
+    let taken = switch.submissions();
+    assert!(sample_last(&gpu, &[&source.imported.lease]));
+    assert_eq!(switch.submissions(), taken + 1);
+    source.imported.lease.submitted().expect("released");
+    assert_raised(&context, signal, "an accepted submission");
+
+    let (source, signal) = acquired_import(&context);
+    switch.refuse_next_submission(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY.as_raw());
+    let told = std::cell::Cell::new(0);
+    let started = Instant::now();
+    let submitted = gpu.submit_last(
+        [],
+        false,
+        || source.imported.lease.release_with_next_submission(),
+        || {
+            told.set(told.get() + 1);
+            source.imported.lease.submission_refused();
+        },
+    );
+    assert!(!submitted.accepted);
+    assert_eq!(told.get(), 1);
+    assert_raised(&context, signal, "a refused submission");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(gpu.is_lost());
 }
 
 #[test]
@@ -657,9 +915,13 @@ fn retried_acquire_child() {
         .expect("the retry acquires the second frame");
     for source in &sources {
         assert!(source.imported.lease.acquired.load(Ordering::Acquire));
-        assert_eq!(source.imported.lease.staged_signals(), 1);
+        assert_eq!(staged(&source.imported.lease).len(), 1);
     }
-    gpu.submit([]);
+    let leases = sources
+        .iter()
+        .map(|source| &*source.imported.lease)
+        .collect::<Vec<_>>();
+    assert!(sample_last(&gpu, &leases));
     for source in &sources {
         source.imported.lease.submitted().expect("released");
     }
@@ -927,6 +1189,72 @@ fn pool_drop_deadline_child() {
     unblock(&device, blocked);
 }
 
+#[test]
+fn a_decoded_picture_dropped_first_leaves_a_clean_context() {
+    run_child("picture_first_child");
+}
+
+#[test]
+#[ignore = "run by a_decoded_picture_dropped_first_leaves_a_clean_context"]
+fn picture_first_child() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let frame = frames(&context, 1, None).remove(0);
+    drop(frame);
+    drop(context);
+}
+
+#[test]
+fn a_decoded_picture_may_outlive_the_shared_context() {
+    run_child("picture_last_child");
+}
+
+#[test]
+#[ignore = "run by a_decoded_picture_may_outlive_the_shared_context"]
+fn picture_last_child() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let frame = frames(&context, 1, None).remove(0);
+    drop(context);
+    drop(frame);
+}
+
+#[test]
+fn an_import_dropped_first_leaves_a_clean_context() {
+    run_child("import_first_child");
+}
+
+#[test]
+#[ignore = "run by an_import_dropped_first_leaves_a_clean_context"]
+fn import_first_child() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let Import { imported, frame } = imports(&context, 1).remove(0);
+    drop(imported);
+    drop(frame);
+    drop(context);
+}
+
+#[test]
+fn an_import_may_outlive_the_shared_context() {
+    run_child("import_last_child");
+}
+
+#[test]
+#[ignore = "run by an_import_may_outlive_the_shared_context"]
+fn import_last_child() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let Import { imported, frame } = imports(&context, 1).remove(0);
+    drop(frame);
+    drop(context);
+    drop(imported);
+}
+
 struct Conformance;
 
 impl crate::conformance::Backend for Conformance {
@@ -974,12 +1302,11 @@ impl crate::conformance::Backend for Conformance {
         let gpu = context.gpu();
         let submitted = gpu.submit([]);
         imported.lease.submitted()?;
-        gpu.device()
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submitted),
-                timeout: Some(Duration::from_secs(5)),
-            })
-            .expect("the sampling submission finishes");
+        gpu.poll(wgpu::PollType::Wait {
+            submission_index: Some(submitted),
+            timeout: Some(Duration::from_secs(5)),
+        })
+        .expect("the sampling submission finishes");
         Ok(())
     }
 

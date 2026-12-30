@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use alpha2_engine::extract::{
@@ -14,7 +14,7 @@ use alpha2_engine::extract::{
 use alpha2_host_protocol::host_frames::Attachment;
 use alpha2_media::CancelToken;
 use alpha2_model::{MediaFingerprint, Project};
-use alpha2_time::MediaTime;
+use alpha2_time::{FrameRate, MediaTime, TimeRange};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -22,7 +22,9 @@ use crate::HostError;
 use crate::PROTOCOL_VERSION;
 use crate::error::HostPipelineError;
 use crate::host::Host;
+use crate::request_project::RequestProject;
 use crate::serve_io::Responder;
+use crate::still_session::{StillInputs, StillSession, StillTimes};
 pub use alpha2_host_protocol::requests::{ExtractHostRequest, PluginRequest};
 
 /// How long a client may take to acknowledge a `pass`, `video` or `audio` step by default.
@@ -71,21 +73,33 @@ pub enum AckRouteOutcome {
 }
 
 #[derive(Default)]
-struct AckRoutes {
+struct RouteTable {
     routes: HashMap<String, SyncSender<AckMessage>>,
     closed: bool,
 }
 
+#[derive(Default)]
+pub struct AckRoutes(Mutex<RouteTable>);
+
 impl AckRoutes {
-    fn register(&mut self, request_id: &str) -> Receiver<AckMessage> {
-        let (sender, receiver) = std::sync::mpsc::sync_channel(EXTRACT_ACK_CHANNEL_CAPACITY);
-        if !self.closed {
-            self.routes.insert(request_id.to_owned(), sender);
-        }
-        receiver
+    fn table(&self) -> MutexGuard<'_, RouteTable> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn route_ack(&self, request_id: &str, header: String) -> AckRouteOutcome {
+    fn register(&self, request_id: &str) -> (AckRoute<'_>, Receiver<AckMessage>) {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(EXTRACT_ACK_CHANNEL_CAPACITY);
+        let mut table = self.table();
+        if !table.closed {
+            table.routes.insert(request_id.to_owned(), sender);
+        }
+        let route = AckRoute {
+            routes: self,
+            request_id: request_id.to_owned(),
+        };
+        (route, receiver)
+    }
+
+    pub fn route(&self, request_id: &str, header: String) -> AckRouteOutcome {
         if header.len() > MAX_EXTRACT_ACK_BYTES {
             let bytes = header.len();
             drop(header);
@@ -100,7 +114,8 @@ impl AckRoutes {
             );
             return AckRouteOutcome::TooLarge;
         }
-        let Some(route) = self.routes.get(request_id) else {
+        let table = self.table();
+        let Some(route) = table.routes.get(request_id) else {
             return AckRouteOutcome::Unknown;
         };
         match route.try_send(Ok(header)) {
@@ -110,65 +125,28 @@ impl AckRoutes {
         }
     }
 
-    fn refuse(&self, request_id: &str, error: HostError) {
-        if let Some(route) = self.routes.get(request_id) {
+    pub fn refuse(&self, request_id: &str, error: HostError) {
+        if let Some(route) = self.table().routes.get(request_id) {
             let _ = route.try_send(Err(error));
         }
     }
 
-    fn remove(&mut self, request_id: &str) {
-        self.routes.remove(request_id);
-    }
-
-    fn close(&mut self) {
-        self.closed = true;
-        self.routes.clear();
+    pub fn close(&self) {
+        let mut table = self.table();
+        table.closed = true;
+        table.routes.clear();
     }
 }
 
-fn acks() -> &'static Mutex<AckRoutes> {
-    static ACKS: OnceLock<Mutex<AckRoutes>> = OnceLock::new();
-    ACKS.get_or_init(Mutex::default)
+struct AckRoute<'a> {
+    routes: &'a AckRoutes,
+    request_id: String,
 }
 
-pub fn route_ack(request_id: &str, header: String) -> AckRouteOutcome {
-    acks()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .route_ack(request_id, header)
-}
-
-pub fn refuse_ack(request_id: &str, error: HostError) {
-    acks()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .refuse(request_id, error);
-}
-
-struct AckRoute(String);
-
-impl Drop for AckRoute {
+impl Drop for AckRoute<'_> {
     fn drop(&mut self) {
-        acks()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.0);
+        self.routes.table().routes.remove(&self.request_id);
     }
-}
-
-pub fn close_ack_routes() {
-    acks()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .close();
-}
-
-fn register(request_id: &str) -> (AckRoute, Receiver<AckMessage>) {
-    let receiver = acks()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .register(request_id);
-    (AckRoute(request_id.to_owned()), receiver)
 }
 
 /// One client acknowledgement.
@@ -203,7 +181,7 @@ impl Client<'_> {
     fn step(
         &mut self,
         mut step: Value,
-        attachments: &[Attachment],
+        attachments: Vec<Attachment>,
         timed: bool,
     ) -> Result<Vec<Emit>, HostError> {
         self.seq += 1;
@@ -211,6 +189,7 @@ impl Client<'_> {
         step["type"] = json!("extract.step");
         step["requestId"] = json!(self.request_id);
         step["seq"] = json!(self.seq);
+        let attachments = attachments.into_iter().map(Into::into).collect();
         self.out.send_with(&step, attachments)?;
         let started = Instant::now();
         let deadline = timed
@@ -298,12 +277,12 @@ fn progress_message(request_id: &str, session: &ExtractSession) -> Value {
     message
 }
 
-fn video_step(frame: &VideoInput) -> (Value, Vec<Attachment>) {
+fn video_step(frame: VideoInput) -> (Value, Vec<Attachment>) {
     (
         json!({ "step": "video", "time": frame.time.ticks(), "width": frame.width, "height": frame.height, "format": frame.format }),
         vec![Attachment {
             kind: "application/octet-stream".to_owned(),
-            bytes: frame.bytes.clone(),
+            bytes: frame.bytes,
         }],
     )
 }
@@ -333,7 +312,7 @@ fn run_client(
     timeout: Option<Duration>,
     cancel: &CancelToken,
 ) -> Result<(Vec<alpha2_model::DataSet>, Duration), HostError> {
-    let (_route, acks) = register(request_id);
+    let (_route, acks) = out.acks().register(request_id);
     let mut client = Client {
         out,
         request_id,
@@ -346,7 +325,7 @@ fn run_client(
     out.send(&progress_message(request_id, &session))?;
     let begin = client.step(
         json!({ "step": "begin", "context": alpha2_engine::extract::client_context_json(&session.context()) }),
-        &[],
+        Vec::new(),
         false,
     )?;
     emit_into(&mut session, &begin)?;
@@ -388,17 +367,17 @@ fn run_client(
                 };
                 let emits = client.step(
                     json!({ "step": "pass", "pass": pass, "direction": direction }),
-                    &[],
+                    Vec::new(),
                     true,
                 )?;
                 emit_into(&mut session, &emits)?;
             }
             Step::Deliver(delivery) => {
-                let (step, attachments) = match &delivery {
+                let (step, attachments) = match delivery {
                     Delivery::Video(frame) => video_step(frame),
-                    Delivery::Audio(block) => audio_step(block),
+                    Delivery::Audio(block) => audio_step(&block),
                 };
-                let emits = client.step(step, &attachments, true)?;
+                let emits = client.step(step, attachments, true)?;
                 emit_into(&mut session, &emits)?;
                 out.send(&progress_message(request_id, &session))?;
             }
@@ -406,7 +385,7 @@ fn run_client(
         }
     }
     out.send(&progress_message(request_id, &session))?;
-    let end = client.step(json!({ "step": "end" }), &[], false)?;
+    let end = client.step(json!({ "step": "end" }), Vec::new(), false)?;
     emit_into(&mut session, &end)?;
     let sets = session
         .finish()
@@ -433,106 +412,88 @@ impl HostSupplier<'_> {
     }
 
     pub(crate) fn take_host_error(&mut self, fallback: String) -> HostError {
-        self.last_error
+        let error = self
+            .last_error
             .take()
-            .map_or_else(|| HostError::new("ALPHA2_ERROR", fallback), HostError::from)
+            .or_else(|| {
+                self.reader
+                    .take_failure()
+                    .map(HostPipelineError::from_error)
+            })
+            .unwrap_or_else(|| HostPipelineError::coded("ALPHA2_ERROR", fallback));
+        crate::termination::cancelled_by_request_or_termination(error).into()
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<(), HostError> {
+        self.timeline
+            .as_mut()
+            .and_then(|timeline| timeline.session.take())
+            .map_or(Ok(()), StillSession::finish)
+            .map_err(HostError::from)
     }
 }
 
 pub(crate) type TimelineAudio =
     alpha2_host_pipeline::timeline_audio::TimelineAudioSupplier<crate::audio::WindowedAudioSources>;
 
-pub(crate) fn timeline_audio_failure(
-    error: alpha2_host_pipeline::ProjectAudioError,
-) -> HostPipelineError {
-    use alpha2_host_pipeline::ProjectAudioError;
-    use alpha2_host_pipeline::audio_windows::AudioWindowError;
-    match error {
-        ProjectAudioError::Sources(error) => match error.downcast::<AudioWindowError>() {
-            Ok(error) => crate::audio::window_error(*error),
-            Err(error) => HostPipelineError::new(error.to_string()),
-        },
-        ProjectAudioError::MissingSources(sources) => HostPipelineError::missing_input(format!(
-            "the timeline's audio mix is missing sources: {sources:?}"
-        )),
-        ProjectAudioError::Engine(error) => HostPipelineError::from_error(error),
-        other => HostPipelineError::new(other.to_string()),
-    }
-}
-
-/// Timeline frames drawn through the host's still path.
 pub(crate) struct TimelineFrames<'a> {
     pub(crate) host: &'a mut Host,
-    pub(crate) project: String,
-    pub(crate) assets: HashMap<String, alpha2_host_media::remote::SourceLocation>,
-    pub(crate) effect_assets: HashMap<String, PathBuf>,
+    pub(crate) project: RequestProject,
+    pub(crate) assets: &'a HashMap<String, alpha2_host_media::remote::SourceLocation>,
+    pub(crate) effect_assets: &'a HashMap<String, PathBuf>,
     pub(crate) effects: Vec<crate::protocol::EffectRequest>,
-    pub(crate) canvas: (u32, u32),
+    pub(crate) range: TimeRange,
+    pub(crate) rate: FrameRate,
+    pub(crate) session: Option<StillSession>,
 }
 
 impl TimelineFrames<'_> {
-    fn frame(
+    fn open(&mut self, size: u32) -> Result<StillSession, HostPipelineError> {
+        let settings = &self.project.document().settings;
+        let project = self.project.at(alpha2_engine::extract::delivered_size(
+            (settings.width, settings.height),
+            size,
+        ))?;
+        StillSession::open(
+            self.host,
+            StillInputs {
+                project,
+                assets: self.assets,
+                effect_assets: self.effect_assets,
+                effects: self.effects.clone(),
+                alpha: false,
+            },
+            &StillTimes::Passes {
+                range: self.range,
+                rate: self.rate,
+            },
+        )
+    }
+
+    pub(crate) fn frame(
         &mut self,
         time: MediaTime,
         size: u32,
         place: Option<&mut FramePlace<'_>>,
     ) -> Result<SuppliedFrame, HostPipelineError> {
-        let (width, height) = alpha2_engine::extract::delivered_size(self.canvas, size);
-        let project = crate::host::still_project(
-            &self.project,
-            Some(crate::protocol::StillSize { width, height }),
-        )
-        .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
-        let entry = crate::protocol::StillEntry {
-            time: time.ticks(),
-            output: None,
+        let mut session = match self.session.take() {
+            Some(session) => session,
+            None => self.open(size)?,
         };
-        self.host.render_stills(
-            &project,
-            &self.assets,
-            &self.effect_assets,
-            self.effects.clone(),
-            &[entry],
-            false,
-            alpha2_native::ExistingOutput::Refuse,
-            &mut Vec::new(),
-        )?;
-        let png = std::mem::take(&mut self.host.reply_attachments)
-            .pop()
-            .ok_or_else(|| HostPipelineError::new("a still drew nothing"))?;
-        let decoder = png::Decoder::new(std::io::Cursor::new(png.bytes));
-        let mut reader = decoder
-            .read_info()
-            .map_err(|error| HostPipelineError::new(error.to_string()))?;
-        let len = reader
-            .output_buffer_size()
-            .ok_or_else(|| HostPipelineError::new("an oversized still"))?;
-        let packed = u64::from(width) * u64::from(height) * 4;
-        let fits = reader.output_color_type() == (png::ColorType::Rgba, png::BitDepth::Eight)
-            && (reader.info().width, reader.info().height) == (width, height)
-            && u64::try_from(len).ok() == Some(packed);
-        if let Some(buffer) = place.filter(|_| fits).and_then(|place| place.buffer(len)) {
-            reader
-                .next_frame(buffer)
-                .map_err(|error| HostPipelineError::new(error.to_string()))?;
-            return Ok(SuppliedFrame {
-                pts: time,
-                width,
-                height,
-                rgba: Vec::new(),
-            });
-        }
-        let mut rgba = vec![0; len];
-        let info = reader
-            .next_frame(&mut rgba)
-            .map_err(|error| HostPipelineError::new(error.to_string()))?;
-        rgba.truncate(info.buffer_size());
-        Ok(SuppliedFrame {
+        let still = session.frame(self.host, time)?;
+        self.session = Some(session);
+        let mut frame = SuppliedFrame {
             pts: time,
-            width,
-            height,
-            rgba,
-        })
+            shown_from: time,
+            width: still.width,
+            height: still.height,
+            rgba: still.rgba,
+        };
+        if let Some(buffer) = place.and_then(|place| place.buffer(frame.rgba.len())) {
+            buffer.copy_from_slice(&frame.rgba);
+            frame.rgba = Vec::new();
+        }
+        Ok(frame)
     }
 }
 
@@ -576,7 +537,7 @@ impl Supplier for HostSupplier<'_> {
                     .timeline_audio
                     .as_mut()
                     .ok_or_else(|| HostPipelineError::new("no timeline mixer"))
-                    .and_then(|audio| audio.supply(need).map_err(timeline_audio_failure));
+                    .and_then(|audio| audio.supply(need).map_err(HostPipelineError::from));
                 result.map_err(|error| self.stash(error))
             }
             _ => self.reader.audio(need),
@@ -588,14 +549,18 @@ pub(crate) fn source_video_reader(
     project: &Project,
     id: &alpha2_media::SourceId,
     location: impl Into<alpha2_host_media::remote::SourceLocation>,
+    input: &alpha2_engine::extract::RequestInput,
     cancel: &CancelToken,
 ) -> Result<alpha2_host_pipeline::extract::VideoReader<alpha2_native::NativeDecoder>, HostError> {
     let mut decoder = alpha2_native::NativeDecoder::open(location)
         .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
     decoder.declare_color(project.declared_video_color(id));
+    let slack = decoder.presentation_slack();
     Ok(alpha2_host_pipeline::extract::VideoReader::new(
         decoder,
         id.clone(),
+        slack,
+        input.into(),
         cancel.clone(),
     ))
 }
@@ -604,8 +569,19 @@ pub(crate) fn source_video_reader(
 ///
 /// # Errors
 /// The session's refusal of the request, a supplier or protocol failure, or the extractor's.
-#[allow(clippy::too_many_lines)]
 pub fn handle(
+    host: &mut Host,
+    request: ExtractHostRequest,
+    out: &Responder,
+    options: ExtractOptions,
+) -> Result<Value, HostError> {
+    let assets = request.assets.clone();
+    extract(host, request, out, options)
+        .map_err(|error| crate::remote_media::name_source(error, &assets))
+}
+
+#[allow(clippy::too_many_lines)]
+fn extract(
     host: &mut Host,
     request: ExtractHostRequest,
     out: &Responder,
@@ -644,16 +620,12 @@ pub fn handle(
         }
         (None, None) => unreachable!("checked: one of descriptor and plugin"),
     };
-    let parsed = Project::from_json(project.text())
-        .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
-    let session = ExtractSession::new(&parsed, &descriptor, request.clone()).map_err(|error| {
-        HostError::new(
-            "INVALID_REQUEST",
-            format!("invalid extract request: {error}"),
-        )
-    })?;
+    let project = RequestProject::read(project.text())?;
+    let parsed = project.document();
+    let session = ExtractSession::new(parsed, &descriptor, request.clone())
+        .map_err(|error| request_refused(&error, "extract"))?;
     let (paths, original) = host.extract_media(
-        project.text(),
+        &project,
         &assets,
         &proxies,
         &frames,
@@ -664,7 +636,7 @@ pub fn handle(
         request.input.source_id.as_ref(),
         remote_content_hash,
     )?;
-    let renderer = alpha2_render::CpuRenderer::new(1);
+    let renderer = alpha2_render::CpuRenderer::new(crate::config::configured_render_threads());
     let source = request.input.source_id.clone();
     let path = |id: &alpha2_media::SourceId| paths.get(id.as_str()).cloned();
     let video = match (&source, &descriptor.input) {
@@ -672,7 +644,13 @@ pub fn handle(
             let path = path(id).ok_or_else(|| {
                 HostError::new("MISSING_INPUT", format!("no media for source {id}"))
             })?;
-            Some(source_video_reader(&parsed, id, &path, &cancel)?)
+            Some(source_video_reader(
+                parsed,
+                id,
+                &path,
+                &request.input,
+                &cancel,
+            )?)
         }
         _ => None,
     };
@@ -696,36 +674,39 @@ pub fn handle(
     let timeline_audio = match (&source, session.context().audio) {
         (None, Some((rate, _, _))) => {
             let sources = crate::audio::windowed_audio_sources(
-                &parsed,
+                parsed,
                 &paths,
                 parsed.settings.sample_rate,
                 host.memory.audio_window.byte_budget(),
                 host.failure.decoding(),
             )
             .map_err(HostError::from)?;
-            let snapshot = alpha2_engine::EngineProject::new(parsed.clone())
-                .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
             Some(
                 TimelineAudio::new(
-                    snapshot,
+                    project.snapshot()?.clone(),
                     request.input.audio_tap().as_ref(),
                     rate,
                     sources,
                     (*cancel).clone(),
                 )
-                .map_err(|error| HostError::from(timeline_audio_failure(error)))?,
+                .map_err(|error| HostError::from(HostPipelineError::from(error)))?,
             )
         }
         _ => None,
     };
-    let canvas = (parsed.settings.width, parsed.settings.height);
+    let rate = session
+        .context()
+        .frame_rate
+        .unwrap_or(parsed.settings.frame_rate);
     let timeline = source.is_none().then(|| TimelineFrames {
         host: &mut *host,
-        project: project.text().to_owned(),
-        assets: paths.clone(),
-        effect_assets: effect_assets.clone(),
+        rate,
+        project,
+        assets: &paths,
+        effect_assets: &effect_assets,
         effects,
-        canvas,
+        range: request.input.range,
+        session: None,
     });
     let mut supplier = HostSupplier {
         reader: alpha2_host_pipeline::extract::ReaderSupplier::new(&renderer, video, audio),
@@ -754,6 +735,7 @@ pub fn handle(
             &cancel,
         )?,
     };
+    supplier.finish()?;
     for set in &mut sets {
         if set.anchor.source().is_some() {
             set.made_from.clone_from(&original);
@@ -770,6 +752,21 @@ pub fn handle(
             "clientMs": waited.as_secs_f64() * 1_000.0,
         },
     }))
+}
+
+pub(crate) fn request_refused(
+    error: &alpha2_engine::extract::RequestError,
+    method: &str,
+) -> HostError {
+    match error {
+        alpha2_engine::extract::RequestError::InvalidParams(_) => {
+            HostError::new("INVALID_INPUT", error.to_string())
+        }
+        _ => HostError::new(
+            "INVALID_REQUEST",
+            format!("invalid {method} request: {error}"),
+        ),
+    }
 }
 
 fn plugin_error(error: alpha2_host_plugins::PluginError) -> HostError {
@@ -836,10 +833,16 @@ pub(crate) fn load_plugin_with<T>(
         ));
     }
     let download = crate::plugin_fetch::https(operator.private_addresses);
-    let (text, base) =
-        crate::plugin_fetch::manifest(&plugin.manifest, &plugin.sha256, &*download, operator)
-            .map_err(plugin_error)?;
+    let (text, base) = crate::plugin_fetch::manifest(
+        &plugin.manifest,
+        &plugin.sha256,
+        &*download,
+        operator,
+        cancel,
+    )
+    .map_err(plugin_error)?;
     let manifest = plugins::parse_manifest(&text).map_err(plugin_error)?;
+    let cache = crate::plugin_fetch::cache_directory();
     let policy = plugins::Policy {
         allow_native: plugin.allow_native && operator.allows_native(),
         force_wasm: plugin.force_wasm,
@@ -851,18 +854,14 @@ pub(crate) fn load_plugin_with<T>(
         gpu: host.plugin_gpu_probe(),
         warm_workers: operator.warm_workers,
         worker_pool: operator.warm_workers.then(|| host.plugin_worker_pool()),
+        module_cache: cache.as_deref().map(crate::plugin_fetch::compiled_modules),
     };
-    let mut fetcher = crate::plugin_fetch::Fetcher::new(
-        base,
-        crate::plugin_fetch::cache_directory(),
-        download,
-        operator,
-    )
-    .with_cancel(cancel.clone());
+    let mut fetcher = crate::plugin_fetch::Fetcher::new(base, cache, download, operator)
+        .with_cancel(cancel.clone());
     let _loading = matches!(policy.isolation, plugins::Isolation::Child(_))
         .then(crate::heartbeat::request_idle)
         .flatten();
-    loader(
+    let outcome = loader(
         plugins::LoadRequest {
             manifest: &manifest,
             manifest_sha256: &plugin.sha256,
@@ -872,34 +871,36 @@ pub(crate) fn load_plugin_with<T>(
         &policy,
         &mut fetcher,
         cancel,
-    )
-    .map_err(|error| {
-        if resource_root_refusal(&error) {
-            let message = match &operator.resource_root {
-                plugins::ResourceRoot::Dir(root) => format!(
-                    "{}; this host was started with --plugin-resource-root {}",
-                    error.message,
-                    root.display()
-                ),
-                _ => "this host was started without --plugin-resource-root, so a request may \
+    );
+    fetcher.evict();
+    outcome
+        .map_err(|error| {
+            if resource_root_refusal(&error) {
+                let message = match &operator.resource_root {
+                    plugins::ResourceRoot::Dir(root) => format!(
+                        "{}; this host was started with --plugin-resource-root {}",
+                        error.message,
+                        root.display()
+                    ),
+                    _ => "this host was started without --plugin-resource-root, so a request may \
                       not fill a resource slot"
-                    .to_owned(),
-            };
-            plugins::PluginError { message, ..error }
-        } else if error.code == plugins::codes::NATIVE_REFUSED && plugin.allow_native {
-            plugins::PluginError::new(
-                error.code,
-                format!(
-                    "{} runs here only as native code, and this host was not started with \
+                        .to_owned(),
+                };
+                plugins::PluginError { message, ..error }
+            } else if error.code == plugins::codes::NATIVE_REFUSED && plugin.allow_native {
+                plugins::PluginError::new(
+                    error.code,
+                    format!(
+                        "{} runs here only as native code, and this host was not started with \
                          --plugins native",
-                    manifest.id
-                ),
-            )
-        } else {
-            error
-        }
-    })
-    .map_err(plugin_error)
+                        manifest.id
+                    ),
+                )
+            } else {
+                error
+            }
+        })
+        .map_err(plugin_error)
 }
 
 pub(crate) fn extract_media_step() {
@@ -1021,11 +1022,11 @@ mod tests {
 
     #[test]
     fn ack_routes_bound_channel_depth_and_payload_size() {
-        let mut routes = AckRoutes::default();
-        let receiver = routes.register("active");
+        let routes = AckRoutes::default();
+        let (_route, receiver) = routes.register("active");
 
         for index in 0..100 {
-            let outcome = routes.route_ack("active", format!(r#"{{"seq":{index}}}"#));
+            let outcome = routes.route("active", format!(r#"{{"seq":{index}}}"#));
             if index < EXTRACT_ACK_CHANNEL_CAPACITY {
                 assert_eq!(outcome, AckRouteOutcome::Delivered, "index {index}");
             } else {
@@ -1040,10 +1041,7 @@ mod tests {
         assert_eq!(delivered.len(), EXTRACT_ACK_CHANNEL_CAPACITY);
 
         let oversized = "x".repeat(MAX_EXTRACT_ACK_BYTES + 1);
-        assert_eq!(
-            routes.route_ack("active", oversized),
-            AckRouteOutcome::TooLarge
-        );
+        assert_eq!(routes.route("active", oversized), AckRouteOutcome::TooLarge);
         let error = receiver
             .try_recv()
             .expect("oversized notification")
@@ -1051,8 +1049,32 @@ mod tests {
         assert_eq!(error.code, "RESOURCE_LIMIT");
 
         assert_eq!(
-            routes.route_ack("missing", r#"{"seq":1}"#.to_owned()),
+            routes.route("missing", r#"{"seq":1}"#.to_owned()),
             AckRouteOutcome::Unknown
         );
+    }
+
+    #[test]
+    fn the_end_of_an_input_closes_the_routes_of_its_own_responder() {
+        let [ended, running] = [(); 2].map(|()| Responder::new(Box::new(std::io::sink())));
+        let (_ended_route, ended_acks) = ended.acks().register("extract");
+        let (_running_route, running_acks) = running.acks().register("extract");
+        let lifecycle = crate::lifecycle::Lifecycle::new(crate::lifecycle::SoftLimits::OFF);
+        drop(crate::serve_io::requests_of(&[], &ended, &lifecycle));
+
+        assert!(matches!(
+            ended_acks.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
+        let (_late_route, late_acks) = ended.acks().register("late");
+        assert!(matches!(
+            late_acks.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
+        assert_eq!(
+            running.acks().route("extract", r#"{"seq":1}"#.to_owned()),
+            AckRouteOutcome::Delivered
+        );
+        assert!(running_acks.try_recv().is_ok());
     }
 }

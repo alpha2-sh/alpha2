@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use alpha2_model::{
-    AnimatedPoint, Clip, ClipComposition, ClipEffect, Composition, CompositionNode, Generator,
-    MediaKind as ModelKind, MediaSource, MergeLayer, NodeId, NodeOp, Paint, Rgba, ShapeMask,
-    TimeMap, TimeScale, TrackKind, Vec2, VisualProperties,
+    AnimatedPoint, Clip, ClipComposition, ClipEffect, ClipId, Composition, CompositionNode,
+    Generator, MediaKind as ModelKind, MediaSource, MergeLayer, NodeId, NodeOp, Paint, Rgba,
+    ShapeMask, TimeMap, TimeScale, TrackKind, Vec2, VisualProperties,
 };
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -13,12 +13,10 @@ use crate::lower::{
     Prim, StackPrim,
 };
 
-use super::motion::{
-    Opacity, Placement, Ramp, animated, effect_param, keys_fit, map_animated, windowed,
-};
+use super::motion::{Opacity, Placement, Ramp, animated, effect_param, keys_fit, windowed};
 use super::timeline::coverage_commutes;
 use super::visual::still_source;
-use super::{Context, Hold, Lane, Lanes, Rect, Slot, constant, range};
+use super::{Context, Hold, Lane, Lanes, Rect, Side, Slot, constant, range};
 
 impl Context<'_> {
     /// Draws a group's children over its own time into one composition, and places that as one
@@ -31,7 +29,7 @@ impl Context<'_> {
     ) -> Result<(), ComposeError> {
         let path = group.stack.head.path.clone();
         let len = slot.len;
-        let rect = slot.rect.inset(group.stack.inset);
+        let rect = slot.rect.inset(group.stack.inset, &path)?;
         let inner = Slot {
             start: 0,
             len,
@@ -72,11 +70,11 @@ impl Context<'_> {
         let mut composition = Composition::new(id.clone());
         composition.nodes = graph.nodes;
         composition.output = Some(node);
-        self.compositions.push(composition);
+        self.add_composition(composition);
         let source = self.source_id();
         let mut shown = MediaSource::new(source.clone(), "", ModelKind::Composition);
         shown.composition = Some(id);
-        self.sources.push(shown);
+        self.add_source(shown);
         let (start, end) = (slot.start, slot.start + len);
         let mut clip = Clip::new(self.clip_id(), source, range(start, end), range(0, len));
         clip.blend_mode = group.blend;
@@ -151,7 +149,7 @@ impl Context<'_> {
             let mut composition = Composition::new(id.clone());
             composition.nodes = graph.nodes;
             composition.output = Some(node);
-            self.compositions.push(composition);
+            self.add_composition(composition);
             clip.composition = Some(ClipComposition::new(id));
         }
         clip.blend_mode = adjustment.blend;
@@ -177,6 +175,7 @@ impl Context<'_> {
 
     /// Places a matte's or mask's content with every visual clip of it matted by one coverage
     /// clip. Content that layers pictures over each other is first drawn as one picture.
+    #[inline(never)]
     pub(super) fn emit_coverage(
         &mut self,
         coverage: &CoveragePrim,
@@ -184,30 +183,22 @@ impl Context<'_> {
         out: &mut Lanes,
     ) -> Result<(), ComposeError> {
         let path = &coverage.head.path;
-        let rect = slot.rect.inset(coverage.inset);
+        let rect = slot.rect.inset(coverage.inset, path)?;
         let inner = Slot {
             rect,
             ..slot.clone()
         };
         if let Prim::Adjustment(adjustment) = &coverage.content {
-            let Coverage::Mask(shapes) = &coverage.by else {
-                return Err(ComposeError::new(path, ADJUSTMENT_TAKES_NO_MATTE));
-            };
-            let whole = range(inner.start, inner.start + inner.len);
-            let masks = self.placed_masks(shapes, rect, whole, path)?;
-            let mut inner = inner;
-            inner.owners.extend(adjustment.head.id.clone());
-            self.resolve_motion(&adjustment.head, &mut inner);
-            self.here.push(adjustment.head.path.clone());
-            let emitted = self.emit_adjustment(adjustment, &inner, masks, out);
-            self.here.pop();
-            return emitted;
+            return self.emit_masked_adjustment(coverage, adjustment, &inner, out);
         }
-        let mut content = Lanes::default();
-        self.emit(&coverage.content, &inner, &mut content)?;
-        if !Self::takes_one_matte(&content, path)? {
-            content = self.isolate(&coverage.content, &inner)?;
-        }
+        let content_side = (coverage.number, Side::Content);
+        let Some(mut content) =
+            self.emit_side(&coverage.content, &inner, content_side, |lanes| {
+                Self::takes_one_matte(lanes, path)
+            })?
+        else {
+            return Ok(());
+        };
         // Coverage moves with its node but does not fade: the content already does.
         let still = Slot {
             rect,
@@ -224,11 +215,13 @@ impl Context<'_> {
         };
         let (matte, mode) = match &coverage.by {
             Coverage::Matte { by, mode } => {
-                let mut lanes = Lanes::default();
-                self.emit(by, &still, &mut lanes)?;
-                if !Self::one_picture(&lanes) {
-                    lanes = self.isolate(by, &still)?;
-                }
+                let by_side = (coverage.number, Side::By);
+                let Some(mut lanes) =
+                    self.emit_side(by, &still, by_side, |lanes| Ok(Self::one_picture(lanes)))?
+                else {
+                    self.move_sound(&content, 0, out);
+                    return Ok(());
+                };
                 let lane = lanes
                     .visual
                     .iter_mut()
@@ -241,36 +234,8 @@ impl Context<'_> {
                 (id, *mode)
             }
             Coverage::Mask(shapes) => {
-                let (start, end) = (still.start, still.start + still.len);
-                let source = self.generated_source(Generator::Fill {
-                    paint: Paint::Solid {
-                        color: Rgba::new(1.0, 1.0, 1.0, 1.0),
-                    },
-                });
-                let mut clip = Clip::new(
-                    self.clip_id(),
-                    source,
-                    range(start, end),
-                    range(0, still.len),
-                );
-                clip.masks = self.placed_masks(shapes, rect, clip.timeline_range, path)?;
-                if !still.motions.is_empty() {
-                    let opacity = Opacity {
-                        base: 1.0,
-                        start,
-                        end,
-                        fade_in: 0,
-                        fade_out: 0,
-                        ramp: None,
-                    };
-                    let whole = clip.timeline_range;
-                    self.apply_motion(&mut clip.visual, &opacity, &still.motions, whole);
-                }
-                let id = clip.id.clone();
-                let mut lane = Lane::new(TrackKind::Video, &slot.owners, self.here());
-                lane.clips.push(clip);
-                out.visual.push(lane);
-                (id, alpha2_model::MatteMode::Alpha)
+                let clip = self.emit_mask(shapes, &still, path, out)?;
+                (clip, alpha2_model::MatteMode::Alpha)
             }
         };
         for clip in content.visual.iter_mut().flat_map(|lane| &mut lane.clips) {
@@ -284,6 +249,94 @@ impl Context<'_> {
         }
         out.stack(content);
         Ok(())
+    }
+
+    #[inline(never)]
+    fn emit_mask(
+        &mut self,
+        shapes: &[MaskShapePrim],
+        still: &Slot,
+        path: &str,
+        out: &mut Lanes,
+    ) -> Result<ClipId, ComposeError> {
+        let (start, end) = (still.start, still.start + still.len);
+        let source = self.generated_source(Generator::Fill {
+            paint: Paint::Solid {
+                color: Rgba::new(1.0, 1.0, 1.0, 1.0),
+            },
+        });
+        let mut clip = Clip::new(
+            self.clip_id(),
+            source,
+            range(start, end),
+            range(0, still.len),
+        );
+        clip.masks = self.placed_masks(shapes, still.rect, clip.timeline_range, path)?;
+        if !still.motions.is_empty() {
+            let opacity = Opacity {
+                base: 1.0,
+                start,
+                end,
+                fade_in: 0,
+                fade_out: 0,
+                ramp: None,
+            };
+            let whole = clip.timeline_range;
+            self.apply_motion(&mut clip.visual, &opacity, &still.motions, whole);
+        }
+        let id = clip.id.clone();
+        let mut lane = Lane::new(TrackKind::Video, &still.owners, self.here());
+        lane.clips.push(clip);
+        out.visual.push(lane);
+        Ok(id)
+    }
+
+    fn emit_side(
+        &mut self,
+        prim: &Prim,
+        slot: &Slot,
+        side: (u32, Side),
+        accepts: impl Fn(&Lanes) -> Result<bool, ComposeError>,
+    ) -> Result<Option<Lanes>, ComposeError> {
+        let Some(placed) = self.place(prim, slot, "its parent")? else {
+            return Ok(None);
+        };
+        if !self.apart.contains(&side) {
+            let mark = self.mark();
+            let mut lanes = Lanes::default();
+            self.emit(prim, &placed, &mut lanes)?;
+            if accepts(&lanes)? {
+                return Ok(Some(lanes));
+            }
+            self.rewind(&mark);
+            self.apart.insert(side);
+        }
+        self.isolate(prim, slot).map(Some)
+    }
+
+    #[inline(never)]
+    fn emit_masked_adjustment(
+        &mut self,
+        coverage: &CoveragePrim,
+        adjustment: &AdjustmentPrim,
+        slot: &Slot,
+        out: &mut Lanes,
+    ) -> Result<(), ComposeError> {
+        let path = &coverage.head.path;
+        let Coverage::Mask(shapes) = &coverage.by else {
+            return Err(ComposeError::new(path, ADJUSTMENT_TAKES_NO_MATTE));
+        };
+        let whole = range(slot.start, slot.start + slot.len);
+        let masks = self.placed_masks(shapes, slot.rect, whole, path)?;
+        let Some(mut placed) = self.place(&coverage.content, slot, "its parent")? else {
+            return Ok(());
+        };
+        placed.owners.extend(adjustment.head.id.clone());
+        self.resolve_motion(&adjustment.head, &mut placed);
+        self.here.push(adjustment.head.path.clone());
+        let emitted = self.emit_adjustment(adjustment, &placed, masks, out);
+        self.here.pop();
+        emitted
     }
 
     fn placed_masks(
@@ -302,9 +355,7 @@ impl Context<'_> {
             .iter()
             .map(|shape| ShapeMask {
                 shape: place.geometry(&shape.geometry, clip),
-                feather: map_animated(animated(&shape.feather, clip), |feather| {
-                    place.length(feather)
-                }),
+                feather: animated(&shape.feather, clip).map(|feather| place.length(*feather)),
                 invert: shape.invert,
                 mode: shape.mode,
                 fill_rule: alpha2_model::FillRule::default(),
@@ -314,8 +365,8 @@ impl Context<'_> {
 
     fn is_adjustment(&self, clip: &Clip) -> bool {
         self.sources
-            .iter()
-            .any(|source| source.id == clip.source_id && source.kind == ModelKind::Adjustment)
+            .get(&clip.source_id)
+            .is_some_and(|source| source.kind == ModelKind::Adjustment)
     }
 
     /// Whether every visual clip of `lanes` can take the same matte with the result the whole
@@ -445,13 +496,18 @@ impl Context<'_> {
             .iter()
             .flat_map(|lane| &lane.clips)
             .collect::<Vec<_>>();
+        let named = clips
+            .iter()
+            .filter_map(|clip| clip.matte.as_ref().map(|matte| &matte.source))
+            .collect::<HashSet<_>>();
         let mattes = clips
             .iter()
-            .filter_map(|clip| clip.matte.as_ref().map(|matte| matte.source.clone()))
-            .collect::<HashSet<_>>();
+            .filter(|clip| named.contains(&clip.id))
+            .map(|clip| (&clip.id, *clip))
+            .collect::<HashMap<_, _>>();
         let mut layers = Vec::with_capacity(clips.len());
         for clip in &clips {
-            if mattes.contains(&clip.id) {
+            if mattes.contains_key(&clip.id) {
                 continue;
             }
             if self.is_adjustment(clip) {
@@ -464,9 +520,8 @@ impl Context<'_> {
             }
             let mut node = self.group_layer(graph, clip, len, path)?;
             if let Some(matte) = &clip.matte {
-                let matte_clip = clips
-                    .iter()
-                    .find(|other| other.id == matte.source)
+                let matte_clip = mattes
+                    .get(&matte.source)
                     .expect("a matte names a clip of the same lanes");
                 let coverage = self.group_layer(graph, matte_clip, len, path)?;
                 node = graph.add(NodeOp::Matte {
@@ -507,8 +562,7 @@ impl Context<'_> {
         };
         let composition = self
             .compositions
-            .iter()
-            .find(|composition| composition.id == used.id)
+            .get(&used.id)
             .expect("a clip's composition is in the project");
         let (start, end) = (
             clip.timeline_range.start().ticks(),
@@ -567,8 +621,7 @@ impl Context<'_> {
     ) -> Result<NodeId, ComposeError> {
         let source = self
             .sources
-            .iter()
-            .find(|source| source.id == clip.source_id)
+            .get(&clip.source_id)
             .expect("a clip's source is in the project");
         let (start, end) = (
             clip.timeline_range.start().ticks(),
@@ -611,8 +664,7 @@ impl Context<'_> {
         if let Some(used) = &clip.composition {
             let composition = self
                 .compositions
-                .iter()
-                .find(|composition| composition.id == used.id)
+                .get(&used.id)
                 .expect("a clip's composition is in the project");
             if used.offset != MediaTime::ZERO || used.scale != TimeScale::ONE {
                 return Err(ComposeError::new(
@@ -651,11 +703,15 @@ impl Context<'_> {
             lane.clips.iter_mut().for_each(shift);
             out.audio.push(lane);
         }
-        for clip in lanes.visual.iter().flat_map(|lane| &lane.clips) {
+        for (owners, clip) in lanes
+            .visual
+            .iter()
+            .flat_map(|lane| lane.clips.iter().map(move |clip| (&lane.owners, clip)))
+        {
             let Some(file) = self
                 .sources
-                .iter()
-                .find(|source| source.id == clip.source_id && source.has_audio)
+                .get(&clip.source_id)
+                .filter(|source| source.has_audio)
                 .map(|source| source.locator.clone())
             else {
                 continue;
@@ -673,7 +729,7 @@ impl Context<'_> {
             sound.audio = clip.audio.clone();
             sound.time_map = clip.time_map.clone();
             shift(&mut sound);
-            let mut lane = Lane::new(TrackKind::Audio, &BTreeSet::new(), self.here());
+            let mut lane = Lane::new(TrackKind::Audio, owners, self.here());
             lane.clips.push(sound);
             out.audio.push(lane);
         }
@@ -702,7 +758,9 @@ impl Context<'_> {
                 delay: 0,
             };
             let mut lanes = Lanes::default();
-            self.emit(prim, &slot, &mut lanes)?;
+            if let Some(placed) = self.place(prim, &slot, "its parent")? {
+                self.emit(prim, &placed, &mut lanes)?;
+            }
             let picture =
                 self.group_picture(graph, &lanes, len, &format!("{}.{name}", effect.path))?;
             inputs.insert(name.clone(), Some(picture));
@@ -736,9 +794,10 @@ impl Context<'_> {
         let position = group.transform.position.as_ref().map_or(
             AnimatedPoint::Constant { value: anchor },
             |position| {
-                AnimatedPoint::from(map_animated(animated(position, whole), |[x, y]| {
-                    Vec2::new(anchor.x + x / width, anchor.y + y / height)
-                }))
+                AnimatedPoint::from(
+                    animated(position, whole)
+                        .map(|[x, y]| Vec2::new(anchor.x + x / width, anchor.y + y / height)),
+                )
             },
         );
         VisualProperties {
@@ -751,7 +810,7 @@ impl Context<'_> {
                 .scale
                 .as_ref()
                 .map_or(constant(Vec2::new(1.0, 1.0)), |scale| {
-                    map_animated(animated(scale, whole), |scale| Vec2::new(scale, scale))
+                    animated(scale, whole).map(|scale| Vec2::new(*scale, *scale))
                 }),
             rotation_degrees: group
                 .transform

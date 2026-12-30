@@ -1,13 +1,15 @@
 use std::ops::Range;
 
-use ab_glyph_rasterizer::{Point, Rasterizer, point};
 use alpha2_media::EmojiPolicy;
 use rustybuzz::ttf_parser::{self, GlyphId, OutlineBuilder};
 
 use crate::color;
+use crate::coverage::{CoverageRaster, Window};
 use crate::fonts::Faces;
 use crate::layout::{PositionedGlyph, include};
 use crate::runs;
+use crate::types::TextRasterError;
+use crate::work::{self, Work};
 
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct DrawingKey {
@@ -109,6 +111,22 @@ impl Drawing {
         }
     }
 
+    pub(crate) fn charge(
+        &self,
+        work: &mut Work,
+        origin: [f32; 2],
+        scale: f32,
+        pixels: PixelBox,
+    ) -> Result<(), TextRasterError> {
+        match self {
+            Self::Outline(outline) => {
+                work.charge(pixels.area().saturating_add(outline.steps_of_edges(scale)))
+            }
+            Self::Painting(painting) => painting.charge(work, origin, scale, pixels),
+            Self::Bitmap(bitmap) => bitmap.charge(work, pixels),
+        }
+    }
+
     pub(crate) fn draw_color(&self, origin: [f32; 2], scale: f32, pixels: PixelBox) -> Vec<u8> {
         match self {
             Self::Outline(_) => Vec::new(),
@@ -134,17 +152,37 @@ pub(crate) enum Segment {
     Cubic([f32; 2], [f32; 2], [f32; 2], [f32; 2]),
 }
 
-fn bold_shift(points: &[[f32; 2]], index: usize, offset: f32, turn: f32) -> [f32; 2] {
+fn neighbours_that_differ(points: &[[f32; 2]]) -> Vec<Option<[[f32; 2]; 2]>> {
+    let same = |left: usize, right: usize| {
+        points[left].map(f32::to_bits) == points[right].map(f32::to_bits)
+    };
     let count = points.len();
-    let point = points[index];
-    let differs = |other: &[f32; 2]| other.map(f32::to_bits) != point.map(f32::to_bits);
-    let before = (1..count)
-        .map(|back| points[(index + count - back) % count])
-        .find(differs);
-    let after = (1..count)
-        .map(|ahead| points[(index + ahead) % count])
-        .find(differs);
-    let (Some(before), Some(after)) = (before, after) else {
+    let Some(start) = (1..count).find(|&index| !same(index - 1, index)) else {
+        return vec![None; count];
+    };
+    let mut neighbours = vec![None; count];
+    let mut before = start - 1;
+    let mut run = start;
+    while run < start + count {
+        let end = (run + 1..start + count)
+            .find(|&index| !same(index % count, run % count))
+            .unwrap_or(start + count);
+        for index in run..end {
+            neighbours[index % count] = Some([points[before % count], points[end % count]]);
+        }
+        before = end - 1;
+        run = end;
+    }
+    neighbours
+}
+
+fn bold_shift(
+    point: [f32; 2],
+    neighbours: Option<[[f32; 2]; 2]>,
+    offset: f32,
+    turn: f32,
+) -> [f32; 2] {
+    let Some([before, after]) = neighbours else {
         return [0.0; 2];
     };
     let unit = |[x, y]: [f32; 2]| {
@@ -182,6 +220,24 @@ pub(crate) struct PixelBox {
 }
 
 impl PixelBox {
+    pub(crate) fn moved_onto(self, canvas: Window, margin: [u32; 2]) -> Window {
+        let at = |side: i64, margin: u32| {
+            usize::try_from(side.saturating_add(i64::from(margin))).unwrap_or(0)
+        };
+        Window {
+            left: at(self.left, margin[0]),
+            top: at(self.top, margin[1]),
+            right: at(self.right, margin[0]),
+            bottom: at(self.bottom, margin[1]),
+        }
+        .within(canvas)
+    }
+
+    pub(crate) fn area(self) -> u64 {
+        let side = |from: i64, to: i64| u64::try_from(to.saturating_sub(from)).unwrap_or(0);
+        side(self.left, self.right).saturating_mul(side(self.top, self.bottom))
+    }
+
     #[allow(clippy::cast_possible_truncation)]
     pub(crate) fn of(bounds: [f32; 4], origin: [f32; 2], scale: f32) -> Self {
         let [x_min, y_min, x_max, y_max] = bounds;
@@ -225,10 +281,10 @@ impl Outline {
         let height = usize::try_from(pixels.bottom - pixels.top).unwrap_or(0);
         let (left, top) = (pixels.left as f32, pixels.top as f32);
         let raster = self.raster(width, height, |[x, y]| {
-            point(origin[0] + x * scale - left, (origin[1] - y * scale) - top)
+            [origin[0] + x * scale - left, (origin[1] - y * scale) - top]
         });
         let mut alpha = vec![0_u8; width * height];
-        raster.for_each_pixel(|index, coverage| {
+        raster.read(|index, coverage| {
             alpha[index] = (coverage.min(1.0) * 255.0).round() as u8;
         });
         alpha
@@ -317,9 +373,9 @@ impl Outline {
             }
             let moved = points
                 .iter()
-                .enumerate()
-                .map(|(index, &point)| {
-                    let shift = bold_shift(points, index, offset, turn);
+                .zip(neighbours_that_differ(points))
+                .map(|(&point, neighbours)| {
+                    let shift = bold_shift(point, neighbours, offset, turn);
                     [point[0] + shift[0], point[1] + shift[1]]
                 })
                 .collect::<Vec<_>>();
@@ -412,23 +468,55 @@ impl Outline {
         bounds
     }
 
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    pub(crate) fn steps_of_edges(&self, scale: f32) -> u64 {
+        let polygon_length = |points: &[[f32; 2]]| {
+            points
+                .array_windows()
+                .map(|[[from_x, from_y], [to_x, to_y]]| {
+                    (to_x - from_x).abs() + (to_y - from_y).abs()
+                })
+                .sum::<f32>()
+        };
+        let length = self
+            .segments
+            .iter()
+            .map(|segment| match *segment {
+                Segment::Line(from, to) => polygon_length(&[from, to]),
+                Segment::Quad(from, control, to) => polygon_length(&[from, control, to]),
+                Segment::Cubic(from, first, second, to) => {
+                    polygon_length(&[from, first, second, to])
+                }
+            })
+            .sum::<f32>();
+        work::SEGMENT * self.segments.len() as u64 + (work::EDGE_PIXEL * length * scale) as u64
+    }
+
     pub(crate) fn raster(
         &self,
         width: usize,
         height: usize,
-        at: impl Fn([f32; 2]) -> Point,
-    ) -> Rasterizer {
-        let mut raster = Rasterizer::new(width, height);
+        at: impl Fn([f32; 2]) -> [f32; 2],
+    ) -> CoverageRaster {
+        let mut raster = CoverageRaster::new(width, height);
+        self.add_to(&mut raster, at);
+        raster
+    }
+
+    pub(crate) fn add_to(&self, raster: &mut CoverageRaster, at: impl Fn([f32; 2]) -> [f32; 2]) {
         for segment in &self.segments {
             match *segment {
-                Segment::Line(from, to) => raster.draw_line(at(from), at(to)),
-                Segment::Quad(from, control, to) => raster.draw_quad(at(from), at(control), at(to)),
+                Segment::Line(from, to) => raster.line(at(from), at(to)),
+                Segment::Quad(from, control, to) => raster.quad(at(from), at(control), at(to)),
                 Segment::Cubic(from, first, second, to) => {
-                    raster.draw_cubic(at(from), at(first), at(second), at(to));
+                    raster.cubic([at(from), at(first), at(second), at(to)]);
                 }
             }
         }
-        raster
     }
 }
 
@@ -449,7 +537,6 @@ fn quadratic_roots(a: f32, b: f32, c: f32) -> [Option<f32>; 2] {
     ]
 }
 
-/// Most segments one glyph outline may hold; a glyph past it draws nothing.
 pub(crate) const MAX_GLYPH_SEGMENTS: usize = 65_536;
 
 #[derive(Default)]
@@ -464,7 +551,8 @@ impl OutlineSink {
     /// Whether another segment fits; the font parser cannot be stopped, so past the limit the
     /// sink only stops recording.
     pub(crate) fn room(&mut self) -> bool {
-        self.overflow |= self.outline.segments.len() >= MAX_GLYPH_SEGMENTS;
+        self.overflow |=
+            self.outline.segments.len() + self.outline.contours.len() >= MAX_GLYPH_SEGMENTS;
         !self.overflow
     }
 
@@ -484,6 +572,9 @@ impl OutlineSink {
 impl OutlineBuilder for OutlineSink {
     fn move_to(&mut self, x: f32, y: f32) {
         self.close();
+        if !self.room() {
+            return;
+        }
         self.outline.contours.push(self.outline.segments.len());
         self.start = [x, y];
         self.pen = [x, y];
@@ -527,6 +618,53 @@ impl OutlineBuilder for OutlineSink {
         // A contour already back at its start needs no closing line.
         if self.pen.map(f32::to_bits) != self.start.map(f32::to_bits) {
             self.line_to(self.start[0], self.start[1]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::neighbours_that_differ;
+
+    #[test]
+    fn neighbours_match_the_walk() {
+        let mut random = 1_u64;
+        for contour in 0..2_000 {
+            let count = contour % 13;
+            let points = (0..count)
+                .map(|_| {
+                    random = random
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1);
+                    [[0.0, 0.0], [0.0, 1.0], [-0.0, 1.0]]
+                        [usize::try_from(random >> 33).unwrap() % 3]
+                })
+                .collect::<Vec<[f32; 2]>>();
+            let walked = (0..count)
+                .map(|index| {
+                    let differs = |other: &[f32; 2]| {
+                        other.map(f32::to_bits) != points[index].map(f32::to_bits)
+                    };
+                    let before = (1..count)
+                        .map(|back| points[(index + count - back) % count])
+                        .find(differs)?;
+                    let after = (1..count)
+                        .map(|ahead| points[(index + ahead) % count])
+                        .find(differs)?;
+                    Some([before, after])
+                })
+                .collect::<Vec<_>>();
+            let bits = |found: Vec<Option<[[f32; 2]; 2]>>| {
+                found
+                    .into_iter()
+                    .map(|found| found.map(|pair| pair.map(|point| point.map(f32::to_bits))))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                bits(neighbours_that_differ(&points)),
+                bits(walked),
+                "{points:?}"
+            );
         }
     }
 }

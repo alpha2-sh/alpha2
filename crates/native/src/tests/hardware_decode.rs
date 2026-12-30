@@ -475,6 +475,116 @@ fn a_hardware_frame_shows_the_crop_and_siting_a_software_decode_does() {
     }
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn luma(frame: &NativeVideoFrame) -> Vec<u8> {
+    let picture = frame.to_cpu().expect("a picture in memory");
+    region_samples(&picture.planes[0], picture.visible_rect, 0, 1)
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn joined_parts_decode_in_hardware_as_in_software() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let cancel = CancelToken::default();
+    for name in [
+        "h264-two-parts.mp4",
+        "h264-two-parts-in-band.mp4",
+        "hevc-two-parts.mp4",
+        "h264-bt709-two-stsd.mp4",
+    ] {
+        let open = || match open_hardware_decoder(corpus(name), &context) {
+            Ok(decoder) => Some(decoder),
+            Err(error) if error.reason == HardwareDecodeFallback::NoHardwareConfig => {
+                eprintln!("{name}: {error}");
+                None
+            }
+            Err(error) => panic!("{name}: {error}"),
+        };
+        let Some(mut hardware) = open() else {
+            continue;
+        };
+        let mut software =
+            NativeExportDecoder::open_with_threads(corpus(name), 1).expect("software decoder");
+        let mut expected = Vec::new();
+        while let Some(frame) = software.decode_video_next(&cancel).expect(name) {
+            expected.push((frame.pts(), luma(&frame)));
+        }
+        assert_eq!(expected.len(), 60, "{name}");
+        let mut wrong = Vec::new();
+        for (index, (pts, picture)) in expected.iter().enumerate() {
+            let frame = hardware
+                .decode_video_next(&cancel)
+                .unwrap_or_else(|error| panic!("{name}, frame {index}: {error}"))
+                .expect("a frame");
+            assert!(frame.is_hardware(), "{name}");
+            if frame.pts() != *pts || luma(&frame) != *picture {
+                wrong.push(index);
+            }
+        }
+        assert!(wrong.is_empty(), "{name}: wrong pictures {wrong:?}");
+        assert!(
+            hardware.decode_video_next(&cancel).expect(name).is_none(),
+            "{name}"
+        );
+        let mut hardware = open().expect("opened before");
+        for index in [45, 15, 44] {
+            let (pts, picture) = &expected[index];
+            let frame = hardware
+                .seek_video(
+                    DecodeRequest {
+                        source: alpha2_media::SourceId::new("joined").expect("source ID"),
+                        time: *pts,
+                        kind: alpha2_media::DecodeRequestKind::Seek,
+                        generation: 0,
+                    },
+                    &cancel,
+                )
+                .unwrap_or_else(|error| panic!("{name}, seek to frame {index}: {error}"));
+            assert_eq!(frame.pts(), *pts, "{name}");
+            assert!(luma(&frame) == *picture, "{name}: seek to frame {index}");
+        }
+    }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_later_part_the_device_does_not_decode_is_reported_as_unsupported() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let cancel = CancelToken::default();
+    for policy in [crate::DecodePolicy::Strict, crate::DecodePolicy::Tolerant] {
+        let mut decoder = open_hardware_decoder(corpus("h264-two-parts-ten-bit.mp4"), &context)
+            .expect("8-bit H.264 opens in hardware");
+        decoder.set_decode_policy(policy);
+        for _ in 0..30 {
+            decoder
+                .decode_video_next(&cancel)
+                .expect("the first part decodes")
+                .expect("a frame");
+        }
+        match decoder.decode_video_next(&cancel) {
+            Ok(Some(_)) => eprintln!("this device decodes 10-bit H.264"),
+            Err(DecodeError::Unsupported(_)) => assert_eq!(
+                decoder.hardware_failure(),
+                Some(HardwareDecodeFallback::DecoderOpenFailed)
+            ),
+            other => panic!("{policy:?}: {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn a_native_gpu_fault_stays_typed_through_the_adapter_errors() {
     // A helper's VK_ERROR_DEVICE_LOST stays typed rather than becoming an opaque error string.
@@ -690,4 +800,192 @@ fn metal_imports_do_not_grow_the_decoder_surface_set() {
     }
     assert_eq!(counts[0], counts[1], "{counts:?}");
     assert!(counts[1] <= 8, "{counts:?}");
+}
+
+#[cfg(all(target_os = "macos", feature = "hwdecode"))]
+#[allow(unsafe_code)]
+fn living_surfaces(ids: &std::collections::BTreeSet<u32>) -> usize {
+    #[link(name = "IOSurface", kind = "framework")]
+    unsafe extern "C" {
+        fn IOSurfaceLookup(id: u32) -> *const std::ffi::c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(object: *const std::ffi::c_void);
+    }
+    ids.iter()
+        .filter(|id| {
+            // SAFETY: a lookup by number, whose +1 result is released before returning.
+            unsafe {
+                let surface = IOSurfaceLookup(**id);
+                if surface.is_null() {
+                    return false;
+                }
+                CFRelease(surface);
+            }
+            true
+        })
+        .count()
+}
+
+#[cfg(all(target_os = "macos", feature = "hwdecode"))]
+#[test]
+fn a_closed_decoders_surfaces_are_freed_while_its_device_lives() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let cancel = CancelToken::default();
+    for import in [false, true] {
+        let mut decoder = open_hardware_decoder(corpus("h264-long-gop.mp4"), &context)
+            .expect("8-bit H.264 opens in hardware");
+        let mut surfaces = std::collections::BTreeSet::new();
+        while let Some(frame) = decoder.decode_video_next(&cancel).expect("decodes") {
+            let NativeVideoFrame::Hardware { surface, .. } = frame else {
+                panic!("a software frame from the hardware session");
+            };
+            let lease = std::sync::Arc::clone(&surface)
+                .into_any()
+                .downcast::<alpha2_ffmpeg_bridge::VideoToolboxFrameLease>()
+                .expect("a VideoToolbox lease");
+            surfaces
+                .insert(alpha2_native_gpu::videotoolbox_surface_id(&lease).expect("an IOSurface"));
+            if import {
+                drop(context.import_surface(lease).expect("imports"));
+            }
+        }
+        assert!(!surfaces.is_empty());
+        drop(decoder);
+        context.flush_imports();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while living_surfaces(&surfaces) > 0 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(living_surfaces(&surfaces), 0, "imports {import}");
+    }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn with_a_damaged_slice(name: &str) -> PathBuf {
+    let source = corpus(name);
+    let url = std::ffi::CString::new(source.to_str().expect("utf-8")).expect("no NUL");
+    let mut input = rsmpeg::avformat::AVFormatContextInput::open(&url).expect("opens");
+    let mut packets = Vec::new();
+    while let Some(packet) = input.read_packet().expect("packet") {
+        packets.push((
+            usize::try_from(packet.pos).expect("a position"),
+            usize::try_from(packet.size).expect("a size"),
+        ));
+    }
+    let middle = packets.len() / 2;
+    let &(at, size) = packets[middle..]
+        .iter()
+        .take(4)
+        .max_by_key(|(_, size)| *size)
+        .expect("a picture");
+    let mut bytes = std::fs::read(&source).expect("reads");
+    bytes[at + size / 2..at + size].fill(0x5a);
+    let path = std::env::temp_dir().join(format!("alpha2-slice-{}-{name}", std::process::id()));
+    std::fs::write(&path, bytes).expect("writes");
+    path
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn decoded_until_refused(mut decoder: NativeExportDecoder) -> (usize, Option<DecodeError>) {
+    let cancel = CancelToken::default();
+    let mut pictures = 0;
+    loop {
+        match decoder.decode_video_next(&cancel) {
+            Ok(Some(_)) => pictures += 1,
+            Ok(None) => return (pictures, None),
+            Err(error) => return (pictures, Some(error)),
+        }
+    }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_damaged_slice_is_refused_in_hardware_as_it_is_in_software() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let mut silent = Vec::new();
+    let mut compared = 0;
+    for name in [
+        "h264-1080p.mp4",
+        "h264-bt709-copy.mp4",
+        "h264-two-parts-first.mp4",
+        "hevc-open-gop.mp4",
+        "hevc-two-parts-first.mp4",
+        "vp9-128.webm",
+        "av1-padded.mp4",
+    ] {
+        let hardware = |path| open_hardware_decoder(path, &context).map(decoded_until_refused);
+        let software = |path| {
+            decoded_until_refused(NativeExportDecoder::open_with_threads(path, 1).expect("opens"))
+        };
+        let (whole, failure) = software(corpus(name));
+        assert!(failure.is_none(), "{name}: {failure:?}");
+        let damaged = with_a_damaged_slice(name);
+        let (shown, refused) = software(damaged.clone());
+        let on_device = hardware(damaged.clone());
+        std::fs::remove_file(&damaged).expect("removes");
+        let (given, failure) = match on_device {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("{name}: no hardware session ({error})");
+                continue;
+            }
+        };
+        eprintln!(
+            "{name}: software {shown} of {whole}, {refused:?}; hardware {given}, {failure:?}"
+        );
+        let clean = hardware(corpus(name)).expect("a hardware session");
+        assert!(clean == (whole, None), "{name}, undamaged: {clean:?}");
+        if refused.is_none() {
+            continue;
+        }
+        compared += 1;
+        if failure.is_none() || given > shown {
+            silent.push((name, given, shown));
+        }
+    }
+    assert!(compared > 0, "software refuses at least one of the files");
+    #[cfg(target_os = "linux")]
+    let reports = context.reports_decode_status();
+    #[cfg(not(target_os = "linux"))]
+    let reports = cfg!(target_os = "macos");
+    if !reports {
+        eprintln!("the device does not report the status of a decode: {silent:?} unnoticed");
+        return;
+    }
+    assert!(
+        silent.is_empty(),
+        "damaged pictures handed out, (file, by hardware, by software): {silent:?}"
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "hwdecode"))]
+#[test]
+fn a_threaded_hardware_session_decodes_through_a_resolution_change() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let name = "h264-bt709-res-change.ts";
+    let software = decoded_until_refused(
+        NativeExportDecoder::open_with_threads(corpus(name), 1).expect("opens"),
+    );
+    for _ in 0..4 {
+        let decoder =
+            NativeExportDecoder::open_vulkan(corpus(name), 2, &context, 1).expect("opens");
+        assert_eq!(decoded_until_refused(decoder), software);
+    }
 }

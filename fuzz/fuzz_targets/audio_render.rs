@@ -36,11 +36,11 @@ impl AudioBlockProvider for Constant {
 // instance with it.
 fuzz_target!(|input: (i64, u16, bool, &str)| {
     let (start, frames, paused, json) = input;
-    let Ok(project) = alpha2_model::Project::from_json(json) else {
+    let Ok(project) = alpha2_model::ValidProject::from_json(json) else {
         return;
     };
     let sample_rate = project.settings.sample_rate;
-    let Ok(snapshot) = EngineProject::new(project) else {
+    let Ok(snapshot) = EngineProject::of_valid(project) else {
         return;
     };
     let Ok(mut renderer) = AudioRenderer::new(&snapshot, 2, 1_024) else {

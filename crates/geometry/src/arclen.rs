@@ -85,9 +85,16 @@ pub fn length_within(segment: &PathSeg, t0: f64, t1: f64, tolerance: f64) -> f64
     adaptive(segment, (t0, t1), whole, tolerance, 0)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WHOLE_LENGTHS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The length of the whole of `segment`.
 #[must_use]
 pub fn length(segment: &PathSeg) -> f64 {
+    #[cfg(test)]
+    WHOLE_LENGTHS.with(|count| count.set(count.get() + 1));
     length_between(segment, 0.0, 1.0)
 }
 

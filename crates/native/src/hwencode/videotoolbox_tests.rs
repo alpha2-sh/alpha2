@@ -2,13 +2,16 @@
 //! recorded as the `videotoolbox-encode` capability.
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use alpha2_media::{BitrateMode, DecodeEvent, Decoder, VideoRateControl};
 use alpha2_native_gpu::SharedMetalContext;
+use alpha2_test_support::{ScratchDir, scratch_dir};
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND};
 
-use super::super::{HardwareEncodeDevice, HardwareEncodeOpenError, HardwareEncodeRequest};
+use super::super::{
+    FAILING_SEND, FailingSend, HardwareEncodeDevice, HardwareEncodeOpenError, HardwareEncodeRequest,
+};
 use super::*;
 use crate::OutputTarget;
 
@@ -38,12 +41,8 @@ fn device() -> Option<(SharedMetalContext, HardwareEncodeDevice)> {
     )
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let directory =
-        std::env::temp_dir().join(format!("alpha2-videotoolbox-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).expect("scratch directory");
-    directory
+fn scratch(name: &str) -> ScratchDir {
+    scratch_dir(&format!("videotoolbox-{name}"))
 }
 
 fn request(output: &OutputTarget, rate_control: VideoRateControl) -> HardwareEncodeRequest<'_> {
@@ -204,7 +203,6 @@ fn without_a_constant_bit_rate_cbr_is_not_claimed_and_its_refusal_says_why() {
     };
     assert!(reason.contains("macOS 13"), "{reason}");
     assert!(!output.exists());
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[test]
@@ -230,6 +228,7 @@ fn a_session_encodes_what_the_renderer_drew_into_its_surfaces() {
     session
         .finish(&alpha2_media::CancelToken::default())
         .expect("finish");
+    assert!(session.stage_timings().video_mux_write > std::time::Duration::ZERO);
     let stats = input.stats();
     input.finish().expect("the input finishes");
     assert_eq!(stats.acquired, 10);
@@ -243,7 +242,6 @@ fn a_session_encodes_what_the_renderer_drew_into_its_surfaces() {
             "frame {index}: drew {luma}, decoded a mean of {mean}"
         );
     }
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[test]
@@ -285,7 +283,54 @@ fn a_surface_is_encoded_only_by_its_own_session_and_only_once_packed() {
         .map(|entry| entry.expect("entry").file_name())
         .collect::<Vec<_>>();
     assert!(left.is_empty(), "left behind: {left:?}");
-    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn a_refused_frame_on_a_working_device_is_a_rejection() {
+    let Some((metal, device)) = device() else {
+        return;
+    };
+    let directory = scratch("refusal");
+    for (refused, call, last_sent) in [
+        (FailingSend::Frame(2), "send_frame", 2),
+        (FailingSend::Flush, "the flush", 3),
+    ] {
+        let output = directory.join("out.mp4");
+        let (mut session, mut input) = open(&device, &output, variable());
+        FAILING_SEND.set(Some(refused));
+        let mut encoded = Ok(());
+        for index in 0..4 {
+            let mut surface = input.acquire_surface().expect("a surface");
+            let frame = input.begin_frame(&surface).expect("begin");
+            pack(&metal, &input, &frame, 128);
+            input.submit(frame, &mut surface).expect("submit");
+            input.set_time(
+                &mut surface,
+                MediaTime::from_ticks(index * TICKS_PER_SECOND / 30),
+            );
+            encoded = session.encode(&surface);
+            if encoded.is_err() {
+                break;
+            }
+        }
+        let refusal = encoded
+            .and_then(|()| session.finish(&alpha2_media::CancelToken::default()))
+            .expect_err("the refused call");
+        FAILING_SEND.set(None);
+        let EncodeError::EncoderRejected {
+            encoder,
+            frame,
+            message,
+        } = refusal
+        else {
+            panic!("a working device's refusal is a rejection: {refusal:?}");
+        };
+        assert_eq!((encoder.as_str(), frame), (ENCODER, last_sent));
+        assert!(message.contains(&format!("at {call}: ")), "{message}");
+        session.abort();
+        drop(session);
+        assert!(!output.exists());
+    }
 }
 
 #[test]
@@ -308,5 +353,4 @@ fn a_quality_level_runs_as_videotoolbox_quality() {
         "{selection:?}"
     );
     assert_eq!(selection.quantizer_refused, None);
-    let _ = std::fs::remove_dir_all(directory);
 }

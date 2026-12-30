@@ -2,7 +2,9 @@ import type {
   DecodedVideoFrame,
   MissingFrame,
   PresentedFrame,
+  PresentOptions,
   RenderBackend,
+  UpcomingFrame,
 } from "./player.js";
 import type { FollowingVideoFrame } from "./media.js";
 import type {
@@ -14,7 +16,8 @@ import type {
   WasmMissingFrame,
 } from "./effects.js";
 import type { ExportBackend, ExportTicket } from "./exporter.js";
-import type { BrowserErrorCode } from "./export-failure.js";
+import { coded } from "./coded-error.js";
+import type { KnownErrorCode } from "./export-failure.js";
 import {
   lossReportFromJson,
   type GpuLossReport,
@@ -35,6 +38,7 @@ import {
 import type { EngineVideoCodec } from "./rate-control.js";
 import {
   FrameGenerationRetainer,
+  type FrameNeed,
   type FrameRetentionOptions,
   type SourceTransferStats,
 } from "./frame-supply.js";
@@ -50,11 +54,12 @@ import { recordRepackedBytes } from "./repacked-bytes.js";
 import {
   type ChromaSiting,
   decodeRefusalMessage,
+  needsPlanes,
   NonPlanarVideoFrameError,
   PlanarCopyPool,
   PlanarDecodeUnavailableError,
-  isHdrVideoFrame,
   isPlanarVideoFrame,
+  resolveFrameColor,
   uploadPlanarYuvFrame,
   type VideoConversion,
 } from "./hdr-frames.js";
@@ -68,7 +73,10 @@ import {
   PhysicalFrameAliases,
   type PhysicalFrameIdentity,
 } from "./physical-frames.js";
+import { MAX_PLAYBACK_STEP_TICKS, upcomingNeeds } from "./upcoming-needs.js";
 import { withinActiveTime } from "./active-clock.js";
+
+const LOOK_AHEAD_INTERVAL_TICKS = 30_000n;
 
 /** A request to the render worker. The worker handles requests serially and echoes each `id`. */
 export type RenderWorkerRequest =
@@ -88,6 +96,7 @@ export type RenderWorkerRequest =
       readonly rotationDegrees?: 0 | 90 | 180 | 270;
       readonly mirror?: boolean;
       readonly chromaSiting?: ChromaSiting;
+      readonly streamColor?: VideoColorSpaceInit;
       readonly decode?: "software";
       readonly following?: FollowingVideoFrame | null;
     }
@@ -95,6 +104,7 @@ export type RenderWorkerRequest =
       readonly id: number;
       readonly type: "present";
       readonly timeTicks: bigint;
+      readonly aheadTicks?: bigint;
     }
   | { readonly id: number; readonly type: "reset" }
   | {
@@ -155,7 +165,7 @@ export { Alpha2WasmError, type SerializedAlpha2Error } from "./worker-error.js";
 export interface RenderWorkerHost {
   /** Takes ownership of `frame.frame`. */
   uploadVideoFrame(frame: DecodedVideoFrame): Promise<void> | void;
-  present(timeTicks: bigint): Promise<PresentedFrame>;
+  present(timeTicks: bigint, options?: PresentOptions): Promise<PresentedFrame>;
   reset(): Promise<void> | void;
   /** Renders `timeTicks` for export with chroma sited for `codec`, stamped at `outputTimeTicks`. */
   beginExport(
@@ -216,7 +226,7 @@ export interface WasmRenderWorkerHostOptions {
    * Handling of a frame whose planes the browser cannot read back. `"redecode"` (default) rejects
    * the upload with `SOFTWARE_DECODE_REQUIRED` so `Alpha2Player` and `exportToSink` refill it in
    * software. `"present"` hands it to the browser's conversion instead, unless the engine must
-   * convert it (HDR or project-declared color). A software-decoded frame still without planes
+   * convert it (`needsPlanes`). A software-decoded frame still without planes
    * rejects with `PlanarDecodeUnavailableError`.
    */
   readonly unreadableFrames?: "redecode" | "present";
@@ -269,6 +279,9 @@ export function installRenderWorker(
               ...(request.chromaSiting === undefined
                 ? {}
                 : { chromaSiting: request.chromaSiting }),
+              ...(request.streamColor === undefined
+                ? {}
+                : { streamColor: request.streamColor }),
               ...(request.decode === undefined
                 ? {}
                 : { decode: request.decode }),
@@ -278,7 +291,9 @@ export function installRenderWorker(
             });
             break;
           case "present":
-            result = await requiredHost(host).present(request.timeTicks);
+            result = await requiredHost(host).present(request.timeTicks, {
+              aheadTicks: request.aheadTicks,
+            });
             break;
           case "reset":
             await requiredHost(host).reset();
@@ -439,15 +454,23 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
   readonly #resources: readonly EffectResourceData[];
   readonly #fonts: readonly TextFont[];
   readonly #outputSize: { readonly width: number; readonly height: number };
+  readonly #videoSources: ReadonlySet<string>;
   readonly #uploadedFrames: FrameGenerationRetainer;
   readonly #physicalFrames = new PhysicalFrameAliases();
+  readonly #reductions = new Map<string, number>();
   readonly #videoConversion: VideoConversion;
   readonly #unreadableFrames: "redecode" | "present";
   readonly #readback = readbackCounters();
   #planarCopyFrames = 0;
   #planarCopyBytes = 0;
   rendererChoice: RendererChoice;
-  #pendingUploads: FrameUploadReceipt[] = [];
+  #pendingUploads: {
+    readonly frame: string;
+    readonly receipt: FrameUploadReceipt;
+  }[] = [];
+  readonly #ahead = new Map<string, bigint>();
+  #presentedAt: bigint | undefined;
+  #searchedAt: bigint | undefined;
   readonly #planarCopies = new PlanarCopyPool();
   // `undefined` between freeing the lost binding and making a new one.
   #registry: WasmCanvasRenderer | undefined;
@@ -483,8 +506,14 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
     this.#videoConversion = videoConversion;
     const document = JSON.parse(projectJson) as {
       settings: { width: number; height: number };
+      sources?: readonly { readonly id: string; readonly kind: string }[];
     };
     this.#outputSize = document.settings;
+    this.#videoSources = new Set(
+      document.sources
+        ?.filter(({ kind }) => kind === "video")
+        .map(({ id }) => id),
+    );
     this.#registry = wasm;
     this.#uploadedFrames = new FrameGenerationRetainer((generation) => {
       this.#registry?.releaseFrameGeneration(generation);
@@ -577,18 +606,21 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
   async #uploadVideoFrame(frame: DecodedVideoFrame): Promise<void> {
     const rotation = frame.rotationDegrees ?? 0;
     const mirror = frame.mirror ?? false;
+    const reduction = this.#reductions.get(frame.sourceId) ?? 1;
     const identity = workerFrameIdentity(
       frame,
       this.#outputSize.width,
       this.#outputSize.height,
       rotation,
       mirror,
+      reduction,
     );
     const exact = {
       sourceId: frame.sourceId,
       mediaTimeTicks: frame.requestedTimeTicks,
     };
-    let declared: string | undefined;
+    let declared: ColorMetadata | null;
+    let color: ColorMetadata;
     let required: boolean;
     let convert: boolean;
     try {
@@ -604,12 +636,15 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
         frame.frame.close();
         return;
       }
-      // Project-declared color and HDR frames always need the engine's conversion.
-      declared = this.#wasm.sourceColorMetadata(frame.sourceId);
+      const declaration = this.#wasm.sourceColorMetadata(frame.sourceId);
+      declared =
+        declaration === undefined
+          ? null
+          : (JSON.parse(declaration) as ColorMetadata);
+      color = resolveFrameColor(frame.frame, frame.streamColor, declared);
       required =
-        declared !== undefined ||
         this.#wasm.hdrSource(frame.sourceId) ||
-        isHdrVideoFrame(frame.frame);
+        needsPlanes(color, frame.streamColor, declared);
       convert =
         required ||
         (this.#videoConversion === "engine" && isPlanarVideoFrame(frame.frame));
@@ -623,16 +658,16 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
       try {
         intake = await intakeVideoFrame(frame.frame, {
           required,
-          declared:
-            declared === undefined
-              ? null
-              : (JSON.parse(declared) as ColorMetadata),
+          declared,
           identity: {
             rotation,
             mirror,
             ...(frame.chromaSiting === undefined
               ? {}
               : { chromaSiting: frame.chromaSiting }),
+            ...(frame.streamColor === undefined
+              ? {}
+              : { streamColor: frame.streamColor }),
           },
           pool: this.#planarCopies,
           counters: this.#readback,
@@ -644,10 +679,8 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
         throw error;
       }
       if (intake.kind === "redecode") {
-        const transfer: string | null =
-          frame.frame.colorSpace?.transfer ?? null;
         frame.frame.close();
-        throw redecodeRequest(frame, intake.cause, transfer);
+        throw redecodeRequest(frame, intake.cause, color.transfer);
       }
       if (intake.kind === "planar") {
         frame.frame.close();
@@ -656,16 +689,18 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
         this.#planarCopyFrames += 1;
         this.#planarCopyBytes += planar.data.byteLength;
         try {
-          this.#pendingUploads.push(
-            uploadPlanarYuvFrame(
+          this.#pendingUploads.push({
+            frame: sourceFrameKey(frame.sourceId, frame.requestedTimeTicks),
+            receipt: uploadPlanarYuvFrame(
               this.#wasm,
               frame.sourceId,
               frame.requestedTimeTicks,
               planar,
               this.#outputSize.width,
               this.#outputSize.height,
+              reduction,
             ),
-          );
+          });
         } finally {
           // The upload copied the planes into the engine before it returned.
           this.#planarCopies.release(planar.data);
@@ -674,8 +709,9 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
         return;
       }
     }
-    this.#pendingUploads.push(
-      this.#wasm.uploadPresentedVideoFrame(
+    this.#pendingUploads.push({
+      frame: sourceFrameKey(frame.sourceId, frame.requestedTimeTicks),
+      receipt: this.#wasm.uploadPresentedVideoFrame(
         frame.sourceId,
         frame.requestedTimeTicks,
         frame.frame,
@@ -683,14 +719,18 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
         this.#outputSize.height,
         rotation,
         mirror,
+        reduction,
       ),
-    );
+    });
     this.#physicalFrames.record(identity, exact);
   }
 
   // Async to match the worker contract, though this in-process host never awaits.
   // eslint-disable-next-line @typescript-eslint/require-await
-  async present(timeTicks: bigint): Promise<PresentedFrame> {
+  async present(
+    timeTicks: bigint,
+    { aheadTicks = 0n }: PresentOptions = {},
+  ): Promise<PresentedFrame> {
     const result = JSON.parse(this.#wasm.renderAt(timeTicks)) as {
       requestedTimeTicks: number;
       // `null` until the engine has presented a frame, and after each reset.
@@ -700,7 +740,9 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
       repeated: boolean;
       unchanged: boolean;
     };
-    if (result.missingSources.length === 0) this.#retirePendingUploads();
+    const upcomingFrames = this.#upcomingFrames(timeTicks, aheadTicks);
+    if (result.missingSources.length === 0)
+      this.#retirePendingUploads(timeTicks);
     return {
       requestedTimeTicks: BigInt(result.requestedTimeTicks),
       presentedTimeTicks:
@@ -708,7 +750,8 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
           ? undefined
           : BigInt(result.presentedTimeTicks),
       missingSources: result.missingSources,
-      missingFrames: result.missingFrames.map(missingFrame),
+      missingFrames: this.#missingFrames(result.missingFrames),
+      upcomingFrames,
       repeated: result.repeated,
       unchanged: result.unchanged,
     };
@@ -725,7 +768,7 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
       return {
         kind: "waiting",
         missingSources: ticket.missingSources,
-        missingFrames: ticket.missingFrames.map(missingFrame),
+        missingFrames: this.#missingFrames(ticket.missingFrames),
       };
     this.#retirePendingUploads();
     const readback = ticket.readback.then((result) =>
@@ -750,6 +793,8 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
 
   reset(): void {
     this.#physicalFrames.clear();
+    this.#presentedAt = undefined;
+    this.#forgetAhead();
     this.#wasm.resetPlayer();
   }
 
@@ -817,13 +862,68 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
     this.#registry = undefined;
   }
 
-  #retirePendingUploads(): void {
-    this.#uploadedFrames.retire(this.#pendingUploads);
-    this.#pendingUploads = [];
+  #missingFrames(frames: readonly FrameNeed[]): MissingFrame[] {
+    return frames.map((frame) => {
+      this.#reductions.set(frame.sourceId, frame.reduction ?? 1);
+      return missingFrame(frame);
+    });
+  }
+
+  #upcomingFrames(timeTicks: bigint, aheadTicks: bigint): UpcomingFrame[] {
+    const step = timeTicks - (this.#presentedAt ?? timeTicks);
+    this.#presentedAt = timeTicks;
+    if (step < 0n || step > MAX_PLAYBACK_STEP_TICKS) this.#forgetAhead();
+    if (
+      aheadTicks <= 0n ||
+      step <= 0n ||
+      step > MAX_PLAYBACK_STEP_TICKS ||
+      (this.#searchedAt !== undefined &&
+        timeTicks - this.#searchedAt < LOOK_AHEAD_INTERVAL_TICKS)
+    )
+      return [];
+    this.#searchedAt = timeTicks;
+    return upcomingNeeds(
+      (ticks) => JSON.parse(this.#wasm.frameNeeds(ticks)) as FrameNeed[],
+      timeTicks,
+      timeTicks + aheadTicks,
+    ).flatMap(({ timeTicks: atTicks, need }) => {
+      if (!this.#videoSources.has(need.sourceId)) return [];
+      this.#ahead.set(
+        sourceFrameKey(need.sourceId, need.mediaTimeTicks),
+        atTicks,
+      );
+      return this.#missingFrames([need]).map((frame) => ({
+        ...frame,
+        atTicks,
+      }));
+    });
+  }
+
+  #forgetAhead(): void {
+    this.#ahead.clear();
+    this.#searchedAt = undefined;
+  }
+
+  #retirePendingUploads(timeTicks?: bigint): void {
+    const waits = ({ frame }: { readonly frame: string }): boolean => {
+      const at = this.#ahead.get(frame);
+      return timeTicks !== undefined && at !== undefined && at > timeTicks;
+    };
+    this.#uploadedFrames.retire(
+      this.#pendingUploads
+        .filter((upload) => !waits(upload))
+        .map(({ receipt }) => receipt),
+    );
+    this.#pendingUploads = this.#pendingUploads.filter(waits);
+    if (timeTicks === undefined) return;
+    for (const [frame, at] of this.#ahead)
+      if (at <= timeTicks) this.#ahead.delete(frame);
   }
 
   #discardUploadedFrames(): void {
     this.#pendingUploads = [];
+    this.#presentedAt = undefined;
+    this.#forgetAhead();
     this.#uploadedFrames.discardAll();
     this.#physicalFrames.clear();
   }
@@ -850,7 +950,14 @@ function lossReportOf(host: RenderWorkerHost): GpuLossReport | undefined {
   }
 }
 
-function missingFrame(frame: WasmMissingFrame): MissingFrame {
+function sourceFrameKey(
+  sourceId: string,
+  mediaTimeTicks: bigint | string,
+): string {
+  return `${sourceId}\u0000${mediaTimeTicks}`;
+}
+
+function missingFrame(frame: FrameNeed): MissingFrame {
   return {
     clipId: frame.clipId,
     ...(frame.readerId ? { readerId: frame.readerId } : {}),
@@ -866,6 +973,7 @@ function workerFrameIdentity(
   outputHeight: number,
   rotation: 0 | 90 | 180 | 270,
   mirror: boolean,
+  reduction: number,
 ): PhysicalFrameIdentity {
   return {
     sourceId: source.sourceId,
@@ -878,6 +986,7 @@ function workerFrameIdentity(
     outputHeight,
     rotation,
     mirror,
+    reduction,
   };
 }
 
@@ -888,7 +997,7 @@ function workerFrameIdentity(
 function redecodeRequest(
   frame: DecodedVideoFrame,
   cause: unknown,
-  transfer: string | null,
+  transfer: string,
 ): Error {
   const nonPlanar = cause instanceof NonPlanarVideoFrameError;
   if (frame.decode !== "software")
@@ -915,12 +1024,10 @@ function redecodeRequest(
       { cause },
     );
   }
-  return Object.assign(
-    new Error(
-      `the browser could not read back the frame of ${frame.sourceId} at ${frame.requestedTimeTicks}, decoded again in software`,
-      { cause },
-    ),
-    { code: "FRAME_SUPPLY_FAILED" },
+  return coded(
+    "FRAME_SUPPLY_FAILED",
+    `the browser could not read back the frame of ${frame.sourceId} at ${frame.requestedTimeTicks}, decoded again in software`,
+    cause,
   );
 }
 
@@ -1057,6 +1164,7 @@ export class WorkerRenderBackend implements RenderBackend {
         rotationDegrees: frame.rotationDegrees,
         mirror: frame.mirror,
         chromaSiting: frame.chromaSiting,
+        streamColor: frame.streamColor,
         ...(frame.decode === undefined ? {} : { decode: frame.decode }),
         ...(frame.following === undefined
           ? {}
@@ -1070,10 +1178,14 @@ export class WorkerRenderBackend implements RenderBackend {
     );
   }
 
-  async present(timeTicks: bigint): Promise<PresentedFrame> {
+  async present(
+    timeTicks: bigint,
+    { aheadTicks }: PresentOptions = {},
+  ): Promise<PresentedFrame> {
     return (await this.#request({
       type: "present",
       timeTicks,
+      ...(aheadTicks === undefined ? {} : { aheadTicks }),
     })) as PresentedFrame;
   }
 
@@ -1243,7 +1355,7 @@ export class WorkerRenderBackend implements RenderBackend {
   /** Fails every pending and later call with one fatal `RENDER_WORKER_FAILED`. */
   #fail(reason: string): Alpha2WasmError {
     this.#failure ??= new Alpha2WasmError({
-      code: "RENDER_WORKER_FAILED" satisfies BrowserErrorCode,
+      code: "RENDER_WORKER_FAILED" satisfies KnownErrorCode,
       message: `${reason}; the render worker must be replaced`,
       fatal: true,
     });
@@ -1307,7 +1419,7 @@ export class WorkerRenderBackend implements RenderBackend {
 
 function lostRenderer(): Alpha2WasmError {
   return new Alpha2WasmError({
-    code: "GPU_DEVICE_LOST",
+    code: "GPU_DEVICE_LOST" satisfies KnownErrorCode,
     message:
       "the GPU device was lost and no renderer has been made again yet; recover(step) makes one",
     fatal: true,

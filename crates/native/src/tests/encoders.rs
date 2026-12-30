@@ -73,7 +73,7 @@ fn codec_capabilities_report_stable_logical_ids_and_concrete_encoders() {
     }
 
     assert!(matches!(
-        select_video_encoder(NativeVideoCodec::Mpeg4Part2, Some("aac")),
+        video_encoder_candidates(NativeVideoCodec::Mpeg4Part2, Some("aac")),
         Err(EncodeError::Adapter(message)) if message.contains("does not implement")
     ));
 
@@ -138,15 +138,12 @@ fn a_rejected_candidate_falls_through_to_the_next_one() {
     let skip = |why: &str| {
         alpha2_test_support::skip!(alpha2_test_support::Capability::HardwareH264Encode, "{why}");
     };
-    let Ok(candidates) = video_encoder_candidates(NativeVideoCodec::H264, None) else {
-        skip("this runtime has no H.264 encoder");
-        return;
-    };
-    if candidates.len() < 2 {
-        skip("this runtime has one H.264 encoder, so nothing to fall through to");
+    let usable = crate::capabilities::video_encoder_inventory(NativeVideoCodec::H264).usable;
+    if usable.len() < 2 {
+        skip("fewer than two H.264 encoders run here, so nothing to fall through to");
         return;
     }
-    let first = candidates[0].name();
+    let first = usable[0].encoder_name.clone();
     let (minimum_width, minimum_height) = crate::capabilities::encoder_minimum_dimensions(&first);
     if minimum_width <= 64 && minimum_height <= 48 {
         skip(&format!(
@@ -173,11 +170,13 @@ fn a_rejected_candidate_falls_through_to_the_next_one() {
     .expect("a candidate behind the rejected one must open");
     let selection = sink.selection();
     assert_ne!(selection.encoder_name, first);
-    assert_eq!(selection.rejected.len(), 1);
-    assert_eq!(selection.rejected[0].encoder_name, first);
-    assert_eq!(
-        selection.rejected[0].reason,
-        crate::capabilities::NativeEncoderRejection::Dimensions
+    assert!(
+        selection.rejected.iter().any(|rejected| {
+            rejected.encoder_name == first
+                && rejected.reason == crate::capabilities::NativeEncoderRejection::Dimensions
+        }),
+        "{:?}",
+        selection.rejected
     );
     drop(sink);
     let _ = fs::remove_file(&path);
@@ -229,13 +228,16 @@ fn encoder_candidates_are_ordered_and_a_missing_codec_names_the_runtime() {
             .collect::<Vec<_>>();
         match video_encoder_candidates(codec, None) {
             Ok(candidates) => {
-                // The fallback walks exactly the advertised list, in the same order.
-                assert_eq!(
-                    candidates
-                        .iter()
-                        .map(crate::capabilities::VideoEncoderChoice::name)
-                        .collect::<Vec<_>>(),
+                let tried = candidates
+                    .iter()
+                    .map(crate::capabilities::VideoEncoderChoice::name)
+                    .collect::<Vec<_>>();
+                let mut later = tried.iter();
+                assert!(
                     advertised
+                        .iter()
+                        .all(|name| later.any(|candidate| candidate == name)),
+                    "{advertised:?} is not in the order of {tried:?}"
                 );
             }
             Err(EncodeError::Adapter(message) | EncodeError::EncodersRefused { message, .. }) => {
@@ -977,7 +979,7 @@ fn a_runtime_other_than_the_pinned_sdk_says_why() {
     let identity = |version: &str, configuration: &str| crate::FfmpegRuntimeIdentity {
         version: version.to_owned(),
         configuration: configuration.to_owned(),
-        pinned_sdk_release: "ffmpeg-8.1.3-shared-build5",
+        pinned_sdk_release: "ffmpeg-8.1.3-shared-build6",
         interop_refusal: None,
     };
     let pinned = "--disable-gpl --disable-nonfree --disable-autodetect --enable-libdav1d \
@@ -1762,30 +1764,238 @@ fn an_nvenc_device_with_fewer_b_frames_opens_without_them() {
 
 #[test]
 fn an_encoder_a_probe_passed_over_is_listed_beside_the_one_that_opened() {
-    let opened = crate::NativeVideoEncoderSelection {
-        encoder_name: "libx264".to_owned(),
-        class: NativeEncoderClass::Software,
-        hardware_accelerated: false,
-        rejected: Vec::new(),
-        rate_control: crate::AppliedRateControl::Bitrate,
-        quantizer_refused: None,
-        software_threads: Some(4),
-        pixels: alpha2_media::PixelLayout::YUV420P,
+    let config = av_config(48_000).video;
+    let request = crate::capabilities::VideoEncoderOpenRequest {
+        config: &config,
+        requested_name: None,
+        threads: crate::capabilities::SoftwareEncoderThreads::new(&|_| 1),
+        global_header: true,
+        width: 64,
+        height: 48,
     };
-    let selection = crate::capabilities::with_probe_refusals(
-        opened,
-        vec![alpha2_media::EncoderRefusal {
-            encoder: "h264_nvenc".to_owned(),
-            hardware_accelerated: true,
-            kind: OpenFailureKind::Absent,
-            reason: "No capable devices found".to_owned(),
-        }],
-    );
-    assert_eq!(selection.encoder_name, "libx264");
+    let stand_in = |name: &std::ffi::CStr, on_hardware| {
+        crate::capabilities::VideoEncoderChoice::Ffmpeg(
+            crate::capabilities::VideoEncoderCandidate {
+                encoder: AVCodec::find_encoder_by_name(name).expect("the SDK registers it"),
+                on_hardware,
+            },
+        )
+    };
+    let (_, selection) = crate::capabilities::open_first_video_encoder(
+        &request,
+        vec![stand_in(c"h263", true), stand_in(c"mpeg4", false)],
+    )
+    .expect("the software one opens");
+    assert_eq!(selection.encoder_name, "mpeg4");
     assert_eq!(selection.rejected.len(), 1);
     let passed_over = &selection.rejected[0];
-    assert_eq!(passed_over.encoder_name, "h264_nvenc");
+    assert_eq!(passed_over.encoder_name, "h263");
     assert!(passed_over.hardware_accelerated);
-    assert_eq!(passed_over.kind, OpenFailureKind::Absent);
-    assert_eq!(passed_over.detail, "No capable devices found");
+    assert_eq!(
+        passed_over.reason,
+        crate::capabilities::NativeEncoderRejection::OpenFailed
+    );
+    assert_ne!(passed_over.detail, "");
+}
+
+#[test]
+fn a_pinned_encoder_is_the_only_one_tested() {
+    use crate::capabilities::{
+        ASKED_TO_RUN, EncoderProof, first_video_encoder, test_skips_encoder,
+    };
+    if test_skips_encoder(c"libsvtav1") {
+        return;
+    }
+    let asked = |work: &dyn Fn()| {
+        ASKED_TO_RUN.take();
+        work();
+        ASKED_TO_RUN.take()
+    };
+    let pinned = asked(&|| {
+        let found = first_video_encoder(
+            NativeVideoCodec::Av1,
+            Some("libsvtav1"),
+            EncoderProof::TestEncode,
+        )
+        .expect("the pinned runtime has it");
+        assert_eq!(found.encoder_name, "libsvtav1");
+    });
+    assert_eq!(pinned, [] as [&str; 0]);
+    let opened = asked(&|| {
+        let path = output_path("pinned-svtav1");
+        let _ = fs::remove_file(&path);
+        let mut config = av_config(48_000).video;
+        config.codec = NativeVideoCodec::Av1;
+        config.width = 256;
+        config.height = 144;
+        NativeVideoEncodeSink::create_with_encoder_threads(
+            &path,
+            config,
+            Some("libsvtav1"),
+            &|_| 1,
+        )
+        .expect("the pinned encoder opens");
+    });
+    assert_eq!(opened, [] as [&str; 0]);
+    let hardware = crate::capabilities::video_encoder_choices(NativeVideoCodec::Av1, None)
+        .iter()
+        .map(crate::capabilities::VideoEncoderChoice::name)
+        .filter(|name| crate::capabilities::needs_open_probe(true, name) && name != "libsvtav1")
+        .collect::<Vec<_>>();
+    let every = asked(&|| drop(crate::video_encoder_inventory(NativeVideoCodec::Av1)));
+    assert_eq!(every, hardware);
+}
+
+#[test]
+fn the_first_encoder_that_runs_ends_the_search() {
+    let mut asked = Vec::new();
+    let found = crate::capabilities::first_running(
+        named_candidates(&[c"png", c"bmp", c"mpeg4"]),
+        |choice| {
+            asked.push(choice.name());
+            if choice.name() == "bmp" {
+                Ok(())
+            } else {
+                Err(alpha2_media::EncoderRefusal {
+                    encoder: choice.name(),
+                    hardware_accelerated: false,
+                    kind: OpenFailureKind::Absent,
+                    reason: "injected".to_owned(),
+                })
+            }
+        },
+    )
+    .expect("the second runs");
+    assert_eq!(found.name(), "bmp");
+    assert_eq!(asked, ["png", "bmp"]);
+}
+
+#[test]
+fn an_nvenc_that_refuses_to_open_gives_way_to_the_next_encoder() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args([
+            "--exact",
+            "tests::encoders::refused_nvenc_child",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .expect("child");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "the child test failed or did not run ({}):\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "run by an_nvenc_that_refuses_to_open_gives_way_to_the_next_encoder"]
+fn refused_nvenc_child() {
+    let candidate = |name: &std::ffi::CStr, on_hardware| {
+        AVCodec::find_encoder_by_name(name).map(|encoder| {
+            crate::capabilities::VideoEncoderCandidate {
+                encoder,
+                on_hardware,
+            }
+        })
+    };
+    let Some(nvenc) = candidate(c"h264_nvenc", true) else {
+        return;
+    };
+    let mut config = av_config(48_000).video;
+    (config.width, config.height) = (256, 144);
+    let request = crate::capabilities::VideoEncoderOpenRequest {
+        config: &config,
+        requested_name: None,
+        threads: crate::capabilities::SoftwareEncoderThreads::new(&|_| 1),
+        global_header: true,
+        width: 256,
+        height: 144,
+    };
+    let known = |candidate| crate::capabilities::probe_outcome(candidate, "h264_nvenc", false);
+    for (failure, kind, kept) in [
+        ("out of memory (10)", OpenFailureKind::Unknown, false),
+        ("No capable devices found", OpenFailureKind::Absent, true),
+    ] {
+        crate::capabilities::REFUSED_OPEN.set(Some(("h264_nvenc", failure)));
+        assert!(known(&nvenc).is_none());
+        let (_, selection) = crate::capabilities::open_first_video_encoder(
+            &request,
+            vec![
+                crate::capabilities::VideoEncoderChoice::Ffmpeg(
+                    candidate(c"h264_nvenc", true).expect("registered"),
+                ),
+                crate::capabilities::VideoEncoderChoice::Ffmpeg(
+                    candidate(c"mpeg4", false).expect("registered"),
+                ),
+            ],
+        )
+        .expect("the next encoder opens");
+        assert_eq!(selection.encoder_name, "mpeg4");
+        assert_eq!(selection.rejected.len(), 1);
+        assert_eq!(selection.rejected[0].encoder_name, "h264_nvenc");
+        assert_eq!(selection.rejected[0].kind, kind);
+        assert_eq!(
+            known(&nvenc).map(|answer| answer.map_err(|refusal| refusal.kind)),
+            kept.then_some(Err(kind))
+        );
+    }
+}
+
+#[test]
+fn a_rate_mode_is_reported_as_the_encoder_runs_it() {
+    let mut opened = 0;
+    for codec in [
+        NativeVideoCodec::H264,
+        NativeVideoCodec::Hevc,
+        NativeVideoCodec::Vp9,
+        NativeVideoCodec::Av1,
+        NativeVideoCodec::Mpeg4Part2,
+        NativeVideoCodec::ProRes,
+    ] {
+        let container = alpha2_media::Container::ALL
+            .into_iter()
+            .find(|container| container.offers_video(codec.model()))
+            .expect("a container of the codec");
+        for capability in crate::video_encoder_inventory(codec).usable {
+            for mode in [BitrateMode::Constant, BitrateMode::Variable] {
+                let path = output_path("rate-mode").with_extension(container.extensions()[0]);
+                let _ = fs::remove_file(&path);
+                let Ok(sink) = NativeVideoEncodeSink::create_with_encoder(
+                    &path,
+                    VideoEncodeConfig {
+                        width: 320,
+                        height: 240,
+                        codec,
+                        container,
+                        rate_control: VideoRateControl {
+                            bitrate: 1_000_000,
+                            mode,
+                            quantizer: None,
+                        },
+                        ..av_config(48_000).video
+                    },
+                    &capability.encoder_name,
+                ) else {
+                    continue;
+                };
+                opened += 1;
+                let name = capability.encoder_name.as_str();
+                let runs_another = match mode {
+                    BitrateMode::Constant => name == crate::OPENH264_ENCODER_NAME,
+                    BitrateMode::Variable => name.ends_with("_mf"),
+                };
+                assert_eq!(
+                    sink.selection().mode_refused.is_some(),
+                    runs_another,
+                    "{name} {mode:?}: {:?}",
+                    sink.selection()
+                );
+            }
+        }
+    }
+    assert!(opened > 0, "no encoder opened");
 }

@@ -1,6 +1,7 @@
 #![allow(clippy::cast_precision_loss)]
 
-use crate::{Biquad, BiquadKind, ProcessCtx, Processor, StateBlob, StateError};
+use crate::processor::settling_samples;
+use crate::{Biquad, BiquadKind, ProcessCtx, Processor, SettlingHorizon, StateBlob, StateError};
 
 /// Largest ratio a compressor or expander renders.
 pub const MAX_RATIO: f32 = 100.0;
@@ -435,14 +436,19 @@ impl Processor for Compressor {
     fn latency_samples(&self) -> u32 {
         self.latency
     }
-    fn history_samples(&self) -> u32 {
+    fn history_samples(&self, horizon: SettlingHorizon) -> u32 {
         if self.ratio <= 1.0 {
             return 0;
         }
-        crate::processor::settling_samples(f64::from(
-            self.attack_coefficient.max(self.release_coefficient),
-        ))
-        .saturating_add(self.filter.as_ref().map_or(0, Processor::history_samples))
+        settling_samples(
+            f64::from(self.attack_coefficient.max(self.release_coefficient)),
+            horizon,
+        )
+        .saturating_add(
+            self.filter
+                .as_ref()
+                .map_or(0, |filter| filter.history_samples(horizon)),
+        )
     }
     fn save_state(&self) -> StateBlob {
         let mut bytes = Vec::with_capacity(16 + self.delay.iter().map(Vec::len).sum::<usize>() * 4);

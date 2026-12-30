@@ -15,7 +15,7 @@ use alpha2_diagnose::advise::{self, Advisor};
 use alpha2_diagnose::run::{self, Judged, Pack};
 use alpha2_diagnose::schema::Schema;
 use alpha2_diagnose::shape::Finding;
-use alpha2_diagnose::{Diagnostic, Node, Path, read};
+use alpha2_diagnose::{Collector, Diagnostic, Findings, Node, Path, read};
 
 pub use alpha2_diagnose::{Options as DiagnoseOptions, Report};
 
@@ -25,6 +25,7 @@ use crate::{
 };
 use ids::IdIndex;
 use place::{Locator, Locus};
+use references::Searches;
 
 /// The root name of a project document's paths.
 pub const PROJECT_ROOT: &str = "project";
@@ -111,21 +112,23 @@ impl Pack for ProjectPack {
         })
     }
 
-    fn judge(&self, judged: &Judged<'_>, out: &mut Vec<Finding>) -> bool {
+    fn judge(&self, judged: &Judged<'_>, out: &mut Findings) -> bool {
         match verdict(judged.written) {
             Verdict::Accepted(project) => {
                 let index = IdIndex::build(judged.tree, judged.root);
                 let locator = Locator::new(judged.tree, judged.root, &index);
-                out.extend(
-                    project
-                        .lint()
-                        .iter()
-                        .map(|issue| Finding::bare(lint_diagnostic(&locator, issue))),
-                );
+                let (issues, dropped) = project.lint_within(Collector::DEFAULT_CAPACITY);
+                out.add_dropped(dropped);
+                for issue in &issues {
+                    let locus = locator.lint(issue);
+                    out.add(&locus.path, || {
+                        Finding::bare(lint_at(&locator, issue, &locus))
+                    });
+                }
                 true
             }
             Verdict::TooLarge { bytes } => {
-                out.push(Finding::bare(too_large(bytes)));
+                out.push_bare(too_large(bytes));
                 false
             }
             Verdict::Json(error) => {
@@ -133,17 +136,20 @@ impl Pack for ProjectPack {
                     .placement
                     .path_at_line_column(error.line(), error.column());
                 if !judged.covered(&path) {
-                    out.push(Finding::bare(refused(judged.tree, path, &error)));
+                    out.push_bare(refused(judged.tree, path, &error));
                 }
                 false
             }
             Verdict::Invalid(errors) => {
                 let index = IdIndex::build(judged.tree, judged.root);
                 let locator = Locator::new(judged.tree, judged.root, &index);
+                let mut searches = Searches::default();
                 for error in &errors {
-                    let diagnostic = model_diagnostic(&locator, error);
-                    if !judged.covered(&diagnostic.path) {
-                        out.push(Finding::bare(diagnostic));
+                    let locus = locator.error(error);
+                    if !judged.covered(&locus.path) {
+                        out.add(&locus.path, || {
+                            Finding::bare(model_error_at(&locator, error, &locus, &mut searches))
+                        });
                     }
                 }
                 false
@@ -162,7 +168,7 @@ enum Verdict {
 fn verdict(text: &str) -> Verdict {
     match Project::from_json_unvalidated(text) {
         Ok(project) => {
-            let errors = project.problems(alpha2_diagnose::Collector::DEFAULT_CAPACITY);
+            let errors = project.problems(Collector::DEFAULT_CAPACITY);
             if errors.is_empty() {
                 Verdict::Accepted(Box::new(project))
             } else {
@@ -203,16 +209,14 @@ fn refused(tree: &Node, path: Path, error: &serde_json::Error) -> Diagnostic {
         .unwrap_or(&sentence)
         .to_owned();
     let span = span_of(tree, &path);
-    advise::serde_refusal(
-        Diagnostic::new(&codes::LOAD_REFUSED, path, message).at(span),
-        tree,
-    )
+    let refusal = Diagnostic::new(&codes::LOAD_REFUSED, path, message).at(span);
+    advise::quoted_refusal(advise::serde_refusal(refusal, tree), tree)
 }
 
-fn with_locus(mut diagnostic: Diagnostic, locator: &Locator<'_>, locus: Locus) -> Diagnostic {
+fn with_locus(mut diagnostic: Diagnostic, locator: &Locator<'_>, locus: &Locus) -> Diagnostic {
     diagnostic.span = span_of(locator.tree(), &diagnostic.path);
-    diagnostic.subject = locus.subject;
-    if let Some(related) = locus.related {
+    diagnostic.subject.clone_from(&locus.subject);
+    if let Some(related) = &locus.related {
         rules::merge_data(
             &mut diagnostic,
             vec![("related".to_owned(), Node::text(related.to_string()))],
@@ -228,16 +232,28 @@ fn with_locus(mut diagnostic: Diagnostic, locator: &Locator<'_>, locus: Locus) -
 #[must_use]
 pub fn model_diagnostic(locator: &Locator<'_>, error: &ModelError) -> Diagnostic {
     let locus = locator.error(error);
+    model_error_at(locator, error, &locus, &mut Searches::default())
+}
+
+fn model_error_at<'a>(
+    locator: &'a Locator<'_>,
+    error: &'a ModelError,
+    locus: &Locus,
+    searches: &mut Searches<'a>,
+) -> Diagnostic {
     let diagnostic = Diagnostic::new(error.code(), locus.path.clone(), error.to_string());
     let mut diagnostic = with_locus(diagnostic, locator, locus);
-    rules::advise(&mut diagnostic, error, locator);
+    rules::advise(&mut diagnostic, error, locator, searches);
     diagnostic
 }
 
 /// A lint issue as a warning at its place, the issue's own fields in `data`.
 #[must_use]
 pub fn lint_diagnostic(locator: &Locator<'_>, issue: &LintIssue) -> Diagnostic {
-    let locus = locator.lint(issue);
+    lint_at(locator, issue, &locator.lint(issue))
+}
+
+fn lint_at(locator: &Locator<'_>, issue: &LintIssue, locus: &Locus) -> Diagnostic {
     let data = serde_json::to_value(issue)
         .ok()
         .and_then(|value| serde_json::from_value::<Node>(value).ok());

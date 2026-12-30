@@ -30,10 +30,6 @@ const TILE_EDGE: i64 = 16;
 
 const _: () = assert!(TILE == 16, "tiles are 16 pixels across");
 
-/// Draws `scene` at `size`.
-///
-/// # Errors
-/// [`RenderError::InvalidGraph`] for ending a layer that was never begun, as on the GPU.
 pub(crate) fn draw(
     workers: &Workers,
     frames: &Arc<FramePool>,
@@ -41,45 +37,13 @@ pub(crate) fn draw(
     scene: &VectorScene,
     size: RenderSize,
     blend_space: BlendSpace,
+    stopped: &(dyn Fn() -> bool + Sync),
 ) -> Result<CpuImage, RenderError> {
     if scene.fill_count() == 0 {
         return Ok(CpuImage::transparent(size));
     }
     let linear = blend_space == BlendSpace::LinearLight;
-    let fills = scene
-        .ops
-        .iter()
-        .filter_map(|op| match op {
-            VectorOp::Fill {
-                path, rule, bounds, ..
-            } => Some((path, *rule, *bounds)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    // Coverage is cached by path key as on the GPU; misses rasterize in parallel.
-    let keys = fills
-        .iter()
-        .map(|(path, rule, bounds)| coverage_key(path, *rule, *bounds))
-        .collect::<Vec<_>>();
-    let held = {
-        let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-        keys.iter().map(|key| cache.get(*key)).collect::<Vec<_>>()
-    };
-    let drawn = workers.map(fills.len(), |index| {
-        held[index].clone().unwrap_or_else(|| {
-            let (path, rule, bounds) = fills[index];
-            Arc::new(rasterize(path, rule, bounds, &mut RasterScratch::default()))
-        })
-    });
-    {
-        let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-        for ((key, coverage), held) in keys.iter().zip(&drawn).zip(&held) {
-            if held.is_none() {
-                cache.insert(*key, Arc::clone(coverage));
-            }
-        }
-    }
-    let mut coverage = drawn.into_iter();
+    let mut coverage = scene_coverage(workers, cache, scene, stopped)?.into_iter();
     let mut steps = Vec::with_capacity(scene.ops.len());
     let mut open = 0_usize;
     let mut area = PixelBox::EMPTY;
@@ -115,6 +79,9 @@ pub(crate) fn draw(
     let width = area.width as usize;
     let mut pixels = frames.take(area.pixels());
     workers.bands(&mut pixels, width, |first_row, band| {
+        if stopped() {
+            return;
+        }
         #[allow(clippy::cast_possible_truncation)]
         let rows = PixelBox {
             x: area.x,
@@ -141,7 +108,55 @@ pub(crate) fn draw(
             }
         }
     });
+    if stopped() {
+        return Err(RenderError::Stopped);
+    }
     Ok(CpuImage::pooled(size, area, pixels, frames))
+}
+
+fn scene_coverage(
+    workers: &Workers,
+    cache: &Mutex<CoverageCache>,
+    scene: &VectorScene,
+    stopped: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<Arc<TileCoverage>>, RenderError> {
+    let fills = scene
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            VectorOp::Fill {
+                path, rule, bounds, ..
+            } => Some((path, *rule, *bounds)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let keys = fills
+        .iter()
+        .map(|(path, rule, bounds)| coverage_key(path, *rule, *bounds))
+        .collect::<Vec<_>>();
+    let held = {
+        let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        keys.iter().map(|key| cache.get(*key)).collect::<Vec<_>>()
+    };
+    let drawn = workers.map(fills.len(), |index| {
+        if stopped() {
+            return Err(RenderError::Stopped);
+        }
+        Ok(held[index].clone().unwrap_or_else(|| {
+            let (path, rule, bounds) = fills[index];
+            Arc::new(rasterize(path, rule, bounds, &mut RasterScratch::default()))
+        }))
+    });
+    let drawn = drawn.into_iter().collect::<Result<Vec<_>, _>>()?;
+    {
+        let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        for ((key, coverage), held) in keys.iter().zip(&drawn).zip(&held) {
+            if held.is_none() {
+                cache.insert(*key, Arc::clone(coverage));
+            }
+        }
+    }
+    Ok(drawn)
 }
 
 enum Step {

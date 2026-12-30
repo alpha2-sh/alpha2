@@ -1,6 +1,7 @@
 // GPU-loss recovery through two GPU process crashes. Chrome withdraws GPU access after a page's
 // second reset, so this case keeps Chrome's 3D API blocking on.
 
+const PAST_ONE_RESET_MS = 1_100;
 const RECOVERY_WAIT_MS = 20_000;
 
 // Crashes Chrome's GPU process whenever the page sets its title to `crash-<n>`.
@@ -26,6 +27,7 @@ export async function crashGpuOnSignal(cdp, sessionId) {
 // CPU renderer on a fresh canvas with no further GPU attempt.
 export function gpuResetLadder() {
   return `
+if (!("userAgentData" in navigator)) skip("browser-gpu-process", "nothing here can crash this browser's GPU process");
 const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
 const { Alpha2Player } = await import("/packages/js/alpha2/dist/player.js");
 const { pageGpuLosses } = await import("/packages/js/alpha2/dist/gpu-recovery.js");
@@ -155,6 +157,7 @@ const first = await recoverAfter(1);
 const lumaFirst = first.recovered ? await luma() : null;
 const liveAfterFirst = { prefetch: await decodeLive("prefetch"), recovery: await decodeLive("device-recovery") };
 const afterFirst = { choice: backend.rendererChoice, losses: pageGpuLosses.count(), surfaces };
+await new Promise((resolve) => setTimeout(resolve, ${PAST_ONE_RESET_MS}));
 document.title = "crash-2";
 const second = await recoverAfter(2);
 const lumaSecond = second.recovered ? await luma() : null;
@@ -177,6 +180,175 @@ report({
   rendererChanges: changes.map((choice) => choice.renderer + "/" + choice.backend),
   workerCapabilitiesAfter: workerCapabilitiesAfter.renderer, workerErrors,
   liveDecoders: { before: liveBefore, afterFirst: liveAfterFirst, afterSecond: liveAfterSecond },
+});
+`;
+}
+
+export function transparentFramesAfterGpuLoss() {
+  return `
+if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const project = JSON.stringify({
+  schema_version: 1, id: "overlay", name: "Overlay",
+  settings: { width: 64, height: 48, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "video", locator: "fixture://video", kind: "video" }],
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [{
+    id: "clip", source_id: "video",
+    timeline_range: { start: 0, end: 120000 }, source_range: { start: 0, end: 120000 },
+  }] }] },
+});
+const made = async () => {
+  const deadline = performance.now() + 20000;
+  for (;;) {
+    try {
+      const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
+      engine.loadProject(project);
+      return engine;
+    } catch (error) {
+      if (performance.now() > deadline) throw error;
+      await settle(200);
+    }
+  }
+};
+const frame = (width, height, left) => {
+  const pixels = new Uint8Array(width * height * 4);
+  const row = new Uint8Array(width * 4);
+  row.fill(255, (left * width) / 2, ((left + 1) * width) / 2);
+  for (let y = height / 4; y < (height * 3) / 4; y += 1) pixels.set(row, y * width * 4);
+  return new VideoFrame(pixels, { format: "RGBA", codedWidth: width, codedHeight: height, timestamp: 0 });
+};
+const moved = async (engine, width, height) => {
+  const lumas = [];
+  for (const [ticks, left] of [[0n, 1], [4000n, 5]]) {
+    engine.uploadPresentedVideoFrame("video", ticks, frame(width, height, left), width, height, 0, false);
+    const ticket = engine.beginExportAt(ticks, "h264");
+    const rendered = ticket.kind === "rendered" ? await ticket.readback : ticket;
+    if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + rendered.kind);
+    const { offset, stride } = rendered.layout[0];
+    const at = (eighths) => rendered.pixels[offset + 24 * stride + eighths * 8 + 4];
+    lumas.push([at(1), at(5)]);
+  }
+  return lumas;
+};
+const covered = async (engine, ticks) => {
+  const white = new VideoFrame(new Uint8Array(1920 * 1080 * 4).fill(255),
+    { format: "RGBA", codedWidth: 1920, codedHeight: 1080, timestamp: 0 });
+  engine.uploadPresentedVideoFrame("video", ticks, white, 1920, 1080, 0, false);
+  const { pixels, layout: [{ offset, stride }] } = await engine.beginExportAt(ticks, "h264").readback;
+  return pixels[offset + 24 * stride + 32];
+};
+const first = await made();
+const adapter = webgpuAdapter(first);
+const before = await moved(first, 1920, 1080);
+if ((await covered(first, 40000n)) !== 235) throw new Error("a white frame is not white before the loss");
+document.title = "crash-1";
+const deadline = performance.now() + 20000;
+while (!first.deviceLost && performance.now() < deadline) await settle(20);
+const lost = first.deviceLost;
+first.free();
+const second = await made();
+const recovered = performance.now();
+const opaque = [];
+for (let ticks = 40000n; ticks < 100000n && opaque.at(-1)?.luma !== 235; ticks += 4000n) {
+  opaque.push({ ms: Math.round(performance.now() - recovered), luma: await covered(second, ticks) });
+  await settle(20);
+}
+await settle(1500);
+const later = await moved(second, 1920, 1080);
+const newCanvas = await moved(second, 1280, 720);
+report({ ok: lost && opaque[0].luma === 235 && [later, newCanvas].every((lumas) => JSON.stringify(lumas) === JSON.stringify(before)),
+  adapter, lost, before, opaque, later, newCanvas });
+`;
+}
+
+export function gpuResetTwoHosts() {
+  return `
+const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
+const { Alpha2Player } = await import("/packages/js/alpha2/dist/player.js");
+const { pageGpuLosses } = await import("/packages/js/alpha2/dist/gpu-recovery.js");
+const { detectBrowserCapabilities } = await import("/packages/js/alpha2/dist/robustness.js");
+const capabilities = await detectBrowserCapabilities();
+if (!capabilities.webgpu && !capabilities.webgl2) skip("webgpu", "the browser offers no GPU to lose", { capabilities });
+const mode = capabilities.renderer === "gpu" ? "auto" : "gpu";
+const origin = location.origin;
+const source = \`
+import init, { WebEffectRegistry } from "\${origin}/packages/js/alpha2/wasm/alpha2_wasm.js";
+import { createWasmRenderWorkerHost, installRenderWorker } from "\${origin}/packages/js/alpha2/dist/worker.js";
+await init();
+installRenderWorker(self, createWasmRenderWorkerHost(WebEffectRegistry, \${JSON.stringify(JSON.stringify({
+  schema_version: 1, id: "two", name: "Two",
+  settings: { width: 64, height: 48, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "video", locator: "fixture://video", kind: "video" }],
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [{ id: "c", source_id: "video",
+    timeline_range: { start: 0, end: 120000 }, source_range: { start: 0, end: 120000 } }] }] },
+}))}, { renderer: \${JSON.stringify(mode)} }));
+self.postMessage({ type: "test-ready" });
+\`;
+const canvas = () => {
+  const element = document.createElement("canvas");
+  element.width = 64;
+  element.height = 48;
+  document.body.append(element);
+  return element.transferControlToOffscreen();
+};
+const frame = () => {
+  const data = new Uint8Array(64 * 48 * 3 / 2).fill(128);
+  data.fill(200, 0, 64 * 48);
+  return new VideoFrame(data, { format: "I420", codedWidth: 64, codedHeight: 48, timestamp: 0,
+    colorSpace: { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false } });
+};
+const host = async (name) => {
+  const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })), { type: "module" });
+  await new Promise((resolve, reject) => {
+    worker.addEventListener("message", function ready(event) {
+      if (event.data?.type === "test-ready") { worker.removeEventListener("message", ready); resolve(); }
+    });
+    worker.addEventListener("error", (event) => reject(new Error(event.message)), { once: true });
+  });
+  const backend = new WorkerRenderBackend(worker);
+  const changes = [];
+  const player = new Alpha2Player(backend, {
+    onRefill: async (requests) => {
+      for (const request of requests)
+        await player.uploadVideoFrame({ sourceId: request.sourceId, requestedTimeTicks: request.mediaTimeTicks,
+          decodedTimeTicks: request.mediaTimeTicks, generation: request.generation, frame: frame() });
+    },
+    replaceSurface: async () => canvas(),
+    onRendererChange: (choice) => changes.push(choice.renderer + "/" + choice.backend),
+  });
+  await player.initialize(canvas());
+  return { name, player, backend, changes, initial: backend.rendererChoice };
+};
+const presentOnce = async ({ player }) => {
+  try {
+    const result = await player.present(0n);
+    return { presented: result?.presentedTimeTicks === 0n };
+  } catch (error) {
+    return { error: String(error?.message ?? error), code: error?.code ?? null };
+  }
+};
+const hosts = [await host("first"), await host("second")];
+for (const each of hosts) {
+  if (each.initial?.renderer !== "gpu") skip("webgpu", "the host draws on the CPU from the start", { initial: each.initial, capabilities });
+  each.before = await presentOnce(each);
+  if (each.backend.isDeviceLost()) skip("webgpu-present", "the device was lost presenting to the canvas before any crash", { before: each.before });
+}
+document.title = "crash-1";
+for (const each of hosts) {
+  const deadline = performance.now() + ${RECOVERY_WAIT_MS};
+  while (performance.now() < deadline) {
+    each.after = await presentOnce(each);
+    if (each.after.code === "GPU_DEVICE_LOST" || (each.changes.length > 0 && each.after.presented)) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+const seen = hosts.map((each) => ({ name: each.name, initial: each.initial, changes: each.changes, before: each.before, after: each.after }));
+for (const { player } of hosts) player.dispose();
+report({
+  ok: hosts.every(({ changes }) => changes.length === 1 && changes[0].startsWith("gpu/")) && pageGpuLosses.count() === 1,
+  mode, losses: pageGpuLosses.count(), hosts: seen,
 });
 `;
 }

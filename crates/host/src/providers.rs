@@ -39,8 +39,9 @@ pub fn check_resources<T>(
 /// A provider failure as a typed [`HostPipelineError`].
 #[allow(clippy::needless_pass_by_value)] // Taken by `map_err`.
 pub fn provider_error(error: alpha2_host_pipeline::providers::ProviderError) -> HostPipelineError {
-    match error.code {
+    let failure = match error.code {
+        Some("CANCELLED") | None => HostPipelineError::new(error.message),
         Some(code) => HostPipelineError::coded(code, error.message),
-        None => HostPipelineError::new(error.message),
-    }
+    };
+    failure.with_details(error.details.unwrap_or_default())
 }

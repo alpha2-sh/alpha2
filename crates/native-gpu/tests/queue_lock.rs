@@ -243,7 +243,6 @@ impl Watched {
 
     fn finish(self) {
         self.gpu
-            .device()
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("the device drains");
         // SAFETY: the device is idle, so nothing waits on or signals the semaphore.
@@ -335,8 +334,7 @@ fn every_call_of_the_context_that_can_reach_the_queue_holds_its_lock() {
         result.expect("maps");
     });
     assert_eq!(watched.verdict(), (true, false), "map_async");
-    gpu.device()
-        .poll(wgpu::PollType::wait_indefinitely())
+    gpu.poll(wgpu::PollType::wait_indefinitely())
         .expect("the device drains");
     buffer.unmap();
 

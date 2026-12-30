@@ -10,9 +10,11 @@
 pub mod extract;
 mod files;
 pub mod media;
+mod own_process;
 pub mod plugins;
 
-pub use files::{ScratchDir, corpus, scratch_dir, tests_dir};
+pub use files::{FailsOnce, ScratchDir, corpus, scratch_dir, tests_dir};
+pub use own_process::in_own_process;
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -66,8 +68,6 @@ pub enum Capability {
     Openh264,
     /// The pinned `ffmpeg` and `ffprobe` executables (`ALPHA2_FFMPEG`, `ALPHA2_FFPROBE`).
     FfmpegTools,
-    /// An `FFmpeg` 8.0 SDK in the SDK cache beside the pinned one.
-    PreviousFfmpegSdk,
     /// A GPU that is not a software rasterizer.
     HardwareGpu,
     /// A GPU that presents to the platform's native windows (an app's surface or layer).
@@ -142,6 +142,8 @@ pub enum Capability {
     AudioAutostart,
     /// Decoded `VideoFrame`s in 8-bit 4:2:0.
     YuvVideoFrames,
+    /// A `WebCodecs` decoder that hands out the stream's own planes.
+    StreamPlanes,
     /// Android hardware decoder buffers imported into the renderer's Vulkan device.
     AhbImport,
     /// A `MediaCodec` HEVC encoder that takes 8-bit 3840x2160 and 10-bit input.
@@ -181,7 +183,6 @@ impl Capability {
         Self::HardwareH264Encode,
         Self::Openh264,
         Self::FfmpegTools,
-        Self::PreviousFfmpegSdk,
         Self::HardwareGpu,
         Self::WindowPresent,
         Self::AudioOutput,
@@ -219,6 +220,7 @@ impl Capability {
         Self::AudioOutputTimestamp,
         Self::AudioAutostart,
         Self::YuvVideoFrames,
+        Self::StreamPlanes,
         Self::AhbImport,
         Self::MediacodecEncodeHevc,
         Self::MediacodecEncodeVp9,
@@ -253,7 +255,6 @@ impl Capability {
             Self::HardwareH264Encode => "hardware-h264-encode",
             Self::Openh264 => "openh264",
             Self::FfmpegTools => "ffmpeg-tools",
-            Self::PreviousFfmpegSdk => "previous-ffmpeg-sdk",
             Self::HardwareGpu => "hardware-gpu",
             Self::WindowPresent => "window-present",
             Self::AudioOutput => "audio-output",
@@ -291,6 +292,7 @@ impl Capability {
             Self::AudioOutputTimestamp => "audio-output-timestamp",
             Self::AudioAutostart => "audio-autostart",
             Self::YuvVideoFrames => "yuv-video-frames",
+            Self::StreamPlanes => "stream-planes",
             Self::AhbImport => "ahb-import",
             Self::MediacodecEncodeHevc => "mediacodec-encode-hevc",
             Self::MediacodecEncodeVp9 => "mediacodec-encode-vp9",

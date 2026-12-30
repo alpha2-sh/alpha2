@@ -23,7 +23,6 @@ A video or still file.
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
 | `inset` | [`Inset`](motion.md#inset)` \| null` | optional |  | Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`. |
 | `kind` | [`FileKind`](#filekind)` \| null` | optional |  | What the file holds. Default: by its extension. |
-| `label` | `string \| null` | optional |  | A label a comparison grid shows on the cell. |
 | `loop` | `boolean` | optional |  | Plays a video again from its start while the node lasts. Its `speed` must be 1. |
 | `motion_blur` | `boolean` | optional |  | Draws its movement (entrance, exit, zoom) with motion blur, averaged over the video's `shutter`. What moves inside a video's own picture is not blurred. |
 | `muted` | `boolean` | optional |  | Silences a video's sound. |
@@ -34,7 +33,7 @@ A video or still file.
 | `reverse` | `boolean` | optional |  | Plays a video's trimmed range backward, from `trim_end` to `trim_start`, at its `speed` or stretched to fit; a node that outlasts it then holds the frame at `trim_start`. Not with `speed_points` or a loop. |
 | `speed` | `number \| null` | optional |  | Playback speed of a video: 2 plays it twice as fast. Default 1. A video that loops takes only speed 1. |
 | `speed_points` | [`SpeedPoint`](#speedpoint)`[]` | optional |  | Speeds of a video over the node's time, for a speed that changes: linear between points, the first point's before it and the last point's after it. A speed of 0 holds the frame. The video's own length is the time its speeds take to play the trimmed range, or the last point's time when they end at 0 before that. Not with a `speed` other than 1, `reverse`, a loop, or `stretch` in `when_short` or `when_long`. |
-| `trim_end` | `number \| null` | optional |  | Where in the file a video ends, in seconds. Default: its end. |
+| `trim_end` | `number \| null` | optional |  | Where in the file a video ends, in seconds; past the end of the file it ends there. Default: its end. |
 | `trim_start` | `number \| null` | optional |  | Where in the file a video starts, in seconds. |
 | `volume` | `number \| null` | optional |  | Linear gain of a video's sound. Default 1. |
 | `when_long` | [`WhenLong`](#whenlong)` \| null` | optional |  | What a video does when it outlasts the node. Default `trim`. |
@@ -48,15 +47,15 @@ A sound file.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `at` | `number \| null` | optional |  | Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence. |
-| `duck_depth_db` | `number \| null` | optional |  | How far ducking lowers it, in dB (negative). Default -12. |
-| `duck_under` | `string \| null` | optional |  | The `id` of a node (or `body`) whose sound this ducks under. |
+| `duck_depth_db` | `number \| null` | optional |  | How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12. |
+| `duck_under` | `string \| null` | optional |  | The `id` of a node (or `body`) whose sound this ducks under, wherever the node stands, a group included. |
 | `duration` | `number \| null` | optional |  | Length in seconds. Default: the node's own length, else what its parent gives it. |
 | `fade_in` | `number \| null` | optional |  | Seconds of fade in. |
 | `fade_out` | `number \| null` | optional |  | Seconds of fade out. |
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
 | `loop` | `boolean` | optional |  | Plays the file again from its start while the node lasts. |
 | `path` | `string` | required |  | The file. |
-| `trim_end` | `number \| null` | optional |  | Where in the file it ends, in seconds. Default: its end. |
+| `trim_end` | `number \| null` | optional |  | Where in the file it ends, in seconds; past the end of the file it ends there. Default: its end. |
 | `trim_start` | `number \| null` | optional |  | Where in the file it starts, in seconds. |
 | `volume` | `number \| null` | optional |  | Linear gain. Default 1. |
 
@@ -67,8 +66,8 @@ Music under the video, faded in and out and ducked under speech.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `at` | `number \| null` | optional |  | Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence. |
-| `duck_depth_db` | `number \| null` | optional |  | How far ducking lowers it, in dB (negative). Default -12. |
-| `duck_under` | `string \| null` | optional |  | The `id` of a node (or `body`) whose sound it ducks under. |
+| `duck_depth_db` | `number \| null` | optional |  | How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12. |
+| `duck_under` | `string \| null` | optional |  | The `id` of a node (or `body`) whose sound it ducks under, wherever the node stands, a group included. |
 | `duration` | `number \| null` | optional |  | Length in seconds. Default: the node's own length, else what its parent gives it. |
 | `fade_in` | `number \| null` | optional |  | Seconds of fade in. Default 1. |
 | `fade_out` | `number \| null` | optional |  | Seconds of fade out at the end. Default 2. |
@@ -89,7 +88,7 @@ Stills or clips in turn, with transitions and slow zooms.
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
 | `items` | [`MediaItem`](#mediaitem)`[]` | required |  | The slides. |
 | `ken_burns` | `number \| null` | optional |  | How far each slide zooms in over its time, as a multiple (1.15 ends 15% larger). Default none. |
-| `seconds` | `number \| null` | optional |  | How long each slide shows, transitions included, in seconds. Default: `fit_to`'s length shared out, else the theme's still length. |
+| `seconds` | `number \| null` | optional |  | How long each slide shows, transitions included, in seconds; not with `fit_to`. Default: `fit_to`'s length shared out, else the theme's still length. |
 | `transition` | [`TransitionChoice`](containers.md#transitionchoice)` \| null` | optional |  | What joins slides. Default `theme`. |
 
 ## captioned_video
@@ -98,7 +97,7 @@ A video under its captions.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `at` | `number \| null` | optional |  | When it starts in its parent; its length is the video's. |
+| `at` | `number \| null` | optional |  | When it starts in its parent; it ends with the video. A still or a looped video without a `duration` lasts as long as the captions. |
 | `captions` | [`CaptionsNode`](text.md#captionsnode) | required |  | The captions, timed from the video's start. |
 | `fit` | [`Fit`](#fit)` \| null` | optional |  | How the video fills the canvas. Default `cover`. |
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. Its sound is the video's. |

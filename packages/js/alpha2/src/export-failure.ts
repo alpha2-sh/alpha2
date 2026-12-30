@@ -5,6 +5,8 @@
  * GPU mapping stays `READBACK_FAILED` unless the device reported memory exhaustion or loss.
  */
 
+import { wasmTrapCode } from "./worker-error.js";
+
 /**
  * Failure class. `RESOURCE_LIMIT` means the export was stopped before exceeding a budget.
  * `RESOURCE_BUSY` means a device is held by other work (for example all hardware encoder
@@ -72,6 +74,8 @@ export interface ExportFailure {
   readonly resource: MemoryResource;
   /** Bytes the failed allocation asked for, when known. */
   readonly requestedBytes?: number | null;
+  /** For stage `working-set-over-budget`, how many source pictures the frame shows. */
+  readonly sources?: number;
   /** Original native host protocol error code. */
   readonly hostCode?: string;
   /** For `RESOURCE_BUSY`, how long to wait before retrying. */
@@ -196,6 +200,7 @@ export function classifyBrowserFailure(
       : context.requestedBytes === undefined
         ? {}
         : { requestedBytes: context.requestedBytes }),
+    ...(typeof engine?.sources === "number" ? { sources: engine.sources } : {}),
     ...(error instanceof Error && error.stack
       ? { stack: error.stack.slice(0, 4_096) }
       : {}),
@@ -263,6 +268,7 @@ type ProtocolErrorCode =
   | "MEDIA_RANGE_UNSUPPORTED"
   | "MEDIA_REJECTED"
   | "MEDIA_CHANGED"
+  | "MEDIA_DAMAGED"
   | "GPU_INIT_FAILED"
   | "ENCODE_ERROR"
   | "ENCODER_BUSY"
@@ -287,8 +293,8 @@ type ClientErrorCode =
   | "ABORTED";
 
 /**
- * Codes only the browser runtime makes: decode refusals, the frame supply, wasm traps, its
- * workers, and the wasm binding's own `INVALID_STATE`.
+ * Codes only the browser runtime makes: decode refusals, missing audio streams, the frame supply,
+ * wasm traps, its workers, and the wasm binding's own `INVALID_STATE`.
  */
 export const BROWSER_ERROR_CODES = [
   "DECODE_UNAVAILABLE",
@@ -304,18 +310,25 @@ export const BROWSER_ERROR_CODES = [
   "RENDER_WORKER_FAILED",
   "AUDIO_WORKER_ERROR",
   "INVALID_STATE",
+  "AUDIO_STREAM_MISSING",
+  "FRAME_UNREADABLE",
 ] as const;
 
 /** A code the browser runtime makes; see {@link BROWSER_ERROR_CODES}. */
 export type BrowserErrorCode = (typeof BROWSER_ERROR_CODES)[number];
 
-type ClassifiedCode = ProtocolErrorCode | ClientErrorCode | BrowserErrorCode;
+/**
+ * Every code an error of `alpha2` carries as `code`: a host's, a client's or the browser runtime's.
+ * Each has a class ({@link failureClassOfCode}).
+ */
+export type KnownErrorCode =
+  ProtocolErrorCode | ClientErrorCode | BrowserErrorCode;
 
 /**
  * Failure class of each error code. Must match the host's `classify_failure`;
  * `tests/cases/failure-classes.json` checks both.
  */
-const CODE_CLASSES: Readonly<Record<ClassifiedCode, FailureClass>> =
+const CODE_CLASSES: Readonly<Record<KnownErrorCode, FailureClass>> =
   Object.freeze({
     UNSUPPORTED_PROTOCOL: permanent,
     INVALID_REQUEST: permanent,
@@ -363,6 +376,7 @@ const CODE_CLASSES: Readonly<Record<ClassifiedCode, FailureClass>> =
     MEDIA_RANGE_UNSUPPORTED: permanent,
     MEDIA_REJECTED: permanent,
     MEDIA_CHANGED: permanent,
+    MEDIA_DAMAGED: permanent,
     GPU_INIT_FAILED: unknown,
     ENCODE_ERROR: unknown,
     ENCODER_BUSY: { code: "RESOURCE_BUSY", resource: "gpu" },
@@ -390,7 +404,9 @@ const CODE_CLASSES: Readonly<Record<ClassifiedCode, FailureClass>> =
     DECODE_UNAVAILABLE: permanent,
     PLANAR_DECODE_UNAVAILABLE: permanent,
     NON_PLANAR_FRAME: permanent,
+    AUDIO_STREAM_MISSING: permanent,
     FRAME_SUPPLY_FAILED: unknown,
+    FRAME_UNREADABLE: unknown,
     SOFTWARE_DECODE_REQUIRED: unknown,
     // A module that does not compile or link, and a call the binding's state refuses, repeat.
     WASM_COMPILE_ERROR: permanent,
@@ -409,7 +425,7 @@ const CODE_CLASSES: Readonly<Record<ClassifiedCode, FailureClass>> =
 export function failureClassOfCode(code: unknown): FailureClass {
   return (
     (typeof code === "string" && Object.hasOwn(CODE_CLASSES, code)
-      ? CODE_CLASSES[code as ClassifiedCode]
+      ? CODE_CLASSES[code as KnownErrorCode]
       : undefined) ?? unknown
   );
 }
@@ -485,6 +501,7 @@ function browserClass(
     return [own as ExportFailureCode, "unknown"];
   const coded = failureClassOfCode(code);
   if (coded.code !== "UNKNOWN") return [coded.code, coded.resource];
+  if (wasmTrapCode(error) === "WASM_TRAP") return ["DEFECT", "unknown"];
   // A wrapper takes its cause's class, one level deep.
   const cause = (error as { cause?: unknown } | null)?.cause;
   if (depth === 0 && cause !== undefined && cause !== null) {

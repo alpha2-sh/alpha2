@@ -48,13 +48,15 @@ fn the_probe_records_what_the_evidence_corpus_pins() {
             continue;
         }
         let probed = probed.unwrap_or_else(|error| panic!("{name}: {error}"));
-        let pinned = case["frame_rate"].as_object().map(|rate| {
-            FrameRate::new(
-                u32::try_from(rate["num"].as_u64().expect("num")).expect("u32"),
-                u32::try_from(rate["den"].as_u64().expect("den")).expect("u32"),
-            )
-            .expect("rate")
-        });
+        let pinned = case["streams"]["video"]["frame_rate"]
+            .as_object()
+            .map(|rate| {
+                FrameRate::new(
+                    u32::try_from(rate["num"].as_u64().expect("num")).expect("u32"),
+                    u32::try_from(rate["den"].as_u64().expect("den")).expect("u32"),
+                )
+                .expect("rate")
+            });
         assert_eq!(measured_rate(&probed), pinned, "{name}: frame rate");
         assert_eq!(
             probed
@@ -64,7 +66,7 @@ fn the_probe_records_what_the_evidence_corpus_pins() {
             case["duration_ticks"].as_i64(),
             "{name}: duration"
         );
-        let size = case["size"].as_object().map(|size| {
+        let size = case["streams"]["video"].as_object().map(|size| {
             (
                 u32::try_from(size["width"].as_u64().expect("width")).expect("u32"),
                 u32::try_from(size["height"].as_u64().expect("height")).expect("u32"),
@@ -337,4 +339,32 @@ fn a_still_one_byte_over_the_cap_is_refused_as_unsupported() {
         matches!(opened, Err(DecodeError::Unsupported(_))),
         "{opened:?}"
     );
+}
+
+#[test]
+fn a_failed_read_is_an_unreadable_file() {
+    for (name, still) in [
+        ("audio-adts.aac", false),
+        ("audio-mp3-mpeg2-id3v1.mp3", false),
+        ("h264-bt709-copy.mp4", false),
+        ("exif-orientation-6.jpg", true),
+    ] {
+        let bytes = std::fs::read(corpus(name)).expect("corpus file");
+        let mut failures = 0;
+        for part in 0..32 {
+            let at = bytes.len() as u64 * part / 32;
+            let (source, failed) = alpha2_test_support::FailsOnce::at(at, bytes.clone());
+            let probed = probe_source(source, still, &CancelToken::default());
+            if failed.load(std::sync::atomic::Ordering::Relaxed) {
+                assert!(
+                    matches!(&probed, Err(ProbeError::Unreadable(_))),
+                    "{name}: {probed:?}"
+                );
+                failures += 1;
+            } else {
+                assert_eq!(probed.expect(name).tracks, probe(name).tracks, "{name}");
+            }
+        }
+        assert!(failures > 0, "{name}");
+    }
 }

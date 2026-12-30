@@ -32,7 +32,9 @@ defaults:
     shell: bash
 
 concurrency:
-  group: observe-run-${{ github.run_id }}
+  group: >-
+    ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/v') && format('observe-{0}', github.ref) ||
+    format('observe-run-{0}', github.run_id) }}
   cancel-in-progress: true
 
 jobs:
@@ -110,7 +112,7 @@ jobs:
     name: ${{ matrix.name }}
     needs: [changes, build-wasm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -222,6 +224,10 @@ jobs:
           mkdir -p target/mobile-tests
           cargo test --locked --no-run --target x86_64-linux-android \
             -p alpha2-android-media -p alpha2-mobile --lib --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' |
+            xargs -I{} cp {} target/mobile-tests/
+          cargo test --locked --no-run --target x86_64-linux-android \
+            -p alpha2-native-gpu --features ahb-import --lib --message-format=json |
             jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' |
             xargs -I{} cp {} target/mobile-tests/
           ls -la target/mobile-tests

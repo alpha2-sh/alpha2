@@ -365,6 +365,20 @@ pub struct EvaluatedText {
     pub line_clamp: Option<alpha2_model::LineClamp>,
 }
 
+impl EvaluatedText {
+    /// Whether the text or one of its runs lists a shadow, however faint at this time.
+    #[must_use]
+    pub fn casts_shadows(&self) -> bool {
+        !self.shadows.is_empty()
+            || self.content.runs().iter().any(|run| {
+                run.style
+                    .as_ref()
+                    .and_then(|style| style.shadows.as_ref())
+                    .is_some_and(|shadows| !shadows.is_empty())
+            })
+    }
+}
+
 /// Largest magnitude of a sampled fraction, which a valid pixel length reaches on a one-pixel
 /// picture. Eased keyframes can overshoot their values; sampling clamps them here.
 const MOST_FRACTION: f32 = alpha2_model::MAX_LAYOUT_PX;
@@ -1074,111 +1088,6 @@ fn hash_node_in(
             }
         }
     }
-}
-
-/// Approximate bytes a layout tree holds, for the plan budget. Its plan holds about as much again.
-#[must_use]
-pub(crate) fn layout_bytes(
-    node: &LayoutNode,
-    shape_items_bytes: &impl Fn(&[alpha2_model::ShapeItem]) -> usize,
-) -> usize {
-    fn keys<T>(animation: Option<&Animated<T>>) -> usize {
-        match animation {
-            Some(Animated::Keyframes { keyframes, .. }) => {
-                keyframes.len() * size_of::<alpha2_model::Keyframe<T>>()
-            }
-            _ => 0,
-        }
-    }
-    let text = node.text.as_ref().map_or(0, |text| match text {
-        Animated::Constant { value } => value.len(),
-        Animated::Keyframes { keyframes, .. } => keyframes
-            .iter()
-            .map(|keyframe| {
-                size_of::<alpha2_model::Keyframe<alpha2_model::TextContent>>()
-                    + keyframe.value.len()
-            })
-            .sum(),
-        Animated::Data(_) | Animated::Split { .. } => 0,
-    });
-    let style = node.font_family.as_ref().map_or(0, String::len) + keys(node.font_size.as_ref());
-    let tracks = [
-        &node.grid_template_columns,
-        &node.grid_template_rows,
-        &node.grid_auto_columns,
-        &node.grid_auto_rows,
-    ]
-    .into_iter()
-    .flatten()
-    .map(|tracks| tracks.track_count() * size_of::<alpha2_model::TrackSize>())
-    .sum::<usize>();
-    let paints = |paint: Option<&Animated<Paint>>| match paint {
-        Some(Animated::Keyframes { keyframes, .. }) => {
-            keyframes.len() * size_of::<alpha2_model::Keyframe<Paint>>()
-        }
-        Some(Animated::Constant { .. } | Animated::Data(_) | Animated::Split { .. }) | None => 0,
-    };
-    let inset = node.inset.as_ref().map_or(0, |inset| {
-        [&inset.left, &inset.top, &inset.right, &inset.bottom]
-            .into_iter()
-            .map(|side| keys(side.as_ref()))
-            .sum()
-    });
-    size_of::<LayoutNode>()
-        + text
-        + style
-        + tracks
-        + node
-            .shape
-            .as_ref()
-            .map_or(0, |shape| shape_items_bytes(&shape.items))
-        + node
-            .clip_path
-            .as_ref()
-            .map_or(0, |clip| shape_items_bytes(&clip_path_items(clip)))
-        + node
-            .image
-            .as_ref()
-            .map_or(0, |image| image.input.len() + keys(image.position.as_ref()))
-        + [
-            &node.gap,
-            &node.row_gap,
-            &node.column_gap,
-            &node.border_radius,
-        ]
-        .into_iter()
-        .map(|value| keys(value.as_ref()))
-        .sum::<usize>()
-        + keys(node.padding.as_ref())
-        + paints(node.background.as_ref())
-        + node.border.as_ref().map_or(0, |border| {
-            keys(Some(&border.width)) + paints(Some(&border.paint))
-        })
-        + [
-            &node.width,
-            &node.height,
-            &node.min_width,
-            &node.min_height,
-            &node.max_width,
-            &node.max_height,
-            &node.flex_basis,
-        ]
-        .into_iter()
-        .map(|length| keys(length.as_ref()))
-        .sum::<usize>()
-        + keys(node.margin.as_ref())
-        + keys(node.flex_grow.as_ref())
-        + keys(node.flex_shrink.as_ref())
-        + inset
-        + keys(node.opacity.as_ref())
-        + keys(node.translate.as_ref())
-        + keys(node.scale.as_ref())
-        + keys(node.rotation_degrees.as_ref())
-        + node
-            .children
-            .iter()
-            .map(|child| layout_bytes(child, shape_items_bytes))
-            .sum::<usize>()
 }
 
 /// A shapes or layout generator's tree, planned once. Other generators need none.

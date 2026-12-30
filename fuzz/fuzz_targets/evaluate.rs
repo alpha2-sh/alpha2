@@ -8,10 +8,10 @@ use libfuzzer_sys::fuzz_target;
 // project JSON under `tests/`.
 fuzz_target!(|input: (i64, i64, &str)| {
     let (time, span, json) = input;
-    let Ok(project) = alpha2_model::Project::from_json(json) else {
+    let Ok(project) = alpha2_model::ValidProject::from_json(json) else {
         return;
     };
-    let Ok(snapshot) = EngineProject::new(project) else {
+    let Ok(snapshot) = EngineProject::of_valid(project) else {
         return;
     };
     let time = MediaTime::from_ticks(time);

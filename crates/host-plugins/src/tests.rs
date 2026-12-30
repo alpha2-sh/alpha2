@@ -3,11 +3,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use alpha2_engine::extract::fixtures::{Digest, Scripted, digest_descriptor, video_input};
-use alpha2_engine::extract::{
-    Direction, Emit, ExtractRequest, ExtractSession, FrameFrom, Need, OutputSpec, SuppliedAudio,
-    SuppliedFrame, Supplier, drive,
+use alpha2_engine::extract::fixtures::{
+    Digest, Scripted, WasmPluginModule, digest_descriptor, video_input,
 };
+use alpha2_engine::extract::{
+    Direction, Emit, ExtractRequest, ExtractSession, FrameFrom, MAX_MEDIA_RECORDS_PER_CALL, Need,
+    OutputSpec, SuppliedAudio, SuppliedFrame, Supplier, drive,
+};
+use alpha2_media::SpeakerLayout;
 use alpha2_model::{DataInterval, DataSet, DataWord, Project};
 use serde_json::{Value, json};
 
@@ -303,6 +306,7 @@ impl Supplier for Frames {
         };
         Ok(pts(index).map(|pts| SuppliedFrame {
             pts: MediaTime(pts),
+            shown_from: MediaTime(pts),
             width: 4,
             height: 2,
             rgba: (0..32_u8)
@@ -532,6 +536,30 @@ fn resources_reach_the_plugin() {
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
 
+#[test]
+fn a_resource_changed_after_its_check_is_refused_at_use() {
+    let dir = scratch("resource-changed");
+    let file = dir.join("greeting.txt");
+    std::fs::write(&file, "hello").expect("resource");
+    let mut with = manifest(1, true, true);
+    let mut resource = entry(&file);
+    resource["name"] = json!("greeting");
+    with["resources"] = json!([resource]);
+    let params = json!({ "resource": "greeting" });
+    for policy in [Policy::default(), native_allowed()] {
+        std::fs::write(&file, "hello").expect("resource");
+        let mut before = loaded(&with, &params, &policy).expect("plugin");
+        run(&mut before, &params).expect("run");
+        let mut plugin = loaded(&with, &params, &policy).expect("plugin");
+        std::fs::write(&file, "jello").expect("change");
+        run(&mut plugin, &params).expect_err("the changed bytes reached the plugin");
+        std::fs::write(&file, "changed").expect("change");
+        let refused = loaded(&with, &params, &policy).expect_err("the change is seen");
+        assert_eq!(refused.code, codes::HASH_MISMATCH, "{refused}");
+    }
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
 fn failure_code(params: &Value, policy: &Policy) -> (Option<&'static str>, String) {
     let mut plugin = loaded(&manifest(1, true, true), params, policy).expect("plugin");
     match run(&mut plugin, params) {
@@ -719,61 +747,19 @@ fn module(sections: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-/// The whole wasm ABI with one memory of one page, each function a constant result, except
-/// `alpha2_pass` and `alpha2_end`, whose bodies are given as instructions.
 fn abi_module(pass: &[u8], end: &[u8]) -> Vec<u8> {
-    const I32: u8 = 0x7f;
-    const I64: u8 = 0x7e;
-    let signatures: [(&[u8], &[u8]); 6] = [
-        (&[], &[I32]),
-        (&[I32, I32], &[I32]),
-        (&[I32, I32, I32], &[]),
-        (&[], &[I64]),
-        (&[I64, I32, I32, I32, I32, I32], &[I32]),
-        (&[I64, I64, I32, I32, I32, I32, I32], &[I32]),
-    ];
-    let mut types = vec![u8::try_from(signatures.len()).expect("few")];
-    for (params, results) in signatures {
-        types.push(0x60);
-        types.push(u8::try_from(params.len()).expect("few"));
-        types.extend_from_slice(params);
-        types.push(u8::try_from(results.len()).expect("few"));
-        types.extend_from_slice(results);
+    WasmPluginModule::default()
+        .with_body("alpha2_pass", pass)
+        .with_body("alpha2_end", end)
+        .bytes()
+}
+
+fn with_memory(memory: &[u8]) -> Vec<u8> {
+    WasmPluginModule {
+        memory: memory.to_vec(),
+        ..WasmPluginModule::default()
     }
-    // (name, type, body): `i32.const 1`, `i32.const 1024`, nothing, `i64.const 0`, `i32.const 0`.
-    let functions: [(&str, u8, &[u8]); 9] = [
-        ("alpha2_abi", 0, &[0x41, 0x01]),
-        ("alpha2_alloc", 1, &[0x41, 0x80, 0x08]),
-        ("alpha2_free", 2, &[]),
-        ("alpha2_describe", 3, &[0x42, 0x00]),
-        ("alpha2_begin", 1, &[0x41, 0x00]),
-        ("alpha2_pass", 1, pass),
-        ("alpha2_video", 4, &[0x41, 0x00]),
-        ("alpha2_audio", 5, &[0x41, 0x00]),
-        ("alpha2_end", 0, end),
-    ];
-    let mut declared = vec![9];
-    let mut exports = vec![10, 6];
-    exports.extend_from_slice(b"memory");
-    exports.extend_from_slice(&[0x02, 0x00]);
-    let mut code = vec![9];
-    for (index, (name, ty, body)) in functions.iter().enumerate() {
-        declared.push(*ty);
-        exports.push(u8::try_from(name.len()).expect("short"));
-        exports.extend_from_slice(name.as_bytes());
-        exports.extend_from_slice(&[0x00, u8::try_from(index).expect("few")]);
-        code.push(u8::try_from(body.len() + 2).expect("short"));
-        code.push(0x00);
-        code.extend_from_slice(body);
-        code.push(0x0b);
-    }
-    module(&[
-        section(1, &types),
-        section(3, &declared),
-        section(5, &[0x01, 0x00, 0x01]),
-        section(7, &exports),
-        section(10, &code),
-    ])
+    .bytes()
 }
 
 fn instantiated(module: &[u8], memory_bytes: u64) -> Result<wasm::WasmTransport, PluginError> {
@@ -810,12 +796,8 @@ fn the_check_and_wasmtime_accept_the_same_features() {
     for case in alpha2_engine::extract::fixtures::wasm_feature_modules() {
         if case.allowed {
             assert!(wasm::check_module(&case.bytes).is_ok(), "{}", case.feature);
-            let error = instantiated(&case.bytes, 64 << 20)
-                .err()
-                .expect("no exports");
-            assert_eq!(
-                (error.code, error.message.as_str()),
-                (codes::LOAD_FAILED, "the module exports no memory"),
+            assert!(
+                instantiated(&case.bytes, 64 << 20).is_ok(),
                 "{}",
                 case.feature
             );
@@ -833,7 +815,11 @@ fn all_tables_together_are_bounded() {
     for _ in 0..64 {
         tables.extend_from_slice(&[0x70, 0x00, 0x80, 0x80, 0x40]);
     }
-    let error = instantiated(&module(&[section(4, &tables)]), 64 << 20)
+    let module = WasmPluginModule {
+        tables,
+        ..WasmPluginModule::default()
+    };
+    let error = instantiated(&module.bytes(), 64 << 20)
         .err()
         .expect("refused");
     assert_eq!(error.code, codes::LIMIT, "{error}");
@@ -843,7 +829,7 @@ fn all_tables_together_are_bounded() {
 #[test]
 fn a_memory_whose_minimum_is_past_the_cap_is_a_limit() {
     // (memory 1025), one page past 64 MiB.
-    let error = instantiated(&module(&[section(5, &[0x01, 0x00, 0x81, 0x08])]), 64 << 20)
+    let error = instantiated(&with_memory(&[0x01, 0x00, 0x81, 0x08]), 64 << 20)
         .err()
         .expect("refused");
     assert_eq!(
@@ -871,12 +857,9 @@ fn a_trap_after_a_refused_grow_in_an_earlier_call_is_a_trap() {
 #[test]
 fn a_cap_past_2_gib_is_taken_as_2_gib() {
     // (memory 32769), one page past 2 GiB.
-    let error = instantiated(
-        &module(&[section(5, &[0x01, 0x00, 0x81, 0x80, 0x02])]),
-        u64::MAX,
-    )
-    .err()
-    .expect("refused");
+    let error = instantiated(&with_memory(&[0x01, 0x00, 0x81, 0x80, 0x02]), u64::MAX)
+        .err()
+        .expect("refused");
     assert_eq!(error.code, codes::LIMIT, "{error}");
     assert!(error.message.contains("2147483648 bytes"), "{error}");
 }
@@ -1405,6 +1388,69 @@ fn bounded_text_cuts_at_a_character_boundary() {
     );
 }
 
+#[test]
+fn a_log_line_holds_no_escape_sequence_and_no_line_break() {
+    let logged = "a\u{1b}[31m\u{9b}31m\u{7}\nalpha2-host: a line the host never wrote";
+    let line = LogBudget::default()
+        .line(logged.as_bytes())
+        .expect("within the budget");
+    assert!(!line.contains(char::is_control), "{line:?}");
+    assert_eq!(
+        LogBudget::default()
+            .line("caf\u{e9} 3 %".as_bytes())
+            .as_deref(),
+        Some("caf\u{e9} 3 %")
+    );
+}
+
+struct Signed;
+
+impl Fetch for Signed {
+    fn fetch(&mut self, url: &str, sha256: &str, bytes: u64) -> Result<Fetched, PluginError> {
+        let path = url
+            .strip_prefix("https://ci:S3cretToken@repo.example/")
+            .and_then(|rest| rest.strip_suffix("?sig=S3cretToken"))
+            .expect("the manifest's URL");
+        Local.fetch(path, sha256, bytes)
+    }
+}
+
+#[test]
+fn a_refusal_names_an_artifact_without_the_login_and_query_of_its_url() {
+    let refusal = |scheme: &str| {
+        let mut changed = manifest(1, true, false);
+        let path = changed["artifacts"][0]["url"]
+            .as_str()
+            .expect("url")
+            .to_owned();
+        changed["artifacts"][0]["url"] = json!(format!(
+            "{scheme}://ci:S3cretToken@repo.example/{path}?sig=S3cretToken"
+        ));
+        changed["descriptor"]["input"]["max_size"] = json!(480);
+        let manifest = parse_manifest(&changed.to_string())?;
+        load(
+            LoadRequest {
+                manifest: &manifest,
+                manifest_sha256: MANIFEST_SHA256,
+                params: &serde_json::Map::new(),
+                supplied: &BTreeMap::new(),
+            },
+            &Policy::default(),
+            &mut Signed,
+            &CancelToken::default(),
+        )
+    };
+    let mismatch = refusal("https").expect_err("another descriptor");
+    assert_eq!(mismatch.code, codes::DESCRIPTOR_MISMATCH, "{mismatch}");
+    let scheme = refusal("http").expect_err("not https");
+    assert_eq!(scheme.code, codes::LOAD_FAILED, "{scheme}");
+    let shown = [mismatch.message, scheme.message]
+        .into_iter()
+        .filter(|message| message.contains("S3cretToken"))
+        .collect::<Vec<_>>();
+    assert!(shown.is_empty(), "{shown:#?}");
+}
+
 /// The words the supplied fixture emits for `params`, and what its data records.
 pub(super) fn supplied_words(
     policy: &Policy,
@@ -1620,70 +1666,11 @@ fn sleb128(mut value: i64, out: &mut Vec<u8>) {
 }
 
 fn hostcall_module(describe: &[u8], pass: &[u8]) -> Vec<u8> {
-    const I32: u8 = 0x7f;
-    const I64: u8 = 0x7e;
-    let signatures: [(&[u8], &[u8]); 8] = [
-        (&[], &[I32]),
-        (&[I32, I32], &[I32]),
-        (&[I32, I32, I32], &[]),
-        (&[], &[I64]),
-        (&[I64, I32, I32, I32, I32, I32], &[I32]),
-        (&[I64, I64, I32, I32, I32, I32, I32], &[I32]),
-        (&[I32, I32], &[I64]),
-        (&[I32, I32, I32, I32], &[I32]),
-    ];
-    let mut types = vec![u8::try_from(signatures.len()).expect("few")];
-    for (params, results) in signatures {
-        types.push(0x60);
-        types.push(u8::try_from(params.len()).expect("few"));
-        types.extend_from_slice(params);
-        types.push(u8::try_from(results.len()).expect("few"));
-        types.extend_from_slice(results);
-    }
-    let host_imports: [(&str, u8); 3] = [("emit", 1), ("resource_size", 6), ("resource_read", 7)];
-    let mut imports = vec![u8::try_from(host_imports.len()).expect("few")];
-    for (name, ty) in host_imports {
-        imports.push(6);
-        imports.extend_from_slice(b"alpha2");
-        imports.push(u8::try_from(name.len()).expect("short"));
-        imports.extend_from_slice(name.as_bytes());
-        imports.push(0x00);
-        imports.push(ty);
-    }
-    let functions: [(&str, u8, &[u8]); 9] = [
-        ("alpha2_abi", 0, &[0x41, 0x01]),
-        ("alpha2_alloc", 1, &[0x41, 0x80, 0x08]),
-        ("alpha2_free", 2, &[]),
-        ("alpha2_describe", 3, describe),
-        ("alpha2_begin", 1, &[0x41, 0x00]),
-        ("alpha2_pass", 1, pass),
-        ("alpha2_video", 4, &[0x41, 0x00]),
-        ("alpha2_audio", 5, &[0x41, 0x00]),
-        ("alpha2_end", 0, &[0x41, 0x00]),
-    ];
-    let mut declared = vec![9];
-    let mut exports = vec![10, 6];
-    exports.extend_from_slice(b"memory");
-    exports.extend_from_slice(&[0x02, 0x00]);
-    let mut code = vec![9];
-    for (index, (name, ty, body)) in functions.iter().enumerate() {
-        declared.push(*ty);
-        exports.push(u8::try_from(name.len()).expect("short"));
-        exports.extend_from_slice(name.as_bytes());
-        exports.extend_from_slice(&[0x00, u8::try_from(index + host_imports.len()).expect("few")]);
-        leb128((body.len() + 2) as u64, &mut code);
-        code.push(0x00);
-        code.extend_from_slice(body);
-        code.push(0x0b);
-    }
-    module(&[
-        section(1, &types),
-        section(2, &imports),
-        section(3, &declared),
-        section(5, &[0x01, 0x00, 0x01]),
-        section(7, &exports),
-        section(10, &code),
-    ])
+    WasmPluginModule::default()
+        .with_host_functions()
+        .with_body("alpha2_describe", describe)
+        .with_body("alpha2_pass", pass)
+        .bytes()
 }
 
 #[test]
@@ -1783,6 +1770,49 @@ fn a_wasm_describe_that_traps_or_runs_too_long_fails_as_trapped_or_limit() {
 }
 
 #[test]
+#[ignore = "run as a child of the_epoch_stands_still_between_calls"]
+fn count_epoch_ticks_in_and_between_calls() {
+    let looping = hostcall_module(&[0x03, 0x40, 0x0c, 0x00, 0x0b, 0x00], &[0x41, 0x00]);
+    let mut transport = wasm::WasmTransport::new(
+        "test",
+        &looping,
+        &sha256_hex(&looping),
+        resources::ResourceReader::new(resources::ResourceSet::default(), CancelToken::default()),
+        Vec::new(),
+        &Policy {
+            call_deadline: Duration::from_millis(300),
+            ..Policy::default()
+        },
+        CancelToken::default(),
+    )
+    .expect("loads");
+    let before = wasm::test_hooks::ticks();
+    transport.describe().expect_err("runs past the deadline");
+    let after = wasm::test_hooks::ticks();
+    assert!(after > before, "the epoch advances during a call");
+    std::thread::sleep(Duration::from_millis(500));
+    let idle = wasm::test_hooks::ticks() - after;
+    assert!(idle <= 1, "{idle} ticks without a call");
+}
+
+#[test]
+fn the_epoch_stands_still_between_calls() {
+    let child = Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "tests::count_epoch_ticks_in_and_between_calls",
+            "--ignored",
+        ])
+        .output()
+        .expect("child");
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+}
+
+#[test]
 fn a_wasm_describe_that_traps_after_a_refused_grow_fails_as_limit() {
     let mut body = vec![0x41];
     sleb128(2_000, &mut body);
@@ -1808,20 +1838,178 @@ fn a_wasm_describe_outside_its_memory_is_still_a_descriptor_mismatch() {
     assert_eq!(empty.describe().expect("an empty descriptor"), "");
 }
 
+fn module_that_pushes(value: i64) -> Vec<u8> {
+    let mut pass = vec![0x41];
+    sleb128(value, &mut pass);
+    pass.extend_from_slice(&[0x1a, 0x41, 0x00]);
+    abi_module(&pass, &[0x41, 0x00])
+}
+
+#[test]
+fn a_cancel_during_a_compile_answers_at_once_and_the_module_is_kept() {
+    let module = module_that_pushes(7_001);
+    let sha256 = sha256_hex(&module);
+    let release = wasm::test_hooks::hold_next_compile_until_dropped(&sha256);
+    let cancel = CancelToken::default();
+    let refused = std::thread::scope(|scope| {
+        let load = scope.spawn(|| {
+            wasm::WasmTransport::new(
+                "test",
+                &module,
+                &sha256,
+                resources::ResourceReader::new(
+                    resources::ResourceSet::default(),
+                    CancelToken::default(),
+                ),
+                Vec::new(),
+                &Policy::default(),
+                cancel.clone(),
+            )
+            .err()
+        });
+        while wasm::test_hooks::compiles(&sha256) == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        cancel.cancel();
+        load.join().expect("join")
+    });
+    assert_eq!(refused.expect("cancelled").code, CANCELLED);
+    drop(release);
+    instantiated(&module, 64 << 20).expect("the compile went on");
+    assert_eq!(wasm::test_hooks::compiles(&sha256), 1);
+}
+
+fn load_as_a_new_process(module: &[u8], cache: &Path) {
+    load_unless_cancelled(module, cache, CancelToken::default()).expect("loads");
+}
+
+fn load_unless_cancelled(
+    module: &[u8],
+    cache: &Path,
+    cancel: CancelToken,
+) -> Result<(), PluginError> {
+    let sha256 = sha256_hex(module);
+    wasm::test_hooks::forget(&sha256);
+    wasm::WasmTransport::new(
+        "test",
+        module,
+        &sha256,
+        resources::ResourceReader::new(resources::ResourceSet::default(), CancelToken::default()),
+        Vec::new(),
+        &Policy {
+            module_cache: Some(cache.to_owned()),
+            ..Policy::default()
+        },
+        cancel,
+    )
+    .map(drop)
+}
+
+fn wait_for_the_stored_module(file: &module_cache::ModuleFile) {
+    let engine = wasm::engine().expect("engine");
+    while file.load(engine).is_none() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_module_compiled_by_another_process_is_loaded_from_disk() {
+    let module = module_that_pushes(7_003);
+    let sha256 = sha256_hex(&module);
+    let cache = scratch("module-cache").join("compiled");
+    let file = module_cache::ModuleFile::new(&cache, wasm::engine().expect("engine"), &sha256);
+    load_as_a_new_process(&module, &cache);
+    wait_for_the_stored_module(&file);
+    load_as_a_new_process(&module, &cache);
+    assert_eq!(wasm::test_hooks::compiles(&sha256), 1);
+}
+
+#[test]
+fn a_panic_while_a_stored_module_loads_compiles_it_instead() {
+    let module = module_that_pushes(7_050);
+    let sha256 = sha256_hex(&module);
+    let cache = scratch("module-cache-panic").join("compiled");
+    wasm::test_hooks::panic_in_loads_of(&sha256);
+    let cancel = CancelToken::default();
+    let late = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(20));
+        late.cancel();
+    });
+    load_unless_cancelled(&module, &cache, cancel).expect("loads");
+    assert_eq!(wasm::test_hooks::compiles(&sha256), 1);
+}
+
+#[test]
+fn a_damaged_or_foreign_cache_file_is_compiled_over() {
+    let module = module_that_pushes(7_004);
+    let sha256 = sha256_hex(&module);
+    let cache = scratch("module-cache-damaged").join("compiled");
+    let engine = wasm::engine().expect("engine");
+    let file = module_cache::ModuleFile::new(&cache, engine, &sha256);
+    load_as_a_new_process(&module, &cache);
+    wait_for_the_stored_module(&file);
+    let good = std::fs::read(file.path()).expect("stored");
+
+    let truncated = good[..good.len() - 1].to_vec();
+    let mut changed = good.clone();
+    *changed.last_mut().expect("bytes") ^= 1;
+    let mut other_tag = good.clone();
+    other_tag[0] ^= 1;
+    let foreign = {
+        let other = wasmtime::Engine::default();
+        let payload = wasmtime::Module::new(&other, &module)
+            .and_then(|module| module.serialize())
+            .expect("serialized");
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(&payload);
+        [&good[..16], digest.as_slice(), &payload].concat()
+    };
+    for (compiles, unusable) in [Vec::new(), truncated, changed, other_tag, foreign]
+        .into_iter()
+        .enumerate()
+    {
+        std::fs::write(file.path(), unusable).expect("write");
+        assert!(file.load(engine).is_none());
+        load_as_a_new_process(&module, &cache);
+        wait_for_the_stored_module(&file);
+        assert_eq!(wasm::test_hooks::compiles(&sha256), compiles + 2);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cache_directory_others_can_write_is_not_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let module = module_that_pushes(7_005);
+    let sha256 = sha256_hex(&module);
+    let cache = scratch("module-cache-shared").join("compiled");
+    let file = module_cache::ModuleFile::new(&cache, wasm::engine().expect("engine"), &sha256);
+    load_as_a_new_process(&module, &cache);
+    wait_for_the_stored_module(&file);
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o777)).expect("chmod");
+    load_as_a_new_process(&module, &cache);
+    assert_eq!(wasm::test_hooks::compiles(&sha256), 2);
+}
+
+#[test]
+fn two_runs_of_one_module_compile_it_once() {
+    let module = module_that_pushes(7_002);
+    let sha256 = sha256_hex(&module);
+    let release = wasm::test_hooks::hold_next_compile_until_dropped(&sha256);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| instantiated(&module, 64 << 20).expect("loads"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        drop(release);
+    });
+    assert_eq!(wasm::test_hooks::compiles(&sha256), 1);
+}
+
 #[test]
 fn four_threads_compile_distinct_wasm_modules_concurrently() {
-    let modules: Vec<Vec<u8>> = (0..4_i64)
-        .map(|id| {
-            let mut pass = vec![0x41];
-            sleb128(id, &mut pass);
-            pass.extend_from_slice(&[0x1a, 0x41, 0x00]);
-            abi_module(&pass, &[0x41, 0x00])
-        })
-        .collect();
-    let mut shared_pass = vec![0x41];
-    sleb128(99, &mut shared_pass);
-    shared_pass.extend_from_slice(&[0x1a, 0x41, 0x00]);
-    let shared_module = abi_module(&shared_pass, &[0x41, 0x00]);
+    let modules: Vec<Vec<u8>> = (0..4_i64).map(module_that_pushes).collect();
+    let shared_module = module_that_pushes(99);
     let barrier = std::sync::Barrier::new(4);
     std::thread::scope(|scope| {
         for bytes in &modules {
@@ -2766,6 +2954,7 @@ impl Supplier for TimelineTestSupplier {
         };
         Ok(Some(SuppliedFrame {
             pts: *time,
+            shown_from: *time,
             width: 32,
             height: 32,
             rgba: vec![200; 32 * 32 * 4],
@@ -2779,7 +2968,7 @@ impl Supplier for TimelineTestSupplier {
         let mut samples = vec![0.8_f32; n];
         samples.extend(std::iter::repeat_n(-0.4_f32, n));
         Ok(SuppliedAudio {
-            channels: 2,
+            speakers: SpeakerLayout::STEREO,
             samples,
         })
     }
@@ -2798,7 +2987,7 @@ impl alpha2_engine::process::MediaSink for CollectMediaSink {
         _start_sample: i64,
         _frames: u32,
         _rate: u32,
-        _channels: u32,
+        _speakers: &SpeakerLayout,
         samples: &[f32],
     ) -> Result<(), String> {
         self.audio.extend_from_slice(samples);
@@ -2929,7 +3118,7 @@ fn lazy_mode_fetches_only_matched_resource_and_hides_unmatched() {
                 (params_json, expected_file, forbidden_file, expected_text),
             );
         }
-        let unmatched_params = json!({ "mode": "neither" })
+        let unmatched_params = json!({ "mode": "none" })
             .as_object()
             .cloned()
             .expect("object");
@@ -3339,6 +3528,7 @@ fn wasm_plugin_always_receives_disabled_gpu_hints() {
     plugin.0.transport = Box::new(CaptureBegin(std::sync::Arc::clone(&captured)));
 
     let mut ctx = RunContext {
+        params: serde_json::Map::new(),
         range: alpha2_time::TimeRange::new(MediaTime(0), MediaTime(4_000)).expect("range"),
         passes: vec![alpha2_engine::extract::Pass {
             start: MediaTime(0),
@@ -3679,7 +3869,7 @@ impl Supplier for TwelveChannelSource {
             return Err("source audio only".into());
         };
         Ok(SuppliedAudio {
-            channels: 12,
+            speakers: SpeakerLayout::default_for(12).expect("a layout"),
             samples: vec![0.5; 12 * *frames as usize],
         })
     }

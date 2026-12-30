@@ -6,6 +6,7 @@
 
 mod cache;
 mod fetch;
+mod flight;
 mod location;
 mod protocol;
 mod reader;
@@ -22,6 +23,7 @@ pub use location::{SourceLocation, decode_error};
 pub use reader::{RemoteReader, RemoteStream};
 
 use cache::BlockCache;
+use flight::Flights;
 use protocol::ObjectFacts;
 
 /// Blocks are this long and aligned to the object's offsets.
@@ -30,7 +32,7 @@ pub const BLOCK_BYTES: u64 = 256 * 1024;
 pub const MIN_CACHE_BYTES: u64 = 4 * 1024 * 1024;
 /// The block cache of a request that names none, before it is fitted to the machine.
 pub const DEFAULT_CACHE_BYTES: u64 = 64 * 1024 * 1024;
-/// Attempts at one range before it fails.
+/// Attempts in a row that bring less than [`BLOCK_BYTES`] of a range before it fails.
 pub const MAX_ATTEMPTS: usize = 5;
 /// The waits between attempts.
 pub const BACKOFF: [Duration; MAX_ATTEMPTS - 1] = [
@@ -115,7 +117,8 @@ pub struct RangeResponse {
     pub status: u16,
     /// The headers read.
     pub headers: ResponseHeaders,
-    /// The body; dropping it drops the connection.
+    /// The body. A transport may keep the connection once a read returned 0; dropping the body
+    /// earlier drops the connection.
     pub body: Box<dyn Read + Send>,
 }
 
@@ -302,27 +305,7 @@ impl From<RemoteError> for std::io::Error {
     }
 }
 
-/// `url` as a message shows it: scheme, host, port and path, without user info, query or
-/// fragment, which may carry credentials (a signed URL's signature). A path is shown whole.
-#[must_use]
-pub fn shown_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    if scheme.is_empty()
-        || !scheme
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"+-.".contains(&byte))
-    {
-        return url.to_owned();
-    }
-    let rest = rest.split(['?', '#']).next().unwrap_or_default();
-    let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    format!("{scheme}://{host}{path}")
-}
+pub use alpha2_media::shown_url;
 
 pub(crate) trait Clock: Send + Sync {
     fn now(&self) -> Duration;
@@ -474,6 +457,7 @@ impl RemoteSession {
             shown: shown_url(url),
             facts,
             shared: Arc::clone(&self.shared),
+            flights: Flights::default(),
         });
         Ok(Arc::clone(
             self.objects
@@ -510,6 +494,7 @@ pub struct RemoteObject {
     shown: String,
     facts: ObjectFacts,
     shared: Arc<Shared>,
+    flights: Flights,
 }
 
 impl RemoteObject {

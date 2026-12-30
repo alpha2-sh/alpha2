@@ -7,29 +7,51 @@ import { pathToFileURL } from "node:url";
 import { harnessTiming } from "../test-report.mjs";
 import { root } from "./fixtures.mjs";
 
-/**
- * Runs one parity subcheck and emits a timed `ok` or `FAIL` line for `test-report.mjs`.
- *
- * @template T
- * @param {string} name
- * @param {() => Promise<T>} fn
- * @returns {Promise<T>}
- */
-export async function runSubcheck(name, fn) {
-  const started = performance.now();
-  try {
-    const value = await fn();
-    process.stdout.write(
-      `ok ${name}${harnessTiming(performance.now() - started)}\n`,
-    );
-    return value;
-  } catch (error) {
-    const reason = String(error?.message ?? error).split("\n")[0];
-    process.stdout.write(
-      `FAIL ${name}: ${reason}${harnessTiming(performance.now() - started)}\n`,
-    );
-    throw error;
-  }
+/** @typedef {ReturnType<typeof parityChecks>} ParityChecks */
+
+/** Runs cases that each emit a timed `ok`, `FAIL` or `skip` line for `test-report.mjs`. */
+export function parityChecks() {
+  /** @type {Map<string, "ok" | "FAIL" | "skip">} */
+  const outcomes = new Map();
+  return {
+    /** @returns {string[]} */
+    get failed() {
+      return [...outcomes.keys()].filter(
+        (name) => outcomes.get(name) === "FAIL",
+      );
+    },
+
+    /**
+     * @param {string} name
+     * @param {() => Promise<unknown>} fn
+     * @param {string[]} [needs] The cases whose output this one reads.
+     */
+    async run(name, fn, needs = []) {
+      const unknown = needs.find((need) => !outcomes.has(need));
+      if (unknown !== undefined)
+        throw new Error(`${name} needs ${unknown}, which has not run`);
+      const missing = needs.find((need) => outcomes.get(need) !== "ok");
+      const started = performance.now();
+      /** @param {"ok" | "FAIL" | "skip"} outcome @param {string} [reason] */
+      const end = (outcome, reason) => {
+        outcomes.set(name, outcome);
+        process.stdout.write(
+          `${outcome} ${name}${reason === undefined ? "" : `: ${reason}`}${harnessTiming(performance.now() - started)}\n`,
+        );
+      };
+      if (missing !== undefined) {
+        end("skip", `needs ${missing}`);
+        return;
+      }
+      try {
+        await fn();
+        end("ok");
+      } catch (error) {
+        end("FAIL", String(error?.message ?? error).split("\n")[0]);
+        process.stderr.write(`${error?.stack ?? error}\n`);
+      }
+    },
+  };
 }
 
 /** @returns {Promise<void>} */

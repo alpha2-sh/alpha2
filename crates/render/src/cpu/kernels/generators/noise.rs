@@ -5,8 +5,8 @@ use std::f32::consts::TAU;
 use super::Pattern;
 use crate::cpu::kernels::effects::{saturate, seed};
 use crate::cpu::kernels::{
-    CpuKernel, KernelContext, builtin_cell, builtin_hash, builtin_hash3, builtin_unit, fract, mix,
-    pixel_uv, shade_row,
+    CpuKernel, KernelContext, KernelScratch, builtin_cell, builtin_hash, builtin_hash3,
+    builtin_unit, fract, mix, pixel_uv, shade_row,
 };
 
 pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
@@ -60,7 +60,14 @@ fn fractal_value_noise(p: [f32; 3], layer: u32) -> f32 {
 }
 
 impl CpuKernel for FractalNoise {
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let seed = seed(context.float("seed"));
         let pattern = Pattern::new(context, context.vec2("offset"), context.float("rotation"));
         let stretch = context.vec2("stretch");
@@ -162,7 +169,14 @@ struct Site {
 }
 
 impl CpuKernel for CellularNoise {
-    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        _: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
         let seed = seed(context.float("seed"));
         let pattern = Pattern::new(context, context.vec2("offset"), context.float("rotation"));
         let scale = context.float("scale");

@@ -1,28 +1,37 @@
 // Frame keys come only from the engine's project snapshot; hosts must not derive them (for example
 // by rounding `timelineSeconds - clip.start`).
 
+import { coded } from "./coded-error.js";
 import type { FrameUploadReceipt } from "./effects.js";
 import type { ColorMetadata } from "./generated/project-schema.js";
 import {
   type ChromaSiting,
-  isHdrVideoFrame,
   isPlanarVideoFrame,
   decodeRefusalMessage,
+  needsPlanes,
   NonPlanarVideoFrameError,
   PlanarCopyPool,
   PlanarDecodeUnavailableError,
   type PlanarFrameIdentity,
   type PlanarYuvEngine,
   type PlanarYuvFrame,
+  resolveFrameColor,
   uploadPlanarYuvFrame,
   type VideoConversion,
 } from "./hdr-frames.js";
 import { DecodeSlots } from "./decode-slots.js";
-import { decoderConsumerId, microsecondsToTicks } from "./media.js";
+import { microsecondsToTicks } from "./media.js";
 import {
+  type ExactFrameKey,
   PhysicalFrameAliases,
   type PhysicalFrameIdentity,
 } from "./physical-frames.js";
+import {
+  consumerOf,
+  decoderCursorKey,
+  type UpcomingNeed,
+  upcomingNeeds,
+} from "./upcoming-needs.js";
 import {
   intakeVideoFrame,
   readbackCounters,
@@ -31,9 +40,11 @@ import {
 } from "./frame-intake.js";
 
 export type { ReadbackRecoveryStats } from "./frame-intake.js";
+export { decoderCursorKey, type UpcomingNeed } from "./upcoming-needs.js";
 
 const TICKS_PER_SECOND = 120_000;
 
+const MAX_HELD_FRAMES = 512;
 const DEFAULT_MAX_RETIRED_FRAME_BYTES = 256 * 1024 * 1024;
 const DEFAULT_MAX_CACHED_IMAGE_BYTES = 256 * 1024 * 1024;
 const DEFAULT_MAX_DECODE_CONCURRENCY = 2;
@@ -55,17 +66,11 @@ export interface FrameNeed {
    * weighted sum of the two.
    */
   readonly following?: true;
-}
-
-/** A source read that starts later on the timeline; see {@link FrameSupply.upcomingNeeds}. */
-export interface UpcomingNeed {
-  /** The first timeline tick that reads it. */
-  readonly timeTicks: bigint;
-  /** What the engine needs at that tick. */
-  readonly need: FrameNeed;
-  /** The decoder cursor that will read it, and the consumer half of its key. */
-  readonly cursor: string;
-  readonly consumerId: string;
+  /**
+   * How many times smaller than the output, per axis, the picture may be stored: 2, 4, 8 or 16.
+   * Absent means 1. The same for every need of a source.
+   */
+  readonly reduction?: number;
 }
 
 /** A timeline source as the host knows it. */
@@ -86,6 +91,8 @@ export interface FrameSupplyVideoFrame {
   readonly mirror?: boolean;
   /** WebCodecs does not report it; see `chromaSitingForStream`. */
   readonly chromaSiting?: ChromaSiting;
+  /** The color space the track declares; see `resolveFrameColor`. */
+  readonly streamColor?: VideoColorSpaceInit;
   /**
    * The frame after this one, answered when the request asked for it
    * ({@link FrameSupplyDecodeOptions.following}); `null` when this is the source's last frame. The
@@ -142,6 +149,19 @@ export type FrameSupplyRasterFrame = {
       readonly pixels: Uint8Array;
       /** Default `"premultiplied"`; decoded images are usually `"straight"`. */
       readonly alpha?: "premultiplied" | "straight";
+      /** `"contain"`, the default, scales the frame into the output. */
+      readonly placement?: "contain";
+    }
+  | {
+      readonly precision?: "rgba8";
+      /** Premultiplied sRGB RGBA8, rows packed. */
+      readonly pixels: Uint8Array;
+      readonly alpha?: "premultiplied";
+      /**
+       * The frame lies unscaled in the middle of the output, and what reaches over it is cut off.
+       * For a still, other `pixels` are another picture.
+       */
+      readonly placement: "native";
     }
   | {
       readonly precision: "linear_f16";
@@ -185,6 +205,11 @@ export interface FrameSupplyDecodeOptions {
    * Set when the clip mixes frames: answer the frame with the one after it in its `following`.
    */
   readonly following?: true;
+  /**
+   * The need's {@link FrameNeed.reduction}. An animation drawn from vectors to fit the output
+   * divided by it, rounded up, is stored without resampling. A decoded picture may ignore it.
+   */
+  readonly reduction?: number;
   /** Aborted once nobody waits for the frame; reject then. */
   readonly signal?: AbortSignal;
   /**
@@ -192,6 +217,15 @@ export interface FrameSupplyDecodeOptions {
    * is ready well before the answer, at most once. The supply takes ownership of it.
    */
   readonly onNearest?: (nearest: FrameSupplyFrame) => void;
+}
+
+/** The displayed shape of a source whose pictures have no alpha. */
+export interface OpaquePicture {
+  /** Picture size in pixels, after its rotation and before its pixel aspect ratio. */
+  readonly width: number;
+  readonly height: number;
+  /** Width to height of one pixel after the rotation, in whole numbers. Square when left out. */
+  readonly pixelAspect?: readonly [width: number, height: number];
 }
 
 /** Host callbacks and frame geometry for one `supply` call. */
@@ -207,6 +241,12 @@ export interface FrameSupplyOptions {
   readonly contentOf?: (sourceId: string) => unknown;
   /** Sources still in the project; others have their uploads retired. */
   readonly liveSourceIds: ReadonlySet<string>;
+  /**
+   * What is known of a source whose pictures are certainly opaque, given on to the engine's
+   * `setOpaqueSources` so that nothing is decoded for what they cover. Answer from the frames'
+   * file (for a proxy, its own), and `null` while it is not read or may have alpha.
+   */
+  readonly opaqueOf?: (sourceId: string) => OpaquePicture | null | undefined;
   // `supply` destructures these, so bind object methods before passing them.
   /** A missing layer makes `supply` reject. */
   readonly getLayer: (sourceId: string) => FrameSupplyLayer | null | undefined;
@@ -232,9 +272,10 @@ export interface FrameRenderOptions extends FrameSupplyOptions {
   /**
    * Called at most once, before `render` resolves, after the engine presented the timestamp with
    * the nearest frames its decoders gave first ({@link FrameSupplyDecodeOptions.onNearest}). Not
-   * called when more sources are read than decode at once.
+   * called when more sources are read than decode at once. The exact frame is presented only after
+   * a returned promise settled, so the picture can be captured until then.
    */
-  readonly onProvisional?: (playback: PlaybackResult) => void;
+  readonly onProvisional?: (playback: PlaybackResult) => void | Promise<void>;
   /**
    * Aborted when `isCurrent` turns false, so that a read which already gave its nearest frame stops
    * decoding. Other reads end on their own, and keep their place in the source.
@@ -267,11 +308,10 @@ export interface FrameSupplyConfig extends FrameRetentionOptions {
    */
   readonly unreadableFrames?: "redecode" | "present";
   /**
-   * Handling of a source the engine must convert (HDR or declared color) when no decoder gives
-   * planes. `"refuse"` (default) rejects with `PlanarDecodeUnavailableError`. `"present-degraded"`
-   * shows the browser's conversion via `uploadDegradedVideoFrame` and lists the source in
-   * `degradedSources`; the engine then refuses to export such frames. Exports should keep
-   * `"refuse"`.
+   * Handling of a source whose frames `needsPlanes` when no decoder gives planes. `"refuse"`
+   * (default) rejects with `PlanarDecodeUnavailableError`. `"present-degraded"` shows the browser's
+   * conversion via `uploadDegradedVideoFrame` and lists the source in `degradedSources`; the engine
+   * then refuses to export such frames. Exports should keep `"refuse"`.
    */
   readonly opaqueEngineFrames?: "refuse" | "present-degraded";
 }
@@ -290,6 +330,7 @@ class NearestReads {
   readonly #reads: readonly number[];
   readonly #answers: readonly (DecodedNeed | undefined)[];
   readonly #nearest = new Map<number, DecodedNeed>();
+  readonly #held = new Set<number>();
   #presenting: Promise<void> | undefined;
   #taking: boolean;
   #ended = false;
@@ -328,7 +369,8 @@ class NearestReads {
     };
   }
 
-  answered(read: number): void {
+  answered(read: number, held = false): void {
+    if (held) this.#held.add(read);
     const nearest = this.#nearest.get(read);
     if (nearest !== undefined) {
       this.#nearest.delete(read);
@@ -348,7 +390,10 @@ class NearestReads {
   #presentOnceComplete(): void {
     if (!this.#taking || this.#nearest.size === 0) return;
     const complete = this.#reads.every(
-      (read) => this.#answers[read] !== undefined || this.#nearest.has(read),
+      (read) =>
+        this.#answers[read] !== undefined ||
+        this.#nearest.has(read) ||
+        this.#held.has(read),
     );
     if (!complete) return;
     this.#taking = false;
@@ -362,6 +407,14 @@ class NearestReads {
   }
 }
 
+interface HeldFrame {
+  readonly content: number;
+  readonly width: number;
+  readonly height: number;
+  readonly reduction: number;
+  readonly upload: FrameUploadReceipt;
+}
+
 interface DecodedNeed {
   readonly need: FrameNeed;
   readonly layer: FrameSupplyLayer;
@@ -373,7 +426,6 @@ interface DecodedNeed {
    */
   readonly planar?: {
     readonly declared: string | undefined;
-    /** HDR or project-declared color. */
     readonly required: boolean;
   };
   /** Presented through the browser's conversion (degraded source). */
@@ -434,6 +486,14 @@ export class FrameGenerationRetainer {
     }
   }
 
+  /** Makes a held generation the last to be released, since it was shown again. */
+  keep(generation: bigint): void {
+    const at = this.#retired.findIndex(
+      (upload) => upload.generation === generation,
+    );
+    if (at >= 0) this.#retired.push(...this.#retired.splice(at, 1));
+  }
+
   /** Forgets held generations without releasing them, after the engine dropped its frame store. */
   discardAll(): void {
     this.#retired = [];
@@ -482,6 +542,13 @@ export interface FrameSupplyEngine {
   readonly deviceLost: boolean;
   readonly supportsExternalVideoFrame: boolean;
   frameNeeds(timeTicks: bigint): string;
+  /** A JSON object of {@link OpaquePicture} by source ID, replacing the last one. */
+  setOpaqueSources?(sourcesJson: string): void;
+  /**
+   * `frameNeeds`, and keeps the frame's sources from eviction until it is drawn or another frame
+   * is held. Throws `RESOURCE_LIMIT` when they do not fit the engine's limit for one frame.
+   */
+  holdFrame(timeTicks: bigint): string;
   uploadRgbaImage(
     sourceId: string,
     width: number,
@@ -503,6 +570,7 @@ export interface FrameSupplyEngine {
     height: number,
     rotation: number | undefined,
     mirror: boolean,
+    reduction?: number,
   ): FrameUploadReceipt;
   /** Presents a frame through the browser's conversion and marks its source degraded. */
   uploadDegradedVideoFrame?(
@@ -513,6 +581,7 @@ export interface FrameSupplyEngine {
     height: number,
     rotation: number,
     mirror: boolean,
+    reduction?: number,
   ): FrameUploadReceipt;
   /** Converts planar YUV with the project's color pipeline; used for all HDR frames. */
   uploadYuvFrame?: PlanarYuvEngine["uploadYuvFrame"];
@@ -526,6 +595,7 @@ export interface FrameSupplyEngine {
     premultiplied: boolean,
     outputWidth: number,
     outputHeight: number,
+    reduction?: number,
   ) => FrameUploadReceipt;
   /** Like `uploadPresentedRgbaFrame`, for a still shown at every time. */
   uploadPresentedRgbaImage?: (
@@ -534,6 +604,20 @@ export interface FrameSupplyEngine {
     height: number,
     pixels: Uint8Array,
     premultiplied: boolean,
+    outputWidth: number,
+    outputHeight: number,
+    reduction?: number,
+  ) => FrameUploadReceipt;
+  /**
+   * Stores a premultiplied RGBA8 picture unscaled in the middle of the output, for one time or,
+   * without one, for every time.
+   */
+  uploadPlacedRgba?: (
+    sourceId: string,
+    mediaTimeTicks: bigint | undefined,
+    width: number,
+    height: number,
+    pixels: Uint8Array,
     outputWidth: number,
     outputHeight: number,
   ) => FrameUploadReceipt;
@@ -546,6 +630,7 @@ export interface FrameSupplyEngine {
     pixels: Uint16Array,
     outputWidth: number,
     outputHeight: number,
+    reduction?: number,
   ) => FrameUploadReceipt;
   /** Like `uploadPresentedLinearFrame`, for a still shown at every time. */
   uploadPresentedLinearImage?: (
@@ -555,6 +640,7 @@ export interface FrameSupplyEngine {
     pixels: Uint16Array,
     outputWidth: number,
     outputHeight: number,
+    reduction?: number,
   ) => FrameUploadReceipt;
   /** Whether the loaded project declares `sourceId` HDR. */
   hdrSource?(sourceId: string): boolean;
@@ -614,15 +700,8 @@ interface CachedImage {
   readonly still: Still;
   readonly width: number;
   readonly height: number;
+  readonly reduction: number;
   lastUsed: bigint;
-}
-
-/**
- * Keys the decoder cursor of one clip reading one asset. Clips sharing a source need separate
- * cursors, or one decoder would seek back and forth every frame.
- */
-export function decoderCursorKey(assetId: string, consumerId: string): string {
-  return `${assetId}\u0000${consumerId}`;
 }
 
 /** Cumulative raw source video a {@link FrameSupply} copied through script memory. */
@@ -645,6 +724,7 @@ export class FrameSupply {
   readonly #maxDecodeConcurrency: number;
   readonly #images = new Map<string, CachedImage>();
   readonly #physicalFrames = new PhysicalFrameAliases();
+  readonly #held = new Map<string, HeldFrame>();
   readonly #decodeTails = new Map<string, Promise<void>>();
   readonly #decodeSlots: DecodeSlots;
   #cachedImageBytes = 0;
@@ -658,6 +738,7 @@ export class FrameSupply {
   #imageUse = 0n;
   readonly #contents = new Map<string, SourceContent>();
   #nextEpoch = 0;
+  #statesOpaque = false;
   /**
    * Replaced or evicted still uploads, retired at the next {@link FrameSupply.retire}. Retiring
    * immediately could release a generation that an alias just served before the engine renders it.
@@ -729,6 +810,81 @@ export class FrameSupply {
     return { ...this.#readback };
   }
 
+  #recordUpload(
+    identity: PhysicalFrameIdentity,
+    exact: ExactFrameKey,
+    reduction: number | null,
+    upload: FrameUploadReceipt,
+  ): void {
+    this.#physicalFrames.record(identity, exact);
+    const key = exactKey(exact);
+    this.#held.delete(key);
+    if (reduction === null) return;
+    this.#held.set(key, {
+      content: identity.contentGeneration,
+      width: identity.outputWidth,
+      height: identity.outputHeight,
+      reduction,
+      upload,
+    });
+    for (const oldest of this.#held.keys()) {
+      if (this.#held.size <= MAX_HELD_FRAMES) break;
+      this.#held.delete(oldest);
+    }
+  }
+
+  #aliasPhysical(
+    identity: PhysicalFrameIdentity,
+    exact: ExactFrameKey,
+    reduction: number,
+  ): boolean {
+    let shared: FrameUploadReceipt | undefined;
+    const aliased = this.#physicalFrames.alias(
+      identity,
+      exact,
+      (existing, requested) => {
+        shared = this.#held.get(exactKey(existing))?.upload;
+        return this.#engine.aliasVideoFrame(
+          requested.sourceId,
+          existing.mediaTimeTicks,
+          requested.mediaTimeTicks,
+        );
+      },
+    );
+    if (!aliased) return false;
+    if (shared === undefined) this.#held.delete(exactKey(exact));
+    else {
+      this.#recordUpload(identity, exact, reduction, shared);
+      this.#retainer.keep(shared.generation);
+    }
+    return true;
+  }
+
+  #showHeld(
+    need: FrameNeed,
+    content: number,
+    width: number,
+    height: number,
+  ): boolean {
+    const ticks = BigInt(need.mediaTimeTicks);
+    const key = exactKey({ sourceId: need.sourceId, mediaTimeTicks: ticks });
+    const held = this.#held.get(key);
+    if (
+      held === undefined ||
+      held.content !== content ||
+      held.width !== width ||
+      held.height !== height ||
+      held.reduction !== (need.reduction ?? 1)
+    )
+      return false;
+    this.#held.delete(key);
+    if (!this.#engine.aliasVideoFrame(need.sourceId, ticks, ticks))
+      return false;
+    this.#held.set(key, held);
+    this.#retainer.keep(held.upload.generation);
+    return true;
+  }
+
   #trace(sourceId: string, mediaTimeTicks: string, pixels: Uint8Array): void {
     if (!this.onUpload) return;
     // Sample sparsely: a full hash per frame would dominate export time.
@@ -744,42 +900,20 @@ export class FrameSupply {
    * The reads that `untilTicks` needs and `timeTicks` does not, each at the tick it starts, so a
    * host can open and seek their decoders before playback arrives. A read whose cursor (see
    * {@link decoderCursorKey}) `known` accepts is left out. One that starts and ends between the two
-   * ticks is not found.
+   * ticks is not found. A read that goes on where one that ends stops names that one's cursor in
+   * `continues`.
    */
   upcomingNeeds(
     timeTicks: bigint,
     untilTicks: bigint,
     known: (cursor: string) => boolean = () => false,
   ): UpcomingNeed[] {
-    if (untilTicks <= timeTicks) return [];
-    const sampled = new Map<bigint, Map<string, FrameNeed>>();
-    const needsAt = (ticks: bigint): Map<string, FrameNeed> => {
-      let needs = sampled.get(ticks);
-      if (needs === undefined) {
-        needs = new Map(
-          (JSON.parse(this.#engine.frameNeeds(ticks)) as FrameNeed[]).map(
-            (need) => [decoderCursorKey(need.sourceId, consumerOf(need)), need],
-          ),
-        );
-        sampled.set(ticks, needs);
-      }
-      return needs;
-    };
-    const shown = needsAt(timeTicks);
-    const upcoming: UpcomingNeed[] = [];
-    for (const [cursor, last] of needsAt(untilTicks)) {
-      if (shown.has(cursor) || known(cursor)) continue;
-      let before = timeTicks;
-      let entry = { timeTicks: untilTicks, need: last };
-      while (entry.timeTicks - before > 1n) {
-        const middle = before + (entry.timeTicks - before) / 2n;
-        const need = needsAt(middle).get(cursor);
-        if (need === undefined) before = middle;
-        else entry = { timeTicks: middle, need };
-      }
-      upcoming.push({ ...entry, cursor, consumerId: consumerOf(last) });
-    }
-    return upcoming;
+    return upcomingNeeds(
+      (ticks) => JSON.parse(this.#engine.frameNeeds(ticks)) as FrameNeed[],
+      timeTicks,
+      untilTicks,
+      known,
+    );
   }
 
   /**
@@ -796,6 +930,22 @@ export class FrameSupply {
     return this.#supplyNeeds(timeTicks, options);
   }
 
+  #stateOpaque(
+    liveSourceIds: ReadonlySet<string>,
+    opaqueOf: FrameSupplyOptions["opaqueOf"],
+  ): void {
+    const known: Record<string, OpaquePicture> = {};
+    if (opaqueOf !== undefined)
+      for (const id of liveSourceIds) {
+        const picture = opaqueOf(id);
+        if (picture) known[id] = picture;
+      }
+    const some = Object.keys(known).length > 0;
+    if (some || this.#statesOpaque)
+      this.#engine.setOpaqueSources?.(JSON.stringify(known));
+    this.#statesOpaque = some;
+  }
+
   async #supplyNeeds(
     timeTicks: bigint,
     {
@@ -803,6 +953,7 @@ export class FrameSupply {
       height,
       contentOf,
       liveSourceIds,
+      opaqueOf,
       getLayer,
       pixelsFor,
       retainVideoConsumers,
@@ -821,7 +972,8 @@ export class FrameSupply {
       error.fatal = true;
       throw error;
     }
-    const needs = JSON.parse(this.#engine.frameNeeds(timeTicks)) as FrameNeed[];
+    this.#stateOpaque(liveSourceIds, opaqueOf);
+    const needs = JSON.parse(this.#engine.holdFrame(timeTicks)) as FrameNeed[];
     await retainVideoConsumers?.(new Set(needs.map(consumerOf)));
     if (!isCurrent()) return null;
     for (const [id, entry] of this.#images) {
@@ -842,6 +994,9 @@ export class FrameSupply {
       getLayer,
       pixelsFor,
       isCurrent,
+      (need) =>
+        contentOf !== undefined &&
+        this.#showHeld(need, epochs.get(need.sourceId) ?? 0, width, height),
       nearest,
     );
     if (!isCurrent()) {
@@ -863,6 +1018,7 @@ export class FrameSupply {
         let degraded = entry.degraded === true;
         const sourceTicks = BigInt(need.mediaTimeTicks);
         const content = epochs.get(need.sourceId) ?? 0;
+        const reduction = need.reduction ?? 1;
         let videoFrame: FrameSupplyVideoFrame | null = null;
         let rgbaFrame: FrameSupplyRgbaFrame | null = null;
         let rasterFrame: FrameSupplyRasterFrame | null = null;
@@ -881,7 +1037,7 @@ export class FrameSupply {
           if (!still)
             throw new Error(`image source decoded no pixels: ${need.sourceId}`);
           stills.set(need.sourceId, still);
-          this.#supplyImage(need.sourceId, still, width, height);
+          this.#supplyImage(need.sourceId, still, width, height, reduction);
         } else if (rasterFrame) {
           const identity = rasterIdentity(
             need.sourceId,
@@ -889,20 +1045,13 @@ export class FrameSupply {
             rasterFrame,
             width,
             height,
+            reduction,
           );
           const exact = {
             sourceId: need.sourceId,
             mediaTimeTicks: sourceTicks,
           };
-          if (
-            this.#physicalFrames.alias(identity, exact, (existing, requested) =>
-              this.#engine.aliasVideoFrame(
-                requested.sourceId,
-                existing.mediaTimeTicks,
-                requested.mediaTimeTicks,
-              ),
-            )
-          ) {
+          if (this.#aliasPhysical(identity, exact, reduction)) {
             continue;
           }
           const upload = this.#presenter().frame(
@@ -911,10 +1060,11 @@ export class FrameSupply {
             rasterFrame,
             width,
             height,
+            reduction,
           );
           validateUploadReceipt(upload);
           uploaded.push(upload);
-          this.#physicalFrames.record(identity, exact);
+          this.#recordUpload(identity, exact, reduction, upload);
         } else if (videoFrame) {
           const identity = videoIdentity(
             need.sourceId,
@@ -922,20 +1072,13 @@ export class FrameSupply {
             videoFrame,
             width,
             height,
+            reduction,
           );
           const exact = {
             sourceId: need.sourceId,
             mediaTimeTicks: sourceTicks,
           };
-          if (
-            this.#physicalFrames.alias(identity, exact, (existing, requested) =>
-              this.#engine.aliasVideoFrame(
-                requested.sourceId,
-                existing.mediaTimeTicks,
-                requested.mediaTimeTicks,
-              ),
-            )
-          ) {
+          if (this.#aliasPhysical(identity, exact, reduction)) {
             videoFrame.frame.close();
             continue;
           }
@@ -962,6 +1105,7 @@ export class FrameSupply {
                   copied,
                   width,
                   height,
+                  reduction,
                 );
               } finally {
                 // The upload has already copied the planes into the engine.
@@ -983,6 +1127,7 @@ export class FrameSupply {
               height,
               videoFrame.rotation ?? 0,
               videoFrame.mirror ?? false,
+              reduction,
             );
           }
           if (upload === undefined) {
@@ -994,11 +1139,17 @@ export class FrameSupply {
               height,
               videoFrame.rotation ?? 0,
               videoFrame.mirror ?? false,
+              reduction,
             );
           }
           validateUploadReceipt(upload);
           uploaded.push(upload);
-          this.#physicalFrames.record(identity, exact);
+          this.#recordUpload(
+            identity,
+            exact,
+            degraded ? null : reduction,
+            upload,
+          );
         } else {
           if (!pixels)
             throw new Error(`video source decoded no pixels: ${need.sourceId}`);
@@ -1018,15 +1169,7 @@ export class FrameSupply {
             sourceId: need.sourceId,
             mediaTimeTicks: sourceTicks,
           };
-          if (
-            this.#physicalFrames.alias(identity, exact, (existing, requested) =>
-              this.#engine.aliasVideoFrame(
-                requested.sourceId,
-                existing.mediaTimeTicks,
-                requested.mediaTimeTicks,
-              ),
-            )
-          ) {
+          if (this.#aliasPhysical(identity, exact, reduction)) {
             continue;
           }
           const upload = this.#engine.uploadRgbaFrame(
@@ -1038,11 +1181,10 @@ export class FrameSupply {
           );
           validateUploadReceipt(upload);
           uploaded.push(upload);
-          this.#physicalFrames.record(identity, exact);
+          this.#recordUpload(identity, exact, reduction, upload);
         }
       }
       if (follows !== undefined) this.#linkFollowing(follows);
-      this.#keepStillsHeld(stills, width, height);
     } catch (error) {
       closeDecodedNeeds(decoded.slice(decodedIndex));
       this.retire(uploaded);
@@ -1079,6 +1221,7 @@ export class FrameSupply {
     getLayer: FrameSupplyOptions["getLayer"],
     pixelsFor: FrameSupplyOptions["pixelsFor"],
     isCurrent: FrameSupplyOptions["isCurrent"],
+    showHeld: (need: FrameNeed) => boolean,
     nearest?: NearestPass,
   ): Promise<DecodedNeed[]> {
     const groups = new Map<
@@ -1135,6 +1278,15 @@ export class FrameSupply {
             const degraded =
               layer.kind === "video" &&
               this.#contents.get(need.sourceId)?.degraded === true;
+            if (
+              layer.kind === "video" &&
+              need.following !== true &&
+              !degraded &&
+              showHeld(need)
+            ) {
+              reads?.answered(index, true);
+              continue;
+            }
             const software =
               !degraded &&
               layer.kind === "video" &&
@@ -1169,11 +1321,16 @@ export class FrameSupply {
                   ...(need.following === true
                     ? { following: true as const }
                     : {}),
+                  ...(need.reduction === undefined
+                    ? {}
+                    : { reduction: need.reduction }),
                   ...(layer.kind === "video"
                     ? reads?.optionsFor(index, (frame) => route(need, frame))
                     : undefined),
                 }),
+              isCurrent,
             );
+            if (decoded === undefined) return;
             const following =
               need.following === true &&
               layer.kind === "video" &&
@@ -1236,12 +1393,6 @@ export class FrameSupply {
     return decoded;
   }
 
-  /**
-   * Routes a decoded `VideoFrame` to the engine's planar conversion: HDR frames, sources with
-   * declared color (`enginesColor`), and other planar frames unless SDR is left to the browser.
-   * Such sources must decode to a `VideoFrame`; an RGBA readback is browser-converted.
-   * Planes are copied only at upload, in case an earlier upload serves the picture.
-   */
   #planarRoute(
     need: FrameNeed,
     layer: FrameSupplyLayer,
@@ -1260,23 +1411,22 @@ export class FrameSupply {
       }
       return { need, layer, source };
     }
+    if (!planar) return { need, layer, source };
+    const required = needsPlanes(
+      frameColor(source, declared),
+      source.streamColor,
+      parseDeclared(declared),
+    );
     if (
-      !planar ||
-      !(
-        enginesColor ||
-        isHdrVideoFrame(source.frame) ||
-        (this.#videoConversion === "engine" && isPlanarVideoFrame(source.frame))
-      )
+      !required &&
+      !(this.#videoConversion === "engine" && isPlanarVideoFrame(source.frame))
     )
       return { need, layer, source };
     return {
       need,
       layer,
       source,
-      planar: {
-        declared,
-        required: enginesColor || isHdrVideoFrame(source.frame),
-      },
+      planar: { declared, required },
     };
   }
 
@@ -1316,7 +1466,7 @@ export class FrameSupply {
     else {
       const timestamp =
         source.physicalTimeMicroseconds ?? source.frame.timestamp;
-      const transfer: string | null = source.frame.colorSpace?.transfer ?? null;
+      const { transfer } = frameColor(source, planar.declared);
       const nonPlanar = intake.cause instanceof NonPlanarVideoFrameError;
       // Keep the frame open in case it is presented degraded.
       const keep = nonPlanar && this.#presentsDegraded;
@@ -1375,9 +1525,7 @@ export class FrameSupply {
           } the engine must convert from planes (HDR, or color the project declares)`
         : `the browser could not read back the frame of ${need.sourceId} at ${need.mediaTimeTicks}`;
     const unrecovered = (reason: string, error: unknown = cause) =>
-      Object.assign(new Error(`${what}, and ${reason}`, { cause: error }), {
-        code: "FRAME_SUPPLY_FAILED",
-      });
+      coded("FRAME_SUPPLY_FAILED", `${what}, and ${reason}`, error);
     const refuse = (
       softwareDecoder: "none" | "opaque",
       error: unknown,
@@ -1476,6 +1624,23 @@ export class FrameSupply {
         throw new Error("engine cannot present RGBA frames");
       return upload;
     };
+    const placed = (
+      sourceId: string,
+      ticks: bigint | undefined,
+      raster: FrameSupplyRasterFrame & { readonly pixels: Uint8Array },
+      width: number,
+      height: number,
+    ) =>
+      required(engine.uploadPlacedRgba).call(
+        engine,
+        sourceId,
+        ticks,
+        raster.width,
+        raster.height,
+        raster.pixels,
+        width,
+        height,
+      );
     return {
       frame: (
         sourceId: string,
@@ -1483,55 +1648,65 @@ export class FrameSupply {
         raster: FrameSupplyRasterFrame,
         width: number,
         height: number,
+        reduction: number,
       ) =>
-        raster.precision === "linear_f16"
-          ? required(engine.uploadPresentedLinearFrame).call(
-              engine,
-              sourceId,
-              ticks,
-              raster.width,
-              raster.height,
-              raster.pixels,
-              width,
-              height,
-            )
-          : required(engine.uploadPresentedRgbaFrame).call(
-              engine,
-              sourceId,
-              ticks,
-              raster.width,
-              raster.height,
-              raster.pixels,
-              raster.alpha !== "straight",
-              width,
-              height,
-            ),
+        placedNative(raster)
+          ? placed(sourceId, ticks, raster, width, height)
+          : raster.precision === "linear_f16"
+            ? required(engine.uploadPresentedLinearFrame).call(
+                engine,
+                sourceId,
+                ticks,
+                raster.width,
+                raster.height,
+                raster.pixels,
+                width,
+                height,
+                reduction,
+              )
+            : required(engine.uploadPresentedRgbaFrame).call(
+                engine,
+                sourceId,
+                ticks,
+                raster.width,
+                raster.height,
+                raster.pixels,
+                raster.alpha !== "straight",
+                width,
+                height,
+                reduction,
+              ),
       image: (
         sourceId: string,
         raster: FrameSupplyRasterFrame,
         width: number,
         height: number,
+        reduction: number,
       ) =>
-        raster.precision === "linear_f16"
-          ? required(engine.uploadPresentedLinearImage).call(
-              engine,
-              sourceId,
-              raster.width,
-              raster.height,
-              raster.pixels,
-              width,
-              height,
-            )
-          : required(engine.uploadPresentedRgbaImage).call(
-              engine,
-              sourceId,
-              raster.width,
-              raster.height,
-              raster.pixels,
-              raster.alpha !== "straight",
-              width,
-              height,
-            ),
+        placedNative(raster)
+          ? placed(sourceId, undefined, raster, width, height)
+          : raster.precision === "linear_f16"
+            ? required(engine.uploadPresentedLinearImage).call(
+                engine,
+                sourceId,
+                raster.width,
+                raster.height,
+                raster.pixels,
+                width,
+                height,
+                reduction,
+              )
+            : required(engine.uploadPresentedRgbaImage).call(
+                engine,
+                sourceId,
+                raster.width,
+                raster.height,
+                raster.pixels,
+                raster.alpha !== "straight",
+                width,
+                height,
+                reduction,
+              ),
     };
   }
 
@@ -1551,14 +1726,24 @@ export class FrameSupply {
     return { uploadYuvFrame: (...args) => upload.apply(engine, args) };
   }
 
-  async #decodeCursor<T>(key: string, decode: () => Promise<T>): Promise<T> {
+  async #decodeCursor<T>(key: string, decode: () => Promise<T>): Promise<T>;
+  async #decodeCursor<T>(
+    key: string,
+    decode: () => Promise<T>,
+    isCurrent: () => boolean,
+  ): Promise<T | undefined>;
+  async #decodeCursor<T>(
+    key: string,
+    decode: () => Promise<T>,
+    isCurrent: () => boolean = () => true,
+  ): Promise<T | undefined> {
     const previous = this.#decodeTails.get(key) ?? Promise.resolve();
     const result = previous
       .catch(() => {})
       .then(async () => {
         await this.#decodeSlots.acquire();
         try {
-          return await decode();
+          return isCurrent() ? await decode() : undefined;
         } finally {
           this.#decodeSlots.release();
         }
@@ -1603,21 +1788,34 @@ export class FrameSupply {
     return true;
   }
 
-  /** Uploads a still unless the cache holds this picture at this output size. */
-  #supplyImage(id: string, still: Still, width: number, height: number): void {
-    const cached = this.#images.get(id);
+  #supplyImage(
+    id: string,
+    still: Still,
+    width: number,
+    height: number,
+    reduction: number,
+  ): void {
+    let cached = this.#images.get(id);
+    if (
+      cached !== undefined &&
+      !this.#engine.holdsImage(id, cached.upload.generation)
+    ) {
+      this.#forgetImage(id, cached);
+      cached = undefined;
+    }
     if (
       cached !== undefined &&
       sameStill(cached.still, still) &&
       cached.width === width &&
-      cached.height === height
+      cached.height === height &&
+      cached.reduction === reduction
     ) {
       cached.lastUsed = this.#nextImageUse();
       return;
     }
     const upload =
       "kind" in still
-        ? this.#presenter().image(id, still, width, height)
+        ? this.#presenter().image(id, still, width, height, reduction)
         : this.#engine.uploadRgbaImage(id, width, height, still);
     validateUploadReceipt(upload);
     if (cached) this.#removeImage(id, cached);
@@ -1626,35 +1824,10 @@ export class FrameSupply {
       still,
       width,
       height,
+      reduction,
       lastUsed: this.#nextImageUse(),
     });
     this.#cachedImageBytes += upload.retainedBytes;
-  }
-
-  /**
-   * Re-uploads stills this timestamp shows that the engine silently evicted (oldest first, by its
-   * own budget). One upload can evict another, so this repeats while it makes progress.
-   */
-  #keepStillsHeld(
-    stills: ReadonlyMap<string, Still>,
-    width: number,
-    height: number,
-  ): void {
-    for (let pass = 0; pass <= stills.size; pass += 1) {
-      let dropped = false;
-      for (const [id, still] of stills) {
-        const cached = this.#images.get(id);
-        if (
-          cached !== undefined &&
-          this.#engine.holdsImage(id, cached.upload.generation)
-        )
-          continue;
-        if (cached !== undefined) this.#forgetImage(id, cached);
-        dropped = true;
-        this.#supplyImage(id, still, width, height);
-      }
-      if (!dropped) return;
-    }
   }
 
   /**
@@ -1697,7 +1870,7 @@ export class FrameSupply {
     timeTicks: bigint,
     entries: readonly DecodedNeed[],
     { width, height }: FrameRenderOptions,
-    onProvisional: (playback: PlaybackResult) => void,
+    onProvisional: (playback: PlaybackResult) => void | Promise<void>,
     wanted: () => boolean,
   ): Promise<void> {
     const engine = this.#engine;
@@ -1716,7 +1889,7 @@ export class FrameSupply {
       }
       const playback = JSON.parse(engine.renderAt(timeTicks)) as PlaybackResult;
       if (playback.missingSources.length === 0 && !playback.unchanged)
-        onProvisional(playback);
+        await onProvisional(playback);
     } catch {
       // The exact frame reports what fails.
     } finally {
@@ -1734,6 +1907,7 @@ export class FrameSupply {
     const engine = this.#engine;
     const { sourceId } = need;
     const ticks = BigInt(need.mediaTimeTicks);
+    const reduction = need.reduction ?? 1;
     if (source === null) return null;
     if (layer.kind === "image") {
       const still =
@@ -1741,12 +1915,19 @@ export class FrameSupply {
           ? source.pixels
           : source;
       if ("kind" in still && still.kind !== "raster-frame") return null;
-      this.#supplyImage(sourceId, still, width, height);
+      this.#supplyImage(sourceId, still, width, height, reduction);
       return undefined;
     }
     if (!("kind" in source)) return null;
     if (source.kind === "raster-frame")
-      return this.#presenter().frame(sourceId, ticks, source, width, height);
+      return this.#presenter().frame(
+        sourceId,
+        ticks,
+        source,
+        width,
+        height,
+        reduction,
+      );
     if (source.kind === "rgba-frame")
       return engine.uploadRgbaFrame(
         sourceId,
@@ -1763,6 +1944,7 @@ export class FrameSupply {
       height,
       source.rotation ?? 0,
       source.mirror ?? false,
+      reduction,
     ] as const;
     if (degraded === true)
       return engine.uploadDegradedVideoFrame?.(...shown) ?? null;
@@ -1786,6 +1968,7 @@ export class FrameSupply {
             intake.planar,
             width,
             height,
+            reduction,
           );
         } finally {
           this.#planarCopies.release(intake.planar.data);
@@ -1837,12 +2020,12 @@ export class FrameSupply {
       const playback = JSON.parse(
         this.#engine.renderAt(timeTicks),
       ) as PlaybackResult;
-      // Do not await GPU completion: it adds latency without fixing flicker.
       if (playback.missingSources.length) {
         const missing = needs.filter((need) =>
           playback.missingSources.includes(need.sourceId),
         );
-        throw new Error(
+        throw coded(
+          "MISSING_INPUT",
           `missing frames at timeline ${timeTicks}: ${missing
             .map((need) => `${need.sourceId}@${need.mediaTimeTicks}`)
             .join(", ")}`,
@@ -1861,6 +2044,7 @@ function videoIdentity(
   source: FrameSupplyVideoFrame,
   outputWidth: number,
   outputHeight: number,
+  reduction: number,
 ): PhysicalFrameIdentity {
   const frame = source.frame;
   return {
@@ -1880,6 +2064,7 @@ function videoIdentity(
     sourceHeight: frame.displayHeight,
     outputWidth,
     outputHeight,
+    reduction,
     rotation: source.rotation ?? 0,
     mirror: source.mirror ?? false,
   };
@@ -1891,6 +2076,7 @@ function rasterIdentity(
   source: FrameSupplyRasterFrame,
   outputWidth: number,
   outputHeight: number,
+  reduction: number,
 ): PhysicalFrameIdentity {
   return {
     sourceId,
@@ -1912,6 +2098,7 @@ function rasterIdentity(
     sourceHeight: source.height,
     outputWidth,
     outputHeight,
+    reduction,
     rotation: 0,
     mirror: false,
   };
@@ -1941,15 +2128,12 @@ function rgbaIdentity(
     sourceHeight: source.sourceHeight,
     outputWidth,
     outputHeight,
+    reduction: 1,
     rotation: source.rotation ?? 0,
     mirror: false,
   };
 }
 
-/**
- * Whether two stills are the same picture: the same RGBA8 array, or provider rasters with equal
- * time, duration, size, precision and alpha.
- */
 function sameStill(cached: Still, still: Still): boolean {
   // Check shape, not class, since host pixels may come from another realm.
   if (!("kind" in cached) || !("kind" in still)) return cached === still;
@@ -1958,15 +2142,21 @@ function sameStill(cached: Still, still: Still): boolean {
     cached.height === still.height &&
     cached.physicalTimeMicroseconds === still.physicalTimeMicroseconds &&
     cached.durationMicroseconds === still.durationMicroseconds &&
-    rasterFormat(cached) === rasterFormat(still)
+    rasterFormat(cached) === rasterFormat(still) &&
+    (!placedNative(still) || cached.pixels === still.pixels)
   );
 }
 
-/** A raster's precision and, for RGBA8, its alpha. */
 function rasterFormat(raster: FrameSupplyRasterFrame): string {
   return raster.precision === "linear_f16"
     ? "linear_f16"
-    : `rgba8/${raster.alpha ?? "premultiplied"}`;
+    : `rgba8/${raster.alpha ?? "premultiplied"}/${raster.placement ?? "contain"}`;
+}
+
+function placedNative(
+  raster: FrameSupplyRasterFrame,
+): raster is Extract<FrameSupplyRasterFrame, { placement: "native" }> {
+  return raster.precision !== "linear_f16" && raster.placement === "native";
 }
 
 function timeOf(frame: FrameSupplyFrame): number {
@@ -2010,6 +2200,17 @@ function parseDeclared(declared: string | undefined): ColorMetadata | null {
     : (JSON.parse(declared) as ColorMetadata);
 }
 
+function frameColor(
+  source: FrameSupplyVideoFrame,
+  declared: string | undefined,
+): ColorMetadata {
+  return resolveFrameColor(
+    source.frame,
+    source.streamColor,
+    parseDeclared(declared),
+  );
+}
+
 function planarIdentity(source: FrameSupplyVideoFrame): PlanarFrameIdentity {
   return {
     ...(source.physicalTimeMicroseconds === undefined
@@ -2020,6 +2221,9 @@ function planarIdentity(source: FrameSupplyVideoFrame): PlanarFrameIdentity {
     ...(source.chromaSiting === undefined
       ? {}
       : { chromaSiting: source.chromaSiting }),
+    ...(source.streamColor === undefined
+      ? {}
+      : { streamColor: source.streamColor }),
   };
 }
 
@@ -2055,10 +2259,6 @@ function keyForNeed(need: FrameNeed, layer: FrameSupplyLayer): string {
     : decoderCursorKey(need.sourceId, consumerOf(need));
 }
 
-/**
- * The sequential reader of a source: the clip or a composition step. Readers at different times
- * need separate cursors to avoid constant seeking.
- */
-function consumerOf(need: FrameNeed): string {
-  return decoderConsumerId(need.clipId ?? need.sourceId, need.readerId);
+function exactKey({ sourceId, mediaTimeTicks }: ExactFrameKey): string {
+  return `${sourceId}\u0000${mediaTimeTicks}`;
 }

@@ -23,6 +23,8 @@ for feature in cpal-host providers; do
   lint alpha2-host-pipeline "$feature"
 done
 lint alpha2-host-plugins wire-fuzz
+lint alpha2-host-readers fault-files
+lint alpha2-host-readers wire-fuzz
 lint alpha2-native-gpu hwdevice
 for crate in alpha2-gpu alpha2-render alpha2-engine alpha2; do
   echo "$crate without wgpu-interop"

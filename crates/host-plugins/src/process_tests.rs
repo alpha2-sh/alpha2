@@ -118,6 +118,7 @@ fn a_crash_or_an_abort_fails_the_run_and_names_how_the_worker_ended() {
 
 #[test]
 fn a_hung_call_ends_at_the_deadline_and_a_cancel_ends_it_at_once() {
+    super::tests::built();
     let started = Instant::now();
     let error = scripted_failure(
         &json!({ "sleep_at": 1 }),
@@ -938,7 +939,7 @@ fn digest_load() -> (wire::Load, Vec<OutputCap>) {
     let library = built().native[0].clone();
     let sha256 = sha256_hex(&std::fs::read(&library).expect("library"));
     let descriptor: Descriptor = serde_json::from_value(descriptor_of(0)).expect("descriptor");
-    let caps = output_caps(&descriptor);
+    let caps = descriptor.output_caps();
     let load = wire::Load {
         library,
         sha256,

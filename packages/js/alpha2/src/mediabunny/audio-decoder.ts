@@ -5,11 +5,11 @@ import {
   Input,
   type Source,
 } from "mediabunny";
-import { throwIfAborted } from "../abort.js";
+import { raceAbort, throwIfAborted } from "../abort.js";
 import { readAudioSpeakers } from "../audio-layout.js";
+import { coded } from "../coded-error.js";
 import { decodeFailureOf } from "../decoder-fallback.js";
 import { decoderOrderKey, decoderPlaneOrder } from "../decoder-order.js";
-import { nextSampleOrStall } from "../decoder-stall.js";
 import type { TrackDecodeFacts } from "../hdr-frames.js";
 import {
   type AudioDecoderRefillRequest,
@@ -19,12 +19,12 @@ import {
   type BrowserAudioBlock,
   type BrowserAudioDecoder,
   MAX_AUDIO_CHANNELS,
-  placeOnAudioFrameGrid,
   readMatroskaCodecDelay,
   validateStallTimeout,
 } from "../media.js";
 import { mediaSource } from "../media-source.js";
-import { type DecodableAudioTrack, probeAudioDecode } from "./probe.js";
+import { DecodeRun, type DecodedSpan, type DecodeTrack } from "./decode-run.js";
+import { probeAudioDecode } from "./probe.js";
 import {
   type AudioResampler,
   type AudioDecoderBinding,
@@ -32,17 +32,14 @@ import {
   byteLength,
   byteReader,
   DEFAULT_STALL_TIMEOUT_MS,
+  defaultAudioTrack,
   firstPacketTimes,
   type MediabunnyInput,
 } from "./shared.js";
 
+const SOURCE_CACHE_BYTES = 1024 * 1024;
+const IDLE_CLOSE_MS = 10_000;
 const SOURCE_SAMPLE_RATES = { min: 1_000, max: 768_000 } as const;
-
-// Decoding starts this early because each mediabunny iteration starts a fresh decoder without
-// history (AAC's first frame lacks the previous frame's overlap).
-const AUDIO_PREROLL_SECONDS = 0.1;
-// Opus converges slowly after a seek: 100 ms early is still 2e-2 off, 400 ms is under 1e-6.
-const OPUS_PREROLL_SECONDS = 0.4;
 
 function opusPreSkip(description: Uint8Array | null): number {
   if (
@@ -61,57 +58,30 @@ function opusPreSkip(description: Uint8Array | null): number {
  * (Safari's AAC).
  */
 export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
-  readonly #sourceId: string;
+  readonly #track: DecodeTrack;
   readonly #input: Input;
-  readonly #sink: AudioSampleSink;
-  readonly #channelCount: number;
   /**
    * The speaker each plane feeds. `null` when the source declares no layout; the engine then
    * assumes `FFmpeg`'s default for the channel count.
    */
   readonly speakers: readonly AudioSpeaker[] | null;
-  /**
-   * Delivered plane to speaker-order index ({@link decoderPlaneOrder}); `undefined` if identity.
-   */
-  readonly #planeOrder: readonly number[] | undefined;
-  readonly #sourceRate: number;
-  readonly #grid: AudioFrameGrid | undefined;
-  readonly #preroll: number;
-  /** Matroska `CodecDelay` in seconds, which mediabunny does not subtract. */
-  readonly #delay: number;
   readonly #binding: AudioDecoderBinding;
   readonly #facts: TrackDecodeFacts;
-  readonly #stallTimeoutMs: number;
   #resampler?: { targetRate: number; resampler: AudioResampler };
-  #decodedAny = false;
+  #run: DecodeRun | undefined;
+  #idle: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
 
   private constructor(
-    sourceId: string,
+    track: DecodeTrack,
     input: Input,
-    sink: AudioSampleSink,
-    channelCount: number,
     speakers: readonly AudioSpeaker[] | null,
-    planeOrder: readonly number[] | undefined,
-    sourceRate: number,
-    grid: AudioFrameGrid | undefined,
-    preroll: number,
-    delay: number,
     binding: AudioDecoderBinding,
     facts: TrackDecodeFacts,
-    stallTimeoutMs: number,
   ) {
-    this.#stallTimeoutMs = stallTimeoutMs;
-    this.#sourceId = sourceId;
+    this.#track = track;
     this.#input = input;
-    this.#sink = sink;
-    this.#channelCount = channelCount;
     this.speakers = speakers;
-    this.#planeOrder = planeOrder;
-    this.#sourceRate = sourceRate;
-    this.#grid = grid;
-    this.#preroll = preroll;
-    this.#delay = delay;
     this.#binding = binding;
     this.#facts = facts;
   }
@@ -123,7 +93,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
    * samples. Rejects with code `AUDIO_STREAM_MISSING` when there is no such track, with
    * `RangeError` for more than {@link MAX_AUDIO_CHANNELS} channels, a rate outside 1 kHz to
    * 768 kHz or an invalid stall limit, and with `DecodeUnavailableError` when this browser
-   * cannot decode it.
+   * cannot decode it. Aborting `options.signal` rejects with its reason at once.
    */
   static async open(
     sourceId: string,
@@ -132,86 +102,102 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     options: {
       readonly stream?: number;
       readonly stallTimeoutMs?: number;
+      readonly signal?: AbortSignal;
     } = {},
   ): Promise<MediabunnyAudioDecoder> {
     const stallTimeoutMs = options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
     validateStallTimeout(stallTimeoutMs);
-    const source: Source = mediaSource(resource);
+    const source: Source = mediaSource(resource, {
+      cacheBytes: SOURCE_CACHE_BYTES,
+    });
     const input = new Input({ source, formats: ALL_FORMATS });
-    const track =
-      options.stream === undefined
-        ? await input.getPrimaryAudioTrack()
-        : ((await input.getAudioTracks())[options.stream] ?? null);
-    if (track === null) {
-      input.dispose();
-      throw Object.assign(
-        new Error(
-          options.stream === undefined
-            ? "mediabunny input has no audio track"
-            : `mediabunny input has no audio stream ${options.stream}`,
+    try {
+      return await raceAbort(
+        MediabunnyAudioDecoder.#opened(
+          sourceId,
+          resource,
+          input,
+          binding,
+          options.stream,
+          stallTimeoutMs,
         ),
-        { code: "AUDIO_STREAM_MISSING" },
+        options.signal,
+        (decoder) => decoder.close(),
+      );
+    } catch (error) {
+      input.dispose();
+      throw error;
+    }
+  }
+
+  static async #opened(
+    sourceId: string,
+    resource: MediabunnyInput,
+    input: Input,
+    binding: AudioDecoderBinding,
+    stream: number | undefined,
+    stallTimeoutMs: number,
+  ): Promise<MediabunnyAudioDecoder> {
+    const track =
+      stream === undefined
+        ? await defaultAudioTrack(input)
+        : ((await input.getAudioTracks())[stream] ?? null);
+    if (track === null) {
+      throw coded(
+        "AUDIO_STREAM_MISSING",
+        stream === undefined
+          ? "mediabunny input has no audio track"
+          : `mediabunny input has no audio stream ${stream}`,
       );
     }
     if (
       track.numberOfChannels < 1 ||
       track.numberOfChannels > MAX_AUDIO_CHANNELS
     ) {
-      input.dispose();
       throw new RangeError(
         `audio with ${track.numberOfChannels} channels is unsupported: the engine takes 1 to ${MAX_AUDIO_CHANNELS}`,
       );
     }
-    let speakers: AudioSpeaker[] | null;
-    let description: Uint8Array | null;
-    let planeOrder: readonly number[] | null;
-    let decodable: DecodableAudioTrack;
-    try {
-      const config = await track.getDecoderConfig();
-      description = bufferBytes(config?.description);
-      // An AC-3, E-AC-3 or DTS stream declares its layout in its frames.
-      let firstPacket: Promise<Uint8Array | null> | undefined;
-      const readFirstPacket = () =>
-        (firstPacket ??= new EncodedPacketSink(track)
-          .getFirstPacket()
-          .then((packet) => packet?.data ?? null));
-      const declared = await readAudioSpeakers(
-        binding,
-        byteReader(resource),
-        byteLength(resource),
-        track,
-        description,
-        readFirstPacket,
-      );
-      decodable = await probeAudioDecode(
-        sourceId,
-        track,
-        declared,
-        description,
-        binding,
-      );
-      speakers = decodable.speakers;
-      // The measured order does not cover an added LFE, which the decoder puts in native order.
-      planeOrder = decodable.addedLfe
-        ? null
-        : await decoderPlaneOrder(
-            decoderOrderKey(
-              binding,
-              track.codec,
-              description,
-              track.numberOfChannels,
-              track.codec === "ac3" || track.codec === "eac3"
-                ? await readFirstPacket()
-                : null,
-            ),
-          );
-    } catch (error) {
-      input.dispose();
-      throw error;
-    }
+    const config = await track.getDecoderConfig();
+    const description = bufferBytes(config?.description);
+    // An AC-3, E-AC-3 or DTS stream declares its layout in its frames.
+    let firstPacket: Promise<Uint8Array | null> | undefined;
+    const readFirstPacket = () =>
+      (firstPacket ??= new EncodedPacketSink(track)
+        .getFirstPacket()
+        .then((packet) => packet?.data ?? null));
+    const declared = await readAudioSpeakers(
+      binding,
+      byteReader(resource),
+      byteLength(resource),
+      track,
+      description,
+      readFirstPacket,
+    );
+    const decodable = await probeAudioDecode(
+      sourceId,
+      track,
+      declared,
+      description,
+      binding,
+    );
+    const { speakers } = decodable;
+    // The measured order does not cover an added LFE, which the decoder puts in native order.
+    const planeOrder = decodable.addedLfe
+      ? null
+      : await decoderPlaneOrder(
+          decoderOrderKey(
+            binding,
+            track.codec,
+            description,
+            track.numberOfChannels,
+            track.codec === "ac3" || track.codec === "eac3"
+              ? await readFirstPacket()
+              : null,
+          ),
+        );
     const channelCount = decodable.channels;
     if (channelCount > MAX_AUDIO_CHANNELS) {
-      input.dispose();
       throw new RangeError(
         `audio decoded to ${channelCount} channels is unsupported: the engine takes 1 to ${MAX_AUDIO_CHANNELS}`,
       );
@@ -223,53 +209,55 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
       sourceRate < SOURCE_SAMPLE_RATES.min ||
       sourceRate > SOURCE_SAMPLE_RATES.max
     ) {
-      input.dispose();
       throw new RangeError(
         `the source's audio is ${sourceRate} Hz, and alpha2 reads audio from ${SOURCE_SAMPLE_RATES.min} Hz to ${SOURCE_SAMPLE_RATES.max} Hz`,
       );
     }
-    let grid: AudioFrameGrid | undefined;
     let delay: number;
-    try {
-      const first = await firstPacketTimes(track, new EncodedPacketSink(track));
-      // Native hosts subtract `CodecDelay`, so the samples line up with the same encode in MP4.
-      const codecDelay = await readMatroskaCodecDelay(resource, track.id);
-      let packetGrid: AudioFrameGrid | undefined;
-      if (first === undefined) delay = codecDelay / 1e9;
-      else {
-        const delayUnits = Math.round((codecDelay * first.resolution) / 1e9);
-        delay = delayUnits / first.resolution;
-        packetGrid = audioFrameGrid(
-          first.timestamps.map((timestamp) => timestamp - delayUnits),
-          first.resolution,
-          sourceRate,
-        );
-      }
-      // WebCodecs Opus drops the pre-skip from the first frame after each configure.
-      const preSkip = track.codec === "opus" ? opusPreSkip(description) : 0;
-      grid =
-        packetGrid === undefined
-          ? undefined
-          : { ...packetGrid, anchor: packetGrid.anchor - preSkip };
-    } catch (error) {
-      input.dispose();
-      throw error;
+    const first = await firstPacketTimes(track, new EncodedPacketSink(track));
+    // Native hosts subtract `CodecDelay`, so the samples line up with the same encode in MP4.
+    const codecDelay = await readMatroskaCodecDelay(resource, track.id);
+    let packetGrid: AudioFrameGrid | undefined;
+    if (first === undefined) delay = codecDelay / 1e9;
+    else {
+      const delayUnits = Math.round((codecDelay * first.resolution) / 1e9);
+      delay = delayUnits / first.resolution;
+      packetGrid = audioFrameGrid(
+        first.timestamps.map((timestamp) => timestamp - delayUnits),
+        first.resolution,
+        sourceRate,
+      );
     }
-    return new MediabunnyAudioDecoder(
-      sourceId,
-      input,
-      new AudioSampleSink(track),
-      channelCount,
-      speakers,
-      planeOrder === null ||
-        planeOrder.length !== channelCount ||
-        planeOrder.every((engine, plane) => engine === plane)
+    // WebCodecs Opus drops the pre-skip from the first frame after each configure.
+    const preSkip = track.codec === "opus" ? opusPreSkip(description) : 0;
+    const grid: AudioFrameGrid | undefined =
+      packetGrid === undefined
         ? undefined
-        : planeOrder,
-      sourceRate,
-      grid,
-      track.codec === "opus" ? OPUS_PREROLL_SECONDS : AUDIO_PREROLL_SECONDS,
-      delay,
+        : { ...packetGrid, anchor: packetGrid.anchor - preSkip };
+    return new MediabunnyAudioDecoder(
+      {
+        sourceId,
+        sink: new AudioSampleSink(track),
+        channelCount,
+        planeOrder:
+          planeOrder === null ||
+          planeOrder.length !== channelCount ||
+          planeOrder.every((engine, plane) => engine === plane)
+            ? undefined
+            : planeOrder,
+        sourceRate,
+        grid,
+        preroll: binding.audioSeekPreroll(
+          track.codec ?? undefined,
+          description ?? undefined,
+          track.sampleRate,
+        ),
+        delay,
+        stallTimeoutMs,
+        decodedAny: false,
+      },
+      input,
+      speakers,
       binding,
       {
         kind: "audio",
@@ -277,7 +265,6 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
         channels: track.numberOfChannels,
         ...(speakers === null ? {} : { layout: speakers }),
       },
-      stallTimeoutMs,
     );
   }
 
@@ -287,12 +274,17 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
       this.#resampler = {
         targetRate,
         resampler: new this.#binding.AudioResampler(
-          this.#sourceRate,
+          this.#track.sourceRate,
           targetRate,
         ),
       };
     }
     return this.#resampler.resampler;
+  }
+
+  /** Planes of every block. */
+  get channelCount(): number {
+    return this.#track.channelCount;
   }
 
   /**
@@ -308,7 +300,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     signal?: AbortSignal,
   ): Promise<BrowserAudioBlock> {
     if (this.#closed) throw new Error("mediabunny decoder is closed");
-    if (request.sourceId !== this.#sourceId)
+    if (request.sourceId !== this.#track.sourceId)
       throw new Error(`decoder source mismatch: ${request.sourceId}`);
     if (request.endMediaTimeTicks <= request.startMediaTimeTicks)
       throw new RangeError("audio refill range must be non-empty");
@@ -323,93 +315,14 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     const lastSample =
       ticksToSampleCeil(request.endMediaTimeTicks, projectSampleRate) + 2;
     const frames = Math.max(1, lastSample - firstSample);
-    const rate = this.#sourceRate;
-    const channelCount = this.#channelCount;
     const resampler = this.#resamplerTo(projectSampleRate);
     const sourceStart = resampler.sourceStart(firstSample);
     const sourceEnd = resampler.sourceEnd(firstSample + frames);
-    const source = Array.from(
-      { length: channelCount },
-      () => new Float32Array(sourceEnd - sourceStart),
+    const { planes, streamStart, expected } = await this.#read(
+      sourceStart,
+      sourceEnd,
+      signal,
     );
-    const decodeFrom = sourceStart / rate - this.#preroll;
-    let streamStart: number | undefined;
-    let expected: number | undefined;
-    const delay = this.#delay;
-    const iterator = this.#sink
-      .samples(decodeFrom + delay, sourceEnd / rate + delay)
-      [Symbol.asyncIterator]();
-    let ended = false;
-    try {
-      for (;;) {
-        // A decoder that stops delivering would otherwise hold the refill, and a cancel, forever.
-        const next = await nextSampleOrStall(iterator, {
-          stallMs: this.#stallTimeoutMs,
-          signal,
-          sourceId: this.#sourceId,
-          kind: "audio",
-        });
-        if (next.done) {
-          ended = true;
-          break;
-        }
-        const sample = next.value;
-        try {
-          throwIfAborted(signal);
-          if (sample.numberOfChannels !== channelCount)
-            throw new RangeError(
-              `audio track changed from ${channelCount} to ${sample.numberOfChannels} channels`,
-            );
-          if (sample.sampleRate !== rate)
-            throw new RangeError(
-              `audio track changed from ${rate} Hz to ${sample.sampleRate} Hz`,
-            );
-          this.#decodedAny = true;
-          const length = sample.numberOfFrames;
-          const timestamp = sample.timestamp - delay;
-          let at = Math.round(timestamp * rate);
-          let skip = 0;
-          if (expected === undefined) {
-            if (this.#grid !== undefined)
-              at = placeOnAudioFrameGrid(this.#grid, at, length);
-            // mediabunny starts at the packet holding the requested time, so a later first sample
-            // is the stream's first.
-            if (timestamp > decodeFrom) streamStart = at;
-          } else {
-            const ahead = at - expected;
-            const tolerance = Math.max(length, Math.ceil(rate / 500));
-            if (Math.abs(ahead) < tolerance) at = expected;
-            else if (ahead < 0) {
-              skip = Math.min(length, -ahead);
-              at = expected;
-            }
-          }
-          expected = at + length - skip;
-          const from = Math.max(at, sourceStart);
-          const to = Math.min(at + length - skip, sourceEnd);
-          if (to <= from) continue;
-          const data = new Float32Array(length);
-          const order = this.#planeOrder;
-          for (let plane = 0; plane < channelCount; plane += 1) {
-            sample.copyTo(data, { planeIndex: plane, format: "f32-planar" });
-            source[order === undefined ? plane : order[plane]].set(
-              data.subarray(skip + from - at, skip + to - at),
-              from - sourceStart,
-            );
-          }
-        } finally {
-          sample.close();
-        }
-      }
-    } catch (error) {
-      if (!ended) void iterator.return?.()?.catch(() => {});
-      throw decodeFailureOf(
-        error,
-        this.#sourceId,
-        this.#facts,
-        this.#decodedAny,
-      );
-    }
     // A band-limited reading of the edge samples would ring past the stream.
     const first =
       streamStart === undefined
@@ -421,7 +334,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
         : expected < sourceEnd
           ? Math.min(firstSample + frames, resampler.targetAtOrAfter(expected))
           : firstSample + frames;
-    const channels = source.map((plane) => {
+    const channels = planes.map((plane) => {
       const output = new Float32Array(frames);
       if (end > first)
         output.set(
@@ -431,7 +344,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
       return output;
     });
     return {
-      sourceId: this.#sourceId,
+      sourceId: this.#track.sourceId,
       startSample: BigInt(firstSample),
       generation: request.generation,
       sampleRate: projectSampleRate,
@@ -440,9 +353,64 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     };
   }
 
+  async #read(
+    start: number,
+    end: number,
+    signal: AbortSignal | undefined,
+  ): Promise<DecodedSpan> {
+    clearTimeout(this.#idle);
+    let run = this.#run;
+    this.#run = undefined;
+    if (run?.holds(start) !== true) {
+      run?.stop();
+      run = new DecodeRun(this.#track, start);
+    }
+    try {
+      const span = await run.read(start, end, signal);
+      if (this.#closed || this.#run !== undefined) run.stop();
+      else {
+        this.#run = run;
+        this.#idle = setTimeout(() => {
+          this.#run?.stop();
+          this.#run = undefined;
+        }, IDLE_CLOSE_MS);
+        (this.#idle as { unref?: () => void }).unref?.();
+      }
+      return span;
+    } catch (error) {
+      run.stop();
+      if (
+        this.#closed ||
+        signal?.aborted === true ||
+        (error as { code?: unknown } | null)?.code === "DECODE_STALLED"
+      )
+        throw this.#failed(error);
+    }
+    const window = new DecodeRun(this.#track, start, end);
+    try {
+      return await window.read(start, end, signal);
+    } catch (error) {
+      throw this.#failed(error);
+    } finally {
+      window.stop();
+    }
+  }
+
+  #failed(error: unknown): unknown {
+    return decodeFailureOf(
+      error,
+      this.#track.sourceId,
+      this.#facts,
+      this.#track.decodedAny,
+    );
+  }
+
   close(): void {
     if (!this.#closed) {
       this.#closed = true;
+      clearTimeout(this.#idle);
+      this.#run?.stop();
+      this.#run = undefined;
       this.#resampler?.resampler.free?.();
       this.#resampler = undefined;
       this.#input.dispose();

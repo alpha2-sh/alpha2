@@ -147,4 +147,14 @@ pub(crate) struct WebMissingFrame {
     pub(crate) media_time_ticks: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) following: bool,
+    #[serde(skip_serializing_if = "is_one")]
+    pub(crate) reduction: u32,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde calls it with a reference"
+)]
+const fn is_one(reduction: &u32) -> bool {
+    *reduction == 1
 }

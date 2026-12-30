@@ -31,7 +31,9 @@ editor.dispose();
 ```
 
 - An editor document holds an engine project (`document.project`), the editor's metadata, and a descriptor of each asset. `serializeDocument` and `parseDocument` write and read it as JSON; `parseDocument` also reads a plain engine project.
-- `dispatch` applies one `Command` (the typed union covers the project, tracks, clips, effects, transitions, caption cues, composition graphs, assets, data sets and markers); a `transaction` applies several and is checked once, by the document it ends with. A command the document's rules refuse returns `{ ok: false, error }` and changes nothing. `canExecute` asks without applying.
+- `dispatch` applies one `Command` (the typed union covers the project, tracks, clips, effects, transitions, caption cues, composition graphs, assets, data sets and markers); a `transaction` applies several and is checked once, by the document it ends with. A command the document's rules refuse returns `{ ok: false, error }` and changes nothing; a result that breaks a rule of the project model is `invalid_result`. `canExecute` asks without applying.
+- `transition.add`, `transition.resize` and `transition.remove` move only the start of the incoming clip, which shows its trimmed head over the end of the clip before it. A head that is too short is refused with `outside_source`; a still, a title without animation or an adjustment always has enough.
+- `clips.delete` removes a selection in one command, and with `ripple` closes the time its clips leave on their tracks and on sync-locked ones, so picture and sound cut at the same times go together.
 - Every change that commits is one undo step. The history keeps up to 120 steps and 64 MiB by default (`createEditor({ historyLimit, historyByteLimit })`).
 - `beginGesture()` previews a drag: each `update(command)` shows a candidate in `editor.draft` without touching the document or the history, and `commit()` adds one undo step (`cancel()` adds none).
 - `subscribe`, `getSnapshot` and `subscribeSelector` notify views of changes. A refusal is an `EditorError`, whose `code` says which check failed.
@@ -56,8 +58,9 @@ editor.dispatch({
 });
 ```
 
-- `data.remove` is refused with `data_referenced` while anything reads the set; `error.details.references` lists the places (`dataReferences` from `alpha2/project` lists them for any project). `asset.remove`, `clip.delete` and `track.remove` are refused the same way while a data set is anchored to the source or a binding reads through the clip.
-- Timeline commands keep data consistent as the engine's edit operations do: a ripple that reaches every track (every other track sync-locked) cuts or opens timeline-anchored sets with the timeline, a split points the right part's bindings that read through the clip at the new part, and a pasted clip's bindings through itself read through its new id. Source-anchored sets never change.
+- `copy` and `paste` keep what lies between the copied clips: transitions, mattes, node positions and group names. The pasted clips get new ids, and a pasted clip is matted by the pasted copy of its matte when that was copied too. `clips.insert` puts such a set of clips and transitions down in one command.
+- `data.remove` is refused with `data_referenced` when anything in the resulting document still reads the set (in a transaction, the document it ends with); `error.details.references` lists the places (`dataReferences` from `alpha2/project` lists them for any project). `asset.remove`, `clip.delete` and `track.remove` are refused the same way while a data set is anchored to the source or a binding reads through the clip.
+- Timeline commands keep data consistent as the engine's edit operations do: a ripple that reaches every track (every other track sync-locked) cuts or opens timeline-anchored sets with the timeline, a split points the right part's bindings that read through the clip at the new part, and in a paste the bindings that read through a clip pasted with them read through the new clip. Source-anchored sets never change.
 - Keyframe helpers throw `data_bound` on a value that follows data (`isDataBound`). `setHandles` takes any time handles the engine does and throws `invalid_curve` for ones that run the curve backwards; it does not clamp. `handlesOf(interpolation, from, to)` gives a `cubic_bezier`'s handles and, between two different values, a `value_bezier`'s in the same fractions; for control points in the value's own unit, and for value curves between equal keyframes, use `curveSegments` from `alpha2/curves`.
 - A clip's `time_map` may be a `curve`, source time keyed over timeline time ([Keyframes and curves](https://github.com/alpha2-sh/alpha2/blob/main/docs/animation.md#time-curves)). `clipSourceTime` gives the source tick the engine shows for it. `clipTimelineTime` answers `undefined` for one, since a curve may show a source time several times or never; `clipTimelineTimes` in `alpha2/curves` gives every answer. `clip.retime` scales the curve's keyframe times with the clip (`collapsed_time_map` when two would share a tick) and `clip.slip` moves its source times inside the source range.
 - `clip.update` takes `frame_interpolation` (`hold` or `mix`: the weighted sum of the two frames around the source time). The preview mixes sources its decoders read; a source read by seeking a media element or through an extension provider holds in the preview, while an export mixes it.
@@ -93,9 +96,27 @@ editor.applyExtraction({ dataSets, timings: {} }, { read });
 ```
 
 - In a page, `bridge.extract(run, { plugin, signal, onProgress })` reads original media held by the bridge and resolves with `{ result, read }` for `applyExtraction`.
-- `plugin` accepts a preloaded `loadPlugin` instance or `{ manifest, sha256, fetch? }` (`onProgress` reports `phase: "load"` while fetching, then extraction progress). `bridge.extractCapabilities()` reports supported capabilities for `pluginProblem` in `alpha2/plugins`.
+- `plugin` accepts a preloaded `loadPlugin` instance or `{ manifest, sha256, fetch? }` (`onProgress` reports `phase: "load"` while fetching, then extraction progress). The files a run's parameters ask for are fetched on the page with the same `fetch`, also when the run itself is in a worker, and kept for the next run of that instance. `bridge.pluginCapabilities()` reports what the bridge runs, extractors and processors, for `pluginProblem` in `alpha2/plugins`.
 - Timeline extractions draw frames on a dedicated CPU renderer and mix audio on a dedicated engine instance (master output or `input.node`).
 - `bridge.conform()` lists data sets whose source media changed in `stale_data`; their `made_by` metadata describes how to re-run them.
+
+## Derived media
+
+A processor plugin turns media into new media: `alpha2.denoise` a cleaner voice, `alpha2.matte` the coverage of the person in a picture. `bridge.process(run, { plugin, signal, onProgress })` runs one as `bridge.extract` runs an extractor, over a source's original or the timeline, and resolves with one file per output. Nothing in the document changes until you import a file.
+
+```js
+const range = clip.source_range;
+const { outputs } = await bridge.process(
+  { params: {}, input: { from: "source", source_id: clip.source_id, range } },
+  { plugin: { manifest, sha256 } }, // alpha2.matte
+);
+const { file, madeBy } = outputs.matte;
+const { assetIds: [matteId] } = await bridge.importFiles([file], { madeBy: [madeBy] });
+```
+
+- Each output has its `file` (32-bit float WAVE, or MP4 for a matte), its `sha256` and size, and `madeBy`. The file starts at the start of the range that was read, so place it where that part of the input is.
+- A matte is the picture of its own clip: put it on a video track and point the other clip at it with `matte: { mode: "luma", source: matteClipId }`.
+- `importFiles` records `madeBy` as the source's `made_by`: the processor, its version and parameters, what it read with the fingerprint that had, and the plugin's hashes. That is all a later run needs to make the file again.
 
 ## Browser bridge
 
@@ -144,8 +165,8 @@ await bridge.dispose();
 await editor.dispose();
 ```
 
-- **Remote and ranged media**: Pass `{ url, name, path? }` for media stored on disk or a server. The URL must answer HTTP `Range` requests (`206` with `Content-Range`, accessible from workers, with CORS when cross-origin); URLs that do not support ranges fail with `unreadable_media`.
-- **Import and providers**: Import validates media, fonts, `.cube` LUTs, and SRT/WebVTT captions (`importCaptions`) in one undoable step. `importSequence` imports numbered PNG or OpenEXR sequences. Fileless provider sources such as LaTeX (`{ format: "latex", latex, font_size }`) are added or edited via `putProviderSource` with optional `then` commands in the same undo step.
+- **Remote and ranged media**: Pass `{ url, name, path? }` for media stored on disk or a server. The URL must answer HTTP `Range` requests (`206` with `Content-Range`, accessible from workers, with CORS when cross-origin); URLs that do not support ranges fail with `unreadable_media`. A file replaced at its URL after the import (another length or another strong `ETag`; expose `ETag` with `Access-Control-Expose-Headers` when cross-origin) fails with `media_changed` instead of mixing the bytes of both. A read that meets a lost connection, a short answer or a busy server (408, 429, 500, 502, 503, 504) is tried up to four times within about two seconds; after that, and at once for any other status, the frame fails with `unreadable_media` and the next one asks again.
+- **Import and providers**: Import validates media, fonts, `.cube` LUTs, and SRT/WebVTT captions (`importCaptions`) in one undoable step. `importSequence` imports numbered PNG or OpenEXR sequences. Fileless provider sources such as LaTeX (`{ format: "latex", latex, font_size }`) are added or edited via `putProviderSource` with optional `then` commands in the same undo step. `bridge.getAsset(id).report` tells what the engine found in an SVG, Lottie, animated image, sequence, OpenEXR or PDF source: `diagnostics` such as text without a font, and the `items` of a Lottie package that `selectAnimation(id, name)` takes. Files an SVG or a Lottie document refers to are given by the name it uses, `importFiles([svg], { resources: { "badge.png": file } })`, and again on a `relink`; the report names each one that is not given as `missing_image`.
 - **Workers**: `bindPreview` runs off the main thread when `runtimeAssets.workerFactory` (`@alpha2-sh/editor/preview-worker`) is provided, falling back to the main thread otherwise. Optional worker factories also offload plugins (`extractWorkerFactory` / `@alpha2-sh/editor/extract-worker`), hashing (`hashWorkerFactory` / `@alpha2-sh/editor/hash-worker`), and extensions (`extensionsWorkerFactory` / `@alpha2-sh/editor/extensions-worker` with `extensionsWasmUrl` and `extensionModuleUrls`).
 - **Playback and metering**: `seek`, `play`, and `pause` control the playhead (following the audio clock when audio is enabled; audio preview requires cross-origin isolation). `subscribeAudioLevels(listener)` delivers per-block peak and RMS for mixed tracks, buses, and master while subscribed.
 - **Export**: `startExport` returns a job with `result`, `subscribe` (progress), and `cancel`.
@@ -178,13 +199,15 @@ import { ExportJob } from "@alpha2-sh/editor/browser";
 
 const { document, revision } = editor.getSnapshot();
 const assets = await bridge.nativeAssets(document);
-const { project } = compileEditorDocument(document);
+const { project, end } = compileEditorDocument(document);
+const range = document.metadata.exportRange ?? { start: 0, end };
 
 const job = new ExportJob(revision, document, {
   async run(_document, signal, progress, attempt) {
     // renderOnServer is the application's own request.
     const { url } = await renderOnServer({
       project,
+      range,
       assets,
       memoryScale: attempt.profile.memoryScale,
       signal,
@@ -196,7 +219,8 @@ const job = new ExportJob(revision, document, {
 const artifact = await job.result;
 ```
 
-- Each asset has an `id`, a `kind` (`assets`, `effect-assets`, `caption-fonts`, `proxies`, `frames`), a `name`, and either its bytes (`blob`) or, for media imported from a reference with a `path`, that `path`. A service accepting paths should restrict them to trusted callers and allowlisted directories.
+- `compileEditorDocument` keeps the clips of a hidden track that something shown reads (a matte, a clip a binding reads through, a track captions take their words from). They draw and play nothing but may lie after `end`, so pass the range: without one a renderer goes on to the last clip.
+- Each asset has an `id`, a `kind` (`assets`, `effect-assets`, `caption-fonts`, `proxies`, `frames`, `resources`), a `name`, and either its bytes (`blob`) or, for media imported from a reference with a `path`, that `path`. A service accepting paths should restrict them to trusted callers and allowlisted directories.
 - `run` is called once per attempt. A failed attempt is retried by the policy in `alpha2/export-retry`, which reads an `ExportFailureError` (`alpha2/export-failure`) by its `failure`; any other error goes through `classifyBrowserFailure`.
 - `dispose({ ok, cancelled })` runs once, when the job settles, and releases what the attempts shared.
 - `requireExportFrameRate(frameRate)` throws `invalid_frame_rate` for a rate the engine cannot read.

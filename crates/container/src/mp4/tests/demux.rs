@@ -27,6 +27,14 @@ fn seeking_lands_on_the_latest_keyframe_at_or_before_the_time() {
     let mut reader = open("h264-bt709-copy.mp4");
     let video = TrackId(1);
     // IDR frames at 0 and frame 30, 512 ticks a frame.
+    for (pts, named) in [
+        (-1, None),
+        (15_359, Some(0)),
+        (15_360, Some(15_360)),
+        (i64::MAX, Some(15_360)),
+    ] {
+        assert_eq!(reader.keyframe_before(video, pts), named, "{pts}");
+    }
     assert_eq!(reader.seek(video, 23_040).expect("seek"), Some(15_360));
     let packet = reader.next_packet(video).expect("packet").expect("some");
     assert_eq!((packet.pts, packet.keyframe), (15_360, true));
@@ -153,6 +161,7 @@ fn video_track(width: u32, height: u32) -> TrackInfo {
             frame_rate: None,
             alpha: false,
             reorder_depth: None,
+            largest_packet: None,
         }),
         audio: None,
     }
@@ -185,6 +194,7 @@ fn written(track: &TrackInfo, frames: i64) -> Vec<u8> {
                 data: Bytes::from(vec![u8::try_from(frame % 256).unwrap_or(0); 10]),
                 discard: (0, 0),
                 hidden: false,
+                description: 0,
             })
             .expect("write");
     }
@@ -328,6 +338,7 @@ fn aac_written(config: &'static [u8], channels: u32) -> Vec<u8> {
                 data: Bytes::from_static(&[0x21, 0x10, 0x04, 0x60]),
                 discard: (0, 0),
                 hidden: false,
+                description: 0,
             })
             .expect("write");
     }
@@ -412,6 +423,7 @@ fn three_reordered_gops_shown_one_frame_late() -> Vec<u8> {
                     data: Bytes::from(vec![u8::try_from(picture).unwrap_or(0); 10]),
                     discard: (0, 0),
                     hidden: false,
+                    description: 0,
                 })
                 .expect("write");
         }
@@ -490,5 +502,184 @@ fn seeking_into_a_later_edit_starts_at_its_pre_roll_keyframe() {
             .map(|packet| packet.data[0])
             .collect::<Vec<_>>();
         assert_eq!(shown, [15, 13, 14, 17, 16], "{target}");
+    }
+}
+
+#[test]
+fn an_mp2_sample_entry_is_source_sound() {
+    let mut input = std::fs::read(corpus_dir().join("audio-disallowed-first.mov")).expect("read");
+    let at = input
+        .windows(4)
+        .position(|window| window == b"ima4")
+        .expect("ima4 entry");
+    input[at..at + 4].copy_from_slice(b".mp2");
+    let reader = Mp4Reader::new(Cursor::new(input)).expect("open");
+    let audio = reader.tracks()[0].audio.clone().expect("audio");
+    assert_eq!(audio.codec, AudioCodec::Mp2);
+    assert_eq!(reader.default_audio(), Some(0));
+}
+
+const TWO_ENTRIES: &str = "h264-bt709-two-stsd.mp4";
+
+#[test]
+fn packets_name_the_entry_they_were_coded_with() {
+    let mut reader = open(TWO_ENTRIES);
+    let track = TrackId(1);
+    let named = packets(&mut reader, track)
+        .iter()
+        .map(|packet| packet.description)
+        .collect::<Vec<_>>();
+    assert_eq!(named, [[0; 30], [1; 30]].concat());
+    reader.seek(track, 20_000).expect("seek");
+    let landing = reader.next_packet(track).expect("packet").expect("some");
+    assert_eq!((landing.pts, landing.description), (15_360, 1));
+
+    let first = reader.description(track, 0).expect("the first");
+    assert_eq!(first, reader.tracks()[0]);
+    let second = reader.description(track, 1).expect("the second");
+    let record = |info: &TrackInfo| info.video.as_ref().expect("video").codec_private.clone();
+    assert_ne!(record(&first), record(&second));
+    assert_eq!(
+        second.video.as_ref().expect("video").frame_rate,
+        first.video.as_ref().expect("video").frame_rate
+    );
+    assert!(matches!(
+        reader.description(track, 2),
+        Err(DemuxError::Invalid(_))
+    ));
+    assert!(matches!(
+        reader.description(TrackId(9), 0),
+        Err(DemuxError::NoSuchTrack(9))
+    ));
+}
+
+#[test]
+fn a_broken_second_entry_fails_only_when_asked_for() {
+    let mut bytes = std::fs::read(corpus_dir().join(TWO_ENTRIES)).expect("a corpus file");
+    let second = bytes
+        .windows(4)
+        .rposition(|window| window == b"avc1")
+        .expect("the second entry");
+    let width = second + 4 + 24;
+    assert_eq!(bytes[width..width + 4], [0, 128, 0, 96], "128 by 96");
+    bytes[width..width + 4].fill(0xff);
+    let mut reader = Mp4Reader::new(Cursor::new(bytes)).expect("the file opens");
+    assert_eq!(packets(&mut reader, TrackId(1)).len(), 60);
+    assert!(matches!(
+        reader.description(TrackId(1), 1),
+        Err(DemuxError::Invalid(_))
+    ));
+}
+
+#[test]
+fn the_largest_packet_covers_every_entry() {
+    let mut reader = open(TWO_ENTRIES);
+    let largest = track_of(&reader, TrackKind::Video)
+        .video
+        .and_then(|video| video.largest_packet);
+    let read = packets(&mut reader, TrackId(1))
+        .iter()
+        .map(|packet| u32::try_from(packet.data.len()).expect("small"))
+        .max();
+    assert!(largest.is_some());
+    assert_eq!(largest, read);
+}
+
+fn sowt_mov(constant_size: u32, per_chunk: u32) -> Vec<u8> {
+    fn boxed(kind: [u8; 4], parts: &[&[u8]]) -> Vec<u8> {
+        let body = parts.concat();
+        let mut out = u32::try_from(body.len() + 8)
+            .expect("size")
+            .to_be_bytes()
+            .to_vec();
+        out.extend(kind);
+        out.extend(body);
+        out
+    }
+    fn words(values: &[u32]) -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_be_bytes())
+            .collect()
+    }
+    let matrix = words(&[0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000]);
+    let movie_header = boxed(
+        *b"mvhd",
+        &[
+            &words(&[0, 0, 0, 48_000, 2, 0x10000]),
+            &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            &matrix,
+            &[0; 24],
+            &words(&[2]),
+        ],
+    );
+    let tkhd = boxed(
+        *b"tkhd",
+        &[
+            &words(&[7, 0, 0, 1, 0, 2, 0, 0]),
+            &[0, 0, 0, 0, 1, 0, 0, 0],
+            &matrix,
+            &words(&[0, 0]),
+        ],
+    );
+    let media_header = boxed(
+        *b"mdhd",
+        &[&words(&[0, 0, 0, 48_000, 2]), &[0x55, 0xc4, 0, 0]],
+    );
+    let hdlr = boxed(*b"hdlr", &[&words(&[0]), b"mhlrsoun", &[0; 13]]);
+    let sowt = boxed(
+        *b"sowt",
+        &[
+            &[0, 0, 0, 0, 0, 0, 0, 1],
+            &[0; 8],
+            &[0, 2, 0, 16, 0, 0, 0, 0],
+            &words(&[48_000 << 16]),
+        ],
+    );
+    let stbl = boxed(
+        *b"stbl",
+        &[
+            &boxed(*b"stsd", &[&words(&[0, 1]), &sowt]),
+            &boxed(*b"stts", &[&words(&[0, 1, 1, 2])]),
+            &boxed(*b"stsc", &[&words(&[0, 1, 1, per_chunk, 1])]),
+            &boxed(*b"stsz", &[&words(&[0, constant_size, 1])]),
+            &boxed(*b"stco", &[&words(&[0, 1, 40])]),
+        ],
+    );
+    let minf = boxed(*b"minf", &[&boxed(*b"smhd", &[&words(&[0, 0])]), &stbl]);
+    let trak = boxed(
+        *b"trak",
+        &[&tkhd, &boxed(*b"mdia", &[&media_header, &hdlr, &minf])],
+    );
+    [
+        boxed(*b"ftyp", &[b"qt  ", &words(&[0x200]), b"qt  "]),
+        boxed(*b"mdat", &[&[0; 64]]),
+        boxed(*b"moov", &[&movie_header, &trak]),
+    ]
+    .concat()
+}
+
+#[test]
+fn a_pcm_track_with_extreme_sample_table_values_opens_or_is_refused() {
+    for (constant_size, per_chunk) in [
+        (4, 1),
+        (u32::MAX, 1),
+        (4, u32::MAX),
+        (0x7fff_ffff, u32::MAX),
+        (u32::MAX, 0x8000_0000),
+        (u32::MAX, u32::MAX),
+    ] {
+        let opened = std::panic::catch_unwind(|| {
+            Mp4Reader::new(Box::new(std::io::Cursor::new(sowt_mov(
+                constant_size,
+                per_chunk,
+            ))))
+            .map(|reader| reader.tracks().len())
+            .map_err(|error| error.to_string())
+        });
+        assert!(
+            opened.is_ok(),
+            "constant size {constant_size:#x}, {per_chunk:#x} samples per chunk: a panic"
+        );
     }
 }

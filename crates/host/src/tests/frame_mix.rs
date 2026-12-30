@@ -18,6 +18,7 @@ fn following_need(clip: &str, ticks: i64) -> FrameNeed {
         source_id: source,
         media_time: MediaTime::from_ticks(ticks),
         following: true,
+        reduction: 1,
     }
 }
 
@@ -138,7 +139,7 @@ fn export(
 ) -> Value {
     let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
     host.export(
-        &project.to_string(),
+        crate::tests::request_project(&project),
         &crate::tests::locations(assets),
         &HashMap::new(),
         Vec::new(),

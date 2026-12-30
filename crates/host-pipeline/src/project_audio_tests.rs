@@ -3,11 +3,12 @@ use alpha2_media::AudioBlock;
 use alpha2_time::MediaTime;
 
 use super::*;
+use crate::audio_windows::{WindowedAudioDecoder, WindowedAudioSources};
 
 #[derive(Default)]
-struct CollectSink {
-    samples: Vec<f32>,
-    starts: Vec<i64>,
+pub(crate) struct CollectSink {
+    pub(crate) samples: Vec<f32>,
+    pub(crate) starts: Vec<i64>,
     finished: bool,
 }
 
@@ -30,7 +31,7 @@ impl AudioBlockSink for CollectSink {
     }
 }
 
-fn audio_project(gain: f32) -> EngineProject {
+pub(crate) fn audio_project(gain: f32) -> EngineProject {
     audio_project_with(gain, |_| {})
 }
 
@@ -86,7 +87,7 @@ fn audio_project_with(gain: f32, edit: impl FnOnce(&mut alpha2_model::Project)) 
     EngineProject::new(project).expect("valid project")
 }
 
-fn decoded(value: f32, frames: usize) -> DecodedAudioSources {
+pub(crate) fn decoded(value: f32, frames: usize) -> DecodedAudioSources {
     let mut sources = DecodedAudioSources::new();
     sources.insert(
         SourceId::new(String::from("tone")).expect("id"),
@@ -500,14 +501,24 @@ fn normalized(
     target: LoudnessTarget,
 ) -> (Result<LoudnessOutcome, ProjectAudioError>, CollectSink) {
     let mut sink = CollectSink::default();
+    let mut measured = Vec::new();
     let outcome = render_project_audio_normalized(
         &tone_project(),
         &tone_request(&[]),
-        target,
+        (target, Box::new(tone(amplitude))),
         &mut tone(amplitude),
         (&mut sink, &mut []),
         &CancelToken::default(),
+        |done| {
+            measured.push(done);
+            Ok(())
+        },
     );
+    if outcome.is_ok() {
+        assert_eq!(measured.first(), Some(&0));
+        assert_eq!(measured.last(), Some(&(TONE_SECONDS * 48_000)));
+        assert!(measured.is_sorted());
+    }
     (outcome, sink)
 }
 
@@ -545,10 +556,11 @@ fn a_normalized_render_measures_at_its_target() {
     render_project_audio_normalized(
         &tone_project(),
         &tone_request(&taps),
-        target,
+        (target, Box::new(tone(0.5))),
         &mut tone(0.5),
         (&mut mix, &mut [&mut stem]),
         &CancelToken::default(),
+        |_| Ok(()),
     )
     .expect("normalized with a tap");
     let peak = |samples: &[f32]| {
@@ -622,15 +634,19 @@ impl ProjectAudioSources for CancelOnPrepare {
 #[test]
 fn a_cancel_in_the_first_pass_writes_nothing() {
     let cancel = CancelToken::default();
-    let mut sources = CancelOnPrepare(tone(0.5), cancel.clone());
+    let metering = CancelOnPrepare(tone(0.5), cancel.clone());
     let mut sink = CollectSink::default();
     let outcome = render_project_audio_normalized(
         &tone_project(),
         &tone_request(&[]),
-        LoudnessTarget::new(-23.0, -1.0).expect("target"),
-        &mut sources,
+        (
+            LoudnessTarget::new(-23.0, -1.0).expect("target"),
+            Box::new(metering),
+        ),
+        &mut tone(0.5),
         (&mut sink, &mut []),
         &cancel,
+        |_| Ok(()),
     );
     assert!(matches!(
         outcome,
@@ -642,11 +658,347 @@ fn a_cancel_in_the_first_pass_writes_nothing() {
     let outcome = render_project_audio_normalized(
         &tone_project(),
         &tone_request(&[]),
-        LoudnessTarget::new(-23.0, -1.0).expect("target"),
-        &mut DecodedAudioSources::new(),
+        (
+            LoudnessTarget::new(-23.0, -1.0).expect("target"),
+            Box::new(DecodedAudioSources::new()),
+        ),
+        &mut tone(0.5),
         (&mut sink, &mut []),
         &CancelToken::default(),
+        |_| Ok(()),
     );
     assert!(matches!(outcome, Err(ProjectAudioError::MissingSources(_))));
     assert!(sink.starts.is_empty() && !sink.finished);
+}
+
+struct Hum {
+    next: i64,
+    speakers: alpha2_media::SpeakerLayout,
+}
+
+impl Hum {
+    fn block(&mut self) -> alpha2_media::DecodeEvent {
+        let start_sample = self.next;
+        self.next += 1_024;
+        #[expect(clippy::cast_precision_loss, reason = "the test reads one minute")]
+        let samples = (start_sample..self.next)
+            .map(|sample| (sample as f32 * 0.0131).sin() * 0.4)
+            .collect::<Vec<_>>();
+        alpha2_media::DecodeEvent::Audio(AudioBlock {
+            start_sample,
+            sample_rate: 48_000,
+            speakers: self.speakers,
+            channels: vec![samples; self.speakers.channels()],
+        })
+    }
+}
+
+impl alpha2_media::Decoder for Hum {
+    fn streams(&self) -> &[alpha2_media::StreamInfo] {
+        &[]
+    }
+
+    fn flush(&mut self) -> Result<(), alpha2_media::DecodeError> {
+        Ok(())
+    }
+
+    fn seek(
+        &mut self,
+        request: alpha2_media::DecodeRequest,
+        _cancel: &CancelToken,
+    ) -> Result<alpha2_media::DecodeResult, alpha2_media::DecodeError> {
+        self.next = crate::audio_windows::ticks_to_samples(request.time.ticks(), 48_000);
+        let event = self.block();
+        Ok(alpha2_media::DecodeResult { request, event })
+    }
+
+    fn decode_next(
+        &mut self,
+        _cancel: &CancelToken,
+    ) -> Result<alpha2_media::DecodeEvent, alpha2_media::DecodeError> {
+        Ok(self.block())
+    }
+}
+
+impl WindowedAudioDecoder for Hum {
+    fn channels(&self) -> usize {
+        self.speakers.channels()
+    }
+
+    fn speakers(&self) -> alpha2_media::SpeakerLayout {
+        self.speakers
+    }
+}
+
+const HUMMING_TRACKS: u64 = 8;
+
+fn humming_tracks_under_a_slow_compressor() -> EngineProject {
+    use alpha2_model::{AudioEffect, ClipId, TrackId};
+    use alpha2_time::TimeRange;
+    audio_project_with(0.2, |project| {
+        let minute = TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(60)).expect("range");
+        let (track, source) = (
+            project.timeline.tracks[0].clone(),
+            project.sources[0].clone(),
+        );
+        project.timeline.tracks.clear();
+        project.sources.clear();
+        for index in 0..HUMMING_TRACKS {
+            let (mut track, mut source) = (track.clone(), source.clone());
+            source.id = SourceId::new(format!("hum{index}")).expect("id");
+            track.id = TrackId::new(format!("a{index}")).expect("id");
+            let clip = &mut track.clips[0];
+            clip.id = ClipId::new(format!("c{index}")).expect("id");
+            clip.source_id = source.id.clone();
+            clip.timeline_range = minute;
+            clip.source_range = minute;
+            project.timeline.tracks.push(track);
+            project.sources.push(source);
+        }
+        project.audio.effects = vec![AudioEffect::Compressor {
+            threshold_db: (-30.0).into(),
+            ratio: 4.0.into(),
+            knee_db: 0.0.into(),
+            makeup_db: 0.0.into(),
+            attack_ms: 5.0,
+            release_ms: 1_000.0,
+            lookahead_ms: 0.0,
+            detector: alpha2_model::Detector::Peak,
+            detector_filter: None,
+            sidechain: None,
+        }];
+    })
+}
+
+fn humming(byte_budget: u64, speakers: alpha2_media::SpeakerLayout) -> WindowedAudioSources<Hum> {
+    WindowedAudioSources::new(
+        48_000,
+        byte_budget,
+        std::sync::Arc::new(move |_, _| Ok(Hum { next: 0, speakers })),
+    )
+}
+
+fn a_later_part(byte_budget: u64) -> Result<(Vec<u32>, u64), ProjectAudioError> {
+    let mut sources = humming(byte_budget, alpha2_media::SpeakerLayout::MONO);
+    let mut sink = CollectSink::default();
+    render_project_audio(
+        &humming_tracks_under_a_slow_compressor(),
+        &ProjectAudioRequest {
+            channels: 2,
+            start_sample: 40 * 48_000,
+            total_frames: 9_000,
+            block_sizes: &[4_096],
+            taps: &[],
+        },
+        &mut sources,
+        &mut sink,
+        &CancelToken::default(),
+    )?;
+    let bits = sink.samples.iter().map(|value| value.to_bits()).collect();
+    Ok((bits, sources.peak_bytes()))
+}
+
+#[test]
+fn an_export_from_a_later_part_settles_within_the_budget() {
+    let two_seconds_of_each_track = HUMMING_TRACKS * 2 * 48_000 * 4;
+    let (samples, _) = a_later_part(two_seconds_of_each_track).expect("fits");
+    let (unbounded, peak) = a_later_part(1 << 30).expect("fits");
+    assert_eq!(samples, unbounded);
+    assert!(peak < two_seconds_of_each_track, "{peak} bytes held");
+}
+
+#[test]
+fn a_fast_stretched_clip_fits_the_window_budget() {
+    use alpha2_model::TimeMap;
+    use alpha2_time::TimeRange;
+    let phone_preview_budget = 64 << 20;
+    for speed in [16, 20, 60, 200] {
+        for time_map in [TimeMap::Forward, TimeMap::Reverse] {
+            let snapshot = audio_project_with(1.0, |project| {
+                let clip = &mut project.timeline.tracks[0].clips[0];
+                clip.timeline_range =
+                    TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(5)).expect("range");
+                clip.source_range =
+                    TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(5 * speed))
+                        .expect("range");
+                clip.time_map = time_map.clone();
+                clip.audio.preserve_pitch = true;
+            });
+            let surround = alpha2_media::SpeakerLayout::default_for(6).expect("5.1");
+            let mut sink = CollectSink::default();
+            render_project_audio(
+                &snapshot,
+                &ProjectAudioRequest {
+                    channels: 2,
+                    start_sample: 0,
+                    total_frames: 5 * 48_000,
+                    block_sizes: &[4_096],
+                    taps: &[],
+                },
+                &mut humming(phone_preview_budget, surround),
+                &mut sink,
+                &CancelToken::default(),
+            )
+            .unwrap_or_else(|error| panic!("{speed}x {time_map:?}: {error}"));
+            assert!(sink.samples.iter().any(|sample| sample.abs() > 0.2));
+        }
+    }
+}
+
+fn far_raised_clip(start_sample: i64, block_size: usize) -> Vec<u32> {
+    use alpha2_model::AudioEffect;
+    use alpha2_time::TimeRange;
+    const MOST_STEPS: u32 = 400;
+    let snapshot = audio_project_with(0.5, |project| {
+        let clip = &mut project.timeline.tracks[0].clips[0];
+        clip.timeline_range =
+            TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(6)).expect("range");
+        clip.source_range =
+            TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(24)).expect("range");
+        clip.audio.preserve_pitch = false;
+        clip.audio.pitch_cents = 2_400.0;
+        project.audio.effects = vec![AudioEffect::Reverb {
+            room_size: 0.1,
+            damping: 0.4,
+            mix: 0.2.into(),
+        }];
+    });
+    let mut sources = humming(1 << 30, alpha2_media::SpeakerLayout::MONO);
+    let mut renderer = AudioRenderer::new(&snapshot, 2, block_size).expect("renderer");
+    let mut steps = 0;
+    settle_project_audio(
+        &mut renderer,
+        &snapshot,
+        &mut sources,
+        start_sample,
+        &CancelToken::default(),
+        || {
+            steps += 1;
+            assert!(steps < MOST_STEPS, "no end from {start_sample}");
+            Ok::<(), ProjectAudioError>(())
+        },
+    )
+    .expect("settles");
+    let needs = renderer
+        .audio_needs(&snapshot, start_sample, block_size)
+        .expect("needs");
+    sources
+        .prepare(&needs, &CancelToken::default())
+        .expect("fits");
+    renderer
+        .render(
+            &snapshot,
+            start_sample,
+            block_size,
+            &sources,
+            TransportState::Playing,
+        )
+        .expect("renders");
+    let mixed = &renderer.channel(0)[..block_size];
+    mixed.iter().map(|sample| sample.to_bits()).collect()
+}
+
+#[test]
+fn an_export_of_a_far_raised_clip_settles_from_any_sample() {
+    for start in [48_000, 55_919] {
+        let whole = far_raised_clip(start, 4_096);
+        assert_eq!(whole[..512], far_raised_clip(start, 512), "from {start}");
+        assert!(whole.iter().any(|&bits| f32::from_bits(bits).abs() > 0.01));
+    }
+}
+
+#[test]
+fn six_fast_stretched_stereo_clips_fit_the_window_budget_from_their_middle() {
+    use alpha2_model::{ClipId, TimeMap, TrackId};
+    use alpha2_time::TimeRange;
+    let phone_preview_budget = 64 << 20;
+    let snapshot = audio_project_with(0.1, |project| {
+        let clip = &mut project.timeline.tracks[0].clips[0];
+        clip.timeline_range =
+            TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(5)).expect("range");
+        clip.source_range =
+            TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(5 * 16)).expect("range");
+        clip.time_map = TimeMap::Forward;
+        clip.audio.preserve_pitch = true;
+        let (source, track) = (
+            project.sources[0].clone(),
+            project.timeline.tracks[0].clone(),
+        );
+        for number in 1..6 {
+            let id = SourceId::new(format!("tone {number}")).expect("id");
+            let mut source = source.clone();
+            source.id = id.clone();
+            project.sources.push(source);
+            let mut track = track.clone();
+            track.id = TrackId::new(format!("track {number}")).expect("id");
+            track.clips[0].id = ClipId::new(format!("clip {number}")).expect("id");
+            track.clips[0].source_id = id;
+            project.timeline.tracks.push(track);
+        }
+    });
+    let stereo = alpha2_media::SpeakerLayout::default_for(2).expect("stereo");
+    let segment_border = 3 * 64 * 960;
+    let mut sink = CollectSink::default();
+    render_project_audio(
+        &snapshot,
+        &ProjectAudioRequest {
+            channels: 2,
+            start_sample: segment_border - 700,
+            total_frames: 48_000,
+            block_sizes: &[1_024],
+            taps: &[],
+        },
+        &mut humming(phone_preview_budget, stereo),
+        &mut sink,
+        &CancelToken::default(),
+    )
+    .expect("the windows fit");
+    assert!(sink.samples.iter().any(|sample| sample.abs() > 0.1));
+}
+
+#[cfg(feature = "cpal-host")]
+#[test]
+fn an_edited_fast_clip_plays_and_loops_on_within_the_window_budget() {
+    use crate::preview_audio::Mixer;
+    use alpha2_model::TimeMap;
+    use alpha2_time::TimeRange;
+    let phone_preview_budget = 64 << 20;
+    let reading_from = |second: i64| {
+        audio_project_with(1.0, |project| {
+            let clip = &mut project.timeline.tracks[0].clips[0];
+            clip.timeline_range =
+                TimeRange::new(MediaTime::ZERO, MediaTime::from_seconds(8)).expect("range");
+            clip.source_range = TimeRange::new(
+                MediaTime::from_seconds(second),
+                MediaTime::from_seconds(second + 8 * 16),
+            )
+            .expect("range");
+            clip.time_map = TimeMap::Forward;
+            clip.audio.preserve_pitch = true;
+        })
+    };
+    let mixer = |project| {
+        let surround = alpha2_media::SpeakerLayout::default_for(6).expect("5.1");
+        Mixer::new(project, humming(phone_preview_budget, surround)).expect("mix")
+    };
+    let block_at = |mixer: &mut Mixer<_>, at: i64| {
+        let block = mixer.block(at, 1_024, &CancelToken::default());
+        block
+            .unwrap_or_else(|error| panic!("the block at {at}: {error}"))
+            .channels
+    };
+    let segment_border = 3 * 64 * 960;
+    let start = segment_border - 700;
+    let mut playing = mixer(reading_from(0));
+    playing.set_loop_start(Some(start));
+    let before = block_at(&mut playing, start);
+    playing
+        .replace(reading_from(1), |_| {})
+        .expect("the same audio graph");
+    let mut fresh = mixer(reading_from(1));
+    let first = block_at(&mut fresh, start);
+    assert_ne!(before, first);
+    let next = start + 1_024;
+    assert_eq!(block_at(&mut playing, next), block_at(&mut fresh, next));
+    assert_eq!(block_at(&mut playing, start), first);
 }

@@ -3,7 +3,12 @@ use std::collections::VecDeque;
 use alpha2_container::{
     ContainerReader, DemuxError, Packet, TrackId, TrackInfo, TrackKind, VideoCodec, VideoTrack,
 };
+use alpha2_engine::extract::{
+    AudioInput, Descriptor, Emitter, ExtractRequest, Extractor, ExtractorError, PassInfo,
+    RunContext, VideoInput,
+};
 use alpha2_engine::{EngineProject, Exporter, QualityProfile, TextTextures};
+use alpha2_host_media::encode::SinkLender;
 use alpha2_media::{Orientation, Plane, YuvFormat};
 use alpha2_model::{
     Clip, ClipId, MediaKind, MediaSource, Project, ProjectId, ProjectSettings, Timeline, Track,
@@ -53,6 +58,7 @@ impl ContainerReader for Frames {
             data: Bytes::new(),
             discard: (0, 0),
             hidden: false,
+            description: 0,
         }))
     }
 }
@@ -83,7 +89,7 @@ impl SurfaceImport for Collecting {
     fn prepare(
         &self,
         _renderer: &Renderer,
-        _size: RenderSize,
+        _fit: SourceFit,
         _color: ColorPolicy,
         _facts: &FrameFacts,
         _lease: &Arc<dyn SurfaceLease>,
@@ -103,7 +109,7 @@ impl SurfaceImport for NoImport {
     fn prepare(
         &self,
         _renderer: &Renderer,
-        _size: RenderSize,
+        _fit: SourceFit,
         _color: ColorPolicy,
         _facts: &FrameFacts,
         _lease: &Arc<dyn SurfaceLease>,
@@ -224,6 +230,7 @@ fn frames(timescale: u32, first: i64, end: i64) -> Frames {
                 frame_rate: None,
                 alpha: false,
                 reorder_depth: None,
+                largest_packet: None,
             }),
             audio: None,
         }],
@@ -269,6 +276,26 @@ fn project(offset: i64, frames: i64) -> EngineProject {
 
 #[derive(Default)]
 struct Collect(Vec<(u64, u8)>);
+
+struct Reports<F>(F);
+
+impl<F: FnMut(u64, u64)> ExportHost for Reports<F> {
+    fn report(&mut self, done: u64, total: u64) {
+        self.0(done, total);
+    }
+}
+
+struct Holds<F>(F);
+
+impl<F: FnMut()> ExportHost for Holds<F> {
+    fn held(&self) -> bool {
+        true
+    }
+
+    fn wait_while_held(&mut self) {
+        self.0();
+    }
+}
 
 impl VideoSink for Collect {
     fn write_video(
@@ -316,7 +343,7 @@ fn export_of(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     let mut sink = Collect::default();
     let mut reports = Vec::new();
@@ -331,11 +358,10 @@ fn export_of(
         &mut sources,
         &mut sink,
         (&budget, &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |done, total| {
+        &mut Reports(|done, total| {
             budget.halve();
             reports.push((done, total));
-        },
+        }),
     )
     .expect("export");
     assert_eq!(
@@ -447,7 +473,7 @@ fn a_cancelled_export_stops() {
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     let cancel = CancelToken::default();
     cancel.cancel();
@@ -459,14 +485,39 @@ fn a_cancelled_export_stops() {
         &mut sources,
         &mut Collect::default(),
         (&FrameBudget::new(1 << 30), &cancel),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     );
     assert!(matches!(result, Err(ExportError::Cancelled)), "{result:?}");
 }
 
 #[test]
-fn the_frame_hook_runs_before_every_turn_and_its_failure_stops_the_export() {
+fn a_held_export_empties_its_sink_before_it_waits_and_a_failure_of_that_stops_it() {
+    struct Settling {
+        frames: Collect,
+        settled: usize,
+        fail_at: Option<usize>,
+    }
+
+    impl VideoSink for Settling {
+        fn write_video(
+            &mut self,
+            index: u64,
+            time: MediaTime,
+            layout: PixelLayout,
+            planes: &[PlaneBuffer],
+        ) -> Result<(), EncodeError> {
+            self.frames.write_video(index, time, layout, planes)
+        }
+
+        fn settle(&mut self) -> Result<(), EncodeError> {
+            if self.fail_at == Some(self.settled) {
+                return Err(EncodeError::Adapter("held".into()));
+            }
+            self.settled += 1;
+            Ok(())
+        }
+    }
+
     let snapshot = project(0, 5);
     let run = |fail_at: Option<usize>| {
         let mut exporter = Exporter::for_project(
@@ -484,9 +535,13 @@ fn the_frame_hook_runs_before_every_turn_and_its_failure_stops_the_export() {
                 StreamOptions::default(),
             )
             .map(|stream| SourceStream::Video(Box::new(stream)))
-            .map_err(|error| error.to_string())
+            .map_err(SourceError::from)
         });
-        let mut sink = Collect::default();
+        let mut sink = Settling {
+            frames: Collect::default(),
+            settled: 0,
+            fail_at,
+        };
         let mut calls = 0;
         let result = export_video(
             &snapshot,
@@ -496,17 +551,10 @@ fn the_frame_hook_runs_before_every_turn_and_its_failure_stops_the_export() {
             &mut sources,
             &mut sink,
             (&FrameBudget::new(1 << 30), &CancelToken::default()),
-            &mut |sink| {
-                sink.settle()?;
-                if fail_at == Some(calls) {
-                    return Err(EncodeError::Adapter("held".into()));
-                }
-                calls += 1;
-                Ok(())
-            },
-            &mut |_, _| {},
+            &mut Holds(|| calls += 1),
         );
-        (result, calls, sink.0.len())
+        assert_eq!(calls, sink.settled);
+        (result, calls, sink.frames.0.len())
     };
     let (result, calls, frames) = run(None);
     assert!(result.is_ok(), "{result:?}");
@@ -535,7 +583,7 @@ fn export_surfaces(import: Option<Arc<dyn SurfaceImport>>) -> Result<(), ExportE
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     if let Some(import) = import {
         sources = sources.with_surface_import(import);
@@ -548,16 +596,16 @@ fn export_surfaces(import: Option<Arc<dyn SurfaceImport>>) -> Result<(), ExportE
         &mut sources,
         &mut Collect::default(),
         (&FrameBudget::new(1 << 30), &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     )
+    .map(drop)
 }
 
 #[test]
 fn a_surface_frame_nothing_imports_fails_its_source() {
     let result = export_surfaces(None);
     assert!(
-        matches!(&result, Err(ExportError::Source { reason, .. }) if reason.contains("nothing here imports")),
+        matches!(&result, Err(ExportError::Source { error, .. }) if error.to_string().contains("nothing here imports")),
         "{result:?}"
     );
 }
@@ -566,7 +614,7 @@ fn a_surface_frame_nothing_imports_fails_its_source() {
 fn the_cpu_renderer_refuses_surface_frames() {
     let result = export_surfaces(Some(Arc::new(NoImport)));
     assert!(
-        matches!(&result, Err(ExportError::Source { reason, .. }) if reason.contains("CPU renderer cannot draw")),
+        matches!(&result, Err(ExportError::Source { error, .. }) if error.to_string().contains("CPU renderer cannot draw")),
         "{result:?}"
     );
 }
@@ -661,6 +709,7 @@ fn cursor_picks(path: &std::path::Path, frames: &[i64], times: &[MediaTime]) -> 
         source_id: SourceId::new("v").expect("id"),
         media_time,
         following: false,
+        reduction: 1,
     };
     times
         .iter()
@@ -680,8 +729,15 @@ fn cursor_picks(path: &std::path::Path, frames: &[i64], times: &[MediaTime]) -> 
         .collect()
 }
 
-#[test]
-fn the_stream_cursor_shows_the_frames_of_the_frame_selection_table() {
+struct RoundedSource {
+    name: String,
+    path: std::path::PathBuf,
+    frames: Vec<i64>,
+    slack: i64,
+    rates: Vec<(FrameRate, Vec<usize>)>,
+}
+
+fn frame_selection_table() -> Vec<RoundedSource> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let table: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(root.join("tests/golden/frame-selection-corpus.json"))
@@ -689,58 +745,201 @@ fn the_stream_cursor_shows_the_frames_of_the_frame_selection_table() {
     )
     .expect("json");
     let int = |value: &serde_json::Value| value.as_i64().expect("an integer");
-    let mut replayed = 0;
-    for source in table["sources"].as_array().expect("sources") {
-        let name = source["file"].as_str().expect("file");
+    let list = |value: &serde_json::Value| value.as_array().expect("an array").clone();
+    list(&table["sources"])
+        .iter()
+        .map(|source| (source["file"].as_str().expect("file").to_owned(), source))
         // No in-house reader opens MPEG-TS.
-        if name == "frame-rounding-23976.ts" {
-            continue;
-        }
-        let path = root.join("tests/corpus").join(name);
-        let frames = source["frameTicks"]
-            .as_array()
-            .expect("frameTicks")
-            .iter()
-            .map(int)
-            .collect::<Vec<_>>();
+        .filter(|(name, _)| name != "frame-rounding-23976.ts")
+        .map(|(name, source)| RoundedSource {
+            path: root.join("tests/corpus").join(&name),
+            name,
+            frames: list(&source["frameTicks"]).iter().map(int).collect(),
+            slack: int(&source["slackTicks"]),
+            rates: list(&source["rates"])
+                .iter()
+                .map(|rate| {
+                    let part = |name: &str| u32::try_from(int(&rate["rate"][name])).expect(name);
+                    let shown = list(&rate["frames"])
+                        .iter()
+                        .map(|index| usize::try_from(int(index)).expect("index"))
+                        .collect();
+                    (
+                        FrameRate::new(part("num"), part("den")).expect("rate"),
+                        shown,
+                    )
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn first_frame_times(rate: FrameRate, count: usize) -> Vec<MediaTime> {
+    (0..count)
+        .map(|index| {
+            rate.frame_start(i64::try_from(index).expect("index"))
+                .expect("time")
+        })
+        .collect()
+}
+
+#[test]
+fn the_stream_cursor_shows_the_frames_of_the_frame_selection_table() {
+    let mut replayed = 0;
+    for source in frame_selection_table() {
+        let RoundedSource {
+            name, path, frames, ..
+        } = &source;
         assert_eq!(
-            corpus_stream(&path).presentation_slack().ticks(),
-            int(&source["slackTicks"]),
+            corpus_stream(path).presentation_slack().ticks(),
+            source.slack,
             "{name}: slack"
         );
-        for rate in source["rates"].as_array().expect("rates") {
-            let frame_rate = FrameRate::new(
-                u32::try_from(int(&rate["rate"]["num"])).expect("num"),
-                u32::try_from(int(&rate["rate"]["den"])).expect("den"),
-            )
-            .expect("rate");
-            let expected = rate["frames"]
-                .as_array()
-                .expect("frames")
-                .iter()
-                .map(|index| usize::try_from(int(index)).expect("index"))
-                .collect::<Vec<_>>();
-            let times = (0..expected.len())
-                .map(|index| {
-                    frame_rate
-                        .frame_start(i64::try_from(index).expect("index"))
-                        .expect("time")
-                })
-                .collect::<Vec<_>>();
+        for (frame_rate, expected) in &source.rates {
+            let times = first_frame_times(*frame_rate, expected.len());
             let label = format!("{name} at {frame_rate:?}");
             assert_eq!(
-                cursor_picks(&path, &frames, &times),
+                &cursor_picks(path, frames, &times),
                 expected,
                 "{label}, in order"
             );
             let reversed = times.iter().rev().copied().collect::<Vec<_>>();
-            let mut sought = cursor_picks(&path, &frames, &reversed);
+            let mut sought = cursor_picks(path, frames, &reversed);
             sought.reverse();
-            assert_eq!(sought, expected, "{label}, in reverse");
+            assert_eq!(&sought, expected, "{label}, in reverse");
             replayed += 1;
         }
     }
     assert_eq!(replayed, 13 * 5);
+}
+
+struct CountsFrames {
+    descriptor: Descriptor,
+    count: f32,
+}
+
+impl Extractor for CountsFrames {
+    fn describe(&self) -> &Descriptor {
+        &self.descriptor
+    }
+
+    fn begin(&mut self, _context: &RunContext) -> Result<(), ExtractorError> {
+        Ok(())
+    }
+
+    fn pass(&mut self, _pass: &PassInfo) -> Result<(), ExtractorError> {
+        Ok(())
+    }
+
+    fn audio(&mut self, _block: &AudioInput, _out: &mut Emitter) -> Result<(), ExtractorError> {
+        Ok(())
+    }
+
+    fn video(&mut self, frame: &VideoInput, out: &mut Emitter) -> Result<(), ExtractorError> {
+        out.sample("frames", frame.time, &[Some(self.count)]);
+        self.count += 1.0;
+        Ok(())
+    }
+
+    fn end(&mut self, _out: &mut Emitter) -> Result<(), ExtractorError> {
+        Ok(())
+    }
+}
+
+fn held_frame_numbers(
+    project: &Project,
+    path: &std::path::Path,
+    end: i64,
+) -> alpha2_model::DataSet {
+    let mut extractor = CountsFrames {
+        descriptor: serde_json::from_value(serde_json::json!({
+            "id": "test.frames", "version": 1,
+            "input": { "media": "video", "from": ["source"], "format": "luma8" },
+            "outputs": [{ "name": "frames", "kind": "scalars", "interpolation": "hold",
+                          "channels": ["n"] }]
+        }))
+        .expect("a descriptor"),
+        count: 0.0,
+    };
+    let request: ExtractRequest = serde_json::from_value(serde_json::json!({
+        "extractor": "test.frames", "version": 1,
+        "input": { "from": "source", "source_id": "v", "range": { "start": 0, "end": end } },
+        "outputs": { "frames": "frames" }
+    }))
+    .expect("a request");
+    let stream = corpus_stream(path);
+    let slack = stream.presentation_slack();
+    let reader = crate::extract::VideoReader::new(
+        stream,
+        SourceId::new("v").expect("id"),
+        slack,
+        (&request.input).into(),
+        CancelToken::default(),
+    );
+    let renderer = alpha2_render::CpuRenderer::new(1);
+    let mut supplier =
+        crate::extract::ReaderSupplier::<_, VideoStream>::new(&renderer, Some(reader), None);
+    crate::extract::run(
+        project,
+        request,
+        &mut extractor,
+        &mut supplier,
+        None,
+        &mut |_| Ok(()),
+    )
+    .expect("extracts")
+    .remove(0)
+}
+
+#[test]
+fn a_held_value_is_that_of_the_frame_the_cursor_shows() {
+    let mut wrong = Vec::new();
+    for source in frame_selection_table() {
+        let last_frame = *source.frames.last().expect("frames");
+        for (rate, expected) in &source.rates {
+            let times = first_frame_times(*rate, expected.len());
+            let end = times.last().expect("frames").ticks() + 1;
+            let mut project = Project::from_json(
+                &serde_json::json!({
+                    "schema_version": 1, "id": "p", "name": "P",
+                    "settings": { "width": 640, "height": 360, "sample_rate": 48_000,
+                                  "frame_rate": { "num": rate.numerator(),
+                                                  "den": rate.denominator() } },
+                    "sources": [{ "id": "v", "kind": "video", "locator": source.name }],
+                    "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": [
+                        { "id": "c", "source_id": "v",
+                          "timeline_range": { "start": 0, "end": end },
+                          "source_range": { "start": 0, "end": end } }] }] }
+                })
+                .to_string(),
+            )
+            .expect("a project");
+            let numbers = held_frame_numbers(&project, &source.path, last_frame + 1);
+            project.data = vec![numbers];
+            let turn = serde_json::from_value(serde_json::json!({
+                "mode": "data", "data": "frames", "channel": "n", "via": { "clip": "c" } }))
+            .expect("a binding");
+            let index = alpha2_eval::ActiveIndex::build(&project).expect("index");
+            let context = index.sample_context(&project);
+            let behind = expected
+                .iter()
+                .zip(&times)
+                .filter(|(shown, time)| {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let read = alpha2_eval::sample_scalar(&turn, **time, &context) as usize;
+                    read != **shown
+                })
+                .count();
+            if behind > 0 {
+                wrong.push(format!(
+                    "{} at {rate:?}: {behind} of {}",
+                    source.name,
+                    times.len()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "values of another frame: {wrong:#?}");
 }
 
 /// Software sessions over [`Session`] that count how many are alive.
@@ -886,7 +1085,7 @@ fn export_counted_limited(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     if managed {
         let range = exporter.effective_range();
@@ -894,7 +1093,7 @@ fn export_counted_limited(
             decoder_peak: peak,
             reads,
             ..
-        } = crate::cursor::visual_decode_reads(snapshot.project(), range);
+        } = crate::cursor::visual_decode_reads(snapshot, range);
         sources = sources
             .with_reads(reads)
             .with_session_limit(limit.unwrap_or(peak + 2));
@@ -911,8 +1110,7 @@ fn export_counted_limited(
         &mut sources,
         &mut sink,
         (&FrameBudget::new(1 << 30), &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     )
     .expect("export");
     let handovers = sources.handovers();
@@ -1071,7 +1269,7 @@ fn random_reads_over_more_cursors_than_the_limit_show_the_same_frames() {
                 StreamOptions::default(),
             )
             .map(|stream| SourceStream::Video(Box::new(stream)))
-            .map_err(|error| error.to_string())
+            .map_err(SourceError::from)
         });
         match limit {
             Some(limit) => sources.with_session_limit(limit),
@@ -1104,6 +1302,7 @@ fn random_reads_over_more_cursors_than_the_limit_show_the_same_frames() {
                 i64::try_from(next(60)).expect("small") * alpha2_time::TICKS_PER_SECOND / 30,
             ),
             following: false,
+            reduction: 1,
         };
         assert_eq!(
             shown(&mut few, &need, index),
@@ -1148,6 +1347,7 @@ fn every_clip_of_an_image_source_shares_one_decoded_still() {
             source_id: SourceId::new("v").expect("id"),
             media_time: MediaTime::ZERO,
             following: false,
+            reduction: 1,
         };
         sources
             .frame(&need, clip, &CancelToken::default())
@@ -1166,7 +1366,7 @@ fn the_frames_a_cursor_holds_count_against_the_budget() {
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     assert_eq!(sources.held_bytes(), 0);
     let need = FrameNeed {
@@ -1175,6 +1375,7 @@ fn the_frames_a_cursor_holds_count_against_the_budget() {
         source_id: SourceId::new("v").expect("id"),
         media_time: MediaTime::ZERO,
         following: false,
+        reduction: 1,
     };
     sources
         .frame(&need, 0, &CancelToken::default())
@@ -1197,7 +1398,7 @@ fn a_track_that_declares_alpha_is_reported_as_dropped_once_per_source() {
             Arc::new(Counted::default()),
             StreamOptions::default(),
         )
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     };
     let stream = open(&SourceId::new("v").expect("id")).expect("stream");
     assert_eq!(stream.streams()[0].alpha, Some(SourceAlpha::Vp9SideData));
@@ -1225,8 +1426,7 @@ fn a_track_that_declares_alpha_is_reported_as_dropped_once_per_source() {
         &mut sources,
         &mut Collect::default(),
         (&FrameBudget::new(1 << 30), &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     )
     .expect("export");
     let dropped = sources.dropped_layers();
@@ -1249,12 +1449,87 @@ fn an_opaque_track_drops_nothing() {
     assert_eq!(stream.dropped_layer(), None);
 }
 
+#[test]
+fn the_decoders_of_closed_streams_are_reported_once_per_source() {
+    let mut sources = StreamSources::new(|_: &SourceId| {
+        VideoStream::open(
+            reader(),
+            0,
+            Arc::new(Sessions(false)),
+            StreamOptions::default(),
+        )
+        .map(|stream| SourceStream::Video(Box::new(stream)))
+        .map_err(SourceError::from)
+    })
+    .with_session_limit(1);
+    let source = SourceId::new("v").expect("id");
+    let expected = BTreeMap::from([(
+        source.clone(),
+        vec![DecoderReport {
+            kind: BackendKind::Software,
+            component: None,
+            fallbacks: vec![alpha2_host_media::video_stream::DecoderFallback {
+                kind: BackendKind::Hardware,
+                component: None,
+                reason: BackendError::Unsupported("software only".into()).to_string(),
+            }],
+        }],
+    )]);
+    assert_eq!(sources.decoders(), BTreeMap::new());
+    for (index, clip) in ["a", "b", "c"].into_iter().enumerate() {
+        let need = FrameNeed {
+            reader: None,
+            clip_id: ClipId::new(clip).expect("id"),
+            source_id: source.clone(),
+            media_time: MediaTime::ZERO,
+            following: false,
+            reduction: 1,
+        };
+        let index = u64::try_from(index).expect("small");
+        sources
+            .frame(&need, index, &CancelToken::default())
+            .expect("frame");
+        assert_eq!(
+            (sources.open_streams(), sources.decoders()),
+            (1, expected.clone())
+        );
+    }
+    sources.retain_cursors(|_| false);
+    assert_eq!((sources.open_streams(), sources.decoders()), (0, expected));
+    sources.forget(&HashSet::from([source]));
+    assert_eq!(sources.decoders(), BTreeMap::new());
+}
+
+#[derive(Clone, Default)]
+struct Order(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Order {
+    fn push(&self, event: impl Into<String>) {
+        self.0.lock().expect("order").push(event.into());
+    }
+
+    fn count(&self, event: &str) -> usize {
+        let events = self.0.lock().expect("order");
+        events
+            .iter()
+            .filter(|seen| seen.split(' ').next() == Some(event))
+            .count()
+    }
+
+    fn text(&self) -> String {
+        self.0.lock().expect("order").join(", ")
+    }
+}
+
 struct LendingSink {
+    order: Order,
     frames: Collect,
     next: usize,
     lends: usize,
     returned: Arc<std::sync::atomic::AtomicUsize>,
     luma: Arc<std::sync::Mutex<Option<u8>>>,
+    full_after: Option<usize>,
+    waits: usize,
 }
 
 struct Token {
@@ -1279,7 +1554,26 @@ impl VideoSink for LendingSink {
         layout: PixelLayout,
         planes: &[PlaneBuffer],
     ) -> Result<(), EncodeError> {
+        self.order.push(format!("encode {index}"));
         self.frames.write_video(index, time, layout, planes)
+    }
+
+    fn settle(&mut self) -> Result<(), EncodeError> {
+        self.order.push("settle");
+        Ok(())
+    }
+
+    fn takes_picture(&self) -> bool {
+        self.waits >= 2
+            || self
+                .full_after
+                .is_none_or(|after| self.order.count("encode") < after)
+    }
+
+    fn wait_for_sound(&mut self, _limit: std::time::Duration) -> Result<(), EncodeError> {
+        self.waits += 1;
+        self.order.push("sound");
+        Ok(())
     }
 
     fn lender(&mut self) -> Option<&mut dyn SinkLender> {
@@ -1314,6 +1608,7 @@ impl SinkLender for LendingSink {
             .downcast::<Token>()
             .map_err(|_| EncodeError::Adapter("not lent here".into()))?;
         token.submitted = true;
+        self.order.push(format!("encode {index}"));
         let luma = self
             .luma
             .lock()
@@ -1326,11 +1621,13 @@ impl SinkLender for LendingSink {
 }
 
 struct Targets {
+    order: Order,
     gpu: alpha2_gpu::GpuContext,
     planes: HashMap<usize, (wgpu::Texture, wgpu::Texture)>,
     calls: usize,
     refuse_at: Option<usize>,
     finished: usize,
+    after_finish: Option<Box<dyn Fn(usize)>>,
     luma: Arc<std::sync::Mutex<Option<u8>>>,
 }
 
@@ -1376,8 +1673,18 @@ impl EncoderTargets for Targets {
         })
     }
 
-    fn finished(&mut self, buffer: &LentBuffer) -> Result<(), (ErrorCode, String)> {
+    fn drawn(&mut self) -> wgpu::SubmissionIndex {
+        self.gpu.submit(std::iter::empty())
+    }
+
+    fn finished(
+        &mut self,
+        buffer: &LentBuffer,
+        _mark: wgpu::SubmissionIndex,
+    ) -> Result<(), (ErrorCode, String)> {
         self.finished += 1;
+        self.order
+            .push(format!("wait {}", buffer.surface().addr() - 1));
         let (luma, _) = &self.planes[&buffer.surface().addr()];
         let row = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let read = self.gpu.device().create_buffer(&wgpu::BufferDescriptor {
@@ -1408,7 +1715,6 @@ impl EncoderTargets for Targets {
                 result.expect("map");
             });
         self.gpu
-            .device()
             .poll(wgpu::PollType::Wait {
                 submission_index: Some(submitted),
                 timeout: Some(std::time::Duration::from_secs(10)),
@@ -1417,6 +1723,9 @@ impl EncoderTargets for Targets {
         let mapped = read.slice(..).get_mapped_range().expect("mapped");
         let middle = mapped[(SIZE / 2 * row + SIZE / 2) as usize];
         *self.luma.lock().expect("luma") = Some(middle);
+        if let Some(after) = &self.after_finish {
+            after(self.finished);
+        }
         Ok(())
     }
 }
@@ -1456,24 +1765,34 @@ struct Lending {
     returned: usize,
     calls: usize,
     finished: usize,
+    overlapped: u64,
+    order: String,
+    reports: Vec<(u64, u64, usize)>,
 }
 
-struct MissingOnce<'a> {
+struct Scripted<'a> {
     sources: &'a mut dyn SourceFrames,
+    order: Order,
     missing: Option<u64>,
+    fails_at: Option<u64>,
+    held_once_read: u64,
 }
 
-impl SourceFrames for MissingOnce<'_> {
+impl SourceFrames for Scripted<'_> {
     fn frame(
         &mut self,
         need: &FrameNeed,
         index: u64,
         cancel: &CancelToken,
-    ) -> Result<Option<SourceFrame>, String> {
+    ) -> Result<Option<SourceFrame>, SourceError> {
         if self.missing == Some(index) {
             self.missing = None;
             return Ok(None);
         }
+        if self.fails_at == Some(index) {
+            return Err(SourceError::Unusable("broken".into()));
+        }
+        self.order.push(format!("decode {index}"));
         self.sources.frame(need, index, cancel)
     }
 
@@ -1482,24 +1801,90 @@ impl SourceFrames for MissingOnce<'_> {
         need: &FrameNeed,
         index: u64,
         cancel: &CancelToken,
-    ) -> Result<Option<SourceFrame>, String> {
+    ) -> Result<Option<SourceFrame>, SourceError> {
         self.sources.following(need, index, cancel)
     }
 
     fn release_finished(&mut self, time: MediaTime) {
         self.sources.release_finished(time);
     }
+
+    fn held_bytes(&self) -> u64 {
+        if self.order.count("decode") > 0 {
+            self.held_once_read
+        } else {
+            0
+        }
+    }
 }
 
-fn export_lending(
-    (gpu, renderer): &(alpha2_gpu::GpuContext, Renderer),
+struct LendingHost<'a> {
+    order: Order,
+    run: &'a LendingRun,
+    budget: &'a FrameBudget,
+    cancel: &'a CancelToken,
+    turn: usize,
+    held_after: Option<u64>,
+    encoded: u64,
+    reports: Vec<(u64, u64, usize)>,
+}
+
+impl ExportHost for LendingHost<'_> {
+    fn held(&self) -> bool {
+        !self.run.overlaps || self.held_after.is_some_and(|after| after == self.encoded)
+    }
+
+    fn wait_while_held(&mut self) {
+        self.order.push("hold");
+        self.held_after = None;
+        self.turn += 1;
+        if self.run.cancel_at_turn == Some(self.turn) {
+            self.cancel.cancel();
+        }
+    }
+
+    fn report(&mut self, done: u64, total: u64) {
+        self.encoded = done;
+        self.reports.push((done, total, self.order.count("encode")));
+        if self.run.halve_after == Some(done) {
+            self.budget.halve();
+        }
+        if self.run.cancel_after == Some(done) {
+            self.cancel.cancel();
+        }
+    }
+
+    fn waiting(&mut self) {
+        self.order.push("waiting");
+    }
+}
+
+const ROOMY: u64 = 1 << 30;
+
+#[derive(Default)]
+struct LendingRun {
     frames: i64,
     lend: bool,
     refuse_at: Option<usize>,
     missing_once: Option<u64>,
-    before_frame: &mut dyn FnMut(usize) -> bool,
+    cancel_at_turn: Option<usize>,
+    overlaps: bool,
+    budget: Option<u64>,
+    held_once_read: u64,
+    halve_after: Option<u64>,
+    hold_after: Option<u64>,
+    cancel_after: Option<u64>,
+    fails_at: Option<u64>,
+    after_finish: Option<Box<dyn Fn(usize)>>,
+    full_after: Option<usize>,
+}
+
+fn export_lending(
+    (gpu, renderer): &(alpha2_gpu::GpuContext, Renderer),
+    mut run: LendingRun,
 ) -> Lending {
-    let snapshot = project(0, frames);
+    let order = Order::default();
+    let snapshot = project(0, run.frames);
     let mut exporter = Exporter::for_project(
         &snapshot,
         QualityProfile::export(),
@@ -1514,53 +1899,67 @@ fn export_lending(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
-    let mut missing = MissingOnce {
+    let mut scripted = Scripted {
         sources: &mut sources,
-        missing: missing_once,
+        order: order.clone(),
+        missing: run.missing_once,
+        fails_at: run.fails_at,
+        held_once_read: run.held_once_read,
     };
     let luma = Arc::new(std::sync::Mutex::new(None));
     let mut sink = LendingSink {
+        order: order.clone(),
         frames: Collect::default(),
         next: 0,
         lends: 0,
         returned: Arc::default(),
         luma: Arc::clone(&luma),
+        full_after: run.full_after,
+        waits: 0,
     };
     let mut targets = Targets {
+        order: order.clone(),
         gpu: gpu.clone(),
         planes: HashMap::new(),
         calls: 0,
-        refuse_at,
+        refuse_at: run.refuse_at,
         finished: 0,
+        after_finish: run.after_finish.take(),
         luma,
     };
     let cancel = CancelToken::default();
-    let mut turn = 0;
+    let budget = FrameBudget::new(run.budget.unwrap_or(ROOMY));
+    let mut host = LendingHost {
+        order: order.clone(),
+        run: &run,
+        budget: &budget,
+        cancel: &cancel,
+        turn: 0,
+        held_after: run.hold_after,
+        encoded: 0,
+        reports: Vec::new(),
+    };
     let result = export_video(
         &snapshot,
         &mut exporter,
         (
             ExportRenderer::Gpu(renderer),
-            lend.then_some(&mut targets as &mut dyn EncoderTargets),
+            run.lend.then_some(&mut targets as &mut dyn EncoderTargets),
         ),
         &mut TextTextures::new(),
-        &mut missing,
+        &mut scripted,
         &mut sink,
-        (&FrameBudget::new(1 << 30), &cancel),
-        &mut |_| {
-            turn += 1;
-            if before_frame(turn) {
-                cancel.cancel();
-            }
-            Ok(())
-        },
-        &mut |_, _| {},
+        (&budget, &cancel),
+        &mut host,
     );
     Lending {
         frames: sink.frames.0,
-        result,
+        overlapped: result.as_ref().map_or(0, |video| video.frames_overlapped),
+        order: order.text(),
+        reports: host.reports,
+        result: result.map(drop),
         lends: sink.lends,
         returned: sink.returned.load(std::sync::atomic::Ordering::SeqCst),
         calls: targets.calls,
@@ -1573,8 +1972,21 @@ fn frames_drawn_into_lent_buffers_match_the_readback_path() {
     let Some((_turn, gpu)) = gpu_renderer() else {
         return;
     };
-    let read = export_lending(&gpu, 8, false, None, None, &mut |_| false);
-    let lent = export_lending(&gpu, 8, true, None, None, &mut |_| false);
+    let read = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 8,
+            ..LendingRun::default()
+        },
+    );
+    let lent = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 8,
+            lend: true,
+            ..LendingRun::default()
+        },
+    );
     read.result.expect("readback export");
     lent.result.expect("lending export");
     assert_eq!(read.frames.len(), 8);
@@ -1594,8 +2006,22 @@ fn a_refused_buffer_turns_lending_off_and_its_frame_is_read_back() {
     let Some((_turn, gpu)) = gpu_renderer() else {
         return;
     };
-    let read = export_lending(&gpu, 8, false, None, None, &mut |_| false);
-    let lent = export_lending(&gpu, 8, true, Some(2), None, &mut |_| false);
+    let read = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 8,
+            ..LendingRun::default()
+        },
+    );
+    let lent = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 8,
+            lend: true,
+            refuse_at: Some(2),
+            ..LendingRun::default()
+        },
+    );
     lent.result.expect("export");
     assert_eq!(
         (lent.lends, lent.calls, lent.finished, lent.returned),
@@ -1613,18 +2039,300 @@ fn a_waiting_turn_keeps_its_buffer_and_a_cancel_gives_it_back() {
     let Some((_turn, gpu)) = gpu_renderer() else {
         return;
     };
-    let waited = export_lending(&gpu, 6, true, None, Some(3), &mut |_| false);
+    let waited = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 6,
+            lend: true,
+            missing_once: Some(3),
+            ..LendingRun::default()
+        },
+    );
     waited.result.expect("export");
     assert_eq!(waited.frames.len(), 6);
     assert_eq!((waited.lends, waited.returned, waited.finished), (6, 0, 6));
     assert_eq!(waited.calls, 7, "the waiting turn and its retry both drew");
-    let cancelled = export_lending(&gpu, 6, true, None, Some(3), &mut |turn| turn == 5);
+    let cancelled = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 6,
+            lend: true,
+            missing_once: Some(3),
+            cancel_at_turn: Some(5),
+            ..LendingRun::default()
+        },
+    );
     assert!(
         matches!(cancelled.result, Err(ExportError::Cancelled)),
         "{:?}",
         cancelled.result
     );
     assert_eq!((cancelled.lends, cancelled.returned), (4, 1));
+}
+
+fn same_frames(expected: &Lending, seen: &Lending) {
+    assert_eq!(expected.frames.len(), seen.frames.len());
+    for ((index, expected), (seen_index, seen)) in expected.frames.iter().zip(&seen.frames) {
+        assert_eq!(index, seen_index);
+        assert!(
+            expected.abs_diff(*seen) <= 1,
+            "frame {index}: {expected} and {seen}"
+        );
+    }
+}
+
+fn overlapping(frames: i64, lend: bool) -> LendingRun {
+    LendingRun {
+        frames,
+        lend,
+        overlaps: true,
+        ..LendingRun::default()
+    }
+}
+
+#[test]
+fn one_frame_in_flight_draws_the_same_frames_in_another_order() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    let read = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 8,
+            ..LendingRun::default()
+        },
+    );
+    let low = export_lending(
+        &gpu,
+        LendingRun {
+            budget: Some(super::super::budget::MIN_FRAME_BYTES),
+            held_once_read: super::super::budget::MIN_FRAME_BYTES,
+            ..overlapping(8, true)
+        },
+    );
+    let roomy = export_lending(&gpu, overlapping(8, true));
+    for (run, overlapped, order) in [
+        (
+            &low,
+            0,
+            "decode 0, wait 0, encode 0, decode 1, wait 1, encode 1, decode 2",
+        ),
+        (
+            &roomy,
+            7,
+            "decode 0, decode 1, wait 0, encode 0, decode 2, wait 1, encode 1",
+        ),
+    ] {
+        assert!(run.result.is_ok(), "{:?}", run.result);
+        assert!(run.order.starts_with(order), "{}", run.order);
+        assert!(run.order.ends_with("wait 7, encode 7"), "{}", run.order);
+        assert_eq!(run.overlapped, overlapped);
+        assert_eq!((run.lends, run.finished, run.returned), (8, 8, 0));
+        same_frames(&read, run);
+    }
+}
+
+#[test]
+fn a_readback_export_overlaps_the_same_way() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    let one_at_a_time = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 4,
+            ..LendingRun::default()
+        },
+    );
+    let overlapped = export_lending(&gpu, overlapping(4, false));
+    assert!(overlapped.result.is_ok(), "{:?}", overlapped.result);
+    assert_eq!(
+        overlapped.order,
+        "decode 0, decode 1, encode 0, decode 2, encode 1, decode 3, encode 2, encode 3"
+    );
+    assert_eq!(overlapped.overlapped, 3);
+    assert_eq!(one_at_a_time.frames, overlapped.frames);
+}
+
+#[test]
+fn a_halved_budget_goes_back_to_one_frame_at_a_time() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    let run = export_lending(
+        &gpu,
+        LendingRun {
+            budget: Some(2 * super::super::budget::MIN_FRAME_BYTES),
+            held_once_read: super::super::budget::MIN_FRAME_BYTES,
+            halve_after: Some(2),
+            ..overlapping(6, true)
+        },
+    );
+    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert_eq!(
+        run.order,
+        "decode 0, decode 1, wait 0, encode 0, decode 2, wait 1, encode 1, wait 2, encode 2, \
+         decode 3, wait 3, encode 3, decode 4, wait 4, encode 4, decode 5, wait 5, encode 5"
+    );
+    assert_eq!(run.overlapped, 2);
+}
+
+#[test]
+fn a_hold_finishes_the_drawn_frame_first() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    let run = export_lending(
+        &gpu,
+        LendingRun {
+            hold_after: Some(2),
+            ..overlapping(5, true)
+        },
+    );
+    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert_eq!(
+        run.order,
+        "decode 0, decode 1, wait 0, encode 0, decode 2, wait 1, encode 1, wait 2, encode 2, \
+         settle, hold, decode 3, decode 4, wait 3, encode 3, wait 4, encode 4"
+    );
+}
+
+#[test]
+fn a_full_sink_gets_the_drawn_frame_and_no_other_until_the_sound_comes() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    let run = export_lending(
+        &gpu,
+        LendingRun {
+            full_after: Some(2),
+            ..overlapping(5, true)
+        },
+    );
+    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert_eq!(
+        run.order,
+        "decode 0, decode 1, wait 0, encode 0, decode 2, wait 1, encode 1, wait 2, encode 2, \
+         sound, waiting, sound, waiting, decode 3, decode 4, wait 3, encode 3, wait 4, encode 4"
+    );
+}
+
+#[test]
+fn a_refused_target_mid_export_keeps_the_order() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    let read = export_lending(&gpu, overlapping(5, false));
+    let run = export_lending(
+        &gpu,
+        LendingRun {
+            refuse_at: Some(2),
+            ..overlapping(5, true)
+        },
+    );
+    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert_eq!(
+        run.order,
+        "decode 0, decode 1, wait 0, encode 0, decode 2, wait 1, encode 1, decode 3, encode 2, \
+         decode 4, encode 3, encode 4"
+    );
+    assert_eq!((run.lends, run.finished, run.returned), (3, 2, 1));
+    same_frames(&read, &run);
+}
+
+#[test]
+fn progress_counts_encoded_frames() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    for lend in [true, false] {
+        let run = export_lending(&gpu, overlapping(4, lend));
+        assert_eq!(run.reports, [(1, 4, 1), (2, 4, 2), (3, 4, 3), (4, 4, 4)]);
+    }
+}
+
+#[test]
+fn a_failure_with_a_frame_in_flight_drops_it() {
+    let Some((_turn, gpu)) = gpu_renderer() else {
+        return;
+    };
+    let failed = export_lending(
+        &gpu,
+        LendingRun {
+            fails_at: Some(3),
+            ..overlapping(6, true)
+        },
+    );
+    assert!(
+        matches!(failed.result, Err(ExportError::Source { .. })),
+        "{:?}",
+        failed.result
+    );
+    let cancelled = export_lending(
+        &gpu,
+        LendingRun {
+            cancel_after: Some(2),
+            ..overlapping(6, true)
+        },
+    );
+    assert!(
+        matches!(cancelled.result, Err(ExportError::Cancelled)),
+        "{:?}",
+        cancelled.result
+    );
+    for run in [&failed, &cancelled] {
+        assert!(run.order.ends_with("wait 1, encode 1"), "{}", run.order);
+        assert_eq!((run.lends, run.finished, run.returned), (3, 2, 1));
+        assert_eq!(run.reports.len(), 2);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_device_lost_after_the_last_lent_frame_fails_the_export_at_its_end() {
+    let _turn = GPU_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let opened = pollster::block_on(alpha2_gpu::GpuContext::adapters_by_preference_on(
+        wgpu::Backends::VULKAN,
+    ))
+    .into_iter()
+    .find_map(|(_, adapter)| alpha2_gpu::lossy::lossy_vulkan(adapter));
+    let Some((gpu, switch)) = alpha2_test_support::available!(
+        alpha2_test_support::Capability::Vulkan,
+        opened.ok_or("no Vulkan 1.2 device")
+    ) else {
+        return;
+    };
+    let mut renderer = Renderer::new(gpu.clone());
+    renderer.register_builtins().expect("built-in effects");
+    let gpu = (gpu, renderer);
+    let run = |lost_after| {
+        let switch = switch.clone();
+        export_lending(
+            &gpu,
+            LendingRun {
+                frames: 4,
+                lend: true,
+                after_finish: Some(Box::new(move |finished| {
+                    if finished == lost_after {
+                        switch.lose_now();
+                    }
+                })),
+                ..LendingRun::default()
+            },
+        )
+    };
+    run(usize::MAX)
+        .result
+        .expect("control: a device that stays");
+    let lost = run(4);
+    assert_eq!(lost.frames.len(), 4);
+    assert!(
+        matches!(&lost.result, Err(ExportError::Engine(error)) if error.code() == ErrorCode::GpuDeviceLost),
+        "{:?}",
+        lost.result
+    );
 }
 
 fn slowed(interpolation: alpha2_model::FrameInterpolation) -> EngineProject {
@@ -1660,7 +2368,8 @@ fn a_slowed_mixing_clip_exports_the_weighted_sum_of_its_frames() {
     }
 }
 
-fn vfr_cursor() -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, String> + use<>> {
+fn vfr_cursor() -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, SourceError> + use<>>
+{
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/vfr.mp4");
     StreamSources::new(move |_: &SourceId| Ok(SourceStream::Video(Box::new(corpus_stream(&path)))))
 }
@@ -1672,6 +2381,7 @@ fn vfr_need(ticks: i64, following: bool) -> FrameNeed {
         source_id: SourceId::new("v").expect("id"),
         media_time: MediaTime::from_ticks(ticks),
         following,
+        reduction: 1,
     }
 }
 
@@ -1743,7 +2453,7 @@ impl ContainerReader for SeekCounted {
     }
 }
 
-type BoxedOpener = Box<dyn FnMut(&SourceId) -> Result<SourceStream, String>>;
+type BoxedOpener = Box<dyn FnMut(&SourceId) -> Result<SourceStream, SourceError>>;
 
 fn noting_opener(
     name: &'static str,
@@ -1760,7 +2470,7 @@ fn noting_opener(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     })
 }
 
@@ -1771,6 +2481,7 @@ fn need_of(source: &str, frame: i64) -> FrameNeed {
         source_id: SourceId::new(source).expect("id"),
         media_time: MediaTime::from_ticks(frame * alpha2_time::TICKS_PER_SECOND / 30),
         following: false,
+        reduction: 1,
     }
 }
 
@@ -1892,6 +2603,44 @@ fn releasing_sources_drops_their_frames_and_keeps_the_others() {
     assert!(!cache.holds("b", 0));
 }
 
+#[test]
+fn a_layer_scaled_up_by_an_edit_is_prepared_again() {
+    let renderer = CpuRenderer::new(1);
+    let opened = std::rc::Rc::default();
+    let seeks = Arc::default();
+    let mut sources = StreamSources::new(noting_opener("first", &opened, &seeks));
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    let mut stored = |reduction| {
+        let need = FrameNeed {
+            reduction,
+            ..need_of("a", 0)
+        };
+        cache
+            .fill(
+                ExportRenderer::Cpu(&renderer),
+                RenderSize::new(SIZE, SIZE).expect("size"),
+                alpha2_engine::color_policy(&alpha2_model::ColorPipeline::default()),
+                (0, &[need]),
+                &mut sources,
+                &CancelToken::default(),
+            )
+            .expect("fill");
+        cache.unpin();
+        cache
+            .provider()
+            .texture_for(&SourceId::new("a").expect("id"), MediaTime::ZERO)
+            .and_then(alpha2_render::SourceView::cpu_source)
+            .expect("a CPU picture")
+            .settled(&renderer)
+            .retained_bytes()
+    };
+    let full = u64::from(SIZE * SIZE) * 8;
+    assert_eq!(stored(4), full / 16);
+    assert_eq!(stored(8), full / 16, "a picture larger than needed is kept");
+    assert_eq!(stored(2), full / 4);
+    assert_eq!(stored(1), full);
+}
+
 struct Gops {
     tracks: Vec<TrackInfo>,
     decode_order: Vec<i64>,
@@ -1935,6 +2684,10 @@ impl ContainerReader for Gops {
         Ok(Some(keyframe))
     }
 
+    fn keyframe_before(&self, _track: TrackId, pts: i64) -> Option<i64> {
+        Some(pts.min(i64::try_from(self.decode_order.len()).ok()? - 1) / self.gop * self.gop)
+    }
+
     fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {
         let Some(&pts) = self.decode_order.get(self.next) else {
             return Ok(None);
@@ -1950,6 +2703,7 @@ impl ContainerReader for Gops {
             data: Bytes::new(),
             discard: (0, 0),
             hidden: false,
+            description: 0,
         }))
     }
 }
@@ -1982,7 +2736,7 @@ impl Watched {
         count: i64,
         gop: i64,
         b_frames: bool,
-    ) -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, String> + use<>> {
+    ) -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, SourceError> + use<>> {
         let backends = self.clone();
         StreamSources::new(move |_: &SourceId| {
             VideoStream::open(
@@ -1992,7 +2746,7 @@ impl Watched {
                 StreamOptions::default(),
             )
             .map(|stream| SourceStream::Video(Box::new(stream)))
-            .map_err(|error| error.to_string())
+            .map_err(SourceError::from)
         })
     }
 }
@@ -2059,9 +2813,9 @@ fn answered<F>(
     sources: &mut StreamSources<F>,
     time: MediaTime,
     cancel: &CancelToken,
-) -> Result<i64, String>
+) -> Result<i64, SourceError>
 where
-    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
 {
     let need = FrameNeed {
         reader: None,
@@ -2069,6 +2823,7 @@ where
         source_id: SourceId::new("v").expect("id"),
         media_time: time,
         following: false,
+        reduction: 1,
     };
     match sources.frame(&need, 0, cancel)? {
         Some(SourceFrame::Cpu(frame)) => Ok(frame.pts.ticks() * 30 / alpha2_time::TICKS_PER_SECOND),
@@ -2161,7 +2916,7 @@ fn the_frame_answered_after_a_cancel_is_the_frame_a_fresh_seek_answers() {
     };
     let frame_ticks = alpha2_time::TICKS_PER_SECOND / 30;
     let mut continued = 0;
-    for _ in 0..600 {
+    for _ in 0..1_000 {
         let first = MediaTime::from_ticks(
             next(u64::try_from(FRAMES).expect("count")) * frame_ticks
                 + next(u64::try_from(frame_ticks).expect("ticks")),
@@ -2179,7 +2934,7 @@ fn the_frame_answered_after_a_cancel_is_the_frame_a_fresh_seek_answers() {
         watched.take_seen();
         let then = MediaTime::from_ticks(
             first.ticks()
-                + (next(90) - 30) * frame_ticks
+                + (next(30) - 10) * frame_ticks
                 + next(u64::try_from(frame_ticks).expect("ticks")),
         );
         let frame = answered(&mut sources, then, &CancelToken::default()).expect("decodes");
@@ -2205,6 +2960,7 @@ fn v_need(time: MediaTime) -> FrameNeed {
         source_id: SourceId::new("v").expect("id"),
         media_time: time,
         following: false,
+        reduction: 1,
     }
 }
 
@@ -2218,9 +2974,9 @@ fn answered_passing<F>(
     sources: &mut StreamSources<F>,
     time: MediaTime,
     cancel: &CancelToken,
-) -> (Result<i64, String>, Vec<Shown>)
+) -> (Result<i64, SourceError>, Vec<Shown>)
 where
-    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
 {
     let mut passed = Vec::new();
     let answer = sources
@@ -2246,11 +3002,11 @@ fn frames_passed_are_offered_in_order_and_the_answer_is_unchanged() {
     };
     let watched = Watched::default();
     let mut sources = watched.sources(FRAMES, GOP, true);
-    let (answer, seeking) = answered_passing(&mut sources, frame_time(50), &CancelToken::default());
-    assert_eq!(answer, Ok(fresh(frame_time(50).ticks())));
+    let (answer, seeking) = answered_passing(&mut sources, frame_time(56), &CancelToken::default());
+    assert_eq!(answer, Ok(fresh(frame_time(56).ticks())));
     assert_eq!(
         seeking.iter().map(|(frame, _)| *frame).collect::<Vec<_>>(),
-        (30..50).collect::<Vec<_>>()
+        (30..56).collect::<Vec<_>>()
     );
     let cancel = watched.cancel_after(4);
     let (cancelled, before_cancel) = answered_passing(&mut sources, frame_time(70), &cancel);
@@ -2263,7 +3019,7 @@ fn frames_passed_are_offered_in_order_and_the_answer_is_unchanged() {
         .chain(&going_on)
         .map(|(frame, _)| *frame)
         .collect::<Vec<_>>();
-    assert_eq!(continued.first(), Some(&51), "{continued:?}");
+    assert_eq!(continued.first(), Some(&57), "{continued:?}");
     assert!(
         continued.windows(2).all(|pair| pair[1] == pair[0] + 1),
         "{continued:?}"
@@ -2283,7 +3039,7 @@ fn fill_at<F>(
     sources: &mut StreamSources<F>,
     time: MediaTime,
 ) where
-    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
 {
     cache
         .fill(
@@ -2438,6 +3194,43 @@ fn a_request_after_a_seek_cancelled_before_its_first_frame_decodes_on_in_its_int
     assert!(!submitted(&seen).contains(&0), "{seen:?}");
 }
 
+fn packets_of_a_clip_at(speed: i64, gop: i64) -> (i64, i64) {
+    const SHOWN: i64 = 30;
+    const READ_AHEAD: i64 = 3;
+    let watched = Watched::default();
+    let mut sources = watched.sources(speed * SHOWN, gop, false);
+    let mut enough = 0;
+    for shown in 0..SHOWN {
+        let frame = shown * speed;
+        assert_eq!(
+            answered(&mut sources, frame_time(frame), &CancelToken::default()),
+            Ok(frame)
+        );
+        enough += (frame % gop + 1).min(speed) + READ_AHEAD;
+    }
+    let packets = submitted(&watched.take_seen()).len();
+    (i64::try_from(packets).expect("packets"), enough)
+}
+
+#[test]
+fn a_sped_up_clip_decodes_from_the_keyframe_nearest_each_frame() {
+    for (speed, gop) in [
+        (4, 30),
+        (40, 1),
+        (59, 1),
+        (61, 1),
+        (40, 30),
+        (59, 30),
+        (61, 30),
+    ] {
+        let (packets, enough) = packets_of_a_clip_at(speed, gop);
+        assert!(
+            packets <= enough,
+            "{speed}x of {gop}: {packets} packets, not {enough}"
+        );
+    }
+}
+
 #[test]
 fn export_error_preserves_engine_error_codes_in_source_chain() {
     for (engine_error, expected) in [
@@ -2515,7 +3308,7 @@ impl SurfaceImport for Refusing {
     fn prepare(
         &self,
         renderer: &Renderer,
-        size: RenderSize,
+        fit: SourceFit,
         color: ColorPolicy,
         _facts: &FrameFacts,
         _lease: &Arc<dyn SurfaceLease>,
@@ -2525,7 +3318,7 @@ impl SurfaceImport for Refusing {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match &self.imports_first {
             Some(frame) if asked == 0 => {
-                prepare_gpu(renderer, size, color, frame).map_err(|message| {
+                prepare_gpu(renderer, fit, color, frame).map_err(|message| {
                     SurfaceImportError::Failed {
                         fault: None,
                         message,
@@ -2555,7 +3348,7 @@ fn refusing_sources(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     StreamSources::new(open).with_surface_import(Arc::clone(import) as Arc<dyn SurfaceImport>)
 }
@@ -2580,10 +3373,9 @@ fn export_on_gpu(
         sources,
         &mut sink,
         (&FrameBudget::new(1 << 30), &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     );
-    (result, sink.0)
+    (result.map(drop), sink.0)
 }
 
 #[test]
@@ -2599,7 +3391,7 @@ fn a_refused_surface_switches_its_stream_to_memory_and_counts_every_frame_after(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     let (expected, frames) = export_on_gpu(&renderer, &mut in_memory);
     expected.expect("the export from memory");
@@ -2616,6 +3408,179 @@ fn a_refused_surface_switches_its_stream_to_memory_and_counts_every_frame_after(
         "imports asked, frames drawn from memory"
     );
     assert_eq!(memory_opens.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+struct FullHdSession(Session);
+
+impl VideoDecodeBackend for FullHdSession {
+    fn kind(&self) -> BackendKind {
+        self.0.kind()
+    }
+
+    fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+        self.0.submit(packet)
+    }
+
+    fn receive(&mut self, wait: bool) -> Result<Poll, BackendError> {
+        let mut poll = self.0.receive(wait)?;
+        if let Poll::Frame(frame) = &mut poll {
+            let plane = |width: u32, height: u32| Plane {
+                bytes: Bytes::from(vec![128; (width * height) as usize]),
+                stride: width,
+                width,
+                height,
+            };
+            frame.coded = (1920, 1080);
+            frame.image = BackendImage::Cpu {
+                format: YuvFormat::I420,
+                planes: vec![plane(1920, 1080), plane(960, 540), plane(960, 540)],
+            };
+        }
+        Ok(poll)
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        self.0.finish_input()
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        self.0.flush()
+    }
+}
+
+struct FullHd;
+
+impl VideoBackends for FullHd {
+    fn open(
+        &self,
+        _track: &TrackInfo,
+        _kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        Ok(Box::new(FullHdSession(Session(
+            VecDeque::new(),
+            false,
+            false,
+        ))))
+    }
+}
+fn a_second_layer_from(second: i64, (width, height): (u32, u32)) -> EngineProject {
+    let frame = |count: i64| count * alpha2_time::TICKS_PER_SECOND / 30;
+    let clip = |id: &str, source: &str, first: i64| {
+        serde_json::json!({
+            "id": id, "source_id": source,
+            "timeline_range": { "start": frame(first), "end": frame(6) },
+            "source_range": { "start": frame(first), "end": frame(6) },
+            "visual": { "opacity": { "mode": "constant", "value": 0.5 } }
+        })
+    };
+    let document = serde_json::json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": width, "height": height,
+                      "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [
+            { "id": "v", "kind": "video", "locator": "asset://v" },
+            { "id": "w", "kind": "video", "locator": "asset://w" }
+        ],
+        "timeline": { "tracks": [
+            { "id": "below", "name": "Below", "kind": "video", "clips": [clip("c", "v", 0)] },
+            { "id": "above", "name": "Above", "kind": "video", "clips": [clip("d", "w", second)] }
+        ] }
+    });
+    EngineProject::new(Project::from_json(&document.to_string()).expect("a project"))
+        .expect("project")
+}
+fn export_within(
+    renderer: &Renderer,
+    snapshot: &EngineProject,
+    budget: &FrameBudget,
+    after_frame: impl Fn(u64),
+) -> (Result<(), ExportError>, usize) {
+    let mut exporter = Exporter::for_project(
+        snapshot,
+        QualityProfile::export(),
+        alpha2_media::VideoCodec::H264,
+    )
+    .expect("exporter");
+    let mut sources = StreamSources::new(|_: &SourceId| {
+        VideoStream::open(reader(), 0, Arc::new(FullHd), StreamOptions::default())
+            .map(|stream| SourceStream::Video(Box::new(stream)))
+            .map_err(SourceError::from)
+    });
+    let mut sink = Collect::default();
+    let result = export_video(
+        snapshot,
+        &mut exporter,
+        (ExportRenderer::Gpu(renderer), None),
+        &mut TextTextures::new(),
+        &mut sources,
+        &mut sink,
+        (budget, &CancelToken::default()),
+        &mut Reports(|done, _| after_frame(done)),
+    );
+    (result.map(drop), sink.0.len())
+}
+#[test]
+fn a_4k_export_goes_on_when_a_second_layer_starts_after_a_memory_warning() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let snapshot = a_second_layer_from(3, (3840, 2160));
+    for warned in [false, true] {
+        let budget = FrameBudget::new(256 << 20);
+        let (result, frames) = export_within(&renderer, &snapshot, &budget, |done| {
+            if warned && done == 2 {
+                budget.halve();
+            }
+        });
+        assert!(
+            result.is_ok() && frames == 6,
+            "warned: {warned}, {frames} frames, then {result:?}"
+        );
+    }
+}
+#[test]
+fn a_1080p_export_goes_on_when_a_second_layer_starts_at_the_budgets_floor() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let snapshot = a_second_layer_from(3, (1920, 1080));
+    let (result, frames) = export_within(&renderer, &snapshot, &FrameBudget::new(0), |_| {});
+    assert!(
+        result.is_ok() && frames == 6,
+        "{frames} frames, then {result:?}"
+    );
+}
+#[test]
+fn a_4k_export_of_two_layers_starts_with_500_mb_free() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let snapshot = a_second_layer_from(0, (3840, 2160));
+    let (result, frames) =
+        export_within(&renderer, &snapshot, &FrameBudget::new(125_000_000), |_| {});
+    assert!(
+        result.is_ok() && frames == 6,
+        "{frames} frames, then {result:?}"
+    );
+}
+#[test]
+fn a_1080p_export_of_two_layers_goes_on_through_memory_warnings() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let snapshot = a_second_layer_from(0, (1920, 1080));
+    for warnings in 0..=3 {
+        let budget = FrameBudget::new(256 << 20);
+        let (result, frames) = export_within(&renderer, &snapshot, &budget, |done| {
+            if done <= warnings {
+                budget.halve();
+            }
+        });
+        assert!(
+            result.is_ok() && frames == 6,
+            "{warnings} warnings, {frames} frames, then {result:?}"
+        );
+    }
 }
 
 #[test]
@@ -2640,6 +3605,24 @@ fn a_surface_failure_that_loses_the_device_fails_the_export_with_its_fault() {
         "{result:?}"
     );
     assert_eq!(memory_opens.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_surface_failure_that_spares_the_device_reads_its_stream_from_memory() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let import = Arc::new(Refusing::new(SurfaceImportError::Failed {
+        fault: None,
+        message: "vkGetAndroidHardwareBufferPropertiesANDROID failed: \
+                  ERROR_INVALID_EXTERNAL_HANDLE"
+            .into(),
+    }));
+    let memory_opens = Arc::default();
+    let (result, frames) = export_on_gpu(&renderer, &mut refusing_sources(&import, &memory_opens));
+    result.expect("an export whose surfaces cannot be imported");
+    assert_eq!(import.counts(), (1, frames.len()));
+    assert_eq!(memory_opens.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -2692,4 +3675,756 @@ fn a_following_need_reads_both_frames_from_memory_after_either_is_refused() {
             "the frame and the one after are both kept"
         );
     }
+}
+
+const STILL: u32 = 64;
+
+fn rgba_still(width: u32, height: u32) -> Arc<DecodedVideoFrame> {
+    let bytes = vec![200_u8; (width * height * 4) as usize];
+    Arc::new(DecodedVideoFrame {
+        pts: MediaTime::ZERO,
+        dts: None,
+        duration: None,
+        visible_rect: alpha2_media::Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        },
+        sample_aspect_ratio: alpha2_media::SampleAspectRatio { num: 1, den: 1 },
+        orientation: Orientation::default(),
+        pixel_format: alpha2_media::PixelFormat::Rgba8,
+        chroma_location: alpha2_media::ChromaLocation::Left,
+        color: None,
+        planes: vec![Plane {
+            bytes: Bytes::from(bytes),
+            stride: width * 4,
+            width,
+            height,
+        }],
+    })
+}
+
+fn generations_at(
+    sources: &mut StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, SourceError>>,
+    times: &[MediaTime],
+) -> Vec<Option<u64>> {
+    let renderer = CpuRenderer::new(1);
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    times
+        .iter()
+        .map(|time| {
+            fill_at(&mut cache, &renderer, sources, *time);
+            generation_at(&cache, time.ticks())
+        })
+        .collect()
+}
+
+#[test]
+fn a_still_is_prepared_once_however_often_it_is_shown() {
+    let still = rgba_still(SIZE, SIZE);
+    let mut sources =
+        StreamSources::new(move |_: &SourceId| Ok(SourceStream::Still(Arc::clone(&still))));
+    let same = generations_at(&mut sources, &[frame_time(0); 3]);
+    assert_eq!(same, [same[0]; 3], "control: one time, one preparation");
+    let shown = generations_at(&mut sources, &[0, 1, 2].map(frame_time));
+    assert!(shown[0].is_some());
+    assert_eq!(shown, [shown[0]; 3]);
+}
+
+#[test]
+fn a_held_video_frame_is_prepared_once_however_often_it_is_shown() {
+    let third = alpha2_time::TICKS_PER_SECOND / 90;
+    let at =
+        |frame: i64, thirds: i64| MediaTime::from_ticks(frame_time(frame).ticks() + thirds * third);
+    let watched = Watched::default();
+    let mut sources = watched.sources(60, 30, true);
+    let shown = generations_at(&mut sources, &[at(3, 0), at(3, 1), at(3, 2), at(4, 0)]);
+    assert_eq!(shown[..3], [shown[0]; 3]);
+    assert_ne!(
+        shown[3], shown[0],
+        "control: the next frame is another picture"
+    );
+}
+
+fn fill_needs<F>(
+    cache: &mut SourceFrameCache,
+    renderer: &CpuRenderer,
+    sources: &mut StreamSources<F>,
+    needs: &[FrameNeed],
+) where
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
+{
+    cache
+        .fill(
+            ExportRenderer::Cpu(renderer),
+            RenderSize::new(SIZE, SIZE).expect("size"),
+            alpha2_engine::color_policy(&alpha2_model::ColorPipeline::default()),
+            (0, needs),
+            sources,
+            &CancelToken::default(),
+        )
+        .expect("fill");
+    cache.unpin();
+}
+
+#[test]
+fn two_clips_of_one_source_keep_each_others_held_frames() {
+    let third = alpha2_time::TICKS_PER_SECOND / 90;
+    let renderer = CpuRenderer::new(1);
+    let mut sources = Watched::default().sources(60, 30, true);
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    let generations = [0, 1, 2]
+        .map(|thirds| {
+            let needs = [("c", 3), ("d", 40)].map(|(clip, frame)| FrameNeed {
+                clip_id: ClipId::new(clip).expect("id"),
+                ..v_need(MediaTime::from_ticks(
+                    frame_time(frame).ticks() + thirds * third,
+                ))
+            });
+            fill_needs(&mut cache, &renderer, &mut sources, &needs);
+            needs.map(|need| generation_at(&cache, need.media_time.ticks()).expect("held"))
+        })
+        .to_vec();
+    assert_ne!(generations[0][0], generations[0][1]);
+    assert_eq!(generations, [generations[0]; 3]);
+}
+
+#[test]
+fn a_low_budget_keeps_the_frame_in_use() {
+    let third = alpha2_time::TICKS_PER_SECOND / 90;
+    let renderer = CpuRenderer::new(1);
+    let mut sources = Watched::default().sources(60, 30, true);
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 0);
+    let shown = [0, 1, 2].map(|thirds| {
+        let held = MediaTime::from_ticks(frame_time(3).ticks() + thirds * third);
+        let moving = FrameNeed {
+            clip_id: ClipId::new("d").expect("id"),
+            ..v_need(frame_time(40 + thirds))
+        };
+        cache.follow(&FrameBudget::new(0), 0);
+        fill_needs(
+            &mut cache,
+            &renderer,
+            &mut sources,
+            &[v_need(held), moving.clone()],
+        );
+        [held, moving.media_time].map(|time| generation_at(&cache, time.ticks()).expect("held"))
+    });
+    assert_eq!(shown.map(|[held, _]| held), [shown[0][0]; 3]);
+    assert!(
+        shown[0][1] < shown[1][1] && shown[1][1] < shown[2][1],
+        "control: every moving picture is another"
+    );
+}
+
+#[cfg(feature = "providers")]
+#[test]
+fn a_picture_of_an_animated_image_is_prepared_once_while_it_is_held() {
+    let project = Project::from_json(
+        &serde_json::json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": SIZE, "height": SIZE,
+                          "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [{ "id": "v", "kind": "video", "locator": "asset://v",
+                          "provider": { "format": "animated_image" } }],
+            "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": [{
+                "id": "c", "source_id": "v",
+                "timeline_range": { "start": 0, "end": 12_000 },
+                "source_range": { "start": 0, "end": 12_000 }
+            }] }] }
+        })
+        .to_string(),
+    )
+    .expect("a project");
+    let providers = crate::providers::ProviderMedia::new(
+        std::sync::Arc::new(alpha2_extensions::Registry::with_defaults()),
+        &EngineProject::new(project.clone()).expect("a valid project"),
+        crate::providers::ProviderFiles {
+            originals: HashMap::from([(
+                "v".to_owned(),
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/corpus/gif-alpha.gif")
+                    .into(),
+            )]),
+            ..crate::providers::ProviderFiles::default()
+        },
+        (SIZE, SIZE),
+        1 << 24,
+    );
+    let mut sources = StreamSources::new(|_: &SourceId| {
+        Err(SourceError::Unusable("not from an extension".into()))
+    })
+    .with_providers(Arc::new(providers));
+    let times = [0, 6, 12, 18, 24, 30, 36]
+        .map(|ms| MediaTime::from_ticks(ms * alpha2_time::TICKS_PER_SECOND / 1_000));
+    let shown = generations_at(&mut sources, &times);
+    assert_eq!(shown[..5], [shown[0]; 5]);
+    assert_eq!(shown[5..], [shown[5]; 2]);
+    assert_ne!(shown[0], shown[5], "the next picture starts at 30 ms");
+}
+
+fn uploads(renderer: &Renderer) -> (u64, u64) {
+    let diagnostics = renderer.diagnostics();
+    (
+        diagnostics.upload_textures.created + diagnostics.upload_textures.reused,
+        diagnostics.source_conversions,
+    )
+}
+
+fn exported_uploads(
+    renderer: &Renderer,
+    snapshot: &EngineProject,
+    mut sources: StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, SourceError>>,
+) -> (usize, u64, u64) {
+    let mut exporter = Exporter::for_project(
+        snapshot,
+        QualityProfile::export(),
+        alpha2_media::VideoCodec::H264,
+    )
+    .expect("exporter");
+    let mut sink = Collect::default();
+    let before = uploads(renderer);
+    export_video(
+        snapshot,
+        &mut exporter,
+        (ExportRenderer::Gpu(renderer), None),
+        &mut TextTextures::new(),
+        &mut sources,
+        &mut sink,
+        (&FrameBudget::new(1 << 30), &CancelToken::default()),
+        &mut (),
+    )
+    .expect("export");
+    let after = uploads(renderer);
+    (sink.0.len(), after.0 - before.0, after.1 - before.1)
+}
+
+fn photo_project(frames: i64, frozen: bool) -> EngineProject {
+    let mut document = project(0, frames).project().clone();
+    document.sources[0].kind = MediaKind::Image;
+    if frozen {
+        document.timeline.tracks[0].clips[0].time_map = alpha2_model::TimeMap::Freeze {
+            source_time: MediaTime::ZERO,
+        };
+    }
+    EngineProject::new(document).expect("project")
+}
+
+#[test]
+fn an_export_uploads_a_photo_once() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let still = rgba_still(STILL, STILL);
+    let sources = || {
+        let still = Arc::clone(&still);
+        StreamSources::new(move |_: &SourceId| Ok(SourceStream::Still(Arc::clone(&still))))
+    };
+    let frozen = exported_uploads(&renderer, &photo_project(30, true), sources());
+    let shown = exported_uploads(&renderer, &photo_project(30, false), sources());
+    assert_eq!(frozen, (30, 1, 1), "control");
+    assert_eq!(shown, (30, 1, 1));
+}
+
+#[test]
+fn an_export_uploads_every_video_frame_once() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let sources = |rate: u32| {
+        StreamSources::new(move |_: &SourceId| {
+            VideoStream::open(
+                late_reader(rate, 0, i64::from(rate) * 2),
+                0,
+                Arc::new(Sessions(false)),
+                StreamOptions::default(),
+            )
+            .map(|stream| SourceStream::Video(Box::new(stream)))
+            .map_err(SourceError::from)
+        })
+    };
+    let mut document = project(0, 30).project().clone();
+    document.settings.frame_rate = FrameRate::new(60, 1).expect("rate");
+    let sixty = EngineProject::new(document).expect("project");
+    let same_rate = exported_uploads(&renderer, &sixty, sources(60));
+    let held = exported_uploads(&renderer, &sixty, sources(24));
+    assert_eq!(same_rate.2, 60, "control: one conversion for each frame");
+    assert_eq!(held.2, 24);
+}
+
+fn reversed(frames: i64, output_rate: i64) -> Project {
+    let mut document = clips_project(&[(0, frames, 0)]).project().clone();
+    document.timeline.tracks[0].clips[0].time_map = alpha2_model::TimeMap::Reverse;
+    document.settings.frame_rate =
+        FrameRate::new(u32::try_from(output_rate).expect("small"), 1).expect("rate");
+    document
+}
+
+fn export_watched(document: Project, frames: i64, budget: u64) -> (Vec<(u64, u8)>, usize) {
+    let snapshot = EngineProject::new(document).expect("project");
+    let watched = Watched::default();
+    let mut sources = watched.sources(frames, 30, true);
+    let mut exporter = Exporter::for_project(
+        &snapshot,
+        QualityProfile::export(),
+        alpha2_media::VideoCodec::H264,
+    )
+    .expect("exporter");
+    let mut sink = Collect::default();
+    export_video(
+        &snapshot,
+        &mut exporter,
+        (ExportRenderer::Cpu(&CpuRenderer::new(2)), None),
+        &mut TextTextures::new(),
+        &mut sources,
+        &mut sink,
+        (&FrameBudget::new(budget), &CancelToken::default()),
+        &mut (),
+    )
+    .expect("export");
+    (sink.0, submitted(&watched.take_seen()).len())
+}
+
+#[test]
+fn a_reversed_clip_is_decoded_about_once_and_shows_the_same_frames() {
+    const FRAMES: i64 = 60;
+    let forward = clips_project(&[(0, FRAMES, 0)]).project().clone();
+    let (forward, forward_packets) = export_watched(forward, FRAMES, 1 << 30);
+    let (reversed, reversed_packets) = export_watched(reversed(FRAMES, 30), FRAMES, 1 << 30);
+    assert_eq!(
+        reversed
+            .iter()
+            .rev()
+            .map(|(_, luma)| *luma)
+            .collect::<Vec<_>>(),
+        forward.iter().map(|(_, luma)| *luma).collect::<Vec<_>>()
+    );
+    assert_eq!(forward_packets, 60);
+    assert!(reversed_packets <= 110, "{reversed_packets} packets");
+}
+
+#[test]
+fn a_reversed_clip_at_twice_its_rate_keeps_its_frames() {
+    const FRAMES: i64 = 60;
+    let (once, _) = export_watched(reversed(FRAMES, 30), FRAMES, 1 << 30);
+    let (twice, packets) = export_watched(reversed(FRAMES, 60), FRAMES, 1 << 30);
+    assert_eq!(twice.len(), 2 * once.len());
+    let mut shown = twice.iter().map(|(_, luma)| *luma).collect::<Vec<_>>();
+    shown.dedup();
+    assert_eq!(
+        shown,
+        once.iter().map(|(_, luma)| *luma).collect::<Vec<_>>()
+    );
+    assert!(packets <= 110, "{packets} packets");
+}
+
+#[test]
+fn a_forward_layer_beside_a_reversed_one_keeps_nothing_of_its_own() {
+    let renderer = CpuRenderer::new(1);
+    let mut sources = Watched::default().sources(120, 30, true);
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    let shown = |output: i64| {
+        let forward = FrameNeed {
+            clip_id: ClipId::new("forward").expect("id"),
+            ..v_need(frame_time(5 + 4 * output))
+        };
+        [v_need(frame_time(100 - output)), forward]
+    };
+    for output in 0..3 {
+        let needs = shown(output);
+        cache.keep_passed_backward(&needs, 1 << 24);
+        fill_needs(&mut cache, &renderer, &mut sources, &needs);
+    }
+    let kept = cache
+        .passed
+        .kept
+        .iter()
+        .map(|kept| kept.shown.start)
+        .collect::<Vec<_>>();
+    assert!(
+        kept.iter().any(|time| *time < frame_time(98).ticks()),
+        "{kept:?}"
+    );
+    assert!(
+        kept.iter().all(|time| *time > frame_time(80).ticks()),
+        "{kept:?}"
+    );
+}
+
+#[test]
+fn passed_frames_give_way_to_the_working_set() {
+    let renderer = CpuRenderer::new(1);
+    let mut sources = Watched::default().sources(60, 30, true);
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    for output in 0..2 {
+        let needs = [v_need(frame_time(50 - output))];
+        cache.keep_passed_backward(&needs, 1 << 24);
+        fill_needs(&mut cache, &renderer, &mut sources, &needs);
+    }
+    assert!(cache.passed_bytes() > 0);
+    let working_set = cache.last_working_set_bytes();
+    match &mut cache.store {
+        Store::Cpu(store) => store.set_video_byte_budget(2 * working_set),
+        Store::Gpu(_) => unreachable!("a CPU renderer"),
+    }
+    let needs = [0, 1].map(|clip| FrameNeed {
+        clip_id: ClipId::new(format!("new{clip}")).expect("id"),
+        ..v_need(frame_time(clip))
+    });
+    cache.keep_passed_backward(&needs, 1 << 24);
+    fill_needs(&mut cache, &renderer, &mut sources, &needs);
+    assert_eq!(cache.passed_bytes(), 0);
+    assert!((0..2).all(|clip| cache.holds("v", frame_time(clip).ticks())));
+}
+
+#[test]
+fn an_earlier_time_of_the_frame_answered_last_decodes_nothing() {
+    let watched = Watched::default();
+    let mut sources = watched.sources(60, 30, true);
+    let cancel = CancelToken::default();
+    let half = alpha2_time::TICKS_PER_SECOND / 60;
+    let late = MediaTime::from_ticks(frame_time(20).ticks() + half);
+    assert_eq!(answered(&mut sources, late, &cancel), Ok(20));
+    watched.take_seen();
+    assert_eq!(answered(&mut sources, frame_time(20), &cancel), Ok(20));
+    assert_eq!(watched.take_seen(), []);
+    assert_eq!(answered(&mut sources, frame_time(21), &cancel), Ok(21));
+    assert!(!watched.take_seen().contains(&Seen::Flush));
+    assert_eq!(answered(&mut sources, frame_time(19), &cancel), Ok(19));
+    assert!(watched.take_seen().contains(&Seen::Flush));
+}
+
+struct Played {
+    opened: usize,
+    handovers: u64,
+    packets: Vec<usize>,
+}
+
+const FIRST_PIECE: i64 = 50;
+const SECOND_PIECE: i64 = 20;
+
+fn played_forward(snapshot: &EngineProject, frames: impl IntoIterator<Item = i64>) -> Played {
+    let watched = Watched::default();
+    let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (count, backends) = (Arc::clone(&opened), watched.clone());
+    let whole = snapshot.timeline_range().expect("clips");
+    let mut sources = StreamSources::new(move |_: &SourceId| {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        VideoStream::open(
+            Gops::boxed(120, 60, false),
+            0,
+            Arc::new(backends.clone()),
+            StreamOptions::default(),
+        )
+        .map(|stream| SourceStream::Video(Box::new(stream)))
+        .map_err(SourceError::from)
+    })
+    .with_session_limit(3)
+    .with_reads(crate::cursor::visual_decode_reads(snapshot, whole).reads);
+    let packets = frames
+        .into_iter()
+        .map(|frame| {
+            let time = frame_time(frame);
+            sources.park_finished(time);
+            for need in snapshot.frame_needs(time).expect("needs") {
+                let index = u64::try_from(frame).expect("frame");
+                sources
+                    .frame(&need, index, &CancelToken::default())
+                    .expect("a frame");
+            }
+            submitted(&watched.take_seen()).len()
+        })
+        .collect();
+    Played {
+        opened: opened.load(std::sync::atomic::Ordering::Relaxed),
+        handovers: sources.handovers(),
+        packets,
+    }
+}
+
+#[test]
+fn a_plain_split_reads_on_in_the_open_stream() {
+    let split = clips_project(&[
+        (0, FIRST_PIECE, 0),
+        (FIRST_PIECE, SECOND_PIECE, FIRST_PIECE),
+    ]);
+    let played = played_forward(&split, 0..FIRST_PIECE + SECOND_PIECE);
+    assert_eq!((played.opened, played.handovers), (1, 1));
+    let cut = usize::try_from(FIRST_PIECE).expect("frame");
+    assert_eq!(played.packets[cut], 1);
+}
+
+#[test]
+fn a_seek_back_reads_the_parked_stream_of_its_own_clip() {
+    let apart = second_source_for(&clips_project(&[(0, 20, 0), (20, 20, 0), (40, 20, 20)]), 1);
+    let there = 0..30;
+    let back_and_on = 10..60;
+    let played = played_forward(&apart, there.chain(back_and_on));
+    assert_eq!((played.opened, played.handovers), (2, 1));
+    let last_clip = &played.packets[30 + 30..];
+    assert!(
+        last_clip.iter().all(|packets| *packets <= 1),
+        "{last_clip:?}"
+    );
+}
+
+#[derive(Clone, Default)]
+struct OpenedOn {
+    watched: Watched,
+    opened: Arc<std::sync::Mutex<Vec<(SourceId, std::thread::ThreadId)>>>,
+    refused: Option<SourceId>,
+    held: Option<Arc<std::sync::Barrier>>,
+}
+
+impl OpenedOn {
+    fn sources(
+        &self,
+        snapshot: &EngineProject,
+        limit: usize,
+    ) -> StreamSources<super::super::ahead::BoxedOpener> {
+        let whole = snapshot.timeline_range().expect("clips");
+        let backends = self.clone();
+        StreamSources::shared(Arc::new(move |source: &SourceId| {
+            let thread = std::thread::current().id();
+            let mut opened = backends.opened.lock().expect("lock");
+            opened.push((source.clone(), thread));
+            drop(opened);
+            if let Some(held) = &backends.held
+                && std::thread::current().name() == Some("alpha2-open-ahead")
+            {
+                held.wait();
+                held.wait();
+            }
+            if backends.refused.as_ref() == Some(source) {
+                return Err(SourceError::Unusable("no such file".into()));
+            }
+            VideoStream::open(
+                Gops::boxed(120, 60, false),
+                0,
+                Arc::new(backends.watched.clone()),
+                StreamOptions::default(),
+            )
+            .map(|stream| SourceStream::Video(Box::new(stream)))
+            .map_err(SourceError::from)
+        }))
+        .with_session_limit(limit)
+        .with_reads(crate::cursor::visual_decode_reads(snapshot, whole).reads)
+    }
+
+    fn opened_here(&self) -> Vec<String> {
+        let here = std::thread::current().id();
+        let opened = self.opened.lock().expect("lock");
+        let on_this = opened.iter().filter(|(_, thread)| *thread == here);
+        on_this.map(|(source, _)| source.to_string()).collect()
+    }
+
+    fn opened(&self) -> usize {
+        self.opened.lock().expect("lock").len()
+    }
+}
+
+const AHEAD: i64 = 15;
+
+fn settled<F>(sources: &StreamSources<F>) {
+    while sources
+        .opening
+        .as_ref()
+        .is_some_and(|opening| !opening.is_finished())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+struct Playing<'a, F> {
+    sources: StreamSources<F>,
+    snapshot: &'a EngineProject,
+    looped: Option<TimeRange>,
+    index: u64,
+}
+
+impl<'a, F> Playing<'a, F>
+where
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
+{
+    const fn new(sources: StreamSources<F>, snapshot: &'a EngineProject) -> Self {
+        Self {
+            sources,
+            snapshot,
+            looped: None,
+            index: 0,
+        }
+    }
+
+    fn play(&mut self, frames: impl IntoIterator<Item = i64>) -> Result<(), SourceError> {
+        for frame in frames {
+            let time = frame_time(frame);
+            self.index += 1;
+            self.sources.park_finished(time);
+            for need in self.snapshot.frame_needs(time).expect("needs") {
+                self.sources
+                    .frame(&need, self.index, &CancelToken::default())?;
+            }
+            let window = (time, frame_time(frame + AHEAD));
+            self.sources.open_ahead(self.snapshot, window, self.looped);
+            settled(&self.sources);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_cut_to_another_file_finds_it_open() {
+    let split = clips_project(&[
+        (0, FIRST_PIECE, 0),
+        (FIRST_PIECE, SECOND_PIECE, FIRST_PIECE),
+    ]);
+    let other = second_source_for(&split, 1);
+    let files = OpenedOn::default();
+    let mut playing = Playing::new(files.sources(&other, 3), &other);
+    playing.play(0..FIRST_PIECE).expect("plays");
+    assert_eq!((files.opened(), files.opened_here()), (2, vec!["v".into()]));
+    files.watched.take_seen();
+    playing.play(FIRST_PIECE..=FIRST_PIECE).expect("plays");
+    assert!(submitted(&files.watched.take_seen()).len() <= 1);
+    assert_eq!(files.opened(), 2);
+}
+
+#[test]
+fn a_plain_split_opens_nothing_ahead() {
+    let split = clips_project(&[(0, 20, 0), (20, 20, 20), (40, 20, 40)]);
+    let files = OpenedOn::default();
+    let mut playing = Playing::new(files.sources(&split, 3), &split);
+    playing.play(0..60).expect("plays");
+    assert_eq!((files.opened(), playing.sources.handovers()), (1, 2));
+}
+
+#[test]
+fn jumps_inside_one_file_take_turns_on_two_streams() {
+    let jumps = clips_project(&[(0, 20, 0), (20, 20, 95), (40, 20, 5), (60, 20, 90)]);
+    let files = OpenedOn::default();
+    let mut playing = Playing::new(files.sources(&jumps, 3), &jumps);
+    playing.play(0..80).expect("plays");
+    assert_eq!((files.opened(), files.opened_here()), (2, vec!["v".into()]));
+    assert_eq!(playing.sources.open_streams(), 2);
+}
+
+#[test]
+fn a_loop_finds_its_start_open() {
+    let one = clips_project(&[(0, 40, 70)]);
+    let files = OpenedOn::default();
+    let mut playing = Playing::new(files.sources(&one, 3), &one);
+    playing.looped = one.timeline_range();
+    playing.play(0..40).expect("plays");
+    for _ in 0..3 {
+        files.watched.take_seen();
+        playing.play(0..1).expect("plays");
+        assert!(submitted(&files.watched.take_seen()).len() <= 1);
+        playing.play(1..40).expect("plays");
+    }
+    assert_eq!((files.opened(), files.opened_here()), (2, vec!["v".into()]));
+}
+
+#[test]
+fn no_more_streams_than_the_limit_are_open() {
+    let mut cuts = clips_project(&(0..6).map(|clip| (clip * 20, 20, 0)).collect::<Vec<_>>())
+        .project()
+        .clone();
+    cuts.sources.clear();
+    for clip in &mut cuts.timeline.tracks[0].clips {
+        clip.source_id = SourceId::new(format!("s{}", clip.id)).expect("id");
+        let source = clip.source_id.clone();
+        cuts.sources
+            .push(MediaSource::new(source, "asset://v", MediaKind::Video));
+    }
+    let cuts = EngineProject::new(cuts).expect("project");
+    for (limit, ahead) in [(3, 5), (2, 5), (1, 0)] {
+        let files = OpenedOn::default();
+        let mut playing = Playing::new(files.sources(&cuts, limit), &cuts);
+        for frame in 0..120 {
+            playing.play(frame..=frame).expect("plays");
+            assert!(playing.sources.open_streams() <= limit, "at frame {frame}");
+        }
+        assert_eq!(files.opened(), 6);
+        assert_eq!(files.opened_here().len(), 6 - ahead, "limit {limit}");
+    }
+}
+
+#[test]
+fn a_failed_opening_ahead_is_reported_when_its_frame_is_due() {
+    let split = clips_project(&[(0, 20, 0), (20, 20, 20)]);
+    let other = second_source_for(&split, 1);
+    let files = OpenedOn {
+        refused: Some(SourceId::new("w").expect("id")),
+        ..OpenedOn::default()
+    };
+    let mut playing = Playing::new(files.sources(&other, 3), &other);
+    playing.play(0..20).expect("the first clip plays");
+    assert_eq!(files.opened(), 2, "tried once ahead");
+    let error = playing.play(20..21).expect_err("no file");
+    assert_eq!(error.to_string(), "no such file");
+    assert_eq!(files.opened_here(), ["v", "w"]);
+}
+
+#[test]
+fn an_opening_ahead_given_up_is_neither_waited_for_nor_used() {
+    let split = clips_project(&[(0, 20, 0), (20, 20, 20)]);
+    let other = second_source_for(&split, 1);
+    let held = Arc::new(std::sync::Barrier::new(2));
+    let files = OpenedOn {
+        held: Some(Arc::clone(&held)),
+        ..OpenedOn::default()
+    };
+    let mut sources = files.sources(&other, 4);
+    let need = |frame: i64| {
+        other
+            .frame_needs(frame_time(frame))
+            .expect("needs")
+            .remove(0)
+    };
+    let cancel = CancelToken::default();
+    sources.frame(&need(10), 0, &cancel).expect("a frame");
+    sources.open_ahead(&other, (frame_time(10), frame_time(25)), None);
+    held.wait();
+    assert_eq!(sources.opening_ahead(), Some(&decode_cursor_key(&need(20))));
+    sources.cancel_ahead();
+    assert_eq!(sources.opening_ahead(), None);
+    sources.frame(&need(20), 1, &cancel).expect("a frame");
+    assert_eq!(files.opened_here(), ["v", "w"]);
+    assert_eq!(sources.open_streams(), 3);
+    held.wait();
+    settled(&sources);
+    sources.frame(&need(21), 2, &cancel).expect("a frame");
+    sources.open_ahead(&other, (frame_time(21), frame_time(36)), None);
+    assert_eq!(sources.open_streams(), 2);
+}
+
+#[test]
+fn a_frame_due_while_its_stream_is_opened_waits_for_it() {
+    let split = clips_project(&[(0, 20, 0), (20, 20, 20)]);
+    let other = second_source_for(&split, 1);
+    let held = Arc::new(std::sync::Barrier::new(2));
+    let files = OpenedOn {
+        held: Some(Arc::clone(&held)),
+        ..OpenedOn::default()
+    };
+    let mut sources = files.sources(&other, 3);
+    let need = |frame: i64| {
+        other
+            .frame_needs(frame_time(frame))
+            .expect("needs")
+            .remove(0)
+    };
+    let cancel = CancelToken::default();
+    sources.frame(&need(10), 0, &cancel).expect("a frame");
+    sources.open_ahead(&other, (frame_time(10), frame_time(25)), None);
+    held.wait();
+    let superseded = CancelToken::default();
+    superseded.cancel();
+    let error = sources.frame(&need(20), 1, &superseded).map(|_| ());
+    assert!(matches!(error, Err(SourceError::Cancelled)), "{error:?}");
+    let released = std::thread::spawn(move || held.wait());
+    sources.frame(&need(20), 1, &cancel).expect("a frame");
+    released.join().expect("released");
+    assert_eq!(files.opened_here(), ["v"]);
 }

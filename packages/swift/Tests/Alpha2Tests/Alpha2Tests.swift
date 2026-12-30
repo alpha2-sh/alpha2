@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 import XCTest
 
 @testable import Alpha2
@@ -49,6 +50,13 @@ final class Alpha2Tests: XCTestCase {
         }
         XCTAssertTrue(validateProject(projectJson: try String(contentsOf: fixture("host-parity-project.json"), encoding: .utf8)).isEmpty)
         XCTAssertTrue(validateProject(projectJson: "{}").allSatisfy { $0.hasPrefix("project") })
+    }
+
+    func testAnEffectTimePastWhatTicksHoldIsAnswered() {
+        let delay = #"{"type":"delay","time_ms":1e18,"feedback":{"mode":"constant","value":0.4},"mix":{"mode":"constant","value":0.25}}"#
+        let settings = #"{"width":64,"height":36,"frame_rate":{"num":30,"den":1},"sample_rate":48000}"#
+        let project = #"{"schema_version":1,"id":"p","name":"P","settings":\#(settings),"sources":[],"timeline":{"tracks":[]},"audio":{"effects":[\#(delay),\#(delay)]}}"#
+        XCTAssertFalse(validateProject(projectJson: project).isEmpty)
     }
 
     private final class ThrowingProgress: ExportProgress {
@@ -127,7 +135,7 @@ final class Alpha2Tests: XCTestCase {
             frames: [:], resources: [:]
         ))
         player.play()
-        let expected = "alpha2 preview: no audio: audio source audio-source has no asset path"
+        let expected = "alpha2 preview: the preview plays without sound: audio source audio-source has no asset path"
         let deadline = Date().addingTimeInterval(20)
         while !lines.contains(expected), Date() < deadline {
             Thread.sleep(forTimeInterval: 0.05)
@@ -183,5 +191,93 @@ final class Alpha2Tests: XCTestCase {
         deadline.cancel()
         player.end()
         XCTAssertTrue(paused, "the newer stream heard nothing after the older one ended")
+    }
+
+    func testSamplesAndWaveformsReadAsFloats() async throws {
+        func little<T: FixedWidthInteger>(_ value: T) -> Data {
+            withUnsafeBytes(of: value.littleEndian) { Data($0) }
+        }
+        let frames = 1_000
+        let header: [Data] = [
+            Data("RIFF".utf8), little(UInt32(36 + frames * 4)), Data("WAVEfmt ".utf8), little(UInt32(16)),
+            little(UInt16(1)), little(UInt16(2)), little(UInt32(8_000)), little(UInt32(32_000)),
+            little(UInt16(4)), little(UInt16(16)), Data("data".utf8), little(UInt32(frames * 4)),
+        ]
+        var wav = header.reduce(into: Data()) { $0.append($1) }
+        for _ in 0..<frames {
+            wav.append(little(Int16(16_384)))
+            wav.append(little(Int16(-8_192)))
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("levels.wav")
+        try wav.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let waveform = try await engine().waveform(request: WaveformRequest(
+            path: url.path, stream: nil, baseBucket: 500, levels: 1
+        )).outcome()
+        let level = try XCTUnwrap(waveform.levels.first)
+        XCTAssertEqual(level.channels.count, 2)
+        XCTAssertEqual(level.channel(0), [0.5, 0.5, 0.5, 0.5, 0.5, 0.5])
+        XCTAssertEqual(level.channel(1), [-0.25, -0.25, 0.25, -0.25, -0.25, 0.25])
+
+        let samples: [Float] = [0.5, -1, 0.25, 3]
+        let block = ExtractAudioBlock(
+            start: 0, startSample: 0, frames: 2, rate: 48_000, channels: 2,
+            samples: samples.reduce(into: Data()) { $0.append(little($1.bitPattern)) }
+        )
+        XCTAssertEqual(block.channel(0), [0.5, -1])
+        XCTAssertEqual(block.channel(1), [0.25, 3])
+    }
+
+    private actor SlowReader {
+        private(set) var behindTicks = Int64.max
+
+        func heard(_ event: PlayerEvent, at position: Int64) {
+            if case let .frame(positionTicks, _, _) = event { behindTicks = position - positionTicks }
+        }
+    }
+
+    func testASlowReaderOfTheEventsStreamGetsTheLatestFrame() async throws {
+        let project = """
+            {"schema_version": 1, "id": "slow-reader", "name": "Slow reader",
+             "settings": {"width": 64, "height": 48, "frame_rate": {"num": 30, "den": 1},
+                          "sample_rate": 48000},
+             "sources": [{"id": "image-source", "locator": "fixture://picture", "kind": "image"}],
+             "timeline": {"tracks": [{"id": "video", "name": "Video", "kind": "video", "clips": [
+                {"id": "image-clip", "source_id": "image-source",
+                 "timeline_range": {"start": 0, "end": 2400000},
+                 "source_range": {"start": 0, "end": 2400000}}]}]}}
+            """
+        let player = try Player(engine: engine(), request: PlayerRequest(
+            projectJson: project,
+            assets: ["image-source": try fixture("cross_topology_parity.png").path],
+            frames: [:], resources: [:]
+        ))
+        let layer = CAMetalLayer()
+        try player.attach(layer: layer, width: 64, height: 48)
+        let attached = Date().addingTimeInterval(10)
+        while player.framesPresented() == 0, player.lastError() == nil, Date() < attached {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try XCTSkipIf(player.lastError() != nil, player.lastError() ?? "")
+        let reader = SlowReader()
+        let events = player.events()
+        let reading = Task { () -> Bool in
+            for await event in events {
+                await reader.heard(event, at: player.positionTicks())
+                if case .paused = event { return true }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            return false
+        }
+        player.play()
+        try await Task.sleep(nanoseconds: 10_000_000_000)
+        let behind = await reader.behindTicks / 120
+        player.pause()
+        let asked = Date()
+        let paused = await reading.value
+        let late = Int(Date().timeIntervalSince(asked) * 1000)
+        player.end()
+        XCTAssertTrue(paused)
+        XCTAssertTrue(behind <= 200 && late <= 500, "\(behind) ms behind, paused after \(late) ms")
     }
 }

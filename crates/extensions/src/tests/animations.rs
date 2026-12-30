@@ -29,7 +29,8 @@ fn animations_match_an_independent_decoder_frame_for_frame() {
         assert_eq!(
             report.diagnostics,
             vec![Diagnostic::NormalizedDelay {
-                frame: 3,
+                first_frame: 3,
+                frames: 1,
                 declared_ms: 0
             }],
             "{name}"
@@ -182,13 +183,18 @@ fn webp_with_delay(ms: u32) -> Arc<[u8]> {
 
 #[cfg(feature = "animated-image")]
 fn gif_with_delay(centiseconds: u16) -> Vec<u8> {
+    gif_with_delays(&[centiseconds; 2])
+}
+
+#[cfg(feature = "animated-image")]
+fn gif_with_delays(centiseconds: &[u16]) -> Vec<u8> {
     let mut file = Vec::new();
     {
         let mut encoder = gif::Encoder::new(&mut file, 2, 2, &[]).expect("encoder");
-        for shade in [0_u8, 255] {
+        for (shade, delay) in std::iter::zip([0_u8, 255].into_iter().cycle(), centiseconds) {
             let mut pixels = [shade, shade, shade, 255].repeat(4);
             let mut frame = gif::Frame::from_rgba_speed(2, 2, &mut pixels, 30);
-            frame.delay = centiseconds;
+            frame.delay = *delay;
             encoder.write_frame(&frame).expect("frame");
         }
     }
@@ -209,9 +215,11 @@ fn a_delay_of_10_ms_or_less_shows_for_100_ms_and_a_longer_one_as_declared() {
     let normalized = |count: usize, declared_ms: u32| {
         (
             vec![12_000; count],
-            (0..count)
-                .map(|frame| Diagnostic::NormalizedDelay { frame, declared_ms })
-                .collect::<Vec<_>>(),
+            vec![Diagnostic::NormalizedDelay {
+                first_frame: 0,
+                frames: count,
+                declared_ms,
+            }],
         )
     };
     let kept = |count: usize, ticks: i64| (vec![ticks; count], Vec::new());
@@ -247,6 +255,17 @@ fn a_delay_of_10_ms_or_less_shows_for_100_ms_and_a_longer_one_as_declared() {
     assert_eq!(probe(&gif_with_delay(0)), normalized(2, 0), "GIF 0 cs");
     assert_eq!(probe(&gif_with_delay(1)), normalized(2, 10), "GIF 1 cs");
     assert_eq!(probe(&gif_with_delay(2)), kept(2, 2_400), "GIF 2 cs");
+    assert_eq!(
+        probe(&gif_with_delays(&[10, 1, 5, 0, 1])),
+        (
+            vec![12_000, 12_000, 6_000, 12_000, 12_000],
+            vec![Diagnostic::NormalizedDelay {
+                first_frame: 1,
+                frames: 3,
+                declared_ms: 0
+            }]
+        )
+    );
 }
 
 #[cfg(feature = "animated-image")]
@@ -363,4 +382,49 @@ fn a_lossy_animated_webp_matches_libwebp_frame_for_frame() {
             .count();
         assert_eq!(wrong, 0, "frame {index}: {wrong} pixels differ");
     }
+}
+
+#[cfg(feature = "animated-image")]
+#[test]
+fn a_webp_of_a_million_empty_chunks_opens_and_its_frames_are_counted() {
+    let open = |extra: Vec<u8>| {
+        let file = [&bytes("animation.webp"), &extra[..]].concat();
+        Registry::with_defaults().open(
+            &ProviderSource::AnimatedImage,
+            Some(file.into()),
+            Arc::new(NoResources),
+        )
+    };
+    let source = open(b"XXXX\0\0\0\0".repeat(1 << 20)).expect("opens");
+    assert_eq!(source.report(), open(Vec::new()).expect("opens").report());
+
+    let frame = [&b"ANMF\x10\0\0\0"[..], &[0; 16]].concat();
+    assert!(matches!(
+        open(frame.repeat(crate::MAX_ANIMATION_FRAMES)),
+        Err(ExtensionError::Budget(reason)) if reason == "more than 10000 frames"
+    ));
+}
+
+#[cfg(feature = "animated-image")]
+#[test]
+fn a_webp_frame_larger_than_it_declares_is_refused() {
+    let mut file = bytes("lossy.webp").to_vec();
+    let picture = file
+        .windows(4)
+        .position(|kind| kind == b"VP8 ")
+        .expect("a lossy frame")
+        + 8;
+    // RFC 6386 9.1: the size follows the 3-byte frame tag and the 3-byte start code.
+    file[picture + 6..picture + 8].copy_from_slice(&16_000_u16.to_le_bytes());
+    file[picture + 8..picture + 10].copy_from_slice(&16_000_u16.to_le_bytes());
+    let opened = Registry::with_defaults().open(
+        &ProviderSource::AnimatedImage,
+        Some(file.into()),
+        Arc::new(NoResources),
+    );
+    assert!(
+        matches!(&opened, Err(ExtensionError::Malformed(says)) if says.contains("its picture is 16000x16000")),
+        "{:?}",
+        opened.err()
+    );
 }

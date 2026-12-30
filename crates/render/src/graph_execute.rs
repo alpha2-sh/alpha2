@@ -159,6 +159,7 @@ impl Renderer {
     ) -> Result<FrameStart, GraphError> {
         self.forget_after_reported_errors();
         self.validate_size(graph.size)?;
+        graph.check_stop()?;
         let plan = graph.compile()?;
         if matches!(graph.nodes[plan.output.index], RenderNode::Source(_)) {
             return Err(GraphError::SourceOutput);
@@ -166,13 +167,13 @@ impl Renderer {
         let mut prepared = self.prepare_frame(graph, &plan.order);
         let blend_space = graph.blend_space.unwrap_or(self.blend_space).shader_value();
         let cached = self.cached_results(graph, &plan.order, plan.output, blend_space, &prepared);
-        let pixels = u64::from(graph.size.width) * u64::from(graph.size.height);
         let drawn = || {
             plan.order
                 .iter()
                 .filter(|node| cached.hits[node.index].is_none() && cached.needed[node.index])
         };
         prepared.prepare_vectors(self, graph, drawn());
+        graph.check_stop()?;
         let uniforms = self.uniform_buffers.acquire(
             self.gpu.device(),
             prepared.uniform_capacity(sources, &plan.order, pack, self.uniform_alignment()),
@@ -185,7 +186,11 @@ impl Renderer {
         let mut predicted = pack.work(graph.size);
         predicted.add_cost(conversions);
         for node in drawn() {
-            let work = node_work(&graph.nodes[node.index], prepared.node(*node), pixels);
+            let work = node_work(
+                &graph.nodes[node.index],
+                prepared.node(*node),
+                graph.drawn_pixels(*node),
+            );
             if prepared.composite(*node).is_some() || prepared.sum(*node).is_some() {
                 composites.add_cost(work);
             }
@@ -201,10 +206,13 @@ impl Renderer {
         }
         let mut submission_plan = self.plan_submissions(predicted);
         if let Some(submission_plan) = &mut submission_plan {
-            self.pilot_passes(
-                drawn().map(|node| (&graph.nodes[node.index], prepared.registration(*node))),
-                graph.size,
-            );
+            self.pilot_passes(drawn().map(|node| {
+                (
+                    &graph.nodes[node.index],
+                    prepared.registration(*node),
+                    graph.extent(*node),
+                )
+            }));
             self.pilot_kinds(
                 graph.size,
                 &[
@@ -275,6 +283,7 @@ impl Renderer {
                 release_inputs(graph, &plan.last_use, &mut outputs, node_id, position);
                 continue;
             }
+            let extent = graph.extent(node_id);
             let output = match &graph.nodes[node_id.index] {
                 RenderNode::Source(_) => None,
                 RenderNode::Effect {
@@ -298,7 +307,7 @@ impl Renderer {
                         .collect::<Result<_, GraphError>>()?;
                     let target = self.textures.acquire(
                         self.gpu.device(),
-                        graph.size,
+                        extent,
                         format,
                         "alpha2 graph effect target",
                     );
@@ -311,18 +320,19 @@ impl Renderer {
                             source_a: source_view,
                             source_b: None,
                             inputs: &input_views,
-                            size: graph.size,
+                            size: extent,
                             params,
                             resources,
                             runtime: *runtime,
                             output: target.view(),
+                            region: graph.drawn_region(node_id),
                         },
                         &mut uniforms,
                     )? {
                         pending_timings.push(pending);
                     }
                     encoded_render_passes = encoded_render_passes.saturating_add(1);
-                    Some(RenderedTexture::pooled(graph.size, format, target))
+                    Some(RenderedTexture::pooled(extent, format, target))
                 }
                 RenderNode::Transition {
                     effect,
@@ -342,7 +352,7 @@ impl Renderer {
                     let to_view = graph_view(graph, &outputs, *to)?;
                     let target = self.textures.acquire(
                         self.gpu.device(),
-                        graph.size,
+                        extent,
                         format,
                         "alpha2 graph transition target",
                     );
@@ -355,18 +365,19 @@ impl Renderer {
                             source_a: from_view,
                             source_b: Some(to_view),
                             inputs: &[],
-                            size: graph.size,
+                            size: extent,
                             params,
                             resources,
                             runtime: *runtime,
                             output: target.view(),
+                            region: graph.drawn_region(node_id),
                         },
                         &mut uniforms,
                     )? {
                         pending_timings.push(pending);
                     }
                     encoded_render_passes = encoded_render_passes.saturating_add(1);
-                    Some(RenderedTexture::pooled(graph.size, format, target))
+                    Some(RenderedTexture::pooled(extent, format, target))
                 }
                 RenderNode::Generator {
                     effect,
@@ -382,7 +393,7 @@ impl Renderer {
                     }
                     let target = self.textures.acquire(
                         self.gpu.device(),
-                        graph.size,
+                        extent,
                         format,
                         "alpha2 graph generator target",
                     );
@@ -396,25 +407,26 @@ impl Renderer {
                             source_a: &self.empty_input,
                             source_b: None,
                             inputs: &[],
-                            size: graph.size,
+                            size: extent,
                             params,
                             resources,
                             runtime: *runtime,
                             output: target.view(),
+                            region: graph.drawn_region(node_id),
                         },
                         &mut uniforms,
                     )? {
                         pending_timings.push(pending);
                     }
                     encoded_render_passes = encoded_render_passes.saturating_add(1);
-                    Some(RenderedTexture::pooled(graph.size, format, target))
+                    Some(RenderedTexture::pooled(extent, format, target))
                 }
                 RenderNode::Vector { .. } => {
                     let scene = prepared
                         .vector(node_id)
                         .ok_or(GraphError::Render(crate::RenderError::InvalidGraph))?
                         .as_ref()
-                        .map_err(|error| GraphError::Render(*error))?;
+                        .map_err(|error| GraphError::Render(error.clone()))?;
                     let target = self.textures.acquire(
                         self.gpu.device(),
                         graph.size,
@@ -623,8 +635,11 @@ fn planned_passes<'a>(
     }));
     passes.extend(drawn.filter_map(|node| match prepared.node(*node) {
         PreparedNode::Effect(Some(registered)) => Some((
-            crate::FrameCost::of(registered.cost, frame_pixels),
-            Some(alpha2_gpu::PassKey::new(registered.pass_id, frame_pixels)),
+            crate::FrameCost::of(registered.cost, graph.drawn_pixels(*node)),
+            Some(alpha2_gpu::PassKey::new(
+                registered.pass_id,
+                graph.extent(*node).pixels(),
+            )),
         )),
         PreparedNode::Composite(composite) => Some((composite.work(), Some(composite.pass))),
         PreparedNode::Sum(sum) => Some((sum.work, Some(sum.pass))),
@@ -689,7 +704,7 @@ impl Renderer {
             if cached.hits[index].is_some() || cached.needed[index] {
                 let stored = prepared
                     .compact_bounds(graph, *node)
-                    .map_or(frame, |bounds| {
+                    .map_or(graph.extent(*node).pixels() * texel_bytes, |bounds| {
                         crate::prepared_frame::compact_size(bounds).pixels() * texel_bytes
                     });
                 let scratch = match prepared.node(*node) {
@@ -780,6 +795,7 @@ impl Renderer {
             return cached;
         }
         cached.clears = cache.clears();
+        cache.next_graph();
         let eligibility = graph.eligibility();
         let (mut hits, mut misses, mut ineligible) = (0, 0, 0);
         // From the output down: look a node up only if still needed; a hit's inputs are then needed

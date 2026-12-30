@@ -846,45 +846,46 @@ export function dataProblems(
     }
   }
   const follows: Follow[] = [];
-  let shownByCache: Map<string, Json[]> | undefined;
-  /** Mirrors `Places::shown_by`. */
-  const shownBy = (): Map<string, Json[]> => {
+  interface Witnesses {
+    first: Json;
+    other?: Json;
+  }
+  let shownByCache: Map<string, Witnesses> | undefined;
+  /** Mirrors `compute_shown_by`. */
+  const shownBy = (): Map<string, Witnesses> => {
     if (shownByCache !== undefined) return shownByCache;
-    const ordered = [...clips.values()].map((entry) => entry.clip);
-    const shown = new Map<string, Set<number>>();
-    ordered.forEach((clip, index) => {
-      if (!isRecord(clip.composition)) return;
-      const id = String(clip.composition.id);
-      shown.set(id, (shown.get(id) ?? new Set<number>()).add(index));
-    });
-    const compositions = (
-      Array.isArray(project.compositions) ? project.compositions : []
-    ).filter(isRecord);
-    for (let grown = true; grown;) {
-      grown = false;
-      for (const composition of compositions) {
-        const outer = shown.get(String(composition.id));
-        if (outer === undefined) continue;
-        const nodes = Array.isArray(composition.nodes) ? composition.nodes : [];
-        for (const node of nodes) {
-          if (!isRecord(node) || !isRecord(node.op)) continue;
-          if (node.op.type !== "group") continue;
-          const id = String(node.op.composition);
-          const inner = shown.get(id) ?? new Set<number>();
-          const before = inner.size;
-          for (const index of outer) inner.add(index);
-          shown.set(id, inner);
-          grown ||= inner.size > before;
-        }
+    const targets = new Map<string, Set<string>>();
+    for (const composition of Array.isArray(project.compositions)
+      ? project.compositions
+      : []) {
+      if (!isRecord(composition)) continue;
+      const groups = new Set<string>();
+      for (const node of Array.isArray(composition.nodes)
+        ? composition.nodes
+        : []) {
+        if (isRecord(node) && isRecord(node.op) && node.op.type === "group")
+          groups.add(String(node.op.composition));
+      }
+      targets.set(String(composition.id), groups);
+    }
+    const shown = new Map<string, Witnesses>();
+    for (const { clip } of clips.values()) {
+      if (!isRecord(clip.composition)) continue;
+      const open = [String(clip.composition.id)];
+      for (let id = open.pop(); id !== undefined; id = open.pop()) {
+        const witnesses = shown.get(id);
+        if (witnesses === undefined) shown.set(id, { first: clip });
+        else if (
+          witnesses.other === undefined &&
+          String(witnesses.first.source_id) !== String(clip.source_id)
+        )
+          witnesses.other = clip;
+        else continue;
+        for (const target of targets.get(id) ?? []) open.push(target);
       }
     }
-    shownByCache = new Map(
-      [...shown].map(([id, indices]) => [
-        id,
-        [...indices].sort((a, b) => a - b).map((index) => ordered[index]),
-      ]),
-    );
-    return shownByCache;
+    shownByCache = shown;
+    return shown;
   };
 
   /** Mirrors `Places::check`; `undefined` when the binding is usable. */
@@ -986,9 +987,11 @@ export function dataProblems(
       );
       const op = isRecord(node) && isRecord(node.op) ? node.op : undefined;
       if (op?.type === "clip") {
-        const other = (shownBy().get(String(clock.composition.id)) ?? []).find(
-          (clip) => String(clip.source_id) !== source,
-        );
+        const shown = shownBy().get(String(clock.composition.id));
+        const other =
+          shown !== undefined && String(shown.first.source_id) === source
+            ? shown.other
+            : shown?.first;
         if (other !== undefined)
           return `reads through the clip node, and clip ${String(other.id)} shows the composition from another source`;
       } else if (op?.type !== "media")
@@ -1457,9 +1460,13 @@ export function bindableProperties(
                     ]?.type
                   : undefined;
               const accepts = acceptsSlot({ kind: "param", type });
-              return accepts === undefined
-                ? []
-                : [{ property: `controls.${String(control.name)}`, accepts }];
+              if (accepts === undefined) return [];
+              const name = String(control.name);
+              const property = `controls.${name}`;
+              const held = isRecord(op.controls)
+                ? op.controls[name]
+                : undefined;
+              return [{ property, accepts }, ...partsOf(property, held)];
             },
           );
         }

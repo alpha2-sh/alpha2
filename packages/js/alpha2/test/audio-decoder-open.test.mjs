@@ -141,6 +141,18 @@ test(
   },
 );
 
+test("a stream the file does not have is refused with its code", async () => {
+  await assert.rejects(
+    MediabunnyAudioDecoder.open(
+      "audio",
+      await corpus("audio-stereo-pcm.wav"),
+      binding,
+      { stream: 3 },
+    ),
+    { code: "AUDIO_STREAM_MISSING", message: /no audio stream 3/ },
+  );
+});
+
 test(
   "a declared 5.0 decoded as 5.1 with a silent LFE is adopted",
   { skip: needsWasm },

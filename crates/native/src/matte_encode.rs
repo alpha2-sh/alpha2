@@ -22,7 +22,7 @@ use crate::convert::{
     muxer_header_options, reject_unused_encode_options, set_encoder_option, tick_base,
     vp9_tile_columns_log2,
 };
-use crate::encode::{EncodeStageTimings, beat_encode_call, timed};
+use crate::encode::{EncodeStageTimings, timed};
 use crate::partial::{OutputTarget, PartialOutput, PublishReport, SeekNeed};
 use crate::video_backend::{TaggedVideoEncoder, VideoEncoderBackend, VideoReceiveError};
 use crate::video_encode::{VideoDisplay, VideoEncodeConfig, describe_output_stream};
@@ -277,7 +277,7 @@ impl NativeMatteEncodeSink {
         })?;
         self.last_pts = Some(pts_tb);
         self.frames_written = self.frames_written.saturating_add(1);
-        self.drain_packets(false)
+        self.drain_packets(None)
             .map_err(|error| self.partial.explain(error))
     }
 
@@ -295,8 +295,12 @@ impl NativeMatteEncodeSink {
                 "matte video sink received no frames".into(),
             ));
         }
-        self.close_output()
-            .map_err(|error| self.partial.explain(error))?;
+        match self.close_output(cancel) {
+            Err(EncodeError::Cancelled) => {
+                return Err(crate::partial::cancelled_after_discard(self.abort()));
+            }
+            closed => closed.map_err(|error| self.partial.explain(error))?,
+        }
         let (bytes, sha256) = hash_file_sha256(self.partial.write_path())
             .map_err(|error| self.partial.explain(error))?;
         if cancel.is_cancelled() {
@@ -344,29 +348,18 @@ impl NativeMatteEncodeSink {
         self.partial.discard()
     }
 
-    fn close_output(&mut self) -> Result<(), EncodeError> {
+    fn close_output(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         timed(&mut self.stages.video_send_frame, || {
             self.encoder.send_frame(None)
         })
         .map_err(encode_adapter_error)?;
-        self.drain_packets(true)?;
-        beat_encode_call();
-        self.output
-            .as_mut()
-            .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?
-            .write_trailer()
-            .map_err(encode_adapter_error)?;
-        if let Some(output) = self.output.take() {
-            beat_encode_call();
-            output
-                .close()
-                .map_err(|error| encode_adapter_error_at("closing matte output", error))?;
-        }
-        Ok(())
+        self.drain_packets(Some(cancel))?;
+        crate::partial::close_muxer(&mut self.output, &mut self.partial, cancel)
     }
 
-    fn drain_packets(&mut self, flushing: bool) -> Result<(), EncodeError> {
+    fn drain_packets(&mut self, flush: Option<&CancelToken>) -> Result<(), EncodeError> {
         loop {
+            crate::encode::refuse_cancelled(flush)?;
             let received = timed(&mut self.stages.video_receive_packet, || {
                 self.encoder.receive_packet()
             });
@@ -381,17 +374,22 @@ impl NativeMatteEncodeSink {
                         .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?;
                     let bytes = u64::try_from(packet.size).unwrap_or(0);
                     timed(&mut self.stages.video_mux_write, || {
-                        output.interleaved_write_frame(&mut packet)
-                    })
-                    .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
-                    self.partial.wrote(bytes)?;
+                        output
+                            .interleaved_write_frame(&mut packet)
+                            .map_err(|error| {
+                                encode_adapter_error_at("packet write failed", error)
+                            })?;
+                        self.partial.wrote(bytes)
+                    })?;
                 }
-                Err(VideoReceiveError::Codec(RsmpegError::EncoderDrainError)) if !flushing => {
+                Err(VideoReceiveError::Codec(RsmpegError::EncoderDrainError))
+                    if flush.is_none() =>
+                {
                     return Ok(());
                 }
                 Err(VideoReceiveError::Codec(
                     RsmpegError::EncoderFlushedError | RsmpegError::EncoderDrainError,
-                )) if flushing => {
+                )) if flush.is_some() => {
                     return Ok(());
                 }
                 Err(VideoReceiveError::Codec(error)) => {

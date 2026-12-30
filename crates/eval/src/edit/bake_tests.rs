@@ -185,7 +185,8 @@ fn baking_a_split_value_bakes_its_bound_channels() {
 
     let project = with_split_center([true, true]);
     let one = json!([{ "composition": "look", "node": "fx", "property": format!("{property}.channels[1]") }]);
-    let (mut edited, _) = apply(&project, &bake_request(&one)).expect("bake a channel");
+    let (edited, _) = apply(&project, &bake_request(&one)).expect("bake a channel");
+    let mut edited = edited.into_project();
     let baked = channels(&mut edited);
     assert!(baked[0].data().is_some(), "the other channel stays bound");
     assert_eq!(
@@ -195,7 +196,8 @@ fn baking_a_split_value_bakes_its_bound_channels() {
     );
 
     let whole = json!([{ "composition": "look", "node": "fx", "property": property }]);
-    let (mut edited, _) = apply(&project, &bake_request(&whole)).expect("bake every channel");
+    let (edited, _) = apply(&project, &bake_request(&whole)).expect("bake every channel");
+    let mut edited = edited.into_project();
     let baked = channels(&mut edited);
     assert_eq!(keyed(&baked[0]), keyed(&baked[1]));
     assert_eq!(keyed(&baked[0]), Some(vec![0.5, 1.0, 0.5]));
@@ -208,7 +210,8 @@ fn baking_a_split_value_bakes_its_bound_channels() {
     }
 
     let half = with_split_center([false, true]);
-    let (mut edited, _) = apply(&half, &bake_request(&whole)).expect("bake the bound channel");
+    let (edited, _) = apply(&half, &bake_request(&whole)).expect("bake the bound channel");
+    let mut edited = edited.into_project();
     let baked = channels(&mut edited);
     assert_eq!(baked[0], alpha2_model::Animated::Constant { value: 0.25 });
     assert!(keyed(&baked[1]).is_some());
@@ -396,7 +399,7 @@ fn baked_turn(project: &Project) -> Result<Project, EditError> {
     let request = bake_request(
         &json!([{ "composition": "look", "node": "move", "property": "transform.rotation_degrees" }]),
     );
-    apply(project, &request).map(|(edited, _)| edited)
+    apply(project, &request).map(|(edited, _)| edited.into_project())
 }
 
 fn turn(project: &Project) -> &alpha2_model::Animated<f32> {
@@ -480,6 +483,43 @@ fn baking_a_value_read_through_a_mapped_node_keys_what_the_node_reads() {
     }
 }
 
+fn first_difference(
+    project: &Project,
+    baked: &Project,
+    interpolation: &str,
+) -> Option<(i64, f32, f32)> {
+    let index = crate::DataIndex::new(project);
+    let live = SampleContext::composition(project, &index, &project.compositions[0]);
+    let alpha2_model::Animated::Data(binding) = turn(project) else {
+        panic!("bound");
+    };
+    let step = if interpolation == "hold" { 1_000 } else { 500 };
+    (0..120_000).step_by(step).find_map(|tick| {
+        let time = MediaTime(tick);
+        let read = crate::bound_scalar(binding, time, &live).expect("a value");
+        let keyed = crate::sample_scalar(turn(baked), time, &live);
+        (!close(read, keyed, interpolation)).then_some((tick, read, keyed))
+    })
+}
+
+#[test]
+fn baking_a_value_read_through_a_node_started_between_samples_keeps_its_first_value() {
+    for interpolation in ["hold", "linear"] {
+        for start in [0, 8_000, 10_000] {
+            let project = turned_through("pic", None, &[r#"{ "type": "forward" }"#], interpolation);
+            let mut document = serde_json::to_value(&project).expect("json");
+            document["compositions"][0]["nodes"][1]["op"]["start"] = json!(start);
+            let project = load(&document);
+            let baked = baked_turn(&project).expect("bakes");
+            assert_eq!(
+                first_difference(&project, &baked, interpolation),
+                None,
+                "{interpolation} from {start}: (time, live, baked)"
+            );
+        }
+    }
+}
+
 #[test]
 fn baking_a_value_read_through_the_clip_node_keys_what_its_one_clip_reads() {
     let curve = r#"{ "type": "curve", "keyframes": [
@@ -528,6 +568,275 @@ fn baking_a_value_read_through_the_clip_node_keys_what_its_one_clip_reads() {
         baked_turn(&shown_twice),
         Err(EditError::NoSingleReader(_))
     ));
+}
+
+#[test]
+fn baking_a_value_read_through_a_mapped_node_of_a_grouped_composition_keys_what_is_shown() {
+    let map = r#"{ "keyframes": [
+        { "time": 0, "source_time": 0, "interpolation": { "type": "linear" } },
+        { "time": 60000, "source_time": 90000, "interpolation": { "type": "linear" } }],
+        "after": "ping_pong" }"#;
+    for interpolation in ["hold", "linear"] {
+        let direct = turned_through(
+            "pic",
+            Some(map),
+            &[r#"{ "type": "forward" }"#],
+            interpolation,
+        );
+        let mut document = serde_json::to_value(&direct).expect("json");
+        document["compositions"]
+            .as_array_mut()
+            .expect("compositions")
+            .push(json!({ "id": "outer", "output": "g", "nodes": [
+                { "id": "clip", "op": { "type": "clip" } },
+                { "id": "g", "op": { "type": "group", "composition": "look" } }] }));
+        document["timeline"]["tracks"][0]["clips"][0]["composition"] = json!({ "id": "outer" });
+        let grouped = load(&document);
+        for (name, project) in [("direct", direct), ("grouped", grouped)] {
+            let Ok(baked) = baked_turn(&project) else {
+                continue;
+            };
+            let index = crate::DataIndex::new(&project);
+            let live = SampleContext::composition(&project, &index, &project.compositions[0]);
+            let alpha2_model::Animated::Data(binding) = turn(&project) else {
+                panic!("bound");
+            };
+            for time in (0..120_000).step_by(1_000).map(MediaTime) {
+                let read = crate::bound_scalar(binding, time, &live).expect("a value");
+                let keyed = crate::sample_scalar(turn(&baked), time, &live);
+                assert!(
+                    close(read, keyed, interpolation),
+                    "{name} {interpolation} at {time:?}: live {read}, baked {keyed}"
+                );
+            }
+        }
+    }
+}
+
+fn shown_turns(project: &Project) -> Vec<(i64, String, f32)> {
+    let index = ActiveIndex::build(project).expect("index");
+    let mut turns = Vec::new();
+    for tick in (0..120_000).step_by(usize::try_from(FRAME).expect("a frame")) {
+        let frame = evaluate(project, &index, MediaTime(tick)).expect("frame");
+        let compositions = frame
+            .visual
+            .iter()
+            .flat_map(|clip| [clip.composition, clip.source_composition])
+            .flatten();
+        for composition in compositions {
+            for (step, drawn) in composition.plan().steps.iter().enumerate() {
+                let crate::StepOp::Transform { transform, .. } = &drawn.op else {
+                    continue;
+                };
+                let at = composition.plan().step_time(step, composition.time());
+                let turn = crate::sample_scalar(
+                    &transform.rotation_degrees,
+                    at,
+                    &composition.step_data(step),
+                );
+                turns.push((tick, drawn.node.to_string(), turn));
+            }
+        }
+    }
+    turns
+}
+
+fn look_reading(reader: &str, map: Option<&str>, interpolation: &str) -> Value {
+    let project = turned_through(reader, map, &[r#"{ "type": "forward" }"#], interpolation);
+    let mut document = serde_json::to_value(&project).expect("json");
+    if reader == "pic" {
+        let nodes = document["compositions"][0]["nodes"]
+            .as_array_mut()
+            .expect("nodes");
+        nodes.remove(0);
+        nodes[1]["op"]["input"] = json!("pic");
+    }
+    document
+}
+
+fn time_offset(input: &str, offset: i64) -> Value {
+    json!({ "id": "later", "op": { "type": "time_offset", "input": input, "offset": offset } })
+}
+
+fn push(list: &mut Value, item: Value) {
+    list.as_array_mut().expect("a list").push(item);
+}
+
+fn show_through(document: &mut Value, output: &str, nodes: &Value) {
+    push(
+        &mut document["compositions"],
+        json!({ "id": "outer", "output": output, "nodes": nodes }),
+    );
+    document["timeline"]["tracks"][0]["clips"][0]["composition"] = json!({ "id": "outer" });
+}
+
+fn show_as_a_source(document: &mut Value) {
+    push(
+        &mut document["sources"],
+        json!({ "id": "made", "kind": "composition", "composition": "look" }),
+    );
+}
+
+fn in_a_clip_with_offset_and_scale(document: &mut Value) {
+    document["timeline"]["tracks"][0]["clips"][0]["composition"] =
+        json!({ "id": "look", "offset": -20_000, "scale": { "num": 3, "den": 2 } });
+}
+
+fn in_a_slower_clip(document: &mut Value) {
+    document["timeline"]["tracks"][0]["clips"][0]["composition"] =
+        json!({ "id": "look", "offset": 5, "scale": { "num": 1, "den": 7 } });
+}
+
+fn in_a_faster_reversed_clip(document: &mut Value) {
+    let clip = &mut document["timeline"]["tracks"][0]["clips"][0];
+    clip["composition"] = json!({ "id": "look", "scale": { "num": 4, "den": 3 } });
+    clip["time_map"] = json!({ "type": "reverse" });
+}
+
+fn in_a_group_read_earlier(document: &mut Value) {
+    show_through(
+        document,
+        "later",
+        &json!([
+            { "id": "g", "op": { "type": "group", "composition": "look" } },
+            time_offset("g", -30_000)
+        ]),
+    );
+}
+
+fn in_a_clip_of_a_composition_source(document: &mut Value) {
+    show_as_a_source(document);
+    let clip = &mut document["timeline"]["tracks"][0]["clips"][0];
+    clip["source_id"] = json!("made");
+    clip["composition"] = Value::Null;
+    clip["time_map"] = json!({ "type": "reverse" });
+}
+
+fn in_a_media_node_of_a_composition_source(document: &mut Value) {
+    show_as_a_source(document);
+    show_through(
+        document,
+        "made",
+        &json!([{ "id": "made", "op": { "type": "media", "source_id": "made", "time_map": {
+            "keyframes": [
+                { "time": 0, "source_time": 200_000, "interpolation": { "type": "linear" } },
+                { "time": 40_000, "source_time": 100_000, "interpolation": { "type": "linear" } }],
+            "after": "linear" } } }]),
+    );
+}
+
+fn read_later_by_its_own_node(document: &mut Value) {
+    push(
+        &mut document["compositions"][0]["nodes"],
+        time_offset("move", 90_000),
+    );
+    document["compositions"][0]["output"] = json!("later");
+}
+
+fn read_earlier_by_its_own_node(document: &mut Value) {
+    push(
+        &mut document["compositions"][0]["nodes"],
+        time_offset("move", -50_000),
+    );
+    document["compositions"][0]["output"] = json!("later");
+}
+
+type Showing = (&'static str, fn(&mut Value));
+
+fn differing_turns(document: &Value, interpolation: &str) -> Option<String> {
+    let project = load(document);
+    let baked = match baked_turn(&project) {
+        Ok(baked) => baked,
+        Err(error) => return Some(format!("refused: {error:?}")),
+    };
+    let (live, keyed) = (shown_turns(&project), shown_turns(&baked));
+    assert!(!live.is_empty() && live.len() == keyed.len());
+    let wrong = live
+        .iter()
+        .zip(&keyed)
+        .filter(|((_, _, live), (_, _, keyed))| !close(*live, *keyed, interpolation))
+        .collect::<Vec<_>>();
+    let first = wrong.first()?;
+    Some(format!(
+        "{} of {}, first {first:?}",
+        wrong.len(),
+        live.len()
+    ))
+}
+
+#[test]
+fn baking_keys_every_time_the_composition_is_shown_at() {
+    const MAP: &str = r#"{ "keyframes": [
+        { "time": 0, "source_time": 30000, "interpolation": { "type": "linear" } },
+        { "time": 60000, "source_time": 90000, "interpolation": { "type": "linear" } }],
+        "before": "ping_pong", "after": "ping_pong" }"#;
+    const FALLING: &str = r#"{ "keyframes": [
+        { "time": 0, "source_time": 30000, "interpolation": { "type": "linear" } },
+        { "time": 60000, "source_time": 90000, "interpolation": { "type": "linear" } }],
+        "before": "linear", "after": "linear" }"#;
+    let showings: [Showing; 6] = [
+        (
+            "a clip with offset and scale",
+            in_a_clip_with_offset_and_scale,
+        ),
+        ("a group read earlier", in_a_group_read_earlier),
+        (
+            "a clip of a composition source",
+            in_a_clip_of_a_composition_source,
+        ),
+        (
+            "a media node of a composition source",
+            in_a_media_node_of_a_composition_source,
+        ),
+        ("a later time offset", read_later_by_its_own_node),
+        ("an earlier time offset", read_earlier_by_its_own_node),
+    ];
+    let mut wrong = Vec::new();
+    for interpolation in ["hold", "linear"] {
+        for (name, show) in showings {
+            for map in [None, Some(MAP), Some(FALLING)] {
+                let mut document = look_reading("pic", map, interpolation);
+                show(&mut document);
+                if let Some(differing) = differing_turns(&document, interpolation) {
+                    wrong.push(format!("{interpolation}, {name}, {map:?}: {differing}"));
+                }
+            }
+        }
+        for (name, show) in [
+            ("a clip with offset and scale", showings[0].1),
+            ("a slower clip", in_a_slower_clip),
+            ("a faster reversed clip", in_a_faster_reversed_clip),
+            ("a later time offset", read_later_by_its_own_node),
+            ("an earlier time offset", read_earlier_by_its_own_node),
+        ] {
+            let mut document = look_reading("clip", None, interpolation);
+            show(&mut document);
+            if let Some(differing) = differing_turns(&document, interpolation) {
+                wrong.push(format!("{interpolation}, {name}, clip node: {differing}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn baking_a_composition_nobody_shows_keys_its_map() {
+    let map = r#"{ "keyframes": [
+        { "time": 10000, "source_time": 0, "interpolation": { "type": "linear" } },
+        { "time": 60000, "source_time": 90000, "interpolation": { "type": "linear" } }] }"#;
+    let mut document = look_reading("pic", Some(map), "hold");
+    document["timeline"]["tracks"][0]["clips"] = json!([]);
+    let project = load(&document);
+    let baked = baked_turn(&project).expect("bakes");
+    let alpha2_model::NodeOp::Transform { transform, .. } = &baked.compositions[0].nodes[1].op
+    else {
+        panic!("transform node");
+    };
+    let alpha2_model::Animated::Keyframes { keyframes, .. } = &transform.rotation_degrees else {
+        panic!("keyed");
+    };
+    let ends = (keyframes[0].time, keyframes[keyframes.len() - 1].time);
+    assert_eq!(ends, (MediaTime(0), MediaTime(60_000)));
 }
 
 #[test]
@@ -801,6 +1110,41 @@ fn baking_a_value_a_started_node_reads_past_the_keyframe_limit_is_refused() {
 }
 
 #[test]
+fn baking_linear_data_whose_bound_crossings_pass_the_keyframe_limit_is_refused_by_count() {
+    let bake = |samples: usize, high: f64| {
+        let times = (0..samples).map(|step| step * 10).collect::<Vec<_>>();
+        let values = (0..samples)
+            .map(|step| if step % 2 == 0 { 0.5 } else { high })
+            .collect::<Vec<_>>();
+        let document = json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+            "data": [{ "id": "drive", "anchor": { "type": "source", "source_id": "v" }, "kind": "scalars",
+                       "interpolation": "linear", "channels": ["x"], "times": times, "values": values }],
+            "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": [
+                { "id": "c", "source_id": "v", "timeline_range": { "start": 0, "end": 1_200_000 },
+                  "source_range": { "start": 0, "end": 1_200_000 },
+                  "visual": { "opacity": { "mode": "data", "data": "drive", "channel": "x",
+                                           "via": { "clip": "c" } } } }
+            ] }] }
+        });
+        apply(
+            &load(&document),
+            &bake_request(&json!([{ "clip": "c", "property": "visual.opacity" }])),
+        )
+    };
+    assert!(bake(60_000, 0.9).is_ok());
+    assert!(bake(20_000, 1.5).is_ok());
+    let refused = bake(60_000, 1.5).expect_err("refused");
+    assert!(
+        matches!(refused, EditError::TooManyKeyframes { .. }),
+        "{}: {refused}",
+        refused.kind()
+    );
+}
+
+#[test]
 fn baking_linear_data_through_a_loop_with_more_line_breaks_than_keyframes_is_refused() {
     let level = json!({ "id": "level", "anchor": { "type": "source", "source_id": "v" }, "kind": "scalars",
         "interpolation": "linear", "channels": ["x"], "times": [0], "values": [0.5] });
@@ -826,5 +1170,39 @@ fn baking_linear_data_through_a_loop_with_more_line_breaks_than_keyframes_is_ref
     assert_eq!(
         refusal_of(&curved, "visual.opacity"),
         ("INVALID_INPUT", "result_too_large")
+    );
+}
+
+#[test]
+fn baking_every_clip_takes_time_linear_in_the_clips() {
+    let every_clip = |count: usize| {
+        let clips = (0..count)
+            .map(|index| {
+                json!({ "id": format!("clip-{index}"), "source_id": "v",
+                        "timeline_range": { "start": index * 40_000, "end": (index + 1) * 40_000 },
+                        "source_range": { "start": index * 40_000, "end": (index + 1) * 40_000 },
+                        "visual": { "opacity": { "mode": "data", "data": "s", "channel": "x" } } })
+            })
+            .collect::<Vec<_>>();
+        let project = load(&json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+            "data": [{ "id": "s", "anchor": { "type": "timeline" }, "kind": "scalars",
+                       "interpolation": "hold", "channels": ["x"],
+                       "times": (0..10).map(|step| step * count * 4_000).collect::<Vec<_>>(),
+                       "values": vec![0.5; 10] }],
+            "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": clips }] }
+        }));
+        let targets = (0..count)
+            .map(|index| json!({ "clip": format!("clip-{index}"), "property": "visual.opacity" }))
+            .collect::<Vec<_>>();
+        (project, bake_request(&Value::from(targets)))
+    };
+    alpha2_scaling_support::assert_linear_shared(
+        "baking every clip",
+        4_000 / alpha2_scaling_support::GROWTH,
+        every_clip,
+        |(project, request)| apply(project, request).expect("baked"),
     );
 }

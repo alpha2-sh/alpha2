@@ -1,10 +1,11 @@
-// RGB frames give BT.709 limited-range luma, matching a YUV decoder. Kept as source so a Node test
-// can run it.
+// BT.709 limited-range luma. Safari's H.264 and HEVC decoders give full-range planes. Kept as
+// source so a Node test can run it.
 export const LUMA_AT = `async function lumaAt(frame, x, y) {
   const bytes = new Uint8Array(frame.allocationSize());
   const [first] = await frame.copyTo(bytes);
   const at = first.offset + y * first.stride;
-  if (/^(I4|NV12)/.test(frame.format)) return bytes[at + x];
+  if (/^(I4|NV12)/.test(frame.format))
+    return frame.colorSpace?.fullRange ? Math.round(16 + (bytes[at + x] * 219) / 255) : bytes[at + x];
   const rgb = { RGBA: [0, 1, 2], RGBX: [0, 1, 2], BGRA: [2, 1, 0], BGRX: [2, 1, 0] }[frame.format];
   if (rgb === undefined) throw new Error("no luma for a " + frame.format + " frame");
   const [r, g, b] = rgb.map((channel) => bytes[at + 4 * x + channel]);
@@ -18,7 +19,8 @@ export const LUMA_AT = `async function lumaAt(frame, x, y) {
 // WebCodecs decode. The sample rate is not in the facts and rarely decides support. Kept as source
 // for a Node test.
 export const DECODE_REFUSAL_SKIP = `async function decodeRefusalSkip(error) {
-  const facts = error?.code === "DECODE_UNAVAILABLE" ? error.facts : undefined;
+  const refusal = [error, error?.cause].find((each) => each?.code === "DECODE_UNAVAILABLE");
+  const facts = refusal?.facts;
   if (!facts?.kind || !facts.codec) return null;
   const probe = facts.kind === "audio"
     ? globalThis.AudioDecoder?.isConfigSupported({ codec: facts.codec, sampleRate: 48000, numberOfChannels: facts.channels ?? 2 })
@@ -26,7 +28,7 @@ export const DECODE_REFUSAL_SKIP = `async function decodeRefusalSkip(error) {
   const supported = probe
     ? await probe.then(({ supported }) => supported === true, () => false)
     : false;
-  if (supported && (error.cause === undefined || (await globalThis.trialDecodes?.(facts)) !== false))
+  if (supported && (refusal.cause === undefined || (await globalThis.trialDecodes?.(facts)) !== false))
     return null;
   return {
     skipped: "this browser does not decode the case's source (WebCodecs refuses " + facts.codec + "): "
@@ -148,6 +150,7 @@ export const IMPORTS = {
   "alpha2/worker-error": "/packages/js/alpha2/dist/worker-error.js",
   "alpha2/abort": "/packages/js/alpha2/dist/abort.js",
   "alpha2/active-clock": "/packages/js/alpha2/dist/active-clock.js",
+  "alpha2/media": "/packages/js/alpha2/dist/media.js",
   "alpha2/wasm": "/packages/js/alpha2/wasm/alpha2_wasm.js",
   alpha2: "/packages/js/alpha2/dist/index.js",
   "alpha2/audio-timeline": "/packages/js/alpha2/dist/audio-timeline.js",
@@ -196,6 +199,8 @@ const simulate = async (names, check) => {
 };
 const SIMULATIONS = new URL(location.href).searchParams.get("sim");
 if (SIMULATIONS) await simulate(SIMULATIONS.split(","));
+const simulatedWorker = (names = []) =>
+  new Worker("/worker-modules/scripts/lib/wasm-browser/simulated-worker.mjs?sim=" + names.join(","), { type: "module" });
 const report = (value) => {
   if (adapterRetries > 0) value = { ...value, adapterRetries };
   if (value.ok === true) value = simulationCheck(value);
@@ -255,6 +260,18 @@ const presentationControl = async (capture, width, height, kind = "webgpu") => {
     skip("presentation-capture", "the positive control (a " + kind + " canvas cleared without the engine, through the same capture) captured blank", { control: pixel });
   return pixel;
 };
+const presentsWebgpu = () =>
+  presentationControl(async (canvas) => {
+    const context = new OffscreenCanvas(1, 1).getContext("2d");
+    context.drawImage(await createImageBitmap(canvas), 0, 0, 1, 1);
+    return context.getImageData(0, 0, 1, 1).data;
+  }, 16, 16).then(
+    () => true,
+    (error) => {
+      if (error instanceof CaseSkip) return false;
+      throw error;
+    },
+  );
 const gpuEngine = async (Registry) => {
   if (!(await navigator.gpu?.requestAdapter())) skip("webgpu", "no WebGPU adapter");
   return Registry.create();
@@ -267,19 +284,60 @@ const webgpuAdapter = (engine) => {
 };
 ${TRIAL_DECODES}
 ${DECODE_REFUSAL_SKIP}
+const decodableVideo = async (...names) => {
+  const { ALL_FORMATS, BlobSource, Input } = await import("mediabunny");
+  const files = [];
+  for (const name of names) {
+    const blob = await (await fetch("/tests/corpus/" + name)).blob();
+    const file = new File([blob], name, { type: name.endsWith(".webm") ? "video/webm" : "video/mp4" });
+    const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+    try {
+      if (await (await input.getPrimaryVideoTrack())?.canDecode()) return file;
+    } finally {
+      input.dispose();
+    }
+    files.push(file);
+  }
+  return files[0];
+};
+// Safari's H.264 decoder converts every stream to 8-bit full range, Firefox's hands out BGRX.
+const skipConvertedPlanes = async () => {
+  const { ALL_FORMATS, BlobSource, Input, VideoSampleSink } = await import("mediabunny");
+  const source = new BlobSource(await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob());
+  const input = new Input({ source, formats: ALL_FORMATS });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!(await track.canDecode())) return;
+    const sample = await new VideoSampleSink(track).getSample(0);
+    const frame = sample.toVideoFrame();
+    sample.close();
+    const { format } = frame;
+    const planes = /^(I4|NV12)/.test(format ?? "") && frame.colorSpace.fullRange !== true;
+    frame.close();
+    if (!planes)
+      skip("stream-planes", "the decoder converts a limited-range H.264 stream to full range or to RGB", { format });
+  } finally {
+    input.dispose();
+  }
+};
 const offersGpu = async () =>
   Boolean(await navigator.gpu?.requestAdapter().catch(() => null)) ||
   Boolean(new OffscreenCanvas(1, 1).getContext("webgl2"));
+const NO_GPU = "this browser offers no WebGPU adapter and no WebGL2 context";
+const skipWithoutGpu = async () => {
+  if (!(await offersGpu())) skip("webgl2", NO_GPU);
+};
+const missingCapability = async (error) =>
+  error?.code === "GPU_INIT_FAILED" && !(await offersGpu())
+    ? { skipped: NO_GPU, capability: "webgl2" }
+    : decodeRefusalSkip(error);
 try {
 ${body}
 } catch (error) {
-  const message = String(error?.message ?? error);
   let refusal;
   if (error instanceof CaseSkip)
     report({ skipped: error.message, capability: error.capability, ...error.details });
-  else if (/the canvas takes no GPU surface/.test(message) && !(await offersGpu()))
-    report({ skipped: "this browser offers no WebGPU adapter and no WebGL2 context", capability: "webgl2" });
-  else if ((refusal = await decodeRefusalSkip(error)) !== null) report(refusal);
+  else if ((refusal = await missingCapability(error)) !== null) report(refusal);
   else if ((refusal = importLossSkip(VIDEO_IMPORT, error)) !== null)
     report(refusal);
   else report({ error: described(error), code: error?.code ?? null, stage: error?.failure?.stage ?? null });

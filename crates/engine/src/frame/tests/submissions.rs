@@ -51,9 +51,11 @@ impl ExternalTextureLease for TestExternalLease {
         true
     }
 
-    fn flush_submission(&self) -> Result<(), RenderError> {
+    fn flush_submission(&self) -> Result<alpha2_render::SubmissionHold, RenderError> {
         self.calls.flushed.fetch_add(1, Ordering::AcqRel);
-        self.flush_failure.map_or(Ok(()), Err)
+        self.flush_failure
+            .clone()
+            .map_or_else(|| Ok(alpha2_render::SubmissionHold::default()), Err)
     }
 
     fn submitted(&self) {
@@ -161,6 +163,7 @@ fn one_clip_frame(source: &SourceId) -> FrameDesc<'static> {
             masks: &[],
             matte: None,
             is_matte: false,
+            drawn: true,
             generator: None,
             plan: None,
             source_composition: None,
@@ -336,6 +339,7 @@ fn pending_source_presentation_joins_the_export_submission() {
             masks: &[],
             matte: None,
             is_matte: false,
+            drawn: true,
             generator: None,
             plan: None,
             source_composition: None,
@@ -457,6 +461,7 @@ fn export_submission_stages_external_source_synchronization() {
             masks: &[],
             matte: None,
             is_matte: false,
+            drawn: true,
             generator: None,
             plan: None,
             source_composition: None,
@@ -548,6 +553,7 @@ fn a_failed_source_synchronization_fails_the_frame_with_what_the_device_said() {
                 masks: &[],
                 matte: None,
                 is_matte: false,
+                drawn: true,
                 generator: None,
                 plan: None,
                 source_composition: None,
@@ -601,6 +607,7 @@ fn failed_frame_encoding_restores_pending_source_work() {
             masks: &[],
             matte: None,
             is_matte: false,
+            drawn: true,
             generator: None,
             plan: None,
             source_composition: None,
@@ -672,6 +679,7 @@ fn pending_source_presentation_joins_the_preview_graph_submission() {
             masks: &[],
             matte: None,
             is_matte: false,
+            drawn: true,
             generator: None,
             plan: None,
             source_composition: None,
@@ -725,4 +733,37 @@ fn pending_source_presentation_joins_the_preview_graph_submission() {
     assert_eq!(after.frame_submissions - before.frame_submissions, 1);
     assert_eq!(after.source_submissions - before.source_submissions, 0);
     assert_eq!(after.graph_submissions - before.graph_submissions, 0);
+}
+
+#[test]
+fn a_stop_reaches_only_the_frames_of_its_request() {
+    fn check<R: FrameRenderer>(renderer: &R) {
+        let project = super::cache::over_a_moving_picture("", "");
+        let frame = project.evaluate(MediaTime::ZERO).expect("a frame");
+        let texts = crate::TextTextures::new();
+        let cancel = alpha2_media::CancelToken::default();
+        let going = crate::FramesWithText::new(&MissingFrames, &texts);
+        let stopped = crate::FramesWithText::new(&MissingFrames, &texts).with_stop(&cancel);
+        let size = RenderSize::new(160, 90).expect("size");
+        assert!(
+            renderer
+                .render_frame(size, &frame, &stopped)
+                .expect("not cancelled yet")
+                .is_complete()
+        );
+        cancel.cancel();
+        assert_eq!(
+            renderer.render_frame(size, &frame, &stopped).err(),
+            Some(RenderError::Stopped)
+        );
+        assert!(
+            renderer
+                .render_frame(size, &frame, &going)
+                .expect("the other request goes on")
+                .is_complete()
+        );
+    }
+    let _lock = gpu_test_lock();
+    check(&super::cache::builtin_gpu_renderer());
+    check(&alpha2_render::CpuRenderer::new(2));
 }

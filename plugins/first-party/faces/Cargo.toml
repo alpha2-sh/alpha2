@@ -1,7 +1,7 @@
 [package]
 name = "alpha2-plugin-faces"
 description = "Faces in video, boxes, five landmarks and outlines, tracked in fixed slots, as an alpha2 plugin."
-version = "1.0.1"
+version = "1.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -22,6 +22,7 @@ tract-onnx = { version = "0.23.11", default-features = false }
 tract-tflite = { version = "0.23.11", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tract-linalg = { version = "0.23.11", features = ["multithread-mm"] }
 tract-wgpu = { version = "0.23.11", optional = true }
 
 [dev-dependencies]

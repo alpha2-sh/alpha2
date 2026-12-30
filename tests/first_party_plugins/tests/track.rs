@@ -122,6 +122,7 @@ impl Supplier for MovingPatch {
         };
         Ok((0..FRAMES).contains(&index).then(|| SuppliedFrame {
             pts: MediaTime(index * FRAME_TICKS),
+            shown_from: MediaTime(index * FRAME_TICKS),
             width: WIDTH,
             height: HEIGHT,
             rgba: grey_rgba_frame(index),
@@ -181,20 +182,20 @@ fn track_from_picked_both_ways(policy: &Policy) -> (DataSet, DataSet) {
     .expect("plugin loads");
     let start = PICKED * FRAME_TICKS;
     let request = serde_json::from_value(json!({
-        "extractor": "alpha2.track", "version": 1, "params": params,
+        "extractor": "alpha2.track", "version": 2, "params": params,
         "input": {
             "from": "source", "source_id": "v", "size": WIDTH,
             "range": { "start": 0, "end": FRAMES * FRAME_TICKS },
             "passes": [{ "start": start, "direction": "forward" }, { "start": start, "direction": "backward" }]
         },
-        "outputs": { "center": "box-centre", "motion": "box-motion" }
+        "outputs": { "center": "box-centre", "correction": "box-correction" }
     }))
     .expect("request");
     let session = ExtractSession::new(&project(), &manifest.descriptor, request).expect("session");
     let mut sets = drive(session, &mut plugin, &mut MovingPatch).expect("run");
-    let motion = sets.pop().expect("motion");
+    let correction = sets.pop().expect("correction");
     let center = sets.pop().expect("center");
-    (center, motion)
+    (center, correction)
 }
 
 fn times_and_values(set: &DataSet) -> Vec<(i64, Vec<Option<f32>>)> {
@@ -228,10 +229,10 @@ fn the_track_plugin_follows_the_patch_both_ways_alike_as_wasm_and_native() {
     assert_eq!(
         times_and_values(&wasm.1),
         times_and_values(&native.1),
-        "the motions of wasm and native"
+        "the corrections of wasm and native"
     );
     let centres = times_and_values(&wasm.0);
-    let motions = times_and_values(&wasm.1);
+    let corrections = times_and_values(&wasm.1);
     assert_eq!(
         centres.iter().map(|(time, _)| *time).collect::<Vec<_>>(),
         (0..FRAMES)
@@ -239,7 +240,7 @@ fn the_track_plugin_follows_the_patch_both_ways_alike_as_wasm_and_native() {
             .collect::<Vec<_>>()
     );
     let picked = pose(PICKED);
-    for ((time, centre), (_, motion)) in centres.iter().zip(&motions) {
+    for ((time, centre), (_, correction)) in centres.iter().zip(&corrections) {
         let index = time / FRAME_TICKS;
         let Pose {
             centre: (cx, cy),
@@ -257,20 +258,20 @@ fn the_track_plugin_follows_the_patch_both_ways_alike_as_wasm_and_native() {
             (found.0 - cx).hypot(found.1 - cy) <= CENTRE_PIXELS,
             "frame {index}: centre {found:?} against ({cx}, {cy})"
         );
-        let [_, _, Some(rotation), Some(found_scale)] = motion[..] else {
-            panic!("frame {index}'s motion is lost");
+        let [_, _, Some(rotation), Some(found_scale)] = correction[..] else {
+            panic!("frame {index}'s correction is lost");
         };
         assert!(
-            (f64::from(rotation) - (degrees - picked.degrees)).abs() <= ROTATION_DEGREES,
+            (f64::from(rotation) - (picked.degrees - degrees)).abs() <= ROTATION_DEGREES,
             "frame {index}: {rotation} degrees"
         );
         assert!(
-            (f64::from(found_scale) / (scale / picked.scale) - 1.0).abs() <= SCALE_SHARE,
+            (f64::from(found_scale) / (picked.scale / scale) - 1.0).abs() <= SCALE_SHARE,
             "frame {index}: scale {found_scale}"
         );
     }
     assert_eq!(
-        motions[PICKED as usize].1,
+        corrections[PICKED as usize].1,
         vec![Some(0.0), Some(0.0), Some(0.0), Some(1.0)]
     );
     let descriptor = &packed_descriptor();

@@ -3,14 +3,15 @@
 // License: MIT
 // alpha2: `type` is the `corner` enum and `RotDown` is `rot_down`; the rolling frame's edges
 // are antialiased.
-const ROLLS_PI = 3.14159265358979323846;
+const ROLLS_PI: f32 = 3.14159265358979323846;
 
 fn gl_transition(uv: vec2f) -> vec4f {
     let resolution_uv = vec2f(ratio(), 1.0);
     let corner = params.corner;
     let down = params.rot_down != 0u;
     // Corners 0 and 1 turn one way, 2 and 3 the other; each mirrors uv so its pivot is (0, 0).
-    let turn = select(select(-ROLLS_PI, ROLLS_PI, down), select(ROLLS_PI, -ROLLS_PI, down), corner >= 2u);
+    let half_turn = select(-ROLLS_PI, ROLLS_PI, down);
+    let turn = select(half_turn, -half_turn, corner >= 2u);
     let theta = turn / 2.0 * progress();
     let flip_x = corner == 0u || corner == 3u;
     let flip_y = corner == 2u || corner == 3u;

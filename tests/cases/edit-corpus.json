@@ -1824,7 +1824,7 @@
                 "id": "C",
                 "source_id": "v1",
                 "timeline_range": { "start": 300001, "end": 360000 },
-                "source_range": { "start": 120000, "end": 150000 }
+                "source_range": { "start": 120001, "end": 150000 }
               }
             ],
             "transitions": []
@@ -1848,7 +1848,7 @@
     }
   },
   {
-    "name": "trim-a-slow-clip-earlier-floors-the-source-in-point",
+    "name": "trim-a-slow-clip-earlier-rounds-the-source-in-point-up",
     "project": {
       "schema_version": 1,
       "id": "edit",
@@ -1949,7 +1949,7 @@
                 "id": "C",
                 "source_id": "v1",
                 "timeline_range": { "start": 299999, "end": 360000 },
-                "source_range": { "start": 119999, "end": 150000 }
+                "source_range": { "start": 120000, "end": 150000 }
               }
             ],
             "transitions": []
@@ -4092,7 +4092,7 @@
     }
   },
   {
-    "name": "trim-the-start-advances-a-scaled-composition-rounding-down",
+    "name": "trim-the-start-advances-a-scaled-composition-rounding-up",
     "project": {
       "schema_version": 1,
       "id": "edit",
@@ -4265,7 +4265,7 @@
                 "audio": { "fade_in": 6000, "fade_out": 12000 },
                 "composition": {
                   "id": "look",
-                  "offset": 16000,
+                  "offset": 16001,
                   "scale": { "num": 1, "den": 2 }
                 }
               },

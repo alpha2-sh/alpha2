@@ -192,7 +192,8 @@ pub struct ResolvedVideoRate {
 impl ResolvedVideoRate {
     /// `applied` is `quantizer`, `quality` (the quantizer on the encoder's own scale) or
     /// `bitrate`; a quantizer the encoder refused falls back to bitrate, with the reason in
-    /// `quantizerRefused`.
+    /// `quantizerRefused`. `mode` is the one asked for, with the reason in `modeRefused` when the
+    /// encoder runs another.
     pub fn to_json(
         self,
         selection: &alpha2_native::NativeVideoEncoderSelection,
@@ -208,6 +209,7 @@ impl ResolvedVideoRate {
             },
             "applied": selection.rate_control.as_str(),
             "quantizerRefused": selection.quantizer_refused,
+            "modeRefused": selection.mode_refused,
         })
     }
 }
@@ -584,6 +586,19 @@ pub struct DecoderSessionCount {
     pub peak: usize,
 }
 
+impl DecoderSessionCount {
+    pub fn within(self, sessions: Option<usize>) -> Self {
+        match sessions {
+            Some(sessions) if sessions < self.sessions => Self {
+                sessions,
+                limit: DecoderSessionLimit::Memory,
+                ..self
+            },
+            _ => self,
+        }
+    }
+}
+
 /// The lowest of the workload (`peak`, floored at `DEFAULT_DECODER_SESSIONS`), what `budget_bytes`
 /// holds, and `MAX_DECODER_SESSIONS`; at least one. `requested` replaces all three. A tie names the
 /// first of workload, memory, cap: the one a caller can change least.
@@ -627,6 +642,16 @@ pub fn decoder_session_count(
 pub fn decoder_session_bytes(frame_bytes: u64, threads: i64) -> u64 {
     let threads = u64::try_from(threads.max(1)).unwrap_or(1);
     frame_bytes.saturating_mul(threads.saturating_mul(2).saturating_add(4))
+}
+
+/// What a hardware session takes of system memory. A discrete GPU keeps the pictures, which leaves
+/// the bitstream and what the driver holds.
+pub fn hardware_session_bytes(frame_bytes: u64, threads: i64, shares_memory: bool) -> u64 {
+    if shares_memory {
+        decoder_session_bytes(frame_bytes, threads)
+    } else {
+        frame_bytes.saturating_mul(3)
+    }
 }
 
 /// Clamped to `1..=MAX_IN_FLIGHT_VIDEO_FRAMES`; always 1 on a single-core machine.

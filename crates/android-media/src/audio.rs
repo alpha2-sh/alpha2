@@ -64,22 +64,24 @@ fn mime(codec: AudioCodec) -> Option<&'static str> {
         AudioCodec::Alac => "audio/alac",
         AudioCodec::Ac3 => "audio/ac3",
         AudioCodec::Eac3 => "audio/eac3",
-        AudioCodec::Pcm(_) | AudioCodec::Dts | AudioCodec::Other(_) => return None,
+        AudioCodec::Mp2 | AudioCodec::Pcm(_) | AudioCodec::Dts | AudioCodec::Other(_) => {
+            return None;
+        }
     })
 }
 
-/// The platform's own software decoder for `codec`, present in every supported release. Sessions
-/// prefer it to a device's own decoders: audio decodes cheaply on the CPU, and these give the same
-/// samples, channel order and accepted layouts on every device, where vendor decoders vary.
-const fn aosp_decoder(codec: AudioCodec) -> Option<&'static str> {
-    Some(match codec {
-        AudioCodec::Aac => "c2.android.aac.decoder",
-        AudioCodec::Mp3 => "c2.android.mp3.decoder",
-        AudioCodec::Opus => "c2.android.opus.decoder",
-        AudioCodec::Vorbis => "c2.android.vorbis.decoder",
-        AudioCodec::Flac => "c2.android.flac.decoder",
-        _ => return None,
-    })
+/// The platform's own software decoders for `codec`; an Android 10 device may have the OMX one only.
+/// Sessions prefer them to a device's own decoders: audio decodes cheaply on the CPU, and these give
+/// the same samples, channel order and accepted layouts on every device, where vendor decoders vary.
+const fn aosp_decoders(codec: AudioCodec) -> &'static [&'static str] {
+    match codec {
+        AudioCodec::Aac => &["c2.android.aac.decoder", "OMX.google.aac.decoder"],
+        AudioCodec::Mp3 => &["c2.android.mp3.decoder", "OMX.google.mp3.decoder"],
+        AudioCodec::Opus => &["c2.android.opus.decoder", "OMX.google.opus.decoder"],
+        AudioCodec::Vorbis => &["c2.android.vorbis.decoder", "OMX.google.vorbis.decoder"],
+        AudioCodec::Flac => &["c2.android.flac.decoder", "OMX.google.flac.decoder"],
+        _ => &[],
+    }
 }
 
 /// The three Vorbis headers from Xiph lacing.
@@ -147,9 +149,20 @@ pub struct MediaCodecAudio {
     times: VecDeque<(i64, i64)>,
     /// The codec time of the last packet queued since the last flush.
     last_us: Option<i64>,
+    decoder_delay: DecoderDelay,
     eos_pending: bool,
     drained: bool,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DecoderDelay {
+    Given,
+    CutFromNextOutput,
+    PutBack,
+}
+
+/// Samples the platform's MP3 decoder cuts from its first output after a start or a flush.
+const MP3_DELAY: u32 = 529;
 
 impl std::fmt::Debug for MediaCodecAudio {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -207,9 +220,10 @@ impl MediaCodecAudio {
             _ if !private.is_empty() => format.set_buffer("csd-0", private),
             _ => {}
         }
-        let platform = aosp_decoder(audio.codec)
-            .and_then(|name| Codec::by_name(name).ok())
-            .and_then(|mut codec| codec.start(&format, false).is_ok().then_some(codec));
+        let platform = aosp_decoders(audio.codec).iter().find_map(|name| {
+            let mut codec = Codec::by_name(name).ok()?;
+            codec.start(&format, false).is_ok().then_some(codec)
+        });
         // The device's preferred decoder takes what the platform's refuses or lacks.
         let codec = if let Some(codec) = platform {
             codec
@@ -217,6 +231,11 @@ impl MediaCodecAudio {
             let mut codec = Codec::decoder_for(mime)?;
             codec.start(&format, false)?;
             codec
+        };
+        let decoder_delay = if aosp_decoders(AudioCodec::Mp3).contains(&codec.name()) {
+            DecoderDelay::CutFromNextOutput
+        } else {
+            DecoderDelay::Given
         };
         Ok(Self {
             codec,
@@ -228,6 +247,7 @@ impl MediaCodecAudio {
             order: plane_order(audio),
             times: VecDeque::new(),
             last_us: None,
+            decoder_delay,
             eos_pending: false,
             drained: false,
         })
@@ -267,6 +287,37 @@ impl MediaCodecAudio {
             self.eos_pending = false;
         }
         Ok(())
+    }
+
+    /// The time of the packet an output answers, or `None` when it answers none.
+    ///
+    /// The platform's MP3 decoder cuts its delay from its first output and gives as many samples more
+    /// at the end. The Codec2 one times the others by the samples it gave out, the OMX one by their
+    /// packets. The delay is put back as silence, since the container's skip-samples cover it.
+    fn answer(&mut self, planes: &mut [Vec<f32>], pts_us: i64) -> Option<i64> {
+        if self.decoder_delay == DecoderDelay::Given {
+            // An output answers the queued packet with its time, and every one before.
+            let Some(at) = self.times.iter().position(|(us, _)| *us == pts_us) else {
+                return Some(from_codec_us(pts_us, self.timescale));
+            };
+            return self.times.drain(..=at).next_back().map(|(_, pts)| pts);
+        }
+        let time_us = if self.decoder_delay == DecoderDelay::CutFromNextOutput {
+            self.decoder_delay = DecoderDelay::PutBack;
+            for plane in planes {
+                plane.splice(0..0, std::iter::repeat_n(0.0, MP3_DELAY as usize));
+            }
+            pts_us
+        } else {
+            pts_us + i64::from(MP3_DELAY) * 1_000_000 / i64::from(self.rate.max(1))
+        };
+        // Codec times are whole microseconds; a packet lasts at least 12 ms.
+        let begun = self
+            .times
+            .iter()
+            .take_while(|(us, _)| *us <= time_us + 1_000)
+            .count();
+        self.times.drain(..begun).next_back().map(|(_, pts)| pts)
     }
 
     fn planes(&self, bytes: &[u8]) -> Vec<Vec<f32>> {
@@ -329,16 +380,13 @@ impl AudioDecodeBackend for MediaCodecAudio {
                         .flatten();
                     self.codec.release_output(index)?;
                     self.drained = end;
-                    if let Some(planes) = planes {
-                        // An output answers the queued packet with its time, and every one before.
-                        let pts =
-                            if let Some(at) = self.times.iter().position(|(us, _)| *us == pts_us) {
-                                let pts = self.times[at].1;
-                                self.times.drain(..=at);
-                                pts
-                            } else {
-                                from_codec_us(pts_us, self.timescale)
-                            };
+                    if let Some(mut planes) = planes {
+                        let Some(pts) = self.answer(&mut planes, pts_us) else {
+                            if end {
+                                return Ok(AudioPoll::Drained);
+                            }
+                            continue;
+                        };
                         return Ok(AudioPoll::Chunk(PcmChunk {
                             pts,
                             sample_rate: self.rate,
@@ -363,6 +411,9 @@ impl AudioDecodeBackend for MediaCodecAudio {
         self.codec.flush()?;
         self.times.clear();
         self.last_us = None;
+        if self.decoder_delay == DecoderDelay::PutBack {
+            self.decoder_delay = DecoderDelay::CutFromNextOutput;
+        }
         self.eos_pending = false;
         self.drained = false;
         Ok(())

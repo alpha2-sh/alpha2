@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from collections import abc
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -415,7 +416,6 @@ def Media(
     when_short: str | None = None,
     when_long: str | None = None,
     blur: float | None = None,
-    label: str | None = None,
     fit: Fit | None = None,
     align: Align | None = None,
     inset: float | abc.Sequence[float] | None = None,
@@ -430,7 +430,7 @@ def Media(
     """Video or still media node.
 
     - ``fit``: ``contain`` (default), ``cover``, ``fill``, or ``none``; ``zoom`` takes a scale or
-      :func:`Ramp`/:func:`Keys`; ``label`` names a comparison grid cell.
+      :func:`Ramp`/:func:`Keys`.
     - ``when_short`` (``freeze``, ``loop``, ``stretch``, ``blank``, ``error``) and ``when_long``
       (``trim``, ``stretch``, ``error``) control duration mismatch.
     - ``speed``, ``preserve_pitch``, ``pitch_cents`` (-2400..2400), ``speed_points`` (``{"at",
@@ -463,7 +463,6 @@ def Media(
                 "when_short": when_short,
                 "when_long": when_long,
                 "blur": blur,
-                "label": label,
                 "fit": fit,
                 "align": align,
                 "inset": inset,
@@ -801,11 +800,7 @@ def _title(
     align: Align | None,
     fade: float | None,
     background: str | Rgba | None,
-    enter: Mapping[str, Any] | None,
-    exit: Mapping[str, Any] | None,
-    id: str | None,
-    at: float | None,
-    duration: float | None,
+    placement: Mapping[str, Any],
 ) -> Node:
     return _node(
         kind,
@@ -814,11 +809,7 @@ def _title(
         align=align,
         fade=fade,
         background=background,
-        enter=enter,
-        exit=exit,
-        id=id,
-        at=at,
-        duration=duration,
+        **placement,
     )
 
 
@@ -828,14 +819,31 @@ def Title(
     subtitle: str | None = None,
     align: Align | None = None,
     fade: float | None = None,
+    inset: float | abc.Sequence[float] | None = None,
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
 ) -> Node:
-    """A title, and a subtitle under it, over what is under them."""
-    return _title("title", text, subtitle, align, fade, None, enter, exit, id, at, duration)
+    """A title, and a subtitle under it, over what is under them; ``inset`` keeps
+    pixels clear around them."""
+    return _title(
+        "title",
+        text,
+        subtitle,
+        align,
+        fade,
+        None,
+        {
+            "inset": inset,
+            "enter": enter,
+            "exit": exit,
+            "id": id,
+            "at": at,
+            "duration": duration,
+        },
+    )
 
 
 def TitleCard(
@@ -845,15 +853,30 @@ def TitleCard(
     align: Align | None = None,
     fade: float | None = None,
     background: str | Rgba | None = None,
+    inset: float | abc.Sequence[float] | None = None,
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
 ) -> Node:
-    """A title on the theme's surface (or ``background``)."""
+    """A title on the theme's surface (or ``background``); ``inset`` keeps pixels clear
+    around the card."""
     return _title(
-        "title_card", text, subtitle, align, fade, background, enter, exit, id, at, duration
+        "title_card",
+        text,
+        subtitle,
+        align,
+        fade,
+        background,
+        {
+            "inset": inset,
+            "enter": enter,
+            "exit": exit,
+            "id": id,
+            "at": at,
+            "duration": duration,
+        },
     )
 
 
@@ -862,18 +885,20 @@ def LowerThird(
     *,
     subtitle: str | None = None,
     fade: float | None = None,
+    inset: float | abc.Sequence[float] | None = None,
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
 ) -> Node:
-    """A name, and a role under it, in the lower left."""
+    """A name, and a role under it, in the lower left; ``inset`` keeps pixels clear around them."""
     return _node(
         "lower_third",
         text=text,
         subtitle=subtitle,
         fade=fade,
+        inset=inset,
         enter=enter,
         exit=exit,
         id=id,
@@ -889,13 +914,15 @@ def EndCard(
     logo: PathLike | None = None,
     background: str | Rgba | None = None,
     fade: float | None = None,
+    inset: float | abc.Sequence[float] | None = None,
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
 ) -> Node:
-    """A closing card: a logo, a title and a subtitle on the theme's surface."""
+    """A closing card: a logo, a title and a subtitle on the theme's surface; ``inset``
+    keeps pixels clear around the card."""
     return _node(
         "end_card",
         text=text,
@@ -903,6 +930,7 @@ def EndCard(
         logo=logo,
         background=background,
         fade=fade,
+        inset=inset,
         enter=enter,
         exit=exit,
         id=id,
@@ -918,12 +946,16 @@ def ComparisonGrid(
     gap: float | None = None,
     length: GridLength | None = None,
     audio_from: int | None = None,
+    inset: float | abc.Sequence[float] | None = None,
+    enter: Mapping[str, Any] | None = None,
+    exit: Mapping[str, Any] | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
 ) -> Node:
     """Clips side by side: each a path, or ``{"path", "label", "audio"}`` to label its cell or
-    hear it. ``audio_from`` hears the item at that index."""
+    hear it. ``audio_from`` hears the item at that index; ``inset`` keeps pixels clear around the
+    grid."""
     cells: list[dict[str, Any]] = [
         dict(item) if isinstance(item, Mapping) else {"path": os.fspath(item)} for item in items
     ]
@@ -937,6 +969,9 @@ def ComparisonGrid(
         columns=columns,
         gap=gap,
         length=length,
+        inset=inset,
+        enter=enter,
+        exit=exit,
         id=id,
         at=at,
         duration=duration,
@@ -947,12 +982,27 @@ def Reframe(
     video: PathLike,
     *,
     blur: float | None = None,
+    inset: float | abc.Sequence[float] | None = None,
+    enter: Mapping[str, Any] | None = None,
+    exit: Mapping[str, Any] | None = None,
     id: str | None = None,
     at: float | None = None,
+    duration: float | None = None,
 ) -> Node:
     """A video whole in its area over a blurred copy of itself that covers it. ``blur`` is the
-    copy's blur radius as a fraction of its shorter side (default 0.05)."""
-    return _node("reframe", video=video, blur=blur, id=id, at=at)
+    copy's blur radius as a fraction of its shorter side (default 0.05); ``inset`` keeps
+    pixels clear around it."""
+    return _node(
+        "reframe",
+        video=video,
+        blur=blur,
+        inset=inset,
+        enter=enter,
+        exit=exit,
+        id=id,
+        at=at,
+        duration=duration,
+    )
 
 
 def Logo(
@@ -962,6 +1012,7 @@ def Logo(
     size: float | None = None,
     margin: float | None = None,
     opacity: float | None = None,
+    inset: float | abc.Sequence[float] | None = None,
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
     id: str | None = None,
@@ -969,7 +1020,8 @@ def Logo(
     duration: float | None = None,
 ) -> Node:
     """A picture in a corner (default ``top-right``), in a square box ``size`` (default 0.15) of
-    the canvas's shorter side, ``margin`` (default the theme's) from the edges."""
+    the canvas's shorter side, ``margin`` (default the theme's) from the edges
+    of its area, which ``inset`` makes smaller."""
     return _node(
         "logo",
         path=path,
@@ -977,6 +1029,7 @@ def Logo(
         size=size,
         margin=margin,
         opacity=opacity,
+        inset=inset,
         enter=enter,
         exit=exit,
         id=id,
@@ -1251,12 +1304,13 @@ def gather_facts(
     *,
     known: Mapping[str, Any] | None = None,
     client: _client.HostClient | None = None,
+    cancel: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Facts about ``spec``'s files not already in ``known``: media via the host's ``conform`` (no
     GPU), caption files read as UTF-8, at most ``MAX_PROJECT_JSON_BYTES`` each.
 
     Raises :class:`~alpha2.Alpha2ComposeError` for a file the host cannot read or a caption file
-    that is not text or is too long.
+    that is not text or is too long, and :class:`~alpha2.Alpha2AbortError` once ``cancel`` is set.
     """
     facts: dict[str, Any] = {
         "media": dict((known or {}).get("media", {})),
@@ -1300,7 +1354,8 @@ def gather_facts(
             },
         }
         assets = {source["id"]: source["locator"] for source in sources}
-        answer = (client.conform if client is not None else _client.conform)(probe, assets=assets)
+        conform = client.conform if client is not None else _client.conform
+        answer = conform(probe, assets=assets, cancel=cancel)
         found = {entry["source_id"]: entry["original"] for entry in answer["catalog"]["assets"]}
         for source in sources:
             path = source["locator"]
@@ -1450,6 +1505,7 @@ def compile(  # noqa: A001 - the module's verb, as `re.compile`
     fonts: abc.Sequence[PathLike] | None = None,
     client: _client.HostClient | None = None,
     templates: abc.Sequence[Mapping[str, Any]] = (),
+    cancel: threading.Event | None = None,
 ) -> Compiled:
     """Compile ``spec`` into a :class:`Compiled` project.
 
@@ -1458,12 +1514,13 @@ def compile(  # noqa: A001 - the module's verb, as `re.compile`
     - ``fonts``: font paths used for layout measurement and forwarded via :attr:`Compiled.fonts`.
     - ``templates``: extra ``owner/name`` templates alongside :data:`TEMPLATES` (bind first with
       :func:`bind`).
+    - ``cancel``: stops the fetching of facts with :class:`~alpha2.Alpha2AbortError`.
     - Raises :class:`~alpha2.Alpha2ComposeError` if compilation fails.
     """
     if templates:
         spec = bind(json.loads(_spec_json(spec)), templates=templates)
     document = _spec_json(spec)
-    gathered = gather_facts(json.loads(document), known=facts, client=client)
+    gathered = gather_facts(json.loads(document), known=facts, client=client, cancel=cancel)
     font_paths = [os.fspath(font) for font in fonts or ()]
     font_bytes = [Path(font).read_bytes() for font in font_paths]
     try:
@@ -1532,9 +1589,10 @@ class Video:
         facts: Mapping[str, Any] | None = None,
         fonts: abc.Sequence[PathLike] | None = None,
         client: _client.HostClient | None = None,
+        cancel: threading.Event | None = None,
     ) -> Compiled:
         """The spec compiled (:func:`compile`)."""
-        return compile(self, facts=facts, fonts=fonts, client=client)
+        return compile(self, facts=facts, fonts=fonts, client=client, cancel=cancel)
 
     def to_json(self) -> str:
         """The spec as JSON text, as every alpha2 binding reads it."""

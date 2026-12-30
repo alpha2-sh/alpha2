@@ -517,7 +517,12 @@ fn true_peak_finds_the_peak_between_samples_at_96_khz() {
         })
         .collect::<Vec<_>>();
     let mut meter = LoudnessMeter::new(96_000, 1).expect("meter");
-    assert_eq!(meter.phases.len(), 2);
+    assert!(
+        meter
+            .taps
+            .iter()
+            .all(|phases| phases[2..].iter().all(|tap| *tap == 0.0))
+    );
     meter.push(&[&signal]).expect("block");
     let report = meter.report();
     let expected = 20.0 * libm::log10(amplitude);
@@ -602,4 +607,177 @@ fn a_program_past_one_gating_block_with_no_block_over_the_gate_has_no_loudness()
     program.extend(sine(48_000, -10.0, 0.05, 0));
     let report = mono_report(&program);
     assert_eq!(report.integrated_lufs, None, "{report:?}");
+}
+
+struct PlainMeter {
+    meter: LoudnessMeter,
+    phases: Vec<[f64; super::TRUE_PEAK_TAPS]>,
+    histories: Vec<[f64; super::TRUE_PEAK_TAPS]>,
+}
+
+impl PlainMeter {
+    fn new(rate: u32, channels: usize) -> Self {
+        Self {
+            meter: LoudnessMeter::new(rate, channels).expect("meter"),
+            phases: super::interpolator(if rate < 96_000 { 4 } else { 2 }),
+            histories: vec![[0.0; super::TRUE_PEAK_TAPS]; channels],
+        }
+    }
+
+    fn push(&mut self, planes: &[&[f32]]) {
+        let meter = &mut self.meter;
+        for index in 0..planes[0].len() {
+            let mut energy = 0.0;
+            for ((channel, plane), history) in meter
+                .channels
+                .iter_mut()
+                .zip(planes)
+                .zip(&mut self.histories)
+            {
+                let sample = Some(plane[index]).filter(|sample| sample.is_finite());
+                let sample = f64::from(sample.unwrap_or(0.0));
+                let weighted = channel.high_pass.process(channel.shelf.process(sample));
+                energy += channel.weight * weighted * weighted;
+                meter.sample_peak = meter.sample_peak.max(sample.abs());
+                history.copy_within(1.., 0);
+                history[super::TRUE_PEAK_TAPS - 1] = sample;
+                for phase in &self.phases {
+                    let interpolated = phase
+                        .iter()
+                        .zip(history.iter().rev())
+                        .fold(0.0, |sum, (tap, value)| sum + tap * value);
+                    meter.true_peak = meter.true_peak.max(interpolated.abs());
+                }
+            }
+            meter.open.energy += energy;
+            meter.open.samples += 1;
+            meter.frames += 1;
+            if meter.frames == meter.step_end() {
+                meter.close_step();
+            }
+        }
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn programs(rate: u32) -> Vec<(&'static str, Vec<Vec<f32>>)> {
+    const TURN: f64 = 2.0 * core::f64::consts::PI;
+    let frames = rate as usize * 4;
+    let sound = |sample: &mut dyn FnMut(f64, usize) -> f64| -> Vec<f32> {
+        (0..frames)
+            .map(|index| sample(index as f64 / f64::from(rate), index) as f32)
+            .collect()
+    };
+    let mut state = 0x1234_5678_u32;
+    let white = sound(&mut |_, _| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        f64::from(state) / f64::from(u32::MAX) - 0.5
+    });
+    let music = sound(&mut |time, index| {
+        let beat = libm::exp(-9.0 * (time * 2.0).fract());
+        0.35 * libm::sin(TURN * 110.0 * time) * (0.4 + 0.6 * beat)
+            + 0.2 * libm::sin(TURN * 987.0 * time) * (time * 0.3).fract()
+            + 0.3 * beat * f64::from(white[index])
+    });
+    let tone = sound(&mut |time, _| 0.5 * libm::sin(TURN * 997.0 * time));
+    let between = sound(&mut |_, index| 0.9 * libm::sin(TURN * (index as f64 / 4.0 + 0.125)));
+    let quiet = white.iter().map(|value| value * 1e-5).collect::<Vec<_>>();
+    let mut broken = music.clone();
+    for index in (100..frames).step_by(4_999) {
+        broken[index] = f32::NAN;
+    }
+    broken[7_777] = f32::INFINITY;
+    vec![
+        ("silence", vec![vec![0.0; frames]; 2]),
+        ("noise beside music", vec![white.clone(), music.clone()]),
+        ("broken samples", vec![music.clone(), broken]),
+        ("a tone", vec![tone.clone(), tone.clone()]),
+        ("a peak between samples", vec![between.clone(), quiet]),
+        (
+            "six channels",
+            vec![white, tone, music.clone(), between, music.clone(), music],
+        ),
+    ]
+}
+
+#[test]
+fn a_chunked_meter_reports_the_bits_of_the_plain_one() {
+    for rate in [48_000, 11_025, 96_000] {
+        for (name, planes) in programs(rate) {
+            for blocks in [&[4_096][..], &[1, 7, 480, 33, 1_024, 31, 32]] {
+                let mut plain = PlainMeter::new(rate, planes.len());
+                let mut chunked = LoudnessMeter::new(rate, planes.len()).expect("meter");
+                let mut start = 0;
+                for &count in blocks.iter().cycle() {
+                    let end = (start + count).min(planes[0].len());
+                    let block = planes
+                        .iter()
+                        .map(|plane| &plane[start..end])
+                        .collect::<Vec<_>>();
+                    plain.push(&block);
+                    chunked.push(&block).expect("block");
+                    start = end;
+                    if start == planes[0].len() {
+                        break;
+                    }
+                }
+                let bits = |report: super::LoudnessReport| {
+                    let values = [
+                        report.integrated_lufs,
+                        report.loudness_range_lu,
+                        report.true_peak_dbtp,
+                        report.sample_peak_dbfs,
+                        report.momentary_max_lufs,
+                        report.short_term_max_lufs,
+                    ];
+                    (values.map(|value| value.map(f64::to_bits)), report.frames)
+                };
+                assert_eq!(
+                    bits(chunked.report()),
+                    bits(plain.meter.report()),
+                    "{name} at {rate} Hz"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "a measurement"]
+#[allow(clippy::cast_precision_loss)]
+fn time_per_frame() {
+    for (name, planes) in programs(48_000) {
+        let blocks = (0..planes[0].len())
+            .step_by(4_096)
+            .map(|start| {
+                let end = (start + 4_096).min(planes[0].len());
+                planes.iter().map(|plane| &plane[start..end]).collect()
+            })
+            .collect::<Vec<Vec<&[f32]>>>();
+        let (mut plain, mut chunked) = (f64::MAX, f64::MAX);
+        for _ in 0..12 {
+            let mut meter = PlainMeter::new(48_000, planes.len());
+            let started = std::time::Instant::now();
+            for block in &blocks {
+                meter.push(block);
+            }
+            plain = plain.min(started.elapsed().as_secs_f64());
+            std::hint::black_box(meter.meter.report());
+            let mut meter = LoudnessMeter::new(48_000, planes.len()).expect("meter");
+            let started = std::time::Instant::now();
+            for block in &blocks {
+                meter.push(block).expect("block");
+            }
+            chunked = chunked.min(started.elapsed().as_secs_f64());
+            std::hint::black_box(meter.report());
+        }
+        let nanoseconds = 1e9 / planes[0].len() as f64;
+        println!(
+            "{name}: {:.1} ns a frame plain, {:.1} ns chunked",
+            plain * nanoseconds,
+            chunked * nanoseconds
+        );
+    }
 }

@@ -38,8 +38,7 @@ pub(crate) struct Described {
     pub audio_fields: AudioFields,
 }
 
-/// The facts of `trak`, read from its first sample entry.
-pub(crate) fn describe(trak: &Trak) -> Result<Described, DemuxError> {
+pub(crate) fn describe(trak: &Trak, entry: usize) -> Result<Described, DemuxError> {
     let kind = match &trak.handler {
         b"vide" => TrackKind::Video,
         b"soun" => TrackKind::Audio,
@@ -53,7 +52,7 @@ pub(crate) fn describe(trak: &Trak) -> Result<Described, DemuxError> {
         pcm_frame_bytes: 0,
         audio_fields: AudioFields::default(),
     };
-    let Some(entry) = trak.entries.first() else {
+    let Some(entry) = trak.entries.get(entry) else {
         return Ok(described);
     };
     match &entry.fields {
@@ -83,6 +82,7 @@ pub(crate) fn describe(trak: &Trak) -> Result<Described, DemuxError> {
                     && find(&entry.children, b"hvcC")
                         .is_some_and(|hvcc| hevc_alpha_layer(hvcc.payload())),
                 reorder_depth,
+                largest_packet: None,
             });
         }
         EntryFields::Audio(fields) if kind == TrackKind::Audio => {
@@ -108,7 +108,8 @@ fn audio_family(audio: &AudioTrack) -> Family {
         AudioCodec::Pcm(format) => {
             Family::Pcm(u32::from(format.bits / 8).saturating_mul(audio.channels))
         }
-        AudioCodec::Mp3
+        AudioCodec::Mp2
+        | AudioCodec::Mp3
         | AudioCodec::Opus
         | AudioCodec::Flac
         | AudioCodec::Alac
@@ -439,6 +440,7 @@ fn audio_track(entry: &SampleEntry, fields: &AudioFields, timescale: u32) -> Aud
             }
             _ => AudioCodec::Other(format),
         },
+        b".mp2" => AudioCodec::Mp2,
         b".mp3" | b"mp3 " => AudioCodec::Mp3,
         b"Opus" => {
             if let Some(dops) = find(&entry.children, b"dOps") {
@@ -1193,8 +1195,8 @@ fn raw_track_id(bytes: &[u8], payload: usize, end: usize) -> Option<u32> {
     None
 }
 
-/// Speakers declared by a `chan` or version-0 `chnl` box inside a `moov` box for `track_id`,
-/// falling back to the first track with a layout box if `track_id` does not match.
+/// Speakers declared by the `chan` or version-0 `chnl` box of track `track_id` in a `moov` box;
+/// `None` when the track has none. The first box of any track counts when no track has the id.
 #[must_use]
 pub fn mp4_moov_speakers(moov: &[u8], track_id: u32, channels: u32) -> Option<SpeakerLayout> {
     if moov.len() < 8 {
@@ -1205,30 +1207,25 @@ pub fn mp4_moov_speakers(moov: &[u8], track_id: u32, channels: u32) -> Option<Sp
     if children_start > moov.len() {
         return None;
     }
-    let mut first = None;
-    let mut chosen = None;
+    let mut declared = None;
     for (kind, payload, end) in iter_raw_boxes(moov, children_start, moov.len()) {
         if &kind != b"trak" {
             continue;
         }
-        let Some(found) = find_raw_layout_box(
+        let found = find_raw_layout_box(
             moov,
             payload,
             end,
             MAX_RAW_LAYOUT_DEPTH,
             RawBoxContext::Track,
-        ) else {
-            continue;
-        };
+        );
         if raw_track_id(moov, payload, end) == Some(track_id) {
-            chosen = Some(found);
+            declared = found;
             break;
         }
-        if first.is_none() {
-            first = Some(found);
-        }
+        declared = declared.or(found);
     }
-    match chosen.or(first)? {
+    match declared? {
         RawLayoutBox::Chan(body) => mov_chan_speakers(body, channels),
         RawLayoutBox::Chnl(body) => iso_chnl_speakers(body, channels),
     }

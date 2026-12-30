@@ -208,6 +208,50 @@ fn layout_measurements_match_the_pinned_answers() {
     }
 }
 
+#[test]
+fn borders_match_a_full_measurement() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/golden/layout_measure.json"
+    );
+    let golden: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("golden")).expect("JSON");
+    let bytes = std::fs::read(format!(
+        "{}/../../{}",
+        env!("CARGO_MANIFEST_DIR"),
+        golden["font"].as_str().expect("font")
+    ))
+    .expect("font");
+    let mut rasterizer = TextRasterizer::empty();
+    rasterizer.add_font(fixture(bytes)).expect("valid font");
+    for case in golden["cases"].as_array().expect("cases") {
+        let generator: alpha2_model::Generator =
+            serde_json::from_value(case["generator"].clone()).expect("a generator");
+        let alpha2_model::Generator::Layout { root } = generator else {
+            panic!("{} is no layout", case["name"]);
+        };
+        let pixels = |value: &serde_json::Value| {
+            u32::try_from(value.as_u64().expect("a size")).expect("a side")
+        };
+        let size =
+            PictureSize::new(pixels(&case["width"]), pixels(&case["height"])).expect("a size");
+        let canvas = case
+            .get("canvas")
+            .map_or((size.width(), size.height()), |canvas| {
+                (pixels(&canvas[0]), pixels(&canvas[1]))
+            });
+        let mut measurer = crate::LayoutMeasurer::new(&rasterizer, &root, size, canvas);
+        let own = case["time"].as_i64().expect("time");
+        for time in [own, 0, 7_001, 40_000, 7_001, 600_000].map(MediaTime) {
+            let full = crate::measure_layout(&rasterizer, &root, time, size, canvas);
+            let full = full.expect("measures");
+            let borders: Vec<_> = full.nodes.iter().map(|node| node.border).collect();
+            assert_eq!(measurer.borders(time).expect("measures"), borders);
+            assert_eq!(measurer.measure(time).expect("measures"), full);
+        }
+    }
+}
+
 /// Pinned text measurements that the wasm and Python measurers must reproduce bit for bit.
 /// Set `ALPHA2_UPDATE_GOLDENS=1` to re-pin after an intended change.
 #[test]

@@ -28,6 +28,11 @@ const FACT_EXCEPTIONS: &[(&str, &str, &str)] = &[
         "height",
         "FFmpeg reports the SPS-cropped height; the sample entry stores the coded 96",
     ),
+    (
+        "h264-frame-count-2398.mp4",
+        "duration",
+        "FFmpeg's copy writes an edit of 1251 ms for 1251.25 ms of frames; this muxer writes 1252",
+    ),
 ];
 
 /// Packets whose keyframe flag `FFmpeg` takes from its codec parser instead of the sample table:

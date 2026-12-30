@@ -91,8 +91,10 @@ pub const FONT_SIZE_FIT_STEPS: f32 = 8_192.0;
 #[serde(deny_unknown_fields)]
 pub struct TextStyle {
     /// The family, as the font's name table gives it (typographic family, else family), matched
-    /// ASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts
-    /// in order; `None` uses the fallback order alone. Non-empty, at most
+    /// ASCII case-insensitively. Among the faces of the family, those that carry this name
+    /// themselves come first (`Foo Condensed` in the family `Foo`), then those nearest to the
+    /// normal width, then the style and the weight decide. Missing glyphs and unknown families fall
+    /// back to the other fonts in order; `None` uses the fallback order alone. Non-empty, at most
     /// [`MAX_FONT_FAMILY_BYTES`] bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_family: Option<String>,
@@ -169,10 +171,10 @@ pub struct TextStyle {
     #[serde(default = "default_anchor")]
     pub anchor: Vec2,
     /// Bands around the glyphs, innermost first, each outside the one before. At most
-    /// [`MAX_TEXT_STROKES`], widths summing to at most [`MAX_TEXT_STROKE_EXTENT`]. A band whose
-    /// outer edge lies `r` pixels out takes `2 * ceil(r + 0.5) + 1` taps per pixel of the text's
-    /// raster (of each character's, in an animated text); a frame whose bands take more than 2^29
-    /// taps fails.
+    /// [`MAX_TEXT_STROKES`], widths summing to at most [`MAX_TEXT_STROKE_EXTENT`]. A band takes 5
+    /// steps per pixel of the text's raster (of each character's, in an animated text), whatever
+    /// its width; a frame with a text of more than 2^29 steps, those of its letters included,
+    /// fails.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_TEXT_STROKES }>")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_TEXT_STROKES)))]

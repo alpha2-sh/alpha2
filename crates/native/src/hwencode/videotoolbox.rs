@@ -120,6 +120,7 @@ pub(super) fn capability(metal: &SharedMetalContext) -> Result<HardwareEncodeCap
     bounded_kept_probe(
         &PROBE,
         ENCODER,
+        &metal.gpu().capabilities().adapter_name,
         alpha2_native_gpu::metal_wait_timeout(),
         move || {
             let mark = alpha2_ffmpeg_bridge::log_mark();
@@ -230,12 +231,14 @@ pub(super) fn open(
     Ok((
         VideoToolboxEncodeSession {
             context,
-            device: metal.gpu().device().clone(),
+            gpu: metal.gpu().clone(),
             time_base,
             muxer,
             stages: EncodeStageTimings::default(),
             selection,
             generation,
+            size: (request.width, request.height),
+            sent: 0,
         },
         input,
     ))
@@ -353,6 +356,7 @@ fn open_encoder(
         rejected: Vec::new(),
         rate_control: applied,
         quantizer_refused,
+        mode_refused: None,
         software_threads: None,
         pixels: alpha2_media::PixelLayout::YUV420P,
     };
@@ -391,12 +395,14 @@ fn pixel_buffer(frame: &AVFrame) -> Result<usize, EncodeError> {
 /// before a surface reaches the encoder.
 pub(super) struct VideoToolboxEncodeSession {
     context: AVCodecContext,
-    device: wgpu::Device,
+    gpu: alpha2_gpu::GpuContext,
     time_base: AVRational,
     muxer: Muxer,
     stages: EncodeStageTimings,
     selection: crate::NativeVideoEncoderSelection,
     generation: u64,
+    size: (u32, u32),
+    sent: u64,
 }
 
 /// The coordinator's half: the pool and each buffer's planes as render targets.
@@ -552,7 +558,7 @@ impl VideoToolboxEncodeSession {
         })?;
         let timeout = alpha2_native_gpu::metal_wait_timeout();
         let ready = timed(&mut self.stages.video_input_ready_wait, || {
-            self.device.poll(wgpu::PollType::Wait {
+            self.gpu.poll(wgpu::PollType::Wait {
                 submission_index: Some(packed),
                 timeout: Some(timeout),
             })
@@ -560,10 +566,18 @@ impl VideoToolboxEncodeSession {
         match ready {
             Ok(wgpu::PollStatus::WaitSucceeded | wgpu::PollStatus::QueueEmpty) => {}
             // The renderer's wait timed out: a hung GPU, not an encoder failure.
-            Ok(wgpu::PollStatus::Poll) | Err(wgpu::PollError::Timeout) => {
+            Ok(wgpu::PollStatus::Poll) | Err(alpha2_gpu::GpuPollError::Timeout) => {
                 return Err(EncodeError::gpu_timeout(format_args!(
                     "the render packing an encoder surface, after {timeout:?}"
                 )));
+            }
+            Err(alpha2_gpu::GpuPollError::DeviceLost) => {
+                return Err(EncodeError::Gpu {
+                    fault: alpha2_media::GpuFault::DeviceLost,
+                    message: "waiting for the render packing an encoder surface: the GPU device \
+                              is lost"
+                        .into(),
+                });
             }
             Err(error) => {
                 return Err(EncodeError::Adapter(format!(
@@ -572,11 +586,38 @@ impl VideoToolboxEncodeSession {
             }
         }
         let mark = alpha2_ffmpeg_bridge::log_mark();
+        let index = self.sent;
+        self.sent += 1;
         timed(&mut self.stages.video_send_frame, || {
-            self.context.send_frame(Some(&frame.frame))
+            super::send_frame(&mut self.context, Some((index, &frame.frame)))
         })
-        .map_err(|error| with_encoder_log(encode_adapter_error(error), mark))?;
-        self.drain()
+        .map_err(|error| self.call_failed("send_frame", &error, mark))?;
+        self.drain(None)
+    }
+
+    fn call_failed(
+        &self,
+        call: &'static str,
+        error: &RsmpegError,
+        mark: alpha2_ffmpeg_bridge::LogMark,
+    ) -> EncodeError {
+        let lines = alpha2_ffmpeg_bridge::log_since(mark, &[ENCODER]);
+        super::RefusedCall {
+            encoder: &self.selection.encoder_name,
+            call,
+            last_sent: self.sent.saturating_sub(1),
+            size: self.size,
+            adapter: &self.gpu.capabilities().adapter_name,
+            error,
+        }
+        .into_error(
+            matches!(
+                self.gpu.poll(wgpu::PollType::Poll),
+                Err(alpha2_gpu::GpuPollError::DeviceLost)
+            )
+            .then_some("the GPU device is lost"),
+            &alpha2_ffmpeg_bridge::log_detail(&lines),
+        )
     }
 
     pub(super) fn write_audio(
@@ -590,10 +631,10 @@ impl VideoToolboxEncodeSession {
     pub(super) fn finish(&mut self, cancel: &alpha2_media::CancelToken) -> Result<(), EncodeError> {
         self.muxer.finish_audio()?;
         crate::encode::beat_encode_call();
-        self.context
-            .send_frame(None)
-            .map_err(encode_adapter_error)?;
-        self.drain()?;
+        let mark = alpha2_ffmpeg_bridge::log_mark();
+        super::send_frame(&mut self.context, None)
+            .map_err(|error| self.call_failed("the flush", &error, mark))?;
+        self.drain(Some(cancel))?;
         self.muxer.write_ready_audio(true, &mut self.stages)?;
         self.muxer.close(cancel)
     }
@@ -606,8 +647,9 @@ impl VideoToolboxEncodeSession {
         self.muxer.abort();
     }
 
-    fn drain(&mut self) -> Result<(), EncodeError> {
+    fn drain(&mut self, flush: Option<&alpha2_media::CancelToken>) -> Result<(), EncodeError> {
         loop {
+            crate::encode::refuse_cancelled(flush)?;
             let mark = alpha2_ffmpeg_bridge::log_mark();
             let received = timed(&mut self.stages.video_receive_packet, || {
                 self.context.receive_packet()
@@ -615,31 +657,15 @@ impl VideoToolboxEncodeSession {
             match received {
                 Ok(mut packet) => {
                     crate::vt_sei::strip_vt_user_data_sei(&mut packet)?;
-                    self.muxer.write_video(&mut packet, self.time_base)?;
+                    self.muxer
+                        .write_video(&mut packet, self.time_base, &mut self.stages)?;
                 }
                 Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => {
                     return self.muxer.write_ready_audio(false, &mut self.stages);
                 }
-                Err(error) => return Err(with_encoder_log(encode_adapter_error(error), mark)),
+                Err(error) => return Err(self.call_failed("receive_packet", &error, mark)),
             }
         }
-    }
-}
-
-/// `error` with the lines `h264_videotoolbox` logged since `mark`, so its
-/// `OSStatus` reaches the typed error.
-fn with_encoder_log(error: EncodeError, mark: alpha2_ffmpeg_bridge::LogMark) -> EncodeError {
-    let detail =
-        alpha2_ffmpeg_bridge::log_detail(&alpha2_ffmpeg_bridge::log_since(mark, &[ENCODER]));
-    match error {
-        EncodeError::Adapter(message) if !detail.is_empty() => {
-            EncodeError::Adapter(format!("{message}{detail}"))
-        }
-        EncodeError::Gpu { fault, message } if !detail.is_empty() => EncodeError::Gpu {
-            fault,
-            message: format!("{message}{detail}"),
-        },
-        other => other,
     }
 }
 

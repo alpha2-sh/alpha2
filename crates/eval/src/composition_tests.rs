@@ -349,6 +349,7 @@ fn frame_needs_follow_what_the_output_draws() {
                 source_id: other.clone(),
                 media_time: MediaTime(250),
                 following: false,
+                reduction: 1,
             },
             FrameNeed {
                 clip_id: clip,
@@ -356,6 +357,7 @@ fn frame_needs_follow_what_the_output_draws() {
                 source_id: other,
                 media_time: MediaTime(40_250),
                 following: false,
+                reduction: 1,
             },
         ]
     );
@@ -535,6 +537,7 @@ fn needs_and_comparisons(project: &Project, time: MediaTime) -> (Vec<FrameNeed>,
                 source_id: source_id.clone(),
                 media_time,
                 following: !interpolation.is_hold(),
+                reduction: 1,
             });
         }
     }
@@ -707,6 +710,7 @@ fn a_composition_source_draws_its_composition_at_the_source_time() {
             source_id: SourceId::new("other").expect("non-empty"),
             media_time: MediaTime(6_600),
             following: false,
+            reduction: 1,
         }]
     );
     let mut clipped = project.clone();
@@ -921,6 +925,20 @@ fn big(keyframes: usize) -> Composition {
     }
 }
 
+fn in_u64(bytes: usize) -> u64 {
+    u64::try_from(bytes).expect("small")
+}
+
+fn steps_bytes(plan: &CompositionPlan) -> u64 {
+    let shared = plan
+        .steps
+        .iter()
+        .filter_map(generator_bytes)
+        .map(|(generator, bytes)| (std::sync::Arc::as_ptr(generator), bytes))
+        .collect::<HashMap<_, _>>();
+    in_u64(plan.steps.iter().map(step_bytes).sum::<usize>() + shared.values().sum::<usize>())
+}
+
 #[test]
 fn a_plan_holds_its_steps_settings_and_paths_and_stops_where_its_budget_does() {
     let compositions = vec![drawing("wide", "big", 8), big(1_000)];
@@ -935,17 +953,230 @@ fn a_plan_holds_its_steps_settings_and_paths_and_stops_where_its_budget_does() {
     };
     let (plan, _) = plan_within(u64::MAX);
     let plan = plan.expect("plans");
-    let held = plan.steps.iter().map(step_bytes).sum::<u64>();
-    let keyframe = u64::try_from(size_of::<alpha2_model::Keyframe<EffectValue>>()).expect("small");
+    let held = steps_bytes(&plan);
+    let keyframe = size_of::<alpha2_model::Keyframe<EffectValue>>();
     let effect_step = plan
         .steps
         .iter()
         .find(|step| step.node.as_str() == "use3/fx")
         .expect("an inlined effect");
-    assert!(step_bytes(effect_step) >= 1_000 * keyframe + "use3/fx".len() as u64);
-    assert!(held >= 8 * 1_000 * keyframe, "{held}");
+    assert!(step_bytes(effect_step) >= 1_000 * keyframe + "use3/fx".len());
+    assert!(held >= in_u64(8 * 1_000 * keyframe), "{held}");
     assert_eq!(plan_within(held), (Ok(plan), false));
     assert_eq!(plan_within(held - 1), (Err(PlanError::TooLarge), true));
+}
+
+fn keyed_opacity(count: usize) -> serde_json::Value {
+    serde_json::json!({ "mode": "keyframes", "keyframes": (0..count)
+        .map(|time| serde_json::json!({ "time": time, "value": 0.5, "interpolation": { "type": "linear" } }))
+        .collect::<Vec<_>>() })
+}
+
+fn generators_with(keyframes: usize) -> [(&'static str, Generator); 2] {
+    let half = serde_json::json!({ "mode": "constant", "value": { "x": 0.5, "y": 0.5 } });
+    let red = serde_json::json!({ "red": 1.0, "green": 0.0, "blue": 0.0, "alpha": 1.0 });
+    let shapes = serde_json::json!({ "type": "shapes", "items": [
+        { "type": "rectangle", "center": half, "size": half },
+        { "type": "fill", "opacity": keyed_opacity(keyframes),
+          "paint": { "mode": "constant", "value": { "type": "solid", "color": red } } }] });
+    let text = serde_json::json!({ "type": "text", "text": "a", "style": { "font_size": 0.1,
+        "animators": [{ "selector": { "type": "range" },
+                        "properties": { "opacity": keyed_opacity(keyframes) } }] } });
+    [("shapes", shapes), ("text", text)]
+        .map(|(name, value)| (name, serde_json::from_value(value).expect("a generator")))
+}
+
+fn generating(id: &str, generator: Generator) -> Composition {
+    let mut drawn = composition(
+        vec![node(
+            "draw",
+            NodeOp::Generator {
+                generator,
+                inputs: BTreeMap::new(),
+            },
+        )],
+        "draw",
+    );
+    drawn.id = CompositionId::new(id).expect("id");
+    drawn
+}
+
+#[test]
+fn a_step_counts_every_keyframe_its_generator_holds() {
+    let keyframe = in_u64(size_of::<alpha2_model::Keyframe<f32>>());
+    let counted = generators_with(1_000).map(|(name, generator)| {
+        let drawn = generating("one", generator);
+        let plan = plan_composition(&drawn, &[], &[], (64, 36)).expect("plans");
+        (name, steps_bytes(&plan))
+    });
+    assert!(
+        counted.iter().all(|(_, bytes)| *bytes >= 1_000 * keyframe),
+        "1,000 keyframes of {keyframe} bytes are counted as {counted:?}"
+    );
+}
+
+#[test]
+fn a_generated_source_counts_once_however_many_steps_draw_it() {
+    let [(_, shapes), _] = generators_with(1_000);
+    let source_id = SourceId::new("drawn").expect("id");
+    let sources = [MediaSource::generated(source_id.clone(), shapes)];
+    let held = |uses: usize| {
+        let mut nodes = (0..uses)
+            .map(|at| {
+                node(
+                    &format!("m{at}"),
+                    NodeOp::Media {
+                        source_id: source_id.clone(),
+                        start: MediaTime::ZERO,
+                        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                        time_map: None,
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let layers = nodes
+            .iter()
+            .map(|node| MergeLayer::new(Some(node.id.clone())))
+            .collect();
+        nodes.push(node("merge", NodeOp::Merge { layers }));
+        let drawn = composition(nodes, "merge");
+        let mut budget = PlanBudget::new(u64::MAX);
+        plan_composition_within(&drawn, &Lookup::new(&[], &sources, (64, 36)), &mut budget)
+            .expect("plans");
+        u64::MAX - budget.left
+    };
+    let generator = in_u64(1_000 * size_of::<alpha2_model::Keyframe<f32>>());
+    assert!(held(1) > generator);
+    assert!(
+        held(50) < held(1) + generator,
+        "{} and {}",
+        held(1),
+        held(50)
+    );
+}
+
+#[test]
+fn a_step_counts_the_easing_tables_of_its_keyframes() {
+    let point = in_u64(size_of::<alpha2_model::EasingPoint>());
+    let points = (1..=250)
+        .map(|at| serde_json::json!({ "x": f64::from(at) / 251.0, "y": 0.5 }))
+        .collect::<Vec<_>>();
+    let keyframes = (0..100)
+        .map(|time| {
+            serde_json::json!({ "time": time, "value": { "type": "float", "value": 0.5 },
+                                "interpolation": { "type": "points", "points": points } })
+        })
+        .collect::<Vec<_>>();
+    let mut fade = effect("fill");
+    if let NodeOp::Effect { effect, .. } = &mut fade {
+        effect.params.insert(
+            "amount".into(),
+            serde_json::from_value(
+                serde_json::json!({ "mode": "keyframes", "keyframes": keyframes }),
+            )
+            .expect("keyframes"),
+        );
+    }
+    let mut drawn = big(1);
+    drawn.nodes[1] = node("fx", fade);
+    let plan = plan_composition(&drawn, &[], &[], (64, 36)).expect("plans");
+    let counted = steps_bytes(&plan);
+    assert!(
+        counted >= 100 * 250 * point,
+        "100 tables of 250 points of {point} bytes are counted as {counted} bytes in all"
+    );
+}
+
+#[test]
+fn groups_of_a_text_stop_at_the_plan_budget_like_groups_of_shapes() {
+    let refused = generators_with(1_000).map(|(name, generator)| {
+        let compositions = vec![drawing("wide", "one", 32), generating("one", generator)];
+        let mut budget = PlanBudget::new(1024 * 1024);
+        let plan = plan_composition_within(
+            &compositions[0],
+            &Lookup::new(&compositions, &[], (64, 36)),
+            &mut budget,
+        );
+        (name, plan.err())
+    });
+    assert_eq!(
+        refused,
+        [
+            ("shapes", Some(PlanError::TooLarge)),
+            ("text", Some(PlanError::TooLarge))
+        ]
+    );
+}
+
+#[test]
+fn a_layout_step_counts_the_styles_of_its_texts() {
+    let layout = |style: serde_json::Value| {
+        let mut root = serde_json::json!({ "text": { "mode": "constant", "value": "a" } });
+        root.as_object_mut()
+            .expect("a node")
+            .extend(style.as_object().expect("fields").clone());
+        let generator =
+            serde_json::from_value(serde_json::json!({ "type": "layout", "root": root }))
+                .expect("a generator");
+        let plan =
+            plan_composition(&generating("one", generator), &[], &[], (64, 36)).expect("plans");
+        steps_bytes(&plan)
+    };
+    let red = serde_json::json!({ "red": 1.0, "green": 0.0, "blue": 0.0, "alpha": 1.0 });
+    let zero = serde_json::json!({ "x": 0.0, "y": 0.0 });
+    let keyed = keyed_opacity(1_000);
+    let plain = layout(serde_json::json!({}));
+    for (name, style) in [
+        (
+            "animators",
+            serde_json::json!({ "text_animators": [{ "selector": { "type": "range" },
+                                                     "properties": { "opacity": keyed } }] }),
+        ),
+        (
+            "strokes",
+            serde_json::json!({ "strokes": [{ "color": red, "width": keyed }] }),
+        ),
+        (
+            "shadows",
+            serde_json::json!({ "shadows": [{ "color": red, "offset": zero, "blur": keyed }] }),
+        ),
+        (
+            "runs",
+            serde_json::json!({ "text": { "mode": "constant", "value": [{ "text": "a",
+                "style": { "strokes": [{ "color": red, "width": keyed }] } }] } }),
+        ),
+    ] {
+        let more = layout(style) - plain;
+        let keyframes = in_u64(1_000 * size_of::<alpha2_model::Keyframe<f32>>());
+        assert!(more >= keyframes, "{name}: {more} of {keyframes} bytes");
+    }
+}
+
+#[test]
+fn the_nodes_data_is_read_through_count_against_the_plan_budget() {
+    let mut nodes = big(1).nodes;
+    nodes.extend((0..1_000).map(|at| {
+        node(
+            &format!("unread-{at}"),
+            NodeOp::Media {
+                source_id: alpha2_media::SourceId::new("v").expect("id"),
+                start: MediaTime::ZERO,
+                frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                time_map: None,
+            },
+        )
+    }));
+    let drawn = composition(nodes, "fx");
+    let compositions = [drawn];
+    let plan_within = |bytes: u64| {
+        plan_composition_within(
+            &compositions[0],
+            &Lookup::new(&compositions, &[], (64, 36)),
+            &mut PlanBudget::new(bytes),
+        )
+    };
+    let steps = steps_bytes(&plan_within(u64::MAX).expect("plans"));
+    assert_eq!(plan_within(steps), Err(PlanError::TooLarge));
 }
 
 #[test]
@@ -972,7 +1203,7 @@ fn the_plans_of_one_project_hold_at_most_the_plan_budget_together() {
         (project.settings.width, project.settings.height),
     )
     .expect("one composition is within the budget");
-    let held = alone.steps.iter().map(step_bytes).sum::<u64>();
+    let held = steps_bytes(&alone);
     assert!(held < MAX_PLAN_BYTES && 2 * held > MAX_PLAN_BYTES, "{held}");
     drop(alone);
     project.validate().expect("valid project");
@@ -1542,7 +1773,7 @@ fn the_named_inputs_of_an_effect_in_a_group_read_the_group_inputs() {
 }
 
 #[test]
-fn the_largest_parity_fixture_plans_into_the_bytes_it_always_did() {
+fn the_largest_parity_fixture_plans_into_a_known_number_of_bytes() {
     let project = alpha2_model::Project::from_json(include_str!(
         "../../../tests/cases/host-parity-effects-project.json"
     ))
@@ -1556,7 +1787,7 @@ fn the_largest_parity_fixture_plans_into_the_bytes_it_always_did() {
     for composition in &project.compositions {
         plan_composition_within(composition, &lookup, &mut budget).expect("plans");
     }
-    assert_eq!(MAX_PLAN_BYTES - budget.left, 39_703);
+    assert_eq!(MAX_PLAN_BYTES - budget.left, 45_367);
 }
 
 fn image_panel(inputs: &[(&str, Option<&str>)]) -> NodeOp {

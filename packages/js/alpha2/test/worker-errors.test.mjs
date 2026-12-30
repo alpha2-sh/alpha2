@@ -569,6 +569,65 @@ test("the wasm worker host converts a frame whose color the project declares fro
   host.dispose();
 });
 
+test("the wasm worker host shows a frame without planes when the project declares only what its track states", async () => {
+  const presented = [];
+  const wasm = {
+    supportsExternalVideoFrame: true,
+    deviceLost: false,
+    loadProject() {},
+    hdrSource: () => false,
+    sourceColorMetadata: () =>
+      JSON.stringify({
+        dynamic_range: "sdr",
+        matrix: "bt709",
+        primaries: "bt709",
+        range: "limited",
+        transfer: "bt709",
+      }),
+    uploadPresentedVideoFrame(sourceId) {
+      presented.push(sourceId);
+      return { generation: 1n, retainedBytes: 24 };
+    },
+    aliasVideoFrame: () => false,
+    releaseFrameGeneration: () => true,
+    resetPlayer() {},
+    free() {},
+  };
+  const host = await createWasmRenderWorkerHost(
+    { createForCanvas: async () => wasm },
+    JSON.stringify({ settings: { width: 4, height: 2 } }),
+  )({});
+  await host.uploadVideoFrame({
+    sourceId: "declared",
+    requestedTimeTicks: 0n,
+    decodedTimeTicks: 0n,
+    generation: 1,
+    frame: {
+      format: "BGRX",
+      timestamp: 0,
+      duration: 33_333,
+      displayWidth: 4,
+      displayHeight: 2,
+      visibleRect: { x: 0, y: 0, width: 4, height: 2 },
+      colorSpace: {
+        primaries: "bt709",
+        transfer: "iec61966-2-1",
+        matrix: "rgb",
+        fullRange: true,
+      },
+      close() {},
+    },
+    streamColor: {
+      primaries: "bt709",
+      transfer: "bt709",
+      matrix: "bt709",
+      fullRange: false,
+    },
+  });
+  assert.deepEqual(presented, ["declared"]);
+  host.dispose();
+});
+
 test("the wasm worker host converts an SDR frame from its planes at its stream's siting, unless it leaves SDR to the browser", async () => {
   const run = async (options) => {
     const yuv = [];

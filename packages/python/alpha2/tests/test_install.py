@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import bz2
 import dataclasses
+import errno
+import functools
 import hashlib
 import http.server
 import io
@@ -16,11 +19,13 @@ import sys
 import tarfile
 import threading
 import tomllib
+import traceback
 import warnings
 import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import ROOT
@@ -100,13 +105,17 @@ TLS_FIXTURES = Path(__file__).resolve().parents[4] / "packages/js/node/test/fixt
 
 
 def _serve(
-    files: dict[str, bytes], requests: list[str], tls: bool = False
+    files: dict[str, bytes], requests: list[str], tls: bool = False, moved_to: str | None = None
 ) -> http.server.ThreadingHTTPServer:
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             requests.append(self.path)
             body = files.get(self.path)
-            self.send_response(200 if body is not None else 404)
+            if moved_to is not None:
+                self.send_response(302)
+                self.send_header("Location", f"{moved_to}{self.path}?sig=S3cretToken")
+            else:
+                self.send_response(200 if body is not None else 404)
             self.send_header("Content-Length", str(len(body or b"")))
             self.end_headers()
             self.wfile.write(body or b"")
@@ -228,7 +237,8 @@ def test_musl_and_old_glibc_are_refused_before_any_download_naming_the_floor(
         (
             ("glibc", older),
             f"needs glibc {floor} or later; this system has glibc {older}. Build it from source "
-            "(cargo install alpha2-host with FFmpeg 8 development files) and set ALPHA2_HOST_PATH",
+            "(cargo install alpha2-host with the development files of FFmpeg 8.1 or a later 8.x "
+            "release) and set ALPHA2_HOST_PATH",
         ),
         # 2.9 sorts after the floor as text but is older.
         (("glibc", "2.9"), "this system has glibc 2.9."),
@@ -715,6 +725,196 @@ def test_macos_and_windows_use_the_os_verifier(no_proxy_environment: None) -> No
     import truststore
 
     assert isinstance(install_module._ssl_context(), truststore.SSLContext)
+
+
+def _raw_server(answers: list[bytes], received: list[bytes]) -> str:
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def run() -> None:
+        with server:
+            for data in answers:
+                connection, _ = server.accept()
+                with connection:
+                    received.append(connection.recv(65536))
+                    connection.sendall(data)
+
+    threading.Thread(target=run, daemon=True).start()
+    return f"127.0.0.1:{server.getsockname()[1]}"
+
+
+@supported
+@pytest.mark.parametrize(
+    ("address", "shown"),
+    [
+        ("http://ci:S3cretToken@{host}/absent", "http://{host}/absent/v"),
+        ("http://ci:S3cretToken@127.0.0.1:1/absent", "http://127.0.0.1:1/absent/v"),
+        ("http://{host}/absent?sig=S3cretToken", "http://{host}/absent"),
+        (
+            "http://ci:pass/S3cretToken@{host}/absent",
+            "cannot download a file from the download address given: it is not a valid URL",
+        ),
+        ("http://{host}/S3cretToken@{host}/absent", "http://{host}/..."),
+        ("ci:S3cretToken@{host}/absent", "a file from the download address given"),
+    ],
+    ids=["404", "refused", "query", "not a URL", "a password like a port", "no scheme"],
+)
+@pytest.mark.parametrize("install", [install_host, install_openh264])
+def test_a_failed_download_names_the_mirror_without_its_login(
+    install: Any, address: str, shown: str, tmp_path: Path, no_proxy_environment: None
+) -> None:
+    server = _serve({}, [])
+    host = f"127.0.0.1:{server.server_address[1]}"
+    if install is install_openh264:
+        shown = shown.removesuffix("/v")
+    try:
+        with pytest.raises(Alpha2HostInstallError) as failure:
+            install(download_url=address.format(host=host), cache_directory=tmp_path)
+    finally:
+        server.shutdown()
+    assert failure.value.code == "DOWNLOAD_FAILED"
+    assert shown.format(host=host) in failure.value.message
+    assert "S3cretToken" not in "".join(traceback.format_exception(failure.value))
+
+
+@supported
+def test_a_mirror_gets_the_login_of_its_address_and_the_target_of_a_redirect_does_not(
+    tmp_path: Path, serve_release: object, no_proxy_environment: None
+) -> None:
+    release: Release = serve_release()  # type: ignore[operator]
+    redirected: list[bytes] = []
+    absent = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+    target = _raw_server([absent], redirected)
+    asked: list[bytes] = []
+    moved = f"HTTP/1.1 302 Found\r\nLocation: http://{target}/x\r\nContent-Length: 0\r\n\r\n"
+    listing = f"{release.archive_sha256}  {release.archive}\n"
+    listed = f"HTTP/1.1 200 OK\r\nContent-Length: {len(listing)}\r\n\r\n{listing}"
+    mirror = _raw_server([listed.encode(), moved.encode()], asked)
+    with pytest.raises(Alpha2HostInstallError, match="answered 404"):
+        install_host(download_url=f"http://ci:p%40ss@{mirror}", cache_directory=tmp_path)
+    login = b"Authorization: Basic " + base64.b64encode(b"ci:p@ss")
+    assert [login in request for request in asked] == [True, True]
+    assert [b"Authorization" in request for request in redirected] == [False]
+
+
+@supported
+@pytest.mark.parametrize("install", [install_host, install_openh264])
+def test_a_redirect_to_http_from_https_is_refused(
+    install: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_proxy_environment: None
+) -> None:
+    trusted = ssl.create_default_context(cafile=str(TLS_FIXTURES / "ca.pem"))
+    monkeypatch.setattr(install_module, "_ssl_context", functools.cache(lambda: trusted))
+    reached: list[str] = []
+    plain = _serve({}, reached)
+    insecure = f"http://127.0.0.1:{plain.server_address[1]}"
+    server = _serve({}, [], tls=True, moved_to=insecure)
+    try:
+        with pytest.raises(Alpha2HostInstallError) as failure:
+            install(
+                download_url=f"https://127.0.0.1:{server.server_address[1]}",
+                cache_directory=tmp_path,
+            )
+    finally:
+        server.shutdown()
+        plain.shutdown()
+    assert failure.value.code == "DOWNLOAD_FAILED"
+    assert f"redirected to an insecure URL {insecure}/" in failure.value.message
+    assert "S3cretToken" not in "".join(traceback.format_exception(failure.value))
+    assert reached == []
+
+
+@pytest.mark.parametrize("install", [install_host, install_openh264])
+@supported
+def test_a_cache_below_a_file_is_an_install_error_that_names_it(
+    install: Any, tmp_path: Path, serve_release: object
+) -> None:
+    release: Release = serve_release()  # type: ignore[operator]
+    (tmp_path / "file").write_text("")
+    cache = tmp_path / "file" / "cache"
+    with pytest.raises(Alpha2HostInstallError) as caught:
+        install(cache_directory=cache, download_url=release.download_url)
+    assert caught.value.code == "CACHE_NOT_WRITABLE"
+    assert str(cache) in caught.value.message
+    assert "ALPHA2_HOST_CACHE_DIR" in caught.value.message
+    assert release.requests == []
+
+
+@supported
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs a directory it cannot write to"
+)
+@pytest.mark.parametrize("below", ["cache", "."])
+def test_a_cache_that_cannot_be_written_is_an_install_error_that_names_it(
+    below: str, tmp_path: Path, serve_release: object
+) -> None:
+    release: Release = serve_release()  # type: ignore[operator]
+    home = tmp_path / "home"
+    home.mkdir(mode=0o555)
+    with pytest.raises(Alpha2HostInstallError) as caught:
+        install_host(cache_directory=home / below, download_url=release.download_url)
+    assert caught.value.code == "CACHE_NOT_WRITABLE"
+    assert str(home) in caught.value.message
+
+
+@supported
+def test_a_disk_that_fills_up_while_the_archive_is_written_is_a_cache_failure(
+    tmp_path: Path, serve_release: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release: Release = serve_release()  # type: ignore[operator]
+    opened = Path.open
+
+    class Full(io.BytesIO):
+        def write(self, _data: object) -> int:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    def full_disk(path: Path, mode: str = "r", *arguments: Any, **options: Any) -> Any:
+        return Full() if mode == "wb" else opened(path, mode, *arguments, **options)
+
+    monkeypatch.setattr(Path, "open", full_disk)
+    cache = tmp_path / "cache"
+    with pytest.raises(Alpha2HostInstallError) as caught:
+        install_host(cache_directory=cache, download_url=release.download_url)
+    assert caught.value.code == "CACHE_NOT_WRITABLE"
+    assert str(cache) in caught.value.message
+    assert "proxy" not in caught.value.message.lower()
+    assert list(cache.iterdir()) == []
+
+
+@supported
+@pytest.mark.parametrize(
+    ("answer", "cut"),
+    [
+        pytest.param(b"SSH-2.0-OpenSSH_9.6\r\n", "checksums", id="not-http"),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n64\r\nab",
+            "checksums",
+            id="checksums-cut-in-a-chunk",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n64\r\nab",
+            "archive",
+            id="archive-cut-in-a-chunk",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nab",
+            "archive",
+            id="archive-cut-short-of-its-length",
+        ),
+    ],
+)
+def test_a_download_that_is_cut_short_or_not_http_is_a_download_failure(
+    answer: bytes,
+    cut: str,
+    tmp_path: Path,
+    serve_release: object,
+    no_proxy_environment: None,
+) -> None:
+    release: Release = serve_release()  # type: ignore[operator]
+    listing = f"{release.archive_sha256}  {release.archive}\n".encode()
+    whole = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%b" % (len(listing), listing)
+    address = _raw_server([answer] if cut == "checksums" else [whole, answer], [])
+    with pytest.raises(Alpha2HostInstallError) as caught:
+        install_host(cache_directory=tmp_path / "cache", download_url=f"http://{address}")
+    assert caught.value.code == "DOWNLOAD_FAILED", caught.value.message
 
 
 def test_download_failure_names_the_proxy_ca_and_mirror_variables(

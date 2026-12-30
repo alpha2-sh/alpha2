@@ -14,10 +14,7 @@ use alpha2_engine::process::{
     ProcessSession, Processor, range_start_sample,
 };
 use alpha2_host_protocol::requests::ProcessPluginHostRequest;
-use alpha2_media::{
-    AudioBlock, AudioBlockSink, CancelToken, EncodeError, PcmSampleFormat, SpeakerLayout,
-};
-use alpha2_model::Project;
+use alpha2_media::{AudioBlock, AudioBlockSink, CancelToken, EncodeError, SpeakerLayout};
 use alpha2_native::{
     ExistingOutput, MatteEncodeConfig, NativeMatteEncodeSink, NativeWavEncodeSink, OutputTarget,
     PartialOutput, SealedFileReport, SeekNeed,
@@ -30,10 +27,11 @@ use crate::PROTOCOL_VERSION;
 use crate::error::HostPipelineError;
 use crate::extract_request::{
     ExtractOptions, HostSupplier, TimelineAudio, TimelineFrames, extract_media_step, invalid_emit,
-    load_plugin_with, timeline_audio_failure,
+    load_plugin_with, request_refused,
 };
 use crate::host::Host;
 use crate::request_inputs::RequestInputs;
+use crate::request_project::RequestProject;
 use crate::serve_io::Responder;
 
 const SILENCE_GAP_CHUNK_FRAMES: usize = 4096;
@@ -100,7 +98,6 @@ enum OutputSinkState {
         path: PathBuf,
         frame_rate: FrameRate,
         range_start: i64,
-        origin_ticks: Option<i64>,
         partial: Option<PartialOutput>,
         sink: Option<Box<NativeMatteEncodeSink>>,
         width: Option<u32>,
@@ -276,7 +273,6 @@ impl<'a> HostMediaSinks<'a> {
                     path: path.clone(),
                     frame_rate,
                     range_start: range_start.ticks(),
-                    origin_ticks: None,
                     partial,
                     sink: None,
                     width: None,
@@ -404,7 +400,7 @@ impl MediaSink for HostMediaSinks<'_> {
         start_sample: i64,
         frames: u32,
         rate: u32,
-        channels: u32,
+        speakers: &SpeakerLayout,
         samples: &[f32],
     ) -> Result<(), String> {
         let Self {
@@ -428,20 +424,18 @@ impl MediaSink for HostMediaSinks<'_> {
         else {
             return Err(format!("unknown audio output {output}"));
         };
-        let channel_count = usize::try_from(channels).unwrap_or(0);
-        let speakers = SpeakerLayout::default_for(channel_count)
-            .ok_or_else(|| format!("unsupported channel count {channels}"))?;
+        let speakers = *speakers;
+        let channel_count = speakers.channels();
         let wav_sink = if let Some(existing_sink) = sink {
             existing_sink
         } else {
             let partial = partial
                 .take()
                 .ok_or_else(|| stash(unclaimed_output(path)))?;
-            let created =
-                NativeWavEncodeSink::create_claimed(partial, rate, speakers, PcmSampleFormat::F32)
-                    .map_err(|error| stash(encode_error(error)))?;
+            let created = NativeWavEncodeSink::create_derived(partial, rate, speakers)
+                .map_err(|error| stash(encode_error(error)))?;
             *sample_rate = Some(rate);
-            *stored_channels = Some(channels);
+            *stored_channels = u32::try_from(channel_count).ok();
             sink.insert(Box::new(created))
         };
         let origin = range_start_sample(*range_start, rate);
@@ -501,7 +495,6 @@ impl MediaSink for HostMediaSinks<'_> {
             path,
             frame_rate,
             range_start,
-            origin_ticks,
             partial,
             sink,
             width: stored_width,
@@ -529,8 +522,7 @@ impl MediaSink for HostMediaSinks<'_> {
             *stored_height = Some(height);
             sink.insert(Box::new(created))
         };
-        let origin = *origin_ticks.get_or_insert((*range_start).min(time.ticks()));
-        let pts = MediaTime(time.ticks().saturating_sub(origin));
+        let pts = MediaTime(time.ticks().saturating_sub(*range_start).max(0));
         matte_sink
             .write_luma8(pts, data, cancel)
             .map_err(|error| stash(encode_error(error)))
@@ -541,11 +533,22 @@ impl MediaSink for HostMediaSinks<'_> {
 ///
 /// # Errors
 /// Returns a [`HostError`] if validation, plugin loading, decoding, processing, or encoding fails.
+pub fn handle(
+    host: &mut Host,
+    request: ProcessPluginHostRequest,
+    out: &Responder,
+    options: ExtractOptions,
+) -> Result<Value, HostError> {
+    let assets = request.assets.clone();
+    process(host, request, out, options)
+        .map_err(|error| crate::remote_media::name_source(error, &assets))
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "validates request, prepares media readers, runs session, and executes three-stage publish"
 )]
-pub fn handle(
+fn process(
     host: &mut Host,
     request: ProcessPluginHostRequest,
     out: &Responder,
@@ -602,8 +605,8 @@ pub fn handle(
         alpha2_host_plugins::load_processor,
     )?;
     let descriptor = loaded.describe().clone();
-    let parsed = Project::from_json(project.text())
-        .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
+    let project = RequestProject::read(project.text())?;
+    let parsed = project.document();
     let process_request = ProcessRequest {
         processor: descriptor.id.clone(),
         version: descriptor.version,
@@ -611,14 +614,10 @@ pub fn handle(
         input: input.clone(),
         outputs: outputs.keys().cloned().collect(),
     };
-    let session = ProcessSession::new(&parsed, &descriptor, process_request).map_err(|error| {
-        HostError::new(
-            "INVALID_REQUEST",
-            format!("invalid processPlugin request: {error}"),
-        )
-    })?;
+    let session = ProcessSession::new(parsed, &descriptor, process_request)
+        .map_err(|error| request_refused(&error, "processPlugin"))?;
     let (paths, original) = host.extract_media(
-        project.text(),
+        &project,
         &assets,
         &proxies,
         &frames,
@@ -629,7 +628,7 @@ pub fn handle(
         input.source_id.as_ref(),
         remote_content_hash,
     )?;
-    let renderer = alpha2_render::CpuRenderer::new(1);
+    let renderer = alpha2_render::CpuRenderer::new(crate::config::configured_render_threads());
     let source = input.source_id.clone();
     let path = |id: &alpha2_media::SourceId| paths.get(id.as_str()).cloned();
     let video = match (&source, &descriptor.input) {
@@ -638,7 +637,7 @@ pub fn handle(
                 HostError::new("MISSING_INPUT", format!("no media for source {id}"))
             })?;
             Some(crate::extract_request::source_video_reader(
-                &parsed, id, &path, &cancel,
+                parsed, id, &path, &input, &cancel,
             )?)
         }
         _ => None,
@@ -662,36 +661,39 @@ pub fn handle(
     let timeline_audio = match (&source, session.context().audio) {
         (None, Some((rate, _, _))) => {
             let sources = crate::audio::windowed_audio_sources(
-                &parsed,
+                parsed,
                 &paths,
                 parsed.settings.sample_rate,
                 host.memory.audio_window.byte_budget(),
                 host.failure.decoding(),
             )
             .map_err(HostError::from)?;
-            let snapshot = alpha2_engine::EngineProject::new(parsed.clone())
-                .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
             Some(
                 TimelineAudio::new(
-                    snapshot,
+                    project.snapshot()?.clone(),
                     input.audio_tap().as_ref(),
                     rate,
                     sources,
                     (*cancel).clone(),
                 )
-                .map_err(|error| HostError::from(timeline_audio_failure(error)))?,
+                .map_err(|error| HostError::from(HostPipelineError::from(error)))?,
             )
         }
         _ => None,
     };
-    let canvas = (parsed.settings.width, parsed.settings.height);
+    let frame_rate = session
+        .context()
+        .frame_rate
+        .unwrap_or(parsed.settings.frame_rate);
     let timeline = source.is_none().then(|| TimelineFrames {
         host: &mut *host,
-        project: project.text().to_owned(),
-        assets: paths.clone(),
-        effect_assets: effect_assets.clone(),
+        project,
+        assets: &paths,
+        effect_assets: &effect_assets,
         effects,
-        canvas,
+        range: input.range,
+        rate: frame_rate,
+        session: None,
     });
     let mut supplier = HostSupplier {
         reader: alpha2_host_pipeline::extract::ReaderSupplier::new(&renderer, video, audio),
@@ -699,10 +701,6 @@ pub fn handle(
         timeline_audio,
         last_error: None,
     };
-    let frame_rate = session
-        .context()
-        .frame_rate
-        .unwrap_or(parsed.settings.frame_rate);
     let mut sinks = HostMediaSinks::new(
         &descriptor,
         &outputs,
@@ -719,7 +717,9 @@ pub fn handle(
         out,
         &request_id,
         &cancel,
-    ) {
+    )
+    .and_then(|session| supplier.finish().map(|()| session))
+    {
         Ok(session) => session,
         Err(error) => {
             sinks.abort_all();
@@ -760,12 +760,17 @@ pub fn handle(
     }))
 }
 
+fn too_large(error: &SessionError) -> HostError {
+    HostError::new("RESOURCE_LIMIT", error.to_string())
+}
+
 fn emit_into(
     session: &mut ProcessSession,
     emits: &[alpha2_engine::process::ProcessEmit],
     sinks: &mut HostMediaSinks<'_>,
 ) -> Result<(), HostError> {
     session.emit(emits, sinks).map_err(|error| match error {
+        ProcessEmitError::Session(error @ SessionError::OutputTooLarge { .. }) => too_large(&error),
         ProcessEmitError::Session(SessionError::InvalidEmit { index, reason }) => {
             invalid_emit(index, &reason)
         }
@@ -832,7 +837,10 @@ fn run_processor(
                     let block = supplier
                         .audio(&need)
                         .map_err(|message| supplier.take_host_error(message))?;
-                    session.supply_audio(block).map_err(internal)?;
+                    session.supply_audio(block).map_err(|error| match error {
+                        SessionError::OutputTooLarge { .. } => too_large(&error),
+                        other => internal(other),
+                    })?;
                 }
             },
             Step::PassBoundary { pass, direction } => {
@@ -880,16 +888,10 @@ mod tests {
     use alpha2_native::NativeAudioDecoder;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    fn scratch_dir(name: &str) -> PathBuf {
+    fn scratch_dir(name: &str) -> alpha2_test_support::ScratchDir {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "alpha2-process-req-{name}-{}-{id}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        dir
+        alpha2_test_support::scratch_dir(&format!("process-req-{name}-{id}"))
     }
 
     fn two_audio_descriptor() -> Descriptor {
@@ -962,10 +964,10 @@ mod tests {
 
         assert_eq!(partial_files(&dir).len(), 2, "both outputs are claimed");
         sinks
-            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .audio_block("a", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.25; 16])
             .expect("write a");
         sinks
-            .audio_block("b", 0, 16, 48_000, 1, &[0.5; 16])
+            .audio_block("b", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.5; 16])
             .expect("write b");
 
         let b_partial =
@@ -980,7 +982,6 @@ mod tests {
         assert_eq!(std::fs::read(&first).expect("first"), b"keep-first");
         assert!(!second.exists());
         assert_eq!(partial_files(&dir).len(), 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1005,10 +1006,10 @@ mod tests {
         .expect("sinks");
 
         sinks
-            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .audio_block("a", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.25; 16])
             .expect("write a");
         sinks
-            .audio_block("b", 0, 16, 48_000, 1, &[0.5; 16])
+            .audio_block("b", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.5; 16])
             .expect("write b");
 
         let sealed = sinks.seal_all().expect("seal both");
@@ -1043,7 +1044,6 @@ mod tests {
         assert_eq!(std::fs::read(&first).expect("first"), b"keep-first");
         assert!(!second.exists());
         assert_eq!(partial_files(&dir).len(), 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1067,10 +1067,10 @@ mod tests {
         .expect("sinks");
 
         sinks
-            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .audio_block("a", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.25; 16])
             .expect("write a");
         sinks
-            .audio_block("b", 0, 16, 48_000, 1, &[0.5; 16])
+            .audio_block("b", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.5; 16])
             .expect("write b");
 
         let sealed = sinks.seal_all().expect("seal both");
@@ -1115,7 +1115,6 @@ mod tests {
             "no .a2partial file should remain: {:?}",
             partial_files(&dir)
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1138,7 +1137,14 @@ mod tests {
         .expect("sinks");
 
         sinks
-            .audio_block("a", origin + 480, 64, 48_000, 1, &[0.5; 64])
+            .audio_block(
+                "a",
+                origin + 480,
+                64,
+                48_000,
+                &SpeakerLayout::MONO,
+                &[0.5; 64],
+            )
             .expect("write block");
         let sealed = sinks.seal_all().expect("seal");
         let summaries = BTreeMap::from([(
@@ -1165,7 +1171,6 @@ mod tests {
         assert_eq!(samples.len(), 544);
         assert!(samples[..480].iter().all(|&s| s == 0.0));
         assert!(samples[480..].iter().all(|&s| (s - 0.5).abs() < 1e-6));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -1185,17 +1190,16 @@ mod tests {
         )
         .expect("sinks");
         sinks
-            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .audio_block("a", 0, 16, 48_000, &SpeakerLayout::MONO, &[0.25; 16])
             .expect("write a");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("read only");
         cancel.cancel();
-        let written = sinks.audio_block("a", 16, 16, 48_000, 1, &[0.25; 16]);
+        let written = sinks.audio_block("a", 16, 16, 48_000, &SpeakerLayout::MONO, &[0.25; 16]);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("restore");
         let error = written
             .map_err(|message| sinks.take_error(message))
             .expect_err("cancelled write");
         drop(sinks);
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(error.code, "CANCELLED", "{error:?}");
     }
 }

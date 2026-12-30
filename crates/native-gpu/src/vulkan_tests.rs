@@ -26,6 +26,54 @@ fn the_shared_device_index_is_a_loader_index_of_an_adapter_that_shares() {
     }
 }
 
+#[test]
+fn choosing_the_shared_device_makes_one_instance() {
+    let _device = in_process_device();
+    let made = |work: &mut dyn FnMut()| {
+        let before = super::HAL_INSTANCES.with(std::cell::Cell::get);
+        work();
+        super::HAL_INSTANCES.with(std::cell::Cell::get) - before
+    };
+    let Ok(candidates) = super::vulkan_candidates() else {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::Vulkan,
+            "no Vulkan instance"
+        );
+        return;
+    };
+    let Some(sharing) = candidates
+        .iter()
+        .find(|candidate| candidate.shares.is_ok())
+        .map(|candidate| candidate.index)
+    else {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::Vulkan,
+            "no adapter carries the shared device"
+        );
+        return;
+    };
+    let chosen = made(&mut || {
+        let choice =
+            super::choose_shared_vulkan(&alpha2_gpu::AdapterPolicy::Index(sharing), true, true)
+                .expect("a Vulkan instance");
+        assert!(choice.context.is_some(), "{:?}", choice.unavailable);
+    });
+    assert_eq!(chosen, 1);
+    let named = made(&mut || {
+        super::SharedVulkanContext::create_on(sharing).expect("the shared device");
+    });
+    assert_eq!(named, 1);
+    let second_try = made(&mut || {
+        let mut adapters = super::VulkanAdapters::unlisted();
+        super::SharedVulkanContext::create_adopting(&mut adapters, sharing, |_, _, _, _| {
+            Err(wgpu_hal::DeviceError::OutOfMemory)
+        })
+        .expect_err("the first device fails");
+        super::SharedVulkanContext::create_from(&mut adapters, sharing).expect("the next opens");
+    });
+    assert_eq!(second_try, 1);
+}
+
 fn family(flags: ash::vk::QueueFlags) -> super::QueueFamily {
     super::QueueFamily { flags, count: 1 }
 }
@@ -381,7 +429,7 @@ fn decode_probe_timeout_child() {
         data.height = 64;
         data.initial_pool_size = 0;
     }
-    alpha2_ffmpeg_bridge::vulkan_frames_add_usage(
+    alpha2_ffmpeg_bridge::vulkan_frames_configure(
         &mut frames,
         alpha2_ffmpeg_bridge::VULKAN_ENCODE_INPUT_USAGE,
     )
@@ -497,19 +545,19 @@ fn creates_one_device_for_wgpu_and_ffmpeg() {
 }
 
 #[test]
-fn vulkan_frames_add_usage_refuses_a_frames_context_of_another_device_type() {
-    use alpha2_ffmpeg_bridge::{vulkan_frames_add_usage, vulkan_frames_usage};
+fn vulkan_frames_configure_refuses_a_frames_context_of_another_device_type() {
+    use alpha2_ffmpeg_bridge::{vulkan_frames_configure, vulkan_frames_usage};
     use rsmpeg::ffi;
     let device = rsmpeg::avutil::AVHWDeviceContext::alloc(ffi::AV_HWDEVICE_TYPE_VULKAN);
     let mut frames = device.hwframe_ctx_alloc();
-    vulkan_frames_add_usage(&mut frames, 0x1).expect("a Vulkan frames context");
+    vulkan_frames_configure(&mut frames, 0x1).expect("a Vulkan frames context");
     assert_eq!(vulkan_frames_usage(&frames) & 0x1, 0x1);
     // The pinned SDK has only Vulkan, so relabel the device type (all the check reads) and
     // restore it before the context is freed.
     let device_context = frames.data().device_ctx;
     // SAFETY: the frames context holds a reference to its live device.
     unsafe { (*device_context).type_ = ffi::AV_HWDEVICE_TYPE_CUDA };
-    let refused = vulkan_frames_add_usage(&mut frames, 0x2);
+    let refused = vulkan_frames_configure(&mut frames, 0x2);
     let usage = vulkan_frames_usage(&frames);
     // SAFETY: as above.
     unsafe { (*device_context).type_ = ffi::AV_HWDEVICE_TYPE_VULKAN };

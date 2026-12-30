@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use alpha2_model::{LinearPrimaries, ProviderSource};
 use alpha2_time::{FrameRate, MediaTime};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+use crate::budget::FrameShare;
 
 /// Frame delays at or below this are shown for [`NORMALIZED_DELAY_MS`] and reported. This
 /// catches GIF delays of 0 and 1 hundredths while 60 fps (16 or 17 ms) plays as declared.
@@ -14,7 +16,7 @@ pub const MAX_NORMALIZED_DELAY_MS: u32 = 10;
 pub const NORMALIZED_DELAY_MS: u32 = 100;
 
 /// A format a provider reads.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Copy, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Format {
@@ -43,7 +45,7 @@ pub enum Format {
 }
 
 /// When a source's frames are shown, in source time.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Timing {
@@ -134,16 +136,18 @@ fn frame_start(rate: FrameRate, index: usize) -> MediaTime {
 }
 
 /// Something a provider did that the user should know about.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Diagnostic {
-    /// A frame's delay was [`MAX_NORMALIZED_DELAY_MS`] or less and is shown for
+    /// Frames declare a delay of [`MAX_NORMALIZED_DELAY_MS`] or less and are shown for
     /// [`NORMALIZED_DELAY_MS`].
     NormalizedDelay {
-        /// The frame's index.
-        frame: usize,
-        /// Its declared delay, in milliseconds.
+        /// The index of the first such frame.
+        first_frame: usize,
+        /// How many there are.
+        frames: usize,
+        /// The shortest delay one declares, in milliseconds.
         declared_ms: u32,
     },
     /// Text names a font no registered font provides; it is not drawn.
@@ -200,7 +204,7 @@ pub enum Diagnostic {
 }
 
 /// The primaries of linear-light media and where they came from.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct LinearColor {
     /// The named primaries the chromaticities are, if any.
@@ -212,7 +216,7 @@ pub struct LinearColor {
 }
 
 /// Where a source's color description comes from.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Copy, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColorOrigin {
     /// The file declares it.
@@ -224,7 +228,7 @@ pub enum ColorOrigin {
 }
 
 /// What probing a file finds.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct ProbeReport {
     /// The format.
@@ -310,6 +314,70 @@ pub struct VisualFrame {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+impl VisualFrame {
+    /// A frame of `size` (width, height), for a source whose frames are made elsewhere.
+    #[must_use]
+    pub const fn new(
+        size: (u32, u32),
+        pixels: FramePixels,
+        index: usize,
+        start: MediaTime,
+        end: Option<MediaTime>,
+        diagnostics: Vec<Diagnostic>,
+    ) -> Self {
+        Self {
+            width: size.0,
+            height: size.1,
+            pixels,
+            index,
+            start,
+            end,
+            diagnostics,
+        }
+    }
+}
+
+/// A frame a source draws anew each time, before it is drawn.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FrameShape {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Which of the source's frames this is.
+    pub index: usize,
+    /// The first source time it is shown at (`i64::MIN` ticks for the first frame).
+    pub start: MediaTime,
+    /// The first source time it is no longer shown at, or `None` for the last frame.
+    pub end: Option<MediaTime>,
+}
+
+impl FrameShape {
+    /// The bytes its RGBA8 pixels take.
+    #[must_use]
+    pub const fn byte_len(&self) -> usize {
+        self.width as usize * self.height as usize * 4
+    }
+
+    /// The frame with its `pixels`.
+    #[must_use]
+    pub const fn with_pixels(
+        self,
+        pixels: FramePixels,
+        diagnostics: Vec<Diagnostic>,
+    ) -> VisualFrame {
+        VisualFrame::new(
+            (self.width, self.height),
+            pixels,
+            self.index,
+            self.start,
+            self.end,
+            diagnostics,
+        )
+    }
+}
+
 /// Why a provider could not answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -324,6 +392,40 @@ pub enum ExtensionError {
     MissingResource(String),
     /// The media is not what the project says it is.
     Mismatch(String),
+    /// The caller cancelled the call ([`crate::watch_cancel`]).
+    Cancelled,
+    /// The process a host reads the source in ended before it answered.
+    Reader {
+        /// How it ended.
+        end: ReaderEnd,
+        /// The same, for a person.
+        message: String,
+    },
+}
+
+/// How a process that reads sources for a host ended before it answered.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ReaderEnd {
+    /// A crash, or an answer that broke the protocol.
+    Crashed {
+        /// The signal that ended it, where the system has signals.
+        signal: Option<i32>,
+        /// The code it exited with.
+        exit: Option<i64>,
+    },
+    /// It needed more memory than it may use.
+    MemoryLimit {
+        /// The limit, in bytes.
+        limit_bytes: u64,
+    },
+    /// One call took longer than it may.
+    TimeLimit {
+        /// The limit, in milliseconds.
+        limit_ms: u64,
+    },
+    /// It could not be started, or is another version. Says nothing about the source.
+    NotStarted,
 }
 
 impl fmt::Display for ExtensionError {
@@ -334,6 +436,8 @@ impl fmt::Display for ExtensionError {
             Self::Budget(message) => write!(formatter, "too large: {message}"),
             Self::MissingResource(locator) => write!(formatter, "missing resource {locator}"),
             Self::Mismatch(message) => write!(formatter, "mismatch: {message}"),
+            Self::Cancelled => formatter.write_str("cancelled"),
+            Self::Reader { message, .. } => formatter.write_str(message),
         }
     }
 }
@@ -379,12 +483,37 @@ pub trait VisualSource: Send {
     /// If the frame cannot be produced.
     fn render(&mut self, time: MediaTime, fit: (u32, u32)) -> Result<VisualFrame, ExtensionError>;
 
+    /// The frame [`Self::render`] answers with, for a source that can [`Self::draw`] it into the
+    /// caller's memory. `None` for one that only renders.
+    ///
+    /// # Errors
+    /// If [`Self::render`] refuses the frame before it draws.
+    fn shape(
+        &self,
+        _time: MediaTime,
+        _fit: (u32, u32),
+    ) -> Option<Result<FrameShape, ExtensionError>> {
+        None
+    }
+
+    /// Draws the frame of [`Self::shape`] into `memory`, [`FrameShape::byte_len`] bytes the caller
+    /// set to zero. The pixels are those of [`Self::render`]: premultiplied, sRGB-encoded RGBA8.
+    ///
+    /// # Errors
+    /// If the frame cannot be drawn. The bytes then mean nothing.
+    fn draw(&mut self, _shape: &FrameShape, _memory: &mut [u8]) -> Result<(), ExtensionError> {
+        Err(ExtensionError::Unsupported(
+            "the source only renders frames of its own".into(),
+        ))
+    }
+
     /// Locators rendering at `time` will read that the source does not already hold.
     fn needs(&self, _time: MediaTime) -> Vec<String> {
         Vec::new()
     }
 
-    /// Bytes the source holds between renders (cached frames, images, and file bytes).
+    /// Bytes the source holds between renders (cached frames, images, converted documents, and file
+    /// bytes).
     fn resident_bytes(&self) -> usize;
 
     /// Another independently positioned reader sharing this source's decoded data and frame
@@ -421,6 +550,21 @@ pub trait VisualProvider: Send + Sync {
         source: &ProviderSource,
         resolver: &dyn ResourceResolver,
     ) -> Result<Box<dyn VisualSource>, ExtensionError>;
+
+    /// [`Self::open`] for a source that keeps the frames it decoded within `share`. One that keeps
+    /// none has no use for it.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    fn open_within(
+        &self,
+        bytes: Arc<[u8]>,
+        source: &ProviderSource,
+        resolver: &dyn ResourceResolver,
+        _share: &FrameShare,
+    ) -> Result<Box<dyn VisualSource>, ExtensionError> {
+        self.open(bytes, source, resolver)
+    }
 }
 
 /// Premultiplies straight RGBA8 in place, rounding to nearest.

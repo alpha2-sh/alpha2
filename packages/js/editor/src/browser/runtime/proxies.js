@@ -16,6 +16,7 @@ import {
   MEMORY_OUTPUT_COPIES,
   WritableFileDestination,
 } from "alpha2/export-destination";
+import { defaultAudioTrack, defaultVideoTrack } from "alpha2/mediabunny";
 import { MAX_CANVAS_DIMENSION } from "alpha2/project";
 import { EditorError } from "../../core/document.js";
 import { mediaSource } from "./range-file.js";
@@ -33,7 +34,7 @@ import {
 } from "./proxy-storage.js";
 
 /** A proxy's longer displayed edge, in pixels, unless its maker asks for another. */
-export const PROXY_LONG_EDGE = 960;
+const PROXY_LONG_EDGE = 960;
 
 /**
  * `longEdge`, or {@link PROXY_LONG_EDGE} when left out. Throws `EditorError`
@@ -75,7 +76,7 @@ export function proxyTargetSize(shown, longEdge = PROXY_LONG_EDGE) {
  * How long a proxy conversion may go without progress before it fails as `proxy_stalled`. Some
  * browser encoders stop emitting chunks without an error.
  */
-export const PROXY_STALL_MS = 30_000;
+const PROXY_STALL_MS = 30_000;
 
 /**
  * @typedef {{
@@ -114,6 +115,13 @@ export class ProxyStore {
   /** The proxy made from the media with `hash`, if one is kept. */
   async find(hash) {
     return this.#memory.get(hash) ?? this.#findOnDisk(hash);
+  }
+
+  #memoryBytesBeside(hash) {
+    let bytes = 0;
+    for (const [other, { file }] of this.#memory)
+      if (other !== hash) bytes += file.size;
+    return bytes;
   }
 
   async #findOnDisk(hash) {
@@ -261,7 +269,7 @@ export class ProxyStore {
     const onAbort = () => cancel();
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      const video = await input.getPrimaryVideoTrack();
+      const video = await defaultVideoTrack(input);
       if (!video) throw withoutVideo(file);
       const space = await video.getColorSpace().catch(() => null);
       // The browser's scaler tone-maps HDR its own way, so the proxy would not match the original.
@@ -273,7 +281,7 @@ export class ProxyStore {
         );
       // Proxies have square pixels, so use the original's displayed size.
       const target = proxyTargetSize(await displaySize(video), longEdge);
-      const audio = await input.getPrimaryAudioTrack();
+      const audio = await defaultAudioTrack(input);
       // AAC keeps any sample rate, else PCM; Opus would resample and the engine would refuse the
       // proxy.
       const audioCodec =
@@ -295,17 +303,21 @@ export class ProxyStore {
         const conversion = await Conversion.init({
           input,
           output,
-          tracks: "primary",
+          tracks: "all",
           // Without it a conversion starts at the first frame, shifting an original with a late
           // one.
           trim: { start: 0 },
-          video: {
-            width: target.width,
-            height: target.height,
-            fit: "fill",
-            keyFrameInterval: 1,
-          },
-          audio: { codec: audioCodec },
+          video: (track) =>
+            track === video
+              ? {
+                  width: target.width,
+                  height: target.height,
+                  fit: "fill",
+                  keyFrameInterval: 1,
+                }
+              : { discard: true },
+          audio: (track) =>
+            track === audio ? { codec: audioCodec } : { discard: true },
           showWarnings: false,
         });
         if (!conversion.isValid)
@@ -474,7 +486,17 @@ export class ProxyStore {
     }
     // An empty file a browser without `createWritable` could not fill.
     if (handle) await directory?.removeEntry(name).catch(() => {});
-    const maxBytes = Math.floor(this.#memoryLimit / MEMORY_OUTPUT_COPIES);
+    const overflows = (bytes) => {
+      const others = this.#memoryBytesBeside(hash);
+      if (bytes <= (this.#memoryLimit - others) / MEMORY_OUTPUT_COPIES)
+        return null;
+      const megabytes = (count) => `${Math.round(count / 1e6)} MB`;
+      return new EditorError(
+        "resource_limit",
+        `This browser cannot keep proxies on disk, and the proxies kept in memory may take at most ${megabytes(this.#memoryLimit)} together, the copies made while one is written included. ${others ? `The others take ${megabytes(others)}: remove some, or preview` : "Preview"} from the original instead.`,
+        "proxy",
+      );
+    };
     const target = new BufferTarget();
     /** @type {File | null} */
     let finished = null;
@@ -486,19 +508,17 @@ export class ProxyStore {
         (finished ??= new File([target.buffer], kept, { type: "video/mp4" })),
       keep: async (record) => {
         const file = await sink.file();
+        const failure = overflows(file.size);
+        if (failure) throw failure;
         this.#memory.set(hash, { record, file });
         return file;
       },
       discard: async () => {},
     };
     target.onwrite = (_start, end) => {
-      if (end <= maxBytes || sink.failure) return;
-      sink.failure = new EditorError(
-        "resource_limit",
-        `This browser cannot keep proxies on disk, and a proxy kept in memory may take at most ${Math.round(maxBytes / 1e6)} MB. Preview from the original instead.`,
-        "proxy",
-      );
-      sink.onOverflow();
+      if (sink.failure) return;
+      sink.failure = overflows(end);
+      if (sink.failure) sink.onOverflow();
     };
     return sink;
   }
@@ -507,7 +527,7 @@ export class ProxyStore {
 async function targetSizeOf(file, longEdge) {
   const input = new Input({ source: mediaSource(file), formats: ALL_FORMATS });
   try {
-    const video = await input.getPrimaryVideoTrack();
+    const video = await defaultVideoTrack(input);
     if (!video) throw withoutVideo(file);
     return proxyTargetSize(await displaySize(video), longEdge);
   } finally {

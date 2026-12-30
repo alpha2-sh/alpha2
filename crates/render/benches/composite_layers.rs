@@ -15,8 +15,7 @@ fn main() {
         "adapter: {} on {} ({} {})",
         adapter.adapter_name, adapter.backend, adapter.driver, adapter.driver_info
     );
-    let device = gpu.device().clone();
-    let renderer = Renderer::new(gpu);
+    let renderer = Renderer::new(gpu.clone());
     let source = renderer
         .render_solid(
             RenderSize::new(512, 512).expect("size"),
@@ -53,8 +52,7 @@ fn main() {
                     .collect::<Vec<_>>();
                 let frame = || {
                     drop(renderer.render_layers(size, &layers).expect("composite"));
-                    device
-                        .poll(wgpu::PollType::wait_indefinitely())
+                    gpu.poll(wgpu::PollType::wait_indefinitely())
                         .expect("GPU idle");
                 };
                 for _ in 0..10 {

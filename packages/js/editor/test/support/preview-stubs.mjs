@@ -7,7 +7,7 @@ globalThis.stubEngine = { engines: [], mixers: [], start: null };
 
 /** Resets this realm's `pageGpuLosses` so a test's recovery ladder starts as a fresh page's. */
 export function resetPageGpuLosses() {
-  delete globalThis[Symbol.for("alpha2.pageGpuLosses")];
+  delete globalThis[Symbol.for("alpha2.pageGpuLossTimes")];
 }
 
 export class FakeCanvas {
@@ -105,7 +105,8 @@ export function workingWorker({ seek } = {}) {
     onerror: null,
     postMessage(message) {
       worker.requests.push(message);
-      if (message.type === "replace-project") project = message.project;
+      if (message.type === "replace-project")
+        project = JSON.parse(message.json);
       if (message.type === "set-preview-scale") scale = message.scale;
       const value =
         message.type === "seek"

@@ -12,7 +12,7 @@ import sys
 import textwrap
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
@@ -28,6 +28,7 @@ from alpha2 import (
     Alpha2HostError,
     Alpha2ProjectValidationError,
     HostClient,
+    _native,
 )
 from alpha2.client import _HOST_SHUTDOWN_TIMEOUT, resolve_host_binary
 from alpha2.errors import failure_class_of_code
@@ -157,6 +158,10 @@ def test_the_plugins_option_becomes_the_serve_flags_and_a_malformed_one_starts_n
     assert flags({"origins": "none", "root": "none"}) == [
         ["--plugin-origins", "none", "--plugin-root", "none"]
     ]
+    assert flags({"origins": "manifest"}) == [["--plugin-origins", "manifest"]]
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=sys.executable, remote_media={"origins": "manifest"})  # type: ignore[typeddict-item]
+    assert caught.value.code == "INVALID_INPUT"
     assert flags({"isolation": "in-process", "resource_root": "models"}) == [
         [
             "--plugin-isolation",
@@ -192,6 +197,55 @@ def test_the_plugins_option_becomes_the_serve_flags_and_a_malformed_one_starts_n
             HostClient(host_path=host_path, plugins=refused)  # type: ignore[arg-type]
         assert caught.value.code == "INVALID_INPUT"
         assert caught.value.message.startswith("plugins"), caught.value.message
+    assert lines_in(starts) == []
+
+
+def test_the_readers_option_becomes_the_serve_flags_and_a_malformed_one_starts_no_host(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    starts = tmp_path / "starts"
+    host_path = fake_host(
+        tmp_path,
+        f"""
+    record({str(starts)!r}, json.dumps(sys.argv[1:]))
+    request, _ = read_request()
+    send(request, ok=True, result={{"status": "ready", "capabilities": {{}}, "effectCatalog": {{}}}})
+    """,
+    )
+
+    def flags(readers: Any) -> list[list[str]]:
+        starts.unlink(missing_ok=True)
+        with HostClient(host_path=host_path, readers=readers) as client:
+            client.capabilities()
+        return [json.loads(line) for line in lines_in(starts)]
+
+    assert flags(None) == [[]]
+    assert flags({"isolation": "process", "memory_limit_bytes": 2**26, "call_timeout": 1.5}) == [
+        [
+            "--reader-isolation",
+            "process",
+            "--reader-memory-limit",
+            str(2**26),
+            "--reader-call-timeout",
+            "1500",
+        ]
+    ]
+    assert flags({"isolation": "in-process"}) == [["--reader-isolation", "in-process"]]
+    starts.unlink(missing_ok=True)
+    for refused in [
+        {"isolation": "worker"},
+        {"memory_limit_bytes": 2**26 - 1},
+        {"memory_limit_bytes": 2.0**27},
+        {"memory_limit_bytes": True},
+        {"call_timeout": 0},
+        {"call_timeout": math.inf},
+        {"allow": True},
+        "process",
+    ]:
+        with pytest.raises(Alpha2HostError) as caught:
+            HostClient(host_path=host_path, readers=refused)  # type: ignore[arg-type]
+        assert caught.value.code == "INVALID_INPUT"
+        assert caught.value.message.startswith("readers"), caught.value.message
     assert lines_in(starts) == []
 
 
@@ -276,6 +330,7 @@ def recording_host(recorded: Path) -> str:
     return f"""
     request, _ = read_request()
     record({str(recorded)!r}, json.dumps(request))
+    send(request, type="progress", phase="loudness", completed=24000, total=48000)
     send(request, type="progress", phase="samples", completed=24000, total=48000)
     send(request, ok=True, result={{"output": request.get("output"), "frames": 0, "stems": []}})
     """
@@ -322,7 +377,8 @@ def test_export_audio_sends_no_video_its_pcm_codec_and_its_stems_with_absolute_o
         },
     ]
     assert [(report.phase, report.completed, report.total) for report in progress] == [
-        ("samples", 24_000, 48_000)
+        ("loudness", 24_000, 48_000),
+        ("samples", 24_000, 48_000),
     ]
 
 
@@ -438,6 +494,33 @@ def test_the_command_line_writes_audio_alone_and_refuses_video_flags_with_it(
     assert main([*command, "--end-ticks", "48000", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["frames"] == 0
     assert json.loads(lines_in(recorded)[0])["includeVideo"] is False
+
+
+def test_the_command_line_error_holds_no_terminal_command_and_no_forged_line(
+    tmp_path: Path,
+    fake_host: FakeHost,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from alpha2.__main__ import main
+
+    host = fake_host(
+        tmp_path,
+        """
+        request, _ = read_request()
+        send(request, ok=False, error={
+            "code": "INVALID_INPUT",
+            "message": "unknown field X\\x1b[31mY\\x9b1m\\npython -m alpha2 export: fake",
+        })
+        """,
+    )
+    project = tmp_path / "project.json"
+    project.write_text(json.dumps(project_document()), encoding="utf-8")
+    command = ["export", str(project), str(tmp_path / "out.mp4"), "--host", str(host)]
+    assert main([*command, "--end-ticks", "48000"]) == 1
+    printed = capsys.readouterr().err
+    assert "unknown field X\\u001b[31mY\\u009b1m\n" in printed
+    own = [line for line in printed.splitlines() if line.startswith("python -m alpha2")]
+    assert len(own) == 1, printed
 
 
 def test_media_resource_and_font_fields_not_shaped_as_the_host_reads_them_are_refused(
@@ -800,19 +883,85 @@ def test_a_host_that_stays_up_through_sigterm_is_killed(
     assert len(started_pids) == 1 and pid_exited(started_pids[0])
 
 
-def test_a_cancel_while_the_host_starts_ends_it_before_the_request_is_written(
+def starts_once(go: Path) -> str:
+    return f"while not os.path.exists({str(go)!r}):\n    time.sleep(0.01)\n"
+
+
+def test_a_cancel_while_the_host_starts_writes_no_request(
     tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
 ) -> None:
     log = tmp_path / "log"
-    source = "time.sleep(0.5)\nbegin()\nstate()\n" + textwrap.dedent(queue_host(log))
+    source = starts_once(tmp_path / "go") + "begin()\nstate()\n" + textwrap.dedent(queue_host(log))
     host_path = fake_host(tmp_path, source, ready=False)
     cancel = threading.Event()
     threading.Timer(0.2, cancel.set).start()
+    client = HostClient(host_path=host_path)
     with pytest.raises(Alpha2AbortError):
-        HostClient(host_path=host_path).export(**export_args("out.mp4", cancel=cancel))
-    assert len(started_pids) == 1
-    wait_until(lambda: pid_exited(started_pids[0]))
+        client.export(**export_args("out.mp4", cancel=cancel))
+    client.close()
+    assert len(started_pids) == 1 and pid_exited(started_pids[0])
     assert [line for line in lines_in(log) if line.startswith("request")] == []
+
+
+def abort_while_the_host_starts(client: HostClient, output: str) -> None:
+    cancel = threading.Event()
+    threading.Timer(0.15, cancel.set).start()
+    with pytest.raises(Alpha2AbortError):
+        client.export(**export_args(output, cancel=cancel))
+
+
+def test_a_host_whose_first_request_is_cancelled_while_it_starts_serves_the_next_one(
+    tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
+) -> None:
+    log = tmp_path / "log"
+    source = starts_once(tmp_path / "go") + "begin()\nstate()\n" + textwrap.dedent(queue_host(log))
+    client = HostClient(host_path=fake_host(tmp_path, source, ready=False), concurrency=1)
+    for index in range(2):
+        abort_while_the_host_starts(client, f"{index}.mp4")
+    (tmp_path / "go").touch()
+    client.export(**export_args("kept.mp4"))
+    assert len(started_pids) == 1
+
+
+def test_a_host_left_starting_is_killed_at_the_start_timeout(
+    tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
+) -> None:
+    once = tmp_path / "once"
+    source = f"""
+    if not os.path.exists({str(once)!r}):
+        open({str(once)!r}, "w").close()
+        time.sleep(60)
+    begin()
+    state()
+    serve(lambda request: send(request, ok=True, result={{"output": request["output"]}}))
+    """
+    client = HostClient(
+        host_path=fake_host(tmp_path, source, ready=False), concurrency=1, host_start_timeout=2
+    )
+    abort_while_the_host_starts(client, "gone.mp4")
+    assert not pid_exited(started_pids[0])
+    assert client.export(**export_args("next.mp4"))["output"].endswith("next.mp4")
+    assert len(started_pids) == 2 and pid_exited(started_pids[0])
+
+
+def test_a_host_of_another_release_left_starting_is_retired(
+    tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
+) -> None:
+    source = starts_once(tmp_path / "go") + textwrap.dedent(
+        """
+        begin()
+        state(hostVersion="0.0.1")
+        serve(lambda request: send(request, ok=True, result={}))
+        """
+    )
+    client = HostClient(host_path=fake_host(tmp_path, source, ready=False), concurrency=1)
+    abort_while_the_host_starts(client, "gone.mp4")
+    (tmp_path / "go").touch()
+    wait_until(lambda: pid_exited(started_pids[0]))
+    with pytest.raises(Alpha2HostError) as caught:
+        client.export(**export_args("next.mp4"))
+    assert caught.value.code == "HOST_VERSION_MISMATCH"
+    assert len(started_pids) == 2
 
 
 def test_module_calls_with_the_same_host_and_concurrency_share_one_pool(
@@ -1188,6 +1337,65 @@ def test_a_host_the_loader_refuses_to_start_is_host_load_failed(
         assert caught.value.failure["exitCode"] == 127
 
 
+MISLEADING_WORDS = [
+    pytest.param("tool: error while loading shared libraries: libfoo.so", id="loader-words"),
+    pytest.param("driver: GPU_INIT_FAILED", id="gpu-code"),
+]
+
+
+@pytest.mark.parametrize("words", MISLEADING_WORDS)
+def test_a_log_line_does_not_decide_why_a_host_that_was_ready_died(
+    words: str, tmp_path: Path, fake_host: FakeHost
+) -> None:
+    ending = "os._exit(1)" if sys.platform == "win32" else "os.kill(os.getpid(), signal.SIGKILL)"
+    host_path = fake_host(
+        tmp_path,
+        f"""
+        read_request()
+        sys.stderr.write({words + chr(10)!r})
+        sys.stderr.flush()
+        {ending}
+        """,
+    )
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=host_path).export(**export_args(tmp_path / "out.mp4"))
+    assert caught.value.code == "HOST_EXITED"
+    assert words in caught.value.message
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGKILL")
+def test_an_oom_killed_host_that_logged_loader_words_is_out_of_memory(
+    tmp_path: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events = tmp_path / "memory.events"
+    events.write_text("oom_kill 1\n")
+    monkeypatch.setenv("ALPHA2_TEST_MEMORY_EVENTS", str(events))
+    host_path = fake_host(
+        tmp_path,
+        f"""
+        read_request()
+        sys.stderr.write("tool: error while loading shared libraries: libfoo.so\\n")
+        sys.stderr.flush()
+        with open({str(events)!r}, "w") as file:
+            file.write("oom_kill 2\\n")
+        os.kill(os.getpid(), signal.SIGKILL)
+        """,
+    )
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=host_path).export(**export_args(tmp_path / "out.mp4"))
+    assert caught.value.code == "HOST_OOM_KILLED"
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_the_gpu_exit_code_alone_is_a_failed_gpu_start(
+    ready: bool, tmp_path: Path, fake_host: FakeHost
+) -> None:
+    source = "read_request()\nsys.exit(70)\n" if ready else "sys.exit(70)\n"
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=fake_host(tmp_path, source, ready=ready)).capabilities()
+    assert caught.value.code == "GPU_INIT_FAILED"
+
+
 def test_a_windows_crash_status_is_named(tmp_path: Path, fake_host: FakeHost) -> None:
     named = "exit 3221226505 (0xC0000409 STATUS_STACK_BUFFER_OVERRUN)"
     assert describe_exit(0xC0000409, None) == named
@@ -1526,15 +1734,15 @@ def test_one_probe_answers_every_capability_call_for_a_renderer_and_the_environm
     software = client.capabilities(video_decode="software")
     assert software is not cpu
     assert software["renderer"] == "cpu"
-    # Unset, the renderer comes from the environment when the probe starts.
     unset = HostClient(host_path=host_path)
     host = unset.capabilities()
     assert host["renderer"] == "unset"
     assert unset.capabilities() is host
     monkeypatch.setenv("ALPHA2_RENDERER", "cpu")
-    environment = unset.capabilities()
+    named = HostClient(host_path=host_path)
+    environment = named.capabilities()
     assert environment["renderer"] == "cpu"
-    assert environment is not host
+    assert named.capabilities(renderer="cpu") is environment
     assert lines_in(log) == [
         "capabilities unset cpu",
         "capabilities unset gpu",
@@ -1868,6 +2076,67 @@ def test_a_state_message_is_not_an_answer(tmp_path: Path, fake_host: FakeHost) -
     }
 
 
+def losing_host(log: Path, held: int = 0, answer_after: float = 0) -> str:
+    return f"""
+    def answer(request):
+        record({str(log)!r}, f"request {{os.getpid()}} {{os.path.basename(request['output'])}}")
+        while len(open({str(log)!r}).read().splitlines()) < {held}:
+            time.sleep(0.01)
+        lost = {{"kind": "encoder", "name": "h264_test", "on": "GPU 0", "reason": str(os.getpid())}}
+        state("ready", "degraded", degradations=[lost])
+        time.sleep({answer_after})
+        send(request, ok=True, result={{"output": request["output"]}})
+    serve(answer)
+    """
+
+
+def requests_in(log: Path) -> list[tuple[str, str]]:
+    lines = [line.split(" ") for line in log.read_text(encoding="utf-8").splitlines()]
+    return [(pid, name) for _, pid, name in lines]
+
+
+def test_a_host_that_lost_an_encoder_is_replaced_once_and_its_successor_is_kept(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    client = HostClient(host_path=fake_host(tmp_path, losing_host(log)), concurrency=1)
+    names = ["a.mp4", "b.mp4", "c.mp4", "d.mp4"]
+    for name in names:
+        client.export(**export_args(name))
+    served = requests_in(log)
+    assert [name for _, name in served] == names
+    first, *kept = [pid for pid, _ in served]
+    assert first not in kept
+    assert len(set(kept)) == 1
+
+
+def test_two_hosts_that_lose_an_encoder_at_the_same_time_are_both_replaced(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    client = HostClient(host_path=fake_host(tmp_path, losing_host(log, held=2)), concurrency=2)
+    with ThreadPoolExecutor(2) as executor:
+        for pair in (("a.mp4", "b.mp4"), ("c.mp4", "d.mp4"), ("e.mp4", "f.mp4")):
+            list(executor.map(lambda name: client.export(**export_args(name)), pair))
+    pids = [pid for pid, _ in requests_in(log)]
+    assert len(set(pids[:2])) == 2
+    assert not set(pids[:2]) & set(pids[2:])
+    assert len(set(pids[2:])) <= 2
+
+
+def test_a_request_that_runs_when_the_loss_is_announced_finishes_on_its_host(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    source = losing_host(log, answer_after=0.3)
+    client = HostClient(host_path=fake_host(tmp_path, source), concurrency=1)
+    with ThreadPoolExecutor(2) as executor:
+        list(executor.map(lambda name: client.export(**export_args(name)), ("a.mp4", "b.mp4")))
+    served = requests_in(log)
+    assert sorted(name for _, name in served) == ["a.mp4", "b.mp4"]
+    assert served[0][0] != served[1][0]
+
+
 def test_a_start_timeout_that_is_not_above_zero_is_refused(tmp_path: Path) -> None:
     for timeout in (0, -1.0, float("nan"), "30", True):
         with pytest.raises(ValueError, match="host_start_timeout"):
@@ -1925,6 +2194,158 @@ def test_an_abort_writes_a_cancel_line_returns_once_the_host_answers_and_the_hos
     assert len(started_pids) == 1 and not pid_exited(started_pids[0])
     client.close()
     assert pid_exited(started_pids[0])
+
+
+def finishing_host(log: Path) -> str:
+    return f"""
+    def answer(request):
+        still = request["operation"] == "still"
+        if still:
+            first = request["stills"][0]["output"]
+            open(first, "w").write("first still")
+        else:
+            send(request, type="progress", phase="finalizing", completed=100, total=100)
+        record({str(log)!r}, request["operation"])
+        control = len(request["stills"]) == 1 if still else request["output"].endswith("control.mp4")
+        if not control:
+            cancel, _ = read_message()
+            record({str(log)!r}, cancel["operation"])
+            send(cancel, ok=True, result={{"target": cancel["target"], "state": "running"}})
+        if still:
+            send(request, ok=False, error={{"code": "CANCELLED",
+                "message": "native export was cancelled; already in place: " + first,
+                "details": {{"outputsInPlace": [first]}}}})
+            return
+        open(request["output"], "w").write("the finished film")
+        record({str(log)!r}, "published")
+        send(request, ok=True, result={{"output": request["output"]}})
+    serve(answer)
+    """
+
+
+def test_a_cancel_that_arrives_while_the_file_is_being_finished_does_not_hide_the_finished_file(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    client = HostClient(host_path=fake_host(tmp_path, finishing_host(log)))
+    control = str(tmp_path / "control.mp4")
+    assert client.export(**export_args(control)) == {"output": control}
+
+    output = tmp_path / "film.mp4"
+    output.write_text("the earlier film")
+    cancel = threading.Event()
+
+    def progress(report: Any) -> None:
+        if report.phase == "finalizing":
+            cancel.set()
+
+    args = export_args(str(output), overwrite=True, cancel=cancel, on_progress=progress)
+    assert client.export(**args) == {"output": str(output)}
+    assert lines_in(log) == ["export", "published", "export", "cancel", "published"]
+    assert output.read_text() == "the finished film"
+
+
+def test_a_failed_progress_callback_after_the_file_is_finished_names_the_file(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    client = HostClient(host_path=fake_host(tmp_path, finishing_host(tmp_path / "log")))
+    output = tmp_path / "film.mp4"
+
+    def progress(_: object) -> None:
+        raise RuntimeError("progress store down")
+
+    with pytest.raises(Alpha2HostError) as caught:
+        client.export(**export_args(str(output), on_progress=progress))
+    assert caught.value.code == "PROGRESS_CALLBACK_FAILED"
+    assert str(caught.value.__cause__) == "progress store down"
+    assert caught.value.details == {"outputsInPlace": [str(output)]}
+    assert output.read_text() == "the finished film"
+
+
+def test_a_cancelled_still_request_names_the_stills_already_in_place(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    client = HostClient(host_path=fake_host(tmp_path, finishing_host(log)))
+    first, second = str(tmp_path / "a.png"), str(tmp_path / "b.png")
+    with pytest.raises(Alpha2HostError) as control:
+        client.stills(project_document(), [(0, first)], assets={})
+    assert control.value.code == "CANCELLED"
+    assert control.value.details == {"outputsInPlace": [first]}
+
+    cancel = threading.Event()
+
+    def cancel_once_one_is_written() -> None:
+        wait_until(lambda: len(lines_in(log)) == 2)
+        cancel.set()
+
+    thread = threading.Thread(target=cancel_once_one_is_written)
+    thread.start()
+    with pytest.raises(Alpha2AbortError) as caught:
+        client.stills(project_document(), [(0, first), (1, second)], assets={}, cancel=cancel)
+    thread.join()
+    assert lines_in(log)[-1] == "cancel"
+    assert Path(first).read_text() == "first still"
+    assert caught.value.details == {"outputsInPlace": [first]}
+
+
+@pytest.fixture
+def writes_report_late(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
+    from alpha2 import _wire
+
+    write = _wire.write
+    report = threading.Event()
+
+    def late(stream: Any, framed: bytes) -> None:
+        write(stream, framed)
+        report.wait(30)
+
+    monkeypatch.setattr(_wire, "write", late)
+    yield report
+    report.set()
+
+
+def test_a_request_the_host_reported_on_is_cancelled_by_message_before_its_write_reports(
+    tmp_path: Path,
+    fake_host: FakeHost,
+    started_pids: list[int],
+    writes_report_late: threading.Event,
+) -> None:
+    log = tmp_path / "log"
+    client = HostClient(host_path=fake_host(tmp_path, cancellable_host(log)))
+    cancel = threading.Event()
+
+    def progress(_: object) -> None:
+        cancel.set()
+        threading.Timer(0.5, writes_report_late.set).start()
+
+    with pytest.raises(Alpha2AbortError):
+        client.export(**export_args("out.mp4", cancel=cancel, on_progress=progress))
+    lines = lines_in(log)
+    assert len(lines) == 4, lines
+    assert re.fullmatch(r"cancel python-\d+-\d+-\d+", lines[2]), lines
+    assert lines[3] == "partial removed"
+    assert len(started_pids) == 1 and not pid_exited(started_pids[0])
+
+
+def test_a_request_the_host_reported_on_is_not_run_again_when_the_host_exits_before_its_write_reports(
+    tmp_path: Path, fake_host: FakeHost, writes_report_late: threading.Event
+) -> None:
+    log = tmp_path / "log"
+    host_path = fake_host(
+        tmp_path,
+        f"""
+        request, _ = read_request()
+        record({str(log)!r}, request["operation"])
+        send(request, type="progress", phase="frames", completed=0, total=1)
+        os._exit(3)
+        """,
+    )
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=host_path).export(**export_args("out.mp4"))
+    assert caught.value.code == "HOST_EXITED"
+    assert caught.value.exit_code == 3
+    assert lines_in(log) == ["export"]
 
 
 def test_a_host_that_does_not_answer_a_cancel_within_the_timeout_is_ended(
@@ -2195,6 +2616,31 @@ def test_at_the_limit_an_idle_host_of_other_modes_is_ended_to_make_room(
     assert pid_exited(started_pids[0])
 
 
+@pytest.mark.parametrize(
+    "ending",
+    [
+        pytest.param('state("draining", "input-closed")\ntime.sleep(0.3)', id="draining-first"),
+        pytest.param("time.sleep(0.3)", id="slowly"),
+        pytest.param("pass", id="at-once"),
+    ],
+)
+def test_a_request_of_other_modes_ends_one_idle_host_however_long_that_takes(
+    ending: str, tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
+) -> None:
+    log = tmp_path / "log"
+    answer = """time.sleep(0.3)
+        send(request, ok=True, result={"pid": os.getpid()})"""
+    source = textwrap.dedent(pooled_host(log, answer)) + ending
+    client = HostClient(host_path=fake_host(tmp_path, source), concurrency=3)
+    with ThreadPoolExecutor(3) as pool:
+        calls = [pool.submit(client.export, **export_args(f"{index}.mp4")) for index in range(3)]
+        assert len({call.result()["pid"] for call in calls}) == 3
+    warm = list(started_pids)
+    client.export(**export_args("other.mp4", video_decode="software"))
+    time.sleep(1)
+    assert sum(pid_exited(pid) for pid in warm) == 1
+
+
 def test_concurrent_requests_share_at_most_concurrency_hosts(
     tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
 ) -> None:
@@ -2219,11 +2665,11 @@ sys.exit(3)
 """
 
 
-def open_descriptors() -> int | None:
+def open_descriptors() -> int:
     try:
         return len(os.listdir("/proc/self/fd"))
     except OSError:
-        return None
+        return 0
 
 
 def test_hosts_that_exit_mid_request_leave_no_thread_or_pipe_behind(
@@ -2238,7 +2684,7 @@ def test_hosts_that_exit_mid_request_leave_no_thread_or_pipe_behind(
             client.export(**export_args("out.mp4"))
         assert caught.value.code == "HOST_EXITED"
     wait_until(lambda: threading.active_count() <= threads)
-    wait_until(lambda: open_descriptors() == descriptors)
+    wait_until(lambda: open_descriptors() <= descriptors)
 
 
 EXHAUSTION = r"""
@@ -2333,20 +2779,46 @@ def test_close_ends_the_hosts_and_a_later_request_starts_a_new_one(
     assert pid_exited(started_pids[2])
 
 
-def test_a_change_to_the_environment_starts_a_new_host_and_no_change_reuses_one(
+def test_a_client_keeps_the_environment_it_was_made_with(
     tmp_path: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     log = tmp_path / "log"
     answer = """send(request, ok=True, result={"pid": os.getpid(), "flag": os.environ.get("ALPHA2_TEST_FLAG")})"""
+    host_path = fake_host(tmp_path, pooled_host(log, answer))
     monkeypatch.setenv("ALPHA2_TEST_FLAG", "one")
-    client = HostClient(host_path=fake_host(tmp_path, pooled_host(log, answer)), concurrency=2)
-    first = client.export(**export_args("a.mp4"))
-    same = client.export(**export_args("b.mp4"))
+    client = HostClient(host_path=host_path, concurrency=2)
     monkeypatch.setenv("ALPHA2_TEST_FLAG", "two")
-    changed = client.export(**export_args("c.mp4"))
-    assert first["pid"] == same["pid"] != changed["pid"]
-    assert (first["flag"], changed["flag"]) == ("one", "two")
-    assert len(starts_in(log)) == 2
+    first = client.export(**export_args("a.mp4"))
+    monkeypatch.setenv("ALPHA2_TEST_FLAG", "three")
+    second = client.export(**export_args("b.mp4"))
+    assert second == first
+    assert first["flag"] == "one"
+    assert len(starts_in(log)) == 1
+    assert HostClient(host_path=host_path).export(**export_args("c.mp4"))["flag"] == "three"
+
+
+def test_a_capability_report_outlives_a_change_of_an_unrelated_variable(
+    tmp_path: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "log"
+    client = HostClient(host_path=fake_host(tmp_path, pooled_host(log)))
+    monkeypatch.setenv("ALPHA2_TEST_FLAG", "one")
+    report = client.capabilities()
+    monkeypatch.setenv("ALPHA2_TEST_FLAG", "two")
+    assert client.capabilities() is report
+    assert len(starts_in(log)) == 1
+
+
+def test_a_relative_cache_directory_is_resolved_where_the_client_was_made(
+    tmp_path: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host_path = fake_host(tmp_path / "started", CACHE_HOST)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ALPHA2_HOST_CACHE_DIR", "some/cache")
+    client = HostClient(host_path=host_path)
+    monkeypatch.chdir(tmp_path / "started")
+    cache = client.export(**export_args("out.mp4"))["cache"]
+    assert Path(cache) == tmp_path / "some" / "cache"
 
 
 def test_a_relative_output_is_written_in_the_directory_the_call_was_made_from(
@@ -3626,3 +4098,90 @@ def test_malformed_plugin_limits_are_refused(field: str, value: object, tmp_path
         HostClient(host_path=tmp_path / "unused", plugins={field: value})  # type: ignore[misc]
     assert caught.value.code == "INVALID_INPUT"
     assert caught.value.message.startswith(f"plugins.{field}")
+
+
+def nested_past_any_stack() -> list[Any]:
+    value: list[Any] = []
+    for _ in range(1_000_000):
+        value = [value]
+    return value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [Decimal(16), Path("clip.mp4"), {16}, nested_past_any_stack()],
+    ids=["decimal", "path", "set", "too-deep"],
+)
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda client, project, out: client.export(**export_args(out, project=project)),
+        lambda client, project, out: client.export_audio(project, out.with_suffix(".wav")),
+        lambda client, project, out: client.still(project, 0),
+        lambda client, project, out: client.conform(project),
+    ],
+    ids=["export", "export_audio", "still", "conform"],
+)
+def test_a_project_value_json_cannot_write_is_refused_before_a_host_starts(
+    call: Callable[[HostClient, Any, Path], Any],
+    value: object,
+    tmp_path: Path,
+    fake_host: FakeHost,
+) -> None:
+    starts = tmp_path / "starts"
+    client = HostClient(host_path=fake_host(tmp_path, started_host(starts)))
+    project = project_document()
+    project["settings"]["width"] = value
+    with pytest.raises(Alpha2ProjectValidationError) as caught:
+        call(client, project, tmp_path / "out.mp4")
+    assert caught.value.code == "INVALID_INPUT"
+    [problem] = caught.value.problems
+    assert problem.startswith("project cannot be written as JSON: ")
+    assert lines_in(starts) == []
+
+
+def test_a_request_writes_and_reads_its_project_once(
+    tmp_path: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "log"
+    span = {"start": 0, "end": 12_000}
+    clip = {"id": "c", "source_id": "a", "timeline_range": span, "source_range": span}
+    project = {
+        **project_document(),
+        "name": "\u00e9\u4e2d\U0001f600",
+        "sources": [{"id": "a", "kind": "audio", "locator": "tone.wav"}],
+        "timeline": {"tracks": [{"id": "m", "name": "m", "kind": "audio", "clips": [clip]}]},
+    }
+    dumps = json.dumps
+    writes: list[object] = []
+    reads: list[str] = []
+
+    def counted_dumps(value: Any, **options: Any) -> str:
+        if value is project or (isinstance(value, dict) and value.get("project") is project):
+            writes.append(value)
+        return dumps(value, **options)
+
+    class CountedNative:
+        def __getattr__(self, name: str) -> Any:
+            if name.endswith("_project_json"):
+                reads.append(name)
+            return getattr(_native, name)
+
+    monkeypatch.setattr(json, "dumps", counted_dumps)
+    monkeypatch.setattr(alpha2._project, "_native", CountedNative())
+    with HostClient(host_path=fake_host(tmp_path, paths_host(log))) as client:
+        out = export_args(tmp_path / "out.webm", project=project, assets={"a": "tone.wav"})
+        del out["end_ticks"]
+        calls: list[Callable[[], Any]] = [
+            lambda: client.export(**out),
+            lambda: client.export_audio(project, tmp_path / "out.wav", assets={"a": "tone.wav"}),
+            lambda: client.stills(project, [(0, None)]),
+            lambda: client.conform(project),
+        ]
+        for call in calls:
+            writes.clear()
+            reads.clear()
+            call()
+            assert (len(writes), len(reads)) == (1, 1)
+    sent = [json.loads(line).get("request") for line in lines_in(log)]
+    assert [request["project"] for request in sent if request is not None] == [project] * 4

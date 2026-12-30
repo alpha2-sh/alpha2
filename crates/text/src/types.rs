@@ -5,23 +5,19 @@ use std::sync::Arc;
 use alpha2_media::{EmojiPolicy, HostTexturePixels, TextAlign, TextTexture};
 
 use crate::animated::{ClusterGrouping, MAX_CLUSTER_SCALE};
+use crate::distance::DISTANCE_BYTES;
 use crate::gradient::TextGradient;
 use crate::layout::{LineBoxes, break_lines, line_size, mixed_line_limit};
-use crate::raster::stroke_radius;
 use crate::runs;
 use crate::shaping::Cluster;
 
 pub(crate) const MAX_TEXT_BYTES: usize = 64 * 1024;
-pub(crate) const MAX_FONT_SIZE: f32 = 2_048.0;
 pub(crate) const MAX_LINE_HEIGHT: f32 = 10.0;
-/// Combined stroke width limit, in pixels.
-pub(crate) const MAX_STROKE_EXTENT: f32 = 64.0;
 pub(crate) const MAX_STROKES: usize = 8;
 /// Most spans one request holds.
 pub const MAX_TEXT_SPANS: usize = 1_024;
 /// The largest caster plane a span may name ([`TextSpan::caster`]).
 pub const MAX_TEXT_CASTER: u8 = 4;
-const MAX_BACKGROUND_PADDING: f32 = 256.0;
 /// The widest wrapping width and the largest raster side in pixels.
 pub const MAX_TEXT_BOX: u32 = 16_384;
 #[allow(clippy::cast_precision_loss)]
@@ -32,7 +28,6 @@ pub(crate) const LETTER_SPACING_RANGE: std::ops::RangeInclusive<f32> = -0.5..=1.
 pub const MAX_EMBOLDEN: f32 = 0.1;
 /// Bytes the planes of one raster may take together.
 pub(crate) const MAX_RASTER_BYTES: u64 = 1 << 30;
-pub(crate) const MAX_DILATION_TAPS: u64 = 1 << 29;
 
 /// The pixel count of a `width` x `height` raster whose planes hold `bytes_per_pixel` bytes per
 /// pixel together, or [`TextRasterError::TooLarge`] past the largest frame
@@ -79,6 +74,14 @@ pub(crate) fn raster_bytes_per_pixel(
         + strokes
 }
 
+pub(crate) fn banding_bytes_per_pixel(strokes: usize, colors: bool) -> u64 {
+    if strokes == 0 {
+        return 0;
+    }
+    let (coverage, color_and_ink, bands) = (1, if colors { 4 + 1 } else { 0 }, strokes as u64);
+    coverage + color_and_ink + bands + DISTANCE_BYTES
+}
+
 pub(crate) fn caster_planes(request: &TextRasterRequest) -> usize {
     match request.spans.iter().map(|span| span.caster).max() {
         None | Some(0) => 0,
@@ -102,7 +105,7 @@ pub struct TextFont {
 pub struct TextRasterRequest {
     /// UTF-8 text shaped by the selected font fallback stack.
     pub text: String,
-    /// Logical font size in pixels.
+    /// Logical font size in pixels, finite and positive.
     pub font_size: f32,
     /// Maximum layout width. Non-positive values disable wrapping.
     pub max_width: f32,
@@ -118,8 +121,7 @@ pub struct TextRasterRequest {
     pub emoji_policy: EmojiPolicy,
     /// Caller-managed version. Change it whenever content/style/font inputs change.
     pub content_version: u64,
-    /// Outlines, innermost first, each drawn behind the previous. At most 8, reaching at most 64
-    /// pixels together.
+    /// Outlines, innermost first, each drawn behind the previous. At most 8.
     pub strokes: Vec<TextStroke>,
     /// A box behind each line, drawn behind the strokes.
     pub background: Option<TextBackground>,
@@ -331,8 +333,8 @@ impl TextFill {
 
 /// An outline band drawn behind the glyphs and earlier strokes.
 ///
-/// Stroke `k` dilates glyph coverage by a disc whose radius is the sum of widths up to `k`, with
-/// the disc's last pixel weighted down for antialiasing.
+/// Stroke `k` ends as far from the ink's edge as the widths up to `k` reach together, with round
+/// corners and an antialiased edge.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TextStroke {
     /// Straight sRGB RGBA.
@@ -347,8 +349,8 @@ pub struct TextStroke {
 pub struct TextBackground {
     /// Straight sRGB RGBA.
     pub color: [u8; 4],
-    /// Space between the text and the box edge in pixels, top first, clockwise, each in
-    /// `[0, 256]`.
+    /// Space between the text and the box edge in pixels, top first, clockwise, each
+    /// finite and non-negative.
     pub padding: [f32; 4],
     /// Every corner's radius in pixels, capped at half the box's shorter side.
     pub radius: f32,
@@ -359,10 +361,9 @@ pub struct TextBackground {
     /// Paints each box in place of `color`, its positions in that box's unit square; where boxes
     /// overlap, the one covering most of a pixel paints it.
     pub gradient: Option<TextGradient>,
-    /// How far every box is moved from its text in pixels, each axis in
-    /// `[-MAX_BACKGROUND_PADDING, MAX_BACKGROUND_PADDING]`; the glyphs stay.
+    /// How far every box is moved from its text in pixels, finite; the glyphs stay.
     pub offset: [f32; 2],
-    /// The smallest box in pixels, width then height, each in `[0, 16384]`, as CSS `min-width`
+    /// The smallest box in pixels, width then height, finite and non-negative, as CSS `min-width`
     /// and `min-height`: a smaller padded box grows evenly about its centre.
     pub min_size: [f32; 2],
     /// Edges that run on to the edge of the caller's frame, top first, clockwise. When any
@@ -466,34 +467,21 @@ impl TextBackground {
 
     pub(crate) fn is_valid(&self) -> bool {
         let length = |value: f32| value.is_finite() && value >= 0.0;
-        self.padding
-            .iter()
-            .all(|side| length(*side) && *side <= MAX_BACKGROUND_PADDING)
+        self.padding.iter().all(|side| length(*side))
             && length(self.radius)
-            && self.radius <= MAX_TEXT_BOX_PIXELS
             && self.border.as_ref().is_none_or(|border| {
                 border.width.is_finite()
                     && border.width > 0.0
-                    && border.width <= MAX_TEXT_BOX_PIXELS
                     && border.dash.as_ref().is_none_or(|dash| {
                         (1..=16).contains(&dash.pattern.len())
-                            && dash
-                                .pattern
-                                .iter()
-                                .all(|entry| length(*entry) && *entry <= MAX_TEXT_BOX_PIXELS)
+                            && dash.pattern.iter().all(|entry| length(*entry))
                             && dash.pattern.iter().any(|entry| *entry > 0.0)
                             && dash.offset.is_finite()
                     })
             })
             && self.gradient.as_ref().is_none_or(TextGradient::is_valid)
-            && self
-                .offset
-                .iter()
-                .all(|axis| axis.is_finite() && axis.abs() <= MAX_BACKGROUND_PADDING)
-            && self
-                .min_size
-                .iter()
-                .all(|side| length(*side) && *side <= MAX_TEXT_BOX_PIXELS)
+            && self.offset.iter().all(|axis| axis.is_finite())
+            && self.min_size.iter().all(|side| length(*side))
             && !(self.bleeds() && self.extent == BoxExtent::Revealed)
             && (self.follow == BoxFollow::Layout
                 || (!self.bleeds() && self.extent != BoxExtent::Revealed))
@@ -535,6 +523,7 @@ pub struct TextRasterResult {
     /// Pixels between the layout box and each raster edge, `[left, top, right, bottom]`; the
     /// left and top are [`TextTexture::layout_x`] and [`TextTexture::layout_y`].
     pub margins: [u32; 4],
+    pub(crate) clusters: usize,
 }
 
 /// Text geometry from [`crate::TextRasterizer::measure`]. Rectangles are
@@ -767,7 +756,6 @@ impl std::error::Error for TextRasterError {}
 pub(crate) fn validate_request(request: &TextRasterRequest) -> Result<(), TextRasterError> {
     if request.font_size.is_finite()
         && request.font_size > 0.0
-        && request.font_size <= MAX_FONT_SIZE
         && request.text.len() <= MAX_TEXT_BYTES
         && request.max_width.is_finite()
         && request.max_width <= MAX_TEXT_BOX_PIXELS
@@ -826,7 +814,6 @@ pub(crate) fn valid_strokes(strokes: &[TextStroke]) -> bool {
         && strokes
             .iter()
             .all(|stroke| stroke.width.is_finite() && stroke.width > 0.0)
-        && stroke_radius(strokes).is_none_or(|radius| radius <= MAX_STROKE_EXTENT)
 }
 
 pub(crate) fn checked_dimension(value: f32) -> Result<u32, TextRasterError> {

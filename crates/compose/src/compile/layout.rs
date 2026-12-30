@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use alpha2_layout::LayoutMeasurer;
 use alpha2_media::SourceId;
 use alpha2_model::{
     Animated, AnimatedPoint, Clip, Composition, Generator, Keyframe, LayoutNode, LineClamp,
-    MediaKind as ModelKind, MediaSource, NodeOp, Paint, Rgba, TrackKind, Vec2, VisualProperties,
+    MediaKind as ModelKind, MediaSource, NodeOp, Overflow, Paint, Rgba, TrackKind, Vec2,
+    VisualProperties,
 };
-use alpha2_text::TextRasterizer;
+use alpha2_text::{TextRasterError, TextRasterizer};
 use alpha2_time::MediaTime;
 use serde_json::json;
 
@@ -17,10 +19,9 @@ use crate::lower::{
 
 use super::assemble::issue_text;
 use super::group::Graph;
-use super::motion::{
-    Opacity, Placement, Ramp, interpolation, map_animated, resolve_keys, windowed,
-};
+use super::motion::{Opacity, Placement, Ramp, interpolation, resolve_keys, windowed};
 use super::visual::{reveal_animator, shape_items_placed};
+use super::written;
 use super::{Context, Hold, Lane, Lanes, Rect, Slot, constant, range};
 
 impl Context<'_> {
@@ -41,7 +42,7 @@ impl Context<'_> {
                 &input.still_image_and_size
             {
                 let source = self.media_source(file, ModelKind::Image, false);
-                if let Some(record) = self.sources.iter_mut().find(|known| known.id == source) {
+                if let Some(record) = self.sources.get_mut(&source) {
                     record.fingerprint.get_or_insert_default().streams =
                         Some(alpha2_model::StreamTopology {
                             video: Some(alpha2_model::VideoStreamShape::new(
@@ -112,16 +113,17 @@ impl Context<'_> {
         let mut composition = Composition::new(id.clone());
         composition.nodes = graph.nodes;
         composition.output = Some(output);
-        self.compositions.push(composition);
+        self.add_composition(composition);
         let source = self.source_id();
         let mut shown = MediaSource::new(source.clone(), "", ModelKind::Composition);
         shown.composition = Some(id);
-        self.sources.push(shown);
+        self.add_source(shown);
         Ok(source)
     }
 
     /// Draws a box as layout segments in paint order, each placed child in its measured place
     /// between the segment under it and the one over it.
+    #[inline(never)]
     pub(super) fn emit_box(
         &mut self,
         node: &BoxPrim,
@@ -129,28 +131,27 @@ impl Context<'_> {
         out: &mut Lanes,
     ) -> Result<(), ComposeError> {
         let path = node.head.path.clone();
-        let rect = slot.rect.inset(node.inset);
-        let (width, height) = self.canvas_px();
+        let rect = slot.rect.inset(node.inset, &node.head.path)?;
+        let [top, right, bottom, left] = rect.margins(self.canvas_px(), &path)?;
         let mut build = BoxBuild::default();
-        let mut inner = self.box_json(&node.tree, slot.len, &mut build, &[0])?;
+        let around = Around {
+            boxes: vec![0],
+            owners: BTreeSet::new(),
+        };
+        let mut inner = self.box_json(&node.tree, slot.len, &mut build, &around)?;
         inner["flex_grow"] = json!(1);
         // The layout picture is the canvas; the root's padding puts the box in `rect`.
         let root = json!({
-            "padding": format!(
-                "{}px {}px {}px {}px",
-                rect.y,
-                width - rect.x - rect.width,
-                height - rect.y - rect.height,
-                rect.x
-            ),
+            "padding": format!("{top}px {right}px {bottom}px {left}px"),
             "children": [inner],
         });
         let mut root = root;
-        normalize_layout(&mut root, slot.len, &path)?;
-        let root: LayoutNode = serde_json::from_value(root).map_err(|error| {
-            ComposeError::new(&path, format!("a box field is invalid: {error}"))
+        normalize_layout(&mut root, slot.len, "root")
+            .map_err(|error| written::refusal(&node.tree, &error))?;
+        let root: LayoutNode = crate::de::from_value(root).map_err(|error| {
+            ComposeError::new(&written::written(&node.tree, &error.path), error.message)
         })?;
-        self.layout_fits(&root, &path, false)?;
+        self.layout_fits(&root, &node.tree, false)?;
         if build.places.is_empty() {
             self.box_clip(root, rect, slot, out);
             return Ok(());
@@ -162,7 +163,8 @@ impl Context<'_> {
             ));
         }
         let bounds = self.measure_box(&root, slot, &build, &path)?;
-        let painted = preorder(&root)
+        let nodes = preorder(&root);
+        let painted = nodes
             .iter()
             .map(|node| {
                 node.background.is_some()
@@ -182,11 +184,11 @@ impl Context<'_> {
             if painted[low.min(high)..high].iter().any(|paints| *paints) {
                 let mut layer = root.clone();
                 hide_outside(&mut layer, &mut 0, low..high);
-                self.layout_fits(&layer, &path, true)?;
+                self.layout_fits(&layer, &node.tree, true)?;
                 self.box_clip(layer, rect, slot, out);
             }
             if let Some(place) = build.places.get(segment) {
-                self.emit_place(place, &bounds, slot, out)?;
+                self.emit_place(place, &nodes, &bounds, slot, out)?;
             }
         }
         Ok(())
@@ -227,24 +229,23 @@ impl Context<'_> {
         lanes.visual.insert(0, lane);
     }
 
-    /// Refuses a box's layout tree the model would refuse, at the box's `path`; `segment` is a
-    /// tree drawn between pictures, whose hidden leaves are isolated.
     fn layout_fits(
         &self,
         root: &LayoutNode,
-        path: &str,
+        tree: &BoxTree,
         segment: bool,
     ) -> Result<(), ComposeError> {
-        let tree = Generator::Layout {
+        let layout = Generator::Layout {
             root: Box::new(root.clone()),
         };
-        tree.validate_on(self.width, self.height)
+        layout
+            .validate_on(self.width, self.height)
             .map_err(|issue| match issue {
                 alpha2_model::GeneratorIssue::Layout(issue)
                     if segment && issue.problem == alpha2_model::LayoutProblem::TooManyIsolated =>
                 {
                     ComposeError::new(
-                        path,
+                        &tree.path,
                         format!(
                             "a box with a picture hides the leaves on the other side of it, and \
                          holds at most {} of them",
@@ -252,10 +253,18 @@ impl Context<'_> {
                         ),
                     )
                 }
-                issue => ComposeError::new(
-                    path,
-                    format!("its layout is invalid: {}", issue_text(&issue)),
-                ),
+                alpha2_model::GeneratorIssue::Layout(issue) => {
+                    use alpha2_model::LayoutProblem as Problem;
+                    let at = match issue.problem {
+                        Problem::GridFieldOnFlex(field)
+                        | Problem::FlexFieldOnGrid(field)
+                        | Problem::FlexItemFieldInGrid(field)
+                        | Problem::GridItemFieldInFlex(field) => format!("{}.{field}", issue.at),
+                        _ => issue.at,
+                    };
+                    ComposeError::new(&written::written(tree, &at), issue.problem.to_string())
+                }
+                issue => ComposeError::new(&tree.path, issue_text(&issue)),
             })
     }
 
@@ -307,42 +316,33 @@ impl Context<'_> {
     ) -> Result<Vec<alpha2_layout::NodeBounds>, ComposeError> {
         // Without fonts, a box without text is still measured; its text, if any, is refused.
         let empty;
-        let measurer = if let Some(measurer) = &self.measurer {
-            measurer
+        let rasterizer = if let Some(rasterizer) = &self.measurer {
+            rasterizer
         } else {
             empty = TextRasterizer::empty();
             &empty
         };
         let size = alpha2_layout::PictureSize::new(self.width, self.height)
             .map_err(|_| ComposeError::new(path, "the canvas is too large for a layout"))?;
-        let at = |ticks: i64| {
-            alpha2_layout::measure_layout(
-                measurer,
-                root,
-                MediaTime::from_ticks(ticks),
-                size,
-                (self.width, self.height),
-            )
-            .map(|bounds| bounds.nodes)
-            .map_err(|error| {
-                if self.measurer.is_none() {
-                    ComposeError::new(
-                        path,
-                        "a box with text and pictures in it is measured with fonts; pass them",
-                    )
-                } else {
-                    ComposeError::new(path, error.to_string())
-                }
-            })
+        let canvas = (self.width, self.height);
+        let mut measurer = LayoutMeasurer::new(rasterizer, root, size, canvas);
+        let refused = |error: TextRasterError| {
+            if self.measurer.is_none() {
+                ComposeError::new(
+                    path,
+                    "a box with text and pictures in it is measured with fonts; pass them",
+                )
+            } else {
+                ComposeError::new(path, error.to_string())
+            }
         };
         let moving = |place: &Place| {
             ComposeError::new(
                 &place.path,
-                "a picture's place in a box keeps still: its size, position, and its boxes' \
-                 opacity and transforms do not change",
+                "a picture's place in a box keeps still: its size and position do not change",
             )
         };
-        let first = at(0)?;
+        let first = measurer.measure(MediaTime::ZERO).map_err(refused)?.nodes;
         let nodes = preorder(root);
         for place in &build.places {
             for &index in &place.ancestors {
@@ -350,19 +350,28 @@ impl Context<'_> {
                 let drawn_as_laid = node.opacity.is_none()
                     && node.translate.is_none()
                     && node.scale.is_none()
-                    && node.rotation_degrees.is_none();
+                    && node.rotation_degrees.is_none()
+                    && node.blend_mode.is_none()
+                    && node.clip_path.is_none();
                 if !drawn_as_laid {
-                    return Err(moving(place));
+                    return Err(ComposeError::new(
+                        &place.path,
+                        "a box with a picture in it is not faded, moved, blended or cut as one; \
+                         put the box in a `group`",
+                    ));
                 }
             }
         }
         let canvas = self.canvas_px();
-        let still = |bounds: &[alpha2_layout::NodeBounds]| {
-            moved_place(&build.places, &first, bounds, canvas)
+        let mut still_at = |ticks: i64| {
+            let borders = measurer
+                .borders(MediaTime::from_ticks(ticks))
+                .map_err(refused)?;
+            moved_place(&build.places, &first, &borders, canvas)
                 .map_or(Ok(()), |place| Err(moving(place)))
         };
         let last = (slot.len - 1).max(0);
-        still(&at(last)?)?;
+        still_at(last)?;
         let (from, to) = match LayoutChange::of(root) {
             LayoutChange::None => return Ok(first),
             LayoutChange::BetweenHeldKeys { first, last } => {
@@ -389,7 +398,7 @@ impl Context<'_> {
             };
             let tick = frame_start.ticks() - slot.start;
             if tick != 0 && tick != last {
-                still(&at(tick)?)?;
+                still_at(tick)?;
             }
         }
         Ok(first)
@@ -411,6 +420,7 @@ impl Context<'_> {
     fn emit_place(
         &mut self,
         place: &Place,
+        nodes: &[&LayoutNode],
         bounds: &[alpha2_layout::NodeBounds],
         slot: &Slot,
         out: &mut Lanes,
@@ -424,13 +434,25 @@ impl Context<'_> {
         };
         let own = px(&bounds[place.index].border);
         let shorter = own.width.min(own.height).max(1.0);
+        let radius = self.still_radius(nodes[place.index], place)?;
+        let clips = place
+            .ancestors
+            .iter()
+            .filter(|&&index| nodes[index].overflow == Some(Overflow::Hidden))
+            .map(|&index| {
+                let (border, padding) = (px(&bounds[index].border), px(&bounds[index].padding));
+                let inside_border =
+                    self.still_radius(nodes[index], place)? - (padding.x - border.x);
+                Ok((padding, inside_border.max(0.0)))
+            })
+            .collect::<Result<Vec<_>, ComposeError>>()?;
         let mut shapes = Vec::new();
-        if place.radius > 0.0 || !place.clips.is_empty() {
+        if radius > 0.0 || !clips.is_empty() {
             shapes.push(MaskShapePrim {
                 geometry: GeometryPrim::Rect {
                     center: AnimPrim::Value([0.5, 0.5]),
                     size: AnimPrim::Value([1.0, 1.0]),
-                    corner: AnimPrim::Value(place.radius / shorter),
+                    corner: AnimPrim::Value(radius / shorter),
                     rotation: AnimPrim::Value(0.0),
                 },
                 mode: alpha2_model::MaskMode::Add,
@@ -438,8 +460,7 @@ impl Context<'_> {
                 invert: false,
             });
         }
-        for (index, radius) in &place.clips {
-            let clip = px(&bounds[*index].border);
+        for (clip, radius) in clips {
             shapes.push(MaskShapePrim {
                 geometry: GeometryPrim::Rect {
                     center: AnimPrim::Value([
@@ -462,10 +483,9 @@ impl Context<'_> {
             place.prim.clone()
         } else {
             Prim::Coverage(Box::new(CoveragePrim {
+                number: place.coverage,
                 head: Head {
                     path: place.path.clone(),
-                    at: place.prim.head().at,
-                    duration: place.prim.head().duration,
                     ..Head::default()
                 },
                 inset: [0.0; 4],
@@ -484,6 +504,7 @@ impl Context<'_> {
         };
         let placed = Slot {
             rect: own,
+            owners: slot.owners.union(&place.owners).cloned().collect(),
             ..slot.clone()
         };
         self.emit_stack(&stack, &placed, out)
@@ -495,7 +516,7 @@ impl Context<'_> {
         tree: &BoxTree,
         len: i64,
         build: &mut BoxBuild,
-        ancestors: &[usize],
+        around: &Around,
     ) -> Result<serde_json::Value, ComposeError> {
         let index = build.next();
         let mut node = serde_json::Map::from_iter(tree.css.clone());
@@ -517,19 +538,18 @@ impl Context<'_> {
                 json!({"width": width, "paint": to_json(&unit.paint(paint))}),
             );
         }
-        let mut lineage = ancestors.to_vec();
-        lineage.push(index);
-        let hides = tree.css.get("overflow").and_then(serde_json::Value::as_str) == Some("hidden");
-        let radius = self.layout_px(tree.css.get("border_radius"));
+        let mut around = around.clone();
+        around.boxes.push(index);
+        around.owners.extend(tree.id.clone());
         let mut children = Vec::with_capacity(tree.children.len());
         for kid in &tree.children {
             let mut child = match &kid.content {
-                BoxContent::Tree(inner) => self.box_json(inner, len, build, &lineage)?,
+                BoxContent::Tree(inner) => self.box_json(inner, len, build, &around)?,
                 BoxContent::Native(visual) => {
                     build.next();
                     self.native_json(visual, len)
                 }
-                BoxContent::Foreign(prim) => {
+                BoxContent::Foreign(prim, coverage) => {
                     let place = build.next();
                     let mut placeholder = json!({});
                     if let Prim::Visual(visual) = prim
@@ -542,50 +562,50 @@ impl Context<'_> {
                         let ratio = w as f32 / h.max(1) as f32;
                         placeholder["aspect_ratio"] = json!(ratio);
                     }
-                    let mut clips = build.clips.clone();
-                    if hides {
-                        clips.push((index, radius));
-                    }
                     build.places.push(Place {
                         index: place,
-                        ancestors: lineage.clone(),
+                        ancestors: around.boxes.clone(),
+                        owners: around.owners.clone(),
                         path: prim.head().path.clone(),
                         prim: prim.clone(),
-                        radius: self.layout_px(kid.item.get("border_radius")),
-                        clips,
+                        coverage: *coverage,
                     });
                     placeholder
                 }
             };
             if let Some(object) = child.as_object_mut() {
+                if matches!(kid.content, BoxContent::Native(_))
+                    && let Some(field) = ["opacity", "translate", "scale"]
+                        .into_iter()
+                        .find(|field| object.contains_key(*field) && kid.item.contains_key(*field))
+                {
+                    return Err(ComposeError::new(
+                        &format!("{}.box.{field}", kid.path),
+                        format!(
+                            "`{field}` would replace what the node's own opacity, times, fades \
+                             and motions make of it; put the node in a box of its own and give \
+                             it to that box"
+                        ),
+                    ));
+                }
                 object.extend(kid.item.clone());
             }
             children.push(child);
         }
-        if hides {
-            build.clips.push((index, radius));
-        }
         node.insert("children".to_owned(), serde_json::Value::Array(children));
-        if hides {
-            build.clips.pop();
-        }
         Ok(serde_json::Value::Object(node))
     }
 
-    /// A layout size in canvas pixels: a number is a fraction of the canvas's shorter side.
-    fn layout_px(&self, value: Option<&serde_json::Value>) -> f32 {
-        #[allow(clippy::cast_possible_truncation)]
-        match value {
-            Some(serde_json::Value::Number(number)) => {
-                number.as_f64().unwrap_or(0.0) as f32 * self.short_side()
+    fn still_radius(&self, node: &LayoutNode, place: &Place) -> Result<f32, ComposeError> {
+        match &node.border_radius {
+            None => Ok(0.0),
+            Some(Animated::Constant { value }) => {
+                Ok(value.fraction(self.short_side()) * self.short_side())
             }
-            Some(serde_json::Value::String(text)) => text
-                .trim()
-                .trim_end_matches("px")
-                .trim()
-                .parse::<f32>()
-                .unwrap_or(0.0),
-            _ => 0.0,
+            Some(_) => Err(ComposeError::new(
+                &place.path,
+                "the corners of a picture's place, and of the boxes that cut it, keep still",
+            )),
         }
     }
 
@@ -727,9 +747,8 @@ impl Context<'_> {
                     .collect(),
             ),
         };
-        let travel = map_animated(
-            position,
-            |point: Vec2| json!({"x": format!("{}px", (point.x - 0.5) * width), "y": format!("{}px", (point.y - 0.5) * height)}),
+        let travel = position.map(
+            |point: &Vec2| json!({"x": format!("{}px", (point.x - 0.5) * width), "y": format!("{}px", (point.y - 0.5) * height)}),
         );
         if !matches!(&moved.position, AnimatedPoint::Constant { value } if *value == center) {
             node["translate"] = to_json(&travel);
@@ -741,14 +760,16 @@ impl Context<'_> {
     }
 }
 
-/// Node numbers in paint order, placed children, and the enclosing boxes that hide their
-/// overflow, collected while a box is built.
 #[derive(Default)]
 struct BoxBuild {
     count: usize,
     places: Vec<Place>,
-    /// Boxes that hide their overflow, by number, with their corner radius in pixels.
-    clips: Vec<(usize, f32)>,
+}
+
+#[derive(Clone)]
+struct Around {
+    boxes: Vec<usize>,
+    owners: BTreeSet<String>,
 }
 
 impl BoxBuild {
@@ -765,10 +786,8 @@ struct Place {
     ancestors: Vec<usize>,
     path: String,
     prim: Prim,
-    /// Its corner radius in pixels.
-    radius: f32,
-    /// The boxes around it that hide their overflow.
-    clips: Vec<(usize, f32)>,
+    coverage: u32,
+    owners: BTreeSet<String>,
 }
 
 /// A layout tree's nodes in paint order.
@@ -810,17 +829,17 @@ fn hide_outside(node: &mut LayoutNode, counter: &mut usize, keep: std::ops::Rang
     }
 }
 
-const MAX_BOX_MEASURE_FRAMES: i64 = 3_600;
+const MAX_BOX_MEASURE_FRAMES: i64 = 18_000;
 
 fn moved_place<'a>(
     places: &'a [Place],
     first: &[alpha2_layout::NodeBounds],
-    now: &[alpha2_layout::NodeBounds],
+    now: &[alpha2_layout::CanvasRect],
     (width, height): (f32, f32),
 ) -> Option<&'a Place> {
     places.iter().find(|place| {
         place.ancestors.iter().chain([&place.index]).any(|&index| {
-            let (was, now) = (&first[index].border, &now[index].border);
+            let (was, now) = (&first[index].border, &now[index]);
             [
                 (was.left, now.left, width),
                 (was.right, now.right, width),
@@ -1003,8 +1022,8 @@ fn layout_animation(
     if !object.is_some_and(|object| object.contains_key("from") || object.contains_key("keys")) {
         return Ok(json!({"mode": "constant", "value": value}));
     }
-    let anim: crate::spec::Anim<serde_json::Value> = serde_json::from_value(value)
-        .map_err(|error| ComposeError::new(path, error.to_string()))?;
+    let anim: crate::spec::Anim<serde_json::Value> = crate::de::from_value(value)
+        .map_err(|error| ComposeError::new(&crate::de::join(path, &error.path), error.message))?;
     Ok(match Context::anim(path, &anim, |_| true)? {
         AnimPrim::Value(value) => json!({"mode": "constant", "value": value}),
         AnimPrim::Keys(keys, sides) => {
@@ -1036,7 +1055,7 @@ pub(super) fn box_prims(tree: &BoxTree) -> Vec<Prim> {
         .flat_map(|kid| match &kid.content {
             BoxContent::Tree(inner) => box_prims(inner),
             BoxContent::Native(visual) => vec![Prim::Visual(visual.clone())],
-            BoxContent::Foreign(prim) => vec![prim.clone()],
+            BoxContent::Foreign(prim, _) => vec![prim.clone()],
         })
         .collect()
 }

@@ -8,7 +8,16 @@
 //! documented only with the `wgpu-interop` feature, which also re-exports `wgpu` and follows its
 //! major version. Without the feature they are hidden and not part of the public API.
 
-#![cfg_attr(not(all(feature = "validation-log", windows)), forbid(unsafe_code))]
+#![cfg_attr(
+    not(any(
+        all(feature = "validation-log", windows),
+        all(
+            feature = "lossy-device",
+            any(target_os = "linux", target_os = "android")
+        )
+    )),
+    forbid(unsafe_code)
+)]
 
 mod acquisition;
 mod adapter_choice;
@@ -18,6 +27,13 @@ mod context;
 mod diagnostic;
 mod error;
 mod instance;
+#[cfg(all(
+    feature = "lossy-device",
+    any(target_os = "linux", target_os = "android")
+))]
+#[doc(hidden)]
+#[allow(unsafe_code)]
+pub mod lossy;
 mod rate;
 #[cfg(feature = "validation-log")]
 pub mod validation_log;
@@ -35,14 +51,14 @@ pub use capabilities::{
     software_renderer_name,
 };
 pub use context::{
-    AcceptedDevice, AdapterRefusals, ExternalQueueLock, GpuContext, ProductRequest,
-    SoftwareAdapters, SubmitTimings, probe_plugin_gpu, product_backends,
+    AcceptedDevice, AdapterRefusals, ExternalQueueLock, GpuContext, OpenedDevice, ProductRequest,
+    SoftwareAdapters, SubmitTimings, Submitted, probe_plugin_gpu, product_backends,
 };
 pub use diagnostic::{
     GpuDiagnostic, GpuDiagnosticHandler, GpuDiagnosticLog, GpuDiagnosticSnapshot, GpuErrorKind,
-    MAX_DIAGNOSTIC_MESSAGE_BYTES,
+    LossFlag, MAX_DIAGNOSTIC_MESSAGE_BYTES,
 };
-pub use error::{GpuAcquisitionStep, GpuError};
+pub use error::{GpuAcquisitionStep, GpuError, GpuPollError};
 pub use instance::{
     Dx12Compiler, InstanceSettings, InstanceSettingsError, ShaderCompiler, configure_instances,
     dx12_shader_compiler, instance_descriptor, instance_settings, new_instance, shader_compiler_of,

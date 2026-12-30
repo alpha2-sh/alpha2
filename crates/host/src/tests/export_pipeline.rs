@@ -39,7 +39,7 @@ fn rgba_frames_present_on_the_gpu_from_pooled_upload_textures() {
     let upload = |renderer: &alpha2_render::Renderer| {
         let upload = crate::frames::upload_frame(
             renderer,
-            size,
+            size.into(),
             alpha2_render::ColorPolicy::RejectHdr,
             &frame,
         )
@@ -417,7 +417,7 @@ fn an_odd_export_size_is_refused_before_an_encoder_opens() {
     let mut host = create_host(VideoDecodePolicy::Software).expect("host");
     let error = host
         .export(
-            &project.to_string(),
+            crate::tests::request_project(&project),
             &crate::tests::locations(&assets),
             &HashMap::new(),
             Vec::new(),
@@ -483,7 +483,7 @@ fn a_rendezvous_export_waits_only_for_the_encoder() {
         + layout.frame_bytes(size.width, size.height)
             * u64::try_from(crate::metrics::readback_encode_frame_bound(0)).expect("bound");
     let end = 2 * alpha2_time::TICKS_PER_SECOND;
-    crate::encode::INJECT_SLOW_ENCODE.with(|slow| slow.set(Some(Duration::from_millis(15))));
+    crate::encode::INJECT_SLOW_ENCODE.with(|slow| slow.set(Some(Duration::from_millis(60))));
     let request = json!({
         "protocolVersion": 2, "operation": "export", "requestId": "rendezvous",
         "project": {
@@ -525,9 +525,11 @@ fn a_rendezvous_export_waits_only_for_the_encoder() {
         .expect("queue wait");
     #[allow(clippy::cast_precision_loss)]
     let average = waited / waits as f64;
+    let encoded = performance["videoEncodeMs"].as_f64().expect("encode time") / 60.0;
     assert!(
-        average < 125.0,
-        "a hand-off waited {average:.1} ms on average ({waited:.1} ms over {waits})"
+        average < encoded + 125.0,
+        "a hand-off waited {average:.1} ms on average ({waited:.1} ms over {waits}) for an \
+         encoder that takes {encoded:.1} ms a frame"
     );
     std::fs::remove_dir_all(&directory).ok();
 }

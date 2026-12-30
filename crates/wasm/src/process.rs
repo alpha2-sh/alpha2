@@ -43,6 +43,9 @@ impl StepSession for ProcessSession {
 fn session_error(error: SessionError) -> JsValue {
     match error {
         SessionError::InvalidEmit { index, reason } => invalid_emit(index, &reason),
+        SessionError::OutputTooLarge { .. } => {
+            BindingError::new(Code::ResourceLimit, error.to_string()).into()
+        }
         SessionError::EmptyOutput(_) => {
             BindingError::new(Code::ExtractorFailed, error.to_string()).into()
         }
@@ -134,8 +137,16 @@ impl WebProcessSession {
         self.driver.audio_samples()
     }
 
+    /// The color metadata the project declares for `source_id`, as JSON, or `undefined`.
+    #[wasm_bindgen(js_name = sourceColorMetadata)]
+    #[must_use]
+    pub fn source_color_metadata(&self, source_id: &str) -> Option<String> {
+        self.driver.source_color_metadata(source_id)
+    }
+
     /// Answers a source-frame need with a decoded frame's planes, presented at the delivered size.
-    /// A video source's declared `color_metadata` overrides `color`.
+    /// `color` is the color the samples are in, with the declaration of
+    /// [`Self::source_color_metadata`] applied.
     ///
     /// # Errors
     /// `INVALID_INPUT` for planes that do not fit their format, or an unasked supply.
@@ -147,6 +158,7 @@ impl WebProcessSession {
     pub fn supply_yuv_frame(
         &mut self,
         pts_ticks: i64,
+        slack_ticks: i64,
         format: &str,
         coded_width: u32,
         coded_height: u32,
@@ -162,6 +174,7 @@ impl WebProcessSession {
     ) -> Result<(), JsValue> {
         self.driver.supply_yuv_frame(
             pts_ticks,
+            slack_ticks,
             format,
             coded_width,
             coded_height,
@@ -172,6 +185,42 @@ impl WebProcessSession {
             display_height,
             color,
             chroma_siting,
+            rotation_degrees,
+            mirror,
+        )
+    }
+
+    /// Answers a source-frame need with straight-alpha sRGB RGBA8 pixels the browser converted, for
+    /// an SDR frame that has no planes to copy. The arguments mean what they do in
+    /// [`Self::supply_yuv_frame`], and the engine presents the frame the same way.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` for pixels that do not match their size, or an unasked supply.
+    #[wasm_bindgen(js_name = supplySourceRgbaFrame)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the drawn frame's metadata from wasm boundary"
+    )]
+    pub fn supply_source_rgba_frame(
+        &mut self,
+        pts_ticks: i64,
+        slack_ticks: i64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        display_width: u32,
+        display_height: u32,
+        rotation_degrees: u32,
+        mirror: bool,
+    ) -> Result<(), JsValue> {
+        self.driver.supply_source_rgba_frame(
+            pts_ticks,
+            slack_ticks,
+            width,
+            height,
+            rgba,
+            display_width,
+            display_height,
             rotation_degrees,
             mirror,
         )
@@ -255,6 +304,19 @@ impl WebProcessSession {
     /// After `finish`.
     pub fn progress(&mut self) -> Result<String, JsValue> {
         self.driver.progress()
+    }
+
+    /// How a WAV file of `channels` channels of the audio output `output` names its speakers, as
+    /// JSON: `{ channelMask, planeOrder }`. `channelMask` is `null` for a plain header, and
+    /// `planeOrder` lists the planes in the order a frame holds them.
+    ///
+    /// # Errors
+    /// After `finish`.
+    #[wasm_bindgen(js_name = outputWave)]
+    pub fn output_wave(&mut self, output: &str, channels: u32) -> Result<String, JsValue> {
+        let speakers = self.driver.session()?.output_speakers(output, channels);
+        let (mask, order) = alpha2_container::derived_wave_layout(&speakers);
+        Ok(json!({ "channelMask": mask, "planeOrder": order }).to_string())
     }
 
     /// The request range start in samples at `rate` (the WAV origin for an audio output at `rate`).

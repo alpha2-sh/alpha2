@@ -62,6 +62,7 @@ impl AudioRenderer {
         } else {
             let mut position = self.preroll_start(start_sample)?;
             self.reset();
+            self.stretches.take();
             while position < start_sample {
                 let count = self.replay_frames(position, start_sample);
                 self.mix_block(
@@ -103,12 +104,25 @@ impl AudioRenderer {
         frames: usize,
         provider: &dyn AudioBlockProvider,
     ) -> Result<Vec<SourceId>, EngineError> {
+        if self.continues_at(start_sample).is_some() {
+            return self.missing_sources(snapshot, start_sample, start_sample, frames, provider);
+        }
+        let position = self.preroll_start(start_sample)?;
+        let kept = self.stretches.take();
+        let missing = self.missing_sources(snapshot, position, start_sample, frames, provider);
+        self.stretches.put(kept);
+        missing
+    }
+
+    fn missing_sources(
+        &mut self,
+        snapshot: &EngineProject,
+        mut position: i64,
+        start_sample: i64,
+        frames: usize,
+        provider: &dyn AudioBlockProvider,
+    ) -> Result<Vec<SourceId>, EngineError> {
         let mut missing = Vec::new();
-        let mut position = if self.continues_at(start_sample).is_some() {
-            start_sample
-        } else {
-            self.preroll_start(start_sample)?
-        };
         while position < start_sample {
             let count = self.replay_frames(position, start_sample);
             self.read_block(
@@ -254,8 +268,7 @@ impl AudioRenderer {
         self.span_scratch = scratch;
         misfit?;
         // Drop stretch readers this block did not use.
-        let block = self.blocks_mixed;
-        self.stretch_slots.retain(|_, slot| slot.used_in == block);
+        self.stretches.drop_unused(self.blocks_mixed);
 
         self.mix_tracks_and_buses(start, transport, frames, stages, &context);
         if replay_target.is_none() {

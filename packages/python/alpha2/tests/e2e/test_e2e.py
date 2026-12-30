@@ -499,22 +499,23 @@ HOOKLESS_HOST = (
 
 @pytest.mark.usefixtures("gpu_renderer")
 def test_a_failed_readback_reaches_the_client_classified_with_the_hosts_evidence(
-    client: HostClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME", "1")
-    try:
-        client.export(
-            **image_export(
-                tmp_path / "failed.mp4",
-                end_ticks=15_000,
-                video_codec="mpeg4-part2",
-                input_policy="cpu-readback",
+    with HostClient(host_path=HOST) as failing:
+        try:
+            failing.export(
+                **image_export(
+                    tmp_path / "failed.mp4",
+                    end_ticks=15_000,
+                    video_codec="mpeg4-part2",
+                    input_policy="cpu-readback",
+                )
             )
-        )
-    except Alpha2HostError as caught:
-        error = caught
-    else:
-        require_or_skip("host-test-hooks", HOOKLESS_HOST)
+        except Alpha2HostError as caught:
+            error = caught
+        else:
+            require_or_skip("host-test-hooks", HOOKLESS_HOST)
     assert error.code == "ALPHA2_ERROR"
     assert "GPU texture readback failed: map-failed" in error.message
     failure = error.failure
@@ -576,10 +577,10 @@ def test_a_retry_after_a_failure_takes_the_frames_already_rendered(
     frames = 12
 
     def export_to(
-        name: str, render_cache: dict[str, Any] | None = None
+        name: str, render_cache: dict[str, Any] | None = None, by: HostClient = client
     ) -> tuple[dict[str, Any], bytes]:
         output = tmp_path / name
-        result = client.export(
+        result = by.export(
             **image_export(
                 output,
                 end_ticks=frames * 120_000 // 24,
@@ -599,14 +600,15 @@ def test_a_retry_after_a_failure_takes_the_frames_already_rendered(
         }
         monkeypatch.setenv("ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME", str(fail_at))
         monkeypatch.setenv("ALPHA2_EXPORT_FAIL_ONCE_MARKER", str(tmp_path / f"failed-{fail_at}"))
-        try:
-            export_to(f"interrupted-{fail_at}.mp4", cache)
-        except Alpha2HostError as error:
-            assert error.failure["code"] == "READBACK_FAILED"
-            assert error.failure["frameIndex"] == fail_at
-        else:
-            require_or_skip("host-test-hooks", HOOKLESS_HOST)
-        resumed, resumed_bytes = export_to(f"resumed-{fail_at}.mp4", cache)
+        with HostClient(host_path=HOST) as failing:
+            try:
+                export_to(f"interrupted-{fail_at}.mp4", cache, failing)
+            except Alpha2HostError as error:
+                assert error.failure["code"] == "READBACK_FAILED"
+                assert error.failure["frameIndex"] == fail_at
+            else:
+                require_or_skip("host-test-hooks", HOOKLESS_HOST)
+            resumed, resumed_bytes = export_to(f"resumed-{fail_at}.mp4", cache, failing)
         assert resumed["renderCache"]["hits"] == fail_at
         assert resumed["renderCache"]["writes"] == frames - fail_at
         assert resumed["frames"] == clean["frames"]

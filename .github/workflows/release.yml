@@ -34,7 +34,8 @@ jobs:
       actions: read
       contents: read
     outputs:
-      skip_validate: ${{ steps.check.outputs.skip_validate }}
+      skip_ci: ${{ steps.check.outputs.skip_ci }}
+      skip_observe: ${{ steps.check.outputs.skip_observe }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,32 +52,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ "$SKIP_VALIDATE" = true ]; then
-            echo "skip_validate=true" >> "$GITHUB_OUTPUT"
+          skip() {
+            echo "skip_ci=$1" | tee -a "$GITHUB_OUTPUT"
+            echo "skip_observe=$2" | tee -a "$GITHUB_OUTPUT"
             exit 0
-          fi
-          if [ "$FORCE_VALIDATE" = true ]; then
-            echo "skip_validate=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if ! git rev-parse --verify origin/main > /dev/null 2>&1; then
-            echo "skip_validate=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          }
+          [ "$SKIP_VALIDATE" = true ] && skip true true
+          [ "$FORCE_VALIDATE" = true ] && skip false false
+          git rev-parse --verify origin/main > /dev/null 2>&1 || skip false false
           tree="$(git rev-parse "$GITHUB_SHA^{tree}")"
           commits="$(git log -n 20 --format='%H %T' origin/main | awk -v tree="$tree" '$2 == tree { print $1 }')"
           if [ -z "$commits" ]; then
             echo "no recent main commit shares tree $tree"
-            echo "skip_validate=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            skip false false
           fi
           mapfile -t shas <<< "$commits"
-          if node scripts/lib/validated-run.mjs --repo "$REPO" --workflow ci.yml "${shas[@]}" &&
-            node scripts/lib/validated-run.mjs --repo "$REPO" --workflow observe.yml "${shas[@]}"; then
-            echo "skip_validate=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip_validate=false" >> "$GITHUB_OUTPUT"
-          fi
+          validated() {
+            node scripts/lib/validated-run.mjs --repo "$REPO" --workflow "$1" "${shas[@]}" >&2 && echo true || echo false
+          }
+          skip "$(validated ci.yml)" "$(validated observe.yml)"
 
   build-release-wasm:
     name: Build release WASM and npm packages
@@ -124,7 +118,7 @@ jobs:
 
   validate:
     needs: [check-validated, build-release-wasm]
-    if: ${{ needs.check-validated.outputs.skip_validate != 'true' }}
+    if: ${{ needs.check-validated.outputs.skip_ci != 'true' }}
     permissions:
       actions: read
       contents: read
@@ -134,13 +128,34 @@ jobs:
 
   observe:
     needs: [check-validated, build-release-wasm]
-    if: ${{ needs.check-validated.outputs.skip_validate != 'true' }}
+    if: ${{ needs.check-validated.outputs.skip_observe != 'true' }}
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/observe.yml
     with:
       wasm-artifact: alpha2-build
+
+  gate:
+    name: Check that ci and observe passed
+    needs: [check-validated, validate, observe]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require a passed run of each workflow, or a skip for its own earlier run
+        shell: bash
+        env:
+          CHECK: ${{ needs.check-validated.result }}
+          CI: ${{ needs.validate.result }}
+          SKIP_CI: ${{ needs.check-validated.outputs.skip_ci }}
+          OBSERVE: ${{ needs.observe.result }}
+          SKIP_OBSERVE: ${{ needs.check-validated.outputs.skip_observe }}
+        run: |
+          passed() { [ "$1" = success ] || { [ "$1" = skipped ] && [ "$2" = true ]; }; }
+          [ "$CHECK" = success ] && passed "$CI" "$SKIP_CI" && passed "$OBSERVE" "$SKIP_OBSERVE" && exit 0
+          echo "::error::check-validated $CHECK, ci $CI (skip $SKIP_CI), observe $OBSERVE (skip $SKIP_OBSERVE)"
+          exit 1
 
   version:
     runs-on: ubuntu-24.04
@@ -189,14 +204,10 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   package:
-    needs: [version, check-validated, build-release-wasm, validate, observe]
+    needs: [version, build-release-wasm, gate]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' &&
-      needs.check-validated.result == 'success' &&
-      needs.build-release-wasm.result == 'success' &&
-      ((needs.validate.result == 'success' && needs.observe.result == 'success') ||
-      (needs.check-validated.outputs.skip_validate == 'true' &&
-      needs.validate.result == 'skipped' && needs.observe.result == 'skipped')) }}
+      needs.build-release-wasm.result == 'success' && needs.gate.result == 'success' }}
     uses: ./.github/workflows/package.yml
     with:
       targets: '["linux-x64","linux-arm64","macos-arm64","win-x64"]'
@@ -204,14 +215,10 @@ jobs:
 
   android:
     name: Android library
-    needs: [version, check-validated, build-release-wasm, validate, observe]
+    needs: [version, build-release-wasm, gate]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' &&
-      needs.check-validated.result == 'success' &&
-      needs.build-release-wasm.result == 'success' &&
-      ((needs.validate.result == 'success' && needs.observe.result == 'success') ||
-      (needs.check-validated.outputs.skip_validate == 'true' &&
-      needs.validate.result == 'skipped' && needs.observe.result == 'skipped')) }}
+      needs.build-release-wasm.result == 'success' && needs.gate.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -292,14 +299,10 @@ jobs:
 
   swift:
     name: Swift package
-    needs: [version, check-validated, build-release-wasm, validate, observe]
+    needs: [version, build-release-wasm, gate]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' &&
-      needs.check-validated.result == 'success' &&
-      needs.build-release-wasm.result == 'success' &&
-      ((needs.validate.result == 'success' && needs.observe.result == 'success') ||
-      (needs.check-validated.outputs.skip_validate == 'true' &&
-      needs.validate.result == 'skipped' && needs.observe.result == 'skipped')) }}
+      needs.build-release-wasm.result == 'success' && needs.gate.result == 'success' }}
     runs-on: macos-26
     timeout-minutes: 60
     permissions:
@@ -492,14 +495,10 @@ jobs:
 
   package-crates:
     name: Package and verify crates
-    needs: [version, check-validated, build-release-wasm, validate, observe]
+    needs: [version, build-release-wasm, gate]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' &&
-      needs.check-validated.result == 'success' &&
-      needs.build-release-wasm.result == 'success' &&
-      ((needs.validate.result == 'success' && needs.observe.result == 'success') ||
-      (needs.check-validated.outputs.skip_validate == 'true' &&
-      needs.validate.result == 'skipped' && needs.observe.result == 'skipped')) }}
+      needs.build-release-wasm.result == 'success' && needs.gate.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:

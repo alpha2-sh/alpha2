@@ -1,7 +1,7 @@
 use crate::query::{hit_test, nearest_point, path_lengths, resample_path, shape_bounds, trim_path};
 use crate::trim::{Measured, TrimSpan, subpaths, trim_together};
 use crate::{
-    CanvasSize, EvaluatedGeometry, EvaluatedItem, EvaluatedPath, EvaluatedSubpath,
+    CanvasSize, DashBudget, EvaluatedGeometry, EvaluatedItem, EvaluatedPath, EvaluatedSubpath,
     EvaluatedTransform, EvaluatedVertex, VectorOp, affine, arclen, build_scene, shapes, spatial,
 };
 use alpha2_model::{FillRule, LineCap, LineJoin, Paint, PolystarKind, Rgba, TrimMode};
@@ -57,6 +57,16 @@ fn points(path: &BezPath) -> Vec<Point> {
             PathEl::ClosePath => None,
         })
         .collect()
+}
+
+fn scene_in(
+    items: &[EvaluatedItem],
+    space: CanvasSize,
+    origin: kurbo::Vec2,
+    canvas: Option<CanvasSize>,
+    dashes: &mut DashBudget,
+) -> Vec<VectorOp> {
+    crate::build_scene_in(items, space, origin, canvas, dashes, &|| false).expect("never stopped")
 }
 
 #[test]
@@ -275,7 +285,13 @@ fn a_span_ending_on_a_segment_boundary_leaves_no_sliver_to_stroke() {
         dash: Vec::new(),
         dash_offset: 0.0,
     };
-    let outline = crate::stroke_outline(&piece, &style, Affine::IDENTITY);
+    let outline = crate::stroke_outline(
+        &piece,
+        &style,
+        Affine::IDENTITY,
+        &mut crate::DashBudget::default(),
+    )
+    .path;
     assert!(
         outline
             .elements()
@@ -588,7 +604,13 @@ fn a_scene_in_a_box_is_the_canvas_scene_moved_there_with_its_paints() {
     let space = CanvasSize::new(40, 30);
     let alone = build_scene(&items, space);
     let canvas = CanvasSize::new(200, 100);
-    let moved = crate::build_scene_in(&items, space, Vec2::new(70.0, 20.0), canvas);
+    let moved = scene_in(
+        &items,
+        space,
+        Vec2::new(70.0, 20.0),
+        Some(canvas),
+        &mut crate::DashBudget::default(),
+    );
     assert_eq!(moved.len(), alone.ops.len());
     for (moved, alone) in moved.iter().zip(&alone.ops) {
         let (
@@ -624,12 +646,55 @@ fn a_scene_in_a_box_is_the_canvas_scene_moved_there_with_its_paints() {
         );
     }
     // Clipped to the canvas, not the box: a scene past the canvas edge covers no more of it.
-    let past = crate::build_scene_in(&items, space, Vec2::new(190.0, 90.0), canvas);
+    let past = scene_in(
+        &items,
+        space,
+        Vec2::new(190.0, 90.0),
+        Some(canvas),
+        &mut crate::DashBudget::default(),
+    );
     for op in &past {
         if let VectorOp::Fill { bounds, .. } = op {
             assert!(bounds.x1 <= 200 && bounds.y1 <= 100, "{bounds:?}");
         }
     }
+}
+
+#[test]
+fn whole_ops_placed_on_a_canvas_are_the_scene_built_there() {
+    let faded = EvaluatedItem::Group {
+        items: Arc::from(vec![rectangle(0.2, 0.3, 0.3, 0.3), fill(), stroke(0.05)]),
+        transform: EvaluatedTransform {
+            opacity: 0.5,
+            ..EvaluatedTransform::default()
+        },
+    };
+    let items = [rectangle(0.5, 0.5, 0.5, 0.25), fill(), faded];
+    let space = CanvasSize::new(64, 32);
+    let canvas = CanvasSize::new(200, 100);
+    let build = |origin: Vec2, canvas: Option<CanvasSize>| {
+        scene_in(
+            &items,
+            space,
+            origin,
+            canvas,
+            &mut crate::DashBudget::default(),
+        )
+    };
+    for origin in [
+        Vec2::ZERO,
+        Vec2::new(70.0, 20.0),
+        Vec2::new(-20.0, 80.0),
+        Vec2::new(500.0, 0.0),
+    ] {
+        let there = build(origin, Some(canvas));
+        let placed = crate::place_ops(build(origin, None), Affine::IDENTITY, canvas);
+        assert_eq!(placed, there, "at {origin:?}");
+        let moved = crate::place_ops(build(Vec2::ZERO, None), Affine::translate(origin), canvas);
+        assert_eq!(moved, there, "moved to {origin:?}");
+    }
+    let flat = Affine::scale_non_uniform(0.0, 1.0);
+    assert_eq!(crate::place_ops(build(Vec2::ZERO, None), flat, canvas), []);
 }
 
 #[test]
@@ -700,7 +765,13 @@ fn a_far_shape_in_a_box_covers_the_canvas_it_covers() {
     };
     for origin in [Vec2::new(70.0, 20.0), Vec2::ZERO] {
         for scale in [4_000.0, 10_000.0] {
-            let ops = crate::build_scene_in(&zoomed(scale), space, origin, canvas);
+            let ops = scene_in(
+                &zoomed(scale),
+                space,
+                origin,
+                Some(canvas),
+                &mut crate::DashBudget::default(),
+            );
             assert_eq!(covered(&ops), [true; 6], "box at {origin:?}, scale {scale}");
         }
     }
@@ -868,4 +939,235 @@ fn a_one_vertex_subpath_is_a_point_and_an_empty_one_is_skipped() {
     assert!((nearest.point.x - 0.2).abs() < 1e-9 && (nearest.point.y - 0.4).abs() < 1e-9);
     path.subpaths.remove(1);
     assert_eq!(nearest_point(&path, SQUARE, Point::new(0.5, 0.4)), None);
+}
+
+fn dashed_line(repeats: f64, strokes: usize) -> (Vec<EvaluatedItem>, CanvasSize) {
+    let size = CanvasSize::new(1920, 1080);
+    let line = line_path(&[(0.005, 0.5), (0.995, 0.5)], false);
+    let mut items = vec![EvaluatedItem::Geometry(EvaluatedGeometry::Path(Arc::new(
+        line,
+    )))];
+    let entry = 0.99 * 1920.0 / repeats / 16.0 / size.unit();
+    items.extend((0..strokes).map(|_| {
+        let mut item = stroke(0.002);
+        if let EvaluatedItem::Stroke { dash, .. } = &mut item {
+            *dash = vec![entry; 16];
+        }
+        item
+    }));
+    (items, size)
+}
+
+fn elements(scene: &crate::VectorScene) -> usize {
+    scene
+        .ops
+        .iter()
+        .map(|op| match op {
+            VectorOp::Fill { path, .. } => path.elements().len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+#[test]
+fn dashes_below_a_pixel_are_bounded_by_what_a_frame_shows() {
+    let (items, size) = dashed_line(16_000.0, 1);
+    let built = elements(&build_scene(&items, size));
+    assert!(built <= 100, "{built} path elements for one stroke");
+}
+
+#[test]
+fn a_scene_draws_a_bounded_number_of_dashes() {
+    let one = {
+        let (items, size) = dashed_line(125.0, 1);
+        elements(&build_scene(&items, size))
+    };
+    assert!(one >= 1_000 * 4, "1,000 dashes are {one} path elements");
+    let (items, size) = dashed_line(125.0, 300);
+    let scene = build_scene(&items, size);
+    let built = elements(&scene);
+    assert!(
+        (190 * one..=205 * one).contains(&built),
+        "300 strokes of 1,000 dashes are {built} path elements, one is {one}"
+    );
+    assert_eq!(scene.ops.len(), 300, "a stroke past the limit is drawn");
+}
+
+#[test]
+fn a_pattern_too_fine_to_draw_keeps_the_mean_coverage_of_its_dashes() {
+    let mean = |cap: LineCap, pattern: f64| {
+        let style = crate::StrokeStyle {
+            width: pattern / 6.0,
+            join: LineJoin::Miter,
+            miter_limit: 4.0,
+            cap,
+            dash: vec![pattern / 3.0, pattern * 2.0 / 3.0],
+            dash_offset: 0.0,
+        };
+        let mut line = BezPath::new();
+        line.move_to((8.0, 8.0));
+        line.line_to((248.0, 8.0));
+        let outline = crate::stroke_outline(
+            &line,
+            &style,
+            Affine::IDENTITY,
+            &mut crate::DashBudget::default(),
+        );
+        let area = kurbo::Shape::area(&outline.path).abs();
+        (
+            outline.path.elements().len(),
+            area * outline.coverage / (240.0 * style.width),
+        )
+    };
+    for cap in [LineCap::Butt, LineCap::Round, LineCap::Square] {
+        let (dashed_elements, dashed) = mean(cap, 0.6);
+        let (even_elements, even) = mean(cap, 0.4);
+        assert!(dashed_elements > 1_000 && even_elements < 100);
+        assert!(
+            (dashed - even).abs() < 0.03 && (0.3..0.6).contains(&even),
+            "{cap:?}: {dashed} dashed, {even} even"
+        );
+    }
+}
+
+#[test]
+fn an_even_stroke_takes_no_dashes_from_the_picture() {
+    let (mut items, size) = dashed_line(16_000.0, 300);
+    let (dashed, _) = dashed_line(125.0, 1);
+    items.extend(dashed.into_iter().skip(1));
+    let scene = build_scene(&items, size);
+    assert!(
+        elements(&scene) >= 1_000 * 4,
+        "the visible pattern is still dashed"
+    );
+}
+
+#[test]
+fn a_shared_measure_reads_the_same_bits() {
+    let mut path = quarter_circle();
+    let end = kurbo::ParamCurve::eval(path.last().expect("a segment"), 1.0);
+    path.push(kurbo::PathSeg::Cubic(kurbo::CubicBez::new(
+        end, end, end, end,
+    )));
+    path.push(kurbo::PathSeg::Cubic(kurbo::CubicBez::new(
+        end,
+        end + Vec2::new(0.7, -1.1),
+        end + Vec2::new(-0.4, 0.9),
+        end + Vec2::new(1.3, 0.2),
+    )));
+    let bits = |(point, direction): (Point, Vec2)| {
+        [point.x, point.y, direction.x, direction.y].map(f64::to_bits)
+    };
+    for closed in [false, true] {
+        let shared = spatial::PathMeasure::new(path.clone(), closed);
+        for step in -100..900 {
+            let fraction = f64::from(step) / 800.0;
+            assert_eq!(
+                bits(shared.at(fraction)),
+                bits(spatial::along_path(&path, closed, fraction)),
+                "{fraction}"
+            );
+        }
+    }
+}
+
+fn outline(count: usize) -> EvaluatedPath {
+    #[allow(clippy::cast_precision_loss)]
+    let at = |index: usize| {
+        let angle = (index % count) as f64 / count as f64 * std::f64::consts::TAU;
+        let radius = 0.3 + 0.03 * libm::sin(angle * 23.0) + 0.01 * libm::sin(angle * 101.0);
+        Point::new(
+            0.5 + radius * libm::cos(angle) * 0.6,
+            0.5 + radius * libm::sin(angle),
+        )
+    };
+    let mut path = line_path(&[(0.0, 0.0), (1.0, 1.0)], true);
+    path.subpaths[0].vertices = (0..count)
+        .map(|index| {
+            let tangent = (at(index + 1) - at(index + count - 1)) / 6.0;
+            EvaluatedVertex {
+                point: at(index),
+                in_tangent: -tangent,
+                out_tangent: tangent,
+            }
+        })
+        .collect();
+    path
+}
+
+fn point_searched_from_the_start(subpath: &crate::trim::Subpath, distance: f64) -> Point {
+    let mut run = 0.0;
+    for segment in &subpath.segments {
+        let length = arclen::length(segment);
+        if distance <= run + length && length > 0.0 {
+            return segment.eval(arclen::parameter_at(segment, distance - run, length));
+        }
+        run += length;
+    }
+    subpath.segments.last().expect("a segment").end()
+}
+
+#[test]
+fn resampling_measures_each_segment_once() {
+    for segments in [50, 200, 2000] {
+        for points in [segments, segments * 3 / 4 + 1, 7] {
+            let path = outline(segments);
+            let before = arclen::WHOLE_LENGTHS.with(std::cell::Cell::get);
+            let resampled = resample_path(&path, SQUARE, &[points]);
+            let measured = arclen::WHOLE_LENGTHS.with(std::cell::Cell::get) - before;
+            assert_eq!(resampled.subpaths[0].vertices.len(), points);
+            assert_eq!(measured, segments as u64, "{segments} into {points}");
+        }
+    }
+}
+
+#[test]
+fn resampling_finds_the_points_a_search_from_the_start_finds() {
+    let mut repeated = outline(12);
+    let vertex = repeated.subpaths[0].vertices[4];
+    let corner = EvaluatedVertex {
+        in_tangent: Vec2::ZERO,
+        out_tangent: Vec2::ZERO,
+        ..vertex
+    };
+    repeated.subpaths[0].vertices.splice(4..5, [corner; 3]);
+    let mut open = repeated.clone();
+    open.subpaths[0].closed = false;
+    open.subpaths[0].vertices.extend([corner; 2]);
+    for path in [outline(60), repeated, open] {
+        let pixels = subpaths(&EvaluatedGeometry::Path(path.clone().into()).to_path(SQUARE));
+        let total: f64 = pixels[0].segments.iter().map(arclen::length).sum();
+        for count in [3, 13, 200] {
+            let closed = path.subpaths[0].closed;
+            let spans = if closed { count } else { count - 1 };
+            #[allow(clippy::cast_precision_loss)]
+            let spacing = total / spans as f64;
+            let resampled = resample_path(&path, SQUARE, &[count]);
+            for (step, vertex) in resampled.subpaths[0].vertices.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let expected = point_searched_from_the_start(&pixels[0], spacing * step as f64);
+                assert_eq!(
+                    (vertex.point.x.to_bits(), vertex.point.y.to_bits()),
+                    (
+                        (expected.x / 100.0).to_bits(),
+                        (expected.y / 100.0).to_bits()
+                    ),
+                    "vertex {step} of {count}, closed: {closed}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_scene_stops_between_its_items() {
+    let mut items = vec![rectangle(0.5, 0.5, 0.5, 0.5)];
+    items.resize(1_000, stroke(0.01));
+    let looks = std::cell::Cell::new(0);
+    let built = crate::build_scene_until(&items, SQUARE, &|| {
+        looks.set(looks.get() + 1);
+        looks.get() == 10
+    });
+    assert_eq!(built, Err(crate::Stopped));
+    assert_eq!(looks.get(), 10);
 }

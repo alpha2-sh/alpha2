@@ -59,6 +59,8 @@ try {
   /** @type {Record<string, [number, number, number]>} */
   const totals = { y: [0, 0, 0], u: [0, 0, 0], v: [0, 0, 0] };
   const worstFrames = [];
+  /** @type {Record<string, number>} */
+  const reductions = {};
   for (let index = 0; index < native.length; index += 1) {
     const time = BigInt(index) * PROJECT_TICKS_PER_FRAME;
     let rendered;
@@ -70,9 +72,10 @@ try {
       }
       if (ticket.kind !== "waiting") throw new Error(\`frame \${index}: \${ticket.kind}\`);
       for (const need of JSON.parse(engine.frameNeeds(time))) {
+        if (need.reduction !== undefined) reductions[need.sourceId] = need.reduction;
         const still = stills[need.sourceId];
-        if (still) engine.uploadPresentedRgbaImage(need.sourceId, still.width, still.height, still.pixels, still.alpha !== "straight", width, height);
-        else uploadPlanarYuvFrame(engine, need.sourceId, BigInt(need.mediaTimeTicks), planar[need.sourceId], width, height);
+        if (still) engine.uploadPresentedRgbaImage(need.sourceId, still.width, still.height, still.pixels, still.alpha !== "straight", width, height, need.reduction);
+        else uploadPlanarYuvFrame(engine, need.sourceId, BigInt(need.mediaTimeTicks), planar[need.sourceId], width, height, need.reduction);
       }
     }
     if (rendered === undefined) throw new Error(\`frame \${index} never rendered\`);
@@ -97,7 +100,7 @@ try {
     worstFrames.push(worst);
   }
   const metric = ([max, sum, count]) => ({ max, mean: sum / count });
-  done({ adapter: JSON.parse(engine.diagnostics()).adapter, frames: native.length, orientations, displaySizes, worstFrames, y: metric(totals.y), u: metric(totals.u), v: metric(totals.v) });
+  done({ adapter: JSON.parse(engine.diagnostics()).adapter, frames: native.length, orientations, displaySizes, reductions, worstFrames, y: metric(totals.y), u: metric(totals.u), v: metric(totals.v) });
 } catch (error) {
   done({ error: error?.stack ?? String(error) });
 }

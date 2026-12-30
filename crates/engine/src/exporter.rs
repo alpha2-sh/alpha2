@@ -534,7 +534,7 @@ impl Exporter {
         self.render_next_measured(project, renderer, frames, Some(timings))
     }
 
-    /// Renders the next frame straight into caller-owned NV12 plane textures.
+    /// Renders the next frame straight into caller-owned NV12 or P010 plane textures.
     ///
     /// Readback-free counterpart of [`Self::render_next_timed`] with identical cursor
     /// accounting.

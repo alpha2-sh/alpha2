@@ -6,7 +6,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::audio::pad_audio_window_to_declared_end;
 use crate::audio::{WindowedAudioSources, merge_sample_ranges};
 use crate::decode::{
     BackwardRun, DecodeBudgetState, DecodeScheduler, ExportDecodeState, HardwareFallbackCounts,
@@ -36,6 +35,11 @@ use alpha2_render::{FrameSubmitTimings, InputSpec, RenderSize};
 use alpha2_time::{MediaTime, TimeRange};
 use serde_json::{Value, json};
 
+#[cfg(feature = "extensions")]
+fn engine_project(project: &Project) -> alpha2_engine::EngineProject {
+    alpha2_engine::EngineProject::new(project.clone()).expect("a valid project")
+}
+
 /// A refusal as the host answers it.
 fn parse_request(line: &str) -> Result<Request, HostError> {
     crate::protocol::parse_request(line).map_err(HostError::from)
@@ -54,9 +58,12 @@ mod decode_handover;
 mod decode_plan;
 mod decoder_sessions;
 mod device_hung;
+#[cfg(all(target_os = "linux", feature = "hwencode"))]
+mod device_lost;
 mod diagnose;
 mod edit;
 mod encoder_refusal;
+mod evidence;
 mod export_pipeline;
 mod extract;
 mod failures;
@@ -72,12 +79,18 @@ mod outputs;
 mod paths;
 mod plugins;
 mod providers;
+mod readback_failure;
+mod reader_child;
+#[cfg(feature = "extensions")]
+mod readers;
 mod remote_media;
 mod render_cache;
 mod rendering;
 mod request_isolation;
 mod request_watch;
 mod requests;
+#[cfg(all(target_os = "linux", feature = "hwencode"))]
+mod smaller_export;
 mod stalls;
 mod stills;
 mod time_offset;
@@ -89,6 +102,10 @@ pub(crate) fn sources<K: Eq + std::hash::Hash>(
         .into_iter()
         .map(|(id, path)| (id, path.into()))
         .collect()
+}
+
+pub(crate) fn request_project(document: &impl ToString) -> crate::request_project::RequestProject {
+    crate::request_project::RequestProject::read(&document.to_string()).expect("project")
 }
 
 pub(crate) fn locations<K: Eq + std::hash::Hash + Clone>(
@@ -235,7 +252,7 @@ fn host_on_shared_device(seed: &SharedHostDevice) -> Result<Host, HostError> {
         .map_err(|diagnostics| {
             HostError::new(
                 "EFFECT_ERROR",
-                format!("built-in effect registration failed: {diagnostics:?}"),
+                format!("built-in effect registration failed: {diagnostics}"),
             )
         })?
         .into_iter()
@@ -323,7 +340,12 @@ fn child_messages(stdout: &[u8]) -> Vec<Value> {
 /// `serve`'s flags from `ALPHA2_TEST_SERVE_ARGS`, for a child that runs `serve`.
 fn test_serve_limits() -> crate::lifecycle::ServeOptions {
     let args = std::env::var("ALPHA2_TEST_SERVE_ARGS").unwrap_or_default();
-    crate::lifecycle::ServeOptions::from_args(args.split_whitespace().map(str::to_owned))
+    let mut args = std::iter::once("serve")
+        .chain(args.split_whitespace())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    crate::reader_policy::take_flags(&mut args).expect("ALPHA2_TEST_SERVE_ARGS");
+    crate::lifecycle::ServeOptions::from_args(args.into_iter().skip(1))
         .expect("ALPHA2_TEST_SERVE_ARGS")
 }
 
@@ -354,6 +376,7 @@ fn run_job(clip: &str, times: &[i64]) -> DecodeJob {
             source_id: source,
             media_time: MediaTime::from_ticks(times[0]),
             following: false,
+            reduction: 1,
         }],
         reverse_runs: HashMap::from([(
             cursor_of(clip),
@@ -376,6 +399,7 @@ fn presented(state: &mut ExportDecodeState, clip: &str, ticks: i64) -> i64 {
                 source_id: source,
                 media_time: MediaTime::from_ticks(ticks),
                 following: false,
+                reduction: 1,
             },
             &CancelToken::default(),
         )
@@ -630,6 +654,11 @@ fn names_written_file(named: &Path, written: &Path) -> bool {
         && named.is_file()
 }
 
+#[cfg(feature = "extensions")]
+fn source_opener() -> Arc<dyn alpha2_extensions::SourceOpener> {
+    Arc::new(alpha2_extensions::Registry::with_defaults())
+}
+
 fn scratch_directory(name: &str) -> alpha2_test_support::ScratchDir {
     alpha2_native::require_pinned_ffmpeg_for_tests();
     alpha2_test_support::scratch_dir(name)
@@ -684,6 +713,7 @@ fn decode_worker_config(
         hardware_decoder_threads: 1,
         max_sessions: concurrency,
         reads: Arc::default(),
+        software_only: Arc::default(),
         reverse_cache_bytes: 0,
         reverse_hardware_surfaces: 0,
         stall_timeout: Duration::from_secs(20),

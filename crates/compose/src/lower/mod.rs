@@ -24,6 +24,7 @@ pub(crate) fn ticks_scaled(ticks: i64, factor: f64) -> i64 {
 }
 
 const CLIP_END_KEYFRAMES: usize = 2;
+const MAX_NODES_AROUND_ONE: usize = alpha2_model::MAX_COMPOSITION_DEPTH;
 const MAX_SPEED_POINTS: usize = alpha2_model::MAX_KEYFRAMES - CLIP_END_KEYFRAMES;
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
@@ -80,6 +81,17 @@ fn motion_fields(node: &Node) -> (Option<&Motion>, Option<&Motion>, Option<f64>)
     }
 }
 
+fn has_staggered_motion(node: &Node) -> bool {
+    let children = match node {
+        Node::Stack(node) => &node.children,
+        Node::Grid(node) => &node.children,
+        _ => return false,
+    };
+    let (enter, exit, _) = motion_fields(node);
+    let enters = |child| motion_fields(child).0.is_some();
+    enter.is_some() || exit.is_some() || children.iter().any(enters)
+}
+
 const ALIGNS: [(Align, f32, f32); 9] = [
     (Align::Center, 0.5, 0.5),
     (Align::Top, 0.5, 0.0),
@@ -131,17 +143,27 @@ impl Context<'_> {
         Ok(ticks)
     }
 
-    /// The duration the facts give for `file`, refused at `field` of the node when absent or
-    /// out of range.
-    pub(crate) fn facts_duration(&self, file: &str, field: &str) -> Result<i64, ComposeError> {
-        let ticks = self
-            .facts
-            .media
-            .get(file)
-            .and_then(|facts| facts.duration_ticks)
-            .ok_or_else(|| Self::error(field, format!(
-                "no duration for \"{file}\" in the facts; gather them for every file `requirements` lists"
-            )))?;
+    pub(crate) fn facts_duration(
+        &self,
+        file: &str,
+        field: &str,
+        instead: &str,
+    ) -> Result<i64, ComposeError> {
+        let facts = self.facts.media.get(file).ok_or_else(|| {
+            Self::error(
+                field,
+                format!(
+                    "no duration for \"{file}\" in the facts; gather them for every file \
+                     `requirements` lists"
+                ),
+            )
+        })?;
+        let ticks = facts.duration_ticks.ok_or_else(|| {
+            Self::error(
+                field,
+                format!("\"{file}\" has no length that can be measured; give {instead}"),
+            )
+        })?;
         if !(0..=MAX_SERIALIZED_TICKS).contains(&ticks) {
             return Err(Self::error(
                 field,
@@ -330,24 +352,38 @@ impl Context<'_> {
 
     /// Lowers `node` and adds its entrance, exit and stagger.
     pub(crate) fn lower(&mut self, node: &Node, path: &str) -> Result<Prim, ComposeError> {
+        if self.open_nodes > MAX_NODES_AROUND_ONE {
+            return Err(Self::error(
+                path,
+                format!("nodes nest at most {MAX_NODES_AROUND_ONE} deep"),
+            ));
+        }
+        self.open_nodes += 1;
         let mut prim = self.lower_node(node, path)?;
+        self.open_nodes -= 1;
+        if let Prim::Audio(audio) = &prim {
+            self.duck_targets.extend(audio.duck_under.clone());
+        }
         let (enter, exit, stagger) = motion_fields(node);
-        // A motion of zero seconds is none.
-        let moves = |motion: &&Motion| motion.duration != Some(0.0);
-        let (enter, exit) = (enter.filter(moves), exit.filter(moves));
+        let preset = |field: &str, motion: Option<&Motion>| {
+            motion
+                .map(|motion| self.preset(path, field, motion))
+                .transpose()
+                .map(Option::flatten)
+        };
+        let (enter, exit) = (preset("enter", enter)?, preset("exit", exit)?);
         if enter.is_some() || exit.is_some() {
-            let motion = NodeMotion {
-                enter: enter
-                    .map(|motion| self.preset(path, "enter", motion))
-                    .transpose()?,
-                exit: exit
-                    .map(|motion| self.preset(path, "exit", motion))
-                    .transpose()?,
-            };
-            prim.head_mut().motion = Some(Box::new(motion));
+            prim.head_mut().motion = Some(Box::new(NodeMotion { enter, exit }));
         }
         if let Some(stagger) = stagger {
-            prim.head_mut().stagger = Self::time(path, "stagger", stagger)?;
+            let stagger = Self::time(path, "stagger", stagger)?;
+            if stagger > 0 && !has_staggered_motion(node) {
+                return Err(Self::error(
+                    &format!("{path}.stagger"),
+                    "nothing enters: give the node or its children an `enter`",
+                ));
+            }
+            prim.head_mut().stagger = stagger;
         }
         Ok(prim)
     }
@@ -419,6 +455,7 @@ impl Context<'_> {
                 tree: self.box_tree(node, path)?,
             }))),
             Node::Matte(matte) => Ok(Prim::Coverage(Box::new(CoveragePrim {
+                number: self.coverage_number(),
                 head: Self::head(path, matte.id.as_ref(), matte.at, matte.duration)?,
                 inset: inset_sides(matte.inset),
                 content: self.lower(&matte.content, &format!("{path}.content"))?,
@@ -461,6 +498,7 @@ impl Context<'_> {
                     })
                     .collect::<Result<Vec<_>, ComposeError>>()?;
                 Ok(Prim::Coverage(Box::new(CoveragePrim {
+                    number: self.coverage_number(),
                     head: Self::head(path, mask.id.as_ref(), mask.at, mask.duration)?,
                     inset: inset_sides(mask.inset),
                     content: self.lower(&mask.content, &format!("{path}.content"))?,
@@ -535,11 +573,26 @@ impl Context<'_> {
             Node::CaptionedVideo(captioned) => {
                 let mut video = Self::item_media(&captioned.video, &format!("{path}.video"))?;
                 video.fit = Some(video.fit.or(captioned.fit).unwrap_or(Fit::Cover));
-                let video = self.lower_media(&video, &format!("{path}.video"))?;
+                let video = self.lower(&Node::Media(video), &format!("{path}.video"))?;
                 let captions =
                     self.lower_captions(&captioned.captions, &format!("{path}.captions"))?;
+                let mut head = Self::head(path, captioned.id.as_ref(), captioned.at, None)?;
+                if let Prim::Visual(visual) = &video {
+                    let played = match &visual.content {
+                        Content::Video(video) if !video.looped => Some(video.natural()),
+                        _ => None,
+                    };
+                    head.duration = visual
+                        .head
+                        .duration
+                        .or(played)
+                        .map(|length| {
+                            add_ticks(visual.head.at.unwrap_or(0), length, &visual.head.path)
+                        })
+                        .transpose()?;
+                }
                 Ok(Prim::Stack(StackPrim {
-                    head: Self::head(path, captioned.id.as_ref(), captioned.at, None)?,
+                    head,
                     children: vec![video, captions],
                     inset: [0.0; 4],
                     grid: None,

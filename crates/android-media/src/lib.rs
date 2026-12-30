@@ -9,6 +9,8 @@ mod audio;
 mod codec;
 #[cfg(target_os = "android")]
 mod encode;
+#[cfg(any(target_os = "android", test))]
+mod input_size;
 #[cfg(target_os = "android")]
 mod surface;
 #[cfg(target_os = "android")]

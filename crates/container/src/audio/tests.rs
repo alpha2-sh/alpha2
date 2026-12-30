@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use alpha2_media::{Speaker, SpeakerLayout};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::tests::{CountedReads, check_failed_reads, end_of_packets};
 use crate::{AudioCodec, AudioTrack, CodecLayout, PcmFormat, codec_layout};
 
 const AUDIO_EXTENSIONS: [&str; 5] = ["wav", "aac", "flac", "ogg", "mp3"];
@@ -181,7 +183,16 @@ fn audio_files_demux_like_ffmpeg() {
         }
 
         let packets = read_all(reader.as_mut());
-        let rows = packets.iter().map(row).collect::<Vec<_>>();
+        let mut rows = packets.iter().map(row).collect::<Vec<_>>();
+        if name == "audio-adts-rate-change.aac" {
+            // FFmpeg times every ADTS packet at the first frame's rate.
+            for (index, row) in rows.iter_mut().enumerate() {
+                let time = Value::from(index * 655_360);
+                row[0] = time.clone();
+                row[1] = time;
+                row[2] = Value::from(655_360);
+            }
+        }
         let spelled = want["packets"].as_array().expect("packets");
         for (index, (ours, theirs)) in rows.iter().zip(spelled).enumerate() {
             assert_eq!(ours, theirs, "{name}: packet {index}");
@@ -193,22 +204,13 @@ fn audio_files_demux_like_ffmpeg() {
             "{name}: packet stream"
         );
 
-        if codec == "aac" {
-            // FFmpeg estimates an ADTS stream's duration from the bit rate of the frames it
-            // probes; the reader counts frames.
-            let frames = i64::try_from(packets.len()).expect("count");
-            assert_eq!(
-                track.duration,
-                Some(frames * packets[0].duration),
-                "{name}: duration"
-            );
+        // FFmpeg estimates the duration of ADTS and of MP3 without a frame count from the bit rate.
+        let stated = if codec == "aac" || name == "audio-mp3-mpeg2-id3v1.mp3" {
+            None
         } else {
-            assert_eq!(
-                track.duration,
-                want["duration"].as_i64(),
-                "{name}: duration"
-            );
-        }
+            want["duration"].as_i64()
+        };
+        assert_eq!(track.duration, stated, "{name}: duration");
 
         // FFmpeg signals MP3 gapless playback only through the first packet's skip samples.
         let priming = if codec == "mp3" {
@@ -386,6 +388,145 @@ fn mp3_streams_skip_junk_before_the_first_frame() {
     assert_eq!(packets, expected);
 }
 
+fn end_ticks(data: Vec<u8>) -> Option<i64> {
+    let mut reader = open_bytes(data).expect("open");
+    let end = reader.presented_end(TRACK).expect("end")?;
+    Some(rescale(
+        end,
+        120_000,
+        i64::from(reader.tracks()[0].timescale),
+    ))
+}
+
+fn read(name: &str) -> Vec<u8> {
+    std::fs::read(corpus().join(name)).expect(name)
+}
+
+#[test]
+fn a_raw_aac_file_is_as_long_as_its_frames() {
+    let expected = rescale(23 * 1024, 120_000, 44_100) + 25 * 1024 * 120_000 / 48_000;
+    let found = end_ticks(read("audio-adts-rate-change.aac")).expect("end");
+    assert_eq!((found, expected), (128_087, 128_087));
+    assert_eq!(end_ticks(read("audio-adts.aac")), Some(51_200));
+}
+
+#[test]
+fn opening_a_raw_aac_file_reads_its_first_frames() {
+    let data = read("audio-adts.aac").repeat(1_000);
+    let (source, read) = CountedReads::of(data);
+    let reader = crate::open_source(Box::new(source)).expect("open");
+    assert_eq!(reader.tracks()[0].duration, None);
+    let read = read.load(Ordering::Relaxed);
+    assert!(read < 1 << 20, "{read} bytes read");
+}
+
+/// Frames of silence: MPEG-1 Layer III, 44.1 kHz stereo, at the bit rates of `indices`.
+fn mp3_frames(indices: impl IntoIterator<Item = u8>) -> Vec<u8> {
+    let mut data = Vec::new();
+    for index in indices {
+        let header = [0xff, 0xfb, index << 4, 0x44];
+        let size = mpeg::frame_size(u32::from_be_bytes(header)).expect("header");
+        let at = data.len();
+        data.extend(header);
+        data.resize(at + size, 0);
+    }
+    data
+}
+
+#[test]
+fn an_mp3_without_a_frame_count_is_counted() {
+    let data = mp3_frames((0..200).map(|frame| if frame < 20 { 1 } else { 14 }));
+    assert_eq!(
+        open_bytes(data.clone()).expect("open").tracks()[0].duration,
+        None
+    );
+    assert_eq!(end_ticks(data), Some(rescale(200 * 1152, 120_000, 44_100)));
+}
+
+#[test]
+fn an_mp3_whose_frame_count_disagrees_is_counted() {
+    let once = read("audio-mp3-lame.mp3");
+    assert_eq!(end_ticks(once.clone()), Some(63_007));
+    let stated = open_bytes(once.clone()).expect("open").tracks()[0].duration;
+    assert!(stated.is_some());
+    let twice = [once.clone(), once.clone()].concat();
+    let doubled = open_bytes(twice.clone()).expect("open").tracks()[0].duration;
+    assert_eq!(doubled, None);
+    assert_eq!(end_ticks(twice), Some(rescale(43 * 1152, 120_000, 44_100)));
+    let half = once[..once.len() / 2].to_vec();
+    assert!(end_ticks(half).expect("end") < 40_000);
+}
+
+#[test]
+fn tags_after_the_audio_do_not_count_against_the_frame_count() {
+    let mut data = read("audio-mp3-lame.mp3");
+    let mut ape = b"APETAGEX".to_vec();
+    ape.extend(2000_u32.to_le_bytes());
+    ape.extend(32_u32.to_le_bytes());
+    ape.extend(1_u32.to_le_bytes());
+    ape.extend((1_u32 << 31).to_le_bytes());
+    ape.extend([0; 8]);
+    data.extend(&ape);
+    data.extend(&ape);
+    data.extend(b"TAG");
+    data.resize(data.len() + 125, 0);
+    assert!(
+        open_bytes(data).expect("open").tracks()[0]
+            .duration
+            .is_some()
+    );
+}
+
+fn seconds(ticks: i64, timescale: u32) -> f64 {
+    f64::from(i32::try_from(ticks).expect("ticks")) / f64::from(timescale)
+}
+
+fn end_from_edges(data: &[u8]) -> (Option<f64>, Option<f64>) {
+    let from = id3v2_len(data).map_or(0, |len| usize::try_from(len).expect("tag"));
+    let edges = mpeg::Mp3Edges {
+        head: &data[from..data.len().min(from + mpeg::MP3_HEAD_BYTES)],
+        tail: &data[data.len() - mpeg::MP3_TAIL_BYTES..],
+        byte_length: (data.len() - from) as u64,
+    };
+    let mut reader = open_bytes(data.to_vec()).expect("open");
+    let timescale = reader.tracks()[0].timescale;
+    let last = read_all(reader.as_mut()).pop().expect("a packet");
+    let last_frame = (
+        seconds(last.pts, timescale),
+        seconds(last.pts + last.duration, timescale),
+    );
+    (
+        edges.presented_end(None),
+        edges.presented_end(Some(last_frame)),
+    )
+}
+
+#[test]
+fn the_edges_of_an_mp3_say_where_the_whole_file_ends() {
+    let ticks = |end: Option<f64>| end.map(|end| (end * 120_000.0).round());
+    let tagged = read("audio-mp3-lame.mp3");
+    let (counted, walked) = end_from_edges(&tagged);
+    assert_eq!((ticks(counted), counted), (Some(63_007.0), walked));
+
+    let mut appended = tagged;
+    let junk = appended.len() / 4;
+    appended.resize(appended.len() + junk, 0);
+    let (counted, walked) = end_from_edges(&appended);
+    assert_eq!(counted, None);
+    let whole = end_ticks(appended).expect("end");
+    assert_eq!(
+        ticks(walked),
+        Some(f64::from(i32::try_from(whole).expect("ticks")))
+    );
+
+    let (counted, walked) = end_from_edges(&mp3_frames([9; 600]));
+    assert_eq!(counted, None);
+    assert_eq!(
+        ticks(walked),
+        Some((600.0 * 1152.0 * 120_000.0 / 44_100.0_f64).round())
+    );
+}
+
 /// A WAVE file with an extensible `fmt ` chunk, a padded odd chunk and `data`.
 fn wave(bits: u16, valid: u16, mask: u32, channels: u16, data: &[u8]) -> Vec<u8> {
     let align = channels * bits / 8;
@@ -420,6 +561,40 @@ fn wave(bits: u16, valid: u16, mask: u32, channels: u16, data: &[u8]) -> Vec<u8>
     file.extend(u32::try_from(body.len()).expect("size").to_le_bytes());
     file.extend(body);
     file
+}
+
+#[test]
+fn a_long_file_ends_where_its_last_packet_does_without_being_read() {
+    let mut data = wave(16, 16, 3, 2, &vec![0; 32 << 20]);
+    let frames = (32 << 20) / 4;
+    let (source, read) = CountedReads::of(data.clone());
+    let mut reader = crate::open_source(Box::new(source)).expect("open");
+    assert_eq!(reader.presented_end(TRACK).expect("end"), Some(frames));
+    let read = read.load(Ordering::Relaxed);
+    assert!(read < 2 << 20, "{read} bytes read");
+    data.truncate(data.len() - 4 * 1_000);
+    let mut cut = open_bytes(data).expect("open");
+    assert_eq!(cut.presented_end(TRACK).expect("end"), Some(frames - 1_000));
+}
+
+#[test]
+fn the_end_of_a_cut_file_is_the_end_of_the_packets_it_still_has() {
+    for name in audio_corpus_files() {
+        let whole = std::fs::read(corpus().join(&name)).expect("read");
+        for part in 2..8 {
+            let data = whole[..whole.len() * part / 8].to_vec();
+            let (Ok(mut walked), Ok(mut reader)) = (open_bytes(data.clone()), open_bytes(data))
+            else {
+                continue;
+            };
+            let track = reader.tracks()[0].clone();
+            assert_eq!(
+                reader.presented_end(TRACK).expect(&name),
+                end_of_packets(&name, walked.as_mut(), &track),
+                "{name} cut to {part}/8"
+            );
+        }
+    }
 }
 
 #[test]
@@ -668,6 +843,7 @@ fn written_wav(name: &str, track: &TrackInfo, chunks: &[Vec<u8>]) -> PathBuf {
                 data: Bytes::copy_from_slice(chunk),
                 discard: (0, 0),
                 hidden: false,
+                description: 0,
             })
             .expect("packet");
         pts += frames;
@@ -738,6 +914,23 @@ fn a_wav_written_reads_back_sample_for_sample() {
 }
 
 #[test]
+fn derived_sound_with_speakers_a_mask_cannot_say_names_no_positions() {
+    let twice = SpeakerLayout::new(&[Speaker::FrontRight, Speaker::FrontRight, Speaker::FrontLeft])
+        .expect("layout");
+    assert!(crate::wave_channel_layout(&twice).is_err());
+    assert_eq!(crate::derived_wave_layout(&twice), (Some(0), vec![0, 1, 2]));
+    let swapped = SpeakerLayout::new(&[Speaker::FrontRight, Speaker::FrontLeft]).expect("layout");
+    assert_eq!(
+        crate::derived_wave_layout(&swapped),
+        crate::wave_channel_layout(&swapped).expect("a mask")
+    );
+    assert_eq!(
+        crate::derived_wave_layout(&SpeakerLayout::STEREO),
+        (None, vec![0, 1])
+    );
+}
+
+#[test]
 fn a_wav_writer_refuses_what_a_wave_file_cannot_hold() {
     use crate::ContainerWriter;
 
@@ -782,6 +975,7 @@ fn a_wav_writer_refuses_what_a_wave_file_cannot_hold() {
         data: Bytes::from(vec![0; bytes]),
         discard: (0, 0),
         hidden: false,
+        description: 0,
     };
     assert!(writer.write(packet(0, 3)).is_err(), "part of a frame");
     assert!(writer.write(packet(5, 4)).is_err(), "a gap");
@@ -893,4 +1087,64 @@ fn a_wave_with_fewer_valid_bits_than_its_container_declares_the_samples_it_holds
             "{valid} bits in {bits}"
         );
     }
+}
+
+#[test]
+fn a_failed_read_of_a_sound_file_is_an_error_of_its_end() {
+    for (data, every_frame) in [
+        (read("audio-adts.aac").repeat(400), true),
+        (read("audio-mp3-mpeg2-id3v1.mp3").repeat(600), true),
+        (wave(16, 16, 3, 2, &vec![0; 2 << 20]), false),
+    ] {
+        let failures = check_failed_reads(&data);
+        assert!(failures > if every_frame { 8 } else { 0 }, "{failures}");
+    }
+}
+
+#[test]
+fn a_failed_read_leaves_no_bytes_to_read_again() {
+    let data = (0..1_u32 << 18)
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let far = data.len() - 8;
+    let (source, _) = alpha2_test_support::FailsOnce::at(far as u64, data.clone());
+    let mut input = Input::new(Box::new(source)).expect("input");
+    assert_eq!(input.peek(0, 8).expect("bytes"), &data[..8]);
+    assert!(input.peek(far as u64, 8).is_err());
+    assert_eq!(input.peek(0, 8).expect("bytes"), &data[..8]);
+    assert_eq!(input.peek(far as u64, 8).expect("bytes"), &data[far..]);
+}
+
+#[test]
+fn a_wav_holds_every_frame_its_riff_size_can_count() {
+    let shape = |channels, bytes_per_sample, extensible| crate::WavShape {
+        sample_rate: 48_000,
+        channels,
+        bytes_per_sample,
+        extensible,
+    };
+    for (shape, overhead) in [
+        (shape(2, 4, false), 36),
+        (shape(2, 2, false), 36),
+        (shape(1, 3, false), 36),
+        (shape(6, 4, true), 60),
+    ] {
+        let frame = u64::from(shape.channels) * u64::from(shape.bytes_per_sample);
+        let most = (u64::from(u32::MAX) - overhead) / frame;
+        assert_eq!(
+            shape.data_bytes(most).map(u64::from),
+            Ok(most * frame),
+            "{shape:?}"
+        );
+        assert!(shape.data_bytes(most + 1).is_err(), "{shape:?}");
+        assert!(shape.data_bytes(u64::MAX).is_err(), "{shape:?}");
+    }
+    let refused = shape(2, 4, false)
+        .data_bytes(4 * 3_600 * 48_000)
+        .expect_err("four hours");
+    assert_eq!(
+        refused.to_string(),
+        "4.00 hours of sound in 2 channels are more than the 4 GiB a WAV file holds, which are \
+         3.11 hours at 48000 Hz and 32 bits"
+    );
 }

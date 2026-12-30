@@ -4,7 +4,7 @@
 use super::KernelContext;
 use crate::RenderSize;
 
-/// The shader's `uv` at the centre of pixel `(x, y)`: `(0, 0)` top-left.
+/// The shader's `uv` at the center of pixel `(x, y)`: `(0, 0)` top-left.
 #[inline]
 #[allow(clippy::cast_precision_loss)]
 pub(crate) fn pixel_uv(size: RenderSize, x: u32, y: u32) -> [f32; 2] {
@@ -30,18 +30,47 @@ pub(crate) fn shade_row(
     }
 }
 
-/// `dpdxFine(field)` at `(x, y)`: right minus left pixel of its 2x2 quad's row.
-#[inline]
-pub(crate) fn dpdx_fine(size: RenderSize, x: u32, y: u32, field: impl Fn([f32; 2]) -> f32) -> f32 {
-    let left = x & !1;
-    field(pixel_uv(size, left + 1, y)) - field(pixel_uv(size, left, y))
+pub(crate) trait QuadValue: Copy {
+    fn width(self, across: Self, down: Self) -> Self;
 }
 
-/// `dpdyFine(field)` at pixel `(x, y)`.
+impl QuadValue for f32 {
+    #[inline]
+    fn width(self, across: Self, down: Self) -> Self {
+        (self - across).abs() + (self - down).abs()
+    }
+}
+
+impl<T: QuadValue, const N: usize> QuadValue for [T; N] {
+    #[inline]
+    fn width(self, across: Self, down: Self) -> Self {
+        std::array::from_fn(|index| self[index].width(across[index], down[index]))
+    }
+}
+
+impl<A: QuadValue, B: QuadValue> QuadValue for (A, B) {
+    #[inline]
+    fn width(self, across: Self, down: Self) -> Self {
+        (
+            self.0.width(across.0, down.0),
+            self.1.width(across.1, down.1),
+        )
+    }
+}
+
+/// `field` at the center of pixel `(x, y)` and its `fwidthFine` there. WGSL takes fine derivatives
+/// between the pixels of one row or column of a 2x2 quad.
 #[inline]
-pub(crate) fn dpdy_fine(size: RenderSize, x: u32, y: u32, field: impl Fn([f32; 2]) -> f32) -> f32 {
-    let top = y & !1;
-    field(pixel_uv(size, x, top + 1)) - field(pixel_uv(size, x, top))
+pub(crate) fn quad<T: QuadValue>(
+    size: RenderSize,
+    x: u32,
+    y: u32,
+    field: impl Fn([f32; 2]) -> T,
+) -> (T, T) {
+    let here = field(pixel_uv(size, x, y));
+    let across = field(pixel_uv(size, x ^ 1, y));
+    let down = field(pixel_uv(size, x, y ^ 1));
+    (here, here.width(across, down))
 }
 
 /// `fwidthFine(field)` at pixel `(x, y)`.
@@ -52,7 +81,7 @@ pub(crate) fn fwidth_fine(
     y: u32,
     field: impl Fn([f32; 2]) -> f32,
 ) -> f32 {
-    dpdx_fine(size, x, y, &field).abs() + dpdy_fine(size, x, y, &field).abs()
+    quad(size, x, y, field).1
 }
 
 #[inline]
@@ -222,10 +251,10 @@ pub(crate) fn transition_row(
     shade: impl Fn(u32, [f32; 2]) -> [f32; 4],
 ) {
     if context.progress() <= 0.0 {
-        return shade_row(context, y, x0, out, |_, uv| context.from_color(uv));
+        return shade_row(context, y, x0, out, |x, _| context.from_here(x, y));
     }
     if context.progress() >= 1.0 {
-        return shade_row(context, y, x0, out, |_, uv| context.to_color(uv));
+        return shade_row(context, y, x0, out, |x, _| context.to_here(x, y));
     }
     shade_row(context, y, x0, out, shade);
 }
@@ -341,8 +370,61 @@ pub(crate) fn builtin_rgb_to_hsv(c: [f32; 3]) -> [f32; 3] {
 pub(crate) fn builtin_hsv_to_rgb(hsv: [f32; 3]) -> [f32; 3] {
     let h = fract(hsv[0]) * 6.0;
     [5.0_f32, 3.0, 1.0].map(|n| {
-        let k = (n + h) % 6.0;
+        let k = hue_wheel(n + h);
         let ramp = k.min(4.0 - k).clamp(0.0, 1.0);
         hsv[2] - hsv[2] * hsv[1] * ramp
     })
+}
+
+#[inline]
+fn hue_wheel(value: f32) -> f32 {
+    if value >= 6.0 { value - 6.0 } else { value }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn fine_width(size: RenderSize, [x, y]: [u32; 2], field: impl Fn([f32; 2]) -> f32) -> f32 {
+        let (left, top) = (x & !1, y & !1);
+        let across = field(pixel_uv(size, left + 1, y)) - field(pixel_uv(size, left, y));
+        let down = field(pixel_uv(size, x, top + 1)) - field(pixel_uv(size, x, top));
+        across.abs() + down.abs()
+    }
+
+    #[test]
+    fn the_hue_wheel_wraps_as_a_remainder() {
+        for bits in (1.0_f32.to_bits()..12.0_f32.to_bits()).step_by(97) {
+            let value = f32::from_bits(bits);
+            assert_eq!(hue_wheel(value).to_bits(), (value % 6.0).to_bits());
+        }
+    }
+
+    #[test]
+    fn a_quad_gives_the_pixel_and_the_same_width() {
+        for (width, height) in [(1, 1), (7, 5), (64, 37), (1921, 1081)] {
+            let size = RenderSize::new(width, height).expect("size");
+            for step in 0..400_u32 {
+                let (x, y) = (pcg(step) % width, pcg(step ^ 0x5eed) % height);
+                let turn = builtin_unit(pcg(step + 7)) * 40.0;
+                let field = |uv: [f32; 2]| {
+                    [
+                        libm::sinf(uv[0] * turn + uv[1] * 3.0),
+                        (uv[0] * turn).floor() - uv[1],
+                    ]
+                };
+                let evaluations = Cell::new(0);
+                let (value, widths) = quad(size, x, y, |uv| {
+                    evaluations.set(evaluations.get() + 1);
+                    field(uv)
+                });
+                assert_eq!(evaluations.get(), 3);
+                let expected = field(pixel_uv(size, x, y));
+                assert_eq!(value.map(f32::to_bits), expected.map(f32::to_bits));
+                let expected = [0, 1].map(|c| fine_width(size, [x, y], |uv| field(uv)[c]));
+                assert_eq!(widths.map(f32::to_bits), expected.map(f32::to_bits));
+            }
+        }
+    }
 }

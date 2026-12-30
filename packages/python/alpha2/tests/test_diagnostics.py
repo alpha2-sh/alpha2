@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -182,3 +183,41 @@ def test_the_command_line_prints_the_text_and_exits_one_on_an_error(tmp_path: Pa
     assert run_cli(str(valid), "--output", str(output)).returncode == 2
     missing = run_cli(str(tmp_path / "none.json"))
     assert missing.returncode == 2 and "IO_ERROR" in missing.stderr
+
+
+@pytest.mark.parametrize("encoding", [None, "utf-8", "cp1252", "cp949"])
+def test_the_json_report_parses_whatever_the_output_encoding_is(
+    encoding: str | None, tmp_path: Path
+) -> None:
+    """``None`` leaves the platform's own encoding: the ANSI code page on Windows before 3.15."""
+    project = corpus("builder-tutorial-project.json")
+    project["name"] = "Launch \U0001f680 r\u00e9sum\u00e9 \ud55c\uae00"
+    file = tmp_path / "project.json"
+    file.write_text(json.dumps(project, ensure_ascii=False), encoding="utf-8")
+    environment = {key: value for key, value in os.environ.items() if key != "PYTHONIOENCODING"}
+    if encoding is not None:
+        environment["PYTHONIOENCODING"] = encoding
+    answered = subprocess.run(
+        [sys.executable, "-m", "alpha2", "diagnose", str(file), "--fix", "--json"],
+        capture_output=True,
+        env=environment,
+        check=True,
+    )
+    report = json.loads(answered.stdout)
+    assert json.loads(report["fixed"])["name"] == project["name"]
+
+
+def test_the_command_refuses_facts_and_fonts_for_a_template(tmp_path: Path) -> None:
+    file = tmp_path / "template.json"
+    file.write_text("{}")
+    refused = run_cli(str(file), "--kind", "template", "--font", "a.ttf")
+    assert refused.returncode == 2
+    assert "--facts and --font are a spec's" in refused.stderr
+
+
+def test_the_command_refuses_latin_1_text_naming_its_first_bad_byte(tmp_path: Path) -> None:
+    file = tmp_path / "project.json"
+    file.write_bytes('{"name": "\u00e9"}'.encode("latin-1"))
+    refused = run_cli(str(file))
+    assert refused.returncode == 2
+    assert "INVALID_INPUT" in refused.stderr and "invalid byte at offset 10" in refused.stderr

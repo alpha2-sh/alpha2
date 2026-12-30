@@ -9,6 +9,7 @@ const skip = wasmSkip(import.meta.url);
 
 let exportAudioTimeline;
 let audioFileName;
+let AudioWindowSupplier;
 if (!skip) {
   const wasm = await import("alpha2/wasm");
   wasm.initSync({
@@ -16,6 +17,7 @@ if (!skip) {
   });
   ({ exportAudioTimeline, audioFileName } =
     await import("../dist/browser/runtime/audio-files.js"));
+  ({ AudioWindowSupplier } = await import("../dist/browser/runtime/audio.js"));
 }
 
 const RATE = 48_000;
@@ -161,7 +163,7 @@ function scripted({
       onProgress: (progress) => log.progress.push(progress),
       ...extra,
     });
-  return { log, run };
+  return { engine, log, run };
 }
 
 const quiet = async (body) => {
@@ -387,6 +389,27 @@ test(
 );
 
 test(
+  "an audio-only export discards every output after its engine trapped",
+  { skip },
+  async () => {
+    const { engine, log, run } = scripted();
+    const trapped = () => {
+      throw new WebAssembly.RuntimeError("unreachable");
+    };
+    engine.renderAudio = trapped;
+    engine.endExport = trapped;
+    await assert.rejects(
+      run({
+        container: "wav",
+        stems: [{ node: { bus: "bed" }, container: "wav" }],
+      }),
+      (error) => error.name === "ExportFailureError",
+    );
+    assert.deepEqual(log.aborted.toSorted(), ["Song.0.wav", "Song.wav"]);
+  },
+);
+
+test(
   "an audio-only file is named by its container's audio extension",
   { skip },
   () => {
@@ -420,8 +443,16 @@ test(
       "setOutputLoudnessMetering true",
       ...metered,
       "setOutputLoudnessMetering false",
+      "setNormalizationGainDb 0",
       "endExport",
     ]);
+    const measuring = log.progress.filter(({ phase }) => phase === "measuring");
+    assert.deepEqual(log.progress.slice(0, measuring.length), measuring);
+    assert.deepEqual(
+      measuring.map(({ samples }) => samples),
+      [4_096, 8_192, FRAMES],
+    );
+    assert.ok(measuring.every(({ sampleCount }) => sampleCount === FRAMES));
     const summary = (integratedLufs) => ({
       integratedLufs,
       loudnessRangeLu: 1,
@@ -490,5 +521,94 @@ test(
       assert.equal(log.request, undefined);
       assert.deepEqual(log.order, []);
     }
+  },
+);
+
+class SilentFile extends Blob {
+  reads = 0;
+  #never() {
+    this.reads += 1;
+    return new Promise(() => {});
+  }
+  get size() {
+    return 1_000_000;
+  }
+  slice() {
+    return { arrayBuffer: () => this.#never(), stream: () => this.stream() };
+  }
+  stream() {
+    return new ReadableStream({ pull: () => this.#never() });
+  }
+}
+
+function silentSupplier() {
+  const file = new SilentFile([]);
+  const asset = { hasAudio: true, file };
+  const supplier = new AudioWindowSupplier({ get: () => asset });
+  supplier.configure(
+    {
+      audioNeeds: () =>
+        JSON.stringify([
+          { sourceId: "voice", startTicks: "0", endTicks: "12000" },
+        ]),
+      audioRetainedWindows: () => "[]",
+    },
+    {
+      settings: { sample_rate: RATE },
+      sources: [{ id: "voice", kind: "audio" }],
+    },
+  );
+  return { supplier, file };
+}
+
+const settledWithin = (promise, ms) => {
+  let timer;
+  return Promise.race([
+    promise.then(
+      () => "resolved",
+      (error) => error,
+    ),
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, ms, "still pending");
+    }),
+  ]).finally(() => clearTimeout(timer));
+};
+
+const opened = async (file) => {
+  while (file.reads === 0) await new Promise((done) => setTimeout(done, 5));
+};
+
+test(
+  "a cancel ends an audio export at once while a file does not open",
+  { skip },
+  async () => {
+    const { supplier, file } = silentSupplier();
+    const { log, run } = scripted();
+    const controller = new AbortController();
+    const reason = new Error("user");
+    const done = quiet(() =>
+      run(
+        { container: "wav" },
+        { audioSupplier: supplier, signal: controller.signal },
+      ),
+    );
+    const ended = settledWithin(done, 10_000);
+    await opened(file);
+    controller.abort(reason);
+    assert.equal(await ended, reason);
+    assert.deepEqual(log.order, ["beginExport", "endExport"]);
+    await supplier.close();
+  },
+);
+
+test(
+  "closing the audio supplier does not wait for a file that does not open",
+  { skip },
+  async () => {
+    const { supplier, file } = silentSupplier();
+    const supplied = settledWithin(supplier.supply(0, 4_096), 10_000);
+    await opened(file);
+    assert.equal(await settledWithin(supplier.close(), 5_000), "resolved");
+    assert.equal((await supplied).name, "AbortError");
   },
 );

@@ -23,25 +23,25 @@ use alpha2_render::{
     BlendMode, BlendSpace, Color, ColorPolicy, CpuImage, CpuRenderer, CpuSource, EffectId,
     EffectParams, EffectRuntime, GAUSSIAN_BLUR_ID, GraphLayer, LayerTransform, Lut3dData,
     ParamValue, PlaneTarget, RenderControls, RenderGraph, RenderNodeId, RenderSize, SourceAlpha,
-    SourcePlane, SourcePresentation, SourceView, Yuv420pTargets, YuvFrame, YuvPlanes,
+    SourceFit, SourcePlane, SourcePresentation, SourceView, Yuv420pTargets, YuvFrame, YuvPlanes,
     hdr::HdrToneMap,
 };
 use alpha2_time::MediaTime;
 
 /// [`graph_hash`] on linux-x64; equals the renderer's own determinism test pin.
-pub const PINNED_GRAPH_HASH: u64 = 2_317_355_044_482_758_383;
+pub const PINNED_GRAPH_HASH: u64 = 6_100_261_425_302_856_951;
 
 /// [`blur_and_stroke_hash`] on linux-x64.
-pub const PINNED_BLUR_AND_STROKE_HASH: u64 = 13_276_313_216_206_182_666;
+pub const PINNED_BLUR_AND_STROKE_HASH: u64 = 6_345_417_245_681_448_087;
 
 /// [`project_hash`] on linux-x64.
 pub const PINNED_PROJECT_HASH: u64 = 13_843_114_425_496_064_382;
 
 /// [`text_fit_hash`] on linux-x64.
-pub const PINNED_TEXT_FIT_HASH: u64 = 14_541_541_559_430_586_104;
+pub const PINNED_TEXT_FIT_HASH: u64 = 224_928_557_328_798_477;
 
 /// [`rich_text_hash`] on linux-x64.
-pub const PINNED_RICH_TEXT_HASH: u64 = 18_085_095_481_186_464_807;
+pub const PINNED_RICH_TEXT_HASH: u64 = 13_893_606_156_892_068_901;
 
 /// A text generator and a caption cue whose runs set faces, sizes (one keyframed), paints,
 /// backgrounds and decorations.
@@ -71,7 +71,7 @@ const RICH_TEXT_FONTS: [(&str, &[u8]); 4] = [
 pub const RICH_TEXT_TIMES: [i64; 3] = [0, 30_000, 90_000];
 
 /// [`text_selectors_hash`] on linux-x64.
-pub const PINNED_TEXT_SELECTORS_HASH: u64 = 3_005_304_510_031_162_598;
+pub const PINNED_TEXT_SELECTORS_HASH: u64 = 2_351_347_675_351_259_191;
 
 /// Text generators, captions and a layout text whose animators select units in eased, ordered
 /// and patterned ways.
@@ -82,7 +82,7 @@ pub const TEXT_SELECTORS_PROJECT_JSON: &str =
 pub const TEXT_SELECTORS_TIMES: [i64; 4] = [0, 30_000, 55_000, 100_000];
 
 /// [`sources_hash`] on linux-x64.
-pub const PINNED_SOURCES_HASH: u64 = 13_512_731_293_498_072_585;
+pub const PINNED_SOURCES_HASH: u64 = 10_147_225_645_580_287_122;
 
 /// [`generators_hash`] on linux-x64.
 pub const PINNED_GENERATORS_HASH: u64 = 11_367_061_629_621_956_686;
@@ -468,9 +468,9 @@ fn packed(
 
 /// FNV-1a hash of decoded sources through every presentation path: I420 upright, in all eight
 /// orientations, cropped and anamorphic, minified 3x and 5x; NV12; P010 and BT.2020 SDR; YUVA
-/// with a soft edge; HLG and PQ tone-mapped; straight RGBA8 minified; a gradient fill. Each
-/// picture is packed as 10-bit 4:4:4 with alpha, then all are composited and packed as 8-bit
-/// 4:2:0, 10-bit 4:2:2 and 8-bit 4:4:4 with alpha.
+/// with a soft edge; HLG and PQ tone-mapped; straight RGBA8 minified; a photo stored 2, 4 and
+/// 16 times smaller; a gradient fill. Each picture is packed as 10-bit 4:4:4 with alpha, then all
+/// are composited and packed as 8-bit 4:2:0, 10-bit 4:2:2 and 8-bit 4:4:4 with alpha.
 ///
 /// # Panics
 /// Panics if the renderer refuses a source or the graph.
@@ -497,6 +497,7 @@ pub fn sources_hash() -> u64 {
     let bt709 = ColorMetadata::EXPORT;
     let placed = |source: RenderSize| SourcePresentation {
         output_size: canvas,
+        canvas,
         ..SourcePresentation::identity(source)
     };
     let small = sized(160, 96);
@@ -601,6 +602,17 @@ pub fn sources_hash() -> u64 {
             )
             .expect("present"),
     );
+    let photo = sized(960, 540);
+    let photo_planes = Arc::new(synthetic_planes(YuvFormat::I420, photo, bt709));
+    for reduction in [2, 4, 16] {
+        let presentation = SourceFit { canvas, reduction }.stored(placed(photo));
+        sources.push(
+            renderer
+                .present_yuv(photo_planes.clone(), presentation, ColorPolicy::RejectHdr)
+                .expect("present")
+                .0,
+        );
+    }
     let wash = Arc::new(build_scene(
         &[
             EvaluatedItem::Geometry(EvaluatedGeometry::Rectangle {

@@ -146,6 +146,7 @@ fn pictures(renderer: &CpuRenderer) -> Vec<(&'static str, Vec<u8>)> {
     );
     let placed = |source: RenderSize| SourcePresentation {
         output_size: size,
+        canvas: size,
         ..SourcePresentation::identity(source)
     };
     let turned = SourcePresentation {
@@ -304,4 +305,40 @@ fn cpu_pictures_do_not_depend_on_band_seams_or_threads() {
             );
         }
     }
+}
+
+#[test]
+fn a_small_heavy_pass_has_work_for_every_thread() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let size = RenderSize::new(300, 90).expect("size");
+    let card = CpuSource::image(Arc::new(
+        CpuImage::from_premultiplied_rgba8(size, &test_card(size, false)).expect("card"),
+    ));
+    let threads = 8;
+    let renderer = CpuRenderer::new(threads);
+    let bands = |name: &str| {
+        let mut graph = RenderGraph::new(size);
+        let source = graph.add_source(SourceView::cpu(&card));
+        let effect = EffectId::new(format!("alpha2.effect.{name}"), 1);
+        let node = graph
+            .add_effect(
+                effect,
+                source,
+                EffectParams::new(),
+                EffectRuntime::default(),
+            )
+            .expect("effect");
+        graph.set_output(node).expect("output");
+        let count = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&count);
+        let report = crate::report_band_progress(Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }));
+        renderer.execute_graph(&graph).expect("draws");
+        drop(report);
+        count.load(Ordering::Relaxed)
+    };
+    assert_eq!(bands("invert"), 2);
+    assert!((threads..=2 * threads).contains(&bands("lens-blur")));
 }

@@ -100,8 +100,7 @@ impl Resampler {
         }
         // Downsampling narrows the passband to the target Nyquist and widens the filter to match.
         let factor = (f64::from(target_rate) / f64::from(source_rate)).min(1.0);
-        let half = (HALF_TAPS * u64::from(source_rate)).div_ceil(u64::from(target_rate));
-        let half = half.max(HALF_TAPS);
+        let half = half_taps(source_rate, target_rate);
         let taps = 2 * half;
         debug_assert!(taps <= MAX_TABLE_COEFFICIENTS, "the fall is bounded above");
         let phases = target_step.min((MAX_TABLE_COEFFICIENTS / taps).max(1));
@@ -162,6 +161,12 @@ impl Resampler {
         i64::try_from(self.half).unwrap_or(i64::MAX)
     }
 
+    /// [`Self::half_taps`] of the converter from `source_rate` to `target_rate`, without making it.
+    #[must_use]
+    pub fn half_taps_of(source_rate: u32, target_rate: u32) -> i64 {
+        i64::try_from(half_taps(source_rate, target_rate)).unwrap_or(i64::MAX)
+    }
+
     /// The first output sample at or after source sample `source`.
     #[must_use]
     pub fn target_at_or_after(&self, source: i64) -> i64 {
@@ -185,8 +190,8 @@ impl Resampler {
         if target.is_empty() {
             return 0..0;
         }
-        let (first, _) = self.position(target.start);
-        let (last, _) = self.position(target.end - 1);
+        let first = self.position(target.start).index;
+        let last = self.position(target.end - 1).index;
         let half = self.half_taps();
         if half == 0 {
             return first..last + 1;
@@ -197,58 +202,134 @@ impl Resampler {
     /// Writes outputs `target_start ..` from `input`, which starts at source sample
     /// `input_start` and is silent outside its range.
     pub fn resample(&self, input: &[f32], input_start: i64, target_start: i64, output: &mut [f32]) {
+        if self.is_identity() {
+            copy_overlap(input, input_start, target_start, output);
+            return;
+        }
         let len = i64::try_from(input.len()).unwrap_or(i64::MAX);
         let half = self.half_taps();
         let taps = usize::try_from(2 * self.half).unwrap_or(0);
-        for (n, sample) in (target_start..).zip(output.iter_mut()) {
-            let (index, phase) = self.position(n);
-            if half == 0 {
-                let at = index - input_start;
-                *sample = if (0..len).contains(&at) {
-                    input[usize::try_from(at).unwrap_or(0)]
-                } else {
-                    0.0
-                };
+        let mut positions = Positions::new(self, target_start);
+        let (fours, rest) = output.as_chunks_mut::<4>();
+        for four in fours {
+            let at: [Position; 4] = std::array::from_fn(|_| positions.step());
+            let first = at[0].index - half + 1 - input_start;
+            let last = at[3].index - half + 1 - input_start;
+            if first < 0 || last + 2 * half > len {
+                for (sample, at) in four.iter_mut().zip(at) {
+                    *sample = self.weigh(input, input_start, at);
+                }
                 continue;
             }
-            let first = index - half + 1 - input_start;
-            let row = &self.table[phase * taps..(phase + 1) * taps];
-            let mut sum = 0.0_f64;
-            if first >= 0 && first + 2 * half <= len {
-                let from = usize::try_from(first).unwrap_or(0);
-                for (weight, value) in row.iter().zip(&input[from..from + taps]) {
-                    sum += f64::from(*weight) * f64::from(*value);
-                }
-            } else {
-                for (offset, weight) in (first..).zip(row) {
-                    if (0..len).contains(&offset) {
-                        sum += f64::from(*weight)
-                            * f64::from(input[usize::try_from(offset).unwrap_or(0)]);
-                    }
-                }
+            let [a, b, c, d] = at.map(|Position { index, phase }| {
+                let from = usize::try_from(index - half + 1 - input_start).unwrap_or(0);
+                (
+                    &self.table[phase * taps..(phase + 1) * taps],
+                    &input[from..from + taps],
+                )
+            });
+            let mut sums = [0.0_f64; 4];
+            for tap in 0..taps {
+                sums[0] += f64::from(a.0[tap]) * f64::from(a.1[tap]);
+                sums[1] += f64::from(b.0[tap]) * f64::from(b.1[tap]);
+                sums[2] += f64::from(c.0[tap]) * f64::from(c.1[tap]);
+                sums[3] += f64::from(d.0[tap]) * f64::from(d.1[tap]);
             }
-            *sample = sum as f32;
+            *four = sums.map(|sum| sum as f32);
+        }
+        for sample in rest {
+            *sample = self.weigh(input, input_start, positions.step());
         }
     }
 
-    /// The source sample at or before output `target`, and the table row for the fraction.
-    fn position(&self, target: i64) -> (i64, usize) {
-        let numerator = i128::from(target) * i128::from(self.source_step);
-        let step = i128::from(self.target_step);
-        let mut index = numerator.div_euclid(step);
-        let remainder = numerator.rem_euclid(step);
-        let phases = i128::from(self.phases);
-        // The nearest kept phase, exact when every phase is kept.
-        let mut phase = (remainder * phases * 2 + step).div_euclid(step * 2);
-        if phase == phases {
-            index += 1;
-            phase = 0;
-        }
-        (
-            i64::try_from(index).unwrap_or(i64::MAX),
-            usize::try_from(phase).unwrap_or(0),
-        )
+    fn weigh(&self, input: &[f32], input_start: i64, Position { index, phase }: Position) -> f32 {
+        let half = self.half_taps();
+        let taps = usize::try_from(2 * self.half).unwrap_or(0);
+        let first = index - half + 1 - input_start;
+        let row = &self.table[phase * taps..(phase + 1) * taps];
+        (first..)
+            .zip(row)
+            .filter_map(|(offset, weight)| {
+                let value = input.get(usize::try_from(offset).ok()?)?;
+                Some(f64::from(*weight) * f64::from(*value))
+            })
+            .fold(0.0_f64, |sum, term| sum + term) as f32
     }
+
+    fn position(&self, target: i64) -> Position {
+        Positions::new(self, target).step()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Position {
+    index: i64,
+    phase: usize,
+}
+
+struct Positions {
+    index: i64,
+    remainder: u64,
+    whole: i64,
+    fraction: u64,
+    target_step: u64,
+    phases: u64,
+}
+
+impl Positions {
+    fn new(resampler: &Resampler, target: i64) -> Self {
+        let target_step = resampler.target_step;
+        let numerator = i128::from(target) * i128::from(resampler.source_step);
+        let step = i128::from(target_step);
+        Self {
+            index: i64::try_from(numerator.div_euclid(step)).unwrap_or(i64::MAX),
+            remainder: u64::try_from(numerator.rem_euclid(step)).unwrap_or(0),
+            whole: i64::try_from(resampler.source_step / target_step).unwrap_or(i64::MAX),
+            fraction: resampler.source_step % target_step,
+            target_step,
+            phases: resampler.phases,
+        }
+    }
+
+    fn step(&mut self) -> Position {
+        let (mut index, mut phase) = (self.index, self.remainder);
+        if self.phases != self.target_step {
+            phase = (self.remainder * self.phases * 2 + self.target_step) / (self.target_step * 2);
+            if phase == self.phases {
+                index += 1;
+                phase = 0;
+            }
+        }
+        self.index = self.index.saturating_add(self.whole);
+        self.remainder += self.fraction;
+        if self.remainder >= self.target_step {
+            self.remainder -= self.target_step;
+            self.index = self.index.saturating_add(1);
+        }
+        Position {
+            index,
+            phase: usize::try_from(phase).unwrap_or(0),
+        }
+    }
+}
+
+fn half_taps(source_rate: u32, target_rate: u32) -> u64 {
+    if source_rate == target_rate {
+        return 0;
+    }
+    (HALF_TAPS * u64::from(source_rate))
+        .div_ceil(u64::from(target_rate.max(1)))
+        .max(HALF_TAPS)
+}
+
+fn copy_overlap(input: &[f32], input_start: i64, output_start: i64, output: &mut [f32]) {
+    let offset = i128::from(output_start) - i128::from(input_start);
+    let before = usize::try_from(-offset).unwrap_or(0).min(output.len());
+    let from = usize::try_from(offset).unwrap_or(0).min(input.len());
+    let count = (output.len() - before).min(input.len() - from);
+    output[..before].fill(0.0);
+    output[before..before + count].copy_from_slice(&input[from..from + count]);
+    output[before + count..].fill(0.0);
 }
 
 /// The fastest speed whose filter narrows with it. Faster clips keep this filter, bounding an
@@ -388,3 +469,7 @@ fn bessel_i0(x: f64) -> f64 {
     }
     sum
 }
+
+#[cfg(test)]
+#[path = "resample_tests.rs"]
+mod tests;

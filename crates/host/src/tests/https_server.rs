@@ -55,6 +55,13 @@ pub struct HttpsServer {
 
 impl HttpsServer {
     pub fn start(handler: impl Fn(&TestRequest) -> TestResponse + Send + Sync + 'static) -> Self {
+        Self::start_paced(handler, (1, Duration::ZERO))
+    }
+
+    pub fn start_paced(
+        handler: impl Fn(&TestRequest) -> TestResponse + Send + Sync + 'static,
+        pace: (usize, Duration),
+    ) -> Self {
         let certified = rcgen::generate_simple_self_signed(vec![
             "localhost".to_owned(),
             "127.0.0.1".to_owned(),
@@ -101,7 +108,7 @@ impl HttpsServer {
                                 Arc::clone(&stop),
                             );
                             std::thread::spawn(move || {
-                                serve(stream, &config, &*handler, &requests, &served, &stop);
+                                serve(stream, &config, &*handler, &requests, &served, &stop, pace);
                             });
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(2)),
@@ -121,11 +128,11 @@ impl HttpsServer {
     }
 
     pub fn url(&self, path: &str) -> String {
-        format!("https://localhost:{}{path}", self.port)
+        format!("https://127.0.0.1:{}{path}", self.port)
     }
 
     pub fn origin(&self) -> String {
-        format!("https://localhost:{}", self.port)
+        format!("https://127.0.0.1:{}", self.port)
     }
 
     pub fn root(&self) -> &[u8] {
@@ -173,6 +180,7 @@ fn serve(
     requests: &Mutex<Vec<TestRequest>>,
     served: &AtomicUsize,
     stop: &AtomicBool,
+    pace: (usize, Duration),
 ) {
     if stream.set_nonblocking(false).is_err() {
         return;
@@ -206,11 +214,17 @@ fn serve(
             let _ = write!(out, "{name}: {value}\r\n");
         }
         let _ = write!(out, "Content-Length: {}\r\n\r\n", response.body.len());
-        if tls.write_all(out.as_bytes()).is_err()
-            || tls.write_all(&response.body).is_err()
-            || tls.flush().is_err()
-        {
+        if tls.write_all(out.as_bytes()).is_err() || tls.flush().is_err() {
             return;
+        }
+        for part in response
+            .body
+            .chunks(response.body.len().div_ceil(pace.0).max(1))
+        {
+            std::thread::sleep(pace.1);
+            if tls.write_all(part).is_err() || tls.flush().is_err() {
+                return;
+            }
         }
     }
 }

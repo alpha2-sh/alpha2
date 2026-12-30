@@ -33,7 +33,7 @@ extern "C" {
     fn yield_task() -> web_sys::js_sys::Promise;
 
     #[wasm_bindgen(js_name = alpha2Sleep)]
-    fn sleep_ms(milliseconds: f64) -> web_sys::js_sys::Promise;
+    pub(crate) fn sleep_ms(milliseconds: f64) -> web_sys::js_sys::Promise;
 
     #[wasm_bindgen(js_name = alpha2Now)]
     fn now_ms() -> f64;
@@ -54,7 +54,7 @@ impl crate::readback_wait::MappingWait for WebGlWait<'_> {
     }
 
     fn poll(&mut self) {
-        self.readback.poll();
+        let _ = self.readback.poll();
     }
 
     fn done(&self) -> bool {
@@ -138,31 +138,32 @@ impl std::future::Future for FirstOf {
 // hardware-decoded frames that a 2D canvas draw does not. One canvas per size (at most four).
 #[wasm_bindgen(inline_js = r#"
 const canvases = new Map();
-export function alpha2FrameCanvas(frame, width, height) {
+const readers = new Map();
+const drawn = (pool, options, image, width, height) => {
   const key = `${width}x${height}`;
-  let entry = canvases.get(key);
-  if (entry === undefined) {
-    const canvas = new OffscreenCanvas(width, height);
-    const context = canvas.getContext("2d");
-    if (context === null) throw new Error("the VideoFrame import could not create a 2D canvas");
-    context.globalCompositeOperation = "copy";
-    entry = { canvas, context };
-    if (canvases.size >= 4) canvases.delete(canvases.keys().next().value);
-  } else {
-    canvases.delete(key);
+  let context = pool.get(key);
+  pool.delete(key);
+  if (context === undefined || context.isContextLost?.()) {
+    context = new OffscreenCanvas(width, height).getContext("2d", options);
+    if (context === null) throw new Error("the frame import could not create a 2D canvas");
+    if (pool.size >= 4) pool.delete(pool.keys().next().value);
   }
-  canvases.set(key, entry);
-  entry.context.drawImage(frame, 0, 0, width, height);
-  return entry.canvas;
+  pool.set(key, context);
+  // HTML: a restored 2D context has its default state.
+  context.globalCompositeOperation = "copy";
+  // Safari draws a frame with alpha source-over in a "copy" context.
+  context.clearRect(0, 0, width, height);
+  context.drawImage(image, 0, 0, width, height);
+  return context;
+};
+export function alpha2FrameCanvas(frame, width, height) {
+  return drawn(canvases, {}, frame, width, height).canvas;
 }
 export function alpha2FrameBitmap(frame, width, height) {
   return alpha2FrameCanvas(frame, width, height).transferToImageBitmap();
 }
 export function alpha2ImagePixels(image, width, height) {
-  const canvas = new OffscreenCanvas(width, height);
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-  if (context === null) throw new Error("the VideoFrame import could not create a 2D canvas");
-  context.drawImage(image, 0, 0, width, height);
+  const context = drawn(readers, { willReadFrequently: true }, image, width, height);
   return new Uint8Array(context.getImageData(0, 0, width, height).data.buffer);
 }
 let uploadProbe;
@@ -238,7 +239,11 @@ extern "C" {
     ) -> Result<web_sys::ImageBitmap, JsValue>;
 
     #[wasm_bindgen(js_name = alpha2ImagePixels, catch)]
-    fn image_pixels(image: &JsValue, width: u32, height: u32) -> Result<Vec<u8>, JsValue>;
+    pub(crate) fn image_pixels(
+        image: &JsValue,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, JsValue>;
 
     #[wasm_bindgen(js_name = alpha2BitmapUploadProbe, catch)]
     fn bitmap_upload_probe() -> Result<JsValue, JsValue>;
@@ -590,7 +595,7 @@ pub(crate) struct ReadbackFrame {
 /// submission caused it (`DEVICE_HUNG`).
 #[allow(clippy::too_many_lines)]
 pub(crate) fn export_readback_promise(
-    readback: alpha2_render::Yuv420pReadback,
+    mut readback: alpha2_render::Yuv420pReadback,
     health: DeviceHealth,
     loss: alpha2_render::LossClassifier,
     browser_webgpu: bool,
@@ -604,13 +609,30 @@ pub(crate) fn export_readback_promise(
     let size = readback.size();
     let completion = crate::completion::Completion::default();
     let mapped = Arc::new(Mutex::new(None::<Result<(), RenderError>>));
-    let signal = completion.clone();
+    let unsettled = Arc::new(std::sync::atomic::AtomicU8::new(2));
+    let settle = {
+        let signal = completion.clone();
+        move || {
+            if unsettled.fetch_sub(1, Ordering::AcqRel) == 1 {
+                signal.finish();
+            }
+        }
+    };
+    let mapping_settled = settle.clone();
     let outcome = Arc::clone(&mapped);
     readback.map_async(move |result| {
         *outcome
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
-        signal.finish();
+        mapping_settled();
+    });
+    let errors = readback.take_errors();
+    let errors_to = health.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        for error in errors.await {
+            errors_to.report(&error);
+        }
+        settle();
     });
     let promise = wasm_bindgen_futures::future_to_promise(async move {
         let failure = |code: &str, stage: &str, message: &str| {
@@ -664,7 +686,7 @@ pub(crate) fn export_readback_promise(
             let (mut memory, layout, offsets) = tight_planes(pixels, size)?;
             readback
                 .finish_into_planes(&mut plane_targets(&mut memory, &offsets))
-                .map_err(|error| finish_failure(&health, error, &failure))?;
+                .map_err(|error| finish_failure(&health, &error, &failure))?;
             let pixels = copy_out_bytes(&memory).map_err(|error| copy_out(&failure, &error))?;
             (layout, pixels)
         } else {
@@ -681,7 +703,7 @@ pub(crate) fn export_readback_promise(
                         copy_out_bytes(&mapped[..])
                     }
                 })
-                .map_err(|error| finish_failure(&health, error, &failure))?
+                .map_err(|error| finish_failure(&health, &error, &failure))?
                 .map_err(|error| copy_out(&failure, &error))?;
             (layout, pixels)
         };
@@ -741,7 +763,7 @@ fn copy_out(failure: &impl Fn(&str, &str, &str) -> JsValue, error: &JsValue) -> 
 
 fn finish_failure(
     health: &DeviceHealth,
-    error: RenderError,
+    error: &RenderError,
     failure: &impl Fn(&str, &str, &str) -> JsValue,
 ) -> JsValue {
     match error {
@@ -757,7 +779,7 @@ fn finish_failure(
             failure("DEVICE_HUNG", "canary", &message)
         }
         // The GPU rejected this frame's submission with a reason; the binding keeps rendering.
-        RenderError::Gpu { kind } => failure(
+        RenderError::Gpu { kind } | RenderError::PipelineCreation { kind, .. } => failure(
             match kind {
                 alpha2_gpu::GpuErrorKind::OutOfMemory => "OUT_OF_MEMORY",
                 alpha2_gpu::GpuErrorKind::Validation => "VALIDATION_FAILED",
@@ -774,7 +796,7 @@ fn mapping_outcome(result: Option<Result<(), RenderError>>) -> Result<(), (&'sta
     match result {
         Some(Ok(())) => Ok(()),
         Some(Err(error)) => Err((
-            readback_stage(error),
+            readback_stage(&error),
             format!("export frame readback failed to map: {error}"),
         )),
         None => Err((
@@ -784,7 +806,7 @@ fn mapping_outcome(result: Option<Result<(), RenderError>>) -> Result<(), (&'sta
     }
 }
 
-const fn readback_stage(error: RenderError) -> &'static str {
+const fn readback_stage(error: &RenderError) -> &'static str {
     match error {
         RenderError::TextureReadback(stage) => stage.as_str(),
         _ => "map-failed",
@@ -932,13 +954,21 @@ pub(crate) fn video_color_space(color: alpha2_media::ColorMetadata) -> Result<Js
 #[derive(Clone, Debug)]
 pub(crate) struct DeviceHealth {
     pub(crate) lost: Arc<AtomicBool>,
+    pub(crate) lost_at: Arc<std::sync::OnceLock<f64>>,
     pub(crate) log: Arc<GpuDiagnosticLog>,
     pub(crate) reports: alpha2_render::GpuErrorReports,
 }
 
 impl DeviceHealth {
+    pub(crate) fn report(&self, error: &wgpu::Error) {
+        self.log.push(GpuDiagnostic::uncaptured(error));
+        self.reports.report(alpha2_gpu::GpuErrorKind::of(error));
+    }
+
     /// Records a loss reported outside wgpu, such as a WebGL context loss event.
     pub(crate) fn mark_lost(&self, reason: &str, message: &str) {
+        self.lost_at.get_or_init(web_sys::js_sys::Date::now);
+        self.reports.report_loss();
         if !self.lost.swap(true, Ordering::AcqRel) {
             self.log.push(GpuDiagnostic::DeviceLost {
                 reason: reason.to_owned(),
@@ -953,16 +983,15 @@ impl DeviceHealth {
 pub(crate) fn watch_device(device: &wgpu::Device) -> DeviceHealth {
     let health = DeviceHealth {
         lost: Arc::new(AtomicBool::new(false)),
+        lost_at: Arc::default(),
         log: Arc::new(GpuDiagnosticLog::default()),
         reports: alpha2_render::GpuErrorReports::default(),
     };
-    let log = Arc::clone(&health.log);
-    let reports = health.reports.clone();
+    let errors_to = health.clone();
     // Browser WebGPU validation is asynchronous, so a successful `renderAt` does not prove the
     // frame passed; the renderer is told so it stops trusting what it kept.
     device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-        log.push(GpuDiagnostic::uncaptured(&error));
-        reports.report(alpha2_gpu::GpuErrorKind::of(&error));
+        errors_to.report(&error);
     }));
     let lost = health.clone();
     device.set_device_lost_callback(move |reason, message| {
@@ -1079,25 +1108,14 @@ pub(crate) fn renderer_with_builtins(
     let mut renderer = Renderer::new(gpu).with_gpu_error_reports(health.reports.clone());
     renderer
         .register_builtins()
-        .map_err(|diagnostics| diagnostics_to_js(Code::ALPHA2_ERROR, diagnostics))?;
+        .map_err(|diagnostics| diagnostics_to_js(Code::ALPHA2_ERROR, &diagnostics))?;
     Ok(renderer)
 }
 
 /// The shader diagnostics as one error; `code` says whether the caller's effect or the
 /// binding's own shader failed.
-pub(crate) fn diagnostics_to_js(code: Code, diagnostics: ShaderDiagnostics) -> JsValue {
-    let message = diagnostics
-        .messages
-        .into_iter()
-        .map(|diagnostic| match (diagnostic.line, diagnostic.column) {
-            (Some(line), Some(column)) => {
-                format!("{line}:{column}: {}", diagnostic.message)
-            }
-            _ => diagnostic.message,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    coded_error(code, message)
+pub(crate) fn diagnostics_to_js(code: Code, diagnostics: &ShaderDiagnostics) -> JsValue {
+    coded_error(code, diagnostics.to_string())
 }
 
 /// Converts an absolute sample window into the timeline span it covers.

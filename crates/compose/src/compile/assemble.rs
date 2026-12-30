@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 
 use alpha2_model::{
     AudioEffect, AudioNodeRef, Composition, ErrorSubject, MediaSource, ModelError, Project,
@@ -10,7 +9,7 @@ use crate::lower::Prim;
 use crate::spec::{Loudness, VideoSpec};
 use crate::{Compiled, ComposeError, Facts, LoudnessTarget};
 
-use super::{Context, Hold, Lane, Lanes, Length, Slot};
+use super::{Context, Hold, Lane, Lanes, Slot};
 
 /// A generator's problem as text: where in its tree, and what.
 pub(crate) fn issue_text(issue: &alpha2_model::GeneratorIssue) -> String {
@@ -55,19 +54,15 @@ fn project_id(name: &str) -> ProjectId {
         .map(str::to_lowercase)
         .collect::<Vec<_>>()
         .join("-");
-    ProjectId::new(if slug.is_empty() {
-        "video".to_owned()
-    } else {
-        slug
-    })
-    .expect("not empty")
+    let slug = slug[..slug.floor_char_boundary(alpha2_model::MAX_ID_BYTES)].trim_end_matches('-');
+    ProjectId::new(if slug.is_empty() { "video" } else { slug }).expect("not empty")
 }
 
 #[allow(clippy::too_many_lines)]
 pub(crate) fn compile(
     spec: &VideoSpec,
     facts: &Facts,
-    fonts: &[Arc<[u8]>],
+    fonts: &[crate::TextFont],
 ) -> Result<Compiled, ComposeError> {
     if spec.compose_version != crate::COMPOSE_VERSION {
         return Err(ComposeError::new(
@@ -106,7 +101,7 @@ pub(crate) fn compile(
         .collect::<Result<Vec<_>, _>>()?;
     let total = match spec.duration {
         Some(seconds) => Context::time("spec", "duration", seconds)?,
-        None => context.length(&body)?.resolve(),
+        None => context.end_in_parent(&body)?.resolve(),
     };
     if total <= 0 {
         return Err(ComposeError::new(
@@ -126,9 +121,16 @@ pub(crate) fn compile(
         delay: 0,
     };
     let mut lanes = Lanes::default();
-    let mut body = body;
-    body.head_mut().at = None;
-    context.emit(&body, &root, &mut lanes)?;
+    if let Some(mut placed) = context.place(&body, &root, "the video")? {
+        if body.head().duration.is_none() {
+            placed.len = total - placed.start;
+        }
+        context.emit(&body, &placed, &mut lanes)?;
+    }
+    let unnamed = Slot {
+        owners: BTreeSet::new(),
+        ..root
+    };
     let mut raw_assets = BTreeMap::new();
     let mut raw_sources = Vec::new();
     let mut raw_compositions = Vec::new();
@@ -164,25 +166,8 @@ pub(crate) fn compile(
             raw_assets.extend(raw.assets.clone());
             continue;
         }
-        let at = prim.head().at.unwrap_or(0);
-        if at >= total {
-            context.warn(
-                &crate::diagnose::LINT_STARTS_AFTER_END,
-                &prim.head().path,
-                "it starts after the video ends, so it is not shown",
-            );
+        let Some(slot) = context.place(prim, &unnamed, "the video")? else {
             continue;
-        }
-        let remaining = total - at;
-        let len = match context.length(prim)? {
-            Length::Fixed(ticks) => ticks.min(remaining),
-            Length::Flexible(_) => remaining,
-        };
-        let slot = Slot {
-            start: at,
-            len,
-            owners: BTreeSet::new(),
-            ..root.clone()
         };
         let mut placed = Lanes::default();
         context.emit(prim, &slot, &mut placed)?;
@@ -266,15 +251,7 @@ fn assemble(
             track.captions.clone_from(&lane.captions);
         }
         if let Some((target, depth, path)) = &lane.duck {
-            let audible = |other: &Lane| {
-                other.clips.iter().any(|clip| {
-                    !clip.audio.muted
-                        && context
-                            .sources
-                            .iter()
-                            .any(|source| source.id == clip.source_id && source.is_audible())
-                })
-            };
+            let audible = |other: &Lane| other.clips.iter().any(|clip| context.sounds(clip));
             let found = ordered
                 .iter()
                 .enumerate()
@@ -313,7 +290,7 @@ fn assemble(
     }
     let name = spec.name.clone().unwrap_or_else(|| "video".to_owned());
     let settings = context.settings.clone();
-    let mut sources = std::mem::take(&mut context.sources);
+    let mut sources = std::mem::take(&mut context.sources).into_vec();
     if let Some(adjustment) = &context.adjustment_source
         && !tracks
             .iter()
@@ -323,7 +300,7 @@ fn assemble(
         sources.retain(|source| &source.id != adjustment);
     }
     sources.extend(raw_sources);
-    let mut compositions = std::mem::take(&mut context.compositions);
+    let mut compositions = std::mem::take(&mut context.compositions).into_vec();
     compositions.extend(raw_compositions);
     let project = Project {
         data: Vec::new(),

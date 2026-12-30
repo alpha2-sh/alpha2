@@ -4,7 +4,8 @@
 //! the originals and proxies it can read. This crate decides, identically on every host, whether
 //! found media matches the record ([`compare`]), which media a purpose reads ([`select`]), and
 //! what blocks a render before it starts ([`conform`]). It does no I/O; hashing, probing and
-//! proxy creation belong to the host.
+//! proxy creation belong to the host, by the rules of
+//! [`docs/media-facts.md`](https://github.com/alpha2-sh/alpha2/blob/main/docs/media-facts.md).
 //!
 //! [`MediaFingerprint`]: alpha2_model::MediaFingerprint
 

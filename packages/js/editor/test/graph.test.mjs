@@ -7,6 +7,7 @@ import {
   graphIssues,
   graphLayout,
   effectStack,
+  executeCommand,
 } from "../dist/index.js";
 
 const document = () =>
@@ -649,6 +650,7 @@ test("a group saved as a macro applies to another clip in one undoable edit", as
     sources: [],
     resources: [],
     effects: [],
+    data: [],
   });
   assert.deepEqual(presetShortfall(e.document, preset, () => false).effects, [
     "alpha2.effect.gaussian-blur@1",
@@ -958,7 +960,7 @@ test("a preset's composition sources get ids apart from the project's and from e
   const e = createEditor({ document: createDocument(project) });
   const preset = {
     format: "alpha2-graph-preset",
-    version: 1,
+    version: 2,
     name: "Cards",
     compositions: [
       {
@@ -985,6 +987,7 @@ test("a preset's composition sources get ids apart from the project's and from e
       sources: [card("card", "red"), card("card~2", "blue")],
       resources: [],
       effects: [],
+      data: [],
     },
   };
   const result = e.dispatch(
@@ -1262,6 +1265,7 @@ test("multi-pass groups save as presets with the images and effects their passes
       sources: [],
       resources: [],
       effects: [],
+      data: [],
     },
   );
   const command = applyGraphPreset(e.document, preset, "c", {
@@ -1704,7 +1708,7 @@ test("a preset applied to one clip of a shared composition leaves the other clip
   );
   const preset = {
     format: "alpha2-graph-preset",
-    version: 1,
+    version: 2,
     name: "Look",
     compositions: [
       {
@@ -1717,7 +1721,7 @@ test("a preset applied to one clip of a shared composition leaves the other clip
         output: "blur",
       },
     ],
-    requires: { sources: [], resources: [], effects: [blur] },
+    requires: { sources: [], resources: [], effects: [blur], data: [] },
   };
   const result = e.dispatch(
     applyGraphPreset(e.document, preset, "b", { groupId: "look" }),
@@ -1736,7 +1740,7 @@ test("a preset applied to one clip of a shared composition leaves the other clip
 
 const lookPreset = {
   format: "alpha2-graph-preset",
-  version: 1,
+  version: 2,
   name: "Look",
   compositions: [
     {
@@ -1749,7 +1753,7 @@ const lookPreset = {
       output: "blur",
     },
   ],
-  requires: { sources: [], resources: [], effects: [blur] },
+  requires: { sources: [], resources: [], effects: [blur], data: [] },
 };
 
 const mainComposition = {
@@ -1833,4 +1837,369 @@ test("a preset on a locked track's shared clip fails as locked", async () => {
   const result = e.dispatch(command);
   assert.equal(result.ok, false);
   assert.equal(result.error.code, "locked");
+});
+
+function projectReadingEveryKind() {
+  const base = structuredClone(document().project);
+  const constant = (value) => ({ mode: "constant", value });
+  base.effect_resources = [
+    { id: "lut-chain", kind: "lut3d", locator: "test://chain.cube" },
+    { id: "lut-paint", kind: "lut3d", locator: "test://paint.cube" },
+  ];
+  base.data = [
+    {
+      id: "loud",
+      kind: "scalars",
+      anchor: { type: "source", source_id: "s" },
+      interpolation: "linear",
+      channels: ["rms"],
+      times: [0, 60000, 120000],
+      values: [0, 4, 8],
+    },
+  ];
+  base.compositions = [
+    {
+      id: "look",
+      nodes: [
+        { id: "take", op: { type: "media", source_id: "s", start: 0 } },
+        {
+          id: "graded",
+          op: {
+            type: "effect",
+            input: "take",
+            effect: {
+              id: "alpha2.effect.lut-3d",
+              version: 1,
+              resources: { lut: "lut-chain" },
+            },
+          },
+        },
+        {
+          id: "soft",
+          op: {
+            type: "effect",
+            input: "graded",
+            effect: {
+              ...blur,
+              params: {
+                radius: {
+                  mode: "data",
+                  data: "loud",
+                  channel: "rms",
+                  via: { node: "take" },
+                },
+              },
+            },
+          },
+        },
+        {
+          id: "wash",
+          op: {
+            type: "generator",
+            generator: {
+              type: "effect",
+              effect: {
+                id: "test.paint",
+                version: 1,
+                resources: { look: "lut-paint" },
+              },
+            },
+          },
+        },
+        {
+          id: "both",
+          op: {
+            type: "merge",
+            layers: [
+              { input: "soft" },
+              { input: "wash", opacity: constant(0.5) },
+            ],
+          },
+        },
+      ],
+      output: "both",
+    },
+  ];
+  return base;
+}
+
+test("a preset names everything its compositions read", async () => {
+  const { graphPreset, presetShortfall, applyGraphPreset } =
+    await import("../dist/index.js");
+  const { validateProject } = await import("alpha2/project");
+  const project = projectReadingEveryKind();
+  assert.deepEqual(validateProject(project), []);
+  const preset = graphPreset(project, "look", "Look");
+  const bare = createDocument(document().project);
+  const missing = presetShortfall(
+    bare,
+    preset,
+    (id) => !id.startsWith("test."),
+  );
+  assert.ok(missing.resources.includes("lut-chain"));
+  const seen = {
+    resources: preset.requires.resources.map((r) => r.id).sort(),
+    effects: preset.requires.effects.map((x) => x.id).sort(),
+    data: preset.requires.data,
+    missing: missing.data,
+  };
+  const relinked = createDocument({
+    ...document().project,
+    effect_resources: project.effect_resources.filter((r) =>
+      missing.resources.includes(r.id),
+    ),
+    data: project.data.filter((set) => missing.data.includes(set.id)),
+  });
+  const e = createEditor({ document: relinked });
+  const nothing = presetShortfall(relinked, preset, () => true);
+  const placed = e.dispatch(
+    applyGraphPreset(relinked, preset, "c", { groupId: "g" }),
+  );
+  assert.deepEqual(
+    { ...seen, nothing, placed: placed.ok || placed.error.message },
+    {
+      resources: ["lut-chain", "lut-paint"],
+      effects: [
+        "alpha2.effect.gaussian-blur",
+        "alpha2.effect.lut-3d",
+        "test.paint",
+      ],
+      data: [
+        {
+          id: "loud",
+          kind: "scalars",
+          anchor: { type: "source", source_id: "s" },
+          channels: ["rms"],
+        },
+      ],
+      missing: ["loud"],
+      nothing: { sources: [], resources: [], effects: [], data: [] },
+      placed: true,
+    },
+  );
+});
+
+function sharedLook(clips) {
+  const S = 120000;
+  const node = (id, op) => ({ id, op });
+  const blur = { id: "alpha2.effect.gaussian-blur", version: 1 };
+  const raw = structuredClone(document().project);
+  raw.compositions = [
+    {
+      id: "glow",
+      output: "soft",
+      inputs: ["in"],
+      nodes: [
+        node("in", { type: "group_input", index: 0 }),
+        node("soft", { type: "effect", input: "in", effect: blur }),
+      ],
+    },
+    {
+      id: "look",
+      output: "g",
+      nodes: [
+        node("clip", { type: "clip" }),
+        node("g", { type: "group", composition: "glow", inputs: ["clip"] }),
+      ],
+    },
+  ];
+  raw.timeline.tracks[0].clips = clips.map((id, i) => ({
+    id,
+    source_id: "s",
+    timeline_range: { start: i * S, end: (i + 1) * S },
+    source_range: { start: 0, end: S },
+    composition: { id: "look" },
+  }));
+  const e = createEditor({ document: createDocument(raw) });
+  for (const [compositionId, positions] of [
+    ["look", { clip: { x: 1, y: 2 }, g: { x: 3, y: 4 } }],
+    ["glow", { in: { x: 5, y: 6 }, soft: { x: 7, y: 8 } }],
+  ]) {
+    const result = e.dispatch({
+      type: "graph.layout",
+      compositionId,
+      positions,
+    });
+    assert.equal(result.ok, true, result.error?.message);
+  }
+  return e;
+}
+function unplacedAfterDuplicate(e) {
+  const [track] = e.document.project.timeline.tracks;
+  const before = new Set(e.document.project.compositions.map((c) => c.id));
+  const result = e.dispatch({
+    type: "track.add",
+    track: {
+      ...track,
+      id: "copy",
+      clips: track.clips.map((c) => ({ ...c, id: `${c.id}2` })),
+    },
+  });
+  assert.equal(result.ok, true, result.error?.message);
+  const added = e.document.project.compositions
+    .map((c) => c.id)
+    .filter((id) => !before.has(id));
+  assert.equal(added.length, 2 * track.clips.length);
+  return added.filter((id) => !graphLayout(e.document)[id]);
+}
+
+test("a duplicated track of one clip keeps its graphs' node positions", () => {
+  assert.deepEqual(unplacedAfterDuplicate(sharedLook(["a"])), []);
+});
+
+test("a duplicated track whose clips share a composition keeps every copy's node positions", () => {
+  assert.deepEqual(unplacedAfterDuplicate(sharedLook(["a", "b"])), []);
+});
+
+function driven() {
+  const e = createEditor({ document: document() });
+  const ok = (command) => {
+    const result = e.dispatch(command);
+    assert.equal(result.ok, true, `${command.type}: ${result.error?.message}`);
+  };
+  ok({
+    type: "data.put",
+    dataSet: {
+      id: "loud",
+      kind: "scalars",
+      anchor: { type: "source", source_id: "s" },
+      interpolation: "linear",
+      channels: ["rms"],
+      times: [0, 60000, 120000],
+      values: [0, 4, 8],
+    },
+  });
+  ok({ type: "graph.create", clipId: "c" });
+  ok({
+    type: "graph.node.add",
+    compositionId: "c-fx",
+    node: { id: "take", op: { type: "media", source_id: "s", start: 0 } },
+  });
+  ok({
+    type: "graph.node.add",
+    compositionId: "c-fx",
+    node: {
+      id: "soft",
+      op: {
+        type: "effect",
+        input: "take",
+        effect: {
+          ...blur,
+          params: {
+            radius: {
+              mode: "data",
+              data: "loud",
+              channel: "rms",
+              via: { node: "take" },
+            },
+          },
+        },
+      },
+    },
+  });
+  ok({ type: "graph.output", compositionId: "c-fx", nodeId: "soft" });
+  const composition = (id) =>
+    e.document.project.compositions.find((c) => c.id === id);
+  const node = (id, inside = "c-fx") =>
+    composition(inside).nodes.find((n) => n.id === id);
+  const via = (n) => n.op.effect.params.radius.via.node;
+  return { e, ok, node, via };
+}
+
+test("grouping keeps the node a parameter reads its data through", () => {
+  const { e, ok, node, via } = driven();
+  ok({
+    type: "graph.group",
+    compositionId: "c-fx",
+    ids: ["take", "soft"],
+    groupId: "g",
+    definitionId: "g-def",
+  });
+  assert.equal(node("take", "g-def").op.type, "media");
+  assert.equal(via(node("soft", "g-def")), "take");
+  assert.ok(e.undo());
+  assert.equal(via(node("soft")), "take");
+});
+
+test("ungrouping keeps a parameter reading its data through the renamed node", () => {
+  const { e, node, via } = driven();
+  const send = (command) => {
+    const result = e.dispatch(command);
+    assert.equal(result.ok, true, `${command.type}: ${result.error?.message}`);
+  };
+  send({
+    type: "graph.group",
+    compositionId: "c-fx",
+    ids: ["take", "soft"],
+    groupId: "g",
+    definitionId: "g-def",
+  });
+  send({ type: "graph.ungroup", compositionId: "c-fx", nodeId: "g" });
+  assert.equal(node("g-take").op.type, "media");
+  assert.equal(via(node("g-soft")), "g-take");
+});
+
+test("an outer node with the inner one's id does not take over its data binding", () => {
+  const { ok, node, via } = driven();
+  ok({
+    type: "graph.group",
+    compositionId: "c-fx",
+    ids: ["take", "soft"],
+    groupId: "g",
+    definitionId: "g-def",
+  });
+  ok({
+    type: "graph.node.add",
+    compositionId: "c-fx",
+    node: { id: "take", op: { type: "media", source_id: "s", start: 60000 } },
+  });
+  ok({ type: "graph.ungroup", compositionId: "c-fx", nodeId: "g" });
+  const through = node(via(node("g-soft")));
+  assert.equal(through.op.start, 0, `the blur reads through ${through.id}`);
+});
+
+test("a group control that reads through a node of the parent keeps reading through it", () => {
+  const { e } = driven();
+  const project = structuredClone(e.document.project);
+  const outer = project.compositions.find((c) => c.id === "c-fx");
+  const soft = outer.nodes.find((n) => n.id === "soft");
+  const { radius } = soft.op.effect.params;
+  soft.op.effect.params.radius = {
+    mode: "constant",
+    value: { type: "float", value: 0 },
+  };
+  outer.nodes = [
+    ...outer.nodes.filter((n) => n !== soft),
+    {
+      id: "g",
+      op: {
+        type: "group",
+        composition: "g-def",
+        inputs: [],
+        controls: { amount: radius },
+      },
+    },
+  ];
+  outer.output = "g";
+  project.compositions.push({
+    id: "g-def",
+    controls: [{ name: "amount", node: "soft", param: "radius" }],
+    nodes: [
+      { id: "take", op: { type: "media", source_id: "s", start: 60000 } },
+      soft,
+    ],
+    output: "soft",
+  });
+  const edited = executeCommand(createDocument(project), {
+    type: "graph.ungroup",
+    compositionId: "c-fx",
+    nodeId: "g",
+  });
+  assert.equal(edited.ok, true, edited.error?.message);
+  const { nodes } = edited.value.project.compositions.find(
+    (c) => c.id === "c-fx",
+  );
+  const op = (id) => nodes.find((n) => n.id === id).op;
+  assert.equal(op("g-take").start, 60000);
+  assert.equal(op("g-soft").effect.params.radius.via.node, "take");
 });

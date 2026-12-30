@@ -2,6 +2,7 @@
 
 import {
   extractDigest,
+  extractSourceLuma,
   extractDigestSoftwareFails,
   extractDigestSoftwareUnlisted,
   extractInvalidEmit,
@@ -17,16 +18,44 @@ import {
   editorAudioLaneFailure,
   editorConformStaleData,
   editorCutPrepareAhead,
+  editorDragStepCost,
+  editorDefaultAudioTrack,
+  editorImportFacts,
+  editorSplitDecodesOn,
+  editorStepBack,
+  editorIdleDecoderFrames,
+  editorOpenAfterFailedRead,
+  editorPausedPreviewFrames,
+  editorDragTitleLookups,
+  editorElementSeekFrames,
   editorExportAudioOnly,
+  editorExportCancelWhileServerHangs,
   editorExportLoudnessTarget,
   editorExportPerf,
   editorExportUndecodableAudio,
+  editorEditWhilePlaying,
+  editorExpiredUrlMainRenderer,
+  editorFailedReads,
+  editorImportJoinedVideo,
+  editorHiddenTrackLength,
+  editorGeneratorResource,
   editorImportReference,
   editorImportUndecodable,
   editorLiveAudioEdit,
+  editorPauseKeepsEdit,
+  editorPauseShowsPlayhead,
+  editorPlayAfterHistory,
   editorRangeCacheAndCancel,
+  editorSvgWithItsImage,
+  effectsPreparedWhileIdle,
+  rendererOversizedProject,
+  editorTitlePictureSize,
+  editorTitleThumbnailPerStep,
+  editorRemovesShownProxy,
+  editorScrubForwardSteps,
   editorScrubNearestFirst,
   pluginEditorExtract,
+  pluginEditorProcess,
   pluginEditorSupplied,
   pluginEditorTimeline,
   pluginEditorTimelineAudio,
@@ -47,6 +76,7 @@ import {
   fixedAudioMix,
   loudnessUnderLimiter,
   stemsAreWrittenFromTaps,
+  editorAudioOpenFiles,
 } from "./audio.mjs";
 import {
   audioClockTracking,
@@ -73,6 +103,7 @@ import {
   webgl2UploadFallback,
   webgl2WithoutFloatColorBuffers,
   webglContextLoss,
+  webglWorkerLossAfterPause,
   webglWorkerLostCalls,
   webglWorkerRecovery,
   webgpuAdapterInfo,
@@ -82,6 +113,8 @@ import {
   webgpuDroppedWork,
   webgpuRejectedFrame,
   webgpuUnconfiguredSurface,
+  nativeRasterPlacement,
+  firstEffectFrame,
 } from "./backends.mjs";
 import {
   bindingRefusalCodes,
@@ -91,10 +124,16 @@ import {
   textRasterParity,
   wasmFeatureProbe,
 } from "./binding.mjs";
-import { crashGpuOnSignal, gpuResetLadder } from "./recovery.mjs";
+import {
+  crashGpuOnSignal,
+  gpuResetLadder,
+  transparentFramesAfterGpuLoss,
+  gpuResetTwoHosts,
+} from "./recovery.mjs";
 import {
   cpuGrid,
   cpuHdrFrameRefused,
+  cpuImageUploadsShareACanvas,
   cpuRuntimeEffectRefusedWhenDrawn,
   cpuWorkerHost,
   rendererFallbackAdapter,
@@ -111,6 +150,8 @@ import {
   exportTenBitLevels,
   exportWaitingFrames,
   exportWorkingSet,
+  holdFrameRefusal,
+  previewWorkingSet,
   freezeMidExport,
 } from "./export.mjs";
 import { exportPerf } from "./export-perf.mjs";
@@ -129,6 +170,8 @@ import {
   wasmMemoryBound,
 } from "./memory.mjs";
 import {
+  editorPreviewCapturesFinishedWork,
+  playerCutToAnotherFile,
   previewEveryAnimationFrame,
   previewFullResolution,
   previewUnchangedFrame,
@@ -137,68 +180,135 @@ import {
   browserVideoConversion,
   decodedFrameColor,
   decoderCursorBudget,
+  decoderDamagedPacket,
   webcodecsDecodeOrder,
+  webcodecsDecoderQueue,
   decoderSoftwareFallback,
   hdrHevcSource,
   presentationCacheColor,
   presentationCacheResize,
   reverseWindowPixels,
   sdrChromaSiting,
+  transparentFramesKeepNoTrail,
   videoColorContract,
+  videoDisplayAspect,
+  videoStreamColor,
   yuvAnamorphic,
 } from "./video.mjs";
+import { cpuWorkingSet, cpuWorkingSetEditor } from "./cpu-working-set.mjs";
+import { manyPictures } from "./many-pictures.mjs";
 import { shiftedClipRead } from "./time-offset.mjs";
 import { slowedMix } from "./frame-mix.mjs";
 import { heavyEffectSplit, splitFrameRejectedSubmission } from "./watchdog.mjs";
 import { pluginSilenceLongTasks } from "./plugin-perf.mjs";
+import {
+  decoderReadsOpenGops,
+  extractReadsAudio,
+  extractReadsBackward,
+  extractReadsGridded,
+} from "./source-reads.mjs";
 
 // \`check\` (function source) can require that the result shows the simulated branch ran.
 const underSimulation = (names, body, check) =>
-  `await simulate(${JSON.stringify(names)}${check ? `, ${check}` : ""});\n${body}`;
+  `const inSafari = /Version\\/[\\d.]+ .*Safari/.test(navigator.userAgent);
+if (!inSafari) await simulate(${JSON.stringify(names)}${check ? `, ${check}` : ""});\n${body}`;
 
 export const cases = {
   "extract-digest": extractDigest,
+  "extract-source-luma": extractSourceLuma,
   "extract-digest-software-fails": extractDigestSoftwareFails,
   "extract-digest-software-unlisted": extractDigestSoftwareUnlisted,
   "extract-invalid-emit": extractInvalidEmit,
   "extract-unsendable-emit": extractUnsendableEmit,
   "extract-timeline": extractTimeline,
   "extract-timeline-quality": extractTimelineQuality,
+  "extract-reads-backward": extractReadsBackward,
+  "extract-reads-gridded": extractReadsGridded,
+  "extract-reads-audio": extractReadsAudio,
+  "decoder-reads-open-gops": decoderReadsOpenGops,
   "plugin-digest": pluginDigest,
   "plugin-conformance": pluginConformance,
   "plugin-process": pluginProcess,
   "plugin-editor-extract": pluginEditorExtract,
+  "plugin-editor-process": pluginEditorProcess,
   "plugin-editor-timeline": pluginEditorTimeline,
   "plugin-editor-timeline-audio": pluginEditorTimelineAudio,
   "plugin-editor-supplied": pluginEditorSupplied,
+  "editor-default-audio-track": editorDefaultAudioTrack,
+  "editor-import-facts": editorImportFacts,
+  "editor-hidden-track-length": editorHiddenTrackLength,
   "editor-apply-edit": editorApplyEdit,
+  "editor-generator-resource": editorGeneratorResource,
   "editor-conform-stale-data": editorConformStaleData,
   "editor-audio-lane-failure": editorAudioLaneFailure,
   "editor-live-audio-edit": editorLiveAudioEdit,
+  "editor-play-after-history": editorPlayAfterHistory,
   "editor-export-undecodable-audio": editorExportUndecodableAudio,
   "editor-export-audio-only": editorExportAudioOnly,
   "editor-export-loudness-target": editorExportLoudnessTarget,
   "editor-import-undecodable": editorImportUndecodable,
+  "editor-import-joined-video": editorImportJoinedVideo,
   "editor-import-reference": editorImportReference,
   "editor-cut-prepare-ahead": editorCutPrepareAhead,
+  "editor-split-decodes-on": editorSplitDecodesOn,
+  "editor-step-back": editorStepBack,
+  "editor-idle-decoder-frames": editorIdleDecoderFrames,
+  "editor-open-after-failed-read": editorOpenAfterFailedRead,
+  "editor-paused-preview-frames": editorPausedPreviewFrames,
+  "editor-drag-title-lookups": editorDragTitleLookups,
+  "editor-export-cancel-while-server-hangs": editorExportCancelWhileServerHangs,
+  "editor-edit-while-playing": () => editorEditWhilePlaying(false),
+  "editor-edit-while-playing-worker": () => editorEditWhilePlaying(true),
+  "editor-expired-url-main-renderer": editorExpiredUrlMainRenderer,
+  "editor-failed-reads": editorFailedReads,
+  "editor-title-picture-size": editorTitlePictureSize,
+  "editor-title-thumbnail-per-step": editorTitleThumbnailPerStep,
+  "native-raster-placement": nativeRasterPlacement,
+  "editor-svg-with-its-image": editorSvgWithItsImage,
+  "effects-prepared-while-idle": effectsPreparedWhileIdle,
+  "renderer-oversized-project": () =>
+    rendererOversizedProject({ webgpu: true, webgl2Opens: true }),
+  "renderer-oversized-project-webgl2": () =>
+    rendererOversizedProject({ webgpu: false, webgl2Opens: true }),
+  "renderer-refused-webgl2": () =>
+    rendererOversizedProject({ webgpu: false, webgl2Opens: false }),
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
+  "editor-removes-shown-proxy": editorRemovesShownProxy,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
+  "editor-drag-step-cost": editorDragStepCost,
+  "editor-element-seek-frames": editorElementSeekFrames,
+  "editor-preview-captures-finished-work": () =>
+    editorPreviewCapturesFinishedWork(),
+  "editor-pause-shows-playhead": () => editorPauseShowsPlayhead(true),
+  "editor-pause-shows-playhead-main-thread": () =>
+    editorPauseShowsPlayhead(false),
+  "editor-pause-keeps-edit": () => editorPauseKeepsEdit(true),
+  "editor-pause-keeps-edit-main-thread": () => editorPauseKeepsEdit(false),
   "webgpu-smoke": () => smoke(false),
   "webgl2-smoke": () => smoke(true),
   "webgl-context-loss": webglContextLoss,
   "webgl-worker-recovery": webglWorkerRecovery,
+  "webgl-worker-loss-while-drawing": () => webglWorkerLossAfterPause(0),
+  "webgl-worker-loss-after-a-pause": () => webglWorkerLossAfterPause(2000),
   "webgl-worker-lost-calls": webglWorkerLostCalls,
   "binding-browser-exceptions": bindingBrowserExceptions,
   "webgpu-dropped-work": webgpuDroppedWork,
-  "webgpu-rejected-frame": webgpuRejectedFrame,
+  "webgpu-rejected-frame": () => webgpuRejectedFrame(),
+  "webgpu-rejected-frame-late-event": () => webgpuRejectedFrame(200),
   "heavy-effect-split": heavyEffectSplit,
   "split-frame-rejected-submission": splitFrameRejectedSubmission,
   "video-color-contract": videoColorContract,
   "browser-video-conversion": browserVideoConversion,
   "decoded-frame-color": decodedFrameColor,
+  "video-stream-color": () => videoStreamColor(),
+  "video-display-aspect": () => videoDisplayAspect(),
+  "transparent-frames-keep-no-trail": transparentFramesKeepNoTrail,
   "decoder-software-fallback": decoderSoftwareFallback,
   "reverse-window-pixels": reverseWindowPixels,
   "decoder-cursor-budget": decoderCursorBudget,
+  "editor-audio-open-files": editorAudioOpenFiles,
+  "decoder-damaged-packet": decoderDamagedPacket,
+  "webcodecs-decoder-queue": webcodecsDecoderQueue,
   "hdr-hevc-source": hdrHevcSource,
   "hdr-hevc-source-degraded": () => hdrHevcSource({ degraded: true }),
   "export-survives-frozen-page": exportSurvivesFrozenPage,
@@ -222,6 +332,15 @@ export const cases = {
   "presentation-cache-color": presentationCacheColor,
   "export-waiting-frames": exportWaitingFrames,
   "export-working-set": exportWorkingSet,
+  "preview-working-set": previewWorkingSet,
+  "hold-frame-refusal": holdFrameRefusal,
+  "many-pictures": () => manyPictures(),
+  "many-pictures-cpu": () =>
+    manyPictures({ renderer: "cpu", w: "1920", h: "1080" }),
+  "many-pictures-extract": () =>
+    manyPictures({ n: "6", extract: "1", export: "0" }),
+  "cpu-working-set": cpuWorkingSet,
+  "cpu-working-set-editor": () => cpuWorkingSetEditor(),
   "audio-seek-state": audioSeekState,
   "audio-continuity": audioContinuity,
   "audio-load-project-follow": audioLoadProjectFollow,
@@ -292,16 +411,20 @@ export const cases = {
   "preview-unchanged-frame": previewUnchangedFrame,
   "preview-full-resolution": previewFullResolution,
   "preview-every-animation-frame": previewEveryAnimationFrame,
+  "player-cut-to-another-file": playerCutToAnotherFile,
   "cpu-worker-host": () => cpuWorkerHost("cpu", 640, 360),
   "cpu-worker-host-1080p": () => cpuWorkerHost("cpu", 1920, 1080),
   "renderer-auto": () => cpuWorkerHost("auto", 640, 360),
   "renderer-auto-worker": () => rendererWorker("auto"),
   "renderer-auto-fallback-adapter": rendererFallbackAdapter,
   "gpu-reset-ladder": gpuResetLadder,
+  "transparent-frames-after-gpu-loss": transparentFramesAfterGpuLoss,
+  "gpu-reset-two-hosts": gpuResetTwoHosts,
   "cpu-worker": () => rendererWorker("cpu"),
   "cpu-grid-1080p": cpuGrid,
   "cpu-runtime-effect-refused-when-drawn": cpuRuntimeEffectRefusedWhenDrawn,
   "cpu-hdr-frame-refused": cpuHdrFrameRefused,
+  "cpu-image-uploads-share-a-canvas": cpuImageUploadsShareACanvas,
   "cpu-fixed-audio-mix": () => fixedAudioMix(true),
   "cpu-fixed-audio-bus-mix": () => fixedAudioMix(true, "audio_bus_mix"),
   "webcodecs-decode-order": webcodecsDecodeOrder,
@@ -328,11 +451,37 @@ export const cases = {
       webcodecsDecodeOrder(),
       `(result) => globalThis.decodeOrderOutputs > 0 ? { ...result, decodeOrderOutputs: globalThis.decodeOrderOutputs } : { ...result, ok: false, simulation: "no frame came out in decode order" }`,
     ),
+  "safari-sim-stream-color": () =>
+    underSimulation(
+      ["full-range-decoder"],
+      videoStreamColor(["full-range-decoder"]),
+      `(result) => globalThis.fullRangeFrames > 0 ? { ...result, fullRangeFrames: globalThis.fullRangeFrames } : { ...result, ok: false, simulation: "no frame was converted to full range" }`,
+    ),
+  "safari-sim-display-aspect": () =>
+    underSimulation(
+      ["display-aspect-ignored"],
+      videoDisplayAspect(["display-aspect-ignored"]),
+      `(result) => globalThis.squaredFrames > 0 ? { ...result, squaredFrames: globalThis.squaredFrames } : { ...result, ok: false, simulation: "no frame lost its display size" }`,
+    ),
+  "safari-sim-preview-capture": () =>
+    underSimulation(
+      ["capture-before-gpu"],
+      editorPreviewCapturesFinishedWork(["capture-before-gpu"]),
+      `(result) => globalThis.finishedCaptures > 0 ? { ...result, finishedCaptures: globalThis.finishedCaptures } : { ...result, ok: false, simulation: "no capture went through the simulation" }`,
+    ),
+  "safari-sim-transparent-frames": () =>
+    underSimulation(
+      ["alpha-draws-over"],
+      transparentFramesKeepNoTrail(),
+      `(result) => globalThis.framesDrawnOver > 0 ? { ...result, framesDrawnOver: globalThis.framesDrawnOver } : { ...result, ok: false, simulation: "no frame was drawn source-over" }`,
+    ),
 };
 
 export const pageDrivers = {
   "export-survives-frozen-page": freezeMidExport,
   "gpu-reset-ladder": crashGpuOnSignal,
+  "transparent-frames-after-gpu-loss": crashGpuOnSignal,
+  "gpu-reset-two-hosts": crashGpuOnSignal,
 };
 
 // `domainBlocking3d` keeps Chrome's GPU-reset policy; `gpuProcessExits` is how many GPU process
@@ -343,16 +492,40 @@ export const caseLaunch = {
     gpuProcessExits: 2,
     timeoutMs: 120_000,
   },
+  "transparent-frames-after-gpu-loss": {
+    timeoutMs: 90_000,
+    gpuProcessExits: 1,
+  },
+  "gpu-reset-two-hosts": {
+    domainBlocking3d: true,
+    gpuProcessExits: 1,
+    timeoutMs: 120_000,
+  },
   // A 1080p export on the CPU renderer takes about a minute on a two-core machine.
   "cpu-worker-host-1080p": { timeoutMs: 180_000 },
   "cpu-grid-1080p": { timeoutMs: 180_000 },
+  "many-pictures": { timeoutMs: 180_000 },
+  "editor-split-decodes-on": { timeoutMs: 180_000 },
+  "cpu-working-set": { timeoutMs: 180_000 },
+  "cpu-working-set-editor": { timeoutMs: 180_000 },
   "editor-export-perf": { timeoutMs: 600_000 },
+  "editor-scrub-forward-steps": { timeoutMs: 300_000 },
 };
 
 // Need inputs the default run does not make.
+const LONG_GOP_4K = {
+  url: "/tests/corpus/h264-4k-long-gop.mp4",
+  frames: 300,
+};
+
 export const perfCases = {
+  "editor-scrub-forward-steps": editorScrubForwardSteps,
   "editor-export-perf": editorExportPerf,
+  "editor-pause-shows-playhead-4k": () =>
+    editorPauseShowsPlayhead(true, LONG_GOP_4K),
+  "editor-pause-keeps-edit-4k": () => editorPauseKeepsEdit(true, LONG_GOP_4K),
   "export-perf": exportPerf,
+  "first-effect-frame": firstEffectFrame,
   "plugin-silence-long-tasks": pluginSilenceLongTasks,
 };
 
@@ -373,9 +546,13 @@ export const videoImportCases = new Set([
 
 export const isolatedCases = new Set([
   "gpu-reset-ladder",
+  "transparent-frames-after-gpu-loss",
+  "gpu-reset-two-hosts",
   "export-survives-frozen-page",
   "webgl-context-loss",
   "webgl-worker-recovery",
+  "webgl-worker-loss-while-drawing",
+  "webgl-worker-loss-after-a-pause",
   "webgl-worker-lost-calls",
 ]);
 
@@ -388,7 +565,10 @@ export const serialCases = new Set([
   "preview-every-animation-frame",
   "editor-audio-lane-failure",
   "editor-live-audio-edit",
+  "editor-play-after-history",
   "decoder-cursor-budget",
+  "editor-idle-decoder-frames",
+  "editor-paused-preview-frames",
   "plan-budget",
   "wasm-memory-bound",
   "wasm-rolling-audio-memory",
@@ -398,9 +578,15 @@ export const serialCases = new Set([
   "audio-worklet-high-rate",
   "audio-store-capacity",
   "export-cancel-during-finish",
+  "many-pictures",
+  "cpu-working-set",
+  "cpu-working-set-editor",
 ]);
 
 export const fastTierExcluded = new Set([
+  "many-pictures",
+  "cpu-working-set",
+  "cpu-working-set-editor",
   "cpu-worker-host-1080p",
   "cpu-grid-1080p",
   "safari-sim-quality-silent",
@@ -408,6 +594,10 @@ export const fastTierExcluded = new Set([
   "safari-sim-aac-rate",
   "safari-sim-frame-layout",
   "safari-sim-decode-order",
+  "safari-sim-stream-color",
+  "safari-sim-display-aspect",
+  "safari-sim-preview-capture",
+  "safari-sim-transparent-frames",
 ]);
 
 export const fastTierShortAudioCases = new Set([

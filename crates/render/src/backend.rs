@@ -1,4 +1,4 @@
-use crate::{EffectDef, EffectId, Renderer};
+use crate::{EffectDef, EffectId, EffectParams, Renderer};
 
 /// Effect information a graph builder needs without drawing. The GPU [`Renderer`] and the
 /// [`crate::CpuRenderer`] answer from the same [`EffectDef`]s, so a frame compiles to the same
@@ -10,9 +10,24 @@ pub trait EffectCatalog {
     /// Whether `id`'s output can change with frame time alone; `true` for unknown effects.
     fn effect_reads_time(&self, id: &EffectId) -> bool;
 
+    /// Whether `id` drawn with `params` can change with frame time alone: it reads the time and
+    /// its [`EffectDef::time_scale`] is not 0.
+    fn effect_moves(&self, id: &EffectId, params: &EffectParams<'_>) -> bool {
+        self.effect_reads_time(id)
+            && !self
+                .effect_definition(id)
+                .is_some_and(|definition| definition.stops_the_time(params))
+    }
+
     /// The identity a project's effect `id`@`version` draws under; `None` if this renderer cannot
     /// draw it or it is internal.
     fn project_effect_id(&self, id: &str, version: u32) -> Option<EffectId>;
+
+    /// Whether pictures between passes keep more than 8 bits a channel.
+    fn stores_half_floats(&self) -> bool;
+
+    /// The longest side a picture between passes can have, in pixels.
+    fn longest_side(&self) -> u32;
 }
 
 impl EffectCatalog for Renderer {
@@ -26,6 +41,14 @@ impl EffectCatalog for Renderer {
 
     fn project_effect_id(&self, id: &str, version: u32) -> Option<EffectId> {
         Renderer::project_effect_id(self, id, version)
+    }
+
+    fn stores_half_floats(&self) -> bool {
+        self.intermediate_format() == wgpu::TextureFormat::Rgba16Float
+    }
+
+    fn longest_side(&self) -> u32 {
+        self.limits().max_texture_dimension_2d
     }
 }
 
