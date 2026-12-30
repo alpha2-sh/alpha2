@@ -379,7 +379,7 @@ const record = (test, outcome = "failed", step = "device") => ({
 });
 const at = { lane: "mobile-test-android-29", version: "0.6.0", release: false };
 
-test("an observe lane passes when the ledger explains every failure", () => {
+test("an environment lane passes when the ledger explains every failure", () => {
   const verdict = judge(
     [record("device_tests::exports_twice"), record("ok", "passed")],
     { device: { outcome: "failure", conclusion: "success" } },
@@ -428,7 +428,7 @@ test("a wildcard entry explains at most maxFailing failures, and other lanes' en
   );
 });
 
-test("the summary lists failures, and for an observe lane the ledger's view", () => {
+test("the summary lists failures, and for an environment lane the ledger's view", () => {
   const records = [record("a"), record("b", "passed"), record("c", "hung")];
   const gate = markdownSummary(records, { lane: "rust-tests" });
   assert.match(gate, /### Tests: rust-tests/);
