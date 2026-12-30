@@ -545,8 +545,9 @@ export interface FrameSupplyEngine {
   /** A JSON object of {@link OpaquePicture} by source ID, replacing the last one. */
   setOpaqueSources?(sourcesJson: string): void;
   /**
-   * `frameNeeds`, and keeps the frame's sources from eviction until it is drawn or another frame
-   * is held. Throws `RESOURCE_LIMIT` when they do not fit the engine's limit for one frame.
+   * `frameNeeds`, and keeps the frame's sources from eviction until it is drawn, another frame is
+   * held, or an export begins or ends. Throws `RESOURCE_LIMIT` when they do not fit the engine's
+   * limit for one frame.
    */
   holdFrame(timeTicks: bigint): string;
   uploadRgbaImage(

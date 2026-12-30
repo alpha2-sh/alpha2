@@ -2804,9 +2804,11 @@ impl WebEffectRegistry {
         frame_needs_json(&needs)
     }
 
-    /// [`Self::frame_needs`], and keeps the frame's sources from eviction until it is drawn or
-    /// another frame is held: call it before the first decode and upload of a frame. `renderAt`,
-    /// `readRgbaAt` and the export calls hold a frame themselves when they find a source missing.
+    /// [`Self::frame_needs`], and keeps the frame's sources from eviction until it is drawn,
+    /// another frame is held, or an export begins or ends: call it before the first decode and
+    /// upload of a frame. Drawing another time leaves it held. `renderAt`, `readRgbaAt` and the
+    /// export calls keep the sources of a frame they find incomplete, beside a held one, until the
+    /// next frame is drawn; the limit for one frame bounds what is kept in all.
     ///
     /// # Errors
     /// Refuses with `RESOURCE_LIMIT` a frame whose sources do not fit the limit for one frame
@@ -2819,20 +2821,22 @@ impl WebEffectRegistry {
             .project
             .as_ref()
             .ok_or_else(|| invalid_state("no project is loaded"))?;
+        let time = MediaTime(time_ticks);
         let needs = project
-            .frame_needs(MediaTime(time_ticks))
+            .frame_needs(time)
             .map_err(|error| typed_error(&error))?;
+        let held = (time, needs.as_slice());
         match &mut self.backend {
             Backend::Gpu(gpu) => {
                 let format = gpu.renderer.intermediate_format();
-                hold_needs(&mut gpu.frames, project, &needs, |size| {
+                hold_needs(&mut gpu.frames, project, held, |size| {
                     texture_byte_len(size, format)
                 })
             }
             Backend::Cpu(cpu) => hold_needs(
                 &mut cpu.frames,
                 project,
-                &needs,
+                held,
                 crate::cpu_backend::picture_bytes,
             ),
         }
@@ -3691,7 +3695,7 @@ impl GpuState {
                 readback,
             } => (index, time, readback),
         };
-        self.frames.unpin();
+        self.frames.unpin_drawn(time.ticks());
 
         self.ticks.follow();
         let (readback, _) = export_readback_promise(
@@ -3755,7 +3759,7 @@ impl GpuState {
                 readback,
             } => (index, time, readback),
         };
-        self.frames.unpin();
+        self.frames.unpin_drawn(time.ticks());
         self.ticks.follow();
         let (readback, retained_bytes) = export_readback_promise(
             readback,
@@ -3828,7 +3832,7 @@ impl GpuState {
                 texture,
             } => (index, time, texture),
         };
-        self.frames.unpin();
+        self.frames.unpin_drawn(time.ticks());
         self.ticks.follow();
         present_texture(
             self.surface.as_ref(),
@@ -3918,7 +3922,7 @@ impl GpuState {
             pin_frame(&mut self.frames, project, time)?;
             return export_waiting(project, time, &missing);
         };
-        self.frames.unpin();
+        self.frames.unpin_drawn(time.ticks());
         self.ticks.follow();
         let (readback, retained_bytes) = export_readback_promise(
             readback_handle,
@@ -3998,7 +4002,7 @@ impl GpuState {
             )
             .map_err(|error| typed_error(&error))?;
         if playback.missing_sources.is_empty() {
-            self.frames.unpin();
+            self.frames.unpin_drawn(playback.requested_time.ticks());
         } else {
             pin_frame(&mut self.frames, project, playback.requested_time)?;
         }

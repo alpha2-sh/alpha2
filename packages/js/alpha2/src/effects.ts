@@ -383,10 +383,10 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
   /** JSON clip/source/timestamp needs; decoder cursors are scoped by clip ID. */
   frameNeeds(timeTicks: bigint): string;
   /**
-   * {@link frameNeeds}, and keeps the frame's sources from eviction until it is drawn or another
-   * frame is held. Throws `RESOURCE_LIMIT` when they do not fit the limit for one frame (4 GiB on
-   * a GPU, 2 GiB on the CPU renderer), with `failure.requestedBytes` and `failure.sources`; no
-   * source is then held.
+   * {@link frameNeeds}, and keeps the frame's sources from eviction until it is drawn, another
+   * frame is held, or an export begins or ends; drawing another time leaves it held. Throws
+   * `RESOURCE_LIMIT` when they do not fit the limit for one frame (4 GiB on a GPU, 2 GiB on the
+   * CPU renderer), with `failure.requestedBytes` and `failure.sources`; no source is then held.
    */
   holdFrame(timeTicks: bigint): string;
   renderAt(timeTicks: bigint): string;
