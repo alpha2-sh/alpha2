@@ -272,6 +272,7 @@ function stillRenderer(sourceId) {
       JSON.stringify({ effects: [], transitions: [], generators: [] }),
     setResultCacheBudget() {},
     loadProject() {},
+    syncProject() {},
     resetPlayer() {},
     clearFonts() {
       renderer.captionFonts = [];

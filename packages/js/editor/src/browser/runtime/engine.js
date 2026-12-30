@@ -6,6 +6,7 @@ import { createRenderer } from "alpha2/renderer-choice";
 import { secondsToTicks } from "alpha2/project";
 import { wasmTrapCode } from "alpha2/worker-error";
 import { registerCaptionFonts } from "./caption-fonts.js";
+import { ProjectLoads } from "./project-loads.js";
 import { drawnEffectResources } from "../../core/compositions.js";
 import { EditorError } from "../../core/document.js";
 
@@ -28,6 +29,7 @@ const effectKey = (definition) => `${definition.id}@${definition.version}`;
  */
 export class Engine {
   #registry = null;
+  #projectLoads = null;
   #crashed = false;
   #project = null;
   #supply = null;
@@ -112,6 +114,7 @@ export class Engine {
       this.renderer,
     );
     this.#registry = wasm;
+    this.#projectLoads = new ProjectLoads(wasm);
     this.rendererChoice = choice;
     this.#effectResources = new Map();
     this.#sizeResultCache();
@@ -287,7 +290,7 @@ export class Engine {
   }
 
   /**
-   * Loads `project`, whose JSON is `text`, and syncs its LUT resources with the library,
+   * Loads `project`, or its JSON `text` when given, and syncs its LUT resources with the library,
    * registering only those the project draws (`drawnEffectResources`). Bumps the revision so
    * in-flight renders for the old project are dropped.
    *
@@ -295,7 +298,7 @@ export class Engine {
    * one the engine cannot parse. Resources registered before the failure stay known, so the next
    * load neither leaks nor repeats them.
    */
-  loadProject(project, operation = "preview", text = JSON.stringify(project)) {
+  loadProject(project, operation = "preview", text = undefined) {
     if (!this.#registry) throw new Error("the renderer is not initialized");
     try {
       this.#load(project, operation, text);
@@ -340,7 +343,7 @@ export class Engine {
       this.#registry.unregisterEffectResource(id);
       this.#effectResources.delete(id);
     }
-    this.#registry.loadProject(text);
+    this.#projectLoads.load(project, text);
     this.#project = project;
     this.#revision += 1;
     this.#registry.resetPlayer();
@@ -713,6 +716,7 @@ export class Engine {
       renderSize: [this.canvas.width, this.canvas.height],
       backend: this.backend,
       readbackRecovery: this.#readbackRecovery(),
+      ...this.#projectLoads.counts,
     };
     this.lastDiagnostics = diagnostics;
     this.onDiagnostics?.(diagnostics);

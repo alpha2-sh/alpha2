@@ -85,10 +85,11 @@ function trapIfCrashing() {
 if (!skip) {
   const { WebEffectRegistry } = await import("alpha2/wasm");
   const calls = new WeakMap();
-  for (const method of ["renderAt", "beginExportFrame", "loadProject"]) {
+  const loading = ["loadProject", "syncProject"];
+  for (const method of ["renderAt", "beginExportFrame", ...loading]) {
     const called = WebEffectRegistry.prototype[method];
     WebEffectRegistry.prototype[method] = function (...args) {
-      const loads = method === "loadProject";
+      const loads = loading.includes(method);
       if (loads !== (crash.frame === "load")) return called.apply(this, args);
       const frame = calls.get(this) ?? 0;
       calls.set(this, frame + 1);

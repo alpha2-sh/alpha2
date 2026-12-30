@@ -614,7 +614,7 @@ globalThis.AudioWorkletNode = class extends NativeNode {
   }
 };
 const seen = { resets: 0, loads: 0, mixes: 0, longestReplay: 0 };
-const { audioNeeds, loadProject, renderAudio, resetAudio } = WebEffectRegistry.prototype;
+const { audioNeeds, syncProject, renderAudio, resetAudio } = WebEffectRegistry.prototype;
 Object.assign(WebEffectRegistry.prototype, {
   audioNeeds(start, frames) {
     const needs = audioNeeds.call(this, start, frames);
@@ -622,9 +622,9 @@ Object.assign(WebEffectRegistry.prototype, {
       seen.longestReplay = Math.max(seen.longestReplay, Number(start) - (Number(startTicks) * 48000) / 120000);
     return needs;
   },
-  loadProject(json) {
+  syncProject(update) {
     seen.loads += 1;
-    return loadProject.call(this, json);
+    return syncProject.call(this, update);
   },
   renderAudio(...args) {
     seen.mixes += 1;
@@ -2666,9 +2666,9 @@ const wasm = await import("alpha2/wasm");
 const warm = createBrowserBridge({ editor: createEditor(), runtimeAssets, audio: false });
 await warm.conform("export_original").catch(() => {});
 await warm.dispose();
-const load = wasm.WebEffectRegistry.prototype.loadProject;
-wasm.WebEffectRegistry.prototype.loadProject = function (/** @type {string} */ json) {
-  return spend("engine load", () => load.call(this, json));
+const load = wasm.WebEffectRegistry.prototype.syncProject;
+wasm.WebEffectRegistry.prototype.syncProject = function (/** @type {any} */ update) {
+  return spend("engine load", () => load.call(this, update));
 };
 const assetDecisions = { ...wasm, conformProject: (/** @type {[any, any, any]} */ ...call) =>
   spend("engine conform", () => wasm.conformProject(...call)) };
@@ -2733,7 +2733,7 @@ for (const [clips, cues] of [[30, 0], [300, 300], [1000, 1500]]) {
 report({
   ok: Object.values(seen).every(({ perStep }) =>
     perStep["engine load"].calls > 0 &&
-    (perStep.stringify?.calls ?? 0) <= perStep["engine load"].calls &&
+    perStep.stringify === undefined &&
     (perStep["engine conform"]?.calls ?? 0) * STEPS <= 1),
   ...seen,
 });

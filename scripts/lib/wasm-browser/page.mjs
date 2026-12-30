@@ -146,6 +146,7 @@ export const IMPORTS = {
   "alpha2/hdr-frames": "/packages/js/alpha2/dist/hdr-frames.js",
   "alpha2/mediabunny": "/packages/js/alpha2/dist/mediabunny.js",
   "alpha2/project": "/packages/js/alpha2/dist/project.js",
+  "alpha2/project-parts": "/packages/js/alpha2/dist/project-parts.js",
   "alpha2/text": "/packages/js/alpha2/dist/text.js",
   "alpha2/worker-error": "/packages/js/alpha2/dist/worker-error.js",
   "alpha2/abort": "/packages/js/alpha2/dist/abort.js",

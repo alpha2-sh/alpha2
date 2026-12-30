@@ -1028,13 +1028,11 @@ test(
         assert.equal(await bridge.seek(0), true);
       }
       assert.deepEqual(outputs().slice(first), ["clip", "out"]);
-      assert.equal(written, 1, "the document's own text is kept");
-      written = 0;
       ok(editor.dispatch(fader(trackId, 0.5)));
       assert.equal(await bridge.seek(0), true);
       assert.equal(loads().length, first + 3);
-      assert.equal(written, 1);
-      assert.equal(latestEngine().loadedText, loads().at(-1).json);
+      assert.equal(written, 0, "text already written for the project is used");
+      assert.equal(loads().at(-1).json, stringify(latestEngine().project));
     } finally {
       JSON.stringify = stringify;
     }
