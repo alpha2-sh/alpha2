@@ -212,18 +212,20 @@ Checks whose prerequisites (target, NDK, Python env, build) are absent on the cu
 
 ## CI
 
-Pushes to `main` and `release/v*` run two workflows on the same commit:
+One workflow, `ci`, runs on pull requests and on pushes to `main` and `release/v*`. PRs and pushes to `main` run affected areas; pushes to `release/v*`, nightly runs, manual dispatch, and releases run all jobs, and a newer push to a release branch cancels the older push's run. It has two kinds of lanes:
 
-- **`ci` (gate)**: deterministic code-only jobs. PRs and pushes to `main` run affected areas; pushes to `release/v*`, nightly runs, manual dispatch, and releases run all jobs, and a newer push to a release branch cancels the older push's run. Zero ledger tolerance.
-- **`observe`**: environment-dependent lanes (macOS VM and Windows browsers, Android emulators, iOS simulator, GPU validation, RustSec advisories). Steps continue on failure and are evaluated against `.github/known-failures.json`. Lanes fail on unlisted failures, failed steps without failed tests, or expired entries. Releases require both `ci` and `observe`. A release skips running one of them only when a run of it, at a commit with the tag's tree and not from a pull request, ran and passed every job; a docs-only or partial run does not count. The last push of the release branch gives both runs when `main` gets the same tree.
+- **Code lanes**: deterministic, code-only jobs. Zero ledger tolerance.
+- **Environment lanes** (`browser-platforms`, `mobile-test`, `mobile-test-ios`, `gpu-validation`, `advisories`): macOS VM and Windows browsers, Android emulators, iOS simulator, GPU validation, RustSec advisories. They never run on pull requests; `gh workflow run ci.yml --ref <branch> -f jobs=<job ids>` runs them for a branch. Steps continue on failure and are evaluated against `.github/known-failures.json`. Lanes fail on unlisted failures, failed steps without failed tests, or expired entries.
+
+Releases require `ci`. A release skips running it only when a run of it, at a commit with the tag's tree and not from a pull request, ran and passed every job; a docs-only or partial run does not count. The last push of the release branch gives that run when `main` gets the same tree.
 
 CI policies and reporting:
 
-- **Known-failure ledger** (`.github/known-failures.json`, `observe` only): entries record `lane`, `test` (or `*` with `maxFailing`), `reason`, date added, and `until` (release that must ship without it; unknown causes expire at the next release). Entries apply while workspace version <= `until`, except during that release's own run. A prerelease such as `0.12.0-rc.1` counts as before `0.12.0`.
+- **Known-failure ledger** (`.github/known-failures.json`, environment lanes only): entries record `lane`, `test` (or `*` with `maxFailing`), `reason`, date added, and `until` (release that must ship without it; unknown causes expire at the next release). Entries apply while workspace version <= `until`, except during that release's own run. A prerelease such as `0.12.0-rc.1` counts as before `0.12.0`.
 - **No auto-retries**: reruns are manual and tracked in flake metrics.
 - **Golden variants only a CI runner draws**: `gh workflow run ci.yml --ref <branch> -f jobs=render-goldens -f golden-variant=<variant> -f golden-test=<test path>` redraws the variant on each backend leg whose adapter it covers (other legs fail with the variant's scope) and uploads it as `golden-update-<backend>`; review the tiles and commit the artifact's files.
-- **Test reports and flake metrics**: every job uploads `test-report-*` containing `test-report.jsonl` (lane, suite, test, outcome, seconds from `(<seconds>s)` harness lines), `provenance.json`, and the skip log, with top-10 slowest records in the job summary. Nightly runs generate the flake report (`node scripts/ci-flake-report.mjs --branch <branch>`) and run `observe` `OBSERVE_NIGHTLY_RUNS` times (default `1`).
-- **Lane promotion/demotion**: new lanes start in `observe` and may promote to `ci` after 50 consecutive unexplained-failure-free runs. A `ci` lane that flakes twice in 30 days on the same commit must be fixed within a week or demoted to `observe`. Never fix flakes by widening timeouts or margins.
+- **Test reports and flake metrics**: every job uploads `test-report-*` containing `test-report.jsonl` (lane, suite, test, outcome, seconds from `(<seconds>s)` harness lines), `provenance.json`, and the skip log, with top-10 slowest records in the job summary. Nightly runs generate the flake report (`node scripts/ci-flake-report.mjs --branch <branch>`) and run the environment lanes `OBSERVE_NIGHTLY_RUNS` times (default `1`): once in the full `ci` run, then in runs of those lanes alone.
+- **Lane promotion/demotion**: new lanes start as environment lanes and may become code lanes after 50 consecutive unexplained-failure-free runs. A code lane that flakes twice in 30 days on the same commit must be fixed within a week or demoted to an environment lane. Never fix flakes by widening timeouts or margins.
 - **Pinned toolchains**: Linux test browsers (`release/test-browsers/manifest.toml`, `scripts/fetch-test-browsers.sh`), Android NDK (`.github/actions/android-ndk`), and Xcode/simulators (`.github/actions/xcode`) are updated in dedicated commits.
 
 ## Release archives

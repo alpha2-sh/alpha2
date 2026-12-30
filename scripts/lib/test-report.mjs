@@ -1,4 +1,4 @@
-// Per-test results of a CI job and the known-failure ledger observe lanes are judged against.
+// Per-test results of a CI job and the known-failure ledger environment lanes are judged against.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
@@ -512,7 +512,7 @@ export function expired(entry, { version, release }) {
  */
 
 /**
- * Judges an observe lane: every failure must match a live ledger entry of the lane, and no entry
+ * Judges an environment lane: every failure must match a live ledger entry of the lane, and no entry
  * of the lane may have expired.
  *
  * @param {TestRecord[]} records
@@ -580,7 +580,7 @@ const cell = (text) => text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
  *
  * @param {TestRecord[]} records
  * @param {{ lane: string, failures?: TestRecord[], verdict?: Verdict, limit?: number, slowest?: number }} options
- *   `failures` defaults to the failed records; `verdict` makes it an observe lane's summary;
+ *   `failures` defaults to the failed records; `verdict` makes it an environment lane's summary;
  *   `slowest` is how many of the timed records the slowest-cases table lists (10 by default).
  */
 export function markdownSummary(
