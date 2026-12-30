@@ -692,7 +692,7 @@ impl CpuState {
                 Ok(Err(export_waiting(project, time, &missing_sources)?))
             }
             ExportPlaneStep::Rendered { index, time } => {
-                self.frames.unpin();
+                self.frames.unpin_drawn(time.ticks());
                 Ok(Ok(ExportedFrame {
                     index,
                     time,
@@ -793,7 +793,7 @@ impl CpuState {
                 pin_frame(&mut self.frames, project, time)?;
                 return export_waiting(project, time, &report.missing_sources);
             }
-            self.frames.unpin();
+            self.frames.unpin_drawn(time.ticks());
             let rendered = Self::rendered_frame(&memory, size, None, time, encoding.color)?;
             set(
                 &rendered,
@@ -820,7 +820,7 @@ impl CpuState {
             pin_frame(&mut self.frames, project, time)?;
             return export_waiting(project, time, &report.missing_sources);
         }
-        self.frames.unpin();
+        self.frames.unpin_drawn(time.ticks());
         let rendered = Self::rendered_frame(&planes, size, None, time, encoding.color)?;
         ticket(None, time, planes.len() as u64, &rendered)
     }
@@ -888,7 +888,7 @@ impl CpuState {
                 format!("a source frame at {time_ticks} has not been uploaded"),
             ));
         };
-        self.frames.unpin();
+        self.frames.unpin_drawn(time.ticks());
         let mut pixels = picture.read_rgba8();
         unpremultiply(&mut pixels);
         Ok(pixels)
@@ -917,7 +917,7 @@ impl CpuState {
             )
             .map_err(|error| cpu_engine_error(&self.runtime_effects, &error))?;
         if playback.missing_sources.is_empty() {
-            self.frames.unpin();
+            self.frames.unpin_drawn(playback.requested_time.ticks());
         } else {
             pin_frame(&mut self.frames, project, playback.requested_time)?;
         }
