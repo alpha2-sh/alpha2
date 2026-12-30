@@ -27,12 +27,30 @@ if (!skip) {
     return loadProject.call(this, text);
   };
   WebEffectRegistry.prototype.syncProject = function (update) {
-    cost.handed += stringify(update).length;
+    for (const { json, leftOut = "" } of [
+      { json: update.project, leftOut: update.leftOut },
+      ...update.parts,
+    ])
+      cost.handed += (json + leftOut.replace(/"key":\d+/g, "")).length;
     return syncProject.call(this, update);
   };
 }
 
 const DIAGNOSTICS_EVERY_MS = 260;
+
+const path = (vertices) => ({
+  type: "path",
+  path: constant({
+    subpaths: [
+      {
+        closed: true,
+        vertices: Array.from({ length: vertices }, (_, index) => ({
+          point: { x: (index % 8) / 8, y: (index % 9) / 16 },
+        })),
+      },
+    ],
+  }),
+});
 
 const LARGE_PARTS = {
   "a data set": (size) => ({
@@ -51,19 +69,7 @@ const LARGE_PARTS = {
   "a drawing": (size) => ({
     generator: {
       type: "shapes",
-      items: Array.from({ length: size / 200 }, () => ({
-        type: "path",
-        path: constant({
-          subpaths: [
-            {
-              closed: true,
-              vertices: Array.from({ length: 200 }, (_, index) => ({
-                point: { x: (index % 8) / 8, y: (index % 9) / 16 },
-              })),
-            },
-          ],
-        }),
-      })),
+      items: Array.from({ length: size / 200 }, () => path(200)),
     },
   }),
   "a composition": (size) => ({
@@ -123,7 +129,13 @@ const POSITIONS = [31, 32, 33, 34, 35, 36, 37, 38, 39, 41].map(
   (hundredths) => hundredths / 100,
 );
 
-async function dragged(project) {
+const dragClip = (_, x) => ({
+  type: "clip.update",
+  id: "dragged",
+  patch: { visual: { position: constant({ x, y: 0.5 }) } },
+});
+
+async function dragged(project, command = dragClip) {
   const { editor, bridge, reported, close } = await cpuPreview(
     document(project),
   );
@@ -131,11 +143,7 @@ async function dragged(project) {
   const steps = [];
   for (const x of POSITIONS) {
     Object.assign(cost, { written: 0, handed: 0, wholeLoads: 0 });
-    const result = gesture.update({
-      type: "clip.update",
-      id: "dragged",
-      patch: { visual: { position: constant({ x, y: 0.5 }) } },
-    });
+    const result = gesture.update(command(editor.draft, x));
     assert.ok(result.ok, result.error?.message);
     Object.defineProperty(compileEditorDocument(editor.draft), "revisionKey", {
       get: () => assert.fail("a drag reads the text of the whole project"),
@@ -174,3 +182,92 @@ for (const [place, make] of Object.entries(LARGE_PARTS))
       assert.ok(host.lastProjectLoadMs > 0);
     },
   );
+
+const PATHS = 15;
+const equalPaths = () => Array.from({ length: PATHS }, () => path(400));
+const shapes = (items) => ({ generator: { type: "shapes", items } });
+const withVertexAt = (items, x) => {
+  const { path, ...item } = items[7];
+  const [{ vertices, ...subpath }] = path.value.subpaths;
+  const moved = [{ point: { x, y: 0.5 } }, ...vertices.slice(1)];
+  return items.with(7, {
+    ...item,
+    path: constant({ subpaths: [{ ...subpath, vertices: moved }] }),
+  });
+};
+const drawing = (change) => (draft, x) => {
+  const source = draft.project.sources.find(({ id }) => id === "large");
+  const items = change(source.generator.items, x);
+  return {
+    type: "asset.put",
+    asset: draft.assets.large,
+    source: { ...source, ...shapes(items) },
+  };
+};
+const blur = (index, x) => ({
+  id: `blur-${index}`,
+  op: {
+    type: "effect",
+    input: "clip",
+    effect: {
+      id: "alpha2.effect.gaussian-blur",
+      version: 1,
+      params: {
+        radius: {
+          mode: "keyframes",
+          keyframes: Array.from({ length: 200 }, (_, time) => ({
+            time,
+            value: { type: "float", value: time ? 0.5 : x },
+            interpolation: { type: "linear" },
+          })),
+        },
+      },
+    },
+  },
+});
+
+const INNER_EDITS = {
+  "a vertex of one path": [shapes(equalPaths()), drawing(withVertexAt)],
+  "a vertex of one path in nested groups": [
+    shapes([
+      { type: "group", items: [{ type: "group", items: equalPaths() }] },
+    ]),
+    drawing(([outer], x) => {
+      const [inner] = outer.items;
+      const items = withVertexAt(inner.items, x);
+      return [{ ...outer, items: [{ ...inner, items }] }];
+    }),
+  ],
+  "a parameter of one node": [
+    {
+      compositions: [
+        {
+          id: "look",
+          nodes: [
+            { id: "clip", op: { type: "clip" } },
+            ...Array.from({ length: PATHS }, (_, index) => blur(index, 0.5)),
+          ],
+          output: "blur-0",
+        },
+      ],
+    },
+    (_, x) => ({
+      type: "graph.node.update",
+      compositionId: "look",
+      node: blur(7, x),
+    }),
+  ],
+};
+
+for (const [what, [project, command]] of Object.entries(INNER_EDITS))
+  test(`dragging ${what} costs what that element holds`, { skip }, async () => {
+    const whole = JSON.stringify(document(project).project).length;
+    const { steps, host } = await dragged(project, command);
+    const enough = 1.1 * (whole / PATHS) + 2_000;
+    for (const { handed, written, wholeLoads } of steps) {
+      assert.equal(wholeLoads, 0);
+      assert.ok(handed < enough, `${handed} of ${whole} handed over`);
+      assert.ok(written < enough + 4_000, `${written} of ${whole} written`);
+    }
+    assert.equal(host.projectFullLoads, 0);
+  });

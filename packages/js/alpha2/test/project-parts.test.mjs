@@ -15,17 +15,18 @@ function freeze(value) {
   return value;
 }
 
-function assembled({ project, leftOut }, held) {
-  const whole = JSON.parse(project);
+function assembled(json, leftOut, held) {
+  const whole = JSON.parse(json);
   for (const { place, index, key } of JSON.parse(leftOut)) {
     const list = place
       .slice(1)
       .split("/")
       .reduce((value, name) => value[name], whole);
     assert.ok(index <= list.length, `${place}/${index} leaves no hole`);
-    list.splice(index, 0, JSON.parse(held.get(key)));
+    const part = held.get(key);
+    list.splice(index, 0, assembled(part.json, part.leftOut ?? "[]", held));
   }
-  return JSON.stringify(whole);
+  return whole;
 }
 
 class Receiver {
@@ -36,12 +37,13 @@ class Receiver {
   }
   load(project) {
     const cut = this.cutter.cut(project);
-    for (const { key, json } of cut.update.parts) this.parts.set(key, json);
+    for (const part of cut.update.parts) this.parts.set(part.key, part);
     for (const key of this.parts.keys())
       if (!cut.keys.has(key)) this.parts.delete(key);
-    const text = assembled(cut.update, this.parts);
+    assert.deepEqual(new Set(this.parts.keys()), cut.keys);
+    const whole = assembled(cut.update.project, cut.update.leftOut, this.parts);
     this.cutter.accepted(cut);
-    return { ...cut, text };
+    return { ...cut, text: JSON.stringify(whole) };
   }
 }
 
@@ -159,4 +161,159 @@ test("a receiver is sent what it lacks", () => {
   receiver.cutter.forget();
   assert.equal(receiver.cutter.cut(value).update.parts.length, 3);
   assert.equal(new ProjectCutter().cut(value).update.parts.length, 3);
+});
+
+const constant = (value) => ({ mode: "constant", value });
+const path = (x, vertices = 200) => ({
+  type: "path",
+  path: constant({
+    subpaths: [
+      {
+        vertices: Array.from({ length: vertices }, (_, index) => ({
+          point: { x: index ? 0.25 : x, y: 0.5 },
+        })),
+      },
+    ],
+  }),
+});
+const fifteen = (change) =>
+  Array.from({ length: 15 }, (_, index) => change(index));
+const equalPaths = fifteen(() => path(0.5));
+const withMoved = (items) => items.with(7, path(0.75));
+const group = (items) => ({ type: "group", items, transform: {} });
+const grouped = (paths, others) => [
+  others[0],
+  { type: "trim" },
+  group([others[1], group(paths), others[2]]),
+];
+const shapes = (items) => ({ type: "shapes", items });
+const source = (items) => ({
+  id: "drawing",
+  kind: "generated",
+  generator: { background: undefined, ...shapes(items), after: [1] },
+  locator: "",
+});
+const node = (id, op) => ({ id, op });
+const drawn = (items) =>
+  node("drawing", { type: "generator", generator: shapes(items) });
+const effect = (index, value) =>
+  node(`effect-${String(index).padStart(2, "0")}`, {
+    type: "effect",
+    effect: { id: "look", params: { table: value.toFixed(2).repeat(2_000) } },
+  });
+const composition = (nodes) => ({ id: "look", nodes, output: "drawing" });
+const outside = freeze([path(0.1), path(0.2), path(0.3)]);
+const effects = freeze(fifteen((index) => effect(index, 0.5)));
+
+const INNER_EDITS = {
+  "a path of a source": [
+    { sources: [source(equalPaths)] },
+    (project) => ({
+      sources: [source(withMoved(project.sources[0].generator.items))],
+    }),
+  ],
+  "a path in nested groups": [
+    { sources: [source(grouped(equalPaths, outside))] },
+    (project) => ({
+      sources: [
+        source(
+          grouped(
+            withMoved(project.sources[0].generator.items[2].items[1].items),
+            outside,
+          ),
+        ),
+      ],
+    }),
+  ],
+  "a path of a composition's generator": [
+    { compositions: [composition([drawn(equalPaths)])] },
+    (project) => ({
+      compositions: [
+        composition([
+          drawn(withMoved(project.compositions[0].nodes[0].op.generator.items)),
+        ]),
+      ],
+    }),
+  ],
+  "a node with a large effect parameter": [
+    { compositions: [composition(effects)] },
+    () => ({ compositions: [composition(effects.with(7, effect(7, 0.75)))] }),
+  ],
+};
+
+for (const [what, [first, change]] of Object.entries(INNER_EDITS))
+  test(`an edit of ${what} writes and sends that alone`, () => {
+    const before = freeze({ ...project(), ...first });
+    const receiver = new Receiver();
+    const whole = receiver.load(before);
+    assert.equal(whole.text, JSON.stringify(before));
+    const after = freeze({ ...before, ...change(before) });
+    const cut = receiver.load(after);
+    assert.equal(cut.text, JSON.stringify(after));
+    assert.equal(projectJson(after), cut.text);
+    const enough = 1.1 * (whole.text.length / 15) + 1_000;
+    assert.ok(
+      cut.serialized < enough,
+      `${cut.serialized} of ${enough} written`,
+    );
+    assert.ok(cut.sent < enough, `${cut.sent} of ${enough} sent`);
+    assert.deepEqual(receiver.load(after).update.parts, []);
+    assert.equal(receiver.load(before).text, whole.text);
+  });
+
+test("an item stays known when its place, its group or its neighbours change", () => {
+  const item = freeze(path(0.5));
+  const other = freeze(path(0.25));
+  const load = (receiver, project) => {
+    const cut = receiver.load(freeze(project));
+    assert.equal(cut.text, JSON.stringify(project));
+    return cut.update.parts.length;
+  };
+  const base = freeze({ ...project(), data: [] });
+  const withItems = (items, compositions = []) => ({
+    ...base,
+    sources: [source(items)],
+    compositions,
+  });
+  const receiver = new Receiver(100);
+  load(receiver, withItems([group([item, item]), other]));
+  const receivedOnce = [...receiver.parts.values()].filter(
+    ({ json }) => json === JSON.stringify(item),
+  );
+  assert.equal(receivedOnce.length, 1);
+  assert.equal(load(receiver, withItems([item, other])), 1, "the source");
+  assert.equal(load(receiver, withItems([other, group([item])])), 2);
+  assert.equal(
+    load(receiver, withItems([other], [composition([drawn([item])])])),
+    3,
+    "the source, the composition and its node",
+  );
+  assert.equal(load(receiver, withItems([other])), 1, "the source");
+  assert.equal(load(receiver, withItems([item])), 2, "the item was dropped");
+});
+
+test("an element of many small items is sent whole", () => {
+  const drawing = freeze({
+    ...project(),
+    sources: [source(fifteen(() => path(0.5, 30)))],
+  });
+  const { text, update } = new Receiver().load(drawing);
+  assert.equal(text, JSON.stringify(drawing));
+  assert.ok(
+    update.parts.some(
+      ({ json }) => json === JSON.stringify(drawing.sources[0]),
+    ),
+  );
+});
+
+test("an item that is not frozen all through keeps its parents whole", () => {
+  const items = [path(0.5), path(0.25)];
+  const value = freeze({ ...project(), sources: [] });
+  const open = { ...value, sources: [source(items)] };
+  const receiver = new Receiver();
+  assert.equal(receiver.load(open).text, JSON.stringify(open));
+  items[1].path.value.subpaths[0].vertices[0].point.x = 0.75;
+  const cut = receiver.load(open);
+  assert.equal(cut.text, JSON.stringify(open));
+  assert.deepEqual(cut.update.parts, []);
 });
