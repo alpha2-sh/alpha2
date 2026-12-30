@@ -106,10 +106,7 @@ fn an_injected_loss_after_a_heavy_frame_is_hung_only_on_its_submissions_evidence
     let submission = &error["failure"]["diagnostics"]["gpuSubmission"];
     assert_eq!(submission["watchdogMs"], watchdog_ms, "{answer}");
     let gpu_ms = submission["gpuMs"].as_f64().expect("a GPU time");
-    let judged_alone = error["message"]
-        .as_str()
-        .is_some_and(|message| message.contains("in one submission"));
-    let alone = submission["submissions"] == 1 || judged_alone;
+    let alone = submission["submissions"] == 1;
     let predicted_ms = submission["predictedMs"].as_f64().unwrap_or(0.0);
     let evidence = gpu_ms >= threshold_ms && (alone || gpu_ms > alpha2_gpu::MARGIN * predicted_ms);
     let hung = error["code"] == "GPU_DEVICE_HUNG";
@@ -121,10 +118,24 @@ fn an_injected_loss_after_a_heavy_frame_is_hung_only_on_its_submissions_evidence
     if hung {
         assert_eq!(error["failure"]["code"], "DEVICE_HUNG", "{answer}");
         assert_eq!(error["failure"]["resource"], "gpu", "{answer}");
+        let message = error["message"].as_str().expect("a message");
         assert!(
-            error["message"]
-                .as_str()
-                .is_some_and(|message| message.contains(&format!("{watchdog_ms} ms watchdog"))),
+            message.contains(&format!("{watchdog_ms} ms watchdog")),
+            "{answer}"
+        );
+        let named_ms = message
+            .split(" ms")
+            .next()
+            .and_then(|before| before.rsplit(' ').next())
+            .and_then(|ms| ms.parse::<f64>().ok())
+            .expect("the message names a GPU time");
+        assert!((named_ms - gpu_ms).abs() <= 0.6, "{answer}");
+        assert!(
+            message.contains(&if alone {
+                "in one submission".to_owned()
+            } else {
+                format!("{} submissions ", submission["submissions"])
+            }),
             "{answer}"
         );
     } else {

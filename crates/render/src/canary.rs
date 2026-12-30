@@ -185,7 +185,7 @@ impl LostState {
             .how
             .compare_exchange(NOT_LOST, how, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
-            && let Some(report) = self.clock.hung()
+            && let Some(report) = self.clock.hung_for_good()
         {
             *self
                 .hung
