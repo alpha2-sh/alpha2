@@ -8,7 +8,8 @@ use alpha2_host_pipeline::preview_audio::Mixer;
 use alpha2_media::CancelToken;
 use serde_json::{Value, json};
 
-use crate::device_tests::{measured, sound_export_time, sound_project, write_pcm};
+use crate::device_tests::{sound_export_time, sound_project, write_pcm};
+use crate::measurements::measured;
 
 const RATE: i64 = 48_000;
 const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;

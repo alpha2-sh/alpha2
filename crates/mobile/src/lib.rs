@@ -40,6 +40,8 @@ mod job;
 mod kept;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod lossy;
+#[cfg(test)]
+mod measurements;
 mod notes;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod own_process;

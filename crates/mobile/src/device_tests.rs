@@ -8,6 +8,7 @@ use std::sync::Arc;
 use alpha2_container::TrackKind;
 use serde_json::Value;
 
+use crate::measurements::{footprint_mib, measured};
 use crate::{
     Alpha2, EngineConfig, ExportProgress, ExportProgressEvent, ExportRequest, FontFile,
     ProgressFailure,
@@ -2704,6 +2705,25 @@ macro_rules! measurements {
                 super::measured_play(player, wait, true);
             });
         }
+
+        fn measured_light_updates(large_data: bool) {
+            crate::measurements::measured_light_updates(large_data, |request, measure| {
+                let engine = Alpha2::new(EngineConfig::default());
+                $on(engine, request, |player, _, _| measure(player));
+            });
+        }
+
+        #[test]
+        #[ignore = "a measurement; run it alone, for the memory of its process"]
+        fn measure_light_updates() {
+            measured_light_updates(false);
+        }
+
+        #[test]
+        #[ignore = "a measurement; run it alone, for the memory of its process"]
+        fn measure_light_updates_beside_a_large_data_set() {
+            measured_light_updates(true);
+        }
     };
 }
 
@@ -3636,13 +3656,6 @@ fn runtime_effect_updates(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>
     assert_eq!(player.frames_presented(), shown);
 }
 
-pub(crate) fn measured(line: &str) {
-    use std::io::Write;
-
-    // Rust's test harness captures the print macros only, not writes to the stderr handle.
-    let _ = writeln!(std::io::stderr().lock(), "measured: {line}");
-}
-
 fn noise_footage(
     name: &str,
     (width, height): (u32, u32),
@@ -3989,16 +4002,6 @@ fn median(values: &[f64]) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
     sorted[sorted.len() / 2]
-}
-
-fn footprint_mib() -> String {
-    let memory = alpha2_os::process_memory();
-    let mib = |bytes: Option<u64>| bytes.map_or("-".to_owned(), |bytes| (bytes >> 20).to_string());
-    format!(
-        "footprint {} MiB, resident {} MiB",
-        mib(memory.footprint_bytes),
-        mib(memory.resident_bytes)
-    )
 }
 
 fn timeline_pictures_request(assets: &HashMap<String, String>) -> crate::FramesRequest {
