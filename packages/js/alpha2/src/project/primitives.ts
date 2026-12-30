@@ -180,8 +180,12 @@ export function sealed(value: unknown): boolean {
   return sealedWithin(value, MAX_JSON_DEPTH);
 }
 
+function cloneable(leaf: unknown): boolean {
+  return typeof leaf !== "function" && typeof leaf !== "symbol";
+}
+
 function sealedWithin(value: unknown, levels: number): boolean {
-  if (typeof value !== "object" || value === null) return true;
+  if (typeof value !== "object" || value === null) return cloneable(value);
   if (immutable.has(value)) return true;
   if (levels === 0 || !Object.isFrozen(value)) return false;
   const array = Array.isArray(value);
@@ -243,7 +247,9 @@ export function sealFresh(node: object): boolean {
 
 function holdsOnlyImmutable(node: object): boolean {
   const held = (child: unknown) =>
-    typeof child !== "object" || child === null || immutable.has(child);
+    typeof child !== "object" || child === null
+      ? cloneable(child)
+      : immutable.has(child);
   if (!Array.isArray(node)) {
     const prototype: unknown = Object.getPrototypeOf(node);
     return (
@@ -270,13 +276,60 @@ export function parseFrozenJson(text: string): unknown {
 
 /**
  * A deep-frozen structured clone of `value`, checked once like the result of
- * {@link parseFrozenJson}. A part that is no plain array or object, such as a `Map`, is cloned
- * too, and it and what holds it are checked each time.
+ * {@link parseFrozenJson}. A part that already is deep-frozen plain data is kept, not cloned. A
+ * part that is no plain array or object, such as a `Map`, is cloned, and it and what holds it are
+ * checked each time.
  *
  * @throws {DOMException} When `value` holds something that cannot be cloned.
  */
 export function frozenCopy<T>(value: T): T {
-  return freezePlain(structuredClone(value));
+  return freezePlain(cloneOpen(value));
+}
+
+function cloneOpen<T>(value: T): T {
+  const clones = new Map<object, object>();
+  const pending: { readonly from: object; readonly to: object }[] = [];
+  const cloned = (part: unknown): unknown => {
+    if (typeof part !== "object" || part === null)
+      return cloneable(part) ? part : structuredClone(part);
+    const known = clones.get(part);
+    if (known) return known;
+    if (sealed(part)) return part;
+    const prototype: unknown = Object.getPrototypeOf(part);
+    const plain = Array.isArray(part)
+      ? prototype === Array.prototype
+      : prototype === Object.prototype || prototype === null;
+    const to: object = !plain
+      ? structuredClone(part)
+      : Array.isArray(part)
+        ? part.slice()
+        : {};
+    clones.set(part, to);
+    if (plain) pending.push({ from: part, to });
+    return to;
+  };
+  const clone = cloned(value) as T;
+  while (pending.length) {
+    const { from, to } = pending.pop()!;
+    if (Array.isArray(from)) {
+      const list = to as unknown[];
+      for (let index = 0; index < list.length; index += 1) {
+        const item = list[index];
+        const copy = cloned(item);
+        if (copy !== item) list[index] = copy;
+      }
+    } else
+      for (const [name, item] of Object.entries(from))
+        if (name === "__proto__")
+          Object.defineProperty(to, name, {
+            value: cloned(item),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        else (to as Record<string, unknown>)[name] = cloned(item);
+  }
+  return clone;
 }
 
 /**

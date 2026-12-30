@@ -1,8 +1,9 @@
 //! The operations over JSON text, which every binding calls, so each answers the same bytes.
 
-use alpha2_model::{Project, ProjectWriteError};
+use alpha2_model::{Project, ProjectWriteError, ValidProject};
+use serde::de::DeserializeOwned;
 
-use super::{EditError, EditRequest, apply};
+use super::{BakeTarget, EditError, EditRequest, apply, bake_and_read};
 
 /// An operation's result as canonical JSON text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,33 +59,58 @@ pub fn apply_json(project_json: &str, request_json: &str) -> Result<EditedJson, 
         refusal: "invalid_project",
         message: format!("invalid project: {error}"),
     })?;
-    let request: EditRequest = serde_json::from_str(request_json).map_err(|error| EditFailure {
+    let request: EditRequest = request(request_json)?;
+    let (edited, report) = apply(&project, &request)?;
+    Ok(EditedJson {
+        project: edited.to_json().map_err(not_written)?,
+        report: serde_json::to_string(&report).map_err(unwritable)?,
+    })
+}
+
+/// What [`EditRequest::Bake`] of `targets_json`, a JSON array of [`super::BakeTarget`], would
+/// write into `project`, without the rest of the document: a JSON array of the value each target
+/// then holds, in their order. A split value is whole, a `shape.path` is its path, and a track's
+/// `captions` are its cues.
+///
+/// # Errors
+/// [`EditFailure`] as [`apply_json`] answers that request.
+pub fn baked_values_json(
+    project: &ValidProject,
+    targets_json: &str,
+) -> Result<String, EditFailure> {
+    let targets: Vec<BakeTarget> = request(targets_json)?;
+    let (edited, values) = bake_and_read(project, &targets)?;
+    edited.check_json_size().map_err(not_written)?;
+    let values = values
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(unwritable)?;
+    Ok(format!("[{}]", values.join(",")))
+}
+
+fn request<T: DeserializeOwned>(json: &str) -> Result<T, EditFailure> {
+    serde_json::from_str(json).map_err(|error| EditFailure {
         code: "INVALID_INPUT",
         refusal: "invalid_request",
         message: format!("invalid edit request: {error}"),
-    })?;
-    let (edited, report) = apply(&project, &request)?;
-    let text = |value: Result<String, serde_json::Error>| {
-        value.map_err(|error| EditFailure {
-            code: "INTERNAL",
-            refusal: "invalid_result",
-            message: error.to_string(),
-        })
-    };
-    let project = edited.to_json().map_err(|error| match error {
+    })
+}
+
+fn not_written(error: ProjectWriteError) -> EditFailure {
+    match error {
         ProjectWriteError::TooLarge { .. } => EditFailure {
             code: "INVALID_INPUT",
             refusal: "result_too_large",
             message: format!("the edit is refused: {error}"),
         },
-        error => EditFailure {
-            code: "INTERNAL",
-            refusal: "invalid_result",
-            message: error.to_string(),
-        },
-    })?;
-    Ok(EditedJson {
-        project,
-        report: text(serde_json::to_string(&report))?,
-    })
+        error => unwritable(error),
+    }
+}
+
+fn unwritable(error: impl std::fmt::Display) -> EditFailure {
+    EditFailure {
+        code: "INTERNAL",
+        refusal: "invalid_result",
+        message: error.to_string(),
+    }
 }

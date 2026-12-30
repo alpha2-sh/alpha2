@@ -31,13 +31,14 @@ use alpha2_host_pipeline::export::{
 use alpha2_host_pipeline::preview_audio::{PreviewAudio, looped_sample};
 use alpha2_host_pipeline::providers::{ProviderMedia, is_drawn_at_its_stored_size};
 use alpha2_media::{CancelToken, SourceId};
-use alpha2_model::{Project, ProviderSource, ValidProject};
+use alpha2_model::{Project, ProjectParts, ProviderSource, ValidProject};
 use alpha2_render::{EffectId, RenderedTexture, Renderer, SurfacePresenter};
 use alpha2_time::{FrameRate, MediaTime};
 
 use crate::effects::{EffectSet, RuntimeEffects};
 use crate::error::Alpha2Error;
 use crate::player_events::{AudioLevels, Notifier, PlayerEvent, PlayerEventReader, PlayerListener};
+use crate::project_update::{ProjectPart, load_parts, load_text};
 use crate::session::{Alpha2, LoadedFont, PauseGate};
 use crate::surface::NativeWindow;
 use crate::zero_copy::{DeviceRequest, GpuFrames};
@@ -541,6 +542,7 @@ pub struct Player {
     revisions: AtomicU64,
     shared: Arc<Shared>,
     given: Mutex<Given>,
+    parts: Mutex<Option<ProjectParts>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -564,20 +566,32 @@ impl Player {
     /// # Errors
     /// [`Alpha2Error::InvalidInput`] for a project that does not load, leaving the player as is.
     pub fn update(&self, request: PlayerRequest) -> Result<(), Alpha2Error> {
-        let mut showing = Showing::new(request, self.engine.fonts(), 0)?;
-        self.command(|| {
-            showing.revision = self.revisions.fetch_add(1, Ordering::AcqRel) + 1;
-            let end = showing.end.ticks();
-            self.shared.content_end.store(end, Ordering::Release);
-            let next = showing.given();
-            let before = std::mem::replace(&mut *self.given(), next.clone());
-            let ticks = self.shared.seeks().position_once_carried_out();
-            let reads = next
-                .reads_at(ticks.clamp(0, end))
-                .filter(|reads| before.media_stays_for(reads, &next));
-            let number = self.shared.seeks().request(reads);
-            Command::Update(Box::new(showing), number)
-        });
+        let mut parts = self.parts();
+        self.show(load_text(&request.project_json)?, request)?;
+        *parts = None;
+        Ok(())
+    }
+
+    /// [`Self::update`] for a project in parts, as `alpha2/project-parts` cuts it:
+    /// `request.project_json` is the update's `project`, `left_out` its `leftOut` (a JSON list of
+    /// `{place, index, key}`) and `parts` its `parts`. Those the project of the last
+    /// [`Self::update_parts`] had need not be sent again, also when the preview skipped that
+    /// update. The outcome is that of `update` with the complete text, and `update` forgets every
+    /// part.
+    ///
+    /// # Errors
+    /// [`Alpha2Error::InvalidInput`] for a part that is neither sent nor held or does not fit, and
+    /// for a project that does not load, leaving the player and the parts it holds as they are.
+    pub fn update_parts(
+        &self,
+        request: PlayerRequest,
+        left_out: String,
+        parts: Vec<ProjectPart>,
+    ) -> Result<(), Alpha2Error> {
+        let mut held = self.parts();
+        let loaded = load_parts(held.as_ref(), &request.project_json, &left_out, &parts)?;
+        self.show(loaded.project().clone(), request)?;
+        *held = Some(loaded);
         Ok(())
     }
 
@@ -737,9 +751,9 @@ impl Player {
             .clone()
     }
 
-    /// The clips the frame at `ticks` places in the project last given to [`Player::new`] or
-    /// [`Self::update`], as `evaluate_layers` answers, without parsing it again; an update counts
-    /// from the moment it returns, before the preview shows it.
+    /// The clips the frame at `ticks` places in the project last given to [`Player::new`],
+    /// [`Self::update`] or [`Self::update_parts`], as `evaluate_layers` answers, without parsing
+    /// it again; an update counts from the moment it returns, before the preview shows it.
     ///
     /// # Errors
     /// As `evaluate_layers` for a project that loaded.
@@ -856,6 +870,7 @@ impl Player {
             revisions: AtomicU64::new(0),
             shared,
             given,
+            parts: Mutex::new(None),
             thread: Mutex::new(Some(thread)),
         }))
     }
@@ -873,6 +888,11 @@ impl Player {
     #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
     pub(crate) fn shown_revision(&self) -> u64 {
         self.shared.revision.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds(&self, part: u64) -> bool {
+        self.parts().as_ref().is_some_and(|parts| parts.holds(part))
     }
 
     #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
@@ -902,6 +922,30 @@ impl Player {
 
     fn given(&self) -> std::sync::MutexGuard<'_, Given> {
         self.given.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn parts(&self) -> std::sync::MutexGuard<'_, Option<ProjectParts>> {
+        self.parts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn show(&self, project: ValidProject, request: PlayerRequest) -> Result<(), Alpha2Error> {
+        let previous = Arc::clone(&self.given().snapshot);
+        let mut showing =
+            Showing::after(Some(&previous), project, request, self.engine.fonts(), 0)?;
+        self.command(|| {
+            showing.revision = self.revisions.fetch_add(1, Ordering::AcqRel) + 1;
+            let end = showing.end.ticks();
+            self.shared.content_end.store(end, Ordering::Release);
+            let next = showing.given();
+            let before = std::mem::replace(&mut *self.given(), next.clone());
+            let ticks = self.shared.seeks().position_once_carried_out();
+            let reads = next
+                .reads_at(ticks.clamp(0, end))
+                .filter(|reads| before.media_stays_for(reads, &next));
+            let number = self.shared.seeks().request(reads);
+            Command::Update(Box::new(showing), number)
+        });
+        Ok(())
     }
 }
 
@@ -990,10 +1034,20 @@ impl Showing {
         fonts: Vec<LoadedFont>,
         revision: u64,
     ) -> Result<Self, Alpha2Error> {
+        let project = load_text(&request.project_json)?;
+        Self::after(None, project, request, fonts, revision)
+    }
+
+    fn after(
+        previous: Option<&EngineProject>,
+        project: ValidProject,
+        mut request: PlayerRequest,
+        fonts: Vec<LoadedFont>,
+        revision: u64,
+    ) -> Result<Self, Alpha2Error> {
+        request.project_json = String::new();
         let effects = EffectSet::parse(request.effects_json.as_deref())?;
-        let project = ValidProject::from_json(&request.project_json)
-            .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
-        let snapshot = EngineProject::of_valid(project)
+        let snapshot = EngineProject::of_valid_after(project, previous)
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         if let Some(scale) = request.preview_scale {
             check_scale(scale)?;
@@ -2918,6 +2972,9 @@ fn record(shared: &Shared, error: String) {
 #[path = "player_cut_tests.rs"]
 mod cut_tests;
 #[cfg(test)]
+#[path = "player_parts_tests.rs"]
+mod parts_tests;
+#[cfg(test)]
 #[path = "player_sound_tests.rs"]
 mod sound_tests;
 
@@ -2927,6 +2984,7 @@ mod effects_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project_update::cut::By;
 
     #[test]
     fn passed_frames_take_the_whole_budget_playing_backward_and_half_after_a_seek_back() {
@@ -4125,44 +4183,50 @@ mod tests {
 
     #[test]
     fn an_update_that_does_not_load_leaves_the_player_as_it_was() {
-        let engine = Alpha2::new(crate::EngineConfig::default());
-        let request = |project_json| PlayerRequest {
-            project_json,
-            ..PlayerRequest::default()
-        };
-        let player = Player::new(engine, request(project_json(&[("a", "a.mp4")]))).expect("player");
-        let refused = player.update(request("{\"schema_version\": 1}".into()));
-        assert!(
-            matches!(refused, Err(Alpha2Error::InvalidInput { .. })),
-            "{refused:?}"
-        );
-        let too_many_samples = player.update(PlayerRequest {
-            shutter_samples: Some(65),
-            ..request(project_json(&[("a", "a.mp4")]))
-        });
-        assert!(matches!(
-            too_many_samples,
-            Err(Alpha2Error::InvalidInput { .. })
-        ));
-        assert_eq!(player.revisions.load(Ordering::Acquire), 0);
-        assert_eq!(player.position_ticks(), 0);
-        assert_eq!(player.frames_presented() + player.frames_dropped(), 0);
-        assert_eq!(player.last_error(), None);
+        for by in By::EACH {
+            let engine = Alpha2::new(crate::EngineConfig::default());
+            let request = |project_json| PlayerRequest {
+                project_json,
+                ..PlayerRequest::default()
+            };
+            let player =
+                Player::new(engine, request(project_json(&[("a", "a.mp4")]))).expect("player");
+            let refused = by.update(&player, request("{\"schema_version\": 1}".into()));
+            assert!(
+                matches!(refused, Err(Alpha2Error::InvalidInput { .. })),
+                "{refused:?}"
+            );
+            let too_many_samples = by.update(
+                &player,
+                PlayerRequest {
+                    shutter_samples: Some(65),
+                    ..request(project_json(&[("a", "a.mp4")]))
+                },
+            );
+            assert!(matches!(
+                too_many_samples,
+                Err(Alpha2Error::InvalidInput { .. })
+            ));
+            assert_eq!(player.revisions.load(Ordering::Acquire), 0);
+            assert_eq!(player.position_ticks(), 0);
+            assert_eq!(player.frames_presented() + player.frames_dropped(), 0);
+            assert_eq!(player.last_error(), None);
 
-        player
-            .update(request(project_json(&[("b", "b.mp4")])))
-            .expect("loads");
-        assert_eq!(player.revisions.load(Ordering::Acquire), 1);
-        player.end();
-        assert_eq!(
-            player.update(request(project_json(&[("c", "c.mp4")]))).ok(),
-            Some(())
-        );
-        assert_eq!(
-            player.revisions.load(Ordering::Acquire),
-            1,
-            "an ended player takes no update"
-        );
+            by.update(&player, request(project_json(&[("b", "b.mp4")])))
+                .expect("loads");
+            assert_eq!(player.revisions.load(Ordering::Acquire), 1);
+            player.end();
+            assert_eq!(
+                by.update(&player, request(project_json(&[("c", "c.mp4")])))
+                    .ok(),
+                Some(())
+            );
+            assert_eq!(
+                player.revisions.load(Ordering::Acquire),
+                1,
+                "an ended player takes no update"
+            );
+        }
     }
 
     #[test]
@@ -4311,38 +4375,42 @@ mod tests {
 
     #[test]
     fn a_seek_sent_between_two_updates_while_playing_lands_where_it_asked() {
-        let sought = |second_update: bool| {
-            let engine = Alpha2::new(crate::EngineConfig::default());
-            let one = [("a", "a.mp4")];
-            let three = [("a", "a.mp4"), ("b", "b.mp4"), ("c", "c.mp4")];
-            let player = Player::new(engine, ten_frames_a_second(&one)).expect("player");
-            player.play();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while player.position_ticks() < SECOND / 10 && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            player.update(ten_frames_a_second(&three)).expect("update");
-            player.seek(2 * SECOND);
-            if second_update {
-                player.update(ten_frames_a_second(&three)).expect("update");
-            }
-            std::thread::sleep(Duration::from_millis(500));
-            let position = player.position_ticks();
-            player.end();
-            position
-        };
-        let (one, two) = (sought(false), sought(true));
-        assert!(
-            (2 * SECOND..=3 * SECOND).contains(&one),
-            "one update: {one}"
-        );
-        assert!(
-            (2 * SECOND..=3 * SECOND).contains(&two),
-            "two updates: {two}"
-        );
+        for by in By::EACH {
+            let sought = |second_update: bool| {
+                let engine = Alpha2::new(crate::EngineConfig::default());
+                let one = [("a", "a.mp4")];
+                let three = [("a", "a.mp4"), ("b", "b.mp4"), ("c", "c.mp4")];
+                let player = Player::new(engine, ten_frames_a_second(&one)).expect("player");
+                player.play();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while player.position_ticks() < SECOND / 10 && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                by.update(&player, ten_frames_a_second(&three))
+                    .expect("update");
+                player.seek(2 * SECOND);
+                if second_update {
+                    by.update(&player, ten_frames_a_second(&three))
+                        .expect("update");
+                }
+                std::thread::sleep(Duration::from_millis(500));
+                let position = player.position_ticks();
+                player.end();
+                position
+            };
+            let (one, two) = (sought(false), sought(true));
+            assert!(
+                (2 * SECOND..=3 * SECOND).contains(&one),
+                "one update: {one}"
+            );
+            assert!(
+                (2 * SECOND..=3 * SECOND).contains(&two),
+                "two updates: {two}"
+            );
+        }
     }
 
-    fn queueing_player() -> (Player, Receiver<Command>) {
+    pub(super) fn queueing_player() -> (Player, Receiver<Command>) {
         let shown = showing(&[("a", "a.mp4"), ("b", "b.mp4")], &[], 0);
         let shared = Arc::new(Shared::default());
         shared
@@ -4355,6 +4423,7 @@ mod tests {
             revisions: AtomicU64::new(0),
             shared,
             given: Mutex::new(shown.given()),
+            parts: Mutex::new(None),
             thread: Mutex::new(None),
         };
         (player, receive)
@@ -4402,8 +4471,9 @@ mod tests {
     fn a_seek_beside_another_threads_call_is_drawn() {
         type Call = fn(&Player);
         let seek: Call = |player| player.seek(SECOND);
-        let others: [Call; 2] = [
-            |player| player.update(two_clips()).expect("update"),
+        let others: [Call; 3] = [
+            |player| By::Text.update(player, two_clips()).expect("update"),
+            |player| By::Parts.update(player, two_clips()).expect("update"),
             |player| player.seek(SECOND / 2),
         ];
         for other in others {
@@ -4431,14 +4501,19 @@ mod tests {
     #[test]
     fn calls_between_two_updates_draw_once_at_the_end() {
         type Call = fn(&Player);
-        let update: Call = |player| player.update(two_clips()).expect("update");
+        let updates: [Call; 2] = [
+            |player| By::Text.update(player, two_clips()).expect("update"),
+            |player| By::Parts.update(player, two_clips()).expect("update"),
+        ];
         let seek: Call = |player| player.seek(SECOND);
-        for calls in [
-            vec![update, seek, update],
-            vec![seek, update, update],
-            vec![update, update, seek],
-            vec![update, seek, update, seek, update],
-        ] {
+        for calls in updates.into_iter().flat_map(|update| {
+            [
+                vec![update, seek, update],
+                vec![seek, update, update],
+                vec![update, update, seek],
+                vec![update, seek, update, seek, update],
+            ]
+        }) {
             let (player, queued) = queueing_player();
             for call in calls {
                 call(&player);
@@ -4536,8 +4611,15 @@ mod tests {
     }
 
     fn cancelled_by(before: PlayerRequest, update: PlayerRequest) -> bool {
+        let [text, parts] =
+            By::EACH.map(|by| cancelled_by_update(by, before.clone(), update.clone()));
+        assert_eq!(text, parts);
+        text
+    }
+
+    fn cancelled_by_update(by: By, before: PlayerRequest, update: PlayerRequest) -> bool {
         let (player, queued) = queueing_player();
-        player.update(before).expect("update");
+        by.update(&player, before).expect("update");
         player.seek(SECOND / 2);
         let Some(Command::Seek { ticks, number }) = queued.try_iter().last() else {
             panic!("a seek is queued");
@@ -4545,7 +4627,7 @@ mod tests {
         let drawing = player.shared.seeks().token_for(number, true);
         assert!(!drawing.is_cancelled());
         assert_eq!(ticks, SECOND / 2);
-        player.update(update).expect("update");
+        by.update(&player, update).expect("update");
         drawing.is_cancelled()
     }
 
@@ -4573,39 +4655,40 @@ mod tests {
 
     #[test]
     fn an_update_finds_the_playhead_at_a_seek_not_carried_out() {
-        let files = [("a", "/a")];
-        let (player, queued) = queueing_player();
-        player.update(trimmed(&[("a", 0)], &files)).expect("update");
-        player.seek(SECOND / 2);
-        let number = |command: Option<Command>| match command {
-            Some(Command::Seek { number, .. } | Command::Update(_, number)) => number,
-            _ => panic!("a seek or an update"),
-        };
-        let first = number(queued.try_iter().last());
-        let drawing = player.shared.seeks().token_for(first, true);
-        let time = |player: &Player| {
-            let seeks = player.shared.seeks();
-            time_of(
-                seeks.asked.as_ref().expect("reads"),
-                &(
-                    SourceId::new("a").expect("id"),
-                    alpha2_model::ClipId::new("clip-a").expect("id"),
-                    None,
-                ),
-            )
-        };
-        for trim in [100, 200] {
-            player
-                .update(trimmed(&[("a", trim)], &files))
+        for by in By::EACH {
+            let files = [("a", "/a")];
+            let (player, queued) = queueing_player();
+            by.update(&player, trimmed(&[("a", 0)], &files))
                 .expect("update");
-            assert_eq!(time(&player), Some(MediaTime(SECOND / 2 + trim)));
+            player.seek(SECOND / 2);
+            let number = |command: Option<Command>| match command {
+                Some(Command::Seek { number, .. } | Command::Update(_, number)) => number,
+                _ => panic!("a seek or an update"),
+            };
+            let first = number(queued.try_iter().last());
+            let drawing = player.shared.seeks().token_for(first, true);
+            let time = |player: &Player| {
+                let seeks = player.shared.seeks();
+                time_of(
+                    seeks.asked.as_ref().expect("reads"),
+                    &(
+                        SourceId::new("a").expect("id"),
+                        alpha2_model::ClipId::new("clip-a").expect("id"),
+                        None,
+                    ),
+                )
+            };
+            for trim in [100, 200] {
+                by.update(&player, trimmed(&[("a", trim)], &files))
+                    .expect("update");
+                assert_eq!(time(&player), Some(MediaTime(SECOND / 2 + trim)));
+            }
+            assert!(!drawing.is_cancelled());
+            player.shared.seeks().finish(first, MediaTime(SECOND / 2));
+            by.update(&player, trimmed(&[("a", 300)], &files))
+                .expect("update");
+            assert_eq!(time(&player), Some(MediaTime(SECOND / 2 + 300)));
         }
-        assert!(!drawing.is_cancelled());
-        player.shared.seeks().finish(first, MediaTime(SECOND / 2));
-        player
-            .update(trimmed(&[("a", 300)], &files))
-            .expect("update");
-        assert_eq!(time(&player), Some(MediaTime(SECOND / 2 + 300)));
     }
 
     #[test]

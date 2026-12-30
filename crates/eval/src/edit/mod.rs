@@ -26,7 +26,7 @@ mod surface_corpus_tests;
 #[cfg(test)]
 mod tests;
 
-pub use json::{EditFailure, EditedJson, apply_json};
+pub use json::{EditFailure, EditedJson, apply_json, baked_values_json};
 pub use request::{
     BakeTarget, Created, CuesRemoved, DataRef, EditError, EditReport, EditRequest, Moved,
     RangeList, Ranges, RawRange, Ripple, SkipReason, Skipped, Target, TimeList, Times,
@@ -73,8 +73,20 @@ pub fn apply(
         EditRequest::SplitAt { times, target } => split_at(project, times, target)?,
         EditRequest::Bake { targets } => bake::bake(project, targets)?,
     };
+    Ok((checked(edited)?, report))
+}
+
+fn bake_and_read(
+    project: &Project,
+    targets: &[BakeTarget],
+) -> Result<(ValidProject, Vec<serde_json::Result<String>>), EditError> {
+    let (edited, values) = bake::bake_and_read(project, targets)?;
+    Ok((checked(edited)?, values))
+}
+
+fn checked(edited: Project) -> Result<ValidProject, EditError> {
     check_cue_counts(&edited)?;
-    Ok((edited.try_into()?, report))
+    Ok(edited.try_into()?)
 }
 
 fn check_cue_counts(edited: &Project) -> Result<(), EditError> {

@@ -5,6 +5,7 @@ use alpha2_media::SourceId;
 use alpha2_model::{ClipId, TrackId};
 use alpha2_time::MediaTime;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 
 use crate::EngineProject;
 use crate::frame::layer_transform;
@@ -58,17 +59,24 @@ impl EngineProject {
         let frame = self.evaluate(time)?;
         let settings = &self.project().settings;
         let (width, height) = (f64::from(settings.width), f64::from(settings.height));
-        let picture_size = |source: &SourceId| {
-            self.project()
-                .sources
-                .iter()
-                .find(|candidate| &candidate.id == source)
-                .and_then(|source| source.fingerprint.as_ref())
-                .and_then(|fingerprint| fingerprint.streams.as_ref())
-                .and_then(|streams| streams.video.as_ref())
-                .filter(|video| video.width > 0 && video.height > 0)
-                .map(|video| (video.width, video.height))
-        };
+        let pictured: HashSet<&SourceId> = frame
+            .visual
+            .iter()
+            .filter(|clip| clip.has_host_picture())
+            .map(|clip| clip.source_id)
+            .collect();
+        let picture_sizes: HashMap<&SourceId, (u32, u32)> = self
+            .project()
+            .sources
+            .iter()
+            .filter(|source| pictured.contains(&source.id))
+            .filter_map(|source| {
+                let streams = source.fingerprint.as_ref()?.streams.as_ref()?;
+                let video = streams.video.as_ref()?;
+                (video.width > 0 && video.height > 0)
+                    .then_some((&source.id, (video.width, video.height)))
+            })
+            .collect();
         Ok(frame
             .visual
             .iter()
@@ -77,9 +85,9 @@ impl EngineProject {
                 let corners = layer_transform(visual).corners(width, height);
                 let picture = clip
                     .has_host_picture()
-                    .then(|| picture_size(clip.source_id))
+                    .then(|| picture_sizes.get(clip.source_id))
                     .flatten()
-                    .map(|size| {
+                    .map(|&size| {
                         let share = contained_picture(size, width / height);
                         let (low_u, high_u) = (
                             0.5 - f64::from(share.x) / 2.0,

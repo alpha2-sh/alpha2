@@ -151,6 +151,7 @@ import {
   exportTenBitLevels,
   exportWaitingFrames,
   exportWorkingSet,
+  heldFrameOutlivesOtherFrames,
   holdFrameRefusal,
   previewWorkingSet,
   freezeMidExport,
@@ -343,6 +344,7 @@ export const cases = {
   "export-working-set": exportWorkingSet,
   "preview-working-set": previewWorkingSet,
   "hold-frame-refusal": holdFrameRefusal,
+  "held-frame-outlives-other-frames": heldFrameOutlivesOtherFrames,
   "many-pictures": () => manyPictures(),
   "many-pictures-cpu": () =>
     manyPictures({ renderer: "cpu", w: "1920", h: "1080" }),

@@ -171,6 +171,11 @@ impl WorkingSetOverBudget {
     }
 }
 
+struct HeldFrame {
+    time: i64,
+    keys: HashSet<(String, i64)>,
+}
+
 /// Timestamped video frames and explicitly registered, time-independent images.
 pub struct FrameStore<T> {
     frames: HashMap<(String, i64), Entry<T>>,
@@ -179,6 +184,7 @@ pub struct FrameStore<T> {
     retired: HashMap<u64, Entry<T>>,
     /// Keys (source, time) of the pinned working set ([`Self::pin`]).
     pinned_frames: HashSet<(String, i64)>,
+    held: Option<HeldFrame>,
     /// The generations the last [`Self::unpin`] released, and their bytes.
     last_working_set: (HashSet<u64>, u64),
     size: fn(&T) -> u64,
@@ -209,6 +215,7 @@ impl<T> FrameStore<T> {
             images: HashMap::new(),
             retired: HashMap::new(),
             pinned_frames: HashSet::new(),
+            held: None,
             last_working_set: (HashSet::new(), 0),
             size,
             video_byte_budget,
@@ -249,7 +256,7 @@ impl<T> FrameStore<T> {
 
     /// Pins the working set of the frame being made: the frames at `keys` (source and time), the
     /// frames after them the keys hold, and each source's image, which answers a time with no
-    /// exact frame. Replaces earlier pins.
+    /// exact frame. Replaces earlier pins, but not a held frame's ([`Self::hold`]).
     ///
     /// Until [`Self::unpin`], neither the budget nor the count limits evict a pinned generation,
     /// and an upload or alias that would push the pinned set over
@@ -260,13 +267,46 @@ impl<T> FrameStore<T> {
         self.pinned_frames.extend(keys);
     }
 
-    /// Drops the pins, leaving every generation to the budget again, which takes those of this
-    /// working set last.
+    /// Pins the working set of the frame at output time `time` as [`Self::pin`] does, until that
+    /// frame is drawn ([`Self::unpin_drawn`]) or another is held. Replaces every earlier pin.
+    pub fn hold(&mut self, time: i64, keys: impl IntoIterator<Item = (String, i64)>) {
+        self.pinned_frames.clear();
+        self.held = Some(HeldFrame {
+            time,
+            keys: keys.into_iter().collect(),
+        });
+    }
+
+    /// Drops every pin, a held frame's too, leaving every generation to the budget again, which
+    /// takes those of this working set last.
     pub fn unpin(&mut self) {
         let pinned = self.pinned_generations(None, None);
         let bytes = self.generation_bytes(&pinned);
         self.last_working_set = (pinned, bytes);
         self.pinned_frames.clear();
+        self.held = None;
+    }
+
+    /// [`Self::unpin`] once the frame at output time `time` is drawn, which keeps the pins of a
+    /// frame held for another time.
+    pub fn unpin_drawn(&mut self, time: i64) {
+        let waiting = self.held.take_if(|held| held.time != time);
+        self.unpin();
+        self.held = waiting;
+    }
+
+    fn pinned_keys(&self) -> impl Iterator<Item = &(String, i64)> {
+        self.pinned_frames
+            .iter()
+            .chain(self.held.iter().flat_map(|held| &held.keys))
+    }
+
+    fn is_pinned(&self, key: &(String, i64)) -> bool {
+        self.pinned_frames.contains(key)
+            || self
+                .held
+                .as_ref()
+                .is_some_and(|held| held.keys.contains(key))
     }
 
     /// Bytes and number of the pictures the store holds of the pinned working set.
@@ -291,8 +331,7 @@ impl<T> FrameStore<T> {
         image: Option<&str>,
     ) -> HashSet<u64> {
         let mut pinned: HashSet<u64> = self
-            .pinned_frames
-            .iter()
+            .pinned_keys()
             .filter(|key| Some(*key) != frame)
             .filter_map(|key| match self.frames.get(key) {
                 Some(entry) => Some(entry.generation),
@@ -302,8 +341,7 @@ impl<T> FrameStore<T> {
             .collect();
         if !self.following.is_empty() {
             pinned.extend(
-                self.pinned_frames
-                    .iter()
+                self.pinned_keys()
                     .filter_map(|key| self.following.get(key)?.entry())
                     .map(|entry| entry.generation),
             );
@@ -314,8 +352,7 @@ impl<T> FrameStore<T> {
     /// Whether `source`'s image is pinned, because a pinned key of that source has no exact
     /// frame.
     fn image_pinned(&self, source: &str) -> bool {
-        self.pinned_frames
-            .iter()
+        self.pinned_keys()
             .any(|key| key.0 == source && !self.frames.contains_key(key))
     }
 
@@ -403,7 +440,7 @@ impl<T> FrameStore<T> {
         value: T,
         presented_at: Option<i64>,
     ) -> Result<u64, WorkingSetOverBudget> {
-        if self.pinned_frames.contains(&key) {
+        if self.is_pinned(&key) {
             let others = self.pinned_generations(Some(&key), None);
             self.admit_pinned(&others, None, (self.size)(&value))?;
         }
@@ -445,7 +482,7 @@ impl<T> FrameStore<T> {
         if !self.frames.contains_key(&key) {
             return Ok(None);
         }
-        if self.pinned_frames.contains(&key) {
+        if self.is_pinned(&key) {
             let others = self.pinned_generations(None, None);
             self.admit_pinned(&others, None, (self.size)(&value))?;
         }
@@ -475,7 +512,7 @@ impl<T> FrameStore<T> {
         if !self.frames.contains_key(&requested) {
             return Ok(false);
         }
-        if self.pinned_frames.contains(&requested) {
+        if self.is_pinned(&requested) {
             let others = self.pinned_generations(None, None);
             self.admit_pinned(
                 &others,
@@ -608,7 +645,7 @@ impl<T> FrameStore<T> {
         requested: (String, i64),
     ) -> Result<bool, WorkingSetOverBudget> {
         let generation = entry.generation;
-        if self.pinned_frames.contains(&requested) {
+        if self.is_pinned(&requested) {
             let others = self.pinned_generations(Some(&requested), None);
             self.admit_pinned(&others, Some(generation), (self.size)(entry.value.as_ref()))?;
         }

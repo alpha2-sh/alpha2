@@ -8,6 +8,8 @@ use std::sync::Arc;
 use alpha2_container::TrackKind;
 use serde_json::Value;
 
+use crate::measurements::{LightDrag, footprint_mib, measured};
+use crate::project_update::cut::By;
 use crate::{
     Alpha2, EngineConfig, ExportProgress, ExportProgressEvent, ExportRequest, FontFile,
     ProgressFailure,
@@ -2704,6 +2706,15 @@ macro_rules! measurements {
                 super::measured_play(player, wait, true);
             });
         }
+
+        fn measured_light_updates(by: By, large_data: bool) {
+            crate::measurements::measured_light_updates(by, large_data, |request, measure| {
+                let engine = Alpha2::new(EngineConfig::default());
+                $on(engine, request, |player, _, _| measure(player));
+            });
+        }
+
+        crate::measurements::light_update_measurements!(measured_light_updates);
     };
 }
 
@@ -2711,7 +2722,7 @@ macro_rules! measurements {
 const RED: [f64; 3] = [1.0, 0.0, 0.0];
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn update_while_paused(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>) {
+fn update_while_paused(by: By, player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>) {
     use std::sync::atomic::Ordering;
 
     use crate::export::VIDEOS_OPENED;
@@ -2724,8 +2735,7 @@ fn update_while_paused(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>) {
         player.frames_presented() + player.frames_dropped(),
         VIDEOS_OPENED.load(Ordering::Relaxed),
     );
-    player
-        .update(video_request(120_000, Some(RED)))
+    by.update(player, video_request(120_000, Some(RED)))
         .expect("update");
     assert!(
         wait(10, &|| player.shown_revision() == 1),
@@ -2753,7 +2763,7 @@ fn update_while_paused(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn update_while_playing(player: &Arc<crate::Player>, wait: Wait<'_>) {
+fn update_while_playing(by: By, player: &Arc<crate::Player>, wait: Wait<'_>) {
     use std::time::{Duration, Instant};
 
     let updater = {
@@ -2767,7 +2777,8 @@ fn update_while_playing(player: &Arc<crate::Player>, wait: Wait<'_>) {
             let mut sent = 0_u32;
             while started.elapsed() < Duration::from_millis(600) {
                 let fill = sent.is_multiple_of(2).then_some(RED);
-                player.update(video_request(120_000, fill)).expect("update");
+                by.update(&player, video_request(120_000, fill))
+                    .expect("update");
                 sent += 1;
                 std::thread::sleep(Duration::from_millis(16));
             }
@@ -3636,13 +3647,6 @@ fn runtime_effect_updates(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>
     assert_eq!(player.frames_presented(), shown);
 }
 
-pub(crate) fn measured(line: &str) {
-    use std::io::Write;
-
-    // Rust's test harness captures the print macros only, not writes to the stderr handle.
-    let _ = writeln!(std::io::stderr().lock(), "measured: {line}");
-}
-
 fn noise_footage(
     name: &str,
     (width, height): (u32, u32),
@@ -3989,16 +3993,6 @@ fn median(values: &[f64]) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
     sorted[sorted.len() / 2]
-}
-
-fn footprint_mib() -> String {
-    let memory = alpha2_os::process_memory();
-    let mib = |bytes: Option<u64>| bytes.map_or("-".to_owned(), |bytes| (bytes >> 20).to_string());
-    format!(
-        "footprint {} MiB, resident {} MiB",
-        mib(memory.footprint_bytes),
-        mib(memory.resident_bytes)
-    )
 }
 
 fn timeline_pictures_request(assets: &HashMap<String, String>) -> crate::FramesRequest {
@@ -4573,13 +4567,18 @@ fn sounding_player(wav: &std::path::Path) -> Option<Arc<crate::Player>> {
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 struct AudioUpdate {
+    by: By,
     clip_end_seconds: i64,
     track_effects: Value,
     until_next: std::time::Duration,
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn assert_updates_cause_no_shortfall(name: &str, updates: &[AudioUpdate]) {
+fn assert_updates_cause_no_shortfall(
+    name: &str,
+    updates: &[AudioUpdate],
+    data: Option<&LightDrag>,
+) {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
@@ -4601,13 +4600,12 @@ fn assert_updates_cause_no_shortfall(name: &str, updates: &[AudioUpdate]) {
     let mut missed = Vec::new();
     for round in updates.chunks(updates.len().div_ceil(ROUNDS)) {
         for update in round {
-            player
-                .update(silent_wav_request(
-                    &wav,
-                    update.clip_end_seconds,
-                    &update.track_effects,
-                ))
-                .expect("update");
+            let request = silent_wav_request(&wav, update.clip_end_seconds, &update.track_effects);
+            match data {
+                Some(data) => data.update_beside(&player, request),
+                None => update.by.update(&player, request),
+            }
+            .expect("update");
             next += update.until_next;
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
         }
@@ -4637,11 +4635,28 @@ fn assert_updates_cause_no_shortfall(name: &str, updates: &[AudioUpdate]) {
 #[test]
 fn updates_while_playing_cause_no_shortfall() {
     let updates = (0..300).map(|index| AudioUpdate {
+        by: if index < 150 { By::Text } else { By::Parts },
         clip_end_seconds: if index % 2 == 0 { 19 } else { 20 },
         track_effects: serde_json::json!([]),
         until_next: std::time::Duration::from_secs(1) / 60,
     });
-    assert_updates_cause_no_shortfall("update-sound", &updates.collect::<Vec<_>>());
+    assert_updates_cause_no_shortfall("update-sound", &updates.collect::<Vec<_>>(), None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[test]
+fn updates_beside_a_large_data_set_while_playing_cause_no_shortfall() {
+    let updates = (0..300).map(|index| AudioUpdate {
+        by: By::Parts,
+        clip_end_seconds: if index % 2 == 0 { 19 } else { 20 },
+        track_effects: serde_json::json!([]),
+        until_next: std::time::Duration::from_secs(1) / 60,
+    });
+    assert_updates_cause_no_shortfall(
+        "update-sound-beside-data",
+        &updates.collect::<Vec<_>>(),
+        Some(&LightDrag::new(true)),
+    );
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -4667,6 +4682,7 @@ fn graph_changing_updates_while_playing_cause_no_shortfall() {
         };
         let burst_ends = index % BURST == BURST - 1;
         AudioUpdate {
+            by: if index % 2 == 0 { By::Text } else { By::Parts },
             clip_end_seconds: 20,
             track_effects,
             until_next: if burst_ends {
@@ -4676,7 +4692,7 @@ fn graph_changing_updates_while_playing_cause_no_shortfall() {
             },
         }
     });
-    assert_updates_cause_no_shortfall("graph-update-sound", &updates.collect::<Vec<_>>());
+    assert_updates_cause_no_shortfall("graph-update-sound", &updates.collect::<Vec<_>>(), None);
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -4998,7 +5014,16 @@ mod reader_window {
         on_window(
             Alpha2::new(EngineConfig::default()),
             super::video_request(120_000, None),
-            |player, wait, mean| super::update_while_paused(player, wait, mean),
+            |player, wait, mean| super::update_while_paused(By::Text, player, wait, mean),
+        );
+    }
+
+    #[test]
+    fn an_update_by_parts_while_paused_draws_the_new_project_at_the_position() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, mean| super::update_while_paused(By::Parts, player, wait, mean),
         );
     }
 
@@ -5030,7 +5055,16 @@ mod reader_window {
         on_window(
             Alpha2::new(EngineConfig::default()),
             super::video_request(120_000, None),
-            |player, wait, _| super::update_while_playing(player, wait),
+            |player, wait, _| super::update_while_playing(By::Text, player, wait),
+        );
+    }
+
+    #[test]
+    fn an_update_by_parts_while_playing_goes_on_playing() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| super::update_while_playing(By::Parts, player, wait),
         );
     }
 
@@ -5579,7 +5613,16 @@ mod metal_layer {
         on_layer(
             Alpha2::new(EngineConfig::default()),
             super::video_request(120_000, None),
-            |player, wait, mean| super::update_while_paused(player, wait, mean),
+            |player, wait, mean| super::update_while_paused(By::Text, player, wait, mean),
+        );
+    }
+
+    #[test]
+    fn an_update_by_parts_while_paused_draws_the_new_project_at_the_position() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, mean| super::update_while_paused(By::Parts, player, wait, mean),
         );
     }
 
@@ -5611,7 +5654,16 @@ mod metal_layer {
         on_layer(
             Alpha2::new(EngineConfig::default()),
             super::video_request(120_000, None),
-            |player, wait, _| super::update_while_playing(player, wait),
+            |player, wait, _| super::update_while_playing(By::Text, player, wait),
+        );
+    }
+
+    #[test]
+    fn an_update_by_parts_while_playing_goes_on_playing() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| super::update_while_playing(By::Parts, player, wait),
         );
     }
 

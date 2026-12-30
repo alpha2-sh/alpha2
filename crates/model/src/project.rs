@@ -122,6 +122,43 @@ impl TryFrom<ProjectWire> for Project {
     }
 }
 
+struct JsonSize(usize);
+
+impl std::io::Write for JsonSize {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) struct WidestFloats;
+
+impl WidestFloats {
+    pub(crate) const TEXT: &[u8] = b"-1.7976931348623157e+308";
+}
+
+impl serde_json::ser::Formatter for WidestFloats {
+    fn write_f32<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        _: f32,
+    ) -> std::io::Result<()> {
+        writer.write_all(Self::TEXT)
+    }
+
+    fn write_f64<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        _: f64,
+    ) -> std::io::Result<()> {
+        writer.write_all(Self::TEXT)
+    }
+}
+
 impl Project {
     pub(crate) fn assemble(wire: ProjectWire) -> Self {
         Self {
@@ -223,6 +260,27 @@ impl Project {
             }
             Err(error) => Err(ProjectWriteError::Json(error)),
         }
+    }
+
+    /// Whether [`Self::to_json`] would write the document, without writing it.
+    ///
+    /// # Errors
+    /// As [`Self::to_json`].
+    pub fn check_json_size(&self) -> Result<(), ProjectWriteError> {
+        let mut widest = serde_json::Serializer::with_formatter(JsonSize(0), WidestFloats);
+        self.serialize(&mut widest)
+            .map_err(ProjectWriteError::Json)?;
+        if widest.into_inner().0 <= MAX_PROJECT_JSON_BYTES {
+            return Ok(());
+        }
+        let mut size = JsonSize(0);
+        serde_json::to_writer(&mut size, self).map_err(ProjectWriteError::Json)?;
+        if size.0 > MAX_PROJECT_JSON_BYTES {
+            return Err(ProjectWriteError::TooLarge {
+                maximum: MAX_PROJECT_JSON_BYTES,
+            });
+        }
+        Ok(())
     }
 
     /// The sources a render of this project can read, in source order: each clip's own, and
