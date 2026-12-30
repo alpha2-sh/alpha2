@@ -48,6 +48,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Safari: a clip read through a media element, such as ProRes, could show or export an earlier frame
+  than the one asked for: in the first picture of a trimmed clip, in thumbnails, after two seeks to
+  one frame, and in an export whose page was hidden.
 - Drawing another time (`renderAt`, `readRgbaAt`, export frames) no longer releases a frame kept
   with `holdFrame`.
 - `alpha2-host extract` writes data values and interval scores in their shortest form instead of
