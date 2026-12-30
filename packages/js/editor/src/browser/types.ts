@@ -726,9 +726,14 @@ export interface BrowserBridge {
    * - `bitmapTransfers`: frames copied to the bound canvas from another surface;
    * - `renderSize`: `[width, height]` frames render at;
    * - `previewScale`, `previewShutterSamples`, and `backend` (`worker` or `main-thread`);
-   * - `audioLatencySource`: `output-latency`, `output-timestamp`, `base-only`, or `null` if silent.
-   * Counters are cumulative (`renders` and `unchanged` per renderer, the others since
-   * `bindPreview`): subtract two samples for a rate.
+   * - `audioLatencySource`: `output-latency`, `output-timestamp`, `base-only`, or `null` if silent;
+   * - `projectLoads`: projects loaded, `projectFullLoads` of them as one whole text;
+   * - `projectBytesSerialized`, `projectBytesSent`: characters of project JSON written for the
+   *   loads and handed to the engine;
+   * - `projectPartsSent`, `projectPartsReused`: large parts handed over, and those it still held;
+   * - `lastProjectLoadMs`: how long the last load took, writing the JSON included.
+   * Counters are cumulative (`renders`, `unchanged` and those of project loads per renderer, the
+   * others since `bindPreview`): subtract two samples for a rate.
    */
   readonly diagnostics: Readonly<Record<string, unknown>> | null;
   /** The engine's built-in effects and transitions; `null` until a preview is bound. */

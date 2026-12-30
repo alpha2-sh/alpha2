@@ -96,6 +96,13 @@ class FakeRegistry {
   loadProject(json) {
     this.calls.push(["loadProject", JSON.parse(json)]);
   }
+  syncProject({ project, parts }) {
+    this.calls.push([
+      "syncProject",
+      JSON.parse(project),
+      parts.map(({ json }) => JSON.parse(json)),
+    ]);
+  }
   resetPlayer() {}
   free() {}
 }
