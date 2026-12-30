@@ -579,7 +579,7 @@ for (const { codec, width, height, minimum } of cases) {
   }
 }
 if (results.every((result) => result.skipped !== undefined))
-  skip("webcodecs-video", "this browser encodes none of VP9, AV1 and HEVC at 10 bits", { results });
+  skip("webcodecs-ten-bit-encode", "this browser encodes none of VP9, AV1 and HEVC at 10 bits", { results });
 report({ ok: results.every((result) => result.skipped !== undefined || result.holds), results });
 `;
 }
