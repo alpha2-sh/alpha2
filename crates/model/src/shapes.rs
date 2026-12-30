@@ -10,7 +10,8 @@ use crate::animation::{opaque, unit_scale, valid_keyframes, visit_keyed, visit_k
 use crate::checks::{
     ValueIssue, ValueProblem, any, non_negative, point, scalar, unit, validate_paint, vec2,
 };
-use crate::{Animated, AnimatedPoint, Paint, Vec2};
+use crate::{Animated, AnimatedPoint, Paint, Vec2, tagged};
+use serde::de::MapAccess;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -38,7 +39,13 @@ pub const MIN_POLYSTAR_POINTS: f32 = 3.0;
 /// and Lottie.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(rename = "ShapeItem"))]
+#[serde(
+    remote = "Self",
+    tag = "type",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum ShapeItem {
     /// Items drawn together through one transform and opacity. Their geometry also counts as the
     /// enclosing group's for paints and trims after the group.
@@ -77,6 +84,48 @@ pub enum ShapeItem {
     Trim(TrimItem),
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupFields {
+    #[serde(deserialize_with = "crate::bounded::shape_group_items")]
+    items: Vec<ShapeItem>,
+    #[serde(default)]
+    transform: ShapeTransform,
+}
+
+impl<'de> tagged::Tagged<'de> for ShapeItem {
+    const TAG: &'static str = "type";
+
+    fn read_fields<A: MapAccess<'de>>(
+        variant: &str,
+        fields: &mut A,
+    ) -> Option<Result<Self, A::Error>> {
+        Some(match variant {
+            "group" => tagged::fields(fields)
+                .map(|GroupFields { items, transform }| Self::Group { items, transform }),
+            "stroke" => tagged::fields(fields).map(Self::Stroke),
+            "trim" => tagged::fields(fields).map(Self::Trim),
+            _ => ShapeGeometry::read_fields(variant, fields)?.map(Self::drawing),
+        })
+    }
+
+    fn read_buffered<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::deserialize(deserializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ShapeItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        tagged::read(deserializer)
+    }
+}
+
+impl Serialize for ShapeItem {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
 fn zero() -> Animated<f32> {
     Animated::Constant { value: 0.0 }
 }
@@ -84,7 +133,13 @@ fn zero() -> Animated<f32> {
 /// A geometry alone, as a mask's outline is.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(rename = "ShapeGeometry"))]
+#[serde(
+    remote = "Self",
+    tag = "type",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum ShapeGeometry {
     /// A rectangle, optionally with rounded corners.
     Rectangle(RectangleGeometry),
@@ -94,6 +149,50 @@ pub enum ShapeGeometry {
     Polystar(PolystarGeometry),
     /// A Bezier path.
     Path(PathGeometry),
+}
+
+impl<'de> tagged::Tagged<'de> for ShapeGeometry {
+    const TAG: &'static str = "type";
+
+    fn read_fields<A: MapAccess<'de>>(
+        variant: &str,
+        fields: &mut A,
+    ) -> Option<Result<Self, A::Error>> {
+        Some(match variant {
+            "rectangle" => tagged::fields(fields).map(Self::Rectangle),
+            "ellipse" => tagged::fields(fields).map(Self::Ellipse),
+            "polystar" => tagged::fields(fields).map(Self::Polystar),
+            "path" => tagged::fields(fields).map(Self::Path),
+            _ => return None,
+        })
+    }
+
+    fn read_buffered<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::deserialize(deserializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ShapeGeometry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        tagged::read(deserializer)
+    }
+}
+
+impl Serialize for ShapeGeometry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl ShapeItem {
+    fn drawing(geometry: ShapeGeometry) -> Self {
+        match geometry {
+            ShapeGeometry::Rectangle(geometry) => Self::Rectangle(geometry),
+            ShapeGeometry::Ellipse(geometry) => Self::Ellipse(geometry),
+            ShapeGeometry::Polystar(geometry) => Self::Polystar(geometry),
+            ShapeGeometry::Path(geometry) => Self::Path(geometry),
+        }
+    }
 }
 
 /// A rectangle about its center, turned clockwise about it. Its outline starts at the
@@ -213,15 +312,18 @@ impl Serialize for PathGeometry {
     }
 }
 
-impl<'de> Deserialize<'de> for PathGeometry {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Wire {
-            #[serde(deserialize_with = "crate::bounded::unique_value")]
-            path: serde_json::Value,
-        }
-        let Wire { mut path } = Wire::deserialize(deserializer)?;
+impl<'de> tagged::Tagged<'de> for PathGeometry {
+    const TAG: &'static str = "mode";
+
+    fn read_fields<A: MapAccess<'de>>(
+        mode: &str,
+        fields: &mut A,
+    ) -> Option<Result<Self, A::Error>> {
+        Animated::read_fields(mode, fields).map(|path| path.map(|path| Self { path, data: None }))
+    }
+
+    fn read_buffered<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut path = crate::bounded::unique_value(deserializer)?;
         let data = path
             .as_object_mut()
             .filter(|path| path.get("mode").and_then(serde_json::Value::as_str) == Some("data"))
@@ -242,6 +344,18 @@ impl<'de> Deserialize<'de> for PathGeometry {
             }
         };
         Ok(geometry)
+    }
+}
+
+impl<'de> Deserialize<'de> for PathGeometry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            #[serde(deserialize_with = "tagged::read")]
+            path: PathGeometry,
+        }
+        Wire::deserialize(deserializer).map(|wire| wire.path)
     }
 }
 

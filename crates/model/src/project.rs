@@ -123,7 +123,7 @@ impl TryFrom<ProjectWire> for Project {
 }
 
 impl Project {
-    fn assemble(wire: ProjectWire) -> Self {
+    pub(crate) fn assemble(wire: ProjectWire) -> Self {
         Self {
             schema_version: wire.schema_version,
             id: wire.id,
@@ -172,16 +172,16 @@ impl Project {
             ProjectLoadError::InvalidProject(ModelError::UnsupportedSchemaVersion { found })
         };
         let wire =
-            serde_json::from_str::<ProjectWire>(json).map_err(
-                |error| match serde_json::from_str(json) {
+            crate::tagged::from_json_else_as_derived::<ProjectWire>(json).map_err(|error| {
+                match serde_json::from_str(json) {
                     Ok(VersionProbe { schema_version })
                         if schema_version != CURRENT_SCHEMA_VERSION =>
                     {
                         unsupported(schema_version)
                     }
                     _ => ProjectLoadError::Json(error),
-                },
-            )?;
+                }
+            })?;
         if wire.schema_version != CURRENT_SCHEMA_VERSION {
             return Err(unsupported(wire.schema_version));
         }

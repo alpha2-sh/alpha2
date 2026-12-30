@@ -32,6 +32,7 @@ mod shapes;
 mod shared_corpora;
 mod shutter;
 mod split;
+mod tagged;
 mod text_boxes;
 mod text_fit;
 mod text_runs;
