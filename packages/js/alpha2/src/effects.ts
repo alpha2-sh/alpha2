@@ -1,6 +1,7 @@
 import type { AudioSpeaker } from "./media.js";
 import type { ChromaSiting } from "./hdr-frames.js";
 import type { AudioNodeRef, EffectResourceKind } from "./project.js";
+import type { ProjectUpdate } from "./project-parts.js";
 import type { EngineVideoCodec } from "./rate-control.js";
 
 /** An effect filters one input; a transition blends two; a generator draws from none. */
@@ -263,6 +264,14 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    * {@link resetAudio} to clear it.
    */
   loadProject(projectJson: string): void;
+  /**
+   * {@link loadProject} for a project a `ProjectCutter` (`alpha2/project-parts`) cut for this
+   * renderer, with the same outcome as the complete text: parts the last `syncProject` used are not
+   * sent again. Throws `INVALID_INPUT` when a part is unknown or does not fit or the project does not
+   * load, and then keeps the project and parts it has; the caller loads the complete text instead,
+   * after which `loadProject` has forgotten every part.
+   */
+  syncProject(update: ProjectUpdate): void;
   /**
    * States which sources have only pictures without alpha, as a JSON object of `OpaquePicture` by
    * source ID, replacing the last one: `{"a": {"width": 1920, "height": 1080}}`. Clips, transitions
