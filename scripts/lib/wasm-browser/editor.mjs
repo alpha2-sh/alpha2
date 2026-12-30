@@ -491,15 +491,22 @@ export function editorImportUndecodable() {
   return `${prelude}
 const editor = createEditor();
 const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
-const bytes = await (await fetch("/tests/corpus/prores-422-unsited.mov")).blob();
-const caught = await bridge
-  .importFiles([new File([bytes], "clip.mov", { type: "video/quicktime" })])
-  .then(() => null, (error) => error);
-if (caught === null) skip("webcodecs-video", "this browser decodes ProRes");
+/** @type {Record<string, any>} */
+const seen = {};
+for (const [name, type] of [["prores-422-unsited.mov", "video/quicktime"], ["ffv1-alpha.mkv", "video/x-matroska"]]) {
+  const before = Object.keys(editor.document.assets).length;
+  const bytes = await (await fetch("/tests/corpus/" + name)).blob();
+  const caught = await bridge.importFiles([new File([bytes], name, { type })]).then(() => null, (error) => error);
+  seen[name] = { added: Object.keys(editor.document.assets).length - before,
+    code: caught?.code ?? null, cause: caught?.cause?.code ?? null, facts: caught?.cause?.facts ?? null };
+}
+const rows = Object.values(seen);
+const refused = rows.filter(({ code }) => code !== null);
 report({
-  ok: caught?.code === "unsupported_media" && caught.cause?.code === "DECODE_UNAVAILABLE"
-    && caught.cause.facts?.kind === "video" && Object.keys(editor.document.assets).length === 0,
-  code: caught?.code ?? null, cause: caught?.cause?.code ?? null, facts: caught?.cause?.facts ?? null,
+  ok: refused.length > 0 && refused.every(({ added, code, cause, facts }) =>
+    added === 0 && code === "unsupported_media" && cause === "DECODE_UNAVAILABLE" && facts?.kind === "video")
+    && rows.every(({ added, code }) => added === (code === null ? 1 : 0)),
+  seen,
 });
 await bridge.dispose();
 `;
@@ -2049,11 +2056,16 @@ const after = { shown: await shown(), missing: missing() };
 const native = (await bridge.nativeAssets()).filter(({ kind }) => kind === "resources")
   .map(({ id, name, locator }) => [ids.indexOf(id), name, locator].join(" "));
 const artifact = await bridge.startExport({ container: "webm", videoCodec: "vp9", videoQuality: "high", output: { kind: "memory" } }).result;
-const { CanvasSink } = await import("mediabunny");
-const track = await new Input({ source: new BlobSource(/** @type {Blob} */ (/** @type {any} */ (artifact).blob)), formats: ALL_FORMATS }).getPrimaryVideoTrack();
+const { MediabunnyVideoDecoder } = await import("alpha2/mediabunny");
+// VideoToolbox decodes no VP9 picture under 64 rows, so only a reader that falls back to software opens this file.
+const decoder = await MediabunnyVideoDecoder.open("export", /** @type {any} */ (artifact).blob);
 const exported = [];
-for (const index of ids.keys())
-  exported.push(colorsOf(/** @type {any} */ (await new CanvasSink(/** @type {any} */ (track)).getCanvas(index / 4 + 0.05)).canvas).join(" "));
+for (const index of ids.keys()) {
+  const { frame } = await decoder.refill({ sourceId: "export", mediaTimeTicks: BigInt(index * SECOND / 4 + 4000), reason: "seek", generation: 0 });
+  exported.push(colorsOf(/** @type {any} */ (frame)).join(" "));
+  frame.close();
+}
+decoder.close();
 const backend = bridge.previewBackend;
 await bridge.dispose();
 editor.dispose();
