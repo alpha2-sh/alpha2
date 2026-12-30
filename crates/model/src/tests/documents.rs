@@ -695,7 +695,7 @@ fn a_valid_project_past_the_document_cap_is_not_written() {
     second["id"] = serde_json::json!("b");
     document["data"] = serde_json::json!([set]);
     let one = Project::from_json(&document.to_string()).expect("one full set loads");
-    assert!(one.to_json().is_ok());
+    assert!(one.to_json().is_ok() && one.check_json_size().is_ok());
     document["data"].as_array_mut().expect("data").push(second);
     let two: Project = serde_json::from_value(document).expect("two full sets parse");
     two.validate().expect("two full sets are valid in memory");
@@ -705,6 +705,25 @@ fn a_valid_project_past_the_document_cap_is_not_written() {
             maximum: crate::MAX_PROJECT_JSON_BYTES
         })
     ));
+    assert!(matches!(
+        two.check_json_size(),
+        Err(crate::ProjectWriteError::TooLarge {
+            maximum: crate::MAX_PROJECT_JSON_BYTES
+        })
+    ));
+}
+
+#[test]
+fn no_float_is_written_wider_than_the_widest_float() {
+    let written = |value: f32| serde_json::to_string(&value).expect("writes").len();
+    let widest = crate::project::WidestFloats::TEXT.len();
+    assert_eq!(
+        serde_json::to_string(&f64::MIN).expect("writes").len(),
+        widest
+    );
+    for bits in (0..=u32::MAX).step_by(9_973) {
+        assert!(written(f32::from_bits(bits)) <= widest, "{bits:#x}");
+    }
 }
 
 #[test]

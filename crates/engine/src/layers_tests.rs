@@ -197,3 +197,42 @@ fn layers_are_in_composition_order() {
         ]
     );
 }
+
+fn tracks_showing_the_last_sources(count: usize) -> EngineProject {
+    const SOURCES_PER_TRACK: usize = 100;
+    let mut document: Value = serde_json::from_str(&repository_file(
+        "tests/cases/evaluated-layers-project.json",
+    ))
+    .expect("JSON");
+    let source = |at: usize| {
+        json!({ "id": format!("s{at}"), "kind": "video", "locator": format!("fixture://{at}"),
+            "fingerprint": { "streams": { "video": { "width": 400, "height": 100 } } } })
+    };
+    let first_shown = count * (SOURCES_PER_TRACK - 1);
+    let track = |at: usize| {
+        let range = json!({ "start": 0, "end": 48_000 });
+        json!({ "id": format!("t{at}"), "name": "T", "kind": "video", "clips": [{
+            "id": format!("c{at}"), "source_id": format!("s{}", first_shown + at),
+            "timeline_range": range, "source_range": range }] })
+    };
+    let sources = first_shown + count;
+    document["sources"] = (0..sources).map(source).collect();
+    document["timeline"] = json!({ "tracks": (0..count).map(track).collect::<Vec<_>>() });
+    document["compositions"] = json!([]);
+    EngineProject::new(alpha2_model::Project::from_json(&document.to_string()).expect("a project"))
+        .expect("a valid project")
+}
+
+#[test]
+fn layers_find_their_sources_in_time_linear_in_the_sources() {
+    alpha2_scaling_support::assert_linear_shared(
+        "layers of a frame",
+        alpha2_model::MAX_TRACKS / alpha2_scaling_support::GROWTH,
+        tracks_showing_the_last_sources,
+        |project| {
+            let layers = project.layers_at(MediaTime(0)).expect("layers");
+            assert!(layers.iter().all(|layer| layer.picture.is_some()));
+            layers.len()
+        },
+    );
+}
