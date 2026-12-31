@@ -92,6 +92,8 @@ All notable changes to this project are documented in this file.
 
 - On a busy Windows laptop the editor's preview can still show a picture 1 to 8 frames behind the
   playhead after a pause, until the next seek or edit. The cause is not known.
+- In Firefox a browser proxy shows the preview in slightly wrong colors, greens a little darker for
+  example. Exports read the originals unless asked for the proxies.
 
 ## [0.15.0] - 2026-12-30
 
