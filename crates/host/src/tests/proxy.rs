@@ -102,12 +102,12 @@ fn files_in(directory: &Path) -> Vec<String> {
 
 fn stands_in(
     host: &mut Host,
+    directory: &Path,
     name: &str,
     long_edge: u32,
     size: (u32, u32),
     audio: Option<(&str, bool)>,
 ) -> PathBuf {
-    let directory = scratch_directory("proxy-conform");
     let original = corpus(name);
     let proxy = directory.join(format!("{name}.mp4"));
     let made = make_proxy(
@@ -162,9 +162,24 @@ fn a_large_proxy_stands_in_for_its_original() {
     if !makes_proxies(&host) {
         return;
     }
-    let proxy = stands_in(&mut host, "h264-4k-long-gop.mp4", 960, (960, 540), None);
+    let directory = scratch_directory("proxy-large");
+    let proxy = stands_in(
+        &mut host,
+        &directory,
+        "h264-4k-long-gop.mp4",
+        960,
+        (960, 540),
+        None,
+    );
     assert_key_frames(&proxy, 1.0, 10);
-    stands_in(&mut host, "h264-1080p.mp4", 640, (640, 360), None);
+    stands_in(
+        &mut host,
+        &directory,
+        "h264-1080p.mp4",
+        640,
+        (640, 360),
+        None,
+    );
 }
 
 #[test]
@@ -173,6 +188,7 @@ fn a_small_proxy_stands_in_for_its_original() {
     let Some(mut host) = small_picture_host() else {
         return;
     };
+    let directory = scratch_directory("proxy-small");
     for (name, size, audio) in [
         ("rotation.mp4", (48, 64), None),
         ("sar-16-15.mp4", (64, 48), None),
@@ -189,7 +205,7 @@ fn a_small_proxy_stands_in_for_its_original() {
         ("h264-pcm-index-first.mov", (64, 48), Some(("aac", false))),
         ("video-ima4.mov", (128, 96), None),
     ] {
-        stands_in(&mut host, name, 960, size, audio);
+        stands_in(&mut host, &directory, name, 960, size, audio);
     }
 }
 

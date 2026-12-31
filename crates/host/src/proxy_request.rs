@@ -200,13 +200,7 @@ impl Host {
             bytes: written.byte_length,
             elapsed_ms: job.started.elapsed().as_secs_f64() * 1_000.0,
         };
-        let mut response = self.response_metadata(result.elapsed_ms);
-        if let (Some(response), Ok(Value::Object(result))) =
-            (response.as_object_mut(), serde_json::to_value(result))
-        {
-            response.extend(result);
-        }
-        Ok(response)
+        serde_json::to_value(result).map_err(HostPipelineError::from_error)
     }
 
     fn export_pictures(
