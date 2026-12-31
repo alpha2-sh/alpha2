@@ -318,6 +318,7 @@ fn a_readback_the_gpu_did_not_run_stops_the_renderer() {
     // A process that hung the GPU twice on macOS has submissions ignored yet completed, so a
     // readback maps on time over unwritten bytes.
     let _lock = gpu_test_lock();
+    let _watchdog = NothingHangs::here();
     let renderer = Renderer::new(gpu());
     let size = RenderSize::new(8, 4).expect("even size");
     let target = renderer
@@ -352,6 +353,7 @@ fn a_readback_the_gpu_did_not_run_stops_the_renderer() {
 #[test]
 fn an_rgba8_readback_the_gpu_did_not_run_fails_and_stops_the_renderer() {
     let _lock = gpu_test_lock();
+    let _watchdog = NothingHangs::here();
     let renderer = Renderer::new(gpu());
     let size = RenderSize::new(8, 4).expect("size");
     let target = renderer
@@ -408,6 +410,7 @@ fn an_rgba8_readback_the_gpu_did_not_run_fails_and_stops_the_renderer() {
 fn every_wait_ends_at_once_on_a_lost_device() {
     const LOST: RenderError = RenderError::GpuDeviceLost;
     let _lock = gpu_test_lock();
+    let _watchdog = NothingHangs::here();
     let adapters = pollster::block_on(GpuContext::adapters_by_preference_on(
         wgpu::Backends::VULKAN,
     ));
