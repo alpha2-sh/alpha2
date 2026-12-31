@@ -1,9 +1,11 @@
-import type {
+import {
   EncodedPacketSink,
-  Input,
-  InputAudioTrack,
-  InputTrack,
-  InputVideoTrack,
+  type Input,
+  type InputAudioTrack,
+  type InputTrack,
+  type InputVideoTrack,
+  IsobmffInputFormat,
+  MP3,
 } from "mediabunny";
 import type {
   AudioDecoderBinding,
@@ -13,6 +15,7 @@ import type {
 } from "../audio-binding.js";
 import type { AudioLayoutBinding, ByteReader } from "../audio-layout.js";
 import {
+  editSkipsAudioStart,
   isRangeReader,
   presentationSlackTicks,
   ROUNDING_SCAN_BYTES,
@@ -89,6 +92,37 @@ export async function firstPacketTimes(
     packet = await packets.getNextPacket(packet, { metadataOnly: true });
   }
   return { resolution, timestamps };
+}
+
+/**
+ * The seconds mediabunny takes off the times of `track` of `resource` for an encoder's delay that
+ * `FFmpeg`, and so a native host, leaves in them: the one in an MP3 file's LAME header, or in the
+ * `iTunSMPB` tag of an MP4 track whose edit list skips nothing. Added to a time mediabunny gives, it
+ * is where alpha2 plays the sample.
+ */
+export async function removedEncoderDelay(
+  resource: MediabunnyInput,
+  track: InputAudioTrack,
+): Promise<number> {
+  const format = await track.input.getFormat();
+  if (format === MP3) {
+    const first = await new EncodedPacketSink(track).getFirstPacket({
+      metadataOnly: true,
+    });
+    return Math.max(0, -(first?.timestamp ?? 0));
+  }
+  if (
+    !(format instanceof IsobmffInputFormat) ||
+    (await track.getCodec()) !== "aac"
+  )
+    return 0;
+  const tag = (await track.input.getMetadataTags()).raw?.iTunSMPB;
+  if (typeof tag !== "string") return 0;
+  const priming = Number.parseInt(tag.trim().split(/\s+/)[1] ?? "", 16);
+  if (!(priming > 0) || (await editSkipsAudioStart(resource, track.number)))
+    return 0;
+  const resolution = await track.getTimeResolution();
+  return Math.round((priming / track.sampleRate) * resolution) / resolution;
 }
 
 export async function trackPresentationSlack(

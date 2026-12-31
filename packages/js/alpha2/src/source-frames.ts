@@ -142,10 +142,7 @@ export class SourceFrames {
             (support) => support.supported === true,
             () => false,
           )));
-      const orientation = (await readVideoOrientation(resource, track.id)) ?? {
-        rotationDegrees: track.rotation,
-        mirror: false,
-      };
+      const orientation = await readVideoOrientation(resource, track);
       const packets = new EncodedPacketSink(track);
       return new SourceFrames(
         id,

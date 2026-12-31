@@ -449,12 +449,11 @@ export const cases = {
       exportEveryContainer(),
       `(result) => { const modes = Object.values(result.results).filter((entry) => entry?.videoCodec === "avc").map((entry) => entry.latencyProbe?.mode); if (modes.length === 0) return { skipped: "this browser has no H.264 encoder, which the simulation is about", capability: "webcodecs-video" }; return modes.every((mode) => mode === "realtime") ? result : { ...result, ok: false, simulation: "the H.264 encoders did not open in realtime mode", modes }; }`,
     ),
-  // The simulated drop removes the leading silent frame, so priming measures as own + 2112 - 1024.
   "safari-sim-aac-priming": () =>
     underSimulation(
-      ["aac-first-frame-drop", "aac-priming-2112"],
+      ["aac-priming-2112"],
       exportAacPriming(),
-      `(result) => result.delay >= 2112 - 1024 ? result : { ...result, ok: false, simulation: "the measured priming does not hold the simulated 2112 frames less the dropped first frame" }`,
+      `(result) => Object.values(result.results).every(({ first }) => first <= -2112 / 48000 + 0.001) ? result : { ...result, ok: false, simulation: "a file does not hold the simulated 2112 frames before zero" }`,
     ),
   "safari-sim-aac-rate": () =>
     underSimulation(["aac-rate"], exportEveryProjectRate()),

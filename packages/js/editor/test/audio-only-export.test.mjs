@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { wavChunks } from "../../../../scripts/lib/wav.mjs";
 import { interleavePcm } from "../../alpha2/dist/pcm.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
@@ -198,8 +199,7 @@ test(
     assert.equal(log.request.audioBitrate, RATE * 2 * 32);
     assert.equal(output.name, "Song.wav");
     const bytes = new Uint8Array(written.buffer);
-    assert.equal(bytes.length, 44 + FRAMES * 2 * 4);
-    assert.deepEqual(bytes.subarray(44), expectedWav("pcm-f32", mixed));
+    assert.deepEqual(wavChunks(bytes).data, expectedWav("pcm-f32", mixed));
     assert.deepEqual(stems, []);
     assert.equal(result.frames, 0);
     assert.equal(result.audio, true);
@@ -243,7 +243,7 @@ test(
       { node: { bus: "bed" }, tap: "pre_fader" },
     ]);
     assert.deepEqual(
-      new Uint8Array(written.buffer).subarray(44),
+      wavChunks(new Uint8Array(written.buffer)).data,
       expectedWav("pcm-s24", mixed),
     );
     assert.deepEqual(
@@ -272,11 +272,11 @@ test(
       ],
     );
     assert.deepEqual(
-      stems[0].bytes.subarray(44),
+      wavChunks(stems[0].bytes).data,
       expectedWav("pcm-f32", (sample, channel) => tapped(0, sample, channel)),
     );
     assert.deepEqual(
-      stems[1].bytes.subarray(44),
+      wavChunks(stems[1].bytes).data,
       expectedWav("pcm-s16", (sample, channel) => tapped(1, sample, channel)),
     );
     assert.deepEqual(result.stems, [

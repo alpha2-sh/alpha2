@@ -41,8 +41,7 @@ try {
     }
     const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
     const track = await input.getPrimaryVideoTrack();
-    // MPEG-TS has no display matrix, so the track's own orientation applies.
-    const orientation = (await readVideoOrientation(blob, track.id)) ?? { rotationDegrees: track.rotation, mirror: false };
+    const orientation = await readVideoOrientation(blob, track);
     orientations[source.id] = orientation;
     // MPEG-TS starts at its mux delay, not time zero.
     const sample = await new VideoSampleSink(track).getSample(await track.getFirstTimestamp());

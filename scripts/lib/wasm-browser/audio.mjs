@@ -96,7 +96,6 @@ if (typeof AudioDecoder === "undefined") {
 `;
 }
 
-// A native host subtracts a Matroska track's CodecDelay; mediabunny does not, so the binding must.
 export function audioMatroskaCodecDelay() {
   return `
 const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
@@ -548,6 +547,7 @@ const wholeRange = (engine, taps = 0) => {
   return whole;
 };
 const outputBuffer = (sink) => /** @type {{ readonly buffer: ArrayBuffer }} */ (sink.output).buffer;
+const { wavChunks } = await import("/scripts/lib/wav.mjs");
 const sameBytes = (left, right) => left.length === right.length && left.every((byte, index) => byte === right[index]);
 `;
 
@@ -559,9 +559,8 @@ for (const codec of /** @type {const} */ (["pcm-f32", "pcm-s24", "pcm-s16"])) {
   const engine = fixtureEngine();
   const sink = new MediabunnyAudioSink({ container: "wav", codec, destination: { kind: "memory", maxBytes: 1 << 24 } });
   await renderOfflineAudio(BigInt(RANGE.frames), [1024, 333, 4096], async (start, frames) => mixBlock(engine, start, frames), sink);
-  const bytes = new Uint8Array(outputBuffer(sink));
-  results[codec] = bytes.length === 44 + RANGE.frames * 2 * (codec === "pcm-f32" ? 4 : codec === "pcm-s24" ? 3 : 2)
-    && sameBytes(bytes.subarray(44), interleavePcm(codec, whole, RANGE.frames));
+  const { data } = wavChunks(new Uint8Array(outputBuffer(sink)));
+  results[codec] = sameBytes(data, interleavePcm(codec, whole, RANGE.frames));
 }
 const loud = whole[0].some((sample) => Math.abs(sample) > 0.01);
 report({ ok: loud && Object.values(results).every(Boolean), loud, results });
@@ -631,7 +630,7 @@ await renderOfflineAudio(BigInt(RANGE.frames), [1024, 777], async (start, frames
   return block;
 }, main);
 for (const sink of sinks) await sink.finish();
-const data = (sink) => new Uint8Array(outputBuffer(sink)).subarray(44);
+const data = (sink) => wavChunks(new Uint8Array(outputBuffer(sink))).data;
 const stems = taps.map((tap, index) => ({
   node: tap.node,
   same: sameBytes(data(sinks[index]), interleavePcm("pcm-f32", whole.taps[index], RANGE.frames)),

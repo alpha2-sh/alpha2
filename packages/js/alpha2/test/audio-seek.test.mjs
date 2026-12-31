@@ -43,7 +43,7 @@ const nameOf = (packet) =>
 
 /**
  * Samples name their packet and position. Like WebCodecs Opus, it drops the `OpusHead` pre-skip
- * from the first frame after configure.
+ * from the first frame after configure; the time it gives that frame is the one mediabunny gives.
  */
 class PacketNamingDecoder extends CustomAudioDecoder {
   static supports(codec) {
@@ -69,6 +69,7 @@ class PacketNamingDecoder extends CustomAudioDecoder {
     const data = new Float32Array(frames - this.skip);
     for (let index = this.skip; index < frames; index += 1)
       data[index - this.skip] = (name + index / frames) / 2;
+    const timestamp = packet.timestamp + this.skip / RATE;
     this.skip = 0;
     this.onSample(
       new AudioSample({
@@ -76,7 +77,7 @@ class PacketNamingDecoder extends CustomAudioDecoder {
         format: "f32-planar",
         numberOfChannels: 1,
         sampleRate: RATE,
-        timestamp: packet.timestamp,
+        timestamp,
       }),
     );
   }
@@ -186,27 +187,3 @@ test(
     }
   },
 );
-
-test("the CodecDelay a Matroska or WebM track declares", async () => {
-  const { readMatroskaCodecDelay } = await import("../dist/media.js");
-  const delays = {};
-  for (const name of [
-    "audio-seek-aac.mkv",
-    "audio-seek-aac-44100.mkv",
-    "audio-seek-opus.webm",
-    "audio-seek-libopus.webm",
-    "audio-seek-aac.mp4",
-  ])
-    delays[name] = await readMatroskaCodecDelay(await corpus(name), 1);
-  assert.deepEqual(delays, {
-    "audio-seek-aac.mkv": 21_333_333,
-    "audio-seek-aac-44100.mkv": 23_219_955,
-    "audio-seek-opus.webm": 2_500_000,
-    "audio-seek-libopus.webm": 6_500_000,
-    "audio-seek-aac.mp4": 0,
-  });
-  assert.equal(
-    await readMatroskaCodecDelay(await corpus("audio-seek-aac.mkv"), 2),
-    0,
-  );
-});

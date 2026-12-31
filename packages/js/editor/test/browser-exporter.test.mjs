@@ -848,6 +848,7 @@ test(
       static async isConfigSupported(config) {
         return { supported: true, config };
       }
+      close() {}
     };
     try {
       for (const loudness of [undefined, { targetLufs: -16 }]) {
@@ -912,6 +913,7 @@ const withAudioEncoder = async (body) => {
     static async isConfigSupported(config) {
       return { supported: true, config };
     }
+    close() {}
   };
   try {
     return await body();

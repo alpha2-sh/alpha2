@@ -322,21 +322,29 @@ export type ContainerBytes = Blob | ArrayBuffer | ArrayBufferView | RangeReader;
 
 const MAX_HEADER_SCAN_BYTES = 64 * 1024 * 1024;
 
+/** What {@link readVideoOrientation} reads of a track; mediabunny's `InputVideoTrack` has it. */
+export interface OrientedTrack {
+  /** The track's place among the file's video tracks, counted from 1. */
+  readonly number: number;
+  /** Row-major 3x3, for row vectors. */
+  getTransformationMatrix(): Promise<readonly number[]>;
+}
+
 /**
- * Reads track `trackId`'s orientation, mirror included, from MP4/QuickTime `tkhd`/`mvhd` matrices
- * or the Matroska projection pose, as `FFmpeg` does. `trackId` is mediabunny's `InputTrack.id`.
- * Resolves to `undefined` for other containers or when the header is not found.
+ * How `track` of `container` is shown, mirror included, read as `FFmpeg` reads it: from the matrix
+ * mediabunny gives, and in Matroska and WebM from the projection pose, which `FFmpeg` takes only
+ * when it turns or mirrors the picture in its own plane.
  */
 export async function readVideoOrientation(
   container: ContainerBytes,
-  trackId: number,
-): Promise<VideoOrientation | undefined> {
+  track: OrientedTrack,
+): Promise<VideoOrientation> {
   const reader = new ByteReader(container);
-  const head = await reader.read(0, 12);
-  if (head.length >= 4 && readU32(head, 0) === 0x1a45dfa3)
-    return matroskaOrientation(reader, trackId);
-  if (startsIsobmff(head)) return isobmffOrientation(reader, trackId);
-  return undefined;
+  const head = await reader.read(0, 4);
+  if (head.length === 4 && readU32(head, 0) === EBML_MAGIC)
+    return matroskaOrientation(reader, track.number);
+  const [a = 1, b = 0, , c = 0, d = 1] = await track.getTransformationMatrix();
+  return matrixOrientation([a, b, c, d]);
 }
 
 function startsIsobmff(head: Uint8Array): boolean {
@@ -347,32 +355,94 @@ function startsIsobmff(head: Uint8Array): boolean {
 }
 
 /**
- * Whether track `trackId` (mediabunny's `InputTrack.id`) of an MP4 or QuickTime file has sample
- * entries that need differently configured decoders, as videos joined without encoding have.
+ * Whether video track `number` (mediabunny's `InputTrack.number`) of an MP4 or QuickTime file has
+ * sample entries that need differently configured decoders, as videos joined without encoding have.
  * mediabunny keeps one entry of a track. H.264 entries that differ in their level alone, and codecs
  * that carry their settings in the stream, do not count.
  */
 export async function videoSettingsChange(
   container: ContainerBytes,
-  trackId: number,
+  number: number,
 ): Promise<boolean> {
   const reader = new ByteReader(container);
-  if (!startsIsobmff(await reader.read(0, 12))) return false;
-  const file: Box = { type: "", start: 0, end: reader.size };
-  const moov = await child(reader, file, "moov");
-  if (moov === undefined) return false;
-  for await (const box of isobmffBoxes(reader, moov.start, moov.end)) {
-    if (box.type !== "trak") continue;
-    if ((await trackHeader(reader, box))?.id !== trackId) continue;
-    let table: Box | undefined = box;
-    for (const type of ["mdia", "minf", "stbl", "stsd"])
-      table = table && (await child(reader, table, type));
-    if (table === undefined || table.end - table.start > MAX_SAMPLE_ENTRY_BYTES)
+  const table = (await isobmffTrack(reader, "vide", number))?.sampleEntries;
+  if (table === undefined || table.end - table.start > MAX_SAMPLE_ENTRY_BYTES)
+    return false;
+  const bytes = await reader.read(table.start, table.end - table.start);
+  return new Set(await decoderSettings(bytes)).size > 1;
+}
+
+/**
+ * Whether the edit list of audio track `number` of an MP4 or QuickTime file starts the track after
+ * its first sample, as one that skips an encoder's delay does.
+ */
+export async function editSkipsAudioStart(
+  container: ContainerBytes,
+  number: number,
+): Promise<boolean> {
+  const reader = new ByteReader(container);
+  const track = await isobmffTrack(reader, "soun", number);
+  const edts = track && (await child(reader, track.trak, "edts"));
+  const elst = edts && (await child(reader, edts, "elst"));
+  if (elst === undefined) return false;
+  const head = await reader.read(elst.start, 8);
+  if (head.length < 8) return false;
+  const wide = head[0] === 1;
+  const size = wide ? 20 : 12;
+  const count = Math.min(readU32(head, 4), MAX_BOXES_PER_LEVEL);
+  for (let index = 0; index < count; index += 1) {
+    const at = elst.start + 8 + index * size + (wide ? 8 : 4);
+    const bytes = await reader.read(at, wide ? 8 : 4);
+    if (at + bytes.length > elst.end || bytes.length < (wide ? 8 : 4))
       return false;
-    const bytes = await reader.read(table.start, table.end - table.start);
-    return new Set(await decoderSettings(bytes)).size > 1;
+    const empty = bytes.every((byte) => byte === 0xff);
+    if (!empty) return bytes.some((byte) => byte !== 0);
   }
   return false;
+}
+
+/** Track `number` of a handler type, counted from 1 over the tracks mediabunny numbers. */
+async function isobmffTrack(
+  reader: ByteReader,
+  handler: "vide" | "soun",
+  number: number,
+): Promise<{ readonly trak: Box; readonly sampleEntries: Box } | undefined> {
+  if (!startsIsobmff(await reader.read(0, 12))) return undefined;
+  const file: Box = { type: "", start: 0, end: reader.size };
+  const moov = await child(reader, file, "moov");
+  if (moov === undefined) return undefined;
+  let numbered = 0;
+  for await (const trak of isobmffBoxes(reader, moov.start, moov.end)) {
+    if (trak.type !== "trak") continue;
+    const sampleEntries = await sampleEntriesOf(reader, trak, handler);
+    if (sampleEntries === undefined) continue;
+    numbered += 1;
+    if (numbered === number) return { trak, sampleEntries };
+  }
+  return undefined;
+}
+
+async function sampleEntriesOf(
+  reader: ByteReader,
+  trak: Box,
+  handler: "vide" | "soun",
+): Promise<Box | undefined> {
+  const mdia = await child(reader, trak, "mdia");
+  const hdlr = mdia && (await child(reader, mdia, "hdlr"));
+  if (mdia === undefined || hdlr === undefined) return undefined;
+  const type = await reader.read(hdlr.start + 8, 4);
+  if (ascii(type, 0, 4) !== handler) return undefined;
+  if (
+    (await child(reader, trak, "tkhd")) === undefined ||
+    (await child(reader, mdia, "mdhd")) === undefined
+  )
+    return undefined;
+  let table: Box | undefined = mdia;
+  for (const name of ["minf", "stbl", "stsd"])
+    table = table && (await child(reader, table, name));
+  if (table === undefined || table.end - table.start <= 8) return undefined;
+  const count = await reader.read(table.start + 4, 4);
+  return readU32(count, 0) > 0 ? table : undefined;
 }
 
 async function decoderSettings(stsd: Uint8Array): Promise<string[]> {
@@ -490,67 +560,6 @@ async function child(
 /** Row-major `[a, b, c, d]`: `(x, y)` shows at `(a*x + c*y, b*x + d*y)`. */
 type Matrix2 = readonly [number, number, number, number];
 
-async function boxMatrix(
-  reader: ByteReader,
-  box: Box,
-  offset: number,
-): Promise<Matrix2 | undefined> {
-  const bytes = await reader.read(box.start + offset, 20);
-  if (bytes.length < 20 || box.start + offset + 36 > box.end) return undefined;
-  const view = new DataView(bytes.buffer, bytes.byteOffset);
-  const fixed = (at: number) => view.getInt32(at) / 65536;
-  return [fixed(0), fixed(4), fixed(12), fixed(16)];
-}
-
-async function trackHeader(
-  reader: ByteReader,
-  trak: Box,
-): Promise<{ tkhd: Box; version: number; id: number } | undefined> {
-  const tkhd = await child(reader, trak, "tkhd");
-  if (tkhd === undefined) return undefined;
-  const header = await reader.read(tkhd.start, 24);
-  if (header.length < 24) return undefined;
-  const version = header[0] ?? 0;
-  return { tkhd, version, id: readU32(header, version === 1 ? 20 : 12) };
-}
-
-async function isobmffOrientation(
-  reader: ByteReader,
-  trackId: number,
-): Promise<VideoOrientation | undefined> {
-  const file: Box = { type: "", start: 0, end: reader.size };
-  const moov = await child(reader, file, "moov");
-  if (moov === undefined) return undefined;
-  let movie: Matrix2 = [1, 0, 0, 1];
-  let track: Matrix2 | undefined;
-  for await (const box of isobmffBoxes(reader, moov.start, moov.end)) {
-    if (box.type === "mvhd") {
-      const version = (await reader.read(box.start, 1))[0];
-      // Skips creation and modification time, timescale, duration, rate, volume, 10 reserved bytes.
-      movie = (await boxMatrix(reader, box, version === 1 ? 48 : 36)) ?? movie;
-    } else if (box.type === "trak") {
-      const header = await trackHeader(reader, box);
-      if (header?.id !== trackId) continue;
-      // Skips reserved, duration, 8 reserved, layer, alternate group, volume, 2 reserved bytes.
-      track = await boxMatrix(
-        reader,
-        header.tkhd,
-        header.version === 1 ? 52 : 40,
-      );
-    }
-  }
-  if (track === undefined) return undefined;
-  // FFmpeg composes them as rows: the track's matrix, then the movie's.
-  const [a, b, c, d] = track;
-  const [e, f, g, h] = movie;
-  return matrixOrientation([
-    a * e + b * g,
-    a * f + b * h,
-    c * e + d * g,
-    c * f + d * h,
-  ]);
-}
-
 /** Reads a display matrix as `av_display_rotation_get` does, a mirror as a flipped first column. */
 function matrixOrientation(matrix: Matrix2): VideoOrientation {
   const [b, d] = [matrix[1], matrix[3]];
@@ -580,6 +589,8 @@ function rotationOrientation(
     mirror,
   };
 }
+
+const EBML_MAGIC = 0x1a45dfa3;
 
 /** IDs keep their length marker, as the specification writes them. */
 interface Element {
@@ -663,23 +674,34 @@ const EBML = {
   cluster: 0x1f43b675,
   trackEntry: 0xae,
   trackNumber: 0xd7,
-  codecDelay: 0x56aa,
+  trackType: 0x83,
+  flagEnabled: 0xb9,
+  codecId: 0x86,
+  contentEncodings: 0x6d80,
+  contentEncoding: 0x6240,
+  contentEncodingScope: 0x5032,
+  contentEncodingType: 0x5033,
+  contentCompression: 0x5034,
+  contentCompAlgo: 0x4254,
   video: 0xe0,
+  pixelWidth: 0xb0,
+  pixelHeight: 0xba,
   projection: 0x7670,
   projectionType: 0x7671,
   yaw: 0x7673,
   pitch: 0x7674,
   roll: 0x7675,
 };
+const MATROSKA_VIDEO = 1;
+const BLOCK_SCOPE = 1;
+const COMPRESSION = 0;
+const HEADER_STRIPPING = 3;
 
 /** Track entries of the first `Tracks` element before the first cluster. */
 async function* matroskaTrackEntries(
   reader: ByteReader,
   walk: Walk,
-): AsyncGenerator<{
-  readonly number: number | undefined;
-  readonly entry: Element;
-}> {
+): AsyncGenerator<Element> {
   for await (const top of ebmlElements(reader, 0, reader.size, walk)) {
     if (top.id !== EBML.segment) continue;
     for await (const level1 of ebmlElements(reader, top.start, top.end, walk)) {
@@ -690,66 +712,143 @@ async function* matroskaTrackEntries(
         level1.start,
         level1.end,
         walk,
-      )) {
-        if (entry.id !== EBML.trackEntry) continue;
-        let number: number | undefined;
-        for await (const field of ebmlElements(
-          reader,
-          entry.start,
-          entry.end,
-          walk,
-        ))
-          if (field.id === EBML.trackNumber)
-            number = await ebmlUnsigned(reader, field);
-        yield { number, entry };
-      }
+      ))
+        if (entry.id === EBML.trackEntry) yield entry;
       return;
     }
   }
 }
 
-/** FFmpeg reads a roll as a counter-clockwise turn and a 180 degree yaw as a mirror. */
-async function matroskaOrientation(
+interface Pose {
+  type: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+}
+
+interface MatroskaTrack {
+  number?: number;
+  type?: number;
+  enabled: boolean;
+  codec: boolean;
+  width: boolean;
+  height: boolean;
+  encoded: boolean;
+  pose?: Pose;
+}
+
+async function matroskaTrack(
   reader: ByteReader,
-  trackId: number,
-): Promise<VideoOrientation | undefined> {
-  const walk = { left: MAX_BOXES_PER_LEVEL };
-  for await (const { number, entry } of matroskaTrackEntries(reader, walk)) {
-    if (number !== trackId) continue;
-    let pose:
-      { type: number; yaw: number; pitch: number; roll: number } | undefined;
-    for await (const field of ebmlElements(
-      reader,
-      entry.start,
-      entry.end,
-      walk,
-    )) {
-      if (field.id !== EBML.video) continue;
-      for await (const video of ebmlElements(
+  entry: Element,
+  walk: Walk,
+): Promise<MatroskaTrack> {
+  const track: MatroskaTrack = {
+    enabled: true,
+    codec: false,
+    width: false,
+    height: false,
+    encoded: false,
+  };
+  const within = (parent: Element) =>
+    ebmlElements(reader, parent.start, parent.end, walk);
+  for await (const field of within(entry)) {
+    if (field.id === EBML.trackNumber)
+      track.number = await ebmlUnsigned(reader, field);
+    else if (field.id === EBML.trackType)
+      track.type = await ebmlUnsigned(reader, field);
+    else if (field.id === EBML.flagEnabled)
+      track.enabled =
+        field.end === field.start || (await ebmlUnsigned(reader, field)) !== 0;
+    else if (field.id === EBML.codecId) track.codec = field.end > field.start;
+    else if (field.id === EBML.contentEncodings) {
+      for await (const encoding of within(field))
+        if (encoding.id === EBML.contentEncoding)
+          track.encoded ||= !(await stripsHeaders(reader, encoding, walk));
+    } else if (field.id === EBML.video)
+      for await (const video of within(field)) {
+        if (video.id === EBML.pixelWidth) track.width = true;
+        else if (video.id === EBML.pixelHeight) track.height = true;
+        else if (video.id === EBML.projection) {
+          track.pose = { type: 0, yaw: 0, pitch: 0, roll: 0 };
+          for await (const value of within(video)) {
+            if (value.id === EBML.projectionType)
+              track.pose.type = await ebmlUnsigned(reader, value);
+            else if (value.id === EBML.yaw)
+              track.pose.yaw = await ebmlFloat(reader, value);
+            else if (value.id === EBML.pitch)
+              track.pose.pitch = await ebmlFloat(reader, value);
+            else if (value.id === EBML.roll)
+              track.pose.roll = await ebmlFloat(reader, value);
+          }
+        }
+      }
+  }
+  return track;
+}
+
+/** Whether a content encoding is the one kind mediabunny undoes. */
+async function stripsHeaders(
+  reader: ByteReader,
+  encoding: Element,
+  walk: Walk,
+): Promise<boolean> {
+  let scope = BLOCK_SCOPE;
+  let type = COMPRESSION;
+  let algorithm: number | undefined;
+  for await (const field of ebmlElements(
+    reader,
+    encoding.start,
+    encoding.end,
+    walk,
+  )) {
+    if (field.id === EBML.contentEncodingScope)
+      scope = await ebmlUnsigned(reader, field);
+    else if (field.id === EBML.contentEncodingType)
+      type = await ebmlUnsigned(reader, field);
+    else if (field.id === EBML.contentCompression)
+      for await (const value of ebmlElements(
         reader,
         field.start,
         field.end,
         walk,
-      )) {
-        if (video.id !== EBML.projection) continue;
-        pose = { type: 0, yaw: 0, pitch: 0, roll: 0 };
-        for await (const value of ebmlElements(
-          reader,
-          video.start,
-          video.end,
-          walk,
-        )) {
-          if (value.id === EBML.projectionType)
-            pose.type = await ebmlUnsigned(reader, value);
-          else if (value.id === EBML.yaw)
-            pose.yaw = await ebmlFloat(reader, value);
-          else if (value.id === EBML.pitch)
-            pose.pitch = await ebmlFloat(reader, value);
-          else if (value.id === EBML.roll)
-            pose.roll = await ebmlFloat(reader, value);
-        }
-      }
+      ))
+        if (value.id === EBML.contentCompAlgo)
+          algorithm = await ebmlUnsigned(reader, value);
+  }
+  return (
+    scope === BLOCK_SCOPE &&
+    type === COMPRESSION &&
+    algorithm === HEADER_STRIPPING
+  );
+}
+
+/** FFmpeg reads a roll as a counter-clockwise turn and a 180 degree yaw as a mirror. */
+async function matroskaOrientation(
+  reader: ByteReader,
+  number: number,
+): Promise<VideoOrientation> {
+  const walk = { left: MAX_BOXES_PER_LEVEL };
+  const seen = new Set<number>();
+  let videoTracks = 0;
+  for await (const entry of matroskaTrackEntries(reader, walk)) {
+    const track = await matroskaTrack(reader, entry, walk);
+    if (
+      track.number === undefined ||
+      !track.enabled ||
+      track.encoded ||
+      !track.codec ||
+      seen.has(track.number)
+    )
+      continue;
+    if (track.type !== MATROSKA_VIDEO) {
+      seen.add(track.number);
+      continue;
     }
+    if (!track.width || !track.height) continue;
+    seen.add(track.number);
+    videoTracks += 1;
+    if (videoTracks < number) continue;
+    const { pose } = track;
     if (
       pose === undefined ||
       pose.type !== 0 ||
@@ -760,34 +859,7 @@ async function matroskaOrientation(
       return UPRIGHT;
     return rotationOrientation(-pose.roll, pose.yaw !== 0);
   }
-  return undefined;
-}
-
-/**
- * The `CodecDelay` a Matroska or WebM file declares for track `trackId` (mediabunny's
- * `InputTrack.id`), in nanoseconds, or 0 when none or malformed. mediabunny does not subtract it.
- */
-export async function readMatroskaCodecDelay(
-  container: ContainerBytes,
-  trackId: number,
-): Promise<number> {
-  const reader = new ByteReader(container);
-  const head = await reader.read(0, 4);
-  if (head.length < 4 || readU32(head, 0) !== 0x1a45dfa3) return 0;
-  const walk = { left: MAX_BOXES_PER_LEVEL };
-  for await (const { number, entry } of matroskaTrackEntries(reader, walk)) {
-    if (number !== trackId) continue;
-    for await (const field of ebmlElements(
-      reader,
-      entry.start,
-      entry.end,
-      walk,
-    ))
-      if (field.id === EBML.codecDelay)
-        return (await ebmlUnsigned(reader, field)) || 0;
-    return 0;
-  }
-  return 0;
+  return UPRIGHT;
 }
 
 /** A demuxer-independent encoded video source consumed by WebCodecs. */

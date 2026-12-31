@@ -19,6 +19,7 @@ import {
   probeAudioSource,
   probeAudioStreams,
   probePlanarDecode,
+  removedEncoderDelay,
   videoDecodeRefusal,
   videoTrackFacts,
 } from "alpha2/mediabunny";
@@ -910,6 +911,7 @@ export async function streamPeaks(
     );
     const peaks = new Float32Array(buckets);
     const scale = buckets / duration;
+    const removedDelay = await removedEncoderDelay(file, track);
     let plane = new Float32Array(0);
     for await (const sample of new AudioSampleSink(track).samples()) {
       try {
@@ -918,7 +920,7 @@ export async function streamPeaks(
         if (plane.length < frames) plane = new Float32Array(frames);
         for (let c = 0; c < sample.numberOfChannels; c++) {
           sample.copyTo(plane, { planeIndex: c, format: "f32-planar" });
-          const start = sample.timestamp;
+          const start = sample.timestamp + removedDelay;
           const step = 1 / sample.sampleRate;
           for (let i = 0; i < frames; i++) {
             const b = Math.floor((start + i * step) * scale);

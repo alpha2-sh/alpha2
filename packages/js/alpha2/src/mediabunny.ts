@@ -1,6 +1,4 @@
 export type {
-  AacEncoderProbe,
-  AacProbeOutcome,
   EncoderProbeOutcome,
   VideoLatencyProbe,
 } from "./export-metrics.js";
@@ -12,7 +10,11 @@ export type {
   AudioResamplerBinding,
   MediabunnyInput,
 } from "./mediabunny/shared.js";
-export { defaultAudioTrack, defaultVideoTrack } from "./mediabunny/shared.js";
+export {
+  defaultAudioTrack,
+  defaultVideoTrack,
+  removedEncoderDelay,
+} from "./mediabunny/shared.js";
 export {
   MediabunnyVideoDecoder,
   type MediabunnyVideoDecoderOptions,
@@ -49,11 +51,7 @@ export {
   videoEncoderQuality,
   type VideoTrackEncoding,
 } from "./mediabunny/video-encoder-probe.js";
-export {
-  aacEncoderDelay,
-  aacEncoderPrimingProbe,
-  audioEncoderSampleRate,
-} from "./mediabunny/audio-encoder-probe.js";
+export { audioEncoderSampleRate } from "./mediabunny/audio-encoder-probe.js";
 export {
   type AppliedVideoRateControl,
   type ExportDestination,

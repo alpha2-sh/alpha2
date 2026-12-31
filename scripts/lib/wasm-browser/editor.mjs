@@ -929,14 +929,16 @@ const bytesOf = async (artifact) => new Uint8Array(await (artifact.kind === "blo
   ? artifact.blob : /** @type {{ readonly file: File }} */ (artifact).file).arrayBuffer());
 const typeOf = (artifact) => (artifact.kind === "blob"
   ? artifact.blob : /** @type {{ readonly file: File }} */ (artifact).file).type;
+const { wavChunks } = await import("/scripts/lib/wav.mjs");
 const wave = (bytes) => {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const { data } = wavChunks(bytes);
   return {
     riff: String.fromCharCode(...bytes.subarray(0, 4)),
     tag: view.getUint16(20, true), channels: view.getUint16(22, true),
     rate: view.getUint32(24, true), bits: view.getUint16(34, true),
-    dataBytes: view.getUint32(40, true), fileBytes: bytes.length,
-    loud: bytes.subarray(44).some((byte) => byte !== 0),
+    dataBytes: data.length,
+    loud: data.some((byte) => byte !== 0),
   };
 };
 let refused = null;
@@ -960,7 +962,7 @@ const stems = await Promise.all((artifact.stems ?? []).map(async (stem) => ({
   type: typeOf(stem), ...wave(await bytesOf(stem)),
 })));
 const float = (entry) => entry.riff === "RIFF" && entry.tag === 3 && entry.channels === 2 && entry.rate === RATE
-  && entry.bits === 32 && entry.dataBytes === frames * 8 && entry.fileBytes === 44 + frames * 8 && entry.loud;
+  && entry.bits === 32 && entry.dataBytes === frames * 8 && entry.loud;
 const audioOnly = frames === RATE / 2 && artifact.report.frames === 0 && artifact.report.videoCodec === null
   && artifact.report.audioCodec === "pcm-f32" && artifact.name.endsWith(".wav") && typeOf(artifact) === "audio/wav"
   && float(mix) && stems.length === 2
@@ -1040,7 +1042,8 @@ const loudnessOf = async (options) => {
   const artifact = await bridge.startExport({ video: false, container: "wav", output: { kind: "memory" }, ...options }).result;
   const bytes = new Uint8Array(await (artifact.kind === "blob" ? artifact.blob : /** @type {{ readonly file: File }} */ (artifact).file).arrayBuffer());
   await /** @type {{ release?: () => Promise<void> }} */ (artifact).release?.();
-  const samples = new Float32Array(bytes.slice(44).buffer);
+  const { wavChunks } = await import("/scripts/lib/wav.mjs");
+  const samples = new Float32Array(wavChunks(bytes).data.slice().buffer);
   const planes = [0, 1].map((channel) => samples.filter((_, index) => index % 2 === channel));
   return measureLoudness(wasm, planes, RATE).integratedLufs;
 };
@@ -2517,8 +2520,6 @@ await bridge.seek(at(0));
 const picture = await pictureOf(canvas);
 await bridge.seek(at(0) + 4000);
 const other = await pictureOf(canvas);
-await new Promise((resolve) => setTimeout(resolve, 200));
-const ahead = (await blocksAsked()).some(([first, last]) => first > 0 && last > first);
 /** @type {boolean[]} */
 const shown = [];
 for (const loop of [LOOPS - 20, 30, 140, 32, 8]) {
@@ -2533,6 +2534,7 @@ for (const loop of [60, 200, 62, 100, 201, 64, 202]) {
 await Promise.all(scrubbed);
 shown.push((await pictureOf(canvas)) === picture);
 const asked = await blocksAsked();
+const ahead = asked.some(([first, last]) => first > 0 && last > first);
 const header = asked.filter(([first]) => first === 0).length;
 const { liveDecoders, idleDecoders, preparedDecoders, decodeFallbackFrames } = decoders();
 const backend = bridge.previewBackend;

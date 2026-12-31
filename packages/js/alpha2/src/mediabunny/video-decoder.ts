@@ -62,7 +62,7 @@ const DEFAULT_MAX_REVERSE_FRAME_BYTES = 128 * 1024 * 1024;
 
 /**
  * Limits for {@link MediabunnyVideoDecoder.open}, on top of the shared decoder options. None bounds
- * what mediabunny decodes ahead: about 40 frames after a seek.
+ * what mediabunny decodes ahead: about 4 frames.
  */
 export interface MediabunnyVideoDecoderOptions extends BrowserVideoDecoderOptions {
   /**
@@ -183,11 +183,7 @@ async function openVideoTrack(
     if (track === null) throw new Error("mediabunny input has no video track");
     const refusal = await videoDecodeRefusal(resource, track);
     if (refusal !== undefined) return { input, track, refusal };
-    // mediabunny reports no mirroring and reads mirrored matrices differently from `FFmpeg`.
-    const orientation = (await readVideoOrientation(resource, track.id)) ?? {
-      rotationDegrees: track.rotation,
-      mirror: false,
-    };
+    const orientation = await readVideoOrientation(resource, track);
     const packets = new EncodedPacketSink(track);
     const sampleAspect = await streamSampleAspect(track, packets);
     const decoding = {

@@ -67,7 +67,7 @@ try {
     tarballs.push(join(dir, packed.filename));
   }
   await cp("tests/fixtures/editor-consumer", dir, { recursive: true });
-  // The READMEs' override: mediabunny 1.56.2 pins @types/dom-webcodecs 0.1.13, which clashes with
+  // The READMEs' override: mediabunny pins @types/dom-webcodecs 0.1.13, which clashes with
   // TypeScript 5.9's DOM library.
   await writeFile(
     join(dir, "package.json"),

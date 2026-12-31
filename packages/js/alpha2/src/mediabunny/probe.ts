@@ -159,7 +159,7 @@ export async function videoDecodeRefusal(
   resource: MediabunnyInput,
   track: InputVideoTrack,
 ): Promise<TrackDecodeFacts | undefined> {
-  if (await videoSettingsChange(resource, track.id))
+  if (await videoSettingsChange(resource, track.number))
     return videoTrackFacts(track, { changesSettings: true });
   return (await track.canDecode()) ? undefined : videoTrackFacts(track);
 }

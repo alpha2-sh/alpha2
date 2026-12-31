@@ -13,13 +13,11 @@ import { decoderOrderKey, decoderPlaneOrder } from "../decoder-order.js";
 import type { TrackDecodeFacts } from "../hdr-frames.js";
 import {
   type AudioDecoderRefillRequest,
-  type AudioFrameGrid,
   audioFrameGrid,
   type AudioSpeaker,
   type BrowserAudioBlock,
   type BrowserAudioDecoder,
   MAX_AUDIO_CHANNELS,
-  readMatroskaCodecDelay,
   validateStallTimeout,
 } from "../media.js";
 import { mediaSource } from "../media-source.js";
@@ -35,21 +33,12 @@ import {
   defaultAudioTrack,
   firstPacketTimes,
   type MediabunnyInput,
+  removedEncoderDelay,
 } from "./shared.js";
 
 const SOURCE_CACHE_BYTES = 1024 * 1024;
 const IDLE_CLOSE_MS = 10_000;
 const SOURCE_SAMPLE_RATES = { min: 1_000, max: 768_000 } as const;
-
-function opusPreSkip(description: Uint8Array | null): number {
-  if (
-    description === null ||
-    description.length < 12 ||
-    new TextDecoder().decode(description.subarray(0, 8)) !== "OpusHead"
-  )
-    return 0;
-  return description[10] | (description[11] << 8);
-}
 
 /**
  * Optional mediabunny audio demux/decode adapter with project-rate resampling, placing samples as
@@ -213,27 +202,19 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
         `the source's audio is ${sourceRate} Hz, and alpha2 reads audio from ${SOURCE_SAMPLE_RATES.min} Hz to ${SOURCE_SAMPLE_RATES.max} Hz`,
       );
     }
-    let delay: number;
+    const removedDelay = await removedEncoderDelay(resource, track);
     const first = await firstPacketTimes(track, new EncodedPacketSink(track));
-    // Native hosts subtract `CodecDelay`, so the samples line up with the same encode in MP4.
-    const codecDelay = await readMatroskaCodecDelay(resource, track.id);
-    let packetGrid: AudioFrameGrid | undefined;
-    if (first === undefined) delay = codecDelay / 1e9;
-    else {
-      const delayUnits = Math.round((codecDelay * first.resolution) / 1e9);
-      delay = delayUnits / first.resolution;
-      packetGrid = audioFrameGrid(
-        first.timestamps.map((timestamp) => timestamp - delayUnits),
-        first.resolution,
-        sourceRate,
-      );
-    }
-    // WebCodecs Opus drops the pre-skip from the first frame after each configure.
-    const preSkip = track.codec === "opus" ? opusPreSkip(description) : 0;
-    const grid: AudioFrameGrid | undefined =
-      packetGrid === undefined
+    const grid =
+      first === undefined
         ? undefined
-        : { ...packetGrid, anchor: packetGrid.anchor - preSkip };
+        : audioFrameGrid(
+            first.timestamps.map(
+              (timestamp) =>
+                timestamp + Math.round(removedDelay * first.resolution),
+            ),
+            first.resolution,
+            sourceRate,
+          );
     return new MediabunnyAudioDecoder(
       {
         sourceId,
@@ -252,7 +233,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
           description ?? undefined,
           track.sampleRate,
         ),
-        delay,
+        removedDelay,
         stallTimeoutMs,
         decodedAny: false,
       },

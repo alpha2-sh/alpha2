@@ -92,12 +92,12 @@ async function withTracks(bytes, use) {
 const orientation = (bytes) =>
   withTracks(bytes, async (input) => {
     const track = await input.getPrimaryVideoTrack();
-    return await readVideoOrientation(bytes, track.id);
+    return await readVideoOrientation(bytes, track);
   });
 const settingsChange = (bytes) =>
   withTracks(bytes, async (input) => {
     const track = await input.getPrimaryVideoTrack();
-    return await videoSettingsChange(bytes, track.id);
+    return await videoSettingsChange(bytes, track.number);
   });
 const speakers = (bytes) =>
   withTracks(bytes, async (input) => {
