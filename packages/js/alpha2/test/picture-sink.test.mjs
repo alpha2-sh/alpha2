@@ -6,6 +6,7 @@ import {
   ALL_FORMATS,
   BufferSource,
   CustomVideoDecoder,
+  EncodedPacketSink,
   Input,
   VideoSample,
   registerDecoder,
@@ -65,6 +66,50 @@ async function decodedFrom(frame) {
   }
   return { fed: [...fed], shown };
 }
+
+async function fedTo(target, change = (data) => data) {
+  const input = new Input({
+    source: new BufferSource(
+      await readFile(
+        new URL("../../../../tests/corpus/h264-open-gop.mp4", import.meta.url),
+      ),
+    ),
+    formats: ALL_FORMATS,
+  });
+  const { packets } = EncodedPacketSink.prototype;
+  EncodedPacketSink.prototype.packets = async function* (...range) {
+    for await (const packet of packets.apply(this, range))
+      yield packet.clone({ data: change(packet.data.slice()) });
+  };
+  fed.length = 0;
+  try {
+    const sink = new PictureSink(await input.getPrimaryVideoTrack());
+    sink.skipTo(target / FPS);
+    for await (const sample of sink.samples(0)) sample.close();
+  } finally {
+    EncodedPacketSink.prototype.packets = packets;
+    input.dispose();
+  }
+  return [...fed];
+}
+
+test("a decode to a later picture is fed none before it that no other picture needs", async () => {
+  const whole = await fedTo(0);
+  const skipping = await fedTo(50);
+  assert.ok(skipping.length < whole.length);
+  assert.deepEqual(
+    skipping.filter((picture) => picture >= 50),
+    whole.filter((picture) => picture >= 50),
+  );
+});
+
+test("a packet whose H.264 units do not fit in it is still decoded", async () => {
+  const pastItsEnd = (data) => {
+    data.set([0x7f, 0xff, 0xff, 0xff]);
+    return data;
+  };
+  assert.deepEqual(await fedTo(50, pastItsEnd), await fedTo(0));
+});
 
 const upTo60 = (first) =>
   Array.from({ length: 60 - first }, (_, index) => first + index);

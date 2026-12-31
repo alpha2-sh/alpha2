@@ -18,7 +18,11 @@ import {
   isDataFailure,
   withDecoderFallback,
 } from "../decoder-fallback.js";
-import { nextSampleOrStall } from "../decoder-stall.js";
+import {
+  dropPending,
+  nextSampleOrStall,
+  type SamplePlace,
+} from "../decoder-stall.js";
 import type { OpaquePicture } from "../frame-supply.js";
 import { isUnreadableFrame, withReadbackRetries } from "../frame-intake.js";
 import {
@@ -56,7 +60,10 @@ import {
 
 const MAX_BACKWARD_STEP_TICKS = 240_000n;
 const MAX_STEP_WITHOUT_KEYFRAME_LOOKUP_TICKS = 60_000n;
-const NEAREST_FRAME_DISTANCE = 4;
+const NEAREST_FRAME_DISTANCE = 4n;
+const PASSED_FRAMES_KEPT = 5n;
+const PASSED_TICKS_KEPT = 30_000n;
+const PICTURE_TIME_ROUNDING_TICKS = 12n;
 const UNKNOWN_FRAME_MICROSECONDS = 33_333;
 const DEFAULT_MAX_DECODED_FRAME_BYTES = 64 * 1024 * 1024;
 // See the same limit in media.ts: each frame holds a decoder surface from a small fixed pool.
@@ -87,6 +94,7 @@ interface OpenedVideoTrack {
 
 interface VideoTrackDecoding {
   readonly packets: EncodedPacketSink;
+  readonly keyframes: KeyframeIndex;
   readonly chromaSiting: ChromaSiting;
   readonly streamColor: VideoColorSpaceInit;
   readonly sampleAspect: SampleAspect | undefined;
@@ -197,6 +205,7 @@ async function openVideoTrack(
     const sampleAspect = await streamSampleAspect(track, packets, binding);
     const decoding = {
       packets,
+      keyframes: new KeyframeIndex(packets),
       chromaSiting: await streamChromaSiting(track, packets, binding),
       streamColor: await track.getColorSpace(),
       sampleAspect,
@@ -234,18 +243,23 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   #softwareFallback?: string;
   #decodedAny = false;
   readonly #packets: EncodedPacketSink;
+  readonly #keyframes: KeyframeIndex;
   readonly #chromaSiting: ChromaSiting;
   readonly #streamColor: VideoColorSpaceInit;
   readonly #sampleAspect: SampleAspect | undefined;
   readonly #stallTimeoutMs: number;
   #iterator?: AsyncIterator<VideoSample>;
+  #place: SamplePlace<VideoSample> = {};
   #generation?: number;
   #lastTargetTicks?: bigint;
   #cursorTicks?: bigint;
+  #startTicks?: bigint;
+  #scrubbedTicks?: bigint;
   #leadTicks?: bigint;
   #nearestTicks?: bigint;
   #givenTicks?: bigint;
   #headSinceSeek = false;
+  #keyframeNext = false;
   #backwardSteps = 0;
   #closed = false;
   readonly #orientation: VideoOrientation;
@@ -260,6 +274,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     track: InputVideoTrack,
     {
       packets,
+      keyframes,
       chromaSiting,
       streamColor,
       sampleAspect,
@@ -285,8 +300,9 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#track = track;
     this.#openedAcceleration = hardwareAcceleration;
     this.#hardwareAcceleration = hardwareAcceleration;
-    this.#sink = new PictureSink(track, { hardwareAcceleration });
+    this.#sink = this.#newSink();
     this.#packets = packets;
+    this.#keyframes = keyframes;
     this.#chromaSiting = chromaSiting;
     this.#streamColor = streamColor;
     this.#sampleAspect = sampleAspect;
@@ -410,10 +426,15 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
    * next request decodes with the acceleration the decoder was opened with. A `device-recovery`
    * request also returns a decoder that fell back to that acceleration.
    *
-   * `onNearest` is called before the answer when decoding starts at a keyframe more than four
-   * frames before the request's time, with that keyframe, whose `frame` the callback must close. A
-   * keyframe is given once until decoding starts at another one, and only when it is nearer to the
-   * request's time than the last frame the decoder gave.
+   * An aborted request leaves the decoder where it got to, and a later one goes on from there when
+   * that is shorter than starting at a keyframe.
+   *
+   * `onNearest` is called before the answer when decoding starts more than four frames before the
+   * request's time, with the frame it starts at, whose `frame` the callback must close: a keyframe,
+   * or the last frame of an aborted request. A keyframe is given once until decoding starts at
+   * another one, and either only when it is nearer to the request's time than the last frame the
+   * decoder gave. With `onNearest` the decoder also keeps copies of up to five frames before the
+   * answer, within `maxReverseFrameBytes`, so that small steps back decode nothing.
    */
   async refill(
     request: DecoderRefillRequest,
@@ -478,9 +499,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#hardwareAcceleration = acceleration;
     if (acceleration === this.#openedAcceleration)
       this.#softwareFallback = undefined;
-    this.#sink = new PictureSink(this.#track, {
-      hardwareAcceleration: acceleration,
-    });
+    this.#sink = this.#newSink();
   }
 
   async #refill(
@@ -514,11 +533,11 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     generation: number,
     signal?: AbortSignal,
   ): Promise<VideoFrame | null> {
+    if (this.#reverse.isCopying(shown)) await this.#reverse.copied;
     const reversed = this.#reverse.after(shown);
     if (reversed !== undefined) return reversed;
-    if (this.#cache.startsAfter(shown)) {
-      await this.#iterator?.return?.();
-      this.#iterator = undefined;
+    if (this.#cache.startsAfter(shown) || !this.#isComplete(shown)) {
+      await this.#endIterator();
       this.#cache.clear();
     }
     for (;;) {
@@ -529,23 +548,11 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         this.#cache.clear();
         const start = await this.#keyframeStart(shown + this.#slack);
         this.#requireOpen();
-        this.#iterator = this.#sink
-          .samples(start.seconds)
-          [Symbol.asyncIterator]();
-        this.#generation = generation;
+        this.#startAt(start, generation);
+        this.#skipTo(shown);
         this.#cursorTicks = shown;
       }
-      let next: IteratorResult<VideoSample>;
-      try {
-        next = await this.#nextSample(this.#iterator, signal);
-      } catch (error) {
-        this.#iterator = undefined;
-        this.#generation = undefined;
-        this.#lastTargetTicks = undefined;
-        this.#cursorTicks = undefined;
-        this.#cache.clear();
-        throw error;
-      }
+      const next = await this.#nextForward(signal);
       if (next.done) {
         this.#iterator = undefined;
         this.#cache.markEnd();
@@ -555,10 +562,11 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       try {
         this.#requireOpen();
         const frame = this.#frameOf(sample);
-        this.#cache.add(frame);
+        this.#addForwardKeepingPassed(frame);
         this.#decodedAny = true;
         frame.close();
         this.#headSinceSeek = false;
+        this.#keyframeNext = false;
         throwIfAborted(signal);
       } finally {
         sample.close();
@@ -612,8 +620,14 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         streamColor: this.#streamColor,
       };
     };
+    if (this.#reverse.isCopying(target)) {
+      await this.#reverse.copied;
+      this.#requireOpen();
+      throwIfAborted(signal);
+    }
     const windowed =
-      this.#reverse.presentedAt(target) ?? this.#cache.presentedAt(target);
+      this.#reverse.presentedAt(target) ??
+      (this.#isComplete(target) ? this.#cache.presentedAt(target) : undefined);
     if (windowed !== undefined) {
       this.#lastTargetTicks = target;
       this.#reverseCacheHits += 1;
@@ -636,6 +650,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       this.#generation !== request.generation ||
       this.#cursorTicks === undefined ||
       target <= this.#cursorTicks ||
+      !this.#isComplete(target) ||
       this.#cache.startsAfter(target);
     if (
       !mustSeek &&
@@ -645,8 +660,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       start = await this.#keyframeStart(target + this.#slack);
       this.#requireOpen();
       mustSeek =
-        BigInt(Math.round(start.seconds * TICKS_PER_SECOND)) >
-        this.#cursorTicks + this.#slack;
+        ticksOfSeconds(start.seconds) > this.#cursorTicks + this.#slack;
     }
     if (mustSeek) {
       await this.#resetIterator();
@@ -654,33 +668,36 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       // Starting at the keyframe makes the stall timeout measure the decoder, not the GOP length.
       start ??= await this.#keyframeStart(target + this.#slack);
       this.#requireOpen();
-      this.#iterator = this.#sink
-        .samples(start.seconds)
-        [Symbol.asyncIterator]();
-      this.#generation = request.generation;
-      this.#headSinceSeek = start.head;
+      this.#startAt(start, request.generation);
     }
+    const giveNearest = (nearest: VideoFrame): boolean => {
+      const ticks = ticksFromVideoFrame(nearest);
+      if (
+        onNearest === undefined ||
+        target - ticks <= frameTicks(nearest) * NEAREST_FRAME_DISTANCE ||
+        !this.#nearerThanGiven(ticks, target)
+      ) {
+        nearest.close();
+        return false;
+      }
+      onNearest(answer({ frame: nearest }));
+      return true;
+    };
+    const left =
+      !mustSeek && last === undefined ? this.#cache.newest() : undefined;
+    if (left !== undefined) giveNearest(left);
+    const scrubs = onNearest !== undefined;
     this.#lastTargetTicks = target;
     this.#cursorTicks = target;
-    let atKeyframe = mustSeek;
+    if (scrubs) this.#scrubbedTicks = target;
+    this.#skipTo(scrubs ? target - PASSED_TICKS_KEPT : target);
     for (;;) {
-      const iterator = this.#iterator;
-      if (iterator === undefined) {
+      if (this.#iterator === undefined) {
         throw new RangeError(
           "mediabunny source ended before the requested frame",
         );
       }
-      let next: IteratorResult<VideoSample>;
-      try {
-        next = await this.#nextSample(iterator, signal);
-      } catch (error) {
-        this.#iterator = undefined;
-        this.#generation = undefined;
-        this.#lastTargetTicks = undefined;
-        this.#cursorTicks = undefined;
-        this.#cache.clear();
-        throw error;
-      }
+      const next = await this.#nextForward(signal);
       if (next.done) {
         this.#iterator = undefined;
         this.#cache.markEnd();
@@ -695,26 +712,21 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         this.#requireOpen();
         const frame = this.#frameOf(sample);
         const ticks = ticksFromVideoFrame(frame);
-        this.#cache.add(frame);
+        this.#addForwardKeepingPassed(frame);
         this.#decodedAny = true;
         frame.close();
         const head = this.#headSinceSeek;
+        const atKeyframe = this.#keyframeNext;
         this.#headSinceSeek = false;
+        this.#keyframeNext = false;
+        if (signal?.aborted === true) this.#leaveCursor();
         throwIfAborted(signal);
         const presented = this.#cache.presentedAt(target);
         if (presented !== undefined) return answer(presented);
-        if (atKeyframe && ticks !== this.#nearestTicks) {
-          this.#nearestTicks = undefined;
-          if (
-            onNearest !== undefined &&
-            target - ticks > farFrom(sample) &&
-            this.#nearerThanGiven(ticks, target)
-          ) {
-            this.#nearestTicks = ticks;
-            onNearest(answer({ frame: this.#frameOf(sample) }));
-          }
-        }
-        atKeyframe = false;
+        if (atKeyframe && ticks !== this.#nearestTicks)
+          this.#nearestTicks = giveNearest(this.#frameOf(sample))
+            ? ticks
+            : undefined;
         if (ticks > target + this.#slack) {
           // From the first keyframe, a late first frame means the stream starts there; from any
           // other keyframe it is a bad key index and answers this request only.
@@ -725,6 +737,76 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       } finally {
         sample.close();
       }
+    }
+  }
+
+  #startAt(start: KeyframeStart, generation: number): void {
+    this.#sink = this.#newSink();
+    this.#iterator = this.#sink.samples(start.seconds)[Symbol.asyncIterator]();
+    this.#place = {};
+    this.#generation = generation;
+    this.#headSinceSeek = start.head;
+    this.#keyframeNext = true;
+    this.#startTicks = ticksOfSeconds(start.seconds);
+  }
+
+  #newSink(): PictureSink {
+    return new PictureSink(this.#track, {
+      hardwareAcceleration: this.#hardwareAcceleration,
+    });
+  }
+
+  #skipTo(target: bigint): void {
+    this.#sink.skipTo(
+      Number(target - PICTURE_TIME_ROUNDING_TICKS) / TICKS_PER_SECOND,
+    );
+  }
+
+  #isComplete(target: bigint): boolean {
+    const from = this.#sink.completeFrom;
+    return from === -Infinity || target > ticksOfSeconds(from);
+  }
+
+  async #nextForward(
+    signal: AbortSignal | undefined,
+  ): Promise<IteratorResult<VideoSample>> {
+    const iterator = this.#iterator;
+    if (iterator === undefined) throw new Error("no forward decode is open");
+    try {
+      return await this.#nextSample(iterator, signal, this.#place);
+    } catch (error) {
+      if (this.#place.pending !== undefined) this.#leaveCursor();
+      else {
+        this.#iterator = undefined;
+        this.#generation = undefined;
+        this.#lastTargetTicks = undefined;
+        this.#cursorTicks = undefined;
+        this.#cache.clear();
+      }
+      throw error;
+    }
+  }
+
+  #leaveCursor(): void {
+    this.#lastTargetTicks = undefined;
+    this.#cursorTicks = this.#cache.newestTicks ?? this.#startTicks;
+  }
+
+  #addForwardKeepingPassed(added: VideoFrame): void {
+    const shown = this.#scrubbedTicks;
+    for (const { frame, ticks, end } of this.#cache.add(added)) {
+      const steps = frameTicks(frame) * PASSED_FRAMES_KEPT;
+      const kept = steps < PASSED_TICKS_KEPT ? steps : PASSED_TICKS_KEPT;
+      if (
+        shown === undefined ||
+        ticks > shown ||
+        ticks < shown - kept ||
+        !this.#isComplete(ticks)
+      ) {
+        frame.close();
+        continue;
+      }
+      this.#reverse.copyPassed(frame, ticks, end);
     }
   }
 
@@ -753,9 +835,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    const closing = this.#iterator?.return?.();
-    void closing?.catch(() => {});
-    this.#iterator = undefined;
+    void this.#endIterator().catch(() => {});
     this.#cache.clear();
     this.#reverse.clear();
     this.#releaseInput();
@@ -772,6 +852,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#reverse.clear();
     const seconds = await this.#keyframeSeconds(target);
     this.#requireOpen();
+    this.#sink = this.#newSink();
     const iterator = this.#sink.samples(seconds)[Symbol.asyncIterator]();
     let floor: bigint | undefined;
     try {
@@ -793,7 +874,10 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
               await this.#reverse.add(this.#frameOf(sample), ticks);
             break;
           }
-          floor ??= target - this.#reverse.span(sample);
+          if (floor === undefined) {
+            floor = target - this.#reverse.span(sample);
+            this.#skipTo(floor);
+          }
           if (ticks >= floor)
             await this.#reverse.add(this.#frameOf(sample), ticks);
         } finally {
@@ -816,8 +900,10 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   #nextSample(
     iterator: AsyncIterator<VideoSample>,
     signal?: AbortSignal,
+    place?: SamplePlace<VideoSample>,
   ): Promise<IteratorResult<VideoSample>> {
     return nextSampleOrStall(iterator, {
+      place,
       stallMs: this.#stallTimeoutMs,
       signal,
       sourceId: this.#sourceId,
@@ -831,11 +917,8 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
 
   async #keyframeStart(target: bigint): Promise<KeyframeStart> {
     const seconds = Number(target) / TICKS_PER_SECOND;
-    const key = await this.#packets.getKeyPacket(seconds, {
-      verifyKeyPackets: true,
-    });
-    if (key !== null)
-      return { seconds: Math.min(seconds, key.timestamp), head: false };
+    const key = await this.#keyframes.before(seconds);
+    if (key !== null) return { seconds: Math.min(seconds, key), head: false };
     const first = await this.#packets.getFirstKeyPacket({
       verifyKeyPackets: true,
     });
@@ -845,9 +928,15 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     };
   }
 
-  async #resetIterator(): Promise<void> {
-    await this.#iterator?.return?.();
+  async #endIterator(): Promise<void> {
+    const iterator = this.#iterator;
     this.#iterator = undefined;
+    dropPending(this.#place);
+    await iterator?.return?.();
+  }
+
+  async #resetIterator(): Promise<void> {
+    await this.#endIterator();
     this.#generation = undefined;
     this.#lastTargetTicks = undefined;
     this.#cursorTicks = undefined;
@@ -855,12 +944,44 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   }
 }
 
-function farFrom(sample: VideoSample): bigint {
-  const duration =
-    sample.microsecondDuration > 0
-      ? sample.microsecondDuration
-      : UNKNOWN_FRAME_MICROSECONDS;
-  return microsecondsToTicks(NEAREST_FRAME_DISTANCE * duration);
+function frameTicks(frame: VideoFrame): bigint {
+  const { duration } = frame;
+  return microsecondsToTicks(
+    duration !== null && duration > 0 ? duration : UNKNOWN_FRAME_MICROSECONDS,
+  );
+}
+
+function ticksOfSeconds(seconds: number): bigint {
+  return BigInt(Math.round(seconds * TICKS_PER_SECOND));
+}
+
+class KeyframeIndex {
+  readonly #packets: EncodedPacketSink;
+  readonly #foundUntil = new Map<number, number>();
+  #starts: number[] = [];
+
+  constructor(packets: EncodedPacketSink) {
+    this.#packets = packets;
+  }
+
+  async before(seconds: number): Promise<number | null> {
+    const known = this.#starts.filter((start) => start <= seconds).at(-1);
+    if (
+      known !== undefined &&
+      seconds <= (this.#foundUntil.get(known) ?? known)
+    )
+      return known;
+    const key = await this.#packets.getKeyPacket(seconds, {
+      verifyKeyPackets: true,
+    });
+    if (key === null) return null;
+    const start = key.timestamp;
+    const last = this.#foundUntil.get(start);
+    if (last === undefined)
+      this.#starts = [...this.#starts, start].sort((a, b) => a - b);
+    this.#foundUntil.set(start, Math.max(last ?? start, seconds));
+    return start;
+  }
 }
 
 interface KeyframeStart {
@@ -870,6 +991,11 @@ interface KeyframeStart {
 
 interface PresentedFrame {
   readonly frame: VideoFrame;
+}
+
+interface PassedFrame extends PresentedFrame {
+  readonly ticks: bigint;
+  readonly end: bigint;
 }
 
 interface MediabunnyCachedFrame extends PresentedFrame {
@@ -896,7 +1022,15 @@ class MediabunnyFrameWindow {
     return this.#bytes;
   }
 
-  add(frame: VideoFrame): void {
+  get newestTicks(): bigint | undefined {
+    return this.#entries.at(-1)?.ticks;
+  }
+
+  newest(): VideoFrame | undefined {
+    return this.#entries.at(-1)?.frame.clone();
+  }
+
+  add(frame: VideoFrame): readonly PassedFrame[] {
     const ticks = ticksFromVideoFrame(frame);
     const existing = this.#entries.findIndex((entry) => entry.ticks === ticks);
     const clone = frame.clone();
@@ -913,6 +1047,7 @@ class MediabunnyFrameWindow {
       left.ticks < right.ticks ? -1 : left.ticks > right.ticks ? 1 : 0,
     );
     this.#bytes += bytes;
+    const passed: PassedFrame[] = [];
     while (
       (this.#bytes > this.#limit && this.#entries.length > MIN_CACHED_FRAMES) ||
       this.#entries.length > this.#maxFrames
@@ -920,8 +1055,12 @@ class MediabunnyFrameWindow {
       const evicted = this.#entries.shift();
       if (evicted === undefined) break;
       this.#bytes -= evicted.bytes;
-      evicted.frame.close();
+      const end = this.#entries[0]?.ticks;
+      if (end !== undefined)
+        passed.push({ frame: evicted.frame, ticks: evicted.ticks, end });
+      else evicted.frame.close();
     }
+    return passed;
   }
 
   markEnd(): void {
@@ -980,6 +1119,9 @@ class ReverseFrameWindow {
   readonly #slack: bigint;
   #entries: ReverseEntry[] = [];
   #bytes = 0;
+  #copying: { readonly ticks: bigint; readonly end: bigint }[] = [];
+  #copied = Promise.resolve();
+  #cleared = 0;
 
   constructor(limit: number, slack: bigint) {
     this.#limit = limit;
@@ -1001,6 +1143,41 @@ class ReverseFrameWindow {
     return microsecondsToTicks(frames * duration);
   }
 
+  isCopying(target: bigint): boolean {
+    const deadline = target + this.#slack;
+    return this.#copying.some(
+      ({ ticks, end }) => ticks <= deadline && deadline < end,
+    );
+  }
+
+  get copied(): Promise<void> {
+    return this.#copied;
+  }
+
+  copyPassed(decoded: VideoFrame, ticks: bigint, end: bigint): void {
+    const cleared = this.#cleared;
+    const span = { ticks, end };
+    this.#copying.push(span);
+    const copy = detachVideoFrame(decoded).finally(() => decoded.close());
+    copy.catch(() => {});
+    this.#copied = this.#copied.then(async () => {
+      try {
+        const frame = await copy;
+        if (this.#cleared !== cleared) {
+          frame.close();
+          return;
+        }
+        if (this.#entries.at(-1)?.end !== ticks) this.#closeEntries();
+        this.#push(frame, ticks);
+        this.end(end);
+      } catch {
+        this.#closeEntries();
+      } finally {
+        this.#copying = this.#copying.filter((other) => other !== span);
+      }
+    });
+  }
+
   async add(decoded: VideoFrame, ticks: bigint): Promise<void> {
     let frame: VideoFrame;
     try {
@@ -1008,6 +1185,10 @@ class ReverseFrameWindow {
     } finally {
       decoded.close();
     }
+    this.#push(frame, ticks);
+  }
+
+  #push(frame: VideoFrame, ticks: bigint): void {
     this.end(ticks);
     const bytes = ownedFrameBytes(frame);
     this.#entries.push({
@@ -1055,6 +1236,11 @@ class ReverseFrameWindow {
   }
 
   clear(): void {
+    this.#cleared += 1;
+    this.#closeEntries();
+  }
+
+  #closeEntries(): void {
     for (const entry of this.#entries.splice(0)) entry.frame.close();
     this.#bytes = 0;
   }

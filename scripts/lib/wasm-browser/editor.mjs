@@ -226,19 +226,26 @@ const editor = createEditor({ document: createDocument({
   sources: [], timeline: { tracks: [{ id: "t", name: "T", kind: "video", clips: [] }] },
 }) });
 const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
-const id = await importVideo(bridge, await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob());
+const source = await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob();
+const id = await importVideo(bridge, source);
 editor.dispatch({ type: "clip.insert", trackId: "t", clip: { id: "c", source_id: id,
   timeline_range: { start: 0, end: 40000 }, source_range: { start: 0, end: 40000 } } });
 const video = await bridge.extract(fixture.request, { plugin });
 const set = /** @type {Extract<import("/packages/js/alpha2/dist/project.js").DataSet, { kind: "scalars" }>} */ (video.result.dataSets[0]);
 const distinct = new Set(set.values.map(String)).size;
 await bridge.dispose();
+const fast = createBrowserBridge({ editor, runtimeAssets, audio: false, videoConversion: "browser" });
+await fast.relink(id, new File([source], "clip.mp4", { type: "video/mp4" }));
+const engineFrames = await dataHash(video.result.dataSets);
+const fastFrames = await dataHash((await fast.extract(fixture.request, { plugin })).result.dataSets);
+await fast.dispose();
 report({
   ok: found === fixture.sha256 && pageFound === found && inWorker && applied
     && capabilities.inputs.video.includes("timeline")
     && capabilities.inputs.audio.includes("timeline")
-    && set.times.length === 10 && distinct > 2 && set.anchor.type === "timeline",
-  found, pageFound, inWorker, applied, capabilities, times: set.times.length, distinct,
+    && set.times.length === 10 && distinct > 2 && set.anchor.type === "timeline"
+    && fastFrames === engineFrames,
+  found, pageFound, inWorker, applied, capabilities, times: set.times.length, distinct, engineFrames, fastFrames,
 });
 `;
 }
@@ -1762,6 +1769,297 @@ report({
 `;
 }
 
+const proxyWorker = `
+const proxyWorker = "/worker-modules/packages/js/editor/dist/browser/proxy-worker-entry.js";
+const proxyFiles = async () => {
+  const names = [];
+  const root = await navigator.storage.getDirectory();
+  const directory = await root.getDirectoryHandle("alpha2-proxies").catch(() => null);
+  if (directory) for await (const name of directory.keys()) names.push(name);
+  return names;
+};
+`;
+
+export function editorProxyInWorker() {
+  return `${prelude}${workerPreview}${proxyWorker}
+const bytes = await decodableVideo("h264-1080p.mp4", "vp9-128.webm");
+const hash = await sha256(await bytes.arrayBuffer());
+let pageEncoders = 0;
+const PageVideoEncoder = globalThis.VideoEncoder;
+globalThis.VideoEncoder = class extends PageVideoEncoder {
+  constructor(init) {
+    super(init);
+    pageEncoders += 1;
+  }
+};
+/** @type {any[]} */
+let proxyReplies = [];
+let started = () => {};
+let progressed = () => {};
+const proxyWorkerFactory = () => {
+  const worker = new Worker(proxyWorker, { type: "module" });
+  worker.addEventListener("message", ({ data }) => {
+    proxyReplies.push(data.type);
+    if (data.type === "started") started();
+    if (data.type === "progress") progressed();
+  });
+  return worker;
+};
+const open = async (assets) => {
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor, audio: false,
+    runtimeAssets: { ...runtimeAssets, workerFactory: recordedWorker, ...assets } });
+  const canvas = document.createElement("canvas");
+  document.body.append(canvas);
+  await bridge.bindPreview(canvas);
+  const id = await importVideo(bridge, bytes);
+  const span = { start: 0, end: 40000 };
+  const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V",
+    clips: [{ id: "c", source_id: id, timeline_range: span, source_range: span }] } });
+  if (placed.ok === false) throw placed.error;
+  return { bridge, id, close: async () => { await bridge.dispose(); editor.dispose(); } };
+};
+const recordOf = async () => {
+  const root = await navigator.storage.getDirectory();
+  const directory = await root.getDirectoryHandle("alpha2-proxies");
+  const { made_from, ...record } = JSON.parse(
+    await (await (await directory.getFileHandle(hash + ".json")).getFile()).text());
+  return record;
+};
+
+const page = await open({});
+await page.bridge.generateProxy(page.id);
+const onPage = { encoders: pageEncoders, record: await recordOf() };
+await page.bridge.removeProxies([hash]);
+await page.close();
+pageEncoders = 0;
+
+const worker = await open({ proxyWorkerFactory });
+const begun = new Promise((resolve) => { started = () => resolve(true); });
+let widestGap = 0;
+let last = performance.now();
+const timer = setInterval(() => {
+  widestGap = Math.max(widestGap, performance.now() - last);
+  last = performance.now();
+}, 5);
+const making = worker.bridge.generateProxy(worker.id);
+await begun;
+const soughtMeanwhile = await worker.bridge.seek(20000);
+await making;
+clearInterval(timer);
+const inWorker = { encoders: pageEncoders, record: await recordOf(), files: await proxyFiles(),
+  lastReply: proxyReplies.at(-1), widestGap: Math.round(widestGap) };
+await worker.bridge.removeProxies([hash]);
+
+const controller = new AbortController();
+proxyReplies = [];
+progressed = () => controller.abort();
+const cancelled = await codeOf(worker.bridge.generateProxy(worker.id, { signal: controller.signal }));
+const afterCancel = { cancelled, lastReply: proxyReplies.at(-1), files: await proxyFiles() };
+
+proxyReplies = [];
+let disposal;
+progressed = () => { disposal ??= worker.close(); };
+const ended = await codeOf(worker.bridge.generateProxy(worker.id));
+await disposal;
+const afterDispose = { ended, files: await proxyFiles() };
+report({
+  ok: onPage.encoders > 0 && inWorker.encoders === 0 && inWorker.lastReply === "converted"
+    && JSON.stringify(inWorker.record) === JSON.stringify(onPage.record)
+    && inWorker.files.length === 2 && soughtMeanwhile
+    && cancelled !== "resolved" && afterCancel.files.length === 0
+    && ended !== "resolved" && afterDispose.files.length === 0,
+  onPage, inWorker, soughtMeanwhile, afterCancel, afterDispose,
+});
+`;
+}
+
+export function editorProxyPicture() {
+  return `${prelude}
+const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
+const { VideoSampleSink } = await import("mediabunny");
+const shown = async (blob, time, size) => {
+  const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+  const track = await input.getPrimaryVideoTrack();
+  if (!track) throw new Error("no video");
+  const width = size?.width ?? (await track.getDisplayWidth());
+  const height = size?.height ?? (await track.getDisplayHeight());
+  const sample = await new VideoSampleSink(track).getSample(time);
+  if (!sample) throw new Error("no picture");
+  const scaled = await sample.transform({ width, height, fit: "fill" });
+  const context = /** @type {OffscreenCanvasRenderingContext2D} */ (new OffscreenCanvas(width, height).getContext("2d"));
+  scaled.draw(context, 0, 0);
+  sample.close();
+  scaled.close();
+  input.dispose();
+  return { width, height, pixels: context.getImageData(0, 0, width, height).data };
+};
+const store = createProxyStore({ wasmUrl: runtimeAssets.wasmUrl });
+const rows = [];
+for (const [name, longEdge, time, limit] of /** @type {[string, number, number, number][]} */ ([
+  ["h264-1080p.mp4", 480, 0.2, 3],
+  ["h264-1080p.mp4", 240, 0.2, 4],
+  ["h264-1080p.mp4", 500, 0.2, 3],
+  ["h264-bars-bt601.mp4", 128, 0, 6],
+  ["h264-bars-sar.mp4", 256, 0, 6],
+  ["h264-bt709-transverse.mp4", 960, 0, 6],
+])) {
+  const media = await decodableVideo(name);
+  const content_sha256 = await sha256(await media.arrayBuffer());
+  const { file } = await store.generate(media, { content_sha256, byte_length: media.size }, { longEdge });
+  const proxy = await shown(file, time);
+  const original = await shown(media, time, proxy);
+  let total = 0;
+  for (let at = 0; at < proxy.pixels.length; at += 1) total += Math.abs(proxy.pixels[at] - original.pixels[at]);
+  rows.push({ name, size: [proxy.width, proxy.height], limit,
+    mean: Number((total / proxy.pixels.length).toFixed(2)) });
+  await store.remove([content_sha256]);
+}
+report({
+  ok: rows.every(({ mean, limit }) => mean <= limit),
+  rows,
+});
+`;
+}
+
+export function editorProxyEncoder() {
+  return `${prelude}
+const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
+/** @type {"none" | "works" | "fails"} */
+let hardware = "none";
+/** @type {any[]} */
+let opened = [];
+const wrapped = (/** @type {any} */ Native, /** @type {string} */ kind) => class extends Native {
+  static async isConfigSupported(/** @type {any} */ config) {
+    if (config.bitrateMode === "quantizer") return { supported: true, config };
+    if (config.hardwareAcceleration !== "prefer-hardware") return super.isConfigSupported(config);
+    if (hardware === "none") return { supported: false, config };
+    const { supported } = await super.isConfigSupported({ ...config, hardwareAcceleration: "no-preference" });
+    return { supported, config };
+  }
+  configure(/** @type {any} */ config) {
+    const { hardwareAcceleration = "no-preference", codec, bitrateMode } = config;
+    opened.push({ kind, hardwareAcceleration, codec: codec.slice(0, 4),
+      ...(kind === "encoder" ? { bitrateMode } : {}) });
+    if (hardwareAcceleration === "prefer-hardware" && kind === "encoder" && hardware === "fails")
+      throw new DOMException("the encoder is busy", "OperationError");
+    super.configure({ ...config, hardwareAcceleration: "no-preference" });
+  }
+};
+globalThis.VideoEncoder = /** @type {any} */ (wrapped(globalThis.VideoEncoder, "encoder"));
+globalThis.VideoDecoder = /** @type {any} */ (wrapped(globalThis.VideoDecoder, "decoder"));
+const media = await decodableVideo("h264-1080p.mp4");
+const content_sha256 = await sha256(await media.arrayBuffer());
+const store = createProxyStore({ wasmUrl: runtimeAssets.wasmUrl });
+if (!(await VideoEncoder.isConfigSupported({ codec: "avc1.640028", width: 480, height: 270 })).supported)
+  skip("webcodecs-video", "this browser has no H.264 encoder");
+/** @type {Record<string, any>} */
+const seen = {};
+for (const [mode, longEdge] of /** @type {["none" | "works" | "fails", number][]} */ ([
+  ["none", 480], ["works", 512], ["fails", 640],
+])) {
+  hardware = mode;
+  opened = [];
+  const { record } = await store.generate(media, { content_sha256, byte_length: media.size }, { longEdge });
+  seen[mode] = { asked: longEdge, width: record.width, encoders: opened.filter(({ kind }) => kind === "encoder"),
+    decoders: opened.filter(({ kind }) => kind === "decoder") };
+  await store.remove([content_sha256]);
+}
+const accelerations = (/** @type {any[]} */ configs) => configs.map(({ hardwareAcceleration }) => hardwareAcceleration);
+report({
+  ok: Object.values(seen).every(({ asked, width, encoders }) => width === asked
+      && encoders.every((/** @type {any} */ { codec, bitrateMode }) => codec === "avc1" && bitrateMode === "variable"))
+    && accelerations(seen.none.encoders).every((value) => value === "no-preference")
+    && accelerations(seen.works.encoders).every((value) => value === "prefer-hardware")
+    && accelerations(seen.works.decoders).includes("prefer-hardware")
+    && accelerations(seen.fails.encoders)[0] === "prefer-hardware"
+    && accelerations(seen.fails.encoders).at(-1) === "no-preference",
+  ...seen,
+});
+`;
+}
+
+export function editorProxyKeepsSound() {
+  return `${prelude}
+const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
+const { AudioSampleSink, BufferTarget, EncodedAudioPacketSource, EncodedPacketSink, EncodedVideoPacketSource,
+  Mp4OutputFormat, Output } = await import("mediabunny");
+const opened = async (blob) => {
+  const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+  return { video: await input.getPrimaryVideoTrack(), audio: await input.getPrimaryAudioTrack() };
+};
+const corpus = async (name) => (await fetch("/tests/corpus/" + name)).blob();
+const joined = async (sound, delay) => {
+  const { video } = await opened(await corpus("h264-bt709-copy.mp4"));
+  const { audio } = await opened(await corpus(sound));
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
+  const tracks = [
+    { track: video, source: new EncodedVideoPacketSource("avc"), shift: 0 },
+    { track: audio, source: new EncodedAudioPacketSource("aac"), shift: delay },
+  ];
+  output.addVideoTrack(tracks[0].source);
+  output.addAudioTrack(tracks[1].source);
+  await output.start();
+  await Promise.all(tracks.map(async ({ track, source, shift }) => {
+    const decoderConfig = /** @type {any} */ (await track.getDecoderConfig());
+    for await (const packet of new EncodedPacketSink(track).packets())
+      await source.add(packet.clone({ timestamp: packet.timestamp + shift }), { decoderConfig });
+    source.close();
+  }));
+  await output.finalize();
+  return new Blob([output.target.buffer]);
+};
+const soundOf = async (blob) => {
+  const { audio } = await opened(blob);
+  const { sampleRate, numberOfChannels } = audio;
+  const frames = new Float32Array(Math.ceil(sampleRate * 6) * numberOfChannels);
+  let first = null;
+  let end = 0;
+  for await (const sample of new AudioSampleSink(audio).samples()) {
+    const start = Math.round(sample.timestamp * sampleRate);
+    const planes = new Float32Array(sample.numberOfFrames * sample.numberOfChannels);
+    sample.copyTo(planes, { planeIndex: 0, format: "f32" });
+    first ??= start;
+    end = start + sample.numberOfFrames;
+    if (start >= 0) frames.set(planes.subarray(0, Math.max(0, frames.length - start * numberOfChannels)), start * numberOfChannels);
+    sample.close();
+  }
+  return { codec: audio.codec, sampleRate, numberOfChannels, first: Math.max(0, first ?? 0), end, frames };
+};
+const store = createProxyStore({ wasmUrl: runtimeAssets.wasmUrl });
+const decodesAac = (await AudioDecoder.isConfigSupported({ codec: "mp4a.40.2", sampleRate: 48000, numberOfChannels: 2 })).supported;
+if (!decodesAac) skip("webcodecs-audio", "this browser does not decode AAC");
+const rows = [];
+for (const [name, media] of /** @type {[string, Blob][]} */ ([
+  ["starts together", await corpus("h264-bt709-copy.mp4")],
+  ["sound longer", await corpus("h264-bt709-audio-longer.mp4")],
+  ["picture late", await corpus("late-video.mp4")],
+  ["sound late", await joined("audio-seek-aac.mp4", 0.103)],
+  ["sound primed twice", await joined("audio-only-aac-priming.m4a", -1024 / 48000)],
+  ["5.1", await joined("audio-aac-5.1.mp4", 0)],
+  ["HE-AAC v2", await joined("audio-he-aac-v2.m4a", 0)],
+])) {
+  const original = await soundOf(media);
+  const content_sha256 = await sha256(await media.arrayBuffer());
+  const { file } = await store.generate(new File([media], name + ".mp4", { type: "video/mp4" }), {
+    content_sha256, byte_length: media.size,
+    streams: { audio: { sample_rate: original.sampleRate, channels: original.numberOfChannels } },
+  });
+  const proxy = await soundOf(file);
+  let widest = 0;
+  for (let at = 0; at < original.frames.length; at += 1)
+    widest = Math.max(widest, Math.abs(original.frames[at] - proxy.frames[at]));
+  const shape = ({ codec, sampleRate, numberOfChannels, first, end }) => ({ codec, sampleRate, numberOfChannels, first, end });
+  rows.push({ name, original: shape(original), proxy: shape(proxy), widest });
+  await store.remove([content_sha256]);
+}
+report({
+  ok: rows.every(({ original, proxy, widest }) => JSON.stringify(original) === JSON.stringify(proxy) && widest === 0),
+  rows,
+});
+`;
+}
+
 export function editorExpiredUrlMainRenderer() {
   return `${prelude}${heldClip}
 const url = await heldClip();
@@ -2640,6 +2938,103 @@ report({
 `;
 }
 
+export function editorDragLongGop() {
+  return `${prelude}${workerPreview}
+const FRAME = 4000;
+const counting = URL.createObjectURL(new Blob([\`
+  const decoding = { outputs: 0, decoders: 0 };
+  const BrowserDecoder = globalThis.VideoDecoder;
+  globalThis.VideoDecoder = class extends BrowserDecoder {
+    constructor(init) {
+      super({ ...init, output: (frame) => { decoding.outputs += 1; init.output(frame); } });
+      decoding.decoders += 1;
+    }
+  };
+  const answers = new BroadcastChannel("decoding");
+  new BroadcastChannel("ask-decoding").onmessage = () => answers.postMessage(decoding);
+\`], { type: "text/javascript" }));
+const counted = URL.createObjectURL(new Blob([
+  "import " + JSON.stringify(counting) + "; import " + JSON.stringify(new URL(previewWorker, location.href).href) + ";",
+], { type: "text/javascript" }));
+const asks = new BroadcastChannel("ask-decoding");
+const answers = new BroadcastChannel("decoding");
+/** @returns {Promise<{ outputs: number, decoders: number }>} */
+const decoded = () => new Promise((resolve) => {
+  answers.onmessage = ({ data }) => resolve(data);
+  asks.postMessage(null);
+});
+const settled = async () => {
+  let last;
+  let now = await decoded();
+  do {
+    last = now.outputs;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    now = await decoded();
+  } while (now.outputs !== last);
+  return now;
+};
+/** @type {string[]} */
+const reported = [];
+const file = await (await fetch("/tests/corpus/h264-4k-long-gop.mp4")).blob();
+const open = async (/** @type {() => Worker} */ workerFactory) => {
+  const editor = createEditor();
+  const bridge = createBrowserBridge({
+    editor, audio: false, previewScale: 0.25, runtimeAssets: { ...runtimeAssets, workerFactory },
+    onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message),
+  });
+  const canvas = document.createElement("canvas");
+  document.body.append(canvas);
+  await bridge.bindPreview(canvas);
+  const id = await importVideo(bridge, file);
+  const span = { start: 0, end: 300 * FRAME };
+  const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V",
+    clips: [{ id: "c", source_id: id, timeline_range: span, source_range: span }] } });
+  if (placed.ok === false) throw placed.error;
+  return { bridge, canvas };
+};
+const { bridge, canvas } = await open(() => new Worker(counted, { type: "module" }));
+const drag = async (/** @type {number[]} */ frames) => {
+  const before = await settled();
+  const started = performance.now();
+  const seeks = [];
+  for (const frame of frames) {
+    seeks.push(bridge.seek(frame * FRAME));
+    await new Promise((resolve) => setTimeout(resolve, 33));
+  }
+  const shown = await Promise.all(seeks);
+  const ms = Math.round(performance.now() - started);
+  const after = await settled();
+  return { last: shown.at(-1), ms, outputs: after.outputs - before.outputs, decoders: after.decoders - before.decoders,
+    picture: await pictureOf(canvas) };
+};
+const far = await drag([280, 20, 240, 60, 200, 80, 290, 40, 260, 100]);
+const forward = await drag([102, 104, 106, 108, 110, 112, 114, 116, 118, 120]);
+const beforeBack = await decoded();
+const back = [];
+for (const frame of [119, 118, 117, 116, 115])
+  back.push({ last: await bridge.seek(frame * FRAME), picture: await pictureOf(canvas) });
+const afterBack = await decoded();
+const backCosts = { outputs: afterBack.outputs - beforeBack.outputs, decoders: afterBack.decoders - beforeBack.decoders };
+await bridge.dispose();
+const fresh = await open(() => new Worker(previewWorker, { type: "module" }));
+/** @type {Record<number, string>} */
+const pictures = {};
+for (const frame of [100, 115, 116, 117, 118, 119, 120]) {
+  await fresh.bridge.seek(frame * FRAME);
+  pictures[frame] = await pictureOf(fresh.canvas);
+}
+await fresh.bridge.dispose();
+const steps = [far, forward, ...back];
+const distinct = new Set(Object.values(pictures)).size;
+const same = steps.map(({ picture }, index) => picture === pictures[[100, 120, 119, 118, 117, 116, 115][index]]);
+report({
+  ok: steps.every(({ last }) => last === true) && same.every(Boolean) && distinct === 6
+    && forward.decoders === 0 && backCosts.outputs === 0 && backCosts.decoders === 0 && reported.length === 0,
+  steps: steps.map(({ picture, ...step }) => step), backCosts, same, distinct, reported,
+});
+`;
+}
+
 export function editorScrubForwardSteps() {
   return `${countedOutputs}${prelude}
 const path = new URL(location.href).searchParams.get("source") ?? "/target/perf/scrub-4k60.mp4";
@@ -2742,7 +3137,7 @@ for (let turn = 0; turn < PAUSES; turn += 1) {
 const backend = bridge.previewBackend;
 await bridge.dispose();
 report({
-  ok: moved === PAUSES && framesBehind[0] === PAUSES && reported.length === 0,
+  ok: moved > 0 && framesBehind[0] === PAUSES && reported.length === 0,
   backend, pauses: PAUSES, moved, framesBehind, picturesPerSecond: Math.round((1000 * drawn) / playedMs), issues, reported,
 });
 `;

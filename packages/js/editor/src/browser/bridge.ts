@@ -135,11 +135,8 @@ import {
   stageSequence,
   extensionWasmUrls,
 } from "./runtime/extension-import.js";
-import {
-  ProxyStore,
-  proxyTargetSize,
-  resolveProxyLongEdge,
-} from "./runtime/proxies.js";
+import { ProxyStore, resolveProxyLongEdge } from "./runtime/proxies.js";
+import { proxyTargetSize } from "./runtime/proxy-conversion.js";
 import { resolveThumbnailWidth } from "./runtime/thumbnail.js";
 import {
   blockingIssues,
@@ -174,11 +171,16 @@ import type {
   MediaReference,
   NativeAsset,
   PreviewRenderer,
+  ProxyHold,
+  ProxyRecord,
+  ProxyStoreLike,
   RangeFile,
   ResourceFiles,
   RuntimeAsset,
+  RuntimeAssets,
   RuntimeFont,
   StagedAsset,
+  StoredProxy,
   TextBounds,
   ThumbnailOption,
   WorkerPreview,
@@ -278,19 +280,6 @@ interface BridgeRuntime {
   resourceFiles?: ReadonlyMap<string, MediaFile>;
   described?: ProviderSource;
   describing?: ProviderSource;
-}
-
-interface ProxyRecord {
-  readonly made_from: MediaFingerprint;
-  readonly width: number;
-  readonly height: number;
-  readonly frame_rate?: { readonly num: number; readonly den: number };
-  readonly duration_ticks?: number;
-  readonly audio_sample_rate?: number;
-}
-
-interface ProxyHold {
-  release(): Promise<void> | void;
 }
 
 interface ProxyEntry {
@@ -436,10 +425,14 @@ interface StartingWorker {
   readonly failure?: unknown;
 }
 
+const FIRST_PICTURE_PATIENCE_MS = 100;
+
 interface SeekInFlight {
   readonly at: number;
+  readonly since: number;
   readonly stop: () => void;
   showsNearest: boolean;
+  outlasted?: ReturnType<typeof setTimeout>;
 }
 
 interface StageUnit {
@@ -815,6 +808,19 @@ export function createMediaAdapter({
 }
 
 /**
+ * The proxy store a bridge uses without {@link BrowserBridgeOptions.proxyStore}: it makes proxies in
+ * the browser and keeps them in origin storage. For an application's own store to fall back to.
+ */
+export function createProxyStore(
+  runtimeAssets: RuntimeAssets = {},
+): ProxyStoreLike {
+  return new ProxyStore({
+    engine: engineLoader(runtimeAssets.wasmUrl),
+    workerFactory: runtimeAssets.proxyWorkerFactory,
+  });
+}
+
+/**
  * Creates the browser runtime for an editor session: preview, playback, import, proxies and
  * export. GPU devices, AudioContexts, workers and decoders are created lazily. The bridge registers
  * as an owner of `editor`, so disposing the session disposes it.
@@ -859,11 +865,7 @@ export function createBrowserBridge(
     rendererMode !== "cpu"
   )
     throw new RangeError('renderer must be "auto", "gpu" or "cpu"');
-  // Test-only stand-in for origin storage, kept out of the public options.
-  const proxyStore =
-    (options as BrowserBridgeOptions & { proxyStore?: ProxyStore })
-      .proxyStore ??
-    new ProxyStore({ engine: engineLoader(runtimeAssets.wasmUrl) });
+  const proxyStore = options.proxyStore ?? createProxyStore(runtimeAssets);
   let decisionBinding: (AssetBinding & TextBreaksBinding) | null =
     assetDecisions ?? null;
   /** The wasm module's authoring functions, loaded on first use; the preview engine's instance. */
@@ -1032,7 +1034,7 @@ export function createBrowserBridge(
    */
   function adoptProxy(
     hash: string,
-    found: { readonly record: ProxyRecord; readonly file: File },
+    found: StoredProxy,
     hold: ProxyHold,
   ): Promise<void> {
     if (proxies.has(hash)) {
@@ -1045,13 +1047,16 @@ export function createBrowserBridge(
       return pending;
     }
     pending = (async () => {
+      let opened: MediaFile | undefined;
       let staged: StagedAsset;
       try {
+        opened = await openMedia(found.file, lifetime.signal);
         // Proxies are keyed by their original's hash, so skip hashing their own bytes.
-        staged = await mediaAdapter.stage(found.file, lifetime.signal, {
+        staged = await mediaAdapter.stage(opened, lifetime.signal, {
           fingerprint: false,
         });
       } catch (error) {
+        if (isRangeFile(opened)) dropRangeBlocks(opened);
         await hold.release();
         throw error;
       }
@@ -1062,8 +1067,11 @@ export function createBrowserBridge(
         unlocked: null,
       };
       try {
+        const given = staged.runtime as BridgeRuntime;
+        const file = given.file && (withoutSignal(given.file) as MediaFile);
         const runtime: BridgeRuntime = {
-          ...(staged.runtime as BridgeRuntime),
+          ...given,
+          ...(file ? { file } : {}),
           id: `proxy:${hash}`,
         };
         proxy.revision = issue(runtime.id);
@@ -1073,6 +1081,7 @@ export function createBrowserBridge(
           proxy.revision,
           runtime,
           () => {
+            if (isRangeFile(file)) dropFile(file);
             staged.dispose();
             proxy.unlocked = hold.release();
           },
@@ -2289,11 +2298,24 @@ export function createBrowserBridge(
   let seekInFlight: SeekInFlight | null = null;
   let unfinished = false;
   let shownTick: number | null = null;
+  let shownKey: RenderKey | null = null;
+  let firstPicturePatienceMs = FIRST_PICTURE_PATIENCE_MS;
   function supersedeSeek(): void {
-    if (!seekInFlight?.showsNearest || seekInFlight.at === tick) return;
-    const { stop } = seekInFlight;
+    const seeking = seekInFlight;
+    if (!seeking || seeking.at === tick) return;
+    if (!seeking.showsNearest) {
+      const left = seeking.since + firstPicturePatienceMs - performance.now();
+      if (left > 0) {
+        clearTimeout(seeking.outlasted);
+        seeking.outlasted = setTimeout(() => {
+          if (seekInFlight === seeking) supersedeSeek();
+        }, left);
+        return;
+      }
+      firstPicturePatienceMs *= 2;
+    }
     seekInFlight = null;
-    stop();
+    seeking.stop();
   }
   function stopRendering(): void {
     seekInFlight = null;
@@ -2321,19 +2343,29 @@ export function createBrowserBridge(
     stop: () => void,
     render: (nearestShown: () => void) => Promise<T>,
   ): Promise<T> {
-    const seeking: SeekInFlight = { at, stop, showsNearest: false };
+    const seeking: SeekInFlight = {
+      at,
+      since: performance.now(),
+      stop,
+      showsNearest: false,
+    };
     seekInFlight = seeking;
     unfinished = true;
     try {
       return await render(() => {
         seeking.showsNearest = true;
+        firstPicturePatienceMs = FIRST_PICTURE_PATIENCE_MS;
         if (seekInFlight === seeking) supersedeSeek();
       });
     } catch (error) {
       if (seekInFlight === seeking) unfinished = false;
       throw error;
     } finally {
-      if (seekInFlight === seeking) seekInFlight = null;
+      clearTimeout(seeking.outlasted);
+      if (seekInFlight === seeking) {
+        seekInFlight = null;
+        firstPicturePatienceMs = FIRST_PICTURE_PATIENCE_MS;
+      }
     }
   }
   function seekWorker(
@@ -2367,8 +2399,9 @@ export function createBrowserBridge(
         if (result.engineDiagnostics)
           workerDiagnostics = result.engineDiagnostics;
         if (result.rendered) {
-          unfinished = false;
+          unfinished = at !== tick;
           shownTick = at;
+          shownKey = renderKey;
           degradedShown = result.degradedSources ?? [];
         }
         // Unchanged frames come without a bitmap; the canvas still shows them.
@@ -2413,8 +2446,9 @@ export function createBrowserBridge(
         )
       : renderAsked(draw));
     if (rendered) {
-      unfinished = false;
+      unfinished = at !== tick;
       shownTick = at;
+      shownKey = renderKey;
       degradedShown = degradedSources;
     }
     // Unchanged frames were not presented. Copy the frame instead of transferring the canvas:
@@ -2501,11 +2535,13 @@ export function createBrowserBridge(
     });
   }
   function pause(): void {
-    const behind = playing && shownTick !== tick;
+    const outdated =
+      loadingDocument !== null ||
+      (renderKey !== null && shownKey !== renderKey);
     haltPlayback();
     if (seekInFlight?.at === tick) return;
     stopRendering();
-    if (unfinished || behind) refreshPreview();
+    if (unfinished || outdated) refreshPreview();
   }
   function abandonPlayback(): void {
     haltPlayback();
@@ -2530,6 +2566,7 @@ export function createBrowserBridge(
   }
   function haltPlayback(): void {
     const played = playing;
+    if (played && shownTick !== tick) unfinished = true;
     playing = false;
     if (played) tellIdle();
     playGeneration++;
@@ -3199,10 +3236,13 @@ export function createBrowserBridge(
     };
   }
   async function openMedia(
-    file: File | MediaReference,
+    file: File | RangeFile | MediaReference,
     signal?: AbortSignal,
   ): Promise<MediaFile> {
-    return file instanceof Blob || !("url" in file) || file.url === undefined
+    return file instanceof Blob ||
+      isRangeFile(file) ||
+      !("url" in file) ||
+      file.url === undefined
       ? (file as File)
       : openMediaReference(file, signal);
   }
@@ -3771,7 +3811,7 @@ export function createBrowserBridge(
         pixels,
         lib,
         runtimeAssets,
-        { videoConversion, renderer: "cpu" },
+        { videoConversion: "engine", renderer: "cpu" },
       ) as unknown as PreviewEngine;
       try {
         await renderer.start();
@@ -4172,7 +4212,7 @@ export function createBrowserBridge(
         "export",
       );
     const exportConversion = checkedVideoConversion(
-      options.videoConversion ?? videoConversion,
+      options.videoConversion ?? "engine",
       "export",
     );
     const undecodableAudio = options.undecodableAudio ?? "refuse";
@@ -5128,7 +5168,7 @@ export function createBrowserBridge(
             result.push({
               id: asset.id,
               kind: "proxies",
-              blob: runtime.file as Blob,
+              ...(await nativeBytes(runtime.file)),
               name: `${asset.id}.proxy.mp4`,
               madeFrom: proxy.record.made_from,
             });
