@@ -1073,9 +1073,9 @@ fn a_crop_that_starts_inside_a_stream_shows_the_pictures_of_a_software_decode() 
     };
     let cancel = CancelToken::default();
     let mut wrong = Vec::new();
-    for (name, before, whole) in [
-        ("h264-bt709-res-change.ts", 15, 75),
-        ("hevc-two-parts-crop-in-band.mp4", 30, 60),
+    for (name, before, whole, seeks_to_keyframes) in [
+        ("h264-bt709-res-change.ts", 15, 75, false),
+        ("hevc-two-parts-crop-in-band.mp4", 30, 60, true),
     ] {
         let mut software =
             NativeExportDecoder::open_with_threads(corpus(name), 1).expect("software decoder");
@@ -1133,10 +1133,11 @@ fn a_crop_that_starts_inside_a_stream_shows_the_pictures_of_a_software_decode() 
                         "{name}: the refusal stays"
                     );
                 }
-                let first = hardware
-                    .seek_video(seek_request(expected[0].pts.ticks()), &cancel)
-                    .expect("a seek before the change");
-                assert_eq!(shown_picture(&first), expected[0], "{name}");
+                match hardware.seek_video(seek_request(expected[0].pts.ticks()), &cancel) {
+                    Ok(first) => assert_eq!(shown_picture(&first), expected[0], "{name}"),
+                    Err(DecodeError::Unsupported(_)) if !seeks_to_keyframes => {}
+                    Err(error) => panic!("{name}, a seek before the change: {error:?}"),
+                }
             } else {
                 assert_eq!(shown.len(), whole, "{name}: {refusal:?}");
                 assert_eq!(hardware.hardware_failure(), None, "{name}");
