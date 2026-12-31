@@ -342,6 +342,7 @@ mod tests {
 
     #[test]
     fn a_lost_test_device_fails_and_another_device_works() {
+        let _turn = crate::serialize_acquisition();
         let Some(((gpu, switch), healthy)) = devices() else {
             return;
         };
@@ -358,6 +359,7 @@ mod tests {
 
     #[test]
     fn a_poll_of_a_lost_device_is_an_error_and_not_a_panic() {
+        let _turn = crate::serialize_acquisition();
         let Some(((gpu, switch), healthy)) = devices() else {
             return;
         };
@@ -388,6 +390,7 @@ mod tests {
 
     #[test]
     fn a_test_device_is_lost_after_the_submissions_asked_for() {
+        let _turn = crate::serialize_acquisition();
         let Some(((gpu, switch), _healthy)) = devices() else {
             return;
         };
@@ -401,6 +404,7 @@ mod tests {
 
     #[test]
     fn a_refused_submission_never_reaches_the_driver() {
+        let _turn = crate::serialize_acquisition();
         let Some(((gpu, switch), _healthy)) = devices() else {
             return;
         };
@@ -411,6 +415,7 @@ mod tests {
     }
     #[test]
     fn a_requested_context_is_on_the_device_its_opener_made() {
+        let _turn = crate::serialize_acquisition();
         let mut asked = 0;
         let opened = pollster::block_on(GpuContext::request_product_opened(
             &ProductRequest::default(),
