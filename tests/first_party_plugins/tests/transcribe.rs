@@ -4,14 +4,19 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 
 use alpha2_engine::extract::{
     ExtractRequest, ExtractSession, Need, PluginManifest, SuppliedAudio, SuppliedFrame, Supplier,
     WASM_TARGET, drive,
 };
-use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, isolated, native_allowed, packed};
+use alpha2_first_party_plugins::{
+    MANIFEST_SHA256, Packed, isolated, isolated_warm, native_allowed, packed, probed_gpu,
+};
 use alpha2_host_plugins::{
-    LoadRequest, Policy, ResourceRoot, TARGET, codes, load, parse_manifest, sha256_hex,
+    GpuPolicy, LoadRequest, Policy, ResourceRoot, TARGET, WorkerPool, codes, load, parse_manifest,
+    sha256_hex,
 };
 use alpha2_media::CancelToken;
 use alpha2_model::{DataSet, DataValues, DataWord, Project, SuppliedFile, group_words};
@@ -24,6 +29,8 @@ const SPOKEN: &str = "so too it is better to recapture an army and hence to figh
     walled the preparation of mantlets movable shelters will launch his men to the assault like \
     swarming ants";
 const NEAR_TICKS: i64 = 18_000;
+
+static ONE_MODEL_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn ticks(sample: i64) -> i64 {
     sample * 120_000 / RATE
@@ -161,13 +168,26 @@ fn transcribe(
     samples: &[f32],
     policy: &Policy,
 ) -> (Vec<DataWord>, Vec<SuppliedFile>) {
+    transcribe_on("auto", model, samples, policy)
+}
+
+fn transcribe_on(
+    device: &str,
+    model: &Path,
+    samples: &[f32],
+    policy: &Policy,
+) -> (Vec<DataWord>, Vec<SuppliedFile>) {
+    let _alone = ONE_MODEL_AT_A_TIME
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let params = json!({ "device": device });
     let manifest = packed_manifest();
     let supplied = BTreeMap::from([("model".to_owned(), model.to_owned())]);
     let mut plugin = load(
         LoadRequest {
             manifest: &manifest,
             manifest_sha256: MANIFEST_SHA256,
-            params: &serde_json::Map::new(),
+            params: params.as_object().expect("object"),
             supplied: &supplied,
         },
         policy,
@@ -177,16 +197,18 @@ fn transcribe(
     .expect("plugin loads");
     let duration = ticks(i64::try_from(samples.len()).expect("small"));
     let request: ExtractRequest = serde_json::from_value(json!({
-        "extractor": "alpha2.transcribe", "version": 1, "params": {},
+        "extractor": "alpha2.transcribe", "version": 1, "params": params,
         "input": { "from": "source", "source_id": "a", "range": { "start": 0, "end": duration } },
         "outputs": { "words": "transcript" }
     }))
     .expect("request");
     let session =
         ExtractSession::new(&project(duration), &manifest.descriptor, request).expect("session");
-    let set: DataSet = drive(session, &mut plugin, &mut Audio(samples))
-        .expect("run")
-        .remove(0);
+    let started = Instant::now();
+    let run = drive(session, &mut plugin, &mut Audio(samples));
+    let took = started.elapsed().as_secs_f64();
+    eprintln!("device {device}: {took:.2} s");
+    let set: DataSet = run.expect("run").remove(0);
     let DataValues::Words(words) = set.values else {
         panic!("words");
     };
@@ -239,6 +261,39 @@ fn the_transcribe_plugin_writes_the_fixture_s_words_near_their_phrases() {
     let (isolated_words, isolated_read) = transcribe(&model, &samples, &in_a_worker);
     assert_eq!(isolated_words, words);
     assert_eq!(isolated_read, read);
+}
+
+#[test]
+fn a_gpu_in_a_warm_worker_hears_what_its_cpu_heard() {
+    let Some(model) = model_from("ALPHA2_TEST_WHISPER_MODEL") else {
+        return;
+    };
+    let gpu = probed_gpu();
+    if !gpu.allowed {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::HardwareGpu,
+            "no hardware GPU available"
+        );
+        return;
+    }
+    let (samples, _) = fixture();
+    let pool = WorkerPool::new();
+    let policy = Policy {
+        resource_root: ResourceRoot::Any,
+        ..isolated_warm(&pool, gpu, GpuPolicy::Auto)
+    };
+    let texts = |device: &str| -> Vec<String> {
+        let (words, _) = transcribe_on(device, &model, &samples, &policy);
+        assert_eq!(pool.idle_count(), 1);
+        words.into_iter().map(|word| word.text).collect()
+    };
+    let (cpu, first, warm) = (texts("cpu"), texts("auto"), texts("auto"));
+    assert_eq!(warm, first);
+    let [first_words, cpu_words] =
+        [&first, &cpu].map(|words| words.iter().map(String::as_str).collect::<Vec<_>>());
+    let alike = accuracy(&first_words, &cpu_words);
+    assert!(alike >= 0.95, "{alike}: {first:?}, on the CPU {cpu:?}");
+    pool.shutdown();
 }
 
 #[test]

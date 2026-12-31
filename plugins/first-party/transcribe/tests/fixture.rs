@@ -1,7 +1,7 @@
 //! The plugin over the speech fixture of `alpha2.silence`, with silences inserted at known places,
 //! and over files that are not whisper models. Tests that transcribe read the model from
 //! `ALPHA2_TEST_WHISPER_MODEL` (`ggml-tiny.en.bin`) and print a note and pass when it is unset,
-//! unless `ALPHA2_TEST_WHISPER_REQUIRED` is set.
+//! unless `ALPHA2_TEST_WHISPER_REQUIRED` is set. They run on a GPU where the plugin finds one.
 
 #![expect(
     clippy::cast_possible_wrap,
@@ -32,6 +32,7 @@ const SPOKEN: [&str; 6] = [
     "will launch his men to the assault like swarming ants",
 ];
 const NEAR_SECONDS: f64 = 0.15;
+const MOVED_SECONDS: f64 = 0.1;
 
 fn japanese() -> (Vec<f32>, String) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -167,12 +168,15 @@ fn context(end: i64, params: &Value, model: Option<&Path>, passes: &Value) -> St
         "range": { "start": 0, "end": end }, "passes": passes,
         "from": "source", "video": null,
         "audio": { "rate": 16_000, "channels": "mono", "block_frames": BLOCK },
-        "frame_rate": null, "params": params, "supplied": supplied
+        "frame_rate": null, "params": params, "supplied": supplied, "isolated": true
     })
     .to_string()
 }
 
 fn refusal(model: Option<&Path>, params: &Value) -> String {
+    let _alone = ONE_MODEL_AT_A_TIME
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut plugin = instance(model.unwrap_or(Path::new("/nonexistent")));
     let passes = json!([{ "start": 0, "direction": "forward" }]);
     assert_eq!(
@@ -194,6 +198,8 @@ struct Run {
     /// How many words each call emitted, `end` last.
     per_call: Vec<usize>,
     slowest: Duration,
+    took_after_begin: Duration,
+    logs: Vec<String>,
 }
 
 impl Run {
@@ -236,8 +242,10 @@ fn run(model: &Path, samples: &[f32], params: &Value, passes: &[Pass]) -> Run {
     let mut words = Vec::new();
     let mut per_call = Vec::new();
     let mut slowest = Duration::ZERO;
+    let mut logs: Vec<String> = Vec::new();
     let mut take = |plugin: &mut Instance| {
         let received = plugin.take();
+        logs.extend(received.logs.into_iter().map(|(_, line)| line));
         let before = words.len();
         words.extend(received.records.into_iter().map(|record| match record {
             Record::Word {
@@ -258,6 +266,8 @@ fn run(model: &Path, samples: &[f32], params: &Value, passes: &[Pass]) -> Run {
         }));
         per_call.push(words.len() - before);
     };
+    take(&mut plugin);
+    let begun = Instant::now();
     for (index, (way, blocks)) in passes.iter().enumerate() {
         assert_eq!(plugin.pass(index as u32, *way), status::OK);
         for &block in blocks {
@@ -280,7 +290,9 @@ fn run(model: &Path, samples: &[f32], params: &Value, passes: &[Pass]) -> Run {
     let started = Instant::now();
     assert_eq!(plugin.end(), status::OK, "{:?}", plugin.take().failure);
     slowest = slowest.max(started.elapsed());
+    let took_after_begin = begun.elapsed();
     take(&mut plugin);
+    per_call.remove(0);
     for pair in words.windows(2) {
         assert!(pair[1].start >= pair[0].end, "{pair:?}");
     }
@@ -298,6 +310,8 @@ fn run(model: &Path, samples: &[f32], params: &Value, passes: &[Pass]) -> Run {
         words,
         per_call,
         slowest,
+        took_after_begin,
+        logs,
     }
 }
 
@@ -446,6 +460,134 @@ fn unspaced_speech_is_given_in_timed_pieces() {
         "{once} characters once, {all} in {copies} copies: {:?}",
         many.texts()
     );
+}
+
+fn from_the_sound(word: &Heard, spans: &[(f64, f64)]) -> f64 {
+    spans
+        .iter()
+        .map(|(from, to)| (from - word.start).max(word.start - to).max(0.0))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Needs a GPU; with `ALPHA2_TEST_WHISPER_SPEECH` (16 kHz mono PCM in a WAV file with a 44-byte
+/// header) it hears that instead of the fixture.
+#[test]
+#[ignore = "needs a GPU the plugin uses"]
+fn a_gpu_hears_what_the_cpu_hears() {
+    let model = model().expect("ALPHA2_TEST_WHISPER_MODEL");
+    let copies = 6;
+    let (samples, period) = repeated(copies, 1);
+    let spans: Vec<(f64, f64)> = (0..copies)
+        .flat_map(|copy| {
+            let at = copy as f64 * period;
+            fixture()
+                .1
+                .into_iter()
+                .map(move |(from, to)| (from + at, to + at))
+        })
+        .collect();
+    let (samples, spans) = std::env::var_os("ALPHA2_TEST_WHISPER_SPEECH")
+        .map_or((samples, spans), |path| (wav(Path::new(&path)), Vec::new()));
+    let hear = |device: &str| {
+        let run = run(
+            &model,
+            &samples,
+            &json!({ "device": device }),
+            &forward(&samples),
+        );
+        eprintln!(
+            "device {device}: {:.0} s of audio in {:.2} s, slowest call {:.2} s, {} words, {:?}",
+            seconds(samples.len()),
+            run.took_after_begin.as_secs_f64(),
+            run.slowest.as_secs_f64(),
+            run.words.len(),
+            run.logs
+        );
+        run
+    };
+    let (first, warm, cpu) = (hear("auto"), hear("auto"), hear("cpu"));
+    for run in [&first, &warm] {
+        assert!(
+            run.logs
+                .iter()
+                .all(|line| line.starts_with("running on ") && !line.contains("the CPU")),
+            "{:?}",
+            run.logs
+        );
+    }
+    assert_eq!(first.words, warm.words);
+    let alike = accuracy(&warm.texts(), &cpu.texts());
+    eprintln!(
+        "{alike:.4} of the CPU's words; the CPU took {:.2} times as long",
+        cpu.took_after_begin.as_secs_f64() / warm.took_after_begin.as_secs_f64()
+    );
+    assert!(alike >= 0.98, "{alike}");
+    if !spans.is_empty() {
+        let off = |run: &Run| {
+            let sum: f64 = run
+                .words
+                .iter()
+                .map(|word| from_the_sound(word, &spans))
+                .sum();
+            sum / run.words.len() as f64
+        };
+        let (gpu, cpu) = (off(&warm), off(&cpu));
+        eprintln!(
+            "word starts outside the speech by {gpu:.3} s on average, the CPU's by {cpu:.3} s"
+        );
+        assert!(gpu <= cpu + 0.02, "{gpu} {cpu}");
+    }
+    if warm.texts() == cpu.texts() {
+        let moved: Vec<_> = warm
+            .words
+            .iter()
+            .zip(&cpu.words)
+            .filter(|(gpu, cpu)| (gpu.start - cpu.start).abs() > MOVED_SECONDS)
+            .collect();
+        for (gpu, cpu) in &moved {
+            eprintln!(
+                "{:?} starts at {:.2} s, on the CPU at {:.2} s; outside the speech by {:.2} s and {:.2} s",
+                gpu.text,
+                gpu.start,
+                cpu.start,
+                from_the_sound(gpu, &spans),
+                from_the_sound(cpu, &spans)
+            );
+        }
+        assert!(moved.len() * 50 <= cpu.words.len(), "{moved:?}");
+    }
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
+#[test]
+fn inside_a_host_the_run_stays_on_the_cpu() {
+    let Some(model) = model() else { return };
+    let _alone = ONE_MODEL_AT_A_TIME
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut context: Value = serde_json::from_str(&context(
+        120_000,
+        &json!({}),
+        Some(&model),
+        &json!([{ "start": 0, "direction": "forward" }]),
+    ))
+    .expect("json");
+    for isolated in [Some(json!(false)), None] {
+        let fields = context.as_object_mut().expect("object");
+        fields.remove("isolated");
+        fields.extend(isolated.map(|value| ("isolated".to_owned(), value)));
+        let mut plugin = instance(&model);
+        assert_eq!(plugin.begin(&context.to_string()), status::OK);
+        let logs = plugin.take().logs;
+        assert!(
+            logs.iter()
+                .any(|(_, line)| line.contains("only in a plugin worker process")),
+            "{logs:?}"
+        );
+    }
 }
 
 fn ggml(vocabulary: i32, audio_context: i32, tensor_bytes: usize) -> Vec<u8> {
