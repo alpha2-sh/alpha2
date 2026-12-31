@@ -40,7 +40,8 @@ function isDisposable(data: Uint8Array, lengthSize: number): boolean {
     for (let index = 0; index < lengthSize; index += 1)
       length = length * 256 + (data[at + index] ?? 0);
     const header = data[at + lengthSize];
-    if (header === undefined) return false;
+    const next = at + lengthSize + length;
+    if (header === undefined || next > data.length) return false;
     const type = header & 31;
     if (type === NAL_NON_IDR_SLICE) {
       if (((header >> 5) & 3) !== 0) return false;
@@ -51,7 +52,7 @@ function isDisposable(data: Uint8Array, lengthSize: number): boolean {
       type !== NAL_FILLER
     )
       return false;
-    at += lengthSize + length;
+    at = next;
   }
   return slices > 0;
 }
