@@ -1,10 +1,4 @@
-import {
-  ALL_FORMATS,
-  AudioSampleSink,
-  EncodedPacketSink,
-  Input,
-  type Source,
-} from "mediabunny";
+import { ALL_FORMATS, EncodedPacketSink, Input, type Source } from "mediabunny";
 import { raceAbort, throwIfAborted } from "../abort.js";
 import { readAudioSpeakers } from "../audio-layout.js";
 import { coded } from "../coded-error.js";
@@ -21,6 +15,7 @@ import {
   validateStallTimeout,
 } from "../media.js";
 import { mediaSource } from "../media-source.js";
+import { AudioTrackSink } from "./audio-track-sink.js";
 import { DecodeRun, type DecodedSpan, type DecodeTrack } from "./decode-run.js";
 import { probeAudioDecode } from "./probe.js";
 import {
@@ -218,7 +213,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     return new MediabunnyAudioDecoder(
       {
         sourceId,
-        sink: new AudioSampleSink(track),
+        sink: new AudioTrackSink(track),
         channelCount,
         planeOrder:
           planeOrder === null ||

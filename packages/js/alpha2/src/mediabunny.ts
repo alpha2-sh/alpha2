@@ -35,6 +35,7 @@ export {
   videoTrackFacts,
 } from "./mediabunny/probe.js";
 export { MediabunnyAudioDecoder } from "./mediabunny/audio-decoder.js";
+export { AudioTrackSink } from "./mediabunny/audio-track-sink.js";
 export {
   type AvcProfile,
   canEncodeInSoftware,

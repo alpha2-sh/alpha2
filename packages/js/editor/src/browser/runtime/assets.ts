@@ -13,6 +13,7 @@ import type { TrackDecodeFacts } from "alpha2/hdr-frames";
 import { raceAbort } from "alpha2/abort";
 import type { AudioStreamFacts } from "alpha2/assets";
 import {
+  AudioTrackSink,
   defaultAudioTrack,
   defaultVideoTrack,
   MediabunnyVideoDecoder,
@@ -27,7 +28,7 @@ import { TICKS_PER_SECOND } from "alpha2/project";
 import type { ColorMetadata } from "alpha2/project";
 import { OffscreenTextRasterizer, type TextBreaksBinding } from "alpha2/text";
 import type { BrowserTextTexture } from "alpha2/text";
-import { ALL_FORMATS, AudioSampleSink, Input } from "mediabunny";
+import { ALL_FORMATS, Input } from "mediabunny";
 import type { InputVideoTrack } from "mediabunny";
 import { isRangeFile, mediaSource } from "./range-file.js";
 import {
@@ -913,7 +914,7 @@ export async function streamPeaks(
     const scale = buckets / duration;
     const removedDelay = await removedEncoderDelay(file, track);
     let plane = new Float32Array(0);
-    for await (const sample of new AudioSampleSink(track).samples()) {
+    for await (const sample of new AudioTrackSink(track).samples()) {
       try {
         signal?.throwIfAborted();
         const frames = sample.numberOfFrames;
