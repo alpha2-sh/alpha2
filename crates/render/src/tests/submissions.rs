@@ -1327,6 +1327,7 @@ fn an_imported_picture_is_released_by_the_last_submission_that_samples_it() {
 fn a_refused_submission_is_told_to_its_leases_and_fails_the_frame_at_once() {
     const VK_ERROR_OUT_OF_DEVICE_MEMORY: i32 = -2;
     let _lock = gpu_test_lock();
+    let _watchdog = NothingHangs::here();
     let adapters = pollster::block_on(GpuContext::adapters_by_preference_on(
         wgpu::Backends::VULKAN,
     ));

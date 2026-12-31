@@ -61,7 +61,7 @@ impl Encoder {
                 ));
             }
         };
-        // H.264 opens at Main, not High: `FFmpeg` 8.1.3's `h264_d3d12va` writes a High PPS with
+        // H.264 opens at Main, not High: `FFmpeg` 8.1's `h264_d3d12va` writes a High PPS with
         // `transform_8x8_mode_flag` but never enables the driver's 8x8 transform, so no decoder
         // reads past the first macroblock.
         let profile = c"main";

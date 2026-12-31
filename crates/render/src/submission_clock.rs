@@ -487,6 +487,18 @@ impl SubmissionClock {
     }
 
     #[cfg(test)]
+    pub(crate) fn let_time_pass(&self, elapsed: std::time::Duration) {
+        let earlier = |at: Instant| at.checked_sub(elapsed).expect("an instant since the boot");
+        for entry in &mut self.state().entries {
+            entry.submitted_at = earlier(entry.submitted_at);
+            entry.seen_open = entry.seen_open.map(earlier);
+            if let Some(done) = &mut entry.done {
+                done.at = earlier(done.at);
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn kept_seen_as_they_happened(&self) -> Vec<Option<bool>> {
         self.state()
             .entries
