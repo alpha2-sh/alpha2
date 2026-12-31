@@ -1874,6 +1874,87 @@ report({
 `;
 }
 
+export function editorProxyKeepsSound() {
+  return `${prelude}
+const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
+const { AudioSampleSink, BufferTarget, EncodedAudioPacketSource, EncodedPacketSink, EncodedVideoPacketSource,
+  Mp4OutputFormat, Output } = await import("mediabunny");
+const opened = async (blob) => {
+  const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+  return { video: await input.getPrimaryVideoTrack(), audio: await input.getPrimaryAudioTrack() };
+};
+const corpus = async (name) => (await fetch("/tests/corpus/" + name)).blob();
+const joined = async (sound, delay) => {
+  const { video } = await opened(await corpus("h264-bt709-copy.mp4"));
+  const { audio } = await opened(await corpus(sound));
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
+  const tracks = [
+    { track: video, source: new EncodedVideoPacketSource("avc"), shift: 0 },
+    { track: audio, source: new EncodedAudioPacketSource("aac"), shift: delay },
+  ];
+  output.addVideoTrack(tracks[0].source);
+  output.addAudioTrack(tracks[1].source);
+  await output.start();
+  await Promise.all(tracks.map(async ({ track, source, shift }) => {
+    const decoderConfig = /** @type {any} */ (await track.getDecoderConfig());
+    for await (const packet of new EncodedPacketSink(track).packets())
+      await source.add(packet.clone({ timestamp: packet.timestamp + shift }), { decoderConfig });
+    source.close();
+  }));
+  await output.finalize();
+  return new Blob([output.target.buffer]);
+};
+const soundOf = async (blob) => {
+  const { audio } = await opened(blob);
+  const { sampleRate, numberOfChannels } = audio;
+  const frames = new Float32Array(Math.ceil(sampleRate * 6) * numberOfChannels);
+  let first = null;
+  let end = 0;
+  for await (const sample of new AudioSampleSink(audio).samples()) {
+    const start = Math.round(sample.timestamp * sampleRate);
+    const planes = new Float32Array(sample.numberOfFrames * sample.numberOfChannels);
+    sample.copyTo(planes, { planeIndex: 0, format: "f32" });
+    first ??= start;
+    end = start + sample.numberOfFrames;
+    if (start >= 0) frames.set(planes.subarray(0, Math.max(0, frames.length - start * numberOfChannels)), start * numberOfChannels);
+    sample.close();
+  }
+  return { codec: audio.codec, sampleRate, numberOfChannels, first: Math.max(0, first ?? 0), end, frames };
+};
+const store = createProxyStore({ wasmUrl: runtimeAssets.wasmUrl });
+const decodesAac = (await AudioDecoder.isConfigSupported({ codec: "mp4a.40.2", sampleRate: 48000, numberOfChannels: 2 })).supported;
+if (!decodesAac) skip("webcodecs-audio", "this browser does not decode AAC");
+const rows = [];
+for (const [name, media] of /** @type {[string, Blob][]} */ ([
+  ["starts together", await corpus("h264-bt709-copy.mp4")],
+  ["sound longer", await corpus("h264-bt709-audio-longer.mp4")],
+  ["picture late", await corpus("late-video.mp4")],
+  ["sound late", await joined("audio-seek-aac.mp4", 0.103)],
+  ["sound primed twice", await joined("audio-only-aac-priming.m4a", -1024 / 48000)],
+  ["5.1", await joined("audio-aac-5.1.mp4", 0)],
+  ["HE-AAC v2", await joined("audio-he-aac-v2.m4a", 0)],
+])) {
+  const original = await soundOf(media);
+  const content_sha256 = await sha256(await media.arrayBuffer());
+  const { file } = await store.generate(new File([media], name + ".mp4", { type: "video/mp4" }), {
+    content_sha256, byte_length: media.size,
+    streams: { audio: { sample_rate: original.sampleRate, channels: original.numberOfChannels } },
+  });
+  const proxy = await soundOf(file);
+  let widest = 0;
+  for (let at = 0; at < original.frames.length; at += 1)
+    widest = Math.max(widest, Math.abs(original.frames[at] - proxy.frames[at]));
+  const shape = ({ codec, sampleRate, numberOfChannels, first, end }) => ({ codec, sampleRate, numberOfChannels, first, end });
+  rows.push({ name, original: shape(original), proxy: shape(proxy), widest });
+  await store.remove([content_sha256]);
+}
+report({
+  ok: rows.every(({ original, proxy, widest }) => JSON.stringify(original) === JSON.stringify(proxy) && widest === 0),
+  rows,
+});
+`;
+}
+
 export function editorExpiredUrlMainRenderer() {
   return `${prelude}${heldClip}
 const url = await heldClip();

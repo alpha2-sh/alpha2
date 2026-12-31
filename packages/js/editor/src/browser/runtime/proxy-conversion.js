@@ -3,8 +3,10 @@ import {
   BufferTarget,
   Conversion,
   Input,
+  MP4,
   Mp4OutputFormat,
   Output,
+  QTFF,
   StreamTarget,
   canEncodeAudio,
 } from "mediabunny";
@@ -98,10 +100,11 @@ export async function convertProxy(
     // proxy.
     const audioCodec =
       audio &&
-      (await canEncodeAudio("aac", {
-        numberOfChannels: audio.numberOfChannels,
-        sampleRate: audio.sampleRate,
-      }).catch(() => false))
+      ((await copiesAac(input, audio)) ||
+        (await canEncodeAudio("aac", {
+          numberOfChannels: audio.numberOfChannels,
+          sampleRate: audio.sampleRate,
+        }).catch(() => false)))
         ? "aac"
         : "pcm-s16";
     signal?.throwIfAborted();
@@ -233,6 +236,11 @@ export async function convertProxy(
     signal?.removeEventListener("abort", onAbort);
     input.dispose();
   }
+}
+
+async function copiesAac(input, audio) {
+  const format = await input.getFormat();
+  return audio.codec === "aac" && (format === MP4 || format === QTFF);
 }
 
 /**
