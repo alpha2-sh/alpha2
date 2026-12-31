@@ -3,13 +3,13 @@
 use super::*;
 
 #[cfg(all(target_os = "linux", feature = "hwdecode"))]
-type HardwareDecodeContext = alpha2_native_gpu::SharedVulkanContext;
+pub(super) type HardwareDecodeContext = alpha2_native_gpu::SharedVulkanContext;
 
 #[cfg(all(target_os = "macos", feature = "hwdecode"))]
-type HardwareDecodeContext = alpha2_native_gpu::SharedMetalContext;
+pub(super) type HardwareDecodeContext = alpha2_native_gpu::SharedMetalContext;
 
 #[cfg(all(target_os = "windows", feature = "hwdecode"))]
-type HardwareDecodeContext = alpha2_native_gpu::SharedD3D12Context;
+pub(super) type HardwareDecodeContext = alpha2_native_gpu::SharedD3D12Context;
 
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
@@ -1027,6 +1027,126 @@ fn a_threaded_hardware_session_decodes_through_a_resolution_change() {
             NativeExportDecoder::open_vulkan(corpus(name), 2, &context, 1).expect("opens");
         assert_eq!(decoded_until_refused(decoder), software);
     }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[derive(Debug, Eq, PartialEq)]
+struct ShownPicture {
+    pts: MediaTime,
+    size: (u32, u32),
+    planes: [Vec<u8>; 3],
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn shown_picture(frame: &NativeVideoFrame) -> ShownPicture {
+    let picture = frame.to_cpu().expect("a picture in memory");
+    let visible = picture.visible_rect;
+    let luma = region_samples(&picture.planes[0], visible, 0, 1);
+    let chroma = if picture.planes.len() == 2 {
+        let pairs = region_samples(&picture.planes[1], visible, 1, 2);
+        [0, 1].map(|at| pairs.iter().copied().skip(at).step_by(2).collect())
+    } else {
+        [1, 2].map(|plane| region_samples(&picture.planes[plane], visible, 1, 1))
+    };
+    let [u, v] = chroma;
+    ShownPicture {
+        pts: picture.pts,
+        size: (visible.width, visible.height),
+        planes: [luma, u, v],
+    }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_crop_that_starts_inside_a_stream_shows_the_pictures_of_a_software_decode() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let cancel = CancelToken::default();
+    let mut wrong = Vec::new();
+    for (name, before, whole) in [
+        ("h264-bt709-res-change.ts", 15, 75),
+        ("hevc-two-parts-crop-in-band.mp4", 30, 60),
+    ] {
+        let mut software =
+            NativeExportDecoder::open_with_threads(corpus(name), 1).expect("software decoder");
+        let mut expected = Vec::new();
+        while let Some(frame) = software.decode_video_next(&cancel).expect(name) {
+            expected.push(shown_picture(&frame));
+        }
+        assert_eq!(expected.len(), whole, "{name}");
+        assert_ne!(expected[before - 1].size, expected[before].size, "{name}");
+        for threads in [1, 2] {
+            let mut hardware = match open_hardware_with_threads(corpus(name), threads, &context) {
+                Ok(decoder) => decoder,
+                Err(error) if error.reason == HardwareDecodeFallback::NoHardwareConfig => {
+                    eprintln!("{name}: {error}");
+                    continue;
+                }
+                Err(error) => panic!("{name}: {error}"),
+            };
+            let mut shown = Vec::new();
+            let refusal = loop {
+                match hardware.decode_video_next(&cancel) {
+                    Ok(Some(frame)) => {
+                        assert!(frame.is_hardware(), "{name} frame {}", shown.len());
+                        shown.push(shown_picture(&frame));
+                    }
+                    Ok(None) => break None,
+                    Err(DecodeError::Unsupported(message)) => break Some(message),
+                    Err(error) => panic!("{name} frame {}: {error:?}", shown.len()),
+                }
+            };
+            eprintln!(
+                "{name}, {threads} threads: {} in hardware, {refusal:?}",
+                shown.len()
+            );
+            let differing = (0..shown.len())
+                .filter(|index| shown.get(*index) != expected.get(*index))
+                .collect::<Vec<_>>();
+            if !differing.is_empty() {
+                wrong.push((name, threads, differing));
+                continue;
+            }
+            if cfg!(target_os = "macos") {
+                assert_eq!(shown.len(), before, "{name}: {refusal:?}");
+                assert_eq!(
+                    hardware.hardware_failure(),
+                    Some(HardwareDecodeFallback::UnsupportedCrop),
+                    "{name}: {refusal:?}"
+                );
+                for _ in 0..2 {
+                    assert!(
+                        matches!(
+                            hardware.decode_video_next(&cancel),
+                            Err(DecodeError::Unsupported(_))
+                        ),
+                        "{name}: the refusal stays"
+                    );
+                }
+                let first = hardware
+                    .seek_video(seek_request(expected[0].pts.ticks()), &cancel)
+                    .expect("a seek before the change");
+                assert_eq!(shown_picture(&first), expected[0], "{name}");
+            } else {
+                assert_eq!(shown.len(), whole, "{name}: {refusal:?}");
+                assert_eq!(hardware.hardware_failure(), None, "{name}");
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(file, threads, pictures unlike software): {wrong:?}"
+    );
 }
 
 #[cfg(all(target_os = "windows", feature = "hwdecode"))]
