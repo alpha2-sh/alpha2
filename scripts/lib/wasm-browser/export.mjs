@@ -92,6 +92,20 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
   const HEIGHT = 240;
   const FRAMES = 30;
   const FRAME_RATE = { num: 30, den: 1 };
+  /** @type {VideoColorSpaceInit} */
+  const COLOR = { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false };
+  const GRAYS = [{ luma: 16, rgb: 0 }, { luma: 235, rgb: 255 }, { luma: 71, rgb: 64 }];
+  const shownGrays = async (video) => {
+    if (!(await video.canDecode())) return null;
+    const context = new OffscreenCanvas(WIDTH, HEIGHT).getContext("2d", { willReadFrequently: true });
+    const shown = [];
+    for await (const sample of new mb.VideoSampleSink(video).samplesAtTimestamps([5, 15, 25].map((index) => (index + 0.5) / 30))) {
+      sample.draw(context, 0, 0, WIDTH, HEIGHT);
+      sample.close();
+      shown.push([...context.getImageData(WIDTH / 2, HEIGHT / 2, 1, 1).data.subarray(0, 3)]);
+    }
+    return shown;
+  };
   /** @type {import("/packages/js/alpha2/dist/rate-control.js").VideoRateControl} */
   const videoRateControl = { bitrate: 1000000, bitrateMode: "variable" };
   const topLevelBoxes = (buffer) => {
@@ -125,13 +139,12 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
       ...(audioCodec === undefined ? {} : { audioCodec, audioBitrate: 128000 }),
       destination: { kind: "memory", maxBytes: 1 << 24 },
     });
-    const canvas = new OffscreenCanvas(WIDTH, HEIGHT);
-    const context = canvas.getContext("2d");
     const writeVideo = async (track) => {
       for (let index = 0; index < FRAMES; index += 1) {
-        context.fillStyle = "rgb(" + ((index * 8) & 255) + ", 64, 128)";
-        context.fillRect(0, 0, WIDTH, HEIGHT);
-        const frame = new VideoFrame(canvas, { timestamp: Math.round((index * 1e6) / 30), duration: Math.round(1e6 / 30) });
+        const planes = new Uint8Array((WIDTH * HEIGHT * 3) / 2).fill(128);
+        planes.fill(GRAYS[Math.floor(index / 10)].luma, 0, WIDTH * HEIGHT);
+        const frame = new VideoFrame(planes, { format: "I420", codedWidth: WIDTH, codedHeight: HEIGHT, colorSpace: COLOR,
+          timestamp: Math.round((index * 1e6) / 30), duration: Math.round(1e6 / 30) });
         await track.writeVideo({ index: BigInt(index), timeTicks: BigInt(index * 4000), frame });
       }
       await track.finish();
@@ -157,6 +170,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
       const videoDuration = await video.computeDuration();
       const audioDuration = audio === null ? null : await audio.computeDuration();
       const color = await video.getColorSpace();
+      const shown = await shownGrays(video);
       const probe = sink.videoLatencyProbe;
       const latency = sink.videoEncodeLatencyMs;
       const reported = typeof probe?.mode === "string" && typeof probe.outcome === "string"
@@ -166,7 +180,8 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
       const ok = reported
         && (boxes.length === 0 || (boxes.includes("moov") && boxes.indexOf("moov") < boxes.indexOf("mdat")))
         && format === formats[container]
-        && (videoCodec !== "vp9" || (color.matrix === "bt709" && color.primaries === "bt709" && color.fullRange === false))
+        && Object.entries(COLOR).every(([field, value]) => color[field] === value)
+        && (shown === null || shown.every((pixel, index) => pixel.every((level) => Math.abs(level - GRAYS[index].rgb) <= 4)))
         && video.codec === videoCodec
         && (audio?.codec ?? undefined) === audioCodec
         && times.length === FRAMES
@@ -174,7 +189,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
         && Math.abs(videoDuration - 1) <= 1 / 30 + slack
         && (audioDuration === null || Math.abs(audioDuration - 1) < 0.05);
       return {
-        ok, format, boxes, color, videoCodec: video.codec, audioCodec: audio?.codec ?? null, frames: times.length, onGrid,
+        ok, format, boxes, color, shown, videoCodec: video.codec, audioCodec: audio?.codec ?? null, frames: times.length, onGrid,
         reported, latencyProbe: probe, encodeLatency: latency,
         videoDuration: Number(videoDuration.toFixed(4)),
         audioDuration: audioDuration === null ? null : Number(audioDuration.toFixed(4)),
