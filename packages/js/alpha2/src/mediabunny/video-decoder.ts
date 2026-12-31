@@ -533,6 +533,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     generation: number,
     signal?: AbortSignal,
   ): Promise<VideoFrame | null> {
+    if (this.#reverse.isCopying(shown)) await this.#reverse.copied;
     const reversed = this.#reverse.after(shown);
     if (reversed !== undefined) return reversed;
     if (this.#cache.startsAfter(shown) || !this.#isComplete(shown)) {
@@ -561,7 +562,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       try {
         this.#requireOpen();
         const frame = this.#frameOf(sample);
-        await this.#addForwardKeepingPassed(frame);
+        this.#addForwardKeepingPassed(frame);
         this.#decodedAny = true;
         frame.close();
         this.#headSinceSeek = false;
@@ -619,6 +620,11 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         streamColor: this.#streamColor,
       };
     };
+    if (this.#reverse.isCopying(target)) {
+      await this.#reverse.copied;
+      this.#requireOpen();
+      throwIfAborted(signal);
+    }
     const windowed =
       this.#reverse.presentedAt(target) ??
       (this.#isComplete(target) ? this.#cache.presentedAt(target) : undefined);
@@ -706,7 +712,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         this.#requireOpen();
         const frame = this.#frameOf(sample);
         const ticks = ticksFromVideoFrame(frame);
-        await this.#addForwardKeepingPassed(frame);
+        this.#addForwardKeepingPassed(frame);
         this.#decodedAny = true;
         frame.close();
         const head = this.#headSinceSeek;
@@ -786,7 +792,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#cursorTicks = this.#cache.newestTicks ?? this.#startTicks;
   }
 
-  async #addForwardKeepingPassed(added: VideoFrame): Promise<void> {
+  #addForwardKeepingPassed(added: VideoFrame): void {
     const shown = this.#scrubbedTicks;
     for (const { frame, ticks, end } of this.#cache.add(added)) {
       const steps = frameTicks(frame) * PASSED_FRAMES_KEPT;
@@ -800,13 +806,8 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         frame.close();
         continue;
       }
-      try {
-        await this.#reverse.addPassed(frame, ticks, end);
-      } catch {
-        this.#reverse.clear();
-      }
+      this.#reverse.copyPassed(frame, ticks, end);
     }
-    if (this.#closed) this.#reverse.clear();
   }
 
   #nearerThanGiven(ticks: bigint, target: bigint): boolean {
@@ -1118,6 +1119,9 @@ class ReverseFrameWindow {
   readonly #slack: bigint;
   #entries: ReverseEntry[] = [];
   #bytes = 0;
+  #copying: { readonly ticks: bigint; readonly end: bigint }[] = [];
+  #copied = Promise.resolve();
+  #cleared = 0;
 
   constructor(limit: number, slack: bigint) {
     this.#limit = limit;
@@ -1139,14 +1143,39 @@ class ReverseFrameWindow {
     return microsecondsToTicks(frames * duration);
   }
 
-  async addPassed(
-    decoded: VideoFrame,
-    ticks: bigint,
-    end: bigint,
-  ): Promise<void> {
-    if (this.#entries.at(-1)?.end !== ticks) this.clear();
-    await this.add(decoded, ticks);
-    this.end(end);
+  isCopying(target: bigint): boolean {
+    const deadline = target + this.#slack;
+    return this.#copying.some(
+      ({ ticks, end }) => ticks <= deadline && deadline < end,
+    );
+  }
+
+  get copied(): Promise<void> {
+    return this.#copied;
+  }
+
+  copyPassed(decoded: VideoFrame, ticks: bigint, end: bigint): void {
+    const cleared = this.#cleared;
+    const span = { ticks, end };
+    this.#copying.push(span);
+    const copy = detachVideoFrame(decoded).finally(() => decoded.close());
+    copy.catch(() => {});
+    this.#copied = this.#copied.then(async () => {
+      try {
+        const frame = await copy;
+        if (this.#cleared !== cleared) {
+          frame.close();
+          return;
+        }
+        if (this.#entries.at(-1)?.end !== ticks) this.#closeEntries();
+        this.#push(frame, ticks);
+        this.end(end);
+      } catch {
+        this.#closeEntries();
+      } finally {
+        this.#copying = this.#copying.filter((other) => other !== span);
+      }
+    });
   }
 
   async add(decoded: VideoFrame, ticks: bigint): Promise<void> {
@@ -1156,6 +1185,10 @@ class ReverseFrameWindow {
     } finally {
       decoded.close();
     }
+    this.#push(frame, ticks);
+  }
+
+  #push(frame: VideoFrame, ticks: bigint): void {
     this.end(ticks);
     const bytes = ownedFrameBytes(frame);
     this.#entries.push({
@@ -1203,6 +1236,11 @@ class ReverseFrameWindow {
   }
 
   clear(): void {
+    this.#cleared += 1;
+    this.#closeEntries();
+  }
+
+  #closeEntries(): void {
     for (const entry of this.#entries.splice(0)) entry.frame.close();
     this.#bytes = 0;
   }

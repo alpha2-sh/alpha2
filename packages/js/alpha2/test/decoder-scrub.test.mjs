@@ -26,7 +26,7 @@ const TICKS_PER_FRAME = 120_000n / BigInt(FPS);
 const SIZE = 16;
 const FRAME_BYTES = SIZE * SIZE * 4;
 
-const surfaces = { held: 0, readable: true };
+const surfaces = { held: 0, readable: true, reading: null };
 const decoders = { opened: 0, fed: [], broken: [], paced: false };
 const lookups = { keyframes: 0 };
 
@@ -60,6 +60,7 @@ class Picture {
   }
   async copyTo(destination) {
     if (!surfaces.readable) throw new Error("the device is lost");
+    await surfaces.reading;
     new Uint16Array(destination)[0] = this.index;
     return [{ offset: 0, stride: SIZE * 4 }];
   }
@@ -344,6 +345,7 @@ test("the copies of a scrub stay within maxReverseFrameBytes", async () => {
     await show(video, 160, { scrubs: true });
     assert.ok(video.cachedFrameBytes <= 4 * FRAME_BYTES);
     await show(video, 163);
+    await settled();
     const before = work();
     for (const frame of [160, 159])
       assert.equal(await show(video, frame, { scrubs: true }), frame);
@@ -351,6 +353,34 @@ test("the copies of a scrub stay within maxReverseFrameBytes", async () => {
   } finally {
     video.close();
   }
+});
+
+test("a scrub is answered before its copies are made, and a step back waits for them", async () => {
+  const video = await open();
+  let read;
+  surfaces.reading = new Promise((resolve) => (read = resolve));
+  try {
+    assert.equal(await show(video, 160, { scrubs: true }), 160);
+    await show(video, 162);
+    await settled();
+    const before = work();
+    let stepped;
+    const back = show(video, 158, { scrubs: true }).then((frame) => {
+      stepped = frame;
+    });
+    await settled();
+    assert.equal(stepped, undefined);
+    read();
+    await back;
+    assert.equal(stepped, 158);
+    assert.deepEqual(work(), before);
+  } finally {
+    read();
+    surfaces.reading = null;
+    video.close();
+  }
+  await settled();
+  assert.equal(surfaces.held, 0);
 });
 
 test("a scrub whose frames cannot be copied is answered, and a step back is decoded", async () => {
