@@ -1,6 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Instant;
 
 use alpha2_container::TrackInfo;
@@ -62,6 +61,7 @@ struct Stage {
     sound: AtomicU64,
     signal: Signal,
     handle: OnceLock<Arc<ExportHandle>>,
+    engine: OnceLock<Weak<Alpha2>>,
     events: Mutex<Vec<(ExportProgressEvent, u64)>>,
     hardware: bool,
     on_picture: Step,
@@ -76,12 +76,20 @@ impl Default for Stage {
             sound: AtomicU64::new(0),
             signal: Signal::default(),
             handle: OnceLock::new(),
+            engine: OnceLock::new(),
             events: Mutex::default(),
             hardware: false,
             on_picture: Box::new(|_, _| Ok(())),
             on_sound: Box::new(|_, _| Ok(())),
             on_event: Box::new(|_, _| ()),
         }
+    }
+}
+
+impl Stage {
+    fn hold_the_other_lane_until_it_is_stopped(&self) {
+        self.engine.wait().upgrade().expect("the engine").pause();
+        self.signal.give();
     }
 }
 
@@ -337,6 +345,7 @@ fn start(name: &str, stage: Stage, (video, loudness): (bool, bool)) -> Started {
             audio_codecs: Vec::new,
         }),
     );
+    let _ = stage.engine.set(Arc::downgrade(&engine));
     let folder = alpha2_test_support::scratch_dir(&format!("lanes-{name}"));
     let sound = folder.join("sound.wav");
     silence(&sound);
@@ -460,7 +469,7 @@ fn a_failed_picture_stops_the_sound_and_is_the_error() {
         Stage {
             on_picture: Box::new(|stage, at| {
                 if at == 3 {
-                    stage.signal.give();
+                    stage.hold_the_other_lane_until_it_is_stopped();
                     return Err(EncodeError::Adapter("the pictures broke".into()));
                 }
                 Ok(())
@@ -489,7 +498,7 @@ fn a_failed_sound_stops_the_pictures_and_is_the_error() {
             on_picture: after(3),
             on_sound: Box::new(|stage, at| {
                 if at == 20 {
-                    stage.signal.give();
+                    stage.hold_the_other_lane_until_it_is_stopped();
                     return Err(EncodeError::Adapter("the sound broke".into()));
                 }
                 Ok(())
@@ -517,7 +526,7 @@ fn a_panic_in_the_sound_is_internal() {
             on_picture: after(3),
             on_sound: Box::new(|stage, at| {
                 if at == 20 {
-                    stage.signal.give();
+                    stage.hold_the_other_lane_until_it_is_stopped();
                     panic!("the codec fell over");
                 }
                 Ok(())
