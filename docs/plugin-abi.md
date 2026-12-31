@@ -156,7 +156,7 @@ Every call except `describe` returns a status: `0` (ok), `1` (failed after calli
 - `params`: request parameters. Every host checks them against the descriptor's `params_schema` before it fetches the artifact or a resource and refuses a run that breaks it with `INVALID_INPUT`; a plugin still checks what the schema cannot say.
 - `supplied`: sorted map of filled slots (`{}` if none). A `file` slot exposes `<slot>`; a `directory` slot exposes each regular file as `<slot>/<relative path>` (with `/` separators, following symlinks such as Hugging Face `blobs/`, skipping `.`-prefixed names). Plugins should verify expected files/schemas in `begin` and fail with a clear message on mismatch.
 - `gpu` (optional additive object): host GPU policy and probed adapter hints. Missing or `null` (including on older hosts and in wasm) means `{ "allowed": false, "preference": "cpu", "adapter_class": "none", "backend": "none" }`.
-- `isolated` (optional additive boolean): `true` when a native plugin runs in a worker process, where a crash fails only the run; `false` in the host's own process and in wasm. Missing (older hosts) means `false`. A native plugin whose GPU runtime can end the process should use it only when this is `true`.
+- `isolated` (optional additive boolean): `true` when a native plugin runs in a worker process, where a crash fails only the run; `false` in the host's own process and in wasm. Missing (older hosts, and browsers, which run plugins as wasm) means `false`. A native plugin whose GPU runtime can end the process should use it only when this is `true`.
 
 | `gpu` field | Type / Values | Meaning |
 | --- | --- | --- |
