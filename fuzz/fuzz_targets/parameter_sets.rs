@@ -16,7 +16,10 @@ fuzz_target!(|bytes: &[u8]| {
         let _ = crop_window(codec, bytes);
         let _ = leading_crop(codec, bytes);
     }
-    let split = bytes.first().map_or(0, |at| usize::from(*at)).min(bytes.len());
+    let split = bytes
+        .first()
+        .map_or(0, |at| usize::from(*at))
+        .min(bytes.len());
     let (record, packet) = bytes.split_at(split);
     for codec in [HeaderCodec::H264, HeaderCodec::Hevc, HeaderCodec::Av1] {
         let _ = stream_facts(codec, bytes, &[]);
