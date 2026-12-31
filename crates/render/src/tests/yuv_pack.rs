@@ -653,6 +653,7 @@ fn every_yuv_readback_consumer_refuses_a_buffer_the_gpu_did_not_write() {
     // A run readback always carries a canary, so a consumer skipping the check would still pass;
     // behind ignored submissions it would encode stale bytes.
     let _lock = gpu_test_lock();
+    let _watchdog = NothingHangs::here();
     let consumers: [(&str, YuvConsumer); 3] = [
         ("finish", |readback| readback.finish().map(|_| ())),
         ("finish_into", |readback| {

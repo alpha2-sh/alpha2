@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::{centred, gpu, gpu_test_lock, nv12_test_plane, rgba_texture, visual};
+use super::{NothingHangs, centred, gpu, gpu_test_lock, nv12_test_plane, rgba_texture, visual};
 use crate::pool::INVALID_TEXTURES;
 use crate::readback::read_rgba8;
 use crate::{
@@ -198,6 +198,7 @@ fn a_lost_device_fails_the_frame_without_a_panic_and_the_log_says_so() {
     // Its own device, since it gets destroyed; holds the lock because a second instance loads and
     // unloads Vulkan layers and drivers.
     let _lock = gpu_test_lock();
+    let _watchdog = NothingHangs::here();
     let gpu = pollster::block_on(GpuContext::request_product()).expect("a GPU adapter");
     let log = Arc::new(GpuDiagnosticLog::default());
     let recorded = Arc::clone(&log);
