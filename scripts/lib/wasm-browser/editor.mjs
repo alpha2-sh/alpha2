@@ -1968,14 +1968,16 @@ for (const [mode, longEdge] of /** @type {["none" | "works" | "fails", number][]
   await store.remove([content_sha256]);
 }
 const accelerations = (/** @type {any[]} */ configs) => configs.map(({ hardwareAcceleration }) => hardwareAcceleration);
+// mediabunny opens encoders of its own in Firefox before the one that makes the file.
+const made = (/** @type {string} */ mode) => seen[mode].encoders.at(-1);
 report({
-  ok: Object.values(seen).every(({ asked, width, encoders }) => width === asked
-      && encoders.every((/** @type {any} */ { codec, bitrateMode }) => codec === "avc1" && bitrateMode === "variable"))
-    && accelerations(seen.none.encoders).every((value) => value === "no-preference")
-    && accelerations(seen.works.encoders).every((value) => value === "prefer-hardware")
+  ok: Object.entries(seen).every(([mode, { asked, width }]) => width === asked
+      && made(mode).codec === "avc1" && made(mode).bitrateMode === "variable")
+    && made("none").hardwareAcceleration === "no-preference"
+    && made("works").hardwareAcceleration === "prefer-hardware"
     && accelerations(seen.works.decoders).includes("prefer-hardware")
-    && accelerations(seen.fails.encoders)[0] === "prefer-hardware"
-    && accelerations(seen.fails.encoders).at(-1) === "no-preference",
+    && accelerations(seen.fails.encoders).includes("prefer-hardware")
+    && made("fails").hardwareAcceleration === "no-preference",
   ...seen,
 });
 `;
