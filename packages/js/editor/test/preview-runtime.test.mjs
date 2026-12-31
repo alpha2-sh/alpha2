@@ -85,6 +85,7 @@ async function session({
   previewScale,
   previewShutterSamples,
   workerRequestTimeoutMs,
+  videoConversion,
 } = {}) {
   resetPageGpuLosses();
   const reported = [];
@@ -100,6 +101,7 @@ async function session({
     ...(previewScale === undefined ? {} : { previewScale }),
     ...(previewShutterSamples === undefined ? {} : { previewShutterSamples }),
     ...(workerRequestTimeoutMs === undefined ? {} : { workerRequestTimeoutMs }),
+    ...(videoConversion === undefined ? {} : { videoConversion }),
   });
   return { editor, bridge, reported };
 }
@@ -1746,6 +1748,61 @@ test(
     } finally {
       globalThis.stubEngine.registerEffects = null;
     }
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "only the preview takes the bridge's video conversion; exports and timeline reads convert with the engine",
+  { skip },
+  async () => {
+    const { editor, bridge } = await session({ videoConversion: "browser" });
+    addColor(editor);
+    const conversionsDuring = async (work) => {
+      const before = globalThis.stubEngine.engines.length;
+      await work();
+      const made = globalThis.stubEngine.engines.slice(before);
+      assert.ok(made.length >= 1);
+      return [...new Set(made.map((engine) => engine.options.videoConversion))];
+    };
+    const exportWith = (options) => () =>
+      bridge
+        .startExport({ output: { kind: "memory" }, ...options })
+        .result.catch(() => {});
+    assert.deepEqual(
+      await conversionsDuring(() => bridge.bindPreview(new FakeCanvas(64, 36))),
+      ["browser"],
+    );
+    await bridge.conform("export_original");
+    assert.deepEqual(await conversionsDuring(exportWith({})), ["engine"]);
+    assert.deepEqual(
+      await conversionsDuring(exportWith({ videoConversion: "browser" })),
+      ["browser"],
+    );
+    const descriptor = {
+      id: "alpha2.test.frames",
+      version: 1,
+      input: { media: "video", from: ["timeline"], format: "rgba8" },
+      params_schema: { type: "object" },
+      outputs: [{ name: "frames", kind: "scalars", channels: ["frame"] }],
+    };
+    assert.deepEqual(
+      await conversionsDuring(() =>
+        bridge
+          .extract(
+            {
+              extractor: descriptor.id,
+              version: 1,
+              input: { from: "timeline", range: { start: 0, end: 12000 } },
+              outputs: { frames: "frames" },
+            },
+            { extractor: { describe: () => descriptor, video() {} } },
+          )
+          .catch(() => {}),
+      ),
+      ["engine"],
+    );
     await bridge.dispose();
     editor.dispose();
   },

@@ -3779,7 +3779,7 @@ export function createBrowserBridge(
         pixels,
         lib,
         runtimeAssets,
-        { videoConversion, renderer: "cpu" },
+        { videoConversion: "engine", renderer: "cpu" },
       ) as unknown as PreviewEngine;
       try {
         await renderer.start();
@@ -4180,7 +4180,7 @@ export function createBrowserBridge(
         "export",
       );
     const exportConversion = checkedVideoConversion(
-      options.videoConversion ?? videoConversion,
+      options.videoConversion ?? "engine",
       "export",
     );
     const undecodableAudio = options.undecodableAudio ?? "refuse";

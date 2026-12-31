@@ -335,8 +335,9 @@ export interface BrowserBridgeOptions {
    */
   readonly previewShutterSamples?: number | null;
   /**
-   * SDR video pixel conversion path for preview and export (defaults to `engine`; HDR and
-   * declared-color sources always use `engine`).
+   * SDR video pixel conversion path of the preview (defaults to `engine`; HDR and declared-color
+   * sources always use `engine`). Exports take {@link BrowserExportOptions.videoConversion}
+   * instead, and timeline frames an extractor reads are always converted by `engine`.
    * - `engine`: copies planes and converts via engine shader (matches native export).
    * - `browser`: skips the copy (faster) but ignores stream chroma siting.
    * - Invalid values throw `EditorError` `invalid_video_conversion`.
@@ -515,7 +516,8 @@ export interface BrowserExportOptions {
    */
   readonly videoDecode?: "auto" | "software";
   /**
-   * Overrides `BrowserBridgeOptions.videoConversion` for this export; the result's
+   * SDR video pixel conversion path of this export: `engine` (the default, whatever the preview
+   * uses) or `browser`, as `BrowserBridgeOptions.videoConversion` describes them. The result's
    * `report.videoConversion` says which ran. Another value is refused when the export starts, with
    * an `EditorError` `invalid_video_conversion`.
    */

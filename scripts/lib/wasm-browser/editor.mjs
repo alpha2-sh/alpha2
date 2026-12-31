@@ -226,19 +226,26 @@ const editor = createEditor({ document: createDocument({
   sources: [], timeline: { tracks: [{ id: "t", name: "T", kind: "video", clips: [] }] },
 }) });
 const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
-const id = await importVideo(bridge, await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob());
+const source = await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob();
+const id = await importVideo(bridge, source);
 editor.dispatch({ type: "clip.insert", trackId: "t", clip: { id: "c", source_id: id,
   timeline_range: { start: 0, end: 40000 }, source_range: { start: 0, end: 40000 } } });
 const video = await bridge.extract(fixture.request, { plugin });
 const set = /** @type {Extract<import("/packages/js/alpha2/dist/project.js").DataSet, { kind: "scalars" }>} */ (video.result.dataSets[0]);
 const distinct = new Set(set.values.map(String)).size;
 await bridge.dispose();
+const fast = createBrowserBridge({ editor, runtimeAssets, audio: false, videoConversion: "browser" });
+await fast.relink(id, new File([source], "clip.mp4", { type: "video/mp4" }));
+const engineFrames = await dataHash(video.result.dataSets);
+const fastFrames = await dataHash((await fast.extract(fixture.request, { plugin })).result.dataSets);
+await fast.dispose();
 report({
   ok: found === fixture.sha256 && pageFound === found && inWorker && applied
     && capabilities.inputs.video.includes("timeline")
     && capabilities.inputs.audio.includes("timeline")
-    && set.times.length === 10 && distinct > 2 && set.anchor.type === "timeline",
-  found, pageFound, inWorker, applied, capabilities, times: set.times.length, distinct,
+    && set.times.length === 10 && distinct > 2 && set.anchor.type === "timeline"
+    && fastFrames === engineFrames,
+  found, pageFound, inWorker, applied, capabilities, times: set.times.length, distinct, engineFrames, fastFrames,
 });
 `;
 }
