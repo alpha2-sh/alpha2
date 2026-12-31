@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 
 use alpha2_engine::extract::{
     ExtractRequest, ExtractSession, Need, PluginManifest, SuppliedAudio, SuppliedFrame, Supplier,
@@ -27,6 +29,8 @@ const SPOKEN: &str = "so too it is better to recapture an army and hence to figh
     walled the preparation of mantlets movable shelters will launch his men to the assault like \
     swarming ants";
 const NEAR_TICKS: i64 = 18_000;
+
+static ONE_MODEL_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn ticks(sample: i64) -> i64 {
     sample * 120_000 / RATE
@@ -173,6 +177,9 @@ fn transcribe_on(
     samples: &[f32],
     policy: &Policy,
 ) -> (Vec<DataWord>, Vec<SuppliedFile>) {
+    let _alone = ONE_MODEL_AT_A_TIME
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let params = json!({ "device": device });
     let manifest = packed_manifest();
     let supplied = BTreeMap::from([("model".to_owned(), model.to_owned())]);
@@ -197,9 +204,11 @@ fn transcribe_on(
     .expect("request");
     let session =
         ExtractSession::new(&project(duration), &manifest.descriptor, request).expect("session");
-    let set: DataSet = drive(session, &mut plugin, &mut Audio(samples))
-        .expect("run")
-        .remove(0);
+    let started = Instant::now();
+    let run = drive(session, &mut plugin, &mut Audio(samples));
+    let took = started.elapsed().as_secs_f64();
+    eprintln!("device {device}: {took:.2} s");
+    let set: DataSet = run.expect("run").remove(0);
     let DataValues::Words(words) = set.values else {
         panic!("words");
     };

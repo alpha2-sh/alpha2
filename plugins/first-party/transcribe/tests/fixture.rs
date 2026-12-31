@@ -32,6 +32,7 @@ const SPOKEN: [&str; 6] = [
     "will launch his men to the assault like swarming ants",
 ];
 const NEAR_SECONDS: f64 = 0.15;
+const MOVED_SECONDS: f64 = 0.1;
 
 fn japanese() -> (Vec<f32>, String) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -461,14 +462,32 @@ fn unspaced_speech_is_given_in_timed_pieces() {
     );
 }
 
+fn from_the_sound(word: &Heard, spans: &[(f64, f64)]) -> f64 {
+    spans
+        .iter()
+        .map(|(from, to)| (from - word.start).max(word.start - to).max(0.0))
+        .fold(f64::INFINITY, f64::min)
+}
+
 /// Needs a GPU; with `ALPHA2_TEST_WHISPER_SPEECH` (16 kHz mono PCM in a WAV file with a 44-byte
 /// header) it hears that instead of the fixture.
 #[test]
 #[ignore = "needs a GPU the plugin uses"]
 fn a_gpu_hears_what_the_cpu_hears() {
     let model = model().expect("ALPHA2_TEST_WHISPER_MODEL");
-    let samples = std::env::var_os("ALPHA2_TEST_WHISPER_SPEECH")
-        .map_or_else(|| repeated(6, 1).0, |path| wav(Path::new(&path)));
+    let copies = 6;
+    let (samples, period) = repeated(copies, 1);
+    let spans: Vec<(f64, f64)> = (0..copies)
+        .flat_map(|copy| {
+            let at = copy as f64 * period;
+            fixture()
+                .1
+                .into_iter()
+                .map(move |(from, to)| (from + at, to + at))
+        })
+        .collect();
+    let (samples, spans) = std::env::var_os("ALPHA2_TEST_WHISPER_SPEECH")
+        .map_or((samples, spans), |path| (wav(Path::new(&path)), Vec::new()));
     let hear = |device: &str| {
         let run = run(
             &model,
@@ -503,15 +522,39 @@ fn a_gpu_hears_what_the_cpu_hears() {
         cpu.took_after_begin.as_secs_f64() / warm.took_after_begin.as_secs_f64()
     );
     assert!(alike >= 0.98, "{alike}");
+    if !spans.is_empty() {
+        let off = |run: &Run| {
+            let sum: f64 = run
+                .words
+                .iter()
+                .map(|word| from_the_sound(word, &spans))
+                .sum();
+            sum / run.words.len() as f64
+        };
+        let (gpu, cpu) = (off(&warm), off(&cpu));
+        eprintln!(
+            "word starts outside the speech by {gpu:.3} s on average, the CPU's by {cpu:.3} s"
+        );
+        assert!(gpu <= cpu + 0.02, "{gpu} {cpu}");
+    }
     if warm.texts() == cpu.texts() {
-        let apart = warm
+        let moved: Vec<_> = warm
             .words
             .iter()
             .zip(&cpu.words)
-            .map(|(gpu, cpu)| (gpu.start - cpu.start).abs())
-            .fold(0.0, f64::max);
-        eprintln!("word starts at most {apart:.2} s apart");
-        assert!(apart <= 0.5, "{apart}");
+            .filter(|(gpu, cpu)| (gpu.start - cpu.start).abs() > MOVED_SECONDS)
+            .collect();
+        for (gpu, cpu) in &moved {
+            eprintln!(
+                "{:?} starts at {:.2} s, on the CPU at {:.2} s; outside the speech by {:.2} s and {:.2} s",
+                gpu.text,
+                gpu.start,
+                cpu.start,
+                from_the_sound(gpu, &spans),
+                from_the_sound(cpu, &spans)
+            );
+        }
+        assert!(moved.len() * 50 <= cpu.words.len(), "{moved:?}");
     }
 }
 

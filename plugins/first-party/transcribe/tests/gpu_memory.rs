@@ -6,12 +6,15 @@
 ))]
 
 use std::path::PathBuf;
+use std::process::Command;
 
 use alpha2_plugin_abi::{direction, status};
 use alpha2_plugin_sdk::testing::{Instance, Offered};
 use serde_json::json;
 
 const SECOND: u32 = 16_000;
+const LIMIT: &str = "GGML_VK_FORCE_MAX_BUFFER_SIZE";
+const TEST: &str = "weights_that_do_not_fit_leave_the_run_to_the_cpu";
 
 #[test]
 fn weights_that_do_not_fit_leave_the_run_to_the_cpu() {
@@ -20,8 +23,15 @@ fn weights_that_do_not_fit_leave_the_run_to_the_cpu() {
         eprintln!("ALPHA2_TEST_WHISPER_MODEL is not set; skipped");
         return;
     };
-    // SAFETY: this file's only test sets it before anything reads the environment.
-    unsafe { std::env::set_var("GGML_VK_FORCE_MAX_BUFFER_SIZE", (60 << 20).to_string()) };
+    if std::env::var_os(LIMIT).is_none() {
+        let limited = Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", TEST, "--nocapture"])
+            .env(LIMIT, (60 << 20).to_string())
+            .status()
+            .expect("the test binary runs");
+        assert!(limited.success(), "{limited}");
+        return;
+    }
     // SAFETY: the plugin's own entry returns its static table.
     let mut plugin = unsafe {
         Instance::offering(
