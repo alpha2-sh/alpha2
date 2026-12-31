@@ -40,7 +40,7 @@ fn conformed(original: &Path, proxy: &Path) -> Value {
     let Request::Conform(request) = parse_request(&request.to_string()).expect("request") else {
         panic!("not a conform request");
     };
-    conform_as_a_request(request).expect("a conform report")
+    crate::host::conform_media(request, VideoDecodePolicy::Software).expect("a conform report")
 }
 
 fn video_packets(path: &Path) -> (Vec<Packet>, u32) {
@@ -350,36 +350,38 @@ fn a_proxy_that_cannot_be_made_is_refused_and_leaves_no_file() {
 
 #[test]
 fn a_cancelled_proxy_leaves_no_file_and_the_host_goes_on() {
-    let _gpu = gpu_test_lock();
-    let directory = scratch_directory("proxy-cancelled");
-    let Some(mut host) = small_picture_host() else {
-        return;
-    };
-    let output = directory.join("cancelled.mp4");
-    let request = crate::termination::terminations().begin_request("proxy-cancelled");
-    let error = make_proxy(
-        &mut host,
-        &corpus("h264-bt709-copy.mp4"),
-        &output,
-        &json!({}),
-        &mut |_| {
-            crate::termination::terminations().cancel_request("proxy-cancelled");
-            Ok(())
-        },
-    )
-    .expect_err("cancelled");
-    drop(request);
-    assert_eq!(error.code, "CANCELLED", "{}", error.message);
-    assert_eq!(files_in(&directory), Vec::<String>::new());
-    make_proxy(
-        &mut host,
-        &corpus("h264-bt709-copy.mp4"),
-        &output,
-        &json!({}),
-        &mut |_| Ok(()),
-    )
-    .expect("the next proxy");
-    assert_eq!(files_in(&directory), ["cancelled.mp4"]);
+    alpha2_test_support::in_own_process(|| {
+        let _gpu = gpu_test_lock();
+        let directory = scratch_directory("proxy-cancelled");
+        let Some(mut host) = small_picture_host() else {
+            return;
+        };
+        let output = directory.join("cancelled.mp4");
+        let request = crate::termination::terminations().begin_request("proxy-cancelled");
+        let error = make_proxy(
+            &mut host,
+            &corpus("h264-bt709-copy.mp4"),
+            &output,
+            &json!({}),
+            &mut |_| {
+                crate::termination::terminations().cancel_request("proxy-cancelled");
+                Ok(())
+            },
+        )
+        .expect_err("cancelled");
+        drop(request);
+        assert_eq!(error.code, "CANCELLED", "{}", error.message);
+        assert_eq!(files_in(&directory), Vec::<String>::new());
+        make_proxy(
+            &mut host,
+            &corpus("h264-bt709-copy.mp4"),
+            &output,
+            &json!({}),
+            &mut |_| Ok(()),
+        )
+        .expect("the next proxy");
+        assert_eq!(files_in(&directory), ["cancelled.mp4"]);
+    });
 }
 
 #[test]
