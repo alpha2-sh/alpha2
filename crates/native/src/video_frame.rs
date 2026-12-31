@@ -566,7 +566,7 @@ fn download_surface(
 /// only changes where pixels live.
 pub struct NativeExportDecoder {
     backend: ExportDecoderBackend,
-    hardware_frames: u64,
+    frames_since_seek: u64,
     /// Why the hardware path gave up, once it has.
     hardware_failure: Option<HardwareDecodeFallback>,
 }
@@ -630,7 +630,7 @@ impl NativeExportDecoder {
     ) -> Result<Self, DecodeError> {
         NativeDecoder::open(source).map(|decoder| Self {
             backend: ExportDecoderBackend::Software(decoder),
-            hardware_frames: 0,
+            frames_since_seek: 0,
             hardware_failure: None,
         })
     }
@@ -645,7 +645,7 @@ impl NativeExportDecoder {
     ) -> Result<Self, DecodeError> {
         NativeDecoder::open_with_threads(source, threads).map(|decoder| Self {
             backend: ExportDecoderBackend::Software(decoder),
-            hardware_frames: 0,
+            frames_since_seek: 0,
             hardware_failure: None,
         })
     }
@@ -683,7 +683,7 @@ impl NativeExportDecoder {
                     decoder,
                     generation,
                 },
-                hardware_frames: 0,
+                frames_since_seek: 0,
                 hardware_failure: None,
             },
         )
@@ -737,7 +737,7 @@ impl NativeExportDecoder {
                     generation,
                     device_identity: context.identity().device,
                 },
-                hardware_frames: 0,
+                frames_since_seek: 0,
                 hardware_failure: None,
             })
             .map_err(|mut error| {
@@ -781,7 +781,7 @@ impl NativeExportDecoder {
                 generation,
                 device_identity: context.identity().device,
             },
-            hardware_frames: 0,
+            frames_since_seek: 0,
             hardware_failure: None,
         })
     }
@@ -818,6 +818,7 @@ impl NativeExportDecoder {
     /// # Errors
     /// Returns a native decode error if the codec state cannot be reset.
     pub fn flush(&mut self) -> Result<(), DecodeError> {
+        self.frames_since_seek = 0;
         match &mut self.backend {
             ExportDecoderBackend::Software(decoder) => decoder.flush(),
             #[cfg(all(target_os = "linux", feature = "hwdecode"))]
@@ -838,6 +839,7 @@ impl NativeExportDecoder {
         request: DecodeRequest,
         cancel: &CancelToken,
     ) -> Result<NativeVideoFrame, DecodeError> {
+        self.frames_since_seek = 0;
         let result = self.seek_video_on_backend(request, cancel);
         self.observe(result, |_| true)
     }
@@ -959,9 +961,11 @@ impl NativeExportDecoder {
     ///
     /// `FFmpeg` initializes a hardware decoder lazily in `get_format`, so an unsupported profile or
     /// codec (VP9 without VP9 decode, 10-bit H.264 on NVDEC) fails on the first packet with a
-    /// generic error. Before the first frame such an error becomes [`DecodeError::Unsupported`]
-    /// with [`HardwareDecodeFallback::DecoderOpenFailed`], as it does where the stream changes to
-    /// what the device does not decode; otherwise it stays a real failure.
+    /// generic error. A seek in MPEG-TS can land between two keyframes, on pictures `VideoToolbox`
+    /// refuses. Before the first frame after opening or a seek such an error becomes
+    /// [`DecodeError::Unsupported`] with [`HardwareDecodeFallback::DecoderOpenFailed`], as it does
+    /// where the stream changes to what the device does not decode; otherwise it stays a real
+    /// failure.
     fn observe<T>(
         &mut self,
         result: Result<T, DecodeError>,
@@ -973,12 +977,12 @@ impl NativeExportDecoder {
         match result {
             Ok(value) => {
                 if produced(&value) {
-                    self.hardware_frames = self.hardware_frames.saturating_add(1);
+                    self.frames_since_seek = self.frames_since_seek.saturating_add(1);
                 }
                 Ok(value)
             }
             Err(DecodeError::Adapter(message) | DecodeError::Damaged(message))
-                if self.hardware_frames == 0 =>
+                if self.frames_since_seek == 0 =>
             {
                 self.hardware_failure = Some(HardwareDecodeFallback::DecoderOpenFailed);
                 Err(DecodeError::Unsupported(format!(

@@ -21660,6 +21660,244 @@
     }
    ]
   },
+  "hevc-two-parts-crop-in-band.mp4": {
+   "remux": {
+    "tracks": [
+     {
+      "attached_pic": false,
+      "codec": "hevc",
+      "codec_tag": "hev1",
+      "color": null,
+      "default": true,
+      "discarded": 0,
+      "duration": 30720,
+      "first_packets": [
+       [
+        0,
+        0,
+        512,
+        1,
+        3008,
+        "23117db7608ac0ca736bdc7cc257db4c5252c22a39a1fb47cee475579490cead",
+        0,
+        0,
+        0
+       ],
+       [
+        512,
+        512,
+        512,
+        0,
+        1333,
+        "9df89151990e3bbba1dd58f09a657dca1e58d1236cf79b9a093c303b21dd9402",
+        0,
+        0,
+        0
+       ],
+       [
+        1024,
+        1024,
+        512,
+        0,
+        1061,
+        "cc2577d0b5a5f2e4e927995e063a26ade60081beded7fbb44d73a31f6e522789",
+        0,
+        0,
+        0
+       ],
+       [
+        1536,
+        1536,
+        512,
+        0,
+        1115,
+        "4de2d60615a9abf981160b5c1474acd37ccee150e08a046fc8918c746c6968e7",
+        0,
+        0,
+        0
+       ],
+       [
+        2048,
+        2048,
+        512,
+        0,
+        873,
+        "ed974909f0e925d8708cbbc4855c4a8042a770aa67f22b7e4672b118baaf7e39",
+        0,
+        0,
+        0
+       ],
+       [
+        2560,
+        2560,
+        512,
+        0,
+        970,
+        "4d7d5c38cf4305cacad352a84404bcc972112590597025d450fd796e1d87d603",
+        0,
+        0,
+        0
+       ],
+       [
+        3072,
+        3072,
+        512,
+        0,
+        1032,
+        "3e3b3e6cc8b0c76313d1271c18e5e985ece51fa21b7f9ee890f4a05e05317d24",
+        0,
+        0,
+        0
+       ],
+       [
+        3584,
+        3584,
+        512,
+        0,
+        970,
+        "c9e8e500f5c086c969f4e75f49ddc813a91b82ddbf9bf576b5dbc9b0be943aa8",
+        0,
+        0,
+        0
+       ]
+      ],
+      "handler": "VideoHandler",
+      "height": 192,
+      "id": 1,
+      "index": 0,
+      "kind": "video",
+      "language": "und",
+      "orientation": {
+       "mirror": false,
+       "rotation": 0
+      },
+      "packet_count": 60,
+      "packets_sha256": "bb7bcd801054a3e0ff08ffdeefaee32760ae5db45e5ba57dcdffddb01fa8994e",
+      "sar": "1:1",
+      "timescale": 15360,
+      "title": null,
+      "width": 320
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "attached_pic": false,
+     "codec": "hevc",
+     "codec_tag": "hev1",
+     "color": null,
+     "default": true,
+     "discarded": 0,
+     "duration": 30720,
+     "first_packets": [
+      [
+       0,
+       0,
+       512,
+       1,
+       3008,
+       "23117db7608ac0ca736bdc7cc257db4c5252c22a39a1fb47cee475579490cead",
+       0,
+       0,
+       0
+      ],
+      [
+       512,
+       512,
+       512,
+       0,
+       1333,
+       "9df89151990e3bbba1dd58f09a657dca1e58d1236cf79b9a093c303b21dd9402",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       512,
+       0,
+       1061,
+       "cc2577d0b5a5f2e4e927995e063a26ade60081beded7fbb44d73a31f6e522789",
+       0,
+       0,
+       0
+      ],
+      [
+       1536,
+       1536,
+       512,
+       0,
+       1115,
+       "4de2d60615a9abf981160b5c1474acd37ccee150e08a046fc8918c746c6968e7",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       512,
+       0,
+       873,
+       "ed974909f0e925d8708cbbc4855c4a8042a770aa67f22b7e4672b118baaf7e39",
+       0,
+       0,
+       0
+      ],
+      [
+       2560,
+       2560,
+       512,
+       0,
+       970,
+       "4d7d5c38cf4305cacad352a84404bcc972112590597025d450fd796e1d87d603",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       512,
+       0,
+       1032,
+       "3e3b3e6cc8b0c76313d1271c18e5e985ece51fa21b7f9ee890f4a05e05317d24",
+       0,
+       0,
+       0
+      ],
+      [
+       3584,
+       3584,
+       512,
+       0,
+       970,
+       "c9e8e500f5c086c969f4e75f49ddc813a91b82ddbf9bf576b5dbc9b0be943aa8",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "VideoHandler",
+     "height": 192,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": "und",
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 60,
+     "packets_sha256": "bb7bcd801054a3e0ff08ffdeefaee32760ae5db45e5ba57dcdffddb01fa8994e",
+     "sar": "1:1",
+     "timescale": 15360,
+     "title": null,
+     "width": 320
+    }
+   ]
+  },
   "hevc-two-parts-first.mp4": {
    "remux": {
     "tracks": [
