@@ -2298,6 +2298,7 @@ export function createBrowserBridge(
   let seekInFlight: SeekInFlight | null = null;
   let unfinished = false;
   let shownTick: number | null = null;
+  let shownKey: RenderKey | null = null;
   let firstPicturePatienceMs = FIRST_PICTURE_PATIENCE_MS;
   function supersedeSeek(): void {
     const seeking = seekInFlight;
@@ -2398,8 +2399,9 @@ export function createBrowserBridge(
         if (result.engineDiagnostics)
           workerDiagnostics = result.engineDiagnostics;
         if (result.rendered) {
-          unfinished = false;
+          unfinished = at !== tick;
           shownTick = at;
+          shownKey = renderKey;
           degradedShown = result.degradedSources ?? [];
         }
         // Unchanged frames come without a bitmap; the canvas still shows them.
@@ -2444,8 +2446,9 @@ export function createBrowserBridge(
         )
       : renderAsked(draw));
     if (rendered) {
-      unfinished = false;
+      unfinished = at !== tick;
       shownTick = at;
+      shownKey = renderKey;
       degradedShown = degradedSources;
     }
     // Unchanged frames were not presented. Copy the frame instead of transferring the canvas:
@@ -2532,11 +2535,13 @@ export function createBrowserBridge(
     });
   }
   function pause(): void {
-    const behind = playing && shownTick !== tick;
+    const outdated =
+      loadingDocument !== null ||
+      (renderKey !== null && shownKey !== renderKey);
     haltPlayback();
     if (seekInFlight?.at === tick) return;
     stopRendering();
-    if (unfinished || behind) refreshPreview();
+    if (unfinished || outdated) refreshPreview();
   }
   function abandonPlayback(): void {
     haltPlayback();
@@ -2561,6 +2566,7 @@ export function createBrowserBridge(
   }
   function haltPlayback(): void {
     const played = playing;
+    if (played && shownTick !== tick) unfinished = true;
     playing = false;
     if (played) tellIdle();
     playGeneration++;
