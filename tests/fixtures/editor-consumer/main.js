@@ -9,6 +9,7 @@ import {
 } from "@alpha2-sh/editor/browser";
 import EditorWorker from "@alpha2-sh/editor/preview-worker?worker";
 import HashWorker from "@alpha2-sh/editor/hash-worker?worker";
+import ProxyWorker from "@alpha2-sh/editor/proxy-worker?worker";
 import ExtensionsWorker from "@alpha2-sh/editor/extensions-worker?worker";
 import extensionsWasmUrl from "alpha2/wasm/alpha2_extensions_bg.wasm?url";
 import wasmUrl from "alpha2/wasm/alpha2_wasm_bg.wasm?url";
@@ -88,6 +89,15 @@ async function main() {
     }
     return worker;
   };
+  const proxyInWorker = params.get("proxy") === "worker";
+  const proxyReplies = [];
+  const proxyWorkerFactory = () => {
+    const worker = new ProxyWorker();
+    worker.addEventListener("message", ({ data }) =>
+      proxyReplies.push(data.type),
+    );
+    return worker;
+  };
   const bridge = createBrowserBridge({
     editor,
     runtimeAssets: {
@@ -95,6 +105,7 @@ async function main() {
       audioWasmUrl,
       workletUrl,
       hashWorkerFactory: () => new HashWorker(),
+      ...(proxyInWorker ? { proxyWorkerFactory } : {}),
       extensionsWasmUrl,
       extensionsWorkerFactory: () => new ExtensionsWorker(),
       ...(contextLoss ? {} : { workerFactory }),
@@ -540,12 +551,9 @@ async function main() {
         }),
       );
     }
-  } else if (
-    params.has("test") &&
-    params.get("proxy") === "no-create-writable"
-  ) {
+  } else if (params.has("test") && params.has("proxy")) {
     try {
-      delete FileSystemFileHandle.prototype.createWritable;
+      if (!proxyInWorker) delete FileSystemFileHandle.prototype.createWritable;
       globalThis.editorTestStage = "import-video";
       const videoFile = new File(
         [
@@ -562,8 +570,12 @@ async function main() {
       await bridge.generateProxy(assetIds[0]);
       const status = bridge.proxyStatus(assetIds[0]);
       const result = {
-        ok: status.available === true && reported.length === 0,
+        ok:
+          status.available === true &&
+          reported.length === 0 &&
+          (!proxyInWorker || proxyReplies.at(-1) === "converted"),
         status,
+        proxyReplies,
         reported,
       };
       await bridge.dispose();

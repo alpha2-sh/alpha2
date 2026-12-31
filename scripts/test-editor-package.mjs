@@ -321,38 +321,40 @@ try {
     "noCreateWritable",
     "export=no-create-writable",
   );
-  const { data: proxyInMemory, started: proxyInMemoryStarted } = await openPage(
+  const openProxyPage = async (name, query) => {
+    const { data, started } = await openPage(name, query, false);
+    const decoderLosses = (data.reported ?? []).map(
+      virtualMachineWorkerDecoder,
+    );
+    let ok = data.ok;
+    if (
+      !ok &&
+      data.status?.available === true &&
+      decoderLosses.length > 0 &&
+      decoderLosses.every((loss) => loss !== null)
+    ) {
+      try {
+        recordSkip({
+          suite: "editor-package",
+          test: `${name} preview worker`,
+          capability: "webcodecs-video",
+          reason: decoderLosses[0],
+        });
+        ok = true;
+      } catch (error) {
+        data.required = error.message;
+      }
+    }
+    reportPage(name, ok, data, started);
+    return { data, ok };
+  };
+  const { data: proxyInWorker, ok: proxyInWorkerOk } = await openProxyPage(
+    "proxyInWorker",
+    "proxy=worker",
+  );
+  const { data: proxyInMemory, ok: proxyInMemoryOk } = await openProxyPage(
     "proxyInMemory",
     "proxy=no-create-writable",
-    false,
-  );
-  let proxyInMemoryOk = proxyInMemory.ok;
-  const decoderLosses = (proxyInMemory.reported ?? []).map(
-    virtualMachineWorkerDecoder,
-  );
-  if (
-    !proxyInMemoryOk &&
-    proxyInMemory.status?.available === true &&
-    decoderLosses.length > 0 &&
-    decoderLosses.every((loss) => loss !== null)
-  ) {
-    try {
-      recordSkip({
-        suite: "editor-package",
-        test: "proxyInMemory preview worker",
-        capability: "webcodecs-video",
-        reason: decoderLosses[0],
-      });
-      proxyInMemoryOk = true;
-    } catch (error) {
-      proxyInMemory.required = error.message;
-    }
-  }
-  reportPage(
-    "proxyInMemory",
-    proxyInMemoryOk,
-    proxyInMemory,
-    proxyInMemoryStarted,
   );
   const { data: noAudioDecoder } = await openPage(
     "noAudioDecoder",
@@ -414,6 +416,7 @@ export const app=<EditorProvider editor={editor}><Selected/><EditorPreview bridg
       webkitStorage.ok &&
       noAudioEncoder.ok &&
       noCreateWritable.ok &&
+      proxyInWorkerOk &&
       proxyInMemoryOk &&
       noAudioDecoder.ok &&
       exactRate.ok &&
@@ -439,6 +442,7 @@ export const app=<EditorProvider editor={editor}><Selected/><EditorPreview bridg
     webkitStorage,
     noAudioEncoder,
     noCreateWritable,
+    proxyInWorker,
     proxyInMemory,
     noAudioDecoder,
     exactRate,

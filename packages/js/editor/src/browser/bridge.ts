@@ -135,11 +135,8 @@ import {
   stageSequence,
   extensionWasmUrls,
 } from "./runtime/extension-import.js";
-import {
-  ProxyStore,
-  proxyTargetSize,
-  resolveProxyLongEdge,
-} from "./runtime/proxies.js";
+import { ProxyStore, resolveProxyLongEdge } from "./runtime/proxies.js";
+import { proxyTargetSize } from "./runtime/proxy-conversion.js";
 import { resolveThumbnailWidth } from "./runtime/thumbnail.js";
 import {
   blockingIssues,
@@ -813,7 +810,10 @@ export function createMediaAdapter({
 export function createProxyStore(
   runtimeAssets: RuntimeAssets = {},
 ): ProxyStoreLike {
-  return new ProxyStore({ engine: engineLoader(runtimeAssets.wasmUrl) });
+  return new ProxyStore({
+    engine: engineLoader(runtimeAssets.wasmUrl),
+    workerFactory: runtimeAssets.proxyWorkerFactory,
+  });
 }
 
 /**

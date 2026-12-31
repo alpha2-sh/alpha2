@@ -1769,6 +1769,111 @@ report({
 `;
 }
 
+const proxyWorker = `
+const proxyWorker = "/worker-modules/packages/js/editor/dist/browser/proxy-worker-entry.js";
+const proxyFiles = async () => {
+  const names = [];
+  const root = await navigator.storage.getDirectory();
+  const directory = await root.getDirectoryHandle("alpha2-proxies").catch(() => null);
+  if (directory) for await (const name of directory.keys()) names.push(name);
+  return names;
+};
+`;
+
+export function editorProxyInWorker() {
+  return `${prelude}${workerPreview}${proxyWorker}
+const bytes = await decodableVideo("h264-1080p.mp4", "vp9-128.webm");
+const hash = await sha256(await bytes.arrayBuffer());
+let pageEncoders = 0;
+const PageVideoEncoder = globalThis.VideoEncoder;
+globalThis.VideoEncoder = class extends PageVideoEncoder {
+  constructor(init) {
+    super(init);
+    pageEncoders += 1;
+  }
+};
+/** @type {any[]} */
+let proxyReplies = [];
+let started = () => {};
+let progressed = () => {};
+const proxyWorkerFactory = () => {
+  const worker = new Worker(proxyWorker, { type: "module" });
+  worker.addEventListener("message", ({ data }) => {
+    proxyReplies.push(data.type);
+    if (data.type === "started") started();
+    if (data.type === "progress") progressed();
+  });
+  return worker;
+};
+const open = async (assets) => {
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor, audio: false,
+    runtimeAssets: { ...runtimeAssets, workerFactory: recordedWorker, ...assets } });
+  const canvas = document.createElement("canvas");
+  document.body.append(canvas);
+  await bridge.bindPreview(canvas);
+  const id = await importVideo(bridge, bytes);
+  const span = { start: 0, end: 40000 };
+  const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V",
+    clips: [{ id: "c", source_id: id, timeline_range: span, source_range: span }] } });
+  if (placed.ok === false) throw placed.error;
+  return { bridge, id, close: async () => { await bridge.dispose(); editor.dispose(); } };
+};
+const recordOf = async () => {
+  const root = await navigator.storage.getDirectory();
+  const directory = await root.getDirectoryHandle("alpha2-proxies");
+  const { made_from, ...record } = JSON.parse(
+    await (await (await directory.getFileHandle(hash + ".json")).getFile()).text());
+  return record;
+};
+
+const page = await open({});
+await page.bridge.generateProxy(page.id);
+const onPage = { encoders: pageEncoders, record: await recordOf() };
+await page.bridge.removeProxies([hash]);
+await page.close();
+pageEncoders = 0;
+
+const worker = await open({ proxyWorkerFactory });
+const begun = new Promise((resolve) => { started = () => resolve(true); });
+let widestGap = 0;
+let last = performance.now();
+const timer = setInterval(() => {
+  widestGap = Math.max(widestGap, performance.now() - last);
+  last = performance.now();
+}, 5);
+const making = worker.bridge.generateProxy(worker.id);
+await begun;
+const soughtMeanwhile = await worker.bridge.seek(20000);
+await making;
+clearInterval(timer);
+const inWorker = { encoders: pageEncoders, record: await recordOf(), files: await proxyFiles(),
+  lastReply: proxyReplies.at(-1), widestGap: Math.round(widestGap) };
+await worker.bridge.removeProxies([hash]);
+
+const controller = new AbortController();
+proxyReplies = [];
+progressed = () => controller.abort();
+const cancelled = await codeOf(worker.bridge.generateProxy(worker.id, { signal: controller.signal }));
+const afterCancel = { cancelled, lastReply: proxyReplies.at(-1), files: await proxyFiles() };
+
+proxyReplies = [];
+let disposal;
+progressed = () => { disposal ??= worker.close(); };
+const ended = await codeOf(worker.bridge.generateProxy(worker.id));
+await disposal;
+const afterDispose = { ended, files: await proxyFiles() };
+report({
+  ok: onPage.encoders > 0 && inWorker.encoders === 0 && inWorker.lastReply === "converted"
+    && JSON.stringify(inWorker.record) === JSON.stringify(onPage.record)
+    && inWorker.files.length === 2 && soughtMeanwhile
+    && cancelled !== "resolved" && afterCancel.files.length === 0
+    && ended !== "resolved" && afterDispose.files.length === 0,
+  onPage, inWorker, soughtMeanwhile, afterCancel, afterDispose,
+});
+`;
+}
+
 export function editorExpiredUrlMainRenderer() {
   return `${prelude}${heldClip}
 const url = await heldClip();

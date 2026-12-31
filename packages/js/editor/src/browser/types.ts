@@ -49,6 +49,13 @@ export interface RuntimeAssets {
    * the page.
    */
   readonly extractWorkerFactory?: () => Worker;
+  /**
+   * Creates a worker running the `@alpha2-sh/editor/proxy-worker` entry, in which `generateProxy`
+   * converts a video (one worker per proxy, terminated when it settles or is cancelled). Without
+   * one, or if it cannot start, proxies are converted on the page's thread. Used by the built-in
+   * proxy store.
+   */
+  readonly proxyWorkerFactory?: () => Worker;
   /** The engine's wasm binary (`alpha2/wasm`). */
   readonly wasmUrl?: string | URL;
   /**
