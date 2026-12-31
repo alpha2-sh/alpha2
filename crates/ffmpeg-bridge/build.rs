@@ -33,6 +33,8 @@ fn main() {
             "Alpha2VulkanQueueFamily",
             "Alpha2VideoToolboxFrameInfo",
             "Alpha2D3D12FrameInfo",
+            "Alpha2D3D12DecodeMinimums",
+            "Alpha2D3D12RefusedSize",
         ],
         "interop.rs",
     );

@@ -8,8 +8,10 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use alpha2_ffmpeg_bridge::{
-    D3D12EncodeFrameAccess, D3D12FrameLease, GpuFault, d3d12_frame_fence_value,
+    D3D12DecodeMinimum, D3D12EncodeFrameAccess, D3D12FrameLease, D3D12RefusedSize, GpuFault,
+    d3d12_frame_fence_value, d3d12_refused_size,
 };
+use rsmpeg::avcodec::{AVCodec, AVCodecContext};
 use rsmpeg::avutil::AVFrame;
 use rsmpeg::ffi;
 use windows::Win32::Foundation::HANDLE;
@@ -1861,4 +1863,81 @@ fn an_hresult_is_given_in_hex_with_its_name() {
         hresult_text(0x8899_0001_u32.cast_signed()),
         "HRESULT 0x88990001"
     );
+}
+
+#[test]
+#[allow(clippy::cast_possible_wrap)]
+fn a_decoder_below_its_codecs_minimum_is_refused_before_ffmpeg_sees_the_size() {
+    let Some(mut context) = shared_context() else {
+        return;
+    };
+    let from = |width, height| D3D12DecodeMinimum { width, height };
+    context.decode_minimums = D3D12DecodeMinimums {
+        h264: from(128, 160),
+        hevc: from(192, 176),
+        vp9: from(208, 144),
+        av1: from(176, 224),
+    };
+    let offered = [
+        ffi::AV_PIX_FMT_D3D12,
+        ffi::AV_PIX_FMT_YUV420P,
+        ffi::AV_PIX_FMT_NONE,
+    ];
+    let asked = |decoder: &mut AVCodecContext, width: u32, height: u32| {
+        // SAFETY: a live codec context this test alone uses, and a list ending in NONE.
+        unsafe {
+            let raw = decoder.as_mut_ptr();
+            (*raw).coded_width = width as i32;
+            (*raw).coded_height = height as i32;
+            (*raw).width = width as i32;
+            (*raw).height = height as i32;
+            (*raw).sw_pix_fmt = ffi::AV_PIX_FMT_YUV420P;
+            alpha2_ffmpeg_bridge::d3d12_get_format_callback()(raw, offered.as_ptr())
+        }
+    };
+    for (name, minimum) in [
+        (c"h264", from(128, 160)),
+        (c"hevc", from(192, 176)),
+        (c"vp9", from(208, 144)),
+        (c"av1", from(176, 224)),
+        (c"mpeg4", from(0, 0)),
+    ] {
+        let codec = AVCodec::find_decoder_by_name(name).expect("a decoder");
+        let mut decoder = AVCodecContext::new(&codec);
+        decoder.set_hw_device_ctx(context.decode_device().expect("a device context"));
+        decoder.open(None).expect("the decoder opens");
+        if minimum == from(0, 0) {
+            asked(&mut decoder, 16, 16);
+            assert_eq!(d3d12_refused_size(&decoder), None, "{name:?}");
+            continue;
+        }
+        assert_eq!(
+            asked(&mut decoder, minimum.width, minimum.height),
+            ffi::AV_PIX_FMT_D3D12,
+            "{name:?}"
+        );
+        assert_eq!(d3d12_refused_size(&decoder), None, "{name:?}");
+        for (width, height) in [
+            (minimum.width - 1, minimum.height),
+            (minimum.width, minimum.height - 1),
+        ] {
+            assert_eq!(
+                asked(&mut decoder, width, height),
+                ffi::AV_PIX_FMT_NONE,
+                "{name:?} {width}x{height}"
+            );
+            assert_eq!(
+                d3d12_refused_size(&decoder),
+                Some(D3D12RefusedSize {
+                    width,
+                    height,
+                    minimum
+                }),
+                "{name:?}"
+            );
+        }
+    }
+    let mut other = AVCodecContext::new(&AVCodec::find_decoder_by_name(c"vp9").expect("vp9"));
+    other.set_hw_device_ctx(context.decode_device().expect("a device context"));
+    assert_eq!(d3d12_refused_size(&other), None, "each session has its own");
 }
