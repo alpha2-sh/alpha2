@@ -65,7 +65,23 @@ export const answer: GenerateProxyResult = ${JSON.stringify(result)};
         sample_rate: 48_000,
       },
       sources: [{ id: "v", kind: "video", locator: "v.mp4" }],
-      timeline: { tracks: [] },
+      timeline: {
+        tracks: [
+          {
+            id: "t",
+            kind: "video",
+            name: "T",
+            clips: [
+              {
+                id: "c",
+                source_id: "v",
+                timeline_range: { start: 0, end: 60_000 },
+                source_range: { start: 0, end: 60_000 },
+              },
+            ],
+          },
+        ],
+      },
     },
     assets: { v: input },
     proxies: { v: [{ path: result.output }] },
