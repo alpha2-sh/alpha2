@@ -1,0 +1,16 @@
+{
+  "threshold": 0.05,
+  "files": [
+    { "file": "audio-seek-aac.mkv", "rate": 48000, "first": 1, "last": 76799 },
+    { "file": "audio-seek-aac-44100.mkv", "rate": 44100, "first": 1, "last": 70559 },
+    { "file": "audio-seek-aac.mp4", "rate": 48000, "first": 1, "last": 76799 },
+    { "file": "audio-seek-aac-remux.mp4", "rate": 48000, "first": 1021, "last": 77819 },
+    { "file": "audio-seek-opus.webm", "rate": 48000, "first": 1, "last": 76679 },
+    { "file": "audio-mp3-lame.mp3", "rate": 44100, "first": 1112, "last": 23148 },
+    { "file": "audio-mp3-mpeg2-id3v1.mp3", "rate": 22050, "first": 1109, "last": 12127 },
+    { "file": "audio-mp3-mpeg25-info.mp3", "rate": 8000, "first": 1107, "last": 5103 },
+    { "file": "audio-only-aac-priming.m4a", "rate": 44100, "first": 3, "last": 17639 },
+    { "file": "audio-he-aac-v2.m4a", "rate": 48000, "first": 5137, "last": 101542 },
+    { "file": "audio-adts.aac", "rate": 48000, "first": 1032, "last": 20217 }
+  ]
+}

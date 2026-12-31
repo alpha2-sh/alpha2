@@ -63,6 +63,7 @@ alpha2-gpu = { workspace = true, features = ["serial-acquisition", "validation-l
 alpha2-provider-contract = { workspace = true, default-features = false }
 alpha2-model.workspace = true
 image-webp = "0.2.4"
+serde_json.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 alpha2-gpu = { workspace = true, optional = true }

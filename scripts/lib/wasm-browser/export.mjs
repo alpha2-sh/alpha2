@@ -156,6 +156,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
       const onGrid = times.every((time, index) => Math.abs(time - index / 30) <= slack);
       const videoDuration = await video.computeDuration();
       const audioDuration = audio === null ? null : await audio.computeDuration();
+      const color = await video.getColorSpace();
       const probe = sink.videoLatencyProbe;
       const latency = sink.videoEncodeLatencyMs;
       const priming = sink.aacPrimingProbe;
@@ -167,6 +168,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
       const ok = reported
         && (boxes.length === 0 || (boxes.includes("moov") && boxes.indexOf("moov") < boxes.indexOf("mdat")))
         && format === formats[container]
+        && (videoCodec !== "vp9" || (color.matrix === "bt709" && color.primaries === "bt709" && color.fullRange === false))
         && video.codec === videoCodec
         && (audio?.codec ?? undefined) === audioCodec
         && times.length === FRAMES
@@ -174,7 +176,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
         && Math.abs(videoDuration - 1) <= 1 / 30 + slack
         && (audioDuration === null || Math.abs(audioDuration - 1) < 0.05);
       return {
-        ok, format, boxes, videoCodec: video.codec, audioCodec: audio?.codec ?? null, frames: times.length, onGrid,
+        ok, format, boxes, color, videoCodec: video.codec, audioCodec: audio?.codec ?? null, frames: times.length, onGrid,
         reported, latencyProbe: probe, encodeLatency: latency, primingProbe: priming ?? null,
         videoDuration: Number(videoDuration.toFixed(4)),
         audioDuration: audioDuration === null ? null : Number(audioDuration.toFixed(4)),
@@ -185,6 +187,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
   };
   const results = {
     webm: await exportOne("webm", "vp9", ["opus"]),
+    "mkv-vp9": await exportOne("mkv", "vp9", ["opus"]),
     mkv: await exportOne("mkv", "avc", ["aac", "opus"]),
     mov: await exportOne("mov", "avc", ["aac"]),
     "mp4-av1": await exportOne("mp4", "av1", ["opus"]),

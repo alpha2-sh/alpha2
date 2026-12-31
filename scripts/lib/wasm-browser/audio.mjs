@@ -58,6 +58,44 @@ if (typeof AudioDecoder === "undefined") {
 `;
 }
 
+export function audioSamplePositions() {
+  return `
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+if (typeof AudioDecoder === "undefined") {
+  report({ skipped: "this browser has no WebCodecs AudioDecoder", capability: "webcodecs-audio" });
+} else {
+  const { threshold, files } = await (await fetch("/tests/cases/audio-sample-positions.json")).json();
+  const wrong = {};
+  const audible = async (bytes, rate, startTicks, endTicks) => {
+    const decoder = await MediabunnyAudioDecoder.open("a", bytes, wasm);
+    try {
+      const block = await decoder.refill({ sourceId: "a", startMediaTimeTicks: startTicks, endMediaTimeTicks: endTicks, generation: 1 }, rate);
+      const heard = (sample) => Math.abs(sample) > threshold;
+      const [plane] = block.channels;
+      return [plane.findIndex(heard), plane.findLastIndex(heard)].map((at) => at + Number(block.startSample));
+    } finally {
+      decoder.close();
+    }
+  };
+  for (const { file, rate, first, last } of files) {
+    const bytes = new Uint8Array(await (await fetch("/tests/corpus/" + file)).arrayBuffer());
+    const end = BigInt(Math.round((last / rate) * 120000));
+    try {
+      const [start, played] = await audible(bytes, rate, 0n, end + 6000n);
+      const [, sought] = await audible(bytes, rate, end - 6000n, end + 6000n);
+      if ([start - first, played - last, sought - last].some((off) => Math.abs(off) > 8))
+        wrong[file] = { start, played, sought, native: [first, last] };
+    } catch (error) {
+      wrong[file] = String(error);
+    }
+  }
+  report({ ok: Object.keys(wrong).length === 0, files: files.length, wrong });
+}
+`;
+}
+
 // A native host subtracts a Matroska track's CodecDelay; mediabunny does not, so the binding must.
 export function audioMatroskaCodecDelay() {
   return `

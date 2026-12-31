@@ -77,6 +77,7 @@ pub(crate) fn encoder_capability(name: &str) -> Option<alpha2_test_support::Capa
 mod alpha;
 mod audio_files;
 mod audio_io;
+mod audio_positions;
 mod conformance;
 mod containers;
 mod copies;

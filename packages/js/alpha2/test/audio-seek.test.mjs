@@ -6,9 +6,18 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { AudioSample, CustomAudioDecoder, registerDecoder } from "mediabunny";
+import {
+  ALL_FORMATS,
+  AudioSample,
+  BufferSource,
+  CustomAudioDecoder,
+  EncodedPacketSink,
+  Input,
+  registerDecoder,
+} from "mediabunny";
 
 import { MediabunnyAudioDecoder } from "../dist/mediabunny.js";
+import { withOneByteTrackNumbers } from "./matroska-tracks.mjs";
 
 const wasmDirectory = join(resolve(import.meta.dirname, ".."), "wasm");
 const binding = existsSync(join(wasmDirectory, "alpha2_wasm.js"))
@@ -28,6 +37,9 @@ const needsWasm = binding === null && "the wasm package is not built";
 
 const RATE = 48_000;
 const FRAMES = { aac: 1_024, opus: 960 };
+
+const nameOf = (packet) =>
+  packet.data.reduce((hash, byte) => (hash * 31 + byte) % 7_919, 7) / 7_919;
 
 /**
  * Samples name their packet and position. Like WebCodecs Opus, it drops the `OpusHead` pre-skip
@@ -53,7 +65,7 @@ class PacketNamingDecoder extends CustomAudioDecoder {
   }
   decode(packet) {
     const frames = FRAMES[this.codec];
-    const name = (Math.round(packet.timestamp * 1e6) % 7_919) / 7_919;
+    const name = nameOf(packet);
     const data = new Float32Array(frames - this.skip);
     for (let index = this.skip; index < frames; index += 1)
       data[index - this.skip] = (name + index / frames) / 2;
@@ -77,6 +89,19 @@ const corpus = (name) =>
   readFile(new URL(`../../../../tests/corpus/${name}`, import.meta.url)).then(
     (bytes) => new Uint8Array(bytes),
   );
+
+async function packets(bytes) {
+  const input = new Input({
+    source: new BufferSource(bytes),
+    formats: ALL_FORMATS,
+  });
+  try {
+    const sink = new EncodedPacketSink(await input.getPrimaryAudioTrack());
+    return await Array.fromAsync(sink.packets());
+  } finally {
+    input.dispose();
+  }
+}
 
 async function window(decoder, startMs, endMs) {
   const block = await decoder.refill(
@@ -128,28 +153,31 @@ for (const name of [
   );
 }
 
-// A Matroska block is timed `CodecDelay` (21 ms for AAC) after its samples; mediabunny's own
-// timestamps would put the first packet 1024 samples late.
 test(
-  "a Matroska track's samples are presented its CodecDelay before their block times",
+  "sample 0 is the first one after the encoder delay, wherever the container says it",
   { skip: needsWasm },
   async () => {
-    for (const [name, timestamp] of [
-      ["audio-seek-aac.mkv", 21_000],
-      ["audio-seek-aac.mp4", 0],
+    const matroska = await corpus("audio-seek-aac.mkv");
+    for (const [name, bytes] of [
+      ["Matroska", matroska],
+      [
+        "Matroska with other track numbers",
+        withOneByteTrackNumbers(matroska, (number) => number + 6),
+      ],
+      ["MP4", await corpus("audio-seek-aac.mp4")],
     ]) {
+      const [, first] = await packets(bytes);
       const decoder = await MediabunnyAudioDecoder.open(
         "audio",
-        await corpus(name),
+        bytes,
         binding,
       );
       try {
         const { start, samples } = await window(decoder, 0, 100);
-        const named = (timestamp % 7_919) / 7_919;
         for (const sample of [0, 1, 500, 1_023])
           assert.equal(
             samples[sample - start],
-            Math.fround((named + sample / 1_024) / 2),
+            Math.fround((nameOf(first) + sample / 1_024) / 2),
             `${name}, sample ${sample}`,
           );
       } finally {
