@@ -264,12 +264,8 @@ pub fn hevc_picture_class(packet: &[u8], length_size: usize) -> Option<HevcPictu
     None
 }
 
-/// The crop windows of every SPS in `extradata` (`avcC`, `hvcC` or Annex B); `None` when one does
-/// not parse.
-fn crop_windows(codec: ParameterSetCodec, extradata: &[u8]) -> Option<Vec<CropWindow>> {
-    let hevc = codec == ParameterSetCodec::Hevc;
-    sequence_parameter_sets(hevc, extradata)
-        .into_iter()
+fn crop_windows(hevc: bool, sets: Vec<&[u8]>) -> Option<Vec<CropWindow>> {
+    sets.into_iter()
         .map(|nal| if hevc { hevc_sps(nal) } else { h264_sps(nal) }.map(|facts| facts.crop))
         .collect()
 }
@@ -278,7 +274,10 @@ fn crop_windows(codec: ParameterSetCodec, extradata: &[u8]) -> Option<Vec<CropWi
 /// parse.
 #[must_use]
 pub fn crop_window(codec: ParameterSetCodec, extradata: &[u8]) -> Option<CropWindow> {
-    crop_windows(codec, extradata)?.first().copied()
+    let hevc = codec == ParameterSetCodec::Hevc;
+    crop_windows(hevc, sequence_parameter_sets(hevc, extradata))?
+        .first()
+        .copied()
 }
 
 /// Luma columns and rows the first SPS that crops a leading edge takes off the left and top.
@@ -287,13 +286,86 @@ pub fn crop_window(codec: ParameterSetCodec, extradata: &[u8]) -> Option<CropWin
 /// Annex B) holds no readable parameter set.
 #[must_use]
 pub fn leading_crop(codec: ParameterSetCodec, extradata: &[u8]) -> Option<(u32, u32)> {
-    let crops = crop_windows(codec, extradata)?;
+    let hevc = codec == ParameterSetCodec::Hevc;
+    leading_crop_of(hevc, sequence_parameter_sets(hevc, extradata))
+}
+
+/// [`leading_crop`] of the parameter sets ahead of the slices in `packet`, an access unit of the
+/// stream `extradata` describes.
+#[must_use]
+pub fn packet_leading_crop(
+    codec: ParameterSetCodec,
+    extradata: &[u8],
+    packet: &[u8],
+) -> Option<(u32, u32)> {
+    let hevc = codec == ParameterSetCodec::Hevc;
+    let length_size = if hevc {
+        hevc_nal_length_size(extradata)
+    } else {
+        avc_nal_length_size(extradata)
+    };
+    let mut units = match length_size {
+        Some(length_size) => length_prefixed_units_before_slices(hevc, length_size, packet),
+        None => annex_b_units(annex_b_before_slices(hevc, packet)),
+    };
+    units.retain(|unit| is_sps(hevc, unit));
+    leading_crop_of(hevc, units)
+}
+
+fn leading_crop_of(hevc: bool, sets: Vec<&[u8]>) -> Option<(u32, u32)> {
+    let crops = crop_windows(hevc, sets)?;
     let first = *crops.first()?;
     let leading = crops
         .into_iter()
         .find(|crop| crop.left > 0 || crop.top > 0)
         .unwrap_or(first);
     Some((leading.left, leading.top))
+}
+
+fn avc_nal_length_size(extradata: &[u8]) -> Option<usize> {
+    match extradata {
+        [1, _, _, _, lengths, ..] => Some(usize::from(lengths & 3) + 1),
+        _ => None,
+    }
+}
+
+/// ITU-T H.264 Table 7-1 and ITU-T H.265 Table 7-1.
+const fn is_slice(hevc: bool, header: u8) -> bool {
+    if hevc {
+        (header >> 1) & 0x3f < 32
+    } else {
+        matches!(header & 0x1f, 1..=5)
+    }
+}
+
+fn annex_b_before_slices(hevc: bool, packet: &[u8]) -> &[u8] {
+    let slice = packet
+        .windows(4)
+        .position(|bytes| bytes[..3] == [0, 0, 1] && is_slice(hevc, bytes[3]));
+    &packet[..slice.unwrap_or(packet.len())]
+}
+
+fn length_prefixed_units_before_slices(
+    hevc: bool,
+    length_size: usize,
+    packet: &[u8],
+) -> Vec<&[u8]> {
+    let mut units = Vec::new();
+    let mut rest = packet;
+    while let Some((length, after)) = rest.split_at_checked(length_size) {
+        let length = length
+            .iter()
+            .fold(0_usize, |length, byte| length << 8 | usize::from(*byte));
+        let Some((unit, next)) = after.split_at_checked(length) else {
+            break;
+        };
+        if unit.first().is_some_and(|header| is_slice(hevc, *header)) {
+            break;
+        }
+        units.push(unit);
+        rest = next;
+    }
+    units
 }
 
 /// The layers besides the base one that an HEVC VPS declares.
@@ -396,20 +468,23 @@ fn skip_profile_tier_level(
 
 /// The SPS NAL units (header included, still escaped) of a sample description.
 fn sequence_parameter_sets(hevc: bool, extradata: &[u8]) -> Vec<&[u8]> {
-    let is_sps = |nal: &[u8]| match (hevc, nal) {
+    let units = match (hevc, extradata) {
+        (false, [1, ..]) => avcc_units(extradata),
+        (true, _) if is_hvcc_record(extradata) => hvcc_units(extradata),
+        _ => annex_b_units(extradata),
+    };
+    units.into_iter().filter(|nal| is_sps(hevc, nal)).collect()
+}
+
+fn is_sps(hevc: bool, nal: &[u8]) -> bool {
+    match (hevc, nal) {
         (false, [header, ..]) => header & 0x1f == 7,
         // Type 33 at the base layer only: a higher layer's SPS is laid out differently.
         (true, [first, second, ..]) => {
             (first >> 1) & 0x3f == 33 && (first & 1) == 0 && second >> 3 == 0
         }
         _ => false,
-    };
-    let units = match (hevc, extradata) {
-        (false, [1, ..]) => avcc_units(extradata),
-        (true, _) if is_hvcc_record(extradata) => hvcc_units(extradata),
-        _ => annex_b_units(extradata),
-    };
-    units.into_iter().filter(|nal| is_sps(nal)).collect()
+    }
 }
 
 /// The parameter sets of an `avcC` box body: its SPS list, then its PPS list.
@@ -1061,7 +1136,8 @@ mod tests {
     use super::{
         HevcLayers, HevcPictureClass, ParameterSetCodec, Vp9Format, avc_decoder_config,
         crop_window, hevc_decoder_config, hevc_layers, hevc_nal_length_size, hevc_picture_class,
-        hvcc_units, leading_crop, length_prefixed_units, sequence_facts, vp9_format,
+        hvcc_units, leading_crop, length_prefixed_units, packet_leading_crop, sequence_facts,
+        vp9_format,
     };
     use alpha2_media::ColorMetadata;
 
@@ -1288,6 +1364,85 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn with_length(size: usize, unit: &[u8]) -> Vec<u8> {
+        let mut data = unit.len().to_be_bytes()[8 - size..].to_vec();
+        data.extend_from_slice(unit);
+        data
+    }
+
+    #[test]
+    fn a_packets_leading_crop_is_read_from_the_parameter_sets_ahead_of_its_slices() {
+        let (cropped, plain) = (h264_sps(&[0xcb, 0xf0]), h264_sps(&[0xb0]));
+        let (hevc_cropped, hevc_plain) = (hevc_sps(&[0x19, 0x7e]), hevc_sps(&[0x16]));
+        for (codec, record, delimiter, cropped, plain, slice) in [
+            (
+                ParameterSetCodec::H264,
+                avcc(&plain),
+                [0x09, 0xf0],
+                &cropped,
+                &plain,
+                [0x65, 0x88],
+            ),
+            (
+                ParameterSetCodec::Hevc,
+                hvcc(&hevc_plain),
+                [0x46, 0x01],
+                &hevc_cropped,
+                &hevc_plain,
+                [0x26, 0x01],
+            ),
+        ] {
+            for length_size in [None, Some(1), Some(2), Some(4)] {
+                let mut extradata = record.clone();
+                if let Some(size) = length_size {
+                    let at = if codec == ParameterSetCodec::H264 {
+                        4
+                    } else {
+                        21
+                    };
+                    extradata[at] = 0xfc | u8::try_from(size - 1).unwrap();
+                } else {
+                    extradata = annex_b(plain);
+                }
+                let packet = |units: &[&[u8]]| {
+                    units
+                        .iter()
+                        .flat_map(|unit| {
+                            length_size
+                                .map_or_else(|| start_coded(unit), |size| with_length(size, unit))
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let crop = |units: &[&[u8]]| packet_leading_crop(codec, &extradata, &packet(units));
+                let name = format!("{codec:?}, {length_size:?}");
+                assert_eq!(crop(&[&delimiter, cropped, &slice]), Some((8, 0)), "{name}");
+                assert_eq!(crop(&[&delimiter, plain, &slice]), Some((0, 0)), "{name}");
+                assert_eq!(crop(&[plain, cropped, &slice]), Some((8, 0)), "{name}");
+                assert_eq!(crop(&[&delimiter, &slice]), None, "{name}");
+                assert_eq!(crop(&[&slice, cropped]), None, "{name}");
+                assert_eq!(crop(&[&cropped[..9], &slice]), None, "{name}");
+                assert_eq!(crop(&[]), None, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_length_past_the_packet_ends_the_search_for_parameter_sets() {
+        let sps = h264_sps(&[0xcb, 0xf0]);
+        let mut packet = with_length(4, &sps);
+        packet.truncate(packet.len() - 1);
+        let record = avcc(&h264_sps(&[0xb0]));
+        assert_eq!(
+            packet_leading_crop(ParameterSetCodec::H264, &record, &packet),
+            None
+        );
+        let huge = [0xff; 6];
+        assert_eq!(
+            packet_leading_crop(ParameterSetCodec::H264, &record, &huge),
+            None
+        );
     }
 
     #[test]
