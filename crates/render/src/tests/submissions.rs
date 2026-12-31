@@ -1198,11 +1198,16 @@ fn a_submission_predicted_over_the_budget_is_counted() {
 #[test]
 fn a_wait_on_a_split_frame_finds_its_completions_late_only_before_the_ones_it_saw() {
     let _lock = gpu_test_lock();
-    let renderer = Renderer::new(own_device());
+    let gpu = own_device();
+    let renderer = Renderer::new(gpu.clone());
     let (effect, _) = registered(&renderer, heavy_effect());
-    let (size, view, frame_ms) =
-        with_watchdog(UNSPLIT_WATCHDOG_MS, || busy_size(&renderer, &effect));
-    let (frame, _) = with_watchdog(frame_ms, || exported_frame(&renderer, &effect, &view, size));
+    let (view, size, whole) = with_watchdog(UNSPLIT_WATCHDOG_MS, || {
+        let (size, view, _) = busy_size(&renderer, &effect);
+        let (whole, _) = exported_frame(&renderer, &effect, &view, size);
+        (view, size, whole)
+    });
+    seeded_at(&gpu, whole.cost.unit_pixels(), 8.0);
+    let (frame, _) = exported_frame(&renderer, &effect, &view, size);
     let submissions = usize::try_from(frame.submissions).expect("fits");
     assert!(submissions >= 4, "{frame:?}");
     let kept = renderer.submission_clock.kept_seen_as_they_happened();
