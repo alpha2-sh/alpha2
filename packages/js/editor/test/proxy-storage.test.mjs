@@ -190,6 +190,32 @@ test("a proxy whose encoder stops making progress fails as stalled and leaves no
   }
 });
 
+for (const [name, reason] of [
+  ["fails as stalled", null],
+  ["can be cancelled", new Error("panel closed")],
+])
+  test(`a proxy whose encoder never answers ${name} and leaves nothing behind`, async () => {
+    const opfs = origin();
+    try {
+      const { ProxyStore } = await storeModule();
+      const input = await original(30);
+      const controller = new AbortController();
+      encoder.hang = () => {
+        if (reason) setTimeout(() => controller.abort(reason));
+        return true;
+      };
+      const store = new ProxyStore({ stallMs: reason ? 60_000 : 200 });
+      await assert.rejects(
+        store.generate(input, made_from(hashA), { signal: controller.signal }),
+        (error) => (reason ? error === reason : error.code === "proxy_stalled"),
+      );
+      assert.deepEqual(opfs.files(), []);
+    } finally {
+      encoder.hang = () => false;
+      opfs.close();
+    }
+  });
+
 test("without a writable origin-private file system a proxy is kept in memory, within a limit", async () => {
   const opfs = origin({ writable: false });
   try {

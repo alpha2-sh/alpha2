@@ -112,13 +112,43 @@ export async function convertProxy(
     signal?.throwIfAborted();
     const convert = async (encoder) => {
       const sink = await openOutput(unfinished, memory);
+      let stallTimer = 0;
       try {
         const output = new Output({
           // No fast start: samples stream out as muxed and nothing rewrites the payload.
           format: new Mp4OutputFormat({ fastStart: false }),
           target: sink.target,
         });
-        const conversion = await Conversion.init({
+        // Raced against the conversion, since a stalled encoder may not settle even when cancelled.
+        let stalled = null;
+        /** @type {Conversion | null} */
+        let conversion = null;
+        let failStalled = () => {};
+        const stall = new Promise((_, reject) => {
+          failStalled = reject;
+        });
+        const armStall = () => {
+          clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => {
+            stalled = new EditorError(
+              "proxy_stalled",
+              `The proxy of ${file.name} made no progress for ${Math.round(stallMs / 1000)} s; the browser's video decoder or encoder stopped`,
+              "proxy",
+            );
+            failStalled(stalled);
+            cancel();
+          }, stallMs);
+        };
+        // Discard before the output closes it so a cancelled proxy is never committed.
+        cancel = () => {
+          void sink.discard();
+          if (conversion) void conversion.cancel();
+          else failStalled(signal?.reason);
+        };
+        sink.onOverflow = cancel;
+        signal?.throwIfAborted();
+        armStall();
+        const initialized = Conversion.init({
           input,
           output,
           tracks: "all",
@@ -143,6 +173,8 @@ export async function convertProxy(
             track === audio ? { codec: audioCodec } : { discard: true },
           showWarnings: false,
         });
+        initialized.catch(() => {});
+        conversion = await Promise.race([initialized, stall]);
         if (!conversion.isValid)
           throw new EditorError(
             "unsupported_media",
@@ -162,32 +194,6 @@ export async function convertProxy(
             `Cannot make a proxy of ${file.name}: this browser cannot convert its ${left.track === video ? "video" : "audio"} (${left.reason})`,
             "proxy",
           );
-        // Discard before the output closes it so a cancelled proxy is never committed.
-        cancel = () => {
-          void sink.discard();
-          void conversion.cancel();
-        };
-        sink.onOverflow = cancel;
-        signal?.throwIfAborted();
-        // Raced against the conversion, since a stalled encoder may not settle even when cancelled.
-        let stalled = null;
-        let stallTimer = 0;
-        let failStalled = () => {};
-        const stall = new Promise((_, reject) => {
-          failStalled = reject;
-        });
-        const armStall = () => {
-          clearTimeout(stallTimer);
-          stallTimer = setTimeout(() => {
-            stalled = new EditorError(
-              "proxy_stalled",
-              `The proxy of ${file.name} made no progress for ${Math.round(stallMs / 1000)} s; the browser's video decoder or encoder stopped`,
-              "proxy",
-            );
-            failStalled(stalled);
-            cancel();
-          }, stallMs);
-        };
         conversion.onProgress = (fraction) => {
           armStall();
           onProgress?.(fraction);
@@ -237,6 +243,7 @@ export async function convertProxy(
           );
         return { record, file: sink.onDisk ? null : proxy };
       } catch (error) {
+        clearTimeout(stallTimer);
         await sink.discard().catch(() => {});
         throw error;
       }
