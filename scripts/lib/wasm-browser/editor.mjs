@@ -1894,6 +1894,8 @@ const shown = async (blob, time, size) => {
   input.dispose();
   return { width, height, pixels: context.getImageData(0, 0, width, height).data };
 };
+if (!(await VideoEncoder.isConfigSupported({ codec: "avc1.640028", width: 480, height: 270 })).supported)
+  skip("webcodecs-video", "this browser has no H.264 encoder");
 const store = createProxyStore({ wasmUrl: runtimeAssets.wasmUrl });
 const rows = [];
 for (const [name, longEdge, time, limit] of /** @type {[string, number, number, number][]} */ ([

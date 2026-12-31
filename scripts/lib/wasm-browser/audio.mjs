@@ -68,6 +68,8 @@ if (typeof AudioDecoder === "undefined") {
 } else {
   const { threshold, files } = await (await fetch("/tests/cases/audio-sample-positions.json")).json();
   const wrong = {};
+  /** @type {any} */
+  let refused = null;
   const audible = async (bytes, rate, startTicks, endTicks) => {
     const decoder = await MediabunnyAudioDecoder.open("a", bytes, wasm);
     try {
@@ -88,10 +90,13 @@ if (typeof AudioDecoder === "undefined") {
       if ([start - first, played - last, sought - last].some((off) => Math.abs(off) > 8))
         wrong[file] = { start, played, sought, native: [first, last] };
     } catch (error) {
-      wrong[file] = String(error);
+      const refusal = await decodeRefusalSkip(error);
+      if (refusal === null) wrong[file] = String(error);
+      else refused ??= refusal;
     }
   }
-  report({ ok: Object.keys(wrong).length === 0, files: files.length, wrong });
+  const ok = Object.keys(wrong).length === 0;
+  report(ok && refused !== null ? { ...refused, files: files.length } : { ok, files: files.length, wrong });
 }
 `;
 }

@@ -163,15 +163,24 @@ fn a_large_proxy_stands_in_for_its_original() {
         return;
     }
     let directory = scratch_directory("proxy-large");
-    let proxy = stands_in(
-        &mut host,
-        &directory,
-        "h264-4k-long-gop.mp4",
-        960,
-        (960, 540),
-        None,
-    );
-    assert_key_frames(&proxy, 1.0, 10);
+    let adapter = host.renderer.adapter();
+    if cfg!(target_os = "windows") && alpha2_gpu::software_renderer_name(&adapter.name) {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::HardwareGpu,
+            "{} takes over ten minutes for ten seconds of 4K",
+            adapter.name
+        );
+    } else {
+        let proxy = stands_in(
+            &mut host,
+            &directory,
+            "h264-4k-long-gop.mp4",
+            960,
+            (960, 540),
+            None,
+        );
+        assert_key_frames(&proxy, 1.0, 10);
+    }
     stands_in(
         &mut host,
         &directory,

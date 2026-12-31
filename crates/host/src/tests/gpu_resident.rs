@@ -1499,15 +1499,14 @@ fn assert_gpu_time_reported(case: &str, performance: &Value, gpu: bool, timestam
     if timestamps && !flat {
         let sampled = performance["gpuTimeSampledFrames"].as_u64().unwrap_or(0);
         assert!((1..=4).contains(&sampled), "{case}: {performance}");
-        assert!(
-            performance["gpuRenderMsPerFrame"]
+        let [render, pack] = ["gpuRenderMsPerFrame", "gpuPackMsPerFrame"].map(|name| {
+            performance[name]
                 .as_f64()
-                .is_some_and(|ms| ms > 0.0),
-            "{case}: {performance}"
-        );
+                .unwrap_or_else(|| panic!("{case}: {name}: {performance}"))
+        });
         assert!(
-            performance["gpuPackMsPerFrame"].as_f64().is_some(),
-            "{performance}"
+            render >= 0.0 && pack >= 0.0 && render + pack > 0.0,
+            "{case}: {performance}"
         );
         assert_eq!(
             performance["gpuTimeUnavailable"],

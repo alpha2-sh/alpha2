@@ -426,6 +426,7 @@ fn each_codec_takes_the_gpu_path_or_says_why_not() {
                     error.message.contains(&encoder)
                         || error.message.contains(&format!("for {}", codec.as_str()))
                         || error.message.contains("shared with a hardware encoder")
+                        || error.message.contains("ID3D12VideoDevice3 unavailable")
                         || error.message.contains("ALPHA2_GPU_ENCODE is off"),
                     "{}",
                     error.message
