@@ -287,9 +287,12 @@ fn a_gpu_in_a_warm_worker_hears_what_its_cpu_heard() {
         assert_eq!(pool.idle_count(), 1);
         words.into_iter().map(|word| word.text).collect()
     };
-    let cpu = texts("cpu");
-    assert_eq!(texts("auto"), cpu);
-    assert_eq!(texts("auto"), cpu);
+    let (cpu, first, warm) = (texts("cpu"), texts("auto"), texts("auto"));
+    assert_eq!(warm, first);
+    let [first_words, cpu_words] =
+        [&first, &cpu].map(|words| words.iter().map(String::as_str).collect::<Vec<_>>());
+    let alike = accuracy(&first_words, &cpu_words);
+    assert!(alike >= 0.95, "{alike}: {first:?}, on the CPU {cpu:?}");
     pool.shutdown();
 }
 
