@@ -446,6 +446,9 @@ if [[ -n "${FFMPEG_ENCODERS:-}" ]]; then
   "${ENCODE[@]}" -f lavfi -i testsrc2=size=192x128:rate=30:duration=1 \
     -an -c:v libvpx-vp9 -b:v 300k -pix_fmt yuv420p -threads 1 \
     -fflags +bitexact -flags:v +bitexact vp9-128.webm
+  printf "file vp9-128.webm\nfile vp9.webm\n" > .vp9-res-change.txt
+  "${FFMPEG[@]}" -f concat -safe 0 -i .vp9-res-change.txt -map 0:v -c copy -fflags +bitexact vp9-res-change.webm
+  rm -f .vp9-res-change.txt
   # Lossless VP9 with alpha bands 0, 128 and 255.
   "${ENCODE[@]}" -f lavfi -i "color=c=0x00ff00:s=64x48:r=30:d=0.4,format=yuva420p,\
 geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if(lt(X,16),0,if(lt(X,32),128,255))'" \

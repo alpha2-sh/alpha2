@@ -581,9 +581,14 @@ fn an_hevc_alpha_source_opens_a_hardware_session_and_reports_alpha_dropped() {
     match decoder.decode_video_next(&CancelToken::default()) {
         Ok(frame) => assert!(frame.expect("a frame").is_hardware()),
         Err(DecodeError::Unsupported(reason)) => {
-            assert_eq!(
-                decoder.hardware_failure(),
-                Some(HardwareDecodeFallback::DecoderOpenFailed),
+            assert!(
+                matches!(
+                    decoder.hardware_failure(),
+                    Some(
+                        HardwareDecodeFallback::DecoderOpenFailed
+                            | HardwareDecodeFallback::UnsupportedSize
+                    )
+                ),
                 "{reason}"
             );
             alpha2_test_support::skip!(
