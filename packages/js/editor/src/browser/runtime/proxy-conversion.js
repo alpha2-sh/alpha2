@@ -111,6 +111,7 @@ export async function convertProxy(
         : "pcm-s16";
     signal?.throwIfAborted();
     const convert = async (encoder) => {
+      cancel = () => {};
       const sink = await openOutput(unfinished, memory);
       let stallTimer = 0;
       try {
@@ -248,19 +249,27 @@ export async function convertProxy(
         throw error;
       }
     };
+    const refused = (error) =>
+      signal?.aborted ||
+      (error instanceof EditorError && error.code !== "unsupported_media");
     const hardware = await hardwareEncoding(video, target);
     if (hardware)
       try {
         return await convert(hardware);
       } catch (error) {
-        if (
-          signal?.aborted ||
-          (error instanceof EditorError && error.code !== "unsupported_media")
-        )
-          throw error;
-        cancel = () => {};
+        if (refused(error)) throw error;
       }
-    return await convert({});
+    try {
+      return await convert({});
+    } catch (error) {
+      if (error instanceof EditorError || refused(error)) throw error;
+      // The browser may have chosen a hardware decoder or encoder that fails.
+      return await convert({ hardwareAcceleration: "prefer-software" }).catch(
+        (again) => {
+          throw refused(again) ? again : error;
+        },
+      );
+    }
   } finally {
     signal?.removeEventListener("abort", onAbort);
     input.dispose();
