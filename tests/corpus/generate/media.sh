@@ -558,6 +558,9 @@ PATCH
   "${FFMPEG[@]}" -i h264-bt709-transcode.mp4 -map 0:v -c copy \
     -bsf:v h264_metadata=colour_primaries=6:transfer_characteristics=6:matrix_coefficients=6 \
     h264-bt709-transcode-vui-bt601.mp4
+  "${FFMPEG[@]}" -itsoffset 1 -i h264-bt709-transcode.mp4 \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1.5" -map 0:v -map 1:a \
+    -c:v copy -c:a aac -b:a 32k -fflags +bitexact -flags:a +bitexact late-video-transcode.mp4
   # Size and crop change mid-stream with the second SPS in band. A decoder whose surface is the
   # visible size (D3D12VA) cannot hold the second.
   printf "file h264-bt709-transcode.mp4\nfile h264-bt709-crop-left.mp4\n" > .res-change.txt

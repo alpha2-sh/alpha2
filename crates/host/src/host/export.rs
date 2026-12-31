@@ -413,7 +413,7 @@ impl Host {
         let mut decode_sources = self.decode_sources(
             &snapshot,
             assets,
-            exporter.effective_range(),
+            exporter.drawn_range(),
             pipeline_enabled,
             std::iter::from_fn(|| upcoming.take_next().ok().flatten().map(|(_, time)| time)),
         )?;
@@ -468,7 +468,7 @@ impl Host {
                         let transcode = crate::yuv_transcode::yuv_transcode_plan(
                             &project,
                             assets,
-                            exporter.effective_range(),
+                            exporter.drawn_range(),
                             exporter.encoding(),
                         );
                         self.export_gpu_encode(
