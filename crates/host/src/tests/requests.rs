@@ -28,7 +28,8 @@ fn parsed_video_quality(video_quality: Option<Value>) -> Result<VideoQualityRequ
         | Request::Edit(_)
         | Request::Diagnose(_)
         | Request::Extract(_)
-        | Request::ProcessPlugin(_) => {
+        | Request::ProcessPlugin(_)
+        | Request::Proxy(_) => {
             unreachable!("an export line parses as an export")
         }
     }
@@ -1126,7 +1127,8 @@ fn an_export_includes_audio_unless_the_request_says_not_to() {
             | Request::Edit(_)
             | Request::Diagnose(_)
             | Request::Extract(_)
-            | Request::ProcessPlugin(_) => {
+            | Request::ProcessPlugin(_)
+            | Request::Proxy(_) => {
                 unreachable!("an export line parses as an export")
             }
         }
@@ -1327,7 +1329,8 @@ fn audio_quality_takes_a_level_or_a_bitrate_and_names_itself_when_wrong() {
             | Request::Edit(_)
             | Request::Diagnose(_)
             | Request::Extract(_)
-            | Request::ProcessPlugin(_) => {
+            | Request::ProcessPlugin(_)
+            | Request::Proxy(_) => {
                 unreachable!("an export line parses as an export")
             }
         }
@@ -1538,7 +1541,8 @@ fn resolved_format(fields: &Value) -> Result<crate::protocol::ResolvedFormat, Ho
         | Request::Edit(_)
         | Request::Diagnose(_)
         | Request::Extract(_)
-        | Request::ProcessPlugin(_) => {
+        | Request::ProcessPlugin(_)
+        | Request::Proxy(_) => {
             unreachable!("an export line parses as an export")
         }
     }
@@ -1668,7 +1672,8 @@ fn a_cli_export_resolves_its_container_as_the_protocol_does() {
                 | Request::Edit(_)
                 | Request::Diagnose(_)
                 | Request::Extract(_)
-                | Request::ProcessPlugin(_) => {
+                | Request::ProcessPlugin(_)
+                | Request::Proxy(_) => {
                     unreachable!("an export")
                 }
             })
