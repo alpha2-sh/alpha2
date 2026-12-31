@@ -94,15 +94,19 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
   const FRAME_RATE = { num: 30, den: 1 };
   /** @type {VideoColorSpaceInit} */
   const COLOR = { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false };
-  const GRAYS = [{ luma: 16, rgb: 0 }, { luma: 235, rgb: 255 }, { luma: 71, rgb: 64 }];
+  // Safari converts a BT.709 frame, a gamma of 1.961 to Apple, to the canvas's sRGB. Its H.264 frames say sRGB.
+  const inSafari = /Version\\/[\\d.]+ .*Safari/.test(navigator.userAgent);
+  const LUMAS = [16, 235, 71];
+  const DARK = (/** @type {string | null} */ transfer) => (inSafari && transfer === "bt709" ? 73 : 64);
   const shownGrays = async (video) => {
     if (!(await video.canDecode())) return null;
     const context = new OffscreenCanvas(WIDTH, HEIGHT).getContext("2d", { willReadFrequently: true });
     const shown = [];
     for await (const sample of new mb.VideoSampleSink(video).samplesAtTimestamps([5, 15, 25].map((index) => (index + 0.5) / 30))) {
       sample.draw(context, 0, 0, WIDTH, HEIGHT);
+      const wanted = [0, 255, DARK(sample.colorSpace.transfer)][shown.length];
       sample.close();
-      shown.push([...context.getImageData(WIDTH / 2, HEIGHT / 2, 1, 1).data.subarray(0, 3)]);
+      shown.push({ wanted, rgb: [...context.getImageData(WIDTH / 2, HEIGHT / 2, 1, 1).data.subarray(0, 3)] });
     }
     return shown;
   };
@@ -142,7 +146,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
     const writeVideo = async (track) => {
       for (let index = 0; index < FRAMES; index += 1) {
         const planes = new Uint8Array((WIDTH * HEIGHT * 3) / 2).fill(128);
-        planes.fill(GRAYS[Math.floor(index / 10)].luma, 0, WIDTH * HEIGHT);
+        planes.fill(LUMAS[Math.floor(index / 10)], 0, WIDTH * HEIGHT);
         const frame = new VideoFrame(planes, { format: "I420", codedWidth: WIDTH, codedHeight: HEIGHT, colorSpace: COLOR,
           timestamp: Math.round((index * 1e6) / 30), duration: Math.round(1e6 / 30) });
         await track.writeVideo({ index: BigInt(index), timeTicks: BigInt(index * 4000), frame });
@@ -181,7 +185,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
         && (boxes.length === 0 || (boxes.includes("moov") && boxes.indexOf("moov") < boxes.indexOf("mdat")))
         && format === formats[container]
         && Object.entries(COLOR).every(([field, value]) => color[field] === value)
-        && (shown === null || shown.every((pixel, index) => pixel.every((level) => Math.abs(level - GRAYS[index].rgb) <= 4)))
+        && (shown === null || shown.every(({ wanted, rgb }) => rgb.every((level) => Math.abs(level - wanted) <= 4)))
         && video.codec === videoCodec
         && (audio?.codec ?? undefined) === audioCodec
         && times.length === FRAMES
@@ -203,6 +207,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
     "mkv-vp9": await exportOne("mkv", "vp9", ["opus"]),
     mkv: await exportOne("mkv", "avc", ["aac", "opus"]),
     mov: await exportOne("mov", "avc", ["aac"]),
+    "mp4-avc": await exportOne("mp4", "avc", ["aac", "opus"]),
     "mp4-av1": await exportOne("mp4", "av1", ["opus"]),
   };
   let refused = null;
@@ -778,7 +783,10 @@ const rate = { bitrate: 1_000_000, bitrateMode: "variable" };
 const frameRate = { num: 30, den: 1 };
 const encoding = await canEncodeVideoTrack("avc", { width: 128, height: 96, frameRate, rate });
 if (encoding === null) skip("webcodecs-video", "this browser has no H.264 encoder");
-const root = await navigator.storage.getDirectory();
+const root = await navigator.storage.getDirectory().catch((error) => {
+  if (error?.name !== "UnknownError") throw error;
+  return skip("opfs-writable", "this browser's origin storage does not open: " + error.message);
+});
 if (typeof FileSystemFileHandle.prototype.createWritable !== "function")
   skip("opfs-writable", "this browser has no writable OPFS file stream on the page");
 const exportOnce = async (name, cancel) => {
