@@ -830,6 +830,22 @@ export class MediabunnySink
     startSample: number,
     sampleRate: number,
   ): Promise<void> {
+    // ISO/IEC 14496-3 4.6.11: a decoder adds each AAC frame to the half of the one before it, so sound
+    // in the first frame is damaged, and Chrome's encoder on Windows puts no frame of its own first.
+    if (this.#audioCodec === "aac" && this.#audioEncoder === "unasked")
+      await this.#addAudio(
+        channels.map(() => new Float32Array(AAC_FRAME_FRAMES)),
+        startSample - AAC_FRAME_FRAMES,
+        sampleRate,
+      );
+    await this.#addAudio(channels, startSample, sampleRate);
+  }
+
+  async #addAudio(
+    channels: readonly Float32Array[],
+    startSample: number,
+    sampleRate: number,
+  ): Promise<void> {
     if (!(this.#audio instanceof AudioSampleSource))
       throw new Error("audio track is not configured");
     const frames = channels[0]?.length ?? 0;
