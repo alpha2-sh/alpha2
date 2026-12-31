@@ -248,6 +248,15 @@ function reservedIndex(
   };
 }
 
+function encodedColor(frame: VideoFrame): VideoColorSpaceInit | undefined {
+  if (frame.format === null || /^(RGB|BGR)/.test(frame.format))
+    return undefined;
+  const { primaries, transfer, matrix, fullRange } = frame.colorSpace;
+  if (!primaries || !transfer || !matrix || fullRange === null)
+    return undefined;
+  return { primaries, transfer, matrix, fullRange };
+}
+
 function pastLength(what: string, index: ReservedIndex): ExportFailureError {
   return new ExportFailureError({
     code: "INVALID_INPUT",
@@ -326,6 +335,7 @@ export class MediabunnySink
   #latencyProbe?: VideoLatencyProbe;
   #acceleration?: "no-preference" | "prefer-software";
   readonly #addedAt = new Map<number, number>();
+  #frameColor?: VideoColorSpaceInit;
   #encodeLatency = { totalMs: 0, maxMs: 0, count: 0 };
   readonly #stallTimeoutMs: number;
   #framesIn = 0;
@@ -520,7 +530,11 @@ export class MediabunnySink
               : { bitrate: config.bitrate }),
           };
         },
-        onEncodedPacket: (packet) => {
+        onEncodedPacket: (packet, metadata) => {
+          // Safari 27.2 names one constant color, full range among it, for every H.264 and HEVC track:
+          // https://github.com/WebKit/WebKit/blob/safari-7625.2.8.11-branch/Source/WebKit/GPUProcess/webrtc/LibWebRTCCodecsProxy.mm#L370
+          if (metadata?.decoderConfig && this.#frameColor)
+            metadata.decoderConfig.colorSpace = this.#frameColor;
           this.#framesOut += 1;
           this.#madeProgress();
           const key = Math.round(packet.timestamp * 1_000_000);
@@ -701,6 +715,7 @@ export class MediabunnySink
       timestamp: seconds,
       duration: this.#frameDuration,
     });
+    if (this.#framesIn === 0) this.#frameColor = encodedColor(output.frame);
     if (this.#framesOut >= this.#framesIn) this.#madeProgress();
     this.#framesIn += 1;
     this.#addedAt.set(
@@ -826,6 +841,22 @@ export class MediabunnySink
   }
 
   async #encodeAudio(
+    channels: readonly Float32Array[],
+    startSample: number,
+    sampleRate: number,
+  ): Promise<void> {
+    // ISO/IEC 14496-3 4.6.11: a decoder adds each AAC frame to the half of the one before it, so sound
+    // in the first frame is damaged, and Chrome's encoder on Windows puts no frame of its own first.
+    if (this.#audioCodec === "aac" && this.#audioEncoder === "unasked")
+      await this.#addAudio(
+        channels.map(() => new Float32Array(AAC_FRAME_FRAMES)),
+        startSample - AAC_FRAME_FRAMES,
+        sampleRate,
+      );
+    await this.#addAudio(channels, startSample, sampleRate);
+  }
+
+  async #addAudio(
     channels: readonly Float32Array[],
     startSample: number,
     sampleRate: number,
