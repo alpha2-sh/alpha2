@@ -10,7 +10,7 @@ use crate::convert::{encode_adapter_error, reject_unused_encode_options, video_e
 use crate::video_encode::VideoEncodeConfig;
 use alpha2_ffmpeg_bridge::{EncoderContext, LogLine};
 pub use alpha2_host_media::codecs::{NativeAudioCodec, NativeVideoCodec};
-pub(crate) use alpha2_host_media::encode_policy::keyframe_interval;
+pub(crate) use alpha2_host_media::encode_policy::gop_size;
 pub(crate) use alpha2_host_media::probe_cache::{
     ProbeCache, cached_probe, mode_label, record_running,
 };
@@ -1475,7 +1475,8 @@ fn open_openh264(
             color: config.color,
             sample_aspect_ratio: config.display.sample_aspect_ratio,
             rate,
-            keyframe_interval: u32::try_from(keyframe_interval(config.frame_rate)).unwrap_or(1),
+            keyframe_interval: u32::try_from(gop_size(config.frame_rate, config.keyframe_interval))
+                .unwrap_or(1),
         },
         time_base,
     )
@@ -1605,7 +1606,10 @@ fn open_context_with(
         || i64::try_from(request.config.rate_control.bitrate).unwrap_or(i64::MAX),
         |quantized| quantized.bit_rate,
     ));
-    encoder.set_gop_size(keyframe_interval(request.config.frame_rate));
+    encoder.set_gop_size(gop_size(
+        request.config.frame_rate,
+        request.config.keyframe_interval,
+    ));
     encoder.set_max_b_frames(b_frames);
     if request.global_header {
         let flags = encoder.flags | i32::try_from(ffi::AV_CODEC_FLAG_GLOBAL_HEADER).unwrap_or(0);

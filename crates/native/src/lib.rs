@@ -30,7 +30,7 @@ mod open_recipe;
 mod partial;
 pub use alpha2_host_media::partial::{
     ExistingOutput, OutputTarget, PARTIAL_OUTPUT_IN_USE, PartialOutput, PublishReport, SeekNeed,
-    remove_stale_partial_output, write_png, write_whole,
+    picture_output_path, remove_stale_partial_output, write_png, write_whole,
 };
 pub use alpha2_os::PublishMethod;
 mod passthrough;
@@ -48,6 +48,8 @@ pub use openh264::{
     OPENH264_ENCODER_NAME, OPENH264_INSTALL_COMMAND, OPENH264_NOTICE, OPENH264_VERSION,
     OpenH264Library, OpenH264Provider, OpenH264Status, openh264_status,
 };
+mod proxy;
+pub use proxy::{ProxyMux, ProxyMuxReport, ProxyOriginal, ProxySound, mux_proxy};
 mod rate_control;
 pub use alpha2_host_media::rate_control::{AppliedRateControl, RateControlMechanism};
 #[cfg(test)]

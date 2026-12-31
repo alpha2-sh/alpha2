@@ -1868,7 +1868,7 @@ fn capabilities_are_the_shared_capability_report() {
     }
     assert_eq!(
         report["features"]["proxyGeneration"]["available"],
-        json!(false)
+        json!(report["encode"]["h264"]["status"] != "unavailable")
     );
     assert_eq!(
         report["features"]["frames.following"]["available"],

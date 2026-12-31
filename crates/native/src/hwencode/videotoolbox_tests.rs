@@ -56,6 +56,7 @@ fn request(output: &OutputTarget, rate_control: VideoRateControl) -> HardwareEnc
         output,
         container: alpha2_media::Container::Mp4,
         audio: None,
+        keyframe_interval: None,
     }
 }
 
@@ -174,7 +175,7 @@ fn the_capability_is_the_direct_target_shape_and_claims_only_modes_that_open() {
         (BitrateMode::Constant, "cbr"),
     ] {
         let rate_control = VideoRateControl::bitrate(4_000_000, mode).expect("rate");
-        let opened = open_encoder(256, 256, rate_control, rate, ColorMetadata::EXPORT);
+        let opened = open_encoder(256, 256, rate_control, rate, ColorMetadata::EXPORT, 60);
         assert_eq!(
             opened.is_ok(),
             capability.rate_control_modes.contains(&claimed),

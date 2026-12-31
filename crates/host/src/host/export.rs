@@ -285,6 +285,7 @@ impl Host {
         )
         .map_err(HostPipelineError::from_engine_error)?
         .with_pixels(pixels);
+        let exporter = self.pace(exporter)?;
         let size = RenderSize::new(project.settings.width, project.settings.height)
             .map_err(HostPipelineError::from_error)?;
         // A 10-bit output packs from the stored picture, which an 8-bit intermediate cannot hold.
@@ -752,6 +753,10 @@ impl Host {
             display: alpha2_native::VideoDisplay::default(),
             container,
             pixels,
+            keyframe_interval: self
+                .paced
+                .as_ref()
+                .map(|paced| paced.keyframe_interval_frames),
         };
         // A hardware encoder can fail `avcodec_open2` and fall through to a software one, which
         // needs a software encoder's share of the CPU.
@@ -1172,14 +1177,13 @@ impl Host {
                     }
                     let bake = match lookup {
                         CacheLookup::Hit(frame) => {
-                            let (index, time) = exporter
+                            let (index, _) = exporter
                                 .take_next()
                                 .map_err(HostPipelineError::from_error)?
                                 .ok_or_else(|| HostPipelineError::new("missing export cursor"))?;
                             frame_trace.index = index;
                             pending_media.push_back(PendingMedia::Baked {
                                 index,
-                                time,
                                 frame,
                                 trace: Box::new(frame_trace),
                             });
@@ -1256,7 +1260,7 @@ impl Host {
                             .frame_submit
                             .saturating_add(render_started.elapsed());
                         match step {
-                            alpha2_engine::ExportPlaneStep::Rendered { index, time } => {
+                            alpha2_engine::ExportPlaneStep::Rendered { index, .. } => {
                                 let bake = bake.filter(|_| {
                                     render_cache
                                         .as_mut()
@@ -1283,7 +1287,6 @@ impl Host {
                                 frame_trace.index = index;
                                 pending_media.push_back(PendingMedia::Rendered {
                                     index,
-                                    time,
                                     frame,
                                     trace: Box::new(frame_trace),
                                 });
@@ -1325,9 +1328,7 @@ impl Host {
                     metrics.frame_submit_stages = metrics.frame_submit_stages.merged(step_timings);
                     match step {
                         ExportStep::Rendered {
-                            index,
-                            time,
-                            readback,
+                            index, readback, ..
                         } => {
                             metrics.frame_submit = metrics
                                 .frame_submit
@@ -1348,7 +1349,6 @@ impl Host {
                             );
                             pending_media.push_back(PendingMedia::Video {
                                 index,
-                                time,
                                 readback: PendingVideoReadback::new(readback),
                                 trace: Box::new(frame_trace),
                                 bake,
@@ -1411,7 +1411,6 @@ impl Host {
             let (event, video_index, mut frame_trace) = match pending {
                 PendingMedia::Rendered {
                     index,
-                    time,
                     frame,
                     trace,
                 } => {
@@ -1419,13 +1418,14 @@ impl Host {
                     prepared = Some((
                         frame,
                         index,
-                        MediaTime::from_ticks(time.ticks().saturating_sub(video_origin.ticks())),
+                        exporter
+                            .output_time(index)
+                            .map_err(HostPipelineError::from_engine_error)?,
                     ));
                     (None, Some(index), Some(*trace))
                 }
                 PendingMedia::Baked {
                     index,
-                    time,
                     frame: baked,
                     trace,
                 } => {
@@ -1440,13 +1440,14 @@ impl Host {
                     prepared = Some((
                         frame,
                         index,
-                        MediaTime::from_ticks(time.ticks().saturating_sub(video_origin.ticks())),
+                        exporter
+                            .output_time(index)
+                            .map_err(HostPipelineError::from_engine_error)?,
                     ));
                     (None, Some(index), Some(*trace))
                 }
                 PendingMedia::Video {
                     index,
-                    time,
                     mut readback,
                     trace,
                     bake,
@@ -1519,7 +1520,9 @@ impl Host {
                     prepared = Some((
                         frame,
                         index,
-                        MediaTime::from_ticks(time.ticks().saturating_sub(video_origin.ticks())),
+                        exporter
+                            .output_time(index)
+                            .map_err(HostPipelineError::from_engine_error)?,
                     ));
                     (None, Some(index), Some(trace))
                 }

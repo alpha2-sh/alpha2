@@ -9,14 +9,12 @@ use crate::trace::VideoFrameTrace;
 use alpha2_media::AudioBlock;
 use alpha2_native::Yuv420pFrameBuffer;
 use alpha2_render::{PlaneTarget, ReadbackFailure, RenderError, Yuv420pReadback, Yuv420pTargets};
-use alpha2_time::MediaTime;
 
 /// One output in export order, waiting to be handed to the encoders.
 pub enum PendingMedia {
     /// A rendered frame whose readback may still be mapping.
     Video {
         index: u64,
-        time: MediaTime,
         readback: PendingVideoReadback,
         /// Boxed because the row is the largest part of this variant.
         trace: Box<VideoFrameTrace>,
@@ -26,14 +24,12 @@ pub enum PendingMedia {
     /// A frame an earlier export baked, taken instead of rendered.
     Baked {
         index: u64,
-        time: MediaTime,
         frame: Box<BakedFrame>,
         trace: Box<VideoFrameTrace>,
     },
     /// A frame the CPU renderer drew straight into its encoder frame.
     Rendered {
         index: u64,
-        time: MediaTime,
         frame: crate::encode::PooledFrame,
         trace: Box<VideoFrameTrace>,
     },

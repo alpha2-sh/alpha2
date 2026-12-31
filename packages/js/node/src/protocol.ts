@@ -20,6 +20,7 @@ export function createRequest(
     | "extract"
     | "extract.ack"
     | "processPlugin"
+    | "proxy"
     | "cancel"
     | "status",
   requestId: string,

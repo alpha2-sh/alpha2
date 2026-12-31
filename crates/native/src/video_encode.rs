@@ -42,6 +42,8 @@ pub struct VideoEncodeConfig {
     /// The pictures the output is written in ([`alpha2_media::resolve_pixels`]): 8-bit 4:2:0 unless
     /// the export asked for alpha or 10 bits.
     pub pixels: alpha2_media::PixelLayout,
+    /// The most frames from one key frame to the next; `None` for two seconds of them.
+    pub keyframe_interval: Option<u32>,
 }
 
 /// How encoded pictures are shown, as recorded by the container rather than the bitstream.
