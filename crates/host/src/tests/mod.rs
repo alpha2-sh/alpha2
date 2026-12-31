@@ -115,6 +115,13 @@ pub(crate) fn locations<K: Eq + std::hash::Hash + Clone>(
     sources(files.clone())
 }
 
+fn conform_as_a_request(request: crate::protocol::ConformRequest) -> Result<Value, HostError> {
+    let _request = crate::termination::current_request()
+        .is_none()
+        .then(|| crate::termination::terminations().begin_request("conform-of-a-test"));
+    crate::host::conform_media(request, VideoDecodePolicy::Software)
+}
+
 /// Devices created and named from many threads at once crash inside the Vulkan loader
 /// (`vkSetDebugUtilsObjectNameEXT`).
 pub(crate) fn gpu_test_lock()
