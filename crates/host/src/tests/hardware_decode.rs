@@ -1766,6 +1766,39 @@ fn an_export_through_a_crop_that_starts_inside_a_stream_shows_what_a_software_on
     );
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_cut_back_to_between_two_keyframes_of_a_transport_stream_exports() {
+    let _gpu = gpu_test_lock();
+    let [mut auto, mut software] = [VideoDecodePolicy::Auto, VideoDecodePolicy::Software]
+        .map(|policy| create_gpu_test_host(policy).expect("host"));
+    let directory = scratch_directory("cut-back-in-a-transport-stream");
+    let export = |host: &mut Host, policy: &str| {
+        let output = directory.join(format!("{policy}.mp4"));
+        let cuts = [172_000..212_000, 196_000..236_000];
+        let result = export_part(host, "h264-bt709-copy.ts", &cuts, (128, 96), &output)
+            .unwrap_or_else(|error| panic!("{policy}: {}", error.message));
+        (luma_pictures(&output), result["performance"].clone())
+    };
+    let (expected, _) = export(&mut software, "software");
+    let (shown, performance) = export(&mut auto, "auto");
+    let (reasons, in_hardware) = (
+        &performance["hardwareFallbackReasons"],
+        &performance["hardwareDecodedFrames"],
+    );
+    eprintln!("{in_hardware} in hardware, {reasons}");
+    assert_eq!(expected.len(), 20);
+    assert_eq!(pictures_unlike(&shown, &expected), []);
+    if cfg!(target_os = "macos") && reasons != &json!({"noHardwareConfig": 1}) {
+        assert_eq!(reasons, &json!({"decoderOpenFailed": 1}));
+        let in_hardware = in_hardware.as_i64().expect("a count");
+        assert!((1..=10).contains(&in_hardware), "{in_hardware}");
+    }
+}
+
 #[cfg(all(target_os = "windows", feature = "hwdecode"))]
 #[test]
 fn a_video_smaller_than_the_device_decodes_exports_in_software_and_the_device_lives_on() {

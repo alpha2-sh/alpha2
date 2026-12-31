@@ -1149,6 +1149,63 @@ fn a_crop_that_starts_inside_a_stream_shows_the_pictures_of_a_software_decode() 
     );
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_hardware_seek_shows_the_picture_of_a_software_decode_or_leaves_it_to_software() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let cancel = CancelToken::default();
+    let mut wrong = Vec::new();
+    for (name, targets) in [
+        ("h264-bt709-copy.ts", [5, 20, 40]),
+        ("h264-bt709-res-change.ts", [5, 15, 20]),
+        ("hevc-two-parts-crop-in-band.mp4", [5, 30, 35]),
+    ] {
+        let mut software =
+            NativeExportDecoder::open_with_threads(corpus(name), 1).expect("software decoder");
+        let mut expected = Vec::new();
+        while let Some(frame) = software.decode_video_next(&cancel).expect(name) {
+            expected.push(shown_picture(&frame));
+        }
+        for target in targets {
+            for decoded_before in [0, 1] {
+                let mut hardware = match open_hardware_decoder(corpus(name), &context) {
+                    Ok(decoder) => decoder,
+                    Err(error) if error.reason == HardwareDecodeFallback::NoHardwareConfig => {
+                        eprintln!("{name}: {error}");
+                        continue;
+                    }
+                    Err(error) => panic!("{name}: {error}"),
+                };
+                for _ in 0..decoded_before {
+                    assert!(hardware.decode_video_next(&cancel).expect(name).is_some());
+                }
+                let request = seek_request(expected[target].pts.ticks());
+                let answer = match hardware.seek_video(request, &cancel) {
+                    Ok(frame) if shown_picture(&frame) == expected[target] => "the same".into(),
+                    Err(DecodeError::Unsupported(message)) => {
+                        format!("{:?}: {message}", hardware.hardware_failure())
+                    }
+                    answer => {
+                        let answer = answer.map(|frame| shown_picture(&frame).size);
+                        wrong.push((name, target, decoded_before, format!("{answer:?}")));
+                        continue;
+                    }
+                };
+                eprintln!("{name}, {decoded_before} decoded, seek to {target}: {answer}");
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(file, picture, decoded before, answer): {wrong:#?}"
+    );
+}
+
 #[cfg(all(target_os = "windows", feature = "hwdecode"))]
 #[test]
 fn a_picture_below_the_devices_minimum_never_reaches_the_driver() {
