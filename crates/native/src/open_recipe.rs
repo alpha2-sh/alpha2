@@ -11,7 +11,7 @@ use rsmpeg::avutil::AVRational;
 ))]
 use {
     crate::video_frame::HardwareOpenError,
-    alpha2_host_media::parameter_sets::{ParameterSetCodec, leading_crop},
+    alpha2_container::parameter_sets::{ParameterSetCodec, leading_crop},
     rsmpeg::{avutil::AVHWDeviceContext, ffi},
 };
 

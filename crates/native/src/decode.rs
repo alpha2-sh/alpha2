@@ -2344,9 +2344,9 @@ fn session_dropped_layer(
     match alpha {
         Some(SourceAlpha::HevcAuxiliaryLayer) => dropped("alpha-dropped", HEVC_ALPHA_NOT_DECODED),
         None if parameters.codec_id == ffi::AV_CODEC_ID_HEVC
-            && alpha2_host_media::parameter_sets::hevc_layers(
+            && alpha2_container::parameter_sets::hevc_layers(
                 &alpha2_ffmpeg_bridge::codec_parameters_extradata(parameters),
-            ) == Some(alpha2_host_media::parameter_sets::HevcLayers::Extra) =>
+            ) == Some(alpha2_container::parameter_sets::HevcLayers::Extra) =>
         {
             dropped(
                 "extra-layers-dropped",
@@ -2375,9 +2375,9 @@ fn source_alpha(
     match parameters.codec_id {
         ffi::AV_CODEC_ID_VP9 if tagged() => return Some(SourceAlpha::Vp9SideData),
         ffi::AV_CODEC_ID_HEVC
-            if alpha2_host_media::parameter_sets::hevc_layers(
+            if alpha2_container::parameter_sets::hevc_layers(
                 &alpha2_ffmpeg_bridge::codec_parameters_extradata(parameters),
-            ) == Some(alpha2_host_media::parameter_sets::HevcLayers::AuxiliaryAlpha) =>
+            ) == Some(alpha2_container::parameter_sets::HevcLayers::AuxiliaryAlpha) =>
         {
             return Some(SourceAlpha::HevcAuxiliaryLayer);
         }

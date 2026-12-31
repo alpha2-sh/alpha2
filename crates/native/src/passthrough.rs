@@ -1,6 +1,6 @@
 //! Validates and copies compressed source video packets into an export without re-encoding.
 
-use alpha2_host_media::parameter_sets::{HevcLayers, hevc_layers};
+use alpha2_container::parameter_sets::{HevcLayers, hevc_layers};
 use alpha2_host_media::remote::SourceLocation;
 
 use alpha2_ffmpeg_bridge::DemuxInput;
@@ -729,8 +729,8 @@ pub fn check_yuv_transcode(
 fn stream_vui(
     codec_id: ffi::AVCodecID,
     extradata: &[u8],
-) -> Option<alpha2_host_media::parameter_sets::Vui> {
-    use alpha2_host_media::parameter_sets::{ParameterSetCodec, sequence_facts};
+) -> Option<alpha2_container::parameter_sets::Vui> {
+    use alpha2_container::parameter_sets::{ParameterSetCodec, sequence_facts};
     let codec = match codec_id {
         ffi::AV_CODEC_ID_H264 => ParameterSetCodec::H264,
         ffi::AV_CODEC_ID_HEVC => ParameterSetCodec::Hevc,

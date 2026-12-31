@@ -1245,7 +1245,7 @@ pub fn mp4_moov_speakers(moov: &[u8], number: u32, channels: u32) -> Option<Spea
 /// Whether the first VPS of an `hvcC` declares an auxiliary alpha layer
 /// (`scalability_mask_flag[3]`, ITU-T H.265 F.7.4.3.1.1).
 fn hevc_alpha_layer(hvcc: &[u8]) -> bool {
-    super::nal::hevc_alpha_layer(hvcc).unwrap_or(false)
+    crate::parameter_sets::hevc_alpha_layer(hvcc).unwrap_or(false)
 }
 
 /// The ISO 639-2 code of an `mdhd` language, `FFmpeg`'s way; `None` for `und` or none.

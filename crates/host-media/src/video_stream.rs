@@ -22,12 +22,12 @@ use alpha2_media::{
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 
-use crate::parameter_sets::{
-    CropWindow, HevcPictureClass, ParameterSetCodec, Vui, hevc_nal_length_size, hevc_picture_class,
-    sequence_facts,
-};
 use crate::recovery::{
     BudgetSpent, DECODE_WORK_LIMIT, DecodeFailure, DecodePolicy, Recovery, WorkBudget,
+};
+use alpha2_container::parameter_sets::{
+    CropWindow, HevcPictureClass, ParameterSetCodec, Vui, hevc_nal_length_size, hevc_picture_class,
+    sequence_facts,
 };
 
 /// Whether a decoder session runs on dedicated hardware.

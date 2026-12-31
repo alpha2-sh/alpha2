@@ -16,7 +16,6 @@ pub mod encode_watch;
 pub mod ends;
 pub mod export_policy;
 pub mod panic_text;
-pub mod parameter_sets;
 pub mod partial;
 #[cfg(feature = "probe")]
 pub mod probe;
