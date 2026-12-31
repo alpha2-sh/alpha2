@@ -3555,6 +3555,7 @@ fn wasm_plugin_always_receives_disabled_gpu_hints() {
     for raw in recorded.iter() {
         let parsed: Value = serde_json::from_slice(raw).expect("begin json");
         let received: GpuHints = serde_json::from_value(parsed["gpu"].clone()).expect("gpu field");
+        assert_eq!(parsed["isolated"], json!(false));
         assert_eq!(received, GpuHints::disabled());
     }
     assert_eq!(probe_calls.load(std::sync::atomic::Ordering::SeqCst), 0);

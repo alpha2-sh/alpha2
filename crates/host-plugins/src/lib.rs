@@ -1016,6 +1016,7 @@ impl LoadedPlugin {
             "params": self.params,
             "supplied": self.slots_context,
             "gpu": gpu,
+            "isolated": self.isolated,
         });
         let records = self.transport.begin(context.to_string().as_bytes())?;
         if let Err(error) = nothing_emitted(&records, "begin") {
