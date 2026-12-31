@@ -87,6 +87,8 @@ All notable changes to this project are documented in this file.
   and when a second Play stopped the first before its frame was drawn.
 - A browser proxy whose encoder stopped before the first picture waited forever. It now fails as
   `proxy_stalled`, and a cancel ends it.
+- A browser proxy is made with the software coders when the browser's hardware decoder fails on the
+  original, as Chrome's can on Linux. It failed with "Decoding error" before.
 
 ### Known issues
 

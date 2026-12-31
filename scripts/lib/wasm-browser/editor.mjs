@@ -1884,7 +1884,9 @@ const shown = async (blob, time, size) => {
   if (!track) throw new Error("no video");
   const width = size?.width ?? (await track.getDisplayWidth());
   const height = size?.height ?? (await track.getDisplayHeight());
-  const sample = await new VideoSampleSink(track).getSample(time);
+  const software = { hardwareAcceleration: /** @type {const} */ ("prefer-software") };
+  const { supported } = await VideoDecoder.isConfigSupported({ ...(await track.getDecoderConfig()), ...software });
+  const sample = await new VideoSampleSink(track, supported ? software : {}).getSample(time);
   if (!sample) throw new Error("no picture");
   const scaled = await sample.transform({ width, height, fit: "fill" });
   const context = /** @type {OffscreenCanvasRenderingContext2D} */ (new OffscreenCanvas(width, height).getContext("2d"));
@@ -1931,6 +1933,8 @@ const { createProxyStore } = await import("/packages/js/editor/dist/browser/inde
 let hardware = "none";
 /** @type {any[]} */
 let opened = [];
+const { supported } = await VideoDecoder.isConfigSupported({ codec: "avc1.640028", hardwareAcceleration: "prefer-software" });
+const decoder = supported ? "prefer-software" : "no-preference";
 const wrapped = (/** @type {any} */ Native, /** @type {string} */ kind) => class extends Native {
   static async isConfigSupported(/** @type {any} */ config) {
     if (config.bitrateMode === "quantizer") return { supported: true, config };
@@ -1945,7 +1949,7 @@ const wrapped = (/** @type {any} */ Native, /** @type {string} */ kind) => class
       ...(kind === "encoder" ? { bitrateMode } : {}) });
     if (hardwareAcceleration === "prefer-hardware" && kind === "encoder" && hardware === "fails")
       throw new DOMException("the encoder is busy", "OperationError");
-    super.configure({ ...config, hardwareAcceleration: "no-preference" });
+    super.configure({ ...config, hardwareAcceleration: kind === "decoder" ? decoder : "no-preference" });
   }
 };
 globalThis.VideoEncoder = /** @type {any} */ (wrapped(globalThis.VideoEncoder, "encoder"));
@@ -1979,6 +1983,56 @@ report({
     && accelerations(seen.fails.encoders).includes("prefer-hardware")
     && made("fails").hardwareAcceleration === "no-preference",
   ...seen,
+});
+`;
+}
+
+export function editorProxySoftwareDecoder() {
+  return `${prelude}${proxyWorker}
+const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
+const media = await decodableVideo("h264-1080p.mp4", "vp9-128.webm");
+const content_sha256 = await sha256(await media.arrayBuffer());
+let softwareFails = false;
+/** @type {string[]} */
+let asked = [];
+globalThis.VideoDecoder = class extends globalThis.VideoDecoder {
+  #error;
+  #fails = false;
+  constructor(/** @type {VideoDecoderInit} */ init) {
+    super(init);
+    this.#error = init.error;
+  }
+  configure(/** @type {VideoDecoderConfig} */ config) {
+    const { hardwareAcceleration = "no-preference" } = config;
+    asked.push(hardwareAcceleration);
+    this.#fails = softwareFails || hardwareAcceleration !== "prefer-software";
+    super.configure(config);
+  }
+  decode(/** @type {EncodedVideoChunk} */ chunk) {
+    if (!this.#fails) return super.decode(chunk);
+    const failure = new DOMException("no " + asked.at(-1) + " decoder works", "EncodingError");
+    setTimeout(() => this.#error(failure), 0);
+  }
+};
+const store = createProxyStore({ wasmUrl: runtimeAssets.wasmUrl });
+const make = async (longEdge) => {
+  asked = [];
+  try {
+    const { record } = await store.generate(media, { content_sha256, byte_length: media.size }, { longEdge });
+    return { width: record.width, asked };
+  } catch (error) {
+    return { message: String(error?.message ?? error), asked, files: await proxyFiles() };
+  }
+};
+const falls = await make(96);
+await store.remove([content_sha256]);
+softwareFails = true;
+const fails = await make(64);
+report({
+  ok: falls.width === 96 && falls.asked.at(-1) === "prefer-software" && falls.asked.includes("no-preference")
+    && /no no-preference decoder works/.test(fails.message ?? "") && fails.asked.at(-1) === "prefer-software"
+    && fails.files?.length === 0,
+  falls, fails,
 });
 `;
 }
