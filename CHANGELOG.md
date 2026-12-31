@@ -80,6 +80,8 @@ All notable changes to this project are documented in this file.
 - In the browser, Opus in MP4, WebM and Ogg no longer plays early, and HE-AAC with an `iTunSMPB` tag
   starts at its first sample.
 - Safari: MP3 and HE-AAC no longer play 12 to 66 ms early.
+- Safari: exported H.264 and HEVC files name their real color, BT.709 in limited range. They were
+  tagged as sRGB, and in MP4 and MKV as full range, so some players showed them washed out.
 - A browser export whose audio encoder never opens ends with `ENCODE_STALLED` instead of waiting.
 - In the editor, a pause left an old picture on screen after an edit made while Play was starting,
   and when a second Play stopped the first before its frame was drawn.
