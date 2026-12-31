@@ -425,10 +425,14 @@ interface StartingWorker {
   readonly failure?: unknown;
 }
 
+const FIRST_PICTURE_PATIENCE_MS = 100;
+
 interface SeekInFlight {
   readonly at: number;
+  readonly since: number;
   readonly stop: () => void;
   showsNearest: boolean;
+  outlasted?: ReturnType<typeof setTimeout>;
 }
 
 interface StageUnit {
@@ -2294,11 +2298,23 @@ export function createBrowserBridge(
   let seekInFlight: SeekInFlight | null = null;
   let unfinished = false;
   let shownTick: number | null = null;
+  let firstPicturePatienceMs = FIRST_PICTURE_PATIENCE_MS;
   function supersedeSeek(): void {
-    if (!seekInFlight?.showsNearest || seekInFlight.at === tick) return;
-    const { stop } = seekInFlight;
+    const seeking = seekInFlight;
+    if (!seeking || seeking.at === tick) return;
+    if (!seeking.showsNearest) {
+      const left = seeking.since + firstPicturePatienceMs - performance.now();
+      if (left > 0) {
+        clearTimeout(seeking.outlasted);
+        seeking.outlasted = setTimeout(() => {
+          if (seekInFlight === seeking) supersedeSeek();
+        }, left);
+        return;
+      }
+      firstPicturePatienceMs *= 2;
+    }
     seekInFlight = null;
-    stop();
+    seeking.stop();
   }
   function stopRendering(): void {
     seekInFlight = null;
@@ -2326,19 +2342,29 @@ export function createBrowserBridge(
     stop: () => void,
     render: (nearestShown: () => void) => Promise<T>,
   ): Promise<T> {
-    const seeking: SeekInFlight = { at, stop, showsNearest: false };
+    const seeking: SeekInFlight = {
+      at,
+      since: performance.now(),
+      stop,
+      showsNearest: false,
+    };
     seekInFlight = seeking;
     unfinished = true;
     try {
       return await render(() => {
         seeking.showsNearest = true;
+        firstPicturePatienceMs = FIRST_PICTURE_PATIENCE_MS;
         if (seekInFlight === seeking) supersedeSeek();
       });
     } catch (error) {
       if (seekInFlight === seeking) unfinished = false;
       throw error;
     } finally {
-      if (seekInFlight === seeking) seekInFlight = null;
+      clearTimeout(seeking.outlasted);
+      if (seekInFlight === seeking) {
+        seekInFlight = null;
+        firstPicturePatienceMs = FIRST_PICTURE_PATIENCE_MS;
+      }
     }
   }
   function seekWorker(

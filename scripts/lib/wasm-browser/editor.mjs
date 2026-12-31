@@ -2938,6 +2938,103 @@ report({
 `;
 }
 
+export function editorDragLongGop() {
+  return `${prelude}${workerPreview}
+const FRAME = 4000;
+const counting = URL.createObjectURL(new Blob([\`
+  const decoding = { outputs: 0, decoders: 0 };
+  const BrowserDecoder = globalThis.VideoDecoder;
+  globalThis.VideoDecoder = class extends BrowserDecoder {
+    constructor(init) {
+      super({ ...init, output: (frame) => { decoding.outputs += 1; init.output(frame); } });
+      decoding.decoders += 1;
+    }
+  };
+  const answers = new BroadcastChannel("decoding");
+  new BroadcastChannel("ask-decoding").onmessage = () => answers.postMessage(decoding);
+\`], { type: "text/javascript" }));
+const counted = URL.createObjectURL(new Blob([
+  "import " + JSON.stringify(counting) + "; import " + JSON.stringify(new URL(previewWorker, location.href).href) + ";",
+], { type: "text/javascript" }));
+const asks = new BroadcastChannel("ask-decoding");
+const answers = new BroadcastChannel("decoding");
+/** @returns {Promise<{ outputs: number, decoders: number }>} */
+const decoded = () => new Promise((resolve) => {
+  answers.onmessage = ({ data }) => resolve(data);
+  asks.postMessage(null);
+});
+const settled = async () => {
+  let last;
+  let now = await decoded();
+  do {
+    last = now.outputs;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    now = await decoded();
+  } while (now.outputs !== last);
+  return now;
+};
+/** @type {string[]} */
+const reported = [];
+const file = await (await fetch("/tests/corpus/h264-4k-long-gop.mp4")).blob();
+const open = async (/** @type {() => Worker} */ workerFactory) => {
+  const editor = createEditor();
+  const bridge = createBrowserBridge({
+    editor, audio: false, previewScale: 0.25, runtimeAssets: { ...runtimeAssets, workerFactory },
+    onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message),
+  });
+  const canvas = document.createElement("canvas");
+  document.body.append(canvas);
+  await bridge.bindPreview(canvas);
+  const id = await importVideo(bridge, file);
+  const span = { start: 0, end: 300 * FRAME };
+  const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V",
+    clips: [{ id: "c", source_id: id, timeline_range: span, source_range: span }] } });
+  if (placed.ok === false) throw placed.error;
+  return { bridge, canvas };
+};
+const { bridge, canvas } = await open(() => new Worker(counted, { type: "module" }));
+const drag = async (/** @type {number[]} */ frames) => {
+  const before = await settled();
+  const started = performance.now();
+  const seeks = [];
+  for (const frame of frames) {
+    seeks.push(bridge.seek(frame * FRAME));
+    await new Promise((resolve) => setTimeout(resolve, 33));
+  }
+  const shown = await Promise.all(seeks);
+  const ms = Math.round(performance.now() - started);
+  const after = await settled();
+  return { last: shown.at(-1), ms, outputs: after.outputs - before.outputs, decoders: after.decoders - before.decoders,
+    picture: await pictureOf(canvas) };
+};
+const far = await drag([280, 20, 240, 60, 200, 80, 290, 40, 260, 100]);
+const forward = await drag([102, 104, 106, 108, 110, 112, 114, 116, 118, 120]);
+const beforeBack = await decoded();
+const back = [];
+for (const frame of [119, 118, 117, 116, 115])
+  back.push({ last: await bridge.seek(frame * FRAME), picture: await pictureOf(canvas) });
+const afterBack = await decoded();
+const backCosts = { outputs: afterBack.outputs - beforeBack.outputs, decoders: afterBack.decoders - beforeBack.decoders };
+await bridge.dispose();
+const fresh = await open(() => new Worker(previewWorker, { type: "module" }));
+/** @type {Record<number, string>} */
+const pictures = {};
+for (const frame of [100, 115, 116, 117, 118, 119, 120]) {
+  await fresh.bridge.seek(frame * FRAME);
+  pictures[frame] = await pictureOf(fresh.canvas);
+}
+await fresh.bridge.dispose();
+const steps = [far, forward, ...back];
+const distinct = new Set(Object.values(pictures)).size;
+const same = steps.map(({ picture }, index) => picture === pictures[[100, 120, 119, 118, 117, 116, 115][index]]);
+report({
+  ok: steps.every(({ last }) => last === true) && same.every(Boolean) && distinct === 6
+    && forward.decoders === 0 && backCosts.outputs === 0 && backCosts.decoders === 0 && reported.length === 0,
+  steps: steps.map(({ picture, ...step }) => step), backCosts, same, distinct, reported,
+});
+`;
+}
+
 export function editorScrubForwardSteps() {
   return `${countedOutputs}${prelude}
 const path = new URL(location.href).searchParams.get("source") ?? "/target/perf/scrub-4k60.mp4";

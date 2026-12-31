@@ -2009,6 +2009,79 @@ test(
   },
 );
 
+async function scrubSession(t) {
+  let worker;
+  const { editor, bridge, reported } = await session({
+    workerFactory: () => (worker = scrubbedWorker()),
+  });
+  addColor(editor);
+  const canvas = new FakeCanvas(64, 36);
+  canvas.getContext = () => ({ transferFromImageBitmap() {} });
+  await bridge.bindPreview(canvas);
+  worker.holds = true;
+  const cancelled = [];
+  const send = worker.postMessage;
+  worker.postMessage = (message) => {
+    if (message.type === "cancel") cancelled.push(performance.now());
+    return send(message);
+  };
+  t.after(async () => {
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  });
+  const until = async (done) => {
+    for (let i = 0; i < 2_000 && !done(); i += 1) await settle(1);
+    assert.ok(done());
+  };
+  return { bridge, worker, cancelled, until };
+}
+
+test(
+  "superseded seeks that show nothing are stopped, each later than the one before, until one shows its picture",
+  { skip },
+  async (t) => {
+    const { bridge, worker, cancelled, until } = await scrubSession(t);
+    const sought = [bridge.seek(4000)];
+    const ran = [];
+    for (let count = 1; count <= 4; count += 1) {
+      await until(() => worker.seeks.length === count);
+      const reached = performance.now();
+      if (count === 3) worker.seeks.at(-1).nearest();
+      sought.push(bridge.seek(4000 * (count + 1)));
+      await until(() => cancelled.length === count);
+      ran.push(cancelled.at(-1) - reached);
+      assert.equal(await sought[count - 1], false);
+    }
+    assert.ok(ran[0] >= 90, `${ran}`);
+    assert.ok(ran[1] >= 190, `${ran}`);
+    assert.ok(ran[3] >= 90, `${ran}`);
+    await until(() => worker.seeks.length === 5);
+    worker.seeks.at(-1).end();
+    assert.equal(await sought.at(-1), true);
+  },
+);
+
+test(
+  "a seek is not stopped when the drag comes back to its time",
+  { skip },
+  async (t) => {
+    const { bridge, worker, cancelled, until } = await scrubSession(t);
+    const first = bridge.seek(4000);
+    await until(() => worker.seeks.length === 1);
+    const passed = bridge.seek(8000);
+    const back = bridge.seek(4000);
+    await settle(150);
+    assert.deepEqual(cancelled, []);
+    worker.seeks[0].end();
+    assert.equal(await first, true);
+    assert.equal(await passed, false);
+    await until(() => worker.seeks.length === 2);
+    worker.seeks[1].end({ unchanged: true });
+    assert.equal(await back, true);
+  },
+);
+
 function heldRenders(t) {
   const renders = [];
   globalThis.stubEngine.render = (engine, seconds, options) =>

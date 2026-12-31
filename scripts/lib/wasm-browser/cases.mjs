@@ -18,6 +18,7 @@ import {
   editorAudioLaneFailure,
   editorConformStaleData,
   editorCutPrepareAhead,
+  editorDragLongGop,
   editorDragStepCost,
   editorDefaultAudioTrack,
   editorImportFacts,
@@ -296,6 +297,7 @@ export const cases = {
   "editor-proxy-encoder": editorProxyEncoder,
   "editor-proxy-keeps-sound": editorProxyKeepsSound,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
+  "editor-drag-long-gop": editorDragLongGop,
   "editor-drag-step-cost": editorDragStepCost,
   "editor-element-seek-frames": editorElementSeekFrames,
   "editor-preview-captures-finished-work": () =>
