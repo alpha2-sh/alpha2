@@ -157,6 +157,7 @@ pub struct Exporter {
     background: bool,
     frame_rate: FrameRate,
     effective_range: TimeRange,
+    drawn_range: TimeRange,
     next_frame: i64,
     end_frame: i64,
     completed: u64,
@@ -280,6 +281,7 @@ impl Exporter {
             background: true,
             frame_rate,
             effective_range,
+            drawn_range: effective_range,
             next_frame,
             end_frame,
             completed: 0,
@@ -300,6 +302,13 @@ impl Exporter {
         {
             return Err(EngineError::OutOfRange);
         }
+        let (Some(first), Some(last)) = (times.first(), times.last()) else {
+            return Err(EngineError::OutOfRange);
+        };
+        let end = last
+            .checked_add(MediaTime::from_ticks(1))
+            .ok_or(EngineError::OutOfRange)?;
+        self.drawn_range = TimeRange::new(*first, end).map_err(|_| EngineError::OutOfRange)?;
         self.drawn_at = Some(times);
         Ok(self)
     }
@@ -373,6 +382,13 @@ impl Exporter {
     #[must_use]
     pub const fn effective_range(&self) -> TimeRange {
         self.effective_range
+    }
+
+    /// The timeline range this export reads: [`Self::effective_range`], or from the first to the
+    /// last time of [`Self::with_frame_times`].
+    #[must_use]
+    pub const fn drawn_range(&self) -> TimeRange {
+        self.drawn_range
     }
 
     /// The [`export_audio_window`] of [`Self::effective_range`] at `sample_rate`.
@@ -1119,9 +1135,14 @@ mod tests {
             );
         }
         let drawn = times(&[0, 10, 500, 90_000]);
+        assert_eq!(exporter.drawn_range(), exporter.effective_range());
         let mut paced = exporter
             .with_frame_times(Arc::clone(&drawn))
             .expect("one time per frame");
+        assert_eq!(
+            paced.drawn_range(),
+            TimeRange::new(MediaTime::ZERO, MediaTime::from_ticks(90_001)).expect("valid range")
+        );
         assert_eq!(paced.upcoming_times(3).expect("times"), drawn[..3]);
         for (index, time) in (0..).zip(drawn.iter().copied()) {
             assert_eq!(paced.pending_time(), Some(time));

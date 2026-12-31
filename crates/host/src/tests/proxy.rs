@@ -183,6 +183,26 @@ fn a_large_proxy_stands_in_for_its_original() {
 }
 
 #[test]
+fn a_proxy_of_the_originals_size_shows_pictures_that_start_late() {
+    let _gpu = gpu_test_lock();
+    for decode in [VideoDecodePolicy::Auto, VideoDecodePolicy::Software] {
+        let mut host = create_host(decode).expect("host");
+        if !makes_proxies(&host) {
+            return;
+        }
+        let directory = scratch_directory("proxy-late");
+        stands_in(
+            &mut host,
+            &directory,
+            "late-video-transcode.mp4",
+            960,
+            (256, 144),
+            Some(("aac", true)),
+        );
+    }
+}
+
+#[test]
 fn a_small_proxy_stands_in_for_its_original() {
     let _gpu = gpu_test_lock();
     let Some(mut host) = small_picture_host() else {
