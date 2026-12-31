@@ -41,15 +41,16 @@ fn a_hardware_session_that_fails_before_its_first_frame_is_reported_as_unsupport
             // Either outcome is the device's to choose; this one leaves the failure path unchecked.
             Ok(Some(frame)) => assert!(frame.is_hardware(), "{name}"),
             Err(DecodeError::Unsupported(message)) => {
-                assert!(
-                    message.contains("before its first frame"),
-                    "{name}: {message}"
-                );
-                assert_eq!(
-                    decoder.hardware_failure(),
-                    Some(HardwareDecodeFallback::DecoderOpenFailed),
-                    "{name}"
-                );
+                match decoder.hardware_failure() {
+                    Some(HardwareDecodeFallback::DecoderOpenFailed) => assert!(
+                        message.contains("before its first frame"),
+                        "{name}: {message}"
+                    ),
+                    Some(HardwareDecodeFallback::UnsupportedSize) => {
+                        assert!(message.contains("the picture is"), "{name}: {message}");
+                    }
+                    other => panic!("{name}: {other:?} ({message})"),
+                }
                 failed_lazily.push(name);
             }
             other => panic!("{name}: expected a typed hardware failure, got {other:?}"),
@@ -585,6 +586,44 @@ fn a_later_part_the_device_does_not_decode_is_reported_as_unsupported() {
     }
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_size_the_device_does_not_decode_midway_is_reported_as_unsupported() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let cancel = CancelToken::default();
+    let name = "vp9-res-change.webm";
+    let mut decoder = match open_hardware_decoder(corpus(name), &context) {
+        Ok(decoder) => decoder,
+        Err(refused) => {
+            assert_eq!(refused.reason, HardwareDecodeFallback::NoHardwareConfig);
+            return;
+        }
+    };
+    for index in 0..45 {
+        match decoder.decode_video_next(&cancel) {
+            Ok(Some(frame)) => assert!(frame.is_hardware(), "frame {index}"),
+            Err(DecodeError::Unsupported(message)) => {
+                assert!(matches!(
+                    decoder.hardware_failure(),
+                    Some(
+                        HardwareDecodeFallback::DecoderOpenFailed
+                            | HardwareDecodeFallback::UnsupportedSize
+                    )
+                ));
+                eprintln!("frame {index}: {message}");
+                return;
+            }
+            other => panic!("frame {index}: {other:?}"),
+        }
+    }
+    eprintln!("this device decodes both sizes");
+}
+
 #[test]
 fn a_native_gpu_fault_stays_typed_through_the_adapter_errors() {
     // A helper's VK_ERROR_DEVICE_LOST stays typed rather than becoming an opaque error string.
@@ -988,4 +1027,88 @@ fn a_threaded_hardware_session_decodes_through_a_resolution_change() {
             NativeExportDecoder::open_vulkan(corpus(name), 2, &context, 1).expect("opens");
         assert_eq!(decoded_until_refused(decoder), software);
     }
+}
+
+#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+#[test]
+fn a_picture_below_the_devices_minimum_never_reaches_the_driver() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let cancel = CancelToken::default();
+    let above = context.clone().with_decode_minimum(512, 512);
+    for (name, codec, size) in [
+        ("h264-long-gop.mp4", "h264", "128x96"),
+        ("hevc-open-gop.mp4", "hevc", "320x184"),
+        ("vp9-alpha.webm", "vp9", "64x48"),
+        ("av1-padded.mp4", "av1", "320x180"),
+    ] {
+        let mut decoder = match open_hardware_decoder(corpus(name), &above) {
+            Ok(decoder) => decoder,
+            Err(error) => panic!("{name}: {error}"),
+        };
+        let error = decoder.decode_video_next(&cancel).expect_err(name);
+        assert_eq!(
+            decoder.hardware_failure(),
+            Some(HardwareDecodeFallback::UnsupportedSize),
+            "{name}: {error:?}"
+        );
+        assert!(
+            matches!(&error, DecodeError::Unsupported(message) if *message == format!(
+                "D3D12VA decodes {codec} from 512x512 on this GPU; the picture is {size}"
+            )),
+            "{name}: {error:?}"
+        );
+    }
+    let at = context.clone().with_decode_minimum(128, 96);
+    let mut decoder = open_hardware_decoder(corpus("h264-long-gop.mp4"), &at).expect("opens");
+    let frame = decoder.decode_video_next(&cancel).expect("decodes");
+    assert!(frame.is_some_and(|frame| frame.is_hardware()));
+    assert_eq!(decoder.hardware_failure(), None);
+    assert_eq!(context.device_removed_reason(), None);
+}
+
+#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+#[test]
+fn a_stream_that_shrinks_below_the_minimum_is_refused_after_its_larger_pictures() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let cancel = CancelToken::default();
+    let context = context.with_decode_minimum(128, 128);
+    for (name, larger) in [
+        ("vp9-res-change.webm", 30),
+        ("h264-bt709-res-change.ts", 15),
+    ] {
+        for threads in [1, 2] {
+            let mut decoder = NativeExportDecoder::open_d3d12(corpus(name), threads, &context, 1)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let mut shown = 0;
+            let error = loop {
+                match decoder.decode_video_next(&cancel) {
+                    Ok(Some(frame)) => {
+                        assert!(frame.is_hardware(), "{name} frame {shown}");
+                        shown += 1;
+                    }
+                    Ok(None) => panic!("{name}: decoded to its end"),
+                    Err(error) => break error,
+                }
+            };
+            assert!(
+                (1..=larger).contains(&shown),
+                "{name}, {threads} threads: {shown} of {larger}"
+            );
+            assert!(
+                matches!(&error, DecodeError::Unsupported(message)
+                    if message.ends_with("from 128x128 on this GPU; the picture is 128x96")),
+                "{name}: {error:?}"
+            );
+            assert_eq!(
+                decoder.hardware_failure(),
+                Some(HardwareDecodeFallback::UnsupportedSize),
+                "{name}"
+            );
+        }
+    }
+    assert_eq!(context.device_removed_reason(), None);
 }

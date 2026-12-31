@@ -13,7 +13,9 @@ use std::{
     },
 };
 
-use alpha2_ffmpeg_bridge::{BridgeError, D3D12FrameLease, create_d3d12_device_context};
+use alpha2_ffmpeg_bridge::{
+    BridgeError, D3D12DecodeMinimums, D3D12FrameLease, create_d3d12_device_context,
+};
 use alpha2_gpu::GpuContext;
 use rsmpeg::avutil::AVHWDeviceContext;
 use windows::{
@@ -279,6 +281,7 @@ pub struct SharedD3D12Context {
     copies: Arc<CopyPool>,
     /// Whether wgpu exposes NV12 plane views here, which only decode needs.
     decode_planes: bool,
+    decode_minimums: D3D12DecodeMinimums,
     /// The device's D3D12 Video Encode answer for each codec, asked once per context.
     encode_support: Arc<[OnceLock<Result<D3D12EncodeExtent, String>>; 3]>,
 }
@@ -407,10 +410,14 @@ impl SharedD3D12Context {
             device: raw.addr() as u64,
             epoch: 1,
         };
+        let decode_minimums = d3d12_adapter_identity(gpu.adapter())
+            .map(|adapter| crate::decode_minimums::decode_minimums(adapter.vendor_device.0))
+            .unwrap_or_default();
         // SAFETY: `raw` is the renderer's live `ID3D12Device`, borrowed through `hal`; the
         // context takes its own COM reference.
-        let ffmpeg_device = unsafe { create_d3d12_device_context(raw.addr() as u64) }
-            .map_err(|error| refuse(&format!("FFmpeg D3D12VA device context: {error}")))?;
+        let ffmpeg_device =
+            unsafe { create_d3d12_device_context(raw.addr() as u64, decode_minimums) }
+                .map_err(|error| refuse(&format!("FFmpeg D3D12VA device context: {error}")))?;
         // SAFETY: as above; the pool takes its own reference to the device.
         let copies = NonNull::new(unsafe { alpha2_native_gpu_d3d12_pool_create(raw) })
             .map(CopyPool)
@@ -422,6 +429,7 @@ impl SharedD3D12Context {
             identity,
             copies: Arc::new(copies),
             decode_planes,
+            decode_minimums,
             encode_support: Arc::new([OnceLock::new(), OnceLock::new(), OnceLock::new()]),
         })
     }
@@ -493,10 +501,36 @@ impl SharedD3D12Context {
         self.gpu.clone()
     }
 
-    /// `FFmpeg` device reference for one decoder session.
+    /// `FFmpeg` device reference for encoders and frames.
     #[must_use]
     pub fn ffmpeg_device(&self) -> AVHWDeviceContext {
         self.ffmpeg_device.clone()
+    }
+
+    /// An `FFmpeg` device context of its own for one decoder session, so that
+    /// [`alpha2_ffmpeg_bridge::d3d12_refused_size`] answers for that session only.
+    ///
+    /// # Errors
+    /// Returns an error when `FFmpeg` rejects the device.
+    pub fn decode_device(&self) -> Result<AVHWDeviceContext, BridgeError> {
+        // SAFETY: `self.gpu` keeps the `ID3D12Device` at this address alive, and the new context
+        // takes its own COM reference.
+        unsafe { create_d3d12_device_context(self.identity.device, self.decode_minimums) }
+    }
+
+    /// This context with one decode minimum for every codec in place of the adapter's.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_decode_minimum(mut self, width: u32, height: u32) -> Self {
+        let minimum = alpha2_ffmpeg_bridge::D3D12DecodeMinimum { width, height };
+        self.decode_minimums = D3D12DecodeMinimums {
+            h264: minimum,
+            hevc: minimum,
+            vp9: minimum,
+            av1: minimum,
+        };
+        self
     }
 
     /// Whether this device can present 10-bit decoded planes.

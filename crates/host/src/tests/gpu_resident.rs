@@ -115,7 +115,7 @@ fn an_export_survives_a_hardware_session_that_fails_on_its_first_packet() {
                 // A device with no decoder for the codec refuses before a session opens; one that
                 // offers a session fails on the first packet. Either way software decodes.
                 if performance["hardwareDecodedFrames"].as_u64() == Some(0) {
-                    let reason = ["decoderOpenFailed", "noHardwareConfig"]
+                    let reason = ["decoderOpenFailed", "noHardwareConfig", "unsupportedSize"]
                         .into_iter()
                         .find(|reason| reasons[*reason] == json!(1))
                         .unwrap_or_else(|| panic!("{name}: no typed fallback: {result}"));
@@ -128,8 +128,9 @@ fn an_export_survives_a_hardware_session_that_fails_on_its_first_packet() {
                 }
                 if let Err(error) = exported {
                     assert!(
-                        error.message.contains("decoderOpenFailed")
-                            || error.message.contains("noHardwareConfig"),
+                        ["decoderOpenFailed", "noHardwareConfig", "unsupportedSize"]
+                            .iter()
+                            .any(|reason| error.message.contains(reason)),
                         "{name}: {error}"
                     );
                 }

@@ -14,6 +14,10 @@ fn every_hardware_fallback_reason_reports_under_its_own_key() {
         HardwareDecodeFallback::DecoderOpenFailed,
         HardwareDecodeFallback::ReverseWindow,
         HardwareDecodeFallback::UnsupportedCrop,
+        HardwareDecodeFallback::ImportFailed,
+        HardwareDecodeFallback::AlphaChannel,
+        HardwareDecodeFallback::SurfaceBudget,
+        HardwareDecodeFallback::UnsupportedSize,
     ];
     let mut counts = HardwareFallbackCounts::default();
     for reason in reasons {
@@ -1584,4 +1588,107 @@ fn required_hardware_decode_refuses_layers_past_the_surface_budget_before_the_ou
     assert_eq!(files, 0, "nothing is written");
     export_layers(&mut host, 32, false, &output).expect("32 pictures and 32 surfaces");
     let _ = std::fs::remove_dir_all(directory);
+}
+
+/// A host whose device names `minimum` a side as the smallest picture it decodes, or `None` (a
+/// recorded skip).
+#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+fn host_decoding_from(policy: VideoDecodePolicy, minimum: (u32, u32)) -> Option<Host> {
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Auto).expect("host");
+    if !host.hardware_decode_ready() {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::D3d12Video,
+            "this host has no D3D12VA decode"
+        );
+        return None;
+    }
+    if policy != VideoDecodePolicy::Auto {
+        host = create_gpu_test_host(policy).expect("host");
+    }
+    host.shared_d3d12 = host
+        .shared_d3d12
+        .take()
+        .map(|context| context.with_decode_minimum(minimum.0, minimum.1));
+    Some(host)
+}
+
+#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+fn export_clip(host: &mut Host, name: &str, output: &Path) -> Result<Value, HostError> {
+    let span = json!({"start": 0, "end": alpha2_time::TICKS_PER_SECOND / 10});
+    let request = json!({
+        "protocolVersion": 2, "operation": "export", "requestId": "clip",
+        "project": {
+            "schema_version": 1, "id": "clip", "name": "Clip",
+            "settings": {"width": 192, "height": 128, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+            "sources": [{"id": "video", "locator": "fixture://video", "kind": "video"}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [{
+                "id": "clip", "source_id": "video", "timeline_range": span, "source_range": span
+            }]}]}
+        },
+        "assets": {"video": corpus(name)},
+        "startTicks": 0, "endTicks": span["end"],
+        "frameRate": {"num": 30, "den": 1},
+        "includeAudio": false,
+        "videoCodec": "mpeg4-part2",
+        "output": output
+    });
+    host.handle(
+        parse_request(&request.to_string()).expect("request"),
+        &mut |_| Ok(()),
+    )
+}
+
+#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+#[test]
+fn a_video_smaller_than_the_device_decodes_exports_in_software_and_the_device_lives_on() {
+    let _gpu = gpu_test_lock();
+    let Some(mut host) = host_decoding_from(VideoDecodePolicy::Auto, (128, 128)) else {
+        return;
+    };
+    let directory = scratch_directory("below-decode-minimum");
+    let mut export = |name: &str| {
+        let result = export_clip(&mut host, name, &directory.join(format!("{name}.mp4")))
+            .unwrap_or_else(|error| panic!("{name}: {}", error.message));
+        let performance = &result["performance"];
+        (
+            performance["hardwareFallbackReasons"].clone(),
+            performance["softwareDecodedFrames"].clone(),
+            performance["hardwareDecodedFrames"].clone(),
+        )
+    };
+    let refused = (json!({"unsupportedSize": 1}), json!(3), json!(0));
+    assert_eq!(export("vp9-alpha.webm"), refused);
+    assert_eq!(export("h264-long-gop.mp4"), refused);
+    assert_eq!(
+        export("h264-bt709-transcode.mp4"),
+        (json!({}), json!(0), json!(3))
+    );
+}
+
+#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+#[test]
+fn required_hardware_decode_names_the_size_it_refuses_and_writes_nothing() {
+    let _gpu = gpu_test_lock();
+    let Some(mut host) = host_decoding_from(VideoDecodePolicy::HardwareRequired, (128, 128)) else {
+        return;
+    };
+    let directory = scratch_directory("below-required-minimum");
+    let error = export_clip(&mut host, "vp9.webm", &directory.join("small.mp4"))
+        .expect_err("128x96 under a 128x128 minimum");
+    assert!(
+        error.message.contains("unsupportedSize")
+            && error
+                .message
+                .contains("D3D12VA decodes vp9 from 128x128 on this GPU; the picture is 128x96"),
+        "{}",
+        error.message
+    );
+    let files = std::fs::read_dir(&directory).expect("directory").count();
+    assert_eq!(files, 0, "nothing is written");
+    export_clip(
+        &mut host,
+        "h264-bt709-transcode.mp4",
+        &directory.join("large.mp4"),
+    )
+    .unwrap_or_else(|error| panic!("{}", error.message));
 }

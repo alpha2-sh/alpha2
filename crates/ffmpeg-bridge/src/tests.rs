@@ -522,7 +522,7 @@ fn the_d3d12_shim_refuses_what_is_not_its_own() {
     ));
     assert!(D3D12EncodeFrameAccess::begin(&mut frame).is_err());
     // SAFETY: a null device is refused before the context is touched.
-    assert!(unsafe { create_d3d12_device_context(0) }.is_err());
+    assert!(unsafe { create_d3d12_device_context(0, D3D12DecodeMinimums::default()) }.is_err());
 
     let offered = [
         ffi::AV_PIX_FMT_YUV420P,
