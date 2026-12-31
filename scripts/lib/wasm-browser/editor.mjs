@@ -1931,14 +1931,16 @@ let hardware = "none";
 let opened = [];
 const wrapped = (/** @type {any} */ Native, /** @type {string} */ kind) => class extends Native {
   static async isConfigSupported(/** @type {any} */ config) {
+    if (config.bitrateMode === "quantizer") return { supported: true, config };
     if (config.hardwareAcceleration !== "prefer-hardware") return super.isConfigSupported(config);
     if (hardware === "none") return { supported: false, config };
     const { supported } = await super.isConfigSupported({ ...config, hardwareAcceleration: "no-preference" });
     return { supported, config };
   }
   configure(/** @type {any} */ config) {
-    const { hardwareAcceleration = "no-preference", codec } = config;
-    opened.push({ kind, hardwareAcceleration, codec: codec.slice(0, 4) });
+    const { hardwareAcceleration = "no-preference", codec, bitrateMode } = config;
+    opened.push({ kind, hardwareAcceleration, codec: codec.slice(0, 4),
+      ...(kind === "encoder" ? { bitrateMode } : {}) });
     if (hardwareAcceleration === "prefer-hardware" && kind === "encoder" && hardware === "fails")
       throw new DOMException("the encoder is busy", "OperationError");
     super.configure({ ...config, hardwareAcceleration: "no-preference" });
@@ -1966,7 +1968,7 @@ for (const [mode, longEdge] of /** @type {["none" | "works" | "fails", number][]
 const accelerations = (/** @type {any[]} */ configs) => configs.map(({ hardwareAcceleration }) => hardwareAcceleration);
 report({
   ok: Object.values(seen).every(({ asked, width, encoders }) => width === asked
-      && encoders.every((/** @type {any} */ { codec }) => codec === "avc1"))
+      && encoders.every((/** @type {any} */ { codec, bitrateMode }) => codec === "avc1" && bitrateMode === "variable"))
     && accelerations(seen.none.encoders).every((value) => value === "no-preference")
     && accelerations(seen.works.encoders).every((value) => value === "prefer-hardware")
     && accelerations(seen.works.decoders).includes("prefer-hardware")

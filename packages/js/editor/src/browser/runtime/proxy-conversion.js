@@ -7,6 +7,7 @@ import {
   Mp4OutputFormat,
   Output,
   QTFF,
+  Quality,
   StreamTarget,
   canEncodeAudio,
   canEncodeVideo,
@@ -132,6 +133,10 @@ export async function convertProxy(
                   fit: "fill",
                   ...encoder,
                   keyFrameInterval: 1,
+                  quality: new Quality({
+                    quality: "high",
+                    preferBitrate: true,
+                  }),
                 }
               : { discard: true },
           audio: (track) =>
