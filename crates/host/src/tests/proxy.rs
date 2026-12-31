@@ -40,7 +40,7 @@ fn conformed(original: &Path, proxy: &Path) -> Value {
     let Request::Conform(request) = parse_request(&request.to_string()).expect("request") else {
         panic!("not a conform request");
     };
-    crate::host::conform_media(request, VideoDecodePolicy::Software).expect("a conform report")
+    conform_as_a_request(request).expect("a conform report")
 }
 
 fn video_packets(path: &Path) -> (Vec<Packet>, u32) {

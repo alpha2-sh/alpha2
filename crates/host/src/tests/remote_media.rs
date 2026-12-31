@@ -47,9 +47,7 @@ fn conform(project: &Value, assets: &Value, hash: &str) -> Result<Value, HostErr
     })
     .to_string();
     match parse_request(&line)? {
-        Request::Conform(request) => {
-            crate::host::conform_media(request, VideoDecodePolicy::Software)
-        }
+        Request::Conform(request) => conform_as_a_request(request),
         _ => unreachable!("a conform line parses as a conform"),
     }
 }
