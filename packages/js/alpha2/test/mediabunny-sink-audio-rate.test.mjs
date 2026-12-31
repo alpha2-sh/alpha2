@@ -140,9 +140,7 @@ async function exportTone(projectRate, total, sizes, sinkOptions) {
   });
   const fileRate = (await input.getPrimaryAudioTrack()).sampleRate;
   input.dispose();
-  // The sink leads AAC with a frame of silence, which Safari's encoder drops.
-  const [lead, ...encoded] = given.splice(0);
-  assert.ok(lead.planes.every((plane) => plane.every((value) => value === 0)));
+  const encoded = given.splice(0);
   const length = encoded.reduce(
     (sum, sample) => sum + sample.planes[0].length,
     0,

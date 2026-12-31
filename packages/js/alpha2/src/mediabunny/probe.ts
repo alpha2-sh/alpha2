@@ -21,6 +21,7 @@ import {
   type PictureSize,
   type SampleAspect,
   sampleAspectForStream,
+  type VideoHeaderBinding,
   visibleSizeForStream,
 } from "../chroma-siting.js";
 import type { ColorMetadata } from "../generated/project-schema.js";
@@ -54,7 +55,11 @@ const AUDIO_TRIAL_DECODE_MS = 2_000;
 /** -80 dBFS. */
 const SILENT_PLANE_RMS = 1e-4;
 
-type StreamHeader = Parameters<typeof chromaSitingForStream>;
+type StreamHeader = readonly [
+  codec: string | null,
+  description: AllowSharedBufferSource | undefined,
+  firstPacket: Uint8Array | undefined,
+];
 
 /** What a read of a track's header settles to: null for what the file does not state. */
 export type HeaderRead = <T>(reading: Promise<T>) => Promise<T | null>;
@@ -76,8 +81,12 @@ async function streamHeader(
 export async function streamChromaSiting(
   track: InputVideoTrack,
   packets: EncodedPacketSink,
+  binding: VideoHeaderBinding,
 ): Promise<ChromaSiting> {
-  return chromaSitingForStream(...(await streamHeader(track, packets)));
+  return chromaSitingForStream(
+    binding,
+    ...(await streamHeader(track, packets)),
+  );
 }
 
 /**
@@ -89,11 +98,15 @@ export async function streamChromaSiting(
 export async function streamSampleAspect(
   track: InputVideoTrack,
   packets: EncodedPacketSink,
+  binding: VideoHeaderBinding,
   read = nullOnFailure,
 ): Promise<SampleAspect | undefined> {
   const declared = await read(track.getPixelAspectRatio());
   if (declared && declared.num !== declared.den) return declared;
-  return sampleAspectForStream(...(await streamHeader(track, packets, read)));
+  return sampleAspectForStream(
+    binding,
+    ...(await streamHeader(track, packets, read)),
+  );
 }
 
 /**
@@ -103,10 +116,14 @@ export async function streamSampleAspect(
 export async function streamVisibleSize(
   track: InputVideoTrack,
   packets: EncodedPacketSink,
+  binding: VideoHeaderBinding,
   read = nullOnFailure,
 ): Promise<PictureSize> {
   return (
-    visibleSizeForStream(...(await streamHeader(track, packets, read))) ?? {
+    visibleSizeForStream(
+      binding,
+      ...(await streamHeader(track, packets, read)),
+    ) ?? {
       width: track.codedWidth,
       height: track.codedHeight,
     }
@@ -159,7 +176,7 @@ export async function videoDecodeRefusal(
   resource: MediabunnyInput,
   track: InputVideoTrack,
 ): Promise<TrackDecodeFacts | undefined> {
-  if (await videoSettingsChange(resource, track.id))
+  if (await videoSettingsChange(resource, track.number))
     return videoTrackFacts(track, { changesSettings: true });
   return (await track.canDecode()) ? undefined : videoTrackFacts(track);
 }

@@ -1,5 +1,9 @@
-import test from "node:test";
 import assert from "node:assert/strict";
+
+import { testUnless, wasmSkip } from "./support/wasm.mjs";
+
+const skip = wasmSkip(import.meta.url);
+const test = testUnless(skip);
 
 const decoded = [];
 
@@ -49,7 +53,9 @@ globalThis.document = {
 };
 
 const { AssetLibrary } = await import("../dist/browser/runtime/assets.js");
-const { SourcePixels } = await import("../dist/browser/runtime/sources.js");
+const { SourcePixels } = skip
+  ? {}
+  : await import("../dist/browser/runtime/sources.js");
 const { EditorError } = await import("../dist/index.js");
 
 const photo = (width, height) =>

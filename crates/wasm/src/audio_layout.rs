@@ -66,13 +66,12 @@ pub fn chnl_audio_speakers(chnl: &[u8], channels: u32) -> Option<Vec<String>> {
     layout_names(alpha2_container::iso_chnl_speakers(chnl, channels))
 }
 
-/// Speakers declared by a `chan` or version-0 `chnl` box inside an MP4 `moov` box.
+/// Speakers declared by the `chan` or version-0 `chnl` box of an MP4 `moov` box's audio track
+/// `number`, counted from 1 in file order.
 #[wasm_bindgen(js_name = mp4MoovAudioSpeakers)]
 #[must_use]
-pub fn mp4_moov_audio_speakers(moov: &[u8], track_id: u32, channels: u32) -> Option<Vec<String>> {
-    layout_names(alpha2_container::mp4_moov_speakers(
-        moov, track_id, channels,
-    ))
+pub fn mp4_moov_audio_speakers(moov: &[u8], number: u32, channels: u32) -> Option<Vec<String>> {
+    layout_names(alpha2_container::mp4_moov_speakers(moov, number, channels))
 }
 
 /// Speakers declared by a `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` entry in a FLAC `VORBIS_COMMENT`.

@@ -13,6 +13,7 @@ import {
 } from "mediabunny";
 
 import { runExtractor } from "../dist/extract.js";
+import { noHeaders } from "./support/no-headers.mjs";
 import { decodeRefusalMessage, needsPlanes } from "../dist/hdr-frames.js";
 
 const FPS = 25;
@@ -221,6 +222,7 @@ const blob = await stream();
 
 function binding(needs, supplied) {
   return {
+    ...noHeaders,
     ExtractSession: class {
       #needs = [...needs];
       context() {

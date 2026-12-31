@@ -14,8 +14,8 @@ use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 
+use alpha2_container::parameter_sets::{ParameterSetCodec, sequence_facts, vp9_format};
 use alpha2_container::{Packet, TrackInfo, VideoCodec, VideoTrack};
-use alpha2_host_media::parameter_sets::{ParameterSetCodec, sequence_facts, vp9_format};
 use alpha2_host_media::video_stream::{
     BackendError, BackendFrame, BackendImage, BackendKind, Poll, Submit, SurfaceLease,
     VideoBackends, VideoDecodeBackend,

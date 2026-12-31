@@ -17,25 +17,6 @@ export interface VideoLatencyProbe {
   readonly cached: boolean;
 }
 
-/**
- * AAC-LC delay probe result: `"output"` (encoded and decoded), `"failed"` (encoder or decoder
- * error), `"timed-out"`, or `"unavailable"` (no WebCodecs audio).
- */
-export type AacProbeOutcome = "output" | "failed" | "timed-out" | "unavailable";
-
-/** Result of `aacEncoderPrimingProbe` (`alpha2/mediabunny`). */
-export interface AacEncoderProbe {
-  /** Sample rate the stream declares; undefined when there was no output. */
-  readonly rate?: number;
-  /** Priming in frames; 0 when not found or the stream is at another rate. */
-  readonly delay: number;
-  readonly outcome: AacProbeOutcome;
-  /** Total probe time. */
-  readonly ms: number;
-  /** Probes run; a timeout triggers a second. */
-  readonly attempts: number;
-}
-
 /** Encoder latency over the frames one export encoded. */
 export interface EncodeLatency {
   readonly mean: number;

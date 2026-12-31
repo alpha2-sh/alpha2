@@ -19,6 +19,7 @@ import {
   missingCapability,
   suiteOf,
 } from "../../../../scripts/lib/capabilities.mjs";
+import { noHeaders } from "./support/no-headers.mjs";
 
 const wasmDirectory = join(resolve(import.meta.dirname, ".."), "wasm");
 
@@ -104,7 +105,7 @@ test("WebCodecs decoder keeps a sequential cursor and reuses a reverse window", 
       })();
     },
   };
-  const decoder = new WebCodecsVideoDecoder("source", source);
+  const decoder = new WebCodecsVideoDecoder("source", source, noHeaders);
   const request = (mediaTimeTicks) => ({
     sourceId: "source",
     mediaTimeTicks,
@@ -149,7 +150,7 @@ test("WebCodecs keeps target candidates decoded from one GOP for reverse use", a
       })();
     },
   };
-  const decoder = new WebCodecsVideoDecoder("source", source);
+  const decoder = new WebCodecsVideoDecoder("source", source, noHeaders);
   const request = (mediaTimeTicks) => ({
     sourceId: "source",
     mediaTimeTicks,
@@ -181,7 +182,7 @@ test("a frame's microsecond timestamp rounds to its tick, so the frame at a tick
         for (const timestamp of [0, 33_333, 66_666]) yield { timestamp };
       })(),
   };
-  const decoder = new WebCodecsVideoDecoder("source", source);
+  const decoder = new WebCodecsVideoDecoder("source", source, noHeaders);
   try {
     // 33333 us floors to 3999 ticks; a decoder that floored would skip frame one at tick 4000.
     const exact = await decoder.refill({
@@ -275,6 +276,7 @@ test("a source at the project's rate shows each of its frames once", async () =>
       const sequential = new WebCodecsVideoDecoder(
         "source",
         source(timestamps),
+        noHeaders,
       );
       const inOrder = [];
       for (let k = 0; k < 30; k += 1)
@@ -290,6 +292,7 @@ test("a source at the project's rate shows each of its frames once", async () =>
         const decoder = new WebCodecsVideoDecoder(
           "source",
           source(timestamps, timeResolution),
+          noHeaders,
         );
         sought.push(await shown(decoder, k, "seek"));
         decoder.close();
@@ -307,6 +310,7 @@ test("a source at the project's rate shows each of its frames once", async () =>
         Array.from({ length: 6 }, (_, k) => Math.round((k * 1_001_000) / 30)),
         30_000,
       ),
+      noHeaders,
     );
     const at12000 = await exact.refill({
       sourceId: "source",
@@ -345,7 +349,7 @@ test("each request gets the frame presented at it, as the native decoder does", 
     return result.decodedTimeTicks;
   };
   try {
-    const decoder = new WebCodecsVideoDecoder("source", source(0));
+    const decoder = new WebCodecsVideoDecoder("source", source(0), noHeaders);
     const presented = [];
     for (const ticks of [2_000n, 6_000n, 12_000n, 20_000n, 30_000n, 43_000n])
       presented.push(await refill(decoder, ticks));
@@ -358,7 +362,7 @@ test("each request gets the frame presented at it, as the native decoder does", 
       40_000n,
     ]);
     decoder.close();
-    const late = new WebCodecsVideoDecoder("source", source(2));
+    const late = new WebCodecsVideoDecoder("source", source(2), noHeaders);
     assert.equal(await refill(late, 6_000n), 12_000n);
     late.close();
   } finally {
@@ -832,6 +836,7 @@ for (const mode of ["abort", "timeout"]) {
             yield { timestamp: 0 };
           })(),
       },
+      noHeaders,
       { stallTimeoutMs: mode === "timeout" ? 20 : 1_000 },
     );
     const request = (generation) => ({
@@ -895,26 +900,30 @@ test("an aborted iterator cannot block a replacement cursor through return", asy
   const reading = new Promise((resolve) => {
     started = resolve;
   });
-  const decoder = new WebCodecsVideoDecoder("source", {
-    config: { codec: "fake" },
-    chunksFrom: () =>
-      ++cursors === 1
-        ? {
-            [Symbol.asyncIterator]() {
-              return this;
-            },
-            next() {
-              started();
-              return new Promise(() => {});
-            },
-            return() {
-              return new Promise(() => {});
-            },
-          }
-        : (async function* () {
-            yield { timestamp: 0 };
-          })(),
-  });
+  const decoder = new WebCodecsVideoDecoder(
+    "source",
+    {
+      config: { codec: "fake" },
+      chunksFrom: () =>
+        ++cursors === 1
+          ? {
+              [Symbol.asyncIterator]() {
+                return this;
+              },
+              next() {
+                started();
+                return new Promise(() => {});
+              },
+              return() {
+                return new Promise(() => {});
+              },
+            }
+          : (async function* () {
+              yield { timestamp: 0 };
+            })(),
+    },
+    noHeaders,
+  );
   const request = (generation) => ({
     sourceId: "source",
     mediaTimeTicks: 0n,
@@ -951,7 +960,11 @@ test("frames kept for reverse playback leave the decoder surfaces to continue", 
   const original = globalThis.VideoDecoder;
   globalThis.VideoDecoder = pooledDecoderClass(16);
   try {
-    const decoder = new WebCodecsVideoDecoder("source", endlessSource());
+    const decoder = new WebCodecsVideoDecoder(
+      "source",
+      endlessSource(),
+      noHeaders,
+    );
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 3_000);
     const frame = await decoder.refill(
@@ -997,9 +1010,14 @@ test("a decoder with five free surfaces plays on without stalling", async () => 
   // Chromium's Windows decoder leaves about five spare surfaces.
   const original = globalThis.VideoDecoder;
   globalThis.VideoDecoder = pooledDecoderClass(5);
-  const decoder = new WebCodecsVideoDecoder("source", endlessSource(), {
-    stallTimeoutMs: 10_000,
-  });
+  const decoder = new WebCodecsVideoDecoder(
+    "source",
+    endlessSource(),
+    noHeaders,
+    {
+      stallTimeoutMs: 10_000,
+    },
+  );
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 3_000);
   try {
@@ -1014,10 +1032,15 @@ test("a decoder with five free surfaces plays on without stalling", async () => 
 test("recovering from a stall keeps the target instead of answering with a later frame", async () => {
   const original = globalThis.VideoDecoder;
   globalThis.VideoDecoder = pooledDecoderClass(5);
-  const decoder = new WebCodecsVideoDecoder("source", endlessSource(), {
-    maxCachedFrames: 8,
-    stallTimeoutMs: 20,
-  });
+  const decoder = new WebCodecsVideoDecoder(
+    "source",
+    endlessSource(),
+    noHeaders,
+    {
+      maxCachedFrames: 8,
+      stallTimeoutMs: 20,
+    },
+  );
   try {
     assert.deepEqual(await playSixtyFrames(decoder), inOrder);
   } finally {
@@ -1029,7 +1052,7 @@ test("recovering from a stall keeps the target instead of answering with a later
 test("a cache of fewer than two frames is refused", () => {
   assert.throws(
     () =>
-      new WebCodecsVideoDecoder("source", endlessSource(), {
+      new WebCodecsVideoDecoder("source", endlessSource(), noHeaders, {
         maxCachedFrames: 1,
       }),
     /at least 2/,
@@ -1040,9 +1063,14 @@ test("a decoder that stalls with nothing left to release fails instead of hangin
   const original = globalThis.VideoDecoder;
   globalThis.VideoDecoder = pooledDecoderClass(2);
   try {
-    const decoder = new WebCodecsVideoDecoder("source", endlessSource(), {
-      stallTimeoutMs: 50,
-    });
+    const decoder = new WebCodecsVideoDecoder(
+      "source",
+      endlessSource(),
+      noHeaders,
+      {
+        stallTimeoutMs: 50,
+      },
+    );
     const request = (frame) => ({
       sourceId: "source",
       mediaTimeTicks: BigInt(frame) * 4_000n,
@@ -1101,7 +1129,11 @@ test("requests before a late stream's first frame all answer with it, and then p
   const original = globalThis.VideoDecoder;
   globalThis.VideoDecoder = FakeVideoDecoder;
   try {
-    const frameRate = new WebCodecsVideoDecoder("source", lateSource(3));
+    const frameRate = new WebCodecsVideoDecoder(
+      "source",
+      lateSource(3),
+      noHeaders,
+    );
     assert.deepEqual(
       await answersAt(
         frameRate,
@@ -1112,7 +1144,11 @@ test("requests before a late stream's first frame all answer with it, and then p
       ),
     );
     frameRate.close();
-    const doubled = new WebCodecsVideoDecoder("source", lateSource(3));
+    const doubled = new WebCodecsVideoDecoder(
+      "source",
+      lateSource(3),
+      noHeaders,
+    );
     assert.deepEqual(
       await answersAt(
         doubled,
@@ -1151,7 +1187,7 @@ test("a read aborted mid-chunk does not leave the next request to decode past it
       })();
     },
   };
-  const decoder = new WebCodecsVideoDecoder("source", source);
+  const decoder = new WebCodecsVideoDecoder("source", source, noHeaders);
   const request = (frame) => ({
     sourceId: "source",
     mediaTimeTicks: BigInt(frame) * 4_000n,
@@ -1200,7 +1236,7 @@ test("a decoder that outputs in decode order still answers each B-frame time wit
       })(),
   };
   try {
-    const decoder = new WebCodecsVideoDecoder("source", source);
+    const decoder = new WebCodecsVideoDecoder("source", source, noHeaders);
     const frames = Array.from({ length: 24 }, (_, frame) => frame);
     assert.deepEqual(
       await answersAt(
@@ -1222,6 +1258,7 @@ test("a codec with B-frames holds one frame back and still plays on five free su
   const decoder = new WebCodecsVideoDecoder(
     "source",
     { ...endlessSource(), config: { codec: "avc1.64001f" } },
+    noHeaders,
     { stallTimeoutMs: 10_000 },
   );
   const abort = new AbortController();
@@ -1243,13 +1280,16 @@ test("a stall timeout longer than a timer can hold is refused", () => {
     Number.MAX_SAFE_INTEGER,
   ])
     assert.throws(
-      () => new WebCodecsVideoDecoder("source", source, { stallTimeoutMs }),
+      () =>
+        new WebCodecsVideoDecoder("source", source, noHeaders, {
+          stallTimeoutMs,
+        }),
       (error) =>
         error instanceof RangeError &&
         /stallTimeoutMs .*2147483647/.test(error.message),
       String(stallTimeoutMs),
     );
-  new WebCodecsVideoDecoder("source", source, {
+  new WebCodecsVideoDecoder("source", source, noHeaders, {
     stallTimeoutMs: MAX_STALL_TIMEOUT_MS,
   }).close();
 });
@@ -1276,7 +1316,7 @@ test("a picture held past the stream's end decodes nothing more once the end was
       })();
     },
   };
-  const decoder = new WebCodecsVideoDecoder("source", source);
+  const decoder = new WebCodecsVideoDecoder("source", source, noHeaders);
   const request = (index) => ({
     sourceId: "source",
     mediaTimeTicks: BigInt(index) * 4_000n,
@@ -1322,6 +1362,7 @@ test("a request that follows is answered with the frame after the one it shows, 
   const decoder = new WebCodecsVideoDecoder(
     "source",
     thirtyFrameSource(frames, count),
+    noHeaders,
     { stallTimeoutMs: 10_000 },
   );
   const abort = new AbortController();
@@ -1370,6 +1411,7 @@ test("a request that does not follow is answered with one frame", async () => {
   const decoder = new WebCodecsVideoDecoder(
     "source",
     thirtyFrameSource(8, count),
+    noHeaders,
   );
   try {
     const answer = await decoder.refill({
@@ -1557,7 +1599,7 @@ test("webcodecs decoder falls back to software once", async () => {
       })();
     },
   };
-  const decoder = new WebCodecsVideoDecoder("source", source);
+  const decoder = new WebCodecsVideoDecoder("source", source, noHeaders);
   const outcomes = [];
   try {
     for (let index = 0; index < 10; index += 1) {
@@ -1673,17 +1715,21 @@ for (const [name, first, outputsAtFlush] of [
       outputsAtFlush,
     };
     globalThis.VideoDecoder = failingDecoderClass(fails, []);
-    const decoder = new WebCodecsVideoDecoder("source", {
-      config: { codec: "fake" },
-      chunksFrom: () =>
-        (async function* chunks() {
-          for (let index = 0; index < 30; index += 1)
-            yield {
-              timestamp: index * 33_333,
-              type: index === 0 ? "key" : "delta",
-            };
-        })(),
-    });
+    const decoder = new WebCodecsVideoDecoder(
+      "source",
+      {
+        config: { codec: "fake" },
+        chunksFrom: () =>
+          (async function* chunks() {
+            for (let index = 0; index < 30; index += 1)
+              yield {
+                timestamp: index * 33_333,
+                type: index === 0 ? "key" : "delta",
+              };
+          })(),
+      },
+      noHeaders,
+    );
     try {
       if (first !== undefined) await decodedAt(decoder, first);
       await assert.rejects(decodedAt(decoder, 20), (error) => {
@@ -1702,7 +1748,11 @@ test("a webcodecs decoder that failed in software too starts from the browser's 
   const fails = { hardware: true, software: true };
   const configured = [];
   globalThis.VideoDecoder = failingDecoderClass(fails, configured);
-  const decoder = new WebCodecsVideoDecoder("source", keyframeSource);
+  const decoder = new WebCodecsVideoDecoder(
+    "source",
+    keyframeSource,
+    noHeaders,
+  );
   try {
     await assert.rejects(decodedAt(decoder, 3), { code: "DECODE_UNAVAILABLE" });
     assert.deepEqual(configured.slice(0, 2), [undefined, "prefer-software"]);
@@ -1722,7 +1772,11 @@ test("a webcodecs decoder that fell back to software returns to hardware on a de
   const fails = { hardware: true, software: false };
   const configured = [];
   globalThis.VideoDecoder = failingDecoderClass(fails, configured);
-  const decoder = new WebCodecsVideoDecoder("source", keyframeSource);
+  const decoder = new WebCodecsVideoDecoder(
+    "source",
+    keyframeSource,
+    noHeaders,
+  );
   try {
     await decodedAt(decoder, 3);
     fails.hardware = false;
@@ -1830,7 +1884,7 @@ test("a stream no decoder gives a frame of is refused as one this browser cannot
           yield { timestamp: index * 33_333, type: "key" };
       })(),
   };
-  const decoder = new WebCodecsVideoDecoder("clip", source);
+  const decoder = new WebCodecsVideoDecoder("clip", source, noHeaders);
   try {
     await assert.rejects(
       decoder.refill({
@@ -1894,13 +1948,17 @@ test("WebCodecs decoder keeps its queue short however far a seek decodes", async
       this.state = "closed";
     }
   };
-  const decoder = new WebCodecsVideoDecoder("source", {
-    config: { codec: "fake" },
-    async *chunksFrom() {
-      for (let index = 0; index < 300; index += 1)
-        yield { timestamp: Math.round((index * 1e6) / 30) };
+  const decoder = new WebCodecsVideoDecoder(
+    "source",
+    {
+      config: { codec: "fake" },
+      async *chunksFrom() {
+        for (let index = 0; index < 300; index += 1)
+          yield { timestamp: Math.round((index * 1e6) / 30) };
+      },
     },
-  });
+    noHeaders,
+  );
   try {
     const answer = await decoder.refill({
       sourceId: "source",

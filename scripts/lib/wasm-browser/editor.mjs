@@ -537,6 +537,7 @@ await bridge.dispose();
 export function editorImportJoinedVideo() {
   return `${prelude}
 const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const headers = await loadHeaderReader();
 const editor = createEditor();
 const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
 const load = async (/** @type {string} */ name) =>
@@ -550,7 +551,7 @@ for (const name of ["h264-joined-profiles.mp4", "h264-bt709-two-stsd.mp4"]) {
   const file = await load(name);
   seen[name] = {
     imported: await bridge.importFiles([file]).then(() => "ok", refusal),
-    opened: await MediabunnyVideoDecoder.open(name, file).then(async (decoder) => {
+    opened: await MediabunnyVideoDecoder.open(name, file, headers).then(async (decoder) => {
       const { frame } = await decoder.refill({ sourceId: name, mediaTimeTicks: 160000n, reason: "seek", generation: 0 });
       frame.close();
       decoder.close();
@@ -929,14 +930,16 @@ const bytesOf = async (artifact) => new Uint8Array(await (artifact.kind === "blo
   ? artifact.blob : /** @type {{ readonly file: File }} */ (artifact).file).arrayBuffer());
 const typeOf = (artifact) => (artifact.kind === "blob"
   ? artifact.blob : /** @type {{ readonly file: File }} */ (artifact).file).type;
+const { wavChunks } = await import("/scripts/lib/wav.mjs");
 const wave = (bytes) => {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const { data } = wavChunks(bytes);
   return {
     riff: String.fromCharCode(...bytes.subarray(0, 4)),
     tag: view.getUint16(20, true), channels: view.getUint16(22, true),
     rate: view.getUint32(24, true), bits: view.getUint16(34, true),
-    dataBytes: view.getUint32(40, true), fileBytes: bytes.length,
-    loud: bytes.subarray(44).some((byte) => byte !== 0),
+    dataBytes: data.length,
+    loud: data.some((byte) => byte !== 0),
   };
 };
 let refused = null;
@@ -960,7 +963,7 @@ const stems = await Promise.all((artifact.stems ?? []).map(async (stem) => ({
   type: typeOf(stem), ...wave(await bytesOf(stem)),
 })));
 const float = (entry) => entry.riff === "RIFF" && entry.tag === 3 && entry.channels === 2 && entry.rate === RATE
-  && entry.bits === 32 && entry.dataBytes === frames * 8 && entry.fileBytes === 44 + frames * 8 && entry.loud;
+  && entry.bits === 32 && entry.dataBytes === frames * 8 && entry.loud;
 const audioOnly = frames === RATE / 2 && artifact.report.frames === 0 && artifact.report.videoCodec === null
   && artifact.report.audioCodec === "pcm-f32" && artifact.name.endsWith(".wav") && typeOf(artifact) === "audio/wav"
   && float(mix) && stems.length === 2
@@ -1040,7 +1043,8 @@ const loudnessOf = async (options) => {
   const artifact = await bridge.startExport({ video: false, container: "wav", output: { kind: "memory" }, ...options }).result;
   const bytes = new Uint8Array(await (artifact.kind === "blob" ? artifact.blob : /** @type {{ readonly file: File }} */ (artifact).file).arrayBuffer());
   await /** @type {{ release?: () => Promise<void> }} */ (artifact).release?.();
-  const samples = new Float32Array(bytes.slice(44).buffer);
+  const { wavChunks } = await import("/scripts/lib/wav.mjs");
+  const samples = new Float32Array(wavChunks(bytes).data.slice().buffer);
   const planes = [0, 1].map((channel) => samples.filter((_, index) => index % 2 === channel));
   return measureLoudness(wasm, planes, RATE).integratedLufs;
 };
@@ -1260,6 +1264,7 @@ export function editorIdleDecoderFrames() {
 if (globalThis.VideoDecoder === undefined) skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");
 ${countedDecoders}${tinyFile}
 const { SourcePixels } = await import("/packages/js/editor/dist/browser/runtime/sources.js");
+await loadHeaderReader();
 const query = new URL(location.href).searchParams;
 const waits = (query.get("idle") ?? "2500,10500").split(",").map(Number);
 const bytes = query.has("file") ? await (await fetch(query.get("file"))).arrayBuffer() : await makeFile(4);
@@ -2138,8 +2143,9 @@ const native = (await bridge.nativeAssets()).filter(({ kind }) => kind === "reso
   .map(({ id, name, locator }) => [ids.indexOf(id), name, locator].join(" "));
 const artifact = await bridge.startExport({ container: "webm", videoCodec: "vp9", videoQuality: "high", output: { kind: "memory" } }).result;
 const { MediabunnyVideoDecoder } = await import("alpha2/mediabunny");
+const headers = await loadHeaderReader();
 // VideoToolbox decodes no VP9 picture under 64 rows, so only a reader that falls back to software opens this file.
-const decoder = await MediabunnyVideoDecoder.open("export", /** @type {any} */ (artifact).blob);
+const decoder = await MediabunnyVideoDecoder.open("export", /** @type {any} */ (artifact).blob, headers);
 const exported = [];
 for (const index of ids.keys()) {
   const { frame } = await decoder.refill({ sourceId: "export", mediaTimeTicks: BigInt(index * SECOND / 4 + 4000), reason: "seek", generation: 0 });
@@ -2517,8 +2523,6 @@ await bridge.seek(at(0));
 const picture = await pictureOf(canvas);
 await bridge.seek(at(0) + 4000);
 const other = await pictureOf(canvas);
-await new Promise((resolve) => setTimeout(resolve, 200));
-const ahead = (await blocksAsked()).some(([first, last]) => first > 0 && last > first);
 /** @type {boolean[]} */
 const shown = [];
 for (const loop of [LOOPS - 20, 30, 140, 32, 8]) {
@@ -2533,6 +2537,7 @@ for (const loop of [60, 200, 62, 100, 201, 64, 202]) {
 await Promise.all(scrubbed);
 shown.push((await pictureOf(canvas)) === picture);
 const asked = await blocksAsked();
+const ahead = asked.some(([first, last]) => first > 0 && last > first);
 const header = asked.filter(([first]) => first === 0).length;
 const { liveDecoders, idleDecoders, preparedDecoders, decodeFallbackFrames } = decoders();
 const backend = bridge.previewBackend;
@@ -3127,11 +3132,12 @@ VideoEncoder.prototype.configure = function (config) {
 };
 ${BARS}${EDITOR_HOST}${FRAME_COUNT}
 const { MediabunnyVideoDecoder } = await import("alpha2/mediabunny");
+const headers = await loadHeaderReader();
 const misses = (/** @type {number[][]} */ shown) => shown.filter(([frame, got]) => got !== frame).map(([frame, got]) => frame + ">" + got);
 const exportedFrames = async (/** @type {Blob} */ file, /** @type {number} */ step) => {
   VideoDecoder.isConfigSupported = supported;
   try {
-    const decoder = await MediabunnyVideoDecoder.open("export", file);
+    const decoder = await MediabunnyVideoDecoder.open("export", file, headers);
     const shown = [];
     for (let index = 0; index < 30; index += 1) {
       const { frame } = await decoder.refill({ sourceId: "export", mediaTimeTicks: BigInt(index * step), reason: "seek", generation: 0 });

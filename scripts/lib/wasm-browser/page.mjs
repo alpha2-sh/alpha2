@@ -219,6 +219,11 @@ class CaseSkip extends Error {
     this.details = details;
   }
 }
+const loadHeaderReader = async () => {
+  const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+  await wasm.default();
+  return wasm;
+};
 const skip = (capability, reason, details = {}) => {
   throw new CaseSkip(capability, reason, details);
 };

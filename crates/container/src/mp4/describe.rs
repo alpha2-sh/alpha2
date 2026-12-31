@@ -1176,29 +1176,36 @@ fn find_raw_layout_box(
     None
 }
 
-fn raw_track_id(bytes: &[u8], payload: usize, end: usize) -> Option<u32> {
-    for (kind, tkhd_payload, tkhd_end) in iter_raw_boxes(bytes, payload, end) {
-        if &kind != b"tkhd" {
-            continue;
-        }
-        let body = bytes.get(tkhd_payload..tkhd_end)?;
-        let version = *body.first()?;
-        let at = if version == 1 { 20 } else { 12 };
-        let id_bytes = body.get(at..at + 4)?;
-        return Some(u32::from_be_bytes([
-            id_bytes[0],
-            id_bytes[1],
-            id_bytes[2],
-            id_bytes[3],
-        ]));
+fn raw_box_at(
+    bytes: &[u8],
+    mut payload: usize,
+    mut end: usize,
+    path: &[[u8; 4]],
+) -> Option<(usize, usize)> {
+    for step in path {
+        (_, payload, end) =
+            iter_raw_boxes(bytes, payload, end).find(|(kind, _, _)| kind == step)?;
     }
-    None
+    Some((payload, end))
 }
 
-/// Speakers declared by the `chan` or version-0 `chnl` box of track `track_id` in a `moov` box;
-/// `None` when the track has none. The first box of any track counts when no track has the id.
+/// `mediabunny` leaves out a track that misses one of these boxes or has no sample entry.
+fn counts_as_audio_track(moov: &[u8], payload: usize, end: usize) -> bool {
+    let within = |path: &[[u8; 4]]| {
+        raw_box_at(moov, payload, end, path).and_then(|(start, end)| moov.get(start..end))
+    };
+    let audio =
+        within(&[*b"mdia", *b"hdlr"]).is_some_and(|handler| handler.get(8..12) == Some(b"soun"));
+    let entries = within(&[*b"mdia", *b"minf", *b"stbl", *b"stsd"])
+        .is_some_and(|table| table.len() > 8 && table.get(4..8) != Some(&[0; 4]));
+    audio && entries && within(&[*b"tkhd"]).is_some() && within(&[*b"mdia", *b"mdhd"]).is_some()
+}
+
+/// Speakers declared by the `chan` or version-0 `chnl` box of audio track `number` in a `moov`
+/// box, counted from 1 in file order; `None` when the track has none. The first box of any track
+/// counts when there is no such track.
 #[must_use]
-pub fn mp4_moov_speakers(moov: &[u8], track_id: u32, channels: u32) -> Option<SpeakerLayout> {
+pub fn mp4_moov_speakers(moov: &[u8], number: u32, channels: u32) -> Option<SpeakerLayout> {
     if moov.len() < 8 {
         return None;
     }
@@ -1208,6 +1215,7 @@ pub fn mp4_moov_speakers(moov: &[u8], track_id: u32, channels: u32) -> Option<Sp
         return None;
     }
     let mut declared = None;
+    let mut audio_tracks = 0;
     for (kind, payload, end) in iter_raw_boxes(moov, children_start, moov.len()) {
         if &kind != b"trak" {
             continue;
@@ -1219,9 +1227,12 @@ pub fn mp4_moov_speakers(moov: &[u8], track_id: u32, channels: u32) -> Option<Sp
             MAX_RAW_LAYOUT_DEPTH,
             RawBoxContext::Track,
         );
-        if raw_track_id(moov, payload, end) == Some(track_id) {
-            declared = found;
-            break;
+        if counts_as_audio_track(moov, payload, end) {
+            audio_tracks += 1;
+            if audio_tracks == number {
+                declared = found;
+                break;
+            }
         }
         declared = declared.or(found);
     }
@@ -1234,7 +1245,7 @@ pub fn mp4_moov_speakers(moov: &[u8], track_id: u32, channels: u32) -> Option<Sp
 /// Whether the first VPS of an `hvcC` declares an auxiliary alpha layer
 /// (`scalability_mask_flag[3]`, ITU-T H.265 F.7.4.3.1.1).
 fn hevc_alpha_layer(hvcc: &[u8]) -> bool {
-    super::nal::hevc_alpha_layer(hvcc).unwrap_or(false)
+    crate::parameter_sets::hevc_alpha_layer(hvcc).unwrap_or(false)
 }
 
 /// The ISO 639-2 code of an `mdhd` language, `FFmpeg`'s way; `None` for `und` or none.

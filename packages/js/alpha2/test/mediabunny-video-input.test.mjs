@@ -18,6 +18,10 @@ import {
   MediabunnyVideoDecoder,
   MediabunnyVideoInput,
 } from "../dist/mediabunny.js";
+import { noHeaders } from "./support/no-headers.mjs";
+import { wasm, wasmTestOf } from "./support/wasm.mjs";
+
+const wasmTest = wasmTestOf(import.meta.url);
 
 const FPS = 25;
 const FRAMES = 60;
@@ -139,10 +143,10 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
 test("decoders of one video input read its header once and keep their own positions", async () => {
   const reader = countingReader();
   const input = new MediabunnyVideoInput(reader);
-  await input.open();
+  await input.open(noHeaders);
   const headerReads = reader.headerReads;
-  const first = await MediabunnyVideoDecoder.open("clip", input);
-  const second = await MediabunnyVideoDecoder.open("clip", input);
+  const first = await MediabunnyVideoDecoder.open("clip", input, noHeaders);
+  const second = await MediabunnyVideoDecoder.open("clip", input, noHeaders);
   assert.equal(reader.headerReads, headerReads);
   assert.equal(await indexAt(first, 5), 5);
   assert.equal(await indexAt(second, 40), 40);
@@ -154,13 +158,16 @@ test("decoders of one video input read its header once and keep their own positi
 
 test("a disposed video input serves the decoders reading it and opens no other", async () => {
   const input = new MediabunnyVideoInput(countingReader());
-  const first = await MediabunnyVideoDecoder.open("clip", input);
-  const second = await MediabunnyVideoDecoder.open("clip", input);
+  const first = await MediabunnyVideoDecoder.open("clip", input, noHeaders);
+  const second = await MediabunnyVideoDecoder.open("clip", input, noHeaders);
   input.dispose();
   first.close();
   first.close();
   assert.equal(await indexAt(second, 35), 35);
-  await assert.rejects(MediabunnyVideoDecoder.open("clip", input), /disposed/);
+  await assert.rejects(
+    MediabunnyVideoDecoder.open("clip", input, noHeaders),
+    /disposed/,
+  );
   second.close();
   await settled();
   assert.equal(decoders.open, 0);
@@ -170,10 +177,13 @@ test("a video input whose container failed to open reads it again for the next d
   const reader = countingReader();
   const input = new MediabunnyVideoInput(reader);
   reader.failing = true;
-  await assert.rejects(input.open(), /offline/);
-  await assert.rejects(MediabunnyVideoDecoder.open("clip", input), /offline/);
+  await assert.rejects(input.open(noHeaders), /offline/);
+  await assert.rejects(
+    MediabunnyVideoDecoder.open("clip", input, noHeaders),
+    /offline/,
+  );
   reader.failing = false;
-  const video = await MediabunnyVideoDecoder.open("clip", input);
+  const video = await MediabunnyVideoDecoder.open("clip", input, noHeaders);
   assert.equal(await indexAt(video, 3), 3);
   video.close();
   input.dispose();
@@ -182,29 +192,33 @@ test("a video input whose container failed to open reads it again for the next d
 test("a decoder closed while it seeks a shared video input opens no codec", async () => {
   const reader = countingReader();
   const input = new MediabunnyVideoInput(reader);
-  const video = await MediabunnyVideoDecoder.open("clip", input);
+  const video = await MediabunnyVideoDecoder.open("clip", input, noHeaders);
   const reading = indexAt(video, 40);
   video.close();
   await assert.rejects(reading, /closed/);
   await settled();
   assert.equal(decoders.open, 0);
-  const next = await MediabunnyVideoDecoder.open("clip", input);
+  const next = await MediabunnyVideoDecoder.open("clip", input, noHeaders);
   assert.equal(await indexAt(next, 40), 40);
   next.close();
   input.dispose();
 });
 
-test("an opaque picture has the pixel aspect its frames are shown with, whoever states it", async () => {
-  for (const name of ["h264-bt709-pasp.mp4", "h264-bt709-vui-sar.mp4"]) {
-    const url = new URL(`../../../../tests/corpus/${name}`, import.meta.url);
-    const decoder = await MediabunnyVideoDecoder.open(
-      name,
-      await openAsBlob(fileURLToPath(url)),
-    );
-    const { width, height, pixelAspect } = decoder.opaquePicture;
-    const [num, den] = pixelAspect;
-    assert.equal(Math.round((width * num) / den), 171, name);
-    assert.equal(height, 96, name);
-    await decoder.close();
-  }
-});
+wasmTest(
+  "an opaque picture has the pixel aspect its frames are shown with, whoever states it",
+  async () => {
+    for (const name of ["h264-bt709-pasp.mp4", "h264-bt709-vui-sar.mp4"]) {
+      const url = new URL(`../../../../tests/corpus/${name}`, import.meta.url);
+      const decoder = await MediabunnyVideoDecoder.open(
+        name,
+        await openAsBlob(fileURLToPath(url)),
+        wasm,
+      );
+      const { width, height, pixelAspect } = decoder.opaquePicture;
+      const [num, den] = pixelAspect;
+      assert.equal(Math.round((width * num) / den), 171, name);
+      assert.equal(height, 96, name);
+      await decoder.close();
+    }
+  },
+);

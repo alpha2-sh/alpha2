@@ -4,7 +4,6 @@ import { ExportFailureError, recordCleanupFailure } from "./export-failure.js";
 import type { MissingFrame } from "./player.js";
 import { softwareDecodeRequest } from "./frame-intake.js";
 import {
-  type AacEncoderProbe,
   type BrowserExportPerformance,
   type EncodeLatency,
   ExportMetrics,
@@ -95,8 +94,6 @@ export interface BrowserExportResult {
   /** Present when the sink reports it. */
   readonly videoLatencyProbe?: VideoLatencyProbe;
   /** Present when the sink reports it. */
-  readonly aacPrimingProbe?: AacEncoderProbe;
-  /** Present when the sink reports it. */
   readonly videoEncoderAcceleration?: "no-preference" | "prefer-software";
 }
 
@@ -126,7 +123,6 @@ export interface BrowserEncodeSink {
   abort(reason: Error): Promise<void> | void;
   /** Copied into the result when present. */
   readonly videoLatencyProbe?: VideoLatencyProbe;
-  readonly aacPrimingProbe?: AacEncoderProbe;
   readonly videoEncoderAcceleration?: "no-preference" | "prefer-software";
   readonly videoEncodeLatencyMs?: EncodeLatency;
 }
@@ -596,9 +592,6 @@ export async function exportToSink(
       ...(sink.videoLatencyProbe === undefined
         ? {}
         : { videoLatencyProbe: sink.videoLatencyProbe }),
-      ...(sink.aacPrimingProbe === undefined
-        ? {}
-        : { aacPrimingProbe: sink.aacPrimingProbe }),
       ...(sink.videoEncoderAcceleration === undefined
         ? {}
         : { videoEncoderAcceleration: sink.videoEncoderAcceleration }),

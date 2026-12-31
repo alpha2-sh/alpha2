@@ -156,17 +156,17 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
       const onGrid = times.every((time, index) => Math.abs(time - index / 30) <= slack);
       const videoDuration = await video.computeDuration();
       const audioDuration = audio === null ? null : await audio.computeDuration();
+      const color = await video.getColorSpace();
       const probe = sink.videoLatencyProbe;
       const latency = sink.videoEncodeLatencyMs;
-      const priming = sink.aacPrimingProbe;
       const reported = typeof probe?.mode === "string" && typeof probe.outcome === "string"
         && typeof probe.ms === "number"
         && sink.videoEncoderAcceleration === "no-preference"
-        && latency.count === FRAMES && latency.max >= latency.mean
-        && (audioCodec !== "aac" || (typeof priming?.outcome === "string" && priming.attempts >= 1));
+        && latency.count === FRAMES && latency.max >= latency.mean;
       const ok = reported
         && (boxes.length === 0 || (boxes.includes("moov") && boxes.indexOf("moov") < boxes.indexOf("mdat")))
         && format === formats[container]
+        && (videoCodec !== "vp9" || (color.matrix === "bt709" && color.primaries === "bt709" && color.fullRange === false))
         && video.codec === videoCodec
         && (audio?.codec ?? undefined) === audioCodec
         && times.length === FRAMES
@@ -174,8 +174,8 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
         && Math.abs(videoDuration - 1) <= 1 / 30 + slack
         && (audioDuration === null || Math.abs(audioDuration - 1) < 0.05);
       return {
-        ok, format, boxes, videoCodec: video.codec, audioCodec: audio?.codec ?? null, frames: times.length, onGrid,
-        reported, latencyProbe: probe, encodeLatency: latency, primingProbe: priming ?? null,
+        ok, format, boxes, color, videoCodec: video.codec, audioCodec: audio?.codec ?? null, frames: times.length, onGrid,
+        reported, latencyProbe: probe, encodeLatency: latency,
         videoDuration: Number(videoDuration.toFixed(4)),
         audioDuration: audioDuration === null ? null : Number(audioDuration.toFixed(4)),
       };
@@ -185,6 +185,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
   };
   const results = {
     webm: await exportOne("webm", "vp9", ["opus"]),
+    "mkv-vp9": await exportOne("mkv", "vp9", ["opus"]),
     mkv: await exportOne("mkv", "avc", ["aac", "opus"]),
     mov: await exportOne("mov", "avc", ["aac"]),
     "mp4-av1": await exportOne("mp4", "av1", ["opus"]),
@@ -202,54 +203,52 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
 `;
 }
 
-// WebCodecs does not report AAC priming (2112 frames on Chrome's macOS encoder), so the sink places
-// it before zero, where edit lists or negative Matroska block times hide it.
+// WebCodecs does not report AAC priming (2112 frames on Chrome's macOS encoder), so mediabunny
+// measures it and places it before zero, where edit lists or negative Matroska block times hide it.
 export function exportAacPriming() {
   return `
-const { aacEncoderPrimingProbe, audioEncoderSampleRate, MediabunnySink } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { audioEncoderSampleRate, MediabunnySink } = await import("/packages/js/alpha2/dist/mediabunny.js");
 const { renderOfflineAudio } = await import("/packages/js/alpha2/dist/audio.js");
 const mb = await import("mediabunny");
-const config = { sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 };
-const rate = typeof AudioEncoder === "undefined" ? null : await audioEncoderSampleRate("aac", config);
-if (rate === null) {
+const shapes = [[48000, 2], [44100, 2], [48000, 1]];
+const rateOf = (sampleRate, numberOfChannels) => typeof AudioEncoder === "undefined"
+  ? null : audioEncoderSampleRate("aac", { sampleRate, numberOfChannels, bitrate: 128000 });
+if ((await rateOf(48000, 2)) === null) {
   report({ skipped: "this browser has no AAC encoder", capability: "aac-encode" });
 } else {
-  const probe = await aacEncoderPrimingProbe({ ...config, sampleRate: rate });
-  const delay = probe.delay;
   const results = {};
-  for (const container of /** @type {const} */ (["mp4", "mov", "mkv"])) {
-    const sink = new MediabunnySink({
-      container, durationSeconds: 1, audioCodec: "aac", audioBitrate: 128000,
-      destination: { kind: "memory", maxBytes: 1 << 24 },
-    });
-    await renderOfflineAudio(BigInt(rate / 2), [1024], async (start, frames) => {
-      const left = new Float32Array(frames);
-      for (let i = 0; i < frames; i += 1) left[i] = 0.25 * Math.sin((2 * Math.PI * 997 * (Number(start) + i)) / rate);
-      return { sourceId: "mix", startSample: start, generation: 0, sampleRate: rate, channels: [left, left.slice()] };
-    }, sink);
-    const input = new mb.Input({ source: new mb.BufferSource(/** @type {{ readonly buffer: ArrayBuffer }} */ (sink.output).buffer), formats: mb.ALL_FORMATS });
-    try {
-      const track = await input.getPrimaryAudioTrack();
-      let onset = null;
-      for await (const sample of new mb.AudioSampleSink(track).samples()) {
-        const plane = new Float32Array(sample.numberOfFrames);
-        sample.copyTo(plane, { planeIndex: 0, format: "f32-planar" });
-        const at = plane.findIndex((value) => Math.abs(value) > 0.05);
-        sample.close();
-        if (at >= 0) { onset = sample.timestamp + at / track.sampleRate; break; }
+  for (const [asked, channels] of shapes) {
+    const rate = await rateOf(asked, channels);
+    if (rate === null) continue;
+    for (const container of /** @type {const} */ (["mp4", "mov", "mkv"])) {
+      const sink = new MediabunnySink({
+        container, durationSeconds: 1, audioCodec: "aac", audioBitrate: 128000,
+        destination: { kind: "memory", maxBytes: 1 << 24 },
+      });
+      await renderOfflineAudio(BigInt(rate / 2), [1024], async (start, frames) => {
+        const plane = new Float32Array(frames);
+        for (let i = 0; i < frames; i += 1) plane[i] = 0.25 * Math.sin((2 * Math.PI * 997 * (Number(start) + i)) / rate);
+        return { sourceId: "mix", startSample: start, generation: 0, sampleRate: rate, channels: Array.from({ length: channels }, () => plane.slice()) };
+      }, sink);
+      const input = new mb.Input({ source: new mb.BufferSource(/** @type {{ readonly buffer: ArrayBuffer }} */ (sink.output).buffer), formats: mb.ALL_FORMATS });
+      try {
+        const track = await input.getPrimaryAudioTrack();
+        const first = await track.getFirstTimestamp();
+        let onset = null;
+        for await (const sample of new mb.AudioSampleSink(track).samples()) {
+          const plane = new Float32Array(sample.numberOfFrames);
+          sample.copyTo(plane, { planeIndex: 0, format: "f32-planar" });
+          const at = plane.findIndex((value) => Math.abs(value) > 0.05);
+          sample.close();
+          if (at >= 0) { onset = sample.timestamp + at / track.sampleRate; break; }
+        }
+        results[[container, rate, channels].join(" ")] = { ok: onset !== null && Math.abs(onset) < 0.001, onset, first };
+      } finally {
+        input.dispose();
       }
-      results[container] = { ok: onset !== null && Math.abs(onset) < 0.001, onset };
-    } finally {
-      input.dispose();
     }
   }
-  const maxAbsOnset = Math.max(...Object.values(results).map((value) => Math.abs(value.onset ?? Infinity)));
-  report({
-    // A probe that timed out twice measured nothing, so do not pass on delay 0.
-    ok: Object.values(results).every((value) => value.ok) && probe.outcome === "output"
-      && (delay > 0 || maxAbsOnset < 0.001),
-    rate, delay, outcome: probe.outcome, attempts: probe.attempts, probeMs: Math.round(probe.ms), results,
-  });
+  report({ ok: Object.values(results).every((value) => value.ok), results });
 }
 `;
 }
@@ -676,6 +675,7 @@ const { WorkerRenderBackend, WorkerExportBackend } = await import("/packages/js/
 const { Alpha2Exporter, exportToSink } = await import("/packages/js/alpha2/dist/exporter.js");
 const { classifyBrowserFailure } = await import("/packages/js/alpha2/dist/export-failure.js");
 const { canEncodeVideoTrack, MediabunnySink, MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const headers = await loadHeaderReader();
 const { decoderConsumerId } = await import("/packages/js/alpha2/dist/media.js");
 /** @type {import("/packages/js/alpha2/dist/rate-control.js").VideoRateControl} */
 const rateControl = { bitrate: 1_000_000, bitrateMode: "variable" };
@@ -697,7 +697,7 @@ await new Promise((resolve, reject) => {
 });
 const backend = new WorkerRenderBackend(worker);
 await backend.initialize(new OffscreenCanvas(64, 48));
-const decoder = await MediabunnyVideoDecoder.open("video", source);
+const decoder = await MediabunnyVideoDecoder.open("video", source, headers);
 let frozen = false;
 document.addEventListener("freeze", () => (frozen = true));
 const resumed = () =>

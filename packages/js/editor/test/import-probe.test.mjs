@@ -152,6 +152,7 @@ class TestVideoFrame {
           : "I420";
     this.codedWidth = this.displayWidth = source.codedWidth ?? 64;
     this.codedHeight = this.displayHeight = source.codedHeight ?? 36;
+    this.colorSpace = {};
     this.closed = false;
   }
   allocationSize() {

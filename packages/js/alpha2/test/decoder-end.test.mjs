@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { FrameSupply } from "../dist/frame-supply.js";
 import { WebCodecsVideoDecoder } from "../dist/media.js";
+import { noHeaders } from "./support/no-headers.mjs";
 
 const FPS = 30;
 const micros = (index) => Math.round((index * 1_000_000) / FPS);
@@ -109,7 +110,7 @@ function file(frames, gop) {
 async function playing(Decoder, source, work) {
   const original = globalThis.VideoDecoder;
   globalThis.VideoDecoder = Decoder;
-  const decoder = new WebCodecsVideoDecoder("source", source);
+  const decoder = new WebCodecsVideoDecoder("source", source, noHeaders);
   try {
     return await work(async (index) => {
       const answer = await decoder.refill({
@@ -130,7 +131,7 @@ async function playing(Decoder, source, work) {
 async function mixing(Decoder, source, frames) {
   const original = globalThis.VideoDecoder;
   globalThis.VideoDecoder = Decoder;
-  const decoder = new WebCodecsVideoDecoder("source", source);
+  const decoder = new WebCodecsVideoDecoder("source", source, noHeaders);
   try {
     for (let index = 0; index < frames; index += 1) {
       const answer = await decoder.refill({

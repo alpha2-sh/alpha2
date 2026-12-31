@@ -64,6 +64,7 @@ alpha2-provider-contract = { workspace = true, default-features = false }
 alpha2-model.workspace = true
 alpha2-native-gpu = { workspace = true, features = ["test-hooks"] }
 image-webp = "0.2.4"
+serde_json.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 alpha2-gpu = { workspace = true, optional = true }

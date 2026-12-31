@@ -1,6 +1,5 @@
 // OPFS is a directory on disk here, so memory measured while a proxy is made is the store's own.
 // Fake coders: the decoder makes a blank picture per packet, the encoder a large packet each.
-import test from "node:test";
 import assert from "node:assert/strict";
 import {
   closeSync,
@@ -42,7 +41,16 @@ import {
   registerEncoder,
   registerVideoSampleTransformer,
 } from "mediabunny";
-import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
+import { testUnless, wasmDirectory, wasmSkip } from "./support/wasm.mjs";
+
+const skip = wasmSkip(import.meta.url);
+const test = testUnless(skip);
+if (!skip) {
+  const wasm = await import("alpha2/wasm");
+  wasm.initSync({
+    module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+  });
+}
 
 v8.setFlagsFromString("--expose-gc");
 const gc = vm.runInNewContext("gc");
@@ -961,8 +969,6 @@ test("a proxy whose record does not fit in storage is not kept", async () => {
     opfs.close();
   }
 });
-
-const skip = wasmSkip(import.meta.url);
 
 async function clipSession() {
   const wasm = await import(

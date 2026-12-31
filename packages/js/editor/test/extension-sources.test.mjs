@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
-import { SourcePixels } from "../dist/browser/runtime/sources.js";
 import {
   missingCapability,
   suiteOf,
@@ -24,6 +23,9 @@ const skip =
     suiteOf(import.meta.url),
     "the extension wasm package is not built",
   );
+const { SourcePixels } = skip
+  ? {}
+  : await import("../dist/browser/runtime/sources.js");
 
 const svg = (color) =>
   new TextEncoder().encode(

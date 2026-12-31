@@ -157,6 +157,7 @@ report({ ok: wrong.length === 0, wrong, found });
 export function decoderReadsOpenGops() {
   return `
 const { MediabunnyVideoDecoder, MediabunnyVideoInput } = await import("alpha2/mediabunny");
+const headers = await loadHeaderReader();
 const { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } = await import("mediabunny");
 const blob = await (await fetch("/tests/corpus/h264-open-gop.mp4")).blob();
 const container = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
@@ -180,7 +181,7 @@ const pixels = (frame) => {
 };
 const input = new MediabunnyVideoInput(blob);
 const read = async (asked) => {
-  const decoder = await MediabunnyVideoDecoder.open("s", input);
+  const decoder = await MediabunnyVideoDecoder.open("s", input, headers);
   const seen = [];
   try {
     for (const [index, { ticks, reason }] of asked.entries()) {

@@ -862,7 +862,8 @@ export function createBrowserBridge(
   // Test-only stand-in for origin storage, kept out of the public options.
   const proxyStore =
     (options as BrowserBridgeOptions & { proxyStore?: ProxyStore })
-      .proxyStore ?? new ProxyStore();
+      .proxyStore ??
+    new ProxyStore({ engine: engineLoader(runtimeAssets.wasmUrl) });
   let decisionBinding: (AssetBinding & TextBreaksBinding) | null =
     assetDecisions ?? null;
   /** The wasm module's authoring functions, loaded on first use; the preview engine's instance. */

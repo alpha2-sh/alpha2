@@ -10,7 +10,7 @@ use rsmpeg::avutil::AVRational;
     feature = "hwdecode"
 ))]
 use {
-    alpha2_host_media::parameter_sets::{ParameterSetCodec, leading_crop, packet_leading_crop},
+    alpha2_container::parameter_sets::{ParameterSetCodec, leading_crop, packet_leading_crop},
     rsmpeg::{avutil::AVHWDeviceContext, ffi},
 };
 

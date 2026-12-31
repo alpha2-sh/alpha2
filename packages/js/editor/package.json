@@ -70,7 +70,7 @@
     "@types/react": "19.3.0"
   },
   "dependencies": {
-    "mediabunny": "1.56.2"
+    "mediabunny": "1.66.8"
   },
   "peerDependenciesMeta": {
     "react": {

@@ -38,6 +38,12 @@ import { probeEvidence } from "../dist/browser/runtime/fingerprint.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
 const skip = wasmSkip(import.meta.url);
+if (!skip) {
+  const wasm = await import("alpha2/wasm");
+  wasm.initSync({
+    module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+  });
+}
 const { createBrowserBridge } = skip
   ? {}
   : await import("../dist/browser/index.js");
@@ -77,42 +83,46 @@ async function serve(files, { ranges = true } = {}) {
   };
 }
 
-test("a range file reads, slices and streams the bytes its URL serves", async () => {
-  const server = await serve({ "/a.mp4": video });
-  try {
-    const file = await openMediaReference({
-      url: server.url("/a.mp4"),
-      name: "a.mp4",
-    });
-    assert.equal(file.size, video.length);
-    assert.equal(file.type, "video/mp4");
-    assert.equal(file.lastModified, Date.parse("2026-11-24T10:00:00Z"));
-    assert.deepEqual(await file.read(10, 20), video.subarray(10, 20));
-    const middle = file.slice(100, 300).slice(50, -50);
-    assert.equal(middle.size, 100);
-    assert.deepEqual(await middle.bytes(), video.subarray(150, 250));
-    assert.deepEqual(
-      new Uint8Array(await new Response(file.stream()).arrayBuffer()),
-      video,
-    );
-    assert.equal((await file.blob()).size, video.length);
-    const cloned = reviveRangeFile(structuredClone(middle));
-    assert.ok(cloned instanceof RangeFile);
-    assert.deepEqual(await cloned.bytes(), video.subarray(150, 250));
-    assert.equal(
-      await sha256Blob(file),
-      await sha256Blob(new Blob([video])),
-      "hashed as its bytes",
-    );
-    assert.deepEqual(
-      await probeEvidence(file),
-      await probeEvidence(new Blob([video])),
-      "demuxed as its bytes",
-    );
-  } finally {
-    await server.close();
-  }
-});
+test(
+  "a range file reads, slices and streams the bytes its URL serves",
+  { skip },
+  async () => {
+    const server = await serve({ "/a.mp4": video });
+    try {
+      const file = await openMediaReference({
+        url: server.url("/a.mp4"),
+        name: "a.mp4",
+      });
+      assert.equal(file.size, video.length);
+      assert.equal(file.type, "video/mp4");
+      assert.equal(file.lastModified, Date.parse("2026-11-24T10:00:00Z"));
+      assert.deepEqual(await file.read(10, 20), video.subarray(10, 20));
+      const middle = file.slice(100, 300).slice(50, -50);
+      assert.equal(middle.size, 100);
+      assert.deepEqual(await middle.bytes(), video.subarray(150, 250));
+      assert.deepEqual(
+        new Uint8Array(await new Response(file.stream()).arrayBuffer()),
+        video,
+      );
+      assert.equal((await file.blob()).size, video.length);
+      const cloned = reviveRangeFile(structuredClone(middle));
+      assert.ok(cloned instanceof RangeFile);
+      assert.deepEqual(await cloned.bytes(), video.subarray(150, 250));
+      assert.equal(
+        await sha256Blob(file),
+        await sha256Blob(new Blob([video])),
+        "hashed as its bytes",
+      );
+      assert.deepEqual(
+        await probeEvidence(file),
+        await probeEvidence(new Blob([video])),
+        "demuxed as its bytes",
+      );
+    } finally {
+      await server.close();
+    }
+  },
+);
 
 const AUDIO_DESCRIPTOR = {
   id: "alpha2.test.blocks",

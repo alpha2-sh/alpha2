@@ -7,7 +7,11 @@ import {
   type VideoSample,
 } from "mediabunny";
 import { throwIfAborted } from "../abort.js";
-import type { ChromaSiting, SampleAspect } from "../chroma-siting.js";
+import type {
+  ChromaSiting,
+  SampleAspect,
+  VideoHeaderBinding,
+} from "../chroma-siting.js";
 import {
   decodeFailureOf,
   decodesKeyChunkAlone,
@@ -62,7 +66,7 @@ const DEFAULT_MAX_REVERSE_FRAME_BYTES = 128 * 1024 * 1024;
 
 /**
  * Limits for {@link MediabunnyVideoDecoder.open}, on top of the shared decoder options. None bounds
- * what mediabunny decodes ahead: about 40 frames after a seek.
+ * what mediabunny decodes ahead: about 4 frames.
  */
 export interface MediabunnyVideoDecoderOptions extends BrowserVideoDecoderOptions {
   /**
@@ -96,7 +100,10 @@ interface VideoInputLease {
   release(): void;
 }
 
-let leaseVideoInput: (input: MediabunnyVideoInput) => Promise<VideoInputLease>;
+let leaseVideoInput: (
+  input: MediabunnyVideoInput,
+  binding: VideoHeaderBinding,
+) => Promise<VideoInputLease>;
 
 /**
  * One container whose primary video track several {@link MediabunnyVideoDecoder}s read, so its
@@ -111,7 +118,7 @@ export class MediabunnyVideoInput {
   #disposed = false;
 
   static {
-    leaseVideoInput = (input) => input.#lease();
+    leaseVideoInput = (input, binding) => input.#lease(binding);
   }
 
   constructor(resource: MediabunnyInput) {
@@ -119,8 +126,8 @@ export class MediabunnyVideoInput {
   }
 
   /** Reads the container's header. Rejects when it has no video track or cannot be read. */
-  async open(): Promise<void> {
-    (await this.#lease()).release();
+  async open(binding: VideoHeaderBinding): Promise<void> {
+    (await this.#lease(binding)).release();
   }
 
   /** Closes the container now, or when the last decoder reading it closes. Nothing opens it again. */
@@ -129,7 +136,7 @@ export class MediabunnyVideoInput {
     this.#closeUnread();
   }
 
-  async #lease(): Promise<VideoInputLease> {
+  async #lease(binding: VideoHeaderBinding): Promise<VideoInputLease> {
     if (this.#disposed) throw new Error("mediabunny video input is disposed");
     this.#leases += 1;
     let released = false;
@@ -139,7 +146,7 @@ export class MediabunnyVideoInput {
       this.#leases -= 1;
       this.#closeUnread();
     };
-    const opening = (this.#opening ??= openVideoTrack(this.resource));
+    const opening = (this.#opening ??= openVideoTrack(this.resource, binding));
     try {
       const opened = await opening;
       this.#input = opened.input;
@@ -164,9 +171,10 @@ async function opaquePictureOf(
   packets: EncodedPacketSink,
   { rotationDegrees }: VideoOrientation,
   sampleAspect: SampleAspect | undefined,
+  binding: VideoHeaderBinding,
 ): Promise<OpaquePicture | null> {
   if (await track.canBeTransparent()) return null;
-  const { width, height } = await streamVisibleSize(track, packets);
+  const { width, height } = await streamVisibleSize(track, packets, binding);
   const { num, den } = sampleAspect ?? { num: 1, den: 1 };
   return rotationDegrees % 180 === 0
     ? { width, height, pixelAspect: [num, den] }
@@ -175,6 +183,7 @@ async function opaquePictureOf(
 
 async function openVideoTrack(
   resource: MediabunnyInput,
+  binding: VideoHeaderBinding,
 ): Promise<OpenedVideoTrack> {
   const source: Source = mediaSource(resource);
   const input = new Input({ source, formats: ALL_FORMATS });
@@ -183,16 +192,12 @@ async function openVideoTrack(
     if (track === null) throw new Error("mediabunny input has no video track");
     const refusal = await videoDecodeRefusal(resource, track);
     if (refusal !== undefined) return { input, track, refusal };
-    // mediabunny reports no mirroring and reads mirrored matrices differently from `FFmpeg`.
-    const orientation = (await readVideoOrientation(resource, track.id)) ?? {
-      rotationDegrees: track.rotation,
-      mirror: false,
-    };
+    const orientation = await readVideoOrientation(resource, track);
     const packets = new EncodedPacketSink(track);
-    const sampleAspect = await streamSampleAspect(track, packets);
+    const sampleAspect = await streamSampleAspect(track, packets, binding);
     const decoding = {
       packets,
-      chromaSiting: await streamChromaSiting(track, packets),
+      chromaSiting: await streamChromaSiting(track, packets, binding),
       streamColor: await track.getColorSpace(),
       sampleAspect,
       orientation,
@@ -202,6 +207,7 @@ async function openVideoTrack(
         packets,
         orientation,
         sampleAspect,
+        binding,
       ),
     };
     return { input, track, decoding };
@@ -304,6 +310,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   static async open(
     sourceId: string,
     resource: MediabunnyInput | MediabunnyVideoInput,
+    binding: VideoHeaderBinding,
     options: MediabunnyVideoDecoderOptions = {},
   ): Promise<MediabunnyVideoDecoder> {
     if (
@@ -332,7 +339,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     validateStallTimeout(limits.stallTimeoutMs);
     const shared = resource instanceof MediabunnyVideoInput;
     const input = shared ? resource : new MediabunnyVideoInput(resource);
-    const lease = await leaseVideoInput(input);
+    const lease = await leaseVideoInput(input, binding);
     if (!shared) input.dispose();
     try {
       const { track, decoding, refusal } = lease.opened;

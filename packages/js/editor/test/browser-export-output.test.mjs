@@ -245,6 +245,7 @@ function audioEncoder(codecs) {
         config,
       };
     }
+    close() {}
   };
 }
 

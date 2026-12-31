@@ -23,6 +23,11 @@ declare module "alpha2/wasm" {
     frameRateDen: number,
     level: string,
   ): string;
+  export function videoStreamFacts(
+    codec: string,
+    description: Uint8Array,
+    first_packet: Uint8Array,
+  ): string;
   export function audioSpeakersOfMask(mask: bigint): string[];
   export function audioSpeakersWithLfe(speakers: string[]): string | undefined;
   export function wavAudioSpeakers(

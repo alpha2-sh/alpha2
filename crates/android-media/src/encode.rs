@@ -8,14 +8,15 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use alpha2_container::parameter_sets::{
+    Av1Sequence, av1_sequence_header, avc_decoder_config, hevc_decoder_config,
+    length_prefixed_units,
+};
 use alpha2_host_media::encode::{
     AudioEncodeBackend, AudioEncodeConfig, AudioEncoders, EncodePoll, EncodedPacket, PlaneBuffer,
     VideoEncodeBackend, VideoEncodeConfig, VideoEncoders,
 };
 use alpha2_host_media::export_policy::{AvcProfile, avc_level};
-use alpha2_host_media::parameter_sets::{
-    avc_decoder_config, hevc_decoder_config, length_prefixed_units,
-};
 use alpha2_host_media::rate_control::AppliedRateControl;
 use alpha2_host_media::video_stream::{BackendError, Submit};
 use alpha2_media::{
@@ -425,7 +426,7 @@ impl MediaCodecVideoEncoder {
 /// The `av1C` record (AV1-ISOBMFF 2.3) of the first sequence header OBU in `obus`, with that OBU
 /// as the configuration OBUs; `None` when there is none or it does not parse.
 fn av1_config_record(obus: &[u8]) -> Option<Vec<u8>> {
-    let (obu, payload) = sequence_header_obu(obus)?;
+    let (obu, payload) = av1_sequence_header(obus)?;
     let sequence = Av1Sequence::parse(payload)?;
     let flag = |value: bool, shift: u8| u8::from(value) << shift;
     let mut record = vec![
@@ -443,209 +444,6 @@ fn av1_config_record(obus: &[u8]) -> Option<Vec<u8>> {
     ];
     record.extend_from_slice(obu);
     Some(record)
-}
-
-/// The first `OBU_SEQUENCE_HEADER` in `data`, whole and its payload.
-fn sequence_header_obu(mut data: &[u8]) -> Option<(&[u8], &[u8])> {
-    const OBU_SEQUENCE_HEADER: u8 = 1;
-    while let Some(&header) = data.first() {
-        let mut at = 1 + usize::from(header & 4 != 0);
-        let size = if header & 2 != 0 {
-            let (size, length) = leb128(data.get(at..)?)?;
-            at += length;
-            size
-        } else {
-            data.len().checked_sub(at)?
-        };
-        let obu = data.get(..at.checked_add(size)?)?;
-        if (header >> 3) & 0xf == OBU_SEQUENCE_HEADER {
-            return Some((obu, &obu[at..]));
-        }
-        data = &data[obu.len()..];
-    }
-    None
-}
-
-/// A `leb128()` value (AV1 4.10.5) and the bytes it took.
-fn leb128(data: &[u8]) -> Option<(usize, usize)> {
-    let mut value = 0_usize;
-    for (index, &byte) in data.iter().take(8).enumerate() {
-        value |= usize::from(byte & 0x7f) << (7 * index);
-        if byte & 0x80 == 0 {
-            return Some((value, index + 1));
-        }
-    }
-    None
-}
-
-/// What a sequence header declares that `av1C` repeats: `seq_profile`, `seq_level_idx[0]`,
-/// `seq_tier[0]` and the color config.
-// The flags are the record's one-bit fields.
-#[allow(clippy::struct_excessive_bools)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct Av1Sequence {
-    profile: u8,
-    level: u8,
-    tier: bool,
-    high_bitdepth: bool,
-    twelve_bit: bool,
-    monochrome: bool,
-    subsampling_x: bool,
-    subsampling_y: bool,
-    chroma_sample_position: u8,
-}
-
-impl Av1Sequence {
-    /// The fields of a `sequence_header_obu()` payload (AV1 5.5).
-    fn parse(payload: &[u8]) -> Option<Self> {
-        let mut bits = ObuBits {
-            data: payload,
-            at: 0,
-        };
-        let mut sequence = Self {
-            profile: u8::try_from(bits.read(3)?).ok()?,
-            ..Self::default()
-        };
-        bits.read(1)?; // still_picture
-        let reduced = bits.flag()?;
-        let mut frame_id_numbers = false;
-        if reduced {
-            sequence.level = u8::try_from(bits.read(5)?).ok()?;
-        } else {
-            let mut buffer_delay_length = 0;
-            let mut decoder_model = false;
-            if bits.flag()? {
-                // timing_info()
-                bits.read(32)?;
-                bits.read(32)?;
-                if bits.flag()? {
-                    bits.uvlc()?;
-                }
-                decoder_model = bits.flag()?;
-                if decoder_model {
-                    buffer_delay_length = bits.read(5)? + 1;
-                    bits.read(32)?;
-                    bits.read(10)?;
-                }
-            }
-            let display_delay = bits.flag()?;
-            let operating_points = bits.read(5)? + 1;
-            for point in 0..operating_points {
-                bits.read(12)?; // operating_point_idc
-                let level = u8::try_from(bits.read(5)?).ok()?;
-                let tier = level > 7 && bits.flag()?;
-                if point == 0 {
-                    sequence.level = level;
-                    sequence.tier = tier;
-                }
-                if decoder_model && bits.flag()? {
-                    bits.read(buffer_delay_length)?;
-                    bits.read(buffer_delay_length)?;
-                    bits.read(1)?;
-                }
-                if display_delay && bits.flag()? {
-                    bits.read(4)?;
-                }
-            }
-        }
-        let width_bits = bits.read(4)? + 1;
-        let height_bits = bits.read(4)? + 1;
-        bits.read(width_bits)?;
-        bits.read(height_bits)?;
-        if !reduced {
-            frame_id_numbers = bits.flag()?;
-        }
-        if frame_id_numbers {
-            bits.read(7)?;
-        }
-        bits.read(3)?; // 128x128 superblocks, filter intra, intra edge filter
-        if !reduced {
-            bits.read(4)?; // interintra and masked compound, warped motion, dual filter
-            let order_hint = bits.flag()?;
-            if order_hint {
-                bits.read(2)?;
-            }
-            // seq_force_screen_content_tools is SELECT_SCREEN_CONTENT_TOOLS when chosen.
-            let screen_content = bits.flag()? || bits.flag()?;
-            if screen_content && !bits.flag()? {
-                bits.read(1)?;
-            }
-            if order_hint {
-                bits.read(3)?;
-            }
-        }
-        bits.read(3)?; // superres, CDEF, loop restoration
-        sequence.color_config(&mut bits)?;
-        Some(sequence)
-    }
-
-    /// `color_config()` (AV1 5.5.2).
-    fn color_config(&mut self, bits: &mut ObuBits<'_>) -> Option<()> {
-        self.high_bitdepth = bits.flag()?;
-        self.twelve_bit = self.profile == 2 && self.high_bitdepth && bits.flag()?;
-        self.monochrome = self.profile != 1 && bits.flag()?;
-        let (mut primaries, mut transfer, mut matrix) = (2, 2, 2);
-        if bits.flag()? {
-            primaries = bits.read(8)?;
-            transfer = bits.read(8)?;
-            matrix = bits.read(8)?;
-        }
-        if self.monochrome {
-            self.subsampling_x = true;
-            self.subsampling_y = true;
-            return Some(());
-        }
-        // BT.709 primaries, sRGB transfer and the identity matrix: 4:4:4, full range.
-        if (primaries, transfer, matrix) == (1, 13, 0) {
-            return Some(());
-        }
-        bits.read(1)?; // color_range
-        (self.subsampling_x, self.subsampling_y) = match self.profile {
-            0 => (true, true),
-            1 => (false, false),
-            _ if self.twelve_bit => {
-                let x = bits.flag()?;
-                (x, x && bits.flag()?)
-            }
-            _ => (true, false),
-        };
-        if self.subsampling_x && self.subsampling_y {
-            self.chroma_sample_position = u8::try_from(bits.read(2)?).ok()?;
-        }
-        Some(())
-    }
-}
-
-/// A most-significant-bit-first reader over an OBU payload.
-struct ObuBits<'a> {
-    data: &'a [u8],
-    at: usize,
-}
-
-impl ObuBits<'_> {
-    fn flag(&mut self) -> Option<bool> {
-        let byte = *self.data.get(self.at / 8)?;
-        self.at += 1;
-        Some((byte >> (7 - (self.at - 1) % 8)) & 1 == 1)
-    }
-
-    fn read(&mut self, count: u32) -> Option<u32> {
-        (0..count).try_fold(0_u32, |value, _| {
-            Some((value << 1) | u32::from(self.flag()?))
-        })
-    }
-
-    /// A `uvlc()` value (AV1 4.10.3).
-    fn uvlc(&mut self) -> Option<u32> {
-        let mut zeros = 0;
-        while !self.flag()? {
-            zeros += 1;
-            if zeros >= 32 {
-                return Some(u32::MAX);
-            }
-        }
-        Some(self.read(zeros)? + ((1_u32 << zeros) - 1))
-    }
 }
 
 /// The encoders to try for `config`, hardware first; refusals of missing ones go to `refusals`.

@@ -35,6 +35,7 @@ export {
   chromaSitingForStream,
   type SampleAspect,
   sampleAspectForStream,
+  type VideoHeaderBinding,
   visibleSizeForStream,
 } from "./chroma-siting.js";
 

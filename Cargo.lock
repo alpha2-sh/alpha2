@@ -698,6 +698,7 @@ dependencies = [
  "png",
  "pollster",
  "rsmpeg",
+ "serde_json",
  "sha2 0.11.0",
  "wgpu",
 ]

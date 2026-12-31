@@ -7,6 +7,7 @@ import {
 } from "mediabunny";
 
 import type { AudioDecoderBinding, MediabunnyInput } from "./audio-binding.js";
+import type { VideoHeaderBinding } from "./chroma-siting.js";
 import { coded } from "./coded-error.js";
 import { type SessionNeed, supplySessionNeed } from "./extract-io.js";
 import type {
@@ -104,7 +105,7 @@ export interface WasmProcessSession extends WasmStepSession {
 }
 
 /** The part of the `alpha2/wasm` module {@link runProcessor} uses. */
-export interface ProcessBinding {
+export interface ProcessBinding extends VideoHeaderBinding {
   readonly ProcessSession: new (
     project: string,
     descriptor: string,
