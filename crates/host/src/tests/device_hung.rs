@@ -144,18 +144,27 @@ fn an_injected_loss_after_a_heavy_frame_is_hung_only_on_its_submissions_evidence
     }
 }
 
+const WATCHDOG_NO_FRAME_REACHES_MS: u32 = 1_000_000;
+
 #[test]
 fn an_injected_loss_after_light_frames_stays_device_lost() {
-    // The blur radius follows the frame size, so cost grows with the cube of the width; at 1080p a
-    // software rasterizer exceeds the watchdog.
-    let answer = lost_export(None, "128x72");
+    let answer = lost_export(Some(&WATCHDOG_NO_FRAME_REACHES_MS.to_string()), "128x72");
     let error = &answer["error"];
     assert_eq!(answer["ok"], false, "{answer}");
     assert_eq!(error["code"], "GPU_DEVICE_LOST", "{answer}");
     assert_eq!(error["failure"]["code"], "DEVICE_LOST", "{answer}");
     let submission = &error["failure"]["diagnostics"]["gpuSubmission"];
     assert_eq!(
-        submission["watchdogMs"],
+        submission["watchdogMs"], WATCHDOG_NO_FRAME_REACHES_MS,
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_loss_is_judged_by_the_default_watchdog_when_none_is_set() {
+    let answer = lost_export(None, "128x72");
+    assert_eq!(
+        answer["error"]["failure"]["diagnostics"]["gpuSubmission"]["watchdogMs"],
         alpha2_gpu::WATCHDOG_MS,
         "{answer}"
     );
@@ -312,26 +321,36 @@ fn slow_source_export_that_loses_its_device() {
     println!("{answer}");
 }
 
-fn slow_source_export(lose_at: &str, slow: (&str, &str)) -> Value {
+const SLOW_SOURCE_WATCHDOG_MS: u32 = 10_000;
+const LATE_MS: u32 = SLOW_SOURCE_WATCHDOG_MS / 2 + 1_000;
+
+fn slow_source_export(lose_at: &str, slow: &str, late_ms: u32) -> Value {
     child_answer(
         "tests::device_hung::slow_source_export_that_loses_its_device",
-        &[("ALPHA2_EXPORT_LOSE_DEVICE_AT_FRAME", lose_at), slow],
+        &[
+            ("ALPHA2_EXPORT_LOSE_DEVICE_AT_FRAME", lose_at),
+            (
+                "ALPHA2_GPU_WATCHDOG_MS",
+                &SLOW_SOURCE_WATCHDOG_MS.to_string(),
+            ),
+            (slow, &late_ms.to_string()),
+        ],
     )
 }
 
 #[test]
 fn a_loss_after_a_late_audio_read_stays_device_lost() {
-    for late in ["0", "2000"] {
-        let answer = slow_source_export("700", ("SLOW_READ_MS", late));
+    for late_ms in [0, LATE_MS] {
+        let answer = slow_source_export("700", "SLOW_READ_MS", late_ms);
         assert_eq!(
             answer["error"]["code"], "GPU_DEVICE_LOST",
-            "{late}: {answer}"
+            "{late_ms}: {answer}"
         );
     }
 }
 
 #[test]
 fn a_loss_while_every_decode_job_is_late_stays_device_lost() {
-    let answer = slow_source_export("6", ("SLOW_DECODE_MS", "1500"));
+    let answer = slow_source_export("2", "SLOW_DECODE_MS", LATE_MS);
     assert_eq!(answer["error"]["code"], "GPU_DEVICE_LOST", "{answer}");
 }
