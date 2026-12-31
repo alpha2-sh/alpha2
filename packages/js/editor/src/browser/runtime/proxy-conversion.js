@@ -9,6 +9,7 @@ import {
   QTFF,
   StreamTarget,
   canEncodeAudio,
+  canEncodeVideo,
 } from "mediabunny";
 import {
   MEMORY_OUTPUT_COPIES,
@@ -108,133 +109,169 @@ export async function convertProxy(
         ? "aac"
         : "pcm-s16";
     signal?.throwIfAborted();
-    const sink = await openOutput(unfinished, memory);
-    try {
-      const output = new Output({
-        // No fast start: samples stream out as muxed and nothing rewrites the payload.
-        format: new Mp4OutputFormat({ fastStart: false }),
-        target: sink.target,
-      });
-      const conversion = await Conversion.init({
-        input,
-        output,
-        tracks: "all",
-        // Without it a conversion starts at the first frame, shifting an original with a late
-        // one.
-        trim: { start: 0 },
-        video: (track) =>
-          track === video
-            ? {
-                width: target.width,
-                height: target.height,
-                fit: "fill",
-                keyFrameInterval: 1,
-              }
-            : { discard: true },
-        audio: (track) =>
-          track === audio ? { codec: audioCodec } : { discard: true },
-        showWarnings: false,
-      });
-      if (!conversion.isValid)
-        throw new EditorError(
-          "unsupported_media",
-          `Cannot make a proxy of ${file.name}: ${conversion.discardedTracks
-            .map((track) => track.reason)
-            .join(", ")}`,
-          "proxy",
-        );
-      // The engine reads a proxy only with every stream its original's fingerprint records.
-      const left = conversion.discardedTracks.find(
-        ({ track }) =>
-          track === video || (track === audio && fingerprint.streams?.audio),
-      );
-      if (left)
-        throw new EditorError(
-          "unsupported_media",
-          `Cannot make a proxy of ${file.name}: this browser cannot convert its ${left.track === video ? "video" : "audio"} (${left.reason})`,
-          "proxy",
-        );
-      // Discard before the output closes it so a cancelled proxy is never committed.
-      cancel = () => {
-        void sink.discard();
-        void conversion.cancel();
-      };
-      sink.onOverflow = cancel;
-      signal?.throwIfAborted();
-      // Raced against the conversion, since a stalled encoder may not settle even when cancelled.
-      let stalled = null;
-      let stallTimer = 0;
-      let failStalled = () => {};
-      const stall = new Promise((_, reject) => {
-        failStalled = reject;
-      });
-      const armStall = () => {
-        clearTimeout(stallTimer);
-        stallTimer = setTimeout(() => {
-          stalled = new EditorError(
-            "proxy_stalled",
-            `The proxy of ${file.name} made no progress for ${Math.round(stallMs / 1000)} s; the browser's video decoder or encoder stopped`,
+    const convert = async (encoder) => {
+      const sink = await openOutput(unfinished, memory);
+      try {
+        const output = new Output({
+          // No fast start: samples stream out as muxed and nothing rewrites the payload.
+          format: new Mp4OutputFormat({ fastStart: false }),
+          target: sink.target,
+        });
+        const conversion = await Conversion.init({
+          input,
+          output,
+          tracks: "all",
+          // Without it a conversion starts at the first frame, shifting an original with a late
+          // one.
+          trim: { start: 0 },
+          video: (track) =>
+            track === video
+              ? {
+                  width: target.width,
+                  height: target.height,
+                  fit: "fill",
+                  ...encoder,
+                  keyFrameInterval: 1,
+                }
+              : { discard: true },
+          audio: (track) =>
+            track === audio ? { codec: audioCodec } : { discard: true },
+          showWarnings: false,
+        });
+        if (!conversion.isValid)
+          throw new EditorError(
+            "unsupported_media",
+            `Cannot make a proxy of ${file.name}: ${conversion.discardedTracks
+              .map((track) => track.reason)
+              .join(", ")}`,
             "proxy",
           );
-          failStalled(stalled);
-          cancel();
-        }, stallMs);
-      };
-      conversion.onProgress = (fraction) => {
-        armStall();
-        onProgress?.(fraction);
-      };
-      armStall();
-      const executed = conversion.execute();
-      executed.catch(() => {});
-      try {
-        await Promise.race([executed, stall]);
-      } catch (error) {
-        signal?.throwIfAborted();
-        throw stalled ?? sink.failure ?? error;
-      } finally {
-        clearTimeout(stallTimer);
-      }
-      signal?.throwIfAborted();
-      if (stalled) throw stalled;
-      if (sink.failure) throw sink.failure;
-      cancel = () => {};
-      const proxy = await sink.file();
-      const evidence = await probeEvidence(proxy, {
-        engine,
-      });
-      const shape = evidence.streams?.video;
-      /** @type {ProxyRecord} */
-      const record = {
-        made_from: fingerprint,
-        width: shape?.width ?? 0,
-        height: shape?.height ?? 0,
-        ...(shape?.frame_rate ? { frame_rate: shape.frame_rate } : {}),
-        ...(evidence.duration_ticks === undefined
-          ? {}
-          : { duration_ticks: evidence.duration_ticks }),
-        ...(evidence.streams?.audio
-          ? { audio_sample_rate: evidence.streams.audio.sample_rate }
-          : {}),
-      };
-      if (
-        !record.width ||
-        !record.height ||
-        (fingerprint.streams?.audio && record.audio_sample_rate === undefined)
-      )
-        throw new EditorError(
-          "unsupported_media",
-          `Cannot make a proxy of ${file.name}: the converted file lacks its ${record.width && record.height ? "audio" : "video"}`,
-          "proxy",
+        // The engine reads a proxy only with every stream its original's fingerprint records.
+        const left = conversion.discardedTracks.find(
+          ({ track }) =>
+            track === video || (track === audio && fingerprint.streams?.audio),
         );
-      return { record, file: sink.onDisk ? null : proxy };
-    } catch (error) {
-      await sink.discard().catch(() => {});
-      throw error;
-    }
+        if (left)
+          throw new EditorError(
+            "unsupported_media",
+            `Cannot make a proxy of ${file.name}: this browser cannot convert its ${left.track === video ? "video" : "audio"} (${left.reason})`,
+            "proxy",
+          );
+        // Discard before the output closes it so a cancelled proxy is never committed.
+        cancel = () => {
+          void sink.discard();
+          void conversion.cancel();
+        };
+        sink.onOverflow = cancel;
+        signal?.throwIfAborted();
+        // Raced against the conversion, since a stalled encoder may not settle even when cancelled.
+        let stalled = null;
+        let stallTimer = 0;
+        let failStalled = () => {};
+        const stall = new Promise((_, reject) => {
+          failStalled = reject;
+        });
+        const armStall = () => {
+          clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => {
+            stalled = new EditorError(
+              "proxy_stalled",
+              `The proxy of ${file.name} made no progress for ${Math.round(stallMs / 1000)} s; the browser's video decoder or encoder stopped`,
+              "proxy",
+            );
+            failStalled(stalled);
+            cancel();
+          }, stallMs);
+        };
+        conversion.onProgress = (fraction) => {
+          armStall();
+          onProgress?.(fraction);
+        };
+        armStall();
+        const executed = conversion.execute();
+        executed.catch(() => {});
+        try {
+          await Promise.race([executed, stall]);
+        } catch (error) {
+          signal?.throwIfAborted();
+          throw stalled ?? sink.failure ?? error;
+        } finally {
+          clearTimeout(stallTimer);
+        }
+        signal?.throwIfAborted();
+        if (stalled) throw stalled;
+        if (sink.failure) throw sink.failure;
+        cancel = () => {};
+        const proxy = await sink.file();
+        const evidence = await probeEvidence(proxy, {
+          engine,
+        });
+        const shape = evidence.streams?.video;
+        /** @type {ProxyRecord} */
+        const record = {
+          made_from: fingerprint,
+          width: shape?.width ?? 0,
+          height: shape?.height ?? 0,
+          ...(shape?.frame_rate ? { frame_rate: shape.frame_rate } : {}),
+          ...(evidence.duration_ticks === undefined
+            ? {}
+            : { duration_ticks: evidence.duration_ticks }),
+          ...(evidence.streams?.audio
+            ? { audio_sample_rate: evidence.streams.audio.sample_rate }
+            : {}),
+        };
+        if (
+          !record.width ||
+          !record.height ||
+          (fingerprint.streams?.audio && record.audio_sample_rate === undefined)
+        )
+          throw new EditorError(
+            "unsupported_media",
+            `Cannot make a proxy of ${file.name}: the converted file lacks its ${record.width && record.height ? "audio" : "video"}`,
+            "proxy",
+          );
+        return { record, file: sink.onDisk ? null : proxy };
+      } catch (error) {
+        await sink.discard().catch(() => {});
+        throw error;
+      }
+    };
+    const hardware = await hardwareEncoding(video, target);
+    if (hardware)
+      try {
+        return await convert(hardware);
+      } catch (error) {
+        if (
+          signal?.aborted ||
+          (error instanceof EditorError && error.code !== "unsupported_media")
+        )
+          throw error;
+        cancel = () => {};
+      }
+    return await convert({});
   } finally {
     signal?.removeEventListener("abort", onAbort);
     input.dispose();
+  }
+}
+
+/**
+ * The options for H.264 in hardware, or `null` where this browser does not both decode `video` and
+ * encode `size` in hardware: mediabunny's hint covers both.
+ */
+async function hardwareEncoding(video, { width, height }) {
+  const hardwareAcceleration = "prefer-hardware";
+  try {
+    const config = await video.getDecoderConfig();
+    const [decodes, encodes] = await Promise.all([
+      VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration }),
+      canEncodeVideo("avc", { width, height, hardwareAcceleration }),
+    ]);
+    return decodes.supported && encodes
+      ? { codec: "avc", hardwareAcceleration }
+      : null;
+  } catch {
+    return null;
   }
 }
 

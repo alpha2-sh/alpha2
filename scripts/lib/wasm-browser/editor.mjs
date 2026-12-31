@@ -1874,6 +1874,109 @@ report({
 `;
 }
 
+export function editorProxyPicture() {
+  return `${prelude}
+const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
+const { VideoSampleSink } = await import("mediabunny");
+const shown = async (blob, time, size) => {
+  const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+  const track = await input.getPrimaryVideoTrack();
+  if (!track) throw new Error("no video");
+  const width = size?.width ?? (await track.getDisplayWidth());
+  const height = size?.height ?? (await track.getDisplayHeight());
+  const sample = await new VideoSampleSink(track).getSample(time);
+  if (!sample) throw new Error("no picture");
+  const scaled = await sample.transform({ width, height, fit: "fill" });
+  const context = /** @type {OffscreenCanvasRenderingContext2D} */ (new OffscreenCanvas(width, height).getContext("2d"));
+  scaled.draw(context, 0, 0);
+  sample.close();
+  scaled.close();
+  input.dispose();
+  return { width, height, pixels: context.getImageData(0, 0, width, height).data };
+};
+const store = createProxyStore({ wasmUrl: runtimeAssets.wasmUrl });
+const rows = [];
+for (const [name, longEdge, time, limit] of /** @type {[string, number, number, number][]} */ ([
+  ["h264-1080p.mp4", 480, 0.2, 3],
+  ["h264-1080p.mp4", 240, 0.2, 4],
+  ["h264-1080p.mp4", 500, 0.2, 3],
+  ["h264-bars-bt601.mp4", 128, 0, 6],
+  ["h264-bars-sar.mp4", 256, 0, 6],
+  ["h264-bt709-transverse.mp4", 960, 0, 6],
+])) {
+  const media = await decodableVideo(name);
+  const content_sha256 = await sha256(await media.arrayBuffer());
+  const { file } = await store.generate(media, { content_sha256, byte_length: media.size }, { longEdge });
+  const proxy = await shown(file, time);
+  const original = await shown(media, time, proxy);
+  let total = 0;
+  for (let at = 0; at < proxy.pixels.length; at += 1) total += Math.abs(proxy.pixels[at] - original.pixels[at]);
+  rows.push({ name, size: [proxy.width, proxy.height], limit,
+    mean: Number((total / proxy.pixels.length).toFixed(2)) });
+  await store.remove([content_sha256]);
+}
+report({
+  ok: rows.every(({ mean, limit }) => mean <= limit),
+  rows,
+});
+`;
+}
+
+export function editorProxyEncoder() {
+  return `${prelude}
+const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
+/** @type {"none" | "works" | "fails"} */
+let hardware = "none";
+/** @type {any[]} */
+let opened = [];
+const wrapped = (/** @type {any} */ Native, /** @type {string} */ kind) => class extends Native {
+  static async isConfigSupported(/** @type {any} */ config) {
+    if (config.hardwareAcceleration !== "prefer-hardware") return super.isConfigSupported(config);
+    if (hardware === "none") return { supported: false, config };
+    const { supported } = await super.isConfigSupported({ ...config, hardwareAcceleration: "no-preference" });
+    return { supported, config };
+  }
+  configure(/** @type {any} */ config) {
+    const { hardwareAcceleration = "no-preference", codec } = config;
+    opened.push({ kind, hardwareAcceleration, codec: codec.slice(0, 4) });
+    if (hardwareAcceleration === "prefer-hardware" && kind === "encoder" && hardware === "fails")
+      throw new DOMException("the encoder is busy", "OperationError");
+    super.configure({ ...config, hardwareAcceleration: "no-preference" });
+  }
+};
+globalThis.VideoEncoder = /** @type {any} */ (wrapped(globalThis.VideoEncoder, "encoder"));
+globalThis.VideoDecoder = /** @type {any} */ (wrapped(globalThis.VideoDecoder, "decoder"));
+const media = await decodableVideo("h264-1080p.mp4");
+const content_sha256 = await sha256(await media.arrayBuffer());
+const store = createProxyStore({ wasmUrl: runtimeAssets.wasmUrl });
+if (!(await VideoEncoder.isConfigSupported({ codec: "avc1.640028", width: 480, height: 270 })).supported)
+  skip("webcodecs-video", "this browser has no H.264 encoder");
+/** @type {Record<string, any>} */
+const seen = {};
+for (const [mode, longEdge] of /** @type {["none" | "works" | "fails", number][]} */ ([
+  ["none", 480], ["works", 512], ["fails", 640],
+])) {
+  hardware = mode;
+  opened = [];
+  const { record } = await store.generate(media, { content_sha256, byte_length: media.size }, { longEdge });
+  seen[mode] = { asked: longEdge, width: record.width, encoders: opened.filter(({ kind }) => kind === "encoder"),
+    decoders: opened.filter(({ kind }) => kind === "decoder") };
+  await store.remove([content_sha256]);
+}
+const accelerations = (/** @type {any[]} */ configs) => configs.map(({ hardwareAcceleration }) => hardwareAcceleration);
+report({
+  ok: Object.values(seen).every(({ asked, width, encoders }) => width === asked
+      && encoders.every((/** @type {any} */ { codec }) => codec === "avc1"))
+    && accelerations(seen.none.encoders).every((value) => value === "no-preference")
+    && accelerations(seen.works.encoders).every((value) => value === "prefer-hardware")
+    && accelerations(seen.works.decoders).includes("prefer-hardware")
+    && accelerations(seen.fails.encoders)[0] === "prefer-hardware"
+    && accelerations(seen.fails.encoders).at(-1) === "no-preference",
+  ...seen,
+});
+`;
+}
+
 export function editorProxyKeepsSound() {
   return `${prelude}
 const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
