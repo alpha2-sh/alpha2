@@ -68,6 +68,12 @@ fuzz_target!(|bytes: &[u8]| {
                         .expect("an accepted processPlugin passes its check again");
                     "processPlugin"
                 }
+                Request::Proxy(proxy) => {
+                    proxy
+                        .check()
+                        .expect("an accepted proxy passes its check again");
+                    "proxy"
+                }
             };
             assert_eq!(operation.as_deref(), Some(name));
         }

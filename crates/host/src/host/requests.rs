@@ -131,6 +131,9 @@ impl Host {
                 "INTERNAL",
                 "a plugin request runs on its own worker",
             )),
+            Request::Proxy(_) => Err(HostError::invalid_input(
+                crate::host::report::NO_PROXY_GENERATION,
+            )),
         }
     }
 

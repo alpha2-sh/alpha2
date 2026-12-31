@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 use super::Host;
 use super::prepare::CPU_RUNTIME_EFFECT;
 
+pub(super) const NO_PROXY_GENERATION: &str =
+    "native hosts read proxies they are given; they do not make them";
+
 impl Host {
     fn decode_capabilities(&self) -> Value {
         #[cfg(all(target_os = "linux", feature = "hwdecode"))]
@@ -229,9 +232,7 @@ impl Host {
             .with_feature("frames.following", alpha2_engine::Feature::available())
             .with_feature(
                 "proxyGeneration",
-                alpha2_engine::Feature::unavailable(
-                    "native hosts read proxies they are given; they do not make them",
-                ),
+                alpha2_engine::Feature::unavailable(NO_PROXY_GENERATION),
             )
     }
 
