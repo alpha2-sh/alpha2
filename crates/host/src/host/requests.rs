@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::Host;
 use super::conform::{conform_answer, media_selections, request_media};
 
-struct ExportRequestFacts<'a> {
+pub(crate) struct ExportRequestFacts<'a> {
     project: &'a str,
     assets: &'a HashMap<String, alpha2_host_protocol::requests::MediaLocation>,
     start_ticks: i64,
@@ -40,14 +40,14 @@ struct CanvasSize {
     height: u64,
 }
 
-struct PreparedRequest {
-    resolved: ResolvedMedia,
+pub(crate) struct PreparedRequest {
+    pub(crate) resolved: ResolvedMedia,
     selections: serde_json::Map<String, Value>,
     released: u64,
     provider_files: alpha2_host_pipeline::providers::ProviderFiles,
 }
 
-const fn existing_output(overwrite: bool) -> ExistingOutput {
+pub(crate) const fn existing_output(overwrite: bool) -> ExistingOutput {
     if overwrite {
         ExistingOutput::Replace
     } else {
@@ -82,6 +82,7 @@ impl Host {
         progress: &mut dyn FnMut(crate::protocol::Progress) -> Result<(), HostError>,
     ) -> Result<Value, HostError> {
         let export = matches!(request, Request::Export(_) | Request::Still(_));
+        let proxy = matches!(request, Request::Proxy(_));
         let result = match catch_unwind(AssertUnwindSafe(|| self.handle_request(request, progress)))
         {
             Ok(result) => result,
@@ -93,6 +94,9 @@ impl Host {
                         crate::failure::caught_panic_message(&*payload)
                     ),
                 );
+                if proxy {
+                    self.end_export();
+                }
                 if !export {
                     return Err(error);
                 }
@@ -101,7 +105,7 @@ impl Host {
                 Err(error)
             }
         };
-        if export && self.alone() {
+        if (export || proxy) && self.alone() {
             // Frame buffers help only within one request, so an idle host holds none.
             self.renderer.release_frame_buffers();
         }
@@ -131,9 +135,7 @@ impl Host {
                 "INTERNAL",
                 "a plugin request runs on its own worker",
             )),
-            Request::Proxy(_) => Err(HostError::invalid_input(
-                crate::host::report::NO_PROXY_GENERATION,
-            )),
+            Request::Proxy(proxy) => self.handle_proxy(*proxy, progress),
         }
     }
 
@@ -301,7 +303,7 @@ impl Host {
 
     /// Setup shared by `export` and `still`: refuses an output that is an input, conforms the
     /// media, checks provider files, and releases what the renderer keeps only for reuse.
-    fn prepare_request(
+    pub(crate) fn prepare_request(
         &mut self,
         project: &Project,
         inputs: &RequestInputs<'_>,
@@ -541,7 +543,7 @@ impl Host {
         Ok(located)
     }
 
-    fn end_export(&mut self) {
+    pub(crate) fn end_export(&mut self) {
         self.release_result_cache();
         self.remote = None;
         self.conformed_video_frames = None;
@@ -549,6 +551,7 @@ impl Host {
         self.render_cache = None;
         self.input_policy = crate::config::VideoInputPolicy::Auto;
         self.strategy = crate::config::ExportStrategy::Render;
+        self.paced = None;
         self.memory = crate::memory::MemoryPolicy::default();
     }
 
@@ -564,7 +567,7 @@ impl Host {
 
     /// Device events before it are forgotten, a loss excepted, unless another request runs on the
     /// device and they may be its.
-    fn begin_request(
+    pub(crate) fn begin_request(
         &mut self,
         memory: crate::memory::MemoryRequest,
         facts: Option<&ExportRequestFacts<'_>>,

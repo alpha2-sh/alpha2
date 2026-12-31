@@ -27,6 +27,7 @@ pub const PARTIAL_OUTPUT_IN_USE: &str = "another export is writing this output";
 
 const TAG_PARTIAL: &str = "a2partial";
 const TAG_KEPT: &str = "a2kept";
+const TAG_PICTURE: &str = "a2picture";
 const STAGING_PREFIX: &str = "alpha2-stage-";
 const KEPT_STAGING_PREFIX: &str = "alpha2-kept-";
 /// The two probe files' tags; the claim renames one to the other.
@@ -235,6 +236,15 @@ fn sibling_path(final_path: &Path, tag: &str) -> Result<PathBuf, EncodeError> {
 /// When the file name is not UTF-8.
 pub fn partial_output_path(final_path: &Path) -> Result<PathBuf, EncodeError> {
     sibling_path(final_path, TAG_PARTIAL)
+}
+
+/// `<stem>.a2picture.<ext>` beside `final_path`: a finished file of pictures alone, which the
+/// output is then put together from.
+///
+/// # Errors
+/// When the file name is not UTF-8.
+pub fn picture_output_path(final_path: &Path) -> Result<PathBuf, EncodeError> {
+    sibling_path(final_path, TAG_PICTURE)
 }
 
 fn kept_tag(n: u32) -> String {

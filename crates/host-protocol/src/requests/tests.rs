@@ -285,7 +285,7 @@ fn a_proxy_result_names_every_field_and_writes_absent_ones_as_null() {
         audio_codec: None,
         audio_copied: false,
         video_encoder: "h264_nvenc".to_owned(),
-        video_pipeline: "readback",
+        video_pipeline: "readback".to_owned(),
         hardware_decode: true,
         hardware_fallback_reason: None,
         bytes: 5,

@@ -103,6 +103,7 @@ fn codec_capabilities_report_stable_logical_ids_and_concrete_encoders() {
                 display: crate::VideoDisplay::default(),
                 container: alpha2_media::Container::Mp4,
                 pixels: alpha2_media::PixelLayout::YUV420P,
+                keyframe_interval: None,
             },
         ) {
             Ok(sink) => {
@@ -165,6 +166,7 @@ fn a_rejected_candidate_falls_through_to_the_next_one() {
             display: crate::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
+            keyframe_interval: None,
         },
     )
     .expect("a candidate behind the rejected one must open");
@@ -438,6 +440,7 @@ fn an_encode_sink_reports_each_encoder_and_muxer_call_to_its_thread_watch() {
             display: crate::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
+            keyframe_interval: None,
         },
     )
     .expect("encoder");
@@ -481,6 +484,7 @@ fn video_encode_mux_round_trip_and_cleanup_are_transactional() {
             display: crate::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
+            keyframe_interval: None,
         },
     )
     .expect("encoder");
@@ -550,6 +554,7 @@ fn video_encode_mux_round_trip_and_cleanup_are_transactional() {
             display: crate::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
+            keyframe_interval: None,
         },
     )
     .expect("encoder");
@@ -594,6 +599,7 @@ fn encode_one_frame(
                 display: crate::VideoDisplay::default(),
                 container: alpha2_media::Container::Mp4,
                 pixels: alpha2_media::PixelLayout::YUV420P,
+                keyframe_interval: None,
             },
             &capability.encoder_name,
         )
@@ -750,6 +756,7 @@ fn every_encoder_writes_the_output_colour_into_its_coded_stream() {
                     display: crate::VideoDisplay::default(),
                     container,
                     pixels,
+                    keyframe_interval: None,
                 },
                 name,
             )?;
@@ -1054,6 +1061,7 @@ fn a_quantizer_the_encoder_cannot_hold_falls_back_to_the_bitrate_and_says_so() {
             display: crate::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
+            keyframe_interval: None,
         },
     )
     .expect("encoder");
@@ -1117,6 +1125,7 @@ fn the_encoders_take_every_yuv_layout_the_decoders_give() {
                 display: crate::VideoDisplay::default(),
                 container: alpha2_media::Container::Mp4,
                 pixels: alpha2_media::PixelLayout::YUV420P,
+                keyframe_interval: None,
             },
         )
         .expect("sink");

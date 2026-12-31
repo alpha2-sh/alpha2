@@ -91,6 +91,7 @@ mod openh264;
 mod outputs;
 mod pixel_outputs;
 mod project_audio;
+mod proxies;
 mod remote;
 mod seeking;
 mod stills;
@@ -366,6 +367,7 @@ fn av_config(audio_sample_rate: u32) -> AvEncodeConfig {
             display: crate::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
+            keyframe_interval: None,
         },
         audio_sample_rate,
         audio_speakers: alpha2_media::SpeakerLayout::STEREO,

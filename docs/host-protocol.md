@@ -578,7 +578,7 @@ Makes a proxy: a lighter H.264 MP4 copy of one media file's default video and au
 - **Picture**: square pixels, upright (the original's rotation, mirroring and sample aspect ratio are applied), each edge rounded to an even number. Every picture keeps the original's time, so the proxy passes `conform` for its original.
 - **Sound**: the original's sample rate and channels. A sample rate that AAC does not have is written as `pcm-s16`.
 - **Progress**: `frames` while pictures are encoded, then `finalizing`.
-- **Errors**: `INVALID_INPUT` (an input without video, an HDR input, a value out of range), `IO_ERROR`, `OUTPUT_IN_USE`, `MEDIA_*` and the decode and encode codes of `export`. A failed or canceled request leaves no file. Responses carry no `failure` report.
+- **Errors**: `INVALID_INPUT` (an input without video, an HDR input, a value out of range, a proxy smaller than any H.264 encoder of the host takes), `CONFORM_FAILED` (the input cannot be read), `IO_ERROR`, `OUTPUT_IN_USE`, `MEDIA_*` and the decode and encode codes of `export`. A failed or canceled request leaves no file. Responses carry no `failure` report.
 
 | Result field | Description |
 | --- | --- |
@@ -605,7 +605,7 @@ Send a `cancel` request naming the target `requestId` in `target`:
 
 Answered immediately upon receipt (without waiting for running requests) with `{"protocolVersion":2,"requestId":"1:cancel","ok":true,"result":{"target":"1","state":"running"},"hostState":"ready"}`:
 
-- `running`: stops the active export, still, extraction, processor run, or `conform`, also while it reads or hashes its media, decodes an animated image or waits for a reader, deletes partial files, and answers `CANCELLED` while keeping the host running. A cancel stops an export until its file is moved into place; after that the export answers as finished. `capabilities` finishes normally.
+- `running`: stops the active export, still, proxy, extraction, processor run, or `conform`, also while it reads or hashes its media, decodes an animated image or waits for a reader, deletes partial files, and answers `CANCELLED` while keeping the host running. A cancel stops an export until its file is moved into place; after that the export answers as finished. `capabilities` finishes normally.
 - `pending`: records the cancel (retaining the latest 1,024 entries); if a matching request arrives or starts later, it is answered `CANCELLED` without running.
 
 Additional control and signal rules:

@@ -34,7 +34,7 @@ pub(crate) use export::{cancelled_export, encoder_teardown};
 pub(crate) use export::{finish_loudness, loudness_without_audio, normalize_export_audio};
 pub use prepare::RuntimeEffect;
 pub(crate) use report::{effective_range_json, publish_json};
-pub(crate) use requests::written_path;
+pub(crate) use requests::{PreparedRequest, existing_output, written_path};
 
 const MAX_REPORTED_FONT_FAMILIES: usize = 1024;
 
@@ -172,6 +172,7 @@ pub struct Host {
     pub render_cache: Option<(crate::render_cache::RenderCacheRequest, [u8; 32])>,
     pub input_policy: crate::config::VideoInputPolicy,
     pub strategy: crate::config::ExportStrategy,
+    pub paced: Option<crate::proxy_request::PacedPictures>,
     pub failure: crate::failure::FailureContext,
     pub memory: crate::memory::MemoryPolicy,
     /// What the response to the current request carries besides its header.
@@ -244,6 +245,7 @@ impl Host {
             render_cache: None,
             input_policy: crate::config::VideoInputPolicy::Auto,
             strategy: crate::config::ExportStrategy::Render,
+            paced: None,
             failure: crate::failure::FailureContext::default(),
             memory: crate::memory::MemoryPolicy::default(),
             reply_attachments: Vec::new(),

@@ -139,6 +139,7 @@ fn export_case(path: &Path, case: &Case) -> (u64, u64) {
                 display: crate::VideoDisplay::default(),
                 container: case.container,
                 pixels: alpha2_media::PixelLayout::YUV420P,
+                keyframe_interval: None,
             },
             audio_sample_rate: case.audio_rate,
             audio_speakers: alpha2_media::SpeakerLayout::STEREO,
@@ -752,6 +753,7 @@ fn a_turned_picture_reads_back_turned_from_every_container() {
                 },
                 container,
                 pixels: alpha2_media::PixelLayout::YUV420P,
+                keyframe_interval: None,
             },
         )
         .expect("sink");

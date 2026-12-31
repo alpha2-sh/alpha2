@@ -35,6 +35,7 @@ fn h264_config(
         display: crate::VideoDisplay::default(),
         container,
         pixels: alpha2_media::PixelLayout::YUV420P,
+        keyframe_interval: None,
     }
 }
 

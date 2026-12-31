@@ -476,6 +476,7 @@ fn open_matte_encoder(
             display: VideoDisplay::default(),
             container: Container::Mp4,
             pixels: PixelLayout::YUV420P,
+            keyframe_interval: None,
         };
         let threads = |_: Option<usize>| codec_thread_budget();
         match open_video_encoder(&VideoEncoderOpenRequest {

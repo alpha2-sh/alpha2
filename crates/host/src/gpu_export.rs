@@ -350,6 +350,7 @@ impl Host {
             capability.codec.model(),
         )
         .map_err(|error| GpuEncodeOutcome::Unavailable(format!("{error:?}")))?;
+        exporter = self.pace(exporter).map_err(GpuEncodeOutcome::Failed)?;
         let total_frames = exporter.progress().total;
         // The whole in-flight budget buys the plane ring and encoder surfaces. A budget too small
         // refuses before the output exists.
@@ -384,6 +385,10 @@ impl Host {
                     speakers: SpeakerLayout::STEREO,
                     bit_rate: audio_rate.bitrate,
                 }),
+                keyframe_interval: self
+                    .paced
+                    .as_ref()
+                    .map(|paced| paced.keyframe_interval_frames),
             })
             .inspect_err(|error| {
                 if !matches!(error, HardwareEncodeOpenError::Busy(_)) {
@@ -809,8 +814,8 @@ impl Host {
                     frame_trace.submitted = sink.now();
                     frame_trace.submissions = self.gpu_renderer().take_frame_submissions();
                 }
-                let (index, time) = match step {
-                    alpha2_engine::ExportPlaneStep::Rendered { index, time } => (index, time),
+                let index = match step {
+                    alpha2_engine::ExportPlaneStep::Rendered { index, .. } => index,
                     alpha2_engine::ExportPlaneStep::Waiting {
                         missing_sources, ..
                     } => {
@@ -826,7 +831,9 @@ impl Host {
                     .map_err(HostPipelineError::from_error)?;
                 input.set_time(
                     lease.surface_mut(),
-                    MediaTime::from_ticks(time.ticks().saturating_sub(video_origin.ticks())),
+                    exporter
+                        .output_time(index)
+                        .map_err(HostPipelineError::from_engine_error)?,
                 );
                 if let Some(sink) = metrics.trace.as_ref() {
                     frame_trace.packed = sink.now();
