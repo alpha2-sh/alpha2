@@ -3055,7 +3055,7 @@ test("a frame that reads more sources than decode at once is not presented early
   assert.ok(frames.every(({ closed }) => closed));
 });
 
-test("a superseded seek stops the read that gave its nearest frame and lets others end", async () => {
+test("a superseded seek stops its read, which gave its nearest frame or not", async () => {
   for (const early of [true, false]) {
     const { engine, log, frames, picture, asked, options } = soughtScene([
       { clipId: "a", sourceId: "video", mediaTimeTicks: "48000" },
@@ -3074,11 +3074,8 @@ test("a superseded seek stops the read that gave its nearest frame and lets othe
     await turn();
     log.length = 0;
     superseded.abort();
-    assert.equal(read.signal.aborted, early);
-    if (!early) {
-      read.onNearest(picture(0));
-      assert.equal(read.signal.aborted, true, "stale by the time it gave it");
-    }
+    assert.equal(read.signal.aborted, true);
+    if (!early) read.onNearest(picture(0));
     read.reject(read.signal.reason);
     assert.equal(await rendered, null);
     assert.deepEqual(log, []);

@@ -296,8 +296,8 @@ export interface FrameRenderOptions extends FrameSupplyOptions {
    */
   readonly onProvisional?: (playback: PlaybackResult) => void | Promise<void>;
   /**
-   * Aborted when `isCurrent` turns false, so that a read which already gave its nearest frame stops
-   * decoding. Other reads end on their own, and keep their place in the source.
+   * Aborted when `isCurrent` turns false, so that the reads under way stop decoding. Only with
+   * {@link FrameRenderOptions.onProvisional}; other reads end on their own.
    */
   readonly signal?: AbortSignal;
 }
@@ -368,17 +368,17 @@ class NearestReads {
   optionsFor(
     read: number,
     route: (nearest: FrameSupplyFrame) => DecodedNeed,
-  ): Required<Pick<FrameSupplyDecodeOptions, "signal" | "onNearest">> {
+  ): Pick<FrameSupplyDecodeOptions, "signal" | "onNearest"> {
     const { signal } = this.#pass;
-    const stop = new AbortController();
     return {
-      signal: stop.signal,
+      ...(signal === undefined ? {} : { signal }),
       onNearest: (nearest) => {
-        const supersede = (): void => stop.abort(signal?.reason);
-        signal?.addEventListener("abort", supersede, { once: true });
-        if (signal?.aborted === true) supersede();
         const entry = route(nearest);
-        if (!this.#taking || stop.signal.aborted || this.#nearest.has(read)) {
+        if (
+          !this.#taking ||
+          signal?.aborted === true ||
+          this.#nearest.has(read)
+        ) {
           closeDecodedNeeds([entry]);
           return;
         }
