@@ -283,7 +283,7 @@ export function skippedCasesSummary(skipped) {
  * `domainBlocking3d` keeps Chrome's 3D API blocking, for cases about GPU reset policy.
  *
  * @param {{ settings: "harness" | "stock", gpuFlags: string[], headed: boolean, profile: string,
- *   domainBlocking3d?: boolean }} options
+ *   domainBlocking3d?: boolean, platform?: NodeJS.Platform }} options
  * @returns {string[]}
  */
 export function chromeArguments({
@@ -292,6 +292,7 @@ export function chromeArguments({
   headed,
   profile,
   domainBlocking3d = false,
+  platform = process.platform,
 }) {
   return [
     // Headless Chrome cannot import a VideoFrame into WebGPU.
@@ -311,6 +312,8 @@ export function chromeArguments({
           "--enable-logging=stderr",
           ...gpuFlags,
         ]),
+    // Chrome started as administrator hands over to an unelevated copy of itself and exits.
+    ...(platform === "win32" ? ["--do-not-de-elevate"] : []),
     // macOS Chrome hides pages behind another page's window and slows their timers.
     "--disable-backgrounding-occluded-windows",
     // A headed Chrome would otherwise stop at the first-run dialog or a keyring prompt.

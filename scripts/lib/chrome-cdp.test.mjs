@@ -271,6 +271,7 @@ test("stock settings pass no harness or GPU flag", () => {
     gpuFlags,
     headed: false,
     profile,
+    platform: "linux",
   });
   assert.deepEqual(stock, [
     "--headless=new",
@@ -299,6 +300,19 @@ test("stock settings pass no harness or GPU flag", () => {
     assert.ok(harness.includes(flag), flag);
     assert.ok(!stock.includes(flag), flag);
   }
+});
+
+test("only Windows Chrome is told to stay in the process that was started", () => {
+  const flags = (platform) =>
+    chromeArguments({
+      settings: "stock",
+      gpuFlags: [],
+      headed: false,
+      profile: "x",
+      platform,
+    });
+  assert.ok(flags("win32").includes("--do-not-de-elevate"));
+  assert.ok(!flags("darwin").includes("--do-not-de-elevate"));
 });
 
 test(
