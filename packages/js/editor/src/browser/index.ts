@@ -2,6 +2,7 @@ export {
   ConformError,
   createBrowserBridge,
   createMediaAdapter,
+  createProxyStore,
 } from "./bridge.js";
 export { ResourceRegistry } from "./resources.js";
 export { ExportJob, requireExportFrameRate } from "./jobs.js";

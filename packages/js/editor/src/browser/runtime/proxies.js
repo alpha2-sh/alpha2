@@ -79,16 +79,7 @@ export function proxyTargetSize(shown, longEdge = PROXY_LONG_EDGE) {
  */
 const PROXY_STALL_MS = 30_000;
 
-/**
- * @typedef {{
- *   made_from: import("alpha2/project").MediaFingerprint,
- *   width: number,
- *   height: number,
- *   frame_rate?: { num: number, den: number },
- *   duration_ticks?: number,
- *   audio_sample_rate?: number,
- * }} ProxyRecord
- */
+/** @typedef {import("../types.js").ProxyRecord} ProxyRecord */
 
 /**
  * Keeps proxies by their original's SHA-256, in OPFS where writable, else in this page's memory

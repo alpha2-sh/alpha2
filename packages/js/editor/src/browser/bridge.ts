@@ -174,11 +174,16 @@ import type {
   MediaReference,
   NativeAsset,
   PreviewRenderer,
+  ProxyHold,
+  ProxyRecord,
+  ProxyStoreLike,
   RangeFile,
   ResourceFiles,
   RuntimeAsset,
+  RuntimeAssets,
   RuntimeFont,
   StagedAsset,
+  StoredProxy,
   TextBounds,
   ThumbnailOption,
   WorkerPreview,
@@ -278,19 +283,6 @@ interface BridgeRuntime {
   resourceFiles?: ReadonlyMap<string, MediaFile>;
   described?: ProviderSource;
   describing?: ProviderSource;
-}
-
-interface ProxyRecord {
-  readonly made_from: MediaFingerprint;
-  readonly width: number;
-  readonly height: number;
-  readonly frame_rate?: { readonly num: number; readonly den: number };
-  readonly duration_ticks?: number;
-  readonly audio_sample_rate?: number;
-}
-
-interface ProxyHold {
-  release(): Promise<void> | void;
 }
 
 interface ProxyEntry {
@@ -815,6 +807,16 @@ export function createMediaAdapter({
 }
 
 /**
+ * The proxy store a bridge uses without {@link BrowserBridgeOptions.proxyStore}: it makes proxies in
+ * the browser and keeps them in origin storage. For an application's own store to fall back to.
+ */
+export function createProxyStore(
+  runtimeAssets: RuntimeAssets = {},
+): ProxyStoreLike {
+  return new ProxyStore({ engine: engineLoader(runtimeAssets.wasmUrl) });
+}
+
+/**
  * Creates the browser runtime for an editor session: preview, playback, import, proxies and
  * export. GPU devices, AudioContexts, workers and decoders are created lazily. The bridge registers
  * as an owner of `editor`, so disposing the session disposes it.
@@ -859,11 +861,7 @@ export function createBrowserBridge(
     rendererMode !== "cpu"
   )
     throw new RangeError('renderer must be "auto", "gpu" or "cpu"');
-  // Test-only stand-in for origin storage, kept out of the public options.
-  const proxyStore =
-    (options as BrowserBridgeOptions & { proxyStore?: ProxyStore })
-      .proxyStore ??
-    new ProxyStore({ engine: engineLoader(runtimeAssets.wasmUrl) });
+  const proxyStore = options.proxyStore ?? createProxyStore(runtimeAssets);
   let decisionBinding: (AssetBinding & TextBreaksBinding) | null =
     assetDecisions ?? null;
   /** The wasm module's authoring functions, loaded on first use; the preview engine's instance. */
@@ -1032,7 +1030,7 @@ export function createBrowserBridge(
    */
   function adoptProxy(
     hash: string,
-    found: { readonly record: ProxyRecord; readonly file: File },
+    found: StoredProxy,
     hold: ProxyHold,
   ): Promise<void> {
     if (proxies.has(hash)) {
@@ -1045,13 +1043,16 @@ export function createBrowserBridge(
       return pending;
     }
     pending = (async () => {
+      let opened: MediaFile | undefined;
       let staged: StagedAsset;
       try {
+        opened = await openMedia(found.file, lifetime.signal);
         // Proxies are keyed by their original's hash, so skip hashing their own bytes.
-        staged = await mediaAdapter.stage(found.file, lifetime.signal, {
+        staged = await mediaAdapter.stage(opened, lifetime.signal, {
           fingerprint: false,
         });
       } catch (error) {
+        if (isRangeFile(opened)) dropRangeBlocks(opened);
         await hold.release();
         throw error;
       }
@@ -1062,8 +1063,11 @@ export function createBrowserBridge(
         unlocked: null,
       };
       try {
+        const given = staged.runtime as BridgeRuntime;
+        const file = given.file && (withoutSignal(given.file) as MediaFile);
         const runtime: BridgeRuntime = {
-          ...(staged.runtime as BridgeRuntime),
+          ...given,
+          ...(file ? { file } : {}),
           id: `proxy:${hash}`,
         };
         proxy.revision = issue(runtime.id);
@@ -1073,6 +1077,7 @@ export function createBrowserBridge(
           proxy.revision,
           runtime,
           () => {
+            if (isRangeFile(file)) dropFile(file);
             staged.dispose();
             proxy.unlocked = hold.release();
           },
@@ -3199,10 +3204,13 @@ export function createBrowserBridge(
     };
   }
   async function openMedia(
-    file: File | MediaReference,
+    file: File | RangeFile | MediaReference,
     signal?: AbortSignal,
   ): Promise<MediaFile> {
-    return file instanceof Blob || !("url" in file) || file.url === undefined
+    return file instanceof Blob ||
+      isRangeFile(file) ||
+      !("url" in file) ||
+      file.url === undefined
       ? (file as File)
       : openMediaReference(file, signal);
   }
@@ -5128,7 +5136,7 @@ export function createBrowserBridge(
             result.push({
               id: asset.id,
               kind: "proxies",
-              blob: runtime.file as Blob,
+              ...(await nativeBytes(runtime.file)),
               name: `${asset.id}.proxy.mp4`,
               madeFrom: proxy.record.made_from,
             });
