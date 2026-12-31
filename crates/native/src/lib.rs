@@ -215,7 +215,7 @@ pub fn require_pinned_ffmpeg_for_tests() {
 }
 
 /// `source_tag` of `release/ffmpeg-lgpl/manifest.toml`, as `av_version_info` reports it.
-const PINNED_SDK_SOURCE_TAG: &str = "n8.1.3";
+const PINNED_SDK_SOURCE_TAG: &str = "n8.1.4";
 
 /// The `--enable-lib*` flags in `required_configure` of `release/ffmpeg-lgpl/manifest.toml`.
 const PINNED_SDK_EXTERNAL_LIBRARIES: &[&str] = &[
@@ -231,7 +231,7 @@ pub fn ffmpeg_runtime_identity() -> FfmpegRuntimeIdentity {
     FfmpegRuntimeIdentity {
         version: alpha2_ffmpeg_bridge::runtime_version(),
         configuration: alpha2_ffmpeg_bridge::runtime_configuration(),
-        pinned_sdk_release: "ffmpeg-8.1.3-shared-build6",
+        pinned_sdk_release: "ffmpeg-8.1.4-shared-build7",
         interop_refusal: alpha2_ffmpeg_bridge::hardware_interop_refusal(),
     }
 }
