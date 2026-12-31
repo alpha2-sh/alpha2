@@ -1290,8 +1290,9 @@ export interface HostCapabilities extends HostRuntimeReport {
   readonly status: "ready";
   /**
    * The renderer the host started with. `capabilities.features` also reports whether runtime WGSL
-   * effects run (`effects.runtime`, not on the CPU) and whether a clip that mixes frames is given
-   * the frame after the one it shows (`frames.following`).
+   * effects run (`effects.runtime`, not on the CPU), whether a clip that mixes frames is given
+   * the frame after the one it shows (`frames.following`), and whether
+   * {@link Alpha2NodeClient.generateProxy} works (`proxyGeneration`).
    */
   readonly renderer: "gpu" | "cpu";
   /** As {@link NativeExportResult.rendererReason}. */
@@ -1589,6 +1590,61 @@ export interface ProcessPluginRequest {
   readonly overwrite?: boolean;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: ProcessProgress) => void | Promise<void>;
+}
+
+/** The file {@link Alpha2NodeClient.generateProxy} makes a proxy of, and how. */
+export interface GenerateProxyRequest {
+  /** The original: a path, or an `https:` URL the client's `remoteMedia` permits. */
+  readonly input: string;
+  /** Where the proxy is written, ending in `.mp4`; relative paths resolve against the cwd. */
+  readonly outputPath: string;
+  /** Replace an existing file. Defaults to `false`; overwriting the input is always refused. */
+  readonly overwrite?: boolean;
+  /**
+   * The proxy's longer displayed edge in pixels. Defaults to 960; an original is never enlarged.
+   */
+  readonly longEdge?: number;
+  /** The longest time between two key frames, above 0 and at most 60. Defaults to 1. */
+  readonly keyframeIntervalSeconds?: number;
+  /**
+   * `copy_or_aac` (the default) copies the original's AAC where the MP4 plays it at the same
+   * times, and encodes otherwise; `aac` always encodes; `discard` writes no sound.
+   */
+  readonly audio?: "copy_or_aac" | "aac" | "discard";
+  /** Overrides the client's decode mode for this proxy. */
+  readonly videoDecode?: VideoDecodeMode;
+  readonly signal?: AbortSignal;
+  /** `frames` while pictures are encoded, then `finalizing`. */
+  readonly onProgress?: ExportProgressCallback;
+}
+
+/** The proxy {@link Alpha2NodeClient.generateProxy} wrote. */
+export interface GenerateProxyResult {
+  /** The proxy's absolute path. */
+  readonly output: string;
+  readonly width: number;
+  readonly height: number;
+  /** As measured in the proxy; `null` when its pictures give none. */
+  readonly frameRate: FrameRate | null;
+  readonly durationTicks: number | null;
+  /** `null` without sound. */
+  readonly audioSampleRate: number | null;
+  /** `null` without sound. */
+  readonly audioCodec: "aac" | "pcm-s16" | null;
+  /** Whether the sound is the original's packets. */
+  readonly audioCopied: boolean;
+  /** FFmpeg's name of the encoder. */
+  readonly videoEncoder: string;
+  readonly videoPipeline: "gpu-resident" | "readback";
+  /** Whether every picture was decoded in hardware. */
+  readonly hardwareDecode: boolean;
+  /**
+   * Why pictures were decoded in software; `null` when none was, and when the host decodes in
+   * software only.
+   */
+  readonly hardwareFallbackReason: string | null;
+  readonly bytes: number;
+  readonly elapsedMs: number;
 }
 
 /** The document kinds {@link Alpha2NodeClient.diagnose} reads. */

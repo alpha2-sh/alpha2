@@ -94,6 +94,8 @@ export type {
   ExportStrategy,
   ExtractPlugin,
   ExtractRequest,
+  GenerateProxyRequest,
+  GenerateProxyResult,
   GpuEncodeBudget,
   GpuOutputBackend,
   GpuOutputCodec,
