@@ -1638,7 +1638,7 @@ fn encode_plane_state_child() {
             timeout: Some(Duration::from_secs(10)),
         })
         .expect("the queue drains");
-    // Read before the downloads: FFmpeg 8.1.3's download records a copy from COPY_SOURCE that
+    // Read before the downloads: FFmpeg 8.1's download records a copy from COPY_SOURCE that
     // the debug layer reports against FFmpeg, not this copy.
     if let Some(queue) = &layer {
         let errors = debug_layer_errors(queue);
