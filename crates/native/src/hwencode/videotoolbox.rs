@@ -154,7 +154,14 @@ fn probe_rate_control_modes(metal: &SharedMetalContext) -> Result<Vec<&'static s
         quantizer: None,
     };
     Ok(
-        match open_encoder(256, 256, constant, rate, ColorMetadata::EXPORT) {
+        match open_encoder(
+            256,
+            256,
+            constant,
+            rate,
+            ColorMetadata::EXPORT,
+            crate::capabilities::gop_size(rate, None),
+        ) {
             Ok(_) => vec!["cbr", "vbr"],
             Err(error) => {
                 alpha2_os::diagnostic!("alpha2 native: {ENCODER} reports no cbr: {error}");

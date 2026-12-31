@@ -161,6 +161,8 @@ impl D3D12EncodeProbe {
     }
 }
 
+const PROBE_GOP_SIZE: i32 = 60;
+
 /// Opens `codec`'s D3D12VA encoder on `shared` as an export does and encodes one untouched pool
 /// frame, with a constant quantizer where the device lists one.
 ///
@@ -188,6 +190,7 @@ pub fn probe_d3d12va_encode(
         rate_control,
         (30, 1),
         ColorMetadata::EXPORT,
+        PROBE_GOP_SIZE,
         &device,
     )?;
     let extradata_size = usize::try_from(context.extradata_size).unwrap_or(0);
