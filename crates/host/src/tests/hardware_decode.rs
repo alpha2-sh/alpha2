@@ -1590,8 +1590,6 @@ fn required_hardware_decode_refuses_layers_past_the_surface_budget_before_the_ou
     let _ = std::fs::remove_dir_all(directory);
 }
 
-/// A host whose device names `minimum` a side as the smallest picture it decodes, or `None` (a
-/// recorded skip).
 #[cfg(all(target_os = "windows", feature = "hwdecode"))]
 fn host_decoding_from(policy: VideoDecodePolicy, minimum: (u32, u32)) -> Option<Host> {
     let mut host = create_gpu_test_host(VideoDecodePolicy::Auto).expect("host");

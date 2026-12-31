@@ -8,7 +8,7 @@
 
 typedef struct Alpha2D3D12DecodeState {
     Alpha2D3D12DecodeMinimums minimums;
-    /* Written on FFmpeg's frame threads: the width in the upper 32 bits, the height in the lower. */
+    /* FFmpeg calls get_format on its frame threads. */
     volatile LONG64 refused_size;
 } Alpha2D3D12DecodeState;
 
