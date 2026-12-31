@@ -66,6 +66,8 @@ pub enum HardwareDecodeFallback {
     AlphaChannel,
     /// The decoder surfaces of one frame would not fit the host's surface budget.
     SurfaceBudget,
+    /// The coded picture is smaller than the device decodes in this codec.
+    UnsupportedSize,
 }
 
 impl HardwareDecodeFallback {
@@ -85,6 +87,7 @@ impl HardwareDecodeFallback {
             Self::ImportFailed => "importFailed",
             Self::AlphaChannel => "alphaChannel",
             Self::SurfaceBudget => "surfaceBudget",
+            Self::UnsupportedSize => "unsupportedSize",
         }
     }
 }
@@ -766,17 +769,21 @@ impl NativeExportDecoder {
             hardware_codecs: None,
             get_format: alpha2_ffmpeg_bridge::d3d12_get_format_callback(),
         };
-        NativeDecoder::open_hardware(source, threads, context.ffmpeg_device(), &spec).map(
-            |decoder| Self {
-                backend: ExportDecoderBackend::D3D12 {
-                    decoder,
-                    generation,
-                    device_identity: context.identity().device,
-                },
-                hardware_frames: 0,
-                hardware_failure: None,
+        let device = context
+            .decode_device()
+            .map_err(crate::convert::adapter_error)
+            .map_err(|error| {
+                HardwareOpenError::new(HardwareDecodeFallback::DecoderOpenFailed, error)
+            })?;
+        NativeDecoder::open_hardware(source, threads, device, &spec).map(|decoder| Self {
+            backend: ExportDecoderBackend::D3D12 {
+                decoder,
+                generation,
+                device_identity: context.identity().device,
             },
-        )
+            hardware_frames: 0,
+            hardware_failure: None,
+        })
     }
 
     /// Stream descriptions from the common decode session.
@@ -953,7 +960,8 @@ impl NativeExportDecoder {
     /// `FFmpeg` initializes a hardware decoder lazily in `get_format`, so an unsupported profile or
     /// codec (VP9 without VP9 decode, 10-bit H.264 on NVDEC) fails on the first packet with a
     /// generic error. Before the first frame such an error becomes [`DecodeError::Unsupported`]
-    /// with [`HardwareDecodeFallback::DecoderOpenFailed`]; afterwards it stays a real failure.
+    /// with [`HardwareDecodeFallback::DecoderOpenFailed`], as it does where the stream changes to
+    /// what the device does not decode; otherwise it stays a real failure.
     fn observe<T>(
         &mut self,
         result: Result<T, DecodeError>,
@@ -975,6 +983,15 @@ impl NativeExportDecoder {
                 self.hardware_failure = Some(HardwareDecodeFallback::DecoderOpenFailed);
                 Err(DecodeError::Unsupported(format!(
                     "the hardware decoder failed before its first frame: {message}"
+                )))
+            }
+            // `FFmpeg` drops `hw_frames_ctx` when no hardware format is left (`decode.c` `ff_get_format`).
+            Err(DecodeError::Adapter(message) | DecodeError::Damaged(message))
+                if self.decoder().decoder.hw_frames_ctx.is_null() =>
+            {
+                self.hardware_failure = Some(HardwareDecodeFallback::DecoderOpenFailed);
+                Err(DecodeError::Unsupported(format!(
+                    "the hardware decoder does not take what the video changes to: {message}"
                 )))
             }
             Err(DecodeError::Unsupported(message)) => {

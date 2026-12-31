@@ -76,7 +76,7 @@ alpha2-host-pipeline = { workspace = true, features = ["test-hooks"] }
 alpha2-host-readers = { workspace = true, features = ["fault-files"] }
 alpha2-test-support.workspace = true
 alpha2-gpu = { workspace = true, features = ["lossy-device", "serial-acquisition", "validation-log"] }
-alpha2-native-gpu = { workspace = true, features = ["lossy-device"] }
+alpha2-native-gpu = { workspace = true, features = ["lossy-device", "test-hooks"] }
 alpha2-provider-contract = { workspace = true, default-features = false }
 alpha2-text.workspace = true
 png.workspace = true
