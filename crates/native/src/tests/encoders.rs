@@ -979,20 +979,20 @@ fn a_runtime_other_than_the_pinned_sdk_says_why() {
     let identity = |version: &str, configuration: &str| crate::FfmpegRuntimeIdentity {
         version: version.to_owned(),
         configuration: configuration.to_owned(),
-        pinned_sdk_release: "ffmpeg-8.1.3-shared-build6",
+        pinned_sdk_release: "ffmpeg-8.1.4-shared-build7",
         interop_refusal: None,
     };
     let pinned = "--disable-gpl --disable-nonfree --disable-autodetect --enable-libdav1d \
                   --enable-libopus --enable-libvpx --enable-libsvtav1 --enable-videotoolbox";
-    assert_eq!(identity("n8.1.3", pinned).pinned_sdk_mismatch(), None);
+    assert_eq!(identity("n8.1.4", pinned).pinned_sdk_mismatch(), None);
     // The same version without libdav1d.
-    let without_dav1d = identity("n8.1.3", &pinned.replace(" --enable-libdav1d", ""))
+    let without_dav1d = identity("n8.1.4", &pinned.replace(" --enable-libdav1d", ""))
         .pinned_sdk_mismatch()
         .expect("an SDK without libdav1d is not the pin");
     assert_eq!(without_dav1d, "not configured with --enable-libdav1d");
     // An earlier SDK build without software VP9, AV1 or Opus encoders.
     let earlier = identity(
-        "n8.1.3",
+        "n8.1.4",
         "--disable-gpl --disable-nonfree --disable-autodetect --enable-libdav1d",
     )
     .pinned_sdk_mismatch()
@@ -1013,13 +1013,13 @@ fn a_runtime_other_than_the_pinned_sdk_says_why() {
     assert!(homebrew.contains("--enable-libx264"), "{homebrew}");
     assert!(homebrew.contains("--disable-autodetect"), "{homebrew}");
     // The pinned version built elsewhere: an LGPL system package that found an external encoder.
-    let system = identity("n8.1.3", "--disable-gpl --enable-libaom")
+    let system = identity("n8.1.4", "--disable-gpl --enable-libaom")
         .pinned_sdk_mismatch()
         .expect("a system build of the same version is not the pin");
     assert!(system.contains("--enable-libaom"), "{system}");
     assert!(system.contains("--disable-autodetect"), "{system}");
     assert!(!system.contains("version"), "{system}");
-    let version3 = identity("n8.1.3", &format!("{pinned} --enable-version3"))
+    let version3 = identity("n8.1.4", &format!("{pinned} --enable-version3"))
         .pinned_sdk_mismatch()
         .expect("version 3 code is not the pin");
     assert_eq!(version3, "configured with --enable-version3");
