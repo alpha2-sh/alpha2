@@ -757,6 +757,7 @@ fn transcode(
             },
             container,
             pixels: alpha2_media::PixelLayout::YUV420P,
+            keyframe_interval: None,
         },
     )
     .map_err(|error| format!("{error:?}"))?;

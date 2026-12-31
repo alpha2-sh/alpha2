@@ -373,9 +373,13 @@ export function mediaRecord(
   return Object.fromEntries(
     Object.entries(record ?? {}).map(([id, location]) => [
       id,
-      MEDIA_URL.test(location) ? location : absolutePath(location),
+      mediaLocation(location),
     ]),
   );
+}
+
+export function mediaLocation(location: string): string {
+  return MEDIA_URL.test(location) ? location : absolutePath(location);
 }
 
 function pathRecord(

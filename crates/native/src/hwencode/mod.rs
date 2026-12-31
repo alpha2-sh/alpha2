@@ -274,6 +274,8 @@ pub struct HardwareEncodeRequest<'a> {
     pub container: alpha2_media::Container,
     /// The audio stream muxed beside the video, if any.
     pub audio: Option<crate::AudioStreamConfig>,
+    /// The most frames from one key frame to the next; `None` for two seconds of them.
+    pub keyframe_interval: Option<u32>,
 }
 
 /// A session's frame rate as `FFmpeg` takes it. Terms past `i32` are refused, as in the readback

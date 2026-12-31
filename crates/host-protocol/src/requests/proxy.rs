@@ -167,7 +167,7 @@ pub struct GenerateProxyResult {
     /// The video encoder's `FFmpeg` name.
     pub video_encoder: String,
     /// `gpu-resident` when pictures reached the encoder without a readback, else `readback`.
-    pub video_pipeline: &'static str,
+    pub video_pipeline: String,
     /// Whether every picture was decoded in hardware.
     pub hardware_decode: bool,
     /// Why pictures were decoded in software, `None` when none was or none was tried in hardware.
