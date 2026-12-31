@@ -25,6 +25,7 @@ import {
   roundingQuantum,
 } from "../dist/media.js";
 import { MediabunnyVideoDecoder } from "../dist/mediabunny.js";
+import { noHeaders } from "./support/no-headers.mjs";
 
 const corpusUrl = new URL("../../../../tests/corpus/", import.meta.url);
 const table = JSON.parse(
@@ -183,9 +184,9 @@ async function encodedSource(bytes) {
 }
 
 const opens = {
-  mediabunny: (bytes) => MediabunnyVideoDecoder.open("clip", bytes),
+  mediabunny: (bytes) => MediabunnyVideoDecoder.open("clip", bytes, noHeaders),
   webcodecs: async (bytes) =>
-    new WebCodecsVideoDecoder("clip", await encodedSource(bytes)),
+    new WebCodecsVideoDecoder("clip", await encodedSource(bytes), noHeaders),
 };
 
 function frameTimes({ num, den }, last) {
@@ -321,6 +322,7 @@ test("the mediabunny adapter reads the slack from no more than 16 MiB of first p
   const decoder = await MediabunnyVideoDecoder.open(
     "clip",
     await mp4WithPackets(units, frameBytes),
+    noHeaders,
   );
   try {
     const ninth = (BigInt(units[exact]) * 120_000n) / 16_000n;

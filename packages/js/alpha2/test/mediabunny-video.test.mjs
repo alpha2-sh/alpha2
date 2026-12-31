@@ -15,6 +15,7 @@ import {
 
 import { MediabunnyVideoDecoder } from "../dist/mediabunny.js";
 import { PRESENTATION_SLACK_TICKS } from "../dist/media.js";
+import { noHeaders } from "./support/no-headers.mjs";
 
 // 25 fps keeps every frame time on a whole millisecond, as Matroska stores it.
 const FPS = 25;
@@ -227,7 +228,7 @@ const blob = await stream();
 
 async function open(options, resource = blob) {
   decoder.decoded = 0;
-  return MediabunnyVideoDecoder.open("clip", resource, options);
+  return MediabunnyVideoDecoder.open("clip", resource, noHeaders, options);
 }
 
 async function presented(video, frame) {
@@ -839,7 +840,7 @@ test("frames too large for two in the byte limit still answer between frames wit
 
 test("a stall timeout longer than a timer can hold is refused before the input is read", async () => {
   await assert.rejects(
-    MediabunnyVideoDecoder.open("video", new ArrayBuffer(0), {
+    MediabunnyVideoDecoder.open("video", new ArrayBuffer(0), noHeaders, {
       stallTimeoutMs: Number.MAX_SAFE_INTEGER,
     }),
     (error) =>

@@ -913,11 +913,13 @@ async function main() {
       let rendererBackend = bridge.diagnostics?.adapter?.backend ?? null;
       globalThis.editorTestStage = "decode-1080p";
       const { MediabunnyVideoDecoder } = await import("alpha2/mediabunny");
+      const engineWasm = await import("alpha2/wasm");
       const fullHd = await MediabunnyVideoDecoder.open(
         "full-hd",
         await fetch(`${import.meta.env.BASE_URL}test-video-1080p.mp4`).then(
           (r) => r.blob(),
         ),
+        engineWasm,
       );
       let fullHdDecode;
       try {

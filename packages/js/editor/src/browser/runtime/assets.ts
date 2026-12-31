@@ -536,7 +536,13 @@ export class AssetLibrary {
     };
     if (thumbnailWidth !== null)
       asset.thumbnail = decodable
-        ? await decodedOrElementThumbnail(asset, video, thumbnailWidth, signal)
+        ? await decodedOrElementThumbnail(
+            asset,
+            video,
+            thumbnailWidth,
+            this.#wasmUrl,
+            signal,
+          )
         : await videoThumbnail(
             file.name,
             video,
@@ -726,7 +732,7 @@ async function readVideoProbe(
     const track = await defaultVideoTrack(input);
     const audio = await defaultAudioTrack(input);
     const [video, audioDecode, audioStreams] = await allRead([
-      track ? readVideoTrack(file, track) : Promise.resolve(null),
+      track ? readVideoTrack(file, track, wasmUrl) : Promise.resolve(null),
       audio ? audioDecoding(file, wasmUrl) : Promise.resolve(null),
       audio
         ? probeAudioStreams(file).catch(() => null)
@@ -748,11 +754,13 @@ async function readVideoProbe(
 async function readVideoTrack(
   file: MediaFile,
   track: InputVideoTrack,
+  wasmUrl: string | URL | undefined,
 ): Promise<VideoTrackProbe> {
+  const binding = await engineLoader(wasmUrl)();
   const [stats, space, shown, refusal, facts] = await allRead([
     track.computePacketStats(120).catch(() => null),
     track.getColorSpace().catch(() => null),
-    displaySize(track),
+    displaySize(track, binding),
     videoDecodeRefusal(file, track).catch(() => videoTrackFacts(track)),
     videoTrackFacts(track),
   ]);
@@ -851,8 +859,7 @@ export async function audioDecoding(
   file: MediaFile,
   wasmUrl?: string | URL,
 ): Promise<AudioDecoding> {
-  const { loadEngineWasm } = await import("./wasm.js");
-  const binding = await loadEngineWasm(wasmUrl);
+  const binding = await engineLoader(wasmUrl)();
   try {
     const { trial } = await probeAudioSource(file.name, file, binding);
     const decoded = { channels: trial.channels, sample_rate: trial.sampleRate };
@@ -1011,10 +1018,11 @@ async function decodedOrElementThumbnail(
   asset: VideoAsset,
   video: HTMLVideoElement,
   maxWidth: number,
+  wasmUrl: string | URL | undefined,
   signal: AbortSignal | undefined,
 ): Promise<ThumbnailCanvas | null> {
   try {
-    return await decodedThumbnail(asset, maxWidth, signal);
+    return await decodedThumbnail(asset, maxWidth, wasmUrl, signal);
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
     video.preload = "auto";
@@ -1048,9 +1056,14 @@ async function decodedOrElementThumbnail(
 async function decodedThumbnail(
   asset: VideoAsset,
   maxWidth: number,
+  wasmUrl: string | URL | undefined,
   signal?: AbortSignal,
 ): Promise<ThumbnailCanvas> {
-  const decoder = await MediabunnyVideoDecoder.open(asset.id, asset.file);
+  const decoder = await MediabunnyVideoDecoder.open(
+    asset.id,
+    asset.file,
+    await engineLoader(wasmUrl)(),
+  );
   try {
     // Requests before the first frame present that frame, as preview shows it.
     const seconds = Math.min(0.25 * (asset.duration || 1), 1);

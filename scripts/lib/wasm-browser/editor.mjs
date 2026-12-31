@@ -537,6 +537,7 @@ await bridge.dispose();
 export function editorImportJoinedVideo() {
   return `${prelude}
 const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const headers = await loadHeaderReader();
 const editor = createEditor();
 const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
 const load = async (/** @type {string} */ name) =>
@@ -550,7 +551,7 @@ for (const name of ["h264-joined-profiles.mp4", "h264-bt709-two-stsd.mp4"]) {
   const file = await load(name);
   seen[name] = {
     imported: await bridge.importFiles([file]).then(() => "ok", refusal),
-    opened: await MediabunnyVideoDecoder.open(name, file).then(async (decoder) => {
+    opened: await MediabunnyVideoDecoder.open(name, file, headers).then(async (decoder) => {
       const { frame } = await decoder.refill({ sourceId: name, mediaTimeTicks: 160000n, reason: "seek", generation: 0 });
       frame.close();
       decoder.close();
@@ -1263,6 +1264,7 @@ export function editorIdleDecoderFrames() {
 if (globalThis.VideoDecoder === undefined) skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");
 ${countedDecoders}${tinyFile}
 const { SourcePixels } = await import("/packages/js/editor/dist/browser/runtime/sources.js");
+await loadHeaderReader();
 const query = new URL(location.href).searchParams;
 const waits = (query.get("idle") ?? "2500,10500").split(",").map(Number);
 const bytes = query.has("file") ? await (await fetch(query.get("file"))).arrayBuffer() : await makeFile(4);
@@ -2141,8 +2143,9 @@ const native = (await bridge.nativeAssets()).filter(({ kind }) => kind === "reso
   .map(({ id, name, locator }) => [ids.indexOf(id), name, locator].join(" "));
 const artifact = await bridge.startExport({ container: "webm", videoCodec: "vp9", videoQuality: "high", output: { kind: "memory" } }).result;
 const { MediabunnyVideoDecoder } = await import("alpha2/mediabunny");
+const headers = await loadHeaderReader();
 // VideoToolbox decodes no VP9 picture under 64 rows, so only a reader that falls back to software opens this file.
-const decoder = await MediabunnyVideoDecoder.open("export", /** @type {any} */ (artifact).blob);
+const decoder = await MediabunnyVideoDecoder.open("export", /** @type {any} */ (artifact).blob, headers);
 const exported = [];
 for (const index of ids.keys()) {
   const { frame } = await decoder.refill({ sourceId: "export", mediaTimeTicks: BigInt(index * SECOND / 4 + 4000), reason: "seek", generation: 0 });
@@ -3129,11 +3132,12 @@ VideoEncoder.prototype.configure = function (config) {
 };
 ${BARS}${EDITOR_HOST}${FRAME_COUNT}
 const { MediabunnyVideoDecoder } = await import("alpha2/mediabunny");
+const headers = await loadHeaderReader();
 const misses = (/** @type {number[][]} */ shown) => shown.filter(([frame, got]) => got !== frame).map(([frame, got]) => frame + ">" + got);
 const exportedFrames = async (/** @type {Blob} */ file, /** @type {number} */ step) => {
   VideoDecoder.isConfigSupported = supported;
   try {
-    const decoder = await MediabunnyVideoDecoder.open("export", file);
+    const decoder = await MediabunnyVideoDecoder.open("export", file, headers);
     const shown = [];
     for (let index = 0; index < 30; index += 1) {
       const { frame } = await decoder.refill({ sourceId: "export", mediaTimeTicks: BigInt(index * step), reason: "seek", generation: 0 });

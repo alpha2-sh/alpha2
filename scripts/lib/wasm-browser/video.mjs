@@ -143,6 +143,7 @@ export function webcodecsDecodeOrder() {
   return `
 if (typeof VideoDecoder === "undefined") skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");
 const { WebCodecsVideoDecoder } = await import("/packages/js/alpha2/dist/media.js");
+const headers = await loadHeaderReader();
 const mb = await import("mediabunny");
 const bytes = new Uint8Array(await (await fetch("/tests/corpus/h264-long-gop.mp4")).arrayBuffer());
 const input = new mb.Input({ source: new mb.BufferSource(bytes), formats: mb.ALL_FORMATS });
@@ -168,7 +169,7 @@ const decoder = new WebCodecsVideoDecoder("s", {
       yield packet.toEncodedVideoChunk();
     }
   },
-});
+}, headers);
 const wrong = [];
 const asked = [...times.keys(), times.length - 2, times.length >> 1, 3];
 for (const index of asked) {
@@ -655,8 +656,9 @@ globalThis.VideoDecoder = class extends Native {
   }
 };
 const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const headers = await loadHeaderReader();
 const bytes = new Uint8Array(await (await fetch("/tests/corpus/h264-long-gop.mp4")).arrayBuffer());
-const decoder = await MediabunnyVideoDecoder.open("clip", bytes);
+const decoder = await MediabunnyVideoDecoder.open("clip", bytes, headers);
 let decoded;
 try {
   decoded = await decoder.refill({ sourceId: "clip", mediaTimeTicks: 0n, reason: "seek", generation: 0 });
@@ -681,6 +683,7 @@ export function reverseWindowPixels() {
   return `
 if (globalThis.VideoDecoder === undefined) skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");
 const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const headers = await loadHeaderReader();
 const bytes = new Uint8Array(await (await fetch("/tests/corpus/h264-long-gop.mp4")).arrayBuffer());
 const FRAMES = 24;
 const read = async (frame) => {
@@ -689,7 +692,7 @@ const read = async (frame) => {
   return { format: frame.format, copy };
 };
 const decodeAll = async (order, refuseOnce) => {
-  const decoder = await MediabunnyVideoDecoder.open("clip", bytes);
+  const decoder = await MediabunnyVideoDecoder.open("clip", bytes, headers);
   const copyTo = VideoFrame.prototype.copyTo;
   let refused = 0;
   const frames = new Map();
@@ -751,6 +754,7 @@ if (globalThis.VideoDecoder === undefined) skip("webcodecs-video", "this browser
 const { ALL_FORMATS, BlobSource, BufferTarget, EncodedPacket, EncodedPacketSink, EncodedVideoPacketSource, Input, Mp4OutputFormat, Output } =
   await import("mediabunny");
 const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const headers = await loadHeaderReader();
 const DAMAGED = 5;
 const NAL_LENGTH_PAST_THE_PACKET = [0x7f, 0xff, 0xff, 0xff];
 const NO_VP9_FRAME_MARKER = [0, 0, 0, 0];
@@ -786,7 +790,7 @@ globalThis.VideoDecoder = class extends Native {
 };
 const read = async (damaged, frames) => {
   decoded = 0;
-  const decoder = await MediabunnyVideoDecoder.open("a", await file(damaged));
+  const decoder = await MediabunnyVideoDecoder.open("a", await file(damaged), headers);
   const answers = [];
   try {
     for (const frame of frames)
@@ -857,6 +861,7 @@ globalThis.VideoDecoder = class extends Native {
   }
 };
 const { canEncodeVideoTrack, MediabunnySink, MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const headers = await loadHeaderReader();
 const { DecoderRefillCoordinator } = await import("/packages/js/alpha2/dist/media.js");
 // A 4 s 1080p file made here, so a clip of its first frames never reaches the end of its stream.
 const frameRate = { num: 30, den: 1 };
@@ -881,7 +886,7 @@ const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const play = async (sources, options) => {
   Object.assign(counts, { live: 0, peak: 0, framesHeld: 0 });
   const coordinator = new DecoderRefillCoordinator(
-    (sourceId) => MediabunnyVideoDecoder.open(sourceId, bytes),
+    (sourceId) => MediabunnyVideoDecoder.open(sourceId, bytes, headers),
     async (decoded) => decoded.frame.close(),
     options,
   );
@@ -962,6 +967,7 @@ globalThis.VideoDecoder = class extends NativeDecoder {
 };
 const { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } = await import("mediabunny");
 const { WebCodecsVideoDecoder } = await import(query.get("media") ?? "/packages/js/alpha2/dist/media.js");
+const headers = await loadHeaderReader();
 const file = await (await fetch(query.get("file") ?? "/tests/corpus/h264-4k-long-gop.mp4")).blob();
 const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
 const track = await input.getPrimaryVideoTrack();
@@ -974,7 +980,7 @@ const decoder = new WebCodecsVideoDecoder("clip", {
   async *chunksFrom() {
     yield* all;
   },
-}, { maxReadyFrameBytes: 64 * 1024 * 1024 });
+}, headers, { maxReadyFrameBytes: 64 * 1024 * 1024 });
 const megabytes = (track.codedWidth * track.codedHeight * 1.5) / 1e6;
 const seen = [];
 for (const distance of (query.get("distances") ?? "0,10,20,40,80,140").split(",").map(Number)) {
@@ -1021,6 +1027,7 @@ const REFUSALS = new Set(["PLANAR_DECODE_UNAVAILABLE", "DECODE_UNAVAILABLE"]);
 const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const { probePlanarDecode, MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const headers = await loadHeaderReader();
 const { createWasmRenderWorkerHost } = await import("/packages/js/alpha2/dist/worker.js");
 const { DecoderRefillCoordinator } = await import("/packages/js/alpha2/dist/media.js");
 const { Alpha2Exporter, exportToSink } = await import("/packages/js/alpha2/dist/exporter.js");
@@ -1078,7 +1085,7 @@ const projectFor = (id, size, color) => ({
 // The SDK's export route: decoders feed the render worker host through exportToSink, which retries
 // a returned frame in software.
 const render = async (file, id, color) => {
-  const probe = await MediabunnyVideoDecoder.open(id, file);
+  const probe = await MediabunnyVideoDecoder.open(id, file, headers);
   let size;
   try {
     const first = await probe.refill({ sourceId: id, mediaTimeTicks: 0n, reason: "seek", generation: 0 });
@@ -1096,7 +1103,7 @@ const render = async (file, id, color) => {
   );
   const coordinator = new DecoderRefillCoordinator(
     (sourceId, { decode }) =>
-      MediabunnyVideoDecoder.open(sourceId, file, decode === "software" ? { hardwareAcceleration: "prefer-software" } : {}),
+      MediabunnyVideoDecoder.open(sourceId, file, headers, decode === "software" ? { hardwareAcceleration: "prefer-software" } : {}),
     async (decoded) => host.uploadVideoFrame(decoded),
   );
   try {
@@ -1148,7 +1155,7 @@ const render = async (file, id, color) => {
 };
 // A degraded-only source previews three frames, then its export must be refused.
 const previewDegraded = async (file, id, color) => {
-  const probe = await MediabunnyVideoDecoder.open(id, file);
+  const probe = await MediabunnyVideoDecoder.open(id, file, headers);
   let size;
   try {
     const first = await probe.refill({ sourceId: id, mediaTimeTicks: 0n, reason: "seek", generation: 0 });
@@ -1166,7 +1173,7 @@ const previewDegraded = async (file, id, color) => {
   const decoderFor = (decode) => {
     let opened = decoders.get(decode);
     if (opened === undefined) {
-      opened = MediabunnyVideoDecoder.open(id, file, decode === "software" ? { hardwareAcceleration: "prefer-software" } : {});
+      opened = MediabunnyVideoDecoder.open(id, file, headers, decode === "software" ? { hardwareAcceleration: "prefer-software" } : {});
       decoders.set(decode, opened);
     }
     return opened;

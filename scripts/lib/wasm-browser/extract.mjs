@@ -292,8 +292,9 @@ const bands = ({ width, height, data }) => expected.map((_, index) => {
   return sum / count;
 });
 const { MediabunnyVideoDecoder } = await import("alpha2/mediabunny");
+const headers = await loadHeaderReader();
 const drawnByBrowser = async (name) => {
-  const decoder = await MediabunnyVideoDecoder.open("s", await mediaFile(name), { hardwareAcceleration: "prefer-software" });
+  const decoder = await MediabunnyVideoDecoder.open("s", await mediaFile(name), headers, { hardwareAcceleration: "prefer-software" });
   const { frame, streamColor } = await decoder.refill({ sourceId: "s", mediaTimeTicks: 0n, reason: "seek", generation: 0 });
   decoder.close();
   const { displayWidth: width, displayHeight: height, colorSpace } = frame;

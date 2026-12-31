@@ -4,16 +4,18 @@ import {
   isRangeReader,
   type OptionalMediaAdapterFactory,
 } from "../media.js";
+import type { VideoHeaderBinding } from "../chroma-siting.js";
 import { MediabunnyAudioDecoder } from "./audio-decoder.js";
 import type { AudioDecoderBinding } from "./shared.js";
 import { MediabunnyVideoDecoder } from "./video-decoder.js";
 
 /** Kept in an optional subpath so core APIs never load mediabunny. */
 export class MediabunnyAdapterFactory implements OptionalMediaAdapterFactory {
-  readonly #audioBinding?: AudioDecoderBinding;
+  readonly #binding: AudioDecoderBinding & VideoHeaderBinding;
 
-  constructor(audioBinding?: AudioDecoderBinding) {
-    this.#audioBinding = audioBinding;
+  /** `binding` is the loaded `alpha2/wasm`. */
+  constructor(binding: AudioDecoderBinding & VideoHeaderBinding) {
+    this.#binding = binding;
   }
 
   /**
@@ -33,12 +35,11 @@ export class MediabunnyAdapterFactory implements OptionalMediaAdapterFactory {
         "mediabunny input must be a Blob, ArrayBuffer view or range reader",
       );
     }
-    return MediabunnyVideoDecoder.open(sourceId, input);
+    return MediabunnyVideoDecoder.open(sourceId, input, this.#binding);
   }
 
   /**
-   * Rejects with `TypeError` for an unsupported input or a missing resampler binding, and as
-   * {@link MediabunnyAudioDecoder.open}.
+   * Rejects with `TypeError` for an unsupported input, and as {@link MediabunnyAudioDecoder.open}.
    */
   async openAudio(
     sourceId: string,
@@ -53,10 +54,6 @@ export class MediabunnyAdapterFactory implements OptionalMediaAdapterFactory {
       throw new TypeError(
         "mediabunny input must be a Blob, ArrayBuffer view or range reader",
       );
-    if (this.#audioBinding === undefined)
-      throw new TypeError(
-        "mediabunny audio needs alpha2/wasm: pass it to the MediabunnyAdapterFactory",
-      );
-    return MediabunnyAudioDecoder.open(sourceId, input, this.#audioBinding);
+    return MediabunnyAudioDecoder.open(sourceId, input, this.#binding);
   }
 }

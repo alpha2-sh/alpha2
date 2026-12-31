@@ -18,6 +18,9 @@ import {
   squarePixelSize,
 } from "../dist/hdr-frames.js";
 import { probePlanarDecode, streamSampleAspect } from "../dist/mediabunny.js";
+import { wasm, wasmTestOf } from "./support/wasm.mjs";
+
+const wasmTest = wasmTestOf(import.meta.url);
 
 /** `format` null means an opaque hardware frame. */
 const browser = {
@@ -106,7 +109,7 @@ async function aspectOf(name) {
   });
   try {
     const track = await input.getPrimaryVideoTrack();
-    return await streamSampleAspect(track, new EncodedPacketSink(track));
+    return await streamSampleAspect(track, new EncodedPacketSink(track), wasm);
   } finally {
     input.dispose();
   }
@@ -214,19 +217,22 @@ test("a file without a video track is refused as undecodable", async () => {
   );
 });
 
-test("the sample aspect of a track is the container's, else the stream's", async () => {
-  for (const [name, width] of [
-    ["h264-bt709-pasp.mp4", 171],
-    ["h264-bt709-vui-sar.mp4", 171],
-    ["h264-bt709-vui-sar.ts", 171],
-    ["h264-bt709-copy.mp4", 128],
-  ])
-    assert.deepEqual(
-      squarePixelSize(128, 96, await aspectOf(name)),
-      { width, height: 96 },
-      name,
-    );
-});
+wasmTest(
+  "the sample aspect of a track is the container's, else the stream's",
+  async () => {
+    for (const [name, width] of [
+      ["h264-bt709-pasp.mp4", 171],
+      ["h264-bt709-vui-sar.mp4", 171],
+      ["h264-bt709-vui-sar.ts", 171],
+      ["h264-bt709-copy.mp4", 128],
+    ])
+      assert.deepEqual(
+        squarePixelSize(128, 96, await aspectOf(name)),
+        { width, height: 96 },
+        name,
+      );
+  },
+);
 
 test("a frame is shown at the size its track's samples give it", () => {
   for (const [visible, aspect, shown] of [

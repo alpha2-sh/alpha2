@@ -1026,6 +1026,7 @@ export interface BrowserAudioDecoder {
 export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
   readonly #sourceId: string;
   readonly #source: EncodedVideoSource;
+  readonly #binding: VideoHeaderBinding;
   #decoder?: VideoDecoder;
   #iterator?: AsyncIterator<EncodedVideoChunk>;
   #ready: VideoFrame[] = [];
@@ -1057,10 +1058,12 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
   constructor(
     sourceId: string,
     source: EncodedVideoSource,
+    binding: VideoHeaderBinding,
     options: WebCodecsVideoDecoderOptions = {},
   ) {
     this.#sourceId = sourceId;
     this.#source = source;
+    this.#binding = binding;
     const maxCachedFrameBytes =
       options.maxCachedFrameBytes ?? DEFAULT_MAX_DECODED_FRAME_BYTES;
     this.#maxReadyFrameBytes =
@@ -1087,6 +1090,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     );
     this.#reorders = reordersOutput(source.config.codec);
     this.#chromaSiting = chromaSitingForStream(
+      binding,
       source.config.codec,
       source.config.description,
     );
@@ -1113,6 +1117,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     const bytes = new Uint8Array(chunk.byteLength);
     chunk.copyTo(bytes);
     this.#chromaSiting = chromaSitingForStream(
+      this.#binding,
       this.#source.config.codec,
       undefined,
       bytes,
@@ -2121,6 +2126,7 @@ import {
   type ChromaSiting,
   chromaSitingForStream,
   type SampleAspect,
+  type VideoHeaderBinding,
 } from "./chroma-siting.js";
 import {
   DecodeUnavailableError,

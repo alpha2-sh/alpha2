@@ -21,6 +21,7 @@ import { MAX_CANVAS_DIMENSION } from "alpha2/project";
 import { EditorError } from "../../core/document.js";
 import { mediaSource } from "./range-file.js";
 import { displaySize, probeEvidence } from "./fingerprint.js";
+import { engineLoader } from "./media-end.js";
 import { DEFAULT_MEMORY_OUTPUT_LIMIT } from "./output.js";
 import {
   holdProxy,
@@ -98,13 +99,17 @@ export class ProxyStore {
   #memory = new Map();
   #memoryLimit;
   #stallMs;
+  #engine;
 
+  /** `engine` loads the wasm module, which reads the headers of a video. */
   constructor({
     memoryLimit = DEFAULT_MEMORY_OUTPUT_LIMIT,
     stallMs = PROXY_STALL_MS,
+    engine = engineLoader(),
   } = {}) {
     this.#memoryLimit = memoryLimit;
     this.#stallMs = stallMs;
+    this.#engine = engine;
   }
 
   /** Holds the proxy of `hash` in use until `release()` so no page removes it (see `holdProxy`). */
@@ -198,7 +203,11 @@ export class ProxyStore {
     /** @type {Promise<{ width: number, height: number }> | null} */
     let target = null;
     const fits = async (record) => {
-      const { width, height } = await (target ??= targetSizeOf(file, edge));
+      const { width, height } = await (target ??= targetSizeOf(
+        file,
+        edge,
+        this.#engine,
+      ));
       return record.width === width && record.height === height;
     };
     const kept = await this.#findFitting(hash, fits, hold);
@@ -280,7 +289,10 @@ export class ProxyStore {
           "proxy",
         );
       // Proxies have square pixels, so use the original's displayed size.
-      const target = proxyTargetSize(await displaySize(video), longEdge);
+      const target = proxyTargetSize(
+        await displaySize(video, await this.#engine()),
+        longEdge,
+      );
       const audio = await defaultAudioTrack(input);
       // AAC keeps any sample rate, else PCM; Opus would resample and the engine would refuse the
       // proxy.
@@ -386,7 +398,9 @@ export class ProxyStore {
         // From here a failure discards the file; an abort after keeping leaves it kept.
         cancel = () => {};
         const proxy = await sink.file();
-        const evidence = await probeEvidence(proxy);
+        const evidence = await probeEvidence(proxy, {
+          engine: this.#engine,
+        });
         const shape = evidence.streams?.video;
         /** @type {ProxyRecord} */
         const record = {
@@ -524,12 +538,12 @@ export class ProxyStore {
   }
 }
 
-async function targetSizeOf(file, longEdge) {
+async function targetSizeOf(file, longEdge, engine) {
   const input = new Input({ source: mediaSource(file), formats: ALL_FORMATS });
   try {
     const video = await defaultVideoTrack(input);
     if (!video) throw withoutVideo(file);
-    return proxyTargetSize(await displaySize(video), longEdge);
+    return proxyTargetSize(await displaySize(video, await engine()), longEdge);
   } finally {
     input.dispose();
   }

@@ -56,6 +56,7 @@ export const DRAW_HOST = `
 const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const headers = await loadHeaderReader();
 const { createWasmRenderWorkerHost } = await import("/packages/js/alpha2/dist/worker.js");
 const { DecoderRefillCoordinator } = await import("/packages/js/alpha2/dist/media.js");
 const { Alpha2Exporter, exportToSink } = await import("/packages/js/alpha2/dist/exporter.js");
@@ -82,7 +83,7 @@ const drawFile = async (file, color, [width, height], renderer = /** @type {any}
   });
   const host = await createWasmRenderWorkerHost(FACTORY, project, { renderer })(new OffscreenCanvas(width, height));
   const coordinator = new DecoderRefillCoordinator(
-    (sourceId, { decode }) => MediabunnyVideoDecoder.open(sourceId, file,
+    (sourceId, { decode }) => MediabunnyVideoDecoder.open(sourceId, file, headers,
       decode === "software" ? { hardwareAcceleration: "prefer-software" } : {}),
     async (decoded) => host.uploadVideoFrame(decoded),
   );

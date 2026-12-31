@@ -675,6 +675,7 @@ const { WorkerRenderBackend, WorkerExportBackend } = await import("/packages/js/
 const { Alpha2Exporter, exportToSink } = await import("/packages/js/alpha2/dist/exporter.js");
 const { classifyBrowserFailure } = await import("/packages/js/alpha2/dist/export-failure.js");
 const { canEncodeVideoTrack, MediabunnySink, MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const headers = await loadHeaderReader();
 const { decoderConsumerId } = await import("/packages/js/alpha2/dist/media.js");
 /** @type {import("/packages/js/alpha2/dist/rate-control.js").VideoRateControl} */
 const rateControl = { bitrate: 1_000_000, bitrateMode: "variable" };
@@ -696,7 +697,7 @@ await new Promise((resolve, reject) => {
 });
 const backend = new WorkerRenderBackend(worker);
 await backend.initialize(new OffscreenCanvas(64, 48));
-const decoder = await MediabunnyVideoDecoder.open("video", source);
+const decoder = await MediabunnyVideoDecoder.open("video", source, headers);
 let frozen = false;
 document.addEventListener("freeze", () => (frozen = true));
 const resumed = () =>

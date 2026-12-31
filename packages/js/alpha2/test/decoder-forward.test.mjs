@@ -14,6 +14,7 @@ import {
 
 import { WebCodecsVideoDecoder } from "../dist/media.js";
 import { MediabunnyVideoDecoder } from "../dist/mediabunny.js";
+import { noHeaders } from "./support/no-headers.mjs";
 
 const SIZE = 16;
 let newest = { decoded: 0 };
@@ -116,6 +117,7 @@ async function reader(fps, gop, seconds) {
   const video = await MediabunnyVideoDecoder.open(
     "clip",
     await file(fps, gop, seconds),
+    noHeaders,
   );
   return {
     video,
@@ -213,21 +215,25 @@ async function chunksFed(gop, from, to, keyframesKnown = true) {
     async flush() {}
     close() {}
   };
-  const decoder = new WebCodecsVideoDecoder("clip", {
-    config: { codec: "fake" },
-    chunksFrom: (ticks) =>
-      (async function* chunks() {
-        const index = Number(ticks / 1_200n);
-        for (let at = index - (index % gop); at < 600; at += 1)
-          yield { index: at, timestamp: at * 10_000, duration: 10_000 };
-      })(),
-    ...(keyframesKnown && {
-      keyframeBefore: async (ticks) => {
-        const index = Number(ticks / 1_200n);
-        return BigInt(index - (index % gop)) * 1_200n;
-      },
-    }),
-  });
+  const decoder = new WebCodecsVideoDecoder(
+    "clip",
+    {
+      config: { codec: "fake" },
+      chunksFrom: (ticks) =>
+        (async function* chunks() {
+          const index = Number(ticks / 1_200n);
+          for (let at = index - (index % gop); at < 600; at += 1)
+            yield { index: at, timestamp: at * 10_000, duration: 10_000 };
+        })(),
+      ...(keyframesKnown && {
+        keyframeBefore: async (ticks) => {
+          const index = Number(ticks / 1_200n);
+          return BigInt(index - (index % gop)) * 1_200n;
+        },
+      }),
+    },
+    noHeaders,
+  );
   try {
     let before = 0;
     for (const index of [from, to]) {

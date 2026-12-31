@@ -19,8 +19,8 @@ import { orUnstated } from "./read-failure.js";
 
 /**
  * The fingerprint of `file` as media of `kind`. `size` is an image's decoded size; video and audio
- * are probed, and `audio` is the sound a trial decode gave. `engine` loads the wasm module for a
- * file whose length needs it. `hash` computes the content hash (`sha256Blob` on this thread by default); `null`
+ * are probed, and `audio` is the sound a trial decode gave. `engine` loads the wasm module, which
+ * video and some files' lengths need. `hash` computes the content hash (`sha256Blob` on this thread by default); `null`
  * records none, so the file is not read whole.
  * @param {File} file
  * @param {string} kind
@@ -76,7 +76,7 @@ export async function probeEvidence(
     let color;
     if (video) {
       const rate = rationalRate(await orUnstated(presentedRate(video)));
-      const shown = await displaySize(video);
+      const shown = await displaySize(video, await engine());
       streams.video = {
         width: shown.width,
         height: shown.height,
@@ -128,15 +128,16 @@ function decodesTo(header, decoded) {
  * A video track's displayed size in square pixels, rotated as shown, as every host computes it
  * ({@link streamVisibleSize}, {@link streamSampleAspect}). Rejects when the file could not be read.
  * @param {import("mediabunny").InputVideoTrack} track
+ * @param {import("alpha2/mediabunny").VideoHeaderBinding} binding
  * @returns {Promise<{ width: number, height: number }>}
  */
-export async function displaySize(track) {
+export async function displaySize(track, binding) {
   const packets = new EncodedPacketSink(track);
-  const visible = await streamVisibleSize(track, packets, orUnstated);
+  const visible = await streamVisibleSize(track, packets, binding, orUnstated);
   const { width, height } = squarePixelSize(
     visible.width,
     visible.height,
-    await streamSampleAspect(track, packets, orUnstated),
+    await streamSampleAspect(track, packets, binding, orUnstated),
   );
   return track.rotation % 180 === 0
     ? { width, height }

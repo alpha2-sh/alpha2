@@ -6,7 +6,11 @@ import {
   type VideoSample,
 } from "mediabunny";
 
-import type { ChromaSiting, SampleAspect } from "./chroma-siting.js";
+import type {
+  ChromaSiting,
+  SampleAspect,
+  VideoHeaderBinding,
+} from "./chroma-siting.js";
 import { coded } from "./coded-error.js";
 import { decodeFailureOf, withDecoderFallback } from "./decoder-fallback.js";
 import type { WasmStepSession } from "./extract.js";
@@ -116,6 +120,7 @@ export class SourceFrames {
     resource: MediabunnyInput,
     id: string,
     declared: ColorMetadata | null,
+    binding: VideoHeaderBinding,
   ): Promise<SourceFrames> {
     const input = new Input({
       source: mediaSource(resource),
@@ -152,9 +157,9 @@ export class SourceFrames {
           ? undefined
           : `no software decoder for ${codecName(config?.codec ?? track.codec ?? null)}`,
         orientation,
-        await streamChromaSiting(track, packets),
+        await streamChromaSiting(track, packets, binding),
         await track.getColorSpace(),
-        await streamSampleAspect(track, packets),
+        await streamSampleAspect(track, packets, binding),
         await trackPresentationSlack(track, packets),
         declared,
       );
