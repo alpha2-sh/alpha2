@@ -283,6 +283,10 @@ pub struct Context {
     /// Host GPU policy and detected adapter hints, when supplied.
     #[serde(default)]
     pub gpu: Option<GpuHints>,
+    /// Whether the plugin runs in a worker process, whose end fails only this run; false on hosts
+    /// older than 0.16.0.
+    #[serde(default)]
+    pub isolated: bool,
 }
 
 impl Context {

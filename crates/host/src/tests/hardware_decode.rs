@@ -14,6 +14,10 @@ fn every_hardware_fallback_reason_reports_under_its_own_key() {
         HardwareDecodeFallback::DecoderOpenFailed,
         HardwareDecodeFallback::ReverseWindow,
         HardwareDecodeFallback::UnsupportedCrop,
+        HardwareDecodeFallback::ImportFailed,
+        HardwareDecodeFallback::AlphaChannel,
+        HardwareDecodeFallback::SurfaceBudget,
+        HardwareDecodeFallback::UnsupportedSize,
     ];
     let mut counts = HardwareFallbackCounts::default();
     for reason in reasons {
@@ -1584,4 +1588,268 @@ fn required_hardware_decode_refuses_layers_past_the_surface_budget_before_the_ou
     assert_eq!(files, 0, "nothing is written");
     export_layers(&mut host, 32, false, &output).expect("32 pictures and 32 surfaces");
     let _ = std::fs::remove_dir_all(directory);
+}
+
+#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+fn host_decoding_from(policy: VideoDecodePolicy, minimum: (u32, u32)) -> Option<Host> {
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Auto).expect("host");
+    if !host.hardware_decode_ready() {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::D3d12Video,
+            "this host has no D3D12VA decode"
+        );
+        return None;
+    }
+    if policy != VideoDecodePolicy::Auto {
+        host = create_gpu_test_host(policy).expect("host");
+    }
+    host.shared_d3d12 = host
+        .shared_d3d12
+        .take()
+        .map(|context| context.with_decode_minimum(minimum.0, minimum.1));
+    Some(host)
+}
+
+#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+fn export_clip(host: &mut Host, name: &str, output: &Path) -> Result<Value, HostError> {
+    export_part(
+        host,
+        name,
+        std::slice::from_ref(&(0..alpha2_time::TICKS_PER_SECOND / 10)),
+        (192, 128),
+        output,
+    )
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn export_part(
+    host: &mut Host,
+    name: &str,
+    cuts: &[std::ops::Range<i64>],
+    (width, height): (u32, u32),
+    output: &Path,
+) -> Result<Value, HostError> {
+    let mut end = 0;
+    let clips = cuts
+        .iter()
+        .enumerate()
+        .map(|(index, source)| {
+            let start = end;
+            end += source.end - source.start;
+            json!({
+                "id": format!("clip-{index}"), "source_id": "video",
+                "timeline_range": {"start": start, "end": end},
+                "source_range": {"start": source.start, "end": source.end}
+            })
+        })
+        .collect::<Vec<_>>();
+    let request = json!({
+        "protocolVersion": 2, "operation": "export", "requestId": "clip",
+        "project": {
+            "schema_version": 1, "id": "clip", "name": "Clip",
+            "settings": {"width": width, "height": height, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+            "sources": [{"id": "video", "locator": "fixture://video", "kind": "video"}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": clips}]}
+        },
+        "assets": {"video": corpus(name)},
+        "startTicks": 0, "endTicks": end,
+        "frameRate": {"num": 30, "den": 1},
+        "includeAudio": false,
+        "videoCodec": "mpeg4-part2",
+        "output": output
+    });
+    host.handle(
+        parse_request(&request.to_string()).expect("request"),
+        &mut |_| Ok(()),
+    )
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn luma_pictures(path: &Path) -> Vec<Vec<u8>> {
+    let cancel = CancelToken::default();
+    let mut decoder =
+        alpha2_native::NativeExportDecoder::open_with_threads(path, 1).expect("the export opens");
+    let mut pictures = Vec::new();
+    while let Some(frame) = decoder.decode_video_next(&cancel).expect("decodes") {
+        let picture = frame.as_cpu().expect("a CPU frame");
+        let (plane, visible) = (&picture.planes[0], picture.visible_rect);
+        pictures.push(
+            plane
+                .bytes
+                .chunks(plane.stride as usize)
+                .take(visible.height as usize)
+                .flat_map(|row| &row[..visible.width as usize])
+                .copied()
+                .collect(),
+        );
+    }
+    pictures
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn pictures_unlike(shown: &[Vec<u8>], expected: &[Vec<u8>]) -> Vec<(usize, u64)> {
+    const LARGEST_MEAN_DIFFERENCE: u64 = 1;
+    assert_eq!(shown.len(), expected.len());
+    let distance = |a: &[u8], b: &[u8]| -> u64 {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum()
+    };
+    let unlike = |index: usize| {
+        let (shown, own) = (&shown[index], &expected[index]);
+        let samples = u64::try_from(own.len()).expect("samples");
+        let difference = distance(shown, own);
+        let is_a_neighbour = [index.checked_sub(1), index.checked_add(1)]
+            .into_iter()
+            .filter_map(|neighbour| expected.get(neighbour?))
+            .filter(|neighbour| distance(own, neighbour) > samples / 10)
+            .any(|neighbour| distance(shown, neighbour) <= difference);
+        let mean = difference / samples;
+        (mean > LARGEST_MEAN_DIFFERENCE || is_a_neighbour).then_some((index, mean))
+    };
+    (0..shown.len()).filter_map(unlike).collect()
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn an_export_through_a_crop_that_starts_inside_a_stream_shows_what_a_software_one_does() {
+    let _gpu = gpu_test_lock();
+    let [mut auto, mut software] = [VideoDecodePolicy::Auto, VideoDecodePolicy::Software]
+        .map(|policy| create_gpu_test_host(policy).expect("host"));
+    let directory = scratch_directory("crop-inside-a-stream");
+    let mut wrong = Vec::new();
+    for (name, start, before, pictures) in [
+        ("h264-bt709-res-change.ts", 172_000, 15, 41),
+        ("hevc-two-parts-crop-in-band.mp4", 0, 30, 60),
+    ] {
+        let source = start..start + pictures * 4_000;
+        let export = |host: &mut Host, policy: &str| {
+            let output = directory.join(format!("{name}.{policy}.mp4"));
+            let cuts = std::slice::from_ref(&source);
+            let result = export_part(host, name, cuts, (320, 192), &output)
+                .unwrap_or_else(|error| panic!("{name} {policy}: {}", error.message));
+            (luma_pictures(&output), result["performance"].clone())
+        };
+        let (expected, _) = export(&mut software, "software");
+        let (shown, performance) = export(&mut auto, "auto");
+        assert_eq!(expected.len(), usize::try_from(pictures).expect("pictures"));
+        let (reasons, in_hardware) = (
+            &performance["hardwareFallbackReasons"],
+            &performance["hardwareDecodedFrames"],
+        );
+        eprintln!("{name}: {in_hardware} in hardware, {reasons}");
+        let differing = pictures_unlike(&shown, &expected);
+        if !differing.is_empty() {
+            wrong.push((name, differing));
+        } else if cfg!(target_os = "macos") && reasons != &json!({"noHardwareConfig": 1}) {
+            assert_eq!(reasons, &json!({"unsupportedCrop": 1}), "{name}");
+            let in_hardware = in_hardware.as_i64().expect("a count");
+            assert!((1..=before).contains(&in_hardware), "{name}: {in_hardware}");
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(file, pictures unlike software and their mean difference): {wrong:?}"
+    );
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_cut_back_to_between_two_keyframes_of_a_transport_stream_exports() {
+    let _gpu = gpu_test_lock();
+    let [mut auto, mut software] = [VideoDecodePolicy::Auto, VideoDecodePolicy::Software]
+        .map(|policy| create_gpu_test_host(policy).expect("host"));
+    let directory = scratch_directory("cut-back-in-a-transport-stream");
+    let export = |host: &mut Host, policy: &str| {
+        let output = directory.join(format!("{policy}.mp4"));
+        let cuts = [172_000..212_000, 196_000..236_000];
+        let result = export_part(host, "h264-bt709-copy.ts", &cuts, (128, 96), &output)
+            .unwrap_or_else(|error| panic!("{policy}: {}", error.message));
+        (luma_pictures(&output), result["performance"].clone())
+    };
+    let (expected, _) = export(&mut software, "software");
+    let (shown, performance) = export(&mut auto, "auto");
+    let (reasons, in_hardware) = (
+        &performance["hardwareFallbackReasons"],
+        &performance["hardwareDecodedFrames"],
+    );
+    eprintln!("{in_hardware} in hardware, {reasons}");
+    assert_eq!(expected.len(), 20);
+    assert_eq!(pictures_unlike(&shown, &expected), []);
+    if cfg!(target_os = "macos") && reasons != &json!({"noHardwareConfig": 1}) {
+        assert_eq!(reasons, &json!({"decoderOpenFailed": 1}));
+        let in_hardware = in_hardware.as_i64().expect("a count");
+        assert!((1..=10).contains(&in_hardware), "{in_hardware}");
+    }
+}
+
+#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+#[test]
+fn a_video_smaller_than_the_device_decodes_exports_in_software_and_the_device_lives_on() {
+    let _gpu = gpu_test_lock();
+    let Some(mut host) = host_decoding_from(VideoDecodePolicy::Auto, (128, 128)) else {
+        return;
+    };
+    let directory = scratch_directory("below-decode-minimum");
+    let mut export = |name: &str| {
+        let result = export_clip(&mut host, name, &directory.join(format!("{name}.mp4")))
+            .unwrap_or_else(|error| panic!("{name}: {}", error.message));
+        let performance = &result["performance"];
+        (
+            performance["hardwareFallbackReasons"].clone(),
+            performance["softwareDecodedFrames"].clone(),
+            performance["hardwareDecodedFrames"].clone(),
+        )
+    };
+    let refused = (json!({"unsupportedSize": 1}), json!(3), json!(0));
+    assert_eq!(export("vp9-alpha.webm"), refused);
+    assert_eq!(export("h264-long-gop.mp4"), refused);
+    assert_eq!(
+        export("h264-bt709-transcode.mp4"),
+        (json!({}), json!(0), json!(3))
+    );
+}
+
+#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+#[test]
+fn required_hardware_decode_names_the_size_it_refuses_and_writes_nothing() {
+    let _gpu = gpu_test_lock();
+    let Some(mut host) = host_decoding_from(VideoDecodePolicy::HardwareRequired, (128, 128)) else {
+        return;
+    };
+    let directory = scratch_directory("below-required-minimum");
+    let error = export_clip(&mut host, "vp9.webm", &directory.join("small.mp4"))
+        .expect_err("128x96 under a 128x128 minimum");
+    assert!(
+        error.message.contains("unsupportedSize")
+            && error
+                .message
+                .contains("D3D12VA decodes vp9 from 128x128 on this GPU; the picture is 128x96"),
+        "{}",
+        error.message
+    );
+    let files = std::fs::read_dir(&directory).expect("directory").count();
+    assert_eq!(files, 0, "nothing is written");
+    export_clip(
+        &mut host,
+        "h264-bt709-transcode.mp4",
+        &directory.join("large.mp4"),
+    )
+    .unwrap_or_else(|error| panic!("{}", error.message));
 }

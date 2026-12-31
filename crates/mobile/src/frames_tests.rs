@@ -856,8 +856,10 @@ mod lost_devices {
     use crate::own_process::in_own_process;
 
     const PICTURES: u32 = 5;
+    const WATCHDOG_NO_TEST_REACHES_MS: u32 = 1_000_000;
 
     fn gpu_session() -> Option<Arc<Alpha2>> {
+        alpha2_gpu::set_watchdog_ms(WATCHDOG_NO_TEST_REACHES_MS);
         let engine = Alpha2::new(EngineConfig {
             renderer: RendererMode::Gpu,
             ..EngineConfig::default()

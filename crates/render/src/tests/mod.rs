@@ -100,6 +100,23 @@ fn gpu_test_lock() -> GpuTurn {
     )
 }
 
+const WATCHDOG_NO_TEST_REACHES_MS: u32 = 1_000_000;
+
+struct NothingHangs;
+
+impl NothingHangs {
+    fn here() -> Self {
+        alpha2_gpu::set_watchdog_ms(WATCHDOG_NO_TEST_REACHES_MS);
+        Self
+    }
+}
+
+impl Drop for NothingHangs {
+    fn drop(&mut self) {
+        alpha2_gpu::set_watchdog_ms(0);
+    }
+}
+
 static SHARED_GPU: OnceLock<GpuContext> = OnceLock::new();
 
 /// The one device this suite shares.

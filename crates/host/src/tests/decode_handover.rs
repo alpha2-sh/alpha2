@@ -70,12 +70,13 @@ fn cut_state(sessions: usize) -> ExportDecodeState {
         ("third".to_owned(), corpus("h264-long-gop.mp4")),
         ("joined".to_owned(), corpus("h264-two-parts.mp4")),
         ("ten-bit".to_owned(), corpus("h264-two-parts-ten-bit.mp4")),
+        ("shrinking".to_owned(), corpus("vp9-res-change.webm")),
     ]);
     let locations = crate::tests::locations(&assets);
     let mut state =
         ExportDecodeState::new_with_limits(&project, &locations, 1, sessions, 128 << 20)
             .expect("decode state");
-    for added in ["other", "third", "joined", "ten-bit"] {
+    for added in ["other", "third", "joined", "ten-bit", "shrinking"] {
         let source = SourceId::new(added).expect("source ID");
         state.paths.insert(source.clone(), locations[added].clone());
         state.kinds.insert(source, MediaKind::Video);
@@ -364,6 +365,52 @@ mod hardware {
         );
         let software = decode_cuts(&mut cut_state(8), &cuts, true);
         let differ = (30..60)
+            .filter(|&frame| decoded.pictures[frame] != software.pictures[frame])
+            .count();
+        assert_eq!(differ, 0);
+    }
+
+    #[test]
+    fn a_video_that_shrinks_midway_shows_what_software_shows() {
+        let _gpu = gpu_test_lock();
+        let Some(mut state) = hardware_cut_state() else {
+            return;
+        };
+        let cuts = [cut("a", "shrinking", 0, 45, 0)];
+        let decoded = decode_cuts(&mut state, &cuts, true);
+        assert_eq!(decoded.pictures.len(), 45);
+        if decoded.hardware_pictures.get("a") == Some(&45) {
+            eprintln!("this device decodes both sizes");
+            return;
+        }
+        let software = decode_cuts(&mut cut_state(8), &cuts, true);
+        let differ = (30..45)
+            .filter(|&frame| decoded.pictures[frame] != software.pictures[frame])
+            .count();
+        assert_eq!(differ, 0);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_video_that_shrinks_below_the_devices_minimum_goes_on_in_software() {
+        let _gpu = gpu_test_lock();
+        let Some(mut state) = hardware_cut_state() else {
+            return;
+        };
+        state.shared_d3d12 = state
+            .shared_d3d12
+            .take()
+            .map(|context| context.with_decode_minimum(128, 128));
+        let cuts = [cut("a", "shrinking", 0, 45, 0)];
+        let decoded = decode_cuts(&mut state, &cuts, true);
+        let hardware = decoded.hardware_pictures.get("a").copied().unwrap_or(0);
+        assert!((29..=30).contains(&hardware), "{hardware}");
+        assert_eq!(
+            state.hardware_fallbacks.entries().collect::<Vec<_>>(),
+            [("unsupportedSize", 1)]
+        );
+        let software = decode_cuts(&mut cut_state(8), &cuts, true);
+        let differ = (30..45)
             .filter(|&frame| decoded.pictures[frame] != software.pictures[frame])
             .count();
         assert_eq!(differ, 0);

@@ -4,6 +4,8 @@ use std::ptr;
 #[cfg(all(any(target_os = "macos", target_os = "windows"), feature = "hwdevice"))]
 use std::sync::Mutex;
 
+#[cfg(all(target_os = "windows", feature = "hwdevice"))]
+use rsmpeg::avcodec::AVCodecContext;
 #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "hwdevice"))]
 use rsmpeg::avutil::AVHWDeviceContext;
 use rsmpeg::{avutil::AVFrame, ffi};
@@ -125,6 +127,11 @@ unsafe extern "C" {
     fn alpha2_d3d12_device_init(
         context: *mut ffi::AVHWDeviceContext,
         device: *mut std::ffi::c_void,
+        minimums: *const interop::Alpha2D3D12DecodeMinimums,
+    ) -> i32;
+    fn alpha2_d3d12_refused_size(
+        context: *const ffi::AVCodecContext,
+        output: *mut interop::Alpha2D3D12RefusedSize,
     ) -> i32;
     pub(crate) fn alpha2_d3d12_get_format(
         context: *mut ffi::AVCodecContext,
@@ -218,6 +225,78 @@ impl D3D12FrameInfo {
     }
 }
 
+/// The smallest coded picture a D3D12 device decodes. Zero sets no limit.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct D3D12DecodeMinimum {
+    /// Coded width in luma samples.
+    pub width: u32,
+    /// Coded height in luma samples.
+    pub height: u32,
+}
+
+/// The [`D3D12DecodeMinimum`] of each codec; the default sets none.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct D3D12DecodeMinimums {
+    /// H.264.
+    pub h264: D3D12DecodeMinimum,
+    /// HEVC.
+    pub hevc: D3D12DecodeMinimum,
+    /// VP9.
+    pub vp9: D3D12DecodeMinimum,
+    /// AV1.
+    pub av1: D3D12DecodeMinimum,
+}
+
+impl D3D12DecodeMinimums {
+    #[cfg_attr(
+        not(all(target_os = "windows", feature = "hwdevice")),
+        allow(dead_code)
+    )]
+    const fn descriptor(self) -> interop::Alpha2D3D12DecodeMinimums {
+        const fn minimum(of: D3D12DecodeMinimum) -> interop::Alpha2D3D12DecodeMinimum {
+            interop::Alpha2D3D12DecodeMinimum {
+                width: of.width,
+                height: of.height,
+            }
+        }
+        interop::Alpha2D3D12DecodeMinimums {
+            h264: minimum(self.h264),
+            hevc: minimum(self.hevc),
+            vp9: minimum(self.vp9),
+            av1: minimum(self.av1),
+        }
+    }
+}
+
+/// A coded picture size a decoder was refused for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct D3D12RefusedSize {
+    /// Coded width of the picture.
+    pub width: u32,
+    /// Coded height of the picture.
+    pub height: u32,
+    /// What the device decodes from.
+    pub minimum: D3D12DecodeMinimum,
+}
+
+/// The coded size [`d3d12_get_format_callback`] last refused a decoder on `decoder`'s device
+/// context for, or `None`.
+#[cfg(all(target_os = "windows", feature = "hwdevice"))]
+#[must_use]
+pub fn d3d12_refused_size(decoder: &AVCodecContext) -> Option<D3D12RefusedSize> {
+    let mut refused = interop::Alpha2D3D12RefusedSize::default();
+    // SAFETY: a live codec context and a writable record; the shim reads its own state only.
+    let found = unsafe { alpha2_d3d12_refused_size(decoder.as_ptr(), &raw mut refused) };
+    (found != 0).then_some(D3D12RefusedSize {
+        width: refused.width,
+        height: refused.height,
+        minimum: D3D12DecodeMinimum {
+            width: refused.minimum.width,
+            height: refused.minimum.height,
+        },
+    })
+}
+
 /// Ref-counted ownership of one opaque D3D12 `AVFrame`.
 #[cfg(all(target_os = "windows", feature = "hwdevice"))]
 pub struct D3D12FrameLease {
@@ -271,7 +350,8 @@ impl D3D12FrameLease {
     }
 }
 
-/// Initializes an `FFmpeg` D3D12VA device context over the renderer's device.
+/// Initializes an `FFmpeg` D3D12VA device context over the renderer's device. Decoders that ask
+/// [`d3d12_get_format_callback`] are refused below `minimums`.
 ///
 /// # Safety
 /// `device` must be the address of a live `ID3D12Device`. The context takes its own COM reference.
@@ -280,7 +360,10 @@ impl D3D12FrameLease {
 /// Returns an error if the pointer is null or `FFmpeg` rejects the device.
 #[cfg(all(target_os = "windows", feature = "hwdevice"))]
 #[allow(clippy::cast_ptr_alignment)]
-pub unsafe fn create_d3d12_device_context(device: u64) -> Result<AVHWDeviceContext, BridgeError> {
+pub unsafe fn create_d3d12_device_context(
+    device: u64,
+    minimums: D3D12DecodeMinimums,
+) -> Result<AVHWDeviceContext, BridgeError> {
     let device = usize::try_from(device)
         .map_err(|_| BridgeError::InvalidInput("invalid D3D12 device pointer"))?
         as *mut std::ffi::c_void;
@@ -289,9 +372,10 @@ pub unsafe fn create_d3d12_device_context(device: u64) -> Result<AVHWDeviceConte
     }
     let mut context = alloc_hwdevice(ffi::AV_HWDEVICE_TYPE_D3D12VA, "D3D12")?;
     let device_context = context.data.cast::<ffi::AVHWDeviceContext>();
+    let minimums = minimums.descriptor();
     // SAFETY: the allocated context is writable, the caller guarantees `device` is a live
-    // `ID3D12Device`, and the shim takes its own COM reference.
-    let result = unsafe { alpha2_d3d12_device_init(device_context, device) };
+    // `ID3D12Device`, and the shim takes its own COM reference and copies the minimums.
+    let result = unsafe { alpha2_d3d12_device_init(device_context, device, &raw const minimums) };
     if result < 0 {
         return Err(BridgeError::FfmpegCode(result));
     }

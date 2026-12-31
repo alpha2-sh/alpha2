@@ -66,6 +66,8 @@ pub enum HardwareDecodeFallback {
     AlphaChannel,
     /// The decoder surfaces of one frame would not fit the host's surface budget.
     SurfaceBudget,
+    /// The coded picture is smaller than the device decodes in this codec.
+    UnsupportedSize,
 }
 
 impl HardwareDecodeFallback {
@@ -85,6 +87,7 @@ impl HardwareDecodeFallback {
             Self::ImportFailed => "importFailed",
             Self::AlphaChannel => "alphaChannel",
             Self::SurfaceBudget => "surfaceBudget",
+            Self::UnsupportedSize => "unsupportedSize",
         }
     }
 }
@@ -135,7 +138,7 @@ pub(crate) struct HardwareDecoderSpec<'a> {
     /// `FFmpeg`'s `VideoToolbox` hwaccel clears the crop, but the session only trims right/bottom
     /// (H.264) or rescales (HEVC), so a leading crop would show wrong pixels. D3D12VA keeps the
     /// crop as long as surfaces are the coded size (`alpha2_d3d12_get_format`), since `FFmpeg`
-    /// 8.1.3 would size them to the visible size.
+    /// 8.1 would size them to the visible size.
     pub keeps_leading_crop: bool,
     /// How this backend returns the base layer of an HEVC stream with an alpha layer.
     pub hevc_alpha_base_layer: HevcAlphaBaseLayer,
@@ -236,7 +239,7 @@ pub(crate) const fn surface_plane_layout(format: ffi::AVPixelFormat) -> Option<N
 ///
 /// `FFmpeg` applies only the right and bottom crop to a hardware frame's size. A surface smaller
 /// than that never held the last columns or rows; this guards against a decoder making surfaces
-/// visible-sized (as `FFmpeg` 8.1.3 D3D12VA would without `alpha2_d3d12_get_format`).
+/// visible-sized (as `FFmpeg` 8.1 D3D12VA would without `alpha2_d3d12_get_format`).
 #[cfg_attr(
     not(all(target_os = "windows", feature = "hwdecode")),
     allow(dead_code)
@@ -563,7 +566,7 @@ fn download_surface(
 /// only changes where pixels live.
 pub struct NativeExportDecoder {
     backend: ExportDecoderBackend,
-    hardware_frames: u64,
+    frames_since_seek: u64,
     /// Why the hardware path gave up, once it has.
     hardware_failure: Option<HardwareDecodeFallback>,
 }
@@ -627,7 +630,7 @@ impl NativeExportDecoder {
     ) -> Result<Self, DecodeError> {
         NativeDecoder::open(source).map(|decoder| Self {
             backend: ExportDecoderBackend::Software(decoder),
-            hardware_frames: 0,
+            frames_since_seek: 0,
             hardware_failure: None,
         })
     }
@@ -642,7 +645,7 @@ impl NativeExportDecoder {
     ) -> Result<Self, DecodeError> {
         NativeDecoder::open_with_threads(source, threads).map(|decoder| Self {
             backend: ExportDecoderBackend::Software(decoder),
-            hardware_frames: 0,
+            frames_since_seek: 0,
             hardware_failure: None,
         })
     }
@@ -680,7 +683,7 @@ impl NativeExportDecoder {
                     decoder,
                     generation,
                 },
-                hardware_frames: 0,
+                frames_since_seek: 0,
                 hardware_failure: None,
             },
         )
@@ -734,7 +737,7 @@ impl NativeExportDecoder {
                     generation,
                     device_identity: context.identity().device,
                 },
-                hardware_frames: 0,
+                frames_since_seek: 0,
                 hardware_failure: None,
             })
             .map_err(|mut error| {
@@ -766,17 +769,21 @@ impl NativeExportDecoder {
             hardware_codecs: None,
             get_format: alpha2_ffmpeg_bridge::d3d12_get_format_callback(),
         };
-        NativeDecoder::open_hardware(source, threads, context.ffmpeg_device(), &spec).map(
-            |decoder| Self {
-                backend: ExportDecoderBackend::D3D12 {
-                    decoder,
-                    generation,
-                    device_identity: context.identity().device,
-                },
-                hardware_frames: 0,
-                hardware_failure: None,
+        let device = context
+            .decode_device()
+            .map_err(crate::convert::adapter_error)
+            .map_err(|error| {
+                HardwareOpenError::new(HardwareDecodeFallback::DecoderOpenFailed, error)
+            })?;
+        NativeDecoder::open_hardware(source, threads, device, &spec).map(|decoder| Self {
+            backend: ExportDecoderBackend::D3D12 {
+                decoder,
+                generation,
+                device_identity: context.identity().device,
             },
-        )
+            frames_since_seek: 0,
+            hardware_failure: None,
+        })
     }
 
     /// Stream descriptions from the common decode session.
@@ -811,6 +818,7 @@ impl NativeExportDecoder {
     /// # Errors
     /// Returns a native decode error if the codec state cannot be reset.
     pub fn flush(&mut self) -> Result<(), DecodeError> {
+        self.frames_since_seek = 0;
         match &mut self.backend {
             ExportDecoderBackend::Software(decoder) => decoder.flush(),
             #[cfg(all(target_os = "linux", feature = "hwdecode"))]
@@ -831,6 +839,7 @@ impl NativeExportDecoder {
         request: DecodeRequest,
         cancel: &CancelToken,
     ) -> Result<NativeVideoFrame, DecodeError> {
+        self.frames_since_seek = 0;
         let result = self.seek_video_on_backend(request, cancel);
         self.observe(result, |_| true)
     }
@@ -952,8 +961,11 @@ impl NativeExportDecoder {
     ///
     /// `FFmpeg` initializes a hardware decoder lazily in `get_format`, so an unsupported profile or
     /// codec (VP9 without VP9 decode, 10-bit H.264 on NVDEC) fails on the first packet with a
-    /// generic error. Before the first frame such an error becomes [`DecodeError::Unsupported`]
-    /// with [`HardwareDecodeFallback::DecoderOpenFailed`]; afterwards it stays a real failure.
+    /// generic error. A seek in MPEG-TS can land between two keyframes, on pictures `VideoToolbox`
+    /// refuses. Before the first frame after opening or a seek such an error becomes
+    /// [`DecodeError::Unsupported`] with [`HardwareDecodeFallback::DecoderOpenFailed`], as it does
+    /// where the stream changes to what the device does not decode; otherwise it stays a real
+    /// failure.
     fn observe<T>(
         &mut self,
         result: Result<T, DecodeError>,
@@ -965,16 +977,25 @@ impl NativeExportDecoder {
         match result {
             Ok(value) => {
                 if produced(&value) {
-                    self.hardware_frames = self.hardware_frames.saturating_add(1);
+                    self.frames_since_seek = self.frames_since_seek.saturating_add(1);
                 }
                 Ok(value)
             }
             Err(DecodeError::Adapter(message) | DecodeError::Damaged(message))
-                if self.hardware_frames == 0 =>
+                if self.frames_since_seek == 0 =>
             {
                 self.hardware_failure = Some(HardwareDecodeFallback::DecoderOpenFailed);
                 Err(DecodeError::Unsupported(format!(
                     "the hardware decoder failed before its first frame: {message}"
+                )))
+            }
+            // `FFmpeg` drops `hw_frames_ctx` when no hardware format is left (`decode.c` `ff_get_format`).
+            Err(DecodeError::Adapter(message) | DecodeError::Damaged(message))
+                if self.decoder().decoder.hw_frames_ctx.is_null() =>
+            {
+                self.hardware_failure = Some(HardwareDecodeFallback::DecoderOpenFailed);
+                Err(DecodeError::Unsupported(format!(
+                    "the hardware decoder does not take what the video changes to: {message}"
                 )))
             }
             Err(DecodeError::Unsupported(message)) => {

@@ -42,12 +42,16 @@ pub use frame::{
     DecodedFrame, FramePlane, YuvPlaneLayout, YuvPlanes, planar_frame, rgba_frame, yuv_layout,
     yuv_pixel_format, yuv_planes, yuv420p_frame,
 };
+pub use hw::{
+    D3D12DecodeMinimum, D3D12DecodeMinimums, D3D12FrameInfo, D3D12RefusedSize,
+    VideoToolboxFrameInfo,
+};
 #[cfg(all(target_os = "windows", feature = "hwdevice"))]
 pub use hw::{
     D3D12EncodeFrameAccess, D3D12FrameLease, DXGI_FORMAT_NV12, create_d3d12_device_context,
     d3d12_frame_fence_value, d3d12_frame_info, d3d12_frames_configure, d3d12_get_format_callback,
+    d3d12_refused_size,
 };
-pub use hw::{D3D12FrameInfo, VideoToolboxFrameInfo};
 #[cfg(all(target_os = "macos", feature = "hwdevice"))]
 pub use hw::{VideoToolboxFrameLease, videotoolbox_frame_info, videotoolbox_get_format_callback};
 pub use log::{LogLine, LogMark, install_log_capture, log_detail, log_mark, log_since};
@@ -119,7 +123,10 @@ mod interop {
 // Pins the layouts of the D3D12 and VideoToolbox interop structs so a header edit fails on every
 // target, not only where those shims compile.
 const _: () = {
-    use interop::{Alpha2D3D12FrameInfo as D3D12, Alpha2VideoToolboxFrameInfo as VideoToolbox};
+    use interop::{
+        Alpha2D3D12DecodeMinimums as Minimums, Alpha2D3D12FrameInfo as D3D12,
+        Alpha2D3D12RefusedSize as RefusedSize, Alpha2VideoToolboxFrameInfo as VideoToolbox,
+    };
     use std::mem::{align_of, offset_of, size_of};
     assert!(size_of::<D3D12>() == 64 && align_of::<D3D12>() == 8);
     assert!(offset_of!(D3D12, resource) == 0);
@@ -133,6 +140,15 @@ const _: () = {
     assert!(offset_of!(D3D12, software_format) == 48);
     assert!(offset_of!(D3D12, surface_width) == 52);
     assert!(offset_of!(D3D12, surface_height) == 56);
+    assert!(size_of::<Minimums>() == 32 && align_of::<Minimums>() == 4);
+    assert!(offset_of!(Minimums, h264) == 0);
+    assert!(offset_of!(Minimums, hevc) == 8);
+    assert!(offset_of!(Minimums, vp9) == 16);
+    assert!(offset_of!(Minimums, av1) == 24);
+    assert!(size_of::<RefusedSize>() == 16 && align_of::<RefusedSize>() == 4);
+    assert!(offset_of!(RefusedSize, width) == 0);
+    assert!(offset_of!(RefusedSize, height) == 4);
+    assert!(offset_of!(RefusedSize, minimum) == 8);
     assert!(size_of::<VideoToolbox>() == 24 && align_of::<VideoToolbox>() == 8);
     assert!(offset_of!(VideoToolbox, pixel_buffer) == 0);
     assert!(offset_of!(VideoToolbox, width) == 8);

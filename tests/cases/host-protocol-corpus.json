@@ -3083,5 +3083,129 @@
     },
     "messages": [],
     "expectedErrorCode": "INVALID_INPUT"
+  },
+  {
+    "name": "proxy progress and success",
+    "requestValid": true,
+    "request": {
+      "protocolVersion": 2,
+      "operation": "proxy",
+      "requestId": "proxy-1",
+      "input": "/media/clip.mov",
+      "outputPath": "/proxies/clip.mp4",
+      "overwrite": true,
+      "longEdge": 960,
+      "keyframeIntervalSeconds": 1,
+      "videoCodec": "h264",
+      "audio": "copy_or_aac",
+      "hdr": "reject"
+    },
+    "messages": [
+      {
+        "protocolVersion": 2,
+        "type": "progress",
+        "requestId": "proxy-1",
+        "phase": "frames",
+        "completed": 30,
+        "total": 60
+      },
+      {
+        "protocolVersion": 2,
+        "type": "progress",
+        "requestId": "proxy-1",
+        "phase": "finalizing",
+        "completed": 60,
+        "total": 60
+      },
+      {
+        "protocolVersion": 2,
+        "requestId": "proxy-1",
+        "ok": true,
+        "result": {
+          "output": "/proxies/clip.mp4",
+          "width": 960,
+          "height": 540,
+          "frameRate": {
+            "num": 30000,
+            "den": 1001
+          },
+          "durationTicks": 240240,
+          "audioSampleRate": 48000,
+          "audioCodec": "aac",
+          "audioCopied": true,
+          "videoEncoder": "h264_nvenc",
+          "videoPipeline": "readback",
+          "hardwareDecode": true,
+          "hardwareFallbackReason": null,
+          "bytes": 524288,
+          "elapsedMs": 412.5
+        },
+        "hostState": "ready"
+      }
+    ]
+  },
+  {
+    "name": "proxy of an HDR original is refused",
+    "requestValid": true,
+    "request": {
+      "protocolVersion": 2,
+      "operation": "proxy",
+      "requestId": "proxy-hdr",
+      "input": "/media/hdr.mov",
+      "outputPath": "/proxies/hdr.mp4"
+    },
+    "messages": [
+      {
+        "protocolVersion": 2,
+        "requestId": "proxy-hdr",
+        "ok": false,
+        "error": {
+          "code": "INVALID_INPUT",
+          "message": "/media/hdr.mov is HDR (pq); a proxy is SDR and would not match its colors"
+        },
+        "hostState": "ready"
+      }
+    ]
+  },
+  {
+    "name": "proxy with a long edge no canvas has",
+    "requestValid": false,
+    "request": {
+      "protocolVersion": 2,
+      "operation": "proxy",
+      "requestId": "proxy-edge",
+      "input": "/media/clip.mov",
+      "outputPath": "/proxies/clip.mp4",
+      "longEdge": 1
+    },
+    "messages": [],
+    "expectedErrorCode": "INVALID_INPUT"
+  },
+  {
+    "name": "proxy in another container",
+    "requestValid": false,
+    "request": {
+      "protocolVersion": 2,
+      "operation": "proxy",
+      "requestId": "proxy-container",
+      "input": "/media/clip.mov",
+      "outputPath": "/proxies/clip.mov"
+    },
+    "messages": [],
+    "expectedErrorCode": "INVALID_INPUT"
+  },
+  {
+    "name": "proxy with an unknown audio choice",
+    "requestValid": false,
+    "request": {
+      "protocolVersion": 2,
+      "operation": "proxy",
+      "requestId": "proxy-audio",
+      "input": "/media/clip.mov",
+      "outputPath": "/proxies/clip.mp4",
+      "audio": "copy"
+    },
+    "messages": [],
+    "expectedErrorCode": "INVALID_REQUEST"
   }
 ]
