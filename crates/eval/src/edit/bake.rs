@@ -24,65 +24,130 @@ pub(super) fn bake(
     project: &Project,
     targets: &[BakeTarget],
 ) -> Result<(Project, EditReport), EditError> {
+    let edited = bake_each(&BakeContext::new(project), targets)?;
+    Ok((edited, EditReport::default()))
+}
+
+pub(super) fn bake_and_read(
+    project: &Project,
+    targets: &[BakeTarget],
+) -> Result<(Project, Vec<serde_json::Result<String>>), EditError> {
     let context = &BakeContext::new(project);
+    let mut edited = bake_each(context, targets)?;
+    let values = targets
+        .iter()
+        .map(|target| {
+            if let Some(track) = caption_track(target) {
+                let captions = track_of(&mut edited, track)?.captions.as_ref();
+                return Ok(serde_json::to_string(
+                    captions.map_or(&[][..], |captions| &captions.cues),
+                ));
+            }
+            let Found {
+                slot, channel, at, ..
+            } = find(context, &mut edited, target)?;
+            slot.and_then(|slot| slot.json(channel))
+                .ok_or(EditError::UnknownTarget(at))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((edited, values))
+}
+
+fn bake_each<'a>(
+    context: &BakeContext<'a>,
+    targets: &'a [BakeTarget],
+) -> Result<Project, EditError> {
+    let project = context.project;
     let mut edited = project.clone();
     for target in targets {
-        match target {
-            BakeTarget::Track { track, property } if property == "captions" => {
-                bake_captions(project, &mut edited, track)?;
-            }
-            BakeTarget::Track { track, property } => {
-                let audio = &mut track_of(&mut edited, track)?.audio;
-                let bus = BusValues {
-                    gain: &mut audio.gain,
-                    pan: Some(&mut audio.pan),
-                    sends: &mut audio.sends,
-                    effects: &mut audio.effects,
-                };
-                let field = property.strip_prefix("audio.");
-                bake_bus(context, bus, field, &format!("track {track} {property}"))?;
-            }
-            BakeTarget::Master { property, .. } => {
-                let bus = BusValues {
-                    gain: &mut edited.audio.gain,
-                    pan: None,
-                    sends: &mut [],
-                    effects: &mut edited.audio.effects,
-                };
-                let field = property.strip_prefix("audio.");
-                bake_bus(context, bus, field, &format!("the master bus {property}"))?;
-            }
-            BakeTarget::Bus { bus, property } => {
-                let found = edited
-                    .audio
-                    .buses
-                    .iter_mut()
-                    .find(|candidate| &candidate.id == bus)
-                    .ok_or_else(|| EditError::UnknownTarget(format!("bus {bus}")))?;
-                let values = BusValues {
-                    gain: &mut found.gain,
-                    pan: Some(&mut found.pan),
-                    sends: &mut found.sends,
-                    effects: &mut found.effects,
-                };
-                let at = format!("bus {bus} {property}");
-                bake_bus(context, values, Some(property), &at)?;
-            }
-            BakeTarget::Clip { clip, property } => {
-                bake_clip(context, &mut edited, clip, property)?;
-            }
-            BakeTarget::Transition {
-                transition,
-                property,
-            } => bake_transition(context, &mut edited, transition, property)?,
-            BakeTarget::Node {
-                composition,
-                node,
-                property,
-            } => bake_node(context, &mut edited, composition, node, property)?,
+        if let Some(track) = caption_track(target) {
+            bake_captions(project, &mut edited, track)?;
+        } else {
+            bake_value(context, find(context, &mut edited, target)?)?;
         }
     }
-    Ok((edited, EditReport::default()))
+    Ok(edited)
+}
+
+fn caption_track(target: &BakeTarget) -> Option<&TrackId> {
+    match target {
+        BakeTarget::Track { track, property } if property == "captions" => Some(track),
+        _ => None,
+    }
+}
+
+struct Found<'a, 'e> {
+    slot: Option<Slot<'e>>,
+    channel: Option<usize>,
+    at: String,
+    window: TimeRange,
+    place: Option<Place<'a>>,
+}
+
+fn find<'a, 'e>(
+    context: &BakeContext<'a>,
+    edited: &'e mut Project,
+    target: &'a BakeTarget,
+) -> Result<Found<'a, 'e>, EditError> {
+    let of_bus = |bus: BusValues<'e>, field: Option<&str>, at: String| Found {
+        slot: field.and_then(|field| bus.slot(field)),
+        channel: None,
+        at,
+        window: context.extent,
+        place: None,
+    };
+    match target {
+        BakeTarget::Track { track, property } => {
+            let audio = &mut track_of(edited, track)?.audio;
+            let bus = BusValues {
+                gain: &mut audio.gain,
+                pan: Some(&mut audio.pan),
+                sends: &mut audio.sends,
+                effects: &mut audio.effects,
+            };
+            let field = property.strip_prefix("audio.");
+            Ok(of_bus(bus, field, format!("track {track} {property}")))
+        }
+        BakeTarget::Master { property, .. } => {
+            let bus = BusValues {
+                gain: &mut edited.audio.gain,
+                pan: None,
+                sends: &mut [],
+                effects: &mut edited.audio.effects,
+            };
+            let field = property.strip_prefix("audio.");
+            Ok(of_bus(bus, field, format!("the master bus {property}")))
+        }
+        BakeTarget::Bus { bus, property } => {
+            let found = edited
+                .audio
+                .buses
+                .iter_mut()
+                .find(|candidate| &candidate.id == bus)
+                .ok_or_else(|| EditError::UnknownTarget(format!("bus {bus}")))?;
+            let values = BusValues {
+                gain: &mut found.gain,
+                pan: Some(&mut found.pan),
+                sends: &mut found.sends,
+                effects: &mut found.effects,
+            };
+            Ok(of_bus(
+                values,
+                Some(property),
+                format!("bus {bus} {property}"),
+            ))
+        }
+        BakeTarget::Clip { clip, property } => find_in_clip(context, edited, clip, property),
+        BakeTarget::Transition {
+            transition,
+            property,
+        } => find_in_transition(context, edited, transition, property),
+        BakeTarget::Node {
+            composition,
+            node,
+            property,
+        } => find_in_node(context, edited, composition, node, property),
+    }
 }
 
 fn track_of<'a>(edited: &'a mut Project, track: &TrackId) -> Result<&'a mut Track, EditError> {
@@ -110,22 +175,12 @@ fn bake_captions(
     Ok(())
 }
 
-fn bake_bus(
-    context: &BakeContext<'_>,
-    bus: BusValues<'_>,
-    field: Option<&str>,
-    at: &str,
-) -> Result<(), EditError> {
-    let slot = field.and_then(|field| bus.slot(field));
-    bake_value(context, slot, None, at, context.extent, None)
-}
-
-fn bake_clip(
-    context: &BakeContext<'_>,
-    edited: &mut Project,
+fn find_in_clip<'a, 'e>(
+    context: &BakeContext<'a>,
+    edited: &'e mut Project,
     clip: &ClipId,
     property: &str,
-) -> Result<(), EditError> {
+) -> Result<Found<'a, 'e>, EditError> {
     let at = format!("clip {clip} {property}");
     let (track, position) = context
         .clip(clip)
@@ -140,8 +195,13 @@ fn bake_clip(
         found.timeline_range
     };
     let (property, channel) = channel_of(property);
-    let slot = clip_slot(found, property);
-    bake_value(context, slot, channel, &at, window, None)
+    Ok(Found {
+        slot: clip_slot(found, property),
+        channel,
+        at,
+        window,
+        place: None,
+    })
 }
 
 fn shutter_window(project: &Project, clip: &Clip) -> TimeRange {
@@ -154,12 +214,12 @@ fn shutter_window(project: &Project, clip: &Clip) -> TimeRange {
     .unwrap_or(range)
 }
 
-fn bake_transition(
-    context: &BakeContext<'_>,
-    edited: &mut Project,
+fn find_in_transition<'a, 'e>(
+    context: &BakeContext<'a>,
+    edited: &'e mut Project,
     transition: &TransitionRef,
     property: &str,
-) -> Result<(), EditError> {
+) -> Result<Found<'a, 'e>, EditError> {
     let TransitionRef { track, from, to } = transition;
     let of = format!("transition {from} to {to} of track {track}");
     let Some((track, position)) = context.transition(track, from, to) else {
@@ -169,18 +229,22 @@ fn bake_transition(
     let found = &mut edited.timeline.tracks[track].transitions[position];
     let window = found.timeline_range;
     let (field, channel) = channel_of(property);
-    let slot = effect_slot(&mut found.effect, field);
-    let at = format!("{of} {property}");
-    bake_value(context, slot, channel, &at, window, None)
+    Ok(Found {
+        slot: effect_slot(&mut found.effect, field),
+        channel,
+        at: format!("{of} {property}"),
+        window,
+        place: None,
+    })
 }
 
-fn bake_node<'a>(
+fn find_in_node<'a, 'e>(
     context: &BakeContext<'a>,
-    edited: &mut Project,
+    edited: &'e mut Project,
     composition: &CompositionId,
     node: &NodeId,
     property: &'a str,
-) -> Result<(), EditError> {
+) -> Result<Found<'a, 'e>, EditError> {
     let at = format!("composition {composition} node {node} {property}");
     let of = context
         .composition(composition)
@@ -190,13 +254,17 @@ fn bake_node<'a>(
         .ok_or_else(|| EditError::UnknownTarget(format!("node {node}")))?;
     let entry = &mut edited.compositions[outer].nodes[position];
     let (field, channel) = channel_of(property);
-    let slot = node_slot(context, &mut entry.op, field);
-    let place = Place {
-        composition: of,
-        node: &of.nodes[position],
-        control: field.strip_prefix("controls."),
-    };
-    bake_value(context, slot, channel, &at, no_time(), Some(place))
+    Ok(Found {
+        slot: node_slot(context, &mut entry.op, field),
+        channel,
+        at,
+        window: no_time(),
+        place: Some(Place {
+            composition: of,
+            node: &of.nodes[position],
+            control: field.strip_prefix("controls."),
+        }),
+    })
 }
 
 fn channel_of(property: &str) -> (&str, Option<usize>) {
@@ -207,14 +275,15 @@ fn channel_of(property: &str) -> (&str, Option<usize>) {
         .unwrap_or((property, None))
 }
 
-fn bake_value<'a>(
-    context: &BakeContext<'a>,
-    slot: Option<Slot<'_>>,
-    channel: Option<usize>,
-    at: &str,
-    window: TimeRange,
-    place: Option<Place<'a>>,
-) -> Result<(), EditError> {
+fn bake_value<'a>(context: &BakeContext<'a>, found: Found<'a, '_>) -> Result<(), EditError> {
+    let Found {
+        slot,
+        channel,
+        at,
+        window,
+        place,
+    } = found;
+    let at = at.as_str();
     let slot = slot.ok_or_else(|| EditError::UnknownTarget(at.to_owned()))?;
     let (channels, domain) = match slot.into_channels() {
         Ok(split) => split,

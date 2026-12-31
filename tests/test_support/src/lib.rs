@@ -144,6 +144,16 @@ pub enum Capability {
     YuvVideoFrames,
     /// A `WebCodecs` decoder that hands out the stream's own planes.
     StreamPlanes,
+    /// `WebCodecs` video encode at 10 bits.
+    WebcodecsTenBitEncode,
+    /// `WebCodecs` video encode wider than 8K.
+    WebcodecsLargeEncode,
+    /// `WebCodecs` HEVC decode.
+    HevcDecode,
+    /// `VideoFrame`s that keep the color space they are made with.
+    VideoFrameColor,
+    /// Writable OPFS file streams on a page.
+    OpfsWritable,
     /// Android hardware decoder buffers imported into the renderer's Vulkan device.
     AhbImport,
     /// A `MediaCodec` HEVC encoder that takes 8-bit 3840x2160 and 10-bit input.
@@ -221,6 +231,11 @@ impl Capability {
         Self::AudioAutostart,
         Self::YuvVideoFrames,
         Self::StreamPlanes,
+        Self::WebcodecsTenBitEncode,
+        Self::WebcodecsLargeEncode,
+        Self::HevcDecode,
+        Self::VideoFrameColor,
+        Self::OpfsWritable,
         Self::AhbImport,
         Self::MediacodecEncodeHevc,
         Self::MediacodecEncodeVp9,
@@ -293,6 +308,11 @@ impl Capability {
             Self::AudioAutostart => "audio-autostart",
             Self::YuvVideoFrames => "yuv-video-frames",
             Self::StreamPlanes => "stream-planes",
+            Self::WebcodecsTenBitEncode => "webcodecs-ten-bit-encode",
+            Self::WebcodecsLargeEncode => "webcodecs-large-encode",
+            Self::HevcDecode => "hevc-decode",
+            Self::VideoFrameColor => "video-frame-color",
+            Self::OpfsWritable => "opfs-writable",
             Self::AhbImport => "ahb-import",
             Self::MediacodecEncodeHevc => "mediacodec-encode-hevc",
             Self::MediacodecEncodeVp9 => "mediacodec-encode-vp9",

@@ -954,13 +954,19 @@ fn two_readers_of_one_object_fetch_each_byte_about_once() {
 }
 
 #[test]
-fn a_signature_the_probe_already_read_asks_for_nothing() {
-    let script = Script::new(8 * MIB);
+fn a_signature_the_probe_already_read_waits_for_no_request() {
+    let released = Arc::new(AtomicBool::new(false));
+    let script = hanging_after_probe(&released);
     let object = session(&script).open(URL).unwrap();
-    let mut head = Vec::new();
-    object.reader().take(12).read_to_end(&mut head).unwrap();
-    assert_eq!(head, content(12));
-    assert!(asked(&script).is_empty(), "{:?}", script.requests());
+    let mut reader = object.reader();
+    let mut head = [0; 12];
+    reader.read_exact(&mut head).unwrap();
+    assert_eq!(head[..], content(12));
+    await_requests(&script, 2);
+    let mut again = object.reader();
+    again.read_exact(&mut head).unwrap();
+    assert_eq!(head[..], content(12));
+    released.store(true, Ordering::Release);
 }
 
 #[test]

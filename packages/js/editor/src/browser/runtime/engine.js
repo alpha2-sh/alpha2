@@ -1,12 +1,13 @@
 import { PlaybackClock, WebEffectRegistry } from "alpha2/wasm";
 import { loadEngineWasm } from "./wasm.js";
+import { raceAbort } from "alpha2/abort";
 import { FrameSupply } from "alpha2/frame-supply";
 import { lossReportFromJson } from "alpha2/gpu-recovery";
 import { createRenderer } from "alpha2/renderer-choice";
 import { secondsToTicks } from "alpha2/project";
 import { wasmTrapCode } from "alpha2/worker-error";
 import { registerCaptionFonts } from "./caption-fonts.js";
-import { drawnEffectResources } from "../../core/compositions.js";
+import { ProjectLoads, drawnResourceIds } from "./project-loads.js";
 import { EditorError } from "../../core/document.js";
 
 /** Frames' worth of rendered results the preview keeps; see `setResultCacheBudget`. */
@@ -20,6 +21,13 @@ const PREPARE_AHEAD_SECONDS = 1;
 const PREPARE_CHECK_SECONDS = 0.25;
 const LONGEST_PLAYBACK_STEP_SECONDS = 0.25;
 
+const NOT_RENDERED = Object.freeze({ rendered: false, unchanged: false });
+
+const closeFrames = ({ frame, following }) => {
+  frame?.close();
+  following?.frame.close();
+};
+
 const effectKey = (definition) => `${definition.id}@${definition.version}`;
 
 /**
@@ -28,12 +36,14 @@ const effectKey = (definition) => `${definition.id}@${definition.version}`;
  */
 export class Engine {
   #registry = null;
+  #projectLoads = null;
   #crashed = false;
   #project = null;
   #supply = null;
   #revision = 0;
   #generation = 0;
   #superseded = null;
+  #stopped = new AbortController();
   #pending = null;
   #loop = null;
   #lastFrameAt = 0;
@@ -112,6 +122,7 @@ export class Engine {
       this.renderer,
     );
     this.#registry = wasm;
+    this.#projectLoads = new ProjectLoads(wasm);
     this.rendererChoice = choice;
     this.#effectResources = new Map();
     this.#sizeResultCache();
@@ -287,60 +298,61 @@ export class Engine {
   }
 
   /**
-   * Loads `project`, whose JSON is `text`, and syncs its LUT resources with the library,
-   * registering only those the project draws (`drawnEffectResources`). Bumps the revision so
-   * in-flight renders for the old project are dropped.
+   * Loads `project` and syncs its LUT resources with the library, registering only those the
+   * project draws (`drawnEffectResources`). Bumps the revision so in-flight renders for the old
+   * project are dropped. In a worker `project` is its `projectFacts`, and `sent` is what the page
+   * sent of it.
    *
    * Throws `missing_asset` for a drawn resource the library lacks and `invalid_effect_resource` for
    * one the engine cannot parse. Resources registered before the failure stay known, so the next
    * load neither leaks nor repeats them.
    */
-  loadProject(project, operation = "preview", text = JSON.stringify(project)) {
+  loadProject(project, operation = "preview", sent = null) {
     if (!this.#registry) throw new Error("the renderer is not initialized");
     try {
-      this.#load(project, operation, text);
+      this.#load(project, operation, sent);
     } catch (error) {
       this.#noteCrash(error);
       throw error;
     }
   }
 
-  #load(project, operation, text) {
-    const drawn = project.effect_resources?.length
-      ? drawnEffectResources(project)
-      : new Set();
+  #load(project, operation, sent) {
+    const drawn = new Set(
+      sent ? project.drawnResources : drawnResourceIds(project),
+    );
     // Parsing a LUT is costly and edits rarely change one, so unchanged resources stay.
-    for (const resource of project.effect_resources ?? []) {
-      if (!drawn.has(resource.id)) continue;
-      const asset = this.library.get(resource.id);
+    for (const id of drawn) {
+      const asset = this.library.get(id);
       if (!asset || asset.kind !== "lut3d")
         throw new EditorError(
           "missing_asset",
-          `Relink ${resource.id} before ${operation}`,
+          `Relink ${id} before ${operation}`,
           operation,
-          resource.id,
+          id,
         );
-      if (this.#effectResources.get(resource.id) === asset.text) continue;
+      if (this.#effectResources.get(id) === asset.text) continue;
       try {
-        this.#registry.registerLut3d(resource.id, asset.text);
+        this.#registry.registerLut3d(id, asset.text);
       } catch (error) {
         throw new EditorError(
           "invalid_effect_resource",
-          `${asset.name ?? resource.id} is not a 3D LUT the engine reads: ${error instanceof Error ? error.message : String(error)}`,
+          `${asset.name ?? id} is not a 3D LUT the engine reads: ${error instanceof Error ? error.message : String(error)}`,
           operation,
-          resource.id,
+          id,
           true,
           { cause: error },
         );
       }
-      this.#effectResources.set(resource.id, asset.text);
+      this.#effectResources.set(id, asset.text);
     }
     for (const id of [...this.#effectResources.keys()]) {
       if (drawn.has(id)) continue;
       this.#registry.unregisterEffectResource(id);
       this.#effectResources.delete(id);
     }
-    this.#registry.loadProject(text);
+    if (sent) this.#projectLoads.receive(sent);
+    else this.#projectLoads.load(project);
     this.#project = project;
     this.#revision += 1;
     this.#registry.resetPlayer();
@@ -589,7 +601,11 @@ export class Engine {
           request.waiters.forEach(({ resolve }) => resolve(rendered));
         } catch (error) {
           this.#noteCrash(error);
-          request.waiters.forEach(({ reject }) => reject(error));
+          request.waiters.forEach(({ resolve, reject }) =>
+            this.#stopped.signal.aborted
+              ? resolve(NOT_RENDERED)
+              : reject(error),
+          );
         }
       }
     } finally {
@@ -599,12 +615,25 @@ export class Engine {
     }
   }
 
+  #pixelsFor = (layer, seconds, options) => {
+    const stopped = this.#stopped.signal;
+    const signal = options.signal
+      ? AbortSignal.any([options.signal, stopped])
+      : stopped;
+    return raceAbort(
+      this.sources.pixelsFor(layer, seconds, { ...options, signal }),
+      stopped,
+      closeFrames,
+    );
+  };
+
   async #renderOnce({ seconds, generation, context, onProvisional, capture }) {
     const revision = this.#revision;
     const isCurrent = () =>
+      !this.#stopped.signal.aborted &&
       revision === this.#revision &&
       (generation === null || generation === this.#generation);
-    if (!isCurrent()) return { rendered: false, unchanged: false };
+    if (!isCurrent()) return NOT_RENDERED;
     await this.sources.release(context.liveSourceIds);
     const started = performance.now();
     const superseded = onProvisional ? new AbortController() : null;
@@ -624,7 +653,7 @@ export class Engine {
         liveSourceIds: context.liveSourceIds,
         opaqueOf: this.#opaqueOf,
         getLayer: context.getLayer,
-        pixelsFor: this.sources.pixelsFor,
+        pixelsFor: this.#pixelsFor,
         retainVideoConsumers: this.sources.retainConsumers,
         isCurrent,
         ...(superseded
@@ -636,7 +665,7 @@ export class Engine {
       });
     if (!playback) {
       if (nearestDrawn) this.#registry.resetPlayer();
-      return { rendered: false, unchanged: false };
+      return NOT_RENDERED;
     }
     const unchanged = playback.unchanged === true;
     if (unchanged) this.#unchanged += 1;
@@ -713,6 +742,7 @@ export class Engine {
       renderSize: [this.canvas.width, this.canvas.height],
       backend: this.backend,
       readbackRecovery: this.#readbackRecovery(),
+      ...this.#projectLoads.counts,
     };
     this.lastDiagnostics = diagnostics;
     this.onDiagnostics?.(diagnostics);
@@ -730,8 +760,13 @@ export class Engine {
     this.#lastFrameAt = 0;
   }
 
-  async dispose() {
+  stop() {
+    this.#stopped.abort();
     this.invalidate();
+  }
+
+  async dispose() {
+    this.stop();
     this.#revision += 1;
     await this.#loop;
     this.free();

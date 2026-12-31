@@ -1,5 +1,7 @@
 use crate::{ShapesPlan, sample_paint, sample_path, sample_point};
-use alpha2_geometry::{CanvasSize, EvaluatedItem, Stopped, VectorScene, build_scene};
+use alpha2_geometry::{
+    CanvasSize, EvaluatedItem, Outline, Stopped, VectorOp, VectorScene, build_scene,
+};
 use alpha2_model::{
     Animated, AnimatedPoint, Interpolation, Keyframe, Paint, Path, PathVertex, PointKeyframe, Rgba,
     ShapeItem, Subpath, Vec2,
@@ -103,6 +105,44 @@ fn a_static_subtree_beside_an_animated_item_is_shared_between_frames() {
     );
     assert!(Arc::ptr_eq(&group_items(&a), &group_items(&b)));
     assert_ne!(a[0], b[0]);
+}
+
+fn outlines(scene: &VectorScene) -> Vec<Arc<Outline>> {
+    scene
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            VectorOp::Fill { path, .. } => Some(Arc::clone(path)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_still_parts_of_an_animated_tree_keep_their_outlines_for_the_last_two_sizes() {
+    const FILL: &str = r#"{"type":"fill","paint":{"mode":"constant","value":{
+        "type":"solid","color":{"red":1,"green":1,"blue":1,"alpha":1}}}}"#;
+    let moving = format!(r#"{{"type":"group","items":[{MOVING_ELLIPSE},{FILL}]}}"#);
+    let plan = ShapesPlan::new(&items(&format!("[{moving},{STATIC_GROUP}]")));
+    let sizes = [
+        CanvasSize::new(640, 360),
+        CanvasSize::new(320, 180),
+        CanvasSize::new(64, 36),
+    ];
+    let still_of = |scene: &VectorScene| Arc::clone(&outlines(scene)[0]);
+    let first = sizes.map(|size| scene(&plan, MediaTime(0), size));
+    for (size, first) in sizes.iter().zip(&first).skip(1) {
+        let later = scene(&plan, MediaTime(500), *size);
+        assert!(Arc::ptr_eq(&still_of(first), &still_of(&later)));
+        assert_ne!(outlines(first)[1], outlines(&later)[1], "the ellipse moves");
+        assert_eq!(
+            *later,
+            build_scene(&plan.evaluate(MediaTime(500), 16.0 / 9.0), *size)
+        );
+    }
+    let evicted = scene(&plan, MediaTime(0), sizes[0]);
+    assert_eq!(evicted, first[0]);
+    assert!(!Arc::ptr_eq(&still_of(&first[0]), &still_of(&evicted)));
 }
 
 fn point_keys(out_tangent: Vec2, in_tangent: Vec2, interpolation: Interpolation) -> AnimatedPoint {

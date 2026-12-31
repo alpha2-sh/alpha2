@@ -11,7 +11,7 @@ use alpha2_gpu::GpuContext;
 use alpha2_media::{
     ChromaLocation, ColorMetadata, Orientation, Rect, Rotation, SourceId, VideoCodec, YuvEncoding,
 };
-use alpha2_model::ValidProject;
+use alpha2_model::{ProjectParts, ValidProject};
 use alpha2_render::{
     EffectId, Lut3dData, RenderSize, Renderer, SourceFit, SourcePresentation, builtin_catalog_json,
 };
@@ -189,6 +189,7 @@ impl WebCompiledEffect {
 pub struct WebEffectRegistry {
     backend: Backend,
     project: Option<EngineProject>,
+    parts: Option<ProjectParts>,
     audio: ProjectAudio,
     exporter: Option<Exporter>,
     texts: TextTextures,
@@ -258,36 +259,14 @@ struct BrowserAdapterInfo {
 }
 
 impl BrowserAdapterInfo {
-    /// Requests an adapter from `navigator.gpu` with wgpu's (empty) options, which yields the
-    /// renderer's adapter, and reads its `info`. Empty without WebGPU or an answer.
+    /// The `info` of the adapter the renderer gets. Empty without WebGPU or an answer.
     async fn read() -> Self {
-        use wasm_bindgen::JsCast;
         let get = |target: &JsValue, name: &str| {
             web_sys::js_sys::Reflect::get(target, &JsValue::from_str(name))
                 .ok()
                 .filter(|value| !value.is_undefined() && !value.is_null())
         };
-        let Some(gpu) = get(&web_sys::js_sys::global(), "navigator").and_then(|n| get(&n, "gpu"))
-        else {
-            return Self::default();
-        };
-        let Some(request) = get(&gpu, "requestAdapter")
-            .and_then(|value| value.dyn_into::<web_sys::js_sys::Function>().ok())
-        else {
-            return Self::default();
-        };
-        let Some(promise) = request
-            .call0(&gpu)
-            .ok()
-            .and_then(|value| value.dyn_into::<web_sys::js_sys::Promise>().ok())
-        else {
-            return Self::default();
-        };
-        let Some(adapter) = wasm_bindgen_futures::JsFuture::from(promise)
-            .await
-            .ok()
-            .filter(|value| !value.is_null() && !value.is_undefined())
-        else {
+        let Ok(Some(adapter)) = request_browser_adapter().await else {
             return Self::default();
         };
         let info = get(&adapter, "info").unwrap_or(JsValue::NULL);
@@ -355,6 +334,27 @@ impl BrowserAdapterInfo {
             "timestampQueries": adapter.timestamp_queries,
         })
     }
+}
+
+/// Requests an adapter from `navigator.gpu` with wgpu's (empty) options, which yields the
+/// renderer's adapter.
+async fn request_browser_adapter() -> Result<Option<JsValue>, JsValue> {
+    use wasm_bindgen::JsCast;
+    let get = |target: &JsValue, name: &str| {
+        web_sys::js_sys::Reflect::get(target, &JsValue::from_str(name))
+    };
+    let present = |value: &JsValue| !value.is_undefined() && !value.is_null();
+    let navigator = get(&web_sys::js_sys::global(), "navigator")?;
+    let gpu = get(&navigator, "gpu")?;
+    if !present(&gpu) {
+        return Ok(None);
+    }
+    let promise = get(&gpu, "requestAdapter")?
+        .dyn_into::<web_sys::js_sys::Function>()?
+        .call0(&gpu)?
+        .dyn_into::<web_sys::js_sys::Promise>()?;
+    let adapter = wasm_bindgen_futures::JsFuture::from(promise).await?;
+    Ok(Some(adapter).filter(present))
 }
 
 enum WebCanvas {
@@ -538,6 +538,33 @@ fn software_webgl2_renderer() -> Option<String> {
     renderer.filter(|name| alpha2_gpu::software_renderer_name(name))
 }
 
+/// Chrome and Firefox answer `getContext` with `null` both without a GPU and while they withhold
+/// one, so a refused context is no proof.
+fn browser_lacks_webgl2() -> bool {
+    web_sys::js_sys::Reflect::get(
+        &web_sys::js_sys::global(),
+        &JsValue::from_str("WebGL2RenderingContext"),
+    )
+    .is_ok_and(|interface| interface.is_undefined())
+}
+
+fn no_gpu_in_this_browser() -> JsValue {
+    let error = coded_error(
+        Code::GpuInitFailed,
+        "the browser offers no WebGPU adapter and has no WebGL2",
+    );
+    let failure = web_sys::js_sys::Object::new();
+    for (key, value) in [("code", "INVALID_INPUT"), ("resource", "gpu")] {
+        let _ = web_sys::js_sys::Reflect::set(
+            &failure,
+            &JsValue::from_str(key),
+            &JsValue::from_str(value),
+        );
+    }
+    let _ = web_sys::js_sys::Reflect::set(&error, &JsValue::from_str("failure"), &failure);
+    error
+}
+
 /// `WEBGL_debug_renderer_info.UNMASKED_RENDERER_WEBGL`.
 const GL_UNMASKED_RENDERER: u32 = 0x9246;
 /// `RENDERER`.
@@ -639,6 +666,7 @@ impl WebEffectRegistry {
         Self {
             backend,
             project: None,
+            parts: None,
             audio: ProjectAudio::default(),
             exporter: None,
             texts: TextTextures::new(),
@@ -786,7 +814,8 @@ impl WebEffectRegistry {
     ///
     /// # Errors
     /// - `GPU_INIT_FAILED`: no device opened or only a refused software adapter was offered; after
-    ///   a failed WebGPU device, any WebGL2 failure, naming both.
+    ///   a failed WebGPU device, any WebGL2 failure, naming both. Its `failure` is `INVALID_INPUT`
+    ///   (`gpu`) when the browser offers no WebGPU adapter and has no WebGL2 at all.
     /// - `GPU_DEVICE_LOST`: WebGL context was lost and not restored.
     /// - `INVALID_INPUT`: canvas cannot take a GPU surface or options are invalid, or the canvas is
     ///   larger than the GPU's largest texture; it is then still free for another context.
@@ -864,6 +893,8 @@ impl WebEffectRegistry {
                     }
                 }
             }
+        } else if browser_lacks_webgl2() && matches!(request_browser_adapter().await, Ok(None)) {
+            return Err(no_gpu_in_this_browser());
         }
         let refusal = |code: Code, reason: String| match &webgpu_failure {
             Some(webgpu) => coded_error(
@@ -2188,8 +2219,35 @@ impl WebEffectRegistry {
     /// Loading ends a running export (`endExport`), so its next step is refused.
     #[wasm_bindgen(js_name = loadProject)]
     pub fn load_project(&mut self, json: &str) -> Result<(), JsValue> {
-        let project = ValidProject::from_json(json).map_err(|error| typed_error(&error))?;
-        let mut snapshot = EngineProject::of_valid(project).map_err(|error| typed_error(&error))?;
+        self.show(ValidProject::from_json(json).map_err(|error| typed_error(&error))?)?;
+        self.parts = None;
+        Ok(())
+    }
+
+    /// `loadProject` for a project in parts (a `ProjectUpdate` of `alpha2/project-parts`): the
+    /// parts the last `syncProject` used need not be sent again. The outcome is that of
+    /// `loadProject` with the complete text. `loadProject` forgets every part.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` for a part that is neither sent nor held or does not fit, and for a project
+    /// that does not load. The project shown and the held parts stay.
+    #[wasm_bindgen(js_name = syncProject)]
+    pub fn sync_project(
+        &mut self,
+        #[wasm_bindgen(
+            unchecked_param_type = "{ readonly project: string; readonly leftOut: string; readonly parts: readonly { readonly key: number; readonly json: string; readonly leftOut?: string }[] }"
+        )]
+        update: &JsValue,
+    ) -> Result<(), JsValue> {
+        let parts = crate::project_update::load_update(self.parts.as_ref(), update)?;
+        self.show(parts.project().clone())?;
+        self.parts = Some(parts);
+        Ok(())
+    }
+
+    fn show(&mut self, project: ValidProject) -> Result<(), JsValue> {
+        let mut snapshot = EngineProject::of_valid_after(project, self.project.as_ref())
+            .map_err(|error| typed_error(&error))?;
         if let Some(previous) = &self.project {
             snapshot.set_opaque_sources(kept_opaque_sources(previous, &snapshot));
         }
@@ -2226,6 +2284,16 @@ impl WebEffectRegistry {
             .ok_or_else(|| invalid_state("no project is loaded"))?
             .set_opaque_sources(sources);
         Ok(())
+    }
+
+    /// How many sources of the last `setOpaqueSources` still hold: `loadProject` drops those that
+    /// changed.
+    #[wasm_bindgen(getter, js_name = opaqueSourceCount)]
+    #[must_use]
+    pub fn opaque_source_count(&self) -> usize {
+        self.project
+            .as_ref()
+            .map_or(0, |project| project.opaque_sources().len())
     }
 
     /// Uploads project-rate planar audio for one source, replacing overlapping windows and joining
@@ -2775,9 +2843,11 @@ impl WebEffectRegistry {
         frame_needs_json(&needs)
     }
 
-    /// [`Self::frame_needs`], and keeps the frame's sources from eviction until it is drawn or
-    /// another frame is held: call it before the first decode and upload of a frame. `renderAt`,
-    /// `readRgbaAt` and the export calls hold a frame themselves when they find a source missing.
+    /// [`Self::frame_needs`], and keeps the frame's sources from eviction until it is drawn,
+    /// another frame is held, or an export begins or ends: call it before the first decode and
+    /// upload of a frame. Drawing another time leaves it held. `renderAt`, `readRgbaAt` and the
+    /// export calls keep the sources of a frame they find incomplete, beside a held one, until the
+    /// next frame is drawn; the limit for one frame bounds what is kept in all.
     ///
     /// # Errors
     /// Refuses with `RESOURCE_LIMIT` a frame whose sources do not fit the limit for one frame
@@ -2790,20 +2860,22 @@ impl WebEffectRegistry {
             .project
             .as_ref()
             .ok_or_else(|| invalid_state("no project is loaded"))?;
+        let time = MediaTime(time_ticks);
         let needs = project
-            .frame_needs(MediaTime(time_ticks))
+            .frame_needs(time)
             .map_err(|error| typed_error(&error))?;
+        let held = (time, needs.as_slice());
         match &mut self.backend {
             Backend::Gpu(gpu) => {
                 let format = gpu.renderer.intermediate_format();
-                hold_needs(&mut gpu.frames, project, &needs, |size| {
+                hold_needs(&mut gpu.frames, project, held, |size| {
                     texture_byte_len(size, format)
                 })
             }
             Backend::Cpu(cpu) => hold_needs(
                 &mut cpu.frames,
                 project,
-                &needs,
+                held,
                 crate::cpu_backend::picture_bytes,
             ),
         }
@@ -3662,7 +3734,7 @@ impl GpuState {
                 readback,
             } => (index, time, readback),
         };
-        self.frames.unpin();
+        self.frames.unpin_drawn(time.ticks());
 
         self.ticks.follow();
         let (readback, _) = export_readback_promise(
@@ -3726,7 +3798,7 @@ impl GpuState {
                 readback,
             } => (index, time, readback),
         };
-        self.frames.unpin();
+        self.frames.unpin_drawn(time.ticks());
         self.ticks.follow();
         let (readback, retained_bytes) = export_readback_promise(
             readback,
@@ -3799,7 +3871,7 @@ impl GpuState {
                 texture,
             } => (index, time, texture),
         };
-        self.frames.unpin();
+        self.frames.unpin_drawn(time.ticks());
         self.ticks.follow();
         present_texture(
             self.surface.as_ref(),
@@ -3889,7 +3961,7 @@ impl GpuState {
             pin_frame(&mut self.frames, project, time)?;
             return export_waiting(project, time, &missing);
         };
-        self.frames.unpin();
+        self.frames.unpin_drawn(time.ticks());
         self.ticks.follow();
         let (readback, retained_bytes) = export_readback_promise(
             readback_handle,
@@ -3969,7 +4041,7 @@ impl GpuState {
             )
             .map_err(|error| typed_error(&error))?;
         if playback.missing_sources.is_empty() {
-            self.frames.unpin();
+            self.frames.unpin_drawn(playback.requested_time.ticks());
         } else {
             pin_frame(&mut self.frames, project, playback.requested_time)?;
         }

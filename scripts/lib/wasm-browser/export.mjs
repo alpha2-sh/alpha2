@@ -457,6 +457,59 @@ report({
 `;
 }
 
+export function heldFrameOutlivesOtherFrames() {
+  return `
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+${layeredProject}
+const count = 6, width = 64, height = 48;
+const AFTER_THE_CLIPS = 240000n;
+const pixels = new Uint8Array(width * height * 4).fill(255);
+const project = JSON.parse(layered(count, width, height));
+for (const source of project.sources) source.kind = "video";
+const run = (engine) => {
+  const one = engine.uploadRgbaFrame("probe", 0n, width, height, pixels).retainedBytes;
+  engine.releaseSourceFrames("probe");
+  engine.setUploadedFrameBudget(one * 1.5);
+  engine.loadProject(JSON.stringify(project));
+  const upload = (need) => engine.uploadRgbaFrame(need.sourceId, BigInt(need.mediaTimeTicks), width, height, pixels);
+  const heldPast = (others) => {
+    engine.clearFrames();
+    const needs = JSON.parse(engine.holdFrame(0n));
+    needs.slice(0, 3).forEach(upload);
+    const missing = others.map((time) => JSON.parse(engine.renderAt(time)).missingSources.length);
+    needs.slice(3).forEach(upload);
+    const kept = Number(engine.uploadedFrameBytes) / one;
+    const drawn = count - JSON.parse(engine.renderAt(0n)).missingSources.length;
+    engine.uploadRgbaFrame("after", 0n, width, height, pixels);
+    return { missing, kept, drawn, afterDrawing: Number(engine.uploadedFrameBytes) / one };
+  };
+  const row = {
+    alone: heldPast([]),
+    pastAWholeFrame: heldPast([AFTER_THE_CLIPS]),
+    pastAnIncompleteFrame: heldPast([60000n]),
+    pastBoth: heldPast([60000n, AFTER_THE_CLIPS]),
+  };
+  engine.holdFrame(0n);
+  const incomplete = JSON.parse(engine.renderAt(60000n)).missingFrames;
+  incomplete.forEach(upload);
+  const waited = JSON.parse(engine.renderAt(60000n)).missingSources.length;
+  engine.free();
+  return { ...row, waited };
+};
+const rows = {
+  gpu: run(await WebEffectRegistry.createForCanvas(new OffscreenCanvas(width, height))),
+  cpu: run(WebEffectRegistry.createCpu(new OffscreenCanvas(width, height))),
+};
+report({
+  ok: Object.values(rows).every(({ waited, ...held }) => waited === 0
+    && Object.values(held).every(({ kept, drawn, afterDrawing }) => kept === count && drawn === count && afterDrawing <= 1)
+    && String(held.pastBoth.missing) === count + ",0"),
+  rows,
+});
+`;
+}
+
 // Alpha is offered only where a real one-frame encode keeps it.
 export function exportPixels() {
   return `
@@ -579,7 +632,7 @@ for (const { codec, width, height, minimum } of cases) {
   }
 }
 if (results.every((result) => result.skipped !== undefined))
-  skip("webcodecs-video", "this browser encodes none of VP9, AV1 and HEVC at 10 bits", { results });
+  skip("webcodecs-ten-bit-encode", "this browser encodes none of VP9, AV1 and HEVC at 10 bits", { results });
 report({ ok: results.every((result) => result.skipped !== undefined || result.holds), results });
 `;
 }

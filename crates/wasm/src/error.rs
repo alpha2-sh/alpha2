@@ -134,6 +134,7 @@ impl EngineTyped for alpha2_render::LutParseError {}
 impl EngineTyped for alpha2_text::TextRasterError {}
 impl EngineTyped for alpha2_model::ModelError {}
 impl EngineTyped for alpha2_model::ProjectLoadError {}
+impl EngineTyped for alpha2_model::ProjectPartsError {}
 impl EngineTyped for alpha2_time::TimeRangeError {}
 impl EngineTyped for alpha2_time::FrameRateError {}
 impl EngineTyped for alpha2_media::RateControlError {}

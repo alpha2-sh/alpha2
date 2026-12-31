@@ -90,25 +90,23 @@ pub(crate) fn pin_frame<T>(
     let needs = project
         .frame_needs(time)
         .map_err(|error| typed_error(&error))?;
-    pin_needs(frames, &needs);
+    frames.pin(keys_of(&needs));
     Ok(())
 }
 
-fn pin_needs<T>(frames: &mut FrameStore<T>, needs: &[FrameNeed]) {
-    frames.pin(
-        needs
-            .iter()
-            .map(|need| (need.source_id.as_str().to_owned(), need.media_time.ticks())),
-    );
+fn keys_of(needs: &[FrameNeed]) -> impl Iterator<Item = (String, i64)> {
+    needs
+        .iter()
+        .map(|need| (need.source_id.as_str().to_owned(), need.media_time.ticks()))
 }
 
 pub(crate) fn hold_needs<T>(
     frames: &mut FrameStore<T>,
     project: &EngineProject,
-    needs: &[FrameNeed],
+    (time, needs): (MediaTime, &[FrameNeed]),
     picture_bytes: impl Fn(RenderSize) -> u64,
 ) -> Result<(), WorkingSetOverBudget> {
-    pin_needs(frames, needs);
+    frames.hold(time.ticks(), keys_of(needs));
     let stills: HashSet<_> = project
         .project()
         .sources

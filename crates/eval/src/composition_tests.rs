@@ -1212,6 +1212,7 @@ fn the_plans_of_one_project_hold_at_most_the_plan_budget_together() {
     assert!(!index.plans_too_large());
     assert_eq!(index.plan_errors(range(0, 10_000)), []);
 
+    let one_shown = project.clone();
     // With b shown too, every composition is refused regardless of compile order.
     let mut clip = project.timeline.tracks[0].clips[0].clone();
     clip.id = alpha2_model::ClipId::new("second").expect("id");
@@ -1219,7 +1220,15 @@ fn the_plans_of_one_project_hold_at_most_the_plan_budget_together() {
     clip.composition = Some(ClipComposition::new(CompositionId::new("b").expect("id")));
     project.timeline.tracks[0].clips.push(clip);
     project.validate().expect("valid project");
+    let one_shown = (one_shown, index);
     let index = ActiveIndex::build(&project).expect("indexes");
+    let valid = alpha2_model::ValidProject::try_from(project.clone()).expect("valid project");
+    let after = ActiveIndex::of_valid_after(&valid, Some((&one_shown.0, &one_shown.1)));
+    let after = after.expect("indexes");
+    assert!(after.plans_too_large());
+    let one_shown = alpha2_model::ValidProject::try_from(one_shown.0).expect("valid project");
+    let back = ActiveIndex::of_valid_after(&one_shown, Some((&project, &after)));
+    assert!(!back.expect("indexes").plans_too_large());
     // The cause is the whole document, so an export lists it once, for the first clip.
     assert!(index.plans_too_large());
     assert!(matches!(
@@ -1788,6 +1797,23 @@ fn the_largest_parity_fixture_plans_into_a_known_number_of_bytes() {
         plan_composition_within(composition, &lookup, &mut budget).expect("plans");
     }
     assert_eq!(MAX_PLAN_BYTES - budget.left, 45_367);
+
+    let planned = lookup.into_planned();
+    let lookup = Lookup::new(
+        &project.compositions,
+        &project.sources,
+        (project.settings.width, project.settings.height),
+    )
+    .reusing_equal_plans_of(Some(&planned));
+    let mut budget = PlanBudget::new(MAX_PLAN_BYTES);
+    for composition in &project.compositions {
+        plan_composition_within(composition, &lookup, &mut budget).expect("plans");
+    }
+    assert_eq!(
+        MAX_PLAN_BYTES - budget.left,
+        45_367,
+        "plans that are reused count as new ones do"
+    );
 }
 
 fn image_panel(inputs: &[(&str, Option<&str>)]) -> NodeOp {

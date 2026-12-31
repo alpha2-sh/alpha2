@@ -182,6 +182,11 @@ fn baking_a_split_value_bakes_its_bound_channels() {
         channels.clone()
     };
     let property = "effect.params.center";
+    let values = |project: &Project, targets: &Value| {
+        let project = project.clone().try_into().expect("a valid project");
+        let values = baked_values_json(&project, &targets.to_string()).expect("values");
+        serde_json::from_str::<Value>(&values).expect("json")
+    };
 
     let project = with_split_center([true, true]);
     let one = json!([{ "composition": "look", "node": "fx", "property": format!("{property}.channels[1]") }]);
@@ -194,6 +199,7 @@ fn baking_a_split_value_bakes_its_bound_channels() {
         Some(vec![0.5, 1.0, 0.5]),
         "clamped to the parameter's range, 0..=1"
     );
+    assert_eq!(values(&project, &one), json!([baked[1]]));
 
     let whole = json!([{ "composition": "look", "node": "fx", "property": property }]);
     let (edited, _) = apply(&project, &bake_request(&whole)).expect("bake every channel");
@@ -201,6 +207,8 @@ fn baking_a_split_value_bakes_its_bound_channels() {
     let baked = channels(&mut edited);
     assert_eq!(keyed(&baked[0]), keyed(&baked[1]));
     assert_eq!(keyed(&baked[0]), Some(vec![0.5, 1.0, 0.5]));
+    let split = json!({ "mode": "split", "channels": baked });
+    assert_eq!(values(&project, &whole), json!([split]));
     for frame in 0..30 {
         assert_eq!(
             state(&project, frame * FRAME),
@@ -215,6 +223,8 @@ fn baking_a_split_value_bakes_its_bound_channels() {
     let baked = channels(&mut edited);
     assert_eq!(baked[0], alpha2_model::Animated::Constant { value: 0.25 });
     assert!(keyed(&baked[1]).is_some());
+    let split = json!({ "mode": "split", "channels": baked });
+    assert_eq!(values(&half, &whole), json!([split]));
     let constant = json!([{ "composition": "look", "node": "fx", "property": format!("{property}.channels[0]") }]);
     assert!(matches!(
         apply(&half, &bake_request(&constant)),

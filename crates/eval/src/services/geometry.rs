@@ -98,6 +98,23 @@ pub fn hit_test(
     Ok(query::hit_test(&evaluated, size, at))
 }
 
+/// Every fill or stroke painting the normalized point `(x, y)`, as tree paths, front first; the
+/// first is [`hit_test`]'s answer.
+///
+/// # Errors
+/// Refuses items that are not a valid content tree, or a bad size or time.
+pub fn hit_test_all(
+    items_json: &str,
+    ticks: f64,
+    (width, height): (u32, u32),
+    (x, y): (f64, f64),
+) -> Result<Vec<String>, String> {
+    let size = canvas(width, height)?;
+    let at = point(x, y)?;
+    let evaluated = crate::evaluate_items(&items(items_json)?, time(ticks)?, aspect(size));
+    Ok(query::hit_test_all(&evaluated, size, at))
+}
+
 /// The point of a path nearest `(x, y)`: `{ subpath, segment, t, point, distance }`
 /// (`distance` in pixels), or `null` for an empty path.
 ///
@@ -369,6 +386,14 @@ pub fn parity_cases() -> Vec<(&'static str, String)> {
                 "{:?}",
                 [(0.5, 0.5), (0.3, 0.45), (0.9, 0.9)]
                     .map(|point| hit_test(&tree, 60_000.0, size, point).expect("hit"))
+            ),
+        ),
+        (
+            "hitTestAll",
+            format!(
+                "{:?}",
+                [(0.5, 0.5), (0.3, 0.45), (0.9, 0.9)]
+                    .map(|point| hit_test_all(&tree, 60_000.0, size, point).expect("hits"))
             ),
         ),
         ("nearestPoint", nearest_point(curve, size, (0.4, 0.3)).expect("nearest")),

@@ -98,9 +98,45 @@ An export without video draws nothing and has `decodeDiagnostics` alone.
 - **Window lifecycle**: attaching replaces any prior window; `resize(width, height)` tracks size changes; `detachWindow()` waits up to 4 s for the preview thread to release the native surface (on timeout it emits a diagnostic and sets `lastError()`); `close()`/`end()` blocks until the thread exits. A seek queued immediately before `detachWindow()` is preserved as the player's position for re-attach and resume. Playing without a window (before the first attach or after `detachWindow()`) draws nothing but keeps time: `positionTicks()`, audio, levels and `Ended` follow the clock.
 - **Quality and motion blur**: `PlayerRequest.shutterSamples` caps motion-blur samples (default `8`, max `64`). `PlayerRequest.previewScale` sets render scale relative to canvas in `(0, 8]` (default `0.5`); `setPreviewScale(scale)` updates live and drops cached frames (omitting it on `update` preserves the active scale; out-of-range throws `InvalidInput`).
 - **Live updates**: `update(request)` swaps project, assets, and effects at the current position (playing or paused). Unchanged sources keep decoders/frames, unchanged effects keep compiled shaders, and unchanged effect resources stay cached. Audio transitions gaplessly after ~0.2 s of pre-mixed audio (sample-rate changes restart audio); an update that removes every audible source stops the sound and plays on by the wall clock, and one that brings a silent play other sound to read starts it; both post `Playing(sounding)`. Other updates of a silent play leave its clock alone. Failed loads throw leaving the player unchanged; frame draw errors skip presentation and populate `lastError()`. A lost GPU device is replaced by a new one on the same window at the next frame drawn (once per frame); if none opens, the next `attach` tries again.
+- **Updates in parts**: `updateParts(request, leftOut, parts)` is `update` for a project cut by `ProjectCutter` of `alpha2/project-parts`, so an edit sends and parses only what it changed (see [Updating a player by parts](#updating-a-player-by-parts)).
 - **Transport**: `playWith(PlayOptions(startTicks, endTicks, looping, rate))` (`play()` uses defaults) plays a range at any non-zero finite `rate` (negative plays backward). On iOS a project of any sample rate sounds on any route; elsewhere the output must take the project's rate. Only rate `1` outputs audio (including gapless looping) and audio-clocks video; other rates are silent and wall-clocked. The picture follows the sound that is heard: the output's own delay (route, device buffer) is measured and subtracted, so the first frame stays until its sound is heard. When the mix falls behind, the picture waits for the sound; while an output takes no sound, or none is left, the picture goes on by the wall clock from the time shown, and waits for a sound that comes back behind it, so it never goes back. `setAudioOffset(ms)` (-2000 to 2000, else `InvalidInput`; positive shows the picture later) adds a delay the system does not report, such as a wireless headset's. An output that failed or went away (headphones unplugged, another route) is opened again once, at the next play or at the heard position while playing; when that fails too, playing goes on silent. A play without sound (no output device, a missing or unreadable sound file) says why once per cause in `lastError()` and `Failed`; it is no reason to end the player. Invalid rates or ranges throw `InvalidInput`.
 - **Inspection**: `positionTicks()` (while sounding, the position heard), `isPlaying()`, `isSounding()`, `framesPresented()`, `framesDropped()`, `lastError()`, and `layersAt(ticks)`.
 - **Events and metering**: `events()` (Kotlin `Flow` / Swift `AsyncStream`, over `eventReader()` and its `next()`) hands out events as the app asks for them, and `setListener(listener)` calls the app on a thread of the player's own: `Frame(positionTicks, revision, exact)`, `Playing(sounding)` (playing started, or its sound started or stopped), `Paused(positionTicks)`, `Ended(positionTicks)`, `Failed(message)`, and `AudioLevels(levels)` when `setAudioLevels(true)` is active (1024-sample blocks while sounding, reporting `timelineSample`, `frames`, and per-track/bus/master post-fader left/right `peak` and `rms`). Frame, level and `Failed` events coalesce to the latest for slow consumers, and a full queue drops its oldest of them; `Playing`, `Paused` and `Ended` always arrive, in order. `setListener` returns a token: `clearListener(token)` clears that listener only if no other has replaced it. A listener's `onEnd()` runs once after its last event, when it is replaced or cleared or the player ends, and `setListener` returns after it. A player has one listener or reader: an `events()` stream finishes when a newer one or a listener replaces it or the player ends, and ending an older stream leaves the newer one alone.
+
+### Updating a player by parts
+
+An app that edits the project in JavaScript, such as a React Native one, keeps one `ProjectCutter` per player and hands each `cut(project).update` to `updateParts`:
+
+```ts
+import { ProjectCutter, projectJson } from "alpha2/project-parts";
+
+const cutter = new ProjectCutter();
+
+async function show(project: Project) {
+  const cut = cutter.cut(project);
+  try {
+    await native.updateParts(cut.update);
+    cutter.accepted(cut);
+  } catch {
+    await native.update(projectJson(project));
+    cutter.forget();
+  }
+}
+```
+
+```kotlin
+player.updateParts(
+    PlayerRequest(projectJson = update.project, assets = assets, frames = emptyMap(), resources = emptyMap()),
+    update.leftOut,
+    update.parts.map { ProjectPart(it.key.toULong(), it.json, it.leftOut) },
+)
+```
+
+- `update.project` takes the place of the complete `projectJson`; `leftOut` stays the JSON text it is, and each part is a `ProjectPart(key, json, leftOut)`. Every other field of the request is given in full each time.
+- The player holds the parts of the project it was given last by `updateParts`, also when the preview skipped that update for a newer one. A part neither sent nor held, or one that does not fit, throws `InvalidInput`, as a project that does not load does; the player and the parts it holds stay as they are. Answer any refusal with one `update` of the complete text.
+- A new player holds no parts, and `update` makes it forget them, so the next `updateParts` needs every part: call `cutter.forget()` for both.
+- Send the updates of one player in order, one after the other: each cut leaves out what the updates before it brought.
+- The call copies and validates the complete project on the calling thread, for every update, skipped or not. That cost grows with the project, but is a small part of what parsing its text costs.
 
 ## Other calls
 
@@ -108,7 +144,7 @@ An export without video draws nothing and has `decodeDiagnostics` alone.
 - **Edit**: `applyEdit(projectJson, requestJson)` applies `remove_ranges`, `split_at`, or `bake` and returns `EditedProject(projectJson, reportJson)` (see [`host-protocol.md#edit`](host-protocol.md#edit)).
 - **Editor services** (same JSON shapes as the browser module; times in ticks; refusals throw `InvalidInput`):
   - Curves and time curves: `curveSegments`, `sampleCurve`, `insertKey`, `autoTangents`, `easingPreset`, `springEasing` (and other `alpha2/curves` functions), `sampleTimeCurve`, `clipSourceTimes`.
-  - Geometry: `shapeBounds`, `hitTest`, `nearestPoint`, `pathLength`, `trimPath`, `resamplePath`, `toPath`, `motionPath`.
+  - Geometry: `shapeBounds`, `hitTest`, `hitTestAll`, `nearestPoint`, `pathLength`, `trimPath`, `resamplePath`, `toPath`, `motionPath`.
   - Media, fonts, and linting: `parseCaptions`, `fontFamily`, `checkFont`, `planLoudnessNormalization`, `lintProject`, `builtinCatalog`, `compareFingerprints`, `conformProject`, `colorPipelineFingerprint`, `resolveRateControl`, `qualityLevels`, `resolveAudioBitrate`.
 - **Text and layout**: `engine.measureText`, `engine.textLayout` (`TextUnit`: `UTF16`/`.utf16`, `CODE_POINTS`/`.codePoints`, `UTF8`/`.utf8`), and `engine.measureLayout` (matching browser `TextMeasurer` JSON).
 - **Layer evaluation**: `evaluateLayers(projectJson, ticks)` and `player.layersAt(ticks)` return `{time, canvas, layers}` in composition order (`clip`, `track`, `source`, `draws`, `opacity`, `transform`, canvas `corners`, contained `picture` corners `[x, y]` TL/TR/BL/BR, `adjustment`, `matte`). Unconnected compositions throw `Failed` (`INCOMPLETE_COMPOSITION`).

@@ -436,7 +436,8 @@ if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
 const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const probe = new OffscreenCanvas(64, 48).getContext("2d");
-const control = await presentationControl((surface) => {
+const control = await presentationControl(async (surface, device) => {
+  await device.queue.onSubmittedWorkDone();
   const bitmap = surface.transferToImageBitmap();
   probe.clearRect(0, 0, 64, 48);
   probe.drawImage(bitmap, 0, 0);
@@ -459,6 +460,8 @@ for (const step of ["first", "after-transfer", "after-unconfigure"]) {
     // Upload again so the still is redrawn rather than found unchanged.
     engine.uploadRgbaImage("image-source", 64, 48, image);
     engine.renderAt(0n);
+    // Safari's capture of a WebGPU canvas does not wait for the GPU.
+    await engine.submittedWorkDone();
     const bitmap = canvas.transferToImageBitmap();
     probe.clearRect(0, 0, 64, 48);
     probe.drawImage(bitmap, 0, 0);

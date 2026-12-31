@@ -117,6 +117,9 @@ where
         let boxed = Bounded::<Box<T>, MAX>::deserialize(deserializer)?.0;
         return Ok(boxed.into_iter().map(|element| *element).collect());
     }
+    if crate::tagged::reads_directly() {
+        return Err(D::Error::custom("nested deeper than a direct read goes"));
+    }
     let skipped = Bounded::<IgnoredAny, MAX>::deserialize(deserializer)?
         .0
         .len();

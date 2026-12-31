@@ -41,6 +41,13 @@ impl StableHash {
         }
     }
 
+    /// Adds a 128-bit value.
+    pub fn u128(&mut self, value: u128) {
+        for byte in value.to_le_bytes() {
+            self.mix(byte);
+        }
+    }
+
     /// Adds the bits of an `f32`.
     pub fn f32(&mut self, value: f32) {
         self.u32(value.to_bits());

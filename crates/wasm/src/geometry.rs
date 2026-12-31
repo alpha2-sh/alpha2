@@ -36,6 +36,23 @@ pub fn hit_test(
     service::hit_test(items_json, time, size, (x, y)).map_err(invalid_input)
 }
 
+/// Every paint under a normalized point, front first.
+///
+/// # Errors
+/// Rejects items that are not a valid content tree, or a bad size or time.
+#[wasm_bindgen(js_name = hitTestAll)]
+pub fn hit_test_all(
+    items_json: &str,
+    time: f64,
+    width: f64,
+    height: f64,
+    x: f64,
+    y: f64,
+) -> Result<Vec<String>, JsValue> {
+    let size = canvas_size(width, height).map_err(invalid_input)?;
+    service::hit_test_all(items_json, time, size, (x, y)).map_err(invalid_input)
+}
+
 /// The point of a path nearest a normalized point, as JSON or `null`.
 ///
 /// # Errors

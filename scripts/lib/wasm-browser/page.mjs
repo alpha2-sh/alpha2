@@ -33,7 +33,9 @@ export const DECODE_REFUSAL_SKIP = `async function decodeRefusalSkip(error) {
   return {
     skipped: "this browser does not decode the case's source (WebCodecs refuses " + facts.codec + "): "
       + String(error.message ?? error),
-    capability: facts.kind === "audio" ? "webcodecs-audio" : "webcodecs-video",
+    capability: /^(hvc|hev)1/.test(facts.codec) ? "hevc-decode"
+      : /^(ac-3|ec-3)/.test(facts.codec) ? "ac3-decode"
+      : facts.kind === "audio" ? "webcodecs-audio" : "webcodecs-video",
   };
 }`;
 
@@ -146,6 +148,7 @@ export const IMPORTS = {
   "alpha2/hdr-frames": "/packages/js/alpha2/dist/hdr-frames.js",
   "alpha2/mediabunny": "/packages/js/alpha2/dist/mediabunny.js",
   "alpha2/project": "/packages/js/alpha2/dist/project.js",
+  "alpha2/project-parts": "/packages/js/alpha2/dist/project-parts.js",
   "alpha2/text": "/packages/js/alpha2/dist/text.js",
   "alpha2/worker-error": "/packages/js/alpha2/dist/worker-error.js",
   "alpha2/abort": "/packages/js/alpha2/dist/abort.js",
@@ -250,7 +253,7 @@ const presentationControl = async (capture, width, height, kind = "webgpu") => {
       gl.clearColor(40 / 255, 160 / 255, 220 / 255, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
-    pixel = Array.from(await capture(canvas));
+    pixel = Array.from(await capture(canvas, device));
   } catch (error) {
     skip("presentation-capture", "the positive control could not be captured: " + String(error?.message ?? error));
   } finally {

@@ -7,8 +7,8 @@ use crate::SampleContext;
 use crate::animation::{sample_paint, sample_path, sample_point, sample_scalar, sample_vec2};
 use alpha2_geometry::kurbo::{Point, Vec2};
 use alpha2_geometry::{
-    CanvasSize, EvaluatedGeometry, EvaluatedItem, EvaluatedTransform, Stopped, VectorScene,
-    build_scene_until,
+    CanvasSize, EvaluatedGeometry, EvaluatedItem, EvaluatedTransform, KeptOutlines, Stopped,
+    VectorScene, build_scene_until,
 };
 use alpha2_model::{
     Animated, AnimatedPoint, EllipseGeometry, PathGeometry, PolystarGeometry, RectangleGeometry,
@@ -24,6 +24,45 @@ pub struct ShapesPlan {
     /// The whole tree, when nothing in it animates.
     fixed: Option<Arc<[EvaluatedItem]>>,
     scenes: KeptScenes,
+    outlines: AnimatedOutlines,
+}
+
+const KEPT_SIZES: usize = 2;
+
+#[derive(Clone, Debug, Default)]
+struct AnimatedOutlines(Arc<Mutex<Vec<KeptOutlines>>>);
+
+impl PartialEq for AnimatedOutlines {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl AnimatedOutlines {
+    fn build(
+        &self,
+        items: &[EvaluatedItem],
+        size: CanvasSize,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<VectorScene, Stopped> {
+        let mut outlines = self.take(size).unwrap_or_else(|| KeptOutlines::new(size));
+        let scene = outlines.build_scene_until(items, stop);
+        self.put_back(outlines);
+        scene
+    }
+
+    fn take(&self, size: CanvasSize) -> Option<KeptOutlines> {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = kept.iter().position(|outlines| outlines.size() == size)?;
+        Some(kept.remove(found))
+    }
+
+    fn put_back(&self, outlines: KeptOutlines) {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.retain(|other| other.size() != outlines.size());
+        kept.insert(0, outlines);
+        kept.truncate(KEPT_SIZES);
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -38,8 +77,6 @@ impl PartialEq for KeptScenes {
 }
 
 impl KeptScenes {
-    const SIZES: usize = 2;
-
     fn get_or_build(
         &self,
         size: CanvasSize,
@@ -53,7 +90,7 @@ impl KeptScenes {
         };
         let scene = Arc::clone(&kept.1);
         scenes.insert(0, kept);
-        scenes.truncate(Self::SIZES);
+        scenes.truncate(KEPT_SIZES);
         Ok(scene)
     }
 }
@@ -80,6 +117,7 @@ impl ShapesPlan {
             items,
             fixed,
             scenes: KeptScenes::default(),
+            outlines: AnimatedOutlines::default(),
         }
     }
 
@@ -93,7 +131,8 @@ impl ShapesPlan {
     }
 
     /// The scene the tree draws at `time` on a canvas of `size`, asking `stop` before each item
-    /// whether to end. A tree that does not animate keeps it for the last two sizes.
+    /// whether to end. For the last two sizes a tree that does not animate keeps it, and one
+    /// that does keeps the outlines of its last scene, which the next one shares where equal.
     ///
     /// # Errors
     /// [`Stopped`] once `stop` answers true.
@@ -109,7 +148,9 @@ impl ShapesPlan {
                 .get_or_build(size, || build_scene_until(fixed, size, stop));
         }
         let aspect = f64::from(size.width) / f64::from(size.height);
-        build_scene_until(&self.evaluate(time, aspect), size, stop).map(Arc::new)
+        self.outlines
+            .build(&self.evaluate(time, aspect), size, stop)
+            .map(Arc::new)
     }
 
     /// Whether anything in the tree animates.

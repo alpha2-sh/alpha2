@@ -25,6 +25,14 @@ impl Default for DashBudget {
 }
 
 impl DashBudget {
+    pub(crate) const fn left(&self) -> f64 {
+        self.left
+    }
+
+    pub(crate) const fn set_left(&mut self, left: f64) {
+        self.left = left;
+    }
+
     fn take(&mut self, dashes: f64) -> bool {
         let fits = dashes <= MAX_STROKE_DASHES.min(self.left);
         if fits {

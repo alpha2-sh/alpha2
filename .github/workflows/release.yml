@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
       force-validate:
-        description: Run CI and observe even if this tree already passed on main
+        description: Run CI even if this tree already passed on main
         type: boolean
         default: false
   push:
@@ -35,7 +35,6 @@ jobs:
       contents: read
     outputs:
       skip_ci: ${{ steps.check.outputs.skip_ci }}
-      skip_observe: ${{ steps.check.outputs.skip_observe }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,7 +42,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - name: Check main tree CI and observe status
+      - name: Check main tree CI status
         id: check
         env:
           SKIP_VALIDATE: ${{ inputs.skip-validate }}
@@ -52,25 +51,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          skip() {
+          skip_ci() {
             echo "skip_ci=$1" | tee -a "$GITHUB_OUTPUT"
-            echo "skip_observe=$2" | tee -a "$GITHUB_OUTPUT"
             exit 0
           }
-          [ "$SKIP_VALIDATE" = true ] && skip true true
-          [ "$FORCE_VALIDATE" = true ] && skip false false
-          git rev-parse --verify origin/main > /dev/null 2>&1 || skip false false
+          [ "$SKIP_VALIDATE" = true ] && skip_ci true
+          [ "$FORCE_VALIDATE" = true ] && skip_ci false
+          git rev-parse --verify origin/main > /dev/null 2>&1 || skip_ci false
           tree="$(git rev-parse "$GITHUB_SHA^{tree}")"
           commits="$(git log -n 20 --format='%H %T' origin/main | awk -v tree="$tree" '$2 == tree { print $1 }')"
           if [ -z "$commits" ]; then
             echo "no recent main commit shares tree $tree"
-            skip false false
+            skip_ci false
           fi
           mapfile -t shas <<< "$commits"
-          validated() {
-            node scripts/lib/validated-run.mjs --repo "$REPO" --workflow "$1" "${shas[@]}" >&2 && echo true || echo false
-          }
-          skip "$(validated ci.yml)" "$(validated observe.yml)"
+          node scripts/lib/validated-run.mjs --repo "$REPO" --workflow ci.yml "${shas[@]}" && skip_ci true
+          skip_ci false
 
   build-release-wasm:
     name: Build release WASM and npm packages
@@ -126,35 +122,25 @@ jobs:
     with:
       wasm-artifact: alpha2-build
 
-  observe:
-    needs: [check-validated, build-release-wasm]
-    if: ${{ needs.check-validated.outputs.skip_observe != 'true' }}
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/observe.yml
-    with:
-      wasm-artifact: alpha2-build
-
   gate:
-    name: Check that ci and observe passed
-    needs: [check-validated, validate, observe]
+    name: Check that ci passed
+    needs: [check-validated, validate]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require a passed run of each workflow, or a skip for its own earlier run
+      - name: Require a passed run, or a skip for an earlier one
         shell: bash
         env:
           CHECK: ${{ needs.check-validated.result }}
           CI: ${{ needs.validate.result }}
           SKIP_CI: ${{ needs.check-validated.outputs.skip_ci }}
-          OBSERVE: ${{ needs.observe.result }}
-          SKIP_OBSERVE: ${{ needs.check-validated.outputs.skip_observe }}
         run: |
-          passed() { [ "$1" = success ] || { [ "$1" = skipped ] && [ "$2" = true ]; }; }
-          [ "$CHECK" = success ] && passed "$CI" "$SKIP_CI" && passed "$OBSERVE" "$SKIP_OBSERVE" && exit 0
-          echo "::error::check-validated $CHECK, ci $CI (skip $SKIP_CI), observe $OBSERVE (skip $SKIP_OBSERVE)"
+          if [ "$CHECK" = success ]; then
+            [ "$CI" = success ] && exit 0
+            [ "$CI" = skipped ] && [ "$SKIP_CI" = true ] && exit 0
+          fi
+          echo "::error::check-validated $CHECK, ci $CI (skip $SKIP_CI)"
           exit 1
 
   version:
@@ -562,31 +548,7 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          crates="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.publish == null) | .name')"
-          published=()
-          for name in $crates; do
-            case "${#name}" in
-              1) path="1/$name" ;;
-              2) path="2/$name" ;;
-              3) path="3/${name:0:1}/$name" ;;
-              *) path="${name:0:2}/${name:2:2}/$name" ;;
-            esac
-            status="$(curl -sS -o "$RUNNER_TEMP/index" -w '%{http_code}' "https://index.crates.io/$path")"
-            case "$status" in
-              200) if jq -n -e --arg want "$VERSION" 'any(inputs; .vers == $want)' "$RUNNER_TEMP/index" > /dev/null; then
-                     published+=(--exclude "$name")
-                     echo "$name $VERSION is on crates.io; skipped"
-                   fi ;;
-              404) ;;
-              *) echo "::error::the crates.io index answered $status for $name"; exit 1 ;;
-            esac
-          done
-          if (( ${#published[@]} / 2 == $(wc -w <<< "$crates") )); then
-            echo "every crate is on crates.io at $VERSION"
-            exit 0
-          fi
-          cargo publish --locked --workspace "${published[@]}"
+        run: scripts/release/publish-crates.sh
 
   publish-npm:
     name: Publish npm packages

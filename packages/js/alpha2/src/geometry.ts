@@ -36,6 +36,14 @@ export interface GeometryBinding {
     x: number,
     y: number,
   ): string | undefined;
+  hitTestAll(
+    itemsJson: string,
+    time: number,
+    width: number,
+    height: number,
+    x: number,
+    y: number,
+  ): string[];
   nearestPoint(
     pathJson: string,
     width: number,
@@ -139,6 +147,29 @@ export function hitTest(
       point.x,
       point.y,
     ) ?? undefined
+  );
+}
+
+/**
+ * Tree paths of every fill or stroke at normalized `point` at `time`, front first, each once. The
+ * first is {@link hitTest}'s answer; the list is empty where nothing is painted.
+ *
+ * @throws When `items` is not a valid content tree.
+ */
+export function hitTestAll(
+  binding: GeometryBinding,
+  items: readonly ShapeItem[],
+  time: Ticks,
+  size: PictureSize,
+  point: Vec2,
+): string[] {
+  return binding.hitTestAll(
+    JSON.stringify(items),
+    time,
+    size.width,
+    size.height,
+    point.x,
+    point.y,
   );
 }
 

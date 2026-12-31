@@ -974,7 +974,7 @@ test(
 );
 
 test(
-  "a load sends the worker its project as one text, also with another node shown",
+  "a load sends the worker its project once, also with another node shown",
   { skip },
   async () => {
     const worker = workingWorker();
@@ -1010,7 +1010,7 @@ test(
     const loads = () =>
       worker.requests.filter(({ type }) => type === "replace-project");
     const outputs = () =>
-      loads().map(({ json }) => JSON.parse(json).compositions[0].output);
+      worker.projects.map(({ compositions }) => compositions[0].output);
     const first = loads().length;
     const { stringify } = JSON;
     let written = 0;
@@ -1028,13 +1028,14 @@ test(
         assert.equal(await bridge.seek(0), true);
       }
       assert.deepEqual(outputs().slice(first), ["clip", "out"]);
-      assert.equal(written, 1, "the document's own text is kept");
-      written = 0;
       ok(editor.dispatch(fader(trackId, 0.5)));
       assert.equal(await bridge.seek(0), true);
       assert.equal(loads().length, first + 3);
-      assert.equal(written, 1);
-      assert.equal(latestEngine().loadedText, loads().at(-1).json);
+      assert.equal(written, 0, "text already written for the project is used");
+      assert.equal(
+        stringify(worker.projects.at(-1)),
+        stringify(latestEngine().project),
+      );
     } finally {
       JSON.stringify = stringify;
     }
@@ -1136,10 +1137,7 @@ for (const [name, edit, revert] of [
         revert(editor);
         await settle(200);
         assert.equal(gainOf(engine.project), 0.8);
-        const loads = worker.requests.filter(
-          ({ type }) => type === "replace-project",
-        );
-        assert.equal(gainOf(JSON.parse(loads.at(-1).json)), 0.8);
+        assert.equal(gainOf(worker.projects.at(-1)), 0.8);
         const types = worker.requests.map(({ type }) => type);
         assert.ok(
           types.lastIndexOf("seek") > types.lastIndexOf("replace-project"),

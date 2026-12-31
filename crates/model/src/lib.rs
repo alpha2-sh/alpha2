@@ -33,6 +33,7 @@ mod lint;
 mod mask;
 mod problems;
 mod project;
+mod project_parts;
 mod provider;
 mod resource;
 #[cfg(feature = "schema")]
@@ -41,6 +42,7 @@ mod shapes;
 mod shutter;
 mod source;
 mod styled;
+mod tagged;
 #[cfg(test)]
 pub(crate) mod tests;
 mod text;
@@ -142,6 +144,7 @@ pub use project::{
     MAX_CLIPS_PER_TRACK, MAX_EFFECT_RESOURCES, MAX_PROJECT_JSON_BYTES, MAX_TRACKS,
     MAX_TRANSITIONS_PER_TRACK, Project, ProjectSettings, Rgb, SAMPLE_RATE_RANGE,
 };
+pub use project_parts::{LeftOut, ProjectPart, ProjectParts, ProjectPartsError};
 pub use provider::{
     LinearPrimaries, MAX_LATEX_BYTES, MAX_LATEX_FONT_SIZE, MAX_LOTTIE_DOCUMENT_BYTES,
     MAX_PDF_DOCUMENT_BYTES, MAX_PDF_PAGES, MAX_PROVIDER_DOCUMENT_BYTES, MAX_SEQUENCE_FRAMES,

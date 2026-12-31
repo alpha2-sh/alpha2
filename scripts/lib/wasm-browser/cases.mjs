@@ -30,6 +30,7 @@ import {
   editorElementSeekFrames,
   editorExportAudioOnly,
   editorExportCancelWhileServerHangs,
+  editorPreviewEndsWhileServerHangs,
   editorExportLoudnessTarget,
   editorExportPerf,
   editorExportUndecodableAudio,
@@ -50,6 +51,7 @@ import {
   effectsPreparedWhileIdle,
   rendererOversizedProject,
   editorTitlePictureSize,
+  exportWithoutAnyGpu,
   editorTitleThumbnailPerStep,
   editorRemovesShownProxy,
   editorScrubForwardSteps,
@@ -150,6 +152,7 @@ import {
   exportTenBitLevels,
   exportWaitingFrames,
   exportWorkingSet,
+  heldFrameOutlivesOtherFrames,
   holdFrameRefusal,
   previewWorkingSet,
   freezeMidExport,
@@ -213,6 +216,13 @@ const underSimulation = (names, body, check) =>
   `const inSafari = /Version\\/[\\d.]+ .*Safari/.test(navigator.userAgent);
 if (!inSafari) await simulate(${JSON.stringify(names)}${check ? `, ${check}` : ""});\n${body}`;
 
+// Firefox decodes H.264 to BGRX, which has no planes to convert.
+const FULL_RANGE_CHECK = `(result) => globalThis.fullRangeFrames > 0
+  ? { ...result, fullRangeFrames: globalThis.fullRangeFrames }
+  : globalThis.framesWithoutPlanes > 0
+    ? { skipped: "the decoder gives H.264 without planes, so nothing can be converted to full range", capability: "stream-planes" }
+    : { ...result, ok: false, simulation: "no frame was converted to full range" }`;
+
 export const cases = {
   "extract-digest": extractDigest,
   "extract-source-luma": extractSourceLuma,
@@ -257,6 +267,7 @@ export const cases = {
   "editor-paused-preview-frames": editorPausedPreviewFrames,
   "editor-drag-title-lookups": editorDragTitleLookups,
   "editor-export-cancel-while-server-hangs": editorExportCancelWhileServerHangs,
+  "editor-preview-ends-while-server-hangs": editorPreviewEndsWhileServerHangs,
   "editor-edit-while-playing": () => editorEditWhilePlaying(false),
   "editor-edit-while-playing-worker": () => editorEditWhilePlaying(true),
   "editor-expired-url-main-renderer": editorExpiredUrlMainRenderer,
@@ -272,6 +283,7 @@ export const cases = {
     rendererOversizedProject({ webgpu: false, webgl2Opens: true }),
   "renderer-refused-webgl2": () =>
     rendererOversizedProject({ webgpu: false, webgl2Opens: false }),
+  "export-without-any-gpu": exportWithoutAnyGpu,
   "editor-range-cache-and-cancel": editorRangeCacheAndCancel,
   "editor-removes-shown-proxy": editorRemovesShownProxy,
   "editor-scrub-nearest-first": editorScrubNearestFirst,
@@ -334,6 +346,7 @@ export const cases = {
   "export-working-set": exportWorkingSet,
   "preview-working-set": previewWorkingSet,
   "hold-frame-refusal": holdFrameRefusal,
+  "held-frame-outlives-other-frames": heldFrameOutlivesOtherFrames,
   "many-pictures": () => manyPictures(),
   "many-pictures-cpu": () =>
     manyPictures({ renderer: "cpu", w: "1920", h: "1080" }),
@@ -455,7 +468,21 @@ export const cases = {
     underSimulation(
       ["full-range-decoder"],
       videoStreamColor(["full-range-decoder"]),
-      `(result) => globalThis.fullRangeFrames > 0 ? { ...result, fullRangeFrames: globalThis.fullRangeFrames } : { ...result, ok: false, simulation: "no frame was converted to full range" }`,
+      FULL_RANGE_CHECK,
+    ),
+  "safari-sim-source-luma": () =>
+    underSimulation(
+      ["full-range-decoder"],
+      extractSourceLuma(),
+      FULL_RANGE_CHECK,
+    ),
+  "safari-sim-element-seeks": () =>
+    underSimulation(
+      ["element-seeks-lost"],
+      editorElementSeekFrames(),
+      `(result) => globalThis.seeksAfterHiding > 0
+        ? { ...result, ok: result.ok && !globalThis.seeksBeforeFirstFrame, seeksBeforeFirstFrame: globalThis.seeksBeforeFirstFrame ?? 0 }
+        : { ...result, ok: false, simulation: "no seek was made in the hidden page" }`,
     ),
   "safari-sim-display-aspect": () =>
     underSimulation(
@@ -595,6 +622,8 @@ export const fastTierExcluded = new Set([
   "safari-sim-frame-layout",
   "safari-sim-decode-order",
   "safari-sim-stream-color",
+  "safari-sim-source-luma",
+  "safari-sim-element-seeks",
   "safari-sim-display-aspect",
   "safari-sim-preview-capture",
   "safari-sim-transparent-frames",

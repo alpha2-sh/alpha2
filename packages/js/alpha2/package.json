@@ -1,6 +1,6 @@
 {
   "name": "alpha2",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "license": "MIT",
   "description": "JavaScript bindings for the standalone alpha2 media engine.",
   "repository": {
@@ -36,6 +36,14 @@
     "./project": {
       "types": "./dist/project.d.ts",
       "import": "./dist/project.js"
+    },
+    "./project-parts": {
+      "types": "./dist/project-parts.d.ts",
+      "import": "./dist/project-parts.js"
+    },
+    "./project-handle": {
+      "types": "./dist/project-handle.d.ts",
+      "import": "./dist/project-handle.js"
     },
     "./compose": {
       "types": "./dist/compose.d.ts",

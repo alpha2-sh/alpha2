@@ -1,4 +1,9 @@
-import type { AudioNodeRef, Generator, MediaFingerprint } from "alpha2/project";
+import type {
+  AudioNodeRef,
+  Generator,
+  MediaFingerprint,
+  Project,
+} from "alpha2/project";
 import type { LayoutBounds } from "alpha2/layout";
 import type {
   AssetBinding,
@@ -726,9 +731,14 @@ export interface BrowserBridge {
    * - `bitmapTransfers`: frames copied to the bound canvas from another surface;
    * - `renderSize`: `[width, height]` frames render at;
    * - `previewScale`, `previewShutterSamples`, and `backend` (`worker` or `main-thread`);
-   * - `audioLatencySource`: `output-latency`, `output-timestamp`, `base-only`, or `null` if silent.
-   * Counters are cumulative (`renders` and `unchanged` per renderer, the others since
-   * `bindPreview`): subtract two samples for a rate.
+   * - `audioLatencySource`: `output-latency`, `output-timestamp`, `base-only`, or `null` if silent;
+   * - `projectLoads`: projects loaded, `projectFullLoads` of them as one whole text;
+   * - `projectBytesSerialized`, `projectBytesSent`: characters of project JSON written for the
+   *   loads and handed to the engine;
+   * - `projectPartsSent`, `projectPartsReused`: large parts handed over, and those it still held;
+   * - `lastProjectLoadMs`: how long the last load took, writing the JSON included.
+   * Counters are cumulative (`renders`, `unchanged` and those of project loads per renderer, the
+   * others since `bindPreview`): subtract two samples for a rate.
    */
   readonly diagnostics: Readonly<Record<string, unknown>> | null;
   /** The engine's built-in effects and transitions; `null` until a preview is bound. */
@@ -1172,12 +1182,15 @@ export interface WorkerPreview {
   /** Settles when the worker's engine has started; rejects if it cannot start. */
   readonly ready: Promise<void>;
   /**
-   * Loads the project `json` holds. `assets` are the runtime assets it adds or changes; `keep`
-   * names those the previous call sent that stay as they were, so their decoders stay open. Any
-   * other asset is released. `fonts: null` keeps the registered fonts.
+   * Loads `project`, sending the large deep-frozen parts of it the worker does not hold yet; the
+   * whole text goes once if the worker lacks one. `assets` are the runtime assets it adds or
+   * changes; `keep` names those the previous call sent that stay as they were, so their decoders
+   * stay open. Any other asset is released. `fonts: null` keeps the registered fonts. While it
+   * loads, and after it was refused, a `seek` renders nothing. A `revision` below the last one
+   * loaded is refused and changes nothing.
    */
   replaceProject(
-    json: string,
+    project: Project,
     revision: number,
     assets?: readonly RuntimeAsset[],
     fonts?: readonly RuntimeFont[] | null,

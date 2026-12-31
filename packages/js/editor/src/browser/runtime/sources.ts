@@ -31,6 +31,7 @@ import { EditorError } from "../../core/document.js";
 import {
   containRect,
   elementFrameError,
+  ElementStalledError,
   loadedOrFailed,
   seekVideoFrame,
   unloadVideo,
@@ -43,7 +44,7 @@ import {
   type RangeFile,
   rangeKeyOf,
   readingFile,
-  reviveRangeFile,
+  readUntil,
 } from "./range-file.js";
 import { decodeStill, stillRaster } from "./still.js";
 import type { MediaFile } from "./assets.js";
@@ -203,15 +204,17 @@ export interface SourcePixelsDiagnostics {
 class SharedVideoInput {
   readonly input: MediabunnyVideoInput;
   readonly #reader: PlaybackReader | undefined;
+  readonly #disposed = new AbortController();
   #cursors = 0;
 
   constructor(
     public file: MediaFile,
     readAhead: boolean,
   ) {
-    if (readAhead && isRangeFile(file))
-      this.#reader = (reviveRangeFile(file) as RangeFile).playbackReader();
-    this.input = new MediabunnyVideoInput(this.#reader ?? file);
+    const readable = readUntil(file, this.#disposed.signal);
+    if (readAhead && isRangeFile(readable))
+      this.#reader = (readable as RangeFile).playbackReader();
+    this.input = new MediabunnyVideoInput(this.#reader ?? readable);
   }
 
   get used(): boolean {
@@ -236,6 +239,7 @@ class SharedVideoInput {
   dispose(): void {
     if (!this.used) this.#reader?.stop();
     this.input.dispose();
+    this.#disposed.abort();
   }
 }
 
@@ -329,6 +333,7 @@ type VideoFrameDimensions = VideoFrame & {
 
 /** The host side of the engine's per-frame source requests for one renderer (preview or export). */
 export class SourcePixels {
+  readonly #disposed = new AbortController();
   #width = 1920;
   #height = 1080;
   #decoders = new Map<string, DecoderCursor>();
@@ -700,8 +705,13 @@ export class SourcePixels {
     provider: ProviderSource,
     fonts: readonly SourceFont[] | null,
   ): Promise<OpenedProviderHandle> {
-    return openProvider(asset, provider, this.extensionWasmUrls, fonts, () =>
-      this.#frameShare(),
+    return openProvider(
+      asset,
+      provider,
+      this.extensionWasmUrls,
+      fonts,
+      () => this.#frameShare(),
+      this.#disposed.signal,
     );
   }
 
@@ -889,7 +899,9 @@ export class SourcePixels {
   /** A still at its own size in stored code values (see `still.js`), decoded from its file. */
   async #imagePixels(asset: SourceAssetLike): Promise<StillRasterFrame> {
     if (!asset.file) throw new Error(`${asset.id} has no file to decode`);
-    const bitmap = await decodeStill(asset.file);
+    const bitmap = await decodeStill(
+      readUntil(asset.file, this.#disposed.signal),
+    );
     try {
       return stillRaster(bitmap) as StillRasterFrame;
     } finally {
@@ -1715,6 +1727,7 @@ export class SourcePixels {
     consumerId: string,
     sourceId: string,
     signal: AbortSignal | undefined,
+    replaced = false,
   ): Promise<DecodedVideoFrame> {
     const refused = this.#refusedElements.get(asset);
     if (!asset.video || refused)
@@ -1760,10 +1773,26 @@ export class SourcePixels {
       }
     }
     const { video } = fallback;
-    const shownSeconds = await seekVideoFrame(video, seconds, {
-      source: asset.id,
-      signal,
-    });
+    let shownSeconds: number;
+    try {
+      shownSeconds = await seekVideoFrame(video, seconds, {
+        source: asset.id,
+        signal,
+      });
+    } catch (error) {
+      if (!(error instanceof ElementStalledError) || replaced) throw error;
+      if (this.#seekVideos.get(cursor) === fallback)
+        this.#seekVideos.delete(cursor);
+      unloadVideo(video);
+      return this.#seekFallback(
+        asset,
+        seconds,
+        consumerId,
+        sourceId,
+        signal,
+        true,
+      );
+    }
     return { frame: new VideoFrame(video), rotation: 0, shownSeconds };
   }
 
@@ -1827,6 +1856,7 @@ export class SourcePixels {
 
   async dispose(): Promise<void> {
     await this.release(new Set());
+    this.#disposed.abort();
     this.#stopIdleWatch();
     for (const shared of this.#warmed.values()) shared.dispose();
     this.#warmed.clear();
@@ -2001,6 +2031,7 @@ async function openProvider(
   wasmUrl: string | URL | ExtensionWasmUrls | undefined,
   fonts: readonly SourceFont[] | null,
   frameShare: () => number,
+  disposed: AbortSignal,
 ): Promise<OpenedProviderHandle> {
   const retryable = (error: unknown): Error => {
     const failure = error instanceof Error ? error : new Error(String(error));
@@ -2013,7 +2044,9 @@ async function openProvider(
     if (!file) throw new Error(`${asset.id} has no file for ${locator}`);
     try {
       return new Uint8Array(
-        await readingFile(file, (own) => own.arrayBuffer()),
+        await readingFile(readUntil(file, disposed), (own) =>
+          own.arrayBuffer(),
+        ),
       );
     } catch (error) {
       throw retryable(error);
@@ -2028,7 +2061,9 @@ async function openProvider(
     await extensions.prepare(provider);
     own = asset.file
       ? new Uint8Array(
-          await readingFile(asset.file, (file) => file.arrayBuffer()),
+          await readingFile(readUntil(asset.file, disposed), (file) =>
+            file.arrayBuffer(),
+          ),
         )
       : undefined;
   } catch (error) {

@@ -493,6 +493,26 @@ fn a_client_extractor_gives_the_data_the_rust_one_does() {
 }
 
 #[test]
+fn a_clients_values_come_back_with_the_digits_it_sent() {
+    let _gpu = gpu_test_lock();
+    let mut serving = ServeChild::start(SERVE_CHILD, &[]);
+    serving.write(&extract("x", 4_000));
+    let (answer, _) = run_client(&mut serving, "x", |seq, message| {
+        (message["step"] == "video").then(|| {
+            Some(json!({ "protocolVersion": 2, "operation": "extract.ack", "requestId": "x", "seq": seq,
+                         "emits": [{ "output": "digest", "time": message["time"], "values": [0.1, 0.3333] }] }).to_string())
+        })
+    });
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(
+        answer["result"]["dataSets"][0]["values"],
+        json!([0.1, 0.3333]),
+        "{answer}"
+    );
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
 fn a_run_reports_its_begin_each_pass_each_delivery_and_its_end() {
     let _gpu = gpu_test_lock();
     let mut serving = ServeChild::start(SERVE_CHILD, &[]);

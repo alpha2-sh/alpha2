@@ -115,6 +115,37 @@ fn a_shapes_clip_animates_in_its_source_time() {
 }
 
 #[test]
+fn a_snapshot_made_after_another_draws_what_a_new_one_draws() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let documents = [
+        project("", "", &clip("square", "")),
+        project("", "", &clip("white", "")),
+        project(
+            "",
+            "",
+            &clip("square", r#", "time_map": { "type": "reverse" }"#),
+        ),
+    ]
+    .map(|snapshot| snapshot.project().clone());
+    let valid = |document: &alpha2_model::Project| {
+        alpha2_model::ValidProject::try_from(document.clone()).expect("a valid project")
+    };
+    let mut previous: Option<EngineProject> = None;
+    for document in documents.iter().chain(documents.iter().rev()) {
+        let after =
+            EngineProject::of_valid_after(valid(document), previous.as_ref()).expect("indexed");
+        let new = EngineProject::of_valid(valid(document)).expect("indexed");
+        assert_ne!(after.generation(), new.generation());
+        assert_eq!(
+            pixels(&renderer, &after, 90_000),
+            pixels(&renderer, &new, 90_000)
+        );
+        previous = Some(after);
+    }
+}
+
+#[test]
 fn a_static_shape_is_built_once() {
     let project = project(
         &format!(

@@ -377,3 +377,47 @@ test("a sought frame superseded after its keyframe stops decoding and is not ren
   assert.equal((await played).rendered, true);
   engine.free();
 });
+
+test("only the end of the renderer gives up a read, and a frame that comes after it is closed", async () => {
+  const reads = [];
+  const sources = {
+    release: async () => {},
+    pixelsFor: (_layer, _seconds, { signal }) =>
+      new Promise((resolve) => reads.push({ signal, resolve })),
+  };
+  const engine = new Engine(new globalThis.OffscreenCanvas(4, 2), sources, {
+    get: () => null,
+  });
+  await engine.start();
+  const registry = globalThis.fakeRegistry.registries.at(-1);
+  registry.needs = [{ clipId: "a", sourceId: "v", mediaTimeTicks: "0" }];
+  const context = {
+    width: 4,
+    height: 2,
+    liveSourceIds: new Set(["v"]),
+    getLayer: (id) => ({ id, kind: "video" }),
+  };
+  const render = () =>
+    engine.render(0, { context, generation: engine.generation });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const waiting = render();
+  await settle();
+  engine.invalidate();
+  const next = render();
+  await settle();
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].signal.aborted, false);
+  await engine.dispose();
+  const nothing = { rendered: false, unchanged: false };
+  assert.deepEqual(await Promise.all([waiting, next]), [nothing, nothing]);
+  assert.equal(reads[0].signal.aborted, true);
+  const closed = [];
+  const frame = (name) => ({ close: () => closed.push(name) });
+  reads[0].resolve({
+    kind: "video-frame",
+    frame: frame("shown"),
+    following: { frame: frame("following") },
+  });
+  await settle();
+  assert.deepEqual(closed, ["shown", "following"]);
+});

@@ -443,6 +443,71 @@ fn unpinning_remembers_what_the_working_set_held() {
     }
 }
 
+#[test]
+fn a_held_frame_outlives_the_frames_drawn_before_it() {
+    let mut store = FrameStore::sized(|bytes: &u64| *bytes, FRAME_4K);
+    store.set_working_set_limit(6 * FRAME_4K);
+    let kept = |store: &FrameStore<u64>, times: std::ops::Range<i64>| {
+        times
+            .filter(|time| store.get("video", *time).is_some())
+            .count()
+    };
+    let fill = |store: &mut FrameStore<u64>, times: std::ops::Range<i64>| {
+        for time in times {
+            store
+                .insert(("video".into(), time), FRAME_4K)
+                .expect("inside the limit");
+        }
+    };
+    store.hold(0, keys("video", 0..4));
+    fill(&mut store, 0..2);
+    store.unpin_drawn(1);
+    fill(&mut store, 2..4);
+    assert_eq!(kept(&store, 0..4), 4, "past a whole frame");
+    store.pin(keys("video", 10..13));
+    fill(&mut store, 10..12);
+    assert_eq!(kept(&store, 0..12), 6, "beside an incomplete one");
+    assert_eq!(
+        store.insert(("video".into(), 12), FRAME_4K),
+        Err(WorkingSetOverBudget {
+            held: 6 * FRAME_4K,
+            requested: FRAME_4K,
+            limit: 6 * FRAME_4K,
+            sources: 7,
+        }),
+    );
+    store.unpin_drawn(1);
+    assert_eq!(store.last_working_set_bytes(), 2 * FRAME_4K);
+    fill(&mut store, 20..21);
+    assert_eq!(kept(&store, 0..13), 4, "only the held frame is pinned");
+    store.unpin_drawn(0);
+    assert_eq!(store.last_working_set_bytes(), 4 * FRAME_4K);
+    fill(&mut store, 21..22);
+    assert_eq!(store.retained_bytes(|bytes| *bytes), FRAME_4K, "drawn");
+}
+
+#[test]
+fn a_held_frame_gives_way_to_the_next_held_one_and_to_a_full_release() {
+    for release in [
+        |store: &mut FrameStore<u64>| store.hold(1, keys("video", 4..5)),
+        FrameStore::unpin,
+    ] {
+        let mut store = FrameStore::sized(|bytes: &u64| *bytes, FRAME_4K);
+        store.set_working_set_limit(4 * FRAME_4K);
+        store.hold(0, keys("video", 0..2));
+        for time in 0..2 {
+            store
+                .insert(("video".into(), time), FRAME_4K)
+                .expect("inside the limit");
+        }
+        release(&mut store);
+        store
+            .insert(("video".into(), 4), FRAME_4K)
+            .expect("the newest frame");
+        assert_eq!(store.retained_bytes(|bytes| *bytes), FRAME_4K);
+    }
+}
+
 const PAIR: FramePair = FramePair {
     presented_at: 0,
     at: 4_000,

@@ -228,6 +228,25 @@ export interface OpaquePicture {
   readonly pixelAspect?: readonly [width: number, height: number];
 }
 
+function sameOpaquePictures(
+  one: ReadonlyMap<string, OpaquePicture>,
+  other: ReadonlyMap<string, OpaquePicture>,
+): boolean {
+  if (one.size !== other.size) return false;
+  for (const [id, picture] of one) {
+    const known = other.get(id);
+    if (
+      known === undefined ||
+      picture.width !== known.width ||
+      picture.height !== known.height ||
+      picture.pixelAspect?.[0] !== known.pixelAspect?.[0] ||
+      picture.pixelAspect?.[1] !== known.pixelAspect?.[1]
+    )
+      return false;
+  }
+  return true;
+}
+
 /** Host callbacks and frame geometry for one `supply` call. */
 export interface FrameSupplyOptions {
   /** Output size; RGBA pixels must match it. */
@@ -545,8 +564,14 @@ export interface FrameSupplyEngine {
   /** A JSON object of {@link OpaquePicture} by source ID, replacing the last one. */
   setOpaqueSources?(sourcesJson: string): void;
   /**
-   * `frameNeeds`, and keeps the frame's sources from eviction until it is drawn or another frame
-   * is held. Throws `RESOURCE_LIMIT` when they do not fit the engine's limit for one frame.
+   * How many sources of the last `setOpaqueSources` still hold; loading a project may drop some.
+   * Without it they are stated again before every frame.
+   */
+  readonly opaqueSourceCount?: number;
+  /**
+   * `frameNeeds`, and keeps the frame's sources from eviction until it is drawn, another frame is
+   * held, or an export begins or ends. Throws `RESOURCE_LIMIT` when they do not fit the engine's
+   * limit for one frame.
    */
   holdFrame(timeTicks: bigint): string;
   uploadRgbaImage(
@@ -738,7 +763,7 @@ export class FrameSupply {
   #imageUse = 0n;
   readonly #contents = new Map<string, SourceContent>();
   #nextEpoch = 0;
-  #statesOpaque = false;
+  #statedOpaque: ReadonlyMap<string, OpaquePicture> = new Map();
   /**
    * Replaced or evicted still uploads, retired at the next {@link FrameSupply.retire}. Retiring
    * immediately could release a generation that an alias just served before the engine renders it.
@@ -934,16 +959,23 @@ export class FrameSupply {
     liveSourceIds: ReadonlySet<string>,
     opaqueOf: FrameSupplyOptions["opaqueOf"],
   ): void {
-    const known: Record<string, OpaquePicture> = {};
+    if (this.#engine.setOpaqueSources === undefined) return;
+    const known = new Map<string, OpaquePicture>();
     if (opaqueOf !== undefined)
       for (const id of liveSourceIds) {
         const picture = opaqueOf(id);
-        if (picture) known[id] = picture;
+        if (picture) known.set(id, picture);
       }
-    const some = Object.keys(known).length > 0;
-    if (some || this.#statesOpaque)
-      this.#engine.setOpaqueSources?.(JSON.stringify(known));
-    this.#statesOpaque = some;
+    const engineKeptAll =
+      this.#engine.opaqueSourceCount === this.#statedOpaque.size;
+    const nothingToSay = known.size === 0 && this.#statedOpaque.size === 0;
+    if (
+      nothingToSay ||
+      (engineKeptAll && sameOpaquePictures(known, this.#statedOpaque))
+    )
+      return;
+    this.#engine.setOpaqueSources(JSON.stringify(Object.fromEntries(known)));
+    this.#statedOpaque = known;
   }
 
   async #supplyNeeds(

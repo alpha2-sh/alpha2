@@ -1213,6 +1213,19 @@ const previewDegraded = async (file, id, color) => {
     for (const opened of decoders.values()) void opened.then((decoder) => decoder.close(), () => {});
   }
 };
+// Firefox plays HEVC in a media element and decodes none through WebCodecs.
+const elementPlays = (file) => {
+  const url = URL.createObjectURL(file);
+  const element = Object.assign(document.createElement("video"), { muted: true, preload: "auto", src: url });
+  return new Promise((resolve) => {
+    element.onloadeddata = () => resolve(element.videoWidth > 0);
+    element.onerror = () => resolve(false);
+    element.load();
+  }).finally(() => {
+    element.removeAttribute("src");
+    URL.revokeObjectURL(url);
+  });
+};
 const results = [];
 for (const entry of FILES) {
   const name = entry.path.split("/").at(-1);
@@ -1250,6 +1263,7 @@ for (const entry of FILES) {
   } finally {
     library.dispose();
   }
+  result.elementPlays = await elementPlays(file);
   results.push(result);
 }
 const renders = (result) =>
@@ -1275,7 +1289,10 @@ const verdict = (result) => {
   // must be refused typed.
   const undecodable = result.sdk.refused ?? result.renderError;
   const typed = undecodable?.code === "DECODE_UNAVAILABLE" && !undecodable.retryable;
-  if (typed && refusedTyped(result.renderError) && result.editor.refused?.retryable === false) return "no-decoder";
+  if (typed && refusedTyped(result.renderError)) {
+    if (result.editor.refused?.retryable === false) return "no-decoder";
+    if (result.editor.imported && result.elementPlays) return "element-only";
+  }
   return "inconsistent";
 };
 for (const result of results) result.verdict = verdict(result);
@@ -1289,7 +1306,7 @@ report({
   ok:
     ["renders", "refused-at-import", "degraded-preview"].includes(subject.verdict) &&
     subjectLumaRight &&
-    controls.every((result) => result.verdict === "renders" || result.verdict === "no-decoder"
+    controls.every((result) => ["renders", "no-decoder", "element-only"].includes(result.verdict)
       || (result.optional && result.verdict === "refused-at-import")),
   subject: subject.verdict,
   subjectLumaRight,

@@ -10,7 +10,11 @@ import {
 } from "./runtime/range-file.js";
 import { extensionWasmUrls } from "./runtime/extension-import.js";
 import { AudioWindowSupplier, mixBlock } from "./runtime/audio.js";
-import { hasContent } from "./runtime/content.js";
+import {
+  PartsRefused,
+  ProjectHandovers,
+  projectFacts,
+} from "./runtime/project-loads.js";
 
 const INSTALLED = Symbol.for("alpha2.editorWorker");
 /** How long `WorkerPreview.dispose()` waits for the worker's reply before terminating it. */
@@ -61,7 +65,7 @@ function serveEditorWorker(scope) {
   // The canvas takes the render size (document size times preview scale); unchanged with nothing
   // loaded.
   const sizeCanvas = () => {
-    const size = hasContent(currentProject) ? engine.previewSize : null;
+    const size = currentProject?.hasContent ? engine.previewSize : null;
     if (size) engine.resize(size[0], size[1]);
     return size;
   };
@@ -83,6 +87,8 @@ function serveEditorWorker(scope) {
       // The render in flight is for what this replaces, so stop it.
       engine?.invalidate();
     }
+    if (request.type === "dispose" && request.sessionId === sessionId)
+      engine?.stop();
     const arrived = epoch;
     tail = tail.then(async () => {
       const { requestId, type } = request;
@@ -122,6 +128,7 @@ function serveEditorWorker(scope) {
             throw Error("Stale worker session");
           if (request.revision < revision) throw Error("Stale worker revision");
           if (type === "replace-project") {
+            currentProject = null;
             // What the previous project sent and still uses stays, decoders included.
             const keep = new Set(request.keep ?? []);
             for (const id of [...assets.keys()])
@@ -130,16 +137,27 @@ function serveEditorWorker(scope) {
             for (const asset of request.assets ?? [])
               assets.set(asset.id, reviveAssetFiles(asset));
             if (request.fonts) engine.setCaptionFonts(request.fonts);
-            currentProject = JSON.parse(request.json);
-            if (hasContent(currentProject))
-              engine.loadProject(currentProject, "preview", request.json);
+            const { project, sent } = request;
+            try {
+              if (project.hasContent)
+                engine.loadProject(project, "preview", sent);
+            } catch (error) {
+              if (!(error instanceof PartsRefused)) throw error;
+              scope.postMessage({
+                ...response,
+                ok: true,
+                value: { partsRefused: true },
+              });
+              return;
+            }
+            currentProject = project;
             const renderSize = sizeCanvas();
             // Sources are fitted in document space; the render scales them.
             pixels.setOutputSize(
-              currentProject.settings.width,
-              currentProject.settings.height,
+              project.settings.width,
+              project.settings.height,
             );
-            audio.configure(engine.audioEngine, currentProject);
+            audio.configure(engine.audioEngine, project);
             revision = request.revision;
             scope.postMessage({ ...response, ok: true, value: { renderSize } });
             return;
@@ -149,7 +167,7 @@ function serveEditorWorker(scope) {
               rendered,
               unchanged,
               degradedSources = [],
-            } = arrived !== epoch || !hasContent(currentProject)
+            } = arrived !== epoch || !currentProject?.hasContent
               ? { rendered: false, unchanged: false }
               : await engine.render(request.tick / 120000, {
                   generation,
@@ -292,6 +310,7 @@ function serveEditorWorker(scope) {
   };
   return {
     async dispose() {
+      engine?.stop();
       await tail;
       await audio?.close();
       await engine?.dispose();
@@ -338,6 +357,7 @@ export function createWorkerPreview(
     // Set once the worker failed as a whole; every later call rejects with it at once.
     failure = null;
   const pending = new Map();
+  const handovers = new ProjectHandovers();
   const rejectAll = (error) => {
     for (const waiter of pending.values()) waiter.reject(error);
     pending.clear();
@@ -442,15 +462,31 @@ export function createWorkerPreview(
   return {
     ready,
     async replaceProject(
-      json,
+      project,
       nextRevision,
       assets = [],
       fonts = [],
       keep = [],
     ) {
       await ready;
-      revision = nextRevision;
-      return call("replace-project", { json, assets, fonts, keep });
+      revision = Math.max(revision, nextRevision);
+      const facts = projectFacts(project);
+      const replace = (body) =>
+        call("replace-project", {
+          revision: nextRevision,
+          project: facts,
+          sent: { ...body, counts: handovers.counts },
+          assets,
+          fonts,
+          keep,
+        });
+      if (!facts.hasContent) return replace({});
+      const handover = handovers.of(project);
+      let reply = await replace({ update: handover.parts() });
+      if (reply?.partsRefused)
+        reply = await replace({ text: handover.whole() });
+      handover.loaded();
+      return reply;
     },
     async seek(tick, { onProvisional } = {}) {
       await ready;

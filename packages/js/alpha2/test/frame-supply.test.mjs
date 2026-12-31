@@ -3105,3 +3105,95 @@ test("supply, and a render that does not ask, take no nearest frames", async () 
     await done;
   }
 });
+
+function opaqueStatingSupply(engineParts = {}) {
+  const stated = [];
+  const engine = {
+    deviceLost: false,
+    supportsExternalVideoFrame: false,
+    holdFrame: () => "[]",
+    setOpaqueSources(json) {
+      stated.push(JSON.parse(json));
+    },
+  };
+  Object.defineProperties(
+    engine,
+    Object.getOwnPropertyDescriptors(engineParts),
+  );
+  const supply = new FrameSupply(engine);
+  return {
+    stated,
+    frame: (known, liveSourceIds = ["a", "b"]) =>
+      supply.supply(0n, {
+        width: 2,
+        height: 2,
+        liveSourceIds: new Set(liveSourceIds),
+        opaqueOf: (id) => known[id],
+        getLayer: (id) => ({ id, kind: "video" }),
+        pixelsFor: async () => null,
+        isCurrent: () => true,
+      }),
+  };
+}
+
+test("opaque sources are stated again only when they change or the engine forgot one", async () => {
+  let kept = 0;
+  const { stated, frame } = opaqueStatingSupply({
+    setOpaqueSources(json) {
+      const sources = JSON.parse(json);
+      kept = Object.keys(sources).length;
+      stated.push(sources);
+    },
+    get opaqueSourceCount() {
+      return kept;
+    },
+  });
+  const wide = { width: 1920, height: 1080 };
+  const said = async (known, live) => {
+    const before = stated.length;
+    await frame(known, live);
+    return stated.slice(before);
+  };
+  assert.deepEqual(await said({}), []);
+  assert.deepEqual(await said({ a: wide }), [{ a: wide }]);
+  assert.deepEqual(await said({ a: { ...wide } }), []);
+  const narrow = { ...wide, pixelAspect: [4, 3] };
+  assert.deepEqual(await said({ a: narrow }), [{ a: narrow }]);
+  assert.deepEqual(await said({ a: { ...wide, pixelAspect: [4, 3] } }), []);
+  const both = { a: narrow, b: wide };
+  assert.deepEqual(await said(both), [both]);
+  assert.deepEqual(await said(both), []);
+  kept = 1;
+  assert.deepEqual(await said(both), [both], "a load dropped one");
+  assert.deepEqual(await said({ b: wide, c: wide }), [{ b: wide }]);
+  assert.deepEqual(await said({ a: wide }), [{ a: wide }], "another source");
+  assert.deepEqual(await said({ a: wide }, ["b"]), [{}], "left the project");
+  assert.deepEqual(await said({ a: wide }, ["b"]), []);
+});
+
+test("an engine that does not say what it kept is told of opaque sources each frame", async () => {
+  const { stated, frame } = opaqueStatingSupply();
+  const known = { a: { width: 4, height: 4 } };
+  for (let index = 0; index < 2; index += 1) await frame(known);
+  for (let index = 0; index < 2; index += 1) await frame({});
+  assert.deepEqual(stated, [known, known, {}]);
+});
+
+test("a refused statement of opaque sources is made again", async () => {
+  let refusals = 1;
+  let kept = 0;
+  const { stated, frame } = opaqueStatingSupply({
+    setOpaqueSources(json) {
+      if (refusals-- > 0) throw new Error("no project is loaded");
+      kept = 1;
+      stated.push(JSON.parse(json));
+    },
+    get opaqueSourceCount() {
+      return kept;
+    },
+  });
+  const known = { a: { width: 4, height: 4 } };
+  await assert.rejects(frame(known), /no project is loaded/);
+  await frame(known);
+  assert.deepEqual(stated, [known]);
+});

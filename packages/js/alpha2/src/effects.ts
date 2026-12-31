@@ -1,6 +1,7 @@
 import type { AudioSpeaker } from "./media.js";
 import type { ChromaSiting } from "./hdr-frames.js";
 import type { AudioNodeRef, EffectResourceKind } from "./project.js";
+import type { ProjectUpdate } from "./project-parts.js";
 import type { EngineVideoCodec } from "./rate-control.js";
 
 /** An effect filters one input; a transition blends two; a generator draws from none. */
@@ -264,6 +265,14 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    */
   loadProject(projectJson: string): void;
   /**
+   * {@link loadProject} for a project a `ProjectCutter` (`alpha2/project-parts`) cut for this
+   * renderer, with the same outcome as the complete text: parts the last `syncProject` used are not
+   * sent again. Throws `INVALID_INPUT` when a part is unknown or does not fit or the project does not
+   * load, and then keeps the project and parts it has; the caller loads the complete text instead,
+   * after which `loadProject` has forgotten every part.
+   */
+  syncProject(update: ProjectUpdate): void;
+  /**
    * States which sources have only pictures without alpha, as a JSON object of `OpaquePicture` by
    * source ID, replacing the last one: `{"a": {"width": 1920, "height": 1080}}`. Clips, transitions
    * and captions under a clip that shows such a source over the whole canvas are then neither
@@ -271,6 +280,11 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    * change, and may be called during an export. Throws `INVALID_INPUT` for anything else.
    */
   setOpaqueSources(sourcesJson: string): void;
+  /**
+   * How many sources of the last {@link setOpaqueSources} still hold: {@link loadProject} drops
+   * those that changed.
+   */
+  readonly opaqueSourceCount: number;
   /**
    * Supplies the frame of a source the loaded project declares at `mediaTimeTicks`, as
    * `frameNeeds` names it; every `upload*` method shares this contract. Determinism and the result
@@ -383,10 +397,10 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
   /** JSON clip/source/timestamp needs; decoder cursors are scoped by clip ID. */
   frameNeeds(timeTicks: bigint): string;
   /**
-   * {@link frameNeeds}, and keeps the frame's sources from eviction until it is drawn or another
-   * frame is held. Throws `RESOURCE_LIMIT` when they do not fit the limit for one frame (4 GiB on
-   * a GPU, 2 GiB on the CPU renderer), with `failure.requestedBytes` and `failure.sources`; no
-   * source is then held.
+   * {@link frameNeeds}, and keeps the frame's sources from eviction until it is drawn, another
+   * frame is held, or an export begins or ends; drawing another time leaves it held. Throws
+   * `RESOURCE_LIMIT` when they do not fit the limit for one frame (4 GiB on a GPU, 2 GiB on the
+   * CPU renderer), with `failure.requestedBytes` and `failure.sources`; no source is then held.
    */
   holdFrame(timeTicks: bigint): string;
   renderAt(timeTicks: bigint): string;
