@@ -138,7 +138,7 @@ pub(crate) struct HardwareDecoderSpec<'a> {
     /// `FFmpeg`'s `VideoToolbox` hwaccel clears the crop, but the session only trims right/bottom
     /// (H.264) or rescales (HEVC), so a leading crop would show wrong pixels. D3D12VA keeps the
     /// crop as long as surfaces are the coded size (`alpha2_d3d12_get_format`), since `FFmpeg`
-    /// 8.1.3 would size them to the visible size.
+    /// 8.1 would size them to the visible size.
     pub keeps_leading_crop: bool,
     /// How this backend returns the base layer of an HEVC stream with an alpha layer.
     pub hevc_alpha_base_layer: HevcAlphaBaseLayer,
@@ -239,7 +239,7 @@ pub(crate) const fn surface_plane_layout(format: ffi::AVPixelFormat) -> Option<N
 ///
 /// `FFmpeg` applies only the right and bottom crop to a hardware frame's size. A surface smaller
 /// than that never held the last columns or rows; this guards against a decoder making surfaces
-/// visible-sized (as `FFmpeg` 8.1.3 D3D12VA would without `alpha2_d3d12_get_format`).
+/// visible-sized (as `FFmpeg` 8.1 D3D12VA would without `alpha2_d3d12_get_format`).
 #[cfg_attr(
     not(all(target_os = "windows", feature = "hwdecode")),
     allow(dead_code)

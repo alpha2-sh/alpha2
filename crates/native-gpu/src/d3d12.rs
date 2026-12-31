@@ -881,7 +881,7 @@ impl D3D12EncodeCodec {
     #[must_use]
     pub const fn profile(self) -> &'static str {
         match self {
-            // H.264 too: `FFmpeg` 8.1.3's `h264_d3d12va` writes High streams no decoder reads.
+            // H.264 too: `FFmpeg` 8.1's `h264_d3d12va` writes High streams no decoder reads.
             Self::H264 | Self::Hevc | Self::Av1 => "main",
         }
     }
