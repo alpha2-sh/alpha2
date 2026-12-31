@@ -179,6 +179,8 @@ function serve() {
 function exportOnce() {
   const args = process.argv.slice(2);
   const output = args[args.indexOf("--out") + 1];
+  const encoderIndex = args.indexOf("--video-encoder");
+  const requestedEncoder = encoderIndex >= 0 ? args[encoderIndex + 1] : null;
   if (unavailable) {
     writeFileSync(output, "fixture");
     console.log(
@@ -194,8 +196,19 @@ function exportOnce() {
     );
   } else if (cancelAt === undefined) {
     writeFileSync(output, "fixture");
+    const readback = process.env.ALPHA2_GPU_ENCODE === "0";
     console.log(
-      JSON.stringify({ ok: true, result: { videoPipeline: "gpu-resident" } }),
+      JSON.stringify({
+        ok: true,
+        result: {
+          videoPipeline: readback ? "readback" : "gpu-resident",
+          videoEncoder: readback
+            ? (requestedEncoder ?? "h264_nvenc")
+            : "h264_fixture",
+          videoEncoderHardware: readback,
+          fps: 100,
+        },
+      }),
     );
   } else {
     process.stderr.write(`${cancelLines.join("\n")}\n`);
