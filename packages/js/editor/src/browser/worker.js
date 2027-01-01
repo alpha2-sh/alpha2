@@ -173,6 +173,7 @@ function serveEditorWorker(scope) {
                   generation,
                   context: context(),
                   capture: bitmapOutput,
+                  redraw: request.redraw === true,
                   ...(request.provisional === true
                     ? {
                         onProvisional: () => {
@@ -488,11 +489,15 @@ export function createWorkerPreview(
       handover.loaded();
       return reply;
     },
-    async seek(tick, { onProvisional } = {}) {
+    async seek(tick, { onProvisional, redraw = false } = {}) {
       await ready;
       return call(
         "seek",
-        { tick, provisional: onProvisional !== undefined },
+        {
+          tick,
+          provisional: onProvisional !== undefined,
+          ...(redraw ? { redraw } : {}),
+        },
         [],
         onProvisional,
       );

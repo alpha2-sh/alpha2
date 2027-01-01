@@ -49,7 +49,7 @@ export function alpha2PutRgba(context, pixels, width, height) {
     return;
   }
   if (scratch === undefined || scratch.canvas.width !== width || scratch.canvas.height !== height)
-    scratch = new OffscreenCanvas(width, height).getContext("2d");
+    scratch = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true });
   scratch.putImageData(image, 0, 0);
   context.imageSmoothingQuality = "high";
   context.globalCompositeOperation = "copy";

@@ -90,6 +90,7 @@ import {
   GpuRecoveryLadder,
   cpuAfterLoss,
   lossReportFromJson,
+  onCanvasesEmptied,
   pageGpuLosses,
 } from "alpha2/gpu-recovery";
 import type { GpuLossReport, RecoveryStep } from "alpha2/gpu-recovery";
@@ -394,6 +395,7 @@ interface PreviewEngine {
       readonly context: PreviewRenderContext;
       readonly onProvisional?: () => void | Promise<void>;
       readonly capture?: boolean;
+      readonly redraw?: boolean;
     },
   ): Promise<{
     readonly rendered: boolean;
@@ -2466,6 +2468,7 @@ export function createBrowserBridge(
         webgpuAdapter: false,
       });
       previewStep = step;
+      recoveredLossAt = report.lostAt ?? Date.now();
       if (!(await recoverPreview(step))) return false;
       return renderAt(at, await loaded(), recoveries + 1);
     }
@@ -2474,6 +2477,10 @@ export function createBrowserBridge(
   let unfinished = false;
   let shownTick: number | null = null;
   let shownKey: RenderKey | null = null;
+  let timesEmptied = 0;
+  let timesRefilled = 0;
+  let recoveredLossAt = Number.NEGATIVE_INFINITY;
+  let stopWatchingCanvases = (): void => {};
   let firstPicturePatienceMs = FIRST_PICTURE_PATIENCE_MS;
   function supersedeSeek(): void {
     const seeking = seekInFlight;
@@ -2547,11 +2554,13 @@ export function createBrowserBridge(
     preview: WorkerPreview,
     at: number,
     sought: boolean,
+    redraw: boolean,
   ): ReturnType<WorkerPreview["seek"]> {
-    if (!sought) return renderAsked(() => preview.seek(at));
+    if (!sought) return renderAsked(() => preview.seek(at, { redraw }));
     const stop = (): void => void preview.cancel().catch(() => {});
     return renderSought(at, stop, (nearestShown) =>
       preview.seek(at, {
+        redraw,
         onProvisional: (bitmap) => {
           showBitmap(bitmap);
           nearestShown();
@@ -2568,9 +2577,11 @@ export function createBrowserBridge(
     if (boundCanvas && "style" in boundCanvas && boundCanvas.style)
       boundCanvas.style.visibility = hasContent(project) ? "visible" : "hidden";
     if (!hasContent(project)) return false;
+    const emptied = timesEmptied;
+    const redraw = emptied !== timesRefilled;
     if (workerPreview) {
       try {
-        const result = await seekWorker(workerPreview, at, sought);
+        const result = await seekWorker(workerPreview, at, sought, redraw);
         if (result.engineDiagnostics)
           workerDiagnostics = result.engineDiagnostics;
         if (result.rendered) {
@@ -2578,6 +2589,7 @@ export function createBrowserBridge(
           shownTick = at;
           shownKey = renderKey;
           degradedShown = result.degradedSources ?? [];
+          timesRefilled = emptied;
         }
         // Unchanged frames come without a bitmap; the canvas still shows them.
         showBitmap(result.bitmap);
@@ -2603,6 +2615,7 @@ export function createBrowserBridge(
         generation: renderer.generation,
         context: context(project, library),
         capture,
+        redraw,
         ...(onProvisional ? { onProvisional } : {}),
       });
     const {
@@ -2625,6 +2638,7 @@ export function createBrowserBridge(
       shownTick = at;
       shownKey = renderKey;
       degradedShown = degradedSources;
+      timesRefilled = emptied;
     }
     // Unchanged frames were not presented. Copy the frame instead of transferring the canvas:
     // Chrome on macOS crashes the page when an engine WebGL2 canvas gives up its buffer with
@@ -2729,6 +2743,7 @@ export function createBrowserBridge(
   }
   function endBinding(): Promise<void> {
     ++binding;
+    stopWatchingCanvases();
     stopPreview();
     engine?.stop();
     const worker = workerPreview;
@@ -3427,6 +3442,11 @@ export function createBrowserBridge(
       workerGivenUp = false;
       skippedRequests = 0;
       bitmapTransfers = 0;
+      stopWatchingCanvases = onCanvasesEmptied((since) => {
+        if (!onCpu() && recoveredLossAt >= since) return;
+        timesEmptied += 1;
+        if (!playing) refreshPreview();
+      });
       if (!(await buildPreview(canvas, token))) return;
       if (token === binding && !disposed)
         globalThis.document?.addEventListener("visibilitychange", visibility);

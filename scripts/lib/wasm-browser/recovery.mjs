@@ -103,6 +103,12 @@ const luma = async () => {
     return String(error?.message ?? error);
   }
 };
+const onPage = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const context = new OffscreenCanvas(64, 48).getContext("2d", { willReadFrequently: true });
+  context.drawImage(document.querySelector("canvas"), 0, 0);
+  return context.getImageData(32, 24, 1, 1).data[3] === 255;
+};
 const presentOnce = async () => {
   try {
     const result = await player.present(0n);
@@ -157,12 +163,14 @@ if (lumaBefore !== 200 && backend.isDeviceLost())
   skip("webgpu-present", "the device was lost presenting to the canvas before any crash", { before, lumaBefore, initial });
 document.title = "crash-1";
 const first = await recoverAfter(1);
+const shownFirst = first.recovered && (await onPage());
 const lumaFirst = first.recovered ? await luma() : null;
 const liveAfterFirst = { prefetch: await decodeLive("prefetch"), recovery: await decodeLive("device-recovery") };
 const afterFirst = { choice: backend.rendererChoice, losses: pageGpuLosses.count(), surfaces };
 await new Promise((resolve) => setTimeout(resolve, ${PAST_ONE_RESET_MS}));
 document.title = "crash-2";
 const second = await recoverAfter(2);
+const shownSecond = second.recovered && (await onPage());
 const lumaSecond = second.recovered ? await luma() : null;
 const liveAfterSecond = { prefetch: await decodeLive("prefetch"), recovery: await decodeLive("device-recovery") };
 for (const live of liveDecoders) live.decoder?.close();
@@ -174,12 +182,12 @@ player.dispose();
 report({
   ok: before.presented && lumaBefore === 200 &&
     (mode !== "auto" || workerCapabilities.renderer === initial.renderer) &&
-    first.recovered && afterFirst.choice?.renderer === "gpu" && afterFirst.losses === 1 && lumaFirst === 200 &&
+    shownFirst && shownSecond && first.recovered && afterFirst.choice?.renderer === "gpu" && afterFirst.losses === 1 && lumaFirst === 200 &&
     second.recovered && afterSecond.choice?.renderer === "cpu" && afterSecond.losses === 2 && afterSecond.surfaces > afterFirst.surfaces &&
     lumaSecond === 200 && changes.length === 2 && finalChoice?.renderer === "cpu" && workerErrors.length === 0,
   mode, initial, workerCapabilities: workerCapabilities.renderer, lumaBefore,
-  first: { ...first, luma: lumaFirst, ...afterFirst },
-  second: { ...second, luma: lumaSecond, ...afterSecond },
+  first: { ...first, shown: shownFirst, luma: lumaFirst, ...afterFirst },
+  second: { ...second, shown: shownSecond, luma: lumaSecond, ...afterSecond },
   rendererChanges: changes.map((choice) => choice.renderer + "/" + choice.backend),
   workerCapabilitiesAfter: workerCapabilitiesAfter.renderer, workerErrors,
   liveDecoders: { before: liveBefore, afterFirst: liveAfterFirst, afterSecond: liveAfterSecond },
@@ -415,5 +423,82 @@ report({
   ok: hosts.every(({ changes }) => changes.length === 1 && changes[0].startsWith("gpu/")) && pageGpuLosses.count() === 1,
   mode, losses: pageGpuLosses.count(), hosts: seen,
 });
+`;
+}
+
+export function pausedPicturesAfterGpuReset() {
+  return `
+${SKIP_WITHOUT_GPU_CRASH}const { createEditor, createDocument } = await import("/packages/js/editor/dist/index.js");
+const { createBrowserBridge } = await import("/packages/js/editor/dist/browser/index.js");
+const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
+const { Alpha2Player } = await import("/packages/js/alpha2/dist/player.js");
+const settle = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const span = { start: 0, end: 120000 };
+const project = {
+  schema_version: 1, id: "paused", name: "Paused",
+  settings: { width: 320, height: 240, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "s", kind: "generated", generator: { type: "fill", paint: { type: "solid", color: { red: 1, green: 0, blue: 0, alpha: 1 } } } }],
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [{ id: "c", source_id: "s", timeline_range: span, source_range: span }] }] },
+};
+const element = () => {
+  const canvas = document.createElement("canvas");
+  canvas.width = 320;
+  canvas.height = 240;
+  document.body.append(canvas);
+  return canvas;
+};
+const red = (/** @type {HTMLCanvasElement} */ canvas) => {
+  const context = new OffscreenCanvas(canvas.width, canvas.height).getContext("2d", { willReadFrequently: true });
+  context.drawImage(canvas, 0, 0);
+  const [r, g, , a] = context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data;
+  return r > 200 && g < 40 && a === 255;
+};
+const errors = [];
+const shown = [];
+for (const useWorker of [false, true]) {
+  const editor = createEditor({ document: createDocument(/** @type {any} */ (project)) });
+  const bridge = createBrowserBridge({ editor, audio: false, renderer: "cpu",
+    runtimeAssets: { wasmUrl: "/packages/js/alpha2/wasm/alpha2_wasm_bg.wasm",
+      ...(useWorker ? { workerFactory: () => new Worker("/worker-modules/packages/js/editor/dist/browser/worker-entry.js", { type: "module" }) } : {}) },
+    onError: (error) => errors.push(String(error)) });
+  const canvas = element();
+  await bridge.bindPreview(canvas);
+  await bridge.seek(0);
+  shown.push({ name: bridge.previewBackend, red: () => red(canvas), end: () => bridge.dispose() });
+}
+const source = \`
+import init, { WebEffectRegistry } from "\${location.origin}/packages/js/alpha2/wasm/alpha2_wasm.js";
+import { createWasmRenderWorkerHost, installRenderWorker } from "\${location.origin}/packages/js/alpha2/dist/worker.js";
+await init();
+installRenderWorker(self, createWasmRenderWorkerHost(WebEffectRegistry, \${JSON.stringify(JSON.stringify(project))}, { renderer: "cpu" }));
+self.postMessage({ type: "test-ready" });
+\`;
+const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })), { type: "module" });
+await new Promise((resolve, reject) => {
+  worker.addEventListener("message", (event) => event.data?.type === "test-ready" && resolve(undefined));
+  worker.addEventListener("error", (event) => reject(new Error(event.message)), { once: true });
+});
+const playerCanvas = element();
+const player = new Alpha2Player(new WorkerRenderBackend(worker));
+await player.initialize(playerCanvas.transferControlToOffscreen());
+await player.present(0n);
+shown.push({ name: "player", red: () => red(playerCanvas), end: () => player.dispose() });
+await settle(200);
+const states = () => Object.fromEntries(shown.map((each) => [each.name, each.red()]));
+const every = (/** @type {Record<string, boolean>} */ state) => Object.values(state).every(Boolean);
+const before = states();
+const resets = [];
+for (const crash of [1, 2]) {
+  document.title = "crash-" + crash;
+  const from = performance.now();
+  let emptied = false;
+  for (let whole = false; performance.now() - from < (whole ? 2000 : 15000); await settle(20)) {
+    whole = every(states());
+    emptied ||= !whole;
+  }
+  resets.push({ emptied, after: states() });
+}
+for (const each of shown) await each.end();
+report({ ok: shown.length === 3 && every(before) && resets.every(({ after }) => every(after)) && errors.length === 0, before, resets, errors });
 `;
 }

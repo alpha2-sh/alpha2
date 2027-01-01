@@ -4,8 +4,8 @@
  *
  * The player renders offscreen at project size and the element keeps the project's aspect ratio
  * while scaling with its container. Hidden pages pause presentation and show the latest time when
- * visible again. When device-loss recovery needs a new canvas (a lost WebGL2 context, or the CPU
- * renderer after GPU loss), the component swaps a new element in place.
+ * visible again. Device-loss recovery draws on a new canvas, so the component swaps a new element in
+ * place.
  *
  * {@link bindCanvas} is the same wiring without React.
  */

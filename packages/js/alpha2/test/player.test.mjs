@@ -522,10 +522,10 @@ test("a terminal ladder stops calling recover", async () => {
     assert.equal(error.cause.message, "cpu unavailable");
     return true;
   });
-  assert.deepEqual(steps, ["gpu/same", "gpu/fresh", "cpu/fresh"]);
+  assert.deepEqual(steps, ["gpu/fresh", "cpu/fresh"]);
   assert.equal(replaced, 2);
   await assert.rejects(player.present(1_000n), { code: "GPU_DEVICE_LOST" });
-  assert.equal(steps.length, 3);
+  assert.equal(steps.length, 2);
 });
 
 test("a frame delivered to a player that is not initialized, or was disposed, is closed", async () => {
@@ -943,4 +943,72 @@ test("a seek forgets what was asked ahead, and so does a jump", async () => {
   assert.equal(ahead(), 3);
   await player.present(0n);
   assert.equal(ahead(), 4);
+});
+
+test("the presented time is drawn again once when the browser empties its canvases", async () => {
+  const watch = Object.assign(new EventTarget(), {
+    getContext: () => ({ fillRect() {} }),
+  });
+  globalThis.document = { createElement: () => watch };
+  const lose = () => watch.dispatchEvent(new Event("contextlost"));
+  const restore = () => watch.dispatchEvent(new Event("contextrestored"));
+  const empty = () => {
+    lose();
+    restore();
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+  try {
+    const backend = new FakeBackend();
+    const fresh = {};
+    const player = new Alpha2Player(backend, {
+      recovery: ladder(),
+      replaceSurface: async () => fresh,
+    });
+    await player.initialize({});
+    empty();
+    await settle();
+    assert.deepEqual(backend.calls.splice(0), [["initialize", {}]]);
+
+    await player.present(4_000n);
+    backend.calls.length = 0;
+    empty();
+    await settle();
+    assert.deepEqual(backend.calls.splice(0), [["reset"], ["present", 4_000n]]);
+
+    const presented = player.present(8_000n);
+    empty();
+    assert.equal((await presented).presentedTimeTicks, 8_000n);
+    await settle();
+    assert.deepEqual(backend.calls.splice(0), [
+      ["present", 8_000n],
+      ["reset"],
+      ["present", 8_000n],
+    ]);
+
+    for (const [renderer, redrawn] of [
+      ["gpu", []],
+      ["cpu", [["reset"], ["present", 12_000n]]],
+    ]) {
+      lose();
+      await settle();
+      backend.deviceLost = true;
+      await player.present(12_000n);
+      const [, step, canvas] = backend.calls[0];
+      assert.equal(step.renderer, renderer);
+      assert.equal(step.surface, "fresh");
+      assert.equal(canvas, fresh);
+      backend.calls.length = 0;
+      restore();
+      await settle();
+      assert.deepEqual(backend.calls.splice(0), redrawn);
+    }
+
+    player.dispose();
+    backend.calls.length = 0;
+    empty();
+    await settle();
+    assert.deepEqual(backend.calls, []);
+  } finally {
+    delete globalThis.document;
+  }
 });
