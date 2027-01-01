@@ -7,7 +7,7 @@ use alpha2_media::{EmojiPolicy, HostTexturePixels, TextAlign, TextTexture};
 use crate::animated::{ClusterGrouping, MAX_CLUSTER_SCALE};
 use crate::distance::DISTANCE_BYTES;
 use crate::gradient::TextGradient;
-use crate::layout::{LineBoxes, break_lines, line_size, mixed_line_limit};
+use crate::layout::{LineBoxes, break_lines, line_size, line_width, mixed_line_limit};
 use crate::runs;
 use crate::shaping::Cluster;
 
@@ -593,7 +593,7 @@ impl ShapedText {
             let mut start = 0;
             for index in 1..=clusters.len() {
                 if index == clusters.len() || clusters[index].break_before {
-                    widest = widest.max(advance(&clusters[start..index]));
+                    widest = widest.max(line_width(clusters, &(start..index)));
                     start = index;
                 }
             }
@@ -663,7 +663,7 @@ impl ShapedText {
                 if !range.is_empty() {
                     kept = count;
                 }
-                widest = widest.max(advance(&clusters[range.clone()]));
+                widest = widest.max(line_width(clusters, range));
                 emergency |= !range.is_empty()
                     && range.end < clusters.len()
                     && !clusters[range.end].break_before;

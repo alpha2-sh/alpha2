@@ -447,6 +447,7 @@ fn lines_break_at_opportunities_and_inside_only_what_is_wider() {
                 spacing: 0.0,
                 hangs: character == ' ',
                 break_before: index > 0 && characters[index - 1] == ' ',
+                hyphen_advance: 0.0,
                 size: 10.0,
                 look: 0,
             })
@@ -2557,6 +2558,7 @@ fn min_content_is_the_widest_run_between_opportunities() {
                 spacing: 0.0,
                 hangs: character == ' ',
                 break_before: index > 0 && characters[index - 1] == ' ',
+                hyphen_advance: 0.0,
                 size: 10.0,
                 look: 0,
             })

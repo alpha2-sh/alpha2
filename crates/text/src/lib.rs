@@ -913,5 +913,9 @@ mod clamp_tests;
 mod runs_tests;
 
 #[cfg(test)]
+#[path = "soft_hyphen_tests.rs"]
+mod soft_hyphen_tests;
+
+#[cfg(test)]
 #[path = "box_tests.rs"]
 mod box_tests;

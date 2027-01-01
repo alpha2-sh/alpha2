@@ -100,24 +100,28 @@ pub(crate) fn is_emoji(grapheme: &str) -> bool {
     })
 }
 
+pub(crate) const SOFT_HYPHEN: char = '\u{ad}';
+
 /// Whether `text`'s first non-common script is cursive per CSS Text 3 (no letter spacing).
 fn is_cursive(text: &str) -> bool {
     text.chars()
         .map(|character| character.script())
         .find(|script| !matches!(script, Script::Common | Script::Inherited | Script::Unknown))
-        .is_some_and(|script| {
-            matches!(
-                script,
-                Script::Adlam
-                    | Script::Arabic
-                    | Script::Hanifi_Rohingya
-                    | Script::Mandaic
-                    | Script::Mongolian
-                    | Script::Nko
-                    | Script::Phags_Pa
-                    | Script::Syriac
-            )
-        })
+        .is_some_and(is_cursive_script)
+}
+
+const fn is_cursive_script(script: Script) -> bool {
+    matches!(
+        script,
+        Script::Adlam
+            | Script::Arabic
+            | Script::Hanifi_Rohingya
+            | Script::Mandaic
+            | Script::Mongolian
+            | Script::Nko
+            | Script::Phags_Pa
+            | Script::Syriac
+    )
 }
 
 pub(crate) fn is_default_ignorable(character: char) -> bool {
@@ -331,59 +335,104 @@ pub(crate) fn shape_paragraph(
 ) -> Vec<ShapedGlyph> {
     let mut glyphs = Vec::new();
     for run in itemize(faces, paragraph, bidi, segments, &shaping.orders, policy) {
-        let look = &shaping.looks[usize::from(segments[run.segment].look)];
-        let font_size = look.size;
-        // CSS Text 3: letter spacing disables optional ligatures only.
-        let features = if look.spacing == 0.0 && !shaping.separate_characters {
-            Vec::new()
-        } else {
-            [b"liga", b"clig", b"dlig", b"hlig"]
-                .map(|tag| rustybuzz::Feature::new(ttf_parser::Tag::from_bytes(tag), 0, ..))
-                .to_vec()
-        };
-        let shear = look.style != FontStyle::Normal && !faces.slanted(run.font);
-        let bold = look.synthesize_bold && look.weight >= 600 && faces.light(run.font);
-        let face = faces.shaper(run.font);
-        let units = faces.units_per_em(run.font);
-        let mut buffer = UnicodeBuffer::new();
-        buffer.push_str(&paragraph[run.range.clone()]);
-        buffer.set_pre_context(&paragraph[..run.range.start]);
-        buffer.set_post_context(&paragraph[run.range.end..]);
-        buffer.set_direction(if run.rtl {
-            Direction::RightToLeft
-        } else {
-            Direction::LeftToRight
-        });
-        match run.script.and_then(shaping_script) {
-            Some(script) => buffer.set_script(script),
-            None => buffer.guess_segment_properties(),
-        }
-        let shaped = rustybuzz::shape(face, &features, buffer);
-        let first = glyphs.len();
-        for (info, position) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-            #[allow(clippy::cast_precision_loss)]
-            glyphs.push(ShapedGlyph {
-                font: run.font,
-                // AAT `morx` substitutions may name a missing glyph; draw it as `.notdef`.
-                glyph_index: u16::try_from(info.glyph_id)
-                    .ok()
-                    .filter(|&glyph| glyph < face.number_of_glyphs())
-                    .unwrap_or(0),
-                cluster: run.range.start + usize::try_from(info.cluster).unwrap_or(0),
-                advance: position.x_advance as f32 * font_size / units,
-                x_offset: position.x_offset as f32 * font_size / units,
-                y_offset: position.y_offset as f32 * font_size / units,
-                size: font_size,
-                shear,
-                bold,
-            });
-        }
-        // RTL runs come back in visual order; line breaking needs logical order.
-        if run.rtl {
-            glyphs[first..].reverse();
-        }
+        let look = segments[run.segment].look;
+        shape_run(faces, paragraph, &run, shaping, look, &mut glyphs);
     }
     glyphs
+}
+
+pub(crate) fn hyphen(faces: &Faces<'_>, shaping: &runs::Shaping, look: u16) -> Vec<ShapedGlyph> {
+    let mut glyphs = Vec::new();
+    let found = shaping.orders[usize::from(look)].iter().find_map(|&font| {
+        ["\u{2010}", "-"]
+            .into_iter()
+            .find(|hyphen| faces.covers(font, hyphen))
+            .map(|hyphen| (font, hyphen))
+    });
+    if let Some((font, text)) = found {
+        let run = Run {
+            range: 0..text.len(),
+            font,
+            script: None,
+            rtl: false,
+            segment: 0,
+        };
+        shape_run(faces, text, &run, shaping, look, &mut glyphs);
+    }
+    glyphs
+}
+
+fn shape_run(
+    faces: &Faces<'_>,
+    paragraph: &str,
+    run: &Run,
+    shaping: &runs::Shaping,
+    look: u16,
+    glyphs: &mut Vec<ShapedGlyph>,
+) {
+    let look = &shaping.looks[usize::from(look)];
+    let font_size = look.size;
+    // CSS Text 3: letter spacing disables optional ligatures only.
+    let features = if look.spacing == 0.0 && !shaping.separate_characters {
+        Vec::new()
+    } else {
+        [b"liga", b"clig", b"dlig", b"hlig"]
+            .map(|tag| rustybuzz::Feature::new(ttf_parser::Tag::from_bytes(tag), 0, ..))
+            .to_vec()
+    };
+    let shear = look.style != FontStyle::Normal && !faces.slanted(run.font);
+    let bold = look.synthesize_bold && look.weight >= 600 && faces.light(run.font);
+    let face = faces.shaper(run.font);
+    let units = faces.units_per_em(run.font);
+    let mut buffer = UnicodeBuffer::new();
+    let joins = run.script.is_some_and(is_cursive_script);
+    for (at, character) in paragraph[run.range.clone()].char_indices() {
+        // HarfBuzz ligates over U+00AD, not over U+200C.
+        let shaped = if character == SOFT_HYPHEN && !joins {
+            '\u{200c}'
+        } else {
+            character
+        };
+        buffer.add(
+            shaped,
+            u32::try_from(at).expect("text is at most 2^32 bytes"),
+        );
+    }
+    buffer.set_pre_context(&paragraph[..run.range.start]);
+    buffer.set_post_context(&paragraph[run.range.end..]);
+    buffer.set_direction(if run.rtl {
+        Direction::RightToLeft
+    } else {
+        Direction::LeftToRight
+    });
+    match run.script.and_then(shaping_script) {
+        Some(script) => buffer.set_script(script),
+        None => buffer.guess_segment_properties(),
+    }
+    let shaped = rustybuzz::shape(face, &features, buffer);
+    let first = glyphs.len();
+    for (info, position) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+        #[allow(clippy::cast_precision_loss)]
+        glyphs.push(ShapedGlyph {
+            font: run.font,
+            // AAT `morx` substitutions may name a missing glyph; draw it as `.notdef`.
+            glyph_index: u16::try_from(info.glyph_id)
+                .ok()
+                .filter(|&glyph| glyph < face.number_of_glyphs())
+                .unwrap_or(0),
+            cluster: run.range.start + usize::try_from(info.cluster).unwrap_or(0),
+            advance: position.x_advance as f32 * font_size / units,
+            x_offset: position.x_offset as f32 * font_size / units,
+            y_offset: position.y_offset as f32 * font_size / units,
+            size: font_size,
+            shear,
+            bold,
+        });
+    }
+    // RTL runs come back in visual order; line breaking needs logical order.
+    if run.rtl {
+        glyphs[first..].reverse();
+    }
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -415,6 +464,7 @@ pub(crate) struct Cluster {
     pub(crate) hangs: bool,
     /// UAX #14 allows a break before it.
     pub(crate) break_before: bool,
+    pub(crate) hyphen_advance: f32,
     pub(crate) size: f32,
     pub(crate) look: u16,
 }
@@ -442,6 +492,7 @@ pub(crate) fn clusters(
                 spacing: 0.0,
                 hangs: false,
                 break_before: false,
+                hyphen_advance: 0.0,
                 size: glyph.size,
                 look: look_of(glyph.cluster),
             }),
@@ -461,7 +512,10 @@ pub(crate) fn clusters(
             });
         clusters[index].hangs = paragraph[start..end].chars().all(hangs);
         let letter_spacing = shaping.looks[usize::from(clusters[index].look)].spacing;
-        if letter_spacing != 0.0 && !is_cursive(&paragraph[start..end]) {
+        if letter_spacing != 0.0
+            && !paragraph[start..end].starts_with(SOFT_HYPHEN)
+            && !is_cursive(&paragraph[start..end])
+        {
             clusters[index].spacing = letter_spacing;
             clusters[index].width += letter_spacing;
         }
