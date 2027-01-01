@@ -86,6 +86,7 @@ impl MediaPolicy {
                 PrivateAddresses::Refuse => "refuse",
                 PrivateAddresses::Allow => "allow",
             },
+            "proxy": crate::net_policy::ProxyChoice::from_environment().name(),
         })
     }
 

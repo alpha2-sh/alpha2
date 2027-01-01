@@ -15,6 +15,8 @@ pub mod text_animation;
 mod text_selectors;
 
 use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -128,7 +130,12 @@ pub struct Baselines {
     pub last: f32,
 }
 
-/// Why a font file could not be registered ([`fonts_from_files`]).
+/// The longest font file a host reads, in bytes.
+pub const MAX_FONT_FILE_BYTES: u64 = 256 * 1024 * 1024;
+/// The most bytes the font files a host registers together may have.
+pub const MAX_FONT_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Why a font file could not be registered (`fonts_from_files`).
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum FontFileError {
@@ -139,6 +146,20 @@ pub enum FontFileError {
         /// Why.
         error: std::io::Error,
     },
+    /// The file is longer than [`MAX_FONT_FILE_BYTES`].
+    TooLarge {
+        /// The file.
+        path: PathBuf,
+        /// Its length in bytes.
+        bytes: u64,
+    },
+    /// The files together are longer than [`MAX_FONT_BYTES`].
+    TooLargeTogether {
+        /// Their length in bytes.
+        bytes: u64,
+    },
+    /// The caller ended the read.
+    Stopped,
     /// The file holds no face the text host draws at `face_index`.
     Invalid {
         /// The file.
@@ -154,6 +175,16 @@ impl fmt::Display for FontFileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Read { path, error } => write!(formatter, "font {}: {error}", path.display()),
+            Self::TooLarge { path, bytes } => write!(
+                formatter,
+                "font {}: {bytes} bytes, more than the {MAX_FONT_FILE_BYTES} of one font file",
+                path.display()
+            ),
+            Self::TooLargeTogether { bytes } => write!(
+                formatter,
+                "the fonts are {bytes} bytes, more than the {MAX_FONT_BYTES} of all font files"
+            ),
+            Self::Stopped => formatter.write_str("reading the fonts was stopped"),
             Self::Invalid {
                 path,
                 face_index,
@@ -172,6 +203,7 @@ impl std::error::Error for FontFileError {
         match self {
             Self::Read { error, .. } => Some(error),
             Self::Invalid { error, .. } => Some(error),
+            Self::TooLarge { .. } | Self::TooLargeTogether { .. } | Self::Stopped => None,
         }
     }
 }
@@ -191,32 +223,67 @@ pub struct FontFiles {
 /// sharing the file's bytes, so its weights can be matched. A measurement and a render given
 /// the same paths draw with the same faces.
 ///
-/// # Errors
-/// Returns [`FontFileError`] naming the first file that cannot be read or holds no face the
-/// text host draws.
-pub fn fonts_from_files(paths: &[impl AsRef<Path>]) -> Result<FontFiles, FontFileError> {
-    fonts_from_bytes(paths, font_file_bytes(paths)?)
-}
-
-/// The bytes of the font files at `paths`, in order.
+/// `step` is called before each read and may end it.
 ///
 /// # Errors
-/// [`FontFileError::Read`] for the first file that cannot be read.
-pub fn font_file_bytes(paths: &[impl AsRef<Path>]) -> Result<Vec<Arc<[u8]>>, FontFileError> {
-    paths
-        .iter()
-        .map(|path| {
-            std::fs::read(path)
-                .map(Into::into)
-                .map_err(|error| FontFileError::Read {
-                    path: path.as_ref().to_owned(),
-                    error,
-                })
-        })
-        .collect()
+/// As [`font_file_bytes`] and [`fonts_from_bytes`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fonts_from_files(
+    paths: &[impl AsRef<Path>],
+    step: impl FnMut() -> ControlFlow<()>,
+) -> Result<FontFiles, FontFileError> {
+    fonts_from_bytes(paths, font_file_bytes(paths, step)?)
 }
 
-/// As [`fonts_from_files`], with the bytes [`font_file_bytes`] read from `paths`.
+/// The bytes of the font files at `paths`, in order. `step` is called before each read and may end
+/// it.
+///
+/// # Errors
+/// [`FontFileError::Read`] for the first file that cannot be read or is not a regular file,
+/// [`FontFileError::TooLarge`] and [`FontFileError::TooLargeTogether`] before any file is read, and
+/// [`FontFileError::Stopped`] when `step` says so.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn font_file_bytes(
+    paths: &[impl AsRef<Path>],
+    mut step: impl FnMut() -> ControlFlow<()>,
+) -> Result<Vec<Arc<[u8]>>, FontFileError> {
+    let unread = |path: &Path, error| FontFileError::Read {
+        path: path.to_owned(),
+        error,
+    };
+    let too_large = |path: &Path, bytes| FontFileError::TooLarge {
+        path: path.to_owned(),
+        bytes,
+    };
+    let mut total = 0_u64;
+    for path in paths {
+        let path = path.as_ref();
+        let length = alpha2_os::regular_length(path).map_err(|error| unread(path, error))?;
+        if length > MAX_FONT_FILE_BYTES {
+            return Err(too_large(path, length));
+        }
+        total = total.saturating_add(length);
+    }
+    if total > MAX_FONT_BYTES {
+        return Err(FontFileError::TooLargeTogether { bytes: total });
+    }
+    let mut left = MAX_FONT_BYTES;
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let path = path.as_ref();
+        let bytes = alpha2_os::read_regular(path, left.min(MAX_FONT_FILE_BYTES), &mut step)
+            .map_err(|error| match error {
+                alpha2_os::RegularReadError::TooLong(length) => too_large(path, length),
+                alpha2_os::RegularReadError::Stopped => FontFileError::Stopped,
+                alpha2_os::RegularReadError::Io(error) => unread(path, error),
+            })?;
+        left -= bytes.len() as u64;
+        files.push(bytes);
+    }
+    Ok(files)
+}
+
+/// The faces in `files`, the bytes of the font files at `paths`.
 ///
 /// # Errors
 /// [`FontFileError::Invalid`] for the first file that holds no face the text host draws.

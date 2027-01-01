@@ -10,17 +10,16 @@ use alpha2_host_media::remote::{
     BODY_IDLE_TIMEOUT, CONNECT_TIMEOUT, HEAD_TIMEOUT, RangeRequest, RangeResponse, RangeTransport,
     RefusalPolicy, ResponseHeaders, TransportFailure, shown_url,
 };
-use ureq::unversioned::transport::DefaultConnector;
 
 use crate::media_policy::{MediaPolicy, PrivateAddresses};
 #[cfg(test)]
 pub use crate::net_policy::trust_test_root;
-use crate::net_policy::{AddressRefused, AddressRule, roots};
+use crate::net_policy::{AddressRefused, Network, NoRoute, ProxyChoice, roots};
 
 const MAX_REDIRECTS: usize = 5;
 const MAX_REDIRECT_BODY_BYTES: u64 = 64 * 1024;
 
-fn agent(private: PrivateAddresses) -> ureq::Agent {
+fn network(private: PrivateAddresses) -> Network {
     let config = ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(0)
@@ -29,18 +28,18 @@ fn agent(private: PrivateAddresses) -> ureq::Agent {
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_recv_response(Some(HEAD_TIMEOUT))
         .timeout_per_read(Some(BODY_IDLE_TIMEOUT))
-        .tls_config(ureq::tls::TlsConfig::builder().root_certs(roots()).build())
-        .build();
-    ureq::Agent::with_parts(
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(roots()).build());
+    Network::new(
         config,
-        DefaultConnector::new(),
-        AddressRule::new(private, "--media-private-addresses"),
+        ProxyChoice::from_environment(),
+        private,
+        "--media-private-addresses",
     )
 }
 
-/// The range transport of one request: its own agent, and the permanent redirects it met.
+/// The range transport of one request: its own connections, and the permanent redirects it met.
 pub struct MediaTransport {
-    agent: ureq::Agent,
+    network: Network,
     policy: MediaPolicy,
     permanent: Mutex<HashMap<String, String>>,
 }
@@ -48,7 +47,7 @@ pub struct MediaTransport {
 impl MediaTransport {
     pub fn new(policy: MediaPolicy) -> Self {
         Self {
-            agent: agent(policy.private_addresses),
+            network: network(policy.private_addresses),
             policy,
             permanent: Mutex::new(HashMap::new()),
         }
@@ -59,8 +58,14 @@ impl MediaTransport {
         url: &str,
         request: &RangeRequest,
     ) -> Result<ureq::http::Response<ureq::Body>, TransportFailure> {
-        let mut builder = self
-            .agent
+        let agent = self
+            .network
+            .agent_for(url)
+            .map_err(|no_route| match no_route {
+                NoRoute::Address(refused) => address_refused(url, &refused),
+                NoRoute::Proxy(why) => TransportFailure::NoRoute(why),
+            })?;
+        let mut builder = agent
             .get(url)
             .header("Range", request.range_header())
             .header("Accept-Encoding", "identity");
@@ -99,15 +104,19 @@ fn is_rustls(error: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
+fn address_refused(url: &str, refused: &dyn std::fmt::Display) -> TransportFailure {
+    TransportFailure::Refused {
+        policy: RefusalPolicy::Address,
+        message: format!("{}: {refused}", shown_url(url)),
+    }
+}
+
 /// A ureq failure by its variant: TLS refusals are never retried, network failures are.
 fn failure(url: &str, error: ureq::Error) -> TransportFailure {
     let shown = shown_url(url);
     let message = error.to_string().replace(url, &shown);
     match error {
-        ureq::Error::Other(inner) if inner.is::<AddressRefused>() => TransportFailure::Refused {
-            policy: RefusalPolicy::Address,
-            message: format!("{shown}: {inner}"),
-        },
+        ureq::Error::Other(inner) if inner.is::<AddressRefused>() => address_refused(url, &inner),
         ureq::Error::Tls(_) | ureq::Error::Rustls(_) => TransportFailure::Tls(message),
         ureq::Error::Io(io) if io.get_ref().is_some_and(|inner| is_rustls(inner)) => {
             TransportFailure::Tls(message)

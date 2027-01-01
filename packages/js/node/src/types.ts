@@ -1395,11 +1395,14 @@ export interface HostCapabilities extends HostRendererReport {
   /**
    * What the host's remote media policy allows (the client's `remoteMedia` option): whether it
    * reads `https:` media URLs from listed origins (`--media-origins`) and whether it connects to
-   * addresses that are not global unicast (`--media-private-addresses`).
+   * addresses that are not global unicast (`--media-private-addresses`). `proxy` is whether the
+   * host's environment names a proxy for `https:` fetches, and `unusable` for an address of one the
+   * host cannot use: every fetch fails then.
    */
   readonly remoteMedia: {
     readonly origins: "none" | "listed";
     readonly privateAddresses: "refuse" | "allow";
+    readonly proxy: "none" | "used" | "unusable";
   };
   /**
    * Where the host reads documents and fonts (the client's `readers` option) and the limits of one

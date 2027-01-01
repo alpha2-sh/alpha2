@@ -159,6 +159,8 @@ pub enum TransportFailure {
     Tls(String),
     /// A resolve, connect, TLS I/O or timeout failure; tried again.
     Unreachable(String),
+    /// The host has no way to the server, such as a proxy setting it cannot use; never tried again.
+    NoRoute(String),
     /// The server answered something no range read can use, such as too many redirects; never
     /// tried again.
     Rejected(String),
@@ -305,7 +307,7 @@ impl From<TransportFailure> for RemoteError {
                 Self::new(RemoteFailure::Refused(policy), message)
             }
             TransportFailure::Tls(message) => Self::new(RemoteFailure::TlsFailed, message),
-            TransportFailure::Unreachable(message) => {
+            TransportFailure::Unreachable(message) | TransportFailure::NoRoute(message) => {
                 Self::new(RemoteFailure::Unreachable, message)
             }
             TransportFailure::Rejected(message) => Self::new(RemoteFailure::Rejected, message),

@@ -1,10 +1,12 @@
-//! The worker process that runs one native plugin for its host.
+//! The worker process that runs one native plugin or compiles one wasm module for its host.
 
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use alpha2_engine::extract::MAX_PLUGIN_ARTIFACT_BYTES;
 use alpha2_host_worker::{BROKEN_WIRE_EXIT, Input, descriptors_pending, enter, take_region};
 use alpha2_media::CancelToken;
 use alpha2_os::MappedRegion;
@@ -48,7 +50,8 @@ impl Forward for WireForward {
 
 /// Runs a plugin worker: call it from a subcommand of a program that loads plugins, which a
 /// [`super::WorkerCommand`] names. It takes its standard input and output as the host's pipes and
-/// never returns.
+/// never returns. The memory limit of a module compile is exact when
+/// [`alpha2_os::LimitedAllocator`] is the program's global allocator.
 pub fn main() -> ! {
     let (mut input, output) = enter("plugin worker");
     let writer: Writer = Arc::new(Mutex::new(output));
@@ -117,6 +120,19 @@ fn serve(input: &mut BufReader<Input>, writer: &Writer) -> ! {
                     send(writer, child::LOAD_FAILED, &[&seq, &failure]);
                 }
             },
+            (host::COMPILE, None) => match compile(&frame.payload) {
+                Some(Ok(machine_code)) => {
+                    for part in machine_code.chunks(wire::MAX_CHILD_FRAME_BYTES) {
+                        send(writer, child::MACHINE_CODE, &[part]);
+                    }
+                    send(writer, child::COMPILED, &[&seq]);
+                }
+                Some(Err(error)) => {
+                    let failure = serde_json::to_vec(&Failure::from(&error)).unwrap_or_default();
+                    send(writer, child::COMPILE_FAILED, &[&seq, &failure]);
+                }
+                None => alpha2_os::exit_without_handlers(BROKEN_WIRE_EXIT),
+            },
             (host::REGION, _) => match region.flatten() {
                 Some(Ok(region)) => {
                     mapped = Some(region);
@@ -153,6 +169,21 @@ fn serve(input: &mut BufReader<Input>, writer: &Writer) -> ! {
     }
 }
 
+fn compile(payload: &[u8]) -> Option<Result<Vec<u8>, PluginError>> {
+    let (limit, module) = payload.split_first_chunk::<8>()?;
+    let limit = u64::from_le_bytes(*limit);
+    Some(
+        alpha2_os::limit_own_memory(limit)
+            .map_err(|error| {
+                PluginError::new(
+                    codes::LOAD_FAILED,
+                    format!("the compile worker's memory limit: {error}"),
+                )
+            })
+            .and_then(|()| super::wasm::machine_code(module, limit)),
+    )
+}
+
 fn shared_video(
     plugin: &mut NativeInstance,
     region: Option<&MappedRegion>,
@@ -187,8 +218,10 @@ fn load(payload: &[u8], writer: &Writer) -> Result<NativeInstance, PluginError> 
     let load: Load = serde_json::from_slice(payload)
         .map_err(|error| failed(format!("the worker's load request: {error}")))?;
     if load.check && !super::native::is_loaded(&load.sha256) {
-        let bytes = std::fs::read(&load.library)
-            .map_err(|error| failed(format!("{}: {error}", load.library.display())))?;
+        let bytes = alpha2_os::read_regular(&load.library, MAX_PLUGIN_ARTIFACT_BYTES, || {
+            ControlFlow::Continue(())
+        })
+        .map_err(|error| failed(format!("{}: {error}", load.library.display())))?;
         if sha256_hex(&bytes) != load.sha256 {
             return Err(PluginError::new(
                 codes::HASH_MISMATCH,

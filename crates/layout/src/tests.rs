@@ -1,5 +1,9 @@
 use super::*;
 
+fn on() -> ControlFlow<()> {
+    ControlFlow::Continue(())
+}
+
 #[test]
 fn a_picture_is_never_empty_nor_larger_than_a_frame() {
     assert_eq!(PictureSize::new(0, 1), Err(PictureSizeError::Empty));
@@ -22,20 +26,58 @@ fn font_files_register_by_their_stem_and_name_the_file_they_fail_on() {
     let FontFiles {
         faces: fonts,
         bytes: files,
-    } = fonts_from_files(&[fixture]).expect("a font file");
+    } = fonts_from_files(&[fixture], on).expect("a font file");
     assert_eq!(fonts.len(), 1);
     assert_eq!(fonts[0].font().family, "Alpha2Fixture");
     assert_eq!(fonts[0].font().face_index, 0);
     assert!(Arc::ptr_eq(&fonts[0].font().bytes, &files[0]));
     let missing = Path::new(fixture).with_file_name("missing.ttf");
-    let error = fonts_from_files(&[&missing]).expect_err("no such file");
+    let error = fonts_from_files(&[&missing], on).expect_err("no such file");
     assert!(matches!(error, FontFileError::Read { ref path, .. } if *path == missing));
     let license = Path::new(fixture).with_file_name("MANIFEST.md");
-    let error = fonts_from_files(&[&license]).expect_err("no font");
+    let error = fonts_from_files(&[&license], on).expect_err("no font");
     assert!(matches!(
         error,
         FontFileError::Invalid { face_index: 0, .. }
     ));
+}
+
+#[test]
+fn fonts_past_the_limit_of_one_or_of_all_are_refused_before_one_is_read() {
+    let directory =
+        std::env::temp_dir().join(format!("alpha2-layout-fonts-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("directory");
+    let sparse = |name: &str, mebibytes: u64| {
+        let path = directory.join(name);
+        std::fs::File::create(&path)
+            .and_then(|file| file.set_len(mebibytes << 20))
+            .expect("sparse file");
+        path
+    };
+    let refused = |paths: &[PathBuf]| {
+        font_file_bytes(paths, || panic!("no font is read")).expect_err("too large")
+    };
+    let large = refused(&[sparse("small.ttf", 1), sparse("large.ttf", 257)]);
+    let together = refused(
+        &(0..5)
+            .map(|at| sparse(&format!("{at}.ttf"), 250))
+            .collect::<Vec<_>>(),
+    );
+    let stopped = font_file_bytes(&[sparse("small.ttf", 1)], || ControlFlow::Break(()));
+    let _ = std::fs::remove_dir_all(&directory);
+    assert!(
+        matches!(&large, FontFileError::TooLarge { path, bytes }
+            if path.ends_with("large.ttf") && *bytes == 257 << 20),
+        "{large}"
+    );
+    assert!(
+        matches!(together, FontFileError::TooLargeTogether { bytes } if bytes == 1250 << 20),
+        "{together}"
+    );
+    assert!(
+        matches!(stopped, Err(FontFileError::Stopped)),
+        "{stopped:?}"
+    );
 }
 
 #[test]
@@ -51,7 +93,7 @@ fn every_face_of_a_collection_is_registered_in_its_order() {
     let FontFiles {
         faces: fonts,
         bytes: files,
-    } = fonts_from_files(&[fixture, pair]).expect("font files");
+    } = fonts_from_files(&[fixture, pair], on).expect("font files");
     assert_eq!(files.len(), 2);
     assert_eq!(
         fonts

@@ -894,6 +894,7 @@ pub(crate) fn load_plugin_with<T>(
     .map_err(plugin_error)?;
     let manifest = plugins::parse_manifest(&text).map_err(plugin_error)?;
     let cache = crate::plugin_fetch::cache_directory();
+    let compile_limits = plugins::CompileLimits::default();
     let policy = plugins::Policy {
         allow_native: plugin.allow_native && operator.allows_native(),
         force_wasm: plugin.force_wasm,
@@ -906,6 +907,10 @@ pub(crate) fn load_plugin_with<T>(
         warm_workers: operator.warm_workers,
         worker_pool: operator.warm_workers.then(|| host.plugin_worker_pool()),
         module_cache: cache.as_deref().map(crate::plugin_fetch::compiled_modules),
+        compile: plugins::CompileLimits {
+            deadline: compile_limits.deadline.max(options.plugin_call_deadline),
+            ..compile_limits
+        },
     };
     let mut fetcher = crate::plugin_fetch::Fetcher::new(base, cache, download, operator)
         .with_cancel(cancel.clone());
