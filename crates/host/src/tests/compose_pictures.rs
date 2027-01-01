@@ -387,3 +387,20 @@ fn every_line_of_captions_on_a_bar_lies_on_it() {
         assert!(lines > 3, "{name}: {lines} rows of text");
     }
 }
+
+#[test]
+fn a_boxed_video_with_a_width_alone_is_drawn_in_its_shape() {
+    let mut stills = Stills::new("shape");
+    let mut drawn = |sides: Value| {
+        let spec = json!({"canvas": canvas(), "duration": 1, "body": {
+            "type": "box", "flex_direction": "column", "background": "#204060",
+            "children": [{"box": sides,
+                "node": {"type": "media", "path": "h264-bt709-copy.mp4", "fit": "fill"}}]}});
+        stills.of(&spec, &[SECOND / 2]).remove(0)
+    };
+    let given = drawn(json!({"width": "80px", "height": "60px"}));
+    let followed = drawn(json!({"width": "80px"}));
+    assert_eq!(given.apart(&followed), 0);
+    let background = drawn(json!({"width": "80px", "height": "1px"}));
+    assert!(given.apart(&background) > 30);
+}
