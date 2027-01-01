@@ -57,7 +57,8 @@ print(result["output"], result["videoPipeline"], result["frames"])
   time, so later requests skip the start. A host serves until it decides a new process would do
   better (memory, request count, idle time) and drains; the client then starts another. A host
   takes only requests with the decode and renderer modes it started with. `client.close()`, or a
-  `with` block, ends them; an idle host never keeps Python from exiting.
+  `with` block, ends them; an idle host never keeps Python from exiting. A client that is dropped
+  without either ends its hosts when it is collected, with a `ResourceWarning`.
 - A client copies `os.environ` when it is made and starts every host with that copy, so changing a
   variable later has no effect on it. The module-level functions (`alpha2.export`, `alpha2.still`
   and the others) share a client that copies it at their first call. To use a changed environment,
@@ -74,7 +75,8 @@ print(result["output"], result["videoPipeline"], result["frames"])
   request that had finished some of its files, such as `stills`, raises `Alpha2AbortError` with
   their absolute paths in `details["outputsInPlace"]`; so does the `PROGRESS_CALLBACK_FAILED` error
   of an `on_progress` that raised after the file was finished. A host that does not answer within
-  5 s is ended; a second Ctrl-C ends it at once. The host also exits when the process that started
+  5 s is ended; a second Ctrl-C ends it at once. On macOS and Linux a terminal's Ctrl-C reaches your
+  program only, so with a `SIGINT` handler of your own a running export goes on. The host also exits when the process that started
   it dies.
 - Every failure is an `alpha2.Alpha2HostError` with a machine-readable `code` and a classified
   `failure` dict for retry policies. A host that is not ready within `host_start_timeout`

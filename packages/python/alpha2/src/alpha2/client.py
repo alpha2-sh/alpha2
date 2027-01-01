@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import unicodedata
+import warnings
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -1001,7 +1002,8 @@ class HostClient:
     """Thread-safe pool of up to ``concurrency`` reusable ``alpha2-host`` sidecar processes.
 
     - Resolves the host binary at construction (:func:`resolve_host_binary`); ``close()`` or
-      leaving a ``with`` block terminates pooled hosts.
+      leaving a ``with`` block terminates pooled hosts. A client dropped without either ends them
+      with a ``ResourceWarning``.
     - Copies ``os.environ`` at construction and starts every host with that copy, so a later change
       reaches only new clients.
     - ``video_decode`` and ``renderer`` (:data:`RendererMode`) set per-client defaults.
@@ -1064,6 +1066,7 @@ class HostClient:
         self._probes: dict[_HostKey, _Probe] = {}
         self._probes_lock = threading.Lock()
         _clients.add(self)
+        weakref.finalize(self, self._pool.drop_without_locking).atexit = False
 
     def capabilities(
         self,
@@ -1931,6 +1934,7 @@ class _Host:
             stderr=subprocess.PIPE,
             env=modes.environment(pool.environment),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            process_group=None if sys.platform == "win32" else 0,
         )
         holder.append(self)
 
@@ -2153,9 +2157,11 @@ class _Pool:
         self._waiting: collections.deque[object] = collections.deque()
         self._started = 0
         self._started_when_lost: dict[tuple[str, str, str | None], int] = {}
+        self._process_id = os.getpid()
         _pools.add(self)
 
     def forget_after_fork(self, null: int) -> None:
+        self._process_id = os.getpid()
         self._condition = threading.Condition()
         for host in self._hosts:
             host.release_inherited(null)
@@ -2250,6 +2256,19 @@ class _Pool:
             self._condition.notify_all()
         for host in idle:
             host.exited.wait()
+
+    def drop_without_locking(self) -> None:
+        if self._process_id != os.getpid():
+            return
+        kept = [host for host in self._hosts.copy() if host.alive and not host.input_closed]
+        for host in kept:
+            host.terminate()
+        if kept:
+            warnings.warn(
+                "a HostClient was dropped without close(); its alpha2-host processes were ended",
+                ResourceWarning,
+                stacklevel=2,
+            )
 
     @contextlib.contextmanager
     def _lease(

@@ -170,6 +170,7 @@ export class HostPool {
   readonly #waiting: HostWaiter[] = [];
   #started = 0;
   readonly #startedWhenLost = new Map<string, number>();
+  #dropped = false;
 
   constructor(
     binary: string,
@@ -243,6 +244,17 @@ export class HostPool {
     await Promise.all(hosts.map((host) => host.exited));
   }
 
+  drop(): void {
+    const open = [...this.#hosts].some((host) => !host.leaving);
+    this.#dropped = true;
+    this.dispatch();
+    if (open)
+      process.emitWarning(
+        "an Alpha2NodeClient was dropped without close(); its alpha2-host processes are ended",
+        "ResourceWarning",
+      );
+  }
+
   /**
    * Serves waiting requests strictly in order. The oldest gets an idle host of its modes, else a
    * new host while there is room, else one idle host of other modes is ended for it, unless a
@@ -251,7 +263,11 @@ export class HostPool {
   dispatch(): void {
     for (;;) {
       const waiter = this.#waiting[0];
-      if (waiter === undefined) return;
+      if (waiter === undefined) {
+        if (this.#dropped)
+          for (const host of this.#hosts) if (host.idle) host.retire();
+        return;
+      }
       let idle: Host | undefined;
       let match: Host | undefined;
       for (const host of this.#hosts) {
@@ -771,6 +787,7 @@ class Host {
       child = spawn(binary, ["serve", ...this.#pool.serveFlags], {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
+        detached: process.platform !== "win32",
         env: this.#environment,
       });
     } catch (cause) {

@@ -211,7 +211,7 @@ A client copies `process.env` when it is made and starts every host with that co
 
 A host decides when a new process would serve better, for example once its memory has grown, and reports that it is draining. The client sends no more requests to a draining host or one that has exited, and starts a new host when it needs one. A request the host turned away while draining (`HOST_RETIRING`) goes to another host. A request whose host exits while running it fails and is not sent again, since only the caller knows whether running an export again is safe.
 
-Idle hosts do not keep Node.js running. `await client.close()` ends a client's hosts; later requests start new ones. The module-level `exportProject(request, options)`, `still`, `stills` and `getCapabilities(options)` share one client, and its hosts, per host binary, `concurrency`, `hostStartTimeoutMs`, `cacheDirectory`, `extractStepTimeoutMs` and the `plugins`, `remoteMedia` and `readers` policies. That client copies `process.env` at the first such call.
+Idle hosts do not keep Node.js running. `await client.close()` ends a client's hosts; later requests start new ones. A client that is dropped without it ends its hosts when it is collected, with a `ResourceWarning`. On macOS and Linux a terminal's Ctrl-C reaches your program only, not its hosts: with a `SIGINT` handler of your own a running export goes on, and its `signal` option cancels it. The module-level `exportProject(request, options)`, `still`, `stills` and `getCapabilities(options)` share one client, and its hosts, per host binary, `concurrency`, `hostStartTimeoutMs`, `cacheDirectory`, `extractStepTimeoutMs` and the `plugins`, `remoteMedia` and `readers` policies. That client copies `process.env` at the first such call.
 
 ## Releases
 

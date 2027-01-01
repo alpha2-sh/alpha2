@@ -129,6 +129,7 @@ export class Alpha2NodeClient {
     );
     this.#videoDecode = options.videoDecode;
     this.#renderer = options.renderer;
+    droppedClients.register(this, this.#pool);
   }
 
   /**
@@ -484,7 +485,8 @@ export class Alpha2NodeClient {
 
   /**
    * Ends every host this client has started: each finishes the request it runs, then its standard
-   * input closes. Resolves once they have exited. Later requests start new hosts.
+   * input closes. Resolves once they have exited. Later requests start new hosts. A client that is
+   * dropped without it ends its hosts when it is collected, with a `ResourceWarning`.
    */
   async close(): Promise<void> {
     await this.#pool.close();
@@ -835,6 +837,10 @@ function withStillImages(answer: HostAnswer): StillResult {
 }
 
 const convenienceClients = new Map<string, Alpha2NodeClient>();
+
+const droppedClients = new FinalizationRegistry<HostPool>((pool) => {
+  pool.drop();
+});
 
 /**
  * {@link Alpha2NodeClient.getCapabilities} on a client shared by module-level calls with the same
