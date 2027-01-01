@@ -3531,6 +3531,33 @@ const bridge = createBrowserBridge({
   runtimeAssets: ${threaded} ? { ...runtimeAssets, workerFactory: recordedWorker } : runtimeAssets,
   onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message),
 });
+const KEPT = 4;
+/** @type {{ madeAt: number, tick: number, picture: Promise<ImageBitmap> }[]} */
+let copies = [];
+/** @type {any} */
+let engineCanvas = null;
+let keeping = false;
+const makeBitmap = /** @type {any} */ (globalThis.createImageBitmap.bind(globalThis));
+globalThis.createImageBitmap = /** @type {any} */ (async (/** @type {any[]} */ ...args) => {
+  const madeAt = performance.now();
+  const bitmap = await makeBitmap(...args);
+  if (!keeping) return bitmap;
+  engineCanvas = args[0];
+  copies.push({ madeAt, tick: bridge.tick, picture: makeBitmap(bitmap) });
+  for (const { picture } of copies.splice(0, copies.length - KEPT)) void picture.then((kept) => kept.close());
+  return bitmap;
+});
+/** @type {(roles: Record<string, string | number | null>) => string} */
+const wrongStep = ({ engine, copy, onTick }) => {
+  if (copy === null) return "not probed: the page copied no picture";
+  if (!onTick) return "the bridge drew nothing at this tick";
+  if (copy === 0) return "showing the copy";
+  if (engine === 0) return "the copy";
+  if (engine === "empty") return "the copy or the draw: the engine's canvas was empty when it was read";
+  return "the draw";
+};
+/** @type {object[]} */
+const wrong = [];
 const canvas = document.createElement("canvas");
 document.body.append(canvas);
 await bridge.bindPreview(canvas);
@@ -3548,32 +3575,65 @@ let drawn = 0;
 let moved = 0;
 for (let turn = 0; turn < PAUSES; turn += 1) {
   await bridge.seek(0);
+  keeping = true;
   await bridge.play();
   const transfers = () => /** @type {any} */ (bridge.diagnostics.host).bitmapTransfers;
   const before = transfers();
   const started = performance.now();
   await sleep(300 + ((turn * 37) % 400));
   bridge.pause();
+  const pausedAt = performance.now();
   playedMs += performance.now() - started;
   drawn += transfers() - before;
   await sleep(1000);
   const tick = bridge.tick;
   if (tick >= FRAME) moved += 1;
   const left = await pictureOf(canvas);
-  if (bridge.previewIssue !== null) issues += 1;
+  keeping = false;
+  const kept = copies;
+  copies = [];
+  const engineNow = engineCanvas === null ? null : await makeBitmap(engineCanvas).catch(() => null);
+  const issue = bridge.previewIssue;
+  if (issue !== null) issues += 1;
   /** @type {string | number} */
   let behind = "another picture";
+  /** @type {Map<string, number>} */
+  const searched = new Map();
   for (let back = Math.min(SEARCHED, tick / FRAME); back >= 0; back -= 1) {
     await bridge.seek(tick - back * FRAME);
-    if ((await pictureOf(canvas)) === left) behind = back;
+    const picture = await pictureOf(canvas);
+    searched.set(picture, back);
+    if (picture === left) behind = back;
   }
   framesBehind[behind] = (framesBehind[behind] ?? 0) + 1;
+  if (behind !== 0) {
+    const empty = await pictureOf(/** @type {any} */ (new OffscreenCanvas(canvas.width, canvas.height)));
+    /** @type {(picture: any) => Promise<string | number>} */
+    const roleOf = async (picture) => {
+      if (picture === null) return "unreadable";
+      const hash = await pictureOf(picture);
+      return hash === empty ? "empty" : (searched.get(hash) ?? "another picture " + hash);
+    };
+    const seen = [];
+    for (const { madeAt, tick: copiedTick, picture } of kept)
+      seen.push({ behind: await roleOf(await picture), tick: copiedTick, msAfterPause: Math.round(madeAt - pausedAt) });
+    const last = seen.at(-1);
+    const engine = engineCanvas === null ? null : await roleOf(engineNow);
+    wrong.push({
+      turn, tick, behind, engine, copies: seen,
+      wrongStep: wrongStep({ engine, copy: last?.behind ?? null, onTick: last?.tick === tick ? 1 : 0 }),
+      issue, reported: [...reported],
+    });
+  }
+  engineNow?.close();
+  for (const { picture } of kept) void picture.then((copy) => copy.close());
 }
 const backend = bridge.previewBackend;
 await bridge.dispose();
 report({
   ok: moved > 0 && framesBehind[0] === PAUSES && reported.length === 0,
   backend, pauses: PAUSES, moved, framesBehind, picturesPerSecond: Math.round((1000 * drawn) / playedMs), issues, reported,
+  ...(wrong.length === 0 ? {} : { wrong }),
 });
 `;
 }
