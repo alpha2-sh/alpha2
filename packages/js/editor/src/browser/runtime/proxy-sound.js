@@ -122,7 +122,11 @@ export async function withDecodedSound({
   const duration = Math.max(...(await Promise.all(tracks.map(durationOf))));
   /** @type {Map<object, number>} */
   const reached = new Map([conversion, ...sounds].map((part) => [part, 0]));
-  let letOn = () => {};
+  /** @type {((value?: undefined) => void)[]} */
+  const waiting = [];
+  const letOn = () => {
+    for (const resolve of waiting.splice(0)) resolve();
+  };
   /** @type {(part: object, seconds: number) => void} */
   const reach = (part, seconds) => {
     if (seconds === Infinity) reached.delete(part);
@@ -158,13 +162,7 @@ export async function withDecodedSound({
               !stopped &&
               end - (reached.get(conversion) ?? Infinity) > MAX_AHEAD_SECONDS
             )
-              await new Promise((resolve) => {
-                const before = letOn;
-                letOn = () => {
-                  before();
-                  resolve(undefined);
-                };
-              });
+              await new Promise((resolve) => waiting.push(resolve));
             if (stopped) return;
             soundEnd.written(end, sampleRate);
             await source.add(sample);
