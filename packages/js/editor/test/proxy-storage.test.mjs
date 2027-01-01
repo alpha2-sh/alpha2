@@ -1143,6 +1143,32 @@ test("a proxy cancelled while it is set up is never converted, and a cancel reje
   }
 });
 
+test("a proxy cancelled while the finished file is read is not kept", async () => {
+  const opfs = origin();
+  try {
+    const { ProxyStore } = await storeModule();
+    const wasm = await import("alpha2/wasm");
+    const controller = new AbortController();
+    encoder.encoded = 0;
+    const store = new ProxyStore({
+      engine: async () => {
+        if (encoder.encoded >= 30) controller.abort(new Error("panel closed"));
+        return wasm;
+      },
+    });
+    await assert.rejects(
+      store.generate(await original(30), made_from(hashA), {
+        signal: controller.signal,
+      }),
+      { message: "panel closed" },
+    );
+    assert.deepEqual(opfs.files(), []);
+    assert.equal(await store.find(hashA), null);
+  } finally {
+    opfs.close();
+  }
+});
+
 function placeClip(editor, id) {
   const trackId = crypto.randomUUID();
   const span = { start: 0, end: 120000 };
