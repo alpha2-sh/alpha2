@@ -19,7 +19,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "alpha2-plugin-abi"
-version = "0.16.0"
+version = "0.17.0"
 
 [[package]]
 name = "alpha2-plugin-beats"
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-fixture-audio-gain"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-fixture-digest"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-fixture-lazy-mode"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-fixture-matte-box"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-fixture-scripted"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-fixture-supplied"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-gpu-test-support"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "alpha2-test-support",
  "pollster",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-pack"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "serde_json",
  "sha2",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-sdk"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "alpha2-plugin-abi",
  "serde",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-test-support"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "libc",
  "serde_json",
