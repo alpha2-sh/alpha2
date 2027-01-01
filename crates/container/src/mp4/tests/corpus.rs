@@ -46,6 +46,40 @@ const KEYFRAME_EXCEPTIONS: &[(&str, u32, usize, bool, &str)] = &[(
      stss box still lists it as a sync sample",
 )];
 
+pub(super) const PACKET_EXCEPTIONS: &[(&str, &[u32], &str)] = &[
+    (
+        "h264-edit-gap.mp4",
+        &[1, 2],
+        "FFmpeg plays the start of the track during an empty edit that follows another",
+    ),
+    (
+        "h264-two-edits.mp4",
+        &[1],
+        "FFmpeg places a later edit by its first shown packet in decode order",
+    ),
+    ("h264-edits-off-grid.mp4", &[1], "as h264-two-edits.mp4"),
+    (
+        "h264-edits-off-grid.mp4",
+        &[2],
+        "FFmpeg gives the last sound packet of an edit the length that plays",
+    ),
+    (
+        "h264-edit-mid-picture.mp4",
+        &[1],
+        "FFmpeg drops the picture on screen when an edit begins and moves the next one there",
+    ),
+    (
+        "h264-edit-first-offset.mp4",
+        &[1],
+        "FFmpeg moves the first picture to the start of the edit",
+    ),
+    (
+        "h264-fragmented-negative-offsets.mp4",
+        &[1],
+        "FFmpeg delays every picture by the largest negative composition offset",
+    ),
+];
+
 pub(crate) fn packet_line(packet: &Packet) -> String {
     let digest = Sha256::digest(&packet.data);
     let mut hex = String::with_capacity(64);
@@ -331,7 +365,20 @@ pub(super) fn compare_packets(
             hex
         });
     let count = usize::try_from(expected["packet_count"].as_u64().unwrap_or(0)).unwrap_or(0);
-    if hash == expected["packets_sha256"].as_str().unwrap_or_default() && lines.len() == count {
+    let same =
+        hash == expected["packets_sha256"].as_str().unwrap_or_default() && lines.len() == count;
+    if PACKET_EXCEPTIONS
+        .iter()
+        .any(|(name, tracks, _)| *name == file && tracks.contains(&track))
+    {
+        if same {
+            failures.push(format!(
+                "{file} track {track}: the packets no longer differ from FFmpeg's"
+            ));
+        }
+        return;
+    }
+    if same {
         return;
     }
     let shown = expected["first_packets"]

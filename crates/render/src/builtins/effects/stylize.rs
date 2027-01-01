@@ -215,24 +215,7 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
              also finds the edges of transparent areas. Alpha is kept unless `invert` is on.",
         ),
         drop_shadow_definition(),
-        simple_effect(
-            "outline",
-            OUTLINE,
-            vec![
-                color("color", [1.0, 1.0, 1.0, 1.0]).describe(
-                    "Stroke color as straight sRGB RGBA; its alpha sets the stroke's opacity.",
-                ),
-                float_step("width", 0.004, 0.0, 0.03, 0.0005).describe(
-                    "How far the stroke reaches outward from the shapes' edges, as a fraction \
-                     of the picture's height; 0 draws no stroke.",
-                ),
-            ],
-        )
-        .describe(
-            "Draws a solid stroke around the outside of the picture's visible shapes, under the \
-             picture, so it shows only where the picture is transparent. Useful on text and \
-             cutouts.",
-        ),
+        outline_definition(),
         simple_effect(
             "light-leak",
             LIGHT_LEAK,
@@ -423,6 +406,27 @@ fn vhs_definition() -> EffectDef {
          that tears rows, color bleeding to the right and flickering grain, all moving over \
          time. Bleed and grain are measured in output pixels, so a half-scale preview bleeds \
          relatively twice as far.",
+    )
+}
+
+pub(crate) fn outline_definition() -> EffectDef {
+    simple_effect(
+        "outline",
+        OUTLINE,
+        vec![
+            color("color", [1.0, 1.0, 1.0, 1.0]).describe(
+                "Stroke color as straight sRGB RGBA; its alpha sets the stroke's opacity.",
+            ),
+            float_step("width", 0.004, 0.0, 0.03, 0.0005).describe(
+                "How far the stroke reaches outward from the shapes' edges, as a fraction \
+                 of the picture's height; 0 draws no stroke.",
+            ),
+        ],
+    )
+    .describe(
+        "Draws a solid stroke around the outside of the picture's visible shapes, under the \
+         picture, so it shows only where the picture is transparent. Useful on text and \
+         cutouts.",
     )
 }
 

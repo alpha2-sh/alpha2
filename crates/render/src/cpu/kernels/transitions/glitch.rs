@@ -6,7 +6,10 @@ use super::{
     KernelContext, PI, Rgba, Transition, Vec2, builtin_smoothstep, builtin_straight, cosf, fract,
     gl_from_color, gl_to_color, gl_uv, mix, mix4, powf, select, sinf, step, transition_row,
 };
-use crate::cpu::kernels::{builtin_cell, builtin_hash, builtin_hash3, builtin_unit, builtin_valid};
+use crate::RenderSize;
+use crate::cpu::kernels::{
+    builtin_cell, builtin_grid_cell, builtin_hash, builtin_hash3, builtin_unit, builtin_valid,
+};
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
     (
@@ -140,8 +143,7 @@ fn strip_datamosh_glitch(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut
         let h = strip_horizontal_mask(uv, frame, bars);
         let v = strip_vertical_mask(uv, frame, slits);
         let glitch = h.max(v * 0.75).clamp(0.0, 1.0);
-        let row = (uv[1] * bars).floor();
-        let column = (uv[0] * slits).floor();
+        let [column, row] = builtin_grid_cell(context.size, uv, [slits, bars]);
         let row_random = seed_hash(row, frame, 17);
         let band_delay = (row_random - 0.5) * 0.30 * h;
         let reveal = builtin_smoothstep(0.18, 0.84, progress + band_delay);
@@ -182,7 +184,14 @@ fn strip_datamosh_glitch(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut
         );
         color = mix4(color, slice_color, h * b * residue);
         let hair_line = strip_y(uv, 190.0, frame + 55.0, 0.002, 0.012)
-            * step(0.70, seed_hash((uv[1] * 190.0).floor(), frame, 22));
+            * step(
+                0.70,
+                seed_hash(
+                    builtin_grid_cell(context.size, uv, [190.0; 2])[1],
+                    frame,
+                    22,
+                ),
+            );
         let spark = hair_line * b * 0.28 * color[3];
         let mut rgb = [
             color[0] + 0.72 * spark,
@@ -192,7 +201,7 @@ fn strip_datamosh_glitch(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut
         let scan = 0.5 + 0.5 * sinf(uv[1] * 980.0 + progress * 130.0);
         let darken = 1.0 - scan_amount * b * scan;
         rgb = rgb.map(|channel| channel * darken);
-        let cell = [(uv[0] * (360.0 * ratio)).floor(), (uv[1] * 210.0).floor()];
+        let cell = builtin_grid_cell(context.size, uv, [360.0 * ratio, 210.0]);
         let n = seed_hash(cell[0] + frame * 7.0, cell[1] + frame * 13.0, 23);
         let noise = (n - 0.5) * noise_amount * b * (0.55 + glitch) * color[3];
         rgb = rgb.map(|channel| channel + noise);
@@ -258,9 +267,9 @@ fn drop_zone_chroma(context: &KernelContext<'_>, incoming: bool, uv: Vec2, amoun
     }
 }
 
-fn drop_zone_blocks(uv: Vec2, f: f32) -> f32 {
-    let big_x = (uv[0] * 4.0).floor();
-    let small = [(uv[0] * 8.0).floor(), (uv[1] * 4.0).floor()];
+fn drop_zone_blocks(size: RenderSize, uv: Vec2, f: f32) -> f32 {
+    let [big_x, _] = builtin_grid_cell(size, uv, [4.0, 2.0]);
+    let small = builtin_grid_cell(size, uv, [8.0, 4.0]);
     let wide = step(0.48, seed_hash(big_x, f, 1));
     let chunks = step(0.56, seed_hash(small[0] + small[1] * 8.0, f, 2));
     let cut = builtin_smoothstep(-0.035, 0.035, uv[0] - mix(0.18, 0.78, seed_hash(f, 0.0, 3)));
@@ -288,10 +297,12 @@ fn drop_zone_flicker(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rg
         let uv = gl_uv(uv);
         let from_uv = drop_zone_safe([uv[0] + jitter[0], uv[1] + jitter[1]]);
         let to_uv = drop_zone_safe([uv[0] - jitter[0] * 0.55, uv[1] - jitter[1] * 0.55]);
-        let block = drop_zone_blocks(uv, f);
+        let block = drop_zone_blocks(context.size, uv, f);
         let local_reveal = (reveal
             + (block - 0.5) * block_amount * glitch
-            + (seed_hash(f, (uv[1] * 9.0).floor(), 6) - 0.5) * 0.18 * glitch)
+            + (seed_hash(f, builtin_grid_cell(context.size, uv, [9.0; 2])[1], 6) - 0.5)
+                * 0.18
+                * glitch)
             .clamp(0.0, 1.0);
         let local_reveal = builtin_smoothstep(0.22, 0.78, local_reveal);
         let old_clip = drop_zone_chroma(context, false, from_uv, offset);
@@ -394,7 +405,7 @@ fn old_tv_lost_signal(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [R
     transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
         let mut color = mix4(context.from_here(x, y), context.to_here(x, y), p);
-        let line_y = (uv[1] * 120.0).floor();
+        let [_, line_y] = builtin_grid_cell(context.size, uv, [120.0; 2]);
         let noise = builtin_unit(builtin_hash3(builtin_cell(line_y), p.to_bits(), 0));
         let line = step(0.92, noise);
         let drift = sinf(uv[1] * 30.0 + p * 10.0) * 0.02 * strength;
@@ -426,8 +437,7 @@ fn static_fade(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let intensity = (1.2 * (1.0 - transition_progress) - 0.1).min(1.0);
     transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
-        let cell_x = builtin_cell((uv[0] * cells).floor());
-        let cell_y = builtin_cell((uv[1] * cells).floor());
+        let [cell_x, cell_y] = builtin_grid_cell(context.size, uv, [cells; 2]).map(builtin_cell);
         if builtin_unit(builtin_hash3(cell_x, cell_y, 0)) <= intensity {
             let channel = |salt: u32| {
                 luminosity * builtin_unit(builtin_hash3(cell_x, cell_y, frame.wrapping_add(salt)))
@@ -508,7 +518,7 @@ fn glitch(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let strength = sinf(PI * progress) * amount;
     let stage = (progress * 24.0).floor() as u32;
     transition_row(context, y, x0, out, |_, uv| {
-        let row = builtin_cell(uv[1] / block_size);
+        let [_, row] = builtin_grid_cell(context.size, uv, [1.0 / block_size; 2]).map(builtin_cell);
         let h = builtin_hash3(row, stage, seed);
         let jumping = select(0.0, 1.0, builtin_unit(builtin_hash(h)) < strength);
         let shift = (builtin_unit(h) - 0.5) * 0.25 * strength * jumping;

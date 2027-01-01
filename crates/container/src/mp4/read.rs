@@ -5,10 +5,10 @@ use std::io::{Read, Seek, SeekFrom};
 use alpha2_time::FrameRate;
 use bytes::Bytes;
 
-use super::boxes::RawBox;
+use super::boxes::{RawBox, children};
 use super::describe::{self, Family};
 use super::fragment::{self, FragmentTrack};
-use super::index::{self, Index, KEY};
+use super::index::{self, Gaps, Index, KEY, Playback};
 use super::movie::{self, Brands};
 use crate::audio::eac3::eac3_packet_frames;
 use crate::{
@@ -22,20 +22,20 @@ const MAX_HEADER_BOX: u64 = 256 << 20;
 /// Reads MP4, MOV and M4A files: their tracks and each track's packets, timed as `FFmpeg`'s MOV
 /// demuxer times them.
 pub struct Mp4Reader {
-    source: Box<dyn Source>,
-    file_len: u64,
-    tracks: Vec<TrackInfo>,
-    states: Vec<TrackState>,
+    pub(super) source: Box<dyn Source>,
+    pub(super) file_len: u64,
+    pub(super) tracks: Vec<TrackInfo>,
+    pub(super) states: Vec<TrackState>,
     cut_fragment: bool,
 }
 
-struct TrackState {
-    index: Index,
+pub(super) struct TrackState {
+    pub(super) index: Index,
     family: Family,
     kind: TrackKind,
     sample_rate: u32,
     timescale: u32,
-    next: usize,
+    pub(super) next: usize,
     /// Skip-samples for the next packet delivered.
     pending_skip: u32,
     trak_without_tables: movie::Trak,
@@ -51,15 +51,15 @@ impl std::fmt::Debug for Mp4Reader {
 }
 
 /// A top-level box header: type, offset of the box and of its payload, and its clamped size.
-struct TopBox {
-    kind: FourCc,
-    at: u64,
-    header: u64,
-    size: u64,
-    cut: bool,
+pub(super) struct TopBox {
+    pub kind: FourCc,
+    pub at: u64,
+    pub header: u64,
+    pub size: u64,
+    pub cut: bool,
 }
 
-fn read_top_box(
+pub(super) fn read_top_box(
     source: &mut dyn Source,
     at: u64,
     file_len: u64,
@@ -98,7 +98,7 @@ fn read_top_box(
     }))
 }
 
-fn load(source: &mut dyn Source, top: &TopBox) -> Result<RawBox, DemuxError> {
+pub(super) fn load(source: &mut dyn Source, top: &TopBox) -> Result<RawBox, DemuxError> {
     if top.size > MAX_HEADER_BOX {
         return Err(DemuxError::Invalid(format!(
             "the {} box is larger than this layer reads",
@@ -118,15 +118,33 @@ fn load(source: &mut dyn Source, top: &TopBox) -> Result<RawBox, DemuxError> {
 /// The most top-level `moof` boxes a file may have.
 const MAX_FRAGMENTS: usize = 1 << 21;
 
-struct TopLevel {
+pub(super) struct TopLevel {
     brands: Brands,
     moov: RawBox,
-    fragments: Vec<TopBox>,
+    pub fragments: Vec<TopBox>,
     cut_fragment: bool,
+    pub end: u64,
 }
 
 /// The top-level boxes the reader keeps.
 fn scan(source: &mut dyn Source, file_len: u64) -> Result<TopLevel, DemuxError> {
+    scan_until(source, file_len, |_, _| false)
+}
+
+pub(super) fn scan_head(source: &mut dyn Source, file_len: u64) -> Result<TopLevel, DemuxError> {
+    scan_until(source, file_len, |moov, fragments| {
+        !fragments.is_empty()
+            || !children(&moov.bytes.slice(moov.header..))
+                .iter()
+                .any(|child| &child.kind.0 == b"mvex")
+    })
+}
+
+fn scan_until(
+    source: &mut dyn Source,
+    file_len: u64,
+    enough: impl Fn(&RawBox, &[TopBox]) -> bool,
+) -> Result<TopLevel, DemuxError> {
     let mut brands = Brands::default();
     let mut moov = None;
     let mut fragments = Vec::new();
@@ -151,6 +169,9 @@ fn scan(source: &mut dyn Source, file_len: u64) -> Result<TopLevel, DemuxError> 
             }
             fragments.push(top);
         }
+        if moov.as_ref().is_some_and(|moov| enough(moov, &fragments)) {
+            break;
+        }
     }
     let moov = moov.ok_or_else(|| DemuxError::Invalid("the file has no moov box".into()))?;
     Ok(TopLevel {
@@ -158,16 +179,21 @@ fn scan(source: &mut dyn Source, file_len: u64) -> Result<TopLevel, DemuxError> 
         moov,
         fragments,
         cut_fragment,
+        end: at,
     })
 }
 
-fn read_fragments(
+pub(super) fn read_fragments(
     source: &mut dyn Source,
     fragments: &[TopBox],
     movie: &movie::Movie,
     states: &mut [TrackState],
     context: &mut index::Context,
 ) -> Result<(), DemuxError> {
+    let in_moov = states
+        .iter()
+        .map(|state| state.index.entries.len())
+        .collect::<Vec<_>>();
     for top in fragments {
         let fragment_box = load(source, top)?;
         let mut views = states
@@ -189,6 +215,12 @@ fn read_fragments(
             &mut context.entries_left,
         )?;
     }
+    for (state, in_moov) in states.iter_mut().zip(in_moov) {
+        let shift = i64::from(state.index.dts_shift);
+        state
+            .index
+            .play_as_stored(in_moov, state.kind, 0, shift.saturating_neg());
+    }
     Ok(())
 }
 
@@ -208,24 +240,40 @@ impl Mp4Reader {
     pub fn new<R: Read + Seek + Send + 'static>(source: R) -> Result<Self, DemuxError> {
         let mut source: Box<dyn Source> = Box::new(source);
         let file_len = source.seek(SeekFrom::End(0))?;
-        let TopLevel {
-            brands,
-            moov,
-            fragments,
-            cut_fragment,
-        } = scan(source.as_mut(), file_len)?;
-        if movie::has_compressed_header(&moov) {
+        let top = scan(source.as_mut(), file_len)?;
+        let (movie, context) = Self::parse(&top, file_len)?;
+        Ok(Self::index(source, &movie, context, &top, Gaps::Skip)?.0)
+    }
+
+    pub(super) fn parse(
+        top: &TopLevel,
+        file_len: u64,
+    ) -> Result<(movie::Movie, index::Context), DemuxError> {
+        let moov = &top.moov;
+        if movie::has_compressed_header(moov) {
             return Err(DemuxError::Unsupported(
                 "compressed QuickTime headers are not read".into(),
             ));
         }
-        let movie = movie::parse_moov(&moov.bytes.slice(moov.header..), brands)?;
-        let mut context = index::Context {
+        let movie = movie::parse_moov(&moov.bytes.slice(moov.header..), top.brands)?;
+        let context = index::Context {
             movie_timescale: movie.timescale,
             advanced: true,
             file_len,
             entries_left: index::MAX_FILE_ENTRIES,
+            gaps: Gaps::Skip,
         };
+        Ok((movie, context))
+    }
+
+    pub(super) fn index(
+        mut source: Box<dyn Source>,
+        movie: &movie::Movie,
+        mut context: index::Context,
+        top: &TopLevel,
+        gaps: Gaps,
+    ) -> Result<(Self, index::Context), DemuxError> {
+        context.gaps = gaps;
         let mut tracks = Vec::with_capacity(movie.tracks.len());
         let mut states = Vec::with_capacity(movie.tracks.len());
         for trak in &movie.tracks {
@@ -275,8 +323,8 @@ impl Mp4Reader {
         }
         read_fragments(
             source.as_mut(),
-            &fragments,
-            &movie,
+            &top.fragments,
+            movie,
             &mut states,
             &mut context,
         )?;
@@ -296,13 +344,14 @@ impl Mp4Reader {
                 video.largest_packet = state.index.entries.iter().map(|entry| entry.size).max();
             }
         }
-        Ok(Self {
+        let reader = Self {
             source,
-            file_len,
+            file_len: context.file_len,
             tracks,
             states,
-            cut_fragment,
-        })
+            cut_fragment: top.cut_fragment,
+        };
+        Ok((reader, context))
     }
 
     #[cfg(test)]
@@ -341,9 +390,28 @@ fn frame_rate(index: &Index, timescale: u32) -> Option<FrameRate> {
 const MAX_EAC3_PACKET: u64 = 1 << 20;
 
 impl TrackState {
-    /// The packet times of entry `at`, as `FFmpeg` hands them out. `data` is its packet, or
-    /// empty when only its start is needed, and `len` the packet's size.
-    fn times(&self, at: usize, data: &[u8], len: u64) -> (i64, i64, i64) {
+    /// The packet times of entry `at`. `data` is its packet, or empty when only its start is
+    /// needed, and `len` the packet's size.
+    pub(super) fn times(&self, at: usize, data: &[u8], len: u64) -> (i64, i64, i64) {
+        let (pts, dts, duration) = self.demuxed_times(at, data, len);
+        if self.kind != TrackKind::Video {
+            return (pts, dts, duration);
+        }
+        let Playback {
+            dts,
+            pts,
+            end,
+            cut_from_start,
+        } = self.index.entries[at].playback;
+        let duration = if cut_from_start > 0 {
+            end.saturating_sub(pts)
+        } else {
+            duration
+        };
+        (pts, dts, duration)
+    }
+
+    pub(super) fn demuxed_times(&self, at: usize, data: &[u8], len: u64) -> (i64, i64, i64) {
         let index = &self.index;
         let entry = index.entries[at];
         let dts = entry.dts;
@@ -392,6 +460,15 @@ impl TrackState {
         (pts, dts, duration)
     }
 
+    fn hidden(&self, entry: &index::Entry) -> bool {
+        let flag = if self.kind == TrackKind::Video {
+            index::HIDDEN
+        } else {
+            index::DISCARD
+        };
+        entry.flags & flag != 0
+    }
+
     fn keyframe(&self, at: usize) -> bool {
         self.index.entries[at].flags & KEY != 0
             || matches!(
@@ -406,7 +483,7 @@ impl TrackState {
         let starts_by = |at: usize| self.times(at, &[], 0).0 <= pts;
         let shown = (0..entries.len())
             .rev()
-            .find(|at| entries[*at].flags & index::DISCARD == 0 && starts_by(*at))
+            .find(|at| !self.hidden(&entries[*at]) && starts_by(*at))
             .unwrap_or(0);
         (0..=shown)
             .rev()
@@ -525,7 +602,7 @@ impl ContainerReader for Mp4Reader {
         let state = &mut self.states[position];
         let (pts, dts, duration) = state.times(at, &data, len);
         let keyframe = state.keyframe(at);
-        let hidden = entry.flags & index::DISCARD != 0;
+        let hidden = state.hidden(&entry);
         state.next = at + 1;
         let skip = std::mem::take(&mut state.pending_skip);
         Ok(Some(Packet {
@@ -548,7 +625,10 @@ impl ContainerReader for Mp4Reader {
             .stored(self.file_len)
             .iter()
             .enumerate()
-            .filter(|(_, entry)| entry.flags & index::DISCARD == 0);
+            .filter(|(_, entry)| !state.hidden(entry));
+        if state.kind == TrackKind::Video {
+            return Ok(shown.map(|(_, entry)| entry.playback.end).max());
+        }
         let latest = if state.family == Family::Eac3 {
             // Only the frame headers tell how many samples an E-AC-3 packet holds.
             let Some((at, entry)) = shown.max_by_key(|(at, _)| state.times(*at, &[], 0).0) else {

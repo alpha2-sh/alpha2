@@ -9,15 +9,14 @@ struct CellularPair {
     second: CellularSite,
 }
 
-// GL's `int()` is undefined beyond the `i32` range, so the cell is clamped to it first.
 fn cellular_site(
     neighbour: vec2f,
-    cell: vec2f,
+    cell: vec2i,
     within: vec2f,
     seed: u32,
     turn: f32,
 ) -> CellularSite {
-    let lattice = vec2i(clamp(cell + neighbour, vec2f(-2147483648.0), vec2f(2147483520.0)));
+    let lattice = cell + vec2i(neighbour);
     let first = builtin_hash3(bitcast<u32>(lattice.x), bitcast<u32>(lattice.y), seed);
     let other = builtin_hash(first);
     let phase = vec2f(builtin_unit(first), builtin_unit(other));
@@ -35,7 +34,7 @@ fn cellular_nearer(pair: CellularPair, site: CellularSite) -> CellularPair {
 fn cellular_row(
     pair: CellularPair,
     row: f32,
-    cell: vec2f,
+    cell: vec2i,
     within: vec2f,
     seed: u32,
     turn: f32,
@@ -51,9 +50,10 @@ fn cellular_row(
 
 fn generate(uv: vec2f) -> vec4f {
     let seed = builtin_seed(params.seed);
-    let p = generator_point(uv, params.offset, params.rotation) * params.scale;
-    let cell = floor(p);
-    let within = p - cell;
+    let p = generator_point(uv, params.cos_sin) * params.scale + params.origin.zw;
+    let own = floor(p);
+    let cell = generator_cell(own, params.origin.xy);
+    let within = p - own;
     let turn = fract(params.evolution * (1.0 / 360.0));
     let far = CellularSite(vec2f(0.0), 64.0, 0.0);
     var pair = CellularPair(far, far);

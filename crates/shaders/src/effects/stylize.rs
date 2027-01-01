@@ -26,6 +26,11 @@ pub const EDGE_DETECT: &str = include_str!("../../shaders/runtime/effects/edge-d
 pub const SHADOW_OFFSET: &str = include_str!("../../shaders/runtime/effects/shadow-offset.wgsl");
 /// Drop shadow's last pass: the source over its softened shadow.
 pub const SHADOW_COMBINE: &str = include_str!("../../shaders/runtime/effects/shadow-combine.wgsl");
+/// A pass of a wide outline: the most alpha among each texel and up to 24 around it.
+pub const OUTLINE_FILL: &str = include_str!("../../shaders/runtime/effects/outline-fill.wgsl");
+/// A wide outline's last pass: a ring of taps over the fill, drawn under the source.
+pub const OUTLINE_COMBINE: &str =
+    include_str!("../../shaders/runtime/effects/outline-combine.wgsl");
 /// Built-in outline body: an outer stroke from ring taps.
 pub const OUTLINE: &str = include_str!("../../shaders/runtime/effects/outline.wgsl");
 /// Built-in light-leak body: drifting blobs of light screened over the picture.

@@ -74,6 +74,7 @@ pub struct DemuxInput {
     _custom: Option<AVIOContextCustom>,
     read_error: ReadError,
     interrupt: Arc<InputInterrupt>,
+    retimed: Vec<(usize, Retimed)>,
 }
 
 /// The failure a custom input's reader returned last, which `FFmpeg` sees only as `AVERROR_EXIT`.
@@ -166,8 +167,15 @@ impl DemuxInput {
     /// The `FFmpeg` read failure, or `AVERROR_EXIT` when interrupted or when a custom input's
     /// reader failed.
     pub fn read_packet(&mut self) -> Result<Option<AVPacket>, RsmpegError> {
-        let packet = self.input.read_packet();
-        self.unless_read_failed(packet)
+        loop {
+            let packet = self.input.read_packet();
+            let Some(mut packet) = self.unless_read_failed(packet)? else {
+                return Ok(None);
+            };
+            if self.retime_packet(&mut packet)? {
+                return Ok(Some(packet));
+            }
+        }
     }
 
     /// A custom input's failed read can still leave `FFmpeg` a packet, cut short and flagged
@@ -196,6 +204,7 @@ impl DemuxInput {
         flags: i32,
     ) -> Result<(), RsmpegError> {
         self.forget_interrupted_read();
+        let timestamp = self.demuxed_seek_time(stream_index, timestamp, flags);
         let sought = self.input.seek(stream_index, timestamp, flags);
         self.unless_read_failed(sought)
     }
@@ -227,6 +236,197 @@ impl DemuxInput {
             // SAFETY: the stream belongs to the exclusively borrowed input; `discard` is a plain
             // field the demuxer reads later.
             unsafe { (*stream.as_ptr().cast_mut()).discard = discard };
+        }
+    }
+}
+
+/// When one packet of a stream is decoded and shown, in the stream's time base, and how `FFmpeg`
+/// knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PacketTime {
+    /// Byte position in the file.
+    pub position: i64,
+    /// The decode time `FFmpeg` gives the packet, which its index lists.
+    pub demuxed_dts: i64,
+    /// The presentation time `FFmpeg` gives the packet.
+    pub demuxed_pts: i64,
+    /// Decoding can start here.
+    pub keyframe: bool,
+    /// The decode time it gets.
+    pub dts: i64,
+    /// The presentation time it gets.
+    pub pts: i64,
+    /// The duration it gets.
+    pub duration: i64,
+    /// What becomes of it.
+    pub role: PacketRole,
+}
+
+/// What [`DemuxInput::read_packet`] does with a packet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacketRole {
+    /// Hands it out to be shown.
+    Shown,
+    /// Hands it out flagged [`ffi::AV_PKT_FLAG_DISCARD`], to be decoded only.
+    Hidden,
+    /// Leaves it out.
+    Dropped,
+}
+
+/// The packet times of a stream whose index grows as `FFmpeg` reads fragments.
+pub trait FragmentTimes: Send {
+    /// The packet at byte `position`, or `None` for one not found, which is moved by
+    /// [`Self::delay`] alone.
+    ///
+    /// # Errors
+    /// A failed read of the file.
+    fn at(&mut self, position: i64) -> io::Result<Option<PacketTime>>;
+
+    /// At most how much later than these times `FFmpeg` shows the packets read so far.
+    fn delay(&self) -> i64;
+}
+
+enum Retimed {
+    Whole {
+        packets: Vec<PacketTime>,
+        next: usize,
+    },
+    Fragments(Box<dyn FragmentTimes>),
+}
+
+fn keyframe_of(packets: &[PacketTime], timestamp: i64) -> Option<&PacketTime> {
+    let started = |packet: &PacketTime| packet.pts <= timestamp;
+    let shown = packets
+        .iter()
+        .rposition(|packet| packet.role == PacketRole::Shown && started(packet))?;
+    packets[..=shown]
+        .iter()
+        .rfind(|packet| packet.keyframe && packet.role != PacketRole::Dropped && started(packet))
+}
+
+impl DemuxInput {
+    /// Gives the packets of the stream at `stream` the times of `packets`, from the next read or
+    /// seek on. Returns false, and changes nothing, unless `packets` are the stream's index, entry
+    /// by entry.
+    pub fn retime(&mut self, stream: usize, packets: Vec<PacketTime>) -> bool {
+        let indexed = packets.len() == self.index_len(stream)
+            && packets.iter().enumerate().all(|(at, packet)| {
+                self.index_entry(stream, at).is_some_and(|entry| {
+                    (entry.position, entry.timestamp) == (packet.position, packet.demuxed_dts)
+                })
+            });
+        if !indexed {
+            return false;
+        }
+        let first = packets
+            .iter()
+            .filter(|packet| packet.role == PacketRole::Shown)
+            .map(|packet| packet.pts)
+            .min();
+        if let Some(first) = first {
+            self.set_start_time(stream, |_| first);
+        }
+        self.retimed
+            .push((stream, Retimed::Whole { packets, next: 0 }));
+        true
+    }
+
+    /// [`Self::retime`] for a stream of a fragmented file, matched by byte position alone.
+    pub fn retime_fragments(&mut self, stream: usize, times: Box<dyn FragmentTimes>) {
+        let delay = times.delay();
+        self.set_start_time(stream, |start| start.saturating_sub(delay));
+        self.retimed.push((stream, Retimed::Fragments(times)));
+    }
+
+    fn set_start_time(&mut self, stream: usize, time: impl Fn(i64) -> i64) {
+        let streams = self.streams();
+        let Some(stream) = streams.get(stream) else {
+            return;
+        };
+        if stream.start_time != ffi::AV_NOPTS_VALUE {
+            let time = time(stream.start_time);
+            // SAFETY: the stream belongs to the exclusively borrowed input; `start_time` is a plain
+            // field.
+            unsafe { (*stream.as_ptr().cast_mut()).start_time = time };
+        }
+    }
+
+    fn retimed(&self, stream: usize) -> Option<&Retimed> {
+        self.retimed
+            .iter()
+            .find(|(at, _)| *at == stream)
+            .map(|(_, retimed)| retimed)
+    }
+
+    fn retime_packet(&mut self, packet: &mut AVPacket) -> Result<bool, RsmpegError> {
+        let Some((_, retimed)) = self
+            .retimed
+            .iter_mut()
+            .find(|(at, _)| i32::try_from(*at) == Ok(packet.stream_index))
+        else {
+            return Ok(true);
+        };
+        let time = match retimed {
+            Retimed::Whole { packets, next } => {
+                let is_it = |time: &PacketTime| {
+                    (time.position, time.demuxed_dts) == (packet.pos, packet.dts)
+                };
+                let at = if packets.get(*next).is_some_and(is_it) {
+                    Some(*next)
+                } else {
+                    packets.iter().position(is_it)
+                };
+                at.map(|at| {
+                    *next = at + 1;
+                    packets[at]
+                })
+            }
+            Retimed::Fragments(fragments) => match fragments.at(packet.pos) {
+                Ok(time) => time,
+                Err(error) => {
+                    *self
+                        .read_error
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(error);
+                    return Err(RsmpegError::AVError(ffi::AVERROR_EXIT));
+                }
+            },
+        };
+        let Some(time) = time else {
+            if let Retimed::Fragments(fragments) = retimed {
+                let delay = fragments.delay();
+                packet.set_pts(packet.pts.saturating_sub(delay));
+                packet.set_dts(packet.dts.saturating_sub(delay));
+            }
+            return Ok(true);
+        };
+        let moved = packet.dts.saturating_sub(time.demuxed_dts);
+        packet.set_pts(time.pts.saturating_add(moved));
+        packet.set_dts(time.dts.saturating_add(moved));
+        packet.set_duration(time.duration);
+        let discard = ffi::AV_PKT_FLAG_DISCARD.cast_signed();
+        packet.set_flags(match time.role {
+            PacketRole::Shown => packet.flags & !discard,
+            PacketRole::Hidden | PacketRole::Dropped => packet.flags | discard,
+        });
+        Ok(time.role != PacketRole::Dropped)
+    }
+
+    fn demuxed_seek_time(&self, stream: i32, timestamp: i64, flags: i32) -> i64 {
+        let by_time = flags & ffi::AVSEEK_FLAG_BYTE.cast_signed() == 0;
+        let retimed = usize::try_from(stream)
+            .ok()
+            .filter(|_| by_time)
+            .and_then(|stream| self.retimed(stream));
+        match retimed {
+            None => timestamp,
+            Some(Retimed::Whole { packets, .. }) => match keyframe_of(packets, timestamp) {
+                Some(keyframe) => keyframe.demuxed_pts,
+                None => packets
+                    .first()
+                    .map_or(timestamp, |first| timestamp.min(first.demuxed_dts)),
+            },
+            Some(Retimed::Fragments(fragments)) => timestamp.saturating_add(fragments.delay()),
         }
     }
 }
@@ -356,6 +556,20 @@ impl DemuxInput {
     /// after `timestamp`, both as in [`IndexEntry::timestamp`].
     #[must_use]
     pub fn keyframe_before(&self, stream: usize, timestamp: i64) -> Option<i64> {
+        match self.retimed(stream) {
+            None => self.demuxed_keyframe_before(stream, timestamp),
+            Some(Retimed::Whole { packets, .. }) => {
+                keyframe_of(packets, timestamp).map(|packet| packet.dts)
+            }
+            Some(Retimed::Fragments(fragments)) => {
+                let delay = fragments.delay();
+                self.demuxed_keyframe_before(stream, timestamp.saturating_add(delay))
+                    .map(|keyframe| keyframe.saturating_sub(delay))
+            }
+        }
+    }
+
+    fn demuxed_keyframe_before(&self, stream: usize, timestamp: i64) -> Option<i64> {
         let stream = self.streams().get(stream)?.as_ptr().cast_mut();
         let flags = ffi::AVSEEK_FLAG_BACKWARD.cast_signed();
         // SAFETY: as in `index_entry`.
@@ -719,6 +933,7 @@ fn open_with(
         _custom: custom,
         read_error,
         interrupt,
+        retimed: Vec::new(),
     })
 }
 

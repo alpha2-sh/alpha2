@@ -202,7 +202,7 @@ fn a_side_drawn_for_a_join_is_the_picture_its_parts_make() {
     };
     for part in [
         video(json!({"trim_end": 1.25})),
-        video(json!({"trim_end": 1.2, "reverse": true})),
+        video(json!({"trim_end": 1.25, "reverse": true})),
         video(json!({"trim_end": 1.25, "when_short": "blank"})),
         video(json!({"trim_start": 0.5, "trim_end": 2, "speed": 1.2, "fit": "cover"})),
         video(json!({"trim_end": 1.5, "zoom": {"from": 1, "to": 2}, "blur": 0.02})),

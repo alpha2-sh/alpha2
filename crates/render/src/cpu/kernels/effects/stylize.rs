@@ -11,7 +11,7 @@ use crate::cpu::image::PixelBox;
 use crate::cpu::instructions::Loop;
 use crate::cpu::kernels::rows::FixedTaps;
 use crate::cpu::kernels::{
-    builtin_hash, builtin_hash3, builtin_interval_coverage, builtin_premultiply,
+    builtin_grid_cell, builtin_hash, builtin_hash3, builtin_interval_coverage, builtin_premultiply,
     builtin_smoothstep, builtin_unit, builtin_value_noise, fract, fwidth_fine, mix, mix4, pcg,
     quad, smoothstep,
 };
@@ -259,7 +259,7 @@ impl CpuKernel for Glitch {
         let seed = seed(context.float("seed"));
         let width = aspect(context)[0];
         effect_row(context, y, x0, out, |_, uv, _| {
-            let row = whole(uv[1] / block_size);
+            let row = whole(builtin_grid_cell(context.size, uv, [1.0 / block_size; 2])[1]);
             let h = builtin_hash3(row, frame, seed);
             let jumping = if builtin_unit(h) < amount * 0.5 {
                 1.0
@@ -619,6 +619,7 @@ impl CpuKernel for Outline {
             constants,
             rows,
             line,
+            ..
         } = scratch;
         let taps = constants.get(|| {
             let taps = context.max_filter_samples().clamp(8.0, 64.0) as u32;
@@ -654,15 +655,15 @@ impl CpuKernel for Outline {
             });
         });
         for (pixel, cover) in out.iter_mut().zip(covers) {
-            let rest = 1.0 - pixel[3];
-            *pixel = std::array::from_fn(|c| pixel[c] + stroke[c] * cover * rest);
+            let gained = cover - pixel[3];
+            *pixel = std::array::from_fn(|c| pixel[c] + stroke[c] * gained);
         }
     }
 }
 
-struct LargestAlpha<'a> {
-    covers: &'a mut [f32],
-    samples: &'a [[f32; 4]],
+pub(in crate::cpu::kernels) struct LargestAlpha<'a> {
+    pub(in crate::cpu::kernels) covers: &'a mut [f32],
+    pub(in crate::cpu::kernels) samples: &'a [[f32; 4]],
 }
 
 impl Loop for LargestAlpha<'_> {
@@ -811,6 +812,7 @@ impl CpuKernel for OilPaint {
             constants,
             rows,
             line,
+            ..
         } = scratch;
         let (taps, side) = constants.get(|| {
             let side = (context.max_filter_samples().clamp(4.0, 64.0) * 0.25)

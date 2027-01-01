@@ -10,7 +10,7 @@ use alpha2_test_support::Capability;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::corpus::{Scope, compare_reader};
+use super::corpus::{PACKET_EXCEPTIONS, Scope, compare_reader};
 use super::{Shared, corpus_dir, expected, packets};
 use crate::{ContainerReader, ContainerWriter, Mp4Flavor, Mp4Reader, Mp4Writer, Packet, TrackInfo};
 
@@ -67,18 +67,12 @@ fn mux(tracks: &[TrackInfo], read: &[Vec<Packet>], flavor: Mp4Flavor) -> Vec<u8>
     buffer.contents()
 }
 
-const REMUX_EXCEPTIONS: &[(&str, &str)] = &[(
-    "h264-two-edits.mp4",
-    "the second edit's pre-roll is read again after the first edit's frames, at decode \
-     times that go back; ffmpeg -c copy drops the packets outside the edits",
-)];
-
 fn remuxable(expected: &Value) -> Vec<(String, Value)> {
     expected["files"]
         .as_object()
         .expect("files")
         .iter()
-        .filter(|(name, _)| !REMUX_EXCEPTIONS.iter().any(|(file, _)| file == name))
+        .filter(|(name, _)| !PACKET_EXCEPTIONS.iter().any(|(file, ..)| file == name))
         .filter_map(|(name, file)| file.get("remux").map(|remux| (name.clone(), remux.clone())))
         .collect()
 }

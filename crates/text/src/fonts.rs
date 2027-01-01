@@ -65,11 +65,6 @@ impl LoadedFont {
         })
     }
 
-    pub(crate) fn distance_from_normal_width_then_narrower(&self) -> (u16, u16) {
-        let normal = ttf_parser::Width::Normal.to_number();
-        (self.width.abs_diff(normal), self.width)
-    }
-
     pub(crate) fn ital_reaches_one(&self) -> bool {
         self.ital.is_some_and(|(_, _, max)| max >= 1.0)
     }

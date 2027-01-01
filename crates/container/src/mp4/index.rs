@@ -7,8 +7,10 @@ use crate::{DemuxError, TrackKind};
 
 /// A sync sample.
 pub(crate) const KEY: u8 = 1;
-/// A sample outside every edit, decoded only to reach a later one.
+/// A sample `FFmpeg` decodes only to reach a later one.
 pub(crate) const DISCARD: u8 = 2;
+pub(crate) const HIDDEN: u8 = 4;
+pub(crate) const IN_GAP: u8 = 8;
 
 /// The most index entries one track may have.
 pub(crate) const MAX_ENTRIES: usize = 1 << 23;
@@ -25,6 +27,17 @@ pub(crate) struct Entry {
     pub tts: Option<(u32, i32)>,
     pub flags: u8,
     pub description: u32,
+    pub playback: Playback,
+}
+
+/// When a sample plays by the file's own tables (ISO/IEC 14496-12, 8.6.1.3 and 8.6.6), in track
+/// units. `Entry::dts` and `DISCARD` are `FFmpeg`'s answer instead.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Playback {
+    pub dts: i64,
+    pub pts: i64,
+    pub end: i64,
+    pub cut_from_start: i64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -56,6 +69,13 @@ pub(crate) struct Context {
     pub file_len: u64,
     /// Index entries the file may still add, from [`MAX_FILE_ENTRIES`].
     pub entries_left: usize,
+    pub gaps: Gaps,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Gaps {
+    Skip,
+    AsFfmpeg,
 }
 
 fn invalid(reason: &str) -> DemuxError {
@@ -164,10 +184,85 @@ pub(crate) fn build(
         )?
     };
     if complete && context.advanced && !trak.edits.is_empty() && !index.entries.is_empty() {
-        fix_index(trak, layout, context.movie_timescale, &mut index, most)?;
+        fix_index(trak, layout, context, &mut index, most)?;
+    } else {
+        let shift = i64::from(index.dts_shift);
+        index.play_as_stored(0, layout.kind, shift, 0);
     }
     context.entries_left -= index.entries.len();
     Ok(index)
+}
+
+impl Index {
+    fn offset(&self, at: usize) -> i64 {
+        match self.entries[at].tts {
+            Some((_, offset)) if self.has_ctts => i64::from(offset),
+            _ => 0,
+        }
+    }
+
+    fn stored_duration(&self, at: usize) -> i64 {
+        match self.entries[at].tts {
+            Some((delta, _)) if self.has_stts => i64::from(delta),
+            _ => self
+                .entries
+                .get(at + 1)
+                .map_or(self.duration, |next| next.dts)
+                .saturating_sub(self.entries[at].dts)
+                .max(0),
+        }
+    }
+
+    fn picture_ends(&self, from: usize, composed: impl Fn(usize) -> i64) -> Vec<i64> {
+        let mut order = (from..self.entries.len()).collect::<Vec<_>>();
+        order.sort_by_key(|at| composed(*at));
+        let mut ends = vec![0; order.len()];
+        let mut next = None;
+        for same in order.chunk_by(|a, b| composed(*a) == composed(*b)).rev() {
+            for &at in same {
+                ends[at - from] = next.unwrap_or_else(|| {
+                    composed(at).saturating_add(self.stored_duration(at).max(1))
+                });
+            }
+            next = Some(composed(same[0]));
+        }
+        ends
+    }
+
+    pub(crate) fn play_as_stored(
+        &mut self,
+        from: usize,
+        kind: TrackKind,
+        composition_shift: i64,
+        decode_shift: i64,
+    ) {
+        let composed = |index: &Self, at: usize| {
+            index.entries[at]
+                .dts
+                .saturating_add(composition_shift)
+                .saturating_add(index.offset(at))
+        };
+        let early =
+            kind == TrackKind::Video && (from..self.entries.len()).any(|at| composed(self, at) < 0);
+        let ends = early.then(|| self.picture_ends(from, |at| composed(self, at)));
+        for at in from..self.entries.len() {
+            let pts = composed(self, at);
+            let end = pts.saturating_add(self.stored_duration(at));
+            let covers_zero = ends
+                .as_ref()
+                .is_some_and(|ends| pts < 0 && ends[at - from] > 0);
+            let entry = &mut self.entries[at];
+            if entry.flags & DISCARD != 0 || (early && pts < 0 && !covers_zero) {
+                entry.flags |= HIDDEN;
+            }
+            entry.playback = Playback {
+                dts: entry.dts.saturating_add(decode_shift),
+                pts: if covers_zero { 0 } else { pts },
+                end,
+                cut_from_start: if covers_zero { pts.saturating_neg() } else { 0 },
+            };
+        }
+    }
 }
 
 /// `stts` deltas as `FFmpeg` corrects them: deltas past `max_stts_delta` are clipped to 1, with
@@ -409,6 +504,7 @@ fn sample_entries(
                     tts: tts.get(current_sample).copied(),
                     flags: if keyframe { KEY } else { 0 },
                     description,
+                    playback: Playback::default(),
                 });
             }
             current_offset += i64::from(size);
@@ -520,6 +616,7 @@ fn chunked_entries(
                 tts: tts.get(position).copied(),
                 flags: KEY,
                 description,
+                playback: Playback::default(),
             });
             current_offset = current_offset.saturating_add(u64::from(size));
             *current_dts = current_dts.saturating_add(i64::from(samples));
@@ -612,12 +709,27 @@ fn previous_closest(
 fn fix_index(
     trak: &Trak,
     layout: &Layout<'_>,
-    movie_timescale: u32,
+    context: &Context,
     index: &mut Index,
     budget: usize,
 ) -> Result<(), DemuxError> {
-    let old = std::mem::take(&mut index.entries);
     let audio = layout.kind == TrackKind::Audio;
+    let composed = |index: &Index, at: usize| {
+        index.entries[at]
+            .dts
+            .saturating_add(i64::from(index.dts_shift))
+            .saturating_add(index.offset(at))
+    };
+    let ends = if audio {
+        (0..index.entries.len())
+            .map(|at| composed(index, at).saturating_add(index.stored_duration(at).max(1)))
+            .collect()
+    } else {
+        index.picture_ends(0, |at| composed(index, at))
+    };
+    let movie_timescale = context.movie_timescale;
+    let mut movie_time: i64 = 0;
+    let old = std::mem::take(&mut index.entries);
     let vorbis = layout.family == Family::Vorbis;
     let timescale = i64::from(trak.timescale);
     let dts_shift = i64::from(index.dts_shift);
@@ -644,6 +756,9 @@ fn fix_index(
             break;
         }
         let media_time = edit.media_time;
+        let on_track = |time| rescale(time, timescale, i64::from(movie_timescale));
+        let edit_start = on_track(movie_time);
+        movie_time = movie_time.saturating_add(i64::try_from(edit.duration).unwrap_or(i64::MAX));
         let mut duration = rescale(
             i64::try_from(edit.duration).unwrap_or(i64::MAX),
             timescale,
@@ -656,11 +771,24 @@ fn fix_index(
         {
             duration = 0;
         }
+        let shown_edit = Edit {
+            start: edit_start,
+            end: if duration == 0 {
+                edit_start
+            } else {
+                on_track(movie_time)
+            },
+            media_time,
+        };
         let mut counter = entry_end;
         entry_end = entry_end.saturating_add(duration);
         let mut discarded_begin: Vec<i64> = Vec::new();
-        if !found_non_empty && media_time == -1 {
+        let gap = media_time == -1;
+        if gap && !found_non_empty {
             empty_edits = empty_edits.saturating_add(duration);
+            continue;
+        }
+        if gap && context.gaps == Gaps::Skip {
             continue;
         }
         found_non_empty = true;
@@ -763,10 +891,12 @@ fn fix_index(
             if entries.len() >= most {
                 break;
             }
+            let (playback, hidden) = shown_edit.playback(current.dts, cts, ends[position]);
             entries.push(Kept {
                 position: u32::try_from(position).unwrap_or(u32::MAX),
                 dts: counter,
-                flags,
+                flags: flags | hidden | if gap { HIDDEN | IN_GAP } else { 0 },
+                playback,
             });
             if started {
                 counter = counter.saturating_add(frame_duration);
@@ -783,17 +913,53 @@ fn fix_index(
     }
     min_corrected_pts = min_corrected_pts.saturating_sub(empty_edits);
     if layout.kind == TrackKind::Video && min_corrected_pts > 0 {
-        presented_end = presented_end.map(|end| end.saturating_sub(min_corrected_pts));
         for entry in &mut entries {
             entry.dts = entry.dts.saturating_sub(min_corrected_pts);
         }
     }
-    index.edit_end = presented_end;
+    index.edit_end = if audio {
+        presented_end
+    } else {
+        entries
+            .iter()
+            .filter(|entry| entry.flags & HIDDEN == 0)
+            .map(|entry| entry.playback.end)
+            .max()
+    };
     index.duration = index.duration.min(entry_end.saturating_sub(start_dts));
     index.skip_samples = skip_samples;
     index.start_pad = skip_samples;
     index.entries = apply_kept(old, &entries);
     Ok(())
+}
+
+struct Edit {
+    start: i64,
+    end: i64,
+    media_time: i64,
+}
+
+impl Edit {
+    fn playback(&self, dts: i64, from: i64, until: i64) -> (Playback, u8) {
+        let moved = |time: i64| {
+            time.saturating_sub(self.media_time)
+                .saturating_add(self.start)
+        };
+        let (pts, end) = (moved(from), moved(until).min(self.end));
+        let shown = pts.max(self.start) < end;
+        let cut = if shown {
+            self.start.saturating_sub(pts).max(0)
+        } else {
+            0
+        };
+        let playback = Playback {
+            dts: moved(dts),
+            pts: pts.saturating_add(cut),
+            end,
+            cut_from_start: cut,
+        };
+        (playback, if shown { 0 } else { HIDDEN })
+    }
 }
 
 /// A sample `fix_index` keeps: its position in the old index, new decode time and flags.
@@ -802,6 +968,7 @@ struct Kept {
     position: u32,
     dts: i64,
     flags: u8,
+    playback: Playback,
 }
 
 /// The index `kept` describes over `old`. When every sample is kept at most once and in order,
@@ -810,6 +977,7 @@ fn apply_kept(mut old: Vec<Entry>, kept: &[Kept]) -> Vec<Entry> {
     let entry = |old: &[Entry], kept: &Kept| Entry {
         dts: kept.dts,
         flags: kept.flags,
+        playback: kept.playback,
         ..old[kept.position as usize]
     };
     if kept

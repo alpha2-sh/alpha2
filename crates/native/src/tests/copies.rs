@@ -618,7 +618,7 @@ fn a_copy_refuses_pictures_an_edit_list_hides() {
             _ => {}
         }
     }
-    assert_eq!(shown, (0..15).chain(17..32).collect::<Vec<_>>());
+    assert_eq!(shown, (0..30).collect::<Vec<_>>());
     let name = source.to_str().expect("UTF-8");
     copy_plan(name, 0..13, MediaTime::ZERO, false).expect("pictures 0-12 are shown and copied");
     let reason =
