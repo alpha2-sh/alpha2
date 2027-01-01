@@ -217,7 +217,7 @@ import {
 import { cpuWorkingSet, cpuWorkingSetEditor } from "./cpu-working-set.mjs";
 import { manyPictures } from "./many-pictures.mjs";
 import { shiftedClipRead } from "./time-offset.mjs";
-import { slowedMix } from "./frame-mix.mjs";
+import { coverOfAnotherShape, slowedMix } from "./frame-mix.mjs";
 import { heavyEffectSplit, splitFrameRejectedSubmission } from "./watchdog.mjs";
 import { pluginSilenceLongTasks } from "./plugin-perf.mjs";
 import {
@@ -354,6 +354,7 @@ export const cases = {
   "export-survives-frozen-page": exportSurvivesFrozenPage,
   "sdr-chroma-siting": sdrChromaSiting,
   "time-offset-shifted-read": shiftedClipRead,
+  "cover-of-another-shape": coverOfAnotherShape,
   "frame-mix-slowed": () => slowedMix("webgpu"),
   "webgl2-frame-mix-slowed": () => slowedMix("webgl2"),
   "cpu-frame-mix-slowed": () => slowedMix("cpu"),
