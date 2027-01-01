@@ -85,7 +85,7 @@ pub(crate) struct TaggedVideoEncoder {
     filter: Option<EncodedVideoFilter>,
     filtered: VecDeque<AVPacket>,
     filter_flushed: bool,
-    strips_videotoolbox_sei: bool,
+    videotoolbox_sei_of: Option<alpha2_media::VideoCodec>,
 }
 
 #[derive(Debug)]
@@ -101,9 +101,13 @@ impl TaggedVideoEncoder {
     ) -> Result<Self, EncodeError> {
         let filter =
             EncodedVideoFilter::tagging(&backend.codec_parameters(), color, backend.time_base())?;
-        let strips_videotoolbox_sei = match &backend {
-            VideoEncoderBackend::Ffmpeg(encoder) => encoder.codec().name() == c"h264_videotoolbox",
-            VideoEncoderBackend::OpenH264(_) => false,
+        let videotoolbox_sei_of = match &backend {
+            VideoEncoderBackend::Ffmpeg(encoder) => match encoder.codec().name().to_bytes() {
+                b"h264_videotoolbox" => Some(alpha2_media::VideoCodec::H264),
+                b"hevc_videotoolbox" => Some(alpha2_media::VideoCodec::Hevc),
+                _ => None,
+            },
+            VideoEncoderBackend::OpenH264(_) => None,
         };
         Ok(Self {
             backend,
@@ -111,7 +115,7 @@ impl TaggedVideoEncoder {
             filter,
             filtered: VecDeque::new(),
             filter_flushed: false,
-            strips_videotoolbox_sei,
+            videotoolbox_sei_of,
         })
     }
 
@@ -149,8 +153,8 @@ impl TaggedVideoEncoder {
                 .receive_packet()
                 .map_err(VideoReceiveError::Codec)
                 .and_then(|mut packet| {
-                    if self.strips_videotoolbox_sei {
-                        crate::vt_sei::strip_vt_user_data_sei(&mut packet)
+                    if let Some(codec) = self.videotoolbox_sei_of {
+                        crate::vt_sei::strip_vt_user_data_sei(&mut packet, codec)
                             .map_err(VideoReceiveError::Filter)?;
                     }
                     Ok(packet)

@@ -194,6 +194,7 @@ fn the_synchronous_frame_supply_keys_a_frame_by_its_picture() {
             media_time: MediaTime::from_ticks(ticks),
             following: false,
             reduction: 1,
+            covers: false,
         };
         frames
             .supply(&renderer, std::slice::from_ref(&need))
@@ -298,6 +299,190 @@ fn baked_frames_replace_rendering_bit_for_bit() {
     assert_eq!(live["renderCache"]["hits"], json!(0));
     assert_eq!(live["renderCache"]["writes"], json!(0));
     std::fs::remove_dir_all(&directory).ok();
+}
+
+fn flat_png(color: [u8; 3]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 96, 64);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().expect("header");
+    writer
+        .write_image_data(&color.repeat(96 * 64))
+        .expect("pixels");
+    writer.finish().expect("picture");
+    bytes
+}
+
+fn flat_svg(color: &str) -> Vec<u8> {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"><rect width="96" height="64" fill="{color}"/></svg>"#
+    )
+    .into_bytes()
+}
+
+fn constant_lut(level: &str) -> Vec<u8> {
+    format!(
+        "LUT_3D_SIZE 2\n{}",
+        format!("{level} {level} {level}\n").repeat(8)
+    )
+    .into_bytes()
+}
+
+/// An export of half a second whose picture depends on `file`, given as the input `kind` names.
+fn request_reading(kind: &str, file: &Path) -> Value {
+    let span = json!({"start": 0, "end": 60_000});
+    let clip = json!({"id": "a", "source_id": "s", "timeline_range": span, "source_range": span});
+    let mut source = json!({"id": "s", "locator": "asset://s", "kind": "image"});
+    let mut request = json!({
+        "protocolVersion": 2, "operation": "export", "requestId": "replaced",
+        "project": {
+            "schema_version": 1, "id": "replaced", "name": "Replaced",
+            "settings": {"width": 96, "height": 64,
+                         "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [clip]}]}
+        },
+        "assets": {"s": file},
+        "startTicks": 0, "endTicks": 60_000,
+        "frameRate": {"num": 10, "den": 1},
+        "includeAudio": false, "videoCodec": "mpeg4-part2",
+    });
+    let project = &mut request["project"];
+    match kind {
+        "picture" => {}
+        "video" => source["kind"] = json!("video"),
+        "svg" => source["provider"] = json!({"format": "svg"}),
+        "frame" => {
+            source["kind"] = json!("video");
+            source["provider"] = json!({
+                "format": "image_sequence", "frames": ["f0", "f1", "f2", "f3", "f4"],
+                "frame_rate": {"num": 10, "den": 1}, "start_number": 0
+            });
+            request["assets"] = json!({});
+            request["frames"] = json!({"s": [file, file, file, file, file]});
+        }
+        "resource" => {
+            let badge = file.with_file_name("badge.svg");
+            if !badge.exists() {
+                std::fs::write(
+                    &badge,
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"><image href="a.png" width="96" height="64"/></svg>"#,
+                )
+                .expect("svg");
+            }
+            source["provider"] = json!({"format": "svg"});
+            request["assets"] = json!({"s": badge});
+            request["resources"] = json!({"s": {"a.png": file}});
+        }
+        "lut" => {
+            project["effect_resources"] =
+                json!([{"id": "grade", "kind": "lut3d", "locator": "asset://grade"}]);
+            project["compositions"] = json!([{"id": "look", "output": "graded", "nodes": [
+                {"id": "clip", "op": {"type": "clip"}},
+                {"id": "graded", "op": {"type": "effect", "input": "clip", "effect": {
+                    "id": "alpha2.effect.lut-3d", "version": 1, "resources": {"lut": "grade"}}}}
+            ]}]);
+            project["timeline"]["tracks"][0]["clips"][0]["composition"] = json!({"id": "look"});
+            request["assets"] = json!({"s": corpus("cross_topology_parity.png")});
+            request["effectAssets"] = json!({"grade": file});
+        }
+        "font" => {
+            source = json!({"id": "s", "kind": "generated", "generator": {
+                "type": "text", "text": "Still", "style": {"font_size": 0.5,
+                    "position": {"x": 0.5, "y": 0.5}, "anchor": {"x": 0.5, "y": 0.5}}}});
+            request["assets"] = json!({});
+            request["fonts"] = json!([file]);
+        }
+        kind => unreachable!("{kind}"),
+    }
+    request["project"]["sources"] = json!([source]);
+    request
+}
+
+#[cfg(feature = "extensions")]
+#[test]
+fn a_file_replaced_with_its_length_and_date_kept_is_drawn_anew() {
+    let _gpu = gpu_test_lock();
+    let fixture = |name: &str| std::fs::read(corpus(name)).expect("fixture");
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    for (kind, name, first, second) in [
+        (
+            "picture",
+            "s.png",
+            flat_png([200, 0, 0]),
+            flat_png([0, 0, 200]),
+        ),
+        (
+            "frame",
+            "s.png",
+            flat_png([200, 0, 0]),
+            flat_png([0, 0, 200]),
+        ),
+        (
+            "resource",
+            "s.png",
+            flat_png([200, 0, 0]),
+            flat_png([0, 0, 200]),
+        ),
+        ("svg", "s.svg", flat_svg("#c00000"), flat_svg("#0000c0")),
+        ("lut", "s.cube", constant_lut("0.2"), constant_lut("0.8")),
+        (
+            "video",
+            "s.mp4",
+            fixture("bt601-full.mp4"),
+            fixture("cfr-bt709-limited.mp4"),
+        ),
+        (
+            "font",
+            "s.ttf",
+            fixture("../fonts/Alpha2Fixture.ttf"),
+            fixture("../fonts/Alpha2FixtureStylesBold.ttf"),
+        ),
+    ] {
+        let directory = scratch_directory(&format!("replaced-{kind}"));
+        let file = directory.join(name);
+        let length = first.len().max(second.len());
+        let padded = |mut bytes: Vec<u8>| {
+            bytes.resize(length, if kind == "svg" { b'\n' } else { 0 });
+            bytes
+        };
+        std::fs::write(&file, padded(first)).expect("first file");
+        let mut export = |output: &str, cached: bool| {
+            let mut request = request_reading(kind, &file);
+            request["output"] = json!(directory.join(output));
+            if cached {
+                request["renderCache"] =
+                    json!({"directory": directory.join("cache"), "backlog": "wait"});
+            }
+            let request = parse_request(&request.to_string()).expect("request");
+            let result = host.handle(request, &mut |_| Ok(())).expect(kind);
+            let bytes = std::fs::read(directory.join(output)).expect("output");
+            (result["renderCache"]["hits"].as_u64(), bytes)
+        };
+        let (_, drawn) = export("first.mp4", true);
+        let (hits, again) = export("again.mp4", true);
+        assert_eq!(hits, Some(5), "{kind}: nothing was replaced");
+        assert!(again == drawn, "{kind}: nothing was replaced");
+
+        let date = std::fs::metadata(&file)
+            .and_then(|metadata| metadata.modified())
+            .expect("date");
+        let next = directory.join("next");
+        std::fs::write(&next, padded(second)).expect("second file");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&next)
+            .and_then(|next| next.set_modified(date))
+            .expect("set the date");
+        std::fs::rename(&next, &file).expect("replace");
+        let (_, expected) = export("uncached.mp4", false);
+        assert!(
+            expected != drawn,
+            "{kind}: the files show different pictures"
+        );
+        let (hits, replaced) = export("replaced.mp4", true);
+        assert_eq!(hits, Some(0), "{kind}: replaced");
+        assert!(replaced == expected, "{kind}: replaced");
+    }
 }
 
 fn slideshow_request(

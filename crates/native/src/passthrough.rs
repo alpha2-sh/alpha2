@@ -3,7 +3,7 @@
 use alpha2_container::parameter_sets::{HevcLayers, hevc_layers};
 use alpha2_host_media::remote::SourceLocation;
 
-use alpha2_ffmpeg_bridge::DemuxInput;
+use alpha2_ffmpeg_bridge::{DemuxInput, StreamCrop, stream_crop};
 use alpha2_media::{
     CancelToken, ChromaLocation, ColorMetadata, DecodeError, EncodeError, StreamKind, YuvEncoding,
 };
@@ -16,6 +16,7 @@ use crate::capabilities::FfmpegCodec;
 use crate::convert::tick_base;
 use crate::decode::fatal_demux_failure;
 use crate::mux::{AudioStream, Muxer, VideoStream};
+use crate::sound_scan::{SoundScan, is_outside_edits};
 
 /// The stream an export copies from and what it must match.
 #[derive(Clone, Debug)]
@@ -57,7 +58,7 @@ pub struct PacketCopyAudio {
 pub struct PacketCopyPlan {
     source: SourceLocation,
     video_stream: usize,
-    audio_stream: Option<usize>,
+    audio: Option<CopiedAudio>,
     /// Why audio the request offered to copy is not copied.
     audio_refusal: Option<String>,
     /// The copied run, as positions in the video stream's decode order.
@@ -75,6 +76,12 @@ pub struct PacketCopyPlan {
     contract: StreamContract,
     /// The run's first and last decode times in the output, in ticks.
     decode_span: (i64, i64),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CopiedAudio {
+    index: usize,
+    lead: MediaTime,
 }
 
 /// The part of a video stream a single MP4 sample description fixes.
@@ -168,7 +175,7 @@ impl PacketCopyPlan {
     /// Whether the source's audio is copied too.
     #[must_use]
     pub const fn copies_audio(&self) -> bool {
-        self.audio_stream.is_some()
+        self.audio.is_some()
     }
 
     /// Why the source's audio, offered for copying, is not copied.
@@ -360,6 +367,7 @@ struct VideoParameters {
     time_base: AVRational,
     width: i32,
     height: i32,
+    crop: StreamCrop,
     tags: (
         ffi::AVColorPrimaries,
         ffi::AVColorTransferCharacteristic,
@@ -387,8 +395,18 @@ impl PacketCopyPlanner {
             return Err("the range has no frames".to_owned().into());
         }
         let probed = self.probe(request.source)?;
-        let (video_index, audio_stream) = check_metadata(&probed, request)?;
+        let video_index = copyable_video(&probed, request)?;
         let parameters = self.video(request.source, video_index)?;
+        check_picture(
+            &probed,
+            video_index,
+            parameters.crop,
+            (request.width, request.height),
+            request.color,
+        )?;
+        let audio_stream = request
+            .audio
+            .map(|audio| copyable_audio(&probed, audio, request.container));
         let (length_size, contract) = stream_framing(request, &parameters)?;
         let time_base = parameters.time_base;
         let expected = request
@@ -528,13 +546,13 @@ fn plan_run(
     }
     // Except over the whole file, boundary audio packets straddle the range, and
     // cutting them is not a copy.
-    let (audio_stream, audio_refusal) = match audio_stream {
+    let (audio, audio_refusal) = match audio_stream {
         Some(Ok(_)) if first != 0 || last + 1 != packets.len() || !scanned.is_whole() => (
             None,
             Some("audio is copied only with the whole of its video".to_owned()),
         ),
-        Some(Ok(index)) => match check_audio_span(scanned.audio, expected[0], time_base, request) {
-            Ok(()) => (Some(index), None),
+        Some(Ok(index)) => match copied_sound_lead(scanned, expected[0], time_base, request) {
+            Ok(lead) => (Some(CopiedAudio { index, lead }), None),
             Err(reason) => (None, Some(reason)),
         },
         Some(Err(reason)) => (None, Some(reason)),
@@ -549,7 +567,7 @@ fn plan_run(
     Ok(PacketCopyPlan {
         source: request.source.to_owned(),
         video_stream: video_index,
-        audio_stream,
+        audio,
         audio_refusal,
         first_packet: u64::try_from(first).unwrap_or(u64::MAX),
         last_packet: u64::try_from(last).unwrap_or(u64::MAX),
@@ -562,11 +580,12 @@ fn plan_run(
     })
 }
 
-/// Checks the container and stream metadata a copy keeps: video, and audio when copied.
-fn check_metadata(
+/// The video stream of a source whose container can be copied from and whose codec the output's
+/// container takes.
+fn copyable_video(
     probed: &crate::ProbeResult,
     request: &PacketCopyRequest<'_>,
-) -> Result<(usize, Option<Result<usize, String>>), String> {
+) -> Result<usize, String> {
     if !probed
         .format
         .split(',')
@@ -584,27 +603,17 @@ fn check_metadata(
             request.container
         ));
     }
-    let video_index = probed
+    probed
         .selected_video
-        .ok_or_else(|| "the source has no video stream".to_owned())?;
-    check_picture(
-        probed,
-        video_index,
-        (request.width, request.height),
-        request.color,
-    )?;
-    let audio_stream = request
-        .audio
-        .map(|audio| copyable_audio(probed, audio, request.container));
-
-    Ok((video_index, audio_stream))
+        .ok_or_else(|| "the source has no video stream".to_owned())
 }
 
-/// Whether the video's pictures, shown as they are, already are the output's: size, upright,
-/// square pixels, and color tags.
+/// Whether the video's pictures, shown as they are, already are the output's: whole, of its size,
+/// upright, with square pixels, and with its color tags.
 fn check_picture(
     probed: &crate::ProbeResult,
     video_index: usize,
+    crop: StreamCrop,
     (width, height): (u32, u32),
     color: ColorMetadata,
 ) -> Result<(), String> {
@@ -613,6 +622,12 @@ fn check_picture(
         .iter()
         .find(|stream| stream.index == video_index)
         .ok_or_else(|| "the source's video stream is missing".to_owned())?;
+    if crop != StreamCrop::default() {
+        return Err(format!(
+            "the source's container crops the picture by {} rows at the top, {} at the bottom, {} columns at the left and {} at the right",
+            crop.top, crop.bottom, crop.left, crop.right
+        ));
+    }
     if video.dimensions != Some((width, height)) {
         return Err(format!(
             "the source is {:?}, not the {width}x{height} output",
@@ -697,8 +712,14 @@ pub fn check_yuv_transcode(
     let video_index = probed
         .selected_video
         .ok_or_else(|| "the source has no video stream".to_owned())?;
-    check_picture(&probed, video_index, (width, height), encoding.color)?;
     let parameters = input.streams()[video_index].codecpar();
+    check_picture(
+        &probed,
+        video_index,
+        stream_crop(&parameters),
+        (width, height),
+        encoding.color,
+    )?;
     let extradata = alpha2_ffmpeg_bridge::codec_parameters_extradata(&parameters);
     if let Some(declared) = stream_vui(parameters.codec_id, &extradata).and_then(|vui| vui.color)
         && declared != encoding.color
@@ -768,6 +789,7 @@ fn video_parameters(source: &SourceLocation, index: usize) -> Result<VideoParame
         time_base: stream.time_base,
         width: parameters.width,
         height: parameters.height,
+        crop: stream_crop(&parameters),
         tags: (
             parameters.color_primaries,
             parameters.color_trc,
@@ -943,6 +965,7 @@ struct Scanner {
     cancel: CancelToken,
     video: Vec<ScannedPacket>,
     audio: Option<AudioSpan>,
+    sound: SoundScan,
 }
 
 #[derive(Clone, Copy)]
@@ -1009,6 +1032,7 @@ impl Scanner {
             cancel,
             video: Vec::new(),
             audio: None,
+            sound: SoundScan::default(),
         })
     }
 
@@ -1047,6 +1071,7 @@ impl Scanner {
             if Some(stream) == self.audio_stream {
                 let time_base = input.streams()[stream].time_base;
                 AudioSpan::extend(&mut self.audio, &packet, time_base);
+                self.sound.push(&packet);
             } else if stream == self.index {
                 let packet = ScannedPacket::of(&packet, self.codec, self.length_size)?;
                 self.video.push(packet);
@@ -1085,7 +1110,7 @@ impl ScannedPacket {
                 packet,
                 ffi::AV_PKT_DATA_NEW_EXTRADATA,
             ),
-            hidden_by_an_edit_list: flagged(ffi::AV_PKT_FLAG_DISCARD),
+            hidden_by_an_edit_list: is_outside_edits(packet),
         })
     }
 }
@@ -1094,18 +1119,22 @@ impl ScannedPacket {
 /// plus the last frame's duration after.
 const COPIED_AUDIO_SLACK: i64 = alpha2_time::TICKS_PER_SECOND;
 
-/// Whether the copied audio lands where the render's mix does: every timestamp, shifted to put
-/// the first video frame in place, within the output video give or take
-/// [`COPIED_AUDIO_SLACK`]. The shift itself is checked, since timestamps are unchecked file
-/// data (a fragment's `tfdt` is any 64-bit value).
-fn check_audio_span(
-    span: Option<AudioSpan>,
+/// Some players ignore the codec delay by which Matroska hides the start of a sound, and play AAC
+/// late by all of it.
+const COPIED_LEAD_LIMIT: i64 = alpha2_time::TICKS_PER_SECOND / 10;
+
+/// How far before output time 0 the copied sound starts, when it lands where the render's mix
+/// does: every timestamp, shifted to put the first video frame in place, within the output video
+/// give or take [`COPIED_AUDIO_SLACK`]. The shift itself is checked, since timestamps are
+/// unchecked file data (a fragment's `tfdt` is any 64-bit value).
+fn copied_sound_lead(
+    scanned: &Scanner,
     origin: i64,
     video_time_base: AVRational,
     request: &PacketCopyRequest<'_>,
-) -> Result<(), String> {
-    let Some(span) = span else {
-        return Ok(());
+) -> Result<MediaTime, String> {
+    let Some(span) = scanned.audio else {
+        return Err("the source's sound has no packets".to_owned());
     };
     let out_of_range = || {
         "the source's audio timestamps lie outside its video, so copying them would not play the render's mix".to_owned()
@@ -1131,6 +1160,18 @@ fn check_audio_span(
             return Err(out_of_range());
         }
     }
+    if let Some(reason) = scanned.sound.refusal() {
+        return Err(reason.to_owned());
+    }
+    let starts = av_rescale_q(span.first - shift_by, span.time_base, tick_base());
+    let lead = starts.saturating_neg().max(0);
+    if request.container == alpha2_media::Container::Mkv && lead > COPIED_LEAD_LIMIT {
+        return Err(format!(
+            "the source's sound starts {} ms before its first picture, which {} cannot hide for every player",
+            lead * 1_000 / alpha2_time::TICKS_PER_SECOND,
+            request.container
+        ));
+    }
     // The mix covers exactly the range, so copied audio may overrun the last frame's end by at
     // most its own last packet.
     let frames = i64::try_from(request.frame_times.len()).unwrap_or(i64::MAX);
@@ -1154,7 +1195,7 @@ fn check_audio_span(
             (end - video_end) * 1_000 / alpha2_time::TICKS_PER_SECOND
         ));
     }
-    Ok(())
+    Ok(MediaTime::from_ticks(lead))
 }
 
 /// Writes `copy`'s runs back to back into a new `container` file at `output`, with `audio`. The
@@ -1189,14 +1230,18 @@ pub fn copy_packets(
     let audio_stream = match &audio {
         CopyAudio::None => None,
         CopyAudio::Source => {
-            if !copy.copies_audio() {
-                return Err(EncodeError::Adapter("the plan copies no audio".into()).into());
-            }
-            let index = first.audio_stream.unwrap_or(0);
-            let source = &input.streams()[index];
+            let copied = first
+                .audio
+                .ok_or_else(|| EncodeError::Adapter("the plan copies no audio".into()))?;
+            let source = &input.streams()[copied.index];
             Some(AudioStream::Copy {
                 parameters: source.codecpar().clone(),
                 time_base: source.time_base,
+                codec_delay: if container == alpha2_media::Container::Mkv {
+                    copied.lead
+                } else {
+                    MediaTime::ZERO
+                },
             })
         }
         CopyAudio::Encode { config, .. } => Some(AudioStream::Encode(*config)),
@@ -1262,7 +1307,10 @@ impl RunWriter<'_> {
     ) -> Result<(), CopyError> {
         let mut input = crate::decode::open_input(&run.source)?;
         crate::decode::interrupt_on_cancel(&input, cancel);
-        let audio_stream = copied_audio.then_some(run.audio_stream).flatten();
+        let audio_stream = copied_audio
+            .then_some(run.audio)
+            .flatten()
+            .map(|audio| audio.index);
         input.keep_only(
             &[Some(run.video_stream), audio_stream]
                 .into_iter()
@@ -1328,8 +1376,8 @@ impl RunWriter<'_> {
                     .write_video(&mut packet, run.video_time_base, &mut self.stages)?;
                 self.report.video_packets += 1;
                 progress(self.report.video_packets);
-            } else if stream.is_some() && stream == audio_stream {
-                let source_base = input.streams()[run.audio_stream.unwrap_or(0)].time_base;
+            } else if let Some(index) = audio_stream.filter(|index| stream == Some(*index)) {
+                let source_base = input.streams()[index].time_base;
                 // The same zero as the video's; audio keeps its own offset from it, priming
                 // included.
                 let origin = av_rescale_q(shift_by, run.video_time_base, source_base);

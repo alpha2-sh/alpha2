@@ -702,3 +702,150 @@ fn captions_draw_the_same_cues_on_the_cpu() {
         .collect::<Vec<_>>();
     assert_cpu_golden("caption_cues", (320, 90), &rows, 2);
 }
+
+fn whole(id: &str, source: &str) -> serde_json::Value {
+    serde_json::json!({ "id": id, "source_id": source,
+        "timeline_range": { "start": 0, "end": 240_000 },
+        "source_range": { "start": 0, "end": 240_000 } })
+}
+
+fn run_in(text: &str, family: impl Into<serde_json::Value>) -> serde_json::Value {
+    let family = family.into();
+    serde_json::json!({ "text": text, "style": { "font_family": family } })
+}
+
+fn text_in(family: &str, text: impl Into<serde_json::Value>) -> serde_json::Value {
+    let text = text.into();
+    serde_json::json!({ "type": "text", "text": text, "style": { "font_family": family } })
+}
+
+fn lettered_sources() -> Vec<serde_json::Value> {
+    let titles = [
+        text_in(
+            "Title",
+            serde_json::json!([run_in("A", "Run"), run_in("B", serde_json::Value::Null)]),
+        ),
+        serde_json::json!({ "type": "layout", "root": { "font_family": "Inherited", "children": [
+            { "text": { "mode": "constant", "value": "A" } },
+            { "font_family": "Node", "children": [ { "text": { "mode": "keyframes", "keyframes": [
+                { "time": 0, "value": "A", "interpolation": { "type": "hold" } },
+                { "time": 120_000, "value": [run_in("B", "Later")], "interpolation": { "type": "hold" } }
+            ] } } ] },
+            { "font_family": "Textless" } ] } }),
+        text_in("dejavu SANS", "A"),
+    ];
+    let mut sources = titles
+        .iter()
+        .enumerate()
+        .map(|(at, generator)| {
+            serde_json::json!({ "id": format!("s{at}"), "kind": "generated", "generator": generator })
+        })
+        .collect::<Vec<_>>();
+    sources.push(serde_json::json!({ "id": "unused", "kind": "generated",
+        "generator": text_in("Unused", "A") }));
+    sources
+}
+
+fn lettered_project() -> alpha2_model::Project {
+    let mut shown = whole("shown", "s0");
+    shown["composition"] = serde_json::json!({ "id": "drawn" });
+    alpha2_model::Project::from_json(
+        &serde_json::json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 160, "height": 90, "frame_rate": { "num": 30, "den": 1 },
+                "sample_rate": 48_000 },
+            "sources": lettered_sources(),
+            "compositions": [
+                { "id": "drawn", "output": "merge", "nodes": [
+                    { "id": "clip", "op": { "type": "clip" } },
+                    { "id": "text", "op": { "type": "generator",
+                        "generator": text_in("Generator", "A") } },
+                    { "id": "loose", "op": { "type": "generator",
+                        "generator": text_in("Loose", "A") } },
+                    { "id": "merge", "op": { "type": "merge",
+                        "layers": [ { "input": "clip" }, { "input": "text" } ] } } ] },
+                { "id": "undrawn", "output": "text", "nodes": [
+                    { "id": "text", "op": { "type": "generator",
+                        "generator": text_in("Undrawn", "A") } } ] } ],
+            "data": [ { "id": "speech", "anchor": { "type": "timeline" }, "kind": "words", "words": [
+                { "start": 0, "end": 60_000, "text": "A", "speaker": "Ann" },
+                { "start": 120_000, "end": 200_000, "text": "B", "speaker": "Bob" } ] } ],
+            "timeline": { "tracks": [
+                { "id": "t0", "name": "T", "kind": "video", "clips": [ shown ] },
+                { "id": "t1", "name": "T", "kind": "video", "clips": [ whole("c1", "s1") ] },
+                { "id": "t2", "name": "T", "kind": "video", "clips": [ whole("c2", "s2") ] },
+                { "id": "t3", "name": "T", "kind": "caption", "captions": {
+                    "style": { "font_family": "Cues" },
+                    "styles": { "loud": { "font_family": "Loud" }, "idle": { "font_family": "Idle" },
+                        "Cid": { "font_family": "Cid" } },
+                    "cues": [
+                        { "timeline_range": { "start": 0, "end": 60_000 }, "text": "A" },
+                        { "timeline_range": { "start": 60_000, "end": 120_000 }, "text": "A", "style": "loud" },
+                        { "timeline_range": { "start": 120_000, "end": 180_000 }, "text": [run_in("A", "Cue run")],
+                          "speaker": "Cid" } ] } },
+                { "id": "t4", "name": "T", "kind": "caption", "captions": {
+                    "from_words": { "data": "speech", "max_chars": 40 },
+                    "style": { "font_family": "Spoken" },
+                    "styles": { "Bob": { "font_family": "Bob" } },
+                    "speaker_label": { "style": { "font_family": "Label" } } } } ] }
+        })
+        .to_string(),
+    )
+    .expect("a valid project")
+}
+
+#[test]
+fn the_families_a_project_asks_for_are_those_its_drawn_frames_ask_for() {
+    let _lock = gpu_test_lock();
+    let renderer = Renderer::new(gpu());
+    pollster::block_on(renderer.register_effect(alpha2_render::generator_definition()))
+        .expect("the generator compiles");
+    let project = lettered_project();
+    let asked = project.font_families();
+    let engine = crate::EngineProject::new(project).expect("indexed");
+    let mut texts = crate::TextTextures::new();
+    texts
+        .add_font(
+            "Alpha2 Fixture",
+            std::fs::read("../../tests/fonts/Alpha2Fixture.ttf").expect("fixture font"),
+            0,
+        )
+        .expect("font");
+    let size = RenderSize::new(160, 90).expect("size");
+    for frame in 0..60 {
+        texts
+            .prepare_at(
+                &renderer,
+                &engine,
+                MediaTime::from_ticks(frame * 4_000),
+                size,
+            )
+            .expect("text");
+    }
+    let drawn = texts.unmatched_font_families();
+    assert_eq!(
+        drawn,
+        [
+            "Bob",
+            "Cid",
+            "Cue run",
+            "Cues",
+            "Generator",
+            "Inherited",
+            "Label",
+            "Later",
+            "Loud",
+            "Node",
+            "Run",
+            "Spoken",
+            "Title"
+        ]
+    );
+    assert_eq!(
+        asked
+            .into_iter()
+            .filter(|family| family != "dejavu SANS")
+            .collect::<Vec<_>>(),
+        drawn
+    );
+}

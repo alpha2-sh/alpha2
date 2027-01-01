@@ -124,7 +124,7 @@ fn a_planar_frame_wider_than_alpha2_renders_is_refused() {
         &picture,
         None,
         ffi::AV_CODEC_ID_RAWVIDEO,
-        ra(1, 30),
+        (MediaTime::ZERO, None),
         alpha2_media::ColorMetadata::EXPORT,
         &mut crate::convert::FrameScaler::default(),
     );

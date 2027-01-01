@@ -103,12 +103,25 @@ const cancelling = bridge.extract(run, { plugin, signal: controller.signal });
 controller.abort();
 const cancelled = await codeOf(cancelling);
 
+const untouched = editor.document === before;
+await bridge.dispose();
+
+const dying = createBrowserBridge({ editor, audio: false, runtimeAssets: { ...runtimeAssets, extractWorkerFactory: () => {
+  const worker = runtimeAssets.extractWorkerFactory();
+  worker.addEventListener("message", () => worker.terminate(), { once: true });
+  return worker;
+} } });
+await dying.relink(id, new File([bytes], "clip.mp4", { type: "video/mp4" }));
+const died = await Promise.race([
+  dying.extract(run, { plugin }).then(() => "resolved", (error) => error.message),
+  new Promise((resolve) => setTimeout(() => resolve("waits"), 20000)),
+]);
+await dying.dispose();
 report({
   ok: refused === "missing_asset" && found === fixture.sha256 && madeFrom && sharedOk
-    && cancelled === "cancelled" && editor.document === before,
-  refused, found, madeFrom, shared, viaFetch, fetched, phases: [...phases], workerMessages, cancelled,
+    && cancelled === "cancelled" && untouched && /plugin worker failed/.test(died),
+  refused, found, madeFrom, shared, viaFetch, fetched, phases: [...phases], workerMessages, cancelled, died,
 });
-await bridge.dispose();
 `;
 }
 
@@ -1874,6 +1887,64 @@ report({
 `;
 }
 
+export function editorDeadWorkers() {
+  return `${prelude}${proxyWorker}
+const bytes = await decodableVideo("h264-1080p.mp4", "vp9-128.webm");
+const hash = await sha256(await bytes.arrayBuffer());
+const hashWorker = "/worker-modules/packages/js/editor/dist/browser/hash-worker-entry.js";
+const settled = (/** @type {Promise<any>} */ promise) => Promise.race([
+  promise.then(() => "resolved", (error) => error?.code ?? String(error)),
+  new Promise((resolve) => setTimeout(() => resolve("waits"), 20000)),
+]);
+let dying = true;
+const dyingAt = (/** @type {string} */ url, /** @type {string} */ reply) => () => {
+  const worker = new Worker(url, { type: "module" });
+  worker.addEventListener("message", ({ data }) => {
+    if (dying && data.type === reply) worker.terminate();
+  });
+  return worker;
+};
+const open = (/** @type {any} */ assets) => {
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor, audio: false, runtimeAssets: { ...runtimeAssets, ...assets } });
+  return { editor, bridge, close: async () => { await bridge.dispose(); editor.dispose(); } };
+};
+const hashing = open({ hashWorkerFactory: dyingAt(hashWorker, "started") });
+let imported = "";
+const importing = await settled(importVideo(hashing.bridge, bytes).then((id) => { imported = id; }));
+const hashed = { importing, sha256: hashing.editor.document.assets[imported]?.fingerprint?.content_sha256 === hash };
+await hashing.close();
+
+const busyUrl = URL.createObjectURL(new Blob([\`onmessage = ({ data }) => navigator.locks.request(data.lifeLock, () => {
+  postMessage({ type: "started", held: true });
+  setTimeout(() => {
+    const end = performance.now() + 2000;
+    while (performance.now() < end);
+    postMessage({ type: "hashed", sha256: "ab".repeat(32) });
+  }, 50);
+  return new Promise(() => {});
+});\`]));
+const busy = open({ hashWorkerFactory: () => new Worker(busyUrl) });
+const busyId = await importVideo(busy.bridge, bytes);
+const busyHash = busy.editor.document.assets[busyId].fingerprint?.content_sha256 === "ab".repeat(32);
+await busy.close();
+
+const proxies = open({ proxyWorkerFactory: dyingAt(proxyWorker, "progress") });
+const id = await importVideo(proxies.bridge, bytes);
+const died = await settled(proxies.bridge.generateProxy(id));
+const left = await proxyFiles();
+dying = false;
+const next = await settled(proxies.bridge.generateProxy(id));
+await proxies.bridge.removeProxies([hash]);
+await proxies.close();
+report({
+  ok: hashed.importing === "resolved" && hashed.sha256 && busyHash && died === "proxy_worker_failed"
+    && left.length === 0 && next === "resolved",
+  hashed, busyHash, died, left, next,
+});
+`;
+}
+
 export function editorProxyPicture() {
   return `${prelude}
 const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
@@ -2709,6 +2780,168 @@ report({
     && worker.refused.error === "GPU_INIT_FAILED" && worker.refused.code === "UNKNOWN" && worker.auto.renderer === "cpu",
   lacking, refused, auto, worker,
 });
+`;
+}
+
+export function editorOpenSecondProject() {
+  return `${prelude}
+const { createEmptyDocument, parseDocument, serializeDocument } = await import("/packages/js/editor/dist/index.js");
+const { CanvasSink } = await import("mediabunny");
+const SIZE = { width: 128, height: 72 };
+const span = { start: 0, end: 60000 };
+const COLORS = { red: [1, 0, 0], blue: [0, 0, 1] };
+const meanOf = (/** @type {any} */ canvas) => {
+  const copy = new OffscreenCanvas(1, 1);
+  const context = /** @type {OffscreenCanvasRenderingContext2D} */ (copy.getContext("2d"));
+  context.drawImage(canvas, 0, 0, 1, 1);
+  return Array.from(context.getImageData(0, 0, 1, 1).data.subarray(0, 3));
+};
+const nearest = (/** @type {number[]} */ [red, , blue]) => (red > 180 && blue < 60 ? "red" : blue > 180 && red < 60 ? "blue" : "neither");
+const bridgeFor = (/** @type {any} */ editor) => createBrowserBridge({ editor, runtimeAssets, audio: false, waveforms: false });
+const clipOf = async (/** @type {"red" | "blue"} */ name) => {
+  const [red, green, blue] = COLORS[name];
+  const editor = createEditor({ document: createDocument({
+    ...createEmptyDocument(SIZE).project,
+    sources: [{ id: "fill", kind: "generated", generator: { type: "fill",
+      paint: { type: "solid", color: { red, green, blue, alpha: 1 } } } }],
+    timeline: { tracks: [{ id: "v", kind: "video", name: "V", clips: [
+      { id: "c", source_id: "fill", timeline_range: span, source_range: span }] }] },
+  }) });
+  const bridge = bridgeFor(editor);
+  await bridge.conform("export_original");
+  const artifact = /** @type {any} */ (await bridge.startExport({ ...(await exportFormat(bridge)), output: { kind: "memory" } }).result);
+  await bridge.dispose();
+  editor.dispose();
+  return new File([artifact.blob], name + (/webm/.test(artifact.blob.type) ? ".webm" : ".mp4"), { type: artifact.blob.type });
+};
+const files = { red: await clipOf("red"), blue: await clipOf("blue") };
+const project = (/** @type {string} */ name) => ({
+  ...createEmptyDocument(SIZE).project, id: name, name,
+  sources: [{ id: "s1", kind: /** @type {const} */ ("video"), locator: name }],
+  timeline: { tracks: [{ id: "v", kind: /** @type {const} */ ("video"), name: "V", clips: [
+    { id: "c", source_id: "s1", timeline_range: span, source_range: span }] }] },
+});
+const making = createEditor({ document: createDocument(project("blue")) });
+const maker = bridgeFor(making);
+await maker.relink("s1", files.blue);
+const saved = serializeDocument(making.document);
+await maker.dispose();
+making.dispose();
+
+const editor = createEditor({ document: createDocument(project("red")) });
+const bridge = bridgeFor(editor);
+const canvas = document.createElement("canvas");
+document.body.replaceChildren(canvas);
+await bridge.bindPreview(canvas);
+await bridge.relink("s1", files.red);
+await bridge.seek(0);
+const first = { shown: nearest(meanOf(canvas)), revision: editor.document.assets.s1.contentRevision };
+const second = parseDocument(saved);
+const sameNumber = second.assets.s1.contentRevision === first.revision;
+editor.open(second);
+const unlinked = {
+  seek: await codeOf(bridge.seek(0)),
+  ready: (await bridge.conform("export_original")).ready,
+  exported: await codeOf((async () => bridge.startExport({ output: { kind: "memory" } }).result)()),
+};
+await bridge.relink("s1", files.blue);
+await bridge.seek(0);
+const shown = nearest(meanOf(canvas));
+await bridge.conform("export_original");
+const artifact = /** @type {any} */ (await bridge.startExport({ ...(await exportFormat(bridge)), output: { kind: "memory" } }).result);
+const input = new Input({ source: new BlobSource(artifact.blob), formats: ALL_FORMATS });
+const track = /** @type {any} */ (await input.getPrimaryVideoTrack());
+const picture = await new CanvasSink(track).getCanvas(0);
+const exported = nearest(meanOf(picture?.canvas));
+input.dispose();
+report({
+  ok: first.shown === "red" && sameNumber && unlinked.seek === "missing_asset" && !unlinked.ready
+    && unlinked.exported === "conform_failed" && shown === "blue" && exported === "blue",
+  first, sameNumber, unlinked, shown, exported,
+});
+await bridge.dispose();
+editor.dispose();
+`;
+}
+
+export function editorOfflineFont() {
+  return `${prelude}
+const { createEmptyDocument, parseDocument, serializeDocument } = await import("/packages/js/editor/dist/index.js");
+const span = { start: 0, end: 60000 };
+const read = async (/** @type {string} */ name) =>
+  new Uint8Array(await (await fetch("/tests/fonts/" + name + ".ttf")).arrayBuffer());
+const fonts = [{ id: "fallback", name: "Fallback", bytes: await read("Alpha2FixtureStyles"), faceIndex: 0 }];
+const font = new File([await read("Alpha2Fixture")], "Brand.ttf");
+const pixels = (/** @type {HTMLCanvasElement} */ canvas) => {
+  const copy = new OffscreenCanvas(canvas.width, canvas.height);
+  const context = /** @type {OffscreenCanvasRenderingContext2D} */ (copy.getContext("2d"));
+  context.drawImage(canvas, 0, 0);
+  return context.getImageData(0, 0, canvas.width, canvas.height).data;
+};
+const differing = (/** @type {Uint8ClampedArray} */ a, /** @type {Uint8ClampedArray} */ b) =>
+  a.reduce((count, value, index) => count + (Math.abs(value - b[index]) > 40 ? 1 : 0), 0);
+const open = async (/** @type {any} */ document_) => {
+  /** @type {string[]} */
+  const errors = [];
+  const editor = createEditor({ document: document_ });
+  const bridge = createBrowserBridge({ editor, audio: false, waveforms: false, previewScale: 1,
+    runtimeAssets: { ...runtimeAssets, fonts }, onError: (/** @type {any} */ error) => errors.push(String(error?.message ?? error)) });
+  const canvas = document.createElement("canvas");
+  document.body.replaceChildren(canvas);
+  await bridge.bindPreview(canvas);
+  await bridge.seek(0);
+  return { editor, bridge, canvas, errors };
+};
+const exported = async (/** @type {any} */ bridge) =>
+  (await bridge.startExport({ ...(await exportFormat(bridge)), output: { kind: "memory" } }).result).report;
+const first = await open(createDocument({
+  ...createEmptyDocument({ width: 160, height: 90 }).project,
+  sources: [{ id: "title", kind: "generated", generator: { type: "text", text: "HIHIHI",
+    style: { font_family: "DejaVu Sans", font_size: 0.3, anchor: { x: 0.5, y: 0.5 }, position: { x: 0.5, y: 0.5 } } } }],
+  timeline: { tracks: [{ id: "v", kind: "video", name: "V", clips: [
+    { id: "c", source_id: "title", timeline_range: span, source_range: span }] }] },
+}));
+const inFallback = pixels(first.canvas);
+const { assetIds: [id] } = await first.bridge.importFiles([font]);
+await first.bridge.seek(0);
+const inFont = pixels(first.canvas);
+const saved = serializeDocument(first.editor.document);
+await first.bridge.dispose();
+first.editor.dispose();
+
+const { editor, bridge, canvas, errors } = await open(parseDocument(saved));
+const offline = {
+  sameAsFallback: differing(inFallback, pixels(canvas)) === 0,
+  issue: bridge.previewIssue,
+  ready: (await bridge.conform("export_original")).ready,
+  exported: await codeOf((async () => exported(bridge))()),
+};
+await bridge.relink(id, font);
+await bridge.seek(0);
+const linked = {
+  sameAsFont: differing(inFont, pixels(canvas)) === 0,
+  issue: bridge.previewIssue,
+  ready: (await bridge.conform("export_original")).ready,
+  unmatched: (await exported(bridge)).unmatchedFontFamilies,
+};
+editor.undo();
+const removed = editor.dispatch({ type: "asset.remove", id });
+if (removed.ok === false) throw removed.error;
+await bridge.seek(0);
+const without = {
+  issue: bridge.previewIssue,
+  ready: (await bridge.conform("export_original")).ready,
+  unmatched: (await exported(bridge)).unmatchedFontFamilies,
+};
+report({
+  ok: differing(inFallback, inFont) > 0 && offline.sameAsFallback && /Brand/.test(offline.issue ?? "")
+    && !offline.ready && offline.exported === "missing_asset" && linked.sameAsFont && linked.issue === null
+    && linked.ready && linked.unmatched.length === 0 && without.issue === null && without.ready
+    && without.unmatched.join() === "DejaVu Sans" && errors.length === 0,
+  offline, linked, without, errors,
+});
+await bridge.dispose();
+editor.dispose();
 `;
 }
 

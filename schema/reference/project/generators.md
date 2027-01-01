@@ -404,7 +404,7 @@ in one picture, is drawn as an even stroke at the share of the line its dashes c
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `offset` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | How far into the pattern the stroke starts. |
-| `pattern` | [`Animated`](animation.md#animated)`<number>[]` | required | items <= 16 | Alternating dash and gap lengths, as fractions of the shorter side: one to `MAX_DASH_ENTRIES` (16) non-negative entries, not all zero. An odd count repeats once more to pair up. |
+| `pattern` | [`Animated`](animation.md#animated)`<number>[]` | required | items <= 16 | Alternating dash and gap lengths, as fractions of the shorter side: one to `MAX_DASH_ENTRIES` (16) non-negative entries, not all zero. An odd count repeats once more to pair up. A dash of length 0 draws a dot with a `round` or `square` cap and nothing with `butt`. |
 
 ## TrimMode
 

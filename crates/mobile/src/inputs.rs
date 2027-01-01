@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+use alpha2_host_media::partial::{InputRefusal, claimed_names, refuse_inputs};
 use alpha2_model::{MediaKind, MediaSource, Project, ProviderSource};
 
 use crate::error::Alpha2Error;
@@ -69,31 +70,14 @@ impl<'a> RequestInputs<'a> {
         for (slot, path) in supplied {
             inputs.push((format!("the supplied resource {slot:?}"), path));
         }
-        for output in outputs {
-            let output = output.as_ref();
-            if std::fs::symlink_metadata(output).is_err() {
-                continue;
-            }
-            let canonical = std::fs::canonicalize(output).ok();
-            for (name, input) in &inputs {
-                let same = alpha2_os::same_file_at(output, input)
-                    .map_err(|error| failed("IO_ERROR", error.to_string()))?;
-                let inside = input.is_dir()
-                    && canonical.as_ref().is_some_and(|output| {
-                        std::fs::canonicalize(input).is_ok_and(|input| output.starts_with(input))
-                    });
-                let relation = match (same, inside) {
-                    (true, _) => "is",
-                    (false, true) => "lies inside",
-                    (false, false) => continue,
-                };
-                return Err(Alpha2Error::invalid(format!(
-                    "the output {} {relation} {name}: write it elsewhere",
-                    output.display()
-                )));
-            }
-        }
-        Ok(())
+        let outputs = outputs
+            .into_iter()
+            .map(|output| claimed_names(output.as_ref()))
+            .collect::<Vec<_>>();
+        refuse_inputs(&outputs, &inputs).map_err(|refusal| match refusal {
+            InputRefusal::Input(message) => Alpha2Error::invalid(message),
+            InputRefusal::Io(error) => failed("IO_ERROR", error.to_string()),
+        })
     }
 
     fn named(&self) -> Vec<(String, &'a Path)> {

@@ -842,6 +842,24 @@ pub struct PointKeyframe {
     pub in_tangent: Vec2,
 }
 
+impl PointKeyframe {
+    /// Whether the segment from this keyframe to `next` has a direction: it does not hold, and
+    /// its spatial curve has a length.
+    #[must_use]
+    pub fn moves_to(&self, next: &Self) -> bool {
+        let control_point = |value: Vec2, tangent: Vec2| {
+            [(value.x, tangent.x), (value.y, tangent.y)]
+                .map(|(value, tangent)| (f64::from(value) + f64::from(tangent)).to_bits())
+        };
+        !matches!(self.interpolation, Interpolation::Hold)
+            && (self.value != next.value
+                || control_point(self.value, self.out_tangent)
+                    != control_point(self.value, Vec2::default())
+                || control_point(next.value, next.in_tangent)
+                    != control_point(next.value, Vec2::default()))
+    }
+}
+
 /// One timestamped control value.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

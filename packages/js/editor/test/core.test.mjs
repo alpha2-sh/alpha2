@@ -986,6 +986,75 @@ test("a marker's color is a #rrggbb color, so a view can paint it and request no
   );
 });
 
+test("an asset of a new document has the fingerprint its source records", () => {
+  const fingerprint = { content_sha256: "a".repeat(64), byte_length: 10 };
+  const document = createDocument({
+    ...createEmptyDocument().project,
+    sources: [
+      { id: "known", kind: "image", locator: "known.png", fingerprint },
+      { id: "unknown", kind: "image", locator: "unknown.png" },
+    ],
+  });
+  assert.deepEqual(document.assets.known.fingerprint, fingerprint);
+  assert.equal("fingerprint" in document.assets.unknown, false);
+});
+
+test("one ID for a source and an effect resource is refused wherever a document takes it", () => {
+  const source = { id: "look", kind: "image", locator: "green.png" };
+  const resource = (id) => ({ id, kind: "lut3d", locator: "inv.cube" });
+  const project = (id) => ({
+    ...createEmptyDocument().project,
+    sources: [source],
+    effect_resources: [resource(id)],
+  });
+  const shared = {
+    code: "invalid_project",
+    entityId: "look",
+    message:
+      "look is both a source and an effect resource; give one of them another ID",
+  };
+  const apart = createDocument(project("look2"));
+  assert.deepEqual(
+    Object.values(apart.assets).map(({ id, kind }) => [id, kind]),
+    [
+      ["look", "image"],
+      ["look2", "lut3d"],
+    ],
+  );
+  assert.throws(() => createDocument(project("look")), shared);
+  assert.throws(() => parseDocument(JSON.stringify(project("look"))), shared);
+  assert.throws(
+    () =>
+      parseDocument(
+        JSON.stringify({
+          ...apart,
+          project: project("look"),
+          assets: { look: apart.assets.look },
+        }),
+      ),
+    shared,
+  );
+  const e = createEditor({ document: apart });
+  const put = e.dispatch({
+    type: "asset.put",
+    asset: { ...apart.assets.look, kind: "lut3d" },
+    resource: resource("look"),
+  });
+  assert.equal(put.ok, false);
+  assert.equal(put.error.code, "invalid_result");
+  assert.ok(put.error.message.includes(shared.message));
+  const { read } = e.editProject();
+  const edited = e.applyEdit(
+    {
+      projectJson: JSON.stringify(project("look")),
+      report: { created: [], removed: [] },
+    },
+    { read, request: { op: "bake", targets: [] } },
+  );
+  assert.equal(edited.ok, false);
+  assert.ok(edited.error.message.includes(shared.message));
+});
+
 test("a locked track keeps the bin assets and effect resources it draws, and only those", () => {
   const base = simple();
   const document = {
@@ -2644,4 +2713,138 @@ test("a gesture step on one clip's effect checks that clip, not every clip", asy
   session.disconnect();
   assert.ok(move >= 1 && move < 10, `control: a move checks ${move}`);
   assert.ok(effect < 10, `an effect step checks ${effect} of ${2 * count}`);
+});
+
+test("undefined in a patch removes an optional field, and undo brings it back", () => {
+  const base = simple();
+  const visual = { opacity: { mode: "constant", value: 0.5 } };
+  const clipOf = (document) => document.project.timeline.tracks[0].clips[0];
+  for (const [set, field, read] of [
+    [
+      { type: "clip.metadata", id: "c", patch: { name: "Take 3" } },
+      "name",
+      (document) => document.metadata.clips.c,
+    ],
+    [
+      { type: "track.metadata", id: "t", patch: { color: "#ff0000" } },
+      "color",
+      (document) => document.metadata.tracks.t,
+    ],
+    [{ type: "clip.update", id: "c", patch: { visual } }, "visual", clipOf],
+    [
+      {
+        type: "track.update",
+        id: "t",
+        patch: { audio: { gain: { mode: "constant", value: 0.5 } } },
+      },
+      "audio",
+      (document) => document.project.timeline.tracks[0],
+    ],
+    [
+      { type: "project.update", patch: { audio: { limiter: null } } },
+      "audio",
+      (document) => document.project,
+    ],
+  ]) {
+    const e = createEditor({ document: base });
+    const go = (command) => {
+      const result = e.dispatch(command);
+      assert.ok(result.ok, `${command.type}: ${result.error?.message}`);
+    };
+    go(set);
+    const before = structuredClone(read(e.document)[field]);
+    assert.ok(before !== undefined, set.type);
+    go({ ...set, patch: { [field]: undefined } });
+    assert.equal(field in (read(e.document) ?? {}), false, set.type);
+    assert.deepEqual(JSON.parse(serializeDocument(e.document)), {
+      ...JSON.parse(serializeDocument(base)),
+    });
+    assert.ok(e.undo());
+    assert.deepEqual(read(e.document)[field], before, set.type);
+  }
+});
+
+test("undefined clears the export range, and is refused by name for a required field", () => {
+  const e = createEditor({ document: simple() });
+  const range = { start: 0, end: 120000 };
+  assert.ok(
+    e.dispatch({ type: "metadata.update", patch: { exportRange: range } }).ok,
+  );
+  assert.ok(
+    e.dispatch({ type: "metadata.update", patch: { exportRange: undefined } })
+      .ok,
+  );
+  assert.equal(e.document.metadata.exportRange, null);
+  const nameless = e.dispatch({
+    type: "track.update",
+    id: "t",
+    patch: { name: undefined },
+  });
+  assert.equal(nameless.ok, false);
+  assert.match(nameless.error.message, /name/);
+});
+
+test("what a transaction places and removes again leaves no metadata", () => {
+  const e = createEditor({ document: simple() });
+  const before = e.document.metadata;
+  const second = { start: 0, end: 120000 };
+  const passing = e.dispatch({
+    type: "transaction",
+    commands: [
+      {
+        type: "track.add",
+        track: {
+          id: "passing",
+          name: "Passing",
+          kind: "video",
+          clips: [],
+        },
+      },
+      {
+        type: "track.add",
+        track: {
+          id: "lines",
+          name: "Lines",
+          kind: "caption",
+          captions: { cues: [] },
+        },
+      },
+      {
+        type: "cue.add",
+        trackId: "lines",
+        instanceId: "line",
+        cue: { timeline_range: second, text: "A" },
+      },
+      { type: "track.metadata", id: "passing", patch: { color: "#ff0000" } },
+      {
+        type: "clip.insert",
+        trackId: "passing",
+        clip: {
+          id: "placed",
+          source_id: "s",
+          timeline_range: second,
+          source_range: second,
+        },
+        name: "Placed",
+      },
+      { type: "track.remove", id: "passing" },
+      { type: "track.remove", id: "lines" },
+    ],
+  });
+  assert.ok(passing.ok, passing.error?.message);
+  const { clips, tracks, instanceIds } = e.document.metadata;
+  assert.deepEqual(
+    { clips, tracks, instanceIds },
+    {
+      clips: before.clips,
+      tracks: before.tracks,
+      instanceIds: before.instanceIds,
+    },
+  );
+
+  const gesture = e.beginGesture();
+  const held = e.document.metadata;
+  assert.ok(gesture.update({ type: "clip.move", id: "c", at: 240000 }).ok);
+  assert.equal(e.draft.metadata, held);
+  gesture.cancel();
 });

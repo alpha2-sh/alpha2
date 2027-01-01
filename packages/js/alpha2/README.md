@@ -247,7 +247,7 @@ const visual = {
 | `alpha2/containers` | The export containers (MP4, MOV, MKV, WebM, and WAVE for sound alone) and the codecs each offers. |
 | `alpha2/rate-control` | Output bitrates for the engine's quality levels. |
 | `alpha2/audio`, `alpha2/audio-worker` | Offline audio rendering into a sink, in a worker or not. |
-| `alpha2/audio-timeline`, `alpha2/audio-worklet`, `alpha2/audio-worklet-processor` | Real-time audio: the shared ring, its pump, and the AudioWorklet and its processor module. |
+| `alpha2/audio-timeline`, `alpha2/audio-worklet`, `alpha2/audio-worklet-processor` | Real-time audio: the shared ring, its pump (which can play or loop a range), and the AudioWorklet and its processor module. |
 | `alpha2/loudness`, `alpha2/waveform` | Loudness measurement and normalization; waveform summaries. |
 | `alpha2/robustness` | Browser capability detection. |
 | `alpha2/schema/*` | The engine's JSON Schemas and catalogs (`project.v1.schema.json`, `compose-core.v1.schema.json`, `compose.v1.schema.json`, `effects.v1.json`, `project-limits.v1.json`, `easing-presets.v1.json`, `plugin-manifest.v1.json`) and the schema reference (`schema/reference/`: `index.json`, `index.md` and one Markdown file per group, written to be read by a person or a model; its README says how to look a name up). Files, not modules: read one with `fs` at `fileURLToPath(import.meta.resolve("alpha2/schema/reference/index.json"))` in Node, or as a bundler's asset import. |

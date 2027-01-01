@@ -10,7 +10,7 @@ use alpha2_host_media::audio_file::{AudioFileEncoding, AudioFileSink};
 use alpha2_host_media::audio_stream::AudioStream;
 use alpha2_host_media::encode::AudioEncodeConfig;
 use alpha2_host_media::partial::{
-    ExistingOutput, OutputTarget, PartialOutput, SeekNeed, output_key,
+    ExistingOutput, OutputTarget, PartialOutput, SeekNeed, TakenNames, claimed_names,
 };
 use alpha2_host_media::recovery::DecodeReport;
 use alpha2_host_media::{LoudnessOutcome, LoudnessTarget};
@@ -246,7 +246,10 @@ pub(crate) fn stems(request: &ExportRequest, project: &Project) -> Result<Vec<St
         )));
     }
     let main = PathBuf::from(&request.output_path);
-    let mut outputs = HashMap::from([(output_key(&main), main)]);
+    let mut outputs = TakenNames::default();
+    outputs
+        .take(&claimed_names(&main))
+        .map_err(|shared| Alpha2Error::invalid(shared.to_string()))?;
     let mut stems = Vec::with_capacity(request.stems.len());
     for (index, stem) in request.stems.iter().enumerate() {
         if stem.output_path.is_empty() {
@@ -275,13 +278,11 @@ pub(crate) fn stems(request: &ExportRequest, project: &Project) -> Result<Vec<St
             .as_ref()
             .or(request.audio_quality.as_ref());
         let output = AudioOutput::resolve(None, &path, codec, quality).map_err(prefixed)?;
-        if let Some(earlier) = outputs.insert(output_key(&path), path.clone()) {
-            return Err(Alpha2Error::invalid(format!(
-                "stems[{index}].output: two outputs of the export write one file: {} and {}",
-                earlier.display(),
-                path.display()
-            )));
-        }
+        outputs.take(&claimed_names(&path)).map_err(|shared| {
+            Alpha2Error::invalid(format!(
+                "stems[{index}].output: two outputs of the export write one file: {shared}"
+            ))
+        })?;
         let node = match &stem.node {
             AudioNode::Track { id } => alpha2_model::TrackId::new(id.clone())
                 .ok()

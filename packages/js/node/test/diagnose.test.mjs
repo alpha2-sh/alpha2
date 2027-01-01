@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import fs from "node:fs";
 import {
+  chmod,
+  lstat,
   mkdtemp,
   mkdir,
   readFile,
+  readdir,
   realpath,
   rm,
+  stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,7 +61,8 @@ serve((request) => {
   appendFileSync(${JSON.stringify(log)}, JSON.stringify(request) + "\\n");
   const found = cases.find((entry) => entry.text === request.text);
   const report = found ? { ...found.report } : { document: request.document, valid: true, diagnostics: [], omitted: 0, text: "ok" };
-  if (request.options?.fix) report.fixed = "{}";
+  if (request.options?.fix)
+    report.fixed = request.text.includes("long") ? JSON.stringify({ name: "n".repeat(8000) }) : "{}";
   if (request.options?.text === false) delete report.text;
   respond(request, { ok: true, result: report });
 });
@@ -76,11 +84,11 @@ serve((request) => {
   return { directory, requests };
 }
 
-function run(args, cwd) {
+function run(args, cwd, [command, ...before] = [process.execPath]) {
   return new Promise((resolve) => {
     execFile(
-      process.execPath,
-      [CLI, ...args],
+      command,
+      [...before, CLI, ...args],
       { cwd, env: { ...process.env, ALPHA2_HOST_PATH: process.execPath } },
       (error, stdout, stderr) =>
         resolve({ code: error ? error.code : 0, stdout, stderr }),
@@ -180,6 +188,113 @@ test("alpha2-node diagnose keeps the report and exits 2 with one line when the o
   assert.match(refused.stderr, /^alpha2-node diagnose: IO_ERROR: /);
   assert.equal(refused.stderr.trimEnd().split("\n").length, 1);
   assert.equal(refused.stdout, written.stdout);
+});
+
+async function fixedIn(prefix, text) {
+  const host = await reportingHost(prefix);
+  const file = join(host.directory, "doc.json");
+  await writeFile(file, text);
+  const fix = ["diagnose", file, "--kind", "template", "--fix", "--output"];
+  return {
+    file,
+    in: (name) => join(host.directory, name),
+    fixInto: (output, options = [], command = undefined) =>
+      run([...fix, output, ...options], host.directory, command),
+    requests: host.requests,
+    temporaries: async () =>
+      (await readdir(host.directory)).filter((name) => name.endsWith(".tmp")),
+  };
+}
+
+test("alpha2-node diagnose --output replaces only its input without --overwrite", async () => {
+  const here = await fixedIn("alpha2-node-diagnose-overwrite-", "{ }");
+  const notes = here.in("notes.txt");
+  await writeFile(notes, "precious notes");
+  await chmod(notes, 0o640);
+  const refused = await here.fixInto(notes);
+  assert.equal(refused.code, 2, refused.stderr);
+  assert.equal(
+    refused.stderr.trimEnd(),
+    `alpha2-node diagnose: ${notes} exists; pass --overwrite to replace it`,
+  );
+  assert.equal(refused.stdout, "");
+  assert.equal(await readFile(notes, "utf8"), "precious notes");
+
+  assert.equal((await here.fixInto(notes, ["--overwrite"])).code, 0);
+  assert.equal(await readFile(notes, "utf8"), "{}");
+  if (process.platform !== "win32")
+    assert.equal((await stat(notes)).mode & 0o777, 0o640);
+
+  assert.equal((await here.fixInto(here.file)).code, 0);
+  assert.equal(await readFile(here.file, "utf8"), "{}");
+  assert.equal(
+    (await run(["diagnose", here.file, "--fix", "--overwrite"], here.in("")))
+      .code,
+    2,
+  );
+  assert.deepEqual(await here.temporaries(), []);
+});
+
+test(
+  "alpha2-node diagnose --output writes through a link and into a stream",
+  { skip: process.platform === "win32" && "links need a privilege" },
+  async () => {
+    const here = await fixedIn("alpha2-node-diagnose-link-", "{ }");
+    const link = here.in("link.json");
+    await symlink(here.file, link);
+    assert.equal((await here.fixInto(link)).code, 0);
+    assert.ok((await lstat(link)).isSymbolicLink());
+    assert.equal(await readFile(here.file, "utf8"), "{}");
+
+    const dangling = here.in("dangling.json");
+    await symlink("made.json", dangling);
+    assert.equal((await here.fixInto(dangling)).code, 0);
+    assert.ok((await lstat(dangling)).isSymbolicLink());
+    assert.equal(await readFile(here.in("made.json"), "utf8"), "{}");
+
+    const piped = ["bash", "-c", '"$@" | cat', "bash", process.execPath];
+    const streamed = await here.fixInto("/dev/stdout", [], piped);
+    assert.equal(streamed.code, 0, streamed.stderr);
+    assert.ok(streamed.stdout.endsWith("{}"), streamed.stdout);
+  },
+);
+
+test(
+  "alpha2-node diagnose --output leaves the old document when the disk is full",
+  { skip: process.platform === "win32" && "needs ulimit" },
+  async () => {
+    const here = await fixedIn("alpha2-node-diagnose-full-", '{"long": true }');
+    const limited = ["bash", "-c", 'ulimit -f 4; exec "$@"', "bash"];
+    const failed = await here.fixInto(
+      here.file,
+      [],
+      [...limited, process.execPath],
+    );
+    assert.equal(failed.code, 2, failed.stderr);
+    assert.match(failed.stderr, /^alpha2-node diagnose: IO_ERROR: /);
+    assert.equal(await readFile(here.file, "utf8"), '{"long": true }');
+    assert.deepEqual(await here.temporaries(), []);
+  },
+);
+
+test("a failed write leaves the old file and no other", async (context) => {
+  const here = await fixedIn("alpha2-node-diagnose-failed-", "{ }");
+  const { outputFile, writeOutput } = await import("../dist/output-file.js");
+  const target = outputFile(here.file, here.file, false);
+  context.mock.method(fs, "fsyncSync", () => {
+    throw new Error("the disk is full");
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => writeOutput(target, "{}"), /the disk is full/);
+  } finally {
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.equal(await readFile(here.file, "utf8"), "{ }");
+  assert.deepEqual(await here.temporaries(), []);
+  writeOutput(target, "{}");
+  assert.equal(await readFile(here.file, "utf8"), "{}");
 });
 
 const utf16be = (text) => Buffer.from(text, "utf16le").swap16();

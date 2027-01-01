@@ -146,7 +146,7 @@ fn still_probe(still: &StillInfo) -> ProbeResult {
             sample_aspect_ratio: SampleAspectRatio::default(),
             color: None,
             frame_bytes: Some(pixels * 4 * u64::from(still.bit_depth) / 8),
-            alpha: None,
+            alpha: still.alpha,
             language: None,
             title: None,
         }],

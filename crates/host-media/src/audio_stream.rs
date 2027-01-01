@@ -16,7 +16,7 @@ use alpha2_container::{
 };
 use alpha2_media::{
     AudioBlock, CancelToken, DecodeError, DecodeEvent, DecodeRequest, DecodeResult, Decoder,
-    Orientation, SampleAspectRatio, Speaker, SpeakerLayout, StreamInfo, StreamKind,
+    Orientation, SampleAspectRatio, Speaker, SpeakerLayout, StreamAlpha, StreamInfo, StreamKind,
 };
 use alpha2_time::{AudioFrameGrid, MediaTime, TICKS_PER_SECOND, audio_frame_grid};
 
@@ -505,7 +505,7 @@ fn audio_stream_info(index: usize, track: &TrackInfo) -> Option<StreamInfo> {
         sample_aspect_ratio: SampleAspectRatio { num: 1, den: 1 },
         color: None,
         frame_bytes: None,
-        alpha: None,
+        alpha: StreamAlpha::Unknown,
         language: track.language.clone(),
         title: track.title.clone(),
     })

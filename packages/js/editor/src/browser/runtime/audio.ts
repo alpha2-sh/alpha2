@@ -4,7 +4,7 @@
 // Preview needs `SharedArrayBuffer`, so the page must be cross-origin isolated (COOP/COEP).
 // Without isolation, preview is silent and export still writes engine-mixed audio.
 
-import { notify } from "../../core/notify.js";
+import { callListener } from "../../core/notify.js";
 import {
   AudioPlaybackClock,
   AudioPump,
@@ -787,6 +787,7 @@ const PUMP_INTERVAL_MS = 40;
 const RENDER_QUANTUM_FRAMES = 128;
 /** Mixes in a row that may wait for the same missing sources before they play silent. */
 const MAX_WAITING_MIXES = 3;
+const VOLUME_TIME_CONSTANT_SECONDS = 0.01;
 
 /**
  * Preview transport for engine-mixed audio. A timer keeps the shared ring ahead of the audio
@@ -801,6 +802,7 @@ export class EngineAudioMixer {
   #offsetMs = 0;
   #context: AudioContext | null = null;
   #node: AudioWorkletNode | null = null;
+  #volume: GainNode | null = null;
   #setup: Promise<void> | null = null;
   #ring: AudioRingBuffer | null = null;
   #pump: AudioPump | null = null;
@@ -931,7 +933,10 @@ export class EngineAudioMixer {
       if (data?.type === "alpha2-underrun" && !this.#priming)
         this.#onUnderrun?.();
     });
-    node.connect(context.destination);
+    const volume = context.createGain();
+    volume.gain.value = this.volume;
+    node.connect(volume);
+    volume.connect(context.destination);
     this.#ring = AudioRingBuffer.create(
       2,
       Math.ceil(this.#sampleRate * RING_SECONDS),
@@ -942,10 +947,12 @@ export class EngineAudioMixer {
       await configureEngineMixedAudio(node);
     } catch (error) {
       disposeAudioWorklet(node);
+      volume.disconnect();
       this.#ring = null;
       throw error;
     }
     this.#node = node;
+    this.#volume = volume;
   }
 
   #beginSetup(context: AudioContext): Promise<void> {
@@ -961,6 +968,15 @@ export class EngineAudioMixer {
 
   setMasterVolume(value: number): void {
     this.volume = value;
+    if (!this.#volume) return;
+    const { gain, context } = this.#volume;
+    if (this.#clock)
+      gain.setTargetAtTime(
+        value,
+        context.currentTime,
+        VOLUME_TIME_CONSTANT_SECONDS,
+      );
+    else gain.setValueAtTime(value, context.currentTime);
   }
 
   /**
@@ -1030,7 +1046,7 @@ export class EngineAudioMixer {
     ) {
       const levels = this.#levelQueue.shift();
       if (!levels) break;
-      notify([listener], levels);
+      callListener(listener, levels);
     }
     this.#scheduleLevels();
   }
@@ -1154,6 +1170,8 @@ export class EngineAudioMixer {
     this.#setup = null;
     if (this.#node) disposeAudioWorklet(this.#node);
     this.#node = null;
+    this.#volume?.disconnect();
+    this.#volume = null;
     this.#ring = null;
     await this.#context?.close();
     this.#context = null;
@@ -1166,7 +1184,6 @@ export class EngineAudioMixer {
     signal: AbortSignal,
   ): TimelineAudioSource {
     const onError = this.#onError;
-    const volume = (): number => this.volume;
     let waitingFor = "",
       waits = 0;
     let preparedTo: number | null = null;
@@ -1230,14 +1247,6 @@ export class EngineAudioMixer {
         }
         if (this.#onLevels && !signal.aborted)
           this.#queueLevels(engine.audioLevels());
-        // Preview volume is a monitor control, not part of the project.
-        const level = volume();
-        if (level !== 1) {
-          for (const plane of planes) {
-            for (let index = 0; index < plane.length; index += 1)
-              plane[index] *= level;
-          }
-        }
         return { kind: "mixed", planes };
       },
     };

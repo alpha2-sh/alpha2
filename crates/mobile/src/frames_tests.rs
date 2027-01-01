@@ -323,6 +323,14 @@ fn a_request_that_cannot_run_is_refused_before_it_starts() {
         refused(request(64, vec![twice.clone(), twice])),
         "two pictures write one file: same.png"
     );
+    let to = |path: &str| FrameEntry {
+        time_ticks: 0,
+        path: Some(path.into()),
+    };
+    assert_eq!(
+        refused(request(64, vec![to("same.png"), to("SAME.a2probe1.png")])),
+        "two pictures write one file: same.png and SAME.a2probe1.png (SAME.a2probe1.png is a name an output uses for itself)"
+    );
 }
 
 fn source_project(kind: &str) -> String {

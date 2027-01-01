@@ -73,6 +73,13 @@ impl EngineProject {
         self.index.set_opaque_sources(sources);
     }
 
+    /// Forgets that `source` is opaque and of a known shape, for a host whose decoded picture does
+    /// not fill the canvas ([`alpha2_eval::FrameNeed::covers`]). Returns whether it was told. The
+    /// snapshot keeps its [`Self::generation`].
+    pub fn withdraw_opaque_source(&mut self, source: &alpha2_media::SourceId) -> bool {
+        self.index.withdraw_opaque_source(source)
+    }
+
     /// What [`Self::set_opaque_sources`] was told.
     #[must_use]
     pub const fn opaque_sources(

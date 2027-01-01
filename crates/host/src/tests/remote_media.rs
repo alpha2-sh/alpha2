@@ -575,41 +575,74 @@ fn a_conform_reading_a_remote_source_is_cancelled_alone() {
 }
 
 #[test]
-fn a_new_signature_of_the_same_object_hits_the_render_cache() {
+fn only_a_known_signature_is_left_out_of_a_render_cache_key() {
     let _gpu = gpu_test_lock();
     let (server, _) = serving(std::fs::read(corpus("h264-bt709-copy.mp4")).expect("the file"));
     let _policy = listing(&[&server], PrivateAddresses::Allow);
     let directory = scratch_directory("remote-render-cache");
     let cache = directory.join("cache");
     let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
-    let first = export(
-        &mut host,
-        &server.url("/take.mp4?signature=one"),
-        &directory.join("one.mp4"),
-        Some(&cache),
-    )
-    .expect("first export");
-    assert!(
-        first["renderCache"]["writes"].as_u64() > Some(0),
-        "{}",
-        first["renderCache"]
-    );
-    let second = export(
-        &mut host,
-        &server.url("/take.mp4?signature=two"),
-        &directory.join("two.mp4"),
-        Some(&cache),
-    )
-    .expect("second export");
-    assert_eq!(
-        second["renderCache"]["hits"], first["renderCache"]["writes"],
-        "{}",
-        second["renderCache"]
-    );
-    assert_eq!(
-        std::fs::read(directory.join("one.mp4")).expect("output"),
-        std::fs::read(directory.join("two.mp4")).expect("output")
-    );
+    let aws = |signature: &str| {
+        format!(
+            "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=key&X-Amz-Date={signature}&X-Amz-Expires=60&X-Amz-SignedHeaders=host&X-Amz-Signature={signature}"
+        )
+    };
+    let mut exports = 0;
+    let mut cached = |query: &str| {
+        exports += 1;
+        let output = directory.join(format!("{exports}.mp4"));
+        let url = server.url(&format!("/take.mp4?{query}"));
+        let result = export(&mut host, &url, &output, Some(&cache)).expect("export");
+        let count = |name: &str| result["renderCache"][name].as_u64().expect("a count");
+        (
+            count("hits"),
+            count("writes"),
+            std::fs::read(&output).expect("output"),
+        )
+    };
+    let (hits, drawn, first) = cached(&aws("one"));
+    assert!(hits == 0 && drawn > 0, "{hits} hits, {drawn} writes");
+    let (hits, writes, second) = cached(&aws("two"));
+    assert_eq!((hits, writes), (drawn, 0), "another signature");
+    assert_eq!(first, second);
+    for query in ["signature=one", "signature=two"] {
+        let (hits, writes, _) = cached(query);
+        assert_eq!((hits, writes), (0, drawn), "{query}");
+    }
+}
+
+#[test]
+fn objects_that_differ_in_the_query_alone_are_drawn_apart() {
+    let _gpu = gpu_test_lock();
+    let padded = |name: &str| {
+        let mut bytes = std::fs::read(corpus(name)).expect("the file");
+        bytes.resize(4_096, 0);
+        let etag = Arc::new(Mutex::new("\"1\"".to_owned()));
+        ranges(Arc::new(bytes), etag)
+    };
+    let (first, second) = (padded("bt601-full.mp4"), padded("cfr-bt709-limited.mp4"));
+    let server = HttpsServer::start(move |request| {
+        if request.path.ends_with("id=1") {
+            first(request)
+        } else {
+            second(request)
+        }
+    });
+    crate::media_fetch::trust_test_root(server.root());
+    let _policy = listing(&[&server], PrivateAddresses::Allow);
+    let directory = scratch_directory("remote-query");
+    let cache = directory.join("cache");
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let mut drawn = |id: u32, cache: Option<&Path>| {
+        let output = directory.join(format!("{id}-{}.mp4", cache.is_some()));
+        let url = server.url(&format!("/take.mp4?id={id}"));
+        export(&mut host, &url, &output, cache).expect("export");
+        std::fs::read(&output).expect("output")
+    };
+    let first = drawn(1, Some(&cache));
+    let expected = drawn(2, None);
+    assert_ne!(first, expected);
+    assert_eq!(drawn(2, Some(&cache)), expected);
 }
 
 #[test]

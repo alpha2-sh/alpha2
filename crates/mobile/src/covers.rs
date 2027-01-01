@@ -1,14 +1,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::SystemTime;
 
 use alpha2_engine::EngineProject;
 use alpha2_eval::OpaqueSource;
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::MediaSource;
+use alpha2_os::FileStamp;
 use alpha2_time::{MediaTime, TimeRange};
-
-type Stamp = Option<(u64, Option<SystemTime>)>;
 
 fn read_from_files<'a>(
     mut named: BTreeSet<&'a SourceId>,
@@ -27,7 +25,7 @@ fn read_from_files<'a>(
 
 #[derive(Default)]
 pub(crate) struct OpaqueFiles {
-    read: HashMap<PathBuf, (Stamp, Option<OpaqueSource>)>,
+    read: HashMap<PathBuf, (Option<FileStamp>, Option<OpaqueSource>)>,
 }
 
 impl OpaqueFiles {
@@ -61,9 +59,7 @@ impl OpaqueFiles {
     }
 
     fn shape(&mut self, path: &PathBuf, cancel: &CancelToken) -> Option<OpaqueSource> {
-        let stamp = std::fs::metadata(path)
-            .ok()
-            .map(|file| (file.len(), file.modified().ok()));
+        let stamp = alpha2_os::file_stamp_at(path).ok();
         if let Some((read, shape)) = self.read.get(path)
             && *read == stamp
         {
@@ -104,6 +100,33 @@ mod tests {
             read_from_files(named, &sources),
             BTreeSet::from([&sources[0].id])
         );
+    }
+
+    #[test]
+    fn a_picture_replaced_with_its_length_and_date_kept_is_measured_again() {
+        let directory = alpha2_test_support::scratch_dir("covers-replaced");
+        let (path, next) = (directory.join("still"), directory.join("next"));
+        let write = |path: &PathBuf, name: &str| {
+            let corpus = crate::extract_cases::tests_dir().join("corpus");
+            let mut bytes = std::fs::read(corpus.join(name)).expect("fixture");
+            bytes.resize(65_536, 0);
+            std::fs::write(path, bytes).expect("write");
+        };
+        let mut files = OpaqueFiles::default();
+        let mut shape = || files.shape(&path, &CancelToken::default());
+        write(&path, "exif-orientation-1.jpg");
+        assert!(shape().is_some(), "a JPEG is opaque");
+        let date = std::fs::metadata(&path)
+            .and_then(|metadata| metadata.modified())
+            .expect("date");
+        write(&next, "cross_topology_parity.png");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&next)
+            .and_then(|next| next.set_modified(date))
+            .expect("set the date");
+        std::fs::rename(&next, &path).expect("replace");
+        assert!(shape().is_none(), "a PNG may not be");
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

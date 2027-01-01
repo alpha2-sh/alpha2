@@ -1,7 +1,7 @@
 //! The renderer a session keeps for stills, frames and timeline extraction.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -39,7 +39,7 @@ impl KeptRenderer {
             .iter()
             .map(|resource| {
                 let path = effect_assets.get(resource.id.as_str());
-                let file = path.map(|path| file_identity(path));
+                let file = path.map(|path| alpha2_os::file_stamp_at(path).ok());
                 (
                     resource.id.as_str(),
                     format!("{resource:?} {path:?} {file:?}"),
@@ -97,11 +97,6 @@ impl KeptRenderer {
             frames.import.collect();
         }
     }
-}
-
-fn file_identity(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
-    let metadata = std::fs::metadata(path).ok()?;
-    Some((metadata.len(), metadata.modified().ok()))
 }
 
 #[derive(Default)]
@@ -270,6 +265,7 @@ impl Drop for Lease<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::Barrier;
 
     use super::*;
@@ -576,6 +572,26 @@ mod tests {
         std::fs::write(&grade, text).expect("edit");
         let (_, edited) = registered(&["a"]);
         assert_ne!(edited["a"], before["a"], "the edited file is read again");
+        let date = std::fs::metadata(&grade)
+            .and_then(|metadata| metadata.modified())
+            .expect("date");
+        let next = directory.join("next.cube");
+        let length = usize::try_from(std::fs::metadata(&grade).expect("cube").len()).expect("size");
+        let mut other = b"LUT_3D_SIZE 2\n".to_vec();
+        other.extend(b"0.5 0.5 0.5\n".repeat(8));
+        other.resize(length, b'\n');
+        std::fs::write(&next, other).expect("write");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&next)
+            .and_then(|next| next.set_modified(date))
+            .expect("set the date");
+        std::fs::rename(&next, &grade).expect("replace");
+        let (_, replaced) = registered(&["a"]);
+        assert_ne!(
+            replaced["a"], edited["a"],
+            "a file of the same length and date is read again"
+        );
         std::fs::remove_file(&grade).expect("remove");
         let (project, snapshot) = project(&["a"]);
         let refused = kept.with(

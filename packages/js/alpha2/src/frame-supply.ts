@@ -71,6 +71,11 @@ export interface FrameNeed {
    * Absent means 1. The same for every need of a source.
    */
   readonly reduction?: number;
+  /**
+   * Set when layers under this picture were left out because `setOpaqueSources` says it fills the
+   * canvas. At most one need of a frame has it.
+   */
+  readonly covers?: true;
 }
 
 /** A timeline source as the host knows it. */

@@ -48,9 +48,11 @@ fn parse_request(line: &str) -> Result<Request, HostError> {
 mod alpha_sources;
 mod audio;
 mod audio_export;
+mod compose_pictures;
 mod conform;
 mod conformance;
 mod copy;
+mod covers;
 mod cpu_renderer;
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 mod d3d12va_encode;
@@ -77,6 +79,7 @@ mod media_time_map;
 mod openh264;
 mod outputs;
 mod paths;
+mod picture_times;
 mod plugins;
 mod providers;
 mod proxy;
@@ -378,6 +381,7 @@ fn run_job(clip: &str, times: &[i64]) -> DecodeJob {
             media_time: MediaTime::from_ticks(times[0]),
             following: false,
             reduction: 1,
+            covers: false,
         }],
         reverse_runs: HashMap::from([(
             cursor_of(clip),
@@ -401,6 +405,7 @@ fn presented(state: &mut ExportDecodeState, clip: &str, ticks: i64) -> i64 {
                 media_time: MediaTime::from_ticks(ticks),
                 following: false,
                 reduction: 1,
+                covers: false,
             },
             &CancelToken::default(),
         )

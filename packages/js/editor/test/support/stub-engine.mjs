@@ -33,7 +33,10 @@ export class Engine {
       (this.options.renderer === "cpu" ? "cpu" : "gpu");
     this.rendererChoice = {
       renderer,
-      rendererReason: renderer === "cpu" ? "stub CPU renderer" : null,
+      rendererReason:
+        renderer === "cpu"
+          ? (this.options.cpuReason ?? "stub CPU renderer")
+          : null,
       backend: renderer === "cpu" ? "cpu" : "webgpu",
       adapter: null,
     };

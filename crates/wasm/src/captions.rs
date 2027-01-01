@@ -31,6 +31,26 @@ pub fn font_family(bytes: &[u8], face_index: u32) -> Option<String> {
     alpha2_text::font_family(bytes, face_index)
 }
 
+/// Every name in every language the font's face gives its family, in table order; a text's
+/// `font_family` may be any of them. Empty when the bytes are not a font.
+#[wasm_bindgen(js_name = fontFamilyNames)]
+#[must_use]
+pub fn font_family_names(bytes: &[u8], face_index: u32) -> Vec<String> {
+    alpha2_text::font_family_names(bytes, face_index)
+}
+
+/// Whether the project may draw text, which needs a registered font: it has a caption track, or a
+/// text or layout generator.
+///
+/// # Errors
+/// Rejects a document that does not load as a valid project.
+#[wasm_bindgen(js_name = projectDrawsText)]
+pub fn project_draws_text(project_json: &str) -> Result<bool, JsValue> {
+    Project::from_json(project_json)
+        .map(|project| project.draws_text())
+        .map_err(|error| typed_error(&error))
+}
+
 /// Checks that `bytes` hold face `face_index` of a font the engine can draw with, as
 /// registering it would.
 ///

@@ -21,7 +21,7 @@ A project document names no file and no URL: sources are IDs, and request maps (
 - Values in `assets` or `resources` starting with `https://` are treated as remote URLs; `http://` is refused there, and every other path field refuses URLs.
 - A request can read any file the host can read by naming it as media (rendered output and `conform` reports expose existence, size, modification time, stream facts, and SHA-256 when recorded in the project) and can replace any writable regular file when `overwrite` is set. A recorded SHA-256 guards against mix-ups, not against a file made to pass for another: a host does not hash a file again whose identity, length and times are unchanged.
 - Compose specs and template data choose media and caption paths, and clients forward compiled `assets` to the host as-is. Services accepting untrusted paths, specs, or template data must validate every path before sending requests (as [the MCP server](#the-mcp-server) does).
-- Outputs are written beside their target path and moved into place when complete. Existing files are replaced only with `overwrite` and only if they are regular files; an output matching any request input is refused.
+- Outputs are written beside their target path and moved into place when complete. Existing files are replaced only with `overwrite` and only if they are regular files; an output that is a request input, or whose temporary files would delete one, is refused.
 
 ### Network and plugin policy flags
 

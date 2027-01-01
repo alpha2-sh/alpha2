@@ -1,4 +1,4 @@
-import { notify } from "./notify.js";
+import { Listeners } from "./notify.js";
 import type { Project } from "alpha2/project";
 import type { AppliedEdit, EditReport, EditRequest } from "alpha2/apply-edit";
 import type { ExtractResult } from "alpha2/extractor";
@@ -55,9 +55,12 @@ export interface EditRead {
 }
 /**
  * The timeline an extraction read ({@link EditorSession.extractionProject}). It holds the
- * projection's JSON without data sets, so data applied in between does not make it stale.
+ * projection's JSON without data sets and the names of the project, its tracks and buses, so data
+ * applied and names changed in between do not make it stale.
  */
 export interface ExtractionRead {
+  /** {@link EditorSession.generation} at the read. */
+  readonly generation: number;
   readonly timeline: string;
 }
 /** How {@link EditorSession.applyEdit} applies a result. */
@@ -84,7 +87,7 @@ export class EditorSession {
   #revision = 0;
   #generation = 0;
   #disposed = false;
-  #listeners = new Set<() => void>();
+  #listeners = new Listeners();
   #snapshot: EditorSnapshot;
   #cancelGesture: (() => void) | null = null;
   #draft: EditorDocument | null = null;
@@ -146,10 +149,12 @@ export class EditorSession {
   }
   /** The current snapshot, the same object until the next change (for `useSyncExternalStore`). */
   getSnapshot = (): EditorSnapshot => this.#snapshot;
-  /** Calls `listener` after every change. Returns the unsubscribe function. */
+  /**
+   * Calls `listener` after every change, once for each subscription. Returns the function that ends
+   * this subscription.
+   */
   subscribe = (listener: () => void): (() => void) => {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
+    return this.#listeners.add(listener);
   };
   /**
    * Calls `listener` with `selector`'s result whenever it changes by `equal` (`Object.is` by
@@ -188,7 +193,7 @@ export class EditorSession {
   }
   #emit() {
     this.#snapshot = this.#read();
-    notify(this.#listeners);
+    this.#listeners.notify();
   }
   #active() {
     if (this.#disposed)
@@ -330,7 +335,13 @@ export class EditorSession {
   } {
     this.#active();
     const { project } = compileEditorDocument(this.#document);
-    return { project, read: Object.freeze({ timeline: withoutData(project) }) };
+    return {
+      project,
+      read: Object.freeze({
+        generation: this.#generation,
+        timeline: extractedTimeline(project),
+      }),
+    };
   }
   /**
    * Puts an extraction's data sets in the document as one undo step (a `data.put` for each,
@@ -339,8 +350,9 @@ export class EditorSession {
    *
    * Refusals leave the session unchanged. They are `missing_asset` for a source-anchored set
    * whose source is gone, `invalid_command` for a timeline-anchored set without `read`,
-   * `stale_extraction` when the timeline changed since the read (data put in between does not
-   * count), and those of `data.put`.
+   * `stale_extraction` when another document was opened since `read` or, for a timeline-anchored
+   * set, the timeline changed (data put and names changed in between do not count), and those of
+   * `data.put`.
    */
   applyExtraction(
     result: ExtractResult,
@@ -350,6 +362,12 @@ export class EditorSession {
     this.#cancelGesture?.();
     const sets = result.dataSets;
     if (!sets.length) return { ok: true, value: this.#document };
+    if (options.read && options.read.generation !== this.#generation)
+      return refused(
+        "stale_extraction",
+        "Another document was opened after the extraction read its own",
+        "extract",
+      );
     const sources = new Set(this.#document.project.sources.map((s) => s.id));
     const lost = sets.find(
       (set) =>
@@ -369,7 +387,9 @@ export class EditorSession {
           "A timeline-anchored result needs the read of the extractionProject() it came from",
           "extract",
         );
-      const now = withoutData(compileEditorDocument(this.#document).project);
+      const now = extractedTimeline(
+        compileEditorDocument(this.#document).project,
+      );
       if (now !== options.read.timeline)
         return refused(
           "stale_extraction",
@@ -390,6 +410,10 @@ export class EditorSession {
   /**
    * Replaces the document, clearing history, selection and clipboard and increasing `generation`.
    * Throws an `EditorError` when `document` does not validate, leaving the session unchanged.
+   *
+   * A browser bridge keeps the files it holds for assets that `document` has under the same id,
+   * `contentRevision` and `content_sha256`. Every other asset is offline until it is relinked,
+   * also one without that hash and an SVG or Lottie document that refers to other files.
    */
   open(document: EditorDocument): void {
     this.#active();
@@ -679,10 +703,17 @@ function refused(
     error: new EditorError(code, message, operation, entityId),
   };
 }
-/** `project` as JSON without its data sets. */
-function withoutData(project: Project): string {
-  const { data: _data, ...rest } = project;
-  return JSON.stringify(rest);
+function extractedTimeline(project: Project): string {
+  const { data: _data, id: _id, name: _name, ...rest } = project;
+  const unnamed = ({ name: _named, ...node }: { readonly name?: string }) =>
+    node;
+  return JSON.stringify({
+    ...rest,
+    timeline: { ...rest.timeline, tracks: rest.timeline.tracks.map(unnamed) },
+    ...(rest.audio
+      ? { audio: { ...rest.audio, buses: rest.audio.buses?.map(unnamed) } }
+      : {}),
+  });
 }
 /** Creates an {@link EditorSession}; see its constructor for the options and their defaults. */
 export function createEditor(

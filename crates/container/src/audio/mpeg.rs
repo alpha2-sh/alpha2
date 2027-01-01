@@ -226,7 +226,10 @@ fn audio_end(input: &mut Input) -> Result<u64, DemuxError> {
     Ok(end)
 }
 
-pub(super) fn open(mut input: Input, start: u64) -> Result<Box<dyn ContainerReader>, DemuxError> {
+pub(super) fn open(
+    mut input: Input<'static>,
+    start: u64,
+) -> Result<Box<dyn ContainerReader>, DemuxError> {
     let (facts, framer) = describe(&mut input, start)?;
     Ok(Box::new(ScanReader::new(input, facts, framer)))
 }

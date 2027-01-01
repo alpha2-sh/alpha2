@@ -6,6 +6,7 @@ use crate::assets::{ProxyRequest, ResolvedMedia, blocking_summary};
 use crate::protocol::{HostError, RateRequest, Request};
 use crate::request_inputs::RequestInputs;
 use crate::request_project::RequestProject;
+use alpha2_host_media::partial::{ClaimedNames, claimed_names};
 use alpha2_host_media::remote::SourceLocation;
 use alpha2_model::{MediaFingerprint, Project};
 use alpha2_native::{ExistingOutput, NativeVideoCodec, OutputTarget};
@@ -185,6 +186,7 @@ impl Host {
             .collect::<Vec<_>>();
         let outputs = std::iter::once(output.path.as_path())
             .chain(stem_outputs)
+            .map(claimed_names)
             .collect::<Vec<_>>();
         let text = project.text();
         self.begin_export(
@@ -308,7 +310,7 @@ impl Host {
         project: &Project,
         inputs: &RequestInputs<'_>,
         media: crate::protocol::ExportMedia,
-        outputs: &[&Path],
+        outputs: &[ClaimedNames],
     ) -> Result<PreparedRequest, HostError> {
         self.remote = crate::remote_media::RemoteInputs::for_request(
             inputs.assets,
@@ -317,11 +319,9 @@ impl Host {
             inputs.remote_content_hash,
         )
         .map_err(|error| self.attach_failure(error, None))?;
-        for output in outputs {
-            inputs
-                .refuse_output(output)
-                .map_err(|error| self.attach_failure(error, None))?;
-        }
+        inputs
+            .refuse_outputs(outputs, &[])
+            .map_err(|error| self.attach_failure(error, None))?;
         let resolved =
             self.conform_export(project, inputs.assets, inputs.proxies, inputs.frames, media)?;
         crate::providers::check_resources(project, inputs.resources)
@@ -344,7 +344,17 @@ impl Host {
                 .map_err(|error| self.attach_failure(error, None))?,
         };
         self.conformed_video_frames = Some(resolved.video_frames.clone());
-        self.opaque_sources.clone_from(&resolved.opaque_sources);
+        self.opaque_sources = resolved
+            .opaque_sources
+            .iter()
+            .filter(|(source, _)| {
+                !resolved
+                    .paths
+                    .get(source.as_str())
+                    .is_some_and(|file| self.refuted_covers.contains(file))
+            })
+            .map(|(source, shape)| (source.clone(), *shape))
+            .collect();
         Ok(PreparedRequest {
             resolved,
             selections,
@@ -377,7 +387,7 @@ impl Host {
                 .map_err(|error| self.attach_failure(error.into(), None))?;
         let outputs = stills
             .iter()
-            .filter_map(|still| still.output.as_deref())
+            .filter_map(|still| still.output.as_deref().map(claimed_names))
             .collect::<Vec<_>>();
         let PreparedRequest {
             resolved,

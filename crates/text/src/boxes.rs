@@ -106,8 +106,8 @@ impl LineBox {
         let arc = std::f32::consts::FRAC_PI_2 * radius;
         let point = [x + 0.5, y + 0.5];
         let nearest = [
-            point[0].clamp(inner_left, inner_right),
-            point[1].clamp(inner_top, inner_bottom),
+            point[0].clamp(inner_left, inner_right.max(inner_left)),
+            point[1].clamp(inner_top, inner_bottom.max(inner_top)),
         ];
         let offset = [point[0] - nearest[0], point[1] - nearest[1]];
         let corner = |from: f32, start: f32| {

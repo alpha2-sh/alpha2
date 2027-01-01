@@ -44,6 +44,11 @@
     "severity": "warning",
     "summary": "A highlight over a text with no timed run, which draws nothing."
   },
+  "lint.lasts_past_end": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A raw fragment lasts past the video's end, so the video is longer than its length."
+  },
   "lint.many_shifted_reads": {
     "level": 2,
     "severity": "warning",

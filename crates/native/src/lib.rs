@@ -34,6 +34,7 @@ pub use alpha2_host_media::partial::{
 };
 pub use alpha2_os::PublishMethod;
 mod passthrough;
+mod picture_times;
 pub use passthrough::{
     AudioBlockFeed, CopyAudio, CopyError, PacketCopy, PacketCopyAudio, PacketCopyPlan,
     PacketCopyPlanner, PacketCopyReport, PacketCopyRequest, PlanError, check_yuv_transcode,
@@ -52,6 +53,7 @@ mod proxy;
 pub use proxy::{ProxyMux, ProxyMuxReport, ProxyOriginal, ProxySound, mux_proxy};
 mod rate_control;
 pub use alpha2_host_media::rate_control::{AppliedRateControl, RateControlMechanism};
+mod sound_scan;
 #[cfg(test)]
 mod tests;
 pub use alpha2_host_media::{
