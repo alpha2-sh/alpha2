@@ -5,6 +5,7 @@
 mod child;
 mod entry;
 mod frame;
+mod memory;
 mod pool;
 mod program;
 #[cfg(test)]
@@ -16,5 +17,6 @@ pub use child::{
 };
 pub use entry::{BROKEN_WIRE_EXIT, Input, RegionHandle, descriptors_pending, enter, take_region};
 pub use frame::{Frame, MAX_PREAMBLE_BYTES, WireError, read_frame, skip_to_magic, write_frame};
+pub use memory::{LEAST_MEMORY_LIMIT, MOST_DEFAULT_MEMORY_LIMIT, default_memory_limit};
 pub use pool::{IdlePool, Parked};
 pub use program::own_program;

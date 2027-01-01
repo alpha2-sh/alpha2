@@ -8,6 +8,7 @@ import { INPUT_FORMATS } from "./mediabunny/input-formats.js";
 
 import type {
   ChromaSiting,
+  ContainerCrop,
   SampleAspect,
   VideoHeaderBinding,
 } from "./chroma-siting.js";
@@ -38,6 +39,7 @@ import { mediaSource } from "./media-source.js";
 import {
   type MediabunnyInput,
   streamChromaSiting,
+  streamCrop,
   streamSampleAspect,
   videoDecodeRefusal,
   videoTrackFacts,
@@ -70,6 +72,7 @@ export class SourceFrames {
   readonly #chromaSiting: ChromaSiting;
   readonly #streamColor: VideoColorSpaceInit;
   readonly #sampleAspect: SampleAspect | undefined;
+  readonly #crop: ContainerCrop | undefined;
   readonly #clock: PictureClock;
   readonly #declared: ColorMetadata | null;
   readonly #cursor: PictureCursor<VideoSample, SourcePicture>;
@@ -89,6 +92,7 @@ export class SourceFrames {
     chromaSiting: ChromaSiting,
     streamColor: VideoColorSpaceInit,
     sampleAspect: SampleAspect | undefined,
+    crop: ContainerCrop | undefined,
     clock: PictureClock,
     declared: ColorMetadata | null,
   ) {
@@ -106,6 +110,7 @@ export class SourceFrames {
     this.#chromaSiting = chromaSiting;
     this.#streamColor = streamColor;
     this.#sampleAspect = sampleAspect;
+    this.#crop = crop;
     this.#declared = declared;
     this.#cursor = new PictureCursor({
       slack: clock.slack,
@@ -150,6 +155,7 @@ export class SourceFrames {
           )));
       const orientation = await readVideoOrientation(resource, track);
       const packets = new EncodedPacketSink(track);
+      const crop = await streamCrop(resource, track, binding);
       return new SourceFrames(
         id,
         input,
@@ -160,7 +166,8 @@ export class SourceFrames {
         orientation,
         await streamChromaSiting(track, packets, binding),
         await track.getColorSpace(),
-        await streamSampleAspect(track, packets, binding),
+        await streamSampleAspect(track, packets, binding, crop),
+        crop,
         await readPictureClock(resource, track, binding),
         declared,
       );
@@ -243,7 +250,11 @@ export class SourceFrames {
   }
 
   async #copy(sample: VideoSample): Promise<SourcePicture> {
-    const frame = shownAs(sample.toVideoFrame(), this.#sampleAspect);
+    const frame = shownAs(
+      sample.toVideoFrame(),
+      this.#sampleAspect,
+      this.#crop,
+    );
     sample.close();
     let planes: PlanarYuvFrame;
     try {

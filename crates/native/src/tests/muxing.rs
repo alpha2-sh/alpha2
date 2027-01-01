@@ -709,3 +709,95 @@ fn matroska_exports_state_their_frame_rate() {
         }
     }
 }
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "A sample is an f32 under 1."
+)]
+fn rising_tone(seconds: f64) -> f32 {
+    (0.4 * (std::f64::consts::TAU * (200.0 + 800.0 * seconds) * seconds).sin()) as f32
+}
+
+#[test]
+fn opus_of_a_project_at_any_rate_is_in_time() {
+    use alpha2_media::Container;
+    const FARTHEST: usize = 400;
+    crate::require_pinned_ffmpeg_for_tests();
+    if crate::capabilities::audio_encoder(crate::NativeAudioCodec::Opus).is_none() {
+        return;
+    }
+    let cancel = CancelToken::default();
+    let expected = (-400..48_400_i32)
+        .map(|at| rising_tone(f64::from(at) / 48_000.0))
+        .collect::<Vec<_>>();
+    let mut off = Vec::new();
+    for project_rate in [8_000, 11_025, 16_000, 22_050, 24_000, 44_100, 48_000] {
+        for container in [Container::Mp4, Container::Webm, Container::Mkv] {
+            let path = output_path(&format!("opus-{project_rate}"))
+                .with_extension(container.extensions()[0]);
+            let _ = fs::remove_file(&path);
+            let mut sink = crate::NativeAudioFileSink::create(
+                &path,
+                crate::AudioFileConfig {
+                    container,
+                    codec: crate::AudioFileCodec::Encoded {
+                        codec: crate::NativeAudioCodec::Opus,
+                        bit_rate: 192_000,
+                    },
+                    sample_rate: project_rate,
+                    speakers: alpha2_media::SpeakerLayout::STEREO,
+                },
+            )
+            .expect("sink");
+            let plane = (0..project_rate)
+                .map(|sample| rising_tone(f64::from(sample) / f64::from(project_rate)))
+                .collect::<Vec<_>>();
+            sink.write_audio(
+                &AudioBlock {
+                    start_sample: 0,
+                    sample_rate: project_rate,
+                    speakers: alpha2_media::SpeakerLayout::STEREO,
+                    channels: vec![plane.clone(), plane],
+                },
+                &cancel,
+            )
+            .expect("sound");
+            sink.seal(&cancel).expect("seal");
+            sink.publish(&cancel).expect("publish");
+
+            let input = crate::decode::open_input(
+                &alpha2_host_media::remote::SourceLocation::from(path.as_path()),
+            )
+            .expect("input");
+            let coded_rate = input.streams()[0].codecpar().sample_rate;
+            let time_base = input.streams()[0].time_base;
+            drop(input);
+            let mut decoder = NativeAudioDecoder::open(&path, 48_000).expect("open");
+            let mut heard = vec![0.0_f32; 48_000];
+            while let DecodeEvent::Audio(block) = decoder.decode_next(&cancel).expect("decode") {
+                for (at, sample) in (block.start_sample..).zip(&block.channels[0]) {
+                    if let Some(slot) = usize::try_from(at).ok().and_then(|at| heard.get_mut(at)) {
+                        *slot = *sample;
+                    }
+                }
+            }
+            drop(decoder);
+            fs::remove_file(&path).expect("cleanup");
+            let error_at = |lag: usize| {
+                (4_800..43_200)
+                    .step_by(31)
+                    .map(|at| (heard[at] - expected[at + 2 * FARTHEST - lag]).powi(2))
+                    .sum::<f32>()
+            };
+            let best = (0..=2 * FARTHEST)
+                .min_by(|a, b| error_at(*a).total_cmp(&error_at(*b)))
+                .expect("lags");
+            let late = i64::try_from(best).expect("small") - 400;
+            let base_is_coded_rate = container != Container::Mp4 || time_base.den == 48_000;
+            if !(0..=1).contains(&late) || coded_rate != 48_000 || !base_is_coded_rate {
+                off.push((project_rate, container, late, coded_rate, time_base.den));
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:?}");
+}

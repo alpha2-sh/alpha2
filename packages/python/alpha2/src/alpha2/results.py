@@ -13,6 +13,22 @@ VideoPipeline = Literal["readback", "gpu-resident", "packet-copy"]
 own GPU images, or copied as the source's packets."""
 
 
+class RuntimeReport(TypedDict):
+    """The system and the FFmpeg runtime the host runs with."""
+
+    osVersion: str
+    """Product version and build on macOS, distribution and kernel on Linux,
+    ``major.minor.build.revision`` on Windows."""
+    ffmpegVersion: str
+    """The version the loaded FFmpeg reports."""
+    ffmpegConfiguration: str
+    """The configure flags of the loaded libavcodec."""
+    ffmpegPinnedSdkRelease: str
+    """The FFmpeg SDK release alpha2's own builds use."""
+    ffmpegPinnedSdkMismatch: str | None
+    """Why the loaded FFmpeg is not that release's, or ``None`` when it is."""
+
+
 class EffectiveRange(TypedDict):
     """The range an export covered, widened to its frame grid, in ticks."""
 
@@ -112,7 +128,7 @@ class ExportedStem(TypedDict):
     publish: PublishReport
 
 
-class AudioExportResult(TypedDict):
+class AudioExportResult(RuntimeReport):
     """The result of :func:`alpha2.export_audio`: an export without video, for which the host
     opened no renderer, GPU device or video encoder."""
 
@@ -152,7 +168,61 @@ class AudioExportResult(TypedDict):
     decodeDiagnostics: list[Any]
 
 
-class ExportResult(TypedDict):
+class RendererPool(TypedDict):
+    """What one of the renderer's pools holds and has done since the host started."""
+
+    created: int
+    reused: int
+    discarded: NotRequired[int]
+    """Absent for ``textures``, which counts ``evicted``."""
+    evicted: NotRequired[int]
+    """Only for ``textures``."""
+    active: int
+    """In use now; ``available`` are idle."""
+    activeBytes: int
+    highWaterBytes: int
+    available: int
+    availableBytes: int
+    budgetBytes: NotRequired[int]
+    """Absent for a pool without a budget."""
+
+
+class RendererReport(RuntimeReport):
+    """The renderer that answered, in every result that drew."""
+
+    renderer: Literal["gpu", "cpu"]
+    rendererReason: str | None
+    """Why the host renders on the CPU; ``None`` on a GPU."""
+    rendererThreads: NotRequired[int]
+    """The CPU renderer's threads; absent on a GPU host."""
+    renderMs: float
+    adapter: str
+    """The GPU adapter that rendered, or the CPU renderer's name."""
+    softwareAdapter: bool
+    """Whether ``adapter`` rasterizes in software, which happens only when ``ALPHA2_GPU_ADAPTER``
+    pins it; ``False`` on the CPU renderer."""
+    backend: str
+    """The graphics API ``adapter`` is used through."""
+    driver: str
+    driverInfo: str
+    shaderCompiler: str
+    timestampQueries: bool
+    """Whether the adapter measures the time of its own work."""
+    tier: Literal["A", "B", "unknown"]
+    """The adapter's capability tier."""
+    memory: NotRequired[dict[str, Any]]
+    """The CPU renderer's and the process's memory; absent on a GPU host."""
+    textures: NotRequired[RendererPool]
+    """The GPU renderer's pools and counters; absent on a CPU host, as the fields below."""
+    uploadTextures: NotRequired[RendererPool]
+    readbackBuffers: NotRequired[RendererPool]
+    uniformBuffers: NotRequired[RendererPool]
+    bindGroups: NotRequired[dict[str, int]]
+    framesPresented: NotRequired[int]
+    framesDropped: NotRequired[int]
+
+
+class ExportResult(RendererReport):
     """The result of :func:`alpha2.export`."""
 
     output: str
@@ -179,11 +249,6 @@ class ExportResult(TypedDict):
     """The encoder the request pinned, else the first the host would have taken."""
     videoEncoderFallbacks: list[VideoEncoderFallback]
     """The encoders tried before ``videoEncoder``, in the order tried."""
-    adapter: str
-    """The GPU adapter that rendered, or the CPU renderer's name."""
-    softwareAdapter: bool
-    """Whether ``adapter`` rasterizes in software, which happens only when ``ALPHA2_GPU_ADAPTER``
-    pins it; ``False`` on the CPU renderer."""
     hardwareDecodeReady: NotRequired[bool]
     """Whether the host could decode video on the GPU when the export ran."""
     hardwareDecodeUnavailable: NotRequired[str | None]
@@ -193,14 +258,21 @@ class ExportResult(TypedDict):
     """The FFmpeg encoder that wrote the audio (``aac``, ``libopus``); ``None`` without audio."""
     videoDecodeMode: NotRequired[Literal["software", "auto", "hardware-required"]]
     """How video was decoded; absent for a packet copy, which decodes nothing."""
+    videoDecodeBackend: NotRequired[Literal["vulkan", "videotoolbox", "d3d12va", "none"]]
+    """The API this host decodes video on the GPU with; ``none`` where it has none."""
+    decoderThreadPolicy: NotRequired[Literal["hardware-fixed", "source-area", "even-share"]]
+    """How the decoders' threads were chosen."""
+    videoThreadPolicy: NotRequired[str]
+    """How the video encoder's threads were chosen."""
+    videoThreadCount: NotRequired[int | None]
+    """The software video encoder's threads; ``None`` on hardware."""
+    vulkanImportTickets: NotRequired[dict[str, int]]
+    """Only on Linux, where decoded frames can be imported into the renderer."""
+    idleBytesReleasedAtStart: int
+    """Idle pool memory the host gave back before the request."""
     audio: bool
     """Whether the file has an audio track."""
-    renderMs: float
     fps: float
-    renderer: Literal["gpu", "cpu"]
-    rendererReason: str | None
-    rendererThreads: NotRequired[int]
-    """The CPU renderer's threads; absent on a GPU host."""
     effectiveRange: EffectiveRange
     inputPolicy: Literal["auto", "gpu-required", "cpu-readback"]
     strategy: Literal["render", "copy"]
@@ -265,13 +337,11 @@ class StillTimings(TypedDict):
     writeMs: float
 
 
-class StillResult(TypedDict):
+class StillResult(RendererReport):
     """The result of :func:`alpha2.stills` and :func:`alpha2.still`."""
 
     stills: list[StillFrame]
     """In the order they were asked for."""
-    renderer: Literal["gpu", "cpu"]
-    renderMs: float
     timings: StillTimings
     media: dict[str, Any]
     """What each source read, by source id."""
@@ -280,6 +350,8 @@ class StillResult(TypedDict):
     decodeDiagnostics: list[Any]
     unmatchedFontFamilies: list[str]
     """As :attr:`ExportResult.unmatchedFontFamilies`."""
+    idleBytesReleasedAtStart: int
+    """As :attr:`ExportResult.idleBytesReleasedAtStart`."""
 
 
 class ProcessOutputResult(TypedDict):

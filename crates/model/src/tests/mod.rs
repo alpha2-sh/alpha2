@@ -20,6 +20,7 @@ mod curves;
 mod diagnose;
 mod diagnose_codes;
 mod documents;
+mod forms;
 mod generators;
 mod layouts;
 mod motion_path;

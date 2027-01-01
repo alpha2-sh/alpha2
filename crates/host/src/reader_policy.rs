@@ -5,11 +5,10 @@ use alpha2_extensions::{
     ExtensionError, OpenSource, ProbeReport, ReaderEnd, Registry, SourceOpener, VisualSource,
 };
 use alpha2_host_readers::{ReaderClient, ReaderCommand, ReaderPolicy};
+use alpha2_host_worker::LEAST_MEMORY_LIMIT;
 use alpha2_model::ProviderSource;
 
 pub const SOURCE_READER: &str = "source-reader";
-
-const LEAST_MEMORY_LIMIT: u64 = 64 << 20;
 
 #[cfg(test)]
 pub const TEST_READER: &str = "tests::reader_child::source_reader_child";
@@ -82,12 +81,8 @@ impl HostReaders {
 
     #[must_use]
     pub fn memory_limit(&self) -> u64 {
-        self.memory_limit.unwrap_or_else(|| {
-            let half = alpha2_os::memory_capacity()
-                .effective_limit()
-                .map_or(u64::MAX, |bytes| bytes / 2);
-            half.clamp(LEAST_MEMORY_LIMIT, ReaderPolicy::DEFAULT_MEMORY_LIMIT)
-        })
+        self.memory_limit
+            .unwrap_or_else(alpha2_host_worker::default_memory_limit)
     }
 
     pub fn capabilities_json(&self) -> serde_json::Value {
@@ -315,6 +310,8 @@ impl SourceOpener for Readers {
 
 #[cfg(test)]
 mod tests {
+    use alpha2_host_worker::MOST_DEFAULT_MEMORY_LIMIT;
+
     use super::*;
 
     fn taken(arguments: &[&str]) -> (Result<HostReaders, String>, Vec<String>) {
@@ -391,6 +388,6 @@ mod tests {
     #[test]
     fn the_default_memory_limit_fits_the_machine() {
         let limit = HostReaders::default().memory_limit();
-        assert!((LEAST_MEMORY_LIMIT..=ReaderPolicy::DEFAULT_MEMORY_LIMIT).contains(&limit));
+        assert!((LEAST_MEMORY_LIMIT..=MOST_DEFAULT_MEMORY_LIMIT).contains(&limit));
     }
 }

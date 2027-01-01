@@ -1,6 +1,7 @@
 //! Extension-backed media providers (SVG, animated images, Lottie, `OpenEXR`, image sequences).
 
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -9,14 +10,14 @@ use alpha2_engine::EngineProject;
 use alpha2_extensions::{
     DEFAULT_FRAME_BUDGET, Diagnostic, ExtensionError, FramePixels, FrameShare, MAX_RESOURCE_BYTES,
     OpenSource as SourceToOpen, ReaderEnd, Registry, ResourceResolver, SharedResolver,
-    SourceOpener, VisualSource, check_document_size, document_limit,
+    SourceOpener, VisualSource, document_limit,
 };
 use alpha2_media::{
     CancelToken, ChromaLocation, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect,
     SampleAspectRatio, SourceId,
 };
 use alpha2_model::{ClipId, NodeId, ProviderSource};
-use alpha2_os::FileStamp;
+use alpha2_os::{FileStamp, RegularReadError};
 use alpha2_time::MediaTime;
 
 use crate::cursor::DecodeCursorKey;
@@ -730,49 +731,48 @@ fn unreadable(location: &SourceLocation, error: &std::io::Error) -> SourceReadEr
     )
 }
 
-/// The first byte on: a file, or a remote object streamed past its request's block cache.
-fn whole_reader(location: &SourceLocation) -> std::io::Result<Box<dyn std::io::Read>> {
-    Ok(match location {
-        SourceLocation::File(path) => Box::new(std::fs::File::open(path)?),
-        SourceLocation::Remote(object) => Box::new(object.stream()),
+/// One step of reading a request's file on this thread: tells the request's watch that the read goes
+/// on, and ends it once the provider call is cancelled.
+pub fn read_step() -> ControlFlow<()> {
+    alpha2_host_media::request_watch::beat_request();
+    if alpha2_extensions::cancel_watch().is_some_and(|cancelled| cancelled()) {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
+    }
+}
+
+fn read_whole(
+    location: &SourceLocation,
+    length: u64,
+    limit: u64,
+    too_long: impl Fn(u64) -> String,
+) -> Result<Arc<[u8]>, SourceReadError> {
+    let refused = |length| SourceReadError::Extension(ExtensionError::Budget(too_long(length)));
+    if length > limit {
+        return Err(refused(length));
+    }
+    match location {
+        SourceLocation::File(path) => alpha2_os::read_regular(path, limit, read_step),
+        SourceLocation::Remote(object) => {
+            alpha2_os::read_shared(object.stream(), length, limit, read_step)
+        }
+    }
+    .map_err(|error| match error {
+        RegularReadError::TooLong(length) => refused(length),
+        RegularReadError::Stopped => SourceReadError::Extension(ExtensionError::Cancelled),
+        RegularReadError::Io(error) => unreadable(location, &error),
     })
 }
 
-fn read_whole(location: &SourceLocation, length: u64, limit: u64) -> std::io::Result<Arc<[u8]>> {
-    use std::io::Read as _;
-    let mut reader = whole_reader(location)?;
-    let mut bytes = std::iter::repeat_n(0, usize::try_from(length).unwrap_or(usize::MAX))
-        .collect::<Arc<[u8]>>();
-    let mut filled = 0;
-    if let Some(buffer) = Arc::get_mut(&mut bytes) {
-        while filled < buffer.len() {
-            match reader.read(&mut buffer[filled..]) {
-                Ok(0) => break,
-                Ok(count) => filled += count,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
-            }
-        }
-    }
-    if filled < bytes.len() {
-        return Ok(Arc::from(&bytes[..filled]));
-    }
-    let mut rest = Vec::new();
-    reader
-        .take(limit.saturating_sub(length).saturating_add(1))
-        .read_to_end(&mut rest)?;
-    if rest.is_empty() {
-        return Ok(bytes);
-    }
-    Ok(Arc::from([&bytes[..], &rest].concat()))
-}
-
-fn check_regular(location: &SourceLocation) -> std::io::Result<()> {
+fn length_to_read(location: &SourceLocation) -> std::io::Result<u64> {
     match location {
-        SourceLocation::File(path) if !std::fs::metadata(path)?.is_file() => Err(
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"),
-        ),
-        _ => Ok(()),
+        SourceLocation::File(path) => {
+            let length = alpha2_os::regular_length(path)?;
+            hooks::before_read(path);
+            Ok(length)
+        }
+        SourceLocation::Remote(_) => location.byte_length(),
     }
 }
 
@@ -783,35 +783,29 @@ fn check_regular(location: &SourceLocation) -> std::io::Result<()> {
 /// # Errors
 /// [`ExtensionError::Budget`] for a file past its limit, [`ExtensionError::MissingResource`] when
 /// it cannot be read or is not a file, [`ExtensionError::Unsupported`] for a source without a file
-/// of its own, and the remote failure of a remote source.
+/// of its own, [`ExtensionError::Cancelled`] once the provider call is cancelled, and the remote
+/// failure of a remote source.
 pub fn read_source(
     location: &SourceLocation,
     spec: &ProviderSource,
 ) -> Result<Arc<[u8]>, SourceReadError> {
     use std::io::Read as _;
     let failed = |error: std::io::Error| unreadable(location, &error);
-    check_regular(location).map_err(failed)?;
-    if let SourceLocation::File(path) = location {
-        hooks::before_read(path);
-    }
-    let length = location.byte_length().map_err(failed)?;
+    let length = length_to_read(location).map_err(failed)?;
     let mut head = Vec::with_capacity(4);
     let head_reader: Box<dyn std::io::Read> = match location {
-        SourceLocation::File(path) => Box::new(std::fs::File::open(path).map_err(failed)?),
+        SourceLocation::File(path) => Box::new(alpha2_os::open_regular(path).map_err(failed)?),
         SourceLocation::Remote(object) => Box::new(object.reader()),
     };
     head_reader.take(4).read_to_end(&mut head).map_err(failed)?;
-    let Some((limit, _)) = document_limit(spec, &head) else {
+    let Some((limit, what)) = document_limit(spec, &head) else {
         return Err(SourceReadError::Extension(ExtensionError::Unsupported(
             "the source reads no file of its own".into(),
         )));
     };
-    let check =
-        |length: u64| check_document_size(spec, &head, length).map_err(SourceReadError::Extension);
-    check(length)?;
-    let bytes = read_whole(location, length, limit as u64).map_err(failed)?;
-    check(bytes.len() as u64)?;
-    Ok(bytes)
+    read_whole(location, length, limit as u64, |length| {
+        format!("the {what} is {length} bytes, more than the {limit} a provider reads")
+    })
 }
 
 /// Reads a resource or image sequence frame file whole. One past `limit` bytes is refused from
@@ -819,27 +813,16 @@ pub fn read_source(
 ///
 /// # Errors
 /// [`ExtensionError::Budget`] past `limit`, [`ExtensionError::MissingResource`] when it cannot be
-/// read or is not a file, and the remote failure of a remote source.
+/// read or is not a file, [`ExtensionError::Cancelled`] once the provider call is cancelled, and the
+/// remote failure of a remote source.
 pub fn read_resource(location: &SourceLocation, limit: u64) -> Result<Arc<[u8]>, SourceReadError> {
-    let failed = |error: std::io::Error| unreadable(location, &error);
-    check_regular(location).map_err(failed)?;
-    if let SourceLocation::File(path) = location {
-        hooks::before_read(path);
-    }
-    let check = |length: u64| {
-        if length > limit {
-            return Err(SourceReadError::Extension(ExtensionError::Budget(format!(
-                "{} is {length} bytes, more than the {limit} a provider reads",
-                location.shown()
-            ))));
-        }
-        Ok(())
-    };
-    let length = location.byte_length().map_err(failed)?;
-    check(length)?;
-    let bytes = read_whole(location, length, limit).map_err(failed)?;
-    check(bytes.len() as u64)?;
-    Ok(bytes)
+    let length = length_to_read(location).map_err(|error| unreadable(location, &error))?;
+    read_whole(location, length, limit, |length| {
+        format!(
+            "{} is {length} bytes, more than the {limit} a provider reads",
+            location.shown()
+        )
+    })
 }
 
 #[cfg(not(any(test, feature = "test-hooks")))]

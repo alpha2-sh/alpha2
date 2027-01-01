@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Generic, Literal, Never, NotRequired, TypeAlias, TypeVar, TypedDict
+from typing import Any, Generic, Literal, Never, NotRequired, TypeAlias, TypeVar, TypedDict
 
 T = TypeVar("T")
 
@@ -1142,7 +1142,8 @@ class AudioProperties(TypedDict):
 
     channel_map: NotRequired[ChannelMap | None]
     """What each project channel plays of the stream's channels. Absent plays every channel,
-    folded by speaker position.
+    folded by speaker position; a stream of one channel plays on both sides, whatever speaker
+    it names.
     """
     effects: NotRequired[list[AudioEffect]]
     """Ordered effects applied before the track bus, at most `MAX_CHAIN_EFFECTS`. None takes
@@ -2696,7 +2697,7 @@ class MadeBy(TypedDict):
 
     extractor: str
     """The extractor's reverse-DNS id."""
-    params: NotRequired[dict[str, Never]]
+    params: NotRequired[dict[str, Any]]
     """The parameters it ran with.
 
     Default: `{}`.
@@ -3851,7 +3852,7 @@ class SourceMadeBy(TypedDict):
     """The descriptor output name that produced this file (for example `audio` or `matte`),
     1 to `MAX_DATA_ID_BYTES` bytes.
     """
-    params: NotRequired[dict[str, Never]]
+    params: NotRequired[dict[str, Any]]
     """The parameters it ran with.
 
     Default: `{}`.

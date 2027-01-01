@@ -2791,7 +2791,7 @@ NodeVariant38 = TypedDict(
         "inset": "NotRequired[Inset]",
         "type": "str",
         "version": "NotRequired[int]",
-        "with": "NotRequired[dict[str, Never]]",
+        "with": "NotRequired[dict[str, Any]]",
     },
 )
 NodeVariant38.__doc__ = "A node template by its id, bound to `with`."
@@ -2832,7 +2832,7 @@ PaintChoice: TypeAlias = "ThemeColor | LinearPaint | RadialPaint | ConicPaint | 
 class PlacedChild(TypedDict):
     """A box child with item fields."""
 
-    box: dict[str, Never]
+    box: dict[str, Any]
     """Item fields of an engine layout box, as it writes them; lengths may be theme lengths.
     `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused, and so is
     a field that would replace one the node writes itself, or an `opacity`, `translate` or

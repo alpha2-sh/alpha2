@@ -37,10 +37,14 @@ const evidence = JSON.parse(
 const UNLIKE_THE_ENGINE = {
   "audio-adts-rate-change.aac":
     "mediabunny ends an ADTS stream where its sample rate changes",
+  "audio-chained.oga": "mediabunny reads the first stream of an Ogg file",
+  "audio-flac-pages.ogg": "mediabunny does not read FLAC in Ogg",
+  "audio-flac-sweep-loud.ogg": "mediabunny does not read FLAC in Ogg",
+  "audio-flac-sweep-quiet.ogg": "mediabunny does not read FLAC in Ogg",
   "audio-flac.ogg": "mediabunny does not read FLAC in Ogg",
-  "h264-clap-turned.mp4": "mediabunny does not read the container's crop",
-  "h264-clap.mp4": "mediabunny does not read the container's crop",
-  "h264-pixel-crop.mkv": "mediabunny does not read the container's crop",
+  "joined-alac-rates.m4a": "mediabunny keeps the last sample entry of a track",
+  "joined-alac-stereo-mono.m4a":
+    "mediabunny keeps the last sample entry of a track",
 };
 
 test("an import records what every host measures", { skip }, async () => {

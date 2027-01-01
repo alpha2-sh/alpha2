@@ -179,7 +179,7 @@ fn a_partial_file_no_running_export_holds_is_taken_over() {
     )
     .expect("block");
     sink.finish_audio(&cancel).expect("finish");
-    let mut expected = float_wav_header(48_000, 1, 16).expect("header");
+    let mut expected = float_wav_header(48_000, 1, 16);
     for _ in 0..4 {
         expected.extend_from_slice(&0.5_f32.to_le_bytes());
     }
@@ -812,14 +812,13 @@ fn a_cancel_while_the_encoder_flushes_ends_cancelled() {
             )
             .expect("frame");
         }
-        *hooks::SLOW_SYNC.lock().expect("hook") = Some((path.clone(), 1, 0));
+        let _syncs = hooks::SlowOutput::new(&path, 1, 0);
         let cancel = CancelToken::default();
         let token = cancel.clone();
         hooks::EVENTS.set(Some(Vec::new()));
         hooks::ON_EVENT.set(Some(Box::new(move |_| token.cancel())));
         let finished = sink.finish(&cancel);
         hooks::ON_EVENT.set(None);
-        *hooks::SLOW_SYNC.lock().expect("hook") = None;
         let events = hooks::EVENTS.take().expect("recorded");
         assert!(
             matches!(finished, Err(EncodeError::Cancelled)),
@@ -1063,10 +1062,9 @@ fn an_index_that_moves_syncs_as_the_export_does() {
     use crate::partial::hooks;
     let path = output_path("synced-move");
     let mut muxer = muxer_holding(&path, 64, PACKET_BYTES);
-    *hooks::SLOW_SYNC.lock().expect("hook") = Some((path.clone(), 1 << 20, 0));
+    let _syncs = hooks::SlowOutput::new(&path, 1 << 20, 0);
     hooks::EVENTS.set(Some(Vec::new()));
     let closed = muxer.close(&CancelToken::default());
-    *hooks::SLOW_SYNC.lock().expect("hook") = None;
     let events = hooks::EVENTS.take().expect("recorded");
     closed.expect("close");
     fs::remove_file(&path).expect("cleanup");

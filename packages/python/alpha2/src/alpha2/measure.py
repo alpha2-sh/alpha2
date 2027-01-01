@@ -165,8 +165,9 @@ class TextMeasurer:
 
     Fonts are parsed once. Measuring releases the GIL; threads may share one measurer.
 
-    Raises ``FileNotFoundError`` naming a missing font file, and ``ValueError`` naming a file that
-    holds no font the engine draws.
+    Raises ``FileNotFoundError`` naming a missing font file, ``OSError`` naming one that cannot be
+    read or is not a regular file, and ``ValueError`` naming a file that holds no font the engine
+    draws or is larger than 256 MiB, or when the files are larger than 1 GiB together.
     """
 
     def __init__(self, fonts: Sequence[str | os.PathLike[str]]) -> None:

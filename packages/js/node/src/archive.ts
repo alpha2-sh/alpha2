@@ -9,9 +9,9 @@ class ArchiveError extends Error {}
 
 /**
  * Unpacks a `.tar.gz` or `.zip` release archive into an empty `destination` without external
- * tools. Ownership is ignored. Entries must stay inside `destination` and links must be relative
- * and stay inside their top-level directory. Files get `0o755` if any execute bit is set, else
- * `0o644`. On failure, the caller removes what was written.
+ * tools. Ownership is ignored. Entries must stay inside `destination` and a link must name a file
+ * beside it. Files get `0o755` if any execute bit is set, else `0o644`. On failure, the caller
+ * removes what was written.
  */
 export async function extractArchive(
   archive: string,
@@ -93,18 +93,17 @@ class Writer {
 
   /** Links are created after all files so no entry is written through one. */
   link(name: string, target: string): void {
-    const { path, segments } = this.pathOf(name);
-    const top = join(this.root, segments[0]);
+    const { path } = this.pathOf(name);
     if (
       target === "" ||
-      target.startsWith("/") ||
-      /^[A-Za-z]:/.test(target) ||
-      target.includes("\\")
+      target === "." ||
+      target === ".." ||
+      /[/\\\0]/.test(target) ||
+      /^[A-Za-z]:/.test(target)
     )
-      this.fail(`has a link ${name} with a non-relative target ${target}`);
-    const resolved = resolve(dirname(path), target);
-    if (resolved !== top && !resolved.startsWith(top + sep))
-      this.fail(`has a link ${name} that points outside it: ${target}`);
+      this.fail(
+        `has a link ${name} to something other than a file beside it: ${target}`,
+      );
     this.links.push({ path, target, name });
   }
 

@@ -32,18 +32,22 @@ pub use audio::layout::{
     dts_speakers, flac_comment_speakers, flac_description_speakers, opus_mapping_family,
     packet_sound, speakers_of_mask, speakers_with_lfe, wav_fmt_speakers,
 };
+pub use audio::places::{AudioPlaces, CountedTrack};
 pub use audio::preroll::{SeekPreroll, audio_seek_preroll};
 pub use audio::{
     MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges, WavShape, WavTooLong, WavWriter, derived_wave_layout,
-    float_wave_header, vorbis_order, wave_channel_layout,
+    ogg_is_chained, vorbis_order, wave_channel_layout,
 };
 pub use error::{DemuxError, MuxError};
 pub use matroska::{
     MatroskaFlavor, MatroskaReader, MatroskaWriter, audio_packet_seconds, blocks_lost_between,
-    whole_blocks_lost_after,
+    matroska_video_crop, whole_blocks_lost_after,
 };
-pub use mp4::describe::{iso_chnl_speakers, mov_chan_speakers, mp4_moov_speakers};
-pub use mp4::{EditedPicture, Mp4Flavor, Mp4Reader, Mp4Writer, PictureEdits, picture_edits};
+pub use mp4::describe::{iso_chnl_speakers, mov_chan_speakers, mp4_moov_speakers, mp4_video_crop};
+pub use mp4::{
+    EditedPicture, Mp4Flavor, Mp4Reader, Mp4Writer, PictureEdits, SoundTrack, picture_edits,
+    sound_settings_change, sound_tracks,
+};
 
 /// A track's number within its container (MP4 `track_ID`, Matroska `TrackNumber`).
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -422,6 +426,19 @@ pub trait ContainerReader: Send {
                 track.0
             )))
         }
+    }
+
+    /// The sample descriptions ([`Packet::description`]) the packets of `track` use, in rising
+    /// order.
+    fn descriptions(&self, _track: TrackId) -> Vec<u32> {
+        vec![0]
+    }
+
+    /// Whether each sample description of `track` starts a stream of its own, as the links of a
+    /// chained Ogg file do: its packets follow none of the part before, and its first sample plays
+    /// where that part ends.
+    fn parts_stand_alone(&self, _track: TrackId) -> bool {
+        false
     }
 
     /// Positions `track` so its next packet is the latest keyframe whose presentation time is at

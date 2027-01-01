@@ -10,6 +10,7 @@ For an editor with documents, undo, and a ready preview and export bridge, see [
 npm install alpha2
 ```
 
+- The package has ES modules only, which `require()` loads too on Node.js 22.21 or a later 22, and 24.5 or later.
 - The WebAssembly modules need Chrome 96, Firefox 89 or Safari 26, or later.
 - Serve `.wasm` files as `application/wasm`; otherwise the loader falls back to a slower way of compiling them and warns.
 - Audio preview needs a cross-origin isolated page (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`).
@@ -41,6 +42,7 @@ engine.renderAt(0n); // draws the frame at time 0 on the canvas
   - `alpha2/wasm/alpha2_extensions_bg.wasm`: SVG, animated images, Lottie, OpenEXR, image sequences, and LaTeX (loaded on demand).
   - `alpha2/wasm/alpha2_extensions_pdf_bg.wasm`: PDF pages (loaded on demand).
   - `loadExtensions({ core, pdf })` registers custom URLs for the extension modules.
+- The development server of Vite 7 and earlier copies a dependency's modules without their `.wasm` files and answers a web page for them: set `optimizeDeps: { exclude: ["alpha2"] }` in its configuration. Vite 8 and `vite build` need nothing.
 - `createForHtmlCanvas` draws on a page canvas; a worker passes an `OffscreenCanvas` to `createForCanvas`. Either uses WebGPU, or WebGL2 when WebGPU is unavailable. The WebGPU device is opened before binding the canvas, so failure leaves the canvas free. Pass `{ softwareAdapter: "refuse" }` to reject software adapters (SwiftShader, llvmpipe, WARP, WebGPU fallback) with `GPU_INIT_FAILED`.
 - When neither WebGPU nor WebGL2 is available (hardware acceleration off, blocklisted GPU), `WebEffectRegistry.createCpu(canvas)` creates the single-threaded wasm CPU renderer and draws previews to the canvas's 2D context. It matches the native CPU renderer, refuses runtime WGSL effects with `EFFECT_ERROR`, and needs no canvas for export.
 - `createRenderer(binding, canvas, mode)` in `alpha2/renderer-choice` creates the requested renderer (`"auto"` picks a hardware GPU, else CPU) and reports which one it chose. `detectBrowserCapabilities()` probes `renderer` on the calling thread via an `OffscreenCanvas`; for a worker host, use `WorkerRenderBackend.detectCapabilities()`.

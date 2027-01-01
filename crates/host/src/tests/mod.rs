@@ -91,6 +91,7 @@ mod readers;
 mod remote_media;
 mod render_cache;
 mod rendering;
+mod request_files;
 mod request_isolation;
 mod request_watch;
 mod requests;

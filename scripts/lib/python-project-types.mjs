@@ -334,7 +334,7 @@ function pythonTypes(
         const values = node.additionalProperties;
         if (typeof values === "object" && values !== null)
           return `dict[str, ${type(values, `${owner}Value`)}]`;
-        return "dict[str, Never]";
+        return values === false ? "dict[str, Never]" : "dict[str, Any]";
       }
       if (owner in defs)
         throw new Error(

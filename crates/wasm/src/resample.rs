@@ -7,7 +7,7 @@ use wasm_bindgen::prelude::*;
 use crate::web::invalid_input;
 
 /// A sample index from JavaScript: a whole number a double holds exactly.
-fn index(value: f64, name: &str) -> Result<i64, JsValue> {
+pub(crate) fn index(value: f64, name: &str) -> Result<i64, JsValue> {
     const LIMIT: f64 = 9_007_199_254_740_991.0;
     if value.is_finite() && value.fract() == 0.0 && value.abs() <= LIMIT {
         #[allow(clippy::cast_possible_truncation)]
@@ -19,7 +19,7 @@ fn index(value: f64, name: &str) -> Result<i64, JsValue> {
 }
 
 #[allow(clippy::cast_precision_loss)]
-const fn number(value: i64) -> f64 {
+pub(crate) const fn number(value: i64) -> f64 {
     value as f64
 }
 

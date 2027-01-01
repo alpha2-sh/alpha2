@@ -305,7 +305,7 @@ fn fix_applies_certain_fixes_and_keeps_the_layout() {
         report.fixed.as_deref(),
         Some("{\"clips\": [\n  {\"id\": \"c\", \"source_id\": \"s\", \"start\": 2}\n]}\n")
     );
-    assert_eq!(report.applied.len(), 4);
+    assert_eq!(report.applied.unwrap().len(), 4);
     assert!(
         report
             .text
@@ -326,7 +326,7 @@ fn likely_fixes_are_never_applied() {
         &options,
     );
     assert!(!report.valid);
-    assert_eq!(report.applied, []);
+    assert_eq!(report.applied, Some(vec![]));
     assert_eq!(report.diagnostics.len(), 1);
 }
 
@@ -481,4 +481,76 @@ fn a_refusal_that_quotes_a_value_moves_to_the_one_place_that_holds_it() {
         ),
         "spec"
     );
+}
+
+struct Lenient(Schema);
+
+impl Pack for Lenient {
+    fn document(&self) -> &'static str {
+        "doc"
+    }
+
+    fn schema(&self) -> Option<&Schema> {
+        Some(&self.0)
+    }
+
+    fn refuse(&self, text: &str) -> Option<Diagnostic> {
+        (text.len() > 1_000)
+            .then(|| Diagnostic::new(&crate::codes::SYNTAX_COMMENT, Path::root("doc"), "too long"))
+    }
+
+    fn judge(&self, _: &Judged<'_>, _: &mut crate::Findings) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_report_with_an_error_is_not_valid_whatever_the_judge_says() {
+    let pack = Lenient(schema());
+    for limit in [0, 200] {
+        let options = Options {
+            limit,
+            ..Options::default()
+        };
+        let broken = run::diagnose(&pack, &clip(r#", "visual": {"opacity": []}"#), &options);
+        assert_eq!(
+            broken.diagnostics.len() + broken.omitted,
+            1,
+            "{:?}",
+            broken.diagnostics
+        );
+        assert!(!broken.valid, "limit {limit}");
+        assert!(run::diagnose(&pack, &clip(""), &options).valid);
+    }
+}
+
+#[test]
+fn applied_is_answered_exactly_when_a_fix_was_asked_for() {
+    let pack = Lenient(schema());
+    let one_fix = clip("").replace("source_id", "sourceId");
+    for (text, fixes) in [
+        (clip(""), 0),
+        (clip(r#", "visual": {"opacity": []}"#), 0),
+        (" ".repeat(2_000), 0),
+        (one_fix, 1),
+    ] {
+        for fix in [false, true] {
+            let options = Options {
+                fix,
+                text: true,
+                ..Options::default()
+            };
+            let report = run::diagnose(&pack, &text, &options);
+            let answer = serde_json::to_value(&report).unwrap();
+            let count = answer
+                .get("applied")
+                .map(|list| list.as_array().unwrap().len());
+            assert_eq!(count, fix.then_some(fixes), "{text:?}: {answer}");
+            assert_eq!(answer.get("fixed").is_some(), fix);
+            assert_eq!(
+                answer["text"].as_str().unwrap().contains("applied"),
+                fix && fixes > 0
+            );
+        }
+    }
 }

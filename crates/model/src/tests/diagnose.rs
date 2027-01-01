@@ -259,7 +259,7 @@ fn certain_fixes_give_back_the_document() {
         .tree
         .expect("base reads");
     assert!(fixed_tree.same_value(&base_tree));
-    assert_ne!(fixed.applied.len(), 0);
+    assert_ne!(fixed.applied.expect("the fixes").len(), 0);
 }
 
 #[test]
@@ -310,10 +310,10 @@ fn fixing_many_recoveries_stays_within_the_collector_capacity() {
         ..DiagnoseOptions::default()
     };
     let report = diagnose_project(&text, &options);
+    let applied = report.applied.expect("the fixes").len();
     assert!(
-        report.applied.len() <= alpha2_diagnose::Collector::DEFAULT_CAPACITY,
-        "{} fixes applied",
-        report.applied.len()
+        applied <= alpha2_diagnose::Collector::DEFAULT_CAPACITY,
+        "{applied} fixes applied"
     );
 }
 

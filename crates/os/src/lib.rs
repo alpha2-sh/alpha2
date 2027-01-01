@@ -1,7 +1,7 @@
 //! Safe wrappers for the operating-system calls the native host needs that the standard library
 //! does not offer at the minimum Rust version: file locks, no-replace publishing, termination
 //! handling, parent and child lifetime, a memory limit for a worker and memory shared with it,
-//! clocks, memory, and the OS version.
+//! clocks, memory, and the OS version. It also opens and reads files that somebody else named.
 //!
 //! In iOS and Android apps the system owns the process, so the termination, parent-exit and
 //! child-lifetime calls have no use there; files, clocks, memory and the version do.
@@ -18,6 +18,7 @@ mod lifetime;
 mod limit;
 mod memory;
 mod os_version;
+mod regular_file;
 mod shared_region;
 #[cfg(unix)]
 mod unix;
@@ -44,6 +45,7 @@ pub use memory::{
 };
 pub use memory::{MemoryCapacity, child_footprint, memory_capacity};
 pub use os_version::os_version;
+pub use regular_file::{RegularReadError, open_regular, read_regular, read_shared, regular_length};
 pub use shared_region::{MappedRegion, MappedRegionMut, SharedRegion, WorkerRegion};
 pub use worker::{
     child_exited, claim_stdin, close_descriptors_except, disable_crash_dumps, kill_process_tree,

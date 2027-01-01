@@ -20,7 +20,6 @@ use {
 ))]
 pub(crate) struct HardwareRecipe {
     pub device: AVHWDeviceContext,
-    pub pixel_format: ffi::AVPixelFormat,
     pub backend: &'static str,
     pub keeps_leading_crop: bool,
     pub get_format: unsafe extern "C" fn(
@@ -183,13 +182,13 @@ impl OpenRecipe {
             reason = "only hardware builds have a hardware recipe"
         )
     )]
-    pub(crate) fn later_entry_awaits_hardware_format(&self, decoder: &AVCodecContext) -> bool {
+    pub(crate) fn awaits_hardware_format(&self, decoder: &AVCodecContext) -> bool {
         #[cfg(all(
             any(target_os = "linux", target_os = "macos", target_os = "windows"),
             feature = "hwdecode"
         ))]
-        if let Some(hardware) = &self.hardware {
-            return self.has_later_entry && decoder.pix_fmt != hardware.pixel_format;
+        if self.hardware.is_some() {
+            return decoder.hw_frames_ctx.is_null();
         }
         let _ = decoder;
         false

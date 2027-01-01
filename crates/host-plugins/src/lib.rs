@@ -6,6 +6,7 @@
 //!
 //! The caller fetches: [`load`] asks a [`Fetch`] for each file by URL and hash.
 
+mod compile;
 mod module_cache;
 mod native;
 mod partial_file;
@@ -52,7 +53,7 @@ use sha2::{Digest, Sha256};
 pub use alpha2_engine::extract::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
 pub use alpha2_plugin_abi::{HostV1, PluginV1};
 pub use native::StaticPluginRegistry;
-pub use partial_file::PartialFile;
+pub use partial_file::{PartialFile, own_name};
 pub use process::{DEFAULT_IDLE_TTL, DEFAULT_MAX_IDLE_WORKERS, WorkerPool};
 pub use verified::{HashStamp, VerifiedFiles};
 
@@ -438,17 +439,41 @@ pub struct Policy {
     /// Where compiled wasm modules are kept between processes, in a directory made private. They
     /// are machine code this process runs, so nobody the caller does not trust may write there.
     pub module_cache: Option<PathBuf>,
+    /// Bounds of a wasm module's compile in a worker ([`Isolation::Child`]).
+    pub compile: CompileLimits,
 }
 
-/// Where a native artifact runs; wasm modules always run in this process.
+/// What compiling one wasm module in a worker process may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompileLimits {
+    /// The most memory of the worker, in bytes.
+    pub memory_bytes: u64,
+    /// The longest the worker may run.
+    pub deadline: Duration,
+}
+
+impl Default for CompileLimits {
+    /// [`alpha2_host_worker::default_memory_limit`] and five minutes.
+    fn default() -> Self {
+        Self {
+            memory_bytes: alpha2_host_worker::default_memory_limit(),
+            deadline: Duration::from_mins(5),
+        }
+    }
+}
+
+/// Where a native artifact runs and a wasm module is compiled; wasm modules always run in this
+/// process.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Isolation {
-    /// In this process: a crash of the plugin ends it, and a call runs to its end.
+    /// In this process: a crash of the plugin ends it, and a call runs to its end. A module compile
+    /// has no limits, and goes on without the load that started it.
     #[default]
     InProcess,
     /// In a worker process per run, started with this command: a crash or a hang fails the run,
     /// and cancel and the call deadline kill the worker. A program that writes to a dead worker's
-    /// pipe needs `SIGPIPE` ignored, as Rust programs have it.
+    /// pipe needs `SIGPIPE` ignored, as Rust programs have it. A wasm module that is not in the
+    /// module cache is compiled in such a worker too, within [`Policy::compile`].
     Child(WorkerCommand),
 }
 
@@ -510,6 +535,7 @@ impl Default for Policy {
             warm_workers: false,
             worker_pool: None,
             module_cache: None,
+            compile: CompileLimits::default(),
         }
     }
 }
@@ -697,7 +723,7 @@ fn read_verified(
     let failed = |error: std::io::Error| {
         PluginError::new(codes::FETCH_FAILED, format!("{}: {error}", path.display()))
     };
-    let file = std::fs::File::open(&path).map_err(failed)?;
+    let file = alpha2_os::open_regular(&path).map_err(failed)?;
     let length = file.metadata().map_err(failed)?.len();
     let mut bytes = Vec::with_capacity(usize::try_from(length.min(size)).unwrap_or(0));
     file.take(size.saturating_add(1))
@@ -1110,8 +1136,9 @@ pub struct LoadRequest<'a> {
 /// pinned resource, and every `lazy` pinned resource matching `request.params` through `fetch`.
 /// Slots are resolved before any download; their files are read only when the plugin asks for
 /// them. Once `cancel` is set, the load stops before the next file, and a wasm call of the plugin
-/// it returns or its [`Isolation::Child`] worker stops within about 50 ms. A module compile goes on
-/// without the load and serves the next one; a native call in this process runs to its end.
+/// it returns or its [`Isolation::Child`] worker stops within about 50 ms. A module compile in a
+/// worker ends once no load waits for it; one in this process goes on and serves the next load. A
+/// native call in this process runs to its end.
 ///
 /// # Errors
 /// A [`PluginError`] for the first check that fails, [`CANCELLED`] once `cancel` is set.

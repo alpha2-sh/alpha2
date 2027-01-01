@@ -1,6 +1,6 @@
 //! Where an audio stream's frames start when its container rounds their timestamps.
 
-use crate::media_time::rounding_quantum;
+use crate::media_time::{MediaTime, TICKS_PER_SECOND, gcd, rounding_quantum};
 
 /// Frame start samples of an audio stream, every `period` samples from `anchor`, inferred from
 /// its first packet timestamps ([`audio_frame_grid`]).
@@ -61,6 +61,13 @@ impl AudioFrameGrid {
 /// samples, far past any real stream's.
 const MAX_GRID_CANDIDATES: i128 = 4_096;
 
+fn is_rounding_unit(quantum: i64, num: i64, den: i128) -> Option<bool> {
+    let over = i128::from(quantum.saturating_sub(1))
+        .checked_mul(i128::from(num))?
+        .checked_mul(1_000)?;
+    Some(over <= den)
+}
+
 /// The frame grid shown by an audio stream's first packet timestamps (any order, in `num / den`
 /// second units) at `sample_rate`, or `None`.
 ///
@@ -68,7 +75,8 @@ const MAX_GRID_CANDIDATES: i128 = 4_096;
 /// timestamp must lie within half a unit of the grid. Among whole-sample periods that fit, the one
 /// with the most slack wins (shortest on ties), and the anchor is the middle of its feasible range.
 ///
-/// Returns `None` when half a unit is under a sample (timestamps are already exact), when fewer
+/// Returns `None` when half a unit is under a sample (timestamps are already exact), when the unit is
+/// longer than a millisecond plus one time-base unit (uneven packets at exact times), when fewer
 /// than three distinct timestamps are given or none fits (variable frame sizes, a missing packet),
 /// when no period exceeds twice the trimmed tolerance, when an argument is not positive, when the
 /// timestamps allow 4,096 periods or more, or when the arithmetic overflows.
@@ -91,10 +99,14 @@ pub fn audio_frame_grid(
         return None;
     }
     let den = i128::from(den);
+    let quantum = rounding_quantum(&sorted).max(1);
+    if !is_rounding_unit(quantum, num, den)? {
+        return None;
+    }
     // Samples per time-base unit, times `den`.
     let unit = i128::from(num) * i128::from(sample_rate);
     // Rounding unit in samples, times `den`.
-    let rounding = unit.checked_mul(i128::from(rounding_quantum(&sorted).max(1)))?;
+    let rounding = unit.checked_mul(i128::from(quantum))?;
     if rounding < 2 * den {
         return None;
     }
@@ -135,6 +147,265 @@ pub fn audio_frame_grid(
     })
 }
 
+const ROUNDED_REACH: MediaTime = MediaTime::from_ticks(2 * TICKS_PER_SECOND);
+
+/// What the packet times of an audio stream say about where its samples are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioTimes {
+    /// The times are used as they are: exact to the sample, or showing no rule.
+    Exact,
+    /// Rounded times of packets that start on a grid. A decode from the first packet puts every
+    /// sample `early_by` samples before it.
+    Grid {
+        /// Where packets start.
+        grid: AudioFrameGrid,
+        /// 0 when the grid also places the first packet of the stream.
+        early_by: i64,
+    },
+    /// Rounded times of packets of any length: several of them together tell the sample.
+    Rounded(RoundedTimes),
+}
+
+/// The rounding of a stream's packet times, and where a decode from its first packet puts them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoundedTimes {
+    clock: Clock,
+    first: i64,
+    early_by: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Clock {
+    den: i128,
+    samples_per_unit_times_den: i128,
+    samples_per_rounding_times_den: i128,
+}
+
+impl Clock {
+    fn start_and_trimmed_tolerance(&self) -> Option<(i128, i128)> {
+        let start = (self.samples_per_rounding_times_den + 2 * self.den).div_euclid(2 * self.den);
+        Some((
+            start,
+            self.samples_per_rounding_times_den
+                .checked_add(self.den)?
+                .div_euclid(self.den),
+        ))
+    }
+
+    fn new(num: i64, den: i64, sample_rate: u32) -> Option<Self> {
+        if num <= 0 || den <= 0 || sample_rate == 0 {
+            return None;
+        }
+        let unit = i128::from(num) * i128::from(sample_rate);
+        Some(Self {
+            den: i128::from(den),
+            samples_per_unit_times_den: unit,
+            samples_per_rounding_times_den: unit,
+        })
+    }
+
+    fn nearest_sample(&self, time: i64) -> Option<i64> {
+        let scaled = i128::from(time)
+            .checked_mul(self.samples_per_unit_times_den)?
+            .checked_mul(2)?;
+        let rounded = (scaled.abs() + self.den) / (2 * self.den);
+        i64::try_from(rounded * scaled.signum()).ok()
+    }
+
+    fn earliest_and_latest_start(&self, packets: &[(i64, i64)]) -> Option<(i64, i64)> {
+        let (mut low, mut high) = (i128::MIN, i128::MAX);
+        let mut before = 0_i128;
+        for (index, &(time, samples)) in packets.iter().enumerate() {
+            let center = i128::from(time)
+                .checked_mul(2)?
+                .checked_mul(self.samples_per_unit_times_den)?
+                .checked_sub(before.checked_mul(2)?.checked_mul(self.den)?)?;
+            low = low.max(center.checked_sub(self.samples_per_rounding_times_den)?);
+            high = high.min(center.checked_add(self.samples_per_rounding_times_den)?);
+            match packets.get(index + 1) {
+                Some(&next) if !self.jumps(time, samples, next)? => {}
+                _ => break,
+            }
+            before = before.checked_add(i128::from(samples))?;
+        }
+        let rounded_again_to_a_unit_and_a_sample = 2 * (self.samples_per_unit_times_den + self.den);
+        if low.checked_sub(high)? > rounded_again_to_a_unit_and_a_sample {
+            return None;
+        }
+        let sample = 2 * self.den;
+        let (first, last) = (-(-low).div_euclid(sample), (high - 1).div_euclid(sample));
+        if first > last {
+            let nearest =
+                i64::try_from((low.checked_add(high)?.checked_add(sample)?).div_euclid(2 * sample))
+                    .ok()?;
+            return Some((nearest, nearest));
+        }
+        Some((i64::try_from(first).ok()?, i64::try_from(last).ok()?))
+    }
+
+    fn jumps(&self, time: i64, samples: i64, next: (i64, i64)) -> Option<bool> {
+        let step =
+            (i128::from(next.0) - i128::from(time)).checked_mul(self.samples_per_unit_times_den)?;
+        let length = i128::from(samples).checked_mul(self.den)?;
+        let packet = i128::from(next.1).checked_mul(self.den)?;
+        Some(step.checked_sub(length)?.abs() >= packet.max(2 * self.samples_per_rounding_times_den))
+    }
+}
+
+fn middle(first: i64, last: i64) -> i64 {
+    first + (last - first) / 2
+}
+
+impl AudioTimes {
+    /// Whether the unit `times` are rounded to, in `num / den` seconds, is two samples or more.
+    /// Otherwise they are [`Self::Exact`], whatever the packets' lengths.
+    #[must_use]
+    pub fn may_round(times: &[i64], num: i64, den: i64, sample_rate: u32) -> bool {
+        Clock::new(num, den, sample_rate)
+            .and_then(|clock| {
+                let quantum = Some(rounding_quantum(times))
+                    .filter(|quantum| is_rounding_unit(*quantum, num, clock.den) == Some(true));
+                clock
+                    .samples_per_unit_times_den
+                    .checked_mul(i128::from(quantum.unwrap_or(1).max(1)))
+                    .map(|rounding| rounding >= 2 * clock.den)
+            })
+            .unwrap_or(false)
+    }
+
+    /// What the first packets of a stream show: each one's time, in `num / den` second units, and
+    /// its length in samples at `sample_rate`, in the order of the stream.
+    #[must_use]
+    pub fn of(packets: &[(i64, i64)], num: i64, den: i64, sample_rate: u32) -> Self {
+        let between = packets.get(1..packets.len().saturating_sub(1));
+        let lengths = between.unwrap_or_default().iter().map(|packet| packet.1);
+        if lengths
+            .clone()
+            .all(|length| Some(length) == lengths.clone().next())
+        {
+            let times = packets.iter().map(|packet| packet.0).collect::<Vec<_>>();
+            return Self::of_starts(&times, num, den, sample_rate);
+        }
+        Self::uneven_lengths(packets, lengths, num, den, sample_rate).unwrap_or(Self::Exact)
+    }
+
+    /// As [`Self::of`], from times alone: a grid when the packets have one length, else
+    /// [`Self::Exact`].
+    #[must_use]
+    pub fn of_starts(times: &[i64], num: i64, den: i64, sample_rate: u32) -> Self {
+        audio_frame_grid(times, num, den, sample_rate)
+            .map_or(Self::Exact, |grid| Self::Grid { grid, early_by: 0 })
+    }
+
+    fn uneven_lengths(
+        packets: &[(i64, i64)],
+        lengths: impl Iterator<Item = i64>,
+        num: i64,
+        den: i64,
+        sample_rate: u32,
+    ) -> Option<Self> {
+        let mut clock = Clock::new(num, den, sample_rate)?;
+        let exact = packets.windows(2).all(|pair| {
+            let step = (i128::from(pair[1].0) - i128::from(pair[0].0))
+                .checked_mul(clock.samples_per_unit_times_den);
+            step.zip(i128::from(pair[0].1).checked_mul(clock.den))
+                .and_then(|(step, length)| step.checked_sub(length))
+                .is_some_and(|off| off.abs() <= clock.den)
+        });
+        if exact {
+            return Some(Self::Exact);
+        }
+        let quantum = packets.iter().fold(0_i128, |quantum, packet| {
+            gcd(
+                quantum,
+                (i128::from(packet.0) - i128::from(packets[0].0)).abs(),
+            )
+        });
+        if let Some(quantum) = i64::try_from(quantum).ok().filter(|quantum| *quantum > 1)
+            && is_rounding_unit(quantum, num, clock.den)?
+        {
+            clock.samples_per_rounding_times_den = clock
+                .samples_per_unit_times_den
+                .checked_mul(i128::from(quantum))?;
+        }
+        if clock.samples_per_rounding_times_den < 2 * clock.den {
+            return Some(Self::Exact);
+        }
+        let first = packets[0].0;
+        let straight = clock.nearest_sample(first)?;
+        let (earliest, latest) = clock.earliest_and_latest_start(packets)?;
+        let start = middle(earliest, latest);
+        let early_by = start.checked_sub(straight)?;
+        let (start_tolerance, trimmed_tolerance) = clock.start_and_trimmed_tolerance()?;
+        let period = lengths.fold(0, |period, length| gcd(period, i128::from(length)));
+        if period > 2 * start_tolerance {
+            let grid = AudioFrameGrid {
+                anchor: start.checked_add(packets[0].1)?,
+                period: i64::try_from(period).ok()?,
+                start_tolerance: i64::try_from(start_tolerance).ok()?,
+                trimmed_tolerance: i64::try_from(trimmed_tolerance).ok()?,
+            };
+            return Some(Self::Grid { grid, early_by });
+        }
+        Some(Self::Rounded(RoundedTimes {
+            clock,
+            first,
+            early_by,
+        }))
+    }
+
+    /// Start of a `frames`-sample frame whose timestamp says `at`, the first one after an open or a
+    /// seek.
+    #[must_use]
+    pub fn place(&self, at: i64, frames: i64) -> i64 {
+        match self {
+            Self::Grid { grid, early_by } => grid.place(at, frames).saturating_sub(*early_by),
+            Self::Exact | Self::Rounded(_) => at,
+        }
+    }
+
+    /// How much sound before its target a seek reads to find its place.
+    #[must_use]
+    pub const fn seek_reach(&self) -> MediaTime {
+        match self {
+            Self::Rounded(_) => ROUNDED_REACH,
+            Self::Exact | Self::Grid { .. } => MediaTime::ZERO,
+        }
+    }
+}
+
+impl RoundedTimes {
+    /// How many samples later than its time says the packet at `time` starts. `packets` are the
+    /// ones read since a seek, as [`AudioTimes::of`] takes them.
+    #[must_use]
+    pub fn shift(&self, packets: &[(i64, i64)], time: i64) -> i64 {
+        self.shift_of(packets, time).unwrap_or(0)
+    }
+
+    fn shift_of(&self, packets: &[(i64, i64)], time: i64) -> Option<i64> {
+        let &(first, _) = packets.first()?;
+        let clock = &self.clock;
+        let mut start = if first <= self.first {
+            clock.nearest_sample(first)?
+        } else {
+            let (earliest, latest) = clock.earliest_and_latest_start(packets)?;
+            middle(earliest, latest).checked_sub(self.early_by)?
+        };
+        for (index, &(at, samples)) in packets.iter().enumerate() {
+            match packets.get(index + 1) {
+                Some(&next) if next.0 <= time => {
+                    if clock.jumps(at, samples, next)? {
+                        return None;
+                    }
+                    start = start.checked_add(samples)?;
+                }
+                _ => return start.checked_sub(clock.nearest_sample(at)?),
+            }
+        }
+        None
+    }
+}
+
 /// Feasible first-frame starts of a period, in samples times `2 * den`.
 enum Fit {
     Empty,
@@ -161,7 +432,7 @@ fn fit(sorted: &[i64], unit: i128, rounding: i128, den: i128, period: i128) -> O
 
 #[cfg(test)]
 mod tests {
-    use super::{AudioFrameGrid, audio_frame_grid};
+    use super::{AudioFrameGrid, AudioTimes, audio_frame_grid};
 
     /// Frame timestamps rounded to `1 / den` s, half away from zero like `FFmpeg`'s `av_rescale_q`.
     fn rounded(start: i64, period: i64, rate: i64, den: i64, count: i64) -> Vec<i64> {
@@ -249,6 +520,28 @@ mod tests {
     }
 
     #[test]
+    fn exact_starts_of_uneven_chunks_show_no_grid() {
+        for lengths in [
+            [24_576, 25_600, 25_600],
+            [24_576, 25_600, 24_576],
+            [2_048, 1_024, 2_048],
+        ] {
+            let starts = (0..64)
+                .scan(0_i64, |at, k| {
+                    let start = *at;
+                    *at += lengths[k % 3];
+                    Some(start)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                audio_frame_grid(&starts, 1, 48_000, 48_000),
+                None,
+                "{lengths:?}"
+            );
+        }
+    }
+
+    #[test]
     fn timestamps_that_allow_too_many_periods_have_no_grid() {
         for q in [1_000_000_i64, 1_000_000_000, 1_000_000_000_000] {
             assert_eq!(
@@ -266,6 +559,167 @@ mod tests {
         assert_eq!(
             audio_frame_grid(&[i64::MIN, 0, i64::MAX], i64::MAX, 1, u32::MAX),
             None
+        );
+    }
+
+    fn stream(start: i64, lengths: &[i64], (rate, den): (i64, i64), seconds: i64) -> Stream {
+        let (mut packets, mut counted) = (Vec::new(), Vec::new());
+        let mut at = start;
+        let first = rounded(start, 0, rate, den, 1)[0];
+        let straight = rounded(first, 0, den, rate, 1)[0];
+        for length in lengths.iter().cycle() {
+            if at - start >= seconds * rate {
+                break;
+            }
+            packets.push((rounded(at, 0, rate, den, 1)[0], *length));
+            counted.push(straight + at - start);
+            at += length;
+        }
+        Stream { packets, counted }
+    }
+
+    struct Stream {
+        packets: Vec<(i64, i64)>,
+        counted: Vec<i64>,
+    }
+
+    const FFMPEG_44100_TO_48000: [i64; 7] = [1_114, 1_115, 1_114, 1_115, 1_114, 1_115, 1_115];
+
+    #[test]
+    fn only_times_in_units_of_two_samples_or_more_round() {
+        let steps = |step: i64| (0..20).map(|index| index * step).collect::<Vec<_>>();
+        assert!(AudioTimes::may_round(&[0, 23, 46, 70], 1, 1_000, 48_000));
+        assert!(AudioTimes::may_round(
+            &[0, 23_000_000, 46_000_000, 70_000_000],
+            1,
+            1_000_000_000,
+            48_000
+        ));
+        for step in [1_024, 2_048, 1_115] {
+            assert!(!AudioTimes::may_round(&steps(step), 1, 48_000, 48_000));
+        }
+        assert!(!AudioTimes::may_round(&[], 1, 48_000, 48_000));
+        assert!(!AudioTimes::may_round(&steps(1), 0, 1_000, 48_000));
+    }
+
+    #[test]
+    fn a_seek_in_rounded_times_of_uneven_packets_lands_where_a_straight_decode_counts() {
+        for (start, rate, den) in [
+            (0, 48_000, 1_000),
+            (1_234, 48_000, 1_000),
+            (777, 44_100, 1_000),
+            (0, 8_000, 1_000),
+        ] {
+            let lengths: &[i64] = match rate {
+                48_000 => &FFMPEG_44100_TO_48000,
+                44_100 => &[940, 941, 941, 941, 941],
+                _ => &[185, 186, 186, 186, 186, 185, 186],
+            };
+            let Stream { packets, counted } = stream(start, lengths, (rate, den), 60);
+            let open = packets.partition_point(|packet| packet.0 <= packets[0].0 + 2 * den);
+            let clock = u32::try_from(rate).expect("rate");
+            let times = AudioTimes::of(&packets[..open], 1, den, clock);
+            let AudioTimes::Rounded(ref rule) = times else {
+                panic!("{times:?}");
+            };
+            let reach = times.seek_reach().ticks() * den / crate::TICKS_PER_SECOND;
+            assert_eq!(reach, 2 * den);
+            let seeks = (0..200).map(|seek| packets.len() * seek / 200);
+            let wrong = seeks
+                .filter(|&target| {
+                    let time = packets[target].0;
+                    let landed = packets
+                        .partition_point(|packet| packet.0 <= time - reach)
+                        .saturating_sub(1);
+                    let read = &packets[landed..=target];
+                    [landed, target].into_iter().any(|placed| {
+                        let time = packets[placed].0;
+                        let shifted = rounded(time, 0, den, rate, 1)[0] + rule.shift(read, time);
+                        shifted != counted[placed]
+                    })
+                })
+                .count();
+            assert_eq!(wrong, 0, "{rate} Hz from {start}");
+        }
+    }
+
+    #[test]
+    fn packets_of_several_lengths_show_the_grid_of_their_common_divisor() {
+        for (lengths, period) in [
+            (&[960, 480, 480, 960, 960][..], 480),
+            (&[576, 128, 128, 576, 1_024, 1_024], 64),
+        ] {
+            let Stream { packets, counted } = stream(-312, lengths, (48_000, 1_000), 20);
+            let times = AudioTimes::of(&packets[..64], 1, 1_000, 48_000);
+            let AudioTimes::Grid { grid, .. } = times else {
+                panic!("{times:?}");
+            };
+            assert_eq!(grid.period, period);
+            for (packet, counted) in packets.iter().zip(&counted).skip(1) {
+                let placed = times.place(packet.0 * 48, packet.1);
+                assert_eq!(placed, *counted, "{packet:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn times_that_agree_with_the_lengths_are_exact() {
+        let uneven = [24_576, 25_600, 25_600];
+        let exact = stream(0, &uneven, (48_000, 48_000), 30).packets;
+        assert_eq!(AudioTimes::of(&exact, 1, 48_000, 48_000), AudioTimes::Exact);
+        let fine = stream(0, &FFMPEG_44100_TO_48000, (48_000, 90_000), 3).packets;
+        assert_eq!(AudioTimes::of(&fine, 1, 90_000, 48_000), AudioTimes::Exact);
+    }
+
+    #[test]
+    fn packets_of_one_length_show_the_grid_of_their_times() {
+        let packets = stream(-1_024, &[1_024], (48_000, 1_000), 1).packets;
+        let times = packets.iter().map(|packet| packet.0).collect::<Vec<_>>();
+        let grid = audio_frame_grid(&times, 1, 1_000, 48_000).expect("a grid");
+        assert_eq!(
+            AudioTimes::of(&packets, 1, 1_000, 48_000),
+            AudioTimes::Grid { grid, early_by: 0 }
+        );
+    }
+
+    #[test]
+    fn times_that_contradict_the_lengths_are_taken_as_they_are() {
+        let mut packets = stream(0, &FFMPEG_44100_TO_48000, (48_000, 1_000), 2).packets;
+        for (index, packet) in packets.iter_mut().enumerate() {
+            packet.0 += i64::try_from(index % 5).expect("small") * 4;
+        }
+        assert_eq!(
+            AudioTimes::of(&packets, 1, 1_000, 48_000),
+            AudioTimes::Exact
+        );
+        let huge = [(i64::MIN, 1), (0, 2), (i64::MAX, i64::MAX), (5, 1)];
+        assert_eq!(
+            AudioTimes::of(&huge, i64::MAX, 1, u32::MAX),
+            AudioTimes::Exact
+        );
+        assert_eq!(
+            AudioTimes::of(&packets, 0, 1_000, 48_000),
+            AudioTimes::Exact
+        );
+        assert_eq!(AudioTimes::of(&[], 1, 1_000, 48_000), AudioTimes::Exact);
+    }
+
+    #[test]
+    fn a_pause_within_the_read_packets_ends_their_common_count() {
+        let Stream { mut packets, .. } = stream(0, &FFMPEG_44100_TO_48000, (48_000, 1_000), 20);
+        let open = AudioTimes::of(&packets[..90], 1, 1_000, 48_000);
+        let AudioTimes::Rounded(rule) = open else {
+            panic!("{open:?}");
+        };
+        for packet in &mut packets[500..] {
+            packet.0 += 1_500;
+        }
+        let read = &packets[430..530];
+        assert_eq!(rule.shift(read, packets[520].0), 0);
+        let before = packets[430].0 * 48 + rule.shift(read, packets[430].0);
+        assert_eq!(
+            before,
+            packets[..430].iter().map(|packet| packet.1).sum::<i64>()
         );
     }
 }

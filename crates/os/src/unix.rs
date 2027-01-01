@@ -3,13 +3,54 @@
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::{ProcessMemory, Termination};
+
+/// How long a holder of a lease may take to give the file up. Linux file servers hold leases and
+/// answer a break at once.
+const LEASE_BREAK: Duration = Duration::from_secs(5);
+
+/// Opens `path` so that a pipe does not wait for its other end and a serial line not for a
+/// carrier. Under a lease that the open breaks, Linux answers `EWOULDBLOCK` until it is given up.
+pub(crate) fn open_without_waiting(path: &Path) -> io::Result<File> {
+    let started = Instant::now();
+    loop {
+        let opened = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(path);
+        match opened {
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock && started.elapsed() < LEASE_BREAK =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(file) => {
+                wait_for_reads(&file)?;
+                return Ok(file);
+            }
+            failed => return failed,
+        }
+    }
+}
+
+fn wait_for_reads(file: &File) -> io::Result<()> {
+    // SAFETY: `fcntl` reads no memory; `file` is open.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: as above.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
 
 /// Past any offset a signed 64-bit file position can write.
 #[cfg(all(

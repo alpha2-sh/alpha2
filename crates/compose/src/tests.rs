@@ -4,6 +4,7 @@ use crate::{Facts, bind_json, compile_json, requirements_json};
 
 mod captions;
 mod circles;
+mod forms;
 mod groups;
 mod holds;
 mod inputs;

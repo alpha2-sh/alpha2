@@ -7,6 +7,9 @@
 #![cfg_attr(not(test), warn(clippy::print_stderr))]
 
 mod alpha;
+mod audio_backend;
+mod audio_decoder;
+pub use audio_decoder::NativeAudioDecoder;
 mod audio_encode;
 mod audio_input;
 pub use audio_input::AudioStreamConfig;
@@ -55,6 +58,7 @@ mod proxy;
 pub use proxy::{ProxyMux, ProxyMuxReport, ProxyOriginal, ProxySound, mux_proxy};
 mod rate_control;
 pub use alpha2_host_media::rate_control::{AppliedRateControl, RateControlMechanism};
+mod sound_parts;
 mod sound_scan;
 #[cfg(test)]
 mod tests;
@@ -102,10 +106,9 @@ pub use convert::{
 };
 pub use convert::{native_gpu_fault_of, packed_frame};
 pub use decode::{
-    ALPHA_DECODERS, DecodeStageTimings, DroppedLayer, NativeAudioDecoder, NativeDecoder,
-    ProbeResult, SOURCE_DECODERS, SOURCE_SAMPLE_RATES, allow_every_decoder, alpha_decode_codecs,
-    alpha_dropped_reason, every_decoder_allowed, probe, software_decode_unsupported,
-    source_decoders,
+    ALPHA_DECODERS, DecodeStageTimings, DroppedLayer, NativeDecoder, ProbeResult, SOURCE_DECODERS,
+    SOURCE_SAMPLE_RATES, allow_every_decoder, alpha_decode_codecs, alpha_dropped_reason,
+    every_decoder_allowed, probe, software_decode_unsupported, source_decoders,
 };
 pub use encode::{EncodeStageTimings, NativeAvEncodeSink, NativeWavEncodeSink};
 #[cfg(all(target_os = "linux", feature = "hwdecode"))]

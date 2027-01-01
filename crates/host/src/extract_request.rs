@@ -16,6 +16,7 @@ use alpha2_media::CancelToken;
 use alpha2_model::{DataSet, DataValues, MediaFingerprint, Project};
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 
 use crate::HostError;
@@ -151,16 +152,27 @@ impl Drop for AckRoute<'_> {
 
 /// One client acknowledgement.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Ack {
-    seq: u64,
-    #[serde(default)]
-    emits: Vec<Value>,
-    #[serde(default)]
+    #[serde(rename = "protocolVersion")]
+    _protocol_version: Option<IgnoredAny>,
+    #[serde(rename = "operation")]
+    _operation: Option<IgnoredAny>,
+    #[serde(rename = "requestId")]
+    _request_id: Option<IgnoredAny>,
+    #[serde(rename = "seq")]
+    _seq: IgnoredAny,
+    emits: Option<Vec<Value>>,
     error: Option<AckError>,
 }
 
 #[derive(Deserialize)]
+struct AckedStep {
+    seq: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AckError {
     message: String,
 }
@@ -209,21 +221,25 @@ impl Client<'_> {
             });
             match self.acks.recv_timeout(wait) {
                 Ok(Ok(header)) => {
-                    let ack: Ack = serde_json::from_str(&header).map_err(|error| {
-                        HostError::new("INVALID_REQUEST", format!("invalid extract.ack: {error}"))
-                    })?;
-                    if ack.seq != self.seq {
+                    let acked: AckedStep =
+                        serde_json::from_str(&header).map_err(|error| invalid_ack(&error))?;
+                    if acked.seq != self.seq {
                         continue;
                     }
+                    let ack: Ack =
+                        serde_json::from_str(&header).map_err(|error| invalid_ack(&error))?;
                     self.waited += started.elapsed();
-                    if let Some(error) = ack.error {
-                        return Err(HostError::new(
-                            "EXTRACTOR_FAILED",
-                            format!("the extractor failed: {}", error.message),
-                        ));
-                    }
-                    return ack
-                        .emits
+                    let emits = match (ack.emits, ack.error) {
+                        (Some(emits), None) => emits,
+                        (None, Some(error)) => {
+                            return Err(HostError::new(
+                                "EXTRACTOR_FAILED",
+                                format!("the extractor failed: {}", error.message),
+                            ));
+                        }
+                        _ => return Err(invalid_ack(&"needs exactly one of `emits` and `error`")),
+                    };
+                    return emits
                         .iter()
                         .enumerate()
                         .map(|(index, emit)| {
@@ -254,6 +270,10 @@ impl Client<'_> {
             }
         }
     }
+}
+
+fn invalid_ack(reason: &dyn std::fmt::Display) -> HostError {
+    HostError::new("INVALID_REQUEST", format!("invalid extract.ack: {reason}"))
 }
 
 pub(crate) fn invalid_emit(index: usize, reason: &str) -> HostError {
@@ -874,6 +894,7 @@ pub(crate) fn load_plugin_with<T>(
     .map_err(plugin_error)?;
     let manifest = plugins::parse_manifest(&text).map_err(plugin_error)?;
     let cache = crate::plugin_fetch::cache_directory();
+    let compile_limits = plugins::CompileLimits::default();
     let policy = plugins::Policy {
         allow_native: plugin.allow_native && operator.allows_native(),
         force_wasm: plugin.force_wasm,
@@ -886,6 +907,10 @@ pub(crate) fn load_plugin_with<T>(
         warm_workers: operator.warm_workers,
         worker_pool: operator.warm_workers.then(|| host.plugin_worker_pool()),
         module_cache: cache.as_deref().map(crate::plugin_fetch::compiled_modules),
+        compile: plugins::CompileLimits {
+            deadline: compile_limits.deadline.max(options.plugin_call_deadline),
+            ..compile_limits
+        },
     };
     let mut fetcher = crate::plugin_fetch::Fetcher::new(base, cache, download, operator)
         .with_cancel(cancel.clone());

@@ -99,7 +99,7 @@ pub(super) fn hash_file(
     mut before_read: impl FnMut() -> Result<(), PluginError>,
     mut sink: impl FnMut(u64, &[u8]) -> bool,
 ) -> Result<Hashed, PluginError> {
-    let file = std::fs::File::open(path).map_err(|error| fetch_failed(path, &error))?;
+    let file = alpha2_os::open_regular(path).map_err(|error| fetch_failed(path, &error))?;
     let mut reader = file.take(limit);
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; READ_STEP_BYTES];

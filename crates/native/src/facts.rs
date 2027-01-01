@@ -13,9 +13,8 @@ use rsmpeg::avutil::av_rescale_q;
 use rsmpeg::ffi;
 
 use crate::convert::tick_base;
-use crate::decode::{
-    ProbeResult, interrupt_on_cancel, open_input, probe_context, read_failure, still_info,
-};
+use crate::decode::{ProbeResult, interrupt_on_cancel, open_input, read_failure, still_info};
+use crate::sound_parts::probe_with_joined_sound;
 
 /// `FFmpeg`'s `DURATION_MAX_READ_SIZE`, the first tail read; doubled up to five times while it
 /// holds no timed packet.
@@ -86,7 +85,7 @@ pub(crate) fn input_facts(
     byte_length: u64,
     cancel: &CancelToken,
 ) -> Result<FileFacts, DecodeError> {
-    let probe = probe_context(&input, source)?;
+    let (probe, _) = probe_with_joined_sound(&input, source)?;
     every_read_succeeded(&input, cancel)?;
     let mut facts = FileFacts {
         probe,

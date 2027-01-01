@@ -360,6 +360,12 @@ impl Recovery {
             DecodeFailure::Other => false,
         }
     }
+    /// Whether a hardware session under [`DecodePolicy::Strict`] has given no picture since the
+    /// open or seek. Its failure is then no proof of damage: the software session judges the input.
+    #[must_use]
+    pub fn awaits_first_hardware_picture(&self) -> bool {
+        self.hardware && self.policy == DecodePolicy::Strict && self.healthy_frames == 0
+    }
     /// Records damaged input at `stage` and `pts`, failing under Strict or past a budget.
     ///
     /// # Errors

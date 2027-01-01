@@ -79,6 +79,10 @@ fn transport_failure(shown: &str, failure: TransportFailure) -> Result<String, R
             RemoteFailure::Rejected,
             format!("{shown}: {why}"),
         )),
+        TransportFailure::NoRoute(why) => Err(RemoteError::new(
+            RemoteFailure::Unreachable,
+            format!("{shown}: {why}"),
+        )),
         TransportFailure::Unreachable(why) => Ok(why),
     }
 }

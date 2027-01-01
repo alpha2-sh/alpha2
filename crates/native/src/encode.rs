@@ -17,6 +17,7 @@ use crate::convert::{
     codec_thread_budget, encode_adapter_error, encode_adapter_error_at, tick_base,
 };
 use crate::partial::{OutputTarget, PartialOutput, PublishReport, SeekNeed};
+use alpha2_container::WavShape;
 use alpha2_ffmpeg_bridge::OutputFile;
 use alpha2_ffmpeg_bridge::Yuv420pFrameBuffer;
 use alpha2_media::{
@@ -95,14 +96,9 @@ pub struct NativeWavEncodeSink {
     pub(crate) partial: PartialOutput,
     /// How the finished file was published.
     pub(crate) published: Option<PublishReport>,
-    pub(crate) sample_rate: u32,
-    pub(crate) channels: u16,
-    pub(crate) samples: PcmSampleFormat,
+    pub(crate) shape: WavShape,
     /// The speakers every block feeds.
     pub(crate) speakers: SpeakerLayout,
-    /// The `WAVE_FORMAT_EXTENSIBLE` channel mask for a non-default layout; `None` writes a plain
-    /// IEEE-float header, which readers take as the default.
-    pub(crate) channel_mask: Option<u32>,
     /// The block plane for each interleaved channel, in the mask's bit order as WAVE requires.
     pub(crate) plane_order: Vec<usize>,
     pub(crate) frames_written: u64,
@@ -996,13 +992,13 @@ impl NativeWavEncodeSink {
         frames: u64,
     ) -> Result<(), EncodeError> {
         let (channels, channel_mask, _) = wav_layout(sample_rate, speakers)?;
-        let format = WavFormat {
+        let shape = WavShape {
             sample_rate,
             channels,
             samples,
             channel_mask,
         };
-        format.data_bytes(frames).map(drop)
+        wav_data_bytes(shape, frames).map(drop)
     }
 
     /// Creates an IEEE-float WAV output whose blocks feed `speakers`.
@@ -1019,9 +1015,7 @@ impl NativeWavEncodeSink {
 
     /// Creates a WAV output of `samples` whose blocks feed `speakers`.
     ///
-    /// The default layout for the count gets a plain header (`WAVE_FORMAT_IEEE_FLOAT` or
-    /// `WAVE_FORMAT_PCM`); any other is `WAVE_FORMAT_EXTENSIBLE` with its channel mask and planes
-    /// in the mask's bit order.
+    /// The header is that of [`WavShape`], with the planes in the bit order of its channel mask.
     ///
     /// # Errors
     /// Returns an error for invalid PCM format, a layout a WAVE channel mask cannot express
@@ -1066,28 +1060,25 @@ impl NativeWavEncodeSink {
     fn create_claimed(
         partial: PartialOutput,
         sample_rate: u32,
-        (speakers, channel_mask, plane_order): (SpeakerLayout, Option<u32>, Vec<usize>),
+        (speakers, channel_mask, plane_order): (SpeakerLayout, u32, Vec<usize>),
         samples: PcmSampleFormat,
     ) -> Result<Self, EncodeError> {
         let channels = wav_channels(sample_rate, &speakers)?;
         let mut file = BufWriter::with_capacity(WAV_WRITE_BUFFER, partial.open_file()?);
-        let format = WavFormat {
+        let shape = WavShape {
             sample_rate,
             channels,
             samples,
             channel_mask,
         };
-        file.write_all(&format.header(0)?)
+        file.write_all(&shape.header(0))
             .map_err(encode_adapter_error)?;
         Ok(Self {
             file: Some(file),
             partial,
             published: None,
-            sample_rate,
-            channels,
-            samples,
+            shape,
             speakers,
-            channel_mask,
             plane_order,
             frames_written: 0,
             complete: false,
@@ -1096,8 +1087,8 @@ impl NativeWavEncodeSink {
     }
 
     pub(crate) fn write_block(&mut self, block: &AudioBlock) -> Result<(), EncodeError> {
-        if block.sample_rate != self.sample_rate
-            || block.channels.len() != usize::from(self.channels)
+        if block.sample_rate != self.shape.sample_rate
+            || block.channels.len() != usize::from(self.shape.channels)
             || block.channels.is_empty()
         {
             return Err(EncodeError::Adapter("audio block format changed".into()));
@@ -1116,14 +1107,15 @@ impl NativeWavEncodeSink {
         let frames_after = self
             .frames_written
             .saturating_add(u64::try_from(frames).unwrap_or(u64::MAX));
-        self.data_bytes(frames_after)?;
+        wav_data_bytes(self.shape, frames_after)?;
         let file = self
             .file
             .as_mut()
             .ok_or_else(|| EncodeError::Adapter("WAV sink is closed".into()))?;
         self.interleaved.clear();
         let planes = block.channels.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        self.samples
+        self.shape
+            .samples
             .interleave(&planes, &self.plane_order, frames, &mut self.interleaved);
         self.partial
             .wrote(u64::try_from(self.interleaved.len()).unwrap_or(u64::MAX))?;
@@ -1135,24 +1127,10 @@ impl NativeWavEncodeSink {
         Ok(())
     }
 
-    const fn format(&self) -> WavFormat {
-        WavFormat {
-            sample_rate: self.sample_rate,
-            channels: self.channels,
-            samples: self.samples,
-            channel_mask: self.channel_mask,
-        }
-    }
-
     /// Samples per channel written so far.
     #[must_use]
     pub const fn frames_written(&self) -> u64 {
         self.frames_written
-    }
-
-    /// The `data` chunk size after `frames` frames, while the RIFF size fits 32 bits.
-    fn data_bytes(&self, frames: u64) -> Result<u32, EncodeError> {
-        self.format().data_bytes(frames)
     }
 
     /// How the finished file was published; `None` until it is.
@@ -1167,16 +1145,24 @@ impl NativeWavEncodeSink {
     /// # Errors
     /// When the sink is closed already or the file system refuses.
     pub fn seal(&mut self) -> Result<(), EncodeError> {
-        let data_bytes = self.data_bytes(self.frames_written)?;
-        let header = self.format().header(data_bytes)?;
+        let data_bytes = wav_data_bytes(self.shape, self.frames_written)?;
+        let header = self.shape.header(data_bytes);
+        let pad = vec![0; WavShape::pad_bytes(data_bytes) as usize];
         let mut file = self
             .file
             .take()
             .ok_or_else(|| EncodeError::Adapter("WAV sink is closed".into()))?;
-        file.seek(SeekFrom::Start(0))
+        file.write_all(&pad)
+            .and_then(|()| file.seek(SeekFrom::Start(0)))
             .and_then(|_| file.write_all(&header))
             .and_then(|()| file.flush())
             .map_err(|error| self.partial.explain(encode_adapter_error(error)))
+    }
+
+    /// The partial file, to publish it with others by
+    /// [`publish_together`](alpha2_host_media::partial::publish_together).
+    pub const fn partial(&mut self) -> &mut PartialOutput {
+        &mut self.partial
     }
 
     /// Moves the sealed file into place.
@@ -1294,55 +1280,12 @@ fn wav_channels(sample_rate: u32, speakers: &SpeakerLayout) -> Result<u16, Encod
 fn wav_layout(
     sample_rate: u32,
     speakers: &SpeakerLayout,
-) -> Result<(u16, Option<u32>, Vec<usize>), EncodeError> {
+) -> Result<(u16, u32, Vec<usize>), EncodeError> {
     let channels = wav_channels(sample_rate, speakers)?;
-    let (channel_mask, plane_order) = wav_channel_layout(speakers)?;
+    let (channel_mask, plane_order) = alpha2_container::wave_channel_layout(speakers)
+        .map_err(|error| EncodeError::Adapter(error.to_string()))?;
     Ok((channels, channel_mask, plane_order))
 }
-
-/// The channel mask for `speakers` (`None` for the default layout) and the plane order of
-/// the interleaved channels.
-fn wav_channel_layout(speakers: &SpeakerLayout) -> Result<(Option<u32>, Vec<usize>), EncodeError> {
-    let identity = (0..speakers.channels()).collect::<Vec<_>>();
-    if SpeakerLayout::default_for(speakers.channels()) == Some(*speakers) {
-        return Ok((None, identity));
-    }
-    let mut mask = 0_u32;
-    for speaker in speakers.speakers() {
-        let bit = speaker.ffmpeg_channel();
-        if bit >= 18 || mask & (1 << bit) != 0 {
-            return Err(EncodeError::Adapter(format!(
-                "a WAVE channel mask cannot say the speakers {}",
-                speakers.describe()
-            )));
-        }
-        mask |= 1 << bit;
-    }
-    let mut order = identity;
-    order.sort_by_key(|plane| speakers.speakers()[*plane].ffmpeg_channel());
-    Ok((Some(mask), order))
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct WavFormat {
-    pub(crate) sample_rate: u32,
-    pub(crate) channels: u16,
-    pub(crate) samples: PcmSampleFormat,
-    pub(crate) channel_mask: Option<u32>,
-}
-
-/// RIFF chunk size beyond the `data` samples, plain header.
-const WAV_PLAIN_OVERHEAD: u32 = 36;
-/// The same with a `WAVE_FORMAT_EXTENSIBLE` header.
-const WAV_EXTENSIBLE_OVERHEAD: u32 = 60;
-const WAVE_FORMAT_PCM: u16 = 1;
-const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
-const WAVE_FORMAT_EXTENSIBLE: u16 = 0xfffe;
-/// The last 14 bytes of `KSDATAFORMAT_SUBTYPE_PCM` and `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT`, whose
-/// first two hold the format tag.
-const KSDATAFORMAT_SUBTYPE_TAIL: [u8; 14] = [
-    0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
-];
 
 #[cfg(test)]
 thread_local! {
@@ -1351,78 +1294,12 @@ thread_local! {
         const { std::cell::Cell::new(u32::MAX) };
 }
 
-impl WavFormat {
-    const fn format_tag(&self) -> u16 {
-        match self.samples {
-            PcmSampleFormat::F32 => WAVE_FORMAT_IEEE_FLOAT,
-            PcmSampleFormat::S24 | PcmSampleFormat::S16 => WAVE_FORMAT_PCM,
-        }
-    }
-
-    fn data_bytes(&self, frames: u64) -> Result<u32, EncodeError> {
-        #[cfg(test)]
-        let limit = RIFF_LIMIT.with(std::cell::Cell::get);
-        #[cfg(not(test))]
-        let limit = u32::MAX;
-        alpha2_container::WavShape {
-            sample_rate: self.sample_rate,
-            channels: self.channels,
-            bytes_per_sample: self.samples.bits() / 8,
-            extensible: self.channel_mask.is_some(),
-        }
+fn wav_data_bytes(shape: WavShape, frames: u64) -> Result<u32, EncodeError> {
+    #[cfg(test)]
+    let limit = RIFF_LIMIT.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let limit = u32::MAX;
+    shape
         .data_bytes_within(frames, limit)
         .map_err(|error| EncodeError::Adapter(error.to_string()))
-    }
-
-    pub(crate) const fn riff_overhead(&self) -> u32 {
-        if self.channel_mask.is_some() {
-            WAV_EXTENSIBLE_OVERHEAD
-        } else {
-            WAV_PLAIN_OVERHEAD
-        }
-    }
-
-    pub(crate) fn header(&self, data_bytes: u32) -> Result<Vec<u8>, EncodeError> {
-        let riff_size = data_bytes
-            .checked_add(self.riff_overhead())
-            .ok_or_else(|| EncodeError::Adapter("WAV exceeds the RIFF size limit".into()))?;
-        let bytes = u16::try_from(self.samples.bytes()).unwrap_or(u16::MAX);
-        let block_align = self.channels.saturating_mul(bytes);
-        let byte_rate = self.sample_rate.saturating_mul(u32::from(block_align));
-        let mut header = Vec::with_capacity(68);
-        header.extend_from_slice(b"RIFF");
-        header.extend_from_slice(&riff_size.to_le_bytes());
-        header.extend_from_slice(b"WAVEfmt ");
-        header.extend_from_slice(
-            &(if self.channel_mask.is_some() {
-                40_u32
-            } else {
-                16
-            })
-            .to_le_bytes(),
-        );
-        header.extend_from_slice(
-            &(if self.channel_mask.is_some() {
-                WAVE_FORMAT_EXTENSIBLE
-            } else {
-                self.format_tag()
-            })
-            .to_le_bytes(),
-        );
-        header.extend_from_slice(&self.channels.to_le_bytes());
-        header.extend_from_slice(&self.sample_rate.to_le_bytes());
-        header.extend_from_slice(&byte_rate.to_le_bytes());
-        header.extend_from_slice(&block_align.to_le_bytes());
-        header.extend_from_slice(&self.samples.bits().to_le_bytes());
-        if let Some(mask) = self.channel_mask {
-            header.extend_from_slice(&22_u16.to_le_bytes());
-            header.extend_from_slice(&self.samples.bits().to_le_bytes());
-            header.extend_from_slice(&mask.to_le_bytes());
-            header.extend_from_slice(&self.format_tag().to_le_bytes());
-            header.extend_from_slice(&KSDATAFORMAT_SUBTYPE_TAIL);
-        }
-        header.extend_from_slice(b"data");
-        header.extend_from_slice(&data_bytes.to_le_bytes());
-        Ok(header)
-    }
 }

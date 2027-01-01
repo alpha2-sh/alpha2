@@ -33,6 +33,26 @@ const FACT_EXCEPTIONS: &[(&str, &str, &str)] = &[
         "duration",
         "FFmpeg's copy writes an edit of 1251 ms for 1251.25 ms of frames; this muxer writes 1252",
     ),
+    (
+        "joined-alac-depths.m4a",
+        "bits per sample",
+        "FFmpeg gives no bit depth for a track of two sample entries",
+    ),
+    (
+        "joined-alac-rates.m4a",
+        "bits per sample",
+        "FFmpeg gives no bit depth for a track of two sample entries",
+    ),
+    (
+        "joined-alac-stereo-mono.m4a",
+        "bits per sample",
+        "FFmpeg gives no bit depth for a track of two sample entries",
+    ),
+    (
+        "joined-flac-depths.mp4",
+        "bits per sample",
+        "FFmpeg gives no bit depth for a track of two sample entries",
+    ),
 ];
 
 /// Packets whose keyframe flag `FFmpeg` takes from its codec parser instead of the sample table:
@@ -58,6 +78,11 @@ pub(super) const PACKET_EXCEPTIONS: &[(&str, &[u32], &str)] = &[
         "FFmpeg places a later edit by its first shown packet in decode order",
     ),
     ("h264-edits-off-grid.mp4", &[1], "as h264-two-edits.mp4"),
+    (
+        "joined-aac-alac.m4a",
+        &[1],
+        "FFmpeg reads one codec of a track and drops the packets of the other",
+    ),
     (
         "h264-edits-off-grid.mp4",
         &[2],

@@ -1570,6 +1570,13 @@ pub enum ProjectLoadError {
     },
     /// JSON syntax or shape was invalid.
     Json(serde_json::Error),
+    /// A value is in a form the schema does not have: another JSON type, tag or word.
+    Form {
+        /// Where the value is, from the root name `project`.
+        path: alpha2_diagnose::Path,
+        /// What the schema has there.
+        message: String,
+    },
     /// The decoded document violated a model invariant.
     InvalidProject(ModelError),
 }
@@ -1584,6 +1591,9 @@ impl fmt::Display for ProjectLoadError {
                 )
             }
             Self::Json(error) => write!(formatter, "invalid project JSON: {error}"),
+            Self::Form { path, message } => {
+                write!(formatter, "invalid project JSON: {path}: {message}")
+            }
             Self::InvalidProject(error) => write!(formatter, "invalid project: {error}"),
         }
     }
@@ -1592,7 +1602,7 @@ impl fmt::Display for ProjectLoadError {
 impl std::error::Error for ProjectLoadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::TooLarge { .. } => None,
+            Self::TooLarge { .. } | Self::Form { .. } => None,
             Self::Json(error) => Some(error),
             Self::InvalidProject(error) => Some(error),
         }

@@ -774,7 +774,7 @@ async function readVideoTrack(
   const [stats, space, shown, refusal, facts] = await allRead([
     track.computePacketStats(120).catch(() => null),
     track.getColorSpace().catch(() => null),
-    displaySize(track, binding),
+    displaySize(file, track, binding),
     videoDecodeRefusal(file, track).catch(() => videoTrackFacts(track)),
     videoTrackFacts(track),
   ]);

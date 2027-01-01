@@ -2023,6 +2023,68 @@
       "request": {
         "op": "remove_silence"
       }
+    },
+    {
+      "expected": {
+        "project_sha256": "3d6f1fff8d2d0e72a650d8aefcd7db9de29ee731d3047824eef36f8800ec11c1",
+        "report": {
+          "created": [
+            {
+              "from": "ms",
+              "id": "ms.1"
+            },
+            {
+              "from": "mm",
+              "id": "mm.1"
+            },
+            {
+              "from": "a",
+              "id": "a.1"
+            },
+            {
+              "from": "b",
+              "id": "b.1"
+            }
+          ],
+          "moved": [
+            {
+              "from": {
+                "end": 120000,
+                "start": 80000
+              },
+              "to": {
+                "end": 80000,
+                "start": 40000
+              }
+            }
+          ],
+          "removed": [
+            {
+              "end": 80000,
+              "start": 40000
+            }
+          ]
+        }
+      },
+      "name": "numbers-of-made-by-params",
+      "project": "made-by",
+      "request": {
+        "op": "remove_ranges",
+        "ranges": {
+          "anchor": {
+            "type": "timeline"
+          },
+          "list": [
+            {
+              "end": 80000,
+              "start": 40000
+            }
+          ]
+        },
+        "target": {
+          "track": "t-matted"
+        }
+      }
     }
   ],
   "extract": [
@@ -4254,6 +4316,218 @@
             "id": "t-subs",
             "kind": "caption",
             "name": "C"
+          }
+        ]
+      }
+    },
+    "made-by": {
+      "data": [
+        {
+          "anchor": {
+            "source_id": "v",
+            "type": "source"
+          },
+          "channels": [
+            "nose"
+          ],
+          "id": "face",
+          "interpolation": "hold",
+          "kind": "points",
+          "made_by": {
+            "extractor": "com.example.face",
+            "params": {
+              "a": 1.0,
+              "b": 1e+21,
+              "c": 1,
+              "d": 0.5,
+              "deep": [
+                {
+                  "e": 30.0
+                }
+              ],
+              "k": -0.0
+            },
+            "version": 1
+          },
+          "times": [
+            0,
+            8000,
+            16000,
+            24000,
+            32000,
+            40000,
+            48000,
+            56000,
+            64000,
+            72000,
+            80000,
+            88000,
+            96000,
+            104000,
+            112000
+          ],
+          "values": [
+            0.125,
+            0.5,
+            0.15625,
+            0.5,
+            0.1875,
+            0.5,
+            0.21875,
+            0.5,
+            0.25,
+            0.5,
+            0.28125,
+            0.5,
+            0.3125,
+            0.5,
+            0.34375,
+            0.5,
+            0.375,
+            0.5,
+            0.40625,
+            0.5,
+            0.4375,
+            0.5,
+            0.46875,
+            0.5,
+            0.5,
+            0.5,
+            0.53125,
+            0.5,
+            0.5625,
+            0.5
+          ]
+        }
+      ],
+      "id": "p",
+      "name": "P",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 360,
+        "sample_rate": 48000,
+        "width": 640
+      },
+      "sources": [
+        {
+          "id": "v",
+          "kind": "video",
+          "locator": "v.mp4"
+        },
+        {
+          "id": "w",
+          "kind": "video",
+          "locator": "w.mp4"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "clips": [
+              {
+                "id": "ms",
+                "source_id": "v",
+                "source_range": {
+                  "end": 120000,
+                  "start": 0
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "timeline_range": {
+                  "end": 120000,
+                  "start": 0
+                }
+              }
+            ],
+            "id": "t-matte",
+            "kind": "video",
+            "name": "MS"
+          },
+          {
+            "clips": [
+              {
+                "id": "mm",
+                "matte": {
+                  "mode": "luma",
+                  "source": "ms"
+                },
+                "source_id": "w",
+                "source_range": {
+                  "end": 120000,
+                  "start": 0
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "timeline_range": {
+                  "end": 120000,
+                  "start": 0
+                }
+              }
+            ],
+            "id": "t-matted",
+            "kind": "video",
+            "name": "MM"
+          },
+          {
+            "clips": [
+              {
+                "id": "a",
+                "source_id": "v",
+                "source_range": {
+                  "end": 120000,
+                  "start": 0
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "timeline_range": {
+                  "end": 120000,
+                  "start": 0
+                }
+              }
+            ],
+            "id": "t-reader",
+            "kind": "video",
+            "name": "A"
+          },
+          {
+            "clips": [
+              {
+                "id": "b",
+                "source_id": "w",
+                "source_range": {
+                  "end": 120000,
+                  "start": 0
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "timeline_range": {
+                  "end": 120000,
+                  "start": 0
+                },
+                "visual": {
+                  "position": {
+                    "channel": "nose",
+                    "data": "face",
+                    "mode": "data",
+                    "space": "canvas",
+                    "via": {
+                      "clip": "a"
+                    }
+                  }
+                }
+              }
+            ],
+            "id": "t-label",
+            "kind": "video",
+            "name": "B"
           }
         ]
       }

@@ -29,5 +29,8 @@ serde_json.workspace = true
 # Pinned exactly: minor versions break the API and a patch can move pixels.
 taffy = { version = "=0.15.0", default-features = false, features = ["std", "flexbox", "grid"] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+alpha2-os.workspace = true
+
 [lints]
 workspace = true

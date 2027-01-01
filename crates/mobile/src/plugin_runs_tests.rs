@@ -488,15 +488,15 @@ mod derived_media_fixture_tests {
 
     fn read_float_wav(path: &Path) -> (u16, u16, u32, Vec<f32>) {
         let bytes = std::fs::read(path).expect("wav");
-        assert!(bytes.len() >= 44);
+        assert!(bytes.len() >= 80);
         assert_eq!(&bytes[0..4], b"RIFF");
         assert_eq!(&bytes[8..12], b"WAVE");
-        let format_tag = u16::from_le_bytes(bytes[20..22].try_into().unwrap());
+        let format_tag = u16::from_le_bytes(bytes[44..46].try_into().unwrap());
         let channels = u16::from_le_bytes(bytes[22..24].try_into().unwrap());
         let rate = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
-        let data_bytes = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
-        assert_eq!(bytes.len(), 44 + data_bytes);
-        let samples = bytes[44..]
+        let data_bytes = u32::from_le_bytes(bytes[76..80].try_into().unwrap()) as usize;
+        assert_eq!(bytes.len(), 80 + data_bytes);
+        let samples = bytes[80..]
             .as_chunks::<4>()
             .0
             .iter()
@@ -726,7 +726,7 @@ mod derived_media_fixture_tests {
         let frames = audio["frames"].as_u64().expect("frames");
         assert_eq!(frames, 4_800);
         let bytes = audio["bytes"].as_u64().expect("bytes");
-        assert_eq!(bytes, 44 + frames * u64::from(channels) * 4);
+        assert_eq!(bytes, 80 + frames * u64::from(channels) * 4);
         assert_eq!(
             audio["sha256"].as_str(),
             Some(

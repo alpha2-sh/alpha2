@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use alpha2_container::{
     ContainerWriter, Mp4Flavor, Mp4Writer, Packet, TrackId, TrackInfo, TrackKind, VideoCodec,
-    VideoTrack, WavShape, derived_wave_layout, float_wave_header,
+    VideoTrack, WavShape, derived_wave_layout,
 };
 use alpha2_engine::extract::{
     Delivery, Descriptor, ExtractorError, InputFrom, MaskFormat, Need, OutputSpec, PassInfo,
@@ -32,7 +32,8 @@ use alpha2_host_media::probe::{ProbeError, sha256};
 use alpha2_host_media::video_stream::Submit;
 use alpha2_media::{
     BitrateMode, CancelToken, ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, DynamicRange,
-    EncodeError, Orientation, PixelLayout, SpeakerLayout, TransferFunction, VideoRateControl,
+    EncodeError, Orientation, PcmSampleFormat, PixelLayout, SpeakerLayout, TransferFunction,
+    VideoRateControl,
 };
 use alpha2_model::{MediaFingerprint, Project};
 use alpha2_render::CpuRenderer;
@@ -153,9 +154,7 @@ fn hash_file(path: &Path, cancel: &CancelToken) -> Result<(u64, String), EncodeE
 pub(crate) struct FloatWavSink {
     writer: Option<BufWriter<File>>,
     partial: PartialOutput,
-    sample_rate: u32,
-    channels: u16,
-    channel_mask: Option<u32>,
+    shape: WavShape,
     plane_order: Vec<usize>,
     origin_sample: i64,
     next_sample: Option<i64>,
@@ -190,16 +189,20 @@ impl FloatWavSink {
             .open(partial.write_path())
             .map_err(|error| EncodeError::Output(error.to_string()))?;
         let mut writer = BufWriter::with_capacity(WAV_WRITE_BUFFER_BYTES, file);
-        let header = float_wave_header(sample_rate, channels, channel_mask, 0);
+        let shape = WavShape {
+            sample_rate,
+            channels,
+            samples: PcmSampleFormat::F32,
+            channel_mask,
+        };
+        let header = shape.header(0);
         writer
             .write_all(&header)
             .map_err(|error| EncodeError::Output(error.to_string()))?;
         Ok(Self {
             writer: Some(writer),
             partial,
-            sample_rate,
-            channels,
-            channel_mask,
+            shape,
             plane_order,
             origin_sample,
             next_sample: None,
@@ -223,7 +226,7 @@ impl FloatWavSink {
             let _ = self.abort();
             return Err(EncodeError::Cancelled);
         }
-        if rate != self.sample_rate || channels != u32::from(self.channels) {
+        if rate != self.shape.sample_rate || channels != u32::from(self.shape.channels) {
             return Err(EncodeError::Adapter(
                 "audio block sample rate or channel count changed".into(),
             ));
@@ -232,7 +235,7 @@ impl FloatWavSink {
             return Err(EncodeError::InvalidTimestamp);
         }
         let frame_count = frames as usize;
-        let channel_count = usize::from(self.channels);
+        let channel_count = usize::from(self.shape.channels);
         let expected_samples = frame_count
             .checked_mul(channel_count)
             .ok_or_else(|| EncodeError::Adapter("audio block length overflows".into()))?;
@@ -265,14 +268,10 @@ impl FloatWavSink {
         let added_frames = gap_frames
             .checked_add(u64::from(frames))
             .ok_or_else(|| EncodeError::Adapter("audio exceeds the 4 GiB RIFF WAV limit".into()))?;
-        let new_data_bytes = WavShape {
-            sample_rate: self.sample_rate,
-            channels: self.channels,
-            bytes_per_sample: 4,
-            extensible: self.channel_mask.is_some(),
-        }
-        .data_bytes(self.frames_written.saturating_add(added_frames))
-        .map_err(|error| EncodeError::Adapter(error.to_string()))?;
+        let new_data_bytes = self
+            .shape
+            .data_bytes(self.frames_written.saturating_add(added_frames))
+            .map_err(|error| EncodeError::Adapter(error.to_string()))?;
         let added_bytes = new_data_bytes - self.data_bytes;
 
         let writer = self
@@ -330,12 +329,7 @@ impl FloatWavSink {
         writer
             .seek(SeekFrom::Start(0))
             .map_err(|error| EncodeError::Output(error.to_string()))?;
-        let header = float_wave_header(
-            self.sample_rate,
-            self.channels,
-            self.channel_mask,
-            self.data_bytes,
-        );
+        let header = self.shape.header(self.data_bytes);
         writer
             .write_all(&header)
             .map_err(|error| EncodeError::Output(error.to_string()))?;
@@ -1729,22 +1723,22 @@ pub(crate) mod tests {
 
     fn read_wav_f32(path: &Path) -> (u16, u16, u32, Vec<f32>) {
         let bytes = std::fs::read(path).expect("wav");
-        assert!(bytes.len() >= 44);
+        assert!(bytes.len() >= 80);
         assert_eq!(&bytes[0..4], b"RIFF");
         assert_eq!(&bytes[8..12], b"WAVE");
         assert_eq!(&bytes[12..16], b"fmt ");
-        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 16);
-        let format_tag = u16::from_le_bytes(bytes[20..22].try_into().unwrap());
+        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 40);
+        let format_tag = u16::from_le_bytes(bytes[44..46].try_into().unwrap());
         let channels = u16::from_le_bytes(bytes[22..24].try_into().unwrap());
         let rate = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
         let bits = u16::from_le_bytes(bytes[34..36].try_into().unwrap());
         assert_eq!(bits, 32);
-        assert_eq!(&bytes[36..40], b"data");
-        let data_bytes = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
-        assert_eq!(bytes.len(), 44 + data_bytes);
+        assert_eq!(&bytes[72..76], b"data");
+        let data_bytes = u32::from_le_bytes(bytes[76..80].try_into().unwrap()) as usize;
+        assert_eq!(bytes.len(), 80 + data_bytes);
         let riff_size = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
-        assert_eq!(riff_size, 36 + data_bytes);
-        let samples = bytes[44..]
+        assert_eq!(riff_size, 72 + data_bytes);
+        let samples = bytes[80..]
             .as_chunks::<4>()
             .0
             .iter()
@@ -1771,7 +1765,7 @@ pub(crate) mod tests {
             .expect("second block");
         let report = sink.finish(&cancel).expect("finish");
         assert_eq!(report.frames, 6);
-        assert_eq!(report.bytes, 44 + 6 * 2 * 4);
+        assert_eq!(report.bytes, 80 + 6 * 2 * 4);
         assert_eq!(report.sha256, sha256(&path, &cancel).expect("sha256"));
 
         let (tag, channels, rate, samples) = read_wav_f32(&path);
@@ -1813,15 +1807,15 @@ pub(crate) mod tests {
             sink.write_block(0, 1, 48_000, 3, &[0.25, 0.5, 0.75], &cancel)
                 .expect("block");
             let report = sink.finish(&cancel).expect("finish");
-            assert_eq!(report.bytes, 68 + 12);
+            assert_eq!(report.bytes, 80 + 12);
             let bytes = std::fs::read(&path).expect("wav");
             let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("word"));
-            assert_eq!(word(4), 60 + 12);
+            assert_eq!(word(4), 72 + 12);
             assert_eq!(bytes[20..22], [0xfe, 0xff], "{name}");
             assert_eq!(word(40), mask, "{name}");
-            assert_eq!(&bytes[60..64], b"data");
-            assert_eq!(word(64), 12);
-            let written = bytes[68..]
+            assert_eq!(&bytes[72..76], b"data");
+            assert_eq!(word(76), 12);
+            let written = bytes[80..]
                 .as_chunks::<4>()
                 .0
                 .iter()
@@ -1901,7 +1895,7 @@ pub(crate) mod tests {
             .expect("write offset block");
         let report = padded.finish(&cancel).expect("finish");
         assert_eq!(report.frames, 484);
-        assert_eq!(report.bytes, 44 + 484 * 4);
+        assert_eq!(report.bytes, 80 + 484 * 4);
         let (_, channels, rate, samples) = read_wav_f32(&padded_path);
         assert_eq!(channels, 1);
         assert_eq!(rate, 48_000);

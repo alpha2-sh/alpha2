@@ -586,7 +586,10 @@ fn fixing_a_project_costs_no_multiple_of_diagnosing_it() {
         };
         let started = std::time::Instant::now();
         let report = crate::diagnose::diagnose_project(text, &options);
-        (started.elapsed(), report.applied.len())
+        (
+            started.elapsed(),
+            report.applied.map_or(0, |list| list.len()),
+        )
     };
     let ratios = [50, 200, 800].map(|clips| {
         let text = text(clips);

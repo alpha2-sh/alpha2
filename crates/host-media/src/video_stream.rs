@@ -59,7 +59,7 @@ pub enum BackendError {
     SessionLost(String),
     /// The session cannot decode this stream.
     Unsupported(String),
-    /// The packet just submitted is damaged.
+    /// The packet just submitted, or one the decoder just answered for, is damaged.
     Corrupt(String),
     /// A hardware session could not decode a picture.
     HardwarePicture(String),

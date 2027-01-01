@@ -89,109 +89,6 @@ function fitsOnePeriod(
 }
 
 /**
- * The samples an audio stream's frames start at: every `period` samples from `anchor`. Lets frames
- * with millisecond-rounded timestamps (Matroska, WebM) land on the same samples after a seek as in
- * a straight decode.
- */
-export interface AudioFrameGrid {
-  readonly anchor: number;
-  readonly period: number;
-  readonly startTolerance: number;
-  /** Wider than `startTolerance` because dropping codec delay (Opus pre-skip) rounds again. */
-  readonly trimmedTolerance: number;
-}
-
-/** Most whole-sample periods `audioFrameGrid` tries. Mirrors `audio_frame_grid`. */
-const MAX_GRID_CANDIDATES = 4096n;
-
-/**
- * The frame grid an audio stream's first packet timestamps show at `sampleRate`, for timestamps in
- * whole units of `1 / timeResolution` seconds. Matches the engine's `audio_frame_grid`. Returns
- * `undefined` when the timestamps do not fix a grid (too few, mixed frame lengths, a missing
- * packet, sub-sample rounding) or the resolution or rate is not a positive integer.
- * Throws `RangeError` for a timestamp that is not a safe integer.
- */
-export function audioFrameGrid(
-  timestamps: readonly number[],
-  timeResolution: number,
-  sampleRate: number,
-): AudioFrameGrid | undefined {
-  if (
-    !Number.isSafeInteger(timeResolution) ||
-    timeResolution <= 0 ||
-    !Number.isSafeInteger(sampleRate) ||
-    sampleRate <= 0
-  )
-    return undefined;
-  const quantum = roundingQuantum(timestamps);
-  const sorted = [...new Set(timestamps)]
-    .sort((a, b) => a - b)
-    .map((timestamp) => BigInt(timestamp));
-  const count = BigInt(sorted.length);
-  if (count < 3n) return undefined;
-  const den = BigInt(timeResolution);
-  // Samples of a unit, times `den`; the rounding unit in samples, times `den` (two half units).
-  const unit = BigInt(sampleRate);
-  const rounding = unit * BigInt(Math.max(quantum, 1));
-  if (rounding < 2n * den) return undefined;
-  const floorDiv = (a: bigint, b: bigint) => {
-    const quotient = a / b;
-    return a % b !== 0n && a < 0n !== b < 0n ? quotient - 1n : quotient;
-  };
-  const trimmed = floorDiv(rounding + den, den);
-  const span = (sorted[sorted.length - 1] - sorted[0]) * unit;
-  const frames = count - 1n;
-  let shortest = floorDiv(span - rounding, den * frames);
-  if (shortest < 2n * trimmed + 1n) shortest = 2n * trimmed + 1n;
-  const longest = floorDiv(span + rounding, den * frames) + 1n;
-  if (longest - shortest >= MAX_GRID_CANDIDATES) return undefined;
-  let best: { period: bigint; low: bigint; high: bigint } | undefined;
-  for (let period = shortest; period <= longest; period += 1n) {
-    let low: bigint | undefined;
-    let high: bigint | undefined;
-    sorted.forEach((timestamp, index) => {
-      const center = 2n * timestamp * unit - 2n * BigInt(index) * period * den;
-      if (low === undefined || center - rounding > low) low = center - rounding;
-      if (high === undefined || center + rounding < high)
-        high = center + rounding;
-    });
-    if (low === undefined || high === undefined || low > high) continue;
-    if (best === undefined || high - low > best.high - best.low)
-      best = { period, low, high };
-  }
-  if (best === undefined) return undefined;
-  return {
-    anchor: Number(floorDiv(best.low + best.high + 2n * den, 4n * den)),
-    period: Number(best.period),
-    startTolerance: Number(floorDiv(rounding + 2n * den, 2n * den)),
-    trimmedTolerance: Number(trimmed),
-  };
-}
-
-/**
- * Where a frame of `frames` samples with timestamp sample `at` starts: on `grid` when within its
- * tolerance, otherwise at `at`. A short frame is taken as start-trimmed (Opus pre-skip), so its end
- * goes on the grid.
- */
-export function placeOnAudioFrameGrid(
-  grid: AudioFrameGrid,
-  at: number,
-  frames: number,
-): number {
-  const shiftOnto = (position: number) => {
-    const offset =
-      (((position - grid.anchor) % grid.period) + grid.period) % grid.period;
-    return offset * 2 <= grid.period ? -offset : grid.period - offset;
-  };
-  if (frames >= 1 && frames < grid.period) {
-    const shift = shiftOnto(at + frames);
-    if (Math.abs(shift) <= grid.trimmedTolerance) return at + shift;
-  }
-  const shift = shiftOnto(at);
-  return Math.abs(shift) <= grid.startTolerance ? at + shift : at;
-}
-
-/**
  * How much later than a requested time a decoded frame's timestamp may be and still be the frame
  * shown at it, in ticks: half the timestamp rounding unit, rounded up, plus one tick.
  * `timeResolution` is mediabunny's `getTimeResolution()`, `quantum` from {@link roundingQuantum}
@@ -346,11 +243,41 @@ export async function readVideoOrientation(
   track: OrientedTrack,
 ): Promise<VideoOrientation> {
   const reader = new ByteReader(container);
-  const head = await reader.read(0, 4);
-  if (head.length === 4 && readU32(head, 0) === EBML_MAGIC)
+  if (await startsMatroska(reader))
     return matroskaOrientation(reader, track.number);
   const [a = 1, b = 0, , c = 0, d = 1] = await track.getTransformationMatrix();
   return matrixOrientation([a, b, c, d]);
+}
+
+/**
+ * What `container` crops of the pictures of `track`, `undefined` for nothing. Rejects when the file
+ * could not be read.
+ */
+export async function readContainerCrop(
+  container: ContainerBytes,
+  track: Pick<OrientedTrack, "number">,
+  binding: VideoHeaderBinding,
+): Promise<ContainerCrop | undefined> {
+  const reader = new ByteReader(container);
+  const matroska = await startsMatroska(reader);
+  const header = matroska
+    ? (await matroskaVideoTrack(reader, track.number))?.entry
+    : (await isobmffTrack(reader, "vide", track.number))?.sampleEntries;
+  if (
+    header === undefined ||
+    header.end - header.start > MAX_SAMPLE_ENTRY_BYTES
+  )
+    return undefined;
+  const crop = binding.containerCrop(
+    matroska ? "matroska" : "mp4",
+    await reader.read(header.start, header.end - header.start),
+  );
+  return crop === undefined ? undefined : (JSON.parse(crop) as ContainerCrop);
+}
+
+async function startsMatroska(reader: ByteReader): Promise<boolean> {
+  const head = await reader.read(0, 4);
+  return head.length === 4 && readU32(head, 0) === EBML_MAGIC;
 }
 
 function startsIsobmff(head: Uint8Array): boolean {
@@ -392,6 +319,47 @@ export interface TrackEdit {
 export interface TrackEdits {
   readonly timescale: number;
   readonly edits: readonly TrackEdit[];
+}
+
+/**
+ * Whether audio track `number` needs several decoders one after another. An MP4 or QuickTime file
+ * does when its sample entries need differently configured ones, as sound joined without encoding
+ * has, and an Ogg file when it is chained (RFC 3533, 4). mediabunny reads one entry, and one link.
+ */
+export async function audioSettingsChange(
+  container: ContainerBytes,
+  number: number,
+  binding: Pick<AudioLayoutBinding, "audioSettingsChange" | "oggIsChained">,
+): Promise<boolean> {
+  const BOX_HEADER = 8;
+  const OGG_END_BYTES = 64 * 1024;
+  const reader = new ByteReader(container);
+  const capture = await reader.read(0, 4);
+  if (ascii(capture, 0, 4) === "OggS")
+    return binding.oggIsChained(
+      await reader.read(0, OGG_END_BYTES),
+      await reader.read(
+        Math.max(0, reader.size - OGG_END_BYTES),
+        OGG_END_BYTES,
+      ),
+    );
+  const table = (await isobmffTrack(reader, "soun", number))?.sampleEntries;
+  if (table === undefined) return false;
+  const count = await reader.read(table.start + 4, 4);
+  if (readU32(count, 0) < 2) return false;
+  const length = table.end - table.start;
+  if (length > MAX_SAMPLE_ENTRY_BYTES) return true;
+  const stsd = new Uint8Array(BOX_HEADER + length);
+  new DataView(stsd.buffer).setUint32(0, stsd.length);
+  stsd.set(new TextEncoder().encode("stsd"), 4);
+  stsd.set(await reader.read(table.start, length), BOX_HEADER);
+  const file: Box = { type: "", start: 0, end: reader.size };
+  const ftyp = await child(reader, file, "ftyp");
+  const brands = await reader.read(
+    ftyp?.start ?? 0,
+    Math.min((ftyp?.end ?? 0) - (ftyp?.start ?? 0), MAX_SAMPLE_ENTRY_BYTES),
+  );
+  return binding.audioSettingsChange(brands, stsd);
 }
 
 /**
@@ -907,11 +875,12 @@ async function stripsHeaders(
   );
 }
 
-/** FFmpeg reads a roll as a counter-clockwise turn and a 180 degree yaw as a mirror. */
-async function matroskaOrientation(
+async function matroskaVideoTrack(
   reader: ByteReader,
   number: number,
-): Promise<VideoOrientation> {
+): Promise<
+  { readonly entry: Element; readonly track: MatroskaTrack } | undefined
+> {
   const walk = { left: MAX_BOXES_PER_LEVEL };
   const seen = new Set<number>();
   let videoTracks = 0;
@@ -932,19 +901,26 @@ async function matroskaOrientation(
     if (!track.width || !track.height) continue;
     seen.add(track.number);
     videoTracks += 1;
-    if (videoTracks < number) continue;
-    const { pose } = track;
-    if (
-      pose === undefined ||
-      pose.type !== 0 ||
-      pose.pitch !== 0 ||
-      (pose.yaw !== 0 && Math.abs(pose.yaw) !== 180) ||
-      !Number.isFinite(pose.roll)
-    )
-      return UPRIGHT;
-    return rotationOrientation(-pose.roll, pose.yaw !== 0);
+    if (videoTracks === number) return { entry, track };
   }
-  return UPRIGHT;
+  return undefined;
+}
+
+/** FFmpeg reads a roll as a counter-clockwise turn and a 180 degree yaw as a mirror. */
+async function matroskaOrientation(
+  reader: ByteReader,
+  number: number,
+): Promise<VideoOrientation> {
+  const pose = (await matroskaVideoTrack(reader, number))?.track.pose;
+  if (
+    pose === undefined ||
+    pose.type !== 0 ||
+    pose.pitch !== 0 ||
+    (pose.yaw !== 0 && Math.abs(pose.yaw) !== 180) ||
+    !Number.isFinite(pose.roll)
+  )
+    return UPRIGHT;
+  return rotationOrientation(-pose.roll, pose.yaw !== 0);
 }
 
 /** A demuxer-independent encoded video source consumed by WebCodecs. */
@@ -2239,6 +2215,7 @@ function validatePositiveByteLimit(value: number, name: string): void {
 }
 import { TICKS_PER_SECOND } from "./generated/project-schema.js";
 import { abortError, throwIfAborted } from "./abort.js";
+import type { AudioLayoutBinding } from "./audio-layout.js";
 import { MAX_BOXES_PER_LEVEL } from "./header-limits.js";
 import { ActiveStopwatch, activeTimeout } from "./active-clock.js";
 import { DecodeSlots } from "./decode-slots.js";
@@ -2247,6 +2224,7 @@ import {
   type ChromaSiting,
   chromaSitingForStream,
   needsFirstPacket,
+  type ContainerCrop,
   type SampleAspect,
   type VideoHeaderBinding,
 } from "./chroma-siting.js";
