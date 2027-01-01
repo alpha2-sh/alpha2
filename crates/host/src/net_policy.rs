@@ -248,7 +248,9 @@ impl Network {
 /// Reads numbers as WHATWG URLs do.
 fn named_address(host: &str) -> Option<IpAddr> {
     if let Some(literal) = host.strip_prefix('[').and_then(|it| it.strip_suffix(']')) {
-        return literal.parse().ok().map(IpAddr::V6);
+        let without_zone = literal.split('%').next().unwrap_or_default();
+        let address = without_zone.parse().unwrap_or(Ipv6Addr::UNSPECIFIED);
+        return Some(IpAddr::V6(address));
     }
     let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
     if host == "localhost" || host.ends_with(".localhost") {
@@ -456,6 +458,10 @@ mod tests {
             "[::1]",
             "[::ffff:10.0.0.1]",
             "[2002:7f00:1::]",
+            "[::1%1]",
+            "[::1%25lo]",
+            "[fe80::1%25eth0]",
+            "[::ffff:127.1]",
             "localhost",
             "LOCALHOST.",
             "a.localhost",
