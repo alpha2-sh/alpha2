@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use crate::{Facts, bind_json, compile_json, requirements_json};
 
+mod groups;
 mod holds;
 mod lengths;
 

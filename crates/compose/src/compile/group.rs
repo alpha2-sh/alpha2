@@ -698,7 +698,7 @@ impl Context<'_> {
         Ok(graph.add(NodeOp::Transform {
             input: Some(node),
             transform,
-            motion_blur: false,
+            motion_blur: clip.motion_blur,
         }))
     }
 
