@@ -500,6 +500,31 @@ fn sample_with(
     known_near(Some(current)).and_then(known).map(collect)
 }
 
+pub(crate) struct ReadAt {
+    pub(crate) anchor: MediaTime,
+    pub(crate) between_known_samples: bool,
+}
+
+pub(crate) fn read_at(
+    binding: &DataBinding,
+    time: MediaTime,
+    context: &SampleContext<'_>,
+) -> Option<ReadAt> {
+    let scope = context.scope?;
+    let (set, _) = scope.index.set(scope.project, &binding.data)?;
+    let samples = set.values.samples()?;
+    let (channel, arity) = (samples.channel(&binding.channel)?, set.kind().arity()?);
+    let anchor = anchor_time(&scope, set, binding, time)?;
+    let next = samples.times.partition_point(|sample| *sample <= anchor);
+    let known = |sample| is_known(samples, channel, arity, sample);
+    Some(ReadAt {
+        anchor,
+        between_known_samples: next == 0
+            || next == samples.times.len()
+            || (known(next - 1) && known(next)),
+    })
+}
+
 /// The anchor time a binding reads at when its place is sampled at `time`.
 fn anchor_time(
     scope: &Scope<'_>,
