@@ -122,7 +122,6 @@ export async function convertProxy(
         `${file.name} has transparency; a proxy is opaque and would hide the layers below it`,
         "proxy",
       );
-    probedColors ??= colorConversion(engine);
     // Proxies have square pixels, so use the original's displayed size.
     const target = proxyTargetSize(
       await displaySize(file, video, await engine()),
@@ -130,16 +129,6 @@ export async function convertProxy(
     );
     const fromMemory = target.width % 4 !== 0;
     const shownTime = await shownPictureTimes(file, video, await engine());
-    const convertsPicture =
-      (await probedColors) ?? (fromMemory ? inMemory : null);
-    const process =
-      shownTime || convertsPicture
-        ? (sample) => {
-            if (shownTime)
-              sample.setTimestamp(Math.max(0, shownTime(sample.timestamp)));
-            return convertsPicture ? convertsPicture(sample) : sample;
-          }
-        : null;
     const end = await picturesEnd(file, video);
     const decoded = end !== null;
     const heard = await defaultAudioTrack(input);
@@ -205,6 +194,20 @@ export async function convertProxy(
         sink.onOverflow = cancel;
         signal?.throwIfAborted();
         armStall();
+        const colors = (probedColors ??= colorConversion(engine));
+        const convertsPicture =
+          (await Promise.race([colors, stall]).catch((error) => {
+            probedColors = undefined;
+            throw error;
+          })) ?? (fromMemory ? inMemory : null);
+        const process =
+          shownTime || convertsPicture
+            ? (sample) => {
+                if (shownTime)
+                  sample.setTimestamp(Math.max(0, shownTime(sample.timestamp)));
+                return convertsPicture ? convertsPicture(sample) : sample;
+              }
+            : null;
         const shown = shownRegion(file, video, await engine(), encoder);
         shown.catch(() => {});
         const crop = await Promise.race([shown, stall]);
