@@ -2487,10 +2487,11 @@ for (const surface of ["main renderer", "copy of the main renderer", "worker"])
       await bridge.bindPreview(canvas);
       const clip = editor.document.project.timeline.tracks[0].clips[0].id;
       let opacity = 1;
+      const running = [];
       const actions = {
-        play: () => void bridge.play(),
+        play: () => void running.push(bridge.play()),
         pause: () => bridge.pause(),
-        seek: () => void bridge.seek(4000 * random(20)),
+        seek: () => void running.push(bridge.seek(4000 * random(20))),
         edit: () => {
           opacity = (1 + random(9)) / 10;
           ok(
@@ -2528,6 +2529,7 @@ for (const surface of ["main renderer", "copy of the main renderer", "worker"])
         reported.filter(({ code }) => code !== "preview_worker_failed"),
         [],
       );
+      await Promise.all(running);
       await bridge.dispose();
       editor.dispose();
     },
