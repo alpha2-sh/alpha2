@@ -297,7 +297,9 @@ with alpha2.HostClient() as client:
 - Output the project would refuse fails with `INVALID_EMIT`, a step that raises with
   `EXTRACTOR_FAILED`, and a step slower than the host's `--extract-step-timeout`
   (`HostClient(extract_step_timeout=...)` in seconds, `math.inf` for no limit) with
-  `EXTRACTOR_TIMEOUT`. `cancel=` and `on_progress=` work as for `export`. An extraction's
+  `EXTRACTOR_TIMEOUT`. A step that calls the client that runs it needs `concurrency` 2 or more, or
+  another client: a call that no host could ever take is refused with `INVALID_INPUT`. So is such a
+  call from an `on_progress`. `cancel=` and `on_progress=` work as for `export`. An extraction's
   progress (`alpha2.extract.ExtractProgress`) has `stage` (`begin`, `pass` or `end`),
   `pass_index`, `completed`, `total` (`None` for source frames) and `covered` of `span` ticks.
 - A [plugin](https://github.com/alpha2-sh/alpha2/blob/main/docs/plugin-abi.md) runs inside the host instead: pass `plugin={"manifest": ..., "sha256": ...}` without an extractor. By default the host reads no manifest: a local one needs `HostClient(plugins={"root": "plugins"})`, one on the network `HostClient(plugins={"origins": ["https://plugins.example"]})`. The host verifies every file against its pinned SHA-256 and runs the wasm artifact sandboxed; failures return `PLUGIN_*` codes with `error.details`.

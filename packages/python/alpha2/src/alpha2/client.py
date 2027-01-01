@@ -1108,9 +1108,10 @@ class HostClient:
                 return probe.result
             probe.waiting += 1
         try:
-            while not probe.done.wait(_POLL_SECONDS):
-                if cancel is not None and cancel.is_set():
-                    raise Alpha2AbortError()
+            with self._pool.blocking(probe):
+                while not probe.done.wait(_POLL_SECONDS):
+                    if cancel is not None and cancel.is_set():
+                        raise Alpha2AbortError()
         except BaseException:
             # The last withdrawn call (or Ctrl-C) cancels the probe.
             with self._probes_lock:
@@ -1249,7 +1250,9 @@ class HostClient:
         - ``overwrite``: required to replace an existing ``output``; overwriting an input is
           always refused.
         - ``on_progress`` / ``cancel``: progress runs on the calling thread (callback exceptions
-          fail with ``PROGRESS_CALLBACK_FAILED``); ``cancel`` or Ctrl-C cleans up partial files
+          fail with ``PROGRESS_CALLBACK_FAILED``); a call it makes on the same client is refused
+          with ``INVALID_INPUT`` when no host could ever take it, so use another client or a higher
+          ``concurrency``; ``cancel`` or Ctrl-C cleans up partial files
           and raises :class:`~alpha2.Alpha2AbortError` or ``KeyboardInterrupt``; an export whose
           file was already finished when ``cancel`` arrived returns.
         - ``video_decode`` / ``renderer``: override client defaults; ``auto`` decode retries once
@@ -1896,6 +1899,7 @@ class _Host:
         self.start_number = 0
         self.oom_kills_at_spawn = _host_start.oom_kill_count()
         self.owner: queue.Queue[tuple[str, Any]] | None = None
+        self.holder: int | None = None
         self.ready = False
         self.available = True
         self.alive = True
@@ -2158,6 +2162,7 @@ class _Pool:
         self._started = 0
         self._started_when_lost: dict[tuple[str, str, str | None], int] = {}
         self._process_id = os.getpid()
+        self._blocked: dict[int, _Probe | None] = {}
         _pools.add(self)
 
     def forget_after_fork(self, null: int) -> None:
@@ -2168,6 +2173,7 @@ class _Pool:
         self._hosts = []
         self._waiting = collections.deque()
         self._starting = 0
+        self._blocked = {}
 
     def received(self, host: _Host, kind: str, value: Any) -> None:
         with self._condition:
@@ -2271,6 +2277,40 @@ class _Pool:
             )
 
     @contextlib.contextmanager
+    def blocking(self, probe: _Probe | None = None) -> Iterator[None]:
+        caller = threading.get_ident()
+        with self._condition:
+            self._blocked[caller] = probe
+            if self._waits_for_itself(caller):
+                del self._blocked[caller]
+                raise _invalid(
+                    "no host can ever take this call: it was made from a progress callback or an "
+                    "extractor step, and every host of the client waits for such a call; use "
+                    "another client or a higher concurrency"
+                )
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._blocked.pop(caller, None)
+
+    def _waits_for_itself(self, caller: int) -> bool:
+        blocked = {
+            thread
+            for thread, probe in self._blocked.items()
+            if probe is None or not probe.done.is_set()
+        }
+        holders = [
+            None if host.owner is None else host.holder for host in self._hosts if host.alive
+        ]
+        return (
+            self._starting == 0
+            and len(holders) >= self.limit
+            and caller in holders
+            and all(holder in blocked for holder in holders)
+        )
+
+    @contextlib.contextmanager
     def _lease(
         self,
         modes: _HostModes,
@@ -2279,13 +2319,14 @@ class _Pool:
     ) -> Iterator[tuple[_Host, bool]]:
         key = modes.key(self.environment)
         ticket = object()
+        caller = threading.get_ident()
         host: _Host | None = None
         spawned: list[_Host] = []
         fresh = False
         starting = False
         start_number = 0
         try:
-            with self._condition:
+            with self._condition, self.blocking():
                 self._waiting.append(ticket)
                 try:
                     while True:
@@ -2300,6 +2341,7 @@ class _Pool:
                             match = next((host for host in idle if host.key == key), None)
                             if match is not None:
                                 match.owner = events
+                                match.holder = caller
                                 host = match
                                 break
                             alive = sum(1 for host in self._hosts if host.alive)
@@ -2322,6 +2364,7 @@ class _Pool:
                     self._starting -= 1
                     starting = False
                     host.owner = events
+                    host.holder = caller
                     host.start_number = start_number
                     self._hosts.append(host)
                 host.start()

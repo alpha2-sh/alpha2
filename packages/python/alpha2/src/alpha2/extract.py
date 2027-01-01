@@ -167,7 +167,8 @@ class Extractor(Protocol):
     The optional steps are ``begin(context)``, ``pass_(index, direction)``,
     ``video(frame, out)``, ``audio(block, out)`` and ``end(out)``. ``context["params"]`` holds the
     request's params. Whole-range work (speech
-    recognition) belongs in ``end``, which may emit anywhere in the range.
+    recognition) belongs in ``end``, which may emit anywhere in the range. A step that calls the
+    client that runs it needs ``concurrency`` 2 or more, or another client.
     """
 
     def describe(self) -> dict[str, Any]:

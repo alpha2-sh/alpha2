@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { type ChildProcess, spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
@@ -98,6 +99,20 @@ const CLIENT_VERSION = packageVersion();
 /** How long a failed answer waits for stderr, which arrives on its own pipe. */
 const STDERR_SETTLE_MS = 50;
 
+interface Caller {
+  readonly outer: Caller | undefined;
+}
+
+const callers = new AsyncLocalStorage<Caller | undefined>();
+
+export function outsideSteps<T>(run: () => T): T {
+  return callers.run(undefined, run);
+}
+
+function* chainOf(caller: Caller | undefined): Generator<Caller> {
+  for (let at = caller; at !== undefined; at = at.outer) yield at;
+}
+
 interface HostWaiter {
   readonly key: string;
   readonly environment: NodeJS.ProcessEnv;
@@ -171,6 +186,7 @@ export class HostPool {
   #started = 0;
   readonly #startedWhenLost = new Map<string, number>();
   #dropped = false;
+  readonly #blocked = new Set<{ readonly caller: Caller }>();
 
   constructor(
     binary: string,
@@ -199,9 +215,11 @@ export class HostPool {
     extraction?: Extraction,
     onProcessProgress?: (progress: ProcessProgress) => void | Promise<void>,
   ): Promise<HostAnswer> {
+    const caller: Caller = { outer: callers.getStore() };
     for (let resends = 0; ;) {
       const outcome = await this.#acquire(modes, signal, (host) =>
         host.run(
+          caller,
           frame,
           requestId,
           signal,
@@ -216,6 +234,33 @@ export class HostPool {
         resends += 1;
       }
     }
+  }
+
+  block(): () => void {
+    const caller = callers.getStore();
+    if (caller === undefined) return () => {};
+    const entry = { caller };
+    this.#blocked.add(entry);
+    if (this.#waitsForItself(caller)) {
+      this.#blocked.delete(entry);
+      throw new Alpha2HostError(
+        "INVALID_INPUT",
+        "no host can ever take this call: it was made from an extractor step, and every host of the client waits for such a call; use another client or a higher concurrency",
+      );
+    }
+    return () => this.#blocked.delete(entry);
+  }
+
+  #waitsForItself(caller: Caller): boolean {
+    const blocked = new Set<Caller | undefined>();
+    for (const entry of this.#blocked)
+      for (const link of chainOf(entry.caller)) blocked.add(link);
+    const holders = [...this.#hosts].map((host) => host.caller);
+    return (
+      holders.length >= this.#limit &&
+      [...chainOf(caller)].some((link) => holders.includes(link)) &&
+      holders.every((holder) => blocked.has(holder))
+    );
   }
 
   nextStart(): number {
@@ -288,7 +333,7 @@ export class HostPool {
         this.#waiting.shift();
         const host = new Host(this, waiter);
         this.#hosts.add(host);
-        void host.start();
+        outsideSteps(() => void host.start());
         continue;
       }
       if (![...this.#hosts].some((host) => host.leaving)) idle?.retire();
@@ -315,9 +360,11 @@ export class HostPool {
     if (signal?.aborted) return Promise.reject(new Alpha2AbortError());
     return new Promise((resolveRun, rejectRun) => {
       let settled = false;
+      let unblock = (): void => {};
       const leave = (): boolean => {
         if (settled) return false;
         settled = true;
+        unblock();
         signal?.removeEventListener("abort", abort);
         return true;
       };
@@ -343,6 +390,13 @@ export class HostPool {
       signal?.addEventListener("abort", abort, { once: true });
       this.#waiting.push(waiter);
       this.dispatch();
+      if (settled) return;
+      try {
+        unblock = this.block();
+      } catch (error) {
+        this.#dequeue(waiter);
+        waiter.refuse(error as Error);
+      }
     });
   }
 
@@ -375,6 +429,7 @@ class Host {
   #gone = false;
   #held = true;
   #run: ActiveRun | undefined;
+  #caller: Caller | undefined;
   #startError: FailureBuilder | undefined;
   #startTimedOut = false;
   #startTimer: NodeJS.Timeout | undefined;
@@ -395,6 +450,10 @@ class Host {
     this.exited = new Promise((resolveExit) => {
       this.#markExited = resolveExit;
     });
+  }
+
+  get caller(): Caller | undefined {
+    return this.#caller;
   }
 
   get idle(): boolean {
@@ -469,6 +528,7 @@ class Host {
 
   /** Writes the request and settles with its answer; the host must be leased. */
   run(
+    caller: Caller,
     frame: Frame,
     requestId: string,
     signal: AbortSignal | undefined,
@@ -485,6 +545,7 @@ class Host {
       this.release();
       return Promise.reject(new Alpha2AbortError());
     }
+    this.#caller = caller;
     return new Promise((resolveRun, rejectRun) => {
       const stderrMark = this.#stderrTotal;
       // Baseline for detecting an OOM kill while the request runs.
@@ -677,7 +738,9 @@ class Host {
             );
           steps = steps
             .then(async () => {
-              const ack = await extraction.step(message, attachments);
+              const ack = await callers.run(caller, () =>
+                extraction.step(message, attachments),
+              );
               if (settled) return;
               const ackOf = (fields: StepAck): Frame =>
                 encodeMessage(
@@ -945,6 +1008,7 @@ class Host {
 
   release(): void {
     this.#leased = false;
+    this.#caller = undefined;
     this.#updateRef();
     if (this.#retired) this.#closeInput();
     else this.#pool.dispatch();
