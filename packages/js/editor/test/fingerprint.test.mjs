@@ -70,7 +70,6 @@ const UNLIKE_THE_ENGINE = {
   "audio-adts-rate-change.aac":
     "mediabunny ends an ADTS stream where its sample rate changes",
   "audio-flac.ogg": "mediabunny does not read FLAC in Ogg",
-  "h264-two-edits.mp4": "mediabunny applies the first edit alone",
 };
 
 test("an import records what every host measures", { skip }, async () => {
