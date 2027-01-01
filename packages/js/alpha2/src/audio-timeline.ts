@@ -525,10 +525,22 @@ export interface AudioOutputTiming {
 /**
  * Source of an {@link AudioPlaybackClock}'s output latency, in order of preference: a positive
  * `outputLatency`, the output timestamp, or `baseLatency` alone (which omits device and wireless
- * delay).
+ * delay). Firefox before 164 on Linux can hang when asked for the first two; there the source is
+ * `base-only` and the latency a fixed 25 ms, which `latencyOffsetSeconds` can correct.
  */
 export type AudioLatencySource =
   "output-latency" | "output-timestamp" | "base-only";
+
+// Mozilla bug 2087988: with PulseAudio, `outputLatency` and `getOutputTimestamp` can deadlock with
+// the audio callback until Firefox 164.
+function latencyQueryCanHang(): boolean {
+  const version = /^Mozilla\/5\.0 \(X11;.*\) Gecko\/\S+ Firefox\/(\d+)/.exec(
+    globalThis.navigator?.userAgent ?? "",
+  )?.[1];
+  return version !== undefined && Number(version) < 164;
+}
+
+const FIREFOX_LINUX_LATENCY_SECONDS = 0.025;
 
 export interface AudioPlaybackClockOptions {
   /**
@@ -561,6 +573,7 @@ export class AudioPlaybackClock {
   readonly #ring: AudioRingBuffer;
   readonly #output: AudioOutputTiming;
   readonly #processing: { readonly latencySamples: number } | undefined;
+  readonly #asksLatency = !latencyQueryCanHang();
   #offset: number;
 
   constructor(
@@ -589,6 +602,8 @@ export class AudioPlaybackClock {
   }
 
   #latency(): { seconds: number; source: AudioLatencySource } {
+    if (!this.#asksLatency)
+      return { seconds: FIREFOX_LINUX_LATENCY_SECONDS, source: "base-only" };
     const output = this.#output;
     const base = output.baseLatency ?? 0;
     const reported = output.outputLatency ?? 0;
