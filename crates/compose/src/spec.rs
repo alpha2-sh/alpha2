@@ -611,9 +611,9 @@ pub enum GridLength {
     /// As long as its shortest cell.
     #[default]
     Shortest,
-    /// As long as its longest; shorter clips hold their last frame.
+    /// As long as its longest. A cell plays its own length first, then holds its last frame.
     LongestFreeze,
-    /// As long as its longest; shorter clips play again from their start.
+    /// As long as its longest. A cell plays its own length first, then again from its start.
     LongestLoop,
 }
 
@@ -1184,6 +1184,16 @@ pub enum Geometry {
         /// Clockwise turn in degrees. Default 0.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rotation: Option<Anim<f32>>,
+    },
+    /// A circle, in pixels as round on a wide area as on a square one.
+    Circle {
+        /// Center. Default `[0.5, 0.5]`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<Anim<[f32; 2]>>,
+        /// Radius as a fraction of half the area's diagonal: 1 reaches the corners from the
+        /// middle. Default 0.5.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<Anim<f32>>,
     },
     /// A regular polygon.
     Polygon {
@@ -1958,7 +1968,7 @@ pub enum MotionKind {
     Rise,
     /// A slide toward `direction`.
     Slide,
-    /// A change of size about the node's own anchor.
+    /// A change of size about the middle of the node's area, or a picture's own anchor.
     Scale,
 }
 

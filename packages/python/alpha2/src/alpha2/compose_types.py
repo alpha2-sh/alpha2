@@ -1367,6 +1367,18 @@ class GeometryEllipse(TypedDict):
     """Width and height. Default `[1, 1]`."""
 
 
+class GeometryCircle(TypedDict):
+    """A circle, in pixels as round on a wide area as on a square one."""
+
+    center: NotRequired[Anim2 | None]
+    """Center. Default `[0.5, 0.5]`."""
+    radius: NotRequired[Anim | None]
+    """Radius as a fraction of half the area's diagonal: 1 reaches the corners from the
+    middle. Default 0.5.
+    """
+    shape: Literal["circle"]
+
+
 class GeometryPolygon(TypedDict):
     """A regular polygon."""
 
@@ -1409,7 +1421,7 @@ class GeometryPath(TypedDict):
     shape: Literal["path"]
 
 
-Geometry: TypeAlias = "GeometryRect | GeometryEllipse | GeometryPolygon | GeometryStar | GeometryPath"
+Geometry: TypeAlias = "GeometryRect | GeometryEllipse | GeometryCircle | GeometryPolygon | GeometryStar | GeometryPath"
 """One outline, in its area's unit square. Masks take the same outlines."""
 
 
@@ -1570,6 +1582,24 @@ class MaskShapeEllipse(TypedDict):
     """Width and height. Default `[1, 1]`."""
 
 
+class MaskShapeCircle(TypedDict):
+    """A circle, in pixels as round on a wide area as on a square one."""
+
+    center: NotRequired[Anim2 | None]
+    """Center. Default `[0.5, 0.5]`."""
+    feather: NotRequired[Anim | None]
+    """Edge softness, as a fraction of the area's shorter side. Default 0."""
+    invert: NotRequired[bool]
+    """Keeps the outside of the outline instead."""
+    mode: NotRequired[MaskMode | None]
+    """`add` (default; the first adds to nothing), `subtract` or `intersect`."""
+    radius: NotRequired[Anim | None]
+    """Radius as a fraction of half the area's diagonal: 1 reaches the corners from the
+    middle. Default 0.5.
+    """
+    shape: Literal["circle"]
+
+
 class MaskShapePolygon(TypedDict):
     """A regular polygon."""
 
@@ -1630,7 +1660,7 @@ class MaskShapePath(TypedDict):
     shape: Literal["path"]
 
 
-MaskShape: TypeAlias = "MaskShapeRect | MaskShapeEllipse | MaskShapePolygon | MaskShapeStar | MaskShapePath"
+MaskShape: TypeAlias = "MaskShapeRect | MaskShapeEllipse | MaskShapeCircle | MaskShapePolygon | MaskShapeStar | MaskShapePath"
 """One mask outline and how it combines with those before it."""
 
 

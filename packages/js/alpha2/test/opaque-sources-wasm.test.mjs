@@ -148,6 +148,23 @@ test("what a source was said to be lasts over a load that keeps the source", asy
   );
 });
 
+test("the need of a picture that hides others says so", async (t) => {
+  const engine = await cpuEngine(t);
+  if (engine === null) return;
+  const covers = () =>
+    JSON.parse(engine.frameNeeds(0n)).map((need) => [
+      need.sourceId,
+      need.covers,
+    ]);
+  engine.loadProject(stacked());
+  assert.deepEqual(covers(), [
+    ["under", undefined],
+    ["cover", undefined],
+  ]);
+  engine.setOpaqueSources(JSON.stringify({ cover: SIZE }));
+  assert.deepEqual(covers(), [["cover", true]]);
+});
+
 test("a cover whose source an edit replaced is stated again, and only then", async (t) => {
   const engine = await cpuEngine(t);
   if (engine === null) return;

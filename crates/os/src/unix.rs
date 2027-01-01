@@ -109,17 +109,35 @@ pub(crate) fn file_identity(file: &File) -> io::Result<FileIdentity> {
     Ok((metadata.dev(), metadata.ino()))
 }
 
+pub(crate) const fn file_number(identity: &FileIdentity) -> [u8; 8] {
+    identity.1.to_le_bytes()
+}
+
+pub(crate) fn file_stamp_at(path: &Path) -> io::Result<crate::FileStamp> {
+    let metadata = fs::metadata(path)?;
+    Ok(crate::FileStamp {
+        identity: (metadata.dev(), metadata.ino()),
+        length: metadata.len(),
+        modified: metadata.modified().ok(),
+        changed: changed(&metadata),
+    })
+}
+
 #[expect(clippy::unnecessary_wraps, reason = "Windows can refuse to tell")]
 pub(crate) fn change_time(_: &File, metadata: &fs::Metadata) -> io::Result<Option<SystemTime>> {
+    Ok(changed(metadata))
+}
+
+fn changed(metadata: &fs::Metadata) -> Option<SystemTime> {
     let nanoseconds = u32::try_from(metadata.ctime_nsec()).unwrap_or(0);
     let within = Duration::new(0, nanoseconds);
     let seconds = Duration::from_secs(metadata.ctime().unsigned_abs());
-    Ok(if metadata.ctime() < 0 {
+    if metadata.ctime() < 0 {
         SystemTime::UNIX_EPOCH.checked_sub(seconds)
     } else {
         SystemTime::UNIX_EPOCH.checked_add(seconds)
     }
-    .and_then(|second| second.checked_add(within)))
+    .and_then(|second| second.checked_add(within))
 }
 
 pub(crate) fn path_identity(path: &Path) -> io::Result<Option<FileIdentity>> {

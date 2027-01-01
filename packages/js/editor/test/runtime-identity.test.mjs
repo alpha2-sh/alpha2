@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createEditor } from "../dist/index.js";
+import {
+  createDocument,
+  createEditor,
+  parseDocument,
+  serializeDocument,
+} from "../dist/index.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
 const skip = wasmSkip(import.meta.url);
@@ -82,6 +87,15 @@ const mediaAdapter = {
         dispose() {},
       };
     }
+    if (file.kind === "lut3d") {
+      const id = crypto.randomUUID();
+      return {
+        runtime: { id, kind: "lut3d", name: file.name, text: file.text },
+        description: { id, kind: "lut3d", name: file.name },
+        fingerprint: file.fingerprint,
+        dispose() {},
+      };
+    }
     const provider =
       file.kind === "lottie"
         ? { format: "lottie", animation: file.items[0] }
@@ -105,6 +119,7 @@ const mediaAdapter = {
         width: 64,
         height: 36,
         ...(provider ? { provider, report } : {}),
+        ...(file.resourceFiles ? { resourceFiles: file.resourceFiles } : {}),
       },
       description: provider ? { provider } : {},
       fingerprint: file.fingerprint,
@@ -300,6 +315,290 @@ test(
     editor.open(createEditor().document);
     await settle();
     assert.equal(bridge.resourceCount, 0);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+const SECOND = { start: 0, end: 120000 };
+
+const numbered = (name, fingerprints = {}) => ({
+  schema_version: 1,
+  id: name,
+  name,
+  settings: {
+    width: 64,
+    height: 36,
+    frame_rate: { num: 30, den: 1 },
+    sample_rate: 48000,
+  },
+  sources: [
+    {
+      id: "s1",
+      kind: "video",
+      locator: `${name}.mp4`,
+      ...(fingerprints.s1 ? { fingerprint: fingerprints.s1 } : {}),
+    },
+  ],
+  effect_resources: [{ id: "look", kind: "lut3d", locator: `${name}.cube` }],
+  compositions: [
+    {
+      id: "graded",
+      output: "grade",
+      nodes: [
+        { id: "clip", op: { type: "clip" } },
+        {
+          id: "grade",
+          op: {
+            type: "effect",
+            input: "clip",
+            effect: {
+              id: "alpha2.effect.lut-3d",
+              version: 1,
+              resources: { lut: "look" },
+            },
+          },
+        },
+      ],
+    },
+  ],
+  timeline: {
+    tracks: [
+      {
+        id: "v",
+        name: "V",
+        kind: "video",
+        clips: [
+          {
+            id: "c",
+            source_id: "s1",
+            timeline_range: SECOND,
+            source_range: SECOND,
+            composition: { id: "graded" },
+          },
+        ],
+      },
+    ],
+  },
+});
+
+const fontAsset = {
+  type: "asset.put",
+  asset: {
+    id: "f1",
+    kind: "font",
+    name: "Brand.ttf",
+    contentRevision: 0,
+    missing: true,
+  },
+};
+
+const filesOf = (digit) => ({
+  s1: { name: `${digit}.mp4`, fingerprint: fingerprint(digit) },
+  look: {
+    name: `${digit}.cube`,
+    kind: "lut3d",
+    text: digit,
+    fingerprint: fingerprint(digit),
+  },
+  f1: {
+    name: `${digit}.ttf`,
+    kind: "font",
+    bytes: new Uint8Array([digit.charCodeAt(0)]),
+    fingerprint: fingerprint(digit),
+  },
+});
+
+async function link(bridge, files) {
+  for (const [id, file] of Object.entries(files)) await bridge.relink(id, file);
+}
+
+async function saved(name, files) {
+  const { editor, bridge } = await session();
+  editor.open(createDocument(numbered(name)));
+  ok(editor.dispatch(fontAsset));
+  await link(bridge, files);
+  const text = serializeDocument(editor.document);
+  await bridge.dispose();
+  editor.dispose();
+  return text;
+}
+
+test(
+  "a project opened after another one does not read the other's files under the same IDs",
+  { skip },
+  async () => {
+    const b = await saved("b", filesOf("b"));
+    const { editor, bridge } = await session();
+    editor.open(createDocument(numbered("a")));
+    ok(editor.dispatch(fontAsset));
+    await link(bridge, filesOf("a"));
+    assert.equal(bridge.getAsset("s1").file.name, "a.mp4");
+
+    const second = parseDocument(b);
+    assert.deepEqual(
+      ["s1", "look", "f1"].map((id) => [
+        second.assets[id].contentRevision,
+        second.assets[id].fingerprint.content_sha256[0],
+      ]),
+      [
+        [1, "b"],
+        [1, "b"],
+        [1, "b"],
+      ],
+    );
+    for (const id of ["s1", "look", "f1"])
+      assert.equal(editor.document.assets[id].contentRevision, 1, id);
+    editor.open(second);
+    await settle();
+    for (const id of ["s1", "look", "f1"])
+      assert.equal(bridge.getAsset(id), null, id);
+    assert.equal(bridge.hasOriginal("s1"), false);
+    assert.equal(bridge.resourceCount, 0);
+    const report = await bridge.conform("export_original");
+    assert.equal(report.ready, false);
+    assert.equal(report.sources[0].selection.media, "unavailable");
+    assert.throws(() => bridge.startExport(), { code: "conform_failed" });
+    await assert.rejects(bridge.nativeAssets(), { code: "conform_failed" });
+
+    await link(bridge, filesOf("b"));
+    assert.equal(bridge.getAsset("s1").file.name, "b.mp4");
+    assert.equal(bridge.getAsset("look").text, "b");
+    assert.deepEqual([...bridge.getAsset("f1").bytes], ["b".charCodeAt(0)]);
+    assert.equal((await bridge.conform("export_original")).ready, true);
+    assert.deepEqual((await bridge.nativeAssets()).map(({ id }) => id).sort(), [
+      "f1",
+      "look",
+      "s1",
+    ]);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a project opened after another one keeps the files whose content hash it records",
+  { skip },
+  async () => {
+    const files = filesOf("a");
+    const b = await saved("b", files);
+    const { editor, bridge } = await session();
+    editor.open(createDocument(numbered("a")));
+    ok(editor.dispatch(fontAsset));
+    await link(bridge, files);
+    const held = bridge.getAsset("s1");
+    editor.open(parseDocument(b));
+    await settle();
+    assert.equal(bridge.getAsset("s1"), held);
+    assert.equal(bridge.getAsset("look").text, "a");
+    assert.equal((await bridge.conform("export_original")).ready, true);
+    editor.open(editor.document);
+    await settle();
+    assert.equal(bridge.getAsset("s1"), held);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "media whose whole content no hash names is offline after another open",
+  { skip },
+  async () => {
+    const { editor, bridge } = await session();
+    const svg = new File(["<svg/>"], "badge.png");
+    await bridge.importFiles([
+      { name: "plain", fingerprint: { byte_length: 10 } },
+      { name: "unnamed" },
+      { name: "hashed", fingerprint: fingerprint("a") },
+      {
+        name: "logo",
+        kind: "svg",
+        fingerprint: fingerprint("e"),
+        resourceFiles: new Map([["badge.png", svg]]),
+      },
+    ]);
+    const names = ["plain", "unnamed", "hashed", "logo"];
+    for (const name of names) assert.ok(bridge.hasOriginal(name), name);
+    ok(editor.dispatch({ type: "project.update", patch: { name: "renamed" } }));
+    editor.undo();
+    await settle();
+    for (const name of names) assert.ok(bridge.hasOriginal(name), name);
+    editor.open(editor.document);
+    assert.deepEqual(
+      names.filter((name) => bridge.hasOriginal(name)),
+      ["hashed"],
+    );
+    await settle();
+    assert.equal(bridge.resourceCount, 1);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a relink, its undo and its redo each read the file of their own revision",
+  { skip },
+  async () => {
+    const { editor, bridge } = await session();
+    const clip = (path) => ({
+      name: "clip",
+      path,
+      fingerprint: fingerprint("a"),
+    });
+    await bridge.importFiles([clip("first")]);
+    await bridge.relink("clip", clip("second"));
+    const path = () => bridge.getAsset("clip").file.path;
+    assert.equal(path(), "second");
+    editor.undo();
+    await settle();
+    assert.equal(path(), "first");
+    editor.redo();
+    await settle();
+    assert.equal(path(), "second");
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "conform reads the fingerprint of the file the session holds, not the document's",
+  { skip },
+  async () => {
+    const { editor, bridge } = await session();
+    await bridge.importFiles([{ name: "s1", fingerprint: fingerprint("a") }]);
+    show(editor, ["s1"]);
+    assert.equal((await bridge.conform("export_original")).ready, true);
+    const source = editor.document.project.sources[0];
+    ok(
+      editor.dispatch({
+        type: "asset.put",
+        asset: editor.document.assets.s1,
+        source: { ...source, fingerprint: fingerprint("b") },
+      }),
+    );
+    assert.equal((await bridge.conform("export_original")).ready, false);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "the first link of a project that records fingerprints is compared with them",
+  { skip },
+  async () => {
+    const { editor, bridge } = await session();
+    editor.open(
+      parseDocument(JSON.stringify(numbered("a", { s1: fingerprint("a") }))),
+    );
+    await assert.rejects(
+      bridge.relink("s1", { name: "b.mp4", fingerprint: fingerprint("b") }),
+      { code: "relink_conflict", entityId: "s1" },
+    );
+    await bridge.relink("s1", {
+      name: "a.mp4",
+      fingerprint: fingerprint("a"),
+    });
+    assert.equal(bridge.hasOriginal("s1"), true);
     await bridge.dispose();
     editor.dispose();
   },
@@ -679,3 +978,94 @@ for (const where of ["the page's thread", "an extensions worker"])
       editor.dispose();
     },
   );
+
+test(
+  "an unlinked font is needed by a shown title that names it and by a shown SVG without it",
+  { skip },
+  async () => {
+    const first = await session();
+    const font = new Uint8Array(
+      readFileSync(
+        join(
+          resolve(import.meta.dirname, "..", "..", "..", ".."),
+          "tests/fonts/Alpha2Fixture.ttf",
+        ),
+      ),
+    );
+    const svg = {
+      name: "logo",
+      kind: "svg",
+      probed: [{ kind: "missing_font", families: "Brand Sans, Other" }],
+      fingerprint: fingerprint("e"),
+    };
+    const {
+      assetIds: [named, recorded],
+    } = await first.bridge.importFiles([
+      {
+        name: "Brand.ttf",
+        kind: "font",
+        bytes: font,
+        fingerprint: fingerprint("a"),
+      },
+      {
+        name: "Second.ttf",
+        kind: "font",
+        bytes: font,
+        fingerprint: fingerprint("b"),
+      },
+    ]);
+    addText(first.editor, "headline", {
+      ...TEXT,
+      fontFamily: "Brand, sans-serif",
+    });
+    const saved = serializeDocument({
+      ...first.editor.document,
+      assets: {
+        ...first.editor.document.assets,
+        [named]: {
+          ...first.editor.document.assets[named],
+          authoring: { families: ["Unasked"] },
+        },
+        [recorded]: {
+          ...first.editor.document.assets[recorded],
+          authoring: { families: ["brand sans"] },
+        },
+      },
+    });
+    await first.bridge.dispose();
+
+    const { editor, bridge } = await session();
+    editor.open(parseDocument(saved));
+    const offline = async () =>
+      (await bridge.conform("preview")).offline_fonts.map(
+        ({ asset_id }) => asset_id,
+      );
+    assert.deepEqual(await offline(), []);
+    const show = (id) =>
+      ok(
+        editor.dispatch({
+          type: "track.add",
+          track: {
+            id: `on-${id}`,
+            name: id,
+            kind: "video",
+            clips: [
+              {
+                id: `clip-${id}`,
+                source_id: id,
+                timeline_range: { start: 0, end: 120000 },
+                source_range: { start: 0, end: 120000 },
+              },
+            ],
+          },
+        }),
+      );
+    show("headline");
+    assert.deepEqual(await offline(), [named]);
+    await bridge.importFiles([svg]);
+    assert.deepEqual(await offline(), [named]);
+    show("logo");
+    assert.deepEqual(await offline(), [named, recorded]);
+    await bridge.dispose();
+  },
+);

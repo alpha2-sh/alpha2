@@ -1,4 +1,4 @@
-import { notify } from "../core/notify.js";
+import { Listeners } from "../core/notify.js";
 import {
   classifyBrowserFailure,
   failureOf,
@@ -81,7 +81,7 @@ export class ExportJob {
    */
   readonly result: Promise<ExportArtifact>;
   #controller = new AbortController();
-  #listeners = new Set<(value: ExportProgress) => void>();
+  #listeners = new Listeners<[ExportProgress]>();
   #progress: ExportProgress = { phase: "preparing", fraction: 0 };
   #settled = false;
   #failure: ExportFailure | undefined;
@@ -105,28 +105,36 @@ export class ExportJob {
     const signal = this.#controller.signal;
     const progress = (value: ExportProgress) => {
       this.#progress = Object.freeze(value);
-      notify(this.#listeners, this.#progress);
+      this.#listeners.notify(this.#progress);
     };
     const cancelledBy = (cause: unknown) =>
       signal.aborted &&
       !(cause instanceof EditorError && cause.code === "cancel_failed");
+    // A cancel wins until the job settles, even over a finished attempt, whose output is released.
+    const unlessCancelled = async (value: ExportArtifact) => {
+      if (signal.aborted) {
+        this.#record(this.#current, {
+          outcome: "cancelled",
+          endedAt: Date.now(),
+        });
+        await releaseArtifact(value);
+        signal.throwIfAborted();
+      }
+      return value;
+    };
     this.result = this.#attempt(document, backend, progress, options)
-      .then(async (value) => {
-        // A cancel wins until the job settles, even over a finished attempt, whose output is
-        // released.
-        if (signal.aborted) {
-          this.#record(this.#current, {
-            outcome: "cancelled",
-            endedAt: Date.now(),
-          });
-          await releaseArtifact(value);
-          signal.throwIfAborted();
-        }
-        return value;
-      })
+      .then(unlessCancelled)
       .then(
         async (value) => {
-          await backend.dispose?.({ ok: true, cancelled: false });
+          try {
+            await backend.dispose?.({ ok: true, cancelled: false });
+          } catch (cleanup) {
+            await unlessCancelled(value);
+            await releaseArtifact(value).catch(() => {});
+            throw cleanup;
+          }
+          await unlessCancelled(value);
+          this.#settled = true;
           progress({
             phase: "completed",
             fraction: 1,
@@ -314,9 +322,9 @@ export class ExportJob {
    * becomes an uncaught error and does not touch the export. Returns the unsubscribe function.
    */
   subscribe(listener: (value: ExportProgress) => void): () => void {
-    this.#listeners.add(listener);
+    const unsubscribe = this.#listeners.add(listener);
     listener(this.#progress);
-    return () => this.#listeners.delete(listener);
+    return unsubscribe;
   }
   /**
    * Stops the running attempt and any pending retry, and resolves once the job has settled. Output
@@ -331,7 +339,7 @@ export class ExportJob {
         fraction: this.#progress.fraction,
         attempt: this.#current,
       };
-      notify(this.#listeners, this.#progress);
+      this.#listeners.notify(this.#progress);
     }
     await this.result.catch((error: unknown) => {
       if (error instanceof EditorError && error.code === "cancel_failed")

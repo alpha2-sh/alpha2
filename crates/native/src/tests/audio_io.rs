@@ -444,7 +444,7 @@ fn the_audio_thread_does_not_change_the_container_interleave() {
     }
 }
 
-fn decode_audio_path_linearly(path: &Path, rate: u32) -> (i64, Vec<f32>) {
+pub(super) fn decode_audio_path_linearly(path: &Path, rate: u32) -> (i64, Vec<f32>) {
     let mut decoder = NativeAudioDecoder::open(path, rate).expect("audio decoder");
     let cancel = CancelToken::default();
     let mut start = None;

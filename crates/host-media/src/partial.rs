@@ -1,5 +1,6 @@
 //! Transactional partial-file staging, advisory locking, and atomic output publishing.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -12,8 +13,7 @@ use unicode_normalization::UnicodeNormalization;
 
 /// The absolute path, NFC-composed and lower-cased. Windows and macOS file systems usually ignore
 /// case, and macOS also normalization; the clients compare by the same rule.
-#[must_use]
-pub fn output_key(path: &Path) -> String {
+fn output_key(path: &Path) -> String {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     absolute
         .to_string_lossy()
@@ -235,7 +235,7 @@ fn sibling_path(final_path: &Path, tag: &str) -> Result<PathBuf, EncodeError> {
 /// # Errors
 /// When the file name is not UTF-8.
 pub fn partial_output_path(final_path: &Path) -> Result<PathBuf, EncodeError> {
-    sibling_path(final_path, TAG_PARTIAL)
+    Ok(Siblings::of(final_path)?.partial)
 }
 
 /// `<stem>.a2picture.<ext>` beside `final_path`: a finished file of pictures alone, which the
@@ -245,6 +245,202 @@ pub fn partial_output_path(final_path: &Path) -> Result<PathBuf, EncodeError> {
 /// When the file name is not UTF-8.
 pub fn picture_output_path(final_path: &Path) -> Result<PathBuf, EncodeError> {
     sibling_path(final_path, TAG_PICTURE)
+}
+
+struct Siblings {
+    partial: PathBuf,
+    probes: [PathBuf; 2],
+}
+
+impl Siblings {
+    fn of(final_path: &Path) -> Result<Self, EncodeError> {
+        Ok(Self {
+            partial: sibling_path(final_path, TAG_PARTIAL)?,
+            probes: [
+                sibling_path(final_path, TAG_PROBE[0])?,
+                sibling_path(final_path, TAG_PROBE[1])?,
+            ],
+        })
+    }
+}
+
+/// An output and every other name that writing it deletes or replaces.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClaimedNames {
+    output: PathBuf,
+    reserved: Vec<PathBuf>,
+}
+
+impl ClaimedNames {
+    fn iter(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(&self.output)
+            .chain(&self.reserved)
+            .map(PathBuf::as_path)
+    }
+}
+
+/// The names a [`PartialOutput`] at `output` takes. A file name that is not UTF-8 has no others,
+/// and its claim is refused.
+#[must_use]
+pub fn claimed_names(output: &Path) -> ClaimedNames {
+    ClaimedNames {
+        output: output.to_owned(),
+        reserved: Siblings::of(output)
+            .map(|Siblings { partial, probes }| std::iter::once(partial).chain(probes).collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// [`claimed_names`] of a proxy, which also writes its [`picture_output_path`].
+#[must_use]
+pub fn proxy_names(output: &Path) -> ClaimedNames {
+    let mut names = claimed_names(output);
+    if let Ok(pictures) = picture_output_path(output) {
+        let ClaimedNames { output, reserved } = claimed_names(&pictures);
+        names.reserved.push(output);
+        names.reserved.extend(reserved);
+    }
+    names
+}
+
+/// The names taken by the outputs of one request.
+#[derive(Debug, Default)]
+pub struct TakenNames(HashMap<String, PathBuf>);
+
+/// Two outputs of one request of which one would be written over, or deleted for, the other.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SharedName {
+    earlier: PathBuf,
+    later: PathBuf,
+    name: PathBuf,
+}
+
+impl std::fmt::Display for SharedName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let key = output_key(&self.name);
+        write!(
+            formatter,
+            "{} and {}",
+            self.earlier.display(),
+            self.later.display()
+        )?;
+        if key == output_key(&self.earlier) && key == output_key(&self.later) {
+            return Ok(());
+        }
+        write!(
+            formatter,
+            " ({} is a name an output uses for itself)",
+            self.name.display()
+        )
+    }
+}
+
+impl TakenNames {
+    /// Adds the names of one output.
+    ///
+    /// # Errors
+    /// When an earlier output has one of them.
+    pub fn take(&mut self, names: &ClaimedNames) -> Result<(), SharedName> {
+        for name in names.iter() {
+            if let Some(earlier) = self.0.insert(output_key(name), names.output.clone()) {
+                return Err(SharedName {
+                    earlier,
+                    later: names.output.clone(),
+                    name: name.to_owned(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Why [`refuse_inputs`] refused a request.
+#[derive(Debug)]
+pub enum InputRefusal {
+    /// Writing would replace or delete an input. The message names both.
+    Input(String),
+    /// A file's identity could not be read.
+    Io(std::io::Error),
+}
+
+/// Refuses outputs that would replace or delete an input, given as a label and a path. Files are
+/// compared by identity, so links are caught; names where no file is are free.
+///
+/// # Errors
+/// The first input in danger, or a file whose identity cannot be read.
+pub fn refuse_inputs(
+    outputs: &[ClaimedNames],
+    inputs: &[(String, &Path)],
+) -> Result<(), InputRefusal> {
+    for names in outputs {
+        for name in names.iter() {
+            if fs::symlink_metadata(name).is_err() {
+                continue;
+            }
+            let canonical = fs::canonicalize(name).ok();
+            for (label, input) in inputs {
+                let same = alpha2_os::same_file_at(name, input).map_err(InputRefusal::Io)?;
+                if same || lies_inside(canonical.as_deref(), input) {
+                    return Err(InputRefusal::Input(endangered(
+                        &names.output,
+                        name,
+                        label,
+                        same,
+                    )));
+                }
+            }
+        }
+    }
+    if outputs.is_empty() {
+        return Ok(());
+    }
+    let temporary = fs::canonicalize(std::env::temp_dir()).ok();
+    for (label, input) in inputs {
+        if is_staging_file(temporary.as_deref(), input) {
+            return Err(InputRefusal::Input(format!(
+                "{label} is {}, a name of the staging files that an export deletes from the temporary folder: rename the input",
+                input.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn lies_inside(canonical: Option<&Path>, input: &Path) -> bool {
+    input.is_dir()
+        && canonical.is_some_and(|name| {
+            fs::canonicalize(input).is_ok_and(|folder| name.starts_with(folder))
+        })
+}
+
+fn endangered(output: &Path, name: &Path, label: &str, same: bool) -> String {
+    let relation = if same { "is" } else { "lies inside" };
+    if name == output {
+        return format!(
+            "the output {} {relation} {label}: write it elsewhere",
+            output.display()
+        );
+    }
+    format!(
+        "writing {} would delete {}, which {relation} {label}: it is a name the output uses for itself; rename the input",
+        output.display(),
+        name.display()
+    )
+}
+
+fn is_staging_file(temporary: Option<&Path>, input: &Path) -> bool {
+    let staged = |path: &Path| {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(STAGING_PREFIX))
+    };
+    let linked = fs::symlink_metadata(input).is_ok_and(|metadata| metadata.is_symlink());
+    (linked || staged(input))
+        && fs::canonicalize(input).is_ok_and(|file| {
+            staged(&file)
+                && file
+                    .parent()
+                    .is_some_and(|folder| Some(folder) == temporary)
+        })
 }
 
 fn kept_tag(n: u32) -> String {
@@ -489,8 +685,7 @@ impl PartialOutput {
     /// # Errors
     /// When the folder cannot take a non-replacing rename, or a probe file cannot be written.
     fn probe(&self, seek: SeekNeed) -> Result<bool, EncodeError> {
-        let first = sibling_path(&self.target.path, TAG_PROBE[0])?;
-        let second = sibling_path(&self.target.path, TAG_PROBE[1])?;
+        let [first, second] = Siblings::of(&self.target.path)?.probes;
         for probe in [&first, &second] {
             match fs::remove_file(probe) {
                 Ok(()) => {}

@@ -54,6 +54,7 @@ mod proxy;
 pub use proxy::{ProxyMux, ProxyMuxReport, ProxyOriginal, ProxySound, mux_proxy};
 mod rate_control;
 pub use alpha2_host_media::rate_control::{AppliedRateControl, RateControlMechanism};
+mod sound_scan;
 #[cfg(test)]
 mod tests;
 pub use alpha2_host_media::{

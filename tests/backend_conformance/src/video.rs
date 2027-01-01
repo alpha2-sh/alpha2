@@ -496,6 +496,112 @@ pub fn video_seek_into_a_joined_part_shows_its_picture(backend: &dyn Backend) ->
     failures.outcome()
 }
 
+const CROP_BEGINS_MIDWAY: [(&str, &str); 2] = [
+    ("h264-two-parts", "h264-two-parts-crop-in-band.mp4"),
+    ("hevc-two-parts", "hevc-two-parts-crop-in-band.mp4"),
+];
+
+type TimeSizeAndHash = (i64, (u32, u32), Option<u64>);
+
+fn shown(frame: &DecodedVideoFrame, cropped_columns: u32) -> TimeSizeAndHash {
+    let mut frame = frame.clone();
+    frame.visible_rect.x += cropped_columns;
+    frame.visible_rect.width -= cropped_columns;
+    let rect = frame.visible_rect;
+    let hash = visible_samples_hash(&frame, FNV_OFFSET);
+    (frame.pts.ticks(), (rect.width, rect.height), hash)
+}
+
+fn shown_by_the_parts(
+    backend: &dyn Backend,
+    name: &str,
+) -> Result<Option<Vec<TimeSizeAndHash>>, String> {
+    let mut pictures = Vec::new();
+    for (part, start, cropped_columns) in [
+        ("first", MediaTime::ZERO, 0),
+        (
+            "second",
+            MediaTime::from_ticks(alpha2_time::TICKS_PER_SECOND),
+            8,
+        ),
+    ] {
+        let file = format!("{name}-{part}.mp4");
+        let Some(mut decoder) = video_or_refusal(backend, &file)? else {
+            return Ok(None);
+        };
+        for _ in 0..30 {
+            let (pts, size, hash) = shown(&first_frame(&mut *decoder)?, cropped_columns);
+            pictures.push((pts + start.ticks(), size, hash));
+        }
+    }
+    Ok(Some(pictures))
+}
+
+/// A file of one sample description whose second part's keyframe carries an SPS that crops 8
+/// columns off the left shows each part in its own window, played through and after seeks.
+///
+/// # Errors
+/// What differed.
+pub fn video_a_crop_that_begins_midway_starts_with_its_picture(backend: &dyn Backend) -> Outcome {
+    let mut failures = Failures::default();
+    let cancel = CancelToken::default();
+    for (name, file) in CROP_BEGINS_MIDWAY {
+        let Some(expected) = shown_by_the_parts(backend, name)? else {
+            continue;
+        };
+        let Some(mut decoder) = video_or_refusal(backend, file)? else {
+            continue;
+        };
+        let mut wrong = Vec::new();
+        for (index, expected) in expected.iter().enumerate() {
+            match first_frame(&mut *decoder) {
+                Ok(frame) => {
+                    let (time, size, hash) = shown(&frame, 0);
+                    if (time, size, hash) != *expected {
+                        wrong.push((index, Ok((time, size))));
+                    }
+                }
+                Err(error) => {
+                    wrong.push((index, Err(error)));
+                    break;
+                }
+            }
+        }
+        failures.check(wrong.is_empty(), || {
+            format!(
+                "{file} played through: {} of {} pictures are wrong, from {:?} to {:?}",
+                wrong.len(),
+                expected.len(),
+                wrong[0],
+                wrong[wrong.len() - 1]
+            )
+        });
+        for targets in [&[35][..], &[5, 35, 29, 30, 59, 5]] {
+            let Some(mut decoder) = video_or_refusal(backend, file)? else {
+                continue;
+            };
+            for (generation, index) in (0_u64..).zip(targets) {
+                let time = MediaTime::from_ticks(expected[*index].0);
+                let seen = match decoder.seek(request(time, generation), &cancel) {
+                    Ok(answer) => match answer.event {
+                        DecodeEvent::Video(frame) => Ok(shown(&frame, 0)),
+                        event => Err(format!("{event:?}")),
+                    },
+                    Err(error) => Err(error.to_string()),
+                };
+                failures.check(seen.as_ref() == Ok(&expected[*index]), || {
+                    format!(
+                        "{file}: seeks to pictures {targets:?}, number {generation}: {seen:?}, not \
+                         {:?}",
+                        expected[*index]
+                    )
+                });
+            }
+        }
+    }
+    failures.outcome()
+}
+
 /// Every sync sample of an open GOP file starts a decode that shows the frame a linear decode
 /// shows there, pixel for pixel.
 ///

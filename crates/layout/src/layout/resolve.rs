@@ -1,8 +1,9 @@
-//! Flexbox and grid resolution with taffy. This is the only file that names taffy.
+//! Flexbox and grid resolution with taffy. Only this file and `tree` name taffy.
 
+use super::tree::{Content, Tree};
 use super::{NodeRects, ResolvedLayout, wrap};
 use crate::PictureSize;
-use alpha2_eval::{EvaluatedLayout, EvaluatedNode, NodeContent, NodeLayout, Sides};
+use alpha2_eval::{EvaluatedLayout, EvaluatedNode, EvaluatedText, NodeContent, NodeLayout, Sides};
 use alpha2_model::{
     AlignContent, AlignItems, Display, FlexDirection, FlexWrap, GridAutoFlow, GridEdge,
     GridPlacement, JustifyContent, LayoutLength, Overflow, Position, RepeatCount, TrackBreadth,
@@ -13,18 +14,8 @@ use std::sync::Arc;
 use taffy::{
     AvailableSpace, Dimension, GridTemplateComponent, GridTemplateRepetition, LengthPercentage,
     LengthPercentageAuto, MaxTrackSizingFunction, MinTrackSizingFunction, NodeId, Point, Rect,
-    RepetitionCount, Size, Style, TaffyTree, TrackSizingFunction,
+    RepetitionCount, Size, Style, TrackSizingFunction,
 };
-
-/// What a leaf measures by.
-#[derive(Copy, Clone)]
-enum NodeContext {
-    /// The text node with this index among the shaped texts.
-    Text(usize),
-    Image(Size<f32>),
-    /// A shape node, an empty node, or an empty text: no size of its own.
-    Other,
-}
 
 /// Lays `layout` out on a picture of `size` pixels. `shaped` holds each text node's shaped
 /// text in preorder, `None` for empty text.
@@ -37,141 +28,107 @@ pub fn resolve(
 ) -> ResolvedLayout {
     let (width, height) = (size.width() as f32, size.height() as f32);
     let unit = width.min(height);
-    let mut tree = TaffyTree::<NodeContext>::new();
-    let mut ids = Vec::new();
-    let mut texts = 0;
     let mut evaluated = Vec::new();
     super::texts(&layout.root, &mut evaluated);
-    let root = build(
-        &mut tree,
+    let measure = |content, known, available| {
+        let known = content_known(known, available);
+        match content {
+            Content::Text(index) => {
+                shaped
+                    .get(index)
+                    .and_then(Option::as_deref)
+                    .map_or(Size::ZERO, |text| {
+                        let node = evaluated.get(index).copied().flatten();
+                        text_size(text, node, known, available)
+                    })
+            }
+            Content::Image(natural) => replaced_size(known, natural),
+            Content::Other => known.unwrap_or(Size::ZERO),
+        }
+    };
+    let mut tree = Tree::new(measure);
+    let space = Size { width, height };
+    let root = build(&mut tree, None, &layout.root, unit, Some(space), &mut 0);
+    tree.lay_out(root, space);
+    let mut nodes = Vec::new();
+    collect(
+        &tree,
         &layout.root,
-        unit,
-        Some(Size { width, height }),
-        &mut ids,
-        &mut texts,
+        [0.0, 0.0],
+        (shaped, unit),
+        &mut 0,
+        &mut nodes,
     );
-    // A tree built from a valid layout always lays out; a failure leaves every rect empty.
-    let laid_out = tree
-        .compute_layout_with_measure(
-            root,
-            Size {
-                width: AvailableSpace::Definite(width),
-                height: AvailableSpace::Definite(height),
-            },
-            |inputs, _, context, style| match context {
-                Some(NodeContext::Text(index)) => {
-                    let text = shaped.get(*index).and_then(Option::as_deref);
-                    let node_text = evaluated.get(*index).copied().flatten();
-                    // The automatic height ends at the clamp point of a clamp by count.
-                    let limit = node_text
-                        .and_then(|text| text.line_clamp.as_ref())
-                        .and_then(|clamp| clamp.max_lines);
-                    let headroom = node_text.map_or(1.0, |text| text.advance_headroom);
-                    taffy::compute_leaf_layout(
-                        inputs,
-                        style,
-                        |_, _| 0.0,
-                        |known, available| {
-                            let Some(text) = text else {
-                                return Size::ZERO;
-                            };
-                            let (min, max) = (
-                                text.min_content_width() * headroom,
-                                text.max_content_width() * headroom,
-                            );
-                            let width = known.width.unwrap_or(match available.width {
-                                AvailableSpace::MinContent => min,
-                                AvailableSpace::MaxContent => max,
-                                AvailableSpace::Definite(space) => space.min(max).max(min),
-                            });
-                            let height = known.height.unwrap_or_else(|| {
-                                text.lines_within(
-                                    alpha2_text::wrap_width(wrap(width), headroom),
-                                    limit,
-                                )
-                                .lines
-                                .height
-                            });
-                            Size { width, height }
-                        },
-                    )
-                }
-                Some(NodeContext::Image(natural)) => taffy::compute_leaf_layout(
-                    inputs,
-                    style,
-                    |_, _| 0.0,
-                    |known, _| replaced_size(known, *natural),
-                ),
-                _ => taffy::compute_leaf_layout(
-                    inputs,
-                    style,
-                    |_, _| 0.0,
-                    |known, _| Size {
-                        width: known.width.unwrap_or(0.0),
-                        height: known.height.unwrap_or(0.0),
-                    },
-                ),
-            },
-        )
-        .is_ok();
-    let mut nodes = Vec::with_capacity(ids.len());
-    if laid_out {
-        collect(
-            &tree,
-            &layout.root,
-            &ids,
-            [0.0, 0.0],
-            &mut 0,
-            (shaped, unit),
-            &mut 0,
-            &mut nodes,
-        );
-    } else {
-        nodes.resize(ids.len(), NodeRects::default());
-    }
     ResolvedLayout { nodes }
 }
 
-/// Adds `node` and its subtree to `tree`, children first; `ids` gets each node's id in
-/// preorder.
-fn build(
-    tree: &mut TaffyTree<NodeContext>,
+fn build<M>(
+    tree: &mut Tree<M>,
+    parent: Option<NodeId>,
     node: &EvaluatedNode,
     unit: f32,
     root_size: Option<Size<f32>>,
-    ids: &mut Vec<NodeId>,
     texts: &mut usize,
 ) -> NodeId {
-    let style = taffy_style(&node.layout, unit, root_size);
-    let slot = ids.len();
-    ids.push(NodeId::from(0_u64));
-    let id = match &node.content {
-        NodeContent::Children(children) => {
-            let children = children
-                .iter()
-                .map(|child| build(tree, child, unit, None, ids, texts))
-                .collect::<Vec<_>>();
-            tree.new_with_children(style, &children)
-        }
+    let content = match &node.content {
         NodeContent::Text(_) => {
             let index = *texts;
             *texts += 1;
-            tree.new_leaf_with_context(style, NodeContext::Text(index))
+            Content::Text(index)
         }
-        NodeContent::Image(image) => tree.new_leaf_with_context(
-            style,
-            NodeContext::Image(Size {
-                width: image.size.x * unit,
-                height: image.size.y * unit,
-            }),
-        ),
-        NodeContent::Empty | NodeContent::Shape(_) => {
-            tree.new_leaf_with_context(style, NodeContext::Other)
+        NodeContent::Image(image) => Content::Image(Size {
+            width: image.size.x * unit,
+            height: image.size.y * unit,
+        }),
+        NodeContent::Children(_) | NodeContent::Empty | NodeContent::Shape(_) => Content::Other,
+    };
+    let id = tree.add(parent, taffy_style(&node.layout, unit, root_size), content);
+    if let NodeContent::Children(children) = &node.content {
+        for child in children {
+            build(tree, Some(id), child, unit, None, texts);
         }
     }
-    .expect("taffy adds nodes without failing");
-    ids[slot] = id;
     id
+}
+
+fn text_size(
+    text: &ShapedText,
+    node: Option<&EvaluatedText>,
+    known: Size<Option<f32>>,
+    available: Size<AvailableSpace>,
+) -> Size<f32> {
+    // The automatic height ends at the clamp point of a clamp by count.
+    let limit = node
+        .and_then(|node| node.line_clamp.as_ref())
+        .and_then(|clamp| clamp.max_lines);
+    let headroom = node.map_or(1.0, |node| node.advance_headroom);
+    let (min, max) = (
+        text.min_content_width() * headroom,
+        text.max_content_width() * headroom,
+    );
+    let width = known.width.unwrap_or(match available.width {
+        AvailableSpace::MinContent => min,
+        AvailableSpace::MaxContent => max,
+        AvailableSpace::Definite(space) => space.min(max).max(min),
+    });
+    let height = known.height.unwrap_or_else(|| {
+        text.lines_within(alpha2_text::wrap_width(wrap(width), headroom), limit)
+            .lines
+            .height
+    });
+    Size { width, height }
+}
+
+/// The known sides of the content box. taffy passes a measure function the border box as
+/// `known`, and the content box as `available` wherever a side is known.
+fn content_known(known: Size<Option<f32>>, available: Size<AvailableSpace>) -> Size<Option<f32>> {
+    let content = |known: Option<f32>, available: AvailableSpace| {
+        known.and(available.into_option()).map(|side| side.max(0.0))
+    };
+    Size {
+        width: content(known.width, available.width),
+        height: content(known.height, available.height),
+    }
 }
 
 fn replaced_size(known: Size<Option<f32>>, natural: Size<f32>) -> Size<f32> {
@@ -468,21 +425,17 @@ fn grid_style(node: &NodeLayout, unit: f32) -> Style {
 
 /// Reads each node's rects in preorder as absolute whole-pixel boxes, summed from the
 /// rounded locations (taffy rounds by absolute position).
-#[allow(clippy::too_many_arguments)]
-fn collect(
-    tree: &TaffyTree<NodeContext>,
+fn collect<M>(
+    tree: &Tree<M>,
     node: &EvaluatedNode,
-    ids: &[NodeId],
     origin: [f32; 2],
-    index: &mut usize,
     (shaped, unit): (&[Option<Arc<ShapedText>>], f32),
     texts: &mut usize,
     out: &mut Vec<NodeRects>,
 ) {
-    let id = ids[*index];
-    *index += 1;
-    let rounded = tree.layout(id).expect("laid out");
-    let unrounded = tree.unrounded_layout(id);
+    let slot = out.len();
+    let rounded = tree.rounded(slot);
+    let unrounded = tree.unrounded(slot);
     let left = origin[0] + rounded.location.x;
     let top = origin[1] + rounded.location.y;
     let border = [
@@ -517,7 +470,6 @@ fn collect(
         - unrounded.padding.top
         - unrounded.padding.bottom)
         .max(0.0);
-    let slot = out.len();
     out.push(NodeRects {
         border,
         padding,
@@ -550,16 +502,7 @@ fn collect(
         NodeContent::Children(children) => {
             for child in children {
                 let at = out.len();
-                collect(
-                    tree,
-                    child,
-                    ids,
-                    [left, top],
-                    index,
-                    (shaped, unit),
-                    texts,
-                    out,
-                );
+                collect(tree, child, [left, top], (shaped, unit), texts, out);
                 if child.layout.position == Position::Relative {
                     let [l, t, r, b] = out[at].border;
                     overflow |= l < padding[0] - 0.5

@@ -17,6 +17,7 @@ macro_rules! out {
     }};
 }
 
+use alpha2_host_media::partial::{InputRefusal, claimed_names, refuse_inputs};
 use alpha2_media::{
     AudioBlock, BitrateMode, CancelToken, ColorMatrix, ColorMetadata, ColorRange, Container,
     DecodeEvent, DecodeRequest, DecodeRequestKind, DecodedVideoFrame, Decoder, EncodeEvent,
@@ -249,6 +250,7 @@ fn run(mut args: Vec<String>, decoding: &mut Decoding) -> Result<(), String> {
         "render" => {
             let output = args.next().ok_or_else(usage)?;
             ensure_no_more(args)?;
+            check_png_output(&path, &output)?;
             let mut decoder = decoding.video(&path)?;
             let cancel = CancelToken::default();
             let frame = loop {
@@ -268,6 +270,7 @@ fn run(mut args: Vec<String>, decoding: &mut Decoding) -> Result<(), String> {
         "export-audio" => {
             let output = args.next().ok_or_else(usage)?;
             ensure_no_more(args)?;
+            refuse_output_over_input(&path, &output)?;
             export_audio(decoding, &path, &output)?;
         }
         "waveform" => {
@@ -692,6 +695,26 @@ fn ensure_no_more(mut args: impl Iterator<Item = String>) -> Result<(), String> 
     }
 }
 
+fn refuse_output_over_input(input: &str, output: &str) -> Result<(), String> {
+    let inputs = [("the input".to_owned(), std::path::Path::new(input))];
+    refuse_inputs(&[claimed_names(std::path::Path::new(output))], &inputs).map_err(|refusal| {
+        match refusal {
+            InputRefusal::Input(message) => message,
+            InputRefusal::Io(error) => error.to_string(),
+        }
+    })
+}
+
+fn check_png_output(input: &str, output: &str) -> Result<(), String> {
+    let png = std::path::Path::new(output)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("png"));
+    if !png {
+        return Err(format!("the output must end in .png, and it is {output}"));
+    }
+    refuse_output_over_input(input, output)
+}
+
 /// Re-encodes a file's video at its own size or shrunk to a proxy.
 ///
 /// The output keeps the source's display matrix and pixel aspect ratio. It runs at the nominal
@@ -714,6 +737,7 @@ fn transcode(
             _ => return Err(usage()),
         }
     }
+    refuse_output_over_input(path, &output)?;
     let probed = probe(std::path::Path::new(path)).map_err(|error| format!("{error:?}"))?;
     let stream = probed
         .selected_video_stream()
@@ -722,20 +746,11 @@ fn transcode(
     let (width, height) = stream
         .dimensions
         .ok_or_else(|| "missing dimensions".to_owned())?;
-    // A proxy is the full size divided and rounded down to even, as each frame is shrunk.
-    let (width, height) = if factor == 1 {
-        (width, height)
-    } else {
-        ((width / factor) & !1, (height / factor) & !1)
-    };
+    let (width, height) = shrunk_size((width, height), factor);
     let frame_rate = stream
         .frame_rate
         .ok_or_else(|| "missing frame rate".to_owned())?;
-    let container = std::path::Path::new(&output)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .and_then(Container::from_extension)
-        .ok_or_else(|| "the output must end in .mp4, .m4v, .mov, .mkv or .webm".to_owned())?;
+    let container = named_container(&output)?;
     let codec = transcode_codec(requested_codec.as_deref(), container, (width, height))?;
     let mut decoder = decoding.video(path)?;
     let mut sink = NativeVideoEncodeSink::create(
@@ -744,7 +759,7 @@ fn transcode(
             width,
             height,
             frame_rate,
-            color: transcode_color(stream.color)?,
+            color: transcode_color(stream.color, codec)?,
             rate_control: VideoRateControl {
                 bitrate: 8_000_000 / u64::from(factor * factor),
                 mode: BitrateMode::Variable,
@@ -756,7 +771,12 @@ fn transcode(
                 sample_aspect_ratio: stream.sample_aspect_ratio,
             },
             container,
-            pixels: alpha2_media::PixelLayout::YUV420P,
+            pixels: alpha2_media::resolve_pixels(
+                codec.model(),
+                container,
+                alpha2_media::OutputPixels::default(),
+            )
+            .map_err(|error| error.to_string())?,
             keyframe_interval: None,
         },
     )
@@ -805,6 +825,22 @@ fn transcode(
     Ok(())
 }
 
+fn named_container(output: &str) -> Result<Container, String> {
+    std::path::Path::new(output)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .and_then(Container::from_extension)
+        .ok_or_else(|| "the output must end in .mp4, .m4v, .mov, .mkv or .webm".to_owned())
+}
+
+const fn shrunk_size((width, height): (u32, u32), factor: u32) -> (u32, u32) {
+    if factor == 1 {
+        (width, height)
+    } else {
+        ((width / factor) & !1, (height / factor) & !1)
+    }
+}
+
 /// The codec `transcode` writes into `container` at `size`: the requested id, else the
 /// container's default, else the first encodable one it offers. Encoders whose minimum exceeds
 /// `size` (NVENC) do not count.
@@ -844,9 +880,13 @@ fn transcode_codec(
     Ok(chosen.codec)
 }
 
-/// The colour `transcode`'s 4:2:0 output is tagged with. YCbCr keeps its tags; RGB is converted to
-/// BT.709 limited range. HDR is refused, since nothing here tone-maps.
-fn transcode_color(source: Option<ColorMetadata>) -> Result<ColorMetadata, String> {
+/// The colour `transcode`'s output is tagged with. YCbCr keeps its tags, but `ProRes` is limited
+/// range, since its `MOV` stream cannot say otherwise; RGB is converted to BT.709 limited range.
+/// HDR is refused, since nothing here tone-maps.
+fn transcode_color(
+    source: Option<ColorMetadata>,
+    codec: NativeVideoCodec,
+) -> Result<ColorMetadata, String> {
     let color = source.unwrap_or_default();
     if color.is_hdr() {
         return Err(format!(
@@ -857,6 +897,11 @@ fn transcode_color(source: Option<ColorMetadata>) -> Result<ColorMetadata, Strin
     Ok(if color.matrix == ColorMatrix::Rgb {
         ColorMetadata {
             matrix: ColorMatrix::Bt709,
+            range: ColorRange::Limited,
+            ..color
+        }
+    } else if codec == NativeVideoCodec::ProRes {
+        ColorMetadata {
             range: ColorRange::Limited,
             ..color
         }
@@ -906,6 +951,7 @@ fn thumbnail(
         _ => return Err(usage()),
     };
     ensure_no_more(args)?;
+    check_png_output(path, &output)?;
     let mut decoder = decoding.video(path)?;
     let cancel = CancelToken::default();
     let span = if at.is_none() {

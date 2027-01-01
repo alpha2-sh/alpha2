@@ -956,7 +956,7 @@ impl TextRasterizer {
                     &units,
                 )
             }
-            _ => Vec::new(),
+            _ => None,
         };
         let highlight = request
             .highlight
@@ -994,7 +994,7 @@ impl TextRasterizer {
                         .iter()
                         .map(|run| [run.left, run.top, run.right, run.bottom]),
                 )
-                .chain(pieces.iter().map(|piece| piece.reach))
+                .chain(pieces.iter().flatten().map(|piece| piece.reach))
         {
             for (side, reach) in
                 boxes
@@ -1265,7 +1265,7 @@ impl TextRasterizer {
             width,
             margins,
             &line_boxes,
-            (&run_boxes, &run_layers, &pieces),
+            (&run_boxes, &run_layers, pieces.as_deref()),
             &highlight,
             &bands,
             ink,
@@ -1444,7 +1444,7 @@ fn box_pieces(
     affines: &[Affine],
     drawn: &[Option<(f32, f32)>],
     units: &[[f32; 4]],
-) -> Vec<BoxPiece> {
+) -> Option<Vec<BoxPiece>> {
     let piece = |line: usize, strip: [f32; 2], owner: usize| -> Option<BoxPiece> {
         let keep = Keep::of(&states[owner], affines[owner], units[owner]);
         if matches!(keep, Keep::Nothing) || states[owner].opacity <= 0.0 {
@@ -1522,7 +1522,7 @@ fn box_pieces(
             }
         }
     }
-    if still { Vec::new() } else { pieces }
+    (!still).then_some(pieces)
 }
 
 /// How much of a cluster's tiles its reveal edges keep.

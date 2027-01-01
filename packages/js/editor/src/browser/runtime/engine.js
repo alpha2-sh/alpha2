@@ -70,7 +70,7 @@ export class Engine {
    * @param {any} sources
    * @param {any} library
    * @param {import("../types.js").RuntimeAssets} [runtimeAssets]
-   * @param {{ unreadableFrames?: string, videoConversion?: "engine" | "browser", opaqueEngineFrames?: "refuse" | "present-degraded", renderer?: "auto" | "gpu" | "cpu", wasmModule?: WebAssembly.Module }} [options]
+   * @param {{ unreadableFrames?: string, videoConversion?: "engine" | "browser", opaqueEngineFrames?: "refuse" | "present-degraded", renderer?: "auto" | "gpu" | "cpu", cpuReason?: string, wasmModule?: WebAssembly.Module }} [options]
    */
   constructor(
     canvas,
@@ -82,11 +82,13 @@ export class Engine {
       videoConversion,
       opaqueEngineFrames,
       renderer = "auto",
+      cpuReason,
       wasmModule,
     } = {},
   ) {
     /** `"auto"` (hardware GPU, else CPU), `"gpu"` or `"cpu"`, as `createRenderer` takes them. */
     this.renderer = renderer;
+    this.cpuReason = cpuReason;
     this.rendererChoice = null;
     this.runtimeAssets = runtimeAssets;
     this.wasmModule = wasmModule;
@@ -123,7 +125,10 @@ export class Engine {
     );
     this.#registry = wasm;
     this.#projectLoads = new ProjectLoads(wasm);
-    this.rendererChoice = choice;
+    this.rendererChoice =
+      choice.renderer === "cpu" && this.cpuReason !== undefined
+        ? { ...choice, rendererReason: this.cpuReason }
+        : choice;
     this.#effectResources = new Map();
     this.#sizeResultCache();
     this.#supply = new FrameSupply(this.#registry, {
@@ -456,6 +461,11 @@ export class Engine {
     this.sources.setFonts?.(fonts.filter((font) => !left.has(font)));
     this.#revision += 1;
     return refused;
+  }
+
+  /** Families that drawn texts asked for and no caption font had, sorted, as spelled. */
+  get unmatchedFontFamilies() {
+    return this.#registry?.unmatchedFontFamilies ?? [];
   }
 
   resize(width, height) {

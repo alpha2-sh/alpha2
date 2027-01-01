@@ -2031,3 +2031,65 @@ test("a batch of moves refuses each move with the answer a single one gets", () 
   ]);
   assert.deepEqual(spans(arrived, "main"), [["b", 0, 2]]);
 });
+
+test("every ripple edit refuses content of a sync track in the time it closes", () => {
+  const frame = 4000;
+  const project = ({ overlay, cue }) =>
+    tracksProject([
+      {
+        id: "main",
+        name: "Main",
+        kind: "video",
+        clips: [
+          span("a", "v", 0, 30 * frame),
+          span("b", "v", 30 * frame, 60 * frame),
+        ],
+      },
+      {
+        id: "overlay",
+        name: "Overlay",
+        kind: "video",
+        clips: overlay
+          ? [span("in", "v", overlay[0] * frame, overlay[1] * frame)]
+          : [],
+      },
+      {
+        id: "said",
+        name: "Said",
+        kind: "caption",
+        captions: {
+          cues: cue
+            ? [
+                {
+                  timeline_range: {
+                    start: cue[0] * frame,
+                    end: cue[1] * frame,
+                  },
+                  text: "said",
+                },
+              ]
+            : [],
+        },
+      },
+    ]);
+  const sync = { syncTracks: ["main", "overlay", "said"] };
+  const edits = {
+    "trims the end": (p) => rippleTrim(p, "a", "end", 20 * frame, sync),
+    "retimes the end": (p) =>
+      retime(p, "a", 20 * frame, { ...sync, ripple: true }),
+    "trims the start": (p) => rippleTrim(p, "a", "start", 29 * frame, sync),
+    deletes: (p) => rippleDelete(p, "a", sync),
+  };
+  for (const [name, edited] of Object.entries(edits)) {
+    for (const [content, track] of [
+      [{ overlay: [22, 28] }, "overlay"],
+      [{ cue: [21, 29] }, "said"],
+    ]) {
+      const refused = edited(project(content));
+      assert.equal(refused.ok, false, `${name} over ${track}`);
+      assert.equal(refused.error.code, "sync_conflict", name);
+      assert.match(refused.error.message, new RegExp(`track ${track} has`));
+    }
+    accepted(edited(project({ overlay: [40, 50], cue: [31, 39] })));
+  }
+});

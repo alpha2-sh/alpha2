@@ -53,6 +53,28 @@ test("a renderer that lost its device takes a new canvas size and leaves recover
   assert.throws(() => engine.resize(99_999, 720), { code: "INVALID_INPUT" });
 });
 
+test("a renderer moved to the cpu tells the reason it was given, any other its own", async (t) => {
+  const { registry } = await started(64, 36);
+  const Registry = registry.constructor;
+  Registry.createCpu = (canvas) => new Registry(canvas);
+  t.after(() => delete Registry.createCpu);
+  const reason = async (options) => {
+    const engine = new Engine(
+      new globalThis.OffscreenCanvas(64, 36),
+      {},
+      { get: () => null },
+      {},
+      options,
+    );
+    await engine.start();
+    return engine.rendererChoice.rendererReason;
+  };
+  const cpuReason = "the GPU was lost: it hung";
+  assert.equal(await reason({ renderer: "cpu", cpuReason }), cpuReason);
+  assert.match(await reason({ renderer: "cpu" }), /was asked for/);
+  assert.equal(await reason({ renderer: "gpu", cpuReason }), null);
+});
+
 const withLuts = (resources, drawn) => ({
   settings: { width: 64, height: 36 },
   sources: [],

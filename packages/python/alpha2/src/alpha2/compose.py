@@ -247,9 +247,10 @@ def Shape(
     duration: float | None = None,
     inset: float | abc.Sequence[float] | None = None,
 ) -> Node:
-    """Outlines (``{"shape": "rect" | "ellipse" | "polygon" | "star" | "path", ...}``) in the
-    node's unit square, filled and stroked as one path. Paints are colors, theme colors
-    (:func:`ThemeColor`) or gradients; without fill or stroke it fills with the theme's accent."""
+    """Outlines (``{"shape": "rect" | "ellipse" | "circle" | "polygon" | "star" | "path",
+    ...}``) in the node's unit square, filled and stroked as one path. Paints are colors,
+    theme colors (:func:`ThemeColor`) or gradients; without fill or stroke it fills with the
+    theme's accent."""
     return _node(
         "shape",
         shapes=[dict(shape) for shape in shapes],

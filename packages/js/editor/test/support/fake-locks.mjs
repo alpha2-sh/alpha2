@@ -3,6 +3,7 @@ export class FakeLocks {
   #held = new Map();
   #waiting = [];
   async request(name, options, callback) {
+    if (callback === undefined) return this.request(name, {}, options);
     const mode = options.mode ?? "exclusive";
     const free = () => {
       const held = this.#held.get(name);
@@ -32,11 +33,21 @@ export class FakeLocks {
       return await callback({ name, mode });
     } finally {
       if (--held.count === 0) this.#held.delete(name);
-      const waiting = this.#waiting;
-      this.#waiting = [];
-      for (const waiter of waiting)
-        if (waiter.free()) waiter.wake();
-        else this.#waiting.push(waiter);
+      this.#wakeFree();
     }
+  }
+  #wakeFree() {
+    const waiting = this.#waiting;
+    this.#waiting = [];
+    for (const waiter of waiting)
+      if (waiter.free()) waiter.wake();
+      else this.#waiting.push(waiter);
+  }
+  endHolderOf(name) {
+    this.#held.delete(name);
+    this.#wakeFree();
+  }
+  get waiting() {
+    return this.#waiting.length;
   }
 }

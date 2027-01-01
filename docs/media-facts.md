@@ -39,8 +39,16 @@ A remote file is measured by range requests. Raw AAC, and MP3 without a usable f
 | Pixel shape | The container's, unless it states square samples or none; then the parameter sets' |
 | Color | What the container declares, else what the stream declares. The color space of VP9 names a whole recommendation, primaries included |
 | Frame rate | Measured from the presentation times of the first packets |
+| Transparency | Carried, opaque or not known, from the headers alone. Only an opaque picture hides what lies under it |
 
-A still has the size and the turn its header gives.
+A still has the size and the turn its header gives, and square pixels: a print resolution changes nothing.
+
+| Still | Carries transparency | Opaque | Not known |
+| --- | --- | --- | --- |
+| PNG | Color type 4 or 6, or a `tRNS` chunk | Every other | - |
+| JPEG | - | Always | - |
+| WebP, lossy | The alpha flag, or an `ALPH` chunk | Without both | - |
+| WebP, lossless | The alpha flag or the `alpha_is_used` bit | - | Without both, since the format calls that bit a hint |
 
 ## Sound
 

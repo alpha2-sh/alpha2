@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use alpha2_host_media::partial::{TakenNames, claimed_names};
+
 /// The most stills one request draws.
 pub const MAX_STILLS: usize = 256;
 
@@ -21,7 +23,7 @@ pub fn check_still_entries<'a>(
             entries.len()
         ));
     }
-    let mut outputs = std::collections::HashMap::new();
+    let mut outputs = TakenNames::default();
     for (time, output) in entries {
         if time < 0 {
             return Err(format!(
@@ -34,15 +36,9 @@ pub fn check_still_entries<'a>(
         if output.as_os_str().is_empty() {
             return Err("a still's output must not be empty".to_owned());
         }
-        if let Some(earlier) =
-            outputs.insert(alpha2_host_media::partial::output_key(output), output)
-        {
-            return Err(format!(
-                "two stills write one file: {} and {}",
-                earlier.display(),
-                output.display()
-            ));
-        }
+        outputs
+            .take(&claimed_names(output))
+            .map_err(|shared| format!("two stills write one file: {shared}"))?;
     }
     Ok(())
 }
@@ -79,6 +75,14 @@ mod tests {
         assert_eq!(
             check_still_entries([(0, Some(one)), (1, Some(one))]),
             Err("two stills write one file: one.png and one.png".to_owned())
+        );
+        let partial = Path::new("one.a2partial.png");
+        assert_eq!(
+            check_still_entries([(0, Some(one)), (0, Some(partial))]),
+            Err(
+                "two stills write one file: one.png and one.a2partial.png (one.a2partial.png is a name an output uses for itself)"
+                    .to_owned()
+            )
         );
     }
 }

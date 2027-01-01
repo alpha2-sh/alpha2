@@ -44,7 +44,7 @@ use alpha2_ffmpeg_bridge::{
 use alpha2_media::{
     AudioBlock, CancelToken, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest, DecodeResult,
     DecodedVideoFrame, Decoder, MAX_AUDIO_CHANNELS, Orientation, SampleAspectRatio, SourceAlpha,
-    Speaker, SpeakerLayout, StreamInfo, StreamKind,
+    Speaker, SpeakerLayout, StreamAlpha, StreamInfo, StreamKind,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND};
 use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecParameters, AVCodecRef, AVPacket};
@@ -1373,7 +1373,7 @@ impl NativeDecoder {
         let sample_aspect_ratio = selected.sample_aspect_ratio;
         // HDR decodes like any 10-bit stream; the renderer tone-maps it or the project refuses it.
         let color = selected.color;
-        let alpha = selected.alpha;
+        let alpha = selected.alpha.carried();
         let (recipe, dropped_layer) = {
             let stream = &input.streams()[video_index];
             let parameters = stream.codecpar();
@@ -1471,6 +1471,7 @@ impl NativeDecoder {
         let orientation = selected.orientation;
         let sample_aspect_ratio = selected.sample_aspect_ratio;
         let color = selected.color;
+        let alpha = selected.alpha.carried();
         if selected.color.is_some_and(ColorMetadata::is_hdr) {
             return Err(HardwareOpenError::new(
                 UnsupportedColor,
@@ -1480,8 +1481,8 @@ impl NativeDecoder {
         let (recipe, dropped_layer) = {
             let stream = &input.streams()[video_index];
             let parameters = stream.codecpar();
-            let dropped_layer = session_dropped_layer(&parameters, selected.alpha);
-            if selected.alpha == Some(SourceAlpha::HevcAuxiliaryLayer)
+            let dropped_layer = session_dropped_layer(&parameters, alpha);
+            if alpha == Some(SourceAlpha::HevcAuxiliaryLayer)
                 && spec.hevc_alpha_base_layer != crate::video_frame::HevcAlphaBaseLayer::AsCoded
             {
                 return Err(HardwareOpenError::new(
@@ -1542,7 +1543,7 @@ impl NativeDecoder {
                 ));
             };
             // FFmpeg's hwaccels output no plane of a format's own alpha.
-            if let Some(alpha @ SourceAlpha::Planar) = selected.alpha {
+            if let Some(alpha @ SourceAlpha::Planar) = alpha {
                 return Err(HardwareOpenError::new(
                     crate::video_frame::HardwareDecodeFallback::AlphaChannel,
                     DecodeError::Unsupported(format!(
@@ -1576,7 +1577,7 @@ impl NativeDecoder {
             .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
         let (prefetched, slack) = read_presentation_slack(&mut input, video_index, time_base);
         let (alpha, alpha_dropped) =
-            alpha_companion(selected.alpha, &prefetched, video_index, threads, time_base)
+            alpha_companion(alpha, &prefetched, video_index, threads, time_base)
                 .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
         let expected = ExpectedPictures::of(decoder.codec_id, &recipe.record());
         Ok(Self {
@@ -1733,7 +1734,9 @@ impl NativeDecoder {
     /// picture's own (broadcast streams may change it), else the probed one.
     pub(crate) fn picture_sample_aspect_ratio(&self, frame: &AVFrame) -> SampleAspectRatio {
         // A ratio the container declares is the probed one, and overrides the picture's.
-        if declared_sar(self.input.streams()[self.video_index].sample_aspect_ratio).is_some() {
+        if is_still(&self.input)
+            || declared_sar(self.input.streams()[self.video_index].sample_aspect_ratio).is_some()
+        {
             return self.sample_aspect_ratio;
         }
         declared_sar(frame.sample_aspect_ratio).unwrap_or(self.sample_aspect_ratio)
@@ -2353,7 +2356,7 @@ const NO_ALPHA_STREAM: &str = "its blocks carry no alpha data";
 /// Why a software session would decode `stream` without its alpha, for conform reports.
 #[must_use]
 pub fn alpha_dropped_reason(stream: &StreamInfo) -> Option<&'static str> {
-    match stream.alpha? {
+    match stream.alpha.carried()? {
         SourceAlpha::HevcAuxiliaryLayer => Some(HEVC_ALPHA_NOT_DECODED),
         SourceAlpha::Vp9SideData | SourceAlpha::Planar => None,
     }
@@ -2408,12 +2411,10 @@ fn session_dropped_layer(
     }
 }
 
-/// How `stream` carries alpha: VP9's `alpha_mode` tag, an HEVC auxiliary layer, or a pixel
-/// format with an alpha plane.
 fn source_alpha(
     metadata: Option<rsmpeg::avutil::AVDictionaryRef<'_>>,
     parameters: &rsmpeg::avcodec::AVCodecParameters,
-) -> Option<SourceAlpha> {
+) -> StreamAlpha {
     let tagged = || {
         metadata
             .and_then(|metadata| {
@@ -2424,19 +2425,23 @@ fn source_alpha(
             .unwrap_or(false)
     };
     match parameters.codec_id {
-        ffi::AV_CODEC_ID_VP9 if tagged() => return Some(SourceAlpha::Vp9SideData),
+        ffi::AV_CODEC_ID_VP9 if tagged() => {
+            return StreamAlpha::Carried(SourceAlpha::Vp9SideData);
+        }
         ffi::AV_CODEC_ID_HEVC
             if alpha2_container::parameter_sets::hevc_layers(
                 &alpha2_ffmpeg_bridge::codec_parameters_extradata(parameters),
             ) == Some(alpha2_container::parameter_sets::HevcLayers::AuxiliaryAlpha) =>
         {
-            return Some(SourceAlpha::HevcAuxiliaryLayer);
+            return StreamAlpha::Carried(SourceAlpha::HevcAuxiliaryLayer);
         }
         _ => {}
     }
-    alpha2_ffmpeg_bridge::sample_profile(parameters.format)
-        .filter(|profile| profile.has_alpha)
-        .map(|_| SourceAlpha::Planar)
+    match alpha2_ffmpeg_bridge::sample_profile(parameters.format) {
+        None => StreamAlpha::Unknown,
+        Some(profile) if profile.has_alpha => StreamAlpha::Carried(SourceAlpha::Planar),
+        Some(_) => StreamAlpha::Opaque,
+    }
 }
 
 fn hardware_only_reason(decoder: &AVCodecRef<'_>) -> String {
@@ -2787,11 +2792,15 @@ pub(crate) fn fatal_demux_failure(
 
 const STILL_IMAGE_FORMATS: [&CStr; 3] = [c"jpeg_pipe", c"png_pipe", c"webp_pipe"];
 
+fn is_still(input: &DemuxInput) -> bool {
+    STILL_IMAGE_FORMATS.contains(&input.iformat().name())
+}
+
 fn still_image_orientation(
     input: &DemuxInput,
     source: &SourceLocation,
 ) -> Result<Option<Orientation>, DecodeError> {
-    if !STILL_IMAGE_FORMATS.contains(&input.iformat().name()) {
+    if !is_still(input) {
         return Ok(None);
     }
     Ok(still_info(source)?.map(|still| still.orientation))
@@ -2839,6 +2848,7 @@ pub(crate) fn probe_context(
     } else {
         None
     };
+    let still = is_still(input);
     let streams = input
         .streams()
         .iter()
@@ -2878,18 +2888,21 @@ pub(crate) fn probe_context(
                     .and_then(orientation_from_display)
                     .or_else(|| still_orientation.filter(|_| Some(index) == selected_video))
                     .unwrap_or_else(|| Orientation::rotated(stream_rotation(stream.metadata()))),
-                sample_aspect_ratio: guess_sar(
-                    stream.sample_aspect_ratio,
-                    parameters.sample_aspect_ratio,
-                ),
+                sample_aspect_ratio: if still {
+                    SampleAspectRatio::default()
+                } else {
+                    guess_sar(stream.sample_aspect_ratio, parameters.sample_aspect_ratio)
+                },
                 color: if kind == StreamKind::Video {
                     color_metadata(&parameters)
                 } else {
                     None
                 },
-                alpha: (kind == StreamKind::Video)
-                    .then(|| source_alpha(stream.metadata(), &parameters))
-                    .flatten(),
+                alpha: if kind == StreamKind::Video {
+                    source_alpha(stream.metadata(), &parameters)
+                } else {
+                    StreamAlpha::Unknown
+                },
                 frame_bytes: dimensions
                     .and_then(|size| decoded_frame_bytes(parameters.format, size)),
                 language: metadata_text(stream.metadata(), c"language"),

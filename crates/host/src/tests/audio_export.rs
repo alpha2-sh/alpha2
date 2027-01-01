@@ -875,6 +875,16 @@ fn stems_and_audio_only_requests_are_checked_before_anything_opens() {
             "stems[1].output: two outputs of the export write one file: /tmp/alpha2-a.wav and /tmp/ALPHA2-A.wav",
         ),
         (
+            json!({ "stems": [stem("/tmp/alpha2-a.wav"), stem("/tmp/alpha2-a.a2partial.wav")] }),
+            "INVALID_INPUT",
+            "stems[1].output: two outputs of the export write one file: /tmp/alpha2-a.wav and /tmp/alpha2-a.a2partial.wav (/tmp/alpha2-a.a2partial.wav is a name an output uses for itself)",
+        ),
+        (
+            json!({ "stems": [stem("/tmp/alpha2-a.a2probe2.wav"), stem("/tmp/alpha2-a.wav")] }),
+            "INVALID_INPUT",
+            "stems[1].output: two outputs of the export write one file: /tmp/alpha2-a.a2probe2.wav and /tmp/alpha2-a.wav (/tmp/alpha2-a.a2probe2.wav is a name an output uses for itself)",
+        ),
+        (
             json!({ "stems": [stem("/tmp/alpha2-out.mp4")] }),
             "INVALID_INPUT",
             "stems[0].output: two outputs of the export write one file: /tmp/alpha2-out.mp4 and /tmp/alpha2-out.mp4",

@@ -1,6 +1,6 @@
 //! The `processPlugin` request.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use alpha2_engine::extract::RequestInput;
@@ -8,8 +8,9 @@ use serde::Deserialize;
 
 use super::RequestError;
 use super::extract::PluginRequest;
-use super::media::{ExportMedia, ProjectJson, ProxyRequest, output_key};
+use super::media::{ExportMedia, ProjectJson, ProxyRequest};
 use alpha2_engine::effect_request::EffectRequest;
+use alpha2_host_media::partial::{TakenNames, claimed_names};
 
 /// A `processPlugin` request.
 #[derive(Deserialize)]
@@ -83,7 +84,7 @@ impl ProcessPluginHostRequest {
                 "a processPlugin request needs at least one entry in `outputs`",
             ));
         }
-        let mut seen = HashSet::new();
+        let mut taken = TakenNames::default();
         for (name, path) in &self.outputs {
             if name.is_empty() {
                 return Err(RequestError::invalid_request(
@@ -96,11 +97,11 @@ impl ProcessPluginHostRequest {
                     "outputs.{name} must be a non-empty absolute path"
                 )));
             }
-            if !seen.insert(output_key(path)) {
-                return Err(RequestError::invalid_request(format!(
-                    "outputs.{name} targets the same path as another output"
-                )));
-            }
+            taken.take(&claimed_names(path)).map_err(|shared| {
+                RequestError::invalid_request(format!(
+                    "outputs.{name} targets the same path as another output: {shared}"
+                ))
+            })?;
         }
         super::refuse_urls(
             &self.proxies,

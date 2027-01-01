@@ -19,10 +19,10 @@ use crate::lower::{
 
 use super::assemble::issue_text;
 use super::group::Graph;
-use super::motion::{Opacity, Placement, Ramp, interpolation, resolve_keys, windowed};
+use super::motion::{Opacity, Placement, interpolation, resolve_keys, windowed};
 use super::visual::{reveal_animator, shape_items_placed};
 use super::written;
-use super::{Context, Hold, Lane, Lanes, Rect, Slot, constant, range};
+use super::{Context, Lane, Lanes, Rect, Slot, constant, range, track_extent};
 
 impl Context<'_> {
     pub(super) fn layout_with_images(
@@ -33,7 +33,6 @@ impl Context<'_> {
         out: &mut Lanes,
         path: &str,
     ) -> Result<SourceId, ComposeError> {
-        let (width, height) = self.canvas_px();
         let mut graph = Graph::default();
         let mut shown = BTreeMap::new();
         for input in inputs {
@@ -60,22 +59,7 @@ impl Context<'_> {
                     time_map: None,
                 })
             } else {
-                let canvas = Slot {
-                    start: 0,
-                    len: slot.len,
-                    rect: Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        width,
-                        height,
-                    },
-                    hold: Hold::None,
-                    ramp: None,
-                    owners: slot.owners.clone(),
-                    motions: Vec::new(),
-                    pending: Vec::new(),
-                    delay: 0,
-                };
+                let canvas = Slot::whole(slot.len, self.canvas_rect(), slot.owners.clone());
                 let stack = StackPrim {
                     head: Head {
                         path: at.clone(),
@@ -138,7 +122,7 @@ impl Context<'_> {
             boxes: vec![0],
             owners: BTreeSet::new(),
         };
-        let mut inner = self.box_json(&node.tree, slot.len, &mut build, &around)?;
+        let mut inner = self.box_json(&node.tree, (slot.own, slot.len), &mut build, &around)?;
         inner["flex_grow"] = json!(1);
         // The layout picture is the canvas; the root's padding puts the box in `rect`.
         let root = json!({
@@ -146,7 +130,7 @@ impl Context<'_> {
             "children": [inner],
         });
         let mut root = root;
-        normalize_layout(&mut root, slot.len, "root")
+        normalize_layout(&mut root, slot.own, "root")
             .map_err(|error| written::refusal(&node.tree, &error))?;
         let root: LayoutNode = crate::de::from_value(root).map_err(|error| {
             ComposeError::new(&written::written(&node.tree, &error.path), error.message)
@@ -155,12 +139,6 @@ impl Context<'_> {
         if build.places.is_empty() {
             self.box_clip(root, rect, slot, out);
             return Ok(());
-        }
-        if slot.motions.iter().any(Ramp::scales) {
-            return Err(ComposeError::new(
-                &path,
-                "a box with pictures in it scales as one in a group",
-            ));
         }
         let bounds = self.measure_box(&root, slot, &build, &path)?;
         let nodes = preorder(&root);
@@ -196,22 +174,24 @@ impl Context<'_> {
 
     /// Makes the project last `total`: when its content ends earlier, a transparent picture on a
     /// lane under everything lasts from that end to `total`.
-    pub(super) fn fill_to(&mut self, lanes: &mut Lanes, total: i64) {
+    pub(super) fn fill_to(&mut self, lanes: &mut Lanes, total: i64, length_path: &str) {
         let latest = lanes
             .visual
             .iter()
             .chain(&lanes.audio)
-            .flat_map(|lane| {
-                let raw = lane.raw.iter().flat_map(|track| &track.clips);
-                let ends = raw.map(|clip| clip.timeline_range.end().ticks());
-                lane.extent().map(|(_, end)| end).into_iter().chain(ends)
+            .filter_map(|lane| {
+                let (_, end) = lane
+                    .raw
+                    .as_ref()
+                    .map_or_else(|| lane.extent(), track_extent)?;
+                Some(end)
             })
             .max()
             .unwrap_or(0);
         if latest >= total {
             return;
         }
-        self.here.push("spec.duration".to_owned());
+        self.here.push(length_path.to_owned());
         let source = self.generated_source(Generator::Fill {
             paint: Paint::Solid {
                 color: Rgba::new(0.0, 0.0, 0.0, 0.0),
@@ -290,11 +270,7 @@ impl Context<'_> {
         };
         clip.visual.opacity = opacity.animation(clip.timeline_range);
         if !slot.motions.is_empty() {
-            let (width, height) = self.canvas_px();
-            let center = Vec2::new(
-                (rect.x + rect.width / 2.0) / width,
-                (rect.y + rect.height / 2.0) / height,
-            );
+            let center = rect.center(self.canvas_px());
             clip.visual.position = AnimatedPoint::Constant { value: center };
             clip.visual.anchor = center;
             let whole = clip.timeline_range;
@@ -514,7 +490,7 @@ impl Context<'_> {
     fn box_json(
         &mut self,
         tree: &BoxTree,
-        len: i64,
+        (own, len): (i64, i64),
         build: &mut BoxBuild,
         around: &Around,
     ) -> Result<serde_json::Value, ComposeError> {
@@ -544,10 +520,10 @@ impl Context<'_> {
         let mut children = Vec::with_capacity(tree.children.len());
         for kid in &tree.children {
             let mut child = match &kid.content {
-                BoxContent::Tree(inner) => self.box_json(inner, len, build, &around)?,
+                BoxContent::Tree(inner) => self.box_json(inner, (own, len), build, &around)?,
                 BoxContent::Native(visual) => {
                     build.next();
-                    self.native_json(visual, len)
+                    self.native_json(visual, (own, len))
                 }
                 BoxContent::Foreign(prim, coverage) => {
                     let place = build.next();
@@ -675,28 +651,21 @@ impl Context<'_> {
 
     /// Text, a shape or a color as a layout leaf, shown over its own time of the box with its
     /// fades and motions as the leaf's opacity, translation and scale.
-    fn native_json(&mut self, visual: &Visual, len: i64) -> serde_json::Value {
-        let mut node = Self::leaf_json(visual, len);
+    fn native_json(&mut self, visual: &Visual, (own, len): (i64, i64)) -> serde_json::Value {
+        let mut node = Self::leaf_json(visual, own);
         if let Some(object) = node.as_object_mut() {
             object.retain(|_, value| !value.is_null());
         }
-        let start = visual.head.at.unwrap_or(0).clamp(0, len);
-        let end = visual
-            .head
-            .duration
-            .map_or(len, |duration| (start + duration).min(len));
+        let start = visual.head.at.unwrap_or(0).clamp(0, own);
+        let end = match visual.head.duration {
+            Some(duration) if start + duration < own => start + duration,
+            _ => len,
+        };
         let mut timing = Slot {
             start,
-            len: end - start,
-            rect: self.canvas_rect(),
-            hold: Hold::None,
-            ramp: None,
-            owners: BTreeSet::new(),
-            motions: Vec::new(),
-            pending: Vec::new(),
-            delay: 0,
+            ..Slot::whole(end - start, self.canvas_rect(), BTreeSet::new())
         };
-        self.resolve_motion(&visual.head, &mut timing);
+        self.resolve_motion(&visual.head, None, &mut timing);
         let opacity = Opacity {
             base: visual.opacity,
             start,

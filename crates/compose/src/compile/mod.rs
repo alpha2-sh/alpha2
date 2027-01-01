@@ -25,7 +25,7 @@ use alpha2_media::SourceId;
 use alpha2_model::{
     Animated, CaptionCue, Captions, Clip, ClipEffect, ClipId, ClipTransition, Composition,
     CompositionId, CompositionNode, EffectValue, Generator, MediaKind as ModelKind, MediaSource,
-    NodeId, NodeOp, ProjectSettings, Rgb, Track, TrackKind,
+    NodeId, NodeOp, ProjectSettings, Rgb, Track, TrackKind, Vec2,
 };
 use alpha2_text::{TextFont, TextRasterizer};
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
@@ -98,6 +98,13 @@ impl Rect {
         Ok(inside)
     }
 
+    fn center(self, (width, height): (f32, f32)) -> Vec2 {
+        Vec2::new(
+            (self.x + self.width / 2.0) / width,
+            (self.y + self.height / 2.0) / height,
+        )
+    }
+
     fn margins(self, (width, height): (f32, f32), path: &str) -> Result<[f32; 4], ComposeError> {
         let top_right_bottom_left = [
             self.y,
@@ -136,6 +143,7 @@ struct Slot {
     /// The time it may take. A node with its own length plays that, trimmed to it; one
     /// without fills it.
     len: i64,
+    own: i64,
     rect: Rect,
     hold: Hold,
     /// A fade in over `start..start + duration` multiplied into every picture, used for a
@@ -148,6 +156,23 @@ struct Slot {
     pending: Vec<NodeMotion>,
     /// Ticks this node's entrances wait after its start.
     delay: i64,
+}
+
+impl Slot {
+    const fn whole(len: i64, rect: Rect, owners: BTreeSet<String>) -> Self {
+        Self {
+            start: 0,
+            len,
+            own: len,
+            rect,
+            hold: Hold::None,
+            ramp: None,
+            owners,
+            motions: Vec::new(),
+            pending: Vec::new(),
+            delay: 0,
+        }
+    }
 }
 
 /// A node's own length, or the one it takes when nothing gives it one.
@@ -200,17 +225,7 @@ impl Lane {
     }
 
     fn extent(&self) -> Option<(i64, i64)> {
-        let clips = self.clips.iter().map(|clip| clip.timeline_range);
-        let cues = self
-            .captions
-            .iter()
-            .flat_map(|captions| captions.cues.iter().map(|cue| cue.timeline_range));
-        clips.chain(cues).fold(None, |extent, range| {
-            let (start, end) = (range.start().ticks(), range.end().ticks());
-            Some(extent.map_or((start, end), |(low, high): (i64, i64)| {
-                (low.min(start), high.max(end))
-            }))
-        })
+        extent(&self.clips, self.captions.as_ref())
     }
 
     fn keys_the_same_duckers(&self, other: &Self) -> bool {
@@ -249,6 +264,20 @@ impl Lane {
         self.owners.extend(other.owners);
         self.sounds |= other.sounds;
     }
+}
+
+fn extent(clips: &[Clip], captions: Option<&Captions>) -> Option<(i64, i64)> {
+    let cues = captions.iter().flat_map(|captions| &captions.cues);
+    clips
+        .iter()
+        .map(|clip| clip.timeline_range)
+        .chain(cues.map(|cue| cue.timeline_range))
+        .map(|range| (range.start().ticks(), range.end().ticks()))
+        .reduce(|(low, high), (start, end)| (low.min(start), high.max(end)))
+}
+
+fn track_extent(track: &Track) -> Option<(i64, i64)> {
+    extent(&track.clips, track.captions.as_ref())
 }
 
 /// Placed content, as tracks to be.
@@ -581,6 +610,13 @@ impl<'a> Context<'a> {
             width,
             height,
         }
+    }
+
+    fn last_frame_start(&self, start: i64, len: i64) -> i64 {
+        self.rate
+            .frame_at_or_before(MediaTime::from_ticks(start + len - 1))
+            .and_then(|frame| self.rate.frame_start(frame))
+            .map_or(0, |time| (time.ticks() - start).max(0))
     }
 
     /// The next id of the form `{prefix}{n}` that nothing else uses.

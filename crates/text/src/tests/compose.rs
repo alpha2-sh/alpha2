@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use super::super::*;
 use super::{identity_states, request};
-use crate::raster::{BoxLayer, box_layers, run_cover};
+use crate::raster::{DrawnBoxes, box_layers, run_cover};
 use crate::types::caster_planes;
 
 type Composed = (Vec<u8>, Option<Vec<u8>>, Vec<Vec<u8>>);
@@ -26,7 +26,7 @@ pub(crate) fn every_pixel_while_comparing(
     width: u32,
     margin: [u32; 2],
     line_boxes: &[(f32, f32, f32, f32)],
-    boxes: (&[paint::RunBox], &[BoxLayer<'_>], &[animated::BoxPiece]),
+    boxes: DrawnBoxes<'_>,
     highlight: &[[f32; 4]],
     bands: &[Vec<u8>],
     look: &impl PixelLook,
@@ -52,7 +52,7 @@ fn compose_every_pixel(
     width: u32,
     margin: [u32; 2],
     line_boxes: &[(f32, f32, f32, f32)],
-    (run_boxes, run_layers, pieces): (&[paint::RunBox], &[BoxLayer<'_>], &[animated::BoxPiece]),
+    (run_boxes, run_layers, pieces): DrawnBoxes<'_>,
     highlight: &[[f32; 4]],
     bands: &[Vec<u8>],
     look: &impl PixelLook,
@@ -84,9 +84,7 @@ fn compose_every_pixel(
                     .filter(|run| margin_y + run.top < y + 1.0 && margin_y + run.bottom > y),
             );
         }
-        if let Some((background, boxes, gradients)) =
-            background.as_ref().filter(|_| !pieces.is_empty())
-        {
+        if let Some(((background, boxes, gradients), pieces)) = background.as_ref().zip(pieces) {
             if index % width as usize == 0 {
                 row_pieces.clear();
                 row_pieces.extend(pieces.iter().filter(|piece| {

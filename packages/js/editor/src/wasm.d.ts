@@ -5,6 +5,10 @@ declare module "alpha2/wasm" {
     bytes: Uint8Array,
     face_index: number,
   ): string | undefined;
+  export function fontFamilyNames(
+    bytes: Uint8Array,
+    face_index: number,
+  ): string[];
   export function parseCaptions(text: string, format: string): string;
   export function parsePluginManifest(text: string): string;
   export function pluginDescriptor(text: string): string;
