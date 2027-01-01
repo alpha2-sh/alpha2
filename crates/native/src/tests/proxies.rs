@@ -6,7 +6,11 @@ use super::*;
 use crate::{ProxyMux, ProxyOriginal, ProxySound};
 
 fn original(name: &str) -> (SourceLocation, ProxyOriginal) {
-    let source = SourceLocation::from(&corpus(name));
+    read_original(&corpus(name))
+}
+
+fn read_original(path: &Path) -> (SourceLocation, ProxyOriginal) {
+    let source = SourceLocation::from(path);
     let cancel = CancelToken::default();
     let facts = crate::file_facts(source.clone(), false, &cancel).expect("facts");
     let original = ProxyOriginal::read(&source, &facts, &cancel).expect("original");
@@ -39,7 +43,7 @@ fn mux(
     )
 }
 
-fn shown_at(path: &Path) -> Vec<i64> {
+pub(super) fn shown_at(path: &Path) -> Vec<i64> {
     let mut decoder = NativeDecoder::open(path).expect("open");
     let mut times = Vec::new();
     loop {
@@ -141,6 +145,32 @@ fn the_sound_is_copied_encoded_or_left_out() {
             "{sound:?}"
         );
     }
+}
+
+#[test]
+fn sound_joined_from_two_parts_is_encoded() {
+    let source = super::copies::source_with_sound_of_two_parts("proxy-two-parts");
+    let output = output_path("proxy-of-two-parts");
+    let (location, original) = read_original(&source);
+    let claimed = crate::PartialOutput::claim(
+        &crate::OutputTarget::replacing(&output),
+        crate::SeekNeed::Required,
+    )
+    .expect("claim");
+    let report = crate::mux_proxy(
+        &ProxyMux {
+            pictures: &corpus("h264-bt709-copy.mp4"),
+            frame_rate: FrameRate::new(30, 1).expect("rate"),
+            source: &location,
+            original: &original,
+            sound: ProxySound::CopyOrEncode,
+            decode_policy: crate::DecodePolicy::default(),
+        },
+        claimed,
+        &CancelToken::default(),
+    )
+    .expect("proxy");
+    assert!(!report.audio_copied, "{report:?}");
 }
 
 #[test]
