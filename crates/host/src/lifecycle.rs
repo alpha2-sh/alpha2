@@ -376,7 +376,7 @@ impl Lifecycle {
         }
     }
 
-    #[cfg(any(test, all(target_os = "linux", feature = "hwencode")))]
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
     pub(crate) fn note_first_loss_of_gpu(&self, lost: LostGpu) {
         alpha2_os::diagnostic!("alpha2-host lost the GPU {}: {}", lost.name, lost.reason);
         let mut life = self.lock();

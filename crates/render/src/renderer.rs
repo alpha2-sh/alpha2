@@ -527,6 +527,7 @@ impl Renderer {
             requested_texture_budget,
             readback_buffers: crate::Shared::new(crate::pool::ReadbackBufferPool::new(
                 crate::Shared::clone(&retirement),
+                limits.max_buffer_size,
             )),
             uniform_buffers: crate::Shared::new(crate::uniform::UniformBufferPool::new(
                 uniform_alignment,

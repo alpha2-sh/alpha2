@@ -807,7 +807,7 @@ impl NativeExportDecoder {
         self.decoder().dropped_layer()
     }
 
-    /// Whether the session decodes an alpha stream on the CPU beside its pictures (VP9 alpha).
+    /// Whether the session decodes an alpha stream on the CPU beside its pictures (VP8 and VP9 alpha).
     #[must_use]
     pub const fn decodes_alpha_stream(&self) -> bool {
         self.decoder().decodes_alpha_stream()

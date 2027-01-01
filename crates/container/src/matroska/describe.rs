@@ -587,7 +587,8 @@ fn video_track(entry: &Entry) -> Result<VideoParts, DemuxError> {
         frame_rate: frame.and_then(|(num, den)| {
             FrameRate::new(u32::try_from(num).ok()?, u32::try_from(den).ok()?).ok()
         }),
-        alpha: fields.alpha_mode != 0 || entry.alpha_addition && codec == VideoCodec::Vp9,
+        alpha: fields.alpha_mode != 0
+            || entry.alpha_addition && matches!(codec, VideoCodec::Vp8 | VideoCodec::Vp9),
         reorder_depth,
         largest_packet: None,
     };

@@ -813,6 +813,14 @@ fn a_vp9_key_frame_is_told_from_its_first_byte() {
     assert!(!vp9_frame_is_keyframe(&[]));
 }
 
+#[test]
+fn a_vp8_key_frame_has_its_first_bit_clear() {
+    for (header, key) in [(0x10, true), (0x50, true), (0x11, false), (0x31, false)] {
+        assert_eq!(vp8_frame_is_keyframe(&[header, 2]), key, "{header:#04x}");
+    }
+    assert!(!vp8_frame_is_keyframe(&[]));
+}
+
 /// A frame of `format` whose every sample of plane `i` is `samples[i]`, at 8 or 16 bits per sample.
 fn uniform_frame(
     format: ffi::AVPixelFormat,

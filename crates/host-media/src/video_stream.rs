@@ -461,7 +461,9 @@ pub struct DroppedLayer {
 
 pub(crate) fn declared_alpha(video: &alpha2_container::VideoTrack) -> StreamAlpha {
     match (video.alpha, video.codec) {
-        (true, VideoCodec::Vp9) => StreamAlpha::Carried(SourceAlpha::Vp9SideData),
+        (true, VideoCodec::Vp8 | VideoCodec::Vp9) => {
+            StreamAlpha::Carried(SourceAlpha::BlockAddition)
+        }
         (true, VideoCodec::Hevc) => StreamAlpha::Carried(SourceAlpha::HevcAuxiliaryLayer),
         (true, _) => StreamAlpha::Carried(SourceAlpha::Planar),
         (
@@ -480,7 +482,9 @@ pub(crate) fn declared_alpha(video: &alpha2_container::VideoTrack) -> StreamAlph
 /// The alpha a track declares, which the platform sessions decode opaque.
 fn dropped_alpha(video: &alpha2_container::VideoTrack) -> Option<DroppedLayer> {
     let reason = match declared_alpha(video).carried()? {
-        SourceAlpha::Vp9SideData => "VP9 alpha in block additions is not decoded on this platform",
+        SourceAlpha::BlockAddition => {
+            "VP8 or VP9 alpha in block additions is not decoded on this platform"
+        }
         SourceAlpha::HevcAuxiliaryLayer => "alpha in an HEVC auxiliary layer is not decoded",
         SourceAlpha::Planar => "the alpha plane is not decoded on this platform",
     };

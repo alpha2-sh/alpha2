@@ -3,6 +3,8 @@
   "files": [
     { "file": "recovery-h264.mp4", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 10, "den": 1 } } }, "duration_ticks": 240000 },
     { "file": "vfr.mp4", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 12, "den": 1 } } }, "duration_ticks": 44000 },
+    { "file": "vp8-alpha-gop.webm", "streams": { "video": { "width": 192, "height": 128, "frame_rate": { "num": 2999, "den": 100 } } }, "duration_ticks": 120000 },
+    { "file": "vp8-alpha.webm", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 30000, "den": 1001 } } }, "duration_ticks": 48000 },
     { "file": "vp9.webm", "streams": { "video": { "width": 128, "height": 96, "frame_rate": { "num": 29979, "den": 1000 } } }, "duration_ticks": 60000, "color": { "primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "range": "limited", "dynamic_range": "sdr" } },
     { "file": "h264-bt709-copy.ts", "streams": { "video": { "width": 128, "height": 96, "frame_rate": { "num": 30, "den": 1 } } }, "duration_ticks": 416000, "color": { "primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "range": "limited", "dynamic_range": "sdr" } },
     { "file": "h264-bt709-vui-sar.mp4", "streams": { "video": { "width": 171, "height": 96, "frame_rate": { "num": 30, "den": 1 } }, "audio": { "channels": 2, "sample_rate": 48000 } }, "duration_ticks": 240000, "color": { "primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "range": "limited", "dynamic_range": "sdr" } },

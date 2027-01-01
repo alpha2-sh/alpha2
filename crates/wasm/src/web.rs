@@ -2291,8 +2291,10 @@ impl WebEffectRegistry {
 
     /// States which sources have only pictures without alpha: a JSON object by source ID of the
     /// displayed shape, `{ width, height, pixelAspect?: [width, height] }`, replacing the last one.
-    /// What a clip of such a source covers is then neither needed nor drawn. No picture changes,
-    /// so this may be called during an export. Kept over `loadProject` for unchanged sources.
+    /// What a clip of such a source covers is then neither needed nor drawn. The drawn frames stay
+    /// the same, so this may be called during an export. If a picture decoded for a need with
+    /// `covers` has another shape than stated, state the sources without it and ask for the needs
+    /// again before drawing. Kept over `loadProject` for unchanged sources.
     #[wasm_bindgen(js_name = setOpaqueSources)]
     pub fn set_opaque_sources(&mut self, sources_json: &str) -> Result<(), JsValue> {
         let sources = parse_opaque_sources(sources_json)?;

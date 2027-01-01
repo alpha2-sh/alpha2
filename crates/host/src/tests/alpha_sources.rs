@@ -107,14 +107,40 @@ fn a_vp9_alpha_export_keeps_transparency_over_magenta() {
 }
 
 #[test]
-fn every_lossless_alpha_codec_keeps_transparency_over_magenta() {
+fn a_still_of_a_block_addition_source_is_transparent_over_magenta() {
     let _gpu = gpu_test_lock();
-    let directory = scratch_directory("lossless-alpha-over-magenta");
+    let directory = scratch_directory("block-addition-still");
+    let mut host = create_host(VideoDecodePolicy::Auto).expect("host");
+    for name in ["vp8-alpha.webm", "vp9-alpha.webm"] {
+        let output = directory.join(format!("{name}.png"));
+        let request = json!({
+            "protocolVersion": 2, "requestId": "still", "operation": "still",
+            "project": over_magenta(),
+            "assets": {"video": corpus(name)},
+            "stills": [{"time": 4_000, "output": output}]
+        });
+        host.handle(
+            crate::protocol::parse_request(&request.to_string()).expect("request"),
+            &mut |_| Ok(()),
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let (_, pixels) = super::stills::read_png(&output);
+        let at = |x: usize| &pixels[4 * (48 * 128 + x)..][..3];
+        assert_eq!(at(8), [255, 0, 255], "{name}");
+        assert!(at(100)[1] > 200 && at(100)[0] < 60, "{name}: {:?}", at(100));
+    }
+}
+
+#[test]
+fn every_other_alpha_codec_keeps_transparency_over_magenta() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("alpha-over-magenta");
     for (name, codec, half_band) in [
         ("qtrle-alpha.mov", "qtrle", true),
         ("png-alpha.mov", "png", true),
         ("rawvideo-alpha.mov", "rawvideo", true),
         ("ffv1-alpha.mkv", "ffv1", true),
+        ("vp8-alpha.webm", "vp8", true),
         ("gif-alpha.gif", "gif", false),
     ] {
         assert!(
@@ -183,7 +209,11 @@ fn an_hevc_alpha_source_reports_alpha_dropped() {
 #[test]
 fn a_conform_warns_of_alpha_it_will_not_decode() {
     use alpha2_assets::{ConformIssue, MediaPurpose};
-    for (name, dropped) in [("hevc-alpha.mov", true), ("vp9-alpha.webm", false)] {
+    for (name, dropped) in [
+        ("hevc-alpha.mov", true),
+        ("vp8-alpha.webm", false),
+        ("vp9-alpha.webm", false),
+    ] {
         let resolved = resolve(
             &conform_project(&json!({})),
             &[("video", corpus(name))],

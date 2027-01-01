@@ -1923,8 +1923,7 @@ impl SharedVulkanContext {
                 | wgpu::Features::TEXTURE_FORMAT_P010
                 | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM))
             | wgpu::Features::TEXTURE_FORMAT_NV12;
-        let required_limits = wgpu::Limits::downlevel_webgl2_defaults()
-            .using_resolution(exposed.capabilities.limits.clone());
+        let required_limits = alpha2_gpu::required_limits(exposed.capabilities.limits.clone());
         let enabled_extensions = exposed
             .adapter
             .required_device_extensions(required_features);

@@ -73,7 +73,6 @@ const UNLIKE_THE_ENGINE = {
   "h264-clap-turned.mp4": "mediabunny does not read the container's crop",
   "h264-clap.mp4": "mediabunny does not read the container's crop",
   "h264-pixel-crop.mkv": "mediabunny does not read the container's crop",
-  "h264-two-edits.mp4": "mediabunny applies the first edit alone",
 };
 
 test("an import records what every host measures", { skip }, async () => {
