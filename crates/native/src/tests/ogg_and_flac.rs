@@ -81,7 +81,9 @@ fn crc(bytes: &[u8], polynomial: u32, bits: u32) -> u32 {
     })
 }
 
-fn flac_of_long_blocks(blocks: u32) -> Vec<u8> {
+fn flac_of_long_blocks(blocks: u32, damaged: Option<u32>) -> Vec<u8> {
+    const VERBATIM: u8 = 0x02;
+    const RESERVED: u8 = 0x04;
     const BLOCK: u16 = 65_535;
     let mut file = b"fLaC\x80\0\0\x22".to_vec();
     file.extend(BLOCK.to_be_bytes());
@@ -96,7 +98,11 @@ fn flac_of_long_blocks(blocks: u32) -> Vec<u8> {
         frame.push(u8::try_from(block).expect("fewer than 128 blocks"));
         frame.extend((BLOCK - 1).to_be_bytes());
         frame.push(u8::try_from(crc(&frame, 0x07, 8)).expect("8 bits"));
-        frame.push(0x02);
+        frame.push(if damaged == Some(block) {
+            RESERVED
+        } else {
+            VERBATIM
+        });
         for _ in 0..BLOCK {
             noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             frame.extend(&noise.to_be_bytes()[..2]);
@@ -169,8 +175,53 @@ fn every_link_of_a_chained_ogg_file_plays_at_its_place() {
 fn a_flac_file_of_very_long_blocks_is_read_from_any_place() {
     let directory = scratch_dir("flac-of-long-blocks");
     let path = directory.join("long-blocks.flac");
-    std::fs::write(&path, flac_of_long_blocks(13)).expect("write");
+    std::fs::write(&path, flac_of_long_blocks(13, None)).expect("write");
     assert_eq!(wrong_cuts(&path, &[7_200, 240_000, 720_000], 1e-4), []);
+}
+
+#[test]
+fn a_damaged_flac_block_is_a_gap_as_ffmpegs_reader_records_it() {
+    let directory = scratch_dir("damaged-flac");
+    let path = directory.join("damaged.flac");
+    std::fs::write(&path, flac_of_long_blocks(5, Some(2))).expect("write");
+
+    let mut strict = NativeAudioDecoder::open(path.as_path(), RATE).expect("open");
+    let cancel = CancelToken::default();
+    let refused = loop {
+        match strict.decode_next(&cancel) {
+            Ok(DecodeEvent::Audio(_)) => {}
+            outcome => break outcome,
+        }
+    };
+    assert!(
+        matches!(refused, Err(DecodeError::Damaged(_))),
+        "{refused:?}"
+    );
+
+    for rate in [RATE, 44_100] {
+        let probed = ProbedSound::open(SourceLocation::from(path.as_path()), None).expect("probe");
+        let mut want = FfmpegAudioDecoder::over(probed, rate).expect("open");
+        want.set_decode_policy(DecodePolicy::Tolerant);
+        let mut got = NativeAudioDecoder::open(path.as_path(), rate).expect("open");
+        got.set_decode_policy(DecodePolicy::Tolerant);
+        let given = sound_from(&mut got, None, usize::MAX);
+        let wanted = sound_from(&mut want, None, usize::MAX);
+        assert!(given.planes == wanted.planes, "at {rate} Hz");
+        let gaps = |diagnostics: &DecodeDiagnostics| {
+            let places = |gap: &ConcealedAudioGap| (gap.start_sample, gap.end_sample);
+            diagnostics
+                .audio_gaps
+                .iter()
+                .map(places)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            gaps(got.decode_diagnostics()),
+            gaps(want.decode_diagnostics())
+        );
+        assert_eq!(gaps(got.decode_diagnostics()).len(), 1);
+        assert_eq!(got.decode_diagnostics().corrupt_packets.len(), 1);
+    }
 }
 
 #[test]

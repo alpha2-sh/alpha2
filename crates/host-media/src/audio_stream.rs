@@ -1079,7 +1079,16 @@ impl AudioStream {
 
     /// One receive, or one packet in; `true` when a packet was read or accepted.
     fn step(&mut self) -> Result<bool, DecodeError> {
-        match self.backend.receive(self.input != Input::Open)? {
+        let received = match self.backend.receive(self.input != Input::Open) {
+            Err(BackendError::Corrupt(reason)) => {
+                if self.input == Input::Full {
+                    self.input = Input::Open;
+                }
+                return self.corrupt("audio receive", None, reason).map(|()| false);
+            }
+            received => received?,
+        };
+        match received {
             AudioPoll::Chunk(chunk) => {
                 if self.input == Input::Full {
                     self.input = Input::Open;
