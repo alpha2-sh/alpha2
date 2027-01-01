@@ -2,6 +2,7 @@
 //! URL, `file:` URL or path, and names its artifacts and resources by paths under itself or
 //! `https:` URLs.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use alpha2_engine::extract::{MAX_MANIFEST_BYTES, Reference, reference};
 use alpha2_host_plugins::{
-    Fetch, Fetched, HashStamp, PartialFile, PluginError, VerifiedFiles, codes, sha256_hex,
+    Fetch, Fetched, HashStamp, PartialFile, PluginError, VerifiedFiles, codes, own_name, sha256_hex,
 };
 use alpha2_media::{CancelToken, shown_url};
 use alpha2_os::open_regular;
@@ -32,6 +33,7 @@ const EVICTION_GRACE: Duration = Duration::from_secs(3600);
 /// Redirect hops one download follows at most.
 const MAX_REDIRECTS: usize = 5;
 const CHUNK_BYTES: usize = 64 * 1024;
+const SIGNED_DIGEST_SUFFIX: &str = ".signed-sha256";
 
 /// What one GET answered.
 pub enum Answer {
@@ -453,44 +455,90 @@ fn touch(file: &Path) {
     }
 }
 
+fn touch_native_copy(file: &Path) {
+    let digest = signed_digest_path(file);
+    touch(if digest.exists() { &digest } else { file });
+}
+
+fn native_copies(directory: &Path) -> PathBuf {
+    directory.join("native")
+}
+
 /// Where the plugin cache `directory` keeps compiled wasm modules.
 pub fn compiled_modules(directory: &Path) -> PathBuf {
     directory.join("compiled")
 }
 
-fn evict(directory: &Path, quota: u64, now: SystemTime) {
-    let compiled = compiled_modules(directory);
-    PartialFile::sweep(directory, EVICTION_GRACE, now);
-    PartialFile::sweep(&compiled, EVICTION_GRACE, now);
-    let mut files: Vec<(SystemTime, u64, PathBuf)> = [directory, &compiled]
-        .into_iter()
-        .filter_map(|directory| std::fs::read_dir(directory).ok())
-        .flatten()
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let metadata = entry.metadata().ok()?;
-            if !metadata.is_file() {
-                return None;
-            }
-            Some((metadata.modified().ok()?, metadata.len(), entry.path()))
-        })
-        .collect();
-    let mut total = files
-        .iter()
-        .fold(0_u64, |total, file| total.saturating_add(file.1));
-    if total <= quota {
-        return;
+struct Kept {
+    used: SystemTime,
+    bytes: u64,
+    in_removal_order: Vec<PathBuf>,
+}
+
+fn kept_in(directory: &Path) -> Vec<Kept> {
+    let mut kept: HashMap<String, Kept> = HashMap::new();
+    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let (Some(name), Ok(metadata)) = (own_name(&path), entry.metadata()) else {
+            continue;
+        };
+        let Some(modified) = metadata
+            .is_file()
+            .then(|| metadata.modified().ok())
+            .flatten()
+        else {
+            continue;
+        };
+        let library = name.strip_suffix(SIGNED_DIGEST_SUFFIX);
+        let group = kept
+            .entry(library.unwrap_or(name).to_owned())
+            .or_insert(Kept {
+                used: modified,
+                bytes: 0,
+                in_removal_order: Vec::new(),
+            });
+        group.used = group.used.max(modified);
+        group.bytes = group.bytes.saturating_add(metadata.len());
+        if library.is_some() {
+            group.in_removal_order.push(path);
+        } else {
+            group.in_removal_order.insert(0, path);
+        }
     }
-    files.sort();
-    for (modified, length, path) in files {
+    kept.into_values().collect()
+}
+
+fn evict(directory: &Path, quota: u64, now: SystemTime) {
+    let directories = [
+        directory.to_owned(),
+        compiled_modules(directory),
+        native_copies(directory),
+    ];
+    for directory in &directories {
+        PartialFile::sweep(directory, EVICTION_GRACE, now);
+    }
+    let mut kept = directories
+        .iter()
+        .flat_map(|directory| kept_in(directory))
+        .collect::<Vec<_>>();
+    let mut total = kept
+        .iter()
+        .fold(0_u64, |total, kept| total.saturating_add(kept.bytes));
+    kept.sort_by(|a, b| (a.used, &a.in_removal_order).cmp(&(b.used, &b.in_removal_order)));
+    for group in kept {
         if total <= quota {
             break;
         }
         let recent = now
-            .duration_since(modified)
+            .duration_since(group.used)
             .map_or(true, |age| age < EVICTION_GRACE);
-        if !recent && std::fs::remove_file(&path).is_ok() {
-            total = total.saturating_sub(length);
+        if !recent
+            && group
+                .in_removal_order
+                .iter()
+                .all(|path| std::fs::remove_file(path).is_ok())
+        {
+            total = total.saturating_sub(group.bytes);
         }
     }
 }
@@ -691,10 +739,10 @@ impl Fetcher {
 
     fn native_directory(&self) -> Result<PathBuf, PluginError> {
         let failed = |why: String| PluginError::new(codes::LOAD_FAILED, why);
-        let directory = self
-            .private_cache()
-            .map_err(|error| failed(error.message))?
-            .join("native");
+        let directory = native_copies(
+            self.private_cache()
+                .map_err(|error| failed(error.message))?,
+        );
         alpha2_os::create_private_directory(&directory)
             .map_err(|error| failed(format!("{}: {error}", directory.display())))?;
         Ok(directory)
@@ -717,10 +765,9 @@ impl Fetch for Fetcher {
         };
         let directory = self.native_directory().ok()?;
         let file = native_file(&directory, sha256, extension.as_deref());
-        VerifiedFiles::global()
-            .length(&file, sha256)
-            .is_some()
-            .then_some(file)
+        VerifiedFiles::global().length(&file, sha256)?;
+        touch_native_copy(&file);
+        Some(file)
     }
 
     fn step(&mut self) -> Result<(), PluginError> {
@@ -740,6 +787,7 @@ impl Fetch for Fetcher {
         let file = native_file(&directory, sha256, extension(verified).as_deref());
         let size = bytes.len() as u64;
         if usable_native_copy(&file, sha256, size, &self.transfer())? {
+            touch_native_copy(&file);
             return Ok(file);
         }
         let partial = write_native_copy(&file, bytes, sha256, &self.transfer())?;
@@ -748,7 +796,7 @@ impl Fetch for Fetcher {
         {
             return Err(load_failed(&file, &error));
         }
-        PartialFile::sweep(&directory, EVICTION_GRACE, SystemTime::now());
+        self.evict();
         Ok(file)
     }
 }
@@ -772,7 +820,7 @@ fn native_file(directory: &Path, sha256: &str, extension: Option<&str>) -> PathB
 
 fn signed_digest_path(file: &Path) -> PathBuf {
     let mut name = file.as_os_str().to_os_string();
-    name.push(".signed-sha256");
+    name.push(SIGNED_DIGEST_SUFFIX);
     PathBuf::from(name)
 }
 
@@ -885,7 +933,6 @@ fn write_native_copy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
     use std::fs::File;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1156,22 +1203,39 @@ mod tests {
         assert!(theirs.iter().all(|partial| partial.exists()));
     }
 
+    fn made(digit: &str, suffix: &str) -> String {
+        digit.repeat(64) + suffix
+    }
+
+    fn write_aged(path: &Path, bytes: usize, age: Duration, now: SystemTime) {
+        std::fs::write(path, vec![0_u8; bytes]).expect("file");
+        File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(now - age))
+            .expect("mtime");
+    }
+
+    const HOUR: Duration = Duration::from_hours(1);
+
     #[test]
     fn leftover_partials_are_swept_after_an_hour() {
         let cache = Scratch::new("sweep");
         std::fs::create_dir_all(&cache.0).expect("dir");
         let now = SystemTime::now();
-        for (name, minutes) in [("a.1.partial", 61), ("b.2.partial", 59), ("c.wasm", 61)] {
-            let path = cache.0.join(name);
-            std::fs::write(&path, b"x").expect("file");
-            File::options()
-                .write(true)
-                .open(&path)
-                .and_then(|file| file.set_modified(now - Duration::from_secs(minutes * 60)))
-                .expect("mtime");
+        let old = made("a", ".1.partial");
+        let young = made("b", ".2.partial");
+        let whole = made("c", ".wasm");
+        for (name, minutes) in [
+            (old.as_str(), 61),
+            (&young, 59),
+            (&whole, 61),
+            ("work.partial", 61),
+        ] {
+            write_aged(&cache.0.join(name), 1, Duration::from_mins(minutes), now);
         }
         evict(&cache.0, 1000, now);
-        assert_eq!(names(&cache.0), ["b.2.partial", "c.wasm"]);
+        assert_eq!(names(&cache.0), [&young, &whole, "work.partial"]);
     }
 
     #[test]
@@ -1312,26 +1376,115 @@ mod tests {
         let cache = Scratch::new("evict");
         std::fs::create_dir_all(&cache.0).expect("dir");
         let now = SystemTime::now();
-        let hours = |count: u64| now - Duration::from_secs(count * 3600);
-        for (name, modified) in [
-            ("oldest", hours(5)),
-            ("old", hours(3)),
-            ("newer", hours(2)),
-            ("recent", now - Duration::from_secs(60)),
+        let [oldest, old, newer, recent] = ["d", "c", "b", "a"].map(|digit| made(digit, ".wasm"));
+        for (name, age) in [
+            (&oldest, 5 * HOUR),
+            (&old, 3 * HOUR),
+            (&newer, 2 * HOUR),
+            (&recent, HOUR / 60),
         ] {
-            let path = cache.0.join(name);
-            std::fs::write(&path, [0_u8; 100]).expect("file");
-            File::options()
-                .write(true)
-                .open(&path)
-                .and_then(|file| file.set_modified(modified))
-                .expect("mtime");
+            write_aged(&cache.0.join(name), 100, age, now);
         }
         evict(&cache.0, 250, now);
-        assert_eq!(names(&cache.0), ["newer", "recent"]);
+        assert_eq!(names(&cache.0), [&*recent, &newer]);
         // Only recent files are left over the quota: they stay.
         evict(&cache.0, 50, now);
-        assert_eq!(names(&cache.0), ["recent"]);
+        assert_eq!(names(&cache.0), [&*recent]);
+    }
+
+    #[test]
+    fn eviction_neither_removes_nor_counts_what_the_cache_did_not_make() {
+        let cache = Scratch::new("evict-foreign");
+        let now = SystemTime::now();
+        let foreign = [
+            "model.onnx".to_owned(),
+            "notes.txt".to_owned(),
+            "work.partial".to_owned(),
+            made("a", "-notes.txt"),
+            made("A", ".wasm"),
+        ];
+        let directory = made("b", "");
+        std::fs::create_dir_all(cache.0.join(&directory)).expect("dir");
+        for name in &foreign {
+            write_aged(&cache.0.join(name), 100, 5 * HOUR, now);
+        }
+        let own = [made("c", ""), made("d", ".wasm")];
+        for name in &own {
+            write_aged(&cache.0.join(name), 100, 5 * HOUR, now);
+        }
+        evict(&cache.0, 200, now);
+        assert_eq!(names(&cache.0).len(), foreign.len() + 1 + own.len());
+        evict(&cache.0, 50, now);
+        let mut left = [&foreign[..], &[directory]].concat();
+        left.sort();
+        assert_eq!(names(&cache.0), left);
+    }
+
+    #[test]
+    fn eviction_removes_the_native_copies_used_longest_ago_with_their_digests() {
+        let cache = Scratch::new("evict-native");
+        let native = cache.0.join("native");
+        let now = SystemTime::now();
+        let bytes = b"library";
+        let pinned = sha256_hex(bytes);
+        let mut fetcher = fetcher(&cache.0, bytes);
+        let used = fetcher
+            .prepare_native(Path::new("a.so"), bytes, &pinned)
+            .expect("prepared");
+        let plain = made("a", ".so");
+        let signed = made("b", ".dylib");
+        let signed_digest = made("b", ".dylib.signed-sha256");
+        let signed_lately = made("c", ".dylib");
+        let its_digest = made("c", ".dylib.signed-sha256");
+        for (name, age) in [
+            (&plain, 5 * HOUR),
+            (&signed, 9 * HOUR),
+            (&signed_digest, 4 * HOUR),
+            (&signed_lately, 9 * HOUR),
+            (&its_digest, HOUR / 2),
+        ] {
+            write_aged(&native.join(name), 100, age, now);
+        }
+        let download = made("d", ".wasm");
+        write_aged(&cache.0.join(&download), 100, 3 * HOUR, now);
+        let has = |path: &str| native.join(path).exists();
+        evict(&cache.0, 550, now);
+        assert!(!has(&plain) && has(&signed) && has(&signed_digest));
+        evict(&cache.0, 450, now);
+        assert!(!has(&signed) && !has(&signed_digest));
+        assert!(cache.0.join(&download).exists());
+        evict(&cache.0, 0, now);
+        assert!(!cache.0.join(&download).exists());
+        assert!(has(&signed_lately) && has(&its_digest) && used.exists());
+    }
+
+    #[test]
+    fn a_native_copy_is_as_old_as_its_last_use() {
+        let cache = Scratch::new("native-use");
+        let bytes = b"library";
+        let pinned = sha256_hex(bytes);
+        let mut fetcher = fetcher(&cache.0, bytes);
+        let mut prepared = || {
+            fetcher
+                .prepare_native(Path::new("a.so"), bytes, &pinned)
+                .expect("prepared")
+        };
+        let copy = prepared();
+        let digest = signed_digest_path(&copy);
+        let timed = if digest.exists() { digest } else { copy };
+        let now = SystemTime::now();
+        File::options()
+            .write(true)
+            .open(&timed)
+            .and_then(|file| file.set_modified(now - 5 * HOUR))
+            .expect("mtime");
+        prepared();
+        let used = std::fs::metadata(&timed)
+            .and_then(|metadata| metadata.modified())
+            .expect("mtime");
+        assert!(used > now - HOUR);
+        evict(&cache.0, 0, now);
+        assert!(timed.exists());
     }
 
     /// Writes `bytes` with a later time than any write before, however coarse the file system's.
@@ -1397,24 +1550,21 @@ mod tests {
         let compiled = compiled_modules(&cache.0);
         std::fs::create_dir_all(&compiled).expect("dir");
         let now = SystemTime::now();
+        let downloaded = made("a", "");
+        let [older, newer] = ["b", "c"].map(|digit| made(digit, ".e.cwasm"));
         for (path, hours) in [
-            (cache.0.join("downloaded"), 3),
-            (compiled.join("older"), 4),
-            (compiled.join("newer"), 2),
+            (cache.0.join(&downloaded), 3),
+            (compiled.join(&older), 4),
+            (compiled.join(&newer), 2),
         ] {
-            std::fs::write(&path, [0_u8; 100]).expect("file");
-            File::options()
-                .write(true)
-                .open(&path)
-                .and_then(|file| file.set_modified(now - Duration::from_secs(hours * 3600)))
-                .expect("mtime");
+            write_aged(&path, 100, hours * HOUR, now);
         }
         evict(&cache.0, 250, now);
-        assert_eq!(names(&cache.0), ["compiled", "downloaded"]);
-        assert_eq!(names(&compiled), ["newer"]);
+        assert_eq!(names(&cache.0), [&*downloaded, "compiled"]);
+        assert_eq!(names(&compiled), [&*newer]);
         evict(&cache.0, 150, now);
         assert_eq!(names(&cache.0), ["compiled"]);
-        assert_eq!(names(&compiled), ["newer"]);
+        assert_eq!(names(&compiled), [&*newer]);
     }
 
     fn fetch_with(
