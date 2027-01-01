@@ -165,7 +165,7 @@ async function assertRefused(bytes, extension, message) {
   ]);
 }
 
-test("a tar.gz unpacks files, nested directories, execute bits and relative links", async () => {
+test("a tar.gz unpacks files, nested directories, execute bits and links", async () => {
   const out = await extract(
     tarGz([
       { name: "top/", type: "5", mode: 0o755 },
@@ -173,7 +173,7 @@ test("a tar.gz unpacks files, nested directories, execute bits and relative link
       { name: "top/a/b/c.txt", data: "deep" },
       { name: "top/lib/libx.so.1.2", data: "lib", mode: 0o755 },
       { name: "top/lib/libx.so.1", type: "2", linkName: "libx.so.1.2" },
-      { name: "top/share/link", type: "2", linkName: "../lib/libx.so.1" },
+      { name: "top/lib/libx.so", type: "2", linkName: "libx.so.1" },
     ]),
     "tar.gz",
   );
@@ -182,7 +182,7 @@ test("a tar.gz unpacks files, nested directories, execute bits and relative link
     assert.equal((await stat(join(out, "top/bin/tool"))).mode & 0o777, 0o755);
     assert.equal((await stat(join(out, "top/a/b/c.txt"))).mode & 0o111, 0);
     assert.equal(await readlink(join(out, "top/lib/libx.so.1")), "libx.so.1.2");
-    assert.equal(await readFile(join(out, "top/share/link"), "utf8"), "lib");
+    assert.equal(await readFile(join(out, "top/lib/libx.so"), "utf8"), "lib");
   }
 });
 
@@ -193,14 +193,20 @@ test("names and links that would leave the destination are refused", async () =>
     [{ name: "C:x", data: "x" }, /unsafe name: C:x/],
     [{ name: "a\\b", data: "x" }, /unsafe name: a\\b/],
     [{ name: "top//x", data: "x" }, /unsafe name/],
-    [
-      { name: "top/etc", type: "2", linkName: "../../etc" },
-      /link top\/etc that points outside it/,
-    ],
-    [
-      { name: "top/abs", type: "2", linkName: "/etc/passwd" },
-      /non-relative target/,
-    ],
+    ...[
+      "../../etc",
+      "../y",
+      "/etc/passwd",
+      "a/b",
+      "a\\b",
+      "C:x",
+      "..",
+      ".",
+      "",
+    ].map((linkName) => [
+      { name: "top/lib/link", type: "2", linkName },
+      /link top\/lib\/link to something other than a file beside it/,
+    ]),
     [
       { name: "top/hard", type: "1", linkName: "top/x" },
       /unsupported entry top\/hard \(type 1\)/,
@@ -218,6 +224,19 @@ test("names and links that would leave the destination are refused", async () =>
     zip([{ name: "top/link", data: "target", mode: 0o120777 }]),
     "zip",
     /link top\/link, which zip archives may not carry/,
+  );
+});
+
+test("a link that leaves the archive through another link is refused", async () => {
+  await assertRefused(
+    tarGz([
+      { name: "top/bin/tool", data: "#!", mode: 0o755 },
+      { name: "top/a/b/c/keep", data: "x" },
+      { name: "top/a/b/c/up", type: "2", linkName: "../../.." },
+      { name: "top/escape", type: "2", linkName: "a/b/c/up/../../.." },
+    ]),
+    "tar.gz",
+    /link top\/a\/b\/c\/up to something other than a file beside it/,
   );
 });
 
