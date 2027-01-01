@@ -49,6 +49,7 @@ export {
   type PictureEdit,
   readPictureEdits,
 } from "./mediabunny/picture-edits.js";
+export { SoundEnd } from "./mediabunny/sound-end.js";
 export {
   everySoundEdit,
   readSoundEdits,

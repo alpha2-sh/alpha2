@@ -2263,6 +2263,9 @@ export function editorProxyPausedSound() {
 const { pausedSound } = await import("/packages/js/alpha2/test/support/paused-sound.mjs");
 const PAUSE = 1.5;
 const MILLISECOND = AUDIO_RATE / 1000;
+const AAC_BLOCK = 2048;
+const { supported: encodesAac } = await AudioEncoder.isConfigSupported(
+  { codec: "mp4a.40.2", sampleRate: AUDIO_RATE, numberOfChannels: 1, bitrate: 128000 });
 const pictures = await (await fetch("/tests/corpus/h264-1080p.mp4")).blob();
 const rows = [];
 for (const [name, gap] of /** @type {[string, number][]} */ ([
@@ -2279,10 +2282,13 @@ for (const [name, gap] of /** @type {[string, number][]} */ ([
   const lags = Array.from({ length: 2 * MILLISECOND + 1 }, (_, at) => at - MILLISECOND);
   const off = Math.min(...lags.map((lag) => apart(after, proxy.subarray(resumed + lag)))) / energy(after);
   const early = Math.round(cutSeconds * AUDIO_RATE) + 2 * MILLISECOND;
-  const pause = energy(proxy.subarray(early, resumed - 4 * MILLISECOND));
+  const late = resumed - 4 * MILLISECOND;
+  const pause = energy(proxy.subarray(early + AAC_BLOCK, late - AAC_BLOCK));
+  const besideSound = energy(proxy.subarray(early, early + AAC_BLOCK)) + energy(proxy.subarray(late - AAC_BLOCK, late));
   rows.push({
-    ok: errors.length === 0 && reading === "proxy" && energy(after) > 0.1 && off < gap && pause < 1e-6,
-    name, errors, reading, cutSeconds, endSeconds, loud: energy(after), off, pause,
+    ok: errors.length === 0 && reading === "proxy" && energy(after) > 0.1 && off < gap && pause < 1e-6
+      && besideSound < (encodesAac ? 1e-6 * energy(after) : 1e-6),
+    name, errors, reading, cutSeconds, endSeconds, loud: energy(after), off, pause, besideSound,
   });
 }
 report({ ok: rows.every(({ ok }) => ok), rows });
@@ -2628,6 +2634,9 @@ const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediab
 const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
 const { BufferTarget, EncodedAudioPacketSource, EncodedPacket, EncodedPacketSink, EncodedVideoPacketSource, MovOutputFormat,
   Output } = await import("mediabunny");
+globalThis.AudioEncoder = class extends globalThis.AudioEncoder {
+  static isConfigSupported = async (/** @type {AudioEncoderConfig} */ config) => ({ supported: false, config });
+};
 const rate = 48000;
 const chunks = [24576, 25600, 25600, 24576, 25600, 25600];
 const frames = chunks.reduce((sum, length) => sum + length, 0);

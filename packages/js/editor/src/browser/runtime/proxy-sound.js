@@ -8,6 +8,7 @@ import {
 } from "mediabunny";
 import {
   AudioTrackSink,
+  SoundEnd,
   everySoundEdit,
   removedEncoderDelay,
 } from "alpha2/mediabunny";
@@ -141,9 +142,11 @@ export async function withDecodedSound({
         numberOfChannels,
         sampleRate,
       }).catch(() => false);
+      const soundEnd = new SoundEnd();
       const source = new AudioSampleSource({
         codec: encodesAac ? "aac" : "pcm-s16",
         quality: new Quality("high"),
+        onEncodedPacket: (packet) => soundEnd.cut(packet),
       });
       const removed = await removedEncoderDelay(file, track);
       const pump = async () => {
@@ -165,12 +168,14 @@ export async function withDecodedSound({
                 };
               });
             if (stopped) return;
+            soundEnd.written(end, sampleRate);
             await source.add(sample);
           } finally {
             sample.close();
           }
           reach(sound, end);
         }
+        soundEnd.complete();
         source.close();
         reach(sound, Infinity);
       };

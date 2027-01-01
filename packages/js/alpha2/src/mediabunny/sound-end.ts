@@ -26,7 +26,6 @@ const BLOCK = 0xa1;
 const BLOCK_DURATION = 0x9b;
 const DISCARD_PADDING = 0x75a2;
 const FLAGS_AT = 3;
-const OPUS_RATE = 48_000;
 
 // RFC 9559, 5.1.3.5.7: the padding is a signed integer of nanoseconds, in a BlockGroup alone, and
 // 10.1: the flags of a Block have no keyframe bit.
@@ -56,12 +55,20 @@ function withPadding(
   };
 }
 
-export class OpusEnd {
+/** Ends an encoded track where its sound does: an encoder fills its last packets with silence. */
+export class SoundEnd {
+  #sampleRate: number | undefined;
   readonly #paddingSeconds = new WeakMap<Uint8Array, number>();
   #writtenSeconds = 0;
   #isComplete = false;
 
-  written(untilSeconds: number): void {
+  /** `sampleRate` is that of the packets, by default that of the sound written. */
+  constructor(sampleRate?: number) {
+    this.#sampleRate = sampleRate;
+  }
+
+  written(untilSeconds: number, sampleRate: number): void {
+    this.#sampleRate ??= sampleRate;
     this.#writtenSeconds = Math.max(this.#writtenSeconds, untilSeconds);
   }
 
@@ -70,18 +77,19 @@ export class OpusEnd {
   }
 
   cut(packet: EncodedPacket): void {
-    if (!this.#isComplete) return;
+    const sampleRate = this.#sampleRate;
+    if (!this.#isComplete || sampleRate === undefined) return;
     const samples = (seconds: number): number =>
-      Math.round(seconds * OPUS_RATE);
+      Math.round(seconds * sampleRate);
     const end = samples(this.#writtenSeconds);
     const start = Math.min(samples(packet.timestamp), end);
     const duration = samples(packet.duration);
     const kept = Math.min(duration, end - start);
     if (kept === duration) return;
     const times = packet as { timestamp: number; duration: number };
-    times.timestamp = start / OPUS_RATE;
-    times.duration = kept / OPUS_RATE;
-    this.#paddingSeconds.set(packet.data, (duration - kept) / OPUS_RATE);
+    times.timestamp = start / sampleRate;
+    times.duration = kept / sampleRate;
+    this.#paddingSeconds.set(packet.data, (duration - kept) / sampleRate);
   }
 
   statedByMatroska<Format extends OutputFormat>(format: Format): Format {

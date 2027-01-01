@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } from "mediabunny";
 import { FakeLocks } from "./support/fake-locks.mjs";
 import {
+  aacEncoder,
   gc,
   MiB,
   WIDTH,
@@ -1035,6 +1036,30 @@ test("a proxy that would lack audio its original records is refused before it is
   } finally {
     opfs.close();
   }
+});
+
+test("a proxy whose sound is encoded ends with its original, whatever the encoder adds", async (t) => {
+  const opfs = origin();
+  t.after(opfs.close);
+  aacEncoder.present = true;
+  t.after(() => {
+    aacEncoder.present = false;
+  });
+  const { ProxyStore } = await storeModule();
+  const { probeEvidence } =
+    await import("../dist/browser/runtime/fingerprint.js");
+  const clip = await original(60, "voice.mp4", 0, { sounds: ["pcm-s16"] });
+  const recorded = await probeEvidence(clip);
+  const { record } = await new ProxyStore().generate(clip, {
+    ...recorded,
+    ...made_from(hashA),
+  });
+  assert.deepEqual(
+    record.audio_streams.map(({ codec }) => codec),
+    ["aac"],
+  );
+  assert.equal(recorded.duration_ticks, 240_000);
+  assert.equal(record.duration_ticks, recorded.duration_ticks);
 });
 
 test("a proxy keeps every sound track, or only the default one where another cannot be converted", async () => {
