@@ -12,14 +12,6 @@ use std::ptr::{NonNull, null_mut};
 use alpha2_host_media::video_stream::BackendError;
 use ndk_sys as sys;
 
-/// `AMEDIACODEC_ERROR_INSUFFICIENT_RESOURCE` and `AMEDIACODEC_ERROR_RECLAIMED`: the system took
-/// the codec's resources for another app.
-const ERROR_INSUFFICIENT_RESOURCE: i32 = 1100;
-const ERROR_RECLAIMED: i32 = 1101;
-/// `AMEDIA_ERROR_INVALID_OBJECT` and `AMEDIA_ERROR_INVALID_OPERATION`: the codec died under us.
-const ERROR_INVALID_OBJECT: i32 = -10002;
-const ERROR_INVALID_OPERATION: i32 = -10006;
-
 /// `AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM`.
 pub(crate) const FLAG_END_OF_STREAM: u32 = 4;
 /// `AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG`.
@@ -43,14 +35,14 @@ pub(crate) fn from_codec_us(us: i64, timescale: i64) -> i64 {
 }
 
 fn status(call: &str, code: i32) -> Result<(), BackendError> {
-    match code {
-        0 => Ok(()),
-        ERROR_RECLAIMED
-        | ERROR_INSUFFICIENT_RESOURCE
-        | ERROR_INVALID_OBJECT
-        | ERROR_INVALID_OPERATION => Err(BackendError::SessionLost(format!(
-            "MediaCodec {call} failed with {code}"
-        ))),
+    match sys::media_status_t(code) {
+        sys::media_status_t::AMEDIA_OK => Ok(()),
+        // The system took the codec's resources for another app, or the codec is gone.
+        sys::media_status_t::AMEDIACODEC_ERROR_RECLAIMED
+        | sys::media_status_t::AMEDIACODEC_ERROR_INSUFFICIENT_RESOURCE
+        | sys::media_status_t::AMEDIA_ERROR_INVALID_OBJECT => Err(BackendError::SessionLost(
+            format!("MediaCodec {call} failed with {code}"),
+        )),
         _ => Err(BackendError::Failed(format!(
             "MediaCodec {call} failed with {code}"
         ))),

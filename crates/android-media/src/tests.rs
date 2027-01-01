@@ -2,12 +2,14 @@
 //! copied to `ALPHA2_TESTS_DIR`.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use alpha2_backend_conformance::{ContainerBackend, conformance_tests};
-use alpha2_container::TrackInfo;
+use alpha2_container::{Packet, TrackInfo};
 use alpha2_host_media::audio_stream::WithPcm;
 use alpha2_host_media::video_stream::{
-    BackendError, BackendKind, DecodePreference, VideoBackends, VideoDecodeBackend,
+    BackendError, BackendImage, BackendKind, DecodePreference, Poll, Submit, VideoBackends,
+    VideoDecodeBackend,
 };
 
 use crate::codec::Codec;
@@ -182,6 +184,86 @@ fn input_buffers(name: &str, kind: BackendKind) -> InputBuffers {
         largest_packet,
         capacity,
         raw_picture: video.width as usize * video.height as usize * 3 / 2,
+    }
+}
+
+fn times_and_hashes_around_damaged_packets(
+    name: &str,
+    kind: BackendKind,
+    damaged: usize,
+) -> Option<Vec<(i64, u64)>> {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
+    let mut reader = alpha2_container::open(&alpha2_backend_conformance::corpus(name)).expect(name);
+    let track = reader.tracks()[0].clone();
+    let mut session = match MediaCodecVideo::open(&track, kind, VideoOutput::ByteBuffers) {
+        Ok(session) => session,
+        Err(BackendError::Unsupported(_)) if kind == BackendKind::Hardware => return None,
+        Err(error) => panic!("{name}: {error}"),
+    };
+    let mut pictures = Vec::new();
+    let take = |session: &mut MediaCodecVideo, pictures: &mut Vec<(i64, u64)>| loop {
+        match session.receive(true).expect(name) {
+            Poll::Frame(frame) => {
+                let BackendImage::Cpu { planes, .. } = frame.image else {
+                    panic!("byte buffers");
+                };
+                let mut hasher = DefaultHasher::new();
+                if kind == BackendKind::Software {
+                    for plane in &planes {
+                        plane.bytes.hash(&mut hasher);
+                    }
+                }
+                pictures.push((frame.pts, hasher.finish()));
+            }
+            Poll::Pending => return false,
+            Poll::Drained => return true,
+        }
+    };
+    let mut left = damaged;
+    let until = Instant::now() + Duration::from_secs(20);
+    while let Some(packet) = reader.next_packet(track.id).expect(name) {
+        while left > 0 && !pictures.is_empty() {
+            let mut data = packet.data.to_vec();
+            data[..4].copy_from_slice(&0x00ff_ffff_u32.to_be_bytes());
+            let broken = Packet {
+                data: data.into(),
+                ..packet.clone()
+            };
+            let answer = session.submit(&broken);
+            assert!(
+                matches!(answer, Err(BackendError::Corrupt(_))),
+                "{name} {kind:?}, damaged packet {} of {damaged}: {answer:?}",
+                damaged - left + 1
+            );
+            left -= 1;
+        }
+        while session.submit(&packet).expect(name) == Submit::Busy {
+            take(&mut session, &mut pictures);
+            assert!(Instant::now() < until, "{name} {kind:?} takes no input");
+        }
+        take(&mut session, &mut pictures);
+    }
+    session.finish_input().expect(name);
+    while !take(&mut session, &mut pictures) {
+        assert!(Instant::now() < until, "{name} {kind:?} does not end");
+    }
+    Some(pictures)
+}
+
+#[test]
+fn damaged_packets_hold_no_input_buffer() {
+    let name = "h264-bt709-copy.mp4";
+    for kind in [BackendKind::Hardware, BackendKind::Software] {
+        let Some(clean) = times_and_hashes_around_damaged_packets(name, kind, 0) else {
+            continue;
+        };
+        assert_eq!(clean.len(), 60, "{kind:?}");
+        assert_eq!(
+            times_and_hashes_around_damaged_packets(name, kind, 64),
+            Some(clean),
+            "{kind:?}"
+        );
     }
 }
 
