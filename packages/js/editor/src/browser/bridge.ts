@@ -87,6 +87,7 @@ import {
 } from "./jobs.js";
 import {
   GpuRecoveryLadder,
+  cpuAfterLoss,
   lossReportFromJson,
   pageGpuLosses,
 } from "alpha2/gpu-recovery";
@@ -2381,6 +2382,7 @@ export function createBrowserBridge(
   /** The recovery rung to try next while `recoveryPending`. */
   let pendingStep: RecoveryStep | null = null;
   let previewLadder = new GpuRecoveryLadder();
+  let previewStep: RecoveryStep | null = null;
   /** All recovery rungs failed; nothing draws until the preview is bound again. */
   let previewUnavailable = false;
   let previewRecoveries = 0;
@@ -2444,6 +2446,7 @@ export function createBrowserBridge(
         kind: "none",
         webgpuAdapter: false,
       });
+      previewStep = step;
       if (!(await recoverPreview(step))) return false;
       return renderAt(at, await loaded(), recoveries + 1);
     }
@@ -2821,18 +2824,24 @@ export function createBrowserBridge(
     haltPlayback();
     stopRendering();
     const generation = playGeneration;
-    let audible =
-      (engine?.audible(policy, rate) ?? false) && stalledAudio === null;
-    if (audible && mixer) audible = await audioStarts(mixer.resume());
+    let refused: typeof mixer = null;
+    const soundingMixer = () =>
+      engine?.audible(policy, rate) && !stalledAudio && mixer !== refused
+        ? mixer
+        : null;
+    let sounding = soundingMixer();
+    if (sounding && !(await audioStarts(sounding.resume()))) refused = sounding;
     // Play the compiled projection preview shows, never a project the renderer loaded earlier.
     let project: Project | null = null;
     await enqueue(async () => {
       if (!engine || generation !== playGeneration) return;
       project = await loaded();
       if (!hasContent(project)) return;
-      if (generation === playGeneration && audible && mixer) {
-        audible = await audioStarts(mixer.start(tick, rate));
-        if (!audible) mixer.stop();
+      if (generation !== playGeneration) return;
+      sounding = soundingMixer();
+      if (sounding && !(await audioStarts(sounding.start(tick, rate)))) {
+        sounding.stop();
+        sounding = null;
       }
     });
     if (!engine || generation !== playGeneration) return;
@@ -2854,8 +2863,13 @@ export function createBrowserBridge(
     let presented = false;
     const step = (now: number): void => {
       if (!playing || disposed || generation !== playGeneration) return;
-      const heard = audible && mixer ? (mixer.tick ?? undefined) : undefined;
-      const wanted = clock.step(now, heard, mixer?.waiting ?? false, presented);
+      const heard = sounding?.tick ?? undefined;
+      const wanted = clock.step(
+        now,
+        heard,
+        sounding?.waiting ?? false,
+        presented,
+      );
       tick = wanted.tick;
       const waits = wanted.waitForFrame;
       wanted.free();
@@ -2917,7 +2931,6 @@ export function createBrowserBridge(
     canvas: HTMLCanvasElement | OffscreenCanvas,
     token: number,
   ): Promise<boolean> {
-    stopPreview();
     await mixer?.close();
     await supplier?.close();
     await engine?.dispose();
@@ -2951,6 +2964,9 @@ export function createBrowserBridge(
         videoConversion,
         opaqueEngineFrames,
         renderer,
+        ...(previewStep?.renderer === "cpu"
+          ? { cpuReason: cpuAfterLoss(previewStep.reason) }
+          : {}),
       },
     ) as unknown as PreviewEngine;
     engine = createdEngine;
@@ -3093,6 +3109,8 @@ export function createBrowserBridge(
     pendingStep = step;
     const resume = playing;
     const stalled = stalledAudio;
+    stopPreview();
+    const stopped = playGeneration;
     for (;;) {
       try {
         if (!(await buildPreview(boundCanvas, token))) {
@@ -3111,6 +3129,7 @@ export function createBrowserBridge(
         if (next !== "terminal") {
           attempt = next;
           pendingStep = next;
+          previewStep = next;
           continue;
         }
         recoveryPending = false;
@@ -3132,7 +3151,7 @@ export function createBrowserBridge(
     recoveryPending = false;
     pendingStep = null;
     previewRecoveries += 1;
-    if (resume) resumePlayback(playGeneration);
+    if (resume) resumePlayback(stopped);
     return true;
   }
   function crashedOn(error: unknown): boolean {
@@ -3150,12 +3169,13 @@ export function createBrowserBridge(
     const again = sameContent(crashedKey, key);
     crashedKey = key;
     const resumes = playing;
+    stopPreview();
+    const stopped = playGeneration;
     if (!again) {
       if (!(await buildPreview(boundCanvas, binding))) return false;
-      if (resumes) resumePlayback(playGeneration);
+      if (resumes) resumePlayback(stopped);
       return true;
     }
-    stopPreview();
     await workerPreview?.dispose();
     leaveWorker();
     await engine?.dispose();
@@ -3332,9 +3352,11 @@ export function createBrowserBridge(
     const token = binding;
     await enqueue(async () => {
       await ended;
+      if (token !== binding) return;
       recoveryPending = false;
       pendingStep = null;
       previewLadder = new GpuRecoveryLadder();
+      previewStep = null;
       previewUnavailable = false;
       crashedKey = null;
       workerGivenUp = false;
@@ -4459,6 +4481,9 @@ export function createBrowserBridge(
       cpuRenderer: boolean;
       softwareVideoEncoder?: boolean;
     } = { cpuRenderer: true };
+    let cpuReason = withVideo
+      ? undefined
+      : "the export has no video, so it draws nothing";
     const backend: ExportBackend = {
       // Each attempt builds its own engine, device, decoders and output; nothing failed is reused.
       async run(document, signal, progress, attempt) {
@@ -4476,6 +4501,8 @@ export function createBrowserBridge(
           readAhead: false,
         });
         // The retry policy picks the renderer: CPU after a self-caused loss or a second page loss.
+        if (attempt.renderer === "cpu" && attempt.previous)
+          cpuReason ??= cpuAfterLoss(attempt.previous.message);
         const renderer = new Engine(
           new OffscreenCanvas(project.settings.width, project.settings.height),
           pixels,
@@ -4485,6 +4512,7 @@ export function createBrowserBridge(
             videoConversion: exportConversion,
             renderer:
               attempt.renderer === "cpu" || !withVideo ? "cpu" : rendererMode,
+            ...(cpuReason === undefined ? {} : { cpuReason }),
           },
         ) as unknown as PreviewEngine;
         const audio = new AudioWindowSupplier(lib);

@@ -5,8 +5,10 @@ import { runExtractor } from "alpha2/extract";
 import { restorePlugin } from "alpha2/plugins";
 import { runProcessor } from "alpha2/process";
 
+import { holdLife } from "./runtime/locks.js";
 import { reviveRangeFile } from "./runtime/range-file.js";
 import { loadEngineWasm } from "./runtime/wasm.js";
+import { watchWorker } from "./runtime/worker-life.js";
 
 /** An error as it crosses to the page: its name, message, code, details and decode facts. */
 function wireError(error) {
@@ -32,7 +34,8 @@ function pageError(wired) {
 /**
  * Answers one `{ type: "run" }` posted to `scope` (a dedicated worker's global): runs the plugin
  * with `runExtractor`, or `runProcessor` when its `kind` is `processor`, posting
- * `{ type: "progress" }` as it goes, `{ type: "frame", id, time, width, height }` for each timeline
+ * `{ type: "started", held }` (`held`: it holds the Web Lock `lifeLock` of the request until it
+ * ends), `{ type: "progress" }` as it goes, `{ type: "frame", id, time, width, height }` for each timeline
  * frame, which the page answers with `{ type: "frame", id, rgba }` or `{ id, error }`, and `{ type: "audio", id, startSample, frames, tap }` for each block
  * of the timeline's mix, answered with `{ type: "audio", id, left, right }` or `{ id, error }`;
  * then `{ type: "done", result }` or `{ type: "failed", error }`.
@@ -56,6 +59,7 @@ export function installExtractWorker(scope) {
       return;
     }
     if (data?.type !== "run") return;
+    scope.postMessage({ type: "started", held: await holdLife(data.lifeLock) });
     try {
       const binding = await loadEngineWasm(data.wasmUrl);
       const plugin = restorePlugin(data.plugin);
@@ -137,6 +141,7 @@ export async function runInWorker(factory, options) {
   return new Promise((resolve, reject) => {
     let started = false;
     const end = () => {
+      life.end();
       signal.removeEventListener("abort", abort);
       worker.terminate();
     };
@@ -144,10 +149,24 @@ export async function runInWorker(factory, options) {
       end();
       reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
     };
+    const notStarted = () => {
+      end();
+      resolve(null);
+    };
+    const workerEnded = (message) => {
+      end();
+      reject(new Error(`the plugin worker failed: ${message ?? "it ended"}`));
+    };
+    const life = watchWorker({
+      onNoStart: notStarted,
+      onGone: () => workerEnded(),
+    });
     signal.addEventListener("abort", abort, { once: true });
     worker.onmessage = async ({ data }) => {
-      started = true;
-      if (data?.type === "progress") options.onProgress?.(data.progress);
+      if (data?.type === "started") {
+        started = true;
+        life.started(data.held);
+      } else if (data?.type === "progress") options.onProgress?.(data.progress);
       else if (data?.type === "frame") {
         try {
           const { rgba } = await options.timelineFrame(
@@ -195,22 +214,26 @@ export async function runInWorker(factory, options) {
     };
     worker.onerror = (event) => {
       event?.preventDefault?.();
-      end();
-      if (started)
-        reject(new Error(`the plugin worker failed: ${event?.message}`));
-      else resolve(null);
+      if (started) workerEnded(event?.message);
+      else notStarted();
     };
-    worker.postMessage({
-      type: "run",
-      kind: options.kind,
-      ...(options.wasmUrl === undefined ? {} : { wasmUrl: options.wasmUrl }),
-      plugin: transferablePlugin(options.plugin),
-      project: options.project,
-      request: options.request,
-      timeline: options.timelineFrame !== undefined,
-      timelineAudio: options.timelineAudio !== undefined,
-      ...(options.media ? { media: options.media } : {}),
-      ...(options.madeFrom ? { madeFrom: options.madeFrom } : {}),
-    });
+    try {
+      worker.postMessage({
+        type: "run",
+        lifeLock: life.lifeLock,
+        kind: options.kind,
+        ...(options.wasmUrl === undefined ? {} : { wasmUrl: options.wasmUrl }),
+        plugin: transferablePlugin(options.plugin),
+        project: options.project,
+        request: options.request,
+        timeline: options.timelineFrame !== undefined,
+        timelineAudio: options.timelineAudio !== undefined,
+        ...(options.media ? { media: options.media } : {}),
+        ...(options.madeFrom ? { madeFrom: options.madeFrom } : {}),
+      });
+    } catch (error) {
+      end();
+      reject(error);
+    }
   });
 }

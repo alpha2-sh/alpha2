@@ -1,5 +1,7 @@
 // Incremental SHA-256, because Web Crypto hashes only a whole buffer and media files can be huge.
 
+import { streamReader } from "./stream-reader.js";
+
 const K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
   0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
@@ -166,15 +168,14 @@ export async function sha256Blob(
   } = {},
 ): Promise<string> {
   const hash = new Sha256();
-  const reader = blob.stream().getReader();
+  const reader = streamReader(blob.stream(), options.signal);
   let read = 0;
   let pieceBytes = LEAST_PIECE_BYTES;
   let sliceStart = performance.now();
   try {
     for (;;) {
-      options.signal?.throwIfAborted();
-      const { done, value } = await reader.read();
-      if (done) break;
+      const value = await reader.read();
+      if (value === undefined) break;
       for (let at = 0; at < value.length;) {
         if (performance.now() - sliceStart >= HASH_SLICE_MS) {
           await yieldToEventLoop();
@@ -202,7 +203,7 @@ export async function sha256Blob(
       }
     }
   } finally {
-    reader.releaseLock();
+    reader.close();
   }
   return hash.hex();
 }

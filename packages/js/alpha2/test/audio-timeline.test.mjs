@@ -7,6 +7,7 @@ import {
   AudioPump,
   AudioRingBuffer,
   encodeMasterAudio,
+  loopedSample,
 } from "../dist/audio-timeline.js";
 import { configureEngineMixedAudio } from "../dist/audio-worklet.js";
 
@@ -760,6 +761,110 @@ test("engine-mixed preview configures a transparent worklet chain", async () => 
   assert.equal(view.getFloat32(4, true), 1, "unity gain");
   assert.equal(bytes[8], 0, "limiter disabled");
   assert.equal(view.getUint32(17, true), 0, "no effects");
+});
+
+function numbered(mixed = []) {
+  return source(1, (start, frames) => {
+    mixed.push([start, frames]);
+    return {
+      kind: "mixed",
+      planes: planes(1, frames, (_, index) => start + index),
+    };
+  });
+}
+
+async function played(pump, buffer, count) {
+  const heard = [];
+  while (heard.length < count) {
+    await pump.fill();
+    const out = [new Float32Array(Math.min(256, count - heard.length))];
+    const read = buffer.read(out, out[0].length);
+    assert.equal(read, out[0].length, "no underrun");
+    heard.push(...out[0]);
+  }
+  return heard;
+}
+
+const counted = (from, to) =>
+  Array.from({ length: to - from }, (_, index) => from + index);
+
+test("a pump plays a range once, then silence it does not mix", async () => {
+  const mixed = [];
+  const buffer = ring(1, 4096);
+  const pump = new AudioPump(numbered(mixed), buffer, 500, {
+    range: { start: 1000, end: 3000, loop: false },
+  });
+  const clock = new AudioPlaybackClock(pump, buffer, { sampleRate: 48_000 });
+  assert.deepEqual(await played(pump, buffer, 4000), [
+    ...counted(500, 3000),
+    ...new Array(1500).fill(0),
+  ]);
+  assert.ok(mixed.every(([start, frames]) => start + frames <= 3000));
+  assert.equal(clock.sample, 4500);
+  assert.equal(clock.runSample, 4500);
+});
+
+test("a pump loops a range without a gap, no block over its end, and the clock wraps with it", async () => {
+  const mixed = [];
+  const buffer = ring(1, 4096);
+  const pump = new AudioPump(numbered(mixed), buffer, 500);
+  const clock = new AudioPlaybackClock(
+    pump,
+    buffer,
+    { sampleRate: 48_000 },
+    { latencyOffsetSeconds: 0.01 },
+  );
+  pump.setRange({ start: 1000, end: 3000, loop: true });
+  assert.deepEqual(await played(pump, buffer, 5000), [
+    ...counted(500, 3000),
+    ...counted(1000, 3000),
+    ...counted(1000, 1500),
+  ]);
+  assert.ok(mixed.every(([start, frames]) => start + frames <= 3000));
+  assert.equal(clock.runSample, 5500 - 480);
+  assert.equal(clock.sample, 1020);
+  assert.ok(pump.position >= 5500);
+
+  pump.seek(2990);
+  assert.deepEqual(await played(pump, buffer, 20), [
+    ...counted(2990, 3000),
+    ...counted(1000, 1010),
+  ]);
+
+  pump.setRange({ start: 1000, end: 1007, loop: true });
+  pump.seek(1003);
+  assert.deepEqual(await played(pump, buffer, 18), [
+    ...counted(1003, 1007),
+    ...counted(1000, 1007),
+    ...counted(1000, 1007),
+  ]);
+
+  pump.setRange(null);
+  pump.seek(2990);
+  assert.deepEqual(await played(pump, buffer, 20), counted(2990, 3010));
+});
+
+test("a range that holds no whole sample is refused, and a wrapped position is counted from its start", () => {
+  const pump = new AudioPump(numbered(), ring(1, 16));
+  for (const range of [
+    { start: 5, end: 5, loop: true },
+    { start: -1, end: 5, loop: false },
+    { start: 0, end: 5.5, loop: false },
+  ]) {
+    assert.throws(() => pump.setRange(range), RangeError);
+    assert.throws(
+      () => new AudioPump(numbered(), ring(1, 16), 0, { range }),
+      RangeError,
+    );
+  }
+  assert.equal(pump.range, null);
+  const loop = { start: 10, end: 20, loop: true };
+  assert.deepEqual(
+    [3, 19, 20, 45].map((run) => loopedSample(run, loop)),
+    [3, 19, 10, 15],
+  );
+  assert.equal(loopedSample(45, { ...loop, loop: false }), 45);
+  assert.equal(loopedSample(45, null), 45);
 });
 
 test("the playback clock is the audio the listener hears, not what was mixed", async () => {

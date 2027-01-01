@@ -715,6 +715,69 @@ const fader = (id, value) => ({
 });
 
 test(
+  "Play asked while bindings are pending plays once the last is made, and only that one is built",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await session();
+    addColor(editor);
+    globalThis.stubEngine.clock = slowClock;
+    try {
+      const made = globalThis.stubEngine.engines.length;
+      const canvases = Array.from({ length: 10 }, () => new FakeCanvas(64, 36));
+      const bindings = canvases.map((canvas) => bridge.bindPreview(canvas));
+      await bridge.play();
+      assert.equal(bridge.playing, true);
+      assert.equal(globalThis.stubEngine.engines.length - made, 1);
+      await until(() => bridge.tick > 0);
+      const surfaces = await Promise.all(bindings);
+      assert.equal(surfaces[0].canvas, canvases[9]);
+
+      const again = [1, 2].map(() => bridge.bindPreview(canvases[0]));
+      const starting = bridge.play();
+      bridge.pause();
+      await Promise.all([...again, starting]);
+      assert.equal(bridge.playing, false, "a pause after Play wins");
+    } finally {
+      globalThis.stubEngine.clock = null;
+    }
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "Play asked while the first binding is pending starts its sound",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await session();
+    addColor(editor);
+    const starts = [];
+    const { mixers } = globalThis.stubEngine;
+    globalThis.stubEngine.mixers = {
+      push(mixer) {
+        mixer.start = async (from) => void starts.push(from);
+      },
+    };
+    globalThis.stubEngine.audible = () => true;
+    globalThis.stubEngine.clock = slowClock;
+    try {
+      const bound = bridge.bindPreview(new FakeCanvas(64, 36));
+      await bridge.play();
+      await bound;
+      assert.deepEqual(starts, [0]);
+    } finally {
+      globalThis.stubEngine.mixers = mixers;
+      delete globalThis.stubEngine.audible;
+      globalThis.stubEngine.clock = null;
+    }
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
   "a draft and a committed edit play on without stopping the sound",
   { skip },
   async (t) => {

@@ -33,6 +33,7 @@ function fakeWorkers({ handle = () => true } = {}) {
   const factory = () => {
     const worker = {
       posted: [],
+      lifeLock: null,
       answered: [],
       terminated: false,
       onmessage: null,
@@ -42,6 +43,7 @@ function fakeWorkers({ handle = () => true } = {}) {
       },
       postMessage(message) {
         worker.posted.push(message.type);
+        worker.lifeLock ??= message.lifeLock;
         if (handle(message, worker) === false) return;
         setTimeout(() => {
           if (!worker.terminated) scope.onmessage({ data: message });
@@ -227,6 +229,28 @@ test("a worker that ends while it converts fails the proxy and leaves nothing be
     opfs.files().filter((name) => !name.endsWith(".crswap")),
     [],
   );
+});
+
+test("a worker that dies without a word fails the proxy, and the next one is made", async (t) => {
+  const opfs = origin();
+  t.after(opfs.close);
+  const { made, factory } = fakeWorkers();
+  atPicture(t, 10, () =>
+    setTimeout(() => globalThis.navigator.locks.endHolderOf(made[0].lifeLock)),
+  );
+  encoder.hang = () => made.length === 1 && encoder.encoded > 10;
+  t.after(() => {
+    encoder.hang = () => false;
+  });
+  const store = new ProxyStore({ workerFactory: factory, stallMs: 1_000 });
+  await assert.rejects(store.generate(await original(60), made_from(hashA)), {
+    code: "proxy_worker_failed",
+    message: /it ended/,
+  });
+  assert.equal(made[0].terminated, true);
+  await store.generate(await original(30), made_from(hashA));
+  assert.equal(made.length, 2);
+  assert.equal(globalThis.navigator.locks.waiting, 0);
 });
 
 test("a refusal in the worker keeps its code", async (t) => {

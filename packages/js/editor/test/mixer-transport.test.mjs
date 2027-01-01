@@ -16,6 +16,24 @@ globalThis.AudioContext = class extends EventTarget {
   }
   async resume() {}
   async close() {}
+  createGain() {
+    const events = [];
+    return {
+      context: this,
+      events,
+      gain: {
+        value: 1,
+        setValueAtTime: (...args) => events.push(["set", ...args]),
+        setTargetAtTime: (...args) => events.push(["approach", ...args]),
+      },
+      connect(target) {
+        this.target = target;
+      },
+      disconnect() {
+        this.target = null;
+      },
+    };
+  }
 };
 
 const skip = wasmSkip(import.meta.url);
@@ -430,4 +448,36 @@ test("a silenced source is heard again once an update gives it another file", as
   assert.deepEqual(supplier.silent, []);
   assert.equal(errors.length, 1);
   await mixer.close();
+});
+
+test("the monitor volume is a gain between the worklet and the output, and buffered sound keeps its level", async () => {
+  const mixer = new EngineAudioMixer({}, { enabled: true });
+  const engine = {
+    ...meteredEngine(),
+    renderAudio: (start, frames) => new Float32Array(2 * frames).fill(0.5),
+  };
+  await mixer.attach(
+    engine,
+    { settings: { sample_rate: 48_000 } },
+    { supply: async () => {}, prepare: async () => {} },
+  );
+  mixer.setMasterVolume(0.5);
+  await mixer.start(0);
+  const volume = globalThis.stubWorklet.target;
+  assert.equal(volume.target, mixer.context.destination);
+  assert.equal(volume.gain.value, 0.5, "set before the first Play");
+  const ring = AudioRingBuffer.attach(globalThis.stubWorklet.ring);
+  const heard = [new Float32Array(1024), new Float32Array(1024)];
+  assert.equal(ring.read(heard, 1024), 1024);
+  assert.ok(heard.every((plane) => plane.every((sample) => sample === 0.5)));
+  mixer.context.currentTime = 2;
+  mixer.setMasterVolume(0);
+  mixer.stop();
+  mixer.setMasterVolume(1);
+  assert.deepEqual(volume.events, [
+    ["approach", 0, 2, 0.01],
+    ["set", 1, 2],
+  ]);
+  await mixer.close();
+  assert.equal(volume.target, null);
 });
