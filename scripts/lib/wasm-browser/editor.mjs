@@ -103,12 +103,25 @@ const cancelling = bridge.extract(run, { plugin, signal: controller.signal });
 controller.abort();
 const cancelled = await codeOf(cancelling);
 
+const untouched = editor.document === before;
+await bridge.dispose();
+
+const dying = createBrowserBridge({ editor, audio: false, runtimeAssets: { ...runtimeAssets, extractWorkerFactory: () => {
+  const worker = runtimeAssets.extractWorkerFactory();
+  worker.addEventListener("message", () => worker.terminate(), { once: true });
+  return worker;
+} } });
+await dying.relink(id, new File([bytes], "clip.mp4", { type: "video/mp4" }));
+const died = await Promise.race([
+  dying.extract(run, { plugin }).then(() => "resolved", (error) => error.message),
+  new Promise((resolve) => setTimeout(() => resolve("waits"), 20000)),
+]);
+await dying.dispose();
 report({
   ok: refused === "missing_asset" && found === fixture.sha256 && madeFrom && sharedOk
-    && cancelled === "cancelled" && editor.document === before,
-  refused, found, madeFrom, shared, viaFetch, fetched, phases: [...phases], workerMessages, cancelled,
+    && cancelled === "cancelled" && untouched && /plugin worker failed/.test(died),
+  refused, found, madeFrom, shared, viaFetch, fetched, phases: [...phases], workerMessages, cancelled, died,
 });
-await bridge.dispose();
 `;
 }
 
@@ -1870,6 +1883,64 @@ report({
     && cancelled !== "resolved" && afterCancel.files.length === 0
     && ended !== "resolved" && afterDispose.files.length === 0,
   onPage, inWorker, soughtMeanwhile, afterCancel, afterDispose,
+});
+`;
+}
+
+export function editorDeadWorkers() {
+  return `${prelude}${proxyWorker}
+const bytes = await decodableVideo("h264-1080p.mp4", "vp9-128.webm");
+const hash = await sha256(await bytes.arrayBuffer());
+const hashWorker = "/worker-modules/packages/js/editor/dist/browser/hash-worker-entry.js";
+const settled = (/** @type {Promise<any>} */ promise) => Promise.race([
+  promise.then(() => "resolved", (error) => error?.code ?? String(error)),
+  new Promise((resolve) => setTimeout(() => resolve("waits"), 20000)),
+]);
+let dying = true;
+const dyingAt = (/** @type {string} */ url, /** @type {string} */ reply) => () => {
+  const worker = new Worker(url, { type: "module" });
+  worker.addEventListener("message", ({ data }) => {
+    if (dying && data.type === reply) worker.terminate();
+  });
+  return worker;
+};
+const open = (/** @type {any} */ assets) => {
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor, audio: false, runtimeAssets: { ...runtimeAssets, ...assets } });
+  return { editor, bridge, close: async () => { await bridge.dispose(); editor.dispose(); } };
+};
+const hashing = open({ hashWorkerFactory: dyingAt(hashWorker, "started") });
+let imported = "";
+const importing = await settled(importVideo(hashing.bridge, bytes).then((id) => { imported = id; }));
+const hashed = { importing, sha256: hashing.editor.document.assets[imported]?.fingerprint?.content_sha256 === hash };
+await hashing.close();
+
+const busyUrl = URL.createObjectURL(new Blob([\`onmessage = ({ data }) => navigator.locks.request(data.lifeLock, () => {
+  postMessage({ type: "started", held: true });
+  setTimeout(() => {
+    const end = performance.now() + 2000;
+    while (performance.now() < end);
+    postMessage({ type: "hashed", sha256: "ab".repeat(32) });
+  }, 50);
+  return new Promise(() => {});
+});\`]));
+const busy = open({ hashWorkerFactory: () => new Worker(busyUrl) });
+const busyId = await importVideo(busy.bridge, bytes);
+const busyHash = busy.editor.document.assets[busyId].fingerprint?.content_sha256 === "ab".repeat(32);
+await busy.close();
+
+const proxies = open({ proxyWorkerFactory: dyingAt(proxyWorker, "progress") });
+const id = await importVideo(proxies.bridge, bytes);
+const died = await settled(proxies.bridge.generateProxy(id));
+const left = await proxyFiles();
+dying = false;
+const next = await settled(proxies.bridge.generateProxy(id));
+await proxies.bridge.removeProxies([hash]);
+await proxies.close();
+report({
+  ok: hashed.importing === "resolved" && hashed.sha256 && busyHash && died === "proxy_worker_failed"
+    && left.length === 0 && next === "resolved",
+  hashed, busyHash, died, left, next,
 });
 `;
 }

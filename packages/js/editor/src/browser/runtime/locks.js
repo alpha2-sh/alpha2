@@ -1,5 +1,6 @@
 // Web Locks marking OPFS entries in use: users hold the lock shared, removers take it exclusively
-// only if unheld. Closed pages release their locks; without Web Locks nothing is held.
+// only if unheld. Closed pages and ended workers release their locks; without Web Locks nothing is
+// held.
 
 const locks = () => globalThis.navigator?.locks ?? null;
 
@@ -96,4 +97,34 @@ export async function withExclusive(name, { signal } = {}, body) {
     signal?.throwIfAborted();
     return body(false);
   }
+}
+
+/**
+ * @param {string} name
+ * @returns {Promise<boolean>}
+ */
+export function holdLife(name) {
+  const manager = locks();
+  if (!manager) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    manager
+      .request(name, () => {
+        resolve(true);
+        return new Promise(() => {});
+      })
+      .catch(() => resolve(false));
+  });
+}
+
+/**
+ * @param {string} name
+ * @param {AbortSignal} signal
+ * @returns {Promise<void>}
+ */
+export function whenGone(name, signal) {
+  return new Promise((resolve) => {
+    locks()
+      ?.request(name, { signal }, () => resolve())
+      .catch(() => {});
+  });
 }

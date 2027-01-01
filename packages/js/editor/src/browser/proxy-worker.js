@@ -1,6 +1,8 @@
 import { EditorError } from "../core/document.js";
 import { convertProxy } from "./runtime/proxy-conversion.js";
+import { holdLife } from "./runtime/locks.js";
 import { reviveRangeFile } from "./runtime/range-file.js";
+import { watchWorker } from "./runtime/worker-life.js";
 
 const CANCEL_GRACE_MS = 2_000;
 
@@ -36,10 +38,11 @@ function pageError({ name, message, editor }) {
 }
 
 /**
- * Answers one `{ type: "convert", request, wasm }` posted to `scope` (a dedicated worker's global)
- * with `convertProxy`: `{ type: "started" }`, `{ type: "progress", fraction }` as it goes, then
- * `{ type: "converted", record, file }` or `{ type: "failed", error }`. `{ type: "cancel" }` stops
- * it, answered as a failure once nothing is written any more.
+ * Answers one `{ type: "convert", request, wasm, lifeLock }` posted to `scope` (a dedicated worker's
+ * global) with `convertProxy`: `{ type: "started", held }`, `{ type: "progress", fraction }` as it
+ * goes, then `{ type: "converted", record, file }` or `{ type: "failed", error }`. `held` tells that
+ * the worker holds the Web Lock `lifeLock` until it ends. `{ type: "cancel" }` stops the conversion,
+ * answered as a failure once nothing is written any more.
  * @param {{ onmessage: ((event: MessageEvent) => void) | null, postMessage(message: unknown): void }} scope
  */
 export function installProxyWorker(scope) {
@@ -50,7 +53,7 @@ export function installProxyWorker(scope) {
       return;
     }
     if (data?.type !== "convert") return;
-    scope.postMessage({ type: "started" });
+    scope.postMessage({ type: "started", held: await holdLife(data.lifeLock) });
     try {
       const { record, file } = await convertProxy(
         { ...data.request, file: reviveRangeFile(data.request.file) },
@@ -100,6 +103,7 @@ export async function convertInWorker(
     let graceTimer;
     const end = () => {
       clearTimeout(graceTimer);
+      life.end();
       signal?.removeEventListener("abort", abort);
       worker.onmessage = null;
       worker.onerror = null;
@@ -109,14 +113,32 @@ export async function convertInWorker(
       end();
       reject(signal?.aborted ? signal.reason : error);
     };
+    const workerEnded = (message) =>
+      fail(
+        new EditorError(
+          "proxy_worker_failed",
+          `The proxy worker failed: ${message ?? "it ended"}`,
+          "proxy",
+        ),
+      );
+    const notStarted = () => {
+      end();
+      resolve(null);
+    };
+    const life = watchWorker({
+      onNoStart: () => (signal?.aborted ? fail() : notStarted()),
+      onGone: () => workerEnded(),
+    });
     const abort = () => {
       worker.postMessage({ type: "cancel" });
       graceTimer = setTimeout(fail, CANCEL_GRACE_MS);
     };
     signal?.addEventListener("abort", abort, { once: true });
     worker.onmessage = ({ data }) => {
-      if (data?.type === "started") started = true;
-      else if (data?.type === "progress") {
+      if (data?.type === "started") {
+        started = true;
+        life.started(data.held);
+      } else if (data?.type === "progress") {
         if (!signal?.aborted) onProgress?.(data.fraction);
       } else if (data?.type === "converted") {
         if (signal?.aborted) return fail();
@@ -126,24 +148,15 @@ export async function convertInWorker(
     };
     worker.onerror = (event) => {
       event?.preventDefault?.();
-      if (started || signal?.aborted)
-        fail(
-          new EditorError(
-            "proxy_worker_failed",
-            `The proxy worker failed: ${event?.message ?? "it ended"}`,
-            "proxy",
-          ),
-        );
-      else {
-        end();
-        resolve(null);
-      }
+      if (started || signal?.aborted) workerEnded(event?.message);
+      else notStarted();
     };
     try {
       worker.postMessage({
         type: "convert",
         request,
         wasm: engineWasmModule() ?? undefined,
+        lifeLock: life.lifeLock,
       });
     } catch (error) {
       fail(error);
