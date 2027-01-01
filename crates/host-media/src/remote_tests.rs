@@ -314,7 +314,7 @@ fn a_source_without_a_strong_etag_or_last_modified_is_refused() {
     let object = session(&script)
         .open(URL)
         .expect("Last-Modified is a validator");
-    assert_eq!(object.etag(), None);
+    assert_eq!(object.etag(), Some("W/\"weak\""));
     assert_eq!(
         object.last_modified(),
         Some("Sun, 06 Nov 1994 08:49:37 GMT")
@@ -367,6 +367,76 @@ fn an_etag_change_between_ranges_fails_as_media_changed() {
         content(2 * MIB),
         "a weak tag compares weakly"
     );
+}
+
+fn read_after_a_change(
+    etag: Option<&str>,
+    later: impl Fn(&mut ResponseHeaders, usize) + Send + Sync + 'static,
+) -> (std::io::Result<[u8; 16]>, usize, Vec<Duration>) {
+    let clock = Arc::new(ManualClock::default());
+    let script = Script::with_hook(2 * MIB, move |script, request, index| {
+        (index > 0).then(|| {
+            let bytes = script.range_bytes(request);
+            let mut answer = script.served(request, Box::new(std::io::Cursor::new(bytes)));
+            later(&mut answer.headers, index);
+            Ok(answer)
+        })
+    });
+    script.set_etag(etag);
+    let object = manual_session(&script, &clock).open(URL).unwrap();
+    script.object.lock().unwrap().bytes.fill(9);
+    let read = read_with_nothing_ahead(&object);
+    (read, script.requests().len(), clock.sleeps())
+}
+
+#[test]
+fn a_range_without_the_validator_of_the_probe_is_asked_again_and_then_media_changed() {
+    let dated = || Some("Sun, 06 Nov 1994 08:49:37 GMT".to_owned());
+    for (probed, named) in [
+        (Some("\"v1\""), None),
+        (Some("\"v1\""), dated()),
+        (Some("W/\"v1\""), None),
+        (Some("W/\"v1\""), dated()),
+        (None, None),
+    ] {
+        let case = format!("{probed:?}, then {named:?}");
+        let (read, requests, sleeps) = read_after_a_change(probed, move |headers, _| {
+            headers.etag = None;
+            headers.last_modified.clone_from(&named);
+        });
+        let error = read.expect_err(&case);
+        assert_eq!(failure(&error), RemoteFailure::Changed, "{case}: {error}");
+        assert_eq!(RemoteError::of(&error).unwrap().status, Some(206), "{case}");
+        assert_eq!(requests, 1 + MAX_ATTEMPTS, "{case}");
+        assert_eq!(sleeps, BACKOFF, "{case}");
+    }
+}
+
+#[test]
+fn another_validator_is_media_changed_at_once() {
+    for (probed, later) in [(Some("W/\"v1\""), "W/\"v2\""), (Some("\"v1\""), "W/\"v2\"")] {
+        let (read, requests, _) = read_after_a_change(probed, move |headers, _| {
+            headers.etag = Some(later.to_owned());
+        });
+        let error = read.expect_err("another tag");
+        assert_eq!(failure(&error), RemoteFailure::Changed, "{error}");
+        assert_eq!(requests, 2, "{probed:?}");
+    }
+}
+
+#[test]
+fn a_validator_left_out_once_is_asked_again() {
+    let (read, requests, sleeps) = read_after_a_change(Some("\"v1\""), |headers, index| {
+        if index == 1 {
+            headers.etag = None;
+        }
+    });
+    assert_eq!(read.expect("the second answer"), [9; 16]);
+    assert_eq!((requests, sleeps), (3, vec![BACKOFF[0]]));
+
+    let (read, requests, _) = read_after_a_change(Some("W/\"v1\""), |_, _| {});
+    assert_eq!(read.expect("the same weak tag"), [9; 16]);
+    assert_eq!(requests, 2);
 }
 
 #[test]

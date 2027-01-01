@@ -531,7 +531,7 @@ impl RemoteObject {
         &self.shown
     }
 
-    /// The probe's strong entity tag, if it named one.
+    /// The probe's `ETag` as sent, strong or weak, if it named one.
     #[must_use]
     pub fn etag(&self) -> Option<&str> {
         self.facts.etag.as_deref()

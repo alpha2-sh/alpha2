@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use super::protocol::{self, ObjectFacts, StatusClass};
+use super::protocol::{self, Checked, ObjectFacts, StatusClass};
 use super::{
     BACKOFF, BLOCK_BYTES, MAX_ATTEMPTS, MAX_RETRY_AFTER, NO_PROGRESS_LIMIT, RangeRequest,
     RemoteError, RemoteFailure, Shared, TransportFailure, WAIT_POLL,
@@ -85,20 +85,24 @@ fn transport_failure(shown: &str, failure: TransportFailure) -> Result<String, R
 enum Attempt {
     Ended(Ended),
     AnsweredShorter,
-    Failed {
-        why: String,
-        status: Option<u16>,
-        retry_after: Option<Duration>,
-    },
+    Failed(Failure),
+}
+
+struct Failure {
+    last: RemoteFailure,
+    why: String,
+    status: Option<u16>,
+    retry_after: Option<Duration>,
 }
 
 impl Attempt {
     const fn unanswered(why: String) -> Self {
-        Self::Failed {
+        Self::Failed(Failure {
+            last: RemoteFailure::Unreachable,
             why,
             status: None,
             retry_after: None,
-        }
+        })
     }
 }
 
@@ -140,11 +144,12 @@ impl RangeFetch<'_> {
         match class {
             StatusClass::Failed(error) => return Err(error),
             StatusClass::Retry(delay) => {
-                return Ok(Attempt::Failed {
+                return Ok(Attempt::Failed(Failure {
+                    last: RemoteFailure::Unreachable,
                     why: format!("the server answered {}", response.status),
                     status: Some(response.status),
                     retry_after: delay,
-                });
+                }));
             }
             StatusClass::Partial => {}
         }
@@ -155,10 +160,20 @@ impl RangeFetch<'_> {
                 *self.known = Known::Facts(facts);
                 (total, answered)
             }
-            Known::Facts(facts) => (
-                facts.total,
-                protocol::check_range(self.shown, facts, &response, self.next, request.last)?,
-            ),
+            Known::Facts(facts) => {
+                match protocol::check_range(self.shown, facts, &response, self.next, request.last)?
+                {
+                    Checked::Until(answered) => (facts.total, answered),
+                    Checked::WithoutValidator(why) => {
+                        return Ok(Attempt::Failed(Failure {
+                            last: RemoteFailure::Changed,
+                            why: why.to_owned(),
+                            status: Some(response.status),
+                            retry_after: None,
+                        }));
+                    }
+                }
+            }
         };
         let end = self.end.min(total);
         let until = end.min(answered.saturating_add(1));
@@ -241,18 +256,14 @@ pub(super) fn fetch_range(
             shared.counters.retries.fetch_add(1, Ordering::Relaxed);
         }
         let first = fetch.next;
-        let (why, status, retry_after) = match fetch.attempt()? {
+        let failure = match fetch.attempt()? {
             Attempt::Ended(ended) => return Ok(ended),
             Attempt::AnsweredShorter => {
                 fruitless = 0;
                 failed_before = false;
                 continue;
             }
-            Attempt::Failed {
-                why,
-                status,
-                retry_after,
-            } => (why, status, retry_after),
+            Attempt::Failed(failure) => failure,
         };
         failed_before = true;
         if fetch.next - first >= BLOCK_BYTES {
@@ -261,16 +272,23 @@ pub(super) fn fetch_range(
             fruitless += 1;
         }
         let answered = |mut error: RemoteError| {
-            error.status = status;
+            error.status = failure.status;
             error
         };
         if fruitless >= MAX_ATTEMPTS {
+            let what = match failure.last {
+                RemoteFailure::Changed => "not proven to be the same object",
+                _ => "unreachable",
+            };
             return Err(answered(RemoteError::new(
-                RemoteFailure::Unreachable,
-                format!("{shown}: unreachable after {MAX_ATTEMPTS} attempts: {why}"),
+                failure.last,
+                format!(
+                    "{shown}: {what} after {MAX_ATTEMPTS} attempts: {}",
+                    failure.why
+                ),
             )));
         }
-        let wait = match retry_after {
+        let wait = match failure.retry_after {
             Some(delay) => {
                 if delay > progress.wait_left(shared, started) {
                     let capped = delay.min(MAX_RETRY_AFTER);
