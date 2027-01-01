@@ -24,7 +24,8 @@ use objc2_audio_toolbox::{
     AudioFileStreamClose, AudioFileStreamGetProperty, AudioFileStreamID, AudioFileStreamOpen,
     AudioFileStreamParseBytes, AudioFileStreamParseFlags, AudioFileStreamPropertyFlags,
     AudioFileStreamPropertyID, AudioFormatGetProperty, AudioFormatGetPropertyInfo, AudioFormatInfo,
-    kAudioConverterDecompressionMagicCookie, kAudioConverterOutputChannelLayout,
+    kAudioCodecBadDataError, kAudioCodecUnspecifiedError, kAudioConverterDecompressionMagicCookie,
+    kAudioConverterErr_InvalidInputSize, kAudioConverterOutputChannelLayout,
     kAudioFileStreamProperty_FormatList, kAudioFileStreamProperty_ReadyToProducePackets,
     kAudioFormatProperty_AvailableDecodeNumberChannels,
     kAudioFormatProperty_ChannelLayoutForBitmap, kAudioFormatProperty_ChannelLayoutForTag,
@@ -850,6 +851,12 @@ impl Decoding {
     }
 }
 
+const BLAME_THE_PACKET: [i32; 3] = [
+    kAudioCodecBadDataError,
+    kAudioConverterErr_InvalidInputSize,
+    kAudioCodecUnspecifiedError,
+];
+
 impl AudioToolboxAudio {
     /// A session for `track`.
     ///
@@ -894,8 +901,52 @@ impl AudioToolboxAudio {
         self.feed.queued.push_back(packet.data.to_vec());
         let frames = self.frames.and_then(|frames| frames(&packet.data));
         self.packets.push_back((packet.pts, frames));
-        let planes = self.convert()?;
-        self.deliver(planes, false);
+        match self.convert_packet(frames) {
+            Ok(planes) => self.deliver(planes, false),
+            Err(error) => {
+                self.packets.pop_back();
+                if !self.decoded.is_empty() {
+                    self.deliver(Vec::new(), true);
+                }
+                self.restart()?;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// A packet `AudioToolbox` cannot read mostly gives no status: most decoders give sound of its
+    /// length, the MP3 decoder gives nothing, and the FLAC decoder gives nothing from then on, with
+    /// `kAudioCodecBadDataError` at the end at best.
+    fn convert_packet(&mut self, frames: Option<usize>) -> Result<Vec<Vec<f32>>, BackendError> {
+        let mut planes = self.convert()?;
+        if planes.iter().all(Vec::is_empty) {
+            if self.audio.codec == AudioCodec::Flac {
+                return Err(BackendError::Corrupt(
+                    "AudioToolbox gave no sound for a FLAC packet".into(),
+                ));
+            }
+            planes.fill(vec![0.0; frames.unwrap_or(0)]);
+        }
+        Ok(planes)
+    }
+
+    /// Replaces the converter rather than calling `AudioConverterReset`: after a reset the Opus
+    /// decoder no longer drops its leading samples, while a fresh converter drops them again as
+    /// [`dropped`] counts.
+    fn restart(&mut self) -> Result<(), BackendError> {
+        let (input, output) = self.decoding.formats;
+        self.decoding.converter = converter(
+            self.audio.codec,
+            input,
+            output,
+            &self.decoding.cookie,
+            self.decoding.layout.as_deref(),
+        )?;
+        self.feed.queued.clear();
+        self.feed.end = false;
+        self.packets.clear();
+        self.decoded.clear();
         Ok(())
     }
 
@@ -911,9 +962,11 @@ impl AudioToolboxAudio {
             self.output = vec![0.0; OUTPUT_FRAMES as usize * decoding.channels.max(1)];
             self.decoding = decoding;
         }
-        std::mem::take(&mut layers.held)
-            .iter()
-            .try_for_each(|packet| self.decode(packet))
+        let mut outcome = Ok(());
+        for packet in std::mem::take(&mut layers.held) {
+            outcome = outcome.and(self.decode(&packet));
+        }
+        outcome
     }
 
     /// Runs the converter over the queued packets; returns the planes it produced.
@@ -942,11 +995,16 @@ impl AudioToolboxAudio {
                 )
             };
             if status != 0 && status != NO_INPUT_NOW {
-                return Err(BackendError::Failed(format!(
+                let reason = format!(
                     "AudioToolbox {} decode failed ({})",
                     codec_name(self.audio.codec),
                     sys::status(status)
-                )));
+                );
+                return Err(if BLAME_THE_PACKET.contains(&status) && !self.feed.end {
+                    BackendError::Corrupt(reason)
+                } else {
+                    BackendError::Failed(reason)
+                });
             }
             let produced = frames as usize * self.decoding.channels;
             for (index, sample) in self.output[..produced].iter().enumerate() {
@@ -1045,25 +1103,11 @@ impl AudioDecodeBackend for AudioToolboxAudio {
         Ok(())
     }
 
-    /// Replaces the converter rather than calling `AudioConverterReset`: after a reset the Opus
-    /// decoder no longer drops its leading samples, while a fresh converter drops them again as
-    /// [`dropped`] counts.
     fn flush(&mut self) -> Result<(), BackendError> {
-        let (input, output) = self.decoding.formats;
-        self.decoding.converter = converter(
-            self.audio.codec,
-            input,
-            output,
-            &self.decoding.cookie,
-            self.decoding.layout.as_deref(),
-        )?;
+        self.restart()?;
         if let Some(layers) = &mut self.layers {
             layers.held.clear();
         }
-        self.feed.queued.clear();
-        self.feed.end = false;
-        self.packets.clear();
-        self.decoded.clear();
         self.next_pts = None;
         self.out.clear();
         self.drained = false;

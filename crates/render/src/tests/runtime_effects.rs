@@ -445,29 +445,11 @@ fn registered_transition_executes_with_two_inputs() {
 /// A device keeping the adapter's own smallest uniform offset alignment instead of WebGL2's 256,
 /// as an embedder using `Limits::default().using_alignment(adapter.limits())` would.
 fn gpu_with_the_adapters_uniform_alignment() -> GpuContext {
-    // With only lavapipe's ICD, wgpu's preferred adapter is a GL driver that cannot open a device.
-    let shared = gpu();
-    let wanted = shared.capabilities();
-    let _turn = alpha2_gpu::serialize_acquisition();
-    let instance = wgpu::Instance::new(alpha2_gpu::instance_descriptor(wgpu::Backends::all()));
-    let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
-        .into_iter()
-        .find(|adapter| {
-            let info = adapter.get_info();
-            info.name == wanted.adapter_name && format!("{:?}", info.backend) == wanted.backend
-        })
-        .expect("the shared adapter");
-    let limits = adapter.limits();
-    let required_limits = wgpu::Limits::downlevel_webgl2_defaults()
-        .using_resolution(limits.clone())
-        .using_alignment(limits);
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("alpha2 small uniform alignment test device"),
-        required_limits,
-        ..wgpu::DeviceDescriptor::default()
-    }))
-    .expect("a device with the adapter's own alignment");
-    GpuContext::from_parts(adapter, device, queue)
+    gpu_with_limits(|adapter| {
+        wgpu::Limits::downlevel_webgl2_defaults()
+            .using_resolution(adapter.clone())
+            .using_alignment(adapter)
+    })
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use alpha2_media::{
-    ColorMatrix, ColorPrimaries, ColorRange, Orientation, Rotation, TransferFunction,
+    ColorMatrix, ColorPrimaries, ColorRange, ContainerCrop, Orientation, Rotation, TransferFunction,
 };
 use bytes::{BufMut, Bytes, BytesMut};
 
@@ -601,7 +601,30 @@ fn video_entry(video: &VideoTrack, flavor: Mp4Flavor) -> Result<Bytes, MuxError>
         pasp.put_u32(ratio.den);
         payload.put_slice(&boxed(*b"pasp", &pasp));
     }
+    if video.crop != ContainerCrop::default() {
+        payload.put_slice(&boxed(*b"clap", &clean_aperture(video)?));
+    }
     Ok(boxed(format.0, &payload))
+}
+
+/// The width, height and centre offsets of a `clap` box, as fractions (ISO/IEC 14496-12 12.1.4).
+fn clean_aperture(video: &VideoTrack) -> Result<Bytes, MuxError> {
+    let crop = video.crop;
+    let (width, height) = crop.size_of((video.width, video.height));
+    let fractions = [
+        (i64::from(width), 1),
+        (i64::from(height), 1),
+        (i64::from(crop.left) - i64::from(crop.right), 2),
+        (i64::from(crop.top) - i64::from(crop.bottom), 2),
+    ];
+    let mut aperture = BytesMut::new();
+    for (numerator, denominator) in fractions {
+        aperture.put_i32(i32::try_from(numerator).map_err(|_| {
+            MuxError::Unsupported("a container crop this large is not written to MP4".into())
+        })?);
+        aperture.put_i32(denominator);
+    }
+    Ok(aperture.freeze())
 }
 
 fn audio_entry(audio: &AudioTrack, flavor: Mp4Flavor) -> Result<Bytes, MuxError> {

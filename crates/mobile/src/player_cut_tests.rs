@@ -15,7 +15,7 @@ const FRAME: i64 = SECOND / 30;
 const MOST_REORDERED: usize = 4;
 
 #[derive(Clone, Default)]
-struct Decoders {
+pub(super) struct Decoders {
     opened: Arc<AtomicUsize>,
     packets: Arc<AtomicUsize>,
     ahead: Arc<Mutex<()>>,
@@ -133,6 +133,18 @@ fn cut_into(pieces: i64, files: i64) -> Showing {
     Showing::new(request, Vec::new(), 0).expect("loads")
 }
 
+pub(super) fn decoders_opened(decoders: &Decoders) -> usize {
+    decoders.opened.load(Ordering::Relaxed)
+}
+
+pub(super) fn one_second_of([a, b]: &[PathBuf; 2]) -> Showing {
+    let mut showing = cut_into(2, 2);
+    let assets =
+        [("a", a), ("b", b)].map(|(id, path)| (id.to_owned(), path.to_string_lossy().into_owned()));
+    Arc::make_mut(&mut showing.request).assets = assets.into();
+    showing
+}
+
 fn played(pieces: i64) -> (usize, usize) {
     let engine = Alpha2::new(crate::EngineConfig::default());
     let decoders = Decoders::default();
@@ -151,7 +163,7 @@ fn played(pieces: i64) -> (usize, usize) {
         }
     }
     (
-        decoders.opened.load(Ordering::Relaxed),
+        decoders_opened(&decoders),
         decoders.packets.load(Ordering::Relaxed),
     )
 }

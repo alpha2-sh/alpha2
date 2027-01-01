@@ -164,6 +164,33 @@ fn plane_rows(
     Ok(region.chunks_exact(pitch).take(rows))
 }
 
+struct Rgba8Staging {
+    unpadded_bytes_per_row: u32,
+    padded_bytes_per_row: u32,
+    image_bytes: u64,
+    buffer_size: u64,
+}
+
+impl Rgba8Staging {
+    fn of(size: RenderSize) -> Result<Self, RenderError> {
+        let layout = || RenderError::TextureReadback(ReadbackFailure::Layout);
+        let unpadded_bytes_per_row = size
+            .width
+            .checked_mul(RGBA8_BYTES_PER_PIXEL)
+            .ok_or_else(layout)?;
+        let padded_bytes_per_row = unpadded_bytes_per_row
+            .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            .ok_or_else(layout)?;
+        let image_bytes = u64::from(padded_bytes_per_row) * u64::from(size.height);
+        Ok(Self {
+            unpadded_bytes_per_row,
+            padded_bytes_per_row,
+            image_bytes,
+            buffer_size: image_bytes.checked_add(CANARY_BYTES).ok_or_else(layout)?,
+        })
+    }
+}
+
 pub(crate) struct EncodedLayoutReadback {
     buffer: ReadbackBufferLease,
     size: RenderSize,
@@ -334,6 +361,31 @@ impl Renderer {
         self.begin_rgba8_readback(target)?.wait()
     }
 
+    /// Whether [`Self::begin_rgba8_readback`] can read a picture of `size` on this device, for
+    /// callers to ask before they draw one.
+    ///
+    /// # Errors
+    /// [`RenderError::ReadbackExceedsBufferLimit`] when its buffer would be larger than the device
+    /// allows, and [`RenderError::TextureReadback`] for an unrepresentable row layout.
+    pub fn check_rgba8_readback(&self, size: RenderSize) -> Result<(), RenderError> {
+        self.readback_buffers
+            .admit(Rgba8Staging::of(size)?.buffer_size)
+    }
+
+    pub(crate) fn check_packed_readback(
+        &self,
+        size: RenderSize,
+        pack: crate::prepared_frame::FramePack,
+    ) -> Result<(), RenderError> {
+        use crate::prepared_frame::FramePack;
+        let staging = match pack {
+            FramePack::Nothing | FramePack::Nv12 => return Ok(()),
+            FramePack::Yuv420p => StagingLayout::yuv420(size)?,
+            FramePack::Layout(layout) => StagingLayout::of_layout(layout, size)?,
+        };
+        self.readback_buffers.admit(staging.bytes + CANARY_BYTES)
+    }
+
     /// Submits a readback copy and returns an unmapped handle.
     ///
     /// The copy is queued on return, so mapping can resolve on an event loop via
@@ -341,7 +393,8 @@ impl Renderer {
     /// NV12 readbacks instead.
     ///
     /// # Errors
-    /// [`RenderError::TextureReadback`] for an unsupported format or unrepresentable row layout.
+    /// [`RenderError::TextureReadback`] for an unsupported format or unrepresentable row layout, and
+    /// [`RenderError::ReadbackExceedsBufferLimit`] for a picture larger than the device's buffers.
     pub fn begin_rgba8_readback(
         &self,
         target: &RenderedTexture,
@@ -357,28 +410,18 @@ impl Renderer {
             ));
         }
 
-        let unpadded_bytes_per_row = target
-            .size
-            .width
-            .checked_mul(RGBA8_BYTES_PER_PIXEL)
-            .ok_or(RenderError::TextureReadback(ReadbackFailure::Layout))?;
-        let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let padded_bytes_per_row = unpadded_bytes_per_row
-            .checked_add(alignment - 1)
-            .map(|value| value / alignment)
-            .and_then(|rows| rows.checked_mul(alignment))
-            .ok_or(RenderError::TextureReadback(ReadbackFailure::Layout))?;
-        let image_bytes = u64::from(padded_bytes_per_row)
-            .checked_mul(u64::from(target.size.height))
-            .ok_or(RenderError::TextureReadback(ReadbackFailure::Layout))?;
-        // Rows, then the canary.
-        let buffer_size = image_bytes
-            .checked_add(CANARY_BYTES)
-            .ok_or(RenderError::TextureReadback(ReadbackFailure::Layout))?;
+        let Rgba8Staging {
+            unpadded_bytes_per_row,
+            padded_bytes_per_row,
+            image_bytes,
+            buffer_size,
+        } = Rgba8Staging::of(target.size)?;
         let mut encoder = self.command_encoder("alpha2 RGBA8 readback encoder");
-        let buffer =
-            self.readback_buffers
-                .acquire(self.gpu.device(), buffer_size, "alpha2 RGBA8 readback");
+        let buffer = self.readback_buffers.acquire(
+            self.gpu.device(),
+            buffer_size,
+            "alpha2 RGBA8 readback",
+        )?;
         let packed_texture = self.encode_readback_pack(target, &mut encoder)?;
         let copy_source = packed_texture
             .as_ref()
@@ -511,9 +554,11 @@ impl Renderer {
         check_layout_target(target, layout)?;
         let staging = StagingLayout::of_layout(layout, target.size)?;
         let buffer_size = staging.bytes + CANARY_BYTES;
-        let buffer =
-            self.readback_buffers
-                .acquire(self.gpu.device(), buffer_size, "alpha2 layout readback");
+        let buffer = self.readback_buffers.acquire(
+            self.gpu.device(),
+            buffer_size,
+            "alpha2 layout readback",
+        )?;
         let [luma, chroma] = LayoutPackPass::of_layout(layout);
         let mut luma_planes = self.layout_pack_planes(luma, target.size);
         let chroma_planes =
@@ -690,7 +735,7 @@ impl Renderer {
             self.gpu.device(),
             buffer_size,
             "alpha2 YUV420P readback",
-        );
+        )?;
         let y_texture = self.textures.acquire_for_readback(
             self.gpu.device(),
             target.size,

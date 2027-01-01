@@ -32,6 +32,7 @@ export {
   probePlanarDecode,
   streamChromaSiting,
   streamSampleAspect,
+  streamSound,
   streamVisibleSize,
   videoDecodeRefusal,
   videoTrackFacts,

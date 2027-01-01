@@ -2,7 +2,8 @@
 
 use alpha2_media::{Speaker, SpeakerLayout};
 
-use super::{flac, speakers_from_mask};
+use super::{flac, mpeg, speakers_from_mask};
+use crate::{AudioCodec, AudioTrack};
 
 /// Result of parsing an AAC `AudioSpecificConfig` for its output speaker layout.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -937,6 +938,63 @@ pub fn ac3_speakers(packet: &[u8]) -> Option<Vec<Speaker>> {
         }
     }
     Some(speakers_of_mask(mask))
+}
+
+/// The most bytes of a packet that [`packet_sound`] reads: an E-AC-3 frame of 4096 bytes (ETSI TS
+/// 102 366 E.1.3.1) and the header of the one after it lie within.
+pub(crate) const PACKET_SOUND_BYTES: u32 = 16 << 10;
+
+/// What a packet's own headers say of its sound.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PacketSound {
+    /// Channels the packet decodes to.
+    pub channels: u32,
+    /// Their speakers in `FFmpeg`'s native order, for AC-3 and E-AC-3.
+    pub speakers: Option<SpeakerLayout>,
+    /// Samples per second.
+    pub sample_rate: u32,
+}
+
+impl PacketSound {
+    pub(crate) fn correct(self, audio: &mut AudioTrack) {
+        audio.channels = self.channels;
+        audio.sample_rate = self.sample_rate;
+        if self.speakers.is_some() {
+            audio.speakers = self.speakers;
+        }
+    }
+}
+
+pub(crate) const fn states_its_own_sound(codec: AudioCodec) -> bool {
+    matches!(
+        codec,
+        AudioCodec::Ac3 | AudioCodec::Eac3 | AudioCodec::Mp2 | AudioCodec::Mp3
+    )
+}
+
+/// The sound of an AC-3, E-AC-3, MP2 or MP3 packet, which a container may state wrongly; `None`
+/// for other codecs and for a packet without a readable header. The start of a packet is enough.
+#[must_use]
+pub fn packet_sound(codec: AudioCodec, packet: &[u8]) -> Option<PacketSound> {
+    match codec {
+        AudioCodec::Ac3 | AudioCodec::Eac3 => {
+            let speakers = ac3_speakers(packet)?;
+            Some(PacketSound {
+                channels: u32::try_from(speakers.len()).ok()?,
+                speakers: SpeakerLayout::new(&speakers),
+                sample_rate: ac3_header(packet)?.sample_rate,
+            })
+        }
+        AudioCodec::Mp2 | AudioCodec::Mp3 => {
+            let header = mpeg::decode(u32::from_be_bytes(*packet.first_chunk()?))?;
+            Some(PacketSound {
+                channels: header.channels,
+                speakers: None,
+                sample_rate: header.sample_rate,
+            })
+        }
+        _ => None,
+    }
 }
 
 const DTS_MODE_MASKS: [u64; 10] = [

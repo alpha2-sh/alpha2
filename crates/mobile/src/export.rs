@@ -34,7 +34,7 @@ use alpha2_model::{MediaKind, MediaSource, Project, ValidProject};
 use alpha2_render::{CpuRenderer, Renderer};
 use serde_json::json;
 
-use crate::error::Alpha2Error;
+use crate::error::{Alpha2Error, EncoderRefusalRecord};
 use crate::export_audio;
 use crate::export_lanes::{Lanes, MixedSound, SoundCount};
 use crate::export_options;
@@ -74,7 +74,14 @@ pub(crate) fn export(job: &ExportJob, media: &MediaBackends) -> Result<ExportOut
                 kind: OpenFailureKind::Unknown,
                 reason: error.to_string(),
             };
-            attempt(job, media, Some(broken)).map_err(Failure::into_error)
+            attempt(job, media, Some(broken.clone())).map_err(|failure| {
+                let mut error = failure.into_error();
+                if let Alpha2Error::EncodersRefused { reason, refusals } = &mut error {
+                    *reason = format!("{}; {reason}", broken.reason);
+                    refusals.insert(0, EncoderRefusalRecord::from(&broken));
+                }
+                error
+            })
         }
         outcome => outcome.map_err(Failure::into_error),
     }
@@ -657,10 +664,9 @@ fn attempt(
     let applied_rate_control = sink.video_encoder().2;
     let stems = stems.seal().map_err(encode)?;
     sink.finish().map_err(encode)?;
-    let (stems, published) = stems.publish(&job.cancel).map_err(encode)?;
-    partial
-        .finish(&job.cancel)
-        .map_err(|error| encode(crate::export_audio::already_in_place(error, &published)))?;
+    let stems = stems
+        .publish_with(&mut partial, &job.cancel)
+        .map_err(encode)?;
     let mut report = json!({
         "container": container.as_str(),
         "videoCodec": video_codec.as_str(),
@@ -1138,6 +1144,7 @@ pub(crate) fn audio_opener(
 mod tests {
     mod cut_off;
     mod named_codecs;
+    mod published_together;
 
     use alpha2_host_media::encode::{AudioEncodeBackend, EncodePoll, VideoEncodeBackend};
 
@@ -1285,10 +1292,20 @@ mod tests {
 
     /// Video encoders whose hardware sessions fail at a frame, and an audio encoder that fails
     /// when asked to; both record what they opened.
+    #[derive(Default, PartialEq)]
+    enum Software {
+        #[default]
+        Opens,
+        IsMissing,
+        IsCancelled,
+    }
+
     #[derive(Default)]
     struct Encoders {
         /// Hardware video sessions fail to submit this frame.
         hardware_fails_at: Option<u64>,
+        software: Software,
+        cancel: CancelToken,
         /// The audio encoder fails every frame.
         audio_fails: bool,
         audio_finish_fails: bool,
@@ -1449,6 +1466,21 @@ mod tests {
                 .expect("lock")
                 .push(config.software);
             self.video_configs.lock().expect("lock").push(*config);
+            if config.software && self.software == Software::IsCancelled {
+                self.cancel.cancel();
+            }
+            if config.software && self.software == Software::IsMissing {
+                let reason = "this system lists no software VP9 encoder";
+                return Err(EncodeError::EncodersRefused {
+                    message: reason.into(),
+                    refusals: vec![EncoderRefusal {
+                        encoder: "fake".into(),
+                        hardware_accelerated: false,
+                        kind: OpenFailureKind::Absent,
+                        reason: reason.into(),
+                    }],
+                });
+            }
             Ok(Box::new(FakeVideo {
                 hardware: !config.software,
                 refused: self.refused.clone(),
@@ -1577,7 +1609,7 @@ mod tests {
                 ..crate::EngineConfig::default()
             },
             fonts: Vec::new(),
-            cancel: CancelToken::default(),
+            cancel: encoders.cancel.clone(),
             paused: Arc::default(),
             held: Arc::default(),
             budget: alpha2_host_pipeline::export::FrameBudget::new(1 << 30),
@@ -2094,6 +2126,51 @@ mod tests {
         assert_eq!(opened(&encoders), (vec![false], 1));
         let _ = std::fs::remove_file(kept);
         let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn a_cancel_during_the_retry_on_software_is_a_cancel() {
+        let encoders = Arc::new(Encoders {
+            hardware_fails_at: Some(5),
+            software: Software::IsCancelled,
+            ..Encoders::default()
+        });
+        let request = crate::ExportRequest {
+            video_codec: Some("vp9".into()),
+            ..crate::ExportRequest::default()
+        };
+        let cancelled = export_tone(&encoders, &temp_output("retry-cancel.mkv"), request);
+        assert!(
+            matches!(cancelled, Err(Alpha2Error::Aborted)),
+            "{cancelled:?}"
+        );
+    }
+
+    #[test]
+    fn a_broken_hardware_encoder_without_a_software_one_is_the_reason_of_the_failure() {
+        let encoders = Arc::new(Encoders {
+            hardware_fails_at: Some(5),
+            software: Software::IsMissing,
+            ..Encoders::default()
+        });
+        let output = temp_output("hardware-only.mkv");
+        let request = crate::ExportRequest {
+            video_codec: Some("vp9".into()),
+            ..crate::ExportRequest::default()
+        };
+        let failed = export_tone(&encoders, &output, request);
+        let Err(Alpha2Error::EncodersRefused { reason, refusals }) = &failed else {
+            panic!("{failed:?}");
+        };
+        let (broken, absent) = reason.split_once("; ").expect("both reasons");
+        assert!(broken.ends_with("the hardware session broke"), "{reason}");
+        assert_eq!(absent, "this system lists no software VP9 encoder");
+        let listed = refusals
+            .iter()
+            .map(|refusal| (refusal.hardware_accelerated, refusal.reason.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(listed, [(true, broken), (false, absent)]);
+        assert_eq!(*encoders.video_opened.lock().expect("lock"), [false, true]);
     }
 
     #[test]

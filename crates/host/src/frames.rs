@@ -813,7 +813,7 @@ pub struct NativeFrames {
 }
 
 fn decoded_shape(frame: &DecodedVideoFrame) -> OpaqueSource {
-    crate::cover_check::shown_shape(
+    alpha2_host_pipeline::export::shown_shape(
         (frame.visible_rect.width, frame.visible_rect.height),
         frame.orientation,
         frame.sample_aspect_ratio,
@@ -1500,7 +1500,8 @@ pub fn upload_native_frame(
                 // with the texture it samples.
                 let coded = RenderSize::new(imported.coded_size[0], imported.coded_size[1])
                     .map_err(HostPipelineError::from_error)?;
-                let presentation = native_presentation(fit, metadata, imported.visible_rect);
+                let presentation =
+                    native_presentation(fit, metadata, surface_visible_rect(metadata, &imported));
                 let external: Arc<dyn ExternalTextureLease> = Arc::new(HostMetalLease {
                     import: Arc::clone(&imported.lease),
                     _reservation: reservation,
@@ -1568,16 +1569,7 @@ pub fn upload_native_frame(
                     .map_err(HostPipelineError::from_error)?;
                 let coded = RenderSize::new(imported.width, imported.height)
                     .map_err(HostPipelineError::from_error)?;
-                let presentation = native_presentation(
-                    fit,
-                    metadata,
-                    [
-                        metadata.visible_rect.x,
-                        metadata.visible_rect.y,
-                        metadata.visible_rect.width,
-                        metadata.visible_rect.height,
-                    ],
-                );
+                let presentation = native_presentation(fit, metadata, metadata.visible_rect);
                 let external: Arc<dyn ExternalTextureLease> = Arc::new(HostD3D12Lease {
                     import: Arc::clone(&imported.lease),
                     _reservation: reservation,
@@ -1626,21 +1618,30 @@ pub fn upload_native_frame(
     }
 }
 
+#[cfg(all(target_os = "macos", feature = "hwdecode"))]
+fn surface_visible_rect(
+    metadata: &alpha2_native::NativeVideoFrameMetadata,
+    imported: &alpha2_native_gpu::ImportedMetalFrame,
+) -> alpha2_media::Rect {
+    let [x, y, width, height] = imported.visible_rect;
+    metadata.container_crop.of(alpha2_media::Rect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
 #[cfg(all(any(target_os = "macos", target_os = "windows"), feature = "hwdecode"))]
 fn native_presentation(
     fit: SourceFit,
     metadata: &alpha2_native::NativeVideoFrameMetadata,
-    visible_rect: [u32; 4],
+    visible_rect: alpha2_media::Rect,
 ) -> SourcePresentation {
     fit.stored(SourcePresentation {
         output_size: fit.canvas,
         canvas: fit.canvas,
-        visible_rect: alpha2_media::Rect {
-            x: visible_rect[0],
-            y: visible_rect[1],
-            width: visible_rect[2],
-            height: visible_rect[3],
-        },
+        visible_rect,
         orientation: metadata.orientation,
         sample_aspect_ratio: (
             metadata.sample_aspect_ratio.num,
@@ -2206,7 +2207,6 @@ impl NativeGpuFrames {
                 .map_err(HostPipelineError::from_error)?;
             let surface_color =
                 videotoolbox_color(metadata.color, metadata.color_declared, &imported);
-            let [x, y, width, height] = imported.visible_rect;
             let external: Arc<dyn ExternalTextureLease> = Arc::new(HostMetalLease {
                 import: Arc::clone(&imported.lease),
                 _reservation: reservation,
@@ -2221,12 +2221,7 @@ impl NativeGpuFrames {
                     color: Some(surface_color),
                     lease: external,
                 },
-                alpha2_media::Rect {
-                    x,
-                    y,
-                    width,
-                    height,
-                },
+                surface_visible_rect(metadata, &imported),
                 targets,
                 timings,
                 SourceUploadTimings {
