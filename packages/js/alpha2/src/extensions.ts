@@ -210,6 +210,41 @@ export class StaleExtensionSourceError extends Error {
   }
 }
 
+/**
+ * Why a provider refused a call: `unsupported`, `malformed`, over a limit (`budget`), without a
+ * resource the source needs (`missing_resource`), not the media the project says (`mismatch`), or
+ * a call that cannot be made (`invalid_call`), such as with a provider source of another shape.
+ * `cancelled` and `reader` come only from hosts that stop a call or read in a process of its own.
+ */
+export type ExtensionSourceErrorKind =
+  | "unsupported"
+  | "malformed"
+  | "budget"
+  | "missing_resource"
+  | "mismatch"
+  | "cancelled"
+  | "reader"
+  | "invalid_call";
+
+/** A provider refused a file or a call. The module goes on working. */
+export class ExtensionSourceError extends Error {
+  override readonly name = "ExtensionSourceError";
+  /** Why, as a stable name; the message is for a person. */
+  readonly kind: ExtensionSourceErrorKind;
+
+  constructor(kind: ExtensionSourceErrorKind, message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+function refusalKind(error: unknown): ExtensionSourceErrorKind | undefined {
+  const kind = (error as { kind?: unknown } | null)?.kind;
+  return typeof kind === "string"
+    ? (kind as ExtensionSourceErrorKind)
+    : undefined;
+}
+
 /** Reads a resource by locator, such as an image sequence frame. */
 export type ResourceReader = (locator: string) => Promise<Uint8Array>;
 
@@ -321,6 +356,9 @@ class ModuleSession {
     try {
       return call(this.#wasm);
     } catch (error) {
+      const kind = refusalKind(error);
+      if (kind !== undefined)
+        throw new ExtensionSourceError(kind, (error as Error).message);
       if (!isTrap(error)) throw error;
       this.#restart();
       throw new ExtensionModuleError(
@@ -468,7 +506,8 @@ export class Extensions {
    * Probes `bytes` with the first provider that claims them, or answers `null` so the host's own
    * decoders can read them. Loads a module only when the bytes' start may be one of its formats.
    *
-   * @throws When a provider claims the bytes and cannot read them, or a module cannot load.
+   * @throws {ExtensionSourceError} When a provider claims the bytes and cannot read them.
+   * @throws When a module cannot load.
    */
   async probe(bytes: Uint8Array): Promise<{
     readonly provider: string;
@@ -593,7 +632,8 @@ export class Extensions {
    * An animated image or image sequence keeps at most `frameShareBytes` of decoded frames; see
    * {@link ExtensionSource.setFrameShare}.
    *
-   * @throws When the source cannot be opened.
+   * @throws {ExtensionSourceError} When the source cannot be opened.
+   * @throws When its module is not loaded.
    */
   open(
     provider: ProviderSource,
@@ -644,6 +684,7 @@ export class ExtensionSource {
    * Renders the frame at a source tick. Vector sources are rasterized to fit `fit` preserving
    * aspect; raster sources render at their own size.
    *
+   * @throws {ExtensionSourceError} When the frame cannot be drawn.
    * @throws {StaleExtensionSourceError} When the module restarted since the source was opened.
    * @throws {ExtensionModuleError} When this source's render aborted the module, then and on every
    *   later render.

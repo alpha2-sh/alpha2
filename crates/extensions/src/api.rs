@@ -428,6 +428,22 @@ pub enum ReaderEnd {
     NotStarted,
 }
 
+impl ExtensionError {
+    /// The variant as a stable name, such as `missing_resource`.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Unsupported(_) => "unsupported",
+            Self::Malformed(_) => "malformed",
+            Self::Budget(_) => "budget",
+            Self::MissingResource(_) => "missing_resource",
+            Self::Mismatch(_) => "mismatch",
+            Self::Cancelled => "cancelled",
+            Self::Reader { .. } => "reader",
+        }
+    }
+}
+
 impl fmt::Display for ExtensionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
