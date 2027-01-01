@@ -232,6 +232,7 @@ struct Behavior {
     no_hardware: bool,
     /// The session fails with this error after this many packets.
     fail_after: Option<(usize, BackendError)>,
+    kinds_without_a_picture: Vec<BackendKind>,
     /// Packets with this presentation time are damaged.
     corrupt_pts: Option<i64>,
     /// `fail_after` of each session in the order they open, in place of the first session alone
@@ -309,6 +310,9 @@ impl VideoDecodeBackend for FakeSession {
             return Ok(Submit::Accepted);
         }
         self.since_flush += 1;
+        if self.behavior.kinds_without_a_picture.contains(&self.kind) {
+            return Ok(Submit::Accepted);
+        }
         if self.behavior.presentation_order {
             self.held.push(packet.pts);
             self.held.sort_unstable();
@@ -1519,6 +1523,37 @@ fn a_stream_every_kind_calls_unsupported_is_unsupported_after_the_opening_too() 
             matches!(error, DecodeError::Unsupported(_)),
             all_unsupported,
             "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_decoder_that_gives_no_picture_is_replaced_and_the_last_one_is_an_error() {
+    let silent = |kinds: &[BackendKind]| {
+        let behavior = Behavior {
+            kinds_without_a_picture: kinds.to_vec(),
+            ..Behavior::default()
+        };
+        open(&B_FRAMES, false, behavior).0
+    };
+    let mut stream = silent(&[BackendKind::Hardware]);
+    assert_eq!(frames(&mut stream), (0..7).collect::<Vec<_>>());
+    assert!(!stream.on_hardware());
+    assert_eq!(
+        stream.decoder_report().fallbacks[0].reason,
+        "the decoder gave no picture"
+    );
+    for seeks in [false, true] {
+        let mut stream = silent(&[BackendKind::Hardware, BackendKind::Software]);
+        let cancel = CancelToken::default();
+        let shown = if seeks {
+            stream.seek(ticks(3), &cancel).map(Some)
+        } else {
+            stream.next(&cancel)
+        };
+        assert!(
+            matches!(shown, Err(DecodeError::Unsupported(_))),
+            "{shown:?}"
         );
     }
 }

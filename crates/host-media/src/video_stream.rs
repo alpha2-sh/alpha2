@@ -681,6 +681,7 @@ pub struct VideoStream {
     submitted: HashMap<i64, VecDeque<bool>>,
     input: Input,
     fed: bool,
+    gave_picture: bool,
     /// The last frame handed out, which a replacement session decodes past.
     last_returned: Option<MediaTime>,
     /// Frames at or before this time are dropped: they were handed out by a lost session.
@@ -820,6 +821,7 @@ impl VideoStream {
             submitted: HashMap::new(),
             input: Input::Open,
             fed: false,
+            gave_picture: false,
             last_returned: None,
             resume_after: None,
             first_keyframe,
@@ -1139,6 +1141,7 @@ impl VideoStream {
         }
         match self.backend.receive(self.input != Input::Open) {
             Ok(Poll::Frame(picture)) => {
+                self.gave_picture = true;
                 if self.input == Input::Full {
                     self.input = Input::Open;
                 }
@@ -1147,15 +1150,7 @@ impl VideoStream {
                 }
                 return Ok(false);
             }
-            Ok(Poll::Drained) => {
-                self.reorder.drain();
-                self.input = if self.next_coding.is_some() {
-                    Input::ReadyToJoin
-                } else {
-                    Input::Drained
-                };
-                return Ok(false);
-            }
+            Ok(Poll::Drained) => return self.drained().map(|()| false),
             Ok(Poll::Pending) => {}
             Err(BackendError::HardwarePicture(reason))
                 if self
@@ -1225,6 +1220,22 @@ impl VideoStream {
             Err(error) => return Err(Interrupt::Backend(error)),
         }
         Ok(advanced)
+    }
+
+    fn drained(&mut self) -> Result<(), Interrupt> {
+        let undamaged = self.recovery.diagnostics.corrupt_packets.is_empty();
+        if self.fed && !self.gave_picture && undamaged {
+            return Err(Interrupt::Backend(BackendError::Unsupported(
+                "the decoder gave no picture".into(),
+            )));
+        }
+        self.reorder.drain();
+        self.input = if self.next_coding.is_some() {
+            Input::ReadyToJoin
+        } else {
+            Input::Drained
+        };
+        Ok(())
     }
 
     fn next_packet(&mut self) -> Result<Option<Packet>, DecodeError> {
@@ -1342,6 +1353,7 @@ impl VideoStream {
     fn open_session(&mut self, kind: BackendKind) -> Result<(), BackendError> {
         self.backend = Box::new(NoSession(kind));
         self.fed = false;
+        self.gave_picture = false;
         let track = &self.coding.track;
         self.backend = open_kind(self.backends.as_ref(), track, kind, self.memory_only)?;
         self.reorder = ReorderBuffer::new(reorder_depth(self.backend.as_ref(), track));
