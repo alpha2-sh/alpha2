@@ -136,6 +136,17 @@ fn mediacodec() -> ContainerBackend {
 conformance_tests!(mediacodec());
 alpha2_reader_conformance::reader_conformance_tests!(mediacodec());
 
+#[test]
+#[ignore = "pictures after the crop changes keep the window of the sample description"]
+fn a_crop_that_begins_midway_starts_with_its_picture_on_each_kind_of_decoder() {
+    let video: Arc<dyn VideoBackends> = Arc::new(SuiteVideo);
+    if let Err(failures) =
+        alpha2_backend_conformance::a_crop_that_begins_midway_on_each_kind_of_decoder(&video)
+    {
+        panic!("{failures}");
+    }
+}
+
 #[derive(Debug)]
 struct InputBuffers {
     component: String,
@@ -639,6 +650,50 @@ fn mp3_tones_keep_their_timing() {
             wrong.push(format!(
                 "{name}: {offset:.2} samples late, {sought:.2} after a seek"
             ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+#[ignore = "pictures after the crop changes keep the window of the sample description"]
+fn a_crop_that_begins_midway_reaches_hardware_surfaces() {
+    use alpha2_host_media::video_stream::{DecodePreference, StreamOptions, VideoStream};
+    use alpha2_media::CancelToken;
+
+    let mut wrong = Vec::new();
+    for name in [
+        "h264-two-parts-crop-in-band.mp4",
+        "hevc-two-parts-crop-in-band.mp4",
+    ] {
+        let mut stream = VideoStream::open_file(
+            &alpha2_backend_conformance::corpus(name),
+            Arc::new(crate::AndroidVideo {
+                output: VideoOutput::Surfaces { ten_bit: true },
+            }),
+            StreamOptions {
+                preference: DecodePreference::Hardware,
+                ..StreamOptions::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let cancel = CancelToken::default();
+        let windows = std::iter::from_fn(|| {
+            let frame = stream
+                .next(&cancel)
+                .unwrap_or_else(|error| panic!("{name}: {error}"))?;
+            Some(frame.facts.visible_rect)
+        })
+        .collect::<Vec<_>>();
+        println!("{name}: {:?}", stream.decoder_report());
+        let (before, after) = windows.split_at(windows.len().min(30));
+        println!("{name}: {:?} then {:?}", before.first(), after.first());
+        let right = |windows: &[alpha2_media::Rect], size| {
+            let sizes = windows.iter().map(|window| (window.width, window.height));
+            sizes.filter(|shown| *shown == size).count()
+        };
+        if (right(before, (320, 192)), right(after, (312, 192))) != (30, 30) {
+            wrong.push((name, before.first().copied(), after.first().copied()));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

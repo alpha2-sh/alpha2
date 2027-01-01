@@ -50,3 +50,14 @@ impl Backend for Ffmpeg {
 
 conformance_tests!(ffmpeg());
 alpha2_reader_conformance::reader_conformance_tests!(ffmpeg());
+
+#[test]
+fn a_crop_that_begins_midway_starts_with_its_picture() {
+    let outcome =
+        alpha2_backend_conformance::video_a_crop_that_begins_midway_starts_with_its_picture(
+            &ffmpeg(),
+        );
+    if let Err(failures) = outcome {
+        panic!("{failures}");
+    }
+}

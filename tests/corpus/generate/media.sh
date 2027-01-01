@@ -755,6 +755,10 @@ drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
   printf "file '%s'\n" .first.ts .second.ts >.two-parts.txt
   "${FFMPEG[@]}" -f concat -safe 0 -i .two-parts.txt -c copy -tag:v hev1 -fflags +bitexact \
     -video_track_timescale 15360 hevc-two-parts-crop-in-band.mp4
+  "${FFMPEG[@]}" -i h264-two-parts-first.mp4 -c copy -f mpegts .first.ts
+  "${FFMPEG[@]}" -i h264-two-parts-second.mp4 -c copy -bsf:v h264_metadata=crop_left=8 -f mpegts .second.ts
+  "${FFMPEG[@]}" -f concat -safe 0 -i .two-parts.txt -c copy -fflags +bitexact \
+    -video_track_timescale 15360 h264-two-parts-crop-in-band.mp4
   part .ten-bit.mp4 testsrc=size=320x192:rate=30:duration=1 yuv420p10le -c:v libx264 \
     -profile:v high10 -crf 24 -bf 0 -threads 1 -x264-params "keyint=30:scenecut=0:ref=1"
   python3 "$here/join-mp4.py" h264-two-parts-first.mp4 .ten-bit.mp4 h264-two-parts-ten-bit.mp4
