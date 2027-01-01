@@ -1510,3 +1510,69 @@ fn a_decode_goes_on_after_the_app_was_frozen_for_eleven_seconds() {
         }
     }
 }
+
+struct Restated {
+    inner: Pcm,
+    stated: fn(i64) -> i64,
+}
+
+impl ContainerReader for Restated {
+    fn tracks(&self) -> &[TrackInfo] {
+        self.inner.tracks()
+    }
+
+    fn seek(
+        &mut self,
+        _track: alpha2_container::TrackId,
+        pts: i64,
+    ) -> Result<Option<i64>, DemuxError> {
+        let packets = &self.inner.packets;
+        let stated = |index: usize| packets.get(index).map(|packet| (self.stated)(packet.0));
+        self.inner.next = (0..packets.len())
+            .rev()
+            .find(|index| stated(*index) <= Some(pts))
+            .unwrap_or(0);
+        Ok(stated(self.inner.next))
+    }
+
+    fn next_packet(
+        &mut self,
+        track: alpha2_container::TrackId,
+    ) -> Result<Option<Packet>, DemuxError> {
+        Ok(self.inner.next_packet(track)?.map(|mut packet| {
+            packet.pts = (self.stated)(packet.pts);
+            packet.dts = packet.pts;
+            packet
+        }))
+    }
+}
+
+#[test]
+fn a_seek_in_uneven_times_gives_the_samples_of_a_straight_decode() {
+    let jittering = |at: i64| (at + (at / 1_024 * 7_919) % 385 - 192).max(0);
+    let slow = |at: i64| at * 1_004 / 1_000;
+    for stated in [jittering as fn(i64) -> i64, slow] {
+        let open = || {
+            let inner = pcm_at(48_000, &packets(0, 470), 0, &[]);
+            AudioStream::open(
+                Box::new(Restated { inner, stated }),
+                0,
+                Arc::new(WithPcm(PcmOnly)),
+                48_000,
+                DecodePolicy::Strict,
+            )
+            .expect("open")
+        };
+        let (start, whole) = linear(&mut open());
+        for target in [4_000, 48_000, 95_998, 96_002, 200_002, 432_000] {
+            let mut stream = open();
+            let time = MediaTime::from_ticks(target * TICKS_PER_SECOND / 48_000);
+            let block = stream.seek(time, &CancelToken::default()).expect("seek");
+            assert_eq!(block.start_sample, target);
+            let mut sound = block.channels[0].clone();
+            sound.extend(linear(&mut stream).1);
+            let from = usize::try_from(target - start).expect("covered");
+            assert!(sound[..] == whole[from..], "from {target}");
+        }
+    }
+}

@@ -212,7 +212,9 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     return new MediabunnyAudioDecoder(
       {
         sourceId,
-        sink: new AudioTrackSink(track, binding, edits),
+        sink: new AudioTrackSink(track, binding, edits, edits.length === 0),
+        binding,
+        timeResolution: await track.getTimeResolution().catch(() => undefined),
         edited: edits.length > 0,
         channelCount,
         planeOrder:

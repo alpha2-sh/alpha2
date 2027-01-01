@@ -23,7 +23,7 @@ pub struct CountedTrack<'a> {
 ///
 /// At the open, packets are pushed while [`Self::scans`] and [`Self::open`] ends the scan. After a
 /// seek, [`Self::restart`] and then every packet from there up to the target are pushed when
-/// [`Self::seek_reach`] is not zero.
+/// [`Self::reads_to`] says so.
 pub struct AudioPlaces {
     counter: Option<PacketSamples>,
     time_base: (i64, i64),
@@ -69,7 +69,8 @@ impl AudioPlaces {
             return true;
         }
         self.times = self.shown();
-        self.times.seek_reach() > self.span()
+        matches!(self.times, AudioTimes::Rounded(_))
+            && self.times.seek_reach(MediaTime::ZERO) > self.span()
     }
 
     /// Ends the scan at the open.
@@ -87,17 +88,23 @@ impl AudioPlaces {
         }
     }
 
-    /// How much sound before its target a seek has to read to find its place.
+    /// How much sound before `target` a seek to it has to read to find its place.
     #[must_use]
-    pub const fn seek_reach(&self) -> MediaTime {
-        self.times.seek_reach()
+    pub fn seek_reach(&self, target: MediaTime) -> MediaTime {
+        self.times.seek_reach(target)
+    }
+
+    /// Whether the sound is placed by stretches ([`AudioTimes::Uneven`]), not by [`Self::place`].
+    #[must_use]
+    pub const fn is_uneven(&self) -> bool {
+        matches!(self.times, AudioTimes::Uneven)
     }
 
     /// Whether the packets after a seek are still to be pushed up to one at `target`.
     #[must_use]
     pub fn reads_to(&self, target: i64) -> bool {
         self.bytes < ROUNDING_SCAN_BYTES
-            && self.seek_reach() > MediaTime::ZERO
+            && matches!(self.times, AudioTimes::Rounded(_))
             && self.packets.last().is_none_or(|packet| packet.0 < target)
     }
 

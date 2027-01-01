@@ -46,12 +46,14 @@ type PacketSeconds = (
 class PacketJumps {
   readonly #secondsOf: PacketSeconds;
   #jumps: Jump[] = [];
+  readonly #everyPacket: boolean;
   #previous: EncodedPacket | undefined;
   #endSeconds: number | undefined;
   #shiftSeconds = 0;
 
-  constructor(secondsOf: PacketSeconds) {
+  constructor(secondsOf: PacketSeconds, everyPacket: boolean) {
     this.#secondsOf = secondsOf;
+    this.#everyPacket = everyPacket;
   }
 
   add(packet: EncodedPacket): void {
@@ -66,7 +68,9 @@ class PacketJumps {
     const isTimed = timestamp !== previous?.timestamp;
     if (
       !isTimed ||
-      Math.abs(ahead) < Math.max(seconds, SHORTEST_JUMP_SECONDS)
+      ahead === 0 ||
+      (!this.#everyPacket &&
+        Math.abs(ahead) < Math.max(seconds, SHORTEST_JUMP_SECONDS))
     ) {
       this.#endSeconds = end + seconds;
       return;
@@ -215,21 +219,26 @@ export class AudioTrackSink extends AudioSampleSink {
   readonly #track: InputAudioTrack;
   readonly #binding: AudioPacketBinding | undefined;
   readonly #edits: readonly SoundEdit[];
+  readonly #everyPacket: boolean;
 
   /**
    * Reads the samples of `track`. `binding`, the `alpha2/wasm` module, tells how long a packet
    * lasts; without it, and for a codec it does not know, the container's durations do, which can
-   * hide a pause. `edits` are what {@link readSoundEdits} gives for the track.
+   * hide a pause. `edits` are what {@link readSoundEdits} gives for the track. With `everyPacket`
+   * the samples of each packet are at its time, which may leave small gaps and overlaps between
+   * them; without it, samples follow each other until a packet is further off than its own length.
    */
   constructor(
     track: InputAudioTrack,
     binding?: AudioPacketBinding,
     edits: readonly SoundEdit[] = [],
+    everyPacket = false,
   ) {
     super(track);
     this.#track = track;
     this.#binding = binding;
     this.#edits = edits;
+    this.#everyPacket = everyPacket;
   }
 
   override samples(
@@ -281,9 +290,12 @@ export class AudioTrackSink extends AudioSampleSink {
   ): Promise<SampleDecoder> {
     const base = AudioSampleSink.prototype as unknown as DecoderSource;
     const codec = await this.#track.getCodec();
-    if (codec === null || PCM.test(codec))
+    if (codec === null || (PCM.test(codec) && !this.#everyPacket))
       return base._createDecoder.call(this, onSample, onError);
-    const jumps = new PacketJumps(await this.#packetSeconds(codec));
+    const jumps = new PacketJumps(
+      await this.#packetSeconds(codec),
+      this.#everyPacket,
+    );
     const outputs = new SoundAtItsPackets(
       jumps,
       UNDECLARED_DELAY.has(codec),

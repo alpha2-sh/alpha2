@@ -14,6 +14,7 @@ mod processor;
 mod resample;
 mod reverb;
 mod stretch;
+mod uneven;
 mod waveform;
 
 pub use biquad::{
@@ -44,6 +45,7 @@ pub use reverb::SchroederReverb;
 pub use stretch::{
     STRETCH_SEGMENT_GRAINS, STRETCH_WARMUP_GRAINS, SearchSignal, Stretch, StretchReader,
 };
+pub use uneven::{Drift, PlacedSound, Stretches, TimedSound, continues, shifted};
 pub use waveform::{
     MAX_WAVEFORM_LEVELS, Waveform, WaveformBucket, WaveformError, WaveformLevel, WaveformSummary,
 };
@@ -69,3 +71,5 @@ mod control_tests;
 mod effect_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod uneven_tests;

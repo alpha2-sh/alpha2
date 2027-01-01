@@ -5,6 +5,7 @@ import {
 } from "mediabunny";
 import { throwIfAborted } from "../abort.js";
 import { ROUNDING_SCAN_BYTES } from "../media.js";
+import type { AudioPacketBinding } from "../audio-binding.js";
 import {
   type AudioPlaces,
   type AudioPlacesBinding,
@@ -16,7 +17,7 @@ export class SoundPlaces {
   readonly #packets: EncodedPacketSink;
   readonly #resolution: number;
   readonly #removedDelay: number;
-  readonly reach: number;
+  readonly isUneven: boolean;
 
   constructor(
     places: AudioPlaces,
@@ -28,7 +29,11 @@ export class SoundPlaces {
     this.#packets = packets;
     this.#resolution = resolution;
     this.#removedDelay = removedDelay;
-    this.reach = places.seekReach();
+    this.isUneven = places.isUneven();
+  }
+
+  reach(targetSeconds: number): number {
+    return this.#places.seekReach(targetSeconds);
   }
 
   async packets(
@@ -37,7 +42,7 @@ export class SoundPlaces {
     signal: AbortSignal | undefined,
   ): Promise<readonly EncodedPacket[]> {
     const read: EncodedPacket[] = [];
-    if (this.reach === 0) return read;
+    if (this.isUneven || this.reach(to) === 0) return read;
     let packet =
       (await this.#packets.getPacket(from - this.#removedDelay)) ??
       (await this.#packets.getFirstPacket());
@@ -87,18 +92,34 @@ function unitsOf(
 
 export async function soundPlaces(
   track: InputAudioTrack,
-  binding: AudioPlacesBinding,
+  binding: AudioPlacesBinding & AudioPacketBinding,
   description: Uint8Array | null,
   sampleRate: number,
   removedDelay: number,
 ): Promise<SoundPlaces | undefined> {
   const packets = new EncodedPacketSink(track);
   const first = await firstPacketTimes(track, packets);
+  if (first === undefined || !Number.isSafeInteger(first.resolution))
+    return undefined;
+  const codec = String(track.codec ?? track.internalCodecId);
+  const config = description ?? new Uint8Array();
+  const channels = track.numberOfChannels;
+  const opening = await packets.getFirstPacket();
+  const second = opening && (await packets.getNextPacket(opening));
+  const packetSeconds =
+    second === null
+      ? undefined
+      : binding.audioPacketSeconds(
+          codec,
+          config,
+          sampleRate,
+          channels,
+          second.data,
+        );
   if (
-    first === undefined ||
-    !Number.isSafeInteger(first.resolution) ||
     !binding.AudioPlaces.mayRound(
       Float64Array.from(first.timestamps),
+      Math.round((packetSeconds ?? 0) * sampleRate),
       first.resolution,
       sampleRate,
     )
@@ -106,13 +127,13 @@ export async function soundPlaces(
     return undefined;
   const { resolution } = first;
   const places = new binding.AudioPlaces(
-    String(track.codec ?? track.internalCodecId),
-    description ?? new Uint8Array(),
+    codec,
+    config,
     sampleRate,
-    track.numberOfChannels,
+    channels,
     resolution,
   );
-  let packet = await packets.getFirstPacket();
+  let packet = opening;
   while (packet !== null && places.scans()) {
     places.push(
       unitsOf(packet.timestamp, resolution, removedDelay),

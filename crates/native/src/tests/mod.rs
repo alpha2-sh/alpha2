@@ -101,6 +101,7 @@ mod remote;
 mod seeking;
 mod sound_edits;
 mod stills;
+mod uneven_sound;
 
 thread_local! {
     static OUTPUTS: ScratchDir = {

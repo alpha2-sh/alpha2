@@ -314,8 +314,9 @@ impl AudioPlaces {
         })
     }
 
-    /// Whether `times`, of a track's first packets, are rounded so far that a track needs its
-    /// places. Otherwise its times are exact.
+    /// Whether `times`, of a track's first packets, are rounded so far or so uneven that a track
+    /// needs its places. Otherwise its times are exact. `packetFrames` is how many samples the
+    /// second of the packets holds, 0 when that is unknown.
     ///
     /// # Errors
     /// Rejects a time or time resolution that is not a whole number.
@@ -326,6 +327,7 @@ impl AudioPlaces {
     )]
     pub fn may_round(
         times: Vec<f64>,
+        packet_frames: u32,
         time_resolution: f64,
         sample_rate: u32,
     ) -> Result<bool, JsValue> {
@@ -334,12 +336,15 @@ impl AudioPlaces {
             .map(|time| index(*time, "times"))
             .collect::<Result<Vec<_>, _>>()?;
         let resolution = index(time_resolution, "timeResolution")?;
-        Ok(alpha2_time::AudioTimes::may_round(
-            &times,
-            1,
-            resolution,
-            sample_rate,
-        ))
+        let places = alpha2_time::AudioTimes::may_round(&times, 1, resolution, sample_rate)
+            || alpha2_time::AudioTimes::may_stray(
+                &times,
+                i64::from(packet_frames),
+                1,
+                resolution,
+                sample_rate,
+            );
+        Ok(places)
     }
 
     /// Takes the packet at `time`, in the order of the stream.
@@ -367,11 +372,21 @@ impl AudioPlaces {
         self.places.restart();
     }
 
-    /// Seconds of packets before its target that a seek reads to find its place.
+    /// Seconds of packets before `target`, in seconds, that a seek to it reads to find its place.
     #[wasm_bindgen(js_name = seekReach)]
     #[must_use]
-    pub fn seek_reach(&self) -> f64 {
-        number(self.places.seek_reach().ticks()) / number(alpha2_time::TICKS_PER_SECOND)
+    pub fn seek_reach(&self, target: f64) -> f64 {
+        let per_second = number(alpha2_time::TICKS_PER_SECOND);
+        #[expect(clippy::cast_possible_truncation, reason = "a float cast saturates")]
+        let target = alpha2_time::MediaTime::from_ticks((target * per_second).floor() as i64);
+        number(self.places.seek_reach(target).ticks()) / per_second
+    }
+
+    /// Whether `SoundStretches` places the track's sound, not [`Self::place`].
+    #[wasm_bindgen(js_name = isUneven)]
+    #[must_use]
+    pub fn is_uneven(&self) -> bool {
+        self.places.is_uneven()
     }
 
     /// The start of the first `frames` samples decoded after an open or a seek, which the time
