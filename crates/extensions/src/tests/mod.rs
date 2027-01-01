@@ -37,6 +37,8 @@ mod image_limits;
 mod latex_formulas;
 #[cfg(feature = "lottie")]
 mod lottie_documents;
+#[cfg(feature = "lottie")]
+mod lottie_layers;
 #[cfg(feature = "pdf")]
 mod pdf_documents;
 #[cfg(feature = "pdf")]

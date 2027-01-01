@@ -23,6 +23,19 @@ An SVG is read as SVG 1.1 with the styles and selectors of CSS 2, `mix-blend-mod
 | elements | `foreignObject` without a branch of a `switch` that is read, `animate` and its kin, `textArea`, meshes and hatches; a `use` of another document |
 | style sheets | selectors past CSS 2 such as `:root`, `:nth-child()` and `:not()`; `@import`, `@media` other than for print or a dark screen, `@supports`, `@layer`; the styles after a value that CSS 2 cannot hold, such as a custom property |
 
+## Lottie
+
+An animation is drawn at whole frames. A hidden layer or shape (`hd`) draws nothing. What is left out is reported as `UnsupportedFeature`, with a JSON pointer to the first place and the number of places:
+
+| Left out | Examples |
+| --- | --- |
+| layers | text, audio, video, camera, light and adjustment layers, guides; 3D layers |
+| on a layer | effects, layer styles, blend modes, luma mattes, time remapping, motion blur, curved position paths; masks with a mode other than add, inverted, expanded or fading, and a second mask |
+| shapes | merge and offset paths, rounded corners, zig zag, twist, pucker and bloat, dashes, even-odd fills, the blend mode of a shape, the skew of a repeater |
+| values | expressions |
+
+An animation with 3D rotations, split rotations or a group with a split position is refused with `Unsupported`.
+
 ## Source limits
 
 Every provider refuses a source past a limit with a typed error before it does the work: `Budget` (shown as `too large: ...`, naming the limit), `Malformed` or `Unsupported`. Native hosts and the browser module run the same code, so they refuse the same files. `alpha2-host` opens SVG, PDF, Lottie and LaTeX sources in a process of its own, which adds a limit of memory and one of time to each ([Security: Readers](https://github.com/alpha2-sh/alpha2/blob/main/docs/security.md#readers)); that refusal is `ExtensionError::Reader`. A caller of this crate applies such limits itself, through its own `SourceOpener`. The limits model the exact converter versions this crate requires.

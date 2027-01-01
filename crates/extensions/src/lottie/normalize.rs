@@ -216,6 +216,7 @@ impl Scan {
                     self.path.pop();
                 }
             }
+            Value::Object(object) if is_hidden_shape(object) => {}
             Value::Object(object) => {
                 self.object(object);
                 for (key, child) in object.iter_mut() {
@@ -266,6 +267,13 @@ impl Scan {
             {
                 self.found_here("layer blend modes");
             }
+            if object
+                .get("sy")
+                .and_then(Value::as_array)
+                .is_some_and(|styles| styles.iter().any(|style| !is_hidden(style)))
+            {
+                self.found_here("layer styles");
+            }
             // velato mattes by alpha whatever the mode says.
             if let Some(3 | 4) = object.get("tt").and_then(Value::as_i64) {
                 self.found_here("luma mattes");
@@ -273,6 +281,15 @@ impl Scan {
             if let Some(masks) = object.get("masksProperties").and_then(Value::as_array) {
                 self.masks(masks);
             }
+        }
+        if !is_layer
+            && matches!(kind.as_deref(), Some("gr" | "fl" | "st" | "gf" | "gs"))
+            && object
+                .get("bm")
+                .and_then(Value::as_i64)
+                .is_some_and(|mode| mode != 0)
+        {
+            self.found_here("blend modes of shapes");
         }
         match kind.as_deref() {
             Some("mm") => self.found_here("merge paths"),
@@ -899,16 +916,17 @@ impl Structure<'_> {
             )));
             return (Cost::default(), Outline::default());
         }
-        // velato refuses zig-zag and no-style items; removing them changes nothing else drawn.
+        // velato refuses zig-zag and no-style items, and draws hidden ones.
         // Paths keep pointing into the original file.
         let mut kept = Vec::with_capacity(items.len());
         let mut position = 0;
         items.retain(|item| {
             let kind = item.get("ty").and_then(Value::as_str);
-            if kind == Some("zz") {
+            if kind == Some("zz") && !is_hidden(item) {
                 self.scan.found("zig zag", &format!("{path}/{position}"));
             }
-            let keep = !matches!(kind, Some("zz" | "no"));
+            let keep = !matches!(kind, Some("zz" | "no"))
+                && !item.as_object().is_some_and(is_hidden_shape);
             if keep {
                 kept.push(position);
             }
@@ -1089,6 +1107,10 @@ impl Structure<'_> {
                 _ => self.scalars(transform, &["r"], &path),
             }
             self.scalars(transform, &["o", "sk", "sa", "so", "eo"], &path);
+            let skew = transform.get("sk").and_then(|skew| span(skew, 0));
+            if skew.is_some_and(|skew| skew != (0.0, 0.0)) {
+                self.scan.found("the skew of a repeater", &path);
+            }
             self.split_position(transform, &path);
         }
         let copies = item.get("c").map_or(0.0, reach);
@@ -1162,6 +1184,9 @@ impl Structure<'_> {
         }
         self.split_position(transform, path);
         self.scalars(transform, &["r", "o", "sk", "sa"], path);
+        if let Some(skew) = transform.get_mut("sk").and_then(|skew| skew.get_mut("k")) {
+            negate(skew);
+        }
     }
 
     /// Scalar properties by key; velato reads each keyframe's first value and one easing value.
@@ -1220,6 +1245,34 @@ impl Structure<'_> {
                         values.truncate(1);
                     }
                 }
+            }
+        }
+    }
+}
+
+fn is_hidden(item: &Value) -> bool {
+    item.get("hd").and_then(Value::as_bool) == Some(true)
+}
+
+fn is_hidden_shape(item: &Map<String, Value>) -> bool {
+    let kind = item.get("ty").and_then(Value::as_str);
+    kind.is_some_and(|kind| kind != "tr") && item.get("hd").and_then(Value::as_bool) == Some(true)
+}
+
+// Lottie leans by tan(-sk) (lottie-spec, Helpers, Transform), velato 0.12 by tan(sk).
+fn negate(values: &mut Value) {
+    match values {
+        Value::Array(items) => items.iter_mut().for_each(negate),
+        Value::Object(keyframe) => {
+            for key in ["s", "e"] {
+                if let Some(value) = keyframe.get_mut(key) {
+                    negate(value);
+                }
+            }
+        }
+        value => {
+            if let Some(number) = value.as_f64() {
+                *value = Value::from(-number);
             }
         }
     }
