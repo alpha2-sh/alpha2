@@ -130,6 +130,7 @@ fuzz_target!(|data: &[u8]| {
         emoji_policy: emoji,
         content_version: VERSION.fetch_add(2, std::sync::atomic::Ordering::Relaxed),
         strokes,
+        stroke_reach: 0.0,
         split_background: false,
         background: None,
         font_family: None,
@@ -143,6 +144,7 @@ fuzz_target!(|data: &[u8]| {
         animator_grouping,
         animator_pivot,
         highlight: None,
+        separate_characters: false,
     };
     let mut rasterizer = rasterizer()
         .lock()
