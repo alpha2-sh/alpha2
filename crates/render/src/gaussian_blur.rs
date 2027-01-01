@@ -163,7 +163,7 @@ pub(crate) fn expanded_passes(effect: &str) -> Option<&'static [&'static str]> {
             ENLARGE_ID,
             SHADOW_COMBINE_ID,
         ]),
-        _ => None,
+        _ => crate::placed_generator::placed_passes(effect),
     }
 }
 

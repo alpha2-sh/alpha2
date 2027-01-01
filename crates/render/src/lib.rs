@@ -49,6 +49,7 @@ mod loop_bound;
 mod masking;
 mod paint_wgsl;
 mod pipeline;
+mod placed_generator;
 mod pool;
 mod prepared_frame;
 mod present;

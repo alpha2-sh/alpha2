@@ -21,6 +21,12 @@ pub(crate) use effects::blur::{
 };
 pub(crate) use effects::stylize::{drop_shadow_definition, glint_definition};
 
+pub(crate) use generators::{
+    CELLULAR_NOISE_ID, CHECKERBOARD_ID, FRACTAL_LAYERS, FRACTAL_NOISE_ID, GRID_ID,
+    PLACED_CELLULAR_NOISE_ID, PLACED_CHECKERBOARD_ID, PLACED_FRACTAL_NOISE_ID, PLACED_GRID_ID,
+    fractal_origin_name, noise_definitions, pattern_definitions,
+};
+
 /// Stable identifier of the built-in chroma-key effect.
 pub const CHROMA_KEY_ID: &str = "alpha2.effect.chroma-key";
 
@@ -511,6 +517,7 @@ pub(crate) fn internal_effect_definitions() -> Vec<EffectDef> {
         crate::masking::track_matte_definition(),
         crate::generator::generator_definition(),
     ];
+    definitions.extend(generators::placed_definitions());
     definitions.extend(crate::masking::mask_combine_definitions());
     definitions.extend(crate::masking::key_mix_definitions());
     definitions
@@ -749,6 +756,14 @@ pub(crate) fn color(name: &str, default: [f32; 4]) -> ParamSpec {
         unit: ParamUnit::Color,
         enum_values: Vec::new(),
         description: None,
+    }
+}
+
+pub(crate) fn vec4(name: &str, default: [f32; 4]) -> ParamSpec {
+    ParamSpec {
+        param_type: ParamType::Vec4,
+        default: ParamValue::Vec4(default),
+        ..vec2(name, [0.0; 2])
     }
 }
 
