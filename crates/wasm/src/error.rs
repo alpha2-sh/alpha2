@@ -13,8 +13,6 @@ pub(crate) enum Code {
     Engine(ErrorCode),
     /// A call the binding's state does not allow: no project, export, or canvas.
     InvalidState,
-    /// A store's bound refuses an upload; what it held stays.
-    ResourceLimit,
     /// The browser offers no GPU device.
     GpuInitFailed,
     /// An export would show a source the browser gave only as frames the engine cannot convert.
@@ -37,6 +35,7 @@ impl Code {
     pub(crate) const GPU_DEVICE_LOST: Self = Self::Engine(ErrorCode::GpuDeviceLost);
     pub(crate) const GPU_DEVICE_HUNG: Self = Self::Engine(ErrorCode::GpuDeviceHung);
     pub(crate) const GPU_TIMEOUT: Self = Self::Engine(ErrorCode::GpuTimeout);
+    pub(crate) const RESOURCE_LIMIT: Self = Self::Engine(ErrorCode::ResourceLimit);
     /// A failure of the binding's own steps, not of the caller's input.
     pub(crate) const ALPHA2_ERROR: Self = Self::Engine(ErrorCode::Alpha2Error);
 
@@ -55,8 +54,8 @@ impl Code {
         Self::Engine(ErrorCode::ALL[9]),
         Self::Engine(ErrorCode::ALL[10]),
         Self::Engine(ErrorCode::ALL[11]),
+        Self::Engine(ErrorCode::ALL[12]),
         Self::InvalidState,
-        Self::ResourceLimit,
         Self::GpuInitFailed,
         Self::PlanarDecodeUnavailable,
         Self::PluginAbiUnsupported,
@@ -79,8 +78,8 @@ impl Code {
         Self::Engine(ErrorCode::ALL[9]),
         Self::Engine(ErrorCode::ALL[10]),
         Self::Engine(ErrorCode::ALL[11]),
+        Self::Engine(ErrorCode::ALL[12]),
         Self::InvalidState,
-        Self::ResourceLimit,
         Self::GpuInitFailed,
         Self::PlanarDecodeUnavailable,
         Self::PluginAbiUnsupported,
@@ -96,7 +95,6 @@ impl Code {
         match self {
             Self::Engine(code) => code.as_str(),
             Self::InvalidState => "INVALID_STATE",
-            Self::ResourceLimit => "RESOURCE_LIMIT",
             Self::GpuInitFailed => "GPU_INIT_FAILED",
             Self::PlanarDecodeUnavailable => "PLANAR_DECODE_UNAVAILABLE",
             Self::PluginAbiUnsupported => "PLUGIN_ABI_UNSUPPORTED",
@@ -207,7 +205,7 @@ mod tests {
             Code::Engine(ErrorCode::Internal),
             Code::ALPHA2_ERROR,
             Code::InvalidState,
-            Code::ResourceLimit,
+            Code::RESOURCE_LIMIT,
             Code::GpuInitFailed,
             Code::PlanarDecodeUnavailable,
             Code::PluginAbiUnsupported,
@@ -220,7 +218,7 @@ mod tests {
         }
         assert!(Code::GPU_DEVICE_LOST.fatal());
         assert!(Code::GPU_DEVICE_HUNG.fatal());
-        assert_eq!(ErrorCode::ALL.len() + 8, codes.len() + 2);
+        assert_eq!(ErrorCode::ALL.len() + 7, codes.len() + 2);
         let mut names: Vec<_> = codes
             .iter()
             .chain([&Code::GPU_DEVICE_LOST, &Code::GPU_DEVICE_HUNG])
@@ -241,7 +239,6 @@ mod tests {
             match code {
                 Code::Engine(_)
                 | Code::InvalidState
-                | Code::ResourceLimit
                 | Code::GpuInitFailed
                 | Code::PlanarDecodeUnavailable
                 | Code::PluginAbiUnsupported
@@ -259,7 +256,7 @@ mod tests {
         }
         assert_eq!(
             Code::ALL.len(),
-            ErrorCode::ALL.len() + if cfg!(target_arch = "wasm32") { 10 } else { 8 }
+            ErrorCode::ALL.len() + if cfg!(target_arch = "wasm32") { 9 } else { 7 }
         );
     }
 
