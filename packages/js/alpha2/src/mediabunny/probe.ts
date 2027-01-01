@@ -417,7 +417,7 @@ export async function streamSound(
   const first = await read(packets.getFirstPacket());
   const sound =
     first === null ? undefined : binding.packetSound(track.codec, first.data);
-  return sound === undefined ? stated : JSON.parse(sound);
+  return sound === undefined ? stated : (JSON.parse(sound) as typeof stated);
 }
 
 /**

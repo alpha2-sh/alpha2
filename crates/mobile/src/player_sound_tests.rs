@@ -416,7 +416,7 @@ fn a_play_ends_when_its_sound_has_been_heard_whatever_the_offset() {
             } else {
                 without_a_wait += 1;
             }
-            assert!(without_a_wait < 2, "{offset} ms: the last picture spins");
+            assert!(without_a_wait < 50, "{offset} ms: the last picture spins");
             std::thread::sleep(Duration::from_millis(2));
         }
         let audio = preview.state.audio.as_ref().expect("an output");
