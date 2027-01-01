@@ -288,8 +288,9 @@ All notable changes to this project are documented in this file.
   an SVG or a Lottie draw as they do as stills.
 - 16-bit PCM in an MP4 or MOV file was read up to 10 ms late, and Opus in an MP4 of a project at 24
   kHz or less played 3 to 5 ms late.
-- A cut or seek plays the samples that playing through does, for FLAC and Vorbis in Ogg on desktop,
-  PCM with packets of changing length in Matroska, and recordings with uneven packet times.
+- A cut or seek plays the samples that playing through does, for FLAC and Vorbis in Ogg on desktop
+  and recordings with uneven packet times. PCM with packets of changing length in Matroska is at
+  most 0.5 ms off after a cut, where it was up to 2 ms.
 - An Ogg FLAC file written by FFmpeg was measured up to 96 ms too long, and FLAC files with very
   long blocks could not be read from every place.
 - Sound of files joined without encoding keeps its pitch, level and channels past the join.
@@ -325,8 +326,8 @@ All notable changes to this project are documented in this file.
   request fails with `RESOURCE_LIMIT` and names both sizes.
 - A cancelled `processPlugin` run of `alpha2-host` leaves no output behind.
 - A browser proxy cancelled just before it is kept is not kept.
-- `generateProxy` of `@alpha2-sh/node` no longer holds a long pause in the sound in memory, 1.4 GB for
-  an hour, and can be cancelled while it writes one.
+- `generateProxy` of `@alpha2-sh/node` no longer holds a long pause in the sound in memory, 1.4 GB
+  for an hour, and can be cancelled while it writes one.
 - `alpha2 transcode --video-codec prores` works, and `diagnose --fix --output` never leaves a
   half-written document.
 - `validateProject` refuses a text style with an empty keyframe list, as the engine does.
