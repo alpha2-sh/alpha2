@@ -201,6 +201,7 @@ impl Visibility<'_> {
             .iter()
             .rposition(|clip| !clip.is_matte && !mixed.contains(clip.clip_id) && self.covers(clip));
         let hidden = cover.unwrap_or(0);
+        let mut hides = false;
         let mut mattes = HashMap::new();
         let mut named = Vec::new();
         for (position, clip) in visual.iter_mut().enumerate() {
@@ -208,8 +209,9 @@ impl Visibility<'_> {
                 mattes.insert(clip.clip_id, position);
                 continue;
             }
-            clip.drawn =
-                position >= hidden && (mixed.contains(clip.clip_id) || self.is_visible(clip));
+            let shown = mixed.contains(clip.clip_id) || self.is_visible(clip);
+            clip.drawn = shown && position >= hidden;
+            hides |= shown && position < hidden;
             named.extend(clip.matte.filter(|_| clip.drawn).map(|matte| &matte.source));
         }
         while let Some(matte) = named.pop() {
@@ -228,7 +230,10 @@ impl Visibility<'_> {
             transitions.retain(|transition| {
                 !(under.contains(transition.from_clip) && under.contains(transition.to_clip))
             });
+            let captioned = captions.len();
             captions.retain(|caption| caption.layers_below > cover);
+            hides |= captions.len() < captioned;
+            visual[cover].covers = hides && visual[cover].has_host_picture();
         }
     }
 }
@@ -267,6 +272,7 @@ fn active_clip<'a>(
         matte: entry.matte.as_ref(),
         is_matte: entry.is_matte,
         drawn: false,
+        covers: false,
         adjustment: entry.adjustment,
         generator: entry.generator.as_deref(),
         plan: entry.plan.as_deref(),
@@ -396,6 +402,9 @@ pub fn frame_needs(
                 mixes,
                 || None,
             );
+            if item.covers {
+                needs.mark_cover(item.source_id, item.source_time);
+            }
         }
         let plans = item
             .composition
@@ -484,7 +493,14 @@ impl<'a> Needs<'a> {
             media_time,
             following,
             reduction: self.reductions.of(source_id),
+            covers: false,
         });
+    }
+
+    fn mark_cover(&mut self, source_id: &alpha2_media::SourceId, media_time: MediaTime) {
+        if let Some(position) = self.position(source_id, media_time) {
+            self.list[position].covers = true;
+        }
     }
 
     fn position(&self, source_id: &alpha2_media::SourceId, media_time: MediaTime) -> Option<usize> {

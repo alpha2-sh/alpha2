@@ -35,6 +35,103 @@ fn a_copy_refuses_a_source_whose_carried_display_a_render_would_not_show() {
     }
 }
 
+#[allow(unsafe_code)]
+fn with_matroska_crop(label: &str) -> PathBuf {
+    let path = output_path(label).with_extension("mkv");
+    let _ = fs::remove_file(&path);
+    let source = corpus("h264-bt709-copy.mp4");
+    let c_string =
+        |path: &Path| std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL");
+    let mut input =
+        rsmpeg::avformat::AVFormatContextInput::open(&c_string(&source)).expect("source");
+    let mut output =
+        rsmpeg::avformat::AVFormatContextOutput::create(&c_string(&path)).expect("output");
+    let video = input
+        .streams()
+        .iter()
+        .position(|stream| stream.codecpar().codec_type == ffi::AVMEDIA_TYPE_VIDEO)
+        .expect("a video stream");
+    let from = input.streams()[video].time_base;
+    {
+        let mut parameters = input.streams()[video].codecpar().clone();
+        let raw = parameters.as_mut_ptr();
+        // SAFETY: `raw` is live; the new entry has room for the four 32-bit counts written to it.
+        unsafe {
+            (*raw).codec_tag = 0;
+            let entry = ffi::av_packet_side_data_new(
+                &raw mut (*raw).coded_side_data,
+                &raw mut (*raw).nb_coded_side_data,
+                ffi::AV_PKT_DATA_FRAME_CROPPING,
+                16,
+                0,
+            );
+            assert!(!entry.is_null());
+            let crop = [8_u32, 10, 16, 20].map(u32::to_le_bytes).concat();
+            std::ptr::copy_nonoverlapping(crop.as_ptr(), (*entry).data, crop.len());
+        }
+        let mut stream = output.new_stream();
+        stream.set_codecpar(parameters);
+        stream.set_time_base(from);
+    }
+    output.write_header(&mut None).expect("header");
+    let to = output.streams()[0].time_base;
+    while let Some(mut packet) = input.read_packet().expect("packet") {
+        if usize::try_from(packet.stream_index).ok() != Some(video) {
+            continue;
+        }
+        packet.set_stream_index(0);
+        packet.rescale_ts(from, to);
+        packet.set_pos(-1);
+        output.interleaved_write_frame(&mut packet).expect("write");
+    }
+    output.write_trailer().expect("trailer");
+    path
+}
+
+#[test]
+fn neither_packets_nor_planes_are_taken_from_a_picture_the_container_crops() {
+    use alpha2_host_media::remote::SourceLocation;
+    let fixture = fs::read(corpus("h264-bt709-copy.mp4")).expect("fixture");
+    let with_aperture = |label: &str, width: u32, height: u32| {
+        let path = output_path(label);
+        let edited = alpha2_test_support::mp4::with_clean_aperture(&fixture, width, height);
+        fs::write(&path, edited).expect("edited");
+        path
+    };
+    let cropped = with_aperture("clap-part", 112, 80);
+    let whole = with_aperture("clap-whole", 128, 96);
+    let matroska = with_matroska_crop("pixel-crop");
+    let times = copy_frame_times(0..60);
+    let copy = |path: &Path, width: u32, height: u32| {
+        crate::plan_packet_copy(&crate::PacketCopyRequest {
+            width,
+            height,
+            ..picture_run(&SourceLocation::from(path), 0, &times)
+        })
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    };
+    let planes = |path: &Path, width: u32, height: u32| {
+        let encoding = alpha2_media::YuvEncoding::export(alpha2_media::VideoCodec::H264);
+        crate::check_yuv_transcode(&SourceLocation::from(path), width, height, encoding)
+    };
+    copy(&whole, 128, 96).expect("an aperture of the whole picture is copied");
+    planes(&whole, 128, 96).expect("an aperture of the whole picture is taken");
+    for (width, height) in [(128, 96), (112, 80), (92, 78)] {
+        for (name, refused) in [
+            ("clap, copied", copy(&cropped, width, height)),
+            ("clap, transcoded", planes(&cropped, width, height)),
+            ("PixelCrop, transcoded", planes(&matroska, width, height)),
+        ] {
+            let reason = refused.expect_err(name);
+            assert!(reason.contains("crops the picture"), "{name}: {reason}");
+        }
+    }
+    for path in [cropped, whole, matroska] {
+        fs::remove_file(path).expect("cleanup");
+    }
+}
+
 #[test]
 fn a_yuv_transcode_takes_any_codec_whose_pictures_already_are_the_output() {
     use alpha2_media::{VideoCodec, YuvEncoding};

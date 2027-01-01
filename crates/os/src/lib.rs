@@ -119,6 +119,26 @@ impl FileStamp {
         self.modified
     }
 
+    /// The stamp as bytes for a key that outlives this process: file number, length and both
+    /// times. The device number is left out, since NFS, btrfs and overlay mounts get another one
+    /// each time they are mounted.
+    #[must_use]
+    pub fn key_bytes(&self) -> Vec<u8> {
+        let mut bytes = platform::file_number(&self.identity).to_vec();
+        bytes.extend(self.length.to_le_bytes());
+        for time in [self.modified, self.changed] {
+            let nanoseconds = time.map(|time| match time.duration_since(SystemTime::UNIX_EPOCH) {
+                Ok(since) => i128::try_from(since.as_nanos()).unwrap_or(i128::MAX),
+                Err(before) => {
+                    i128::try_from(before.duration().as_nanos()).map_or(i128::MIN, |since| -since)
+                }
+            });
+            bytes.push(u8::from(nanoseconds.is_some()));
+            bytes.extend(nanoseconds.unwrap_or_default().to_le_bytes());
+        }
+        bytes
+    }
+
     /// Whether the last change is at least 3 seconds before `now`, so that a later change shows
     /// in another stamp. `false` for a time after `now` and for a file without times.
     #[must_use]
@@ -142,6 +162,15 @@ pub fn file_stamp(file: &File) -> io::Result<FileStamp> {
         modified: metadata.modified().ok(),
         changed: platform::change_time(file, &metadata)?,
     })
+}
+
+/// The stamp of the file at `path`, as [`file_stamp`] gives it, read without opening the file on
+/// Unix (a FIFO does not block) and opening it for no access on Windows.
+///
+/// # Errors
+/// When there is no such file, or its identity, length or times cannot be read.
+pub fn file_stamp_at(path: &Path) -> io::Result<FileStamp> {
+    platform::file_stamp_at(path)
 }
 
 /// How [`publish_no_replace`] or [`publish_replace`] moved a file into place.
@@ -907,7 +936,50 @@ mod tests {
     }
 
     fn stamp_at(path: &Path) -> FileStamp {
-        file_stamp(&File::open(path).expect("open")).expect("stamp")
+        let stamp = file_stamp(&File::open(path).expect("open")).expect("stamp");
+        assert_eq!(file_stamp_at(path).expect("stamp at"), stamp);
+        stamp
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stamp_of_a_fifo_does_not_block() {
+        let path = scratch("stamp-fifo");
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.expect("mkfifo").success());
+        assert_eq!(file_stamp_at(&path).expect("stamp").length(), 0);
+        fs::remove_file(&path).ok();
+        assert!(file_stamp_at(&path).is_err());
+    }
+
+    #[test]
+    fn key_bytes_tell_each_part_of_a_stamp_but_the_device() {
+        let (path, next) = (scratch("stamp-key"), scratch("stamp-key-next"));
+        fs::write(&path, b"first").expect("write");
+        fs::write(&next, b"other").expect("write");
+        let (first, next_number) = (stamp_at(&path), stamp_at(&next).identity);
+        let change = |edit: &dyn Fn(&mut FileStamp)| {
+            let mut stamp = first.clone();
+            edit(&mut stamp);
+            stamp.key_bytes()
+        };
+        let later = Some(SystemTime::now() + Duration::from_nanos(1_000));
+        for other in [
+            change(&|stamp| stamp.identity = next_number),
+            change(&|stamp| stamp.length += 1),
+            change(&|stamp| stamp.modified = later),
+            change(&|stamp| stamp.changed = later),
+            change(&|stamp| stamp.modified = None),
+            change(&|stamp| stamp.changed = None),
+        ] {
+            assert_ne!(other, first.key_bytes());
+        }
+        assert_eq!(
+            change(&|stamp| stamp.identity.0 = stamp.identity.0.wrapping_add(1)),
+            first.key_bytes()
+        );
+        fs::remove_file(&path).ok();
+        fs::remove_file(&next).ok();
     }
 
     #[test]

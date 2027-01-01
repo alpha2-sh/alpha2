@@ -344,7 +344,17 @@ impl Host {
                 .map_err(|error| self.attach_failure(error, None))?,
         };
         self.conformed_video_frames = Some(resolved.video_frames.clone());
-        self.opaque_sources.clone_from(&resolved.opaque_sources);
+        self.opaque_sources = resolved
+            .opaque_sources
+            .iter()
+            .filter(|(source, _)| {
+                !resolved
+                    .paths
+                    .get(source.as_str())
+                    .is_some_and(|file| self.refuted_covers.contains(file))
+            })
+            .map(|(source, shape)| (source.clone(), *shape))
+            .collect();
         Ok(PreparedRequest {
             resolved,
             selections,

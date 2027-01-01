@@ -224,6 +224,12 @@ pub(crate) fn stroke_bands(
     distance::bands(ink, width, &band_radii(&request.strokes))
 }
 
+pub(crate) type DrawnBoxes<'a> = (
+    &'a [paint::RunBox],
+    &'a [BoxLayer<'a>],
+    Option<&'a [animated::BoxPiece]>,
+);
+
 /// Boxes in raster pixels with the look they are painted in and each one's gradient.
 pub(crate) type BoxLayer<'a> = (
     &'a TextBackground,
@@ -435,7 +441,7 @@ pub(crate) fn compose(
     width: u32,
     margin: [u32; 2],
     line_boxes: &[(f32, f32, f32, f32)],
-    (run_boxes, run_layers, pieces): (&[paint::RunBox], &[BoxLayer<'_>], &[animated::BoxPiece]),
+    (run_boxes, run_layers, pieces): DrawnBoxes<'_>,
     highlight: &[[f32; 4]],
     bands: &[Vec<u8>],
     windows_over_all_ink: Vec<Window>,
@@ -479,7 +485,7 @@ pub(crate) fn compose(
     let canvas = Window::whole(width, coverage.len() / width.max(1));
     let layers = background
         .iter()
-        .filter(|_| pieces.is_empty())
+        .filter(|_| pieces.is_none())
         .chain(run_layers)
         .chain(&highlight)
         .flat_map(|(_, shapes, _)| shapes)
@@ -490,7 +496,7 @@ pub(crate) fn compose(
     let moved = run_boxes
         .iter()
         .map(|run| [run.left, run.top, run.right, run.bottom])
-        .chain(pieces.iter().map(|piece| piece.reach))
+        .chain(pieces.iter().copied().flatten().map(|piece| piece.reach))
         .map(|reach| touched(reach, margin, canvas));
     let mut rows = RowSpans::of(
         windows_over_all_ink
@@ -509,7 +515,7 @@ pub(crate) fn compose(
         );
         row_pieces.clear();
         row_pieces.extend(
-            pieces.iter().filter(|piece| {
+            pieces.iter().copied().flatten().filter(|piece| {
                 margin_y + piece.reach[1] < y + 1.0 && margin_y + piece.reach[3] > y
             }),
         );
@@ -531,7 +537,7 @@ pub(crate) fn compose(
         });
         let row_holds_boxes = !row_runs.is_empty()
             || !row_pieces.is_empty()
-            || (pieces.is_empty() && !in_this_row.is_empty())
+            || (pieces.is_none() && !in_this_row.is_empty())
             || !row_layers.is_empty()
             || row_highlight.is_some();
         for column in rows.at_this_or_a_later_row(row).iter().cloned().flatten() {
@@ -546,7 +552,7 @@ pub(crate) fn compose(
             let x = column as f32;
             let mut pixel = [0_u32; 4];
             if let Some((background, boxes, gradients)) = &background {
-                if pieces.is_empty() {
+                if pieces.is_none() {
                     let gradients = gradients.get(in_this_row.clone()).unwrap_or_default();
                     let boxes = &boxes[in_this_row.clone()];
                     pixel = boxes::paint(background, boxes, gradients, [x, y]);

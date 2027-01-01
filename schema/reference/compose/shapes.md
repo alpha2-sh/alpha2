@@ -103,6 +103,15 @@ An ellipse.
 | `rotation` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Clockwise turn in degrees. Default 0. |
 | `size` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Width and height. Default `[1, 1]`. |
 
+### shape: "circle"
+
+A circle, in pixels as round on a wide area as on a square one.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Center. Default `[0.5, 0.5]`. |
+| `radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Radius as a fraction of half the area's diagonal: 1 reaches the corners from the middle. Default 0.5. |
+
 ### shape: "polygon"
 
 A regular polygon.
@@ -187,6 +196,18 @@ An ellipse.
 | `mode` | [`MaskMode`](../project/timeline.md#maskmode)` \| null` | optional |  | `add` (default; the first adds to nothing), `subtract` or `intersect`. |
 | `rotation` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Clockwise turn in degrees. Default 0. |
 | `size` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Width and height. Default `[1, 1]`. |
+
+### shape: "circle"
+
+A circle, in pixels as round on a wide area as on a square one.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Center. Default `[0.5, 0.5]`. |
+| `feather` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Edge softness, as a fraction of the area's shorter side. Default 0. |
+| `invert` | `boolean` | optional |  | Keeps the outside of the outline instead. |
+| `mode` | [`MaskMode`](../project/timeline.md#maskmode)` \| null` | optional |  | `add` (default; the first adds to nothing), `subtract` or `intersect`. |
+| `radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Radius as a fraction of half the area's diagonal: 1 reaches the corners from the middle. Default 0.5. |
 
 ### shape: "polygon"
 

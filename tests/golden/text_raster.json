@@ -333,12 +333,12 @@
         "firstBaseline": 36.0,
         "height": 52,
         "layoutHeight": 48.0,
-        "layoutWidth": 338.90625,
+        "layoutWidth": 375.99609375,
         "layoutX": 1.0,
         "layoutY": 2.0,
         "lineCount": 1,
-        "pixelsFnv1a": "edeb186f1a61e810",
-        "width": 341
+        "pixelsFnv1a": "136c27ebabbe3ac9",
+        "width": 378
       },
       "name": "emoji-bitmap-sequences",
       "request": {
@@ -492,12 +492,12 @@
         "firstBaseline": 28.80000114440918,
         "height": 39,
         "layoutHeight": 38.400001525878906,
-        "layoutWidth": 161.421875,
+        "layoutWidth": 139.59375,
         "layoutX": 0.0,
         "layoutY": 0.0,
         "lineCount": 1,
-        "pixelsFnv1a": "de534854a8c34eb9",
-        "width": 162
+        "pixelsFnv1a": "9d3edca50c614c95",
+        "width": 140
       },
       "name": "emoji-monochrome",
       "request": {

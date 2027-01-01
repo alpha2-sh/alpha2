@@ -25,7 +25,7 @@ use alpha2_media::SourceId;
 use alpha2_model::{
     Animated, CaptionCue, Captions, Clip, ClipEffect, ClipId, ClipTransition, Composition,
     CompositionId, CompositionNode, EffectValue, Generator, MediaKind as ModelKind, MediaSource,
-    NodeId, NodeOp, ProjectSettings, Rgb, Track, TrackKind,
+    NodeId, NodeOp, ProjectSettings, Rgb, Track, TrackKind, Vec2,
 };
 use alpha2_text::{TextFont, TextRasterizer};
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
@@ -96,6 +96,13 @@ impl Rect {
             ));
         }
         Ok(inside)
+    }
+
+    fn center(self, (width, height): (f32, f32)) -> Vec2 {
+        Vec2::new(
+            (self.x + self.width / 2.0) / width,
+            (self.y + self.height / 2.0) / height,
+        )
     }
 
     fn margins(self, (width, height): (f32, f32), path: &str) -> Result<[f32; 4], ComposeError> {

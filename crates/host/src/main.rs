@@ -18,6 +18,7 @@ mod capture;
 mod cli;
 mod compose_request;
 mod config;
+mod cover_check;
 mod cpu_frames;
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 mod d3d12va_probe;

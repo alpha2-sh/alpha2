@@ -87,6 +87,8 @@ mod decoders;
 mod encoders;
 mod frame_metadata;
 mod hardware_decode;
+#[cfg(target_os = "macos")]
+mod hevc_repeats;
 mod muxing;
 mod openh264;
 mod outputs;

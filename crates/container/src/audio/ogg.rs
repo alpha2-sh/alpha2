@@ -745,7 +745,7 @@ struct Headers {
     language: Option<String>,
 }
 
-pub(super) fn open(mut input: Input) -> Result<Box<dyn ContainerReader>, DemuxError> {
+pub(super) fn open(mut input: Input<'static>) -> Result<Box<dyn ContainerReader>, DemuxError> {
     let first = first_stream(&mut input)?;
     let mut framer = OggFramer {
         serial: first.serial,

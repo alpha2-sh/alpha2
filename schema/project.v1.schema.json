@@ -2263,7 +2263,7 @@
           "description": "How far into the pattern the stroke starts."
         },
         "pattern": {
-          "description": "Alternating dash and gap lengths, as fractions of the shorter side: one to\n[`MAX_DASH_ENTRIES`] non-negative entries, not all zero. An odd count repeats once more to\npair up.",
+          "description": "Alternating dash and gap lengths, as fractions of the shorter side: one to\n[`MAX_DASH_ENTRIES`] non-negative entries, not all zero. An odd count repeats once more to\npair up. A dash of length 0 draws a dot with a `round` or `square` cap and nothing with\n`butt`.",
           "items": {
             "$ref": "#/$defs/Animated_float"
           },

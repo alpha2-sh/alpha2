@@ -345,7 +345,7 @@ impl Context<'_> {
             return Ok(());
         };
         placed.owners.extend(adjustment.head.id.clone());
-        self.resolve_motion(&adjustment.head, &mut placed);
+        self.resolve_motion(&adjustment.head, None, &mut placed);
         self.here.push(adjustment.head.path.clone());
         let emitted = self.emit_adjustment(adjustment, &placed, masks, out);
         self.here.pop();
@@ -698,7 +698,7 @@ impl Context<'_> {
         Ok(graph.add(NodeOp::Transform {
             input: Some(node),
             transform,
-            motion_blur: false,
+            motion_blur: clip.motion_blur,
         }))
     }
 

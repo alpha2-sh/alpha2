@@ -807,7 +807,7 @@ impl TextRasterizer {
             width,
             [margin_x, margin_y],
             &line_boxes,
-            (&[], &[], &[]),
+            (&[], &[], None),
             &highlight,
             &bands,
             ink,

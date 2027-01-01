@@ -147,7 +147,7 @@ pub struct NativeVideoEncodeSink {
     pub(crate) stream_time_base: AVRational,
     pub(crate) scaler: alpha2_ffmpeg_bridge::PackedScaler,
     /// Turns decoded YUV of any layout into the encoder's 4:2:0.
-    pub(crate) yuv_input: crate::convert::Yuv420pConverter,
+    pub(crate) yuv_input: crate::convert::YuvConverter,
     pub(crate) width: i32,
     pub(crate) height: i32,
     pub(crate) last_pts: Option<i64>,
@@ -248,7 +248,9 @@ impl NativeVideoEncodeSink {
             .map_err(encode_adapter_error)?;
         stream_time_base = output.streams()[usize::try_from(stream_index).unwrap_or(0)].time_base;
         let chroma = config.codec.model().chroma_location();
-        let scaler = crate::convert::rgba_to_yuv420p(width, height, config.color, chroma)?;
+        let input_format = crate::convert::pixel_format(selection.pixels)?;
+        let scaler =
+            crate::convert::rgba_to_yuv(input_format, width, height, config.color, chroma)?;
         Ok(Self {
             output: Some(output),
             partial,
@@ -259,7 +261,7 @@ impl NativeVideoEncodeSink {
             frame_units: crate::mux::frame_units(config.frame_rate, encoder_time_base),
             stream_time_base,
             scaler,
-            yuv_input: crate::convert::Yuv420pConverter::new(config.color, chroma),
+            yuv_input: crate::convert::YuvConverter::new(input_format, config.color, chroma),
             width,
             height,
             last_pts: None,
@@ -361,20 +363,16 @@ impl NativeVideoEncodeSink {
         timed(&mut self.stages.video_send_frame, || {
             self.encoder.send_frame(Some(frame.frame()))
         })
-        .map_err(|error| {
-            encode_adapter_error_at("video encoder rejected a YUV420P frame", error)
-        })?;
+        .map_err(|error| encode_adapter_error_at("video encoder rejected a frame", error))?;
         self.last_pts = Some(pts);
         self.drain_packets(None)
             .map_err(|error| self.partial.explain(error))
     }
 
     pub(crate) fn write_video(&mut self, frame: &DecodedVideoFrame) -> Result<(), EncodeError> {
-        // Decoded and RGBA frames are converted to YUV420P; other outputs take
-        // caller-packed frames ([`Self::write_prepared_video`]).
-        if !self.selection.pixels.is_yuv420p() {
+        if self.selection.pixels.alpha {
             return Err(EncodeError::Adapter(format!(
-                "this encoder takes packed {} frames",
+                "decoded frames have no alpha for a {} output",
                 self.selection.pixels.ffmpeg_name()
             )));
         }
@@ -395,9 +393,7 @@ impl NativeVideoEncodeSink {
             timed(&mut self.stages.video_send_frame, || {
                 self.encoder.send_frame(Some(&yuv))
             })
-            .map_err(|error| {
-                encode_adapter_error_at("video encoder rejected a YUV420P frame", error)
-            })?;
+            .map_err(|error| encode_adapter_error_at("video encoder rejected a frame", error))?;
             self.last_pts = Some(pts);
             return self.drain_packets(None);
         }
@@ -438,7 +434,7 @@ impl NativeVideoEncodeSink {
             self.encoder.send_frame(Some(&yuv))
         })
         .map_err(|error| {
-            encode_adapter_error_at("video encoder rejected a converted YUV420P frame", error)
+            encode_adapter_error_at("video encoder rejected a converted frame", error)
         })?;
         self.last_pts = Some(pts);
         self.drain_packets(None)

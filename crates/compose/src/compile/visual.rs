@@ -427,8 +427,10 @@ impl Context<'_> {
         start: i64,
         len: i64,
     ) -> Result<LayoutNode, ComposeError> {
-        let frame = self.rate.frame_start(1).map_or(1, MediaTime::ticks).max(1);
-        let count = counter.count.unwrap_or(len - frame).clamp(1, len.max(1));
+        let count = counter
+            .count
+            .unwrap_or_else(|| self.last_frame_start(start, len))
+            .clamp(1, len.max(1));
         let ease = |progress: f64| counter.easing.apply(progress);
         let value_at = |picture: i64| {
             #[allow(clippy::cast_precision_loss)]
