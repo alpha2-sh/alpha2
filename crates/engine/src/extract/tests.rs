@@ -66,6 +66,7 @@ fn request(
 struct Fake {
     pts: Vec<i64>,
     slack: i64,
+    start_tolerance: i64,
     asked: Vec<Need>,
 }
 
@@ -74,6 +75,7 @@ impl Fake {
         Self {
             pts,
             slack: 0,
+            start_tolerance: 0,
             asked: Vec::new(),
         }
     }
@@ -100,7 +102,7 @@ impl Supplier for Fake {
             } => Some(
                 self.pts
                     .iter()
-                    .rposition(|pts| *pts <= time.ticks())
+                    .rposition(|pts| pts - self.start_tolerance <= time.ticks())
                     .unwrap_or(0),
             ),
             Need::SourceFrame {
@@ -369,6 +371,101 @@ fn a_backward_pass_delivers_the_same_frames_reversed() {
             FrameFrom::After(MediaTime(12_000)),
             FrameFrom::After(MediaTime(8_000))
         ]
+    );
+}
+
+fn backward_from(start: i64) -> Vec<Pass> {
+    vec![Pass {
+        start: MediaTime(start),
+        direction: Direction::Backward,
+    }]
+}
+
+fn tolerant(pts: Vec<i64>) -> Fake {
+    Fake {
+        start_tolerance: 5,
+        ..Fake::new(pts)
+    }
+}
+
+fn delivered_in_order(session: &mut ExtractSession, fake: &mut Fake) -> Vec<i64> {
+    let mut times = Vec::new();
+    loop {
+        match session.next() {
+            Step::Need(need) => match fake.frame(&need).expect("frame") {
+                Some(frame) => session.supply_video(frame).expect("supply"),
+                None => session.supply_end().expect("end"),
+            },
+            Step::Deliver(Delivery::Video(frame)) => times.push(frame.time.ticks()),
+            Step::Deliver(Delivery::Audio(_)) => panic!("audio from a video input"),
+            Step::PassBoundary { .. } => {}
+            Step::Done => return times,
+        }
+    }
+}
+
+#[test]
+fn a_backward_pass_starts_with_the_last_frame_before_the_range_end() {
+    let thirty = (0..60).map(|frame| frame * 4_000).collect::<Vec<_>>();
+    let inside = (0..30).rev().map(|frame| frame * 4_000).collect::<Vec<_>>();
+    for start in [119_999, 119_996, 119_900] {
+        let mut session = video_session(InputFrom::Source, range(0, 120_000), backward_from(start));
+        let times = delivered_in_order(&mut session, &mut tolerant(thirty.clone()));
+        assert_eq!(times, inside, "from {start}");
+        assert_eq!(session.progress()[0].completed, 30);
+    }
+    let mut session = video_session(InputFrom::Source, range(0, 120_000), vec![]);
+    let forward = delivered_in_order(&mut session, &mut tolerant(thirty));
+    assert!(forward.iter().eq(inside.iter().rev()));
+}
+
+#[test]
+fn a_backward_pass_with_no_frame_before_the_range_end_delivers_nothing() {
+    for rate in [None, Some((5, 1))] {
+        let mut fake = tolerant(vec![130_000, 134_000]);
+        let passes = backward_from(119_999);
+        let mut session = match rate {
+            None => video_session(InputFrom::Source, range(0, 120_000), passes),
+            Some(rate) => gridded(range(0, 120_000), passes, rate).1,
+        };
+        assert_eq!(delivered_in_order(&mut session, &mut fake), [] as [i64; 0]);
+        assert_eq!(fake.asked.len(), 2, "{rate:?}");
+    }
+}
+
+#[test]
+fn a_value_at_the_range_end_is_refused_in_a_backward_pass() {
+    let mut session = video_session(InputFrom::Source, range(0, 120_000), backward_from(119_999));
+    let mut fake = tolerant((0..60).map(|frame| frame * 4_000).collect());
+    while !matches!(session.next(), Step::Deliver(_)) {
+        if let Step::Need(need) = session.next() {
+            let frame = fake.frame(&need).expect("frame").expect("a frame");
+            session.supply_video(frame).expect("supply");
+        }
+    }
+    let refused = session.emit(&[Emit::Sample {
+        output: "digest".into(),
+        time: MediaTime(120_000),
+        values: vec![Some(0.5), Some(0.5)],
+    }]);
+    let Err(SessionError::InvalidEmit { reason, .. }) = refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(reason, "the time is outside the range");
+}
+
+#[test]
+fn a_backward_grid_pass_goes_on_before_a_frame_at_the_range_end() {
+    let pts = (0..40).map(|frame| 3 + frame * 4_000).collect::<Vec<_>>();
+    let (_, mut session) = gridded(range(0, 96_002), backward_from(96_001), (5, 1));
+    assert_eq!(
+        delivered_in_order(&mut session, &mut tolerant(pts.clone())),
+        [72_003, 48_003, 24_003, 3]
+    );
+    let (_, mut session) = gridded(range(0, 96_002), vec![], (5, 1));
+    assert_eq!(
+        delivered_in_order(&mut session, &mut tolerant(pts)),
+        [3, 24_003, 48_003, 72_003]
     );
 }
 

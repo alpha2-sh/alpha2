@@ -629,6 +629,7 @@ pub(crate) struct InputStepper {
     phase: Phase,
     progress: Vec<PassProgress>,
     delivered: Option<MediaTime>,
+    passed_over: Option<MediaTime>,
     delivered_audio: Option<(i64, i64, u32)>,
     shown_from: HashMap<MediaTime, MediaTime>,
     delivered_speakers: Option<SpeakerLayout>,
@@ -962,6 +963,7 @@ impl InputStepper {
             passes,
             phase: Phase::BeforePass(0),
             delivered: None,
+            passed_over: None,
             delivered_audio: None,
             shown_from: HashMap::new(),
             delivered_speakers: None,
@@ -1163,6 +1165,7 @@ impl InputStepper {
                         position: None,
                     });
                     self.delivered = None;
+                    self.passed_over = None;
                     self.delivered_audio = None;
                     return Step::PassBoundary {
                         pass,
@@ -1377,6 +1380,7 @@ impl InputStepper {
         }
         let (deliver, next) = self.placement(frame.pts, from, direction);
         if !deliver {
+            self.passed_over = Some(frame.pts);
             self.phase = Phase::Running(Cursor {
                 pass: cursor.pass,
                 position: next,
@@ -1426,6 +1430,16 @@ impl InputStepper {
             Input::SourceVideo {
                 grid: Some(rate), ..
             } => match from {
+                Some(FrameFrom::Start(time))
+                    if pts >= range.end()
+                        && direction == Direction::Backward
+                        && self.passed_over != Some(pts) =>
+                {
+                    (
+                        false,
+                        next_grid_frame(*rate, time, pts, direction).or(Some(i64::MIN)),
+                    )
+                }
                 _ if pts >= range.end() => (false, Some(i64::MIN)),
                 Some(FrameFrom::Start(time)) => (
                     self.delivered != Some(pts),
@@ -1443,7 +1457,8 @@ impl InputStepper {
                 }
                 Direction::Backward => {
                     let last = pts <= range.start();
-                    (true, Some(if last { i64::MIN } else { pts.ticks() }))
+                    let next = if last { i64::MIN } else { pts.ticks() };
+                    (pts < range.end(), Some(next))
                 }
             },
             Input::TimelineVideo { rate, .. } => {
