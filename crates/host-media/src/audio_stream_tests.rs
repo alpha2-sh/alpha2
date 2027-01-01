@@ -737,6 +737,10 @@ fn parametric_stereo_from_a_mono_core_track_decodes() {
 }
 
 fn aac_track(config: &'static [u8], channels: u32) -> MonoCoreAac {
+    compressed_track(AudioCodec::Aac, config, channels)
+}
+
+fn compressed_track(codec: AudioCodec, config: &'static [u8], channels: u32) -> MonoCoreAac {
     MonoCoreAac {
         tracks: vec![TrackInfo {
             id: TrackId(1),
@@ -749,7 +753,7 @@ fn aac_track(config: &'static [u8], channels: u32) -> MonoCoreAac {
             enabled: true,
             video: None,
             audio: Some(AudioTrack {
-                codec: AudioCodec::Aac,
+                codec,
                 codec_private: Bytes::from_static(config),
                 sample_rate: 48_000,
                 channels,
@@ -833,8 +837,15 @@ fn decode_trial(
     channels: u32,
     decoder: TrialDecoder,
 ) -> Result<(usize, Option<u32>, Option<i64>, usize), String> {
+    decode_from(aac_track(config, channels), decoder)
+}
+
+fn decode_from(
+    reader: MonoCoreAac,
+    decoder: TrialDecoder,
+) -> Result<(usize, Option<u32>, Option<i64>, usize), String> {
     let mut stream = AudioStream::open(
-        Box::new(aac_track(config, channels)),
+        Box::new(reader),
         0,
         Arc::new(decoder),
         48_000,
@@ -881,6 +892,22 @@ fn a_mono_lc_track_whose_decoder_gives_one_plane_stays_mono() {
         decode_trial(&[0x11, 0x88], 1, mono),
         Ok((1, Some(1), Some(0), 8 * 2048))
     );
+}
+
+#[test]
+fn mono_dolby_sound_a_decoder_gives_as_a_pair_stays_mono() {
+    let pair = TrialDecoder {
+        planes: 2,
+        ..TrialDecoder::default()
+    };
+    for codec in [AudioCodec::Ac3, AudioCodec::Eac3] {
+        assert_eq!(
+            decode_from(compressed_track(codec, &[], 1), pair),
+            Ok((1, Some(1), Some(0), 8 * 2048)),
+            "{codec:?}"
+        );
+    }
+    assert!(decode_from(compressed_track(AudioCodec::Mp3, &[], 1), pair).is_err());
 }
 
 #[test]

@@ -282,6 +282,12 @@ impl Coding {
         })
     }
 
+    /// Dolby's decoders on phones give mono AC-3 and E-AC-3 as two equal channels.
+    fn is_dolby_mono(&self) -> bool {
+        self.speakers.channels() == 1
+            && matches!(self.described.codec, AudioCodec::Ac3 | AudioCodec::Eac3)
+    }
+
     fn arrange(
         &self,
         planes: Vec<Vec<f32>>,
@@ -290,6 +296,11 @@ impl Coding {
         if self.may_pair && planes.len() == 2 {
             return Ok((planes, SpeakerLayout::STEREO));
         }
+        let (planes, order) = if self.is_dolby_mono() && planes.len() == 2 {
+            (vec![mean(&planes)], None)
+        } else {
+            (planes, order)
+        };
         let planes = match order.filter(|order| *order != self.speakers) {
             Some(order) => select(planes, order, self.speakers),
             None => planes,
@@ -304,6 +315,14 @@ impl Coding {
             )))
         }
     }
+}
+
+fn mean(planes: &[Vec<f32>]) -> Vec<f32> {
+    planes[0]
+        .iter()
+        .zip(&planes[1])
+        .map(|(left, right)| f32::midpoint(*left, *right))
+        .collect()
 }
 
 /// An audio track decoded at the project rate.
