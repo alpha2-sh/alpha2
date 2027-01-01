@@ -39,7 +39,6 @@ impl Context<'_> {
             end,
             fade_in: visual.fade_in,
             fade_out: visual.fade_out,
-            ramp: slot.ramp,
         };
         let mut lane = Lane::new(TrackKind::Video, &slot.owners, self.here());
         match &visual.content {
@@ -627,7 +626,6 @@ impl Context<'_> {
                 end,
                 fade_in: 0,
                 fade_out: 0,
-                ramp: slot.ramp,
             };
             let source = self.generated_source(Generator::Fill {
                 paint: Paint::Solid {

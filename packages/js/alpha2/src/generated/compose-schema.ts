@@ -2385,9 +2385,9 @@ export type Node =
       readonly id?: string | null;
       /**
        * What joins neighbors: a transition overlaps them by its duration, and their sound
-       * crosses over it. Default `none`. Only single pictures (media, text, color, layout) can
-       * transition into each other; anything else, or a part shorter than the transition,
-       * joins by crossfade.
+       * crosses over it. Default `none`. Any two nodes join as one picture each. A node that
+       * changes what is under it at the join (an adjustment, or a blend mode other than `normal`)
+       * is not one picture: it takes only a crossfade, which then fades each of its layers.
        */
       readonly transition?: TransitionChoice | null;
       /**

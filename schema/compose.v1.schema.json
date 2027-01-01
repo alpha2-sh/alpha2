@@ -8417,7 +8417,7 @@
                   "type": "null"
                 }
               ],
-              "description": "What joins neighbors: a transition overlaps them by its duration, and their sound\ncrosses over it. Default `none`. Only single pictures (media, text, color, layout) can\ntransition into each other; anything else, or a part shorter than the transition,\njoins by crossfade."
+              "description": "What joins neighbors: a transition overlaps them by its duration, and their sound\ncrosses over it. Default `none`. Any two nodes join as one picture each. A node that\nchanges what is under it at the join (an adjustment, or a blend mode other than `normal`)\nis not one picture: it takes only a crossfade, which then fades each of its layers."
             },
             "type": {
               "const": "sequence",

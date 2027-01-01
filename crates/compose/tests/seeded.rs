@@ -590,3 +590,185 @@ fn a_cell_of_a_longest_grid_goes_on_from_what_it_plays_alone() {
         }
     }
 }
+
+fn layered_node(random: &mut Random, depth: usize) -> Value {
+    let duration = half_seconds(random, 5) + 1.0;
+    match random.below(if depth == 0 { 5 } else { 11 }) {
+        0 => json!({"type": "media", "path": "a.mp4", "duration": duration}),
+        1 => json!({"type": "media", "path": "a.mp4", "duration": duration, "reverse": true}),
+        2 => json!({"type": "media", "path": "a.mp4", "duration": duration, "trim_end": 0.5}),
+        3 => json!({"type": "media", "path": "a.mp4", "duration": duration, "trim_end": 1.2,
+            "when_short": "loop", "exit": {"type": "slide", "duration": 0.4}}),
+        4 => json!({"type": "color", "color": "#ff0000", "duration": duration}),
+        5 => json!({"type": "stack", "children": [layered_node(random, depth - 1),
+            {"type": "color", "color": "#00ff00", "inset": 40, "at": 0.3, "duration": 1}]}),
+        6 => json!({"type": "mask", "shapes": [{"shape": "ellipse"}],
+            "content": layered_node(random, 0)}),
+        7 => json!({"type": "stack", "enter": {"type": "fade", "duration": 0.7},
+            "children": [layered_node(random, depth - 1), layered_node(random, 0)]}),
+        8 => json!({"type": "stack", "children": [layered_node(random, depth - 1),
+            {"type": "adjustment", "effects": [{"effect": "invert"}], "duration": 1}]}),
+        _ => {
+            let children = (0..random.below(2) + 2)
+                .map(|_| layered_node(random, depth - 1))
+                .collect::<Vec<_>>();
+            json!({"type": "sequence", "children": children,
+                "transition": {"type": "crossfade", "duration": 0.5}})
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Drawn {
+    of: String,
+    source_time: i64,
+    placed: Vec<f32>,
+    matted: bool,
+    composed: bool,
+}
+
+impl Drawn {
+    fn is_like(&self, other: &Self) -> bool {
+        let near = |(a, b): (&f32, &f32)| (a - b).abs() < 1e-3;
+        self.of == other.of
+            && self.source_time.abs_diff(other.source_time) <= 2
+            && self.matted == other.matted
+            && self.placed.iter().zip(&other.placed).all(near)
+    }
+}
+
+fn drawn(
+    (project, index): &(alpha2_model::Project, alpha2_eval::ActiveIndex),
+    time: i64,
+) -> Vec<Drawn> {
+    let time = alpha2_time::MediaTime::from_ticks(time);
+    let frame = alpha2_eval::evaluate(project, index, time).expect("evaluates");
+    let clips = frame.visual.iter().filter(|clip| clip.drawn);
+    clips
+        .map(|clip| {
+            let mut sources = project.sources.iter();
+            let source = sources.find(|source| source.id == *clip.source_id);
+            let source = source.expect("a source");
+            let visual = clip.visual.as_ref().expect("a picture");
+            Drawn {
+                of: format!(
+                    "{:?} {} {:?}",
+                    source.kind, source.locator, source.generator
+                ),
+                source_time: clip.source_time.ticks(),
+                placed: vec![
+                    visual.opacity,
+                    visual.position.x,
+                    visual.position.y,
+                    visual.scale.x,
+                    visual.scale.y,
+                ],
+                matted: clip.matte.is_some(),
+                composed: clip.source_composition.is_some(),
+            }
+        })
+        .collect()
+}
+
+fn heard(project: &alpha2_model::Project, time: i64) -> Vec<(String, i64)> {
+    let time = alpha2_time::MediaTime::from_ticks(time);
+    let clips = project
+        .timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips);
+    let mut heard = clips
+        .filter(|clip| {
+            clip.timeline_range.contains(time)
+                && !clip.audio.muted
+                && !matches!(clip.time_map, alpha2_model::TimeMap::Freeze { .. })
+        })
+        .filter_map(|clip| {
+            let mut sources = project.sources.iter();
+            let source = sources.find(|source| source.id == clip.source_id)?;
+            source.is_audible().then(|| {
+                let (map, rate) = (&clip.time_map, project.settings.frame_rate);
+                let at = alpha2_eval::picture_source_time(
+                    clip.timeline_range,
+                    clip.source_range,
+                    map,
+                    rate,
+                    time,
+                );
+                (
+                    source.locator.clone(),
+                    at.map_or(0, alpha2_time::MediaTime::ticks),
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    heard.sort();
+    heard
+}
+
+#[test]
+fn joined_scenes_show_outside_their_joins_what_each_shows_alone() {
+    let facts = json!({"media": {"a.mp4": {"width": 1280, "height": 720, "has_audio": true,
+        "frame_rate": {"num": 30, "den": 1}, "duration_ticks": 4 * SECOND}}})
+    .to_string();
+    let compiled = |children: &[Value]| {
+        let spec = json!({"body": {"type": "sequence", "children": children,
+            "transition": {"type": "crossfade", "duration": 0.5}}});
+        let text = alpha2_compose::compile_json(&spec.to_string(), &facts, &[])
+            .unwrap_or_else(|error| panic!("{spec}: {error}"));
+        let compiled: Value = serde_json::from_str(&text).expect("JSON");
+        let project: alpha2_model::Project =
+            serde_json::from_value(compiled["project"].clone()).expect("a project");
+        let index = alpha2_eval::ActiveIndex::build(&project).expect("a valid project");
+        (project, index)
+    };
+    let overlap = SECOND / 2;
+    let mut random = Random(SEED);
+    let mut compared = 0;
+    for _ in 0..150 {
+        let scenes = (0..random.below(3) + 2)
+            .map(|_| layered_node(&mut random, 2))
+            .collect::<Vec<_>>();
+        let joined = compiled(&scenes);
+        let mut start = 0;
+        let mut leaving = None;
+        for (position, scene) in scenes.iter().enumerate() {
+            let alone = compiled(std::slice::from_ref(scene));
+            let tracks = alone.0.timeline.tracks.iter();
+            let ends = tracks.flat_map(|track| &track.clips);
+            let ends = ends.map(|clip| clip.timeline_range.end().ticks());
+            let length = ends.max().expect("a clip");
+            let is_last = position + 1 == scenes.len();
+            for time in (0..length).step_by(usize::try_from(FRAME).expect("small")) {
+                let into = position > 0 && time < overlap;
+                let out = !is_last && time >= length - overlap;
+                if !out {
+                    let mut wanted = heard(&alone.0, time);
+                    if let Some((project, from)) = leaving.as_ref().filter(|_| into) {
+                        wanted.extend(heard(project, time + from));
+                        wanted.sort();
+                    }
+                    let found = heard(&joined.0, start + time);
+                    assert_eq!(found, wanted, "{position} at {time}: {scenes:?}");
+                }
+                if into || out {
+                    continue;
+                }
+                let (found, wanted) = (drawn(&joined, start + time), drawn(&alone, time));
+                if found.iter().any(|drawn| drawn.composed) {
+                    continue;
+                }
+                let same = found.len() == wanted.len()
+                    && found.iter().zip(&wanted).all(|(a, b)| a.is_like(b));
+                assert!(
+                    same,
+                    "{position} at {time}: {found:#?}, not {wanted:#?}: {scenes:?}"
+                );
+                compared += 1;
+            }
+            start += length - overlap;
+            leaving = Some((alone.0, length - overlap));
+        }
+    }
+    assert!(compared > 20_000, "{compared}");
+}

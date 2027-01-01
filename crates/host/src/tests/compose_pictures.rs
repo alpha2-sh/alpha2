@@ -188,32 +188,119 @@ fn a_side_drawn_for_a_join_is_the_picture_its_parts_make() {
         json!({"canvas": canvas(), "body": {"type": "sequence", "children": children,
             "transition": {"type": "wipe-left", "duration": 1}}})
     };
-    for extra in [
-        json!({"trim_end": 1.25}),
-        json!({"trim_end": 1.25, "reverse": true}),
-        json!({"trim_end": 1.25, "when_short": "blank"}),
-        json!({"trim_start": 0.5, "trim_end": 2, "speed": 1.2, "fit": "cover"}),
-        json!({"trim_end": 1.5, "zoom": {"from": 1, "to": 2}, "blur": 0.02}),
-        json!({"trim_end": 1.25, "enter": {"type": "slide", "duration": 2},
-            "motion_blur": true, "opacity": 0.5, "inset": 10}),
-    ] {
+    let video = |extra: Value| {
         let mut part = json!({"type": "media", "path": "h264-bt709-copy.mp4", "duration": 2});
         for (key, value) in extra.as_object().expect("fields") {
             part[key] = value.clone();
         }
+        part
+    };
+    let red = json!({"type": "color", "color": "#ff0000", "inset": 10});
+    let inner = |kind: &str, children: Value| {
+        json!({"type": "sequence", "children": children,
+            "transition": {"type": kind, "duration": 0.5}})
+    };
+    for part in [
+        video(json!({"trim_end": 1.25})),
+        video(json!({"trim_end": 1.2, "reverse": true})),
+        video(json!({"trim_end": 1.25, "when_short": "blank"})),
+        video(json!({"trim_start": 0.5, "trim_end": 2, "speed": 1.2, "fit": "cover"})),
+        video(json!({"trim_end": 1.5, "zoom": {"from": 1, "to": 2}, "blur": 0.02})),
+        video(
+            json!({"trim_end": 1.25, "enter": {"type": "slide", "duration": 2},
+            "motion_blur": true, "opacity": 0.5, "inset": 10}),
+        ),
+        json!({"type": "stack", "enter": {"type": "scale", "duration": 1.5}, "children": [
+            video(json!({"opacity": 0.7})),
+            {"type": "text", "text": "Side", "at": 0.5, "font_size": 24,
+                "reveal": {"by": "character", "type": "rise", "duration": 0.5}}]}),
+        json!({"type": "matte", "content": video(json!({})),
+            "by": {"type": "shape", "shapes": [{"shape": "ellipse"}], "at": 0.5, "duration": 1}}),
+        json!({"type": "matte", "invert": true, "content": video(json!({})),
+            "by": {"type": "shape", "shapes": [{"shape": "ellipse"}], "duration": 0.9}}),
+        json!({"type": "grid", "columns": 2, "children": [video(json!({"trim_end": 1.25})),
+            {"type": "group", "children": [video(json!({})), red], "blend": "normal"}]}),
+        inner(
+            "crossfade",
+            json!([red, video(json!({})),
+            {"type": "color", "color": "#0000ff", "duration": 0.75}]),
+        ),
+        json!({"type": "stack", "children": [video(json!({})),
+            inner("wipe-right", json!([{"type": "color", "duration": 1.25, "inset": 20}, red]))]}),
+    ] {
+        let alone_spec = sequence(json!([part]));
+        let (joined, _) = compiled(&alone_spec);
+        let length = alone_length(&joined);
         let (mut joined, assets) = compiled(&sequence(json!([part, still])));
         let track = &mut joined["timeline"]["tracks"][0];
-        assert_eq!(track["transitions"].as_array().map(Vec::len), Some(1));
-        track["transitions"] = json!([]);
+        let transitions = track["transitions"].as_array_mut().expect("transitions");
+        let last = transitions.pop().expect("a transition");
+        assert_eq!(
+            last["effect"]["id"], "alpha2.transition.wipe-left",
+            "{part}"
+        );
         let clips = track["clips"].as_array_mut().expect("clips");
         clips.pop();
-        let composed = |clip: &&Value| clip["timeline_range"]["start"] == SECOND;
-        assert!(clips.iter().any(|clip| composed(&clip)), "{extra}");
-        let times = (4..8).map(|step| step * SECOND / 4).collect::<Vec<_>>();
+        let side = clips.last().expect("a side").clone();
+        assert_eq!(side["id"], last["from_clip"]);
+        let sources = joined["sources"].as_array().expect("sources");
+        let drawn = sources
+            .iter()
+            .find(|source| source["id"] == side["source_id"])
+            .expect("a source");
+        assert_eq!(drawn["kind"], "composition", "{part}");
+        let times = (1..length / SIXTH)
+            .map(|step| step * SIXTH)
+            .collect::<Vec<_>>();
         let side = stills.of_project(&joined, &assets, &times);
-        let alone = stills.of(&sequence(json!([part])), &times);
+        let alone = stills.of(&alone_spec, &times);
         for (index, time) in times.iter().enumerate() {
-            assert!(side[index].apart(&alone[index]) <= 1, "{extra} at {time}");
+            let apart = side[index].apart(&alone[index]);
+            assert!(apart <= 1, "{part} at {time}: {apart}");
+        }
+    }
+}
+
+const SIXTH: i64 = SECOND / 6;
+
+fn alone_length(project: &Value) -> i64 {
+    let tracks = project["timeline"]["tracks"].as_array().expect("tracks");
+    let clips = tracks
+        .iter()
+        .flat_map(|track| track["clips"].as_array().into_iter().flatten());
+    let ends = clips.map(|clip| clip["timeline_range"]["end"].as_i64().expect("ticks"));
+    ends.max().expect("a clip")
+}
+
+#[test]
+fn scenes_join_as_the_same_scenes_in_groups_do() {
+    let mut stills = Stills::new("scenes");
+    let scene = |kind: &str, color: &str, words: &str| {
+        json!({"type": kind, "duration": 2, "children": [
+            {"type": "media", "path": "cross_topology_parity.png"},
+            {"type": "color", "color": color, "inset": [10, 90, 10, 10]},
+            {"type": "text", "text": words, "font_size": 24}]})
+    };
+    let sequence = |scenes: &str, transition: &str| {
+        json!({"type": "sequence", "transition": {"type": transition, "duration": 1,
+                "easing": {"type": "steps", "count": 3, "position": "both"}},
+            "children": [scene(scenes, "#ff0000", "one"), scene(scenes, "#0000ff", "two"),
+                {"type": "media", "path": "cross_topology_parity.png", "duration": 2}]})
+    };
+    let times = (0..24).map(|step| step * SIXTH).collect::<Vec<_>>();
+    for transition in ["crossfade", "cube"] {
+        let body = sequence("stack", transition);
+        let grouped = json!({"type": "group", "children": [body]});
+        let wanted = stills.of(
+            &json!({"canvas": canvas(), "body": sequence("group", transition)}),
+            &times,
+        );
+        for body in [body, grouped] {
+            let found = stills.of(&json!({"canvas": canvas(), "body": body}), &times);
+            for (index, time) in times.iter().enumerate() {
+                let apart = found[index].apart(&wanted[index]);
+                assert!(apart <= 1, "{transition} at {time}: {apart}: {body}");
+            }
         }
     }
 }

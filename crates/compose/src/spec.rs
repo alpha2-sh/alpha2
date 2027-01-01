@@ -391,8 +391,8 @@ pub enum Node {
 /// apply to that one picture.
 ///
 /// A group's children share its time as one picture does: a video or animated picture in it
-/// starts with the group and plays at its own speed, and it holds no sequences, captions or
-/// sound nodes. A child's sound still plays, outside the picture.
+/// starts with the group and plays at its own speed, so a sequence in it holds stills, and it
+/// holds no captions or sound nodes. A child's sound still plays, outside the picture.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -510,9 +510,9 @@ pub struct Sequence {
     /// The children, in play order.
     pub children: Vec<Node>,
     /// What joins neighbors: a transition overlaps them by its duration, and their sound
-    /// crosses over it. Default `none`. Only single pictures (media, text, color, layout) can
-    /// transition into each other; anything else, or a part shorter than the transition,
-    /// joins by crossfade.
+    /// crosses over it. Default `none`. Any two nodes join as one picture each. A node that
+    /// changes what is under it at the join (an adjustment, or a blend mode other than `normal`)
+    /// is not one picture: it takes only a crossfade, which then fades each of its layers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<TransitionChoice>,
     /// Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.
