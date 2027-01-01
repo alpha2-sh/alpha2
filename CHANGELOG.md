@@ -324,6 +324,7 @@ All notable changes to this project are documented in this file.
 - Pictures up to the documented canvas size work on GPUs whose buffers allow it. Elsewhere the
   request fails with `RESOURCE_LIMIT` and names both sizes.
 - A cancelled `processPlugin` run of `alpha2-host` leaves no output behind.
+- A browser proxy cancelled just before it is kept is not kept.
 - `alpha2 transcode --video-codec prores` works, and `diagnose --fix --output` never leaves a
   half-written document.
 - `validateProject` refuses a text style with an empty keyframe list, as the engine does.
@@ -405,8 +406,6 @@ All notable changes to this project are documented in this file.
 
 ### Known issues
 
-- On a busy Windows laptop the editor's preview can still show a picture 1 to 8 frames behind the
-  playhead after a pause, until the next seek or edit. The cause is not known.
 - In Firefox and Safari, an H.264 video whose stream crops columns at the left lacks its last
   columns.
 - A file with several video edits gets no proxy in the browser. `generateProxy` of `@alpha2-sh/node`
