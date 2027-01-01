@@ -18,11 +18,11 @@ fn cancelled_at(
         std::fs::write(path, EARLIER).expect("an older file");
     }
     let encoders = Arc::new(Encoders::default());
-    let (cancel, steps) = (encoders.cancel.clone(), std::cell::Cell::new(0));
+    let (cancel, reached) = (encoders.cancel.clone(), std::cell::Cell::new(0));
     ON_EVENT.set(Some(Box::new(move |event| {
         if event == step {
-            steps.set(steps.get() + 1);
-            if steps.get() == at {
+            reached.set(reached.get() + 1);
+            if reached.get() == at {
                 cancel.cancel();
             }
         }

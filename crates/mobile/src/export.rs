@@ -1292,12 +1292,19 @@ mod tests {
 
     /// Video encoders whose hardware sessions fail at a frame, and an audio encoder that fails
     /// when asked to; both record what they opened.
+    #[derive(Default, PartialEq)]
+    enum Software {
+        #[default]
+        Opens,
+        IsMissing,
+        IsCancelled,
+    }
+
     #[derive(Default)]
     struct Encoders {
         /// Hardware video sessions fail to submit this frame.
         hardware_fails_at: Option<u64>,
-        hardware_only: bool,
-        cancelled_by_the_retry: bool,
+        software: Software,
         cancel: CancelToken,
         /// The audio encoder fails every frame.
         audio_fails: bool,
@@ -1459,10 +1466,10 @@ mod tests {
                 .expect("lock")
                 .push(config.software);
             self.video_configs.lock().expect("lock").push(*config);
-            if config.software && self.cancelled_by_the_retry {
+            if config.software && self.software == Software::IsCancelled {
                 self.cancel.cancel();
             }
-            if config.software && self.hardware_only {
+            if config.software && self.software == Software::IsMissing {
                 let reason = "this system lists no software VP9 encoder";
                 return Err(EncodeError::EncodersRefused {
                     message: reason.into(),
@@ -2125,7 +2132,7 @@ mod tests {
     fn a_cancel_during_the_retry_on_software_is_a_cancel() {
         let encoders = Arc::new(Encoders {
             hardware_fails_at: Some(5),
-            cancelled_by_the_retry: true,
+            software: Software::IsCancelled,
             ..Encoders::default()
         });
         let request = crate::ExportRequest {
@@ -2143,7 +2150,7 @@ mod tests {
     fn a_broken_hardware_encoder_without_a_software_one_is_the_reason_of_the_failure() {
         let encoders = Arc::new(Encoders {
             hardware_fails_at: Some(5),
-            hardware_only: true,
+            software: Software::IsMissing,
             ..Encoders::default()
         });
         let output = temp_output("hardware-only.mkv");
