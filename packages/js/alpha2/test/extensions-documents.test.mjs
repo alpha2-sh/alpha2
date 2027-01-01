@@ -20,6 +20,8 @@ const skip =
     "the extension wasm package is not built",
   );
 
+const { ExtensionSourceError } = await import("alpha2/extensions");
+
 // Node cannot fetch the modules' file URLs, so their glue is initialized from the files.
 async function extensions() {
   const { loadExtensions } = await import("alpha2/extensions");
@@ -64,7 +66,10 @@ test(
           latex: String.raw`\frac{1}`,
           font_size: 64,
         }),
-      /malformed: .*missing argument/,
+      (error) =>
+        error instanceof ExtensionSourceError &&
+        error.kind === "malformed" &&
+        /^malformed: .*missing argument/.test(error.message),
     );
   },
 );
@@ -116,7 +121,50 @@ test(
           { format: "pdf", page: 1 },
           new Uint8Array(readFileSync(join(corpus, "user-password.pdf"))),
         ),
-      /unsupported: .*password/,
+      (error) =>
+        error instanceof ExtensionSourceError &&
+        error.kind === "unsupported" &&
+        /^unsupported: .*password/.test(error.message),
     );
+  },
+);
+
+test(
+  "every refused call throws an ExtensionSourceError with its kind",
+  { skip },
+  async () => {
+    const module = await extensions();
+    const utf8 = (text) => new TextEncoder().encode(text);
+    const svg = (body, size = 8) =>
+      utf8(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="8">${body}</svg>`,
+      );
+    const sequence = {
+      format: "image_sequence",
+      frames: ["f1"],
+      frame_rate: { num: 24, den: 1 },
+      missing: "reject",
+    };
+    const fit = { width: 0, height: 0 };
+    const broken = svg("<g>");
+    await assert.rejects(module.probe(broken), (error) => {
+      assert.ok(error instanceof ExtensionSourceError);
+      assert.ok(error instanceof Error);
+      assert.equal(error.name, "ExtensionSourceError");
+      assert.equal(error.kind, "malformed");
+      assert.match(error.message, /^malformed: /);
+      return true;
+    });
+    for (const [kind, call] of [
+      ["malformed", () => module.open({ format: "svg" }, broken)],
+      ["budget", () => module.open({ format: "svg" }, svg("", 20_000))],
+      ["missing_resource", () => module.open(sequence)],
+      ["invalid_call", () => module.open({ format: "svgz" }, svg(""))],
+      ["invalid_call", () => module.openNeeds({ format: "svgz" })],
+    ])
+      assert.throws(call, { name: "ExtensionSourceError", kind });
+    const source = module.open({ format: "svg" }, svg("<rect/>"));
+    assert.equal(source.render(0n, fit).width, 8);
+    source.release();
   },
 );

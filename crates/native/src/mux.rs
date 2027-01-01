@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 use alpha2_ffmpeg_bridge::OutputFile;
 use alpha2_media::{CancelToken, Container, EncodeError};
-use alpha2_time::MediaTime;
+use alpha2_time::{FrameRate, MediaTime};
 use rsmpeg::avcodec::{AVCodecContext, AVCodecParameters, AVPacket};
 use rsmpeg::avutil::{AVRational, av_rescale_q, ra};
 use rsmpeg::ffi;
@@ -28,6 +28,7 @@ pub(crate) struct VideoStream {
     pub(crate) time_base: AVRational,
     /// The parameters came from another file, whose codec tag may not suit this container.
     pub(crate) copied: bool,
+    pub(crate) frame_rate: Option<FrameRate>,
 }
 
 pub(crate) enum AudioStream {
@@ -122,6 +123,7 @@ impl Muxer {
                 parameters: video.extract_codecpar(),
                 time_base: video_time_base,
                 copied: false,
+                frame_rate: encoder_rate(video),
             },
             audio.map(AudioStream::Encode),
         )
@@ -193,6 +195,7 @@ impl Muxer {
                 parameters: video.extract_codecpar(),
                 time_base: video_time_base,
                 copied: false,
+                frame_rate: encoder_rate(video),
             },
             audio
                 .map(|config| AudioStream::Encode(config).into())
@@ -541,7 +544,10 @@ struct UnwrittenAudio {
 }
 
 enum UnwrittenSound {
-    Encoded(Box<OpenedAudioEncoder>),
+    Encoded {
+        encoder: Box<OpenedAudioEncoder>,
+        states_aac_padding: bool,
+    },
     Copied(AVRational),
 }
 
@@ -571,6 +577,9 @@ impl Unwritten {
         {
             let mut stream = format.new_stream();
             stream.set_time_base(video.time_base);
+            if let Some(rate) = video.frame_rate {
+                state_frame_rate(&mut stream, container, rate);
+            }
             let (codec_id, tag) = (video.parameters.codec_id, video.parameters.codec_tag);
             stream.set_codecpar(video.parameters);
             // Another container's tag need not suit this one; in MP4 and MOV HEVC is `hvc1`
@@ -648,7 +657,11 @@ impl UnwrittenAudio {
                 let mut stream = format.new_stream();
                 stream.set_time_base(opened.encoder_time_base);
                 stream.set_codecpar(opened.encoder.extract_codecpar());
-                (UnwrittenSound::Encoded(Box::new(opened)), stream)
+                let source = UnwrittenSound::Encoded {
+                    encoder: Box::new(opened),
+                    states_aac_padding: container == Container::Mkv,
+                };
+                (source, stream)
             }
             AudioStream::Copy {
                 parameters,
@@ -697,7 +710,10 @@ impl UnwrittenAudio {
     ) -> Result<MuxedAudioTrack, EncodeError> {
         let stream_index = self.stream_index;
         match self.source {
-            UnwrittenSound::Encoded(opened) => {
+            UnwrittenSound::Encoded {
+                encoder: opened,
+                states_aac_padding,
+            } => {
                 let stream_time_base = time_base(stream_index, opened.encoder_time_base);
                 Ok(MuxedAudioTrack::Encoded(Box::new(MuxedAudio {
                     input: opened.input,
@@ -708,6 +724,7 @@ impl UnwrittenAudio {
                         stream_time_base,
                         sample_rate: opened.encoder_rate,
                         sample_format: opened.sample_format,
+                        states_aac_padding,
                     })?,
                     stream_index,
                     packets: VecDeque::new(),
@@ -766,6 +783,25 @@ fn distinct_parameter_sets(sets: &[u8]) -> Vec<u8> {
         .flatten()
         .copied()
         .collect()
+}
+
+fn encoder_rate(video: &AVCodecContext) -> Option<FrameRate> {
+    let rate = video.framerate;
+    FrameRate::new(u32::try_from(rate.num).ok()?, u32::try_from(rate.den).ok()?).ok()
+}
+
+pub(crate) fn state_frame_rate(
+    stream: &mut rsmpeg::avformat::AVStreamMut<'_>,
+    container: Container,
+    rate: FrameRate,
+) {
+    if let (Container::Mkv | Container::Webm, Ok(num), Ok(den)) = (
+        container,
+        i32::try_from(rate.numerator()),
+        i32::try_from(rate.denominator()),
+    ) {
+        stream.set_avg_frame_rate(ra(num, den));
+    }
 }
 
 /// Gives a video packet with no duration one frame (`frame_units` of its time base).

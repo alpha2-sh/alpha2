@@ -689,8 +689,9 @@ export type EditLimits =
   | { readonly ok: false; readonly error: EditError };
 
 /**
- * Source-tick range {@link slip} allows, bounded by the source's start and recorded end; for a
- * clip on a time curve, by its source range around the values of its keyframes.
+ * Source-tick range {@link slip} allows, bounded by the source's recorded start and end; a clip
+ * already past one of them may come closer to it. For a clip on a time curve, bounded by its
+ * source range around the values of its keyframes.
  */
 export function slipLimits(project: Project, clipId: string): EditLimits {
   const found = locate(project, clipId);
@@ -705,19 +706,20 @@ export function slipLimits(project: Project, clipId: string): EditLimits {
     };
   }
   const length = sourceLength(project, clip.source_id);
+  const start = sourceStart(project, clip.source_id);
   return {
     ok: true,
-    min: -clip.source_range.start,
+    min: Math.min(0, start - clip.source_range.start),
     max:
       length === undefined
         ? Number.MAX_SAFE_INTEGER
-        : length - clip.source_range.end,
+        : Math.max(0, length - clip.source_range.end),
   };
 }
 
 /**
  * Moves a clip's source window (or a frozen clip's instant) by `delta` source ticks, leaving its
- * timeline placement unchanged. Refused past the source's start or recorded end. A time curve's
+ * timeline placement unchanged. Refused past the source's recorded start or end. A time curve's
  * keyframes move inside the clip's source range, which stays; refused where one would leave it.
  */
 export function slip(
@@ -754,7 +756,12 @@ export function slip(
     );
   }
   const source = offset(clip.source_range, delta);
-  const outside = outsideSource(project, clip.source_id, source);
+  const outside = outsideSource(
+    project,
+    clip.source_id,
+    source,
+    clip.source_range,
+  );
   if (outside) return outside;
   return finish(
     replaceClip(project, track, {
@@ -1506,10 +1513,16 @@ function finish(project: Project): EditResult {
   return { ok: true, project };
 }
 
-/** Source length in ticks from its fingerprint, if recorded. */
+/** Where the source ends in ticks from its fingerprint, if recorded. */
 function sourceLength(project: Project, sourceId: string): number | undefined {
   const source = project.sources.find((candidate) => candidate.id === sourceId);
   return source?.fingerprint?.duration_ticks ?? undefined;
+}
+
+/** Where the source's first picture or sound is, in ticks: 0 unless its fingerprint says later. */
+function sourceStart(project: Project, sourceId: string): number {
+  const source = project.sources.find((candidate) => candidate.id === sourceId);
+  return source?.fingerprint?.start_ticks ?? 0;
 }
 
 function holdsTime(generator: object): boolean {
@@ -1567,7 +1580,8 @@ function outsideSource(
   before?: TimeRange,
 ): { readonly ok: false; readonly error: EditError } | undefined {
   const length = sourceLength(project, sourceId);
-  const early = range.start < 0 && range.start < (before?.start ?? 0);
+  const start = sourceStart(project, sourceId);
+  const early = range.start < start && range.start < (before?.start ?? start);
   const late =
     length !== undefined &&
     range.end > length &&
@@ -1641,7 +1655,7 @@ function extensionRoom(
   // A reversed clip's end reads its source start.
   const readsStart = (edge === "start") === (map.type === "forward");
   const available = readsStart
-    ? source.start
+    ? source.start - sourceStart(project, clip.source_id)
     : (() => {
         const length = sourceLength(project, clip.source_id);
         return length === undefined ? undefined : length - source.end;

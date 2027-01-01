@@ -171,9 +171,18 @@ impl<D: Decoder> VideoReader<D> {
         }
     }
 
+    fn reads_nothing_past_the_cut(&self) -> bool {
+        let end = self.reads.range.end();
+        self.decoder.cut_end().is_some_and(|cut| end <= cut)
+    }
+
     fn next_decoded(&mut self) -> Result<Option<DecodedVideoFrame>, DecodeError> {
         loop {
-            match self.decoder.decode_next(&self.cancel)? {
+            let event = match self.decoder.decode_next(&self.cancel) {
+                Err(_) if self.reads_nothing_past_the_cut() => DecodeEvent::EndOfStream,
+                event => event?,
+            };
+            match event {
                 DecodeEvent::Video(frame) => return Ok(Some(frame)),
                 DecodeEvent::Retry => {}
                 DecodeEvent::EndOfStream => return Ok(None),
@@ -458,6 +467,7 @@ pub struct AudioReader<D> {
     speakers: Option<SpeakerLayout>,
     past_end: Option<i64>,
     before_sound: Option<Range<i64>>,
+    cut: Option<(i64, DecodeError)>,
 }
 
 impl<D: Decoder> AudioReader<D> {
@@ -474,6 +484,7 @@ impl<D: Decoder> AudioReader<D> {
             speakers: None,
             past_end: None,
             before_sound: None,
+            cut: None,
         }
     }
 
@@ -511,8 +522,25 @@ impl<D: Decoder> AudioReader<D> {
                 self.ended = true;
                 None
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                self.end_at_the_cut(sample, error)?;
+                self.past_end = Some(sample);
+                None
+            }
         };
+        Ok(())
+    }
+
+    fn end_at_the_cut(&mut self, sample: i64, error: DecodeError) -> Result<(), DecodeError> {
+        let Some(cut) = self.decoder.cut_end() else {
+            return Err(error);
+        };
+        let cut = crate::audio_windows::ticks_to_samples_ceil(cut.ticks(), self.rate);
+        if sample >= cut {
+            return Err(error);
+        }
+        self.cut = Some((cut, error));
+        self.ended = true;
         Ok(())
     }
 
@@ -536,12 +564,19 @@ impl<D: Decoder> AudioReader<D> {
         })
     }
 
-    fn extend(&mut self) -> Result<bool, DecodeError> {
+    fn extend(&mut self, start_sample: i64) -> Result<bool, DecodeError> {
         if self.ended {
             return Ok(false);
         }
         loop {
-            match self.decoder.decode_next(&self.cancel)? {
+            let event = match self.decoder.decode_next(&self.cancel) {
+                Ok(event) => event,
+                Err(error) => {
+                    self.end_at_the_cut(start_sample, error)?;
+                    DecodeEvent::EndOfStream
+                }
+            };
+            match event {
                 DecodeEvent::Audio(block) => {
                     self.speakers = Some(block.speakers);
                     match &mut self.buffer {
@@ -583,6 +618,9 @@ impl<D: Decoder> AudioReader<D> {
         channels: AudioChannels,
     ) -> Result<SuppliedAudio, DecodeError> {
         let end = start_sample + i64::from(frames);
+        if let Some((_, error)) = self.cut.as_ref().filter(|(cut, _)| start_sample >= *cut) {
+            return Err(error.clone());
+        }
         let covers_start = self.buffer.as_ref().is_some_and(|buffer| {
             buffer.start_sample <= start_sample && start_sample <= buffer.end_sample()
         }) || self.in_silence_before_buffer(start_sample);
@@ -596,7 +634,7 @@ impl<D: Decoder> AudioReader<D> {
             .as_ref()
             .is_some_and(|buffer| buffer.end_sample() < end)
         {
-            if !self.extend()? {
+            if !self.extend(start_sample)? {
                 break;
             }
         }

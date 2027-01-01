@@ -1,19 +1,29 @@
-use alpha2_container::{DemuxError, MatroskaReader, blocks_lost_between};
+use alpha2_container::{DemuxError, MatroskaReader, blocks_lost_between, whole_blocks_lost_after};
 use alpha2_ffmpeg_bridge::{DemuxInput, InputBytes};
+use alpha2_host_media::ends::media_ends;
+use alpha2_host_media::remote::SourceLocation;
 use alpha2_host_media::watched::Watched;
 use alpha2_media::{CancelToken, DecodeError};
+use alpha2_time::MediaTime;
 use rsmpeg::avcodec::AVPacket;
 use rsmpeg::avutil::{av_rescale_q, ra};
 use rsmpeg::ffi;
 
 use crate::decode::read_failure;
-use crate::recovery::{Recovery, pts};
+use crate::recovery::{DecodePolicy, Recovery, pts};
 
 pub(crate) struct Continuity {
+    source: SourceLocation,
     stage: &'static str,
     doubtful_half_durations: i64,
     cut_off: Option<bool>,
     last: Last,
+}
+
+pub(crate) enum Judged {
+    Whole,
+    Corrupt,
+    Cut,
 }
 
 #[derive(Clone, Copy)]
@@ -31,16 +41,21 @@ struct Place {
 }
 
 impl Continuity {
-    pub(crate) const fn of_pictures() -> Self {
-        Self::new("video packet", 8)
+    pub(crate) const fn of_pictures(source: SourceLocation) -> Self {
+        Self::new(source, "video packet", 8)
     }
 
-    pub(crate) const fn of_sound() -> Self {
-        Self::new("audio packet", 3)
+    pub(crate) const fn of_sound(source: SourceLocation) -> Self {
+        Self::new(source, "audio packet", 3)
     }
 
-    const fn new(stage: &'static str, doubtful_half_durations: i64) -> Self {
+    const fn new(
+        source: SourceLocation,
+        stage: &'static str,
+        doubtful_half_durations: i64,
+    ) -> Self {
         Self {
+            source,
             stage,
             doubtful_half_durations,
             cut_off: None,
@@ -52,19 +67,54 @@ impl Continuity {
         self.last = Last::Seek;
     }
 
-    pub(crate) fn is_corrupt(
+    pub(crate) fn judge(
         &mut self,
         packet: &AVPacket,
         input: &mut DemuxInput,
         recovery: &mut Recovery,
         cancel: &CancelToken,
-    ) -> Result<bool, DecodeError> {
+    ) -> Result<Judged, DecodeError> {
         let corrupt =
             packet.flags & i32::try_from(ffi::AV_PKT_FLAG_CORRUPT).expect("flag fits i32") != 0;
-        if self.lost_before(packet, input, cancel)? || corrupt {
+        let lost = self.lost_before(packet, input, cancel)?;
+        if corrupt
+            && !lost
+            && recovery.policy == DecodePolicy::Strict
+            && self.cuts(packet, input, cancel)?
+        {
+            recovery.cut_off(pts(packet.pts), self.measured_end(cancel)?)?;
+            return Ok(Judged::Cut);
+        }
+        if lost || corrupt {
             recovery.corrupt(self.stage, pts(packet.pts))?;
         }
-        Ok(corrupt)
+        Ok(if corrupt {
+            Judged::Corrupt
+        } else {
+            Judged::Whole
+        })
+    }
+
+    fn cuts(
+        &mut self,
+        packet: &AVPacket,
+        input: &mut DemuxInput,
+        cancel: &CancelToken,
+    ) -> Result<bool, DecodeError> {
+        let Ok(position) = u64::try_from(packet.pos) else {
+            return Ok(false);
+        };
+        let end = position.saturating_add(u64::try_from(packet.size).unwrap_or(0));
+        let stream = usize::try_from(packet.stream_index).map_err(|_| DecodeError::OutOfRange)?;
+        Ok(end >= length(input)? && self.is_cut_off(input, stream, cancel)?)
+    }
+
+    fn measured_end(&self, cancel: &CancelToken) -> Result<Option<MediaTime>, DecodeError> {
+        match media_ends(&self.source, cancel) {
+            Ok(ends) => Ok(ends.and_then(|ends| ends.file)),
+            Err(DecodeError::Cancelled) => Err(DecodeError::Cancelled),
+            Err(_) => Ok(None),
+        }
     }
 
     fn lost_before(
@@ -100,22 +150,32 @@ impl Continuity {
         blocks_lost(input, after, here.position, cancel)
     }
 
-    pub(crate) fn lost_at_end(
+    pub(crate) fn end(
         &mut self,
         input: &mut DemuxInput,
         stream: usize,
+        recovery: &mut Recovery,
         cancel: &CancelToken,
-    ) -> Result<bool, DecodeError> {
-        if let Last::Packet(Place {
-            position: Some(position),
-            ..
-        }) = self.last
-            && is_matroska(input)
-            && blocks_lost(input, Some(position), None, cancel)?
-        {
-            return Ok(true);
+    ) -> Result<(), DecodeError> {
+        let after = match self.last {
+            Last::Packet(Place { position, .. }) if is_matroska(input) => position,
+            _ => None,
+        };
+        if self.is_cut_off(input, stream, cancel)? {
+            let lost = after.map(|after| {
+                of_the_bytes(input, cancel, |bytes| whole_blocks_lost_after(bytes, after))
+            });
+            let end = if lost.transpose()? == Some(true) {
+                None
+            } else {
+                self.measured_end(cancel)?
+            };
+            return recovery.cut_off(None, end);
         }
-        self.is_cut_off(input, stream, cancel)
+        if after.is_some() && blocks_lost(input, after, None, cancel)? {
+            return recovery.cut_off(None, None);
+        }
+        Ok(())
     }
 
     fn is_cut_off(

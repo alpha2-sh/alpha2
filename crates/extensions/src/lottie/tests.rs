@@ -29,10 +29,11 @@ fn rasterize(
     .expect("open");
     let (width, height) = fitted(source.report.width, source.report.height, fit);
     let mut pixels = vec![0; width as usize * height as usize * 4];
-    let mut sink = SkiaSink::new(&mut pixels, width, height, &source.images).expect("sink");
-    sink.whole = whole;
     #[allow(clippy::cast_precision_loss)]
     let frame = source.composition.frames.start + index as f64;
+    let (images, fades) = (&source.images, &source.fades);
+    let mut sink = SkiaSink::new(&mut pixels, width, height, images, fades, frame).expect("sink");
+    sink.whole = whole;
     let transform = Affine::scale_non_uniform(
         f64::from(width) / f64::from(source.report.width),
         f64::from(height) / f64::from(source.report.height),

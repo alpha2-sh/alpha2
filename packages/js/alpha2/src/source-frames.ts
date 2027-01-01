@@ -1,16 +1,17 @@
 import {
-  ALL_FORMATS,
   EncodedPacketSink,
   Input,
   type InputVideoTrack,
   type VideoSample,
 } from "mediabunny";
+import { INPUT_FORMATS } from "./mediabunny/input-formats.js";
 
 import type {
   ChromaSiting,
   ContainerCrop,
   SampleAspect,
   VideoHeaderBinding,
+  VisiblePart,
 } from "./chroma-siting.js";
 import { coded } from "./coded-error.js";
 import { decodeFailureOf, withDecoderFallback } from "./decoder-fallback.js";
@@ -41,6 +42,7 @@ import {
   streamChromaSiting,
   streamCrop,
   streamSampleAspect,
+  streamVisiblePart,
   videoDecodeRefusal,
   videoTrackFacts,
 } from "./mediabunny.js";
@@ -73,6 +75,7 @@ export class SourceFrames {
   readonly #streamColor: VideoColorSpaceInit;
   readonly #sampleAspect: SampleAspect | undefined;
   readonly #crop: ContainerCrop | undefined;
+  readonly #stated: VisiblePart | undefined;
   readonly #clock: PictureClock;
   readonly #declared: ColorMetadata | null;
   readonly #cursor: PictureCursor<VideoSample, SourcePicture>;
@@ -93,6 +96,7 @@ export class SourceFrames {
     streamColor: VideoColorSpaceInit,
     sampleAspect: SampleAspect | undefined,
     crop: ContainerCrop | undefined,
+    stated: VisiblePart | undefined,
     clock: PictureClock,
     declared: ColorMetadata | null,
   ) {
@@ -111,6 +115,7 @@ export class SourceFrames {
     this.#streamColor = streamColor;
     this.#sampleAspect = sampleAspect;
     this.#crop = crop;
+    this.#stated = stated;
     this.#declared = declared;
     this.#cursor = new PictureCursor({
       slack: clock.slack,
@@ -130,7 +135,7 @@ export class SourceFrames {
   ): Promise<SourceFrames> {
     const input = new Input({
       source: mediaSource(resource),
-      formats: ALL_FORMATS,
+      formats: INPUT_FORMATS,
     });
     try {
       const track = await defaultVideoTrack(input);
@@ -168,6 +173,7 @@ export class SourceFrames {
         await track.getColorSpace(),
         await streamSampleAspect(track, packets, binding, crop),
         crop,
+        await streamVisiblePart(track, packets, binding),
         await readPictureClock(resource, track, binding),
         declared,
       );
@@ -254,6 +260,7 @@ export class SourceFrames {
       sample.toVideoFrame(),
       this.#sampleAspect,
       this.#crop,
+      this.#stated,
     );
     sample.close();
     let planes: PlanarYuvFrame;

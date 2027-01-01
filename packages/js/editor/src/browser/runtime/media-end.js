@@ -1,7 +1,7 @@
 import { editList } from "alpha2/media";
 import { TICKS_PER_SECOND } from "alpha2/project";
-import { removedEncoderDelay } from "alpha2/mediabunny";
-import { ADTS, EncodedPacketSink, MP3, OGG } from "mediabunny";
+import { pictureSpanTicks, removedEncoderDelay } from "alpha2/mediabunny";
+import { ADTS, EncodedPacketSink, MATROSKA, MP3, OGG, WEBM } from "mediabunny";
 import { isRangeFile } from "./range-file.js";
 import { isReadFailure, orUnstated } from "./read-failure.js";
 
@@ -9,6 +9,8 @@ const MAX_COUNTED_REMOTE_BYTES = 64 * 1024 * 1024;
 const MP3_HEAD_BYTES = 128 * 1024;
 const MP3_TAIL_BYTES = 160;
 const MAX_OGG_PAGE_BYTES = 65_307;
+// H.264 A.3.1 and HEVC A.4.2 allow 16 reordered frames.
+const MAX_REORDERED_PACKETS = 17;
 
 /**
  * @typedef {typeof import("alpha2/wasm")} EngineWasm
@@ -26,15 +28,17 @@ export function engineLoader(wasmUrl) {
 }
 
 /**
- * Where the last presented packet of `file` ends, in ticks, measured as docs/media-facts.md says;
- * null when it cannot be measured. Rejects when the file could not be read. `input` reads `file`;
- * `engine` loads the wasm module, called only for a file whose demuxer leaves the end open.
+ * Where the first picture or sound of `file` is and where its last one ends, in ticks, measured as
+ * docs/media-facts.md says. `start` is null at 0 and below, and both are null when the end cannot be
+ * measured. Rejects when the file could not be read. `input` reads `file`; `engine` loads the wasm
+ * module, called only for a file with pictures or whose demuxer leaves the end open.
  * @param {import("mediabunny").Input} input
  * @param {MediaFile} file
  * @param {() => Promise<EngineWasm>} engine
- * @returns {Promise<number | null>}
+ * @returns {Promise<{ start: number | null, end: number | null }>}
  */
-export async function mediaEndTicks(input, file, engine) {
+export async function mediaSpanTicks(input, file, engine) {
+  const unknown = { start: null, end: null };
   try {
     const tracks = (await input.getTracks()).filter(
       (track) => track.isVideoTrack() || track.isAudioTrack(),
@@ -42,21 +46,162 @@ export async function mediaEndTicks(input, file, engine) {
     const readable =
       !isRangeFile(file) || file.size <= MAX_COUNTED_REMOTE_BYTES;
     const format = await input.getFormat();
-    const ends = await Promise.all(
-      tracks.map((track) => {
-        if (format === MP3) return mp3End(track, file, readable, engine);
-        if (format === ADTS && !readable) return null;
-        if (format === OGG) return oggEnd(track, file);
-        return lastPacketEnd(track, file, engine);
+    const spans = await Promise.all(
+      tracks.map(async (track) => {
+        if (track.isVideoTrack()) return pictureSpan(track, file, engine);
+        const end = await soundEnd(track, file, format, readable, engine);
+        return end === null
+          ? null
+          : {
+              start: ticks(await firstPresented(track, file)),
+              end: ticks(end),
+            };
       }),
     );
-    if (ends.some((end) => end === null)) return null;
-    const ticks = Math.round(Math.max(...ends) * TICKS_PER_SECOND);
-    return ticks > 0 && Number.isSafeInteger(ticks) ? ticks : null;
+    if (spans.includes(null)) return unknown;
+    const pictures = spans.filter((_, at) => tracks[at].isVideoTrack());
+    const sound = spans.filter((_, at) => tracks[at].isAudioTrack());
+    const end = fileEndTicks(latestEnd(pictures), latestEnd(sound));
+    if (!(end > 0) || !Number.isSafeInteger(end)) return unknown;
+    const start = Math.min(...spans.map((span) => span.start));
+    return { start: start > 0 && start < end ? start : null, end };
   } catch (error) {
     if (isReadFailure(error)) throw error;
-    return null;
+    return unknown;
   }
+}
+
+/** @param {number} seconds */
+const ticks = (seconds) => Math.round(seconds * TICKS_PER_SECOND);
+
+/** @param {readonly { end: number }[]} spans */
+const latestEnd = (spans) => Math.max(...spans.map((span) => span.end));
+
+/**
+ * Sound that ends less than a millisecond after the last picture ends with it. Mirrors `file_end`
+ * of `alpha2-host-media`.
+ * @param {number} pictures
+ * @param {number} sound
+ */
+export function fileEndTicks(pictures, sound) {
+  const over = sound - pictures;
+  return over > 0 && over < TICKS_PER_SECOND / 1_000
+    ? pictures
+    : Math.max(pictures, sound);
+}
+
+/**
+ * @param {import("mediabunny").InputVideoTrack} track
+ * @param {MediaFile} file
+ * @param {() => Promise<EngineWasm>} engine
+ */
+async function pictureSpan(track, file, engine) {
+  const last = await lastPresented(track, file, engine);
+  if (last === null) return { start: Infinity, end: 0 };
+  const first = await firstPresented(track, file);
+  const span = await pictureSpanTicks(track, await engine(), first, last);
+  return { start: Number(span.start), end: Number(span.end) };
+}
+
+/**
+ * @param {import("mediabunny").InputAudioTrack} track
+ * @param {MediaFile} file
+ * @param {import("mediabunny").InputFormat} format
+ * @param {boolean} readable
+ * @param {() => Promise<EngineWasm>} engine
+ */
+async function soundEnd(track, file, format, readable, engine) {
+  if (format === MP3) return mp3End(track, file, readable, engine);
+  if (format === ADTS && !readable) return null;
+  if (format === OGG) return oggEnd(track, file);
+  const end = (await lastPresented(track, file, engine))?.end ?? 0;
+  return format === MATROSKA || format === WEBM
+    ? end - (await discardedAtEnd(track, file))
+    : end;
+}
+
+/**
+ * The seconds of padding the block group of the last packet states after it, which mediabunny leaves
+ * out. mediabunny numbers a Matroska packet by the byte its data begins at.
+ * @param {import("mediabunny").InputAudioTrack} track
+ * @param {MediaFile} file
+ */
+async function discardedAtEnd(track, file) {
+  const last = await lastPacket(track);
+  if (last === null) return 0;
+  const from = last.sequenceNumber + last.byteLength;
+  const bytes = await bytesAt(file, from, Math.min(from + 64, file.size));
+  // Matroska (RFC 9559, 5.1.3.5): a block group's children after its Block.
+  const BLOCK_DURATION = 0x9b;
+  const REFERENCE_BLOCK = 0xfb;
+  const DISCARD_PADDING = 0x75a2;
+  const ID_BYTES = new Map([
+    [BLOCK_DURATION, 1],
+    [REFERENCE_BLOCK, 1],
+    [DISCARD_PADDING, 2],
+  ]);
+  for (let at = 0; at + 3 <= bytes.length;) {
+    const id = ID_BYTES.has(bytes[at])
+      ? bytes[at]
+      : bytes[at] * 256 + bytes[at + 1];
+    const idLength = ID_BYTES.get(id);
+    const size = bytes[at + (idLength ?? 0)] - 0x80;
+    const body = at + (idLength ?? 0) + 1;
+    if (idLength === undefined || !(size > 0 && size <= 8)) return 0;
+    if (id === DISCARD_PADDING) {
+      const nanoseconds = bytes
+        .subarray(body, body + size)
+        .reduce((sum, byte) => sum * 256 + byte, 0);
+      return body + size <= bytes.length && bytes[body] < 0x80
+        ? nanoseconds / 1_000_000_000
+        : 0;
+    }
+    at = body + size;
+  }
+  return 0;
+}
+
+/**
+ * @param {import("mediabunny").InputTrack} track
+ * @param {MediaFile} file
+ */
+async function firstPresented(track, file) {
+  const first = await firstPacketStart(track, file);
+  const list = await editsOf(track, file);
+  return list ? Math.max(first, list.edits[0].start / list.timescale) : first;
+}
+
+/**
+ * @param {import("mediabunny").InputTrack} track
+ * @param {MediaFile} file
+ */
+function editsOf(track, file) {
+  return editList(file, track.isVideoTrack() ? "vide" : "soun", track.number);
+}
+
+/**
+ * @param {import("mediabunny").InputTrack} track
+ * @param {MediaFile} file
+ */
+async function firstPacketStart(track, file) {
+  const sink = new EncodedPacketSink(track);
+  const options = { metadataOnly: true };
+  let packet = await sink.getFirstPacket(options);
+  if (packet === null) return Infinity;
+  if (track.isAudioTrack()) {
+    // mediabunny counts the packets of a first page that ends the stream back from the end of the
+    // page, which can trim its last packet (RFC 7845, 4.4).
+    const trimmed = (await track.input.getFormat()) === OGG;
+    if (trimmed && packet.timestamp < packet.duration) return 0;
+    return packet.timestamp + (await removedEncoderDelay(file, track));
+  }
+  let first = packet.timestamp;
+  for (let read = 1; read < MAX_REORDERED_PACKETS; read += 1) {
+    packet = await sink.getNextPacket(packet, options);
+    if (packet === null) break;
+    first = Math.min(first, packet.timestamp);
+  }
+  return first;
 }
 
 /**
@@ -74,30 +219,26 @@ function lastPacket(track) {
  * @param {MediaFile} file
  * @param {() => Promise<EngineWasm>} engine
  */
-async function lastPacketEnd(track, file, engine) {
+async function lastPresented(track, file, engine) {
   const removed = track.isAudioTrack()
     ? await removedEncoderDelay(file, track)
     : 0;
   /** @param {PacketTime} packet */
-  const endOf = async ({ timestamp, duration }) =>
-    timestamp +
-    removed +
-    (duration > 0 || !track.isAudioTrack()
-      ? duration
-      : await lastPacketSeconds(track, engine));
-  const list = await editList(
-    file,
-    track.isVideoTrack() ? "vide" : "soun",
-    track.number,
-  );
+  const shown = async ({ timestamp, duration }) => {
+    const start = timestamp + removed;
+    return duration > 0 || !track.isAudioTrack()
+      ? { start, end: start + duration }
+      : { start, end: start + (await lastPacketSeconds(track, engine)) };
+  };
+  const list = await editsOf(track, file);
   if (list === undefined) {
     const last = await lastPacket(track);
-    return last === null ? 0 : endOf(last);
+    return last && shown(last);
   }
   const { timescale, edits } = list;
   const firstOffset = edits[0].start - edits[0].mediaTime;
   const packets = new EncodedPacketSink(track);
-  let latest = 0;
+  let latest = null;
   for (const { start, end, mediaTime } of edits) {
     // mediabunny places every packet by the first edit.
     const later = start - mediaTime - firstOffset;
@@ -106,9 +247,11 @@ async function lastPacketEnd(track, file, engine) {
       { metadataOnly: true },
     );
     if (last === null) continue;
-    const packetEnd = (await endOf(last)) + later / timescale;
-    if (start < end && packetEnd > start / timescale)
-      latest = Math.max(latest, Math.min(packetEnd, end / timescale));
+    const stored = await shown(last);
+    const from = Math.max(stored.start + later / timescale, start / timescale);
+    const until = Math.min(stored.end + later / timescale, end / timescale);
+    if (from < until && until > (latest?.end ?? 0))
+      latest = { start: from, end: until };
   }
   return latest;
 }

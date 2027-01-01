@@ -127,9 +127,11 @@ fn custom<'a>(
     }
 }
 
+type ReadPacket = (i32, i64, i64, i32, Vec<u8>);
+
 /// Each packet's stream, timestamps, flags and bytes, then the first packet after seeks to a
-/// quarter and to the middle of the input's duration.
-fn packets_and_landings(input: &mut DemuxInput) -> Vec<(i32, i64, i64, i32, Vec<u8>)> {
+/// quarter and to the middle of the input's duration; with them the error that ended the packets.
+fn packets_and_landings(input: &mut DemuxInput) -> (Vec<ReadPacket>, Option<String>) {
     let mut seen = Vec::new();
     let mut record = |packet: &AVPacket| {
         seen.push((
@@ -144,9 +146,13 @@ fn packets_and_landings(input: &mut DemuxInput) -> Vec<(i32, i64, i64, i32, Vec<
             .to_vec(),
         ));
     };
-    while let Some(packet) = input.read_packet().expect("a packet or the end") {
-        record(&packet);
-    }
+    let failed = loop {
+        match input.read_packet() {
+            Ok(Some(packet)) => record(&packet),
+            Ok(None) => break None,
+            Err(error) => break Some(error.to_string()),
+        }
+    };
     let duration = input.duration.max(0);
     let backward = i32::try_from(ffi::AVSEEK_FLAG_BACKWARD).expect("flag fits");
     for target in [duration / 4, duration / 2] {
@@ -156,13 +162,14 @@ fn packets_and_landings(input: &mut DemuxInput) -> Vec<(i32, i64, i64, i32, Vec<
             record(&packet);
         }
     }
-    seen
+    (seen, failed)
 }
 
 #[test]
 fn a_custom_input_reads_the_same_packets_as_the_file() {
     let directory = alpha2_test_support::tests_dir().join("corpus");
     let mut compared = 0;
+    let mut refused = Vec::new();
     let mut entries = std::fs::read_dir(&directory)
         .expect("the corpus")
         .map(|entry| entry.expect("an entry").path())
@@ -191,14 +198,19 @@ fn a_custom_input_reads_the_same_packets_as_the_file() {
         );
         assert_eq!(read.nb_streams, file.nb_streams, "{}", path.display());
         assert_eq!(read.duration, file.duration, "{}", path.display());
+        let (packets, failed) = packets_and_landings(&mut file);
         assert!(
-            packets_and_landings(&mut read) == packets_and_landings(&mut file),
-            "{}: the packets or seek landings differ",
+            packets_and_landings(&mut read) == (packets, failed.clone()),
+            "{}: the packets, seek landings or errors differ",
             path.display()
         );
+        if failed.is_some() {
+            refused.push(name.to_owned());
+        }
         compared += 1;
     }
     assert!(compared > 50, "only {compared} corpus files opened");
+    assert_eq!(refused, ["audio-chained.oga"]);
 }
 
 #[test]

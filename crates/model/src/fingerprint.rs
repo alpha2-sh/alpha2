@@ -30,6 +30,10 @@ pub struct MediaFingerprint {
     /// stream starting at 1.4 s and lasting 2 s ends at 3.4 s). Non-negative.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ticks: Option<MediaTime>,
+    /// Where the first picture or sound is on that timeline, in ticks, before `duration_ticks`.
+    /// Absent when that is 0 or earlier, or was not measured. Never compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_ticks: Option<MediaTime>,
     /// The color the decoded pictures carry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<ColorMetadata>,
@@ -42,8 +46,9 @@ impl MediaFingerprint {
         self.malformed_part().is_none()
     }
 
-    /// The field name of the first malformed part: a bad hash, a negative duration, a stream
-    /// without size, channels or rate, or a color whose dynamic range contradicts its transfer.
+    /// The field name of the first malformed part: a bad hash, a negative duration, a start
+    /// that is negative or not before the duration, a stream without size, channels or rate, or a
+    /// color whose dynamic range contradicts its transfer.
     #[must_use]
     pub fn malformed_part(&self) -> Option<&'static str> {
         if self
@@ -54,6 +59,10 @@ impl MediaFingerprint {
             Some("content_sha256")
         } else if self.duration_ticks.is_some_and(|ticks| ticks.ticks() < 0) {
             Some("duration_ticks")
+        } else if self.start_ticks.is_some_and(|start| {
+            start.ticks() < 0 || self.duration_ticks.is_some_and(|end| start >= end)
+        }) {
+            Some("start_ticks")
         } else if self
             .streams
             .as_ref()

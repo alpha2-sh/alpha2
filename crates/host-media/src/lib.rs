@@ -15,7 +15,6 @@ pub mod encode_policy;
 pub mod encode_watch;
 pub mod ends;
 pub mod export_policy;
-pub mod panic_text;
 pub mod partial;
 #[cfg(feature = "probe")]
 pub mod probe;
@@ -34,6 +33,7 @@ pub mod video_stream;
 pub mod vt_sei;
 pub mod watched;
 
+pub use alpha2_media::panic_text;
 #[cfg(feature = "cpal-host")]
 pub use audio_host::{CpalHostError, CpalOutputHost, RealtimeAudioSource};
 pub use audio_host::{
@@ -41,7 +41,6 @@ pub use audio_host::{
     LoudnessOutcome, LoudnessTarget, negotiate_output_config,
 };
 pub use encode_watch::{EncodeCallWatch, watch_encode_calls};
-pub use panic_text::panic_text;
 pub use partial::{
     ExistingOutput, OutputTarget, PARTIAL_OUTPUT_IN_USE, PublishReport,
     remove_stale_partial_output, write_png, write_whole,
@@ -51,7 +50,6 @@ pub use recovery::{
     DecodeDiagnostics, DecodeFailure, DecodePolicy, DecodeProgressWatch, DroppedAudioOverlap,
     Recovery, VideoRecoveryGap, watch_decode_progress,
 };
-pub use stills::{DecodedStill, StillFormat, StillInfo, decode_still, probe_still, still_format};
 pub use tools::{
     FrameScore, THUMBNAIL_LUMA_RANGE, choose_thumbnail, downscale_frame, resize_rgba, score_frame,
 };

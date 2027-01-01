@@ -182,7 +182,9 @@ export interface RuntimeAsset {
   /** Display size in pixels, where the media has one. */
   readonly width?: number;
   readonly height?: number;
-  /** Seconds; 0 for a still. */
+  /** Seconds to the first picture or sound on the file's own timeline; 0 for most files. */
+  readonly start?: number;
+  /** Seconds to the end on the same timeline; 0 for a still. */
   readonly duration?: number;
   /** Whether the file has an audio stream, as the document records in `has_audio`. */
   readonly hasAudio?: boolean;
@@ -1347,10 +1349,15 @@ export interface WorkerPreview {
    * With `onProvisional`, a frame a decoder needs a while for is drawn first as the keyframe before
    * it. `onProvisional` is then called once before the reply, unless a later seek was asked for;
    * its `bitmap` is as the reply's. A `cancel` from then on stops the decode at once.
+   *
+   * With `redraw`, the frame is drawn, and its `bitmap` comes, even when it equals the one shown.
    */
   seek(
     tick: number,
-    options?: { readonly onProvisional?: (bitmap?: ImageBitmap) => void },
+    options?: {
+      readonly onProvisional?: (bitmap?: ImageBitmap) => void;
+      readonly redraw?: boolean;
+    },
   ): Promise<{
     rendered: boolean;
     unchanged: boolean;

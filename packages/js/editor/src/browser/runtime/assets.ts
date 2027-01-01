@@ -13,6 +13,7 @@ import type { TrackDecodeFacts } from "alpha2/hdr-frames";
 import { raceAbort } from "alpha2/abort";
 import type { AudioStreamFacts } from "alpha2/assets";
 import {
+  INPUT_FORMATS,
   AudioTrackSink,
   defaultAudioTrack,
   defaultVideoTrack,
@@ -29,7 +30,7 @@ import { TICKS_PER_SECOND } from "alpha2/project";
 import type { ColorMetadata } from "alpha2/project";
 import { OffscreenTextRasterizer, type TextBreaksBinding } from "alpha2/text";
 import type { BrowserTextTexture } from "alpha2/text";
-import { ALL_FORMATS, Input } from "mediabunny";
+import { Input } from "mediabunny";
 import type { InputVideoTrack } from "mediabunny";
 import { isRangeFile, mediaSource } from "./range-file.js";
 import {
@@ -48,7 +49,7 @@ import { EditorError } from "../../core/document.js";
 import { TEXT_DEFAULTS } from "../../core/text.js";
 import { displaySize } from "./fingerprint.js";
 import type { SoundShape } from "./sound-shape.js";
-import { engineLoader, mediaEndTicks } from "./media-end.js";
+import { engineLoader, mediaSpanTicks } from "./media-end.js";
 import type { RangeFile, ThumbnailOption } from "../types.js";
 
 const uid = (prefix: string): string => `${prefix}-${crypto.randomUUID()}`;
@@ -117,6 +118,7 @@ export interface VideoAsset {
   width: number;
   height: number;
   frameRate: number;
+  start: number;
   duration: number;
   hasAudio: boolean;
   audioDecodable: boolean;
@@ -137,6 +139,7 @@ export interface AudioAsset {
   name: string;
   locator?: string;
   file?: MediaFile;
+  start: number;
   duration: number;
   hasAudio: boolean;
   audioDecodable?: boolean;
@@ -388,7 +391,7 @@ export class AssetLibrary {
     file: MediaFile,
     thumbnailWidth: number | null,
   ): Promise<ImageAsset> {
-    const bitmap = await decodeStill(file);
+    const bitmap = await decodeStill(file, engineLoader(this.#wasmUrl));
     let width: number;
     let height: number;
     let thumbnail: ThumbnailCanvas | null = null;
@@ -506,10 +509,10 @@ export class AssetLibrary {
       colorMetadata: null,
     };
     // A chunked WebM (MediaRecorder timeslice) has no Duration and the element reports +Infinity.
-    const duration =
+    const { start, duration } =
       !decodable && Number.isFinite(video.duration)
-        ? video.duration
-        : ((await containerDuration(file, this.#wasmUrl)) ?? 0);
+        ? { start: 0, duration: video.duration }
+        : await containerSpan(file, this.#wasmUrl);
     const asset: VideoAsset = {
       id: uid("src"),
       kind: "video",
@@ -521,6 +524,7 @@ export class AssetLibrary {
       width: read.width,
       height: read.height,
       frameRate: read.frameRate,
+      start,
       duration,
       // Having audio is a document fact; whether this browser decodes it is a session fact.
       hasAudio: probe?.hasAudio ?? false,
@@ -560,7 +564,7 @@ export class AssetLibrary {
   }
 
   async #importAudio(file: MediaFile): Promise<AudioAsset> {
-    const { duration, decodable, facts, decoded } = await probeAudio(
+    const { start, duration, decodable, facts, decoded } = await probeAudio(
       file,
       this.#wasmUrl,
     );
@@ -571,6 +575,7 @@ export class AssetLibrary {
       name: file.name,
       locator: localLocator(file, file.name),
       file,
+      start,
       duration,
       hasAudio: true,
       audioDecodable: decodable,
@@ -731,7 +736,7 @@ async function readVideoProbe(
 ): Promise<VideoProbe> {
   const input = new Input({
     source: mediaSource(file),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   try {
     const track = await defaultVideoTrack(input);
@@ -843,28 +848,40 @@ function importFailureReason(
   }`;
 }
 
-async function containerDuration(
+interface MediaSpan {
+  readonly start: number;
+  readonly duration: number;
+}
+
+async function containerSpan(
   file: MediaFile,
   wasmUrl?: string | URL,
-): Promise<number | null> {
+): Promise<MediaSpan> {
   const input = new Input({
     source: mediaSource(file),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   try {
-    return await mediaSeconds(input, file, wasmUrl);
+    return await mediaSpan(input, file, wasmUrl);
   } finally {
     input.dispose();
   }
 }
 
-async function mediaSeconds(
+async function mediaSpan(
   input: Input,
   file: MediaFile,
   wasmUrl?: string | URL,
-): Promise<number | null> {
-  const ticks = await mediaEndTicks(input, file, engineLoader(wasmUrl));
-  return ticks === null ? null : ticks / TICKS_PER_SECOND;
+): Promise<MediaSpan> {
+  const { start, end } = await mediaSpanTicks(
+    input,
+    file,
+    engineLoader(wasmUrl),
+  );
+  return {
+    start: (start ?? 0) / TICKS_PER_SECOND,
+    duration: (end ?? 0) / TICKS_PER_SECOND,
+  };
 }
 
 /**
@@ -890,17 +907,17 @@ export async function audioDecoding(
 async function probeAudio(
   file: MediaFile,
   wasmUrl?: string | URL,
-): Promise<AudioDecoding & { duration: number }> {
+): Promise<AudioDecoding & MediaSpan> {
   const input = new Input({
     source: mediaSource(file),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   try {
     const track = await defaultAudioTrack(input);
     if (!track) throw new Error("media has no audio track");
     const decoding = await audioDecoding(file, wasmUrl);
-    const duration = (await mediaSeconds(input, file, wasmUrl)) ?? 0;
-    return { duration, ...decoding };
+    const span = await mediaSpan(input, file, wasmUrl);
+    return { ...span, ...decoding };
   } finally {
     input.dispose();
   }
@@ -922,13 +939,13 @@ export async function streamPeaks(
 ): Promise<Float32Array | null> {
   const input = new Input({
     source: mediaSource(file, { cache: false }),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   try {
     const track = await defaultAudioTrack(input);
     if (!track || !(await track.canDecode())) return null;
-    const duration = await mediaSeconds(input, file, wasmUrl);
-    if (duration === null) return null;
+    const { duration } = await mediaSpan(input, file, wasmUrl);
+    if (duration === 0) return null;
     const buckets = Math.max(
       1,
       Math.min(maxBuckets, Math.ceil(duration * bucketsPerSecond)),
@@ -1085,7 +1102,8 @@ async function decodedThumbnail(
   );
   try {
     // Requests before the first frame present that frame, as preview shows it.
-    const seconds = Math.min(0.25 * (asset.duration || 1), 1);
+    const shown = asset.duration - asset.start;
+    const seconds = asset.start + Math.min(0.25 * (shown || 1), 1);
     const { frame, rotationDegrees, mirror } = await decoder.refill(
       {
         sourceId: asset.id,

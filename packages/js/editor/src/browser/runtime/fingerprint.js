@@ -6,6 +6,7 @@ import {
   squarePixelSize,
 } from "alpha2/hdr-frames";
 import {
+  INPUT_FORMATS,
   defaultAudioTrack,
   defaultVideoTrack,
   streamCrop,
@@ -13,8 +14,8 @@ import {
   streamSound,
   streamVisibleSize,
 } from "alpha2/mediabunny";
-import { ALL_FORMATS, EncodedPacketSink, Input } from "mediabunny";
-import { engineLoader, mediaEndTicks } from "./media-end.js";
+import { EncodedPacketSink, Input } from "mediabunny";
+import { engineLoader, mediaSpanTicks } from "./media-end.js";
 import { mediaSource } from "./range-file.js";
 import { orUnstated } from "./read-failure.js";
 
@@ -56,7 +57,7 @@ export async function fingerprintFile(file, kind, options = {}) {
 /** @typedef {import("./sound-shape.js").SoundShape} SoundShape */
 
 /**
- * What the demuxer sees: the shapes of the default tracks, duration and declared color. `audio` is
+ * What the demuxer sees: the shapes of the default tracks, start, duration and declared color. `audio` is
  * recorded in place of a header that leaves out its spectral band replication or parametric stereo.
  * Rejects when the file could not be read.
  * @param {import("./media-end.js").MediaFile} file
@@ -68,7 +69,7 @@ export async function probeEvidence(
 ) {
   const input = new Input({
     source: mediaSource(file),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   try {
     const video = await defaultVideoTrack(input);
@@ -107,10 +108,11 @@ export async function probeEvidence(
           ? { channels: decoded.channels, sample_rate: decoded.sample_rate }
           : header;
     }
-    const duration_ticks = await mediaEndTicks(input, file, engine);
+    const { start, end } = await mediaSpanTicks(input, file, engine);
     return {
       streams,
-      ...(duration_ticks === null ? {} : { duration_ticks }),
+      ...(end === null ? {} : { duration_ticks: end }),
+      ...(start === null ? {} : { start_ticks: start }),
       ...(color ? { color } : {}),
     };
   } finally {

@@ -1,11 +1,11 @@
-//! What a file is, measured once: its streams, its frame rate, and where it ends.
+//! What a file is, measured once: its streams, its frame rate, and where it starts and ends.
 
 use alpha2_assets::FrameRateEvidence;
 use alpha2_ffmpeg_bridge::DemuxInput;
-use alpha2_host_media::ends::{MAX_COUNTED_REMOTE_BYTES, media_ends};
+use alpha2_host_media::ends::{MAX_COUNTED_REMOTE_BYTES, file_end, media_ends};
 use alpha2_host_media::remote::SourceLocation;
 use alpha2_host_media::request_watch::beat_request;
-use alpha2_host_media::{StillFormat, StillInfo};
+use alpha2_media::stills::{StillFormat, StillInfo};
 use alpha2_media::{CancelToken, DecodeError, SampleAspectRatio, StreamInfo, StreamKind};
 use alpha2_time::{FrameRate, MediaTime};
 use rsmpeg::avcodec::AVPacket;
@@ -28,6 +28,11 @@ pub struct FileFacts {
     /// The selected video stream's rate, measured from its packet times. `None` for a still, for
     /// a file without video, and when the times give none.
     pub frame_rate: Option<FrameRate>,
+    /// The file ends before the media it declares, as a download or a recording that stopped does.
+    pub cut_short: bool,
+    /// Where the file's first picture or sound is on its own timeline. `None` when that is not after
+    /// zero, for a still, and when [`Self::end`] is `None`.
+    pub start: Option<MediaTime>,
     /// Where the file ends on its own timeline: the end of its last packet. `None` for a still
     /// and when it cannot be measured.
     pub end: Option<MediaTime>,
@@ -39,6 +44,7 @@ pub struct FileFacts {
 
 #[derive(Clone, Copy, Default)]
 struct Ends {
+    start: Option<MediaTime>,
     file: Option<MediaTime>,
     video: Option<MediaTime>,
 }
@@ -60,6 +66,8 @@ pub fn file_facts(
         return Ok(FileFacts {
             probe: still_probe(&info),
             frame_rate: None,
+            cut_short: false,
+            start: None,
             end: None,
             video_end: None,
             byte_length,
@@ -82,6 +90,8 @@ pub(crate) fn input_facts(
     let mut facts = FileFacts {
         probe,
         frame_rate: None,
+        cut_short: false,
+        start: None,
         end: None,
         video_end: None,
         byte_length,
@@ -93,7 +103,9 @@ pub(crate) fn input_facts(
         facts.frame_rate = measured_rate(&mut input, video, cancel)?;
     }
     let ends = if let Some(ends) = media_ends(source, cancel)? {
+        facts.cut_short = ends.cut_short;
         Ends {
+            start: ends.start,
             file: ends.file,
             video: facts
                 .probe
@@ -102,10 +114,16 @@ pub(crate) fn input_facts(
                 .and_then(|position| ends.tracks[position]),
         }
     } else {
+        let start = first_start(&input);
         let ends = demuxer_ends(&mut input, &facts.probe, source, byte_length, cancel)?;
         every_read_succeeded(&input, cancel)?;
-        ends
+        Ends {
+            start: start
+                .filter(|start| start.ticks() > 0 && ends.file.is_some_and(|end| *start < end)),
+            ..ends
+        }
     };
+    facts.start = ends.start;
     facts.end = ends.file;
     facts.video_end = ends.video;
     Ok(facts)
@@ -257,11 +275,27 @@ fn demuxer_ends(
                 .selected_video_stream()
                 .and_then(|stream| end(stream.duration));
             Ok(Ends {
-                file: end(probe.duration),
+                file: file_end(video, end(probe.duration)),
                 video,
+                ..Ends::default()
             })
         }
     }
+}
+
+fn first_start(input: &DemuxInput) -> Option<MediaTime> {
+    let attached = ffi::AV_DISPOSITION_ATTACHED_PIC.cast_signed();
+    input
+        .streams()
+        .iter()
+        .filter(|stream| {
+            let kind = stream.codecpar().codec_type();
+            (kind.is_audio() || kind.is_video()) && stream.disposition & attached == 0
+        })
+        .filter(|stream| stream.start_time != ffi::AV_NOPTS_VALUE)
+        .map(|stream| av_rescale_q(stream.start_time, stream.time_base, tick_base()))
+        .min()
+        .map(MediaTime::from_ticks)
 }
 
 fn seek_to_byte(input: &mut DemuxInput, byte: u64) -> bool {
@@ -283,24 +317,27 @@ fn packet_ends(
         .iter()
         .map(|stream| {
             let kind = stream.codecpar().codec_type();
-            (kind.is_audio() || kind.is_video()).then_some(stream.time_base)
+            (kind.is_audio() || kind.is_video()).then_some((stream.time_base, kind.is_video()))
         })
         .collect::<Vec<_>>();
     let mut ends = Ends::default();
+    let (mut pictures, mut sound) = (None, None);
     visit_presented_packets(input, cancel, |packet| {
         let stream = usize::try_from(packet.stream_index).unwrap_or(usize::MAX);
-        if let Some(Some(time_base)) = time_bases.get(stream)
+        if let Some(Some((time_base, is_video))) = time_bases.get(stream)
             && packet.pts != ffi::AV_NOPTS_VALUE
         {
             let end = packet.pts.saturating_add(packet.duration.max(0));
             let end = av_rescale_q(end, *time_base, tick_base());
             let end = (end > 0).then(|| MediaTime::from_ticks(end));
-            ends.file = ends.file.max(end);
+            let latest = if *is_video { &mut pictures } else { &mut sound };
+            *latest = end.max(*latest);
             if Some(stream) == video {
                 ends.video = ends.video.max(end);
             }
         }
         true
     })?;
+    ends.file = file_end(pictures, sound);
     Ok(ends)
 }

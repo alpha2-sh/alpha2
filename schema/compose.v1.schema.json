@@ -8818,7 +8818,7 @@
               ]
             },
             "trim_start": {
-              "description": "Where in the file a video starts, in seconds.",
+              "description": "Where in the file a video starts, in seconds. Default: the file's first moment, which is\nnot 0 in every file.",
               "format": "double",
               "type": [
                 "number",
@@ -9544,7 +9544,7 @@
               ]
             },
             "trim_start": {
-              "description": "Where in the file it starts, in seconds.",
+              "description": "Where in the file it starts, in seconds. Default: the file's first moment, which is not 0\nin every file.",
               "format": "double",
               "type": [
                 "number",

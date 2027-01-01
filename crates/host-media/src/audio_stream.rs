@@ -22,6 +22,7 @@ use alpha2_media::{
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 
 use crate::audio_timeline::{SourceTimeline, continues};
+use crate::ends::cut_end;
 use crate::recovery::{
     DecodeDiagnostic, DecodePolicy, Recovery, WorkBudget, audio_timestamp_in_range,
 };
@@ -859,6 +860,7 @@ impl AudioStream {
         self.fill(self.block_frames, cancel)?;
         let frames = self.pending[0].len().min(self.block_frames);
         if frames == 0 {
+            self.recovery.past_cut()?;
             return Ok(None);
         }
         #[cfg(any(test, feature = "test-hooks"))]
@@ -967,7 +969,10 @@ impl AudioStream {
             .pop_front()
             .unwrap_or_else(|| self.reader.next_packet(self.track.id));
         match read {
-            Err(DemuxError::Truncated { at, .. }) => self.recovery.cut_off(at).map(|()| None),
+            Err(DemuxError::Truncated { at, .. }) => {
+                let end = cut_end(self.reader.as_mut());
+                self.recovery.cut_off(at, end).map(|()| None)
+            }
             other => Ok(other?),
         }
     }
@@ -1458,6 +1463,10 @@ impl Decoder for AudioStream {
             Some(block) => DecodeEvent::Audio(block),
             None => DecodeEvent::EndOfStream,
         })
+    }
+
+    fn cut_end(&self) -> Option<MediaTime> {
+        self.recovery.cut_end()
     }
 }
 

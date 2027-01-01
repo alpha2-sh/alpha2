@@ -1,5 +1,4 @@
 import {
-  ALL_FORMATS,
   AudioSampleSink,
   EncodedPacketSink,
   Input,
@@ -8,6 +7,7 @@ import {
   type Source,
   VideoSampleSink,
 } from "mediabunny";
+import { INPUT_FORMATS } from "./input-formats.js";
 import { withinActiveTime } from "../active-clock.js";
 import type { AudioStreamFacts } from "../assets.js";
 import {
@@ -24,7 +24,8 @@ import {
   type SampleAspect,
   sampleAspectForStream,
   type VideoHeaderBinding,
-  visibleSizeForStream,
+  visiblePartForStream,
+  type VisiblePart,
 } from "../chroma-siting.js";
 import type { ColorMetadata } from "../generated/project-schema.js";
 import {
@@ -134,6 +135,45 @@ export async function streamSampleAspect(
 }
 
 /**
+ * What the H.264 or HEVC parameter sets of `track` leave of its coded pictures, `undefined` when
+ * they do not say. `read` is that of {@link streamCrop}.
+ */
+export async function streamVisiblePart(
+  track: InputVideoTrack,
+  packets: EncodedPacketSink,
+  binding: VideoHeaderBinding,
+  read = nullOnFailure,
+): Promise<VisiblePart | undefined> {
+  return visiblePartForStream(
+    binding,
+    ...(await streamHeader(track, packets, binding, read)),
+  );
+}
+
+/**
+ * How to decode `track`: in software where its stream hides columns at the left and the browser
+ * can, else as `asked`. VideoToolbox decodes such a stream as if only its right were cropped, and
+ * nothing in the frame says so.
+ */
+export async function accelerationFor<
+  T extends HardwareAcceleration | undefined,
+>(
+  track: InputVideoTrack,
+  visible: VisiblePart | undefined,
+  asked: T,
+): Promise<T | "prefer-software"> {
+  if (!visible?.left || typeof VideoDecoder === "undefined") return asked;
+  const config = await track.getDecoderConfig();
+  if (config === null) return asked;
+  const hardwareAcceleration = "prefer-software";
+  const { supported } = await VideoDecoder.isConfigSupported({
+    ...config,
+    hardwareAcceleration,
+  });
+  return supported === true ? hardwareAcceleration : asked;
+}
+
+/**
  * The size of `track`'s picture before its rotation: less the crop its H.264 or HEVC parameter sets
  * declare, where mediabunny may state the coded size, and less the container's `crop`. `crop` and
  * `read` are those of {@link streamCrop}.
@@ -146,10 +186,7 @@ export async function streamVisibleSize(
   read = nullOnFailure,
 ): Promise<PictureSize> {
   return withinCrop(
-    visibleSizeForStream(
-      binding,
-      ...(await streamHeader(track, packets, binding, read)),
-    ) ?? {
+    (await streamVisiblePart(track, packets, binding, read)) ?? {
       width: track.codedWidth,
       height: track.codedHeight,
     },
@@ -282,7 +319,7 @@ export async function probePlanarDecode(
       ? (resource.name ?? "the video")
       : "the video";
   const source: Source = mediaSource(resource);
-  const input = new Input({ source, formats: ALL_FORMATS });
+  const input = new Input({ source, formats: INPUT_FORMATS });
   try {
     const track = await defaultVideoTrack(input);
     if (track === null) {
@@ -560,7 +597,7 @@ export async function probeAudioStreams(
 ): Promise<AudioStreamFacts[]> {
   const input = new Input({
     source: mediaSource(resource),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   try {
     const tracks = await input.getAudioTracks();
@@ -599,7 +636,7 @@ export async function probeAudioSource(
 ): Promise<DecodableAudioTrack> {
   const input = new Input({
     source: mediaSource(resource),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   try {
     const track = await defaultAudioTrack(input);

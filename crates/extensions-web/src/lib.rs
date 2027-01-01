@@ -11,8 +11,22 @@ use alpha2_model::ProviderSource;
 use alpha2_time::MediaTime;
 use wasm_bindgen::prelude::*;
 
-fn js_error(error: impl std::fmt::Display) -> JsValue {
-    JsValue::from_str(&error.to_string())
+fn thrown(kind: &str, message: &str) -> JsValue {
+    let error = js_sys::Error::new(message);
+    let _ = js_sys::Reflect::set(&error, &"kind".into(), &kind.into());
+    error.into()
+}
+
+fn refused(error: &ExtensionError) -> JsValue {
+    thrown(error.kind(), &error.to_string())
+}
+
+fn not_json(error: &serde_json::Error) -> JsValue {
+    thrown("invalid_call", &error.to_string())
+}
+
+fn not_open() -> JsValue {
+    thrown("invalid_call", "the source is not open")
 }
 
 /// Resources registered by the page: files by locator, and fonts.
@@ -48,7 +62,7 @@ impl ResourceResolver for Resources {
 
 /// The providers this module was built with, and the sources a page opened.
 ///
-/// Failures are thrown as plain string messages, not `Error` objects.
+/// Failures are thrown as `Error` objects with a `kind`: that of the [`ExtensionError`], or `invalid_call` for a source that is not open or a provider source that does not parse.
 #[wasm_bindgen]
 pub struct ExtensionRegistry {
     registry: Registry,
@@ -192,13 +206,13 @@ impl ExtensionRegistry {
     pub fn probe(&self, bytes: &[u8]) -> Result<Option<String>, JsValue> {
         match self.registry.probe(bytes) {
             None => Ok(None),
-            Some(Err(error)) => Err(js_error(error)),
+            Some(Err(error)) => Err(refused(&error)),
             Some(Ok((provider, report))) => serde_json::to_string(&serde_json::json!({
                 "provider": provider,
                 "report": report,
             }))
             .map(Some)
-            .map_err(js_error),
+            .map_err(|error| not_json(&error)),
         }
     }
 
@@ -245,8 +259,10 @@ impl ExtensionRegistry {
     /// When the provider source is not valid JSON.
     #[wasm_bindgen(js_name = openNeeds)]
     pub fn open_needs(&self, provider: &str) -> Result<String, JsValue> {
-        let provider: ProviderSource = serde_json::from_str(provider).map_err(js_error)?;
-        serde_json::to_string(&self.registry.open_needs(&provider)).map_err(js_error)
+        let provider: ProviderSource =
+            serde_json::from_str(provider).map_err(|error| not_json(&error))?;
+        serde_json::to_string(&self.registry.open_needs(&provider))
+            .map_err(|error| not_json(&error))
     }
 
     /// Locators rendering at a source tick reads that the source does not hold, as a JSON array.
@@ -254,12 +270,9 @@ impl ExtensionRegistry {
     /// # Errors
     /// When the handle is not open.
     pub fn needs(&self, handle: u32, time_ticks: i64) -> Result<String, JsValue> {
-        let source = self
-            .sources
-            .get(&handle)
-            .ok_or_else(|| js_error("the source is not open"))?;
+        let source = self.sources.get(&handle).ok_or_else(not_open)?;
         serde_json::to_string(&source.visual.needs(MediaTime::from_ticks(time_ticks)))
-            .map_err(js_error)
+            .map_err(|error| not_json(&error))
     }
 
     /// Opens a provider source (JSON) with its bytes (none for an image sequence or LaTeX) and
@@ -274,7 +287,8 @@ impl ExtensionRegistry {
         bytes: Option<Vec<u8>>,
         frame_share_bytes: Option<u32>,
     ) -> Result<u32, JsValue> {
-        let provider: ProviderSource = serde_json::from_str(provider).map_err(js_error)?;
+        let provider: ProviderSource =
+            serde_json::from_str(provider).map_err(|error| not_json(&error))?;
         let share = FrameShare::new(frame_share(frame_share_bytes));
         let visual = self
             .registry
@@ -284,7 +298,7 @@ impl ExtensionRegistry {
                 Arc::new(self.resources.clone()) as SharedResolver,
                 &share,
             )
-            .map_err(js_error)?;
+            .map_err(|error| refused(&error))?;
         Ok(self.keep(OpenSource { visual, share }))
     }
 
@@ -305,7 +319,7 @@ impl ExtensionRegistry {
         self.sources
             .get(&handle)
             .map(|source| source.share.set(frame_share(Some(bytes))))
-            .ok_or_else(|| js_error("the source is not open"))
+            .ok_or_else(not_open)
     }
 
     /// What an opened source is, as JSON.
@@ -313,11 +327,8 @@ impl ExtensionRegistry {
     /// # Errors
     /// When the handle is not open.
     pub fn report(&self, handle: u32) -> Result<String, JsValue> {
-        let source = self
-            .sources
-            .get(&handle)
-            .ok_or_else(|| js_error("the source is not open"))?;
-        serde_json::to_string(source.visual.report()).map_err(js_error)
+        let source = self.sources.get(&handle).ok_or_else(not_open)?;
+        serde_json::to_string(source.visual.report()).map_err(|error| not_json(&error))
     }
 
     /// The frame at a source tick. Vector sources rasterize to fit `fit_width` by `fit_height`
@@ -332,14 +343,11 @@ impl ExtensionRegistry {
         fit_width: u32,
         fit_height: u32,
     ) -> Result<RenderedFrame, JsValue> {
-        let source = self
-            .sources
-            .get_mut(&handle)
-            .ok_or_else(|| js_error("the source is not open"))?;
+        let source = self.sources.get_mut(&handle).ok_or_else(not_open)?;
         let frame = source
             .visual
             .render(MediaTime::from_ticks(time_ticks), (fit_width, fit_height))
-            .map_err(js_error)?;
+            .map_err(|error| refused(&error))?;
         Ok(RenderedFrame {
             width: frame.width,
             height: frame.height,
@@ -360,7 +368,7 @@ impl ExtensionRegistry {
         self.sources
             .get(&handle)
             .map(|source| source.visual.resident_bytes())
-            .ok_or_else(|| js_error("the source is not open"))
+            .ok_or_else(not_open)
     }
 
     /// A handle to another independently positioned reader that shares the source's decoded
@@ -370,10 +378,7 @@ impl ExtensionRegistry {
     /// # Errors
     /// When the handle is not open.
     pub fn reader(&mut self, handle: u32) -> Result<Option<u32>, JsValue> {
-        let source = self
-            .sources
-            .get(&handle)
-            .ok_or_else(|| js_error("the source is not open"))?;
+        let source = self.sources.get(&handle).ok_or_else(not_open)?;
         let Some(visual) = source.visual.reader() else {
             return Ok(None);
         };
@@ -390,7 +395,7 @@ impl ExtensionRegistry {
         self.sources
             .get(&handle)
             .map(|source| source.visual.shared_bytes())
-            .ok_or_else(|| js_error("the source is not open"))
+            .ok_or_else(not_open)
     }
 
     /// Closes a source.

@@ -9,6 +9,7 @@ use alpha2_assets::{AudioStreamFacts, FrameRateEvidence};
 use alpha2_container::{
     AudioCodec, ContainerReader, DemuxError, Source, TrackInfo, TrackKind, VideoCodec, VideoTrack,
 };
+use alpha2_media::stills::still_format;
 use alpha2_media::{CancelToken, ColorMetadata, DecodeError, SampleAspectRatio, StreamAlpha};
 use alpha2_model::{AudioStreamShape, MediaFingerprint, StreamTopology, VideoStreamShape};
 use alpha2_time::{FrameRate, MediaTime};
@@ -17,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::audio_stream::widest_sound;
 use crate::ends::reader_ends;
-use crate::stills::{probe_still_file, still_format};
+use crate::stills::probe_still_file;
 use crate::video_stream::{declared_alpha, packet_or_end, to_media_time};
 use crate::watched::Watched;
 use alpha2_container::parameter_sets::{ParameterSetCodec, SequenceFacts, sequence_facts};
@@ -59,6 +60,8 @@ pub struct FileEvidence {
     pub alpha: bool,
     /// The audio tracks in container order, as an asset catalog lists them.
     pub audio_streams: Vec<AudioStreamFacts>,
+    /// The file ends before the media it declares.
+    pub cut_short: bool,
 }
 
 #[derive(Debug)]
@@ -74,6 +77,7 @@ impl Measured {
             fingerprint,
             audio_streams,
             alpha: _,
+            cut_short: _,
         } = self.evidence;
         Ok(MediaProbe {
             kind: self.kind.ok_or_else(|| {
@@ -426,6 +430,7 @@ fn probe_image(file: &mut (impl Read + Seek)) -> Result<Measured, ProbeError> {
                 ..MediaFingerprint::default()
             },
             audio_streams: Vec::new(),
+            cut_short: false,
         },
     })
 }
@@ -472,6 +477,7 @@ fn probe_container(
             audio: audio_shape,
         }),
         duration_ticks: ends.file,
+        start_ticks: ends.start,
         color,
         ..MediaFingerprint::default()
     };
@@ -511,6 +517,7 @@ fn probe_container(
             fingerprint,
             alpha,
             audio_streams,
+            cut_short: ends.cut_short,
         },
     })
 }

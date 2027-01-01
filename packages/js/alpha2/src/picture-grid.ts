@@ -85,3 +85,23 @@ export function storedUntilOnPictureGrid(
   }
   return shown;
 }
+
+/**
+ * When the last picture of a stream, stored from `start` to `end`, stops being shown. Mirrors the
+ * engine's `PictureGrid::last_end`.
+ */
+export function lastEndOnPictureGrid(
+  grid: PictureGrid,
+  start: bigint,
+  end: bigint,
+): bigint {
+  const { num, den } = grid.rate;
+  const period = BigInt(TICKS_PER_SECOND) * den;
+  const line = (frame: bigint) => floorDivide(frame * period, num);
+  const shown = placeOnPictureGrid(grid, start);
+  const frame = -floorDivide(-(shown - grid.phase + 1n) * num, period) - 1n;
+  const periodEnd = shown + line(frame + 1n) - line(frame);
+  const off = end < periodEnd ? periodEnd - end : end - periodEnd;
+  const explained = 3n * grid.halfUnit + PLACED_SLACK_TICKS;
+  return end > start && off > explained ? end : periodEnd;
+}

@@ -2560,6 +2560,9 @@ export const PROJECT_SHAPE: unknown = {
           anyOf: [{ $ref: "#/$defs/MediaTime" }, { type: "null" }],
         },
         modified_ms: { format: "int64", type: ["integer", "null"] },
+        start_ticks: {
+          anyOf: [{ $ref: "#/$defs/MediaTime" }, { type: "null" }],
+        },
         streams: {
           anyOf: [{ $ref: "#/$defs/StreamTopology" }, { type: "null" }],
         },

@@ -4,7 +4,9 @@ import test from "node:test";
 import {
   GpuRecoveryLadder,
   lossReportFromJson,
+  onCanvasesEmptied,
   pageGpuLosses,
+  restored2dCanvas,
 } from "../dist/gpu-recovery.js";
 
 /** Per-test loss count so tests do not share a ladder. */
@@ -212,4 +214,61 @@ test("a wasm loss report becomes a typed report", () => {
     lostAt: null,
     message: "lost",
   });
+});
+
+class Canvas2d extends EventTarget {
+  lost = false;
+  drawn = 0;
+  getContext(kind) {
+    return kind === "2d"
+      ? { isContextLost: () => this.lost, fillRect: () => (this.drawn += 1) }
+      : null;
+  }
+  restore() {
+    this.lost = false;
+    this.dispatchEvent(new Event("contextrestored"));
+  }
+}
+
+test("every listener hears of emptied canvases until it stops listening", () => {
+  const made = [];
+  globalThis.document = {
+    createElement: () => made[made.push(new Canvas2d()) - 1],
+  };
+  try {
+    const heard = [];
+    const stopFirst = onCanvasesEmptied(() => heard.push("first"));
+    const stopSecond = onCanvasesEmptied(() => heard.push("second"));
+    assert.equal(made.length, 1);
+    assert.equal(made[0].drawn, 1);
+    made[0].restore();
+    assert.deepEqual(heard, ["first", "second"]);
+    assert.equal(made[0].drawn, 2);
+    stopFirst();
+    made[0].restore();
+    assert.deepEqual(heard, ["first", "second", "second"]);
+    stopSecond();
+    made[0].restore();
+    assert.equal(heard.length, 3);
+    onCanvasesEmptied(() => heard.push("third"))();
+    assert.equal(made.length, 2);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test("without a document nothing is watched", () => {
+  onCanvasesEmptied(() => assert.fail())();
+});
+
+test("a lost 2D canvas is waited for, and a usable one is not", async () => {
+  const canvas = new Canvas2d();
+  await restored2dCanvas(canvas);
+  canvas.lost = true;
+  let waited = false;
+  const waiting = restored2dCanvas(canvas).then(() => (waited = true));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(waited, false);
+  canvas.restore();
+  await waiting;
 });

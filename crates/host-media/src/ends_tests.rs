@@ -106,7 +106,7 @@ fn a_measurement_stops_at_its_cancel() {
 }
 
 #[test]
-fn every_corpus_file_ends_where_the_evidence_table_says() {
+fn every_corpus_file_starts_and_ends_where_the_evidence_table_says() {
     let table =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cases/media-evidence-corpus.json");
     let table: serde_json::Value =
@@ -118,9 +118,12 @@ fn every_corpus_file_ends_where_the_evidence_table_says() {
         if Path::new(name).extension().is_some_and(|kind| kind == "ts") {
             continue;
         }
+        let ends = media_ends(&corpus(name).into(), &CancelToken::default())
+            .expect("measured")
+            .expect("a container");
         assert_eq!(
-            local_end(&corpus(name)).map(MediaTime::ticks),
-            case["duration_ticks"].as_i64(),
+            [ends.start, ends.file].map(|at| at.map(MediaTime::ticks)),
+            [&case["start_ticks"], &case["duration_ticks"]].map(serde_json::Value::as_i64),
             "{name}"
         );
     }
@@ -148,5 +151,22 @@ fn a_failed_read_is_an_error_and_not_an_end() {
             }
         }
         assert!(failures > 0, "{name}");
+    }
+}
+
+#[test]
+fn sound_ends_with_the_pictures_when_it_is_less_than_a_millisecond_longer() {
+    let at = |ticks: i64| Some(MediaTime::from_ticks(ticks));
+    for (pictures, sound, end) in [
+        (at(148_000), at(148_001), at(148_000)),
+        (at(148_000), at(148_119), at(148_000)),
+        (at(148_000), at(148_120), at(148_120)),
+        (at(148_000), at(148_240), at(148_240)),
+        (at(148_000), at(140_000), at(148_000)),
+        (at(148_000), None, at(148_000)),
+        (None, at(148_001), at(148_001)),
+        (None, None, None),
+    ] {
+        assert_eq!(file_end(pictures, sound), end, "{pictures:?} {sound:?}");
     }
 }

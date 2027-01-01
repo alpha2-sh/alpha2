@@ -125,6 +125,7 @@ impl NativeAudioEncodeSink {
                 stream_time_base,
                 sample_rate: audio.encoder_rate,
                 sample_format: audio.sample_format,
+                states_aac_padding: container == Container::Mkv,
             },
             encoder_name: audio.encoder_name,
             speakers: stream.speakers,

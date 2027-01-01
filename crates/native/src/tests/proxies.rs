@@ -312,6 +312,7 @@ fn with_sounds(name: &str, sounds: &[(&str, usize)]) -> PathBuf {
             parameters,
             time_base,
             copied: true,
+            frame_rate: None,
         },
         inputs
             .iter()

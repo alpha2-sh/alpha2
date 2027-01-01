@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use alpha2_host_media::DecodePolicy;
 use alpha2_host_media::audio_stream::{AudioBackends, AudioStream};
-use alpha2_host_media::stills::{StillStream, still_format};
+use alpha2_host_media::stills::StillStream;
 use alpha2_host_media::video_stream::{
     DecodePreference, StreamOptions, VideoBackends, VideoStream,
 };
+use alpha2_media::stills::still_format;
 use alpha2_media::{CancelToken, DecodeError, Decoder};
 use alpha2_time::MediaTime;
 

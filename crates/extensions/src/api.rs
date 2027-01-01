@@ -170,7 +170,7 @@ pub enum Diagnostic {
     UnsupportedFeature {
         /// What it is.
         feature: String,
-        /// Where it first appears (a JSON pointer).
+        /// Where it first appears: a JSON pointer, `page 2` of a PDF, or `/svg/g[2]/rect[1]`.
         path: String,
         /// How many places use it.
         count: usize,
@@ -426,6 +426,22 @@ pub enum ReaderEnd {
     },
     /// It could not be started, or is another version. Says nothing about the source.
     NotStarted,
+}
+
+impl ExtensionError {
+    /// The variant as a stable name, such as `missing_resource`.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Unsupported(_) => "unsupported",
+            Self::Malformed(_) => "malformed",
+            Self::Budget(_) => "budget",
+            Self::MissingResource(_) => "missing_resource",
+            Self::Mismatch(_) => "mismatch",
+            Self::Cancelled => "cancelled",
+            Self::Reader { .. } => "reader",
+        }
+    }
 }
 
 impl fmt::Display for ExtensionError {

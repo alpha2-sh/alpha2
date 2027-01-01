@@ -56,8 +56,9 @@ async function run(request, wasmUrl, load, signal) {
 
 /**
  * Answers calls posted to `scope` (a dedicated worker's global): `{ type: "call", call, file,
- * wasmUrl, ... }` gets `{ type: "answered", result }`, or `{ type: "failed", name, message }`
- * when the file cannot be read or the provider refuses it. `{ type: "started" }` is posted first.
+ * wasmUrl, ... }` gets `{ type: "answered", result }`, or `{ type: "failed", name, message,
+ * kind }` when the file cannot be read or the provider refuses it (`kind` is then its
+ * `ExtensionSourceError.kind`). `{ type: "started" }` is posted first.
  * @param {{ onmessage: ((event: MessageEvent) => void) | null, postMessage(message: unknown): void }} scope
  */
 export function installExtensionsWorker(scope) {
@@ -70,8 +71,8 @@ export function installExtensionsWorker(scope) {
       scope.postMessage({
         type: "failed",
         name: error?.name ?? "Error",
-        // A provider's refusal is thrown as its message alone.
         message: String(error?.message ?? error),
+        kind: error?.kind,
       });
     }
   };
@@ -150,6 +151,7 @@ export function callExtensions(
         reject(
           Object.assign(new Error(data.message), {
             name: data.name ?? "Error",
+            ...(data.kind === undefined ? {} : { kind: data.kind }),
           }),
         );
       }

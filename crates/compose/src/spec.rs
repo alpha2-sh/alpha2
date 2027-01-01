@@ -646,7 +646,8 @@ pub struct Media {
     /// What the file holds. Default: by its extension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<FileKind>,
-    /// Where in the file a video starts, in seconds.
+    /// Where in the file a video starts, in seconds. Default: the file's first moment, which is
+    /// not 0 in every file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_start: Option<f64>,
     /// Where in the file a video ends, in seconds; past the end of the file it ends there.
@@ -1673,7 +1674,8 @@ pub struct Audio {
     pub id: Option<String>,
     /// The file.
     pub path: String,
-    /// Where in the file it starts, in seconds.
+    /// Where in the file it starts, in seconds. Default: the file's first moment, which is not 0
+    /// in every file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_start: Option<f64>,
     /// Where in the file it ends, in seconds; past the end of the file it ends there. Default:

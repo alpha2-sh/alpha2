@@ -3,6 +3,7 @@ import type { KnownErrorCode } from "./export-failure.js";
 import type { ChromaSiting } from "./hdr-frames.js";
 import {
   GpuRecoveryLadder,
+  onCanvasesEmptied,
   type GpuLossReport,
   type RecoveryStep,
   type SurfaceProbe,
@@ -146,8 +147,8 @@ export interface Alpha2PlayerOptions {
   readonly lookAheadTicks?: number;
   /**
    * Returns a new same-size canvas, already transferred to an `OffscreenCanvas`, to replace the one
-   * on screen. Recoveries that need a fresh surface call it once per step; without it they fail
-   * with a fatal `GPU_DEVICE_LOST`.
+   * on screen. Every recovery step calls it once. Without it, a step that needs a fresh surface fails
+   * with a fatal `GPU_DEVICE_LOST`, and one that does not may leave Chrome's canvas blank.
    */
   readonly replaceSurface?: () => Promise<OffscreenCanvas>;
   readonly onRendererChange?: (choice: RendererChoice) => void;
@@ -175,6 +176,9 @@ export interface Alpha2PlayerOptions {
  * `decode: "software"`; a source with no planar format is requested in software from then on.
  * `onRefill` must honor `decode` (a `DecoderRefillCoordinator` does).
  *
+ * When the browser empties the canvas, as it does when its GPU process restarts, the player draws the
+ * last presented time again by itself (on a page, not in a worker).
+ *
  * A lost GPU is recovered on the next presentation through a {@link GpuRecoveryLadder}. When every
  * step fails, that presentation and all later ones reject with the same fatal error.
  */
@@ -189,6 +193,9 @@ export class Alpha2Player {
   // A seek's backend reset still to run; a later request that supersedes the seek runs it.
   #resetOwed = false;
   #seeks = 0;
+  #redrawOwed = false;
+  #lossRecoveredOnGpu = Number.NEGATIVE_INFINITY;
+  #stopWatchingCanvases?: () => void;
   // A recovery finished and no presentation ran since, so the next refills are recovery refills.
   #recovered = false;
   // Skips re-presenting after a refill that uploaded nothing.
@@ -228,6 +235,18 @@ export class Alpha2Player {
   async initialize(canvas: OffscreenCanvas): Promise<void> {
     await this.#backend.initialize(canvas);
     this.#initialized = true;
+    if (this.#disposed) return;
+    this.#stopWatchingCanvases?.();
+    this.#stopWatchingCanvases = onCanvasesEmptied((since) => {
+      if (
+        this.#terminal !== undefined ||
+        this.#presentedAt === undefined ||
+        this.#lossRecoveredOnGpu >= since
+      )
+        return;
+      this.#redrawOwed = true;
+      if (!this.#running) void this.#run();
+    });
   }
 
   /**
@@ -302,6 +321,7 @@ export class Alpha2Player {
   /** Disposes the backend; presentations waiting or in flight resolve `undefined`. */
   dispose(): void {
     this.#disposed = true;
+    this.#stopWatchingCanvases?.();
     this.#latestRequest += 1;
     const waiting = this.#waiting;
     this.#waiting = undefined;
@@ -330,8 +350,16 @@ export class Alpha2Player {
   async #run(): Promise<void> {
     this.#running = true;
     try {
-      for (let next = this.#waiting; next !== undefined; next = this.#waiting) {
+      for (
+        let next = this.#waiting ?? this.#redraw();
+        next !== undefined;
+        next = this.#waiting ?? this.#redraw()
+      ) {
         this.#waiting = undefined;
+        if (this.#redrawOwed) {
+          this.#redrawOwed = false;
+          this.#resetOwed = true;
+        }
         try {
           next.resolve(await this.#presentOne(next));
         } catch (error) {
@@ -343,6 +371,19 @@ export class Alpha2Player {
     } finally {
       this.#running = false;
     }
+  }
+
+  #redraw(): WaitingPresentation | undefined {
+    if (!this.#redrawOwed || this.#disposed || this.#presentedAt === undefined)
+      return undefined;
+    const ignore = (): void => {};
+    return {
+      timeTicks: this.#presentedAt,
+      request: this.#latestRequest,
+      seeks: this.#seeks,
+      resolve: ignore,
+      reject: ignore,
+    };
   }
 
   async #presentOne(
@@ -414,7 +455,13 @@ export class Alpha2Player {
       lostAt: null,
       message: "the GPU device was lost",
     };
-    let step = this.#ladder.onLoss(report, await this.#backend.probeSurface());
+    const lostAt = report.lostAt ?? Date.now();
+    // Chrome shows nothing more on a transferred WebGPU canvas once its GPU process restarted.
+    const surface: SurfaceProbe =
+      this.#replaceSurface === undefined
+        ? await this.#backend.probeSurface()
+        : { kind: "none", webgpuAdapter: false };
+    let step = this.#ladder.onLoss(report, surface);
     for (;;) {
       let canvas: OffscreenCanvas | undefined;
       try {
@@ -431,6 +478,8 @@ export class Alpha2Player {
           canvas = await this.#replaceSurface();
         }
         const choice = await this.#backend.recover(step, canvas);
+        this.#lossRecoveredOnGpu =
+          choice?.renderer === "gpu" ? lostAt : Number.NEGATIVE_INFINITY;
         if (choice !== undefined) this.#onRendererChange?.(choice);
         return;
       } catch (error) {
