@@ -439,7 +439,7 @@ A template is a spec with parameters: `{"template": {"id": "acme/promo", "versio
 and checks the data, `c.data_schema(template)` is the JSON Schema of its data (for a form, an API
 or a model), and `c.lint(template)` finds what a template should take from its data but does not.
 A `node` template is a node type of its own, `{"type": "acme/card", "with": {...}}`, in any spec
-compiled with `templates=[...]`. `c.TEMPLATES` are the built-in `alpha2/` ones, such as
+compiled and any template or data bound with `templates=[...]`. `c.TEMPLATES` are the built-in `alpha2/` ones, such as
 `alpha2/circle-reveal`.
 
 ```python

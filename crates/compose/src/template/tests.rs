@@ -686,3 +686,210 @@ fn linting_a_template_with_a_long_key_is_linear() {
         );
     }
 }
+
+fn card() -> Value {
+    json!({
+        "template": {"id": "acme/card", "version": 1, "kind": "node"},
+        "params": [{"name": "label", "type": "text"}],
+        "node": {"type": "text", "text": "{{label}}"},
+    })
+}
+
+fn wrap(params: &Value) -> Value {
+    json!({
+        "template": {"id": "acme/wrap", "version": 1, "kind": "node"},
+        "params": params,
+        "node": {"type": "stack", "children": [{"$param": "content"}]},
+    })
+}
+
+fn bind_with_card(template: &Value, data: &Value) -> Result<Value, ComposeError> {
+    let options = BindOptions {
+        theme: None,
+        templates: vec![card(), template.clone()],
+    };
+    bind(template, data, &options)
+}
+
+#[test]
+fn template_nodes_inside_the_data_expand() {
+    let node = json!({"type": "acme/card", "with": {"label": "hi"}});
+    let expanded = json!({"type": "stack", "children": [{"type": "text", "text": "hi"}]});
+    let content = json!([{"name": "content", "type": "node"}]);
+    let given = bind_with_card(&wrap(&content), &json!({"content": node}));
+    assert_eq!(given.expect("binds")["children"][0], expanded);
+
+    let defaulted = json!([{"name": "content", "type": "node", "default": node}]);
+    let bound = bind_with_card(&wrap(&defaulted), &json!({}));
+    assert_eq!(bound.expect("binds")["children"][0], expanded);
+    let spec = json!({"body": {"type": "acme/wrap"}});
+    let options = BindOptions {
+        theme: None,
+        templates: vec![self::card(), wrap(&defaulted)],
+    };
+    let bound = bind(&spec, &Value::Null, &options).expect("binds");
+    assert_eq!(bound["body"]["children"][0]["children"][0], expanded);
+
+    let rows = json!({
+        "template": {"id": "acme/rows", "version": 1, "kind": "node"},
+        "params": [{"name": "rows", "type": "list", "item": [{"name": "content", "type": "node"}]}],
+        "node": {"type": "stack", "children": [
+            {"$each": "rows", "as": "row", "node": {"$param": "row.content"}}]},
+    });
+    let bound = bind_with_card(&rows, &json!({"rows": [{"content": node}]}));
+    assert_eq!(bound.expect("binds")["children"][0], expanded);
+
+    let twice = json!({"content": {"type": "acme/wrap", "with": {"content": node}}});
+    let bound = bind_with_card(&wrap(&content), &twice).expect("binds");
+    assert_eq!(bound["children"][0]["children"][0]["children"][0], expanded);
+}
+
+#[test]
+fn a_default_cannot_name_its_own_template_and_data_has_no_directives() {
+    let own = json!([{"name": "content", "type": "node", "default": {"type": "acme/wrap"}}]);
+    let problem = bind_with_card(&wrap(&own), &json!({})).expect_err("a cycle");
+    assert!(problem.message.contains("names itself"), "{problem}");
+
+    let content = json!([{"name": "content", "type": "node"}]);
+    let written = json!({"type": "stack", "children": [{"$param": "content"}]});
+    let bound = bind_with_card(&wrap(&content), &json!({"content": written}));
+    assert_eq!(bound.expect("binds")["children"][0], written);
+}
+
+#[test]
+fn a_parameter_with_an_unknown_or_ill_typed_field_is_refused() {
+    let refused = |param: Value| {
+        let template = json!({
+            "template": {"id": "acme/t", "version": 1, "kind": "node"},
+            "params": [param],
+            "node": {"type": "color"},
+        });
+        let problem = bind(&template, &json!({}), &BindOptions::default()).expect_err("refused");
+        let found = lint(&template, None, &[]);
+        assert_eq!(found[0].code, "template.params", "{found:?}");
+        assert_eq!(found[0].path.to_string(), problem.path);
+        problem.path
+    };
+    let text = |field: &str, value: Value| {
+        let mut param = json!({"name": "x", "type": "text", "required": false});
+        param[field] = value;
+        refused(param)
+    };
+    assert_eq!(text("max_char", json!(3)), "template.params[0].max_char");
+    assert_eq!(text("max", json!(3)), "template.params[0].max");
+    assert_eq!(
+        text("max_chars", json!("3")),
+        "template.params[0].max_chars"
+    );
+    assert_eq!(text("min_chars", json!(-1)), "template.params[0].min_chars");
+    assert_eq!(text("multiline", json!(1)), "template.params[0].multiline");
+    assert_eq!(text("required", json!("no")), "template.params[0].required");
+    assert_eq!(text("title", json!(1)), "template.params[0].title");
+    for (param, field) in [
+        (json!({"type": "number", "max": "5"}), "max"),
+        (json!({"type": "number", "min": 2, "max": 1}), "min"),
+        (
+            json!({"type": "text", "min_chars": 2, "max_chars": 1}),
+            "min_chars",
+        ),
+        (json!({"type": "media", "accept": ["pdf"]}), "accept"),
+        (json!({"type": "media", "min_width": "wide"}), "min_width"),
+        (
+            json!({"type": "audio", "min_duration": 3, "max_duration": 1}),
+            "min_duration",
+        ),
+        (
+            json!({"type": "enum", "values": [{"value": "a", "name": "A"}]}),
+            "values",
+        ),
+        (
+            json!({"type": "list", "item": [], "min_items": 2, "max_items": 1}),
+            "min_items",
+        ),
+        (json!({"type": "list", "item": [], "of": []}), "of"),
+    ] {
+        let mut param = param;
+        param["name"] = json!("x");
+        assert_eq!(refused(param), format!("template.params[0].{field}"));
+    }
+}
+
+#[test]
+fn a_directive_with_an_unknown_field_is_refused_in_a_branch_not_taken_too() {
+    for (directive, path) in [
+        (
+            json!({"$if": "on", "than": {"type": "color"}}),
+            "children[0].than",
+        ),
+        (json!({"$switch": "pick", "case": {}}), "children[0].case"),
+        (json!({"$switch": "pick", "cases": []}), "children[0].cases"),
+        (
+            json!({"$each": "rows", "as": "row", "nodes": {}}),
+            "children[0].nodes",
+        ),
+        (json!({"$each": "rows", "node": {}}), "children[0]"),
+        (json!({"$param": "on", "else": 1}), "children[0]"),
+    ] {
+        for hidden in [false, true] {
+            let mut node = json!({"type": "stack", "children": [directive]});
+            let mut at = "template.node".to_owned();
+            if hidden {
+                node = json!({"$if": "on", "then": node, "else": {"type": "color"}});
+                at += ".then";
+            }
+            let template = json!({
+                "template": {"id": "acme/t", "version": 1, "kind": "node"},
+                "params": [
+                    {"name": "on", "type": "bool", "default": false},
+                    {"name": "pick", "type": "enum", "values": ["a"], "default": "a"},
+                    {"name": "rows", "type": "list", "item": [], "default": []},
+                ],
+                "node": node,
+            });
+            let problem =
+                bind(&template, &json!({}), &BindOptions::default()).expect_err("refused");
+            assert_eq!(problem.path, format!("{at}.{path}"));
+            let found = lint(&template, None, &[]);
+            let found = found.iter().find(|issue| issue.code == "template.bind");
+            assert_eq!(found.expect("found").path.to_string(), problem.path);
+        }
+    }
+}
+
+#[test]
+fn the_data_schema_refuses_line_breaks_and_empty_files_where_binding_does() {
+    let template = json!({
+        "template": {"id": "acme/t", "version": 1, "kind": "node"},
+        "params": [
+            {"name": "line", "type": "text"},
+            {"name": "lines", "type": "text", "multiline": true},
+            {"name": "photo", "type": "media"},
+            {"name": "sound", "type": "audio"},
+            {"name": "family", "type": "font"},
+        ],
+        "node": {"type": "color"},
+    });
+    let schema = data_schema(&template).expect("a schema");
+    let properties = &schema["properties"];
+    assert_eq!(properties["line"]["pattern"], r"^[^\n]*$");
+    assert_eq!(properties["lines"].get("pattern"), None);
+    for file in ["photo", "sound", "family"] {
+        assert_eq!(properties[file]["minLength"], 1, "{file}");
+    }
+}
+
+#[test]
+fn lint_takes_a_template_node_whose_type_is_a_parameter() {
+    let template = json!({
+        "template": {"id": "acme/t", "version": 1, "kind": "node"},
+        "params": [{"name": "kind", "type": "enum", "values": ["title", "logo"]}],
+        "node": {"type": {"$param": "kind"}, "text": "{{kind}}"},
+    });
+    let found = lint(&template, None, &[]);
+    assert!(
+        found
+            .iter()
+            .all(|issue| issue.severity == Severity::Warning),
+        "{found:?}"
+    );
+}

@@ -1397,8 +1397,8 @@ def bind(
     templates: abc.Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Binds ``template`` to ``data``, replacing its parameters and expanding its ``owner/name``
-    template nodes (from ``templates`` and :data:`TEMPLATES`) into a plain spec (or node).
-    ``theme`` replaces a video template's theme. A spec without a ``template`` header only has
+    template nodes, those in the data too (from ``templates`` and :data:`TEMPLATES`), into a
+    plain spec (or node). ``theme`` replaces a video template's theme. A spec without a ``template`` header only has
     its template nodes expanded.
 
     Raises :class:`~alpha2.Alpha2ComposeError` naming where the template or data does not bind.
