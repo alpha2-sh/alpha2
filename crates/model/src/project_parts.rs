@@ -1,11 +1,13 @@
 //! Loads a project from a document that leaves out large elements, and those elements by key.
 
+use crate::diagnose::PROJECT_ROOT;
 use crate::{
     Clip, Composition, CompositionNode, DataSet, EffectResource, Generator, MAX_CLIPS,
     MAX_CLIPS_PER_TRACK, MAX_COMPOSITION_NODES, MAX_COMPOSITIONS, MAX_DATA_SETS,
     MAX_EFFECT_RESOURCES, MAX_PROJECT_JSON_BYTES, MAX_SHAPE_DEPTH, MAX_SHAPE_ITEMS, MediaSource,
     NodeOp, Project, ProjectLoadError, ShapeItem, ValidProject,
 };
+use alpha2_diagnose::Path;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -261,6 +263,41 @@ enum ItemsOf {
 }
 
 impl At {
+    fn path(&self) -> Path {
+        let project = Path::root(PROJECT_ROOT);
+        let source = |index| project.key("sources").index(index);
+        let composition = |index| project.key("compositions").index(index);
+        match self {
+            Self::Project => project,
+            &Self::Source(index) => source(index),
+            &Self::EffectResource(index) => project.key("effect_resources").index(index),
+            &Self::Composition(index) => composition(index),
+            &Self::Data(index) => project.key("data").index(index),
+            &Self::Clip { track, clip } => project
+                .key("timeline")
+                .key("tracks")
+                .index(track)
+                .key("clips")
+                .index(clip),
+            &Self::Node {
+                composition: of,
+                node,
+            } => composition(of).key("nodes").index(node),
+            Self::Item { of, path } => {
+                let generator = match *of {
+                    ItemsOf::Source(index) => source(index),
+                    ItemsOf::Node {
+                        composition: of,
+                        node,
+                    } => composition(of).key("nodes").index(node).key("op"),
+                }
+                .key("generator");
+                path.iter()
+                    .fold(generator, |group, index| group.key("items").index(*index))
+            }
+        }
+    }
+
     fn element(&self, place: Place, index: usize) -> Option<Self> {
         let item = |of| Self::Item {
             of,
@@ -368,6 +405,15 @@ impl Assembly<'_> {
         crate::tests::PARSED_PARTS.set(crate::tests::PARSED_PARTS.get() + 1);
         let mut part: T =
             crate::tagged::from_json_else_as_derived(sent.json).map_err(ProjectLoadError::Json)?;
+        crate::project::check_form(
+            sent.json,
+            |schema| {
+                schema
+                    .definition(T::DEFINITION)
+                    .expect("the project schema defines every part")
+            },
+            &at.path(),
+        )?;
         let gaps = gaps(sent.left_out)?;
         self.fill(&mut part, &gaps, &at, level)?;
         self.held.insert(
@@ -455,6 +501,8 @@ trait LeavesOut {
 }
 
 trait Part: LeavesOut + DeserializeOwned + Clone {
+    const DEFINITION: &'static str;
+
     fn find<'p>(project: &'p Project, at: &At) -> Option<&'p Self>;
 }
 
@@ -489,6 +537,8 @@ impl LeavesOut for Project {
 impl LeavesOut for EffectResource {}
 
 impl Part for EffectResource {
+    const DEFINITION: &'static str = "EffectResource";
+
     fn find<'p>(project: &'p Project, at: &At) -> Option<&'p Self> {
         match *at {
             At::EffectResource(resource) => project.effect_resources.get(resource),
@@ -500,6 +550,8 @@ impl Part for EffectResource {
 impl LeavesOut for DataSet {}
 
 impl Part for DataSet {
+    const DEFINITION: &'static str = "DataSet";
+
     fn find<'p>(project: &'p Project, at: &At) -> Option<&'p Self> {
         match *at {
             At::Data(set) => project.data.get(set),
@@ -511,6 +563,8 @@ impl Part for DataSet {
 impl LeavesOut for Clip {}
 
 impl Part for Clip {
+    const DEFINITION: &'static str = "Clip";
+
     fn find<'p>(project: &'p Project, at: &At) -> Option<&'p Self> {
         match *at {
             At::Clip { track, clip } => project.timeline.tracks.get(track)?.clips.get(clip),
@@ -548,6 +602,8 @@ impl LeavesOut for MediaSource {
 }
 
 impl Part for MediaSource {
+    const DEFINITION: &'static str = "MediaSource";
+
     fn find<'p>(project: &'p Project, at: &At) -> Option<&'p Self> {
         match *at {
             At::Source(source) => project.sources.get(source),
@@ -570,6 +626,8 @@ impl LeavesOut for Composition {
 }
 
 impl Part for Composition {
+    const DEFINITION: &'static str = "Composition";
+
     fn find<'p>(project: &'p Project, at: &At) -> Option<&'p Self> {
         match *at {
             At::Composition(composition) => project.compositions.get(composition),
@@ -596,6 +654,8 @@ impl LeavesOut for CompositionNode {
 }
 
 impl Part for CompositionNode {
+    const DEFINITION: &'static str = "CompositionNode";
+
     fn find<'p>(project: &'p Project, at: &At) -> Option<&'p Self> {
         match *at {
             At::Node { composition, node } => {
@@ -622,6 +682,8 @@ impl LeavesOut for ShapeItem {
 }
 
 impl Part for ShapeItem {
+    const DEFINITION: &'static str = "ShapeItem";
+
     fn find<'p>(project: &'p Project, at: &At) -> Option<&'p Self> {
         let At::Item { of, path } = at else {
             return None;

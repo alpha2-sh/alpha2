@@ -24,6 +24,6 @@ npm run generate:schema
 
 `scripts/check-schema-fresh.sh` (run in CI) fails when any of them differs from what the Rust crates generate.
 
-The project schema describes shape: JSON types, required fields, enumerated and tagged values, the rejection of unknown fields, and the count limit of every list (`maxItems`, and `maxProperties` for an effect or generator node's `inputs`). A document it rejects is never a valid project. One it accepts may still be invalid: value ranges, references between items, keyframe order, transition coverage, and what a composition's `time_offset` nodes may read and draw again are checked by `Project::validate` and by `validateProject` in `alpha2/project`.
+The project schema describes shape: JSON types, required fields, enumerated and tagged values, the rejection of unknown fields, and the count limit of every list (`maxItems`, and `maxProperties` for an effect or generator node's `inputs`). A document it rejects is never a valid project. The engine reads exactly the forms it states: a tag is a string and not a number, and an object is not written as a list. One it accepts may still be invalid: value ranges, references between items, keyframe order, transition coverage, and what a composition's `time_offset` nodes may read and draw again are checked by `Project::validate` and by `validateProject` in `alpha2/project`.
 
 What a keyframe's `interpolation`, a value's `before` and `after`, the `split` and `path` modes, and motion blur (`settings.shutter`) mean is in [Keyframes and curves](../docs/animation.md).

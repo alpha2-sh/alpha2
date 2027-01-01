@@ -140,6 +140,13 @@ impl Pack for ProjectPack {
                 }
                 false
             }
+            Verdict::Form { path, message } => {
+                if !judged.covered(&path) {
+                    let span = span_of(judged.tree, &path);
+                    out.push_bare(Diagnostic::new(&codes::LOAD_REFUSED, path, message).at(span));
+                }
+                false
+            }
             Verdict::Invalid(errors) => {
                 let index = IdIndex::build(judged.tree, judged.root);
                 let locator = Locator::new(judged.tree, judged.root, &index);
@@ -162,6 +169,7 @@ enum Verdict {
     Accepted(Box<Project>),
     TooLarge { bytes: usize },
     Json(serde_json::Error),
+    Form { path: Path, message: String },
     Invalid(Vec<ModelError>),
 }
 
@@ -177,6 +185,7 @@ fn verdict(text: &str) -> Verdict {
         }
         Err(ProjectLoadError::TooLarge { bytes, .. }) => Verdict::TooLarge { bytes },
         Err(ProjectLoadError::Json(error)) => Verdict::Json(error),
+        Err(ProjectLoadError::Form { path, message }) => Verdict::Form { path, message },
         Err(ProjectLoadError::InvalidProject(error)) => Verdict::Invalid(vec![error]),
     }
 }

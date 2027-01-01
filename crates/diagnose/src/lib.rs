@@ -11,6 +11,7 @@ pub mod codes;
 mod diagnostic;
 mod findings;
 pub mod fix;
+pub mod forms;
 mod path;
 pub mod read;
 pub mod render;
