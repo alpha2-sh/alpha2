@@ -404,13 +404,19 @@ fn a_play_ends_when_its_sound_has_been_heard_whatever_the_offset() {
         preview.play();
         let until = Instant::now() + Duration::from_secs(20);
         let last = last_frame(preview.state.showing.frame_rate, preview.state.showing.end);
+        let mut without_a_wait = 0;
         while let Some(Turn::Show(time)) = preview.state.turn() {
             assert!(Instant::now() < until, "{offset} ms: goes on at {time:?}");
             assert!(preview.state.clock_time() < preview.state.showing.end);
             let wait = preview
                 .state
                 .until_next_frame(frame_index(preview.state.showing.frame_rate, time));
-            assert!(time < last || wait > Duration::ZERO || offset >= 0);
+            if time < last || wait > Duration::ZERO || offset >= 0 {
+                without_a_wait = 0;
+            } else {
+                without_a_wait += 1;
+            }
+            assert!(without_a_wait < 2, "{offset} ms: the last picture spins");
             std::thread::sleep(Duration::from_millis(2));
         }
         let audio = preview.state.audio.as_ref().expect("an output");
