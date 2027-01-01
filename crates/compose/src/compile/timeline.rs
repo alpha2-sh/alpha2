@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
-use alpha2_model::{ClipEffect, ClipId, ClipTransition, TimeMap};
+use alpha2_model::{Clip, ClipEffect, ClipId, ClipTransition, TimeMap};
 use alpha2_time::{MediaTime, TimeRange};
 
 use crate::ComposeError;
 use crate::lower::{
-    Content, GridLayout, Head, Prim, SequencePrim, StackPrim, VideoContent, add_ticks, ticks_scaled,
+    AnimPrim, Content, GridLayout, Head, Prim, SequencePrim, StackPrim, VideoContent, Visual,
+    add_ticks, ticks_scaled,
 };
 use crate::spec::{GridLength, Transition, WhenLong, WhenShort};
 
@@ -125,25 +126,60 @@ impl Context<'_> {
         area: &Slot,
         parent: &str,
     ) -> Result<Option<Slot>, ComposeError> {
+        let Some(placed) = self.place_cell(child, area, parent)? else {
+            return Ok(None);
+        };
+        let makes_layers_over_time = matches!(
+            child,
+            Prim::Sequence(_) | Prim::Captions(_) | Prim::Audio(_)
+        );
+        let has_ended = placed.start + placed.own < area.start + area.own;
+        Ok(Some(if makes_layers_over_time && has_ended {
+            Slot {
+                len: placed.own,
+                hold: Hold::None,
+                ..placed
+            }
+        } else {
+            placed
+        }))
+    }
+
+    fn place_cell(
+        &mut self,
+        child: &Prim,
+        area: &Slot,
+        parent: &str,
+    ) -> Result<Option<Slot>, ComposeError> {
         let at = child.head().at.unwrap_or(0);
-        if at >= area.len {
-            self.warn(
-                &crate::diagnose::LINT_STARTS_AFTER_END,
-                &child.head().path,
-                format!("it starts after {parent} ends, so it is not shown"),
-            );
+        if at >= area.own {
+            self.warn_starts_after_end(&child.head().path, parent);
             return Ok(None);
         }
-        let remaining = area.len - at;
-        let len = match self.length(child)? {
-            Length::Fixed(ticks) if area.hold == Hold::None => ticks.min(remaining),
-            Length::Fixed(_) | Length::Flexible(_) => remaining,
+        let remaining = area.own - at;
+        let own = match self.length(child)? {
+            Length::Fixed(ticks) => ticks.min(remaining),
+            Length::Flexible(_) => remaining,
+        };
+        let len = if area.hold == Hold::None {
+            own
+        } else {
+            area.len - at
         };
         Ok(Some(Slot {
             start: area.start + at,
             len,
+            own,
             ..area.clone()
         }))
+    }
+
+    fn warn_starts_after_end(&mut self, path: &str, parent: &str) {
+        self.warn(
+            &crate::diagnose::LINT_STARTS_AFTER_END,
+            path,
+            format!("it starts after {parent} ends, so it is not shown"),
+        );
     }
 
     /// Places `prim` in `slot`, adding its lanes to `out`.
@@ -161,9 +197,85 @@ impl Context<'_> {
         slot.owners.extend(prim.head().id.clone());
         self.resolve_motion(prim.head(), &mut slot);
         self.here.push(prim.head().path.clone());
-        let emitted = self.emit_prim(prim, &slot, out);
+        let emitted = if slot.own < slot.len && repeats_whole(prim, &slot) {
+            self.emit_passes(prim, &slot, out)
+        } else {
+            self.emit_prim(prim, &slot, out)
+        };
         self.here.pop();
         emitted
+    }
+
+    fn emit_passes(
+        &mut self,
+        prim: &Prim,
+        slot: &Slot,
+        out: &mut Lanes,
+    ) -> Result<(), ComposeError> {
+        let end = slot.start + slot.len;
+        let mut lanes = Lanes::default();
+        let mut start = slot.start;
+        for pass in 0.. {
+            if start >= end {
+                break;
+            }
+            let whole = Slot {
+                start,
+                len: slot.own,
+                ..slot.clone()
+            };
+            let warned = self.warnings.len();
+            let mut fresh = Lanes::default();
+            self.emit_prim(prim, &whole, &mut fresh)?;
+            if pass > 0 {
+                self.warnings.truncate(warned);
+            }
+            if start + slot.own > end {
+                self.cut_lanes(&mut fresh, (start, end));
+            }
+            lanes.share(fresh);
+            check_lanes(&lanes, &prim.head().path, &format!("pass {pass}"))?;
+            start += slot.own;
+        }
+        out.stack(lanes);
+        Ok(())
+    }
+
+    fn cut_lanes(&mut self, lanes: &mut Lanes, (start, end): (i64, i64)) {
+        let inside = |given: TimeRange| {
+            let (from, to) = (
+                given.start().ticks().max(start),
+                given.end().ticks().min(end),
+            );
+            (from < to).then(|| range(from, to))
+        };
+        for lane in lanes.visual.iter_mut().chain(&mut lanes.audio) {
+            lane.clips = std::mem::take(&mut lane.clips)
+                .iter()
+                .flat_map(|clip| self.clip_window(clip, range(start, end)))
+                .collect();
+            lane.transitions.retain_mut(|transition| {
+                let kept = inside(transition.timeline_range);
+                transition.timeline_range = kept.unwrap_or(transition.timeline_range);
+                kept.is_some()
+            });
+            if let Some(captions) = &mut lane.captions {
+                captions.cues.retain_mut(|cue| {
+                    let kept = inside(cue.timeline_range);
+                    cue.timeline_range = kept.unwrap_or(cue.timeline_range);
+                    crate::lower::clip_runs(cue);
+                    kept.is_some()
+                });
+            }
+        }
+        for lanes in [&mut lanes.visual, &mut lanes.audio] {
+            lanes.retain(|lane| lane.extent().is_some());
+        }
+    }
+
+    fn clip_window(&mut self, clip: &Clip, window: TimeRange) -> Vec<Clip> {
+        let settings = self.settings.clone();
+        alpha2_eval::edit::clip_window(clip, window, &settings, || self.clip_id())
     }
 
     fn emit_prim(&mut self, prim: &Prim, slot: &Slot, out: &mut Lanes) -> Result<(), ComposeError> {
@@ -196,15 +308,15 @@ impl Context<'_> {
         }
         let (start, end) = (slot.start, slot.start + slot.len);
         let mut trimmed = false;
+        let mut never_enters = false;
         for motion in motions {
             let mut entered = start;
             if let Some(preset) = motion.enter {
                 let from = start.saturating_add(slot.delay).min(end);
                 entered = (from + preset.duration).min(end);
                 trimmed |= from + preset.duration > end;
-                if entered > from {
-                    slot.motions.push(Ramp::enter(&preset, from, entered));
-                }
+                never_enters |= from == end;
+                slot.motions.push(Ramp::enter(&preset, from, entered));
             }
             if let Some(preset) = motion.exit {
                 let from = (end - preset.duration).max(start);
@@ -212,8 +324,17 @@ impl Context<'_> {
                 slot.motions.push(Ramp::exit(&preset, from, end));
             }
         }
-        slot.delay = 0;
-        if trimmed {
+        let turn = start.saturating_add(std::mem::take(&mut slot.delay));
+        if never_enters {
+            self.warn(
+                &crate::diagnose::LINT_OVERLAPPING_MOTIONS,
+                &head.path,
+                format!(
+                    "its entrance would start at {} s, when it has ended, so it never comes in",
+                    seconds(turn)
+                ),
+            );
+        } else if trimmed {
             self.warn(
                 &crate::diagnose::LINT_OVERLAPPING_MOTIONS,
                 &head.path,
@@ -231,7 +352,7 @@ impl Context<'_> {
         out: &mut Lanes,
     ) -> Result<(), ComposeError> {
         let mut lanes = Lanes::default();
-        let end = slot.start + slot.len;
+        let end = slot.start + slot.own;
         let overlap = sequence.transition.as_ref().map_or(0, transition_ticks);
         let mut cursor = slot.start;
         // The previous child's last clip, when the child was one picture.
@@ -264,6 +385,9 @@ impl Context<'_> {
             }
             let start = if joined { cursor - overlap } else { cursor };
             if start >= end {
+                for late in &sequence.children[index..] {
+                    self.warn_starts_after_end(&late.head().path, "its parent");
+                }
                 break;
             }
             if joined
@@ -279,7 +403,13 @@ impl Context<'_> {
                     ),
                 ));
             }
-            let len = length.min(end - start);
+            let own = length.min(end - start);
+            let is_last = index + 1 == sequence.children.len() || start + length - overlap >= end;
+            let len = if is_last && slot.hold == Hold::Freeze {
+                slot.start + slot.len - start
+            } else {
+                own
+            };
             let single = matches!(child, Prim::Visual(_));
             let transition = sequence.transition.as_ref().filter(|_| joined);
             let mut engine_transition = joined && single && outgoing.is_some();
@@ -330,15 +460,14 @@ impl Context<'_> {
             let child_slot = Slot {
                 start,
                 len,
+                own,
                 ramp: (joined && !engine_transition).then_some((start, overlap)),
-                hold: Hold::None,
+                hold: if len > own { Hold::Freeze } else { Hold::None },
                 ..slot.clone()
             };
             self.emit(child, &child_slot, &mut fresh)?;
             // Compose crosses the two sides' sound over the transition at a join.
-            let followed = overlap > 0
-                && index + 1 < sequence.children.len()
-                && start + length - overlap < end;
+            let followed = overlap > 0 && !is_last;
             self.fade_join(
                 &mut fresh,
                 (start, start + len),
@@ -387,7 +516,7 @@ impl Context<'_> {
             } else {
                 lanes.share(fresh)
             };
-            check_lanes(&lanes, &sequence.head.path, index)?;
+            check_lanes(&lanes, &sequence.head.path, &format!("child {index}"))?;
             outgoing = match (single, placed.first()) {
                 (true, Some(&lane)) => lanes.visual[lane].clips.last().map(|clip| Outgoing {
                     lane,
@@ -478,13 +607,18 @@ impl Context<'_> {
             .transpose()?;
         let mut area = slot.clone();
         area.hold = stack.grid.map_or(slot.hold, |grid| match grid.length {
-            GridLength::Shortest => Hold::None,
+            GridLength::Shortest => slot.hold,
             GridLength::LongestFreeze => Hold::Freeze,
             GridLength::LongestLoop => Hold::Loop,
         });
         for (index, child) in stack.children.iter().enumerate() {
             area.rect = cells.as_ref().map_or(rect, |cells| cells[index]);
-            let Some(placed) = self.place(child, &area, "its parent")? else {
+            let placed = if stack.grid.is_some() {
+                self.place_cell(child, &area, "its parent")?
+            } else {
+                self.place(child, &area, "its parent")?
+            };
+            let Some(placed) = placed else {
                 continue;
             };
             let staggered = stack.head.stagger > 0;
@@ -511,9 +645,9 @@ impl Context<'_> {
     }
 }
 
-/// Refuses a lane of `lanes` that holds more clips, transitions or cues than a track does, at the
-/// sequence's `path`, once child `index` is placed.
-fn check_lanes(lanes: &Lanes, path: &str, index: usize) -> Result<(), ComposeError> {
+/// Refuses a lane of `lanes` that holds more clips, transitions or cues than a track does, at
+/// `path`, once `placed` is.
+fn check_lanes(lanes: &Lanes, path: &str, placed: &str) -> Result<(), ComposeError> {
     for lane in lanes.visual.iter().chain(&lanes.audio) {
         let cues = lane
             .captions
@@ -532,7 +666,7 @@ fn check_lanes(lanes: &Lanes, path: &str, index: usize) -> Result<(), ComposeErr
                 return Err(ComposeError::new(
                     path,
                     format!(
-                        "with child {index} one of its tracks holds {count} {what}, and a track \
+                        "with {placed} one of its tracks holds {count} {what}, and a track \
                          holds at most {most}"
                     ),
                 ));
@@ -561,94 +695,180 @@ fn edge_clips(prim: &Prim, len: i64) -> Option<(i64, i64)> {
     };
     Some(match &visual.content {
         Content::Video(video) => {
-            match video_plan(video, &visual.head.path, Hold::None, len).ok()? {
+            match video_plan(video, &visual.head.path, Hold::None, len, len).ok()? {
                 VideoPlan::Play { play, freeze: true } => (play, len - play),
                 VideoPlan::Play { play, .. } => (play, play),
-                VideoPlan::Stretch | VideoPlan::Loop => (len, len),
+                VideoPlan::Stretch { .. } | VideoPlan::Loop { .. } => (len, len),
             }
         }
         _ => (len, len),
     })
 }
 
-/// The clips a video becomes in a slot `len` long.
+/// The clips a video becomes in a slot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum VideoPlan {
-    /// One clip whose source range fills the slot at another speed.
-    Stretch,
-    /// One clip that repeats its source range.
-    Loop,
+    /// One clip whose whole source range fills `to` ticks at another speed, then a held last frame
+    /// to the slot's end if `freeze`.
+    Stretch { to: i64, freeze: bool },
+    /// One clip that repeats the source range up to `source_end`.
+    Loop { source_end: i64 },
     /// One clip that plays `play` ticks, then a held last frame to the slot's end if `freeze`.
     Play { play: i64, freeze: bool },
 }
 
-/// How `video` fills a slot `len` long under `hold`, or why it refuses to.
+fn after_its_end(video: &VideoContent, hold: Hold) -> WhenShort {
+    match video.when_short {
+        Some(policy @ (WhenShort::Freeze | WhenShort::Loop | WhenShort::Blank)) => policy,
+        Some(WhenShort::Stretch | WhenShort::Error) | None => match hold {
+            Hold::Loop => WhenShort::Loop,
+            Hold::Freeze | Hold::None => WhenShort::Freeze,
+        },
+    }
+}
+
+fn hinders_a_loop_clip(video: &VideoContent) -> Option<(&'static str, &'static str)> {
+    #[allow(clippy::float_cmp)]
+    let sped = video.speed != 1.0;
+    if sped {
+        Some(("speed", "plays at speed 1"))
+    } else if !video.speed_points.is_empty() {
+        Some(("speed_points", "plays at speed 1"))
+    } else if video.reverse {
+        Some(("reverse", "plays forward"))
+    } else if video.pitch_cents != 0.0 {
+        Some(("pitch_cents", "keeps its pitch"))
+    } else {
+        None
+    }
+}
+
+/// How `video` fills a slot `len` long, of which its node plays `own`, under `hold`, or why it
+/// refuses to.
 pub(super) fn video_plan(
     video: &VideoContent,
     path: &str,
     hold: Hold,
+    own: i64,
     len: i64,
 ) -> Result<VideoPlan, ComposeError> {
     let natural = video.natural();
-    let short = match video.when_short {
-        Some(policy) => policy,
-        None => match hold {
-            Hold::Loop => WhenShort::Loop,
-            Hold::Freeze | Hold::None => WhenShort::Freeze,
-        },
-    };
+    let cut = own < natural;
+    let rest = after_its_end(video, hold);
     let refuse = |what: &str| {
         ComposeError::new(
             path,
             format!("the video is {what} than its node, and it says to refuse that"),
         )
     };
-    if len > natural && !video.looped && short == WhenShort::Error {
+    if !cut && len > natural && !video.looped && video.when_short == Some(WhenShort::Error) {
         return Err(refuse("shorter"));
     }
-    if len < natural && video.when_long == WhenLong::Error {
+    if cut && video.when_long == WhenLong::Error {
         return Err(refuse("longer"));
     }
-    let stretches = !video.looped
-        && ((len > natural && short == WhenShort::Stretch)
-            || (len < natural && video.when_long == WhenLong::Stretch));
-    if stretches {
-        return Ok(VideoPlan::Stretch);
+    if !video.looped {
+        if !cut && len > natural && video.when_short == Some(WhenShort::Stretch) {
+            return Ok(VideoPlan::Stretch {
+                to: len,
+                freeze: false,
+            });
+        }
+        if cut && video.when_long == WhenLong::Stretch {
+            return Ok(VideoPlan::Stretch {
+                to: own,
+                freeze: len > own && rest == WhenShort::Freeze,
+            });
+        }
     }
-    if video.looped || (short == WhenShort::Loop && len > natural) {
-        #[allow(clippy::float_cmp)]
-        let sped = video.speed != 1.0;
-        if sped {
+    let play = own.min(natural);
+    if video.looped || (rest == WhenShort::Loop && len > play) {
+        if let Some((field, does)) = hinders_a_loop_clip(video) {
             return Err(ComposeError::new(
-                &format!("{path}.speed"),
-                "a video that loops (loop, when_short loop or a longest_loop grid) plays at speed 1",
+                &format!("{path}.{field}"),
+                format!("a video that loops (loop, when_short loop or a longest_loop grid) {does}"),
             ));
         }
-        if !video.speed_points.is_empty() {
-            return Err(ComposeError::new(
-                &format!("{path}.speed_points"),
-                "a video that loops (loop, when_short loop or a longest_loop grid) plays at speed 1",
-            ));
-        }
-        if video.reverse {
-            return Err(ComposeError::new(
-                &format!("{path}.reverse"),
-                "a video that loops (loop, when_short loop or a longest_loop grid) plays forward",
-            ));
-        }
-        if video.pitch_cents != 0.0 {
-            return Err(ComposeError::new(
-                &format!("{path}.pitch_cents"),
-                "a video that loops (loop, when_short loop or a longest_loop grid) keeps its pitch",
-            ));
-        }
-        return Ok(VideoPlan::Loop);
+        return Ok(VideoPlan::Loop {
+            source_end: if cut && !video.looped {
+                video.trim_start + own
+            } else {
+                video.trim_end
+            },
+        });
     }
-    let play = len.min(natural);
     Ok(VideoPlan::Play {
         play,
-        freeze: short == WhenShort::Freeze && len > play,
+        freeze: rest == WhenShort::Freeze && len > play,
     })
+}
+
+fn repeats_whole(prim: &Prim, slot: &Slot) -> bool {
+    match prim {
+        Prim::Visual(visual) => match &visual.content {
+            Content::Video(video) => {
+                !video.looped
+                    && after_its_end(video, slot.hold) == WhenShort::Loop
+                    && slot.own < video.natural()
+                    && (hinders_a_loop_clip(video).is_some()
+                        || video.when_long == WhenLong::Stretch)
+            }
+            _ => slot.hold == Hold::Loop && changes_over_time(visual),
+        },
+        Prim::Raw(..) => false,
+        _ => slot.hold == Hold::Loop && !goes_on_by_layers(prim, slot.own),
+    }
+}
+
+fn goes_on_by_layers(prim: &Prim, own: i64) -> bool {
+    let Prim::Stack(stack) = prim else {
+        return false;
+    };
+    stack.head.stagger == 0
+        && stack.children.iter().all(|child| {
+            let head = child.head();
+            if head.at.is_some_and(|at| at > 0) || head.motion.is_some() {
+                return false;
+            }
+            match child {
+                Prim::Stack(_) => goes_on_by_layers(child, own),
+                Prim::Visual(visual) => match &visual.content {
+                    Content::Video(video) => {
+                        let lasts = head.duration.unwrap_or_else(|| video.natural()).min(own);
+                        video.looped
+                            || (after_its_end(video, Hold::Loop) == WhenShort::Loop
+                                && lasts == own.min(video.natural())
+                                && lasts == own
+                                && hinders_a_loop_clip(video).is_none()
+                                && !(own < video.natural() && video.when_long == WhenLong::Stretch))
+                    }
+                    _ => {
+                        head.duration.is_none_or(|duration| duration >= own)
+                            && !changes_over_time(visual)
+                    }
+                },
+                _ => false,
+            }
+        })
+}
+
+fn changes_over_time(visual: &Visual) -> bool {
+    let keyed = |anim: &AnimPrim<f32>| matches!(anim, AnimPrim::Keys(..));
+    visual.zoom.as_ref().is_some_and(keyed)
+        || match &visual.content {
+            Content::Text(text) => text.reveal.is_some(),
+            Content::Color(_) | Content::Image { .. } => false,
+            Content::Generator(generator) => generator
+                .params
+                .values()
+                .any(|param| matches!(param, AnimPrim::Keys(..))),
+            Content::Shape(shape) => shape.is_keyed(),
+            Content::Layout(root, inputs) => {
+                !inputs.is_empty()
+                    || serde_json::to_string(root).is_ok_and(|text| text.contains("\"keyframes\""))
+            }
+            Content::Video(_) | Content::Counter(_) => true,
+        }
 }
 
 pub(super) fn played_range(
@@ -659,17 +879,20 @@ pub(super) fn played_range(
 ) -> Result<(TimeRange, TimeMap, i64), ComposeError> {
     let (first, end) = (video.trim_start, video.trim_end);
     let last_frame = (end - video.frame_ticks).max(first);
+    let cut = play < video.natural();
     if video.reverse {
         let from = (end - ticks_scaled(play, video.speed)).clamp(first, end - 1);
-        return Ok((range(from, end), TimeMap::Reverse, first));
+        let held = if cut { from } else { first };
+        return Ok((range(from, end), TimeMap::Reverse, held));
     }
     if video.speed_points.is_empty() {
         let to = (first + ticks_scaled(play, video.speed)).min(end);
-        return Ok((
-            range(first, to.max(first + 1)),
-            TimeMap::Forward,
-            last_frame,
-        ));
+        let held = if cut {
+            (to - video.frame_ticks).max(first)
+        } else {
+            last_frame
+        };
+        return Ok((range(first, to.max(first + 1)), TimeMap::Forward, held));
     }
     let point = |at: i64, speed: f64| alpha2_eval::SpeedPoint {
         time: MediaTime::from_ticks(start + at),
@@ -703,10 +926,11 @@ pub(super) fn played_range(
             "the speeds play the whole video in less than one tick",
         ));
     }
+    let held = if cut { reached - 1 } else { reached };
     Ok((
         range(first, reached.max(first + 1)),
         time_map,
-        reached.min(last_frame).max(first),
+        held.min(last_frame).max(first),
     ))
 }
 

@@ -132,6 +132,14 @@ pub static LINT_STARTS_AFTER_END: Code = Code {
     summary: "A node starts after its parent or the video ends, so it is not shown.",
 };
 
+/// A raw fragment lasts past the video's end.
+pub static LINT_LASTS_PAST_END: Code = Code {
+    name: "lint.lasts_past_end",
+    severity: Severity::Warning,
+    level: 2,
+    summary: "A raw fragment lasts past the video's end, so the video is longer than its length.",
+};
+
 /// Blocks of a caption file that are not cues were skipped.
 pub static LINT_SKIPPED_CAPTION_BLOCKS: Code = Code {
     name: "lint.skipped_caption_blocks",
@@ -180,6 +188,7 @@ pub static CODES: &[&Code] = &[
     &TEMPLATE_SPEC,
     &LINT_OVERLAPPING_MOTIONS,
     &LINT_STARTS_AFTER_END,
+    &LINT_LASTS_PAST_END,
     &LINT_SKIPPED_CAPTION_BLOCKS,
     &LINT_CAPTIONS_WITHOUT_WORD_TIMES,
     &LINT_TRIM_PAST_END,

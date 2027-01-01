@@ -287,12 +287,12 @@ pub(crate) enum GeometryPrim {
     Path(alpha2_model::Path),
 }
 
-impl MaskShapePrim {
+impl GeometryPrim {
     /// Its animations' last keys from the start of a span `length` long.
-    pub(crate) fn last_keys(&self, length: i64) -> Vec<Option<i64>> {
+    fn last_keys(&self, length: i64) -> Vec<Option<i64>> {
         use crate::compile::last_key;
-        let mut last = match &self.geometry {
-            GeometryPrim::Rect {
+        match self {
+            Self::Rect {
                 center,
                 size,
                 corner,
@@ -303,7 +303,7 @@ impl MaskShapePrim {
                 last_key(corner, length),
                 last_key(rotation, length),
             ],
-            GeometryPrim::Ellipse {
+            Self::Ellipse {
                 center,
                 size,
                 rotation,
@@ -312,7 +312,7 @@ impl MaskShapePrim {
                 last_key(size, length),
                 last_key(rotation, length),
             ],
-            GeometryPrim::Polystar {
+            Self::Polystar {
                 center,
                 outer,
                 inner,
@@ -326,9 +326,32 @@ impl MaskShapePrim {
                 last_key(roundness, length),
                 last_key(rotation, length),
             ],
-            GeometryPrim::Path(_) => Vec::new(),
-        };
-        last.push(last_key(&self.feather, length));
+            Self::Path(_) => Vec::new(),
+        }
+    }
+}
+
+impl ShapeContent {
+    pub(crate) fn is_keyed(&self) -> bool {
+        let keyed = |anim: &AnimPrim<f32>| matches!(anim, AnimPrim::Keys(..));
+        let trim = self
+            .trim
+            .iter()
+            .flat_map(|trim| [&trim.start, &trim.end, &trim.offset]);
+        let width = self.stroke.iter().map(|stroke| &stroke.width);
+        trim.chain(width).any(keyed)
+            || self
+                .geometry
+                .iter()
+                .any(|geometry| geometry.last_keys(0).iter().any(Option::is_some))
+    }
+}
+
+impl MaskShapePrim {
+    /// Its animations' last keys from the start of a span `length` long.
+    pub(crate) fn last_keys(&self, length: i64) -> Vec<Option<i64>> {
+        let mut last = self.geometry.last_keys(length);
+        last.push(crate::compile::last_key(&self.feather, length));
         last
     }
 }

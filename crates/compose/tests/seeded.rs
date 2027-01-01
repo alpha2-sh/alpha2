@@ -460,3 +460,133 @@ fn seeded_mistakes_in_specs_are_found_where_they_were_made() {
         misses.join("\n")
     );
 }
+
+const SECOND: i64 = 120_000;
+const FRAME: i64 = SECOND / 30;
+const SPED_FRAME: i64 = FRAME * 8 / 3;
+
+fn half_seconds(random: &mut Random, most: usize) -> f64 {
+    f64::from(u32::try_from(random.below(most) + 1).expect("small")) / 2.0
+}
+
+fn gapless_node(random: &mut Random, depth: usize) -> Value {
+    let duration = half_seconds(random, 6);
+    match random.below(if depth == 0 { 6 } else { 9 }) {
+        0 => json!({"type": "media", "path": "a.mp4"}),
+        1 => json!({"type": "media", "path": "a.mp4", "duration": duration}),
+        2 => json!({"type": "media", "path": "a.mp4", "duration": duration, "reverse": true}),
+        3 => json!({"type": "media", "path": "a.mp4", "duration": 1.5, "when_long": "stretch"}),
+        4 => json!({"type": "media", "path": "a.mp4", "trim_start": 1, "trim_end": 2.5}),
+        5 => json!({"type": "color", "color": "#ff0000", "duration": duration}),
+        6 => json!({"type": "stack", "children": [gapless_node(random, depth - 1)]}),
+        7 => json!({"type": "mask", "shapes": [{"shape": "ellipse"}],
+            "content": gapless_node(random, 0)}),
+        _ => {
+            let count = random.below(3) + 1;
+            let children = (0..count)
+                .map(|_| gapless_node(random, depth - 1))
+                .collect::<Vec<_>>();
+            json!({"type": "sequence", "children": children})
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    Nothing,
+    Color,
+    VideoAt(i64),
+}
+
+fn shown(project: &alpha2_model::Project, first: usize, time: i64) -> Shown {
+    let time = alpha2_time::MediaTime::from_ticks(time);
+    let video = |clip: &alpha2_model::Clip| {
+        project.sources.iter().any(|source| {
+            source.id == clip.source_id && source.kind == alpha2_model::MediaKind::Video
+        })
+    };
+    let matte = |clip: &alpha2_model::Clip| {
+        project
+            .timeline
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .any(|other| {
+                other
+                    .matte
+                    .as_ref()
+                    .is_some_and(|matte| matte.source == clip.id)
+            })
+    };
+    let found = project.timeline.tracks[first..]
+        .iter()
+        .flat_map(|track| &track.clips)
+        .find(|clip| clip.timeline_range.contains(time) && !matte(clip));
+    let Some(clip) = found else {
+        return Shown::Nothing;
+    };
+    if !video(clip) {
+        return Shown::Color;
+    }
+    let source_time = alpha2_eval::picture_source_time(
+        clip.timeline_range,
+        clip.source_range,
+        &clip.time_map,
+        project.settings.frame_rate,
+        time,
+    );
+    Shown::VideoAt(source_time.expect("a time inside the clip").ticks())
+}
+
+#[test]
+fn a_cell_of_a_longest_grid_goes_on_from_what_it_plays_alone() {
+    let facts = json!({"media": {"a.mp4": {"width": 1280, "height": 720, "has_audio": true,
+        "frame_rate": {"num": 30, "den": 1}, "duration_ticks": 4 * SECOND}}});
+    let compiled = |spec: &Value| -> alpha2_model::Project {
+        let text = alpha2_compose::compile_json(&spec.to_string(), &facts.to_string(), &[])
+            .unwrap_or_else(|error| panic!("{spec}: {error}"));
+        let compiled: Value = serde_json::from_str(&text).expect("JSON");
+        serde_json::from_value(compiled["project"].clone()).expect("a project")
+    };
+    let mut random = Random(SEED);
+    for _ in 0..400 {
+        let cell = gapless_node(&mut random, 3);
+        let alone = compiled(&json!({"body": cell}));
+        let own = alone
+            .timeline
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .map(|clip| clip.timeline_range.end().ticks())
+            .max()
+            .expect("a clip");
+        let tenths = own * 10 / SECOND + i64::try_from(random.below(40)).expect("small");
+        let end = tenths * SECOND / 10;
+        let longest = f64::from(i32::try_from(tenths).expect("small")) / 10.0;
+        for length in ["longest_freeze", "longest_loop"] {
+            let grid = compiled(
+                &json!({"body": {"type": "grid", "length": length, "children": [
+                {"type": "color", "duration": longest},
+                cell]}}),
+            );
+            for time in (0..end).step_by(usize::try_from(FRAME).expect("small")) {
+                let (same, apart) = match time {
+                    time if time < own => (time, 1),
+                    _ if length == "longest_freeze" => (own - FRAME, SPED_FRAME),
+                    time => (time % own, 1),
+                };
+                let (found, wanted) = (shown(&grid, 1, time), shown(&alone, 0, same));
+                let close = match (found, wanted) {
+                    (Shown::VideoAt(found), Shown::VideoAt(wanted)) => {
+                        (found - wanted).abs() <= apart
+                    }
+                    (found, wanted) => found == wanted && found != Shown::Nothing,
+                };
+                assert!(
+                    close,
+                    "{length} at {time} of {end}: {found:?}, not {wanted:?}: {cell}"
+                );
+            }
+        }
+    }
+}
