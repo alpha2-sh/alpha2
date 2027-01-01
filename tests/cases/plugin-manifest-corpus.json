@@ -6580,5 +6580,249 @@
         "recommended_backend": "tpu"
       }
     }
+  },
+  {
+    "name": "artifact-written-as-a-list",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.silence",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        [
+          "wasm32",
+          "wasm",
+          "silence.wasm",
+          "000000000000000000000000000000000000000000000000000000000000000a",
+          4
+        ],
+        {
+          "target": "x86_64-unknown-linux-gnu",
+          "type": "cdylib",
+          "url": "libsilence.so",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "vad.onnx",
+          "url": "https://example.com/vad.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.silence",
+        "version": 1,
+        "input": {
+          "media": "audio",
+          "from": [
+            "source"
+          ],
+          "format": "f32",
+          "sample_rate": 16000,
+          "channels": "mono",
+          "block_frames": 512
+        },
+        "params_schema": {
+          "type": "object"
+        },
+        "outputs": [
+          {
+            "name": "silence",
+            "kind": "intervals",
+            "suggest": "remove_ranges"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "resource-written-as-a-list",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.silence",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "silence.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        },
+        {
+          "target": "x86_64-unknown-linux-gnu",
+          "type": "cdylib",
+          "url": "libsilence.so",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        [
+          "vad.onnx",
+          "https://example.com/vad.onnx",
+          "000000000000000000000000000000000000000000000000000000000000000a",
+          4
+        ]
+      ],
+      "descriptor": {
+        "id": "com.example.silence",
+        "version": 1,
+        "input": {
+          "media": "audio",
+          "from": [
+            "source"
+          ],
+          "format": "f32",
+          "sample_rate": 16000,
+          "channels": "mono",
+          "block_frames": 512
+        },
+        "params_schema": {
+          "type": "object"
+        },
+        "outputs": [
+          {
+            "name": "silence",
+            "kind": "intervals",
+            "suggest": "remove_ranges"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "kind-written-as-an-object",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.silence",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": {
+        "extractor": null
+      },
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "silence.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        },
+        {
+          "target": "x86_64-unknown-linux-gnu",
+          "type": "cdylib",
+          "url": "libsilence.so",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "vad.onnx",
+          "url": "https://example.com/vad.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.silence",
+        "version": 1,
+        "input": {
+          "media": "audio",
+          "from": [
+            "source"
+          ],
+          "format": "f32",
+          "sample_rate": 16000,
+          "channels": "mono",
+          "block_frames": 512
+        },
+        "params_schema": {
+          "type": "object"
+        },
+        "outputs": [
+          {
+            "name": "silence",
+            "kind": "intervals",
+            "suggest": "remove_ranges"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "output-kind-written-as-an-object",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.silence",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "silence.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        },
+        {
+          "target": "x86_64-unknown-linux-gnu",
+          "type": "cdylib",
+          "url": "libsilence.so",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "vad.onnx",
+          "url": "https://example.com/vad.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.silence",
+        "version": 1,
+        "input": {
+          "media": "audio",
+          "from": [
+            "source"
+          ],
+          "format": "f32",
+          "sample_rate": 16000,
+          "channels": "mono",
+          "block_frames": 512
+        },
+        "params_schema": {
+          "type": "object"
+        },
+        "outputs": [
+          {
+            "name": "silence",
+            "kind": {
+              "intervals": null
+            },
+            "suggest": "remove_ranges"
+          }
+        ]
+      }
+    }
   }
 ]

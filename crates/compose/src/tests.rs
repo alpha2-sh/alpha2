@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use crate::{Facts, bind_json, compile_json, requirements_json};
 
 mod circles;
+mod forms;
 mod groups;
 mod holds;
 mod inputs;

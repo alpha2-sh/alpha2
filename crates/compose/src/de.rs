@@ -5,10 +5,14 @@
 //! picks its variant by tag or JSON type, parses it with its own path, and passes that path
 //! up in the error message for the level above to join.
 
+use alpha2_diagnose::forms;
+use alpha2_diagnose::schema::{Schema, SchemaId};
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+use crate::ComposeError;
+use crate::diagnose::{path_of, spec_schema};
 use crate::spec::{
     Anim, BoxChild, Canvas, EasingChoice, Ellipsis, FrameRateChoice, Inset, LayoutSize, Loudness,
     MediaItem, Node, PaintChoice, Size, SolidColor, Stop, ThemeChoice, TransitionChoice,
@@ -53,6 +57,24 @@ pub(crate) fn from_value<T: DeserializeOwned>(value: Value) -> Result<T, Located
             },
         }
     })
+}
+
+pub(crate) fn from_value_at<T: DeserializeOwned>(
+    value: Value,
+    root: &str,
+) -> Result<T, ComposeError> {
+    from_value(value)
+        .map_err(|located| ComposeError::new(&join(root, &located.path), located.message))
+}
+
+pub(crate) fn form_refusal(
+    text: &str,
+    at: impl FnOnce(&Schema) -> SchemaId,
+    root: &str,
+) -> Option<ComposeError> {
+    let schema = spec_schema();
+    let found = forms::check(schema, at(schema), text, &path_of(root, "spec"))?;
+    Some(ComposeError::new(&found.path.to_string(), found.message))
 }
 
 fn without_type_name(message: String) -> String {
