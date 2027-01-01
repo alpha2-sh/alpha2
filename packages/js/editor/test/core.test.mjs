@@ -2783,3 +2783,68 @@ test("undefined clears the export range, and is refused by name for a required f
   assert.equal(nameless.ok, false);
   assert.match(nameless.error.message, /name/);
 });
+
+test("what a transaction places and removes again leaves no metadata", () => {
+  const e = createEditor({ document: simple() });
+  const before = e.document.metadata;
+  const second = { start: 0, end: 120000 };
+  const passing = e.dispatch({
+    type: "transaction",
+    commands: [
+      {
+        type: "track.add",
+        track: {
+          id: "passing",
+          name: "Passing",
+          kind: "video",
+          clips: [],
+        },
+      },
+      {
+        type: "track.add",
+        track: {
+          id: "lines",
+          name: "Lines",
+          kind: "caption",
+          captions: { cues: [] },
+        },
+      },
+      {
+        type: "cue.add",
+        trackId: "lines",
+        instanceId: "line",
+        cue: { timeline_range: second, text: "A" },
+      },
+      { type: "track.metadata", id: "passing", patch: { color: "#ff0000" } },
+      {
+        type: "clip.insert",
+        trackId: "passing",
+        clip: {
+          id: "placed",
+          source_id: "s",
+          timeline_range: second,
+          source_range: second,
+        },
+        name: "Placed",
+      },
+      { type: "track.remove", id: "passing" },
+      { type: "track.remove", id: "lines" },
+    ],
+  });
+  assert.ok(passing.ok, passing.error?.message);
+  const { clips, tracks, instanceIds } = e.document.metadata;
+  assert.deepEqual(
+    { clips, tracks, instanceIds },
+    {
+      clips: before.clips,
+      tracks: before.tracks,
+      instanceIds: before.instanceIds,
+    },
+  );
+
+  const gesture = e.beginGesture();
+  const held = e.document.metadata;
+  assert.ok(gesture.update({ type: "clip.move", id: "c", at: 240000 }).ok);
+  assert.equal(e.draft.metadata, held);
+  gesture.cancel();
+});

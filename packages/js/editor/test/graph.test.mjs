@@ -2353,3 +2353,45 @@ test("effect commands keep the controls and inputs of the composition they edit"
     ["Exposure"],
   );
 });
+
+test("a node's place goes with the node, and comes back with undo", () => {
+  const e = createEditor({ document: document() });
+  const ok = (command) => {
+    const result = e.dispatch({ compositionId: "K", ...command });
+    assert.ok(result.ok, `${command.type}: ${result.error?.message}`);
+  };
+  const layout = (id = "K") => graphLayout(e.document)[id];
+  const node = (id, input = "clip") => ({
+    id,
+    op: { type: "effect", input, effect: blur },
+  });
+  ok({ type: "graph.create", clipId: "c" });
+  const place = { t: { x: 900, y: 700 } };
+  ok({ type: "graph.node.add", node: node("t") });
+  ok({ type: "graph.output", nodeId: "t" });
+  ok({ type: "graph.layout", positions: place });
+  ok({ type: "graph.node.remove", ids: ["t"] });
+  assert.equal(layout()?.t, undefined);
+  ok({ type: "graph.node.add", node: node("t") });
+  assert.equal(layout()?.t, undefined);
+  e.undo();
+  e.undo();
+  assert.deepEqual(layout().t, place.t);
+
+  ok({ type: "effect.remove", id: "c", instanceId: "t" });
+  assert.equal(layout(), undefined);
+  e.undo();
+
+  ok({
+    type: "graph.group",
+    ids: ["t"],
+    groupId: "g",
+    definitionId: "D",
+  });
+  assert.deepEqual(Object.keys(layout()), ["g"]);
+  assert.deepEqual(layout("D").t, place.t);
+  ok({ type: "graph.ungroup", nodeId: "g" });
+  const nodes = e.document.project.compositions[0].nodes.map(({ id }) => id);
+  assert.ok(Object.keys(layout()).every((id) => nodes.includes(id)));
+  assert.equal(layout("D"), undefined);
+});
