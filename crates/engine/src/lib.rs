@@ -35,6 +35,7 @@ mod quality;
 mod schedule;
 mod snapshot;
 mod text;
+mod text_families;
 
 pub use alpha2_layout::{
     Baselines, CanvasRect, LAYOUT_WRAP_SLACK, LayoutBounds, NodeBounds, PictureSize,

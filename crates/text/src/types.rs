@@ -134,7 +134,7 @@ pub struct TextRasterRequest {
     pub split_background: bool,
     /// Preferred family, matched against any [`crate::font_family_names`] entry after NFC and
     /// lowercasing; the fallback stack fills missing glyphs. An unknown family keeps the fallback
-    /// order and is listed by [`crate::TextRasterizer::unmatched_families`].
+    /// order.
     pub font_family: Option<String>,
     /// Space after each grapheme cluster, like CSS `letter-spacing`, in `[-0.5, 1]` font sizes.
     /// Not applied after a line's last cluster or within cursive scripts. Non-zero values disable

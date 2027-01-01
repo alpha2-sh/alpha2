@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use alpha2_host_media::remote::{
-    RemoteCounts, RemoteFailure, RemoteObject, RemoteSession, SourceLocation,
+    PROBES_AT_ONCE, RemoteCounts, RemoteFailure, RemoteObject, RemoteSession, SourceLocation,
 };
 use alpha2_host_protocol::requests::{MediaLocation, RemoteContentHash};
 use serde_json::{Value, json};
@@ -66,6 +66,20 @@ impl RemoteInputs {
         self.session
             .open(url)
             .map_err(|error| media_error(source, url, &error))
+    }
+
+    pub fn open_all<'a>(&self, urls: impl IntoIterator<Item = &'a str>) {
+        self.session.open_all(urls);
+    }
+
+    pub fn open_ahead<'a>(&self, urls: impl IntoIterator<Item = &'a str>) {
+        let mut urls = urls.into_iter().peekable();
+        if urls.peek().is_some_and(|url| !self.session.has_probed(url)) {
+            self.session.open_all(
+                urls.filter(|url| !self.session.has_probed(url))
+                    .take(PROBES_AT_ONCE),
+            );
+        }
     }
 
     /// `source`'s original at `url`: offline for `404` and `410` at the probe, unsupported for

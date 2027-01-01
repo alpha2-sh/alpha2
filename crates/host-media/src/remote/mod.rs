@@ -12,7 +12,7 @@ mod protocol;
 mod reader;
 mod signature;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -55,6 +55,8 @@ pub const BACKOFF: [Duration; MAX_ATTEMPTS - 1] = [
 pub const NO_PROGRESS_LIMIT: Duration = Duration::from_secs(30);
 /// The longest `Retry-After` a busy failure reports.
 pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+/// URLs [`RemoteSession::open_all`] probes at once; their first blocks fit [`MIN_CACHE_BYTES`].
+pub const PROBES_AT_ONCE: usize = 8;
 /// How long a transport may take to connect, TLS included.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a transport may wait for a response head.
@@ -409,7 +411,7 @@ impl Shared {
 /// Sessions share nothing, so a request reads only bytes its own URLs were answered with.
 pub struct RemoteSession {
     shared: Arc<Shared>,
-    objects: Mutex<HashMap<String, Arc<RemoteObject>>>,
+    objects: Mutex<HashMap<String, Result<Arc<RemoteObject>, RemoteError>>>,
 }
 
 impl RemoteSession {
@@ -445,39 +447,59 @@ impl RemoteSession {
         }
     }
 
+    fn objects(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<String, Result<Arc<RemoteObject>, RemoteError>>> {
+        self.objects.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `url` was probed in this session, whatever it answered.
+    #[must_use]
+    pub fn has_probed(&self, url: &str) -> bool {
+        self.objects().contains_key(url)
+    }
+
     /// The object at `url`, probed on its first open in this session: a `GET` of the first block
-    /// that must answer `206` with a numeric total, an identity body and a validator.
+    /// that must answer `206` with a numeric total, an identity body and a validator. A failure
+    /// is kept as an object is: `url` is not asked again.
     ///
     /// # Errors
     /// The probe's failure: [`RemoteFailure::Offline`] for `404` and `410`,
     /// [`RemoteFailure::Empty`] for an empty object, or the code the failure maps to.
     pub fn open(&self, url: &str) -> Result<Arc<RemoteObject>, RemoteError> {
-        if let Some(object) = self
-            .objects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.open_all([url]);
+        self.objects()
             .get(url)
-        {
-            return Ok(Arc::clone(object));
+            .cloned()
+            .unwrap_or_else(|| Err(RemoteError::cancelled()))
+    }
+
+    /// Probes those of `urls` the session has not probed yet, [`PROBES_AT_ONCE`] at a time in
+    /// their order, for [`Self::open`] to answer without a wait.
+    pub fn open_all<'a>(&self, urls: impl IntoIterator<Item = &'a str>) {
+        let mut seen = HashSet::new();
+        let unknown = urls
+            .into_iter()
+            .filter(|url| seen.insert(*url) && !self.has_probed(url))
+            .collect::<Vec<_>>();
+        if unknown.is_empty() {
+            return;
         }
-        let id = self.shared.next_object.fetch_add(1, Ordering::Relaxed);
-        let (facts, first_block) = fetch::probe(&self.shared, url)?;
-        self.shared.cache().insert((id, 0), Arc::from(first_block));
-        let object = Arc::new(RemoteObject {
-            id,
-            url: url.to_owned(),
-            shown: shown_url(url),
-            facts,
-            shared: Arc::clone(&self.shared),
-            flights: Flights::default(),
+        fetch::probe_all(&self.shared, &unknown, |url, found| {
+            let object = found.map(|(facts, first_block)| {
+                let id = self.shared.next_object.fetch_add(1, Ordering::Relaxed);
+                self.shared.cache().insert((id, 0), Arc::from(first_block));
+                Arc::new(RemoteObject {
+                    id,
+                    url: url.to_owned(),
+                    shown: shown_url(url),
+                    facts,
+                    shared: Arc::clone(&self.shared),
+                    flights: Flights::default(),
+                })
+            });
+            self.objects().entry(url.to_owned()).or_insert(object);
         });
-        Ok(Arc::clone(
-            self.objects
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(url.to_owned())
-                .or_insert(object),
-        ))
     }
 
     /// What the session's reads cost so far.

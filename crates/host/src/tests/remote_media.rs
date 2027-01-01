@@ -279,6 +279,60 @@ fn a_redirect_to_an_unlisted_origin_is_refused_before_it_is_contacted() {
 }
 
 #[test]
+fn a_redirect_target_with_letters_or_a_space_is_followed_escaped() {
+    let picture =
+        Arc::new(std::fs::read(corpus("cross_topology_parity.png")).expect("the picture"));
+    for (target, asked) in [
+        (
+            "/ok/a.png?n=\u{d55c}\u{ae00}\u{be44}",
+            "/ok/a.png?n=%ED%95%9C%EA%B8%80%EB%B9%84",
+        ),
+        ("/ok/a b.png", "/ok/a%20b.png"),
+        ("/ok/a%2Fb.png?n=%20", "/ok/a%2Fb.png?n=%20"),
+        ("/ok/a.png?n=[1]&m=x:y", "/ok/a.png?n=[1]&m=x:y"),
+    ] {
+        let answer = ranges(
+            Arc::clone(&picture),
+            Arc::new(Mutex::new("\"v1\"".to_owned())),
+        );
+        let server = HttpsServer::start(move |request: &TestRequest| {
+            if request.path.starts_with("/ok") {
+                answer(request)
+            } else {
+                TestResponse::status(302).header("Location", target)
+            }
+        });
+        crate::media_fetch::trust_test_root(server.root());
+        let _policy = listing(&[&server], PrivateAddresses::Allow);
+        let (project, assets) = pictures_project(&[("picture", &server.url("/a.png"))]);
+        let conformed = conform(&project, &assets, "skip")
+            .unwrap_or_else(|error| panic!("{target}: {}", error.message));
+        assert_eq!(
+            conformed["catalog"]["assets"][0]["original"]["state"], "online",
+            "{target}"
+        );
+        assert_eq!(server.requests()[1].path, asked);
+    }
+}
+
+#[test]
+fn a_redirect_to_a_host_with_raw_letters_says_so() {
+    let server = HttpsServer::start(|_: &TestRequest| {
+        TestResponse::status(302).header(
+            "Location",
+            "https://\u{d55c}.example/a.png?signature=secret",
+        )
+    });
+    crate::media_fetch::trust_test_root(server.root());
+    let _policy = listing(&[&server], PrivateAddresses::Allow);
+    let (project, assets) = pictures_project(&[("picture", &server.url("/a.png"))]);
+    let error = conform(&project, &assets, "skip").expect_err("no such host is asked for");
+    assert_eq!(error.code, "MEDIA_REJECTED", "{}", error.message);
+    assert!(error.message.contains("host"), "{}", error.message);
+    assert!(!error.message.contains(SECRET), "{}", error.message);
+}
+
+#[test]
 fn a_loopback_address_is_refused_unless_private_addresses_are_allowed() {
     let (server, _) = serving(wav(1));
     let project = image_and_tone_project(alpha2_time::TICKS_PER_SECOND, 48_000);
@@ -1254,4 +1308,184 @@ fn every_export_path_reports_its_remote_reads() {
             );
         }
     }
+}
+
+fn pictures_project(sources: &[(&str, &str)]) -> (Value, Value) {
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let mut project = image_and_tone_project(second, 48_000);
+    project["sources"] = sources
+        .iter()
+        .map(|(id, _)| json!({"id": id, "locator": format!("fixture://{id}"), "kind": "image"}))
+        .collect();
+    let clips = sources
+        .iter()
+        .zip(0_i64..)
+        .map(|((id, _), at)| {
+            json!({"id": format!("clip-{id}"), "source_id": id,
+                "timeline_range": {"start": at * second, "end": (at + 1) * second},
+                "source_range": {"start": 0, "end": second}})
+        })
+        .collect::<Vec<_>>();
+    project["timeline"]["tracks"] =
+        json!([{"id": "video", "name": "Video", "kind": "video", "clips": clips}]);
+    let assets = sources
+        .iter()
+        .map(|(id, url)| ((*id).to_owned(), json!(url)))
+        .collect::<serde_json::Map<_, _>>();
+    (project, Value::Object(assets))
+}
+
+#[derive(Default)]
+struct Gate {
+    open: Mutex<(usize, usize)>,
+    changed: std::sync::Condvar,
+}
+
+impl Gate {
+    fn hold_until_open(&self, wanted: usize) {
+        let mut counts = self.open.lock().expect("counts");
+        counts.0 += 1;
+        counts.1 = counts.1.max(counts.0);
+        self.changed.notify_all();
+        let (mut counts, _) = self
+            .changed
+            .wait_timeout_while(counts, std::time::Duration::from_secs(10), |counts| {
+                counts.1 < wanted
+            })
+            .expect("counts");
+        counts.0 -= 1;
+    }
+
+    fn most_open(&self) -> usize {
+        self.open.lock().expect("counts").1
+    }
+}
+
+#[test]
+fn the_sources_of_a_request_are_probed_eight_at_a_time() {
+    let picture = std::fs::read(corpus("cross_topology_parity.png")).expect("the picture");
+    let gate = Arc::new(Gate::default());
+    let held = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let answer = ranges(Arc::new(picture), Arc::new(Mutex::new("\"v1\"".to_owned())));
+    let server = {
+        let (gate, held) = (Arc::clone(&gate), Arc::clone(&held));
+        HttpsServer::start(move |request: &TestRequest| {
+            if held.load(std::sync::atomic::Ordering::Acquire) {
+                gate.hold_until_open(8);
+            }
+            answer(request)
+        })
+    };
+    crate::media_fetch::trust_test_root(server.root());
+    let _policy = listing(&[&server], PrivateAddresses::Allow);
+    let named = (0..12)
+        .map(|at| (format!("picture-{at}"), server.url(&format!("/{at}.png"))))
+        .collect::<Vec<_>>();
+    let named = named
+        .iter()
+        .map(|(id, url)| (id.as_str(), url.as_str()))
+        .collect::<Vec<_>>();
+    let (project, assets) = pictures_project(&named);
+    let together = conform(&project, &assets, "skip").expect("conform");
+    assert_eq!(gate.most_open(), 8);
+    let mut asked = server
+        .requests()
+        .into_iter()
+        .map(|request| request.path)
+        .collect::<Vec<_>>();
+    asked.sort();
+    let mut once = (0..12).map(|at| format!("/{at}.png")).collect::<Vec<_>>();
+    once.sort();
+    assert_eq!(asked, once);
+    held.store(false, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        conform(&project, &assets, "skip").expect("conform"),
+        together
+    );
+}
+
+#[test]
+fn of_two_sources_that_fail_the_first_in_the_project_is_named() {
+    let (answered, waiting) = std::sync::mpsc::channel();
+    let (answered, waiting) = (Mutex::new(answered), Mutex::new(waiting));
+    let server = HttpsServer::start(move |request: &TestRequest| {
+        if request.path.starts_with("/first") {
+            let _ = waiting
+                .lock()
+                .expect("waiting")
+                .recv_timeout(std::time::Duration::from_secs(10));
+        } else {
+            let _ = answered.lock().expect("answered").send(());
+        }
+        TestResponse::status(403)
+    });
+    crate::media_fetch::trust_test_root(server.root());
+    let _policy = listing(&[&server], PrivateAddresses::Allow);
+    let (project, assets) = pictures_project(&[
+        ("z-first", &server.url("/first.png")),
+        ("a-second", &server.url("/second.png")),
+    ]);
+    for _ in 0..10 {
+        let error = conform(&project, &assets, "skip").expect_err("both are refused");
+        assert_eq!(error.code, "MEDIA_REJECTED", "{}", error.message);
+        assert_eq!(error.details.expect("details")["source"], "z-first");
+    }
+}
+
+#[test]
+fn a_missing_object_two_sources_name_is_asked_for_once() {
+    let server = HttpsServer::start(|_: &TestRequest| TestResponse::status(404));
+    crate::media_fetch::trust_test_root(server.root());
+    let _policy = listing(&[&server], PrivateAddresses::Allow);
+    let url = server.url("/gone.png");
+    let (project, assets) = pictures_project(&[("one", &url), ("two", &url)]);
+    let conformed = conform(&project, &assets, "skip").expect("conform");
+    for asset in conformed["catalog"]["assets"].as_array().expect("assets") {
+        assert_eq!(asset["original"]["state"], "offline", "{asset}");
+    }
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn a_file_four_sources_name_is_hashed_once() {
+    let bytes = wav(60);
+    let total = bytes.len();
+    let digest = crate::assets::hex(&<sha2::Sha256 as sha2::Digest>::digest(&bytes));
+    let (server, _) = serving(bytes);
+    let _policy = listing(&[&server], PrivateAddresses::Allow);
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let mut project = image_and_tone_project(second, 48_000);
+    let tones = ["tone-a", "tone-b", "tone-c", "tone-d"];
+    let sources = tones.map(|id| {
+        json!({"id": id, "locator": format!("fixture://{id}"), "kind": "audio",
+            "fingerprint": {"content_sha256": digest}})
+    });
+    project["sources"] = json!(sources);
+    let tracks = tones.map(|id| {
+        json!({"id": format!("track-{id}"), "name": id, "kind": "audio", "clips": [{
+            "id": format!("clip-{id}"), "source_id": id,
+            "timeline_range": {"start": 0, "end": second},
+            "source_range": {"start": 0, "end": second}}]})
+    });
+    project["timeline"]["tracks"] = json!(tracks);
+    let url = server.url("/tone.wav");
+    let directory = scratch_directory("remote-hash-once");
+    let request = json!({
+        "protocolVersion": 2, "operation": "export", "requestId": "hash-once",
+        "project": project, "assets": tones.map(|id| (id, &url)).into_iter().collect::<HashMap<_, _>>(),
+        "startTicks": 0, "endTicks": second, "frameRate": {"num": 30, "den": 1},
+        "includeVideo": false,
+        "remoteContentHash": "verify", "memory": {"remoteCacheBytes": 4 << 20},
+        "output": directory.join("tones.wav"),
+    });
+    let Request::Export(request) = parse_request(&request.to_string()).expect("request") else {
+        unreachable!("an export line parses as an export")
+    };
+    crate::audio_export::handle(&request, VideoDecodePolicy::Software, &mut |_| Ok(()))
+        .expect("export");
+    let read = server.served_bytes();
+    assert!(
+        (total..total * 2).contains(&read),
+        "{read} bytes were served of a file of {total}"
+    );
 }

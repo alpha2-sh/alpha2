@@ -773,7 +773,6 @@ fn a_family_is_found_by_its_localized_name() {
         rasterizer.font_order(Some(KOREAN_FAMILY), FontStyle::Normal, 400),
         [1, 0]
     );
-    assert_eq!(rasterizer.unmatched_families(), Vec::<String>::new());
 }
 
 #[test]
@@ -796,31 +795,32 @@ fn a_family_is_found_whatever_its_normalization_or_case() {
         [1, 0]
     );
     assert_eq!(fold_family("\u{C5}LPHA"), fold_family("A\u{30A}lpha"));
-    assert_eq!(rasterizer.unmatched_families(), Vec::<String>::new());
 }
 
 #[test]
 fn an_unmatched_family_is_reported() {
-    let (rasterizer, _) = localized_stack();
-    assert_eq!(
-        rasterizer.font_order(Some("Missing Sans"), FontStyle::Normal, 400),
-        [0, 1]
-    );
-    assert_eq!(
-        rasterizer.font_order(Some("Missing Sans"), FontStyle::Normal, 700),
-        [0, 1]
-    );
-    assert_eq!(
-        rasterizer.font_order(Some("Absent"), FontStyle::Normal, 400),
-        [0, 1]
-    );
-    rasterizer.font_order(Some(KOREAN_FAMILY), FontStyle::Normal, 400);
+    use unicode_normalization::UnicodeNormalization;
+
+    let (rasterizer, other) = localized_stack();
+    let decomposed = KOREAN_FAMILY.nfd().collect::<String>();
+    let spelled_otherwise = format!("  {}  ", other.to_uppercase());
+    for family in [KOREAN_FAMILY, &decomposed, &other, &spelled_otherwise] {
+        rasterizer.note_family(family);
+    }
+    assert_eq!(rasterizer.unmatched_families(), Vec::<String>::new());
+    for family in ["Missing Sans", "Missing Sans", "Absent"] {
+        assert_eq!(
+            rasterizer.font_order(Some(family), FontStyle::Normal, 400),
+            [0, 1]
+        );
+        rasterizer.note_family(family);
+    }
     assert_eq!(
         rasterizer.unmatched_families(),
         ["Absent".to_owned(), "Missing Sans".to_owned()]
     );
     let empty = TextRasterizer::empty();
-    empty.font_order(Some("Missing Sans"), FontStyle::Normal, 400);
+    empty.note_family("Missing Sans");
     assert_eq!(empty.unmatched_families(), Vec::<String>::new());
 }
 
