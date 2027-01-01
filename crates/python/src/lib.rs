@@ -360,9 +360,9 @@ fn measure_error(error: &MeasureError) -> PyErr {
 
 #[pymethods]
 impl TextMeasurer {
-    /// Loads `fonts` in fallback order. Raises `FileNotFoundError` for a missing file, `OSError` for
-    /// one that cannot be read or is not a regular file, and `ValueError` for a file with no usable
-    /// face, one of more than 256 MiB, or fonts of more than 1 GiB together.
+    /// Loads `fonts` in fallback order. Raises `FileNotFoundError` for a missing file, `OSError`
+    /// for one that cannot be read or is not a regular file, and `ValueError` for a file with no
+    /// usable face, one of more than 256 MiB, or fonts of more than 1 GiB together.
     #[new]
     #[allow(
         clippy::needless_pass_by_value,

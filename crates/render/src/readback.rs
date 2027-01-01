@@ -393,8 +393,9 @@ impl Renderer {
     /// NV12 readbacks instead.
     ///
     /// # Errors
-    /// [`RenderError::TextureReadback`] for an unsupported format or unrepresentable row layout, and
-    /// [`RenderError::ReadbackExceedsBufferLimit`] for a picture larger than the device's buffers.
+    /// [`RenderError::TextureReadback`] for an unsupported format or unrepresentable row layout,
+    /// and [`RenderError::ReadbackExceedsBufferLimit`] for a picture too large for the
+    /// device's buffers.
     pub fn begin_rgba8_readback(
         &self,
         target: &RenderedTexture,

@@ -612,8 +612,6 @@ fn even_rate(presented: &[i64], time_base: AVRational) -> Option<FrameRate> {
     evidence.rate()
 }
 
-/// The video stream of a source whose container can be copied from and whose codec the output's
-/// container takes.
 fn copyable_video(
     probed: &crate::ProbeResult,
     request: &PacketCopyRequest<'_>,
@@ -640,8 +638,6 @@ fn copyable_video(
         .ok_or_else(|| "the source has no video stream".to_owned())
 }
 
-/// Whether the video's pictures, shown as they are, already are the output's: whole, of its size,
-/// upright, with square pixels, and with its color tags.
 fn check_picture(
     probed: &crate::ProbeResult,
     video_index: usize,
@@ -1172,10 +1168,7 @@ const COPIED_AUDIO_SLACK: i64 = alpha2_time::TICKS_PER_SECOND;
 /// late by all of it.
 const COPIED_LEAD_LIMIT: i64 = alpha2_time::TICKS_PER_SECOND / 10;
 
-/// How far before output time 0 the copied sound starts, when it lands where the render's mix
-/// does: every timestamp, shifted to put the first video frame in place, within the output video
-/// give or take [`COPIED_AUDIO_SLACK`]. The shift itself is checked, since timestamps are
-/// unchecked file data (a fragment's `tfdt` is any 64-bit value).
+/// A fragment's `tfdt` is any 64-bit value (ISO/IEC 14496-12 8.8.12).
 fn copied_sound_lead(
     scanned: &Scanner,
     origin: i64,

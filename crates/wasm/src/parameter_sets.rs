@@ -6,10 +6,10 @@ use wasm_bindgen::prelude::*;
 
 /// What the headers of a stream of `codec` (a `WebCodecs` codec string) declare, read from its
 /// `avcC`, `hvcC` or `av1C` `description` or else its `first_packet`, either empty when missing.
-/// JSON `{"chromaSiting"?, "sampleAspect"?: {"num", "den"}, "visible"?: {"left", "width", "height"},
-/// "needsPacket"?: true}`; a field nothing declares, and every field of another codec, is left out.
-/// `needsPacket` says that `first_packet` is missing and tells the sequence header: `description` has
-/// none, or lists several.
+/// JSON `{"chromaSiting"?, "sampleAspect"?: {"num", "den"}, "visible"?: {"left", "width",
+/// "height"}, "needsPacket"?: true}`; a field nothing declares, and every field of another codec,
+/// is left out. `needsPacket` says that `first_packet` is missing and tells the sequence header:
+/// `description` has none, or lists several.
 #[wasm_bindgen(js_name = videoStreamFacts)]
 #[must_use]
 pub fn video_stream_facts(codec: &str, description: &[u8], first_packet: &[u8]) -> String {
@@ -50,8 +50,8 @@ pub fn video_stream_facts(codec: &str, description: &[u8], first_packet: &[u8]) 
 }
 
 /// What the container hides at each side of a video track's pictures, beside what the codec itself
-/// crops. `kind` is `"mp4"` with the payload of the track's `stsd` box, or `"matroska"` with that of
-/// its `TrackEntry`.
+/// crops. `kind` is `"mp4"` with the payload of the track's `stsd` box, or `"matroska"` with that
+/// of its `TrackEntry`.
 ///
 /// JSON `{"top", "bottom", "left", "right", "sampleAspect"?: {"num", "den"}}`, or `undefined` when
 /// it hides nothing. `sampleAspect` is given for Matroska, whose display size is that of the

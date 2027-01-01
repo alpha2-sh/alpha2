@@ -27,7 +27,6 @@ fn png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.to_be_bytes());
 }
 
-/// A zlib stream of stored deflate blocks.
 fn zlib_stored(data: &[u8]) -> Vec<u8> {
     let mut out = vec![0x78, 0x01];
     let blocks = data.chunks(65_535).collect::<Vec<_>>();
@@ -49,7 +48,6 @@ fn zlib_stored(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A PNG of 8-bit RGBA `pixels`, Adam7-interlaced when asked, with `extra` chunks after `IHDR`.
 fn handmade_png(
     width: u32,
     height: u32,
@@ -341,7 +339,6 @@ fn a_png_and_a_webp_take_their_exif_orientation() {
 
 #[test]
 fn a_picture_past_the_frame_limits_is_refused_from_its_header() {
-    // An IHDR alone: the refusal comes before any sample is read.
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut header = Vec::new();
     header.extend_from_slice(&16_385_u32.to_be_bytes());

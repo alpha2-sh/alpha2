@@ -573,7 +573,6 @@ enum PartialState {
     Writing,
     /// Written and closed but not published: kept if dropped.
     Finished,
-    /// Synced, and waits for the other outputs of its request: removed if dropped.
     Settled,
     /// Moved into place.
     Published,

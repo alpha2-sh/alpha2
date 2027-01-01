@@ -35,7 +35,10 @@ fn a_copy_refuses_a_source_whose_carried_display_a_render_would_not_show() {
     }
 }
 
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "the crop is packet side data that only FFmpeg allocates"
+)]
 fn with_matroska_crop(label: &str) -> PathBuf {
     let path = output_path(label).with_extension("mkv");
     let _ = fs::remove_file(&path);

@@ -1,6 +1,5 @@
 //! What a proxy takes from its original besides the picture: each picture's time, and the sound.
 
-use std::collections::VecDeque;
 use std::path::Path;
 
 use alpha2_ffmpeg_bridge::DemuxInput;
@@ -534,8 +533,7 @@ impl SoundTrack {
             sample_rate: sound.sample_rate,
             speakers,
             aac,
-            next: 0,
-            waiting: VecDeque::new(),
+            filled: GaplessSound::default(),
             ended: false,
         })))
     }
@@ -652,9 +650,14 @@ struct DecodedSound {
     sample_rate: u32,
     speakers: SpeakerLayout,
     aac: Option<AudioStreamConfig>,
-    next: i64,
-    waiting: VecDeque<AudioBlock>,
+    filled: GaplessSound,
     ended: bool,
+}
+
+#[derive(Default)]
+struct GaplessSound {
+    next: i64,
+    waiting: Option<AudioBlock>,
 }
 
 impl DecodedSound {
@@ -667,7 +670,10 @@ impl DecodedSound {
     ) -> Result<(), CopyError> {
         let target =
             i128::from(ticks) * i128::from(self.sample_rate) / i128::from(TICKS_PER_SECOND);
-        while i128::from(self.next) < target {
+        while i128::from(self.filled.next) < target {
+            if cancel.is_cancelled() {
+                return Err(CopyError::Cancelled);
+            }
             let Some(block) = self.next_block(cancel)? else {
                 return Ok(());
             };
@@ -681,27 +687,24 @@ impl DecodedSound {
         Ok(())
     }
 
-    /// The next block from file time zero on, with silence where the original has no sound.
     fn next_block(&mut self, cancel: &CancelToken) -> Result<Option<AudioBlock>, CopyError> {
-        while self.waiting.is_empty() && !self.ended {
+        while self.filled.waiting.is_none() && !self.ended {
             let event = match self.decoder.decode_next(cancel) {
                 Err(_) if self.decoder.cut_end().is_some() => DecodeEvent::EndOfStream,
                 event => event?,
             };
             match event {
-                DecodeEvent::Audio(block) => self.queue(block),
+                DecodeEvent::Audio(block) => self.filled.push(block),
                 DecodeEvent::EndOfStream => self.ended = true,
                 _ => {}
             }
         }
-        let block = self.waiting.pop_front();
-        if let Some(block) = &block {
-            self.next = block.start_sample.saturating_add(length_of(block));
-        }
-        Ok(block)
+        Ok(self.filled.pop())
     }
+}
 
-    fn queue(&mut self, mut block: AudioBlock) {
+impl GaplessSound {
+    fn push(&mut self, mut block: AudioBlock) {
         let early = (self.next - block.start_sample).clamp(0, length_of(&block));
         if early == length_of(&block) {
             return;
@@ -710,21 +713,29 @@ impl DecodedSound {
             channel.drain(..usize::try_from(early).unwrap_or(0));
         }
         block.start_sample += early;
-        let mut at = self.next;
-        while at < block.start_sample {
-            let frames = (block.start_sample - at).min(SILENCE_BLOCK_FRAMES);
-            self.waiting.push_back(AudioBlock {
-                start_sample: at,
-                sample_rate: block.sample_rate,
-                speakers: block.speakers,
-                channels: vec![
-                    vec![0.0; usize::try_from(frames).unwrap_or(0)];
-                    block.channels.len()
-                ],
-            });
-            at += frames;
-        }
-        self.waiting.push_back(block);
+        self.waiting = Some(block);
+    }
+
+    fn pop(&mut self) -> Option<AudioBlock> {
+        let silent = self.waiting.as_ref()?.start_sample - self.next;
+        let block = if silent > 0 {
+            self.silence(silent.min(SILENCE_BLOCK_FRAMES))?
+        } else {
+            self.waiting.take()?
+        };
+        self.next = block.start_sample.saturating_add(length_of(&block));
+        Some(block)
+    }
+
+    fn silence(&self, frames: i64) -> Option<AudioBlock> {
+        let sound = self.waiting.as_ref()?;
+        let channel = vec![0.0; usize::try_from(frames).ok()?];
+        Some(AudioBlock {
+            start_sample: self.next,
+            sample_rate: sound.sample_rate,
+            speakers: sound.speakers,
+            channels: vec![channel; sound.channels.len()],
+        })
     }
 }
 
@@ -775,4 +786,51 @@ fn pcm_packet(block: &AudioBlock) -> Result<AVPacket, EncodeError> {
     packet.set_duration(length_of(block));
     packet.set_flags(ffi::AV_PKT_FLAG_KEY.cast_signed());
     Ok(packet)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sound(start_sample: i64, frames: usize) -> AudioBlock {
+        let speakers = SpeakerLayout::default_for(1).expect("mono");
+        AudioBlock {
+            start_sample,
+            sample_rate: 48_000,
+            speakers,
+            channels: vec![vec![0.5; frames]],
+        }
+    }
+
+    #[test]
+    fn a_gap_of_years_is_filled_one_block_at_a_time() {
+        let mut filled = GaplessSound::default();
+        filled.push(sound(1 << 44, 10));
+        for block in 0..3 {
+            let silence = filled.pop().expect("silence");
+            assert_eq!(silence.start_sample, block * SILENCE_BLOCK_FRAMES);
+            assert_eq!(length_of(&silence), SILENCE_BLOCK_FRAMES);
+        }
+    }
+
+    #[test]
+    fn silence_ends_where_the_sound_starts_and_repeated_sound_is_dropped() {
+        let mut filled = GaplessSound::default();
+        let mut given = Vec::new();
+        for block in [sound(5_000, 100), sound(5_050, 100), sound(5_060, 20)] {
+            filled.push(block);
+            while let Some(block) = filled.pop() {
+                given.push((block.start_sample, length_of(&block), block.channels[0][0]));
+            }
+        }
+        assert_eq!(
+            given,
+            [
+                (0, 4_096, 0.0),
+                (4_096, 904, 0.0),
+                (5_000, 100, 0.5),
+                (5_100, 50, 0.5),
+            ]
+        );
+    }
 }

@@ -25,8 +25,8 @@ pub struct StreamFacts {
     pub sample_aspect_ratio: Option<SampleAspectRatio>,
     /// What an H.264 or HEVC stream's crop leaves of its coded pictures.
     pub visible: Option<alpha2_media::Rect>,
-    /// Whether the stream's first packet, which was not given, tells the sequence header: the record
-    /// has none, or lists several H.264 or HEVC ones.
+    /// Whether the stream's first packet, which was not given, tells the sequence header: the
+    /// record has none, or lists several H.264 or HEVC ones.
     pub needs_packet: bool,
 }
 
@@ -354,7 +354,7 @@ fn picture_set_of(hevc: bool, slice: &[u8]) -> Option<u32> {
 fn sequence_set_of(hevc: bool, picture_set: &[u8]) -> Option<u32> {
     let payload = unescape(picture_set.get(if hevc { 2 } else { 1 }..)?);
     let mut bits = Bits::new(&payload);
-    bits.ue()?; // the set's own id
+    bits.ue()?; // pic_parameter_set_id
     bits.ue()
 }
 

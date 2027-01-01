@@ -97,7 +97,6 @@ fn text_size(
     known: Size<Option<f32>>,
     available: Size<AvailableSpace>,
 ) -> Size<f32> {
-    // The automatic height ends at the clamp point of a clamp by count.
     let limit = node
         .and_then(|node| node.line_clamp.as_ref())
         .and_then(|clamp| clamp.max_lines);

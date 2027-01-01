@@ -383,8 +383,6 @@ impl Context<'_> {
         }
     }
 
-    /// Adds the node's entrance and exit (and a staggered parent's) to `slot.motions`, timed
-    /// over the slot, their scales about `pivot`.
     pub(super) fn resolve_motion(&mut self, head: &Head, pivot: Option<Vec2>, slot: &mut Slot) {
         let mut motions = std::mem::take(&mut slot.pending);
         if head.stagger == 0 {
@@ -551,8 +549,6 @@ impl Context<'_> {
     }
 }
 
-/// Refuses a lane of `lanes` that holds more clips, transitions or cues than a track does, at
-/// `path`, once `placed` is.
 pub(super) fn check_lanes(lanes: &Lanes, path: &str, placed: &str) -> Result<(), ComposeError> {
     for lane in lanes.visual.iter().chain(&lanes.audio) {
         let cues = lane
@@ -582,16 +578,20 @@ pub(super) fn check_lanes(lanes: &Lanes, path: &str, placed: &str) -> Result<(),
     Ok(())
 }
 
-/// The clips a video becomes in a slot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum VideoPlan {
-    /// One clip whose whole source range fills `to` ticks at another speed, then a held last frame
-    /// to the slot's end if `freeze`.
-    Stretch { to: i64, freeze: bool },
-    /// One clip that repeats the source range up to `source_end`.
-    Loop { source_end: i64 },
+    Stretch {
+        to: i64,
+        freeze: bool,
+    },
+    Loop {
+        source_end: i64,
+    },
     /// One clip that plays `play` ticks, then a held last frame to the slot's end if `freeze`.
-    Play { play: i64, freeze: bool },
+    Play {
+        play: i64,
+        freeze: bool,
+    },
 }
 
 fn after_its_end(video: &VideoContent, hold: Hold) -> WhenShort {
@@ -620,8 +620,6 @@ fn hinders_a_loop_clip(video: &VideoContent) -> Option<(&'static str, &'static s
     }
 }
 
-/// How `video` fills a slot `len` long, of which its node plays `own`, under `hold`, or why it
-/// refuses to.
 pub(super) fn video_plan(
     video: &VideoContent,
     path: &str,

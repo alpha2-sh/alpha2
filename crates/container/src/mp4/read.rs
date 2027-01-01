@@ -466,8 +466,6 @@ impl TrackState {
         first
     }
 
-    /// The packet times of entry `at`. `data` is its packet, or empty when only its start is
-    /// needed, and `len` the packet's size.
     pub(super) fn times(&self, at: usize, data: &[u8], len: u64) -> (i64, i64, i64) {
         let Playback {
             dts,

@@ -1,4 +1,4 @@
-//! RIFF, RF64 and BW64 WAVE files of integer or float PCM, packetized as `FFmpeg`'s wav demuxer does.
+//! RIFF, RF64 and BW64 WAVE files of PCM, packetized as `FFmpeg`'s wav demuxer does.
 
 use bytes::Bytes;
 
