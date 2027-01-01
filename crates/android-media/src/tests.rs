@@ -12,7 +12,7 @@ use alpha2_host_media::video_stream::{
     VideoDecodeBackend,
 };
 
-use crate::codec::Codec;
+use crate::codec::{Codec, api_level};
 use crate::{AndroidAudio, MediaCodecVideo, VideoOutput};
 
 fn refuses(name: &str) -> Option<&'static str> {
@@ -28,6 +28,9 @@ fn refuses(name: &str) -> Option<&'static str> {
     if matches!(name, "hdr-pq.mp4" | "hdr-pq-topleft.mp4") {
         return (!first_picture_decodes(name)).then_some("no decoder here decodes its profile");
     }
+    if name == "vp9-pq-vpcc.mp4" {
+        return (api_level() < 33).then_some("10-bit output needs Android 13");
+    }
     // What a device decodes depends on it: the API 29 emulator has no AV1 or AC-3 decoder and
     // only the software MPEG-4 decoder, which reads Simple Profile.
     let (mime, hardware) = match name {
@@ -39,8 +42,16 @@ fn refuses(name: &str) -> Option<&'static str> {
         "cfr-bt709-limited.mp4" | "long-gop.mp4" => ("video/mp4v-es", true),
         _ => return None,
     };
-    let decodes = Codec::decoder_for(mime).is_ok_and(|codec| !hardware || !codec.is_software());
+    let decodes = if hardware {
+        has_hardware_decoder(mime)
+    } else {
+        Codec::decoder_for(mime).is_ok()
+    };
     (!decodes).then_some("this device has no decoder for it")
+}
+
+fn has_hardware_decoder(mime: &str) -> bool {
+    Codec::decoder_for(mime).is_ok_and(|codec| !codec.is_software())
 }
 
 /// Whether the suite's sessions decode the first picture of fixture `name`.
@@ -61,8 +72,24 @@ fn first_picture_decodes(name: &str) -> bool {
 /// The suite's video sessions. The emulator's Codec2 host-backed decoders (`c2.goldfish`) keep
 /// the left columns of a picture whose stream crops columns off the left, and nothing in their
 /// output format tells it apart from a correct crop, so those sessions decode in software here.
+///
+/// The API 29 emulator's `OMX.android.goldfish` decoder keeps those columns too, and so gives
+/// pictures larger than the size it was configured with. When the stream also reorders pictures,
+/// it stamps the first two with the time of the second.
 #[derive(Clone, Copy, Debug, Default)]
 struct SuiteVideo;
+
+fn is_cropped_at_the_left_and_reordered(track: &TrackInfo) -> bool {
+    use alpha2_container::VideoCodec;
+    use alpha2_container::parameter_sets::{ParameterSetCodec, leading_crop};
+
+    track.video.as_ref().is_some_and(|video| {
+        video.codec == VideoCodec::H264
+            && video.reorder_depth != Some(0)
+            && leading_crop(ParameterSetCodec::H264, &video.codec_private)
+                .is_some_and(|(left, _)| left > 0)
+    })
+}
 
 impl VideoBackends for SuiteVideo {
     fn open(
@@ -74,6 +101,14 @@ impl VideoBackends for SuiteVideo {
         if session.component().starts_with("c2.goldfish.") {
             return Err(BackendError::Unsupported(format!(
                 "{} crops leading columns off the wrong edge",
+                session.component()
+            )));
+        }
+        if session.component().starts_with("OMX.android.goldfish.")
+            && is_cropped_at_the_left_and_reordered(track)
+        {
+            return Err(BackendError::Unsupported(format!(
+                "{} gives the first picture the time of the second",
                 session.component()
             )));
         }
@@ -750,10 +785,14 @@ fn a_crop_that_begins_midway_reaches_hardware_surfaces() {
     use alpha2_media::CancelToken;
 
     let mut wrong = Vec::new();
-    for name in [
-        "h264-two-parts-crop-in-band.mp4",
-        "hevc-two-parts-crop-in-band.mp4",
+    for (name, mime) in [
+        ("h264-two-parts-crop-in-band.mp4", "video/avc"),
+        ("hevc-two-parts-crop-in-band.mp4", "video/hevc"),
     ] {
+        if !has_hardware_decoder(mime) {
+            println!("{name}: no hardware decoder");
+            continue;
+        }
         let mut stream = VideoStream::open_file(
             &alpha2_backend_conformance::corpus(name),
             Arc::new(crate::AndroidVideo {

@@ -11,7 +11,9 @@ use std::ptr::null_mut;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use alpha2_container::parameter_sets::{ParameterSetCodec, sequence_facts, vp9_format};
+use alpha2_container::parameter_sets::{
+    ParameterSetCodec, sequence_facts, sets_of_first_sequence, vp9_format,
+};
 use alpha2_container::{Packet, TrackInfo, VideoCodec};
 use alpha2_host_media::video_stream::{
     BackendError, BackendFrame, BackendImage, BackendKind, Poll, Submit, VideoBackends,
@@ -102,23 +104,12 @@ fn codec_specific_data(codec: VideoCodec, record: &[u8]) -> (Vec<u8>, Vec<u8>) {
             }
         }
         VideoCodec::Hevc => {
-            let Some(&arrays) = record.get(22) else {
-                return (first, second);
-            };
-            let mut at = 23;
-            for _ in 0..arrays {
-                let Some(count) = record.get(at + 1..at + 3) else {
-                    break;
-                };
-                let count = u16::from_be_bytes([count[0], count[1]]);
-                at += 3;
-                for _ in 0..count {
-                    let Some((nal, next)) = unit(at) else { break };
-                    let kind = (nal.first().copied().unwrap_or(0) >> 1) & 0x3f;
-                    if (32..=34).contains(&kind) && hevc_layer(nal) == 0 {
-                        push(&mut first, nal);
-                    }
-                    at = next;
+            // Android 10's `OMX.google.hevc.decoder` gives no picture, and no error, when it gets
+            // an SPS that the pictures do not use, or a PPS of one.
+            for nal in sets_of_first_sequence(ParameterSetCodec::Hevc, record) {
+                let kind = (nal.first().copied().unwrap_or(0) >> 1) & 0x3f;
+                if (32..=34).contains(&kind) && hevc_layer(nal) == 0 {
+                    push(&mut first, nal);
                 }
             }
         }
