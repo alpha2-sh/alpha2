@@ -35,6 +35,8 @@ pub enum ErrorCode {
     GpuDeviceHung,
     /// GPU work did not complete within the wait timeout.
     GpuTimeout,
+    /// The work needs more than a limit of this machine or its GPU device allows.
+    ResourceLimit,
     /// The request was cancelled.
     Cancelled,
     /// A defect in the engine failed the request; the engine stays usable.
@@ -45,7 +47,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code, for tables and tests.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::InvalidInput,
         Self::MissingInput,
         Self::IncompleteComposition,
@@ -55,6 +57,7 @@ impl ErrorCode {
         Self::GpuDeviceLost,
         Self::GpuDeviceHung,
         Self::GpuTimeout,
+        Self::ResourceLimit,
         Self::Cancelled,
         Self::Internal,
         Self::Alpha2Error,
@@ -73,6 +76,7 @@ impl ErrorCode {
             Self::GpuDeviceLost => "GPU_DEVICE_LOST",
             Self::GpuDeviceHung => "GPU_DEVICE_HUNG",
             Self::GpuTimeout => "GPU_TIMEOUT",
+            Self::ResourceLimit => "RESOURCE_LIMIT",
             Self::Cancelled => "CANCELLED",
             Self::Internal => "INTERNAL",
             Self::Alpha2Error => "ALPHA2_ERROR",
@@ -275,6 +279,7 @@ fn render_code(error: &RenderError) -> ErrorCode {
         RenderError::GpuDeviceHung { .. }
         | RenderError::ExternalTextureSync(Some(GpuFault::DeviceHung)) => ErrorCode::GpuDeviceHung,
         RenderError::Stopped => ErrorCode::Cancelled,
+        RenderError::ReadbackExceedsBufferLimit { .. } => ErrorCode::ResourceLimit,
         RenderError::UniformArenaOverrun => ErrorCode::Internal,
         // A GPU rejection is the engine's failure, not the caller's input.
         _ => ErrorCode::Alpha2Error,
@@ -333,6 +338,12 @@ mod tests {
             Some(alpha2_gpu::GpuErrorKind::OutOfMemory)
         );
         assert_eq!(ErrorCode::of(&oversized), Some(ErrorCode::Alpha2Error));
+        let unreadable = RenderError::ReadbackExceedsBufferLimit {
+            needed: 2,
+            limit: 1,
+        };
+        assert_eq!(gpu_error_of(&unreadable), None);
+        assert_eq!(ErrorCode::of(&unreadable), Some(ErrorCode::ResourceLimit));
         assert_eq!(
             ErrorCode::of(&RenderError::GpuTimeout),
             Some(ErrorCode::GpuTimeout)

@@ -298,13 +298,15 @@ fn draw(
                 .prepare_at_until(&**renderer, snapshot, time, size, cancel)
                 .map_err(drawing_failed)?;
             let frames = FramesWithText::new(cache.provider(), texts).with_stop(cancel);
-            let texture = rendered(exporter.render_next_texture(snapshot, &**renderer, &frames))?;
-            renderer.read_rgba8(&texture).map_err(|error| {
+            let read_failed = |error: alpha2_render::RenderError| {
                 failed(
                     ErrorCode::of(&error).map_or("ALPHA2_ERROR", ErrorCode::as_str),
                     error.to_string(),
                 )
-            })
+            };
+            renderer.check_rgba8_readback(size).map_err(read_failed)?;
+            let texture = rendered(exporter.render_next_texture(snapshot, &**renderer, &frames))?;
+            renderer.read_rgba8(&texture).map_err(read_failed)
         }
         Drawing::Cpu(renderer, _) => {
             texts

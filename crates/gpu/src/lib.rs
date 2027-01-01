@@ -53,6 +53,7 @@ pub use capabilities::{
 pub use context::{
     AcceptedDevice, AdapterRefusals, ExternalQueueLock, GpuContext, OpenedDevice, ProductRequest,
     SoftwareAdapters, SubmitTimings, Submitted, probe_plugin_gpu, product_backends,
+    required_limits,
 };
 pub use diagnostic::{
     GpuDiagnostic, GpuDiagnosticHandler, GpuDiagnosticLog, GpuDiagnosticSnapshot, GpuErrorKind,

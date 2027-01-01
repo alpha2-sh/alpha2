@@ -1,10 +1,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
-use crate::RenderSize;
 use crate::Shared;
 use crate::recent_use::RecentPeaks;
 use crate::retire::{Retired, Retirement};
+use crate::{RenderError, RenderSize};
 
 pub(crate) fn buffer_with_contents(
     device: &wgpu::Device,
@@ -278,6 +278,7 @@ const MAX_IDLE_READBACK_BUFFERS: usize = 3;
 pub(crate) struct ReadbackBufferPool {
     state: Mutex<ReadbackBufferPoolState>,
     retirement: Shared<Retirement>,
+    largest_buffer: u64,
 }
 
 #[derive(Debug, Default)]
@@ -773,11 +774,20 @@ impl Drop for UploadTexture {
 }
 
 impl ReadbackBufferPool {
-    pub(crate) fn new(retirement: Shared<Retirement>) -> Self {
+    pub(crate) fn new(retirement: Shared<Retirement>, largest_buffer: u64) -> Self {
         Self {
             state: Mutex::default(),
             retirement,
+            largest_buffer,
         }
+    }
+
+    pub(crate) const fn admit(&self, needed: u64) -> Result<(), RenderError> {
+        let limit = self.largest_buffer;
+        if needed > limit {
+            return Err(RenderError::ReadbackExceedsBufferLimit { needed, limit });
+        }
+        Ok(())
     }
 
     pub(crate) fn acquire(
@@ -785,7 +795,8 @@ impl ReadbackBufferPool {
         device: &wgpu::Device,
         size: u64,
         label: &'static str,
-    ) -> ReadbackBufferLease {
+    ) -> Result<ReadbackBufferLease, RenderError> {
+        self.admit(size)?;
         let reused = {
             let mut state = self
                 .state
@@ -831,12 +842,12 @@ impl ReadbackBufferPool {
             state.active_bytes = state.active_bytes.saturating_add(size);
             state.high_water_bytes = state.high_water_bytes.max(state.active_bytes);
         }
-        ReadbackBufferLease {
+        Ok(ReadbackBufferLease {
             pool: Shared::clone(self),
             size,
             buffer: Some(buffer),
             generation,
-        }
+        })
     }
 
     /// Removes idle buffers created before the last reported GPU error, once per report.
