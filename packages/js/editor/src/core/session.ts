@@ -1,4 +1,4 @@
-import { notify } from "./notify.js";
+import { Listeners } from "./notify.js";
 import type { Project } from "alpha2/project";
 import type { AppliedEdit, EditReport, EditRequest } from "alpha2/apply-edit";
 import type { ExtractResult } from "alpha2/extractor";
@@ -87,7 +87,7 @@ export class EditorSession {
   #revision = 0;
   #generation = 0;
   #disposed = false;
-  #listeners = new Set<() => void>();
+  #listeners = new Listeners();
   #snapshot: EditorSnapshot;
   #cancelGesture: (() => void) | null = null;
   #draft: EditorDocument | null = null;
@@ -149,10 +149,12 @@ export class EditorSession {
   }
   /** The current snapshot, the same object until the next change (for `useSyncExternalStore`). */
   getSnapshot = (): EditorSnapshot => this.#snapshot;
-  /** Calls `listener` after every change. Returns the unsubscribe function. */
+  /**
+   * Calls `listener` after every change, once for each subscription. Returns the function that ends
+   * this subscription.
+   */
   subscribe = (listener: () => void): (() => void) => {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
+    return this.#listeners.add(listener);
   };
   /**
    * Calls `listener` with `selector`'s result whenever it changes by `equal` (`Object.is` by
@@ -191,7 +193,7 @@ export class EditorSession {
   }
   #emit() {
     this.#snapshot = this.#read();
-    notify(this.#listeners);
+    this.#listeners.notify();
   }
   #active() {
     if (this.#disposed)
