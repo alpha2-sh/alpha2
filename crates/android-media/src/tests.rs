@@ -7,7 +7,7 @@ use alpha2_backend_conformance::{ContainerBackend, conformance_tests};
 use alpha2_container::TrackInfo;
 use alpha2_host_media::audio_stream::WithPcm;
 use alpha2_host_media::video_stream::{
-    BackendError, BackendKind, VideoBackends, VideoDecodeBackend,
+    BackendError, BackendKind, DecodePreference, VideoBackends, VideoDecodeBackend,
 };
 
 use crate::codec::Codec;
@@ -139,8 +139,14 @@ alpha2_reader_conformance::reader_conformance_tests!(mediacodec());
 #[test]
 fn a_crop_that_begins_midway_starts_with_its_picture_on_each_kind_of_decoder() {
     let video: Arc<dyn VideoBackends> = Arc::new(SuiteVideo);
+    // `MediaCodec` may hand over a copy that starts at the first coded sample of a picture cropped
+    // at its left or top and is only as large as the visible part, so its end is missing. The
+    // session refuses it, and software takes over.
     if let Err(failures) =
-        alpha2_backend_conformance::a_crop_that_begins_midway_on_each_kind_of_decoder(&video)
+        alpha2_backend_conformance::a_crop_that_begins_midway_on_each_kind_of_decoder(
+            &video,
+            &[DecodePreference::Auto, DecodePreference::Software],
+        )
     {
         panic!("{failures}");
     }
