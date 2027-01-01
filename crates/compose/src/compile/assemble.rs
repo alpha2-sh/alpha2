@@ -9,7 +9,7 @@ use crate::lower::Prim;
 use crate::spec::{Loudness, VideoSpec};
 use crate::{Compiled, ComposeError, Facts, LoudnessTarget};
 
-use super::{Context, Hold, Lane, Lanes, Slot};
+use super::{Context, Hold, Lane, Lanes, Slot, seconds, track_extent};
 
 /// A generator's problem as text: where in its tree, and what.
 pub(crate) fn issue_text(issue: &alpha2_model::GeneratorIssue) -> String {
@@ -152,6 +152,24 @@ pub(crate) fn compile(
             for id in ids {
                 context.made_by.insert(id, head.path.clone());
             }
+            let end = raw
+                .tracks
+                .iter()
+                .filter_map(track_extent)
+                .map(|(_, end)| end)
+                .max();
+            if let Some(end) = end.filter(|end| *end > total) {
+                context.warn(
+                    &crate::diagnose::LINT_LASTS_PAST_END,
+                    &head.path,
+                    format!(
+                        "it lasts to {} s, past the video's end at {} s, so the video is longer \
+                         than its length",
+                        seconds(end),
+                        seconds(total)
+                    ),
+                );
+            }
             for track in &raw.tracks {
                 let mut lane = Lane::new(track.kind, &BTreeSet::new(), &prim.head().path);
                 lane.raw = Some(track.clone());
@@ -173,9 +191,12 @@ pub(crate) fn compile(
         context.emit(prim, &slot, &mut placed)?;
         lanes.stack(placed);
     }
-    if spec.duration.is_some() {
-        context.fill_to(&mut lanes, total);
-    }
+    let length_path = if spec.duration.is_some() {
+        "spec.duration"
+    } else {
+        "spec.body"
+    };
+    context.fill_to(&mut lanes, total, length_path);
     assemble(
         spec,
         context,

@@ -4711,6 +4711,11 @@
               "refers_to": []
             },
             {
+              "name": "lint.lasts_past_end",
+              "summary": "A raw fragment lasts past the video's end, so the video is longer than its length.",
+              "refers_to": []
+            },
+            {
               "name": "lint.many_shifted_reads",
               "summary": "A clip whose composition reads one host-supplied video at more than four other times.",
               "refers_to": []

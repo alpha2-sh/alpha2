@@ -127,11 +127,7 @@ impl Context<'_> {
     ) -> Result<Option<Slot>, ComposeError> {
         let at = child.head().at.unwrap_or(0);
         if at >= area.len {
-            self.warn(
-                &crate::diagnose::LINT_STARTS_AFTER_END,
-                &child.head().path,
-                format!("it starts after {parent} ends, so it is not shown"),
-            );
+            self.warn_starts_after_end(&child.head().path, parent);
             return Ok(None);
         }
         let remaining = area.len - at;
@@ -144,6 +140,14 @@ impl Context<'_> {
             len,
             ..area.clone()
         }))
+    }
+
+    fn warn_starts_after_end(&mut self, path: &str, parent: &str) {
+        self.warn(
+            &crate::diagnose::LINT_STARTS_AFTER_END,
+            path,
+            format!("it starts after {parent} ends, so it is not shown"),
+        );
     }
 
     /// Places `prim` in `slot`, adding its lanes to `out`.
@@ -196,15 +200,15 @@ impl Context<'_> {
         }
         let (start, end) = (slot.start, slot.start + slot.len);
         let mut trimmed = false;
+        let mut never_enters = false;
         for motion in motions {
             let mut entered = start;
             if let Some(preset) = motion.enter {
                 let from = start.saturating_add(slot.delay).min(end);
                 entered = (from + preset.duration).min(end);
                 trimmed |= from + preset.duration > end;
-                if entered > from {
-                    slot.motions.push(Ramp::enter(&preset, from, entered));
-                }
+                never_enters |= from == end;
+                slot.motions.push(Ramp::enter(&preset, from, entered));
             }
             if let Some(preset) = motion.exit {
                 let from = (end - preset.duration).max(start);
@@ -212,8 +216,17 @@ impl Context<'_> {
                 slot.motions.push(Ramp::exit(&preset, from, end));
             }
         }
-        slot.delay = 0;
-        if trimmed {
+        let turn = start.saturating_add(std::mem::take(&mut slot.delay));
+        if never_enters {
+            self.warn(
+                &crate::diagnose::LINT_OVERLAPPING_MOTIONS,
+                &head.path,
+                format!(
+                    "its entrance would start at {} s, when it has ended, so it never comes in",
+                    seconds(turn)
+                ),
+            );
+        } else if trimmed {
             self.warn(
                 &crate::diagnose::LINT_OVERLAPPING_MOTIONS,
                 &head.path,
@@ -264,6 +277,9 @@ impl Context<'_> {
             }
             let start = if joined { cursor - overlap } else { cursor };
             if start >= end {
+                for late in &sequence.children[index..] {
+                    self.warn_starts_after_end(&late.head().path, "its parent");
+                }
                 break;
             }
             if joined

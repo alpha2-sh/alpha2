@@ -831,6 +831,12 @@ A highlight over a text with no timed run, which draws nothing.
 
 Severity `warning`, level 2.
 
+## lint.lasts_past_end
+
+A raw fragment lasts past the video's end, so the video is longer than its length.
+
+Severity `warning`, level 2.
+
 ## lint.many_shifted_reads
 
 A clip whose composition reads one host-supplied video at more than four other times.

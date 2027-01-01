@@ -200,17 +200,7 @@ impl Lane {
     }
 
     fn extent(&self) -> Option<(i64, i64)> {
-        let clips = self.clips.iter().map(|clip| clip.timeline_range);
-        let cues = self
-            .captions
-            .iter()
-            .flat_map(|captions| captions.cues.iter().map(|cue| cue.timeline_range));
-        clips.chain(cues).fold(None, |extent, range| {
-            let (start, end) = (range.start().ticks(), range.end().ticks());
-            Some(extent.map_or((start, end), |(low, high): (i64, i64)| {
-                (low.min(start), high.max(end))
-            }))
-        })
+        extent(&self.clips, self.captions.as_ref())
     }
 
     fn keys_the_same_duckers(&self, other: &Self) -> bool {
@@ -249,6 +239,20 @@ impl Lane {
         self.owners.extend(other.owners);
         self.sounds |= other.sounds;
     }
+}
+
+fn extent(clips: &[Clip], captions: Option<&Captions>) -> Option<(i64, i64)> {
+    let cues = captions.iter().flat_map(|captions| &captions.cues);
+    clips
+        .iter()
+        .map(|clip| clip.timeline_range)
+        .chain(cues.map(|cue| cue.timeline_range))
+        .map(|range| (range.start().ticks(), range.end().ticks()))
+        .reduce(|(low, high), (start, end)| (low.min(start), high.max(end)))
+}
+
+fn track_extent(track: &Track) -> Option<(i64, i64)> {
+    extent(&track.clips, track.captions.as_ref())
 }
 
 /// Placed content, as tracks to be.

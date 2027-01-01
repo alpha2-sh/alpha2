@@ -22,7 +22,7 @@ use super::group::Graph;
 use super::motion::{Opacity, Placement, Ramp, interpolation, resolve_keys, windowed};
 use super::visual::{reveal_animator, shape_items_placed};
 use super::written;
-use super::{Context, Hold, Lane, Lanes, Rect, Slot, constant, range};
+use super::{Context, Hold, Lane, Lanes, Rect, Slot, constant, range, track_extent};
 
 impl Context<'_> {
     pub(super) fn layout_with_images(
@@ -196,22 +196,24 @@ impl Context<'_> {
 
     /// Makes the project last `total`: when its content ends earlier, a transparent picture on a
     /// lane under everything lasts from that end to `total`.
-    pub(super) fn fill_to(&mut self, lanes: &mut Lanes, total: i64) {
+    pub(super) fn fill_to(&mut self, lanes: &mut Lanes, total: i64, length_path: &str) {
         let latest = lanes
             .visual
             .iter()
             .chain(&lanes.audio)
-            .flat_map(|lane| {
-                let raw = lane.raw.iter().flat_map(|track| &track.clips);
-                let ends = raw.map(|clip| clip.timeline_range.end().ticks());
-                lane.extent().map(|(_, end)| end).into_iter().chain(ends)
+            .filter_map(|lane| {
+                let (_, end) = lane
+                    .raw
+                    .as_ref()
+                    .map_or_else(|| lane.extent(), track_extent)?;
+                Some(end)
             })
             .max()
             .unwrap_or(0);
         if latest >= total {
             return;
         }
-        self.here.push("spec.duration".to_owned());
+        self.here.push(length_path.to_owned());
         let source = self.generated_source(Generator::Fill {
             paint: Paint::Solid {
                 color: Rgba::new(0.0, 0.0, 0.0, 0.0),
