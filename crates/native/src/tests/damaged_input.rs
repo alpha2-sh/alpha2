@@ -576,12 +576,22 @@ fn whole_hevc_files_miss_no_picture_in_hardware() {
         return;
     };
     let in_hardware = |path: &Path| open_hardware_decoder(path.to_path_buf(), &context);
+    let is_decoded = |path: &PathBuf| {
+        let Ok(mut decoder) = in_hardware(path) else {
+            return false;
+        };
+        loop {
+            match decoder.decode_video_next(&CancelToken::default()) {
+                Ok(Some(_)) => {}
+                Ok(None) => break true,
+                Err(DecodeError::Unsupported(_)) => break false,
+                Err(error) => panic!("{}: {error}", path.display()),
+            }
+        }
+    };
     let decoded = whole_hevc_files()
         .into_iter()
-        .filter(|path| {
-            in_hardware(path)
-                .is_ok_and(|mut decoder| decoder.decode_video_next(&CancelToken::default()).is_ok())
-        })
+        .filter(is_decoded)
         .inspect(|path| {
             assert_nothing_is_missing(path, |path| in_hardware(path).expect("opens again"));
         })
