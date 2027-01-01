@@ -87,6 +87,7 @@ import {
 } from "./jobs.js";
 import {
   GpuRecoveryLadder,
+  cpuAfterLoss,
   lossReportFromJson,
   pageGpuLosses,
 } from "alpha2/gpu-recovery";
@@ -2381,6 +2382,7 @@ export function createBrowserBridge(
   /** The recovery rung to try next while `recoveryPending`. */
   let pendingStep: RecoveryStep | null = null;
   let previewLadder = new GpuRecoveryLadder();
+  let previewStep: RecoveryStep | null = null;
   /** All recovery rungs failed; nothing draws until the preview is bound again. */
   let previewUnavailable = false;
   let previewRecoveries = 0;
@@ -2444,6 +2446,7 @@ export function createBrowserBridge(
         kind: "none",
         webgpuAdapter: false,
       });
+      previewStep = step;
       if (!(await recoverPreview(step))) return false;
       return renderAt(at, await loaded(), recoveries + 1);
     }
@@ -2961,6 +2964,9 @@ export function createBrowserBridge(
         videoConversion,
         opaqueEngineFrames,
         renderer,
+        ...(previewStep?.renderer === "cpu"
+          ? { cpuReason: cpuAfterLoss(previewStep.reason) }
+          : {}),
       },
     ) as unknown as PreviewEngine;
     engine = createdEngine;
@@ -3123,6 +3129,7 @@ export function createBrowserBridge(
         if (next !== "terminal") {
           attempt = next;
           pendingStep = next;
+          previewStep = next;
           continue;
         }
         recoveryPending = false;
@@ -3349,6 +3356,7 @@ export function createBrowserBridge(
       recoveryPending = false;
       pendingStep = null;
       previewLadder = new GpuRecoveryLadder();
+      previewStep = null;
       previewUnavailable = false;
       crashedKey = null;
       workerGivenUp = false;
@@ -4473,6 +4481,9 @@ export function createBrowserBridge(
       cpuRenderer: boolean;
       softwareVideoEncoder?: boolean;
     } = { cpuRenderer: true };
+    let cpuReason = withVideo
+      ? undefined
+      : "the export has no video, so it draws nothing";
     const backend: ExportBackend = {
       // Each attempt builds its own engine, device, decoders and output; nothing failed is reused.
       async run(document, signal, progress, attempt) {
@@ -4490,6 +4501,8 @@ export function createBrowserBridge(
           readAhead: false,
         });
         // The retry policy picks the renderer: CPU after a self-caused loss or a second page loss.
+        if (attempt.renderer === "cpu" && attempt.previous)
+          cpuReason ??= cpuAfterLoss(attempt.previous.message);
         const renderer = new Engine(
           new OffscreenCanvas(project.settings.width, project.settings.height),
           pixels,
@@ -4499,6 +4512,7 @@ export function createBrowserBridge(
             videoConversion: exportConversion,
             renderer:
               attempt.renderer === "cpu" || !withVideo ? "cpu" : rendererMode,
+            ...(cpuReason === undefined ? {} : { cpuReason }),
           },
         ) as unknown as PreviewEngine;
         const audio = new AudioWindowSupplier(lib);
