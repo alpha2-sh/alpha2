@@ -2,11 +2,12 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
 
+use alpha2_media::stills::{decode_still, probe_still};
 use resvg::usvg::{self, ImageKind, Node};
 use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
-use crate::raster::webp_picture_size;
+use crate::raster::{refusal, upright, webp_picture_size};
 
 struct Weight {
     pixel: f64,
@@ -163,15 +164,50 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((header.width, header.height))
 }
 
+// resvg 0.47.0 reads no Exif orientation and draws a JPEG of four components in wrong colors.
+pub(super) fn redrawn(kind: &ImageKind) -> Option<Result<ImageKind, String>> {
+    let data = encoded(kind)?;
+    let turned = probe_still(data).is_ok_and(|info| !info.orientation.is_upright());
+    let four_components = matches!(kind, ImageKind::JPEG(_)) && jpeg_components(data) == Some(4);
+    (turned || four_components).then(|| as_png(data).map(|png| ImageKind::PNG(Arc::new(png))))
+}
+
+fn as_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let still = decode_still(bytes).map_err(refusal)?;
+    let info = still.info;
+    let ((width, height), rgba) = upright((info.width, info.height), still.rgba, info.orientation);
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    encoder
+        .write_header()
+        .and_then(|mut writer| {
+            writer.write_image_data(&rgba)?;
+            writer.finish()
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(png)
+}
+
+fn jpeg_components(bytes: &[u8]) -> Option<u8> {
+    Some(jpeg_header(bytes)?.info()?.components)
+}
+
 /// The size zune-jpeg 0.5.15 decodes a JPEG at, up to the 65,535 a side its header can say.
 pub(crate) fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (width, height) = jpeg_header(bytes)?.dimensions()?;
+    Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
+}
+
+fn jpeg_header(bytes: &[u8]) -> Option<zune_jpeg::JpegDecoder<ZCursor<&[u8]>>> {
     let options = DecoderOptions::default()
         .set_max_width(usize::from(u16::MAX))
         .set_max_height(usize::from(u16::MAX));
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     decoder.decode_headers().ok()?;
-    let (width, height) = decoder.dimensions()?;
-    Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
+    Some(decoder)
 }
 
 /// resvg draws a GIF's first frame at the size of its own descriptor.

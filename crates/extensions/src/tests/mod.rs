@@ -1,7 +1,7 @@
 // OpenEXR expectations are exact: every value is a half float.
 #![allow(clippy::float_cmp, clippy::cast_precision_loss)]
 
-#[cfg(any(feature = "svg", feature = "image-sequence"))]
+#[cfg(any(feature = "svg", feature = "image-sequence", feature = "lottie"))]
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -39,6 +39,8 @@ mod latex_formulas;
 mod lottie_documents;
 #[cfg(feature = "lottie")]
 mod lottie_layers;
+#[cfg(any(feature = "svg", feature = "lottie"))]
+mod nested_images;
 #[cfg(feature = "pdf")]
 mod pdf_documents;
 #[cfg(feature = "pdf")]
@@ -76,14 +78,14 @@ fn ms(value: i64) -> MediaTime {
     MediaTime::from_ticks(value * 120)
 }
 
-#[cfg(any(feature = "svg", feature = "image-sequence"))]
+#[cfg(any(feature = "svg", feature = "image-sequence", feature = "lottie"))]
 #[derive(Clone)]
 struct Files {
     files: HashMap<String, Arc<[u8]>>,
     fonts: Vec<Arc<[u8]>>,
 }
 
-#[cfg(any(feature = "svg", feature = "image-sequence"))]
+#[cfg(any(feature = "svg", feature = "image-sequence", feature = "lottie"))]
 impl ResourceResolver for Files {
     fn bytes(&self, locator: &str) -> Result<Arc<[u8]>, ExtensionError> {
         self.files

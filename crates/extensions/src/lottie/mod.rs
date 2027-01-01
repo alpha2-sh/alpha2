@@ -13,6 +13,8 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use alpha2_media::Orientation;
+use alpha2_media::stills::{decode_still, probe_still};
 use alpha2_time::{FrameRate, MediaTime};
 use base64::Engine as _;
 use kurbo::{Affine, PathEl, Shape};
@@ -33,6 +35,7 @@ use crate::api::{
     Timing, VisualFrame, VisualProvider, VisualSource,
 };
 use crate::budget::{MAX_HELD_PIXELS, check_canvas, check_document_size, check_image_pixels};
+use crate::raster::refusal;
 
 /// Most frames an animation may span.
 const MAX_LOTTIE_FRAMES: f64 = 100_000.0;
@@ -123,7 +126,7 @@ impl LottieSource {
         // Each asset is sized from its header and counted before it is decoded; assets naming one
         // file share one decode and count once.
         let mut images = HashMap::new();
-        let mut decoded = HashMap::<String, Option<Arc<Pixmap>>>::new();
+        let mut decoded = HashMap::<String, Result<Arc<Pixmap>, Undrawn>>::new();
         let mut pixels = 0_u64;
         for (id, asset) in composition.images.iter().collect::<BTreeMap<_, _>>() {
             let key = asset_key(asset);
@@ -131,32 +134,39 @@ impl LottieSource {
                 known.clone()
             } else {
                 let pixmap = match image_bytes(asset, package.as_ref(), resolver)? {
-                    Some(bytes) => {
-                        if let Some((width, height)) = crate::raster::png_size(&bytes)
-                            && check_canvas(width, height).is_ok()
-                        {
+                    Some(bytes) => match image_size(&bytes) {
+                        Ok((width, height)) => {
                             pixels = pixels.saturating_add(u64::from(width) * u64::from(height));
                             check_image_pixels(pixels)?;
+                            decode_image(&bytes)
+                                .map(Arc::new)
+                                .map_err(Undrawn::Unreadable)
                         }
-                        decode_image(&bytes).map(Arc::new)
-                    }
-                    None => None,
+                        Err(undrawn) => Err(undrawn),
+                    },
+                    None => Err(Undrawn::Missing),
                 };
                 decoded.insert(key, pixmap.clone());
                 pixmap
             };
-            match pixmap {
-                Some(pixmap) => {
+            let href = || {
+                format!(
+                    "{}{}",
+                    asset.directory.clone().unwrap_or_default(),
+                    short(&asset.file_name)
+                )
+            };
+            report.diagnostics.push(match pixmap {
+                Ok(pixmap) => {
                     images.insert(id.clone(), pixmap);
+                    continue;
                 }
-                None => report.diagnostics.push(Diagnostic::MissingImage {
-                    href: format!(
-                        "{}{}",
-                        asset.directory.clone().unwrap_or_default(),
-                        short(&asset.file_name)
-                    ),
-                }),
-            }
+                Err(Undrawn::Missing) => Diagnostic::MissingImage { href: href() },
+                Err(Undrawn::Unreadable(reason)) => Diagnostic::UnreadableImage {
+                    href: href(),
+                    reason,
+                },
+            });
         }
         Ok(Self {
             composition,
@@ -666,10 +676,39 @@ fn image_bytes(
 }
 
 /// A PNG image asset as a premultiplied pixmap; other formats are reported missing.
-fn decode_image(bytes: &[u8]) -> Option<Pixmap> {
-    let (width, height, mut pixels) = crate::raster::decode_png(bytes).ok()?;
+#[derive(Clone)]
+enum Undrawn {
+    Missing,
+    Unreadable(String),
+}
+
+fn image_size(bytes: &[u8]) -> Result<(u32, u32), Undrawn> {
+    let (width, height) = if let Some(size) = crate::raster::png_size(bytes) {
+        size
+    } else {
+        let info = probe_still(bytes).map_err(|error| Undrawn::Unreadable(refusal(error)))?;
+        (info.width, info.height)
+    };
+    check_canvas(width, height).map_err(|_| Undrawn::Missing)?;
+    Ok((width, height))
+}
+
+fn decode_image(bytes: &[u8]) -> Result<Pixmap, String> {
+    let (size, stored, orientation) = if crate::raster::png_size(bytes).is_some() {
+        let (width, height, pixels) =
+            crate::raster::decode_png(bytes).map_err(|error| error.to_string())?;
+        let orientation = probe_still(bytes).map_or(Orientation::UPRIGHT, |info| info.orientation);
+        ((width, height), pixels, orientation)
+    } else {
+        let still = decode_still(bytes).map_err(refusal)?;
+        let info = still.info;
+        ((info.width, info.height), still.rgba, info.orientation)
+    };
+    let ((width, height), mut pixels) = crate::raster::upright(size, stored, orientation);
     crate::api::premultiply(&mut pixels);
-    Pixmap::from_vec(pixels, IntSize::from_wh(width, height)?)
+    IntSize::from_wh(width, height)
+        .and_then(|size| Pixmap::from_vec(pixels, size))
+        .ok_or_else(|| "it has no pixels".into())
 }
 
 fn short(name: &str) -> String {
@@ -680,7 +719,7 @@ fn short(name: &str) -> String {
     }
 }
 
-/// An open Lottie animation; PNG assets are decoded once at open.
+/// An open Lottie animation; image assets are decoded once at open.
 struct LottieSource {
     composition: Composition,
     composition_bytes: usize,

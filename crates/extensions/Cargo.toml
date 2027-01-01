@@ -20,6 +20,7 @@ include = [
 [features]
 default = ["svg", "animated-image", "image-sequence", "lottie", "exr", "latex", "pdf"]
 svg = [
+  "dep:alpha2-media",
   "dep:resvg",
   "dep:gif",
   "dep:image-webp",
@@ -53,6 +54,7 @@ pdf = [
   "dep:memchr",
 ]
 lottie = [
+  "dep:alpha2-media",
   "dep:velato",
   "dep:kurbo",
   "dep:peniko",
@@ -68,6 +70,7 @@ lottie = [
 ]
 
 [dependencies]
+alpha2-media = { workspace = true, optional = true, features = ["stills"] }
 alpha2-model.workspace = true
 alpha2-time.workspace = true
 serde.workspace = true

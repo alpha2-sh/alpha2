@@ -21,6 +21,8 @@ An SVG is read as SVG 1.1 with the styles and selectors of CSS 2, `mix-blend-mod
 - `x`, `y`, `width`, `height`, `cx`, `cy`, `r`, `rx`, `ry` and `d` set in a style, where the element has such an attribute
 - a plain color as the `background` of the root
 
+Its images are PNG, JPEG, WebP, GIF (the first frame) or SVG, and stand as their Exif orientation says. One that cannot be read is reported as `UnreadableImage`.
+
 What else would change the picture is left out and reported as `UnsupportedFeature`, with the path of the first element that uses it and the number of places:
 
 | Left out | Examples |
@@ -33,7 +35,7 @@ What else would change the picture is left out and reported as `UnsupportedFeatu
 
 ## Lottie
 
-An animation is drawn at whole frames. A hidden layer or shape (`hd`) draws nothing. A layer, group or precomposition with an opacity below 100 fades as one finished picture, so what overlaps inside it does not show through. What is left out is reported as `UnsupportedFeature`, with a JSON pointer to the first place and the number of places:
+An animation is drawn at whole frames. A hidden layer or shape (`hd`) draws nothing. A layer, group or precomposition with an opacity below 100 fades as one finished picture, so what overlaps inside it does not show through. Its images are PNG, JPEG or WebP, embedded or beside the animation, and stand as their Exif orientation says; one that cannot be read is reported as `UnreadableImage`, one that is not there as `MissingImage`, and one larger than a canvas as either. What else is left out is reported as `UnsupportedFeature`, with a JSON pointer to the first place and the number of places:
 
 | Left out | Examples |
 | --- | --- |

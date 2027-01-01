@@ -40,6 +40,48 @@ pub(crate) fn webp_picture_size(kind: &[u8], data: &[u8]) -> Option<(u32, u32)> 
     }
 }
 
+#[cfg(any(feature = "lottie", feature = "svg"))]
+pub(crate) fn refusal(error: alpha2_media::DecodeError) -> String {
+    use alpha2_media::DecodeError::{Adapter, Damaged, Unsupported};
+    match error {
+        Unsupported(message) | Damaged(message) | Adapter(message) => message,
+        other => other.to_string(),
+    }
+}
+
+#[cfg(any(feature = "lottie", feature = "svg"))]
+pub(crate) fn upright(
+    (width, height): (u32, u32),
+    stored: Vec<u8>,
+    orientation: alpha2_media::Orientation,
+) -> ((u32, u32), Vec<u8>) {
+    use alpha2_media::Rotation;
+    if orientation.is_upright() {
+        return ((width, height), stored);
+    }
+    let size = orientation.displayed_size(width, height);
+    let (across, down) = (width as usize, height as usize);
+    let mut turned = vec![0; stored.len()];
+    for (y, row) in stored.chunks_exact(across * 4).enumerate() {
+        for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+            let x = if orientation.mirror {
+                across - 1 - x
+            } else {
+                x
+            };
+            let (x, y) = match orientation.rotation {
+                Rotation::Deg0 => (x, y),
+                Rotation::Deg90 => (down - 1 - y, x),
+                Rotation::Deg180 => (across - 1 - x, down - 1 - y),
+                Rotation::Deg270 => (y, across - 1 - x),
+            };
+            let at = (y * size.0 as usize + x) * 4;
+            turned[at..at + 4].copy_from_slice(pixel);
+        }
+    }
+    (size, turned)
+}
+
 /// Decodes a still PNG to straight RGBA8, checking the declared size before allocating.
 ///
 /// # Errors

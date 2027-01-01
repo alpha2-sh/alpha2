@@ -535,7 +535,7 @@ fn image_resolver<'a>(
 ) -> ImageHrefResolver<'a> {
     let default_data = ImageHrefResolver::default_data_resolver();
     let by_locator = Mutex::new(HashMap::<String, Option<Arc<Vec<u8>>>>::new());
-    let sized = Mutex::new(HashMap::<String, Option<Raster>>::new());
+    let drawn = Mutex::new(HashMap::<String, Option<(ImageKind, Raster)>>::new());
     let report = move |diagnostic| {
         reports
             .lock()
@@ -558,12 +558,14 @@ fn image_resolver<'a>(
             let Some(data) = rasters::encoded(&kind) else {
                 return Some(kind);
             };
-            let raster = within_image(&kind, || format!("data:{mime}"), reports)?;
+            let href = || format!("data:{mime}");
+            let raster = within_image(&kind, href, reports)?;
             // usvg decodes a `data:` URL again for every element that draws it, into a buffer
             // that can be up to twice its length.
-            reading
-                .take_image(data.capacity(), raster.pixels())
-                .then_some(kind)
+            if !reading.take_image(data.capacity(), raster.pixels()) {
+                return None;
+            }
+            as_a_still(kind, href, reports, reading)
         }),
         resolve_string: Box::new(move |href, options| {
             if reading.is_refused() {
@@ -608,13 +610,20 @@ fn image_resolver<'a>(
                 }
                 None => return unreadable("not a PNG, JPEG, GIF, WebP, or SVG image"),
             };
-            let size = *sized
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(href.to_owned())
-                .or_insert_with(|| within_image(&raster, || href.to_owned(), reports));
-            let held = if fresh { bytes.capacity() } else { 0 };
-            reading.take_image(held, size?.pixels()).then_some(raster)
+            let mut drawn = drawn.lock().unwrap_or_else(PoisonError::into_inner);
+            if !fresh && let Some(known) = drawn.get(href) {
+                let (kind, raster) = known.clone()?;
+                return reading.take_image(0, raster.pixels()).then_some(kind);
+            }
+            let named = || href.to_owned();
+            let kind = within_image(&raster, named, reports).and_then(|size| {
+                if !reading.take_image(bytes.capacity(), size.pixels()) {
+                    return None;
+                }
+                Some((as_a_still(raster, named, reports, reading)?, size))
+            });
+            drawn.insert(href.to_owned(), kind.clone());
+            Some(kind?.0)
         }),
     }
 }
@@ -680,12 +689,44 @@ fn nested_svg(data: &[u8], options: &Options, reading: &Reading) -> Option<Image
 }
 
 /// resvg decodes a raster image at its own size on every render.
+fn as_a_still(
+    kind: ImageKind,
+    href: impl FnOnce() -> String,
+    reports: &Mutex<Vec<Diagnostic>>,
+    reading: &Reading,
+) -> Option<ImageKind> {
+    let png = match rasters::redrawn(&kind) {
+        None => return Some(kind),
+        Some(Ok(png)) => png,
+        Some(Err(reason)) => {
+            reports.lock().unwrap_or_else(PoisonError::into_inner).push(
+                Diagnostic::UnreadableImage {
+                    href: href(),
+                    reason,
+                },
+            );
+            return None;
+        }
+    };
+    let held = rasters::encoded(&png).map_or(0, |data| data.capacity());
+    reading.take_image(held, 0).then_some(png)
+}
+
 fn within_image(
     kind: &ImageKind,
     href: impl FnOnce() -> String,
     reports: &Mutex<Vec<Diagnostic>>,
 ) -> Option<Raster> {
-    let raster = Raster::of(kind)?;
+    let Some(raster) = Raster::of(kind) else {
+        reports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Diagnostic::UnreadableImage {
+                href: href(),
+                reason: "its header cannot be read".into(),
+            });
+        return None;
+    };
     if raster.width.max(raster.height) > MAX_CANVAS_SIDE || raster.pixels() > MAX_IMAGE_PIXELS {
         reports
             .lock()

@@ -149,6 +149,7 @@ dependencies = [
 name = "alpha2-extensions"
 version = "0.17.0"
 dependencies = [
+ "alpha2-media",
  "alpha2-model",
  "alpha2-time",
  "base64",
