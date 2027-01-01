@@ -363,6 +363,54 @@ test("on a machine that hashes four times slower, pieces still take a fraction o
   assert.ok(median < 4, `the median piece took ${median.toFixed(1)} ms`);
 });
 
+test("an aborted hash rejects at once and tells its source to stop", async () => {
+  const { sha256Blob } = await import("../dist/assets.js");
+  const reason = new Error("stopped");
+  for (const [name, chunks] of [
+    ["while a read waits", 0],
+    ["between two reads", 1],
+  ]) {
+    const stop = new AbortController();
+    const told = [];
+    let sent = 0;
+    const stream = new ReadableStream({
+      pull(controller) {
+        if (sent++ < chunks) {
+          controller.enqueue(new Uint8Array(8));
+          return undefined;
+        }
+        if (chunks === 0) setTimeout(() => stop.abort(reason));
+        return new Promise(() => {});
+      },
+      cancel: (why) => void told.push(why),
+    });
+    await assert.rejects(
+      sha256Blob(
+        { stream: () => stream },
+        {
+          signal: stop.signal,
+          onProgress: () => stop.abort(reason),
+        },
+      ),
+      (error) => error === reason,
+      name,
+    );
+    assert.deepEqual(told, [reason], name);
+  }
+
+  const told = [];
+  const whole = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(8));
+      controller.close();
+    },
+    cancel: (why) => void told.push(why),
+  });
+  const signal = new AbortController().signal;
+  await sha256Blob({ stream: () => whole }, { signal });
+  assert.deepEqual(told, []);
+});
+
 test("a chunk larger than one hashing slice hashes as SHA-256", async () => {
   const { createHash } = await import("node:crypto");
   const { sha256Blob } = await import("../dist/assets.js");
