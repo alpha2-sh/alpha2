@@ -1502,7 +1502,8 @@ export type AudioNodeRef =
 export interface AudioProperties {
   /**
    * What each project channel plays of the stream's channels. Absent plays every channel,
-   * folded by speaker position.
+   * folded by speaker position; a stream of one channel plays on both sides, whatever speaker
+   * it names.
    */
   readonly channel_map?: ChannelMap | null;
   /**

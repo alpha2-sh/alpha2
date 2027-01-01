@@ -1292,7 +1292,7 @@
               "type": "null"
             }
           ],
-          "description": "What each project channel plays of the stream's channels. Absent plays every channel,\nfolded by speaker position."
+          "description": "What each project channel plays of the stream's channels. Absent plays every channel,\nfolded by speaker position; a stream of one channel plays on both sides, whatever speaker\nit names."
         },
         "effects": {
           "default": [],
