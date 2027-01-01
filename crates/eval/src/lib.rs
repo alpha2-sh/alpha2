@@ -15,6 +15,7 @@ mod frame;
 mod held_bytes;
 mod index;
 mod interval_tree;
+mod joined_sound;
 mod joins;
 mod keyed;
 mod knots;
@@ -63,6 +64,7 @@ pub use index::{ActiveIndex, SourceRead};
 pub(crate) use interval_tree::{
     IntervalNode, build_tree, collect_active, collect_overlapping, count_overlapping,
 };
+pub use joined_sound::JoinedSound;
 pub use knots::next_knot;
 pub use layout::{
     EvaluatedImage, EvaluatedLayout, EvaluatedNode, EvaluatedText, GeneratorPlan, ImagePicture,

@@ -117,6 +117,7 @@ pub(crate) struct IndexedClip {
     pub(crate) source_range: TimeRange,
     pub(crate) time_map: alpha2_model::TimeMap,
     pub(crate) joined: Option<crate::joins::JoinedClip>,
+    pub(crate) joined_sound: Option<crate::joins::SoundingClip>,
     pub(crate) visual: VisualProperties,
     pub(crate) motion_blur: bool,
     pub(crate) composition: Option<crate::IndexedComposition>,

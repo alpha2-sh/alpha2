@@ -1107,6 +1107,11 @@ An effect with a `sidechain` follows the level of that track or bus instead of i
 input: its signal after its effects and before its fader and pan. A clip's effects take
 none.
 
+A clip's effects start with the clip and stop at its end, tail included. Where the next clip
+of the track is joined to it, as the two parts of a cut are, both are heard, their effects
+say the same and no fade lies between them, the effects run on into the next clip and stop
+at the end of the last one.
+
 A parameter documented as animated is keyed in timeline time and evaluated at every 32nd
 sample of the effect's own input, counted from timeline zero; the effect moves in a straight
 line between two such points. A constant parameter keeps its exact value.

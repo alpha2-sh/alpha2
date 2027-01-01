@@ -1,6 +1,9 @@
+use crate::joined_sound::{JoinedSound, SoundRun};
 use crate::retime::Placement;
 use crate::{Mirror, TimeCurve};
-use alpha2_model::{Clip, ClipId, LoopMode, Project, TimeKeyframe, TimeMap};
+use alpha2_model::{
+    Clip, ClipId, Extrapolation, Keyframe, LoopMode, Project, TimeKeyframe, TimeMap,
+};
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -59,23 +62,49 @@ impl JoinedClip {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Joins {
     by_joined_clip: HashMap<ClipId, JoinedClip>,
+    by_sounding_clip: HashMap<ClipId, SoundingClip>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SoundingClip {
+    run: Arc<SoundRun>,
+    at: usize,
+}
+
+impl SoundingClip {
+    pub(crate) fn joined(&self) -> JoinedSound<'_> {
+        JoinedSound::new(&self.run, self.at)
+    }
 }
 
 impl Joins {
     pub(crate) fn of(project: &Project) -> Self {
-        let mut by_clip = HashMap::new();
+        let mut joins = Self::default();
         for track in &project.timeline.tracks {
             for run in joined_runs(&track.clips) {
-                let parts = parts_of(run.iter().map(|at| &track.clips[*at]));
-                by_clip.extend(run.iter().enumerate().map(|(at, clip)| {
-                    let parts = Arc::clone(&parts);
-                    (track.clips[*clip].id.clone(), JoinedClip { parts, at })
-                }));
+                let clips: Vec<&Clip> = run.iter().map(|at| &track.clips[*at]).collect();
+                let parts = parts_of(&clips);
+                joins
+                    .by_joined_clip
+                    .extend(clips.iter().enumerate().map(|(at, clip)| {
+                        let parts = Arc::clone(&parts);
+                        (clip.id.clone(), JoinedClip { parts, at })
+                    }));
+                for run in SoundRun::of_joined(&clips).into_iter().map(Arc::new) {
+                    joins
+                        .by_sounding_clip
+                        .extend(run.clips().enumerate().map(|(at, clip)| {
+                            let run = Arc::clone(&run);
+                            (clip.clone(), SoundingClip { run, at })
+                        }));
+                }
             }
         }
-        Self {
-            by_joined_clip: by_clip,
-        }
+        joins
+    }
+
+    pub(crate) fn sound(&self, clip: &ClipId) -> Option<&SoundingClip> {
+        self.by_sounding_clip.get(clip)
     }
 
     pub(crate) fn get(&self, clip: &ClipId) -> Option<&JoinedClip> {
@@ -88,8 +117,9 @@ impl Joins {
     }
 }
 
-fn parts_of<'a>(clips: impl Iterator<Item = &'a Clip>) -> Arc<[Part]> {
+fn parts_of(clips: &[&Clip]) -> Arc<[Part]> {
     let mut parts: Vec<Part> = clips
+        .iter()
         .map(|clip| Part {
             timeline_range: clip.timeline_range,
             source_range: clip.source_range,
@@ -208,52 +238,122 @@ fn same_speed(earlier: (i64, i64), later: (i64, i64)) -> bool {
 }
 
 fn curves_agree(earlier: &Clip, later: &Clip) -> bool {
-    let (Some(one), Some(other)) = (
-        TimeCurve::of(&earlier.time_map),
-        TimeCurve::of(&later.time_map),
-    ) else {
-        return false;
-    };
-    if one.before != other.before || one.after != other.after {
-        return false;
-    }
-    let (Some(shared), Some(shared_by_other)) = (keys_within(one, other), keys_within(other, one))
-    else {
-        return false;
-    };
-    let same = shared.len() == shared_by_other.len()
-        && shared
-            .iter()
-            .zip(shared_by_other)
-            .all(|(key, twin)| key.time == twin.time && key.source_time == twin.source_time)
-        && shared
-            .iter()
-            .zip(shared_by_other)
-            .take(shared.len().saturating_sub(1))
-            .all(|(key, twin)| key.interpolation == twin.interpolation);
-    let first = one.first().time.min(other.first().time);
-    let last = one.last().time.max(other.last().time);
-    let count = one.keys.len() + other.keys.len() - shared.len();
-    let decides = |curve: TimeCurve<'_>, shown: TimeRange| {
-        let complete = curve.keys.len() == count;
-        let reaches_back = shown.start() < curve.first().time;
-        let reaches_on = shown.end() > curve.last().time;
-        (!reaches_back || curve.first().time == first && (complete || curve.before.is_hold()))
-            && (!reaches_on || curve.last().time == last && (complete || curve.after.is_hold()))
-    };
-    same && !shared.is_empty()
-        && decides(one, earlier.timeline_range)
-        && decides(other, later.timeline_range)
+    KeyedSpan::of_curve(&earlier.time_map, earlier.timeline_range)
+        .zip(KeyedSpan::of_curve(&later.time_map, later.timeline_range))
+        .is_some_and(|(earlier, later)| earlier.agreed_with(&later).is_some())
 }
 
-fn keys_within<'a>(curve: TimeCurve<'a>, other: TimeCurve<'_>) -> Option<&'a [TimeKeyframe]> {
-    let from = curve
-        .keys
-        .partition_point(|key| key.time < other.first().time);
-    let to = curve
-        .keys
-        .partition_point(|key| key.time <= other.last().time);
-    curve.keys.get(from..to)
+pub(crate) trait TimedKey: Clone {
+    fn time(&self) -> MediaTime;
+    fn says_same(&self, other: &Self) -> bool;
+    fn leaves_same(&self, other: &Self) -> bool;
+}
+
+impl TimedKey for TimeKeyframe {
+    fn time(&self) -> MediaTime {
+        self.time
+    }
+
+    fn says_same(&self, other: &Self) -> bool {
+        self.time == other.time && self.source_time == other.source_time
+    }
+
+    fn leaves_same(&self, other: &Self) -> bool {
+        self.interpolation == other.interpolation
+    }
+}
+
+impl TimedKey for Keyframe<f32> {
+    fn time(&self) -> MediaTime {
+        self.time
+    }
+
+    fn says_same(&self, other: &Self) -> bool {
+        self.time == other.time && self.value.to_bits() == other.value.to_bits()
+    }
+
+    fn leaves_same(&self, other: &Self) -> bool {
+        self.interpolation == other.interpolation
+    }
+}
+
+pub(crate) struct KeyedSpan<'a, K> {
+    pub(crate) keys: &'a [K],
+    pub(crate) ends: (Extrapolation, Extrapolation),
+    pub(crate) shown: TimeRange,
+}
+
+impl<'a> KeyedSpan<'a, TimeKeyframe> {
+    pub(crate) fn of_curve(map: &'a TimeMap, shown: TimeRange) -> Option<Self> {
+        let curve = TimeCurve::of(map)?;
+        Some(Self {
+            keys: curve.keys,
+            ends: (curve.before, curve.after),
+            shown,
+        })
+    }
+}
+
+impl<'a, K: TimedKey> KeyedSpan<'a, K> {
+    pub(crate) fn joined_keys(&self, later: &Self) -> Option<Vec<K>> {
+        let (shared, shared_by_later) = self.agreed_with(later)?;
+        let with_more_after = if self.keys.last()?.time() > later.keys.last()?.time() {
+            (self, shared)
+        } else {
+            (later, shared_by_later)
+        };
+        let with_more_before = if self.keys[0].time() < later.keys[0].time() {
+            (self, shared)
+        } else {
+            (later, shared_by_later)
+        };
+        let (before, span) = with_more_before;
+        let head = &before.keys[..before
+            .keys
+            .partition_point(|key| key.time() < span[0].time())];
+        let (after, span) = with_more_after;
+        let tail = &after.keys[after
+            .keys
+            .partition_point(|key| key.time() < span[0].time())..];
+        Some([head, tail].concat())
+    }
+
+    fn agreed_with(&self, later: &Self) -> Option<(&'a [K], &'a [K])> {
+        if self.ends != later.ends {
+            return None;
+        }
+        let (shared, shared_by_later) = (self.keys_within(later)?, later.keys_within(self)?);
+        let twins = || shared.iter().zip(shared_by_later);
+        let same = !shared.is_empty()
+            && shared.len() == shared_by_later.len()
+            && twins().all(|(key, twin)| key.says_same(twin))
+            && twins()
+                .take(shared.len() - 1)
+                .all(|(key, twin)| key.leaves_same(twin));
+        let first = self.keys.first()?.time().min(later.keys.first()?.time());
+        let last = self.keys.last()?.time().max(later.keys.last()?.time());
+        let count = self.keys.len() + later.keys.len() - shared.len();
+        (same && self.decides(first, last, count) && later.decides(first, last, count))
+            .then_some((shared, shared_by_later))
+    }
+
+    fn decides(&self, first: MediaTime, last: MediaTime, count: usize) -> bool {
+        let (Some(own_first), Some(own_last)) = (self.keys.first(), self.keys.last()) else {
+            return false;
+        };
+        let complete = self.keys.len() == count;
+        let reaches_back = self.shown.start() < own_first.time();
+        let reaches_on = self.shown.end() > own_last.time();
+        (!reaches_back || own_first.time() == first && (complete || self.ends.0.is_hold()))
+            && (!reaches_on || own_last.time() == last && (complete || self.ends.1.is_hold()))
+    }
+
+    fn keys_within(&self, other: &Self) -> Option<&'a [K]> {
+        let (first, last) = (other.keys.first()?.time(), other.keys.last()?.time());
+        let from = self.keys.partition_point(|key| key.time() < first);
+        let to = self.keys.partition_point(|key| key.time() <= last);
+        self.keys.get(from..to)
+    }
 }
 
 #[cfg(test)]

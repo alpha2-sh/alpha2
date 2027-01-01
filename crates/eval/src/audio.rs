@@ -1,4 +1,6 @@
-use crate::{ActiveIndex, EvalError, IndexedClip, collect_overlapping, count_overlapping};
+use crate::{
+    ActiveIndex, EvalError, IndexedClip, JoinedSound, collect_overlapping, count_overlapping,
+};
 use alpha2_media::SourceId;
 use alpha2_model::{AudioProperties, ClipId, Project, TimeMap, TrackId};
 use alpha2_time::{MediaTime, TimeRange};
@@ -30,9 +32,24 @@ pub struct ActiveAudioClip<'a> {
     pub active_range: TimeRange,
     /// Authored presentation of the immutable project snapshot.
     pub audio: &'a AudioProperties,
+    /// How its sound goes on over the cuts beside it, if it does.
+    pub joined: Option<JoinedSound<'a>>,
 }
 
-impl ActiveAudioClip<'_> {
+impl<'a> ActiveAudioClip<'a> {
+    /// The clips to read the sound through, in timeline order, from the one that holds this clip
+    /// on. Joined clips that one time map describes come as one clip with the first one's id.
+    /// Only this clip itself where no sound goes on.
+    pub fn read_as(&self) -> impl Iterator<Item = Self> + use<'a> {
+        let clip = *self;
+        let alone = clip.joined.is_none().then_some(clip);
+        let joined = clip
+            .joined
+            .into_iter()
+            .flat_map(move |joined| joined.clips_read_from_here_on(clip));
+        alone.into_iter().chain(joined)
+    }
+
     /// Source consumption rate: the source-to-timeline duration ratio, 1 for a loop, 0 for a
     /// freeze. A curve has no one rate and reports 1; [`crate::TimeCurve::position`] gives
     /// its speed at a time.
@@ -231,5 +248,9 @@ fn active_clip(entry: &IndexedClip, range: TimeRange) -> ActiveAudioClip<'_> {
         time_map: &entry.time_map,
         active_range: entry.timeline_range.intersection(range).unwrap_or(range),
         audio: &entry.audio,
+        joined: entry
+            .joined_sound
+            .as_ref()
+            .map(crate::joins::SoundingClip::joined),
     }
 }
