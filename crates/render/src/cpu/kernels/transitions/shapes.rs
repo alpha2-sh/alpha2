@@ -5,7 +5,7 @@ use super::{
     dot, fract, fwidth_fine, gl_aa_step, gl_aa_steps, gl_uv, length, mix, mix4, quad, select, sinf,
     sub, transition_row,
 };
-use crate::cpu::kernels::builtin_floor_mod;
+use crate::cpu::kernels::{builtin_floor_mod, builtin_grid_cell};
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
     ("box", Transition::within_inputs(box_transition)),
@@ -61,10 +61,10 @@ fn chessboard(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     transition_row(context, y, x0, out, |x, uv| {
         let width = fwidth_fine(context.size, x, y, |uv| gl_uv(uv)[0] * grid_num).max(0.000_000_1);
         let uv = gl_uv(uv);
-        let st = [uv[0] * grid_num, uv[1] * grid_num];
-        let checker = builtin_floor_mod(st[0].floor() + st[1].floor(), 2.0);
+        let idx = builtin_grid_cell(context.size, uv, [grid_num; 2]);
+        let checker = builtin_floor_mod(idx[0] + idx[1], 2.0);
         let wipe = select(
-            (0.5 + (t - fract(st[0])) / width).clamp(0.0, 1.0),
+            (0.5 + (t - (uv[0] * grid_num - idx[0]).clamp(0.0, 1.0)) / width).clamp(0.0, 1.0),
             1.0,
             t >= 1.0,
         );

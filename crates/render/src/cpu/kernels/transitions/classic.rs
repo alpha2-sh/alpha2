@@ -8,7 +8,9 @@ use super::{
     l1_direction, length, mix4, polynomial_sin, scale, select, sign, sinf, smoothstep, step, sub,
     transition_row,
 };
-use crate::cpu::kernels::{builtin_hsv_to_rgb, builtin_over, builtin_rgb_to_hsv, mix};
+use crate::cpu::kernels::{
+    builtin_grid_cell, builtin_hsv_to_rgb, builtin_over, builtin_rgb_to_hsv, mix,
+};
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
     ("fade", Transition::within_inputs(fade)),
@@ -144,14 +146,17 @@ fn pixelize(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let square_size = [
         2.0 * distance_step / squares_min[0].max(1.0),
         2.0 * distance_step / squares_min[1].max(1.0),
-    ];
+    ]
+    .map(|size| size.max(1.0 / 65_535.0));
+    let squares = square_size.map(|size| 1.0 / size);
     transition_row(context, y, x0, out, |_, uv| {
         let uv = gl_uv(uv);
         let mut sample_uv = uv;
         if distance_step > 0.0 {
+            let cell = builtin_grid_cell(context.size, uv, squares);
             sample_uv = [
-                ((uv[0] / square_size[0]).floor() + 0.5) * square_size[0],
-                ((uv[1] / square_size[1]).floor() + 0.5) * square_size[1],
+                (cell[0] + 0.5) * square_size[0],
+                (cell[1] + 0.5) * square_size[1],
             ];
         }
         mix4(

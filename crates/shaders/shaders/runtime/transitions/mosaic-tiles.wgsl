@@ -13,14 +13,19 @@ fn gl_transition(uv: vec2f) -> vec4f {
     let tile = floor(rp);
     let m = rp - tile;
     let on_end = all(tile == goal);
+    let on_start = all(tile == vec2f(0.0));
     // One value turns the tile and picks its picture, as upstream.
     let r = builtin_unit(builtin_hash3(builtin_cell(rp.x), builtin_cell(rp.y), 0u));
-    let quarter = select(u32(r * 4.0), 0u, on_end);
+    let quarter = select(u32(r * 4.0), 0u, on_end || on_start);
     let v = m - 0.5;
     var turned = v;
     if quarter == 1u { turned = vec2f(v.y, -v.x); }
     if quarter == 2u { turned = -v; }
     if quarter == 3u { turned = vec2f(-v.y, v.x); }
     let q = vec2f(0.5) + turned;
-    return select(gl_from_color(q), gl_to_color(q), on_end || r > 0.5);
+    var incoming = select(0.0, 1.0, r > 0.5);
+    if on_start { incoming = 0.0; }
+    if on_end { incoming = 1.0; }
+    if on_start && on_end { incoming = builtin_smoothstep(0.4, 0.6, progress()); }
+    return mix(gl_from_color(q), gl_to_color(q), incoming);
 }

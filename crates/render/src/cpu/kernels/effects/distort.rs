@@ -7,8 +7,8 @@ use super::{
 use crate::RenderSize;
 use crate::cpu::image::{CpuImage, PixelBox};
 use crate::cpu::kernels::{
-    builtin_cell, builtin_hash, builtin_hash3, builtin_premultiply, builtin_unit,
-    builtin_value_noise, fract, mix, quad, shade_row, smoothstep,
+    builtin_cell, builtin_grid_cell, builtin_hash, builtin_hash3, builtin_premultiply,
+    builtin_unit, builtin_value_noise, fract, mix, quad, shade_row, smoothstep,
 };
 use libm::{atan2f, cosf, expf, sinf};
 use std::f32::consts::{PI, TAU};
@@ -118,10 +118,8 @@ impl CpuKernel for Pixelate {
         }
         let cells = Self::cells(context);
         shade_row(context, y, x0, out, |_, uv| {
-            context.sample_src([
-                ((uv[0] * cells[0]).floor() + 0.5) / cells[0],
-                ((uv[1] * cells[1]).floor() + 0.5) / cells[1],
-            ])
+            let cell = builtin_grid_cell(context.size, uv, cells);
+            context.sample_src([(cell[0] + 0.5) / cells[0], (cell[1] + 0.5) / cells[1]])
         });
     }
 }

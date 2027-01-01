@@ -90,7 +90,7 @@ export interface ExtractStepMessage {
 export type HostState = "ready" | "draining";
 
 export interface HostDegradation {
-  readonly kind: "encoder" | "render-cache" | (string & {});
+  readonly kind: "encoder" | "gpu" | "render-cache" | (string & {});
   readonly name: string;
   readonly on: string | null;
   readonly reason: string;

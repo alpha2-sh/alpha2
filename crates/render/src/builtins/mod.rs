@@ -3,8 +3,8 @@
 use alpha2_gpu::CapabilityTier;
 use alpha2_shaders::{
     CHROMA_KEY_BODY, EFFECT_HELPERS, ENLARGE, EXPANDED_EFFECT, FOCUS_COMBINE, GAUSSIAN_BLUR,
-    GL_TRANSITION_ENTRY, GLOW_COMBINE, GLOW_THRESHOLD, LUT_3D_BODY, REDUCE, SHADOW_COMBINE,
-    SHADOW_OFFSET, TRANSITION_HELPERS, UNSHARP_COMBINE,
+    GL_TRANSITION_ENTRY, GLOW_COMBINE, GLOW_THRESHOLD, LUT_3D_BODY, OUTLINE_COMBINE, OUTLINE_FILL,
+    REDUCE, SHADOW_COMBINE, SHADOW_OFFSET, TRANSITION_HELPERS, UNSHARP_COMBINE,
 };
 
 use crate::{
@@ -19,7 +19,13 @@ mod transitions;
 pub(crate) use effects::blur::{
     directional_blur_definition, tilt_shift_definition, unsharp_mask_definition,
 };
-pub(crate) use effects::stylize::{drop_shadow_definition, glint_definition};
+pub(crate) use effects::stylize::{drop_shadow_definition, glint_definition, outline_definition};
+
+pub(crate) use generators::{
+    CELLULAR_NOISE_ID, CHECKERBOARD_ID, FRACTAL_LAYERS, FRACTAL_NOISE_ID, GRID_ID,
+    PLACED_CELLULAR_NOISE_ID, PLACED_CHECKERBOARD_ID, PLACED_FRACTAL_NOISE_ID, PLACED_GRID_ID,
+    fractal_origin_name, noise_definitions, pattern_definitions,
+};
 
 /// Stable identifier of the built-in chroma-key effect.
 pub const CHROMA_KEY_ID: &str = "alpha2.effect.chroma-key";
@@ -68,6 +74,12 @@ pub(crate) const SHADOW_OFFSET_ID: &str = "alpha2.internal.shadow-offset";
 
 /// Internal stable identifier of drop shadow's two-input combining pass.
 pub(crate) const SHADOW_COMBINE_ID: &str = "alpha2.internal.shadow-combine";
+
+pub(crate) const OUTLINE_ID: &str = "alpha2.effect.outline";
+
+pub(crate) const OUTLINE_FILL_ID: &str = "alpha2.internal.outline-fill";
+
+pub(crate) const OUTLINE_COMBINE_ID: &str = "alpha2.internal.outline-combine";
 
 /// `EffectDef::license` of the effects Alpha2 itself wrote.
 pub(crate) const ALPHA2_EFFECT_LICENSE: &str = "MIT; Copyright Alpha2 contributors";
@@ -408,6 +420,37 @@ fn unsharp_combine_definition() -> EffectDef {
     }
 }
 
+fn outline_fill_definition() -> EffectDef {
+    EffectDef {
+        id: OUTLINE_FILL_ID.into(),
+        ..simple_effect(
+            "outline-fill",
+            OUTLINE_FILL,
+            crate::outline::FILL_STEP_PARAMS
+                .into_iter()
+                .map(|name| vec4(name, [0.0; 4]))
+                .collect(),
+        )
+    }
+}
+
+fn outline_combine_definition() -> EffectDef {
+    EffectDef {
+        id: OUTLINE_COMBINE_ID.into(),
+        kind: EffectKind::Transition,
+        ..simple_effect(
+            "outline-combine",
+            OUTLINE_COMBINE,
+            vec![
+                float("width", 0.004, 0.0, 0.03),
+                color("color", [1.0, 1.0, 1.0, 1.0]),
+                vec4(crate::outline::FILL_STEP_PARAMS[0], [0.0; 4]),
+                vec4(crate::outline::FILL_STEP_PARAMS[1], [0.0; 4]),
+            ],
+        )
+    }
+}
+
 fn focus_combine_definition() -> EffectDef {
     EffectDef {
         id: FOCUS_COMBINE_ID.into(),
@@ -507,10 +550,13 @@ pub(crate) fn internal_effect_definitions() -> Vec<EffectDef> {
         shadow_offset_definition(),
         shadow_combine_definition(),
         unsharp_combine_definition(),
+        outline_fill_definition(),
+        outline_combine_definition(),
         focus_combine_definition(),
         crate::masking::track_matte_definition(),
         crate::generator::generator_definition(),
     ];
+    definitions.extend(generators::placed_definitions());
     definitions.extend(crate::masking::mask_combine_definitions());
     definitions.extend(crate::masking::key_mix_definitions());
     definitions
@@ -749,6 +795,14 @@ pub(crate) fn color(name: &str, default: [f32; 4]) -> ParamSpec {
         unit: ParamUnit::Color,
         enum_values: Vec::new(),
         description: None,
+    }
+}
+
+pub(crate) fn vec4(name: &str, default: [f32; 4]) -> ParamSpec {
+    ParamSpec {
+        param_type: ParamType::Vec4,
+        default: ParamValue::Vec4(default),
+        ..vec2(name, [0.0; 2])
     }
 }
 

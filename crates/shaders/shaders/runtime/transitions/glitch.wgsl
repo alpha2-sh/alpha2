@@ -4,7 +4,7 @@
 fn transition(uv: vec2f) -> vec4f {
     let seed = u32(clamp(round(params.seed), 0.0, 16777215.0));
     let strength = sin(3.14159265 * progress()) * params.amount;
-    let row = builtin_cell(uv.y / params.block_size);
+    let row = builtin_cell(builtin_grid_cell(uv, vec2f(1.0 / params.block_size)).y);
     // New offsets 24 times over the transition.
     let stage = u32(floor(progress() * 24.0));
     let h = builtin_hash3(row, stage, seed);

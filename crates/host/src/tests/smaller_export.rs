@@ -292,3 +292,165 @@ fn an_export_on_the_gpu_encoder_records_its_size() {
         assert_ne!(encoded.vendor, 0);
     }
 }
+
+const SAME: usize = 0;
+const SAME_GPU_OTHER_NAME: usize = 1;
+const OTHER_GPU: usize = 2;
+const NO_GPU: usize = 3;
+const NO_DECODE: usize = 4;
+const NO_ENCODE: usize = 5;
+
+fn first_then<const LATER: usize>(policy: VideoDecodePolicy) -> Result<Host, HostError> {
+    use crate::gpu_standing::{GpuAdapter, GpuStanding};
+    let mut host = encoded_1080p::<NVIDIA>(policy)?;
+    let adapter = |name: &str, device| GpuAdapter {
+        name: name.to_owned(),
+        vendor: NVIDIA,
+        device,
+    };
+    let mut standing = GpuStanding {
+        adapter: Some(adapter("a GPU", 1)),
+        ..GpuStanding::default()
+    };
+    if DEVICES_MADE.load(Ordering::Acquire) > 1 {
+        match LATER {
+            SAME_GPU_OTHER_NAME => standing.adapter = Some(adapter("a GPU, renamed", 1)),
+            OTHER_GPU => standing.adapter = Some(adapter("another GPU", 2)),
+            NO_GPU => standing = GpuStanding::default(),
+            NO_DECODE => standing.no_hardware_decode = Some("no video queue".to_owned()),
+            NO_ENCODE => standing.no_gpu_output = Some("no encode queue".to_owned()),
+            _ => {}
+        }
+    }
+    host.device_mut().standing = standing;
+    Ok(host)
+}
+
+fn states_and_answers(create: fn(VideoDecodePolicy) -> Result<Host, HostError>) -> Vec<Value> {
+    let _turn = counted_devices();
+    let plain = json!({});
+    let input = [(1920, 1080), (1280, 720), (1278, 718)]
+        .map(|size| format!("{}\n", export_of(size, &plain)))
+        .concat();
+    let mut serving = Serving::new(VideoDecodePolicy::Software);
+    serving.create = create;
+    let (served, output) = serve_input(&mut serving, input.as_bytes(), &|_| None);
+    served.expect("served");
+    assert_eq!(DEVICES_MADE.load(Ordering::Acquire), 3);
+    crate::serve_io::messages_of(&output)
+        .into_iter()
+        .map(|(header, _)| header)
+        .filter(|message| message["state"] != "draining")
+        .collect()
+}
+
+#[test]
+fn a_new_device_that_offers_less_is_announced_once_before_the_answer() {
+    for (create, reason) in [
+        (
+            first_then::<OTHER_GPU> as fn(_) -> _,
+            "the host goes on with another GPU",
+        ),
+        (first_then::<NO_GPU>, "a device of this test"),
+        (first_then::<NO_DECODE>, "no video queue"),
+        (first_then::<NO_ENCODE>, "no encode queue"),
+    ] {
+        let messages = states_and_answers(create);
+        assert_eq!(messages.len(), 4, "{messages:?}");
+        let announced = &messages[1];
+        assert_eq!(announced["state"], "ready", "{messages:?}");
+        assert_eq!(announced["reason"], "degraded");
+        let losses = announced["details"]["degradations"]
+            .as_array()
+            .expect("degradations");
+        assert_eq!(losses.len(), 1);
+        assert_eq!(losses[0]["kind"], "gpu");
+        assert_eq!(losses[0]["name"], "a GPU");
+        assert_eq!(losses[0]["on"], Value::Null);
+        let told = losses[0]["reason"].as_str().expect("a reason");
+        assert!(told.contains(reason), "{told}");
+    }
+}
+
+#[test]
+fn a_new_device_that_offers_the_same_is_not_announced() {
+    for create in [
+        first_then::<SAME> as fn(_) -> _,
+        first_then::<SAME_GPU_OTHER_NAME>,
+    ] {
+        let messages = states_and_answers(create);
+        assert_eq!(messages.len(), 3, "{messages:?}");
+        assert!(messages.iter().all(|message| message["type"] != "state"));
+    }
+}
+
+const RENEWALS: usize = 40;
+
+#[test]
+#[ignore = "run by a_host_that_renews_its_device_keeps_the_gpu"]
+fn a_host_that_renews_its_device_keeps_the_gpu_child() {
+    alpha2_gpu::keep_no_instance_for_acquisitions();
+    let directory = scratch_directory("renewed-device");
+    let exports = (0..2 * RENEWALS).map(|index| {
+        let size = [(1280, 720), (854, 480)][index % 2];
+        export_of(
+            size,
+            &json!({
+                "requestId": format!("export {index}"),
+                "assets": {"image": corpus("cross_topology_parity.png")},
+                "endTicks": alpha2_time::TICKS_PER_SECOND / 10,
+                "output": directory.join("out.mp4"),
+                "overwrite": true,
+            }),
+        )
+    });
+    let input = exports.fold(String::new(), |input, export| format!("{input}{export}\n"));
+    let mut serving = Serving::new(VideoDecodePolicy::Auto);
+    serving.create = crate::create_host;
+    let (served, output) = serve_input(&mut serving, input.as_bytes(), &|_| None);
+    served.expect("served");
+    let made = answers_of(&output)
+        .iter()
+        .filter(|message| message["type"] != "progress")
+        .map(|answer| {
+            let result = &answer["result"];
+            format!(
+                "{} {} {}",
+                result["adapter"], result["videoPipeline"], answer["error"]
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(made[0].contains("gpu-resident"), "{}", made[0]);
+    let other = made.iter().position(|export| *export != made[0]);
+    assert_eq!(
+        other.map(|index| (index, &made[index])),
+        None,
+        "{}",
+        made[0]
+    );
+    assert_eq!(made.len(), 2 * RENEWALS);
+}
+
+#[test]
+#[ignore = "needs an NVIDIA GPU with Vulkan Video encode, and a minute"]
+fn a_host_that_renews_its_device_keeps_the_gpu() {
+    let _gpu = gpu_test_lock();
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "tests::smaller_export::a_host_that_renews_its_device_keeps_the_gpu_child",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("WGPU_VALIDATION", "0")
+        .output()
+        .expect("child");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.matches("opening a new GPU device").count(),
+        RENEWALS,
+        "{stderr}"
+    );
+}

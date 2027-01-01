@@ -2,7 +2,7 @@
 // second; at speed zero the pattern holds still.
 fn effect(uv: vec2f, src: vec4f) -> vec4f {
     let frame = u32(clamp(floor(time() * params.speed), 0.0, 4294967040.0));
-    let row = u32(max(floor(uv.y / params.block_size), 0.0));
+    let row = u32(builtin_grid_cell(uv, vec2f(1.0 / params.block_size)).y);
     let h = builtin_hash3(row, frame, builtin_seed(params.seed));
     let jumping = select(0.0, 1.0, builtin_unit(h) < params.amount * 0.5);
     let shift = (builtin_unit(builtin_hash(h)) - 0.5) * 0.2 * params.amount * jumping;

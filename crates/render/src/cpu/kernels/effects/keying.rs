@@ -219,6 +219,7 @@ impl CpuKernel for MatteChoker {
             constants,
             rows,
             line,
+            ..
         } = scratch;
         let ring = constants.get(|| {
             let taps = tap_count(context.max_filter_samples(), 8.0);

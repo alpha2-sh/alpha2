@@ -12,7 +12,7 @@ fn gl_transition(uv: vec2f) -> vec4f {
     // The edge is horizontal within a bar, so only uv.y's footprint counts.
     let width = max(fwidthFine(uv.y), 0.0000001);
     let bars = max(round(params.bars), 2.0);
-    let bar = floor(uv.x * bars);
+    let bar = builtin_grid_cell(uv, vec2f(bars)).x;
     let jitter = builtin_unit(builtin_hash(u32(max(bar, 0.0))));
     let drip = sin(bar / (bars - 1.0) * 3.141592) * params.drip_scale;
     let scale = 1.0 + (mix(melt_wave(bar, bars), jitter, params.noise) + drip) * params.amplitude;

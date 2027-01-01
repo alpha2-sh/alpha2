@@ -12,8 +12,8 @@ use super::{
     transition_row,
 };
 use crate::cpu::kernels::{
-    builtin_aa_smoothstep, builtin_cell, builtin_floor_mod, builtin_hash, builtin_hash3,
-    builtin_unit, builtin_valid, builtin_value_noise, pixel_uv, step,
+    builtin_aa_smoothstep, builtin_cell, builtin_floor_mod, builtin_grid_cell, builtin_hash,
+    builtin_hash3, builtin_unit, builtin_valid, builtin_value_noise, pixel_uv, step,
 };
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
@@ -323,7 +323,7 @@ fn block_dissolve(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
     let block_size = context.float("block_size");
     transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
-        let block = [uv[0] / block_size, uv[1] / block_size];
+        let block = builtin_grid_cell(context.size, uv, [1.0 / block_size; 2]);
         let threshold = builtin_unit(builtin_hash3(
             builtin_cell(block[0]),
             builtin_cell(block[1]),
@@ -344,13 +344,14 @@ fn random_squares(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
     let smoothness = context.float("smoothness");
     transition_row(context, y, x0, out, |x, uv| {
         let uv = gl_uv(uv);
-        let cells = [size[0] * uv[0], size[1] * uv[1]];
+        let cell = builtin_grid_cell(context.size, uv, size);
         let threshold = builtin_unit(builtin_hash3(
-            builtin_cell(cells[0]),
-            builtin_cell(cells[1]),
+            builtin_cell(cell[0]),
+            builtin_cell(cell[1]),
             0,
         ));
-        let mask = builtin_smoothstep(0.0, -smoothness, threshold - progress * (1.0 + smoothness));
+        let mask =
+            1.0 - builtin_smoothstep(-smoothness, 0.0, threshold - progress * (1.0 + smoothness));
         mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }

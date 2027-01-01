@@ -16,7 +16,8 @@ fn gl_transition(uv: vec2f) -> vec4f {
     let edge_turn = radians(params.max_rotation);
     let core_turn = radians(params.swirl);
     // The reveal is `builtin_smoothstep(switch_start, switch_end, t)`, written out for the loop.
-    let switch_span = params.switch_end - params.switch_start;
+    let switch_start = min(params.switch_start, params.switch_end);
+    let switch_span = max(params.switch_start, params.switch_end) - switch_start;
     let hard = switch_span == 0.0;
     let inverse_span = select(1.0 / switch_span, 0.0, hard);
     var color = vec4f(0.0);
@@ -40,8 +41,8 @@ fn gl_transition(uv: vec2f) -> vec4f {
         let rr = length(p);
         p = p * (1.0 + params.barrel * e * rr * rr * 2.8);
         let q = clamp(vec2f(p.x / ratio(), p.y) + params.center, vec2f(0.001), vec2f(0.999));
-        let k = clamp((t - params.switch_start) * inverse_span, 0.0, 1.0);
-        let reveal = select(k * k * (3.0 - 2.0 * k), step(params.switch_start, t), hard);
+        let k = clamp((t - switch_start) * inverse_span, 0.0, 1.0);
+        let reveal = select(k * k * (3.0 - 2.0 * k), step(switch_start, t), hard);
         let flipped = vec2f(q.x, 1.0 - q.y);
         color += mix(from_color(flipped), to_color(flipped), reveal) * w;
         total += w;
