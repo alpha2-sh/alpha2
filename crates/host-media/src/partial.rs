@@ -1516,17 +1516,36 @@ pub mod hooks {
         });
     }
 
-    /// A slow destination for one output as (final path, bytes between periodic syncs, nanoseconds
-    /// each sync takes per KiB it flushes). Process-wide, since syncs run on the writer's thread.
-    pub static SLOW_SYNC: std::sync::Mutex<Option<(PathBuf, u64, u64)>> =
-        std::sync::Mutex::new(None);
+    static SLOW_OUTPUTS: std::sync::Mutex<Vec<(PathBuf, u64, u64)>> =
+        std::sync::Mutex::new(Vec::new());
 
-    fn slow_sync(path: &Path) -> Option<(u64, u64)> {
-        SLOW_SYNC
+    fn slow_outputs() -> std::sync::MutexGuard<'static, Vec<(PathBuf, u64, u64)>> {
+        SLOW_OUTPUTS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .filter(|(slow, _, _)| slow == path)
+    }
+
+    /// A slow destination for the output at this path, until dropped.
+    #[must_use]
+    pub struct SlowOutput(PathBuf);
+
+    impl SlowOutput {
+        pub fn new(path: &Path, bytes_between_syncs: u64, sync_nanos_per_kib: u64) -> Self {
+            slow_outputs().push((path.to_owned(), bytes_between_syncs, sync_nanos_per_kib));
+            Self(path.to_owned())
+        }
+    }
+
+    impl Drop for SlowOutput {
+        fn drop(&mut self) {
+            slow_outputs().retain(|(path, _, _)| *path != self.0);
+        }
+    }
+
+    fn slow_sync(path: &Path) -> Option<(u64, u64)> {
+        slow_outputs()
+            .iter()
+            .find(|(slow, _, _)| slow == path)
             .map(|&(_, interval, nanos)| (interval, nanos))
     }
 
@@ -1553,7 +1572,7 @@ mod tests {
     #[test]
     fn an_output_is_synced_while_it_is_written_and_the_final_sync_covers_the_rest() {
         let path = final_path("periodic-sync");
-        *hooks::SLOW_SYNC.lock().expect("hook") = Some((path.clone(), 1 << 20, 0));
+        let _syncs = hooks::SlowOutput::new(&path, 1 << 20, 0);
         hooks::EVENTS.set(Some(Vec::new()));
         let mut partial =
             PartialOutput::claim(&OutputTarget::from(&path), SeekNeed::Required).expect("claim");
@@ -1566,7 +1585,6 @@ mod tests {
         drop(file);
         partial.finish(&CancelToken::default()).expect("publish");
         let events = hooks::EVENTS.take().expect("events");
-        *hooks::SLOW_SYNC.lock().expect("hook") = None;
         let mut expected = vec!["periodic sync"; 3];
         expected.extend(["sync", "rename"]);
         if cfg!(unix) {

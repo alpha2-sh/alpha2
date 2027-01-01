@@ -1142,9 +1142,8 @@ fn an_output_synced_while_written_publishes_although_one_whole_sync_would_stall(
         "output": output,
     });
     // 1 MiB between syncs, 400 ms per MiB flushed, under a 2.5 s encoder stall limit.
-    *alpha2_host_media::partial::hooks::SLOW_SYNC
-        .lock()
-        .expect("hook") = Some((output.clone(), 1 << 20, 400_000_000 / 1024));
+    let _syncs =
+        alpha2_host_media::partial::hooks::SlowOutput::new(&output, 1 << 20, 400_000_000 / 1024);
     crate::encode::INJECT_ENCODE_STALL.set(Some((
         crate::heartbeat::InjectedStall::SlowProgress(Duration::ZERO),
         Duration::from_millis(2_500),
@@ -1159,9 +1158,6 @@ fn an_output_synced_while_written_publishes_although_one_whole_sync_would_stall(
             )
         },
     );
-    *alpha2_host_media::partial::hooks::SLOW_SYNC
-        .lock()
-        .expect("hook") = None;
     let result = result.unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     let bytes = std::fs::metadata(&output).expect("published").len();
     assert!(
