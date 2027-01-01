@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use alpha2_assets::{
     AssetCatalog, AssetEntry, AudioStreamFacts, ConformIssue, ConformReport, MediaPurpose,
-    OriginalState, ProxyState, ProxyVariant, Selection, conform_sources,
+    MissingStreamKind, OriginalState, ProxyState, ProxyVariant, Selection, conform_sources,
 };
 use alpha2_extensions::{
     ExtensionError, FrameShare, NoResources, OpenSource, ProbeReport, ReaderEnd, Registry,
@@ -74,7 +74,7 @@ impl HardwareVideoDecode {
             })
         };
         self.may_decode(&video.codec)
-            && video.dimensions.is_some_and(subsampled)
+            && video.uncropped_dimensions().is_some_and(subsampled)
             && !matches!(
                 video.alpha.carried(),
                 Some(SourceAlpha::HevcAuxiliaryLayer | SourceAlpha::Planar)
@@ -170,7 +170,7 @@ pub struct VideoFrameSize {
 
 impl VideoFrameSize {
     pub fn of(video: &alpha2_media::StreamInfo) -> Option<Self> {
-        let (width, height) = video.dimensions?;
+        let (width, height) = video.uncropped_dimensions()?;
         let pixels = u64::from(width).saturating_mul(u64::from(height));
         Some(Self {
             pixels,
@@ -210,7 +210,7 @@ impl StoredVideo {
 fn opaque_source(video: &alpha2_media::StreamInfo) -> Option<alpha2_eval::OpaqueSource> {
     let opaque = video.alpha == alpha2_media::StreamAlpha::Opaque
         || alpha2_native::alpha_dropped_reason(video).is_some();
-    Some(crate::cover_check::shown_shape(
+    Some(alpha2_host_pipeline::export::shown_shape(
         video.dimensions.filter(|_| opaque)?,
         video.orientation,
         video.sample_aspect_ratio,
@@ -449,6 +449,17 @@ pub fn blocking_summary(report: &ConformReport) -> String {
             ConformIssue::FingerprintMismatch { fields, .. } => {
                 let fields = fields.iter().map(serialized_name).collect::<Vec<_>>();
                 format!("{source}: fingerprint mismatch ({})", fields.join(", "))
+            }
+            ConformIssue::MissingStream { stream, codec } => {
+                let lacks = match stream {
+                    MissingStreamKind::Video => "picture",
+                    MissingStreamKind::Audio => "sound",
+                };
+                let codec = codec
+                    .as_ref()
+                    .map(|codec| format!(" (its codec is {codec})"))
+                    .unwrap_or_default();
+                format!("{source}: the file has no {lacks} alpha2 reads{codec}")
             }
             _ => format!("{source}: {}", serialized_name(issue)),
         })
@@ -860,11 +871,13 @@ fn probe_media(
     });
     let audio_shape =
         audio.and_then(|audio| Some(AudioStreamShape::new(audio.channels?, audio.sample_rate?)));
+    let measured = video.is_some() == video_shape.is_some()
+        && (video_shape.is_some() || audio.is_some() == audio_shape.is_some());
     let fingerprint = MediaFingerprint {
         content_sha256,
         byte_length: Some(facts.byte_length),
         modified_ms: modified_ms(location),
-        streams: (video_shape.is_some() || audio_shape.is_some()).then_some(StreamTopology {
+        streams: measured.then_some(StreamTopology {
             video: video_shape,
             audio: audio_shape,
         }),

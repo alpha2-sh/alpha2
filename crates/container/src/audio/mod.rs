@@ -520,7 +520,7 @@ impl<F: Framer> ContainerReader for ScanReader<F> {
         }))
     }
 
-    fn description(&self, track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
+    fn description(&mut self, track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
         if track != TRACK {
             return Err(DemuxError::NoSuchTrack(track.0));
         }

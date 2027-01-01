@@ -39,3 +39,33 @@ pub fn conform_project(project: &str, catalog: &str, purpose: &str) -> Result<St
 pub fn color_pipeline_fingerprint_js(pipeline: &str) -> Result<String, JsValue> {
     alpha2_assets::color_pipeline_fingerprint_json(pipeline).map_err(invalid_input)
 }
+
+/// Measures a stream's frame rate from the presentation times of its packets, as every host
+/// measures it (`alpha2_assets::FrameRateEvidence`).
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct FrameRateMeter(alpha2_assets::FrameRateEvidence);
+
+#[wasm_bindgen]
+impl FrameRateMeter {
+    /// Creates an empty measurement.
+    #[wasm_bindgen(constructor)]
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a packet's presentation time in seconds, in storage order, and returns whether more
+    /// are wanted.
+    pub fn push(&mut self, seconds: f64) -> bool {
+        self.0.push(seconds)
+    }
+
+    /// The measured rate as a JSON `FrameRate`; `undefined` with fewer than two times or no span.
+    #[must_use]
+    pub fn rate(&self) -> Option<String> {
+        self.0
+            .rate()
+            .and_then(|rate| serde_json::to_string(&rate).ok())
+    }
+}

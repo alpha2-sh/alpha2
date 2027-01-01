@@ -494,6 +494,30 @@ pub fn video_seek_into_a_joined_part_shows_its_picture(backend: &dyn Backend) ->
     failures.outcome()
 }
 
+/// The pictures of a file whose record lists the parameter sets of another video first have the size
+/// and shape of their own.
+///
+/// # Errors
+/// What differed.
+pub fn video_uses_the_parameter_sets_its_pictures_name(backend: &dyn Backend) -> Outcome {
+    let mut failures = Failures::default();
+    for name in ["h264-two-sps.mp4", "hevc-two-sps.mp4"] {
+        let Some(mut decoder) = video_or_refusal(backend, name)? else {
+            continue;
+        };
+        for index in 0..15 {
+            let seen = first_frame(&mut *decoder).map(|frame| {
+                let (rect, aspect) = (frame.visible_rect, frame.sample_aspect_ratio);
+                (rect.width, rect.height, aspect.num, aspect.den)
+            });
+            failures.check(matches!(seen, Ok((128, 90, 4, 3))), || {
+                format!("{name}: picture {index} is {seen:?}")
+            });
+        }
+    }
+    failures.outcome()
+}
+
 const CROP_BEGINS_MIDWAY: [(&str, &str); 2] = [
     ("h264-two-parts", "h264-two-parts-crop-in-band.mp4"),
     ("hevc-two-parts", "hevc-two-parts-crop-in-band.mp4"),
@@ -752,6 +776,22 @@ pub fn video_frame_color_is_the_streams(backend: &dyn Backend) -> Outcome {
     for (name, expected) in [
         ("missing-color-metadata.mp4", None),
         ("cfr-bt709-limited.mp4", Some(ColorMetadata::EXPORT)),
+        (
+            "av1-pq-untagged.mp4",
+            ColorMetadata::from_h273(9, 16, 9, Some(false)),
+        ),
+        (
+            "av1-bt601-full-untagged.mp4",
+            ColorMetadata::from_h273(6, 6, 6, Some(true)),
+        ),
+        (
+            "vp9-pq-vpcc.mp4",
+            ColorMetadata::from_h273(9, 16, 9, Some(false)),
+        ),
+        (
+            "vp9-bt601-full-untagged.webm",
+            ColorMetadata::from_h273(6, 2, 6, Some(true)),
+        ),
     ] {
         let Some(mut decoder) = video_or_refusal(backend, name)? else {
             continue;
@@ -789,75 +829,146 @@ pub fn video_chroma_siting_is_the_streams(backend: &dyn Backend) -> Outcome {
     failures.outcome()
 }
 
-/// A stream whose SPS crops 8 columns off the left shows exactly the 120 columns after them.
+/// A stream that its SPS, its container or both crop shows exactly the samples they leave.
 ///
 /// # Errors
 /// What differed.
-pub fn video_crop_shows_exactly_the_cropped_columns(backend: &dyn Backend) -> Outcome {
-    let (Some(mut cropped), Some(mut whole)) = (
-        video_or_refusal(backend, "h264-bt709-crop-left.mp4")?,
-        video_or_refusal(backend, "h264-bt709-copy.mp4")?,
-    ) else {
-        return Ok(());
-    };
+pub fn video_crop_shows_exactly_what_is_left(backend: &dyn Backend) -> Outcome {
     let mut failures = Failures::default();
-    let stream = video_stream(&*cropped).and_then(|stream| stream.dimensions);
-    failures.check(stream == Some((120, 96)), || {
-        format!("the stream is {stream:?}, not 120x96")
-    });
-    for index in 0..3 {
-        let shown = first_frame(&mut *cropped)?;
-        let coded = first_frame(&mut *whole)?;
-        let rect = shown.visible_rect;
-        if (rect.width, rect.height) != (120, 96) {
-            failures.check(false, || format!("frame {index}: {rect:?}"));
+    for (name, left, top, width, height) in [
+        ("h264-bt709-crop-left.mp4", 8, 0, 120, 96),
+        ("h264-clap.mp4", 10, 8, 98, 72),
+        ("h264-pixel-crop.mkv", 10, 8, 98, 72),
+        ("h264-clap-turned.mp4", 18, 8, 90, 72),
+    ] {
+        let (Some(mut cropped), Some(mut whole)) = (
+            video_or_refusal(backend, name)?,
+            video_or_refusal(backend, "h264-bt709-copy.mp4")?,
+        ) else {
             continue;
-        }
-        failures.check(shown.chroma_location == coded.chroma_location, || {
-            format!("frame {index}: chroma siting changed")
+        };
+        let stream = video_stream(&*cropped).and_then(|stream| stream.dimensions);
+        failures.check(stream == Some((width, height)), || {
+            format!("{name}: the stream is {stream:?}, not {width}x{height}")
         });
-        let mut differ = None;
-        'components: for (component, step) in [(0_usize, 1_u32), (1, 2), (2, 2)] {
-            let rows = coded
-                .planes
-                .get(component.min(1))
-                .map_or(0, |plane| plane.height);
-            for row in 0..rows {
-                for column in 0..120 / step {
-                    let shown_sample = sample(
-                        &shown,
-                        component,
-                        rect.y / step + row,
-                        rect.x / step + column,
-                    );
-                    let coded_sample = sample(&coded, component, row, 8 / step + column);
-                    if shown_sample.is_none() || shown_sample != coded_sample {
-                        differ = Some(format!("component {component}, row {row}, column {column}"));
-                        break 'components;
-                    }
-                }
-            }
+        for index in 0..3 {
+            let shown = first_frame(&mut *cropped)?;
+            let mut coded = first_frame(&mut *whole)?;
+            coded.visible_rect = Rect {
+                x: coded.visible_rect.x + left,
+                y: coded.visible_rect.y + top,
+                width,
+                height,
+            };
+            let rect = shown.visible_rect;
+            failures.check((rect.width, rect.height) == (width, height), || {
+                format!("{name}, frame {index}: {rect:?}")
+            });
+            failures.check(shown.chroma_location == coded.chroma_location, || {
+                format!("{name}, frame {index}: chroma siting changed")
+            });
+            let samples = visible_samples_hash(&shown, FNV_OFFSET);
+            failures.check(
+                samples.is_some() && samples == visible_samples_hash(&coded, FNV_OFFSET),
+                || format!("{name}, frame {index}: other samples"),
+            );
         }
-        failures.check(differ.is_none(), || {
-            format!("frame {index}: {}", differ.unwrap_or_default())
-        });
     }
     failures.outcome()
 }
 
-/// VP9 in `WebM`, which carries no `vpcC` record, decodes every frame exactly: VP9 decoding is
-/// bit-exact, so the visible samples hash to what the reference decoder gives.
+/// A file whose record lists no parameter sets decodes, from those its packets repeat, to the
+/// pictures of the file whose record has them: size, crop, pixel shape, color and samples.
 ///
 /// # Errors
 /// What differed.
-pub fn video_vp9_without_a_record_decodes_exactly(backend: &dyn Backend) -> Outcome {
+pub fn video_parameter_sets_in_the_packets_decode_as_those_in_the_record(
+    backend: &dyn Backend,
+) -> Outcome {
+    let mut failures = Failures::default();
+    for codec in ["h264", "hevc"] {
+        let complete = format!("{codec}-full-range.mp4");
+        let stripped = format!("{codec}-full-range-sets-in-band.mp4");
+        let expected = match pictures(backend, &complete) {
+            Err(DecodeError::Unsupported(_)) => continue,
+            expected => expected.map_err(|error| format!("{complete}: {error}"))?,
+        };
+        failures.check(expected.len() == 30, || {
+            format!("{complete}: {} pictures", expected.len())
+        });
+        let first = expected.first();
+        failures.check(
+            first.is_some_and(|first| {
+                (first.visible.width, first.visible.height) == (320, 180)
+                    && first.sample_aspect_ratio == sar(4, 3)
+                    && first
+                        .color
+                        .is_some_and(|color| color.range == ColorRange::Full)
+            }),
+            || format!("{complete}: {first:?}"),
+        );
+        match pictures(backend, &stripped) {
+            Ok(found) => failures.check(found == expected, || {
+                let differ = expected
+                    .iter()
+                    .zip(&found)
+                    .find(|(expected, found)| expected != found);
+                format!("{stripped}: {} pictures, {differ:?}", found.len())
+            }),
+            Err(error) => failures.check(false, || format!("{stripped}: {error}")),
+        }
+    }
+    failures.outcome()
+}
+
+#[derive(Debug, PartialEq)]
+struct Picture {
+    pts: MediaTime,
+    visible: Rect,
+    sample_aspect_ratio: SampleAspectRatio,
+    chroma_location: ChromaLocation,
+    color: Option<ColorMetadata>,
+    samples: Option<u64>,
+}
+
+fn pictures(backend: &dyn Backend, name: &str) -> Result<Vec<Picture>, DecodeError> {
+    let cancel = CancelToken::default();
+    let mut decoder = backend.open_video(&corpus(name))?;
+    let mut pictures = Vec::new();
+    loop {
+        match decoder.decode_next(&cancel)? {
+            DecodeEvent::Video(frame) => pictures.push(Picture {
+                pts: frame.pts,
+                visible: frame.visible_rect,
+                sample_aspect_ratio: frame.sample_aspect_ratio,
+                chroma_location: frame.chroma_location,
+                color: frame.color,
+                samples: visible_samples_hash(&frame, FNV_OFFSET),
+            }),
+            DecodeEvent::EndOfStream => return Ok(pictures),
+            _ => {}
+        }
+    }
+}
+
+/// VP9 and AV1 decode every frame exactly, also VP9 in `WebM`, which carries no `vpcC` record, and
+/// streams whose range only their headers state: both are bit-exact, so the visible samples hash
+/// to what the reference decoder gives.
+///
+/// # Errors
+/// What differed.
+pub fn video_vp9_and_av1_decode_exactly(backend: &dyn Backend) -> Outcome {
     let mut failures = Failures::default();
     // FNV-1a over each frame's visible Y, then Cb, then Cr samples in raster order, each sample
-    // as two little-endian bytes, from `FFmpeg`'s `vp9` decoder.
+    // as two little-endian bytes in its low bits, from `FFmpeg`'s `vp9` and `libdav1d` decoders.
     for (name, frames, expected) in [
         ("vp9-128.webm", 30, 0xe9bb_05a8_8ed7_fa22_u64),
         ("vp9.webm", 15, 0x021e_0f29_6677_ac71),
         ("vp9-color.webm", 15, 0xd453_725d_4da1_3f25),
+        ("vp9-bt601-full-untagged.webm", 15, 0x8850_36a3_dfbc_ba7a),
+        ("vp9-pq-vpcc.mp4", 15, 0xa766_4480_8fcf_125c),
+        ("av1-bt601-full-untagged.mp4", 15, 0x6b24_68ba_d20f_7392),
+        ("av1-pq-untagged.mp4", 15, 0x5da2_d617_4a9a_bb9a),
     ] {
         let Some(mut decoder) = video_or_refusal(backend, name)? else {
             continue;
@@ -938,7 +1049,12 @@ fn sample(frame: &DecodedVideoFrame, component: usize, row: u32, x: u32) -> Opti
     let at = row as usize * plane.stride as usize + index * width;
     let bytes = plane.bytes.get(at..at + width)?;
     Some(if width == 2 {
-        u16::from_le_bytes([bytes[0], bytes[1]])
+        let stored = u16::from_le_bytes([bytes[0], bytes[1]]);
+        if format.msb_aligned {
+            stored >> (16 - format.bit_depth)
+        } else {
+            stored
+        }
     } else {
         u16::from(bytes[0])
     })

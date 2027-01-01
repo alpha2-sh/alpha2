@@ -22,7 +22,8 @@ pub struct MediaFingerprint {
     /// The file's modification time, in milliseconds since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modified_ms: Option<i64>,
-    /// The streams the file carries.
+    /// The streams the file carries: empty for a measured file without pictures or sound that
+    /// alpha2 reads, absent when they were not measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streams: Option<StreamTopology>,
     /// Where the media ends on its own timeline, in ticks: first presentation plus length (a

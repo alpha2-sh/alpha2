@@ -6,8 +6,10 @@ use wasm_bindgen::prelude::*;
 
 /// What the headers of a stream of `codec` (a `WebCodecs` codec string) declare, read from its
 /// `avcC`, `hvcC` or `av1C` `description` or else its `first_packet`, either empty when missing.
-/// JSON `{"chromaSiting"?, "sampleAspect"?: {"num", "den"}, "visibleSize"?: {"width", "height"}}`;
-/// a field nothing declares, and every field of another codec, is left out.
+/// JSON `{"chromaSiting"?, "sampleAspect"?: {"num", "den"}, "visibleSize"?: {"width", "height"},
+/// "needsPacket"?: true}`; a field nothing declares, and every field of another codec, is left out.
+/// `needsPacket` says that `first_packet` is missing and tells the sequence header: `description` has
+/// none, or lists several.
 #[wasm_bindgen(js_name = videoStreamFacts)]
 #[must_use]
 pub fn video_stream_facts(codec: &str, description: &[u8], first_packet: &[u8]) -> String {
@@ -40,6 +42,9 @@ pub fn video_stream_facts(codec: &str, description: &[u8], first_packet: &[u8]) 
             "visibleSize".to_owned(),
             serde_json::json!({ "width": width, "height": height }),
         );
+    }
+    if facts.needs_packet {
+        answer.insert("needsPacket".to_owned(), true.into());
     }
     serde_json::Value::Object(answer).to_string()
 }

@@ -55,6 +55,7 @@ impl Pictures {
                 codec: "h264".to_owned(),
                 duration: None,
                 dimensions: Some(size),
+                container_crop: alpha2_media::ContainerCrop::default(),
                 frame_rate: Some(FrameRate::new(30, 1).unwrap()),
                 sample_rate: None,
                 channels: None,

@@ -657,15 +657,26 @@ fn video_parts(video: &VideoTrack, webm: bool) -> Result<Parts, MuxError> {
     let mut fields = BytesMut::new();
     put_uint(&mut fields, id::PIXEL_WIDTH, u64::from(video.width));
     put_uint(&mut fields, id::PIXEL_HEIGHT, u64::from(video.height));
+    for (field, hidden) in [
+        (id::PIXEL_CROP_BOTTOM, video.crop.bottom),
+        (id::PIXEL_CROP_TOP, video.crop.top),
+        (id::PIXEL_CROP_LEFT, video.crop.left),
+        (id::PIXEL_CROP_RIGHT, video.crop.right),
+    ] {
+        if hidden > 0 {
+            put_uint(&mut fields, field, u64::from(hidden));
+        }
+    }
     if video.alpha {
         put_uint(&mut fields, id::ALPHA_MODE, 1);
     }
     match video.sample_aspect_ratio {
         Some(ratio) if ratio.num != ratio.den => {
-            let (width, height) = (u64::from(video.width), u64::from(video.height));
+            let shown = video.crop.size_of((video.width, video.height));
+            let (width, height) = (u64::from(shown.0), u64::from(shown.1));
             if webm {
                 let display = rescale(
-                    i64::from(video.width),
+                    i64::from(shown.0),
                     i64::from(ratio.num),
                     i64::from(ratio.den),
                 );

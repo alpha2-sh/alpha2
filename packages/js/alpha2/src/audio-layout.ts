@@ -53,6 +53,7 @@ export interface AudioLayoutBinding {
     rate: number,
   ): number;
   ac3AudioSpeakers(packet: Uint8Array): string[] | undefined;
+  packetSound(codec: string, packet: Uint8Array): string | undefined;
   dtsAudioSpeakers(packet: Uint8Array): string[] | undefined;
   opusMappingFamily(description?: Uint8Array): number;
   codecAudioSpeakers(

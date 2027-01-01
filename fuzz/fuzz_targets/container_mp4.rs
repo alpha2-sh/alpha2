@@ -41,6 +41,13 @@ fuzz_target!(|data: &[u8]| {
             if packet.description != 0 {
                 let _ = reader.description(track.id, packet.description);
             }
+            let next = track
+                .video
+                .as_ref()
+                .and_then(|video| video.with_sets_of(&packet.data));
+            if let Some(next) = next {
+                assert!(next.width > 0 && next.height > 0);
+            }
             last_pts = packet.pts;
         }
         if let Ok(Some(_)) = reader.seek(track.id, last_pts / 2) {

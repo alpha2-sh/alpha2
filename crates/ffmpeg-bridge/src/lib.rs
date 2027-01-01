@@ -20,7 +20,7 @@ pub use audio::{
     codec_supports_channel_layout, set_frame_layout,
 };
 pub use buffer::{
-    DisplayRotation, StreamCrop, Yuv420pFrameBuffer, Yuv420pFramePlanes, display_rotation,
+    DisplayRotation, Yuv420pFrameBuffer, Yuv420pFramePlanes, display_rotation,
     frame_display_rotation, stream_crop,
 };
 pub use codec::{

@@ -69,7 +69,7 @@ fn joined_sound(
     if parted.is_empty() {
         return Ok(Vec::new());
     }
-    let reader = alpha2_container::open_source(bytes(source)?)?;
+    let mut reader = alpha2_container::open_source(bytes(source)?)?;
     Ok(parted
         .iter()
         .filter_map(|track| {
@@ -77,14 +77,18 @@ fn joined_sound(
                 .streams()
                 .iter()
                 .position(|stream| u32::try_from(stream.id) == Ok(track.id.0))?;
-            let info = reader.tracks().iter().find(|info| info.id == track.id)?;
+            let info = reader
+                .tracks()
+                .iter()
+                .find(|info| info.id == track.id)?
+                .clone();
             if is_one_format_of_ffmpeg(track, info.audio.as_ref()?) {
                 return None;
             }
             Some(JoinedSound {
                 stream,
                 track: track.id,
-                widest: widest_sound(reader.as_ref(), info)?,
+                widest: widest_sound(reader.as_mut(), &info)?,
                 end: None,
             })
         })
@@ -109,7 +113,7 @@ fn chained_sound(
         return Ok(Vec::new());
     }
     let end = reader.presented_end(track.id)?;
-    Ok(widest_sound(reader.as_ref(), &track)
+    Ok(widest_sound(reader.as_mut(), &track)
         .map(|widest| JoinedSound {
             stream,
             track: track.id,

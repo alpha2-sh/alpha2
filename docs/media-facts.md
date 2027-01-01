@@ -35,11 +35,13 @@ A remote file is measured by range requests. Raw AAC, and MP3 without a usable f
 
 | Fact | Rule |
 | --- | --- |
-| Size | The picture as shown, in square pixels: the coded picture, cut by the crop of the H.264 or HEVC parameter sets, stretched along the longer side of its samples, then turned |
+| Size | The picture as shown, in square pixels: the coded picture, cut by the crop of the H.264 or HEVC parameter sets and then by the container's, which is the `clap` box of MP4 and MOV or the `PixelCrop` elements of Matroska, stretched along the longer side of its samples, then turned |
 | Pixel shape | The container's, unless it states square samples or none; then the parameter sets' |
-| Color | What the container declares, else what the stream declares. The color space of VP9 names a whole recommendation, primaries included |
-| Frame rate | Measured from the presentation times of the first packets |
+| Color | What the container declares, else what the stream declares. The container's declaration is the `colr` box, the Matroska `Colour` element or the `vpcC` box of VP9. The stream's is the VUI of H.264 and HEVC, the sequence header of AV1 or the frame header of VP9, whose color space names a whole recommendation, primaries included |
+| Frame rate | Measured from the presentation times of the first pictures, at least 120 and 4 s of them, in the order they are shown ([below](#frame-rate)) |
 | Transparency | Carried, opaque or not known, from the headers alone. Only an opaque picture hides what lies under it |
+
+Where a file lists several H.264 or HEVC sequence parameter sets, its facts are those of the set that the first picture uses. A container's crop that leaves nothing of a picture does not apply to it.
 
 A still has the size and the turn its header gives, and square pixels: a print resolution changes nothing.
 
@@ -60,11 +62,19 @@ An MP4 or MOV track can play pieces of its media, each a range that an edit name
 - An edit without media is a gap: nothing plays in it.
 - Movie fragments keep the times their composition offsets state, negative ones included.
 
+### Frame rate
+
+The rate a container declares is never used: it is a guess for variable rates, and a browser does not give it.
+
+- Evenly spaced pictures give the rate of the straight line through their times. A picture that is missing, and a first picture shown at another time than the rest, do not change it.
+- That rate becomes the nearest whole or NTSC rate (such as 30000/1001) when the difference is under 0.026 %, or under what rounded times, such as the milliseconds of Matroska, leave open. Any other rate is kept to a thousandth.
+- When more than a quarter of the intervals differ from the middle one by over a quarter, the rate is variable: it is the number of pictures over the time they span.
+
 ## Sound
 
-A file has sound when it has a track of one of these codecs: AAC, MP2, MP3, Opus, Vorbis, FLAC, ALAC, AC-3, E-AC-3, DTS or PCM, A-law and mu-law included. A track of another codec is listed with the streams, and `audio.stream` counts it, but it gives the fingerprint no audio.
+A file has sound when it has a track of one of these codecs: AAC, MP2, MP3, Opus, Vorbis, FLAC, ALAC, AC-3, E-AC-3, DTS or PCM, A-law and mu-law included. A track of another codec is listed with the streams, and `audio.stream` counts it, but it gives the fingerprint no audio. An `audio` source whose file has only such tracks is not ready in `conform`, which names the codec (`missing_stream`).
 
-Channels and sample rate are those of the decoded sound. Raw AAC does not say in its header whether spectral band replication or parametric stereo follows. A surface that did not decode records the header, and a comparison accepts twice the rate, with equal channels or mono against stereo.
+Channels and sample rate are those of the decoded sound. For AC-3, E-AC-3, MP2 and MP3 they come from the sound's own headers, since MP4 and Matroska files often state two channels for any number. Raw AAC does not say in its header whether spectral band replication or parametric stereo follows. A surface that did not decode records the header, and a comparison accepts twice the rate, with equal channels or mono against stereo.
 
 Sound joined without encoding may change its channels, rate or codec partway, and so may an Ogg file of several streams one after another. Its channels are those of the part with the most, and its sample rate that of the first part. Browsers refuse such sound.
 

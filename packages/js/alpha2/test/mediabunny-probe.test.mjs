@@ -17,7 +17,11 @@ import {
   PlanarDecodeUnavailableError,
   squarePixelSize,
 } from "../dist/hdr-frames.js";
-import { probePlanarDecode, streamSampleAspect } from "../dist/mediabunny.js";
+import {
+  probeAudioStreams,
+  probePlanarDecode,
+  streamSampleAspect,
+} from "../dist/mediabunny.js";
 import { wasm, wasmTestOf } from "./support/wasm.mjs";
 
 const wasmTest = wasmTestOf(import.meta.url);
@@ -244,4 +248,23 @@ test("a frame is shown at the size its track's samples give it", () => {
       width: shown[0],
       height: shown[1],
     });
+});
+
+wasmTest("a sound's channels are those its packets state", async () => {
+  const channels = async (name) => {
+    const file = new URL(`../../../../tests/corpus/${name}`, import.meta.url);
+    const streams = await probeAudioStreams(
+      new Blob([await readFile(file)]),
+      wasm,
+    );
+    return streams.map((stream) => stream.channels);
+  };
+  for (const [name, expected] of [
+    ["audio-mp3-mono-stereo-entry.mp4", 1],
+    ["audio-eac3-mono-stereo-entry.mp4", 1],
+    ["audio-ac3-5.1-stereo-entry.mp4", 6],
+    ["audio-ac3-5.1.mp4", 6],
+    ["h264-bt709-copy.mp4", 2],
+  ])
+    assert.deepEqual(await channels(name), [expected], name);
 });

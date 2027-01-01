@@ -1123,7 +1123,11 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
       source.config.codec,
       source.config.description,
     );
-    this.#sitingFromKeyChunk = source.config.description === undefined;
+    this.#sitingFromKeyChunk = needsFirstPacket(
+      binding,
+      source.config.codec,
+      source.config.description,
+    );
     this.#openedSoftware =
       source.config.hardwareAcceleration === "prefer-software";
     this.#software = this.#openedSoftware;
@@ -1138,7 +1142,6 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     return this.#cache.bytes;
   }
 
-  /** Annex B and AV1-in-MP4 streams carry their parameter sets in the first key chunk. */
   #readSitingFrom(chunk: EncodedVideoChunk): void {
     if (!this.#sitingFromKeyChunk || chunk.type !== "key") return;
     this.#sitingFromKeyChunk = false;
@@ -1148,7 +1151,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     this.#chromaSiting = chromaSitingForStream(
       this.#binding,
       this.#source.config.codec,
-      undefined,
+      this.#source.config.description,
       bytes,
     );
   }
@@ -2182,6 +2185,7 @@ import { decoderStalled } from "./decoder-stall.js";
 import {
   type ChromaSiting,
   chromaSitingForStream,
+  needsFirstPacket,
   type SampleAspect,
   type VideoHeaderBinding,
 } from "./chroma-siting.js";

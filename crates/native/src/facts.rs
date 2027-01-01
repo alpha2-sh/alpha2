@@ -138,6 +138,7 @@ fn still_probe(still: &StillInfo) -> ProbeResult {
             codec: codec.to_owned(),
             duration: None,
             dimensions: Some((still.width, still.height)),
+            container_crop: alpha2_media::ContainerCrop::default(),
             frame_rate: None,
             sample_rate: None,
             channels: None,

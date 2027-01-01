@@ -153,6 +153,16 @@ export type ConformIssue = { readonly blocking: boolean } & (
       readonly clip: string;
       readonly reason: string;
     }
+  /**
+   * The original has no picture (`video`, `image`) or no sound alpha2 reads (`audio`), as its
+   * source's `kind` needs. Always blocking.
+   */
+  | {
+      readonly kind: "missing_stream";
+      readonly stream: "video" | "audio";
+      /** The codec of a track of that kind that no host decodes, when the original has one. */
+      readonly codec?: string;
+    }
 );
 
 /** One source's media for the purpose. */

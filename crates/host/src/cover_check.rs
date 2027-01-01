@@ -3,9 +3,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 use alpha2_engine::EngineProject;
-use alpha2_eval::OpaqueSource;
 use alpha2_host_media::remote::SourceLocation;
-use alpha2_media::{Orientation, SampleAspectRatio, SourceId};
+use alpha2_media::SourceId;
 use alpha2_time::MediaTime;
 
 use crate::decode::{DecodeScheduler, DecodeWorker, DecodedFrameSet};
@@ -13,17 +12,6 @@ use crate::error::HostPipelineError;
 use crate::export_decode::DecodeSourcePlan;
 use crate::host::Host;
 use crate::metrics::ExportMetrics;
-
-pub fn shown_shape(
-    (width, height): (u32, u32),
-    orientation: Orientation,
-    pixels: SampleAspectRatio,
-) -> OpaqueSource {
-    OpaqueSource {
-        size: orientation.displayed_size(width, height),
-        pixel_aspect: orientation.displayed_size(pixels.num, pixels.den),
-    }
-}
 
 pub struct RefutedCover {
     pub source: SourceId,

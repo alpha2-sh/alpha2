@@ -43,9 +43,9 @@ use alpha2_ffmpeg_bridge::{
     codec_parameters_extradata, packet_bytes,
 };
 use alpha2_media::{
-    AudioBlock, CancelToken, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest, DecodeResult,
-    DecodedVideoFrame, Decoder, MAX_AUDIO_CHANNELS, Orientation, SampleAspectRatio, SourceAlpha,
-    Speaker, SpeakerLayout, StreamAlpha, StreamInfo, StreamKind,
+    AudioBlock, CancelToken, ColorMetadata, ContainerCrop, DecodeError, DecodeEvent, DecodeRequest,
+    DecodeResult, DecodedVideoFrame, Decoder, MAX_AUDIO_CHANNELS, Orientation, SampleAspectRatio,
+    SourceAlpha, Speaker, SpeakerLayout, StreamAlpha, StreamInfo, StreamKind,
 };
 use alpha2_time::{FrameRate, MediaTime, PictureClock, TICKS_PER_SECOND};
 use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecParameters, AVCodecRef, AVPacket};
@@ -151,6 +151,7 @@ pub struct NativeDecoder {
     pub(crate) orientation: Orientation,
     /// The probed pixel aspect ratio: the container's declaration, else the codec parameters'.
     pub(crate) sample_aspect_ratio: SampleAspectRatio,
+    pub(crate) container_crop: ContainerCrop,
     /// The color the stream's tags describe, as probed.
     pub(crate) color: Option<ColorMetadata>,
     /// The project's declared color, which overrides every tag ([`Self::declare_color`]).
@@ -1515,11 +1516,12 @@ impl NativeDecoder {
             .iter()
             .find(|stream| stream.index == video_index)
             .ok_or(DecodeError::OutOfRange)?;
-        if let Some((width, height)) = selected.dimensions {
+        if let Some((width, height)) = selected.uncropped_dimensions() {
             check_frame_size(width, height)?;
         }
         let orientation = selected.orientation;
         let sample_aspect_ratio = selected.sample_aspect_ratio;
+        let container_crop = selected.container_crop;
         // HDR decodes like any 10-bit stream; the renderer tone-maps it or the project refuses it.
         let color = selected.color;
         let alpha = selected.alpha.carried();
@@ -1566,6 +1568,7 @@ impl NativeDecoder {
             entry_refusal: None,
             orientation,
             sample_aspect_ratio,
+            container_crop,
             color,
             declared_color: None,
             video_scaler: crate::convert::FrameScaler::default(),
@@ -1620,11 +1623,12 @@ impl NativeDecoder {
             .iter()
             .find(|stream| stream.index == video_index)
             .ok_or_else(|| HardwareOpenError::new(SourceUnavailable, DecodeError::OutOfRange))?;
-        if let Some((width, height)) = selected.dimensions {
+        if let Some((width, height)) = selected.uncropped_dimensions() {
             check_frame_size(width, height).map_err(unavailable)?;
         }
         let orientation = selected.orientation;
         let sample_aspect_ratio = selected.sample_aspect_ratio;
+        let container_crop = selected.container_crop;
         let color = selected.color;
         let alpha = selected.alpha.carried();
         if selected.color.is_some_and(ColorMetadata::is_hdr) {
@@ -1755,6 +1759,7 @@ impl NativeDecoder {
             entry_refusal: None,
             orientation,
             sample_aspect_ratio,
+            container_crop,
             color,
             declared_color: None,
             video_scaler: crate::convert::FrameScaler::default(),
@@ -1886,6 +1891,7 @@ impl NativeDecoder {
         if declared.is_none() && converted.color == Some(ColorMetadata::UNDECLARED) {
             converted.color = None;
         }
+        converted.visible_rect = self.container_crop.of(converted.visible_rect);
         converted.orientation = self.orientation;
         converted.sample_aspect_ratio = self.picture_sample_aspect_ratio(frame);
         Ok(converted)
@@ -3044,12 +3050,14 @@ pub(crate) fn probe_context(
                 || "unknown".to_owned(),
                 |codec| codec.name().to_string_lossy().into_owned(),
             );
-            let dimensions = (kind == StreamKind::Video).then(|| {
+            let uncropped = (kind == StreamKind::Video).then(|| {
                 (
                     u32::try_from(parameters.width).unwrap_or(0),
                     u32::try_from(parameters.height).unwrap_or(0),
                 )
             });
+            let declared_crop = alpha2_ffmpeg_bridge::stream_crop(&parameters);
+            let dimensions = uncropped.map(|size| declared_crop.size_of(size));
             let frame_rate = guessed_frame_rate(stream);
             Some(StreamInfo {
                 index,
@@ -3057,6 +3065,11 @@ pub(crate) fn probe_context(
                 codec,
                 duration: timestamp(stream.duration, stream.time_base),
                 dimensions,
+                container_crop: if dimensions == uncropped {
+                    ContainerCrop::default()
+                } else {
+                    declared_crop
+                },
                 frame_rate,
                 sample_rate: (parameters.sample_rate > 0)
                     .then(|| u32::try_from(parameters.sample_rate).unwrap_or(0)),
@@ -3081,7 +3094,7 @@ pub(crate) fn probe_context(
                 } else {
                     StreamAlpha::Unknown
                 },
-                frame_bytes: dimensions
+                frame_bytes: uncropped
                     .and_then(|size| decoded_frame_bytes(parameters.format, size)),
                 language: metadata_text(stream.metadata(), c"language"),
                 title: metadata_text(stream.metadata(), c"title"),

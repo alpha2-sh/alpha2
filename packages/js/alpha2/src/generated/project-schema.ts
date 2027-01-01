@@ -3682,7 +3682,8 @@ export interface MediaFingerprint {
    */
   readonly modified_ms?: number | null;
   /**
-   * The streams the file carries.
+   * The streams the file carries: empty for a measured file without pictures or sound that
+   * alpha2 reads, absent when they were not measured.
    */
   readonly streams?: StreamTopology | null;
 }

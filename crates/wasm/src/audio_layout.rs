@@ -183,6 +183,20 @@ pub fn ac3_audio_speakers(packet: &[u8]) -> Option<Vec<String>> {
     alpha2_container::ac3_speakers(packet).map(|speakers| speaker_names(&speakers))
 }
 
+/// The sound of an AC-3, E-AC-3, MP2 or MP3 packet, which a container may state wrongly, as JSON
+/// `{"channels", "sampleRate"}`. `codec` is as `audioPacketSeconds` takes it; `undefined` for other
+/// codecs and for a packet without a readable header.
+#[wasm_bindgen(js_name = packetSound)]
+#[must_use]
+pub fn packet_sound(codec: &str, packet: &[u8]) -> Option<String> {
+    let sound = alpha2_container::packet_sound(codec_named(codec)?, packet)?;
+    let sound = serde_json::json!({
+        "channels": sound.channels,
+        "sampleRate": sound.sample_rate,
+    });
+    Some(sound.to_string())
+}
+
 /// Speakers of a core-only DTS packet.
 #[wasm_bindgen(js_name = dtsAudioSpeakers)]
 #[must_use]
