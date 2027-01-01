@@ -750,9 +750,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
 
   #startAt(start: KeyframeStart, generation: number): void {
     this.#sink = this.#newSink();
-    this.#iterator = this.#sink
-      .samplesFromStored(start.storedSeconds)
-      [Symbol.asyncIterator]();
+    this.#iterator = this.#sink.samplesFrom(start)[Symbol.asyncIterator]();
     this.#place = {};
     this.#generation = generation;
     this.#headSinceSeek = start.head;
@@ -866,12 +864,10 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     await this.#resetIterator();
     this.#cache.clear();
     this.#reverse.clear();
-    const { storedSeconds } = await this.#keyframeStart(target);
+    const start = await this.#keyframeStart(target);
     this.#requireOpen();
     this.#sink = this.#newSink();
-    const iterator = this.#sink
-      .samplesFromStored(storedSeconds)
-      [Symbol.asyncIterator]();
+    const iterator = this.#sink.samplesFrom(start)[Symbol.asyncIterator]();
     let floor: bigint | undefined;
     try {
       for (;;) {
@@ -939,7 +935,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     const from = key ?? (await this.#keyframes.first());
     const head = key === null;
     return from === null || from.shownSeconds > seconds
-      ? { shownSeconds: seconds, storedSeconds: seconds, head }
+      ? { edit: 0, shownSeconds: seconds, storedSeconds: seconds, head }
       : { ...from, head };
   }
 
@@ -966,10 +962,13 @@ function frameTicks(frame: VideoFrame): bigint {
   );
 }
 
+interface FoundKey extends KeyPicture {
+  untilSeconds: number;
+}
+
 class KeyframeIndex {
   readonly #pictures: KeyPictures;
-  readonly #foundUntil = new Map<number, number>();
-  #starts: KeyPicture[] = [];
+  #found: FoundKey[] = [];
 
   constructor(pictures: KeyPictures) {
     this.#pictures = pictures;
@@ -980,25 +979,28 @@ class KeyframeIndex {
   }
 
   async before(seconds: number): Promise<KeyPicture | null> {
-    const known = this.#starts
-      .filter(({ shownSeconds }) => shownSeconds <= seconds)
+    const at = this.#pictures.editAt(seconds);
+    const known = this.#found
+      .filter(
+        ({ edit, shownSeconds }) => edit === at && shownSeconds <= seconds,
+      )
       .at(-1);
-    if (
-      known !== undefined &&
-      seconds <=
-        (this.#foundUntil.get(known.shownSeconds) ?? known.shownSeconds)
-    )
-      return known;
+    if (known !== undefined && seconds <= known.untilSeconds) return known;
     const key = await this.#pictures.before(seconds);
     if (key === null) return null;
-    const start = key.shownSeconds;
-    const last = this.#foundUntil.get(start);
-    if (last === undefined)
-      this.#starts = [...this.#starts, key].sort(
-        (a, b) => a.shownSeconds - b.shownSeconds,
-      );
-    this.#foundUntil.set(start, Math.max(last ?? start, seconds));
-    return key;
+    const again = this.#found.find(
+      ({ edit, storedSeconds }) =>
+        edit === key.edit && storedSeconds === key.storedSeconds,
+    );
+    if (again !== undefined) {
+      again.untilSeconds = Math.max(again.untilSeconds, seconds);
+      return again;
+    }
+    const found = { ...key, untilSeconds: seconds };
+    this.#found = [...this.#found, found].sort(
+      (a, b) => a.shownSeconds - b.shownSeconds,
+    );
+    return found;
   }
 }
 

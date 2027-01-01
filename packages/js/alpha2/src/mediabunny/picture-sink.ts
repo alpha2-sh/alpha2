@@ -113,49 +113,79 @@ function storedSecondsIn(
   );
 }
 
-/** A keyframe; `shownSeconds` is before the edit's start when it is decoded only for others. */
+function editAt(edits: readonly PictureEdit[], seconds: number): number {
+  let at = 0;
+  while (at + 1 < edits.length && edits[at + 1].startSeconds <= seconds)
+    at += 1;
+  return at;
+}
+
+type PicturePlaces = Pick<PictureClock, "grid" | "edits">;
+
+/** A keyframe from which decoding gives the pictures of an edit. */
 export interface KeyPicture {
+  readonly edit: number;
+  /** One tick before the start of the edit for one that is decoded only for others. */
   readonly shownSeconds: number;
   readonly storedSeconds: number;
 }
 
 export class KeyPictures {
-  readonly #packets: EditPackets;
-  readonly #grid: PictureGrid | undefined;
-  readonly #edit: PictureEdit;
+  readonly #track: InputVideoTrack;
+  readonly #clock: PicturePlaces;
+  readonly #packets = new Map<number, EditPackets>();
 
-  constructor(track: InputVideoTrack, { grid, edits: [edit] }: PictureClock) {
-    this.#packets = new EditPackets(track, edit);
-    this.#grid = grid;
-    this.#edit = edit;
+  constructor(track: InputVideoTrack, clock: PicturePlaces) {
+    this.#track = track;
+    this.#clock = clock;
+  }
+
+  editAt(seconds: number): number {
+    return editAt(this.#clock.edits, seconds);
   }
 
   async first(): Promise<KeyPicture | null> {
     return (
-      (await this.before(this.#edit.startSeconds)) ??
+      (await this.before(this.#clock.edits[0].startSeconds)) ??
       this.#pictureOf(
-        await this.#packets.getFirstKeyPacket({ verifyKeyPackets: true }),
+        0,
+        await this.#packetsOf(0).getFirstKeyPacket({ verifyKeyPackets: true }),
       )
     );
   }
 
   async before(seconds: number): Promise<KeyPicture | null> {
-    if (seconds < this.#edit.startSeconds) return null;
+    const { edits, grid } = this.#clock;
+    const at = editAt(edits, seconds);
+    const edit = edits[at];
+    if (seconds < edit.startSeconds) return null;
     return this.#pictureOf(
-      await this.#packets.getKeyPacket(
-        storedSecondsIn(this.#edit, this.#grid, seconds),
+      at,
+      await this.#packetsOf(at).getKeyPacket(
+        storedSecondsIn(edit, grid, seconds),
         { verifyKeyPackets: true },
       ),
     );
   }
 
-  #pictureOf(packet: EncodedPacket | null): KeyPicture | null {
+  #packetsOf(at: number): EditPackets {
+    const packets =
+      this.#packets.get(at) ??
+      new EditPackets(this.#track, this.#clock.edits[at]);
+    this.#packets.set(at, packets);
+    return packets;
+  }
+
+  #pictureOf(at: number, packet: EncodedPacket | null): KeyPicture | null {
     if (packet === null) return null;
+    const { edits, grid } = this.#clock;
+    const edit = edits[at];
     const { timestamp } = packet;
     return {
-      shownSeconds: isHiddenIn(this.#edit, timestamp)
-        ? timestamp
-        : shownSecondsIn(this.#edit, this.#grid, timestamp),
+      edit: at,
+      shownSeconds: isHiddenIn(edit, timestamp)
+        ? edit.startSeconds - 1 / TICKS_PER_SECOND
+        : shownSecondsIn(edit, grid, timestamp),
       storedSeconds: timestamp,
     };
   }
@@ -234,16 +264,21 @@ class EditSink extends VideoSampleSink {
   }
 }
 
-const WITHOUT_CLOCK: Pick<PictureClock, "grid" | "edits"> = {
+const WITHOUT_CLOCK: PicturePlaces = {
   grid: undefined,
   edits: [WHOLE_TRACK],
 };
 
+interface EditRun {
+  readonly edit: PictureEdit;
+  readonly samples: AsyncGenerator<VideoSample, void, unknown>;
+}
+
 /** Decodes one run of a track's pictures; a run that starts elsewhere takes a new sink. */
 export class PictureSink {
-  readonly #sink: EditSink;
-  readonly #grid: PictureGrid | undefined;
-  readonly #edit: PictureEdit;
+  readonly #track: InputVideoTrack;
+  readonly #clock: PicturePlaces;
+  readonly #options: VideoSinkDecoderOptions | undefined;
   readonly #hidden = new WeakSet<VideoSample>();
   readonly #skip: PacketSkip = {
     toSeconds: -Infinity,
@@ -252,15 +287,12 @@ export class PictureSink {
 
   constructor(
     track: InputVideoTrack,
-    {
-      grid,
-      edits: [edit],
-    }: Pick<PictureClock, "grid" | "edits"> = WITHOUT_CLOCK,
+    clock: PicturePlaces = WITHOUT_CLOCK,
     options?: VideoSinkDecoderOptions,
   ) {
-    this.#sink = new EditSink(track, edit, this.#skip, options);
-    this.#grid = grid;
-    this.#edit = edit;
+    this.#track = track;
+    this.#clock = clock;
+    this.#options = options;
   }
 
   /** The pictures from the one shown at `startSeconds` up to `endSeconds`. */
@@ -268,52 +300,108 @@ export class PictureSink {
     startSeconds = -Infinity,
     endSeconds = Infinity,
   ): AsyncGenerator<VideoSample, void, unknown> {
-    const grid = this.#grid;
-    return this.#shown(
-      this.#sink.samples(
-        storedSecondsIn(this.#edit, grid, startSeconds),
-        Math.min(
-          this.#edit.endSeconds,
-          storedSecondsUntil(grid, endSeconds - 1 / TICKS_PER_SECOND) +
-            1 / TICKS_PER_SECOND,
-        ),
-      ),
+    const { grid, edits } = this.#clock;
+    const storedEnd =
+      storedSecondsUntil(grid, endSeconds - 1 / TICKS_PER_SECOND) +
+      1 / TICKS_PER_SECOND;
+    return this.#runs(editAt(edits, startSeconds), (edit, at) =>
+      at > 0 && edit.startSeconds >= endSeconds
+        ? null
+        : this.#run(
+            edit,
+            storedSecondsIn(edit, grid, startSeconds),
+            Math.min(edit.endSeconds, storedEnd),
+          ),
     );
   }
 
   /**
-   * The pictures from the keyframe stored at `seconds`, with those decoded only for others, which
-   * {@link isHidden} tells.
+   * The pictures from `key`, with those decoded only for others, which {@link isHidden} tells.
    */
-  samplesFromStored(
-    seconds: number,
-  ): AsyncGenerator<VideoSample, void, unknown> {
-    return this.#shown(this.#sink.samples(seconds, this.#edit.endSeconds));
+  samplesFrom(key: KeyPicture): AsyncGenerator<VideoSample, void, unknown> {
+    const keys = new KeyPictures(this.#track, this.#clock);
+    return this.#runs(key.edit, async (edit, at) => {
+      const from = at === key.edit ? key : await keys.before(edit.startSeconds);
+      return this.#run(
+        edit,
+        from?.storedSeconds ?? edit.startSeconds,
+        edit.endSeconds,
+      );
+    });
   }
 
   isHidden(sample: VideoSample): boolean {
     return this.#hidden.has(sample);
   }
 
+  #run(edit: PictureEdit, from: number, end: number): EditRun {
+    const sink = new EditSink(this.#track, edit, this.#skip, this.#options);
+    return { edit, samples: sink.samples(from, end) };
+  }
+
+  // ECMAScript holds the `return` of an async generator back until its pending `next` ends, which a
+  // stalled decoder never does.
+  #runs(
+    first: number,
+    open: (
+      edit: PictureEdit,
+      at: number,
+    ) => EditRun | null | Promise<EditRun | null>,
+  ): AsyncGenerator<VideoSample, void, unknown> {
+    const { edits } = this.#clock;
+    let at = first;
+    let run: EditRun | null | undefined;
+    let isOver = false;
+    const ended = { done: true, value: undefined } as const;
+    const end = async (): Promise<void> => {
+      isOver = true;
+      await run?.samples.return();
+    };
+    const next = async (): Promise<IteratorResult<VideoSample, void>> => {
+      while (!isOver && at < edits.length) {
+        run ??= await open(edits[at], at);
+        if (run === null) break;
+        if (isOver) {
+          await run.samples.return();
+          break;
+        }
+        const result = await run.samples.next();
+        if (result.done !== true) return this.#placed(run.edit, result);
+        run = undefined;
+        at += 1;
+      }
+      isOver = true;
+      return ended;
+    };
+    return {
+      next,
+      return: async () => {
+        await end();
+        return ended;
+      },
+      throw: async (error) => {
+        await end();
+        throw error;
+      },
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+    };
+  }
+
   // mediabunny rounds the time of every decoded sample to the track's time resolution, so a packet
   // cannot carry the placed one.
-  #shown(
-    samples: AsyncGenerator<VideoSample, void, unknown>,
-  ): AsyncGenerator<VideoSample, void, unknown> {
-    const next = samples.next.bind(samples);
-    return Object.assign(samples, {
-      next: async () => {
-        const result = await next();
-        if (result.done === true) return result;
-        const sample = result.value;
-        if (isHiddenIn(this.#edit, sample.timestamp)) this.#hidden.add(sample);
-        else
-          sample.setTimestamp(
-            shownSecondsIn(this.#edit, this.#grid, sample.timestamp),
-          );
-        return result;
-      },
-    });
+  #placed(
+    edit: PictureEdit,
+    result: IteratorYieldResult<VideoSample>,
+  ): IteratorYieldResult<VideoSample> {
+    const sample = result.value;
+    if (isHiddenIn(edit, sample.timestamp)) this.#hidden.add(sample);
+    else
+      sample.setTimestamp(
+        shownSecondsIn(edit, this.#clock.grid, sample.timestamp),
+      );
+    return result;
   }
 
   /**
@@ -321,11 +409,11 @@ export class PictureSink {
    * and all after it, are still decoded.
    */
   skipTo(seconds: number): void {
-    this.#skip.toSeconds = storedSecondsUntil(this.#grid, seconds);
+    this.#skip.toSeconds = storedSecondsUntil(this.#clock.grid, seconds);
   }
 
   /** The time in seconds from which on no picture was left out. */
   get completeFrom(): number {
-    return shownSeconds(this.#grid, this.#skip.completeFromSeconds);
+    return shownSeconds(this.#clock.grid, this.#skip.completeFromSeconds);
   }
 }

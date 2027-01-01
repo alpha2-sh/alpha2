@@ -4,7 +4,7 @@ import {
   type InputVideoTrack,
   type PacketRetrievalOptions,
 } from "mediabunny";
-import { editList } from "../media.js";
+import { editList, type TrackEdit, type TrackEdits } from "../media.js";
 import type { MediabunnyInput } from "./shared.js";
 
 /** One range of a track's pictures and where it plays, in seconds of the movie. */
@@ -13,8 +13,12 @@ export interface PictureEdit {
   readonly endSeconds: number;
   /** The last time before `endSeconds` that the track can state. */
   readonly lastSeconds: number;
-  /** The time mediabunny gives the picture on screen at `startSeconds`, when it began before. */
+  /** When the picture on screen at `startSeconds` would have begun, if that is earlier. */
   readonly cutPictureSeconds: number | undefined;
+  /** How much later the edit plays its packets than mediabunny, which places all by the first. */
+  readonly laterUnits: number;
+  /** Units per second. */
+  readonly timescale: number;
 }
 
 export const WHOLE_TRACK: PictureEdit = {
@@ -22,48 +26,76 @@ export const WHOLE_TRACK: PictureEdit = {
   endSeconds: Infinity,
   lastSeconds: Infinity,
   cutPictureSeconds: undefined,
+  laterUnits: 0,
+  timescale: 1,
 };
 
-/**
- * The edits `track` plays. mediabunny places packets by the first one and gives out those before
- * and after it too; {@link EditPackets} and `PictureSink` apply the rest.
- */
+/** The edits of `track` that show a picture, in the order they play. */
 export async function readPictureEdits(
   resource: MediabunnyInput,
   track: InputVideoTrack,
 ): Promise<readonly PictureEdit[]> {
   const list = await editList(resource, "vide", track.number);
-  const only = list?.edits.length === 1 ? list.edits[0] : undefined;
-  const edit =
-    list === undefined || only === undefined
-      ? WHOLE_TRACK
-      : {
-          startSeconds: only.start / list.timescale,
-          endSeconds: only.end / list.timescale,
-          lastSeconds: (only.end - 1) / list.timescale,
-          cutPictureSeconds: undefined,
-        };
-  return [{ ...edit, cutPictureSeconds: await cutPicture(track, edit) }];
+  const edits =
+    list === undefined
+      ? [WHOLE_TRACK]
+      : list.edits
+          .filter(({ start, end }) => start < end)
+          .map((edit) => pictureEdit(list, edit));
+  const shown: PictureEdit[] = [];
+  for (const edit of edits) {
+    const packets = new EditPackets(track, edit);
+    const cutPictureSeconds = await cutPicture(packets, edit);
+    if (
+      edits.length === 1 ||
+      cutPictureSeconds !== undefined ||
+      (await startsPicture(packets, edit))
+    )
+      shown.push({ ...edit, cutPictureSeconds });
+  }
+  return shown.length === 0 ? [WHOLE_TRACK] : shown;
+}
+
+function pictureEdit(
+  { timescale, edits: [first] }: TrackEdits,
+  { start, end, mediaTime }: TrackEdit,
+): PictureEdit {
+  return {
+    startSeconds: start / timescale,
+    endSeconds: end / timescale,
+    lastSeconds: (end - 1) / timescale,
+    cutPictureSeconds: undefined,
+    laterUnits: start - mediaTime - (first.start - first.mediaTime),
+    timescale,
+  };
+}
+
+const METADATA_ONLY = { metadataOnly: true };
+
+async function startsPicture(
+  packets: EditPackets,
+  { startSeconds, lastSeconds }: PictureEdit,
+): Promise<boolean> {
+  const last = await packets.getPacket(lastSeconds, METADATA_ONLY);
+  return last !== null && last.timestamp >= startSeconds;
 }
 
 async function cutPicture(
-  track: InputVideoTrack,
+  packets: EditPackets,
   { startSeconds }: PictureEdit,
 ): Promise<number | undefined> {
-  const packets = new EncodedPacketSink(track);
-  const metadataOnly = { metadataOnly: true };
-  const first = await packets.getFirstPacket(metadataOnly);
+  const first = await packets.getFirstPacket(METADATA_ONLY);
   if (first === null || first.timestamp >= startSeconds) return undefined;
-  const shown = await packets.getPacket(startSeconds, metadataOnly);
+  const shown = await packets.getPacket(startSeconds, METADATA_ONLY);
   if (shown === null || shown.timestamp === startSeconds) return undefined;
-  const last = await packets.getPacket(Infinity, metadataOnly);
+  const last = await packets.getPacket(Infinity, METADATA_ONLY);
   const isOver =
     last?.timestamp === shown.timestamp &&
     shown.timestamp + shown.duration <= startSeconds;
   return isOver ? undefined : shown.timestamp;
 }
 
-/** The packets one edit plays or needs, the picture its start cuts at the start. */
+/** The packets of a track at the times of one edit, the picture its start cuts at the start. */
 export class EditPackets extends EncodedPacketSink {
   readonly #edit: PictureEdit;
   readonly #stored = new WeakMap<EncodedPacket, EncodedPacket>();
@@ -83,7 +115,9 @@ export class EditPackets extends EncodedPacketSink {
     timestamp: number,
     options?: PacketRetrievalOptions,
   ): Promise<EncodedPacket | null> {
-    return this.#played(await super.getPacket(timestamp, options));
+    return this.#played(
+      await super.getPacket(this.#storedSeconds(timestamp), options),
+    );
   }
 
   override async getNextPacket(
@@ -99,7 +133,9 @@ export class EditPackets extends EncodedPacketSink {
     timestamp: number,
     options?: PacketRetrievalOptions,
   ): Promise<EncodedPacket | null> {
-    return this.#played(await super.getKeyPacket(timestamp, options));
+    return this.#played(
+      await super.getKeyPacket(this.#storedSeconds(timestamp), options),
+    );
   }
 
   override async getNextKeyPacket(
@@ -111,15 +147,26 @@ export class EditPackets extends EncodedPacketSink {
     );
   }
 
+  #storedSeconds(playedSeconds: number): number {
+    const { laterUnits, timescale } = this.#edit;
+    if (laterUnits === 0) return playedSeconds;
+    const units = playedSeconds * timescale;
+    const whole = Math.round(units);
+    const exact = Math.abs(units - whole) < 1e-3 ? whole : units;
+    return (exact - laterUnits) / timescale;
+  }
+
   #played(stored: EncodedPacket | null): EncodedPacket | null {
-    const { cutPictureSeconds, startSeconds } = this.#edit;
-    if (
-      stored === null ||
-      cutPictureSeconds === undefined ||
-      stored.timestamp !== cutPictureSeconds
-    )
-      return stored;
-    const played = stored.clone({ timestamp: startSeconds });
+    const { cutPictureSeconds, startSeconds, laterUnits, timescale } =
+      this.#edit;
+    if (stored === null) return null;
+    const placed =
+      laterUnits === 0
+        ? stored.timestamp
+        : (Math.round(stored.timestamp * timescale) + laterUnits) / timescale;
+    const timestamp = placed === cutPictureSeconds ? startSeconds : placed;
+    if (timestamp === stored.timestamp) return stored;
+    const played = stored.clone({ timestamp });
     this.#stored.set(played, stored);
     return played;
   }

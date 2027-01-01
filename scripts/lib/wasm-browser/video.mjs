@@ -811,10 +811,10 @@ if (globalThis.VideoDecoder === undefined) skip("webcodecs-video", "this browser
 const wasm = await loadHeaderReader();
 const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
 const { runExtractor } = await import("alpha2/extract");
-const { withEdit } = await import("/packages/js/alpha2/test/support/edit-list.mjs");
+const { withEdits } = await import("/packages/js/alpha2/test/support/edit-list.mjs");
 const whole = await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).arrayBuffer();
 const MEDIA_TIME = 9165;
-const cut = new Blob([withEdit(whole, 0, { mediaTime: MEDIA_TIME, duration: 1000 })]);
+const cut = new Blob([withEdits(whole, 0, [{ mediaTime: MEDIA_TIME, duration: 1000 }])]);
 const times = Array.from({ length: 31 }, (_, index) => index === 0 ? 0 : 398 + (index - 1) * 4000).filter((time) => time < 120000);
 const lumaOf = async (frame) => {
   const canvas = new OffscreenCanvas(frame.displayWidth, frame.displayHeight);

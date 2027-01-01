@@ -16,7 +16,7 @@ import { editList } from "../dist/media.js";
 import { MediabunnyVideoDecoder } from "../dist/mediabunny.js";
 import { PictureSink } from "../dist/mediabunny/picture-sink.js";
 import { readPictureClock } from "../dist/mediabunny/shared.js";
-import { withEdit } from "./support/edit-list.mjs";
+import { withEdits } from "./support/edit-list.mjs";
 import { noHeaders } from "./support/no-headers.mjs";
 
 const corpus = (name) =>
@@ -135,16 +135,51 @@ function played(edits) {
 const MOVIE_MS = TIMESCALE / 1_000;
 const FILES = {
   "an edit that begins between two pictures": {
-    bytes: withEdit(whole, 0, { mediaTime: 9_165, duration: 1_000 }),
+    bytes: withEdits(whole, 0, [{ mediaTime: 9_165, duration: 1_000 }]),
     edits: [[9_165, 0, 1_000 * MOVIE_MS]],
   },
   "an edit that begins and ends within a GOP": {
-    bytes: withEdit(whole, 0, { mediaTime: 20_000, duration: 210 }),
+    bytes: withEdits(whole, 0, [{ mediaTime: 20_000, duration: 210 }]),
     edits: [[20_000, 0, Math.round(210 * MOVIE_MS)]],
   },
   "an edit that begins before the first picture": {
-    bytes: withEdit(whole, 0, { mediaTime: 0, duration: 2_067 }),
+    bytes: withEdits(whole, 0, [{ mediaTime: 0, duration: 2_067 }]),
     edits: [[0, 0, Infinity]],
+  },
+  "two edits that begin between two pictures": {
+    bytes: withEdits(whole, 0, [
+      { mediaTime: 9_165, duration: 410 },
+      { mediaTime: 20_000, duration: 605 },
+    ]),
+    edits: [
+      [9_165, 0, 6_298],
+      [20_000, 6_298, 15_590],
+    ],
+  },
+  "two edits with a gap before each": {
+    bytes: withEdits(whole, 0, [
+      { mediaTime: -1, duration: 200 },
+      { mediaTime: 1_024, duration: 700 },
+      { mediaTime: -1, duration: 300 },
+      { mediaTime: 16_384, duration: 900 },
+    ]),
+    edits: [
+      [1_024, 200 * MOVIE_MS, 900 * MOVIE_MS],
+      [16_384, 1_200 * MOVIE_MS, 2_100 * MOVIE_MS],
+    ],
+  },
+  "edits that go back, one shorter than a picture and one behind the media": {
+    bytes: withEdits(whole, 0, [
+      { mediaTime: 20_000, duration: 400 },
+      { mediaTime: 5_120, duration: 10 },
+      { mediaTime: 90_000, duration: 90 },
+      { mediaTime: 3_000, duration: 500 },
+    ]),
+    edits: [
+      [20_000, 0, 400 * MOVIE_MS],
+      [5_120, 400 * MOVIE_MS, 410 * MOVIE_MS],
+      [3_000, 500 * MOVIE_MS, 1_000 * MOVIE_MS],
+    ],
   },
   "an edit of the whole track": {
     bytes: whole,
