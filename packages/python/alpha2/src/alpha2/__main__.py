@@ -11,6 +11,7 @@ import warnings
 from collections.abc import Sequence
 from typing import Any
 
+from ._output import OutputExistsError, output_file, write_output
 from ._text import UserTextError, read_user_text
 from .builder import TICKS_PER_SECOND
 from .client import ExportProgress, HostClient
@@ -237,6 +238,9 @@ def _diagnose(arguments: argparse.Namespace) -> int:
     if arguments.output is not None and not arguments.fix:
         _report(f"{command}: --output writes the fixed document; add --fix")
         return _DIAGNOSE_FAILED
+    if arguments.overwrite and arguments.output is None:
+        _report(f"{command}: --overwrite lets --output replace a file; add --output")
+        return _DIAGNOSE_FAILED
     try:
         text = read_user_text(arguments.file, "document")
         facts = (
@@ -244,6 +248,14 @@ def _diagnose(arguments: argparse.Namespace) -> int:
             if arguments.facts is None
             else json.loads(read_user_text(arguments.facts, "facts file"))
         )
+        output = (
+            None
+            if arguments.output is None
+            else output_file(arguments.output, arguments.file, overwrite=arguments.overwrite)
+        )
+    except OutputExistsError as error:
+        _report(f"{command}: {error}")
+        return _DIAGNOSE_FAILED
     except OSError as error:
         _report(f"{command}: IO_ERROR: {error}")
         return _DIAGNOSE_FAILED
@@ -278,10 +290,9 @@ def _diagnose(arguments: argparse.Namespace) -> int:
         print(json.dumps(report, indent=2))
     else:
         print(report.get("text", ""), end="")
-    if arguments.output is not None:
+    if output is not None:
         try:
-            with open(arguments.output, "w", encoding="utf-8", newline="") as file:
-                file.write(report.get("fixed", text))
+            write_output(output, report.get("fixed", text))
         except OSError as error:
             _report(f"{command}: IO_ERROR: cannot write {arguments.output}: {error}")
             return _DIAGNOSE_FAILED
@@ -398,7 +409,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="apply every certain fix and report on the result",
     )
-    diagnose.add_argument("--output", metavar="PATH", help="with --fix, write the fixed document")
+    diagnose.add_argument(
+        "--output",
+        metavar="PATH",
+        help="with --fix, write the fixed document to PATH, which may be the file itself",
+    )
+    diagnose.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="let --output replace a file other than the document's own",
+    )
     diagnose.add_argument("--json", action="store_true", help="print the report as JSON")
     diagnose.add_argument(
         "--limit", type=int, metavar="N", help="the most diagnostics printed (default 50)"
