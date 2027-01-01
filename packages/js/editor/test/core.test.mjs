@@ -999,6 +999,62 @@ test("an asset of a new document has the fingerprint its source records", () => 
   assert.equal("fingerprint" in document.assets.unknown, false);
 });
 
+test("one ID for a source and an effect resource is refused wherever a document takes it", () => {
+  const source = { id: "look", kind: "image", locator: "green.png" };
+  const resource = (id) => ({ id, kind: "lut3d", locator: "inv.cube" });
+  const project = (id) => ({
+    ...createEmptyDocument().project,
+    sources: [source],
+    effect_resources: [resource(id)],
+  });
+  const shared = {
+    code: "invalid_project",
+    entityId: "look",
+    message:
+      "look is both a source and an effect resource; give one of them another ID",
+  };
+  const apart = createDocument(project("look2"));
+  assert.deepEqual(
+    Object.values(apart.assets).map(({ id, kind }) => [id, kind]),
+    [
+      ["look", "image"],
+      ["look2", "lut3d"],
+    ],
+  );
+  assert.throws(() => createDocument(project("look")), shared);
+  assert.throws(() => parseDocument(JSON.stringify(project("look"))), shared);
+  assert.throws(
+    () =>
+      parseDocument(
+        JSON.stringify({
+          ...apart,
+          project: project("look"),
+          assets: { look: apart.assets.look },
+        }),
+      ),
+    shared,
+  );
+  const e = createEditor({ document: apart });
+  const put = e.dispatch({
+    type: "asset.put",
+    asset: { ...apart.assets.look, kind: "lut3d" },
+    resource: resource("look"),
+  });
+  assert.equal(put.ok, false);
+  assert.equal(put.error.code, "invalid_result");
+  assert.ok(put.error.message.includes(shared.message));
+  const { read } = e.editProject();
+  const edited = e.applyEdit(
+    {
+      projectJson: JSON.stringify(project("look")),
+      report: { created: [], removed: [] },
+    },
+    { read, request: { op: "bake", targets: [] } },
+  );
+  assert.equal(edited.ok, false);
+  assert.ok(edited.error.message.includes(shared.message));
+});
+
 test("a locked track keeps the bin assets and effect resources it draws, and only those", () => {
   const base = simple();
   const document = {

@@ -386,8 +386,21 @@ export function validateDocument(document: EditorDocument): void {
   // Size first, since the engine reads no project over its budget.
   assertDocumentSize(document);
   validateDocumentShape(document);
+  assertOneOwnerPerId(document.project);
   assertEditorMetadata(document);
   assertProjection(document);
+}
+function assertOneOwnerPerId({ sources, effect_resources }: Project): void {
+  if (!effect_resources?.length) return;
+  const resources = new Set(effect_resources.map(({ id }) => id));
+  const shared = sources.find(({ id }) => resources.has(id));
+  if (shared)
+    throw new EditorError(
+      "invalid_project",
+      `${shared.id} is both a source and an effect resource; give one of them another ID`,
+      "validate",
+      shared.id,
+    );
 }
 /**
  * Throws the first `invalid_projection` error of `document`'s projection (the project without
@@ -696,7 +709,8 @@ function assertEditorMetadata(document: EditorDocument): void {
 /**
  * A new frozen document holding a copy of `project`, with an asset for each source and effect
  * resource (offline unless generated or a composition, with the source's `fingerprint`), overridden
- * by `assets`. Throws an `EditorError` when the result does not validate.
+ * by `assets`. Throws an `EditorError` when the result does not validate, also when a source and an
+ * effect resource share an ID, since one asset stands for each.
  */
 export function createDocument(
   project: Project,
