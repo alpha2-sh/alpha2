@@ -643,6 +643,9 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       const reversed = this.#reverse.presentedAt(target);
       if (reversed !== undefined) return answer(reversed);
     }
+    const scrubs = onNearest !== undefined;
+    const neededFrom = scrubs ? target - PASSED_TICKS_KEPT : target;
+    this.#skipTo(neededFrom);
     let start: KeyframeStart | undefined;
     let mustSeek =
       seek ||
@@ -669,6 +672,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       start ??= await this.#keyframeStart(target + this.#slack);
       this.#requireOpen();
       this.#startAt(start, request.generation);
+      this.#skipTo(neededFrom);
     }
     const giveNearest = (nearest: VideoFrame): boolean => {
       const ticks = ticksFromVideoFrame(nearest);
@@ -686,11 +690,9 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     const left =
       !mustSeek && last === undefined ? this.#cache.newest() : undefined;
     if (left !== undefined) giveNearest(left);
-    const scrubs = onNearest !== undefined;
     this.#lastTargetTicks = target;
     this.#cursorTicks = target;
     if (scrubs) this.#scrubbedTicks = target;
-    this.#skipTo(scrubs ? target - PASSED_TICKS_KEPT : target);
     for (;;) {
       if (this.#iterator === undefined) {
         throw new RangeError(

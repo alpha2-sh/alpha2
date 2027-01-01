@@ -9,6 +9,7 @@ import {
 
 interface PacketSkip {
   toSeconds: number;
+  reachedSeconds: number;
   completeFromSeconds: number;
 }
 
@@ -77,24 +78,27 @@ class PacketsToDecode extends EncodedPacketSink {
     // and mediabunny, which hands packet times to samples in order, then stamps every later one too
     // early.
     let shownFrom = start?.timestamp ?? -Infinity;
-    let reached = -Infinity;
+    this.#skip.reachedSeconds = -Infinity;
     for await (const packet of super.packets(start, end, options)) {
       if (packet.type === "key" && packet.timestamp > shownFrom)
         shownFrom = -Infinity;
       if (packet.timestamp < shownFrom) continue;
       if (
-        packet.timestamp < reached &&
+        packet.timestamp < this.#skip.reachedSeconds &&
         lengthSize !== null &&
         isDisposable(packet.data, lengthSize)
       ) {
         this.#skip.completeFromSeconds = Math.max(
           this.#skip.completeFromSeconds,
-          reached,
+          this.#skip.reachedSeconds,
         );
         continue;
       }
       if (packet.timestamp <= this.#skip.toSeconds)
-        reached = Math.max(reached, packet.timestamp);
+        this.#skip.reachedSeconds = Math.max(
+          this.#skip.reachedSeconds,
+          packet.timestamp,
+        );
       yield packet;
     }
   }
@@ -105,6 +109,7 @@ export class PictureSink extends VideoSampleSink {
   readonly #track: InputVideoTrack;
   readonly #skip: PacketSkip = {
     toSeconds: -Infinity,
+    reachedSeconds: -Infinity,
     completeFromSeconds: -Infinity,
   };
 
@@ -115,9 +120,10 @@ export class PictureSink extends VideoSampleSink {
 
   /**
    * Leaves out pictures before `seconds` that no other picture needs. The one shown at `seconds`,
-   * and all after it, are still decoded.
+   * and all after it, are still decoded, from the next packet on when the sink already runs.
    */
   skipTo(seconds: number): void {
+    if (seconds < this.#skip.toSeconds) this.#skip.reachedSeconds = -Infinity;
     this.#skip.toSeconds = seconds;
   }
 
