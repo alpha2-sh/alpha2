@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { registerCaptionFonts } from "../dist/browser/runtime/caption-fonts.js";
+import { compileEditorDocument, createDocument } from "../dist/index.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
 const root = resolve(import.meta.dirname, "..", "..", "..", "..");
@@ -257,5 +258,128 @@ test(
         assert.equal(registered.size, 0);
       },
     );
+  },
+);
+
+const SECOND = { start: 0, end: 120000 };
+const clipOf = (id, composition) => ({
+  id,
+  source_id: id,
+  timeline_range: SECOND,
+  source_range: SECOND,
+  ...(composition ? { composition: { id: composition } } : {}),
+});
+const textIn = (family, text = "A") => ({
+  type: "text",
+  text,
+  style: { font_family: family },
+});
+const inFamily = (font_family) => [{ text: "A", style: { font_family } }];
+
+const lettered = {
+  schema_version: 1,
+  id: "lettered",
+  name: "Lettered",
+  settings: {
+    width: 64,
+    height: 36,
+    frame_rate: { num: 30, den: 1 },
+    sample_rate: 48000,
+  },
+  sources: [
+    {
+      id: "title",
+      kind: "generated",
+      generator: textIn("dejavu SANS", inFamily("Run Serif")),
+    },
+    {
+      id: "card",
+      kind: "generated",
+      generator: {
+        type: "layout",
+        root: {
+          font_family: "Card Sans",
+          children: [{ text: { mode: "constant", value: "A" } }],
+        },
+      },
+    },
+    { id: "hidden", kind: "generated", generator: textIn("Hidden Sans") },
+  ],
+  compositions: [
+    {
+      id: "spare",
+      output: "text",
+      nodes: [
+        { id: "text", op: { type: "generator", generator: textIn("Spare") } },
+      ],
+    },
+  ],
+  timeline: {
+    tracks: [
+      { id: "a", name: "A", kind: "video", clips: [clipOf("title")] },
+      { id: "b", name: "B", kind: "video", clips: [clipOf("card")] },
+      { id: "c", name: "C", kind: "video", clips: [clipOf("hidden")] },
+      {
+        id: "d",
+        name: "D",
+        kind: "caption",
+        captions: {
+          style: { font_family: "DejaVu Sans" },
+          styles: { loud: { font_family: "Loud Sans" } },
+          cues: [{ timeline_range: SECOND, text: "A", style: "loud" }],
+        },
+      },
+    ],
+  },
+};
+
+const engineWasm = async () => {
+  const wasm = await import(
+    pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+  );
+  wasm.initSync({
+    module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+  });
+  return wasm;
+};
+
+test(
+  "the families no font has are those the drawn texts name, before and after drawing",
+  { skip },
+  async () => {
+    const wasm = await engineWasm();
+    const document = createDocument(lettered);
+    const { project } = compileEditorDocument({
+      ...document,
+      metadata: {
+        ...document.metadata,
+        tracks: { c: { enabled: false } },
+      },
+    });
+    const json = JSON.stringify(project);
+    const bytes = readFileSync(
+      join(root, "tests", "fonts", "Alpha2Fixture.ttf"),
+    );
+    const expected = ["Card Sans", "Loud Sans", "Run Serif"];
+
+    const measurer = new wasm.WasmTextMeasurer();
+    measurer.addFont("Fixture", bytes, 0);
+    assert.deepEqual(measurer.unmatchedFontFamilies(json), expected);
+    assert.throws(() => measurer.unmatchedFontFamilies("{}"));
+    measurer.free();
+
+    const engine = wasm.WebEffectRegistry.createCpu(undefined);
+    engine.addFont("Fixture", bytes, 0);
+    engine.loadProject(json);
+    assert.deepEqual(engine.unmatchedFontFamilies, []);
+    engine.readRgbaAt(60000n, 64, 36);
+    assert.deepEqual(engine.unmatchedFontFamilies, expected);
+    engine.clearFonts();
+    assert.deepEqual(engine.unmatchedFontFamilies, []);
+    engine.free();
+
+    assert.ok(wasm.fontFamilyNames(bytes, 0).includes("DejaVu Sans"));
+    assert.deepEqual(wasm.fontFamilyNames(new Uint8Array(4), 0), []);
+    assert.equal(wasm.projectDrawsText(json), true);
   },
 );

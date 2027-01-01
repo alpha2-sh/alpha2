@@ -1,4 +1,4 @@
-import { notify } from "../core/notify.js";
+import { Listeners } from "../core/notify.js";
 import { frameAt, frameStart } from "../core/time.js";
 import {
   compileEditorDocument,
@@ -373,6 +373,7 @@ interface PreviewEngine {
   invalidate(): void;
   stop(): void;
   setCaptionFonts(fonts: readonly CaptionFontLike[]): RefusedFont[];
+  readonly unmatchedFontFamilies: readonly string[];
   loadProject(project: Project, mode?: string): void;
   projectRuntimeEffects(): string[];
   resize(width: number, height: number): void;
@@ -451,6 +452,7 @@ interface UndecodableAudioSource {
 interface TextMeasurerHandle {
   clearFonts(): void;
   addFont(family: string, bytes: Uint8Array, faceIndex: number): void;
+  unmatchedFontFamilies(projectJson: string): string[];
   measure(generatorJson: string, width: number, height: number): string;
   measureLayout(
     generatorJson: string,
@@ -1272,14 +1274,14 @@ export function createBrowserBridge(
     }
   }
   const pendingImports = new Set<AbortController>();
-  const assetListeners = new Set<() => void>();
-  const levelListeners = new Set<(levels: AudioLevels) => void>();
+  const assetListeners = new Listeners();
+  const levelListeners = new Listeners<[AudioLevels]>();
   const notifyLevels = (levels: AudioLevels): void => {
-    notify(levelListeners, levels);
+    levelListeners.notify(levels);
   };
   let analysis = Promise.resolve();
   const notifyAssets = (): void => {
-    notify(assetListeners);
+    assetListeners.notify();
   };
   /** Running waveform analyses by runtime, aborted when the runtime is released. */
   const analyses = new Map<BridgeRuntime, AbortController>();
@@ -2252,11 +2254,11 @@ export function createBrowserBridge(
   let previewUnavailable = false;
   let previewRecoveries = 0;
   let crashedKey: RenderKey | null = null;
-  const previewListeners = new Set<() => void>();
+  const previewListeners = new Listeners();
   const setPreviewIssue = (issue: string | null): void => {
     if (issue === previewIssue) return;
     previewIssue = issue;
-    notify(previewListeners);
+    previewListeners.notify();
   };
   /**
    * Renders the frame at `at`. A composition that cannot draw its output yet keeps the previous
@@ -4521,6 +4523,7 @@ export function createBrowserBridge(
               videoConversion: exportConversion,
               decodeFallbacks: pixels.decodeFallbacks,
               silentAudioSources: silentAudio.map((source) => source.id),
+              unmatchedFontFamilies: renderer.unmatchedFontFamilies,
               renderer: renderer.rendererChoice,
             },
           } as unknown as ExportArtifact;
@@ -5338,14 +5341,13 @@ export function createBrowserBridge(
       return registry.size;
     },
     subscribeAssets(listener) {
-      assetListeners.add(listener);
-      return () => assetListeners.delete(listener);
+      return assetListeners.add(listener);
     },
     subscribeAudioLevels(listener) {
-      levelListeners.add(listener);
+      const unsubscribe = levelListeners.add(listener);
       mixer?.setLevelsListener(notifyLevels);
       return () => {
-        levelListeners.delete(listener);
+        unsubscribe();
         if (levelListeners.size === 0) mixer?.setLevelsListener(null);
       };
     },
@@ -5353,8 +5355,7 @@ export function createBrowserBridge(
       return previewIssue;
     },
     subscribePreview(listener) {
-      previewListeners.add(listener);
-      return () => previewListeners.delete(listener);
+      return previewListeners.add(listener);
     },
     get catalog() {
       return engine?.catalog ?? null;

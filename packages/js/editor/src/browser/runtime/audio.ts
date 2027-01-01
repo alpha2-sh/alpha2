@@ -4,7 +4,7 @@
 // Preview needs `SharedArrayBuffer`, so the page must be cross-origin isolated (COOP/COEP).
 // Without isolation, preview is silent and export still writes engine-mixed audio.
 
-import { notify } from "../../core/notify.js";
+import { callListener } from "../../core/notify.js";
 import {
   AudioPlaybackClock,
   AudioPump,
@@ -1030,7 +1030,7 @@ export class EngineAudioMixer {
     ) {
       const levels = this.#levelQueue.shift();
       if (!levels) break;
-      notify([listener], levels);
+      callListener(listener, levels);
     }
     this.#scheduleLevels();
   }

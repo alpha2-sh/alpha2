@@ -87,7 +87,8 @@ export interface TransitionToInsert {
 /**
  * An edit of an {@link EditorDocument}, run by {@link executeCommand} or
  * `EditorSession.dispatch`. Times are timeline ticks unless a variant says otherwise. Ids that
- * name an entity the document lacks are refused, and so is any change to a locked track.
+ * name an entity the document lacks are refused, and so is any change to a locked track. In every
+ * `patch`, `undefined` removes an optional field (`exportRange` becomes `null`).
  */
 export type Command =
   /**
@@ -206,7 +207,7 @@ export type Command =
     }
   /** Adds a marker; its id must be new. */
   | { readonly type: "marker.add"; readonly marker: Marker }
-  /** Applies `patch` to a marker; a field patched to `undefined` is removed. */
+  /** Applies `patch` to a marker. */
   | {
       readonly type: "marker.update";
       readonly id: string;
@@ -658,15 +659,24 @@ function syncLockedIds(document: DraftDocument): string[] {
 function syncTrackIds(document: DraftDocument, trackId: string): string[] {
   return syncLockedIds(document).filter((id) => id !== trackId);
 }
-/** `marker` with `patch` applied; a field patched to `undefined` is removed. */
-function patchedMarker(
-  marker: Marker,
-  patch: Partial<Omit<Marker, "id">>,
-): Marker {
-  const next: Record<string, unknown> = { ...marker, ...patch };
-  for (const [key, value] of Object.entries(next))
-    if (value === undefined) delete next[key];
-  return next as unknown as Marker;
+/** `value` with `patch` applied; a field patched to `undefined` is removed. */
+function patched<T extends object>(
+  value: T,
+  patch: { readonly [K in keyof T]?: T[K] | undefined },
+): { -readonly [K in keyof T]: T[K] } {
+  const next: Record<string, unknown> = { ...value, ...patch };
+  for (const [key, field] of Object.entries(patch))
+    if (field === undefined) delete next[key];
+  return next as { -readonly [K in keyof T]: T[K] };
+}
+function withEntry<T extends object>(
+  entries: Readonly<Record<string, T>>,
+  id: string,
+  entry: T,
+): Readonly<Record<string, T>> {
+  if (Object.keys(entry).length) return { ...entries, [id]: entry };
+  const { [id]: _empty, ...rest } = entries;
+  return rest;
 }
 function shiftMarkers(
   document: DraftDocument,
@@ -1000,11 +1010,16 @@ function reduce(
     }
 
     case "project.update":
-      return { ...document, project: { ...project, ...command.patch } };
+      return { ...document, project: patched(project, command.patch) };
     case "metadata.update":
       return {
         ...document,
-        metadata: { ...document.metadata, ...command.patch },
+        metadata: {
+          ...patched(document.metadata, command.patch),
+          ...("exportRange" in command.patch
+            ? { exportRange: command.patch.exportRange ?? null }
+            : {}),
+        },
       };
     case "track.add": {
       const { clips } = command.track;
@@ -1062,20 +1077,18 @@ function reduce(
     case "track.update":
       return {
         ...document,
-        project: replaceTrack(project, { ...track!, ...command.patch }),
+        project: replaceTrack(project, patched(track!, command.patch)),
       };
     case "track.metadata":
       return {
         ...document,
         metadata: {
           ...document.metadata,
-          tracks: {
-            ...document.metadata.tracks,
-            [command.id]: {
-              ...document.metadata.tracks[command.id],
-              ...command.patch,
-            },
-          },
+          tracks: withEntry(
+            document.metadata.tracks,
+            command.id,
+            patched(document.metadata.tracks[command.id] ?? {}, command.patch),
+          ),
         },
       };
     case "clip.metadata":
@@ -1085,13 +1098,11 @@ function reduce(
         ...document,
         metadata: {
           ...document.metadata,
-          clips: {
-            ...document.metadata.clips,
-            [command.id]: {
-              ...document.metadata.clips[command.id],
-              ...command.patch,
-            },
-          },
+          clips: withEntry(
+            document.metadata.clips,
+            command.id,
+            patched(document.metadata.clips[command.id] ?? {}, command.patch),
+          ),
         },
       };
     case "clip.insert": {
@@ -1203,7 +1214,7 @@ function reduce(
             command.type === "marker.remove"
               ? document.metadata.markers.filter((m) => m.id !== command.id)
               : document.metadata.markers.map((m) =>
-                  m.id === command.id ? patchedMarker(m, command.patch) : m,
+                  m.id === command.id ? patched(m, command.patch) : m,
                 ),
         },
       };
@@ -1263,7 +1274,7 @@ function reduce(
       return deleteClips(document, command.ids, command);
     case "clip.update":
       return changeClip(document, command.id, (c) => {
-        const next = { ...c, ...command.patch };
+        const next = patched(c, command.patch);
         if (next.cache === "auto") delete next.cache;
         if (next.motion_blur === false) delete next.motion_blur;
         if (next.frame_interpolation === "hold")
@@ -2007,11 +2018,117 @@ function assertLocksKept(
   }
 }
 /**
- * `next` without the editor metadata (entries and instance id lists) of the clips and tracks
- * `before` has and `next` lost. A clip that moved keeps its id and its metadata. Only tracks that
- * are not the same objects in both are walked.
+ * `next` without the editor metadata (entries, instance id lists and node positions) of the clips,
+ * tracks and nodes `before` has and `next` lost, or that came and went on the way to `next`. A clip
+ * that moved keeps its id and its metadata. Only tracks and compositions that are not the same
+ * objects in both are walked.
  */
 function withoutRemovedMetadata(
+  before: DraftDocument,
+  next: DraftDocument,
+): DraftDocument {
+  return withoutLostPositions(
+    before,
+    withoutPassingMetadata(before, withoutLostMetadata(before, next)),
+  );
+}
+function withoutLostPositions(
+  before: DraftDocument,
+  next: DraftDocument,
+): DraftDocument {
+  const layout = next.metadata.graphLayout;
+  const { compositions } = next.project;
+  if (
+    !layout ||
+    (layout === before.metadata.graphLayout &&
+      compositions === before.project.compositions)
+  )
+    return next;
+  const left: Record<string, GraphLayout[string]> = { ...layout };
+  let lost = false;
+  for (const composition of compositions ?? []) {
+    const positions = layout[composition.id];
+    if (
+      !positions ||
+      (positions === before.metadata.graphLayout?.[composition.id] &&
+        composition === findComposition(before.project, composition.id))
+    )
+      continue;
+    const nodes = new Set((composition.nodes ?? []).map((node) => node.id));
+    const entries = Object.entries(positions);
+    const kept = entries.filter(([id]) => nodes.has(id));
+    if (kept.length === entries.length) continue;
+    lost = true;
+    if (kept.length) left[composition.id] = Object.fromEntries(kept);
+    else delete left[composition.id];
+  }
+  return lost
+    ? { ...next, metadata: { ...next.metadata, graphLayout: left } }
+    : next;
+}
+function withoutPassingMetadata(
+  before: DraftDocument,
+  next: DraftDocument,
+): DraftDocument {
+  const added = <K extends "clips" | "tracks" | "instanceIds">(field: K) => {
+    const [was, is] = [before.metadata[field], next.metadata[field]];
+    return was === is
+      ? []
+      : Object.keys(is).filter((key) => !Object.hasOwn(was, key));
+  };
+  const keys = {
+    clips: added("clips"),
+    tracks: added("tracks"),
+    instanceIds: added("instanceIds"),
+  };
+  if (!keys.clips.length && !keys.tracks.length && !keys.instanceIds.length)
+    return next;
+  const { tracks } = next.project.timeline;
+  const trackIds = new Set(tracks.map((track) => track.id));
+  const clipIds = new Set(
+    tracks.flatMap((track) => (track.clips ?? []).map((clip) => clip.id)),
+  );
+  const ownerless = {
+    clips: keys.clips.filter((id) => !clipIds.has(id)),
+    tracks: keys.tracks.filter((id) => !trackIds.has(id)),
+    instanceIds: keys.instanceIds.filter((key) => {
+      const at = key.lastIndexOf("/");
+      const owners = key.slice(at) === "/masks" ? clipIds : trackIds;
+      return !owners.has(key.slice(0, at));
+    }),
+  };
+  return withoutEntries(next, ownerless);
+}
+function withoutEntries(
+  document: DraftDocument,
+  gone: {
+    readonly clips: readonly string[];
+    readonly tracks: readonly string[];
+    readonly instanceIds: readonly string[];
+  },
+): DraftDocument {
+  if (!gone.clips.length && !gone.tracks.length && !gone.instanceIds.length)
+    return document;
+  const without = <T>(
+    entries: Readonly<Record<string, T>>,
+    ids: readonly string[],
+  ) => {
+    const left = { ...entries };
+    for (const id of ids) delete left[id];
+    return left;
+  };
+  const { metadata } = document;
+  return {
+    ...document,
+    metadata: {
+      ...metadata,
+      clips: without(metadata.clips, gone.clips),
+      tracks: without(metadata.tracks, gone.tracks),
+      instanceIds: without(metadata.instanceIds, gone.instanceIds),
+    },
+  };
+}
+function withoutLostMetadata(
   before: DraftDocument,
   next: DraftDocument,
 ): DraftDocument {
@@ -2052,24 +2169,11 @@ function withoutRemovedMetadata(
     ...clips.map((id) => `${id}/masks`),
     ...tracks.flatMap((id) => [`${id}/cues`, `${id}/transitions`]),
   ].filter((key) => key in metadata.instanceIds);
-  const named = clips.filter((id) => id in metadata.clips);
-  const flagged = tracks.filter((id) => id in metadata.tracks);
-  if (!stale.length && !named.length && !flagged.length) return next;
-  const instanceIds = { ...metadata.instanceIds };
-  for (const key of stale) delete instanceIds[key];
-  const clipMetadata = { ...metadata.clips };
-  for (const id of named) delete clipMetadata[id];
-  const trackMetadata = { ...metadata.tracks };
-  for (const id of flagged) delete trackMetadata[id];
-  return {
-    ...next,
-    metadata: {
-      ...metadata,
-      instanceIds,
-      clips: clipMetadata,
-      tracks: trackMetadata,
-    },
-  };
+  return withoutEntries(next, {
+    clips: clips.filter((id) => id in metadata.clips),
+    tracks: tracks.filter((id) => id in metadata.tracks),
+    instanceIds: stale,
+  });
 }
 /**
  * Puts an engine edit result (`alpha2/apply-edit` `AppliedEdit`, computed from `document`'s

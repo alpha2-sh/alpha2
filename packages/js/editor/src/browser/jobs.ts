@@ -1,4 +1,4 @@
-import { notify } from "../core/notify.js";
+import { Listeners } from "../core/notify.js";
 import {
   classifyBrowserFailure,
   failureOf,
@@ -81,7 +81,7 @@ export class ExportJob {
    */
   readonly result: Promise<ExportArtifact>;
   #controller = new AbortController();
-  #listeners = new Set<(value: ExportProgress) => void>();
+  #listeners = new Listeners<[ExportProgress]>();
   #progress: ExportProgress = { phase: "preparing", fraction: 0 };
   #settled = false;
   #failure: ExportFailure | undefined;
@@ -105,7 +105,7 @@ export class ExportJob {
     const signal = this.#controller.signal;
     const progress = (value: ExportProgress) => {
       this.#progress = Object.freeze(value);
-      notify(this.#listeners, this.#progress);
+      this.#listeners.notify(this.#progress);
     };
     const cancelledBy = (cause: unknown) =>
       signal.aborted &&
@@ -314,9 +314,9 @@ export class ExportJob {
    * becomes an uncaught error and does not touch the export. Returns the unsubscribe function.
    */
   subscribe(listener: (value: ExportProgress) => void): () => void {
-    this.#listeners.add(listener);
+    const unsubscribe = this.#listeners.add(listener);
     listener(this.#progress);
-    return () => this.#listeners.delete(listener);
+    return unsubscribe;
   }
   /**
    * Stops the running attempt and any pending retry, and resolves once the job has settled. Output
@@ -331,7 +331,7 @@ export class ExportJob {
         fraction: this.#progress.fraction,
         attempt: this.#current,
       };
-      notify(this.#listeners, this.#progress);
+      this.#listeners.notify(this.#progress);
     }
     await this.result.catch((error: unknown) => {
       if (error instanceof EditorError && error.code === "cancel_failed")

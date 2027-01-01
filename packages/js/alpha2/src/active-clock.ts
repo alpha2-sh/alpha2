@@ -32,7 +32,7 @@ export class ActiveStopwatch {
   #elapsed = 0;
   #last: number;
   #stop: (() => void) | undefined;
-  readonly #listeners = new Set<() => void>();
+  readonly #listeners = new Set<{ readonly call: () => void }>();
 
   constructor(clock: ActiveClock = browserClock) {
     this.#clock = clock;
@@ -49,7 +49,8 @@ export class ActiveStopwatch {
 
   #tick(): void {
     this.#elapsed += this.#credit();
-    for (const listener of [...this.#listeners]) listener();
+    for (const listener of [...this.#listeners])
+      if (this.#listeners.has(listener)) listener.call();
   }
 
   /** Active milliseconds so far. */
@@ -65,8 +66,9 @@ export class ActiveStopwatch {
 
   /** Calls `listener` after every tick until the returned function is called. */
   onTick(listener: () => void): () => void {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
+    const subscription = { call: listener };
+    this.#listeners.add(subscription);
+    return () => this.#listeners.delete(subscription);
   }
 
   /** Stops the ticks; `elapsed()` still answers. */
