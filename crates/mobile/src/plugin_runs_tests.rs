@@ -536,7 +536,11 @@ mod derived_media_fixture_tests {
             json!({ "containers": ["mp4"], "videoEncoders": ["h264"], "audioEncoders": [] })
         }
 
-        fn open_check(&self, _path: &Path) -> Result<Option<String>, String> {
+        fn open_check(
+            &self,
+            _path: &Path,
+            _kind: alpha2_model::MediaKind,
+        ) -> Result<Option<String>, String> {
             Ok(None)
         }
 

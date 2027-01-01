@@ -13,7 +13,6 @@ import {
   streamSound,
   streamVisibleSize,
 } from "alpha2/mediabunny";
-import { validFrameRate } from "alpha2/project";
 import { ALL_FORMATS, EncodedPacketSink, Input } from "mediabunny";
 import { engineLoader, mediaEndTicks } from "./media-end.js";
 import { mediaSource } from "./range-file.js";
@@ -77,8 +76,9 @@ export async function probeEvidence(
     const streams = {};
     let color;
     if (video) {
-      const rate = rationalRate(await orUnstated(presentedRate(video)));
-      const shown = await displaySize(file, video, await engine());
+      const binding = await engine();
+      const rate = await orUnstated(measuredRate(video, binding));
+      const shown = await displaySize(file, video, binding);
       streams.video = {
         width: shown.width,
         height: shown.height,
@@ -109,7 +109,7 @@ export async function probeEvidence(
     }
     const duration_ticks = await mediaEndTicks(input, file, engine);
     return {
-      ...(video || audio ? { streams } : {}),
+      streams,
       ...(duration_ticks === null ? {} : { duration_ticks }),
       ...(color ? { color } : {}),
     };
@@ -160,60 +160,24 @@ export async function displaySize(file, track, binding) {
     : { width: height, height: width };
 }
 
-const RATE_FRAMES = 120;
-const RATE_SPAN_SECONDS = 4;
-const RATE_MATCH_TOLERANCE = 2.6e-4;
-
 /**
- * The rate `track` presents its first frames at, from packet times only (durations differ between
- * demuxers). Past {@link RATE_FRAMES} packets spanning {@link RATE_SPAN_SECONDS}, packets run up to
- * the first presented after every one taken, so reordered frames stay in the span. `null` with
- * fewer than two frames or no span. Mirrors the engine's `alpha2_assets::FrameRateEvidence`
- * (checked by `tests/cases/media-evidence-corpus.json`); declared rates differ between hosts.
+ * The rate `track` presents its first frames at, as the engine's `FrameRateMeter` measures it from
+ * packet times; declared rates differ between demuxers. `null` when the times give none.
  * @param {import("mediabunny").InputVideoTrack} track
- * @returns {Promise<number | null>}
+ * @param {import("./media-end.js").EngineWasm} binding
+ * @returns {Promise<import("alpha2/project").FrameRate | null>}
  */
-async function presentedRate(track) {
-  let count = 0;
-  let first = Infinity;
-  let last = -Infinity;
-  for await (const packet of new EncodedPacketSink(track).packets(
-    undefined,
-    undefined,
-    { metadataOnly: true },
-  )) {
-    const time = packet.timestamp;
-    if (!Number.isFinite(time)) continue;
-    if (
-      count >= RATE_FRAMES &&
-      last - first >= RATE_SPAN_SECONDS &&
-      time > last
-    )
-      break;
-    first = Math.min(first, time);
-    last = Math.max(last, time);
-    count += 1;
+async function measuredRate(track, binding) {
+  const meter = new binding.FrameRateMeter();
+  try {
+    for await (const packet of new EncodedPacketSink(track).packets(
+      undefined,
+      undefined,
+      { metadataOnly: true },
+    ))
+      if (!meter.push(packet.timestamp)) break;
+    return JSON.parse(meter.rate() ?? "null");
+  } finally {
+    meter.free();
   }
-  return count >= 2 && last > first ? (count - 1) / (last - first) : null;
-}
-
-/**
- * A measured frame rate as a declared rational: NTSC and whole rates within a relative 2.6e-4,
- * others to a thousandth (mirrors the engine's `alpha2_assets::rational_rate`). `null` when no
- * project rate fits (too slow to round to a frame, or a frame shorter than a tick from broken
- * timestamps), so the fingerprint records no rate rather than one the engine refuses.
- */
-export function rationalRate(rate) {
-  if (!Number.isFinite(rate) || rate <= 0) return null;
-  const matches = (candidate) =>
-    Math.abs(rate / candidate - 1) < RATE_MATCH_TOLERANCE;
-  for (const base of [24, 30, 48, 60, 120]) {
-    if (matches((base * 1000) / 1001)) return { num: base * 1000, den: 1001 };
-  }
-  const rounded = Math.round(rate);
-  const rational =
-    rounded > 0 && matches(rounded)
-      ? { num: rounded, den: 1 }
-      : { num: Math.round(rate * 1000), den: 1000 };
-  return validFrameRate(rational) ? rational : null;
 }

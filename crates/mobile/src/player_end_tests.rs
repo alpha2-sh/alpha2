@@ -35,7 +35,11 @@ impl crate::platform::Platform for Sounds {
         serde_json::json!({})
     }
 
-    fn open_check(&self, _path: &Path) -> Result<Option<String>, String> {
+    fn open_check(
+        &self,
+        _path: &Path,
+        _kind: alpha2_model::MediaKind,
+    ) -> Result<Option<String>, String> {
         Ok(None)
     }
 
