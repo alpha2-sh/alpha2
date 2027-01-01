@@ -146,21 +146,38 @@ impl Context<'_> {
 
     fn join_scenes(
         &mut self,
-        scenes: Vec<Scene>,
+        mut scenes: Vec<Scene>,
         transition: &Transition,
         slot: &Slot,
         path: &str,
     ) -> Result<Lanes, ComposeError> {
-        let (sides, joins) = self.plan_joins(&scenes, transition_ticks(transition), slot);
+        let (sides, joins) = self.plan_joins(&mut scenes, transition_ticks(transition), slot);
         if let Some(index) = joins.iter().position(|(join, _)| *join == Join::Layers)
             && !is_crossfade(transition)
         {
+            let window = joins[index].1;
+            let has_cues = scenes[index..=index + 1]
+                .iter()
+                .flat_map(|scene| &scene.lanes.visual)
+                .filter_map(|lane| lane.captions.as_ref())
+                .flat_map(|captions| &captions.cues)
+                .any(|cue| meets(cue.timeline_range, window));
+            let (is, instead) = if has_cues {
+                (
+                    "has captions there that overlap in time, which are placed with fonts",
+                    "pass the fonts, or use crossfade",
+                )
+            } else {
+                (
+                    "changes what is under it there (an adjustment, or a blend mode)",
+                    "use crossfade, or put the sequence's children in groups",
+                )
+            };
             return Err(ComposeError::new(
                 &scenes[index + 1].path,
                 format!(
-                    "a {} transition joins two pictures, and this node or the one before it \
-                     changes what is under it there (an adjustment, or a blend mode); use \
-                     crossfade, or put the sequence's children in groups",
+                    "a {} transition joins two pictures, and this node or the one before it {is}; \
+                     {instead}",
                     transition.kind
                 ),
             ));
@@ -232,7 +249,7 @@ impl Context<'_> {
 
     fn plan_joins(
         &mut self,
-        scenes: &[Scene],
+        scenes: &mut [Scene],
         overlap: i64,
         slot: &Slot,
     ) -> (Vec<Sides>, Vec<(Join, TimeRange)>) {
@@ -250,9 +267,10 @@ impl Context<'_> {
             .collect::<Vec<_>>();
         let given = |index: usize| (!silent.get(index)?).then(|| windows[index]);
         let mut sides = Vec::with_capacity(scenes.len());
-        for (index, scene) in scenes.iter().enumerate() {
-            let into = index.checked_sub(1).and_then(given);
-            sides.push(self.sides(scene, into, given(index)));
+        for (index, scene) in scenes.iter_mut().enumerate() {
+            let windows = side_windows(scene, index.checked_sub(1).and_then(given), given(index));
+            self.draw_cues_at(scene, windows);
+            sides.push(self.sides(scene, windows));
         }
         let joins = sides
             .windows(2)
@@ -270,23 +288,38 @@ impl Context<'_> {
         (sides, joins)
     }
 
-    fn sides(&mut self, scene: &Scene, into: Option<TimeRange>, out: Option<TimeRange>) -> Sides {
-        let lanes = &scene.lanes.visual;
-        let node = range(scene.node.start, scene.node.start + scene.node.len);
-        let grow = |window: TimeRange| {
-            let window = grown(lanes, window);
-            if repeats_past(lanes, window) {
-                node
-            } else {
-                window
+    fn draw_cues_at(
+        &mut self,
+        scene: &mut Scene,
+        (into, out): (Option<TimeRange>, Option<TimeRange>),
+    ) {
+        let over = into.into_iter().chain(out).collect::<Vec<_>>();
+        let visual = std::mem::take(&mut scene.lanes.visual);
+        for mut lane in visual {
+            let drawn = match &mut lane.captions {
+                Some(captions) => self.cues_as_texts(captions, &over),
+                None => Vec::new(),
+            };
+            let of_texts = Lane::new(TrackKind::Video, &lane.owners, &lane.path);
+            if drawn.is_empty() || lane.extent().is_some() {
+                scene.lanes.visual.push(lane);
             }
-        };
-        let (mut into, mut out) = (into.map(grow), out.map(grow));
-        if let (Some(a), Some(b)) = (into, out)
-            && meets(a, b)
-        {
-            (into, out) = (Some(node), Some(node));
+            scene
+                .lanes
+                .visual
+                .extend(drawn.into_iter().map(|clips| Lane {
+                    clips,
+                    ..of_texts.clone()
+                }));
         }
+    }
+
+    fn sides(
+        &mut self,
+        scene: &Scene,
+        (into, out): (Option<TimeRange>, Option<TimeRange>),
+    ) -> Sides {
+        let lanes = &scene.lanes.visual;
         let mut sides = Sides::default();
         let mut cut = None;
         sides.into = into.and_then(|window| {
@@ -400,6 +433,27 @@ impl Context<'_> {
             visual[0].clips.insert(at, clip);
         }
         visual.retain(|lane| lane.extent().is_some());
+    }
+}
+
+fn side_windows(
+    scene: &Scene,
+    into: Option<TimeRange>,
+    out: Option<TimeRange>,
+) -> (Option<TimeRange>, Option<TimeRange>) {
+    let lanes = &scene.lanes.visual;
+    let node = range(scene.node.start, scene.node.start + scene.node.len);
+    let grow = |window: TimeRange| {
+        let window = grown(lanes, window);
+        if repeats_past(lanes, window) {
+            node
+        } else {
+            window
+        }
+    };
+    match (into.map(grow), out.map(grow)) {
+        (Some(a), Some(b)) if meets(a, b) => (Some(node), Some(node)),
+        windows => windows,
     }
 }
 

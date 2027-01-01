@@ -248,7 +248,7 @@
     },
     "CaptionsNode": {
       "additionalProperties": false,
-      "description": "Timed text.",
+      "description": "Timed text. Cues take the entrances, exits and transitions of the nodes they are in. Without\nfonts, cues that overlap in time keep still, as their rows cannot be measured.",
       "properties": {
         "at": {
           "description": "Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.",

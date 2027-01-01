@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use crate::{Facts, bind_json, compile_json, requirements_json};
 
+mod captions;
 mod circles;
 mod groups;
 mod holds;
@@ -5394,14 +5395,24 @@ fn a_caption_bar_comes_in_with_its_video() {
         "transition": {"type": "crossfade", "duration": 1}, "children": [shot, shot]}}));
     let second = visual_clips(&compiled)
         .into_iter()
-        .filter(|clip| clip["timeline_range"]["start"] == 9 * SECOND)
-        .map(|clip| clip["visual"]["opacity"]["mode"].clone())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        second,
-        ["keyframes", "keyframes"],
-        "the video and the bar behind its captions"
-    );
+        .filter(|clip| clip["timeline_range"]["start"] == 9 * SECOND);
+    assert_eq!(second.count(), 1, "one picture");
+    let sides = compiled["project"]["compositions"]
+        .as_array()
+        .expect("the sides of the join");
+    for side in sides {
+        let output = side["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|node| node["id"] == side["output"])
+            .expect("an output");
+        assert_eq!(
+            output["op"]["layers"].as_array().map(Vec::len),
+            Some(3),
+            "the video, the bar behind its captions and the cue"
+        );
+    }
 }
 
 fn opacity_modes(compiled: &Value) -> Vec<String> {

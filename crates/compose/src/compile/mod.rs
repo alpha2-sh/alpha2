@@ -5,6 +5,7 @@
 //! anything else the model refuses is reported at the node that made the refused object.
 
 mod assemble;
+mod captions;
 mod group;
 mod join;
 mod layout;

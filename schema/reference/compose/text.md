@@ -83,7 +83,8 @@ Timed text from cues, a SubRip or WebVTT file, or word timestamps.
 
 ## CaptionsNode
 
-Timed text.
+Timed text. Cues take the entrances, exits and transitions of the nodes they are in. Without
+fonts, cues that overlap in time keep still, as their rows cannot be measured.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|

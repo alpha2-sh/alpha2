@@ -304,3 +304,53 @@ fn scenes_join_as_the_same_scenes_in_groups_do() {
         }
     }
 }
+
+#[test]
+fn a_cue_drawn_as_a_text_is_the_cue() {
+    let mut stills = Stills::new("cues");
+    let words = |from: f64, words: &[&str]| {
+        let words = words.iter().zip(0_i32..);
+        words
+            .map(|(word, index)| {
+                let start = from + f64::from(index) * 0.5;
+                json!({"text": word, "start": start, "end": start + 0.5})
+            })
+            .collect::<Vec<_>>()
+    };
+    let times = [1, 4, 8, 11].map(|step| step * SIXTH);
+    for style in [
+        "pop",
+        "bar-bottom",
+        "outline",
+        "bold-center",
+        "boxed",
+        "karaoke",
+        "bold",
+    ] {
+        for text in [
+            json!({"words": words(0.0, &["one", "two", "three", "four"])}),
+            json!({"cues": [{"start": 0, "end": 1.5, "text": "low"},
+                {"start": 0.5, "end": 2, "text": "above\nit"}, {"start": 1, "end": 2, "text": "top"}]}),
+        ] {
+            let drawn = |distance: f64| {
+                let mut captions = text.clone();
+                captions["type"] = json!("captions");
+                captions["style"] = json!(style);
+                json!({"canvas": canvas(), "body": {"type": "stack", "duration": 2,
+                    "enter": {"type": "slide", "duration": 2, "distance": distance},
+                    "children": [{"type": "color", "color": "#406080"}, captions]}})
+            };
+            let (moved, _) = compiled(&drawn(0.001));
+            let tracks = moved["timeline"]["tracks"].as_array().expect("tracks");
+            assert!(tracks.iter().all(|track| track["kind"] == "video"));
+            let (cues, texts) = (
+                stills.of(&drawn(0.0), &times),
+                stills.of(&drawn(0.001), &times),
+            );
+            for (index, time) in times.iter().enumerate() {
+                let apart = cues[index].apart(&texts[index]);
+                assert!(apart <= 1, "{style} at {time}: {apart}: {text}");
+            }
+        }
+    }
+}

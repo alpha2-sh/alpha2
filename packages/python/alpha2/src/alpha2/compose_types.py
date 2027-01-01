@@ -306,7 +306,9 @@ CaptionStyle: TypeAlias = Literal["outline", "boxed", "bar-bottom", "bold-center
 
 
 class CaptionsNode(TypedDict):
-    """Timed text."""
+    """Timed text. Cues take the entrances, exits and transitions of the nodes they are in. Without
+    fonts, cues that overlap in time keep still, as their rows cannot be measured.
+    """
 
     at: NotRequired[float | None]
     """Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence."""

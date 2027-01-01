@@ -1509,7 +1509,8 @@ fn generator_use_reference(_: &mut schemars::SchemaGenerator) -> schemars::Schem
     schemars::json_schema!({ "$ref": "#/$defs/GeneratorUse" })
 }
 
-/// Timed text.
+/// Timed text. Cues take the entrances, exits and transitions of the nodes they are in. Without
+/// fonts, cues that overlap in time keep still, as their rows cannot be measured.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "CaptionsNode"))]

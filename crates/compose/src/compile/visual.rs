@@ -653,15 +653,41 @@ impl Context<'_> {
             out.visual.push(lane);
         }
         if !cues.is_empty() {
-            let mut lane = Lane::new(TrackKind::Caption, &slot.owners, self.here());
-            lane.captions = Some(Captions {
+            let node = range(slot.start, end);
+            let moving = slot
+                .motions
+                .iter()
+                .filter_map(|ramp| ramp.moves_over(node))
+                .collect::<Vec<_>>();
+            let mut shown = Captions {
                 from_words: None,
                 speaker_label: None,
                 style: captions.style.clone(),
                 styles: captions.styles.clone(),
                 cues,
-            });
-            out.visual.push(lane);
+            };
+            let moved = self.cues_as_texts(&mut shown, &moving);
+            if !shown.cues.is_empty() {
+                let mut lane = Lane::new(TrackKind::Caption, &slot.owners, self.here());
+                lane.captions = Some(shown);
+                out.visual.push(lane);
+            }
+            for mut clips in moved {
+                for clip in &mut clips {
+                    let whole = clip.timeline_range;
+                    let opacity = Opacity {
+                        base: 1.0,
+                        start: whole.start().ticks(),
+                        end: whole.end().ticks(),
+                        fade_in: 0,
+                        fade_out: 0,
+                    };
+                    self.apply_motion(&mut clip.visual, &opacity, &slot.motions, whole);
+                }
+                let mut lane = Lane::new(TrackKind::Video, &slot.owners, self.here());
+                lane.clips = clips;
+                out.visual.push(lane);
+            }
         }
     }
 

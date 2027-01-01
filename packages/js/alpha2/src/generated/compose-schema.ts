@@ -311,7 +311,8 @@ export type CaptionStyle =
   | "pop";
 
 /**
- * Timed text.
+ * Timed text. Cues take the entrances, exits and transitions of the nodes they are in. Without
+ * fonts, cues that overlap in time keep still, as their rows cannot be measured.
  */
 export interface CaptionsNode {
   /**

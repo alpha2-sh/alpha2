@@ -923,6 +923,21 @@ impl Ramp {
         self.scale[0] != self.scale[1]
     }
 
+    pub(super) fn moves_over(&self, node: TimeRange) -> Option<TimeRange> {
+        #[expect(clippy::float_cmp, reason = "the values of a node that is not moved")]
+        let is_still = |end: usize| {
+            self.opacity[end] == 1.0 && self.offset[end] == [0.0; 2] && self.scale[end] == 1.0
+        };
+        let (from, to) = (node.start().ticks(), node.end().ticks());
+        let (from, to) = match (is_still(0), is_still(1)) {
+            (true, true) => return None,
+            (false, true) => (from, to.min(self.end)),
+            (true, false) => (from.max(self.start), to),
+            (false, false) => (from, to),
+        };
+        (from < to).then(|| super::range(from, to))
+    }
+
     fn scale_pivot(&self) -> Option<Vec2> {
         self.pivot.filter(|_| self.scales())
     }
