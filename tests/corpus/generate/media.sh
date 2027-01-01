@@ -629,6 +629,8 @@ PATCH
     -an -c:v libx265 -pix_fmt yuv420p \
     -x265-params log-level=0:pools=1:frame-threads=1:keyint=15:min-keyint=15:open-gop=1:bframes=3:scenecut=0 \
     -tag:v hvc1 -flags:v +bitexact hevc-open-gop.mp4
+  "${FFMPEG[@]}" -i hevc-open-gop.mp4 -map 0:v -c copy hevc-open-gop.ts
+  "${FFMPEG[@]}" -ss 0.3 -i hevc-open-gop.mp4 -map 0:v -c copy hevc-open-gop-trimmed.mp4
   nal_trace() {
     "$FFMPEG_ENCODERS" -hide_banner -loglevel trace -i "$1" -map 0:v -c copy -bsf:v trace_headers \
       -f null - 2>&1

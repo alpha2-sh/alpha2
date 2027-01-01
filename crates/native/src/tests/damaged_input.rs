@@ -353,3 +353,238 @@ fn a_damaged_av1_picture_is_skipped_when_tolerant() {
         std::fs::remove_file(&path).ok();
     }
 }
+
+struct Pictures {
+    shown: Vec<i64>,
+    failed: Option<DecodeError>,
+    diagnostics: DecodeDiagnostics,
+}
+
+fn pictures_of(path: &Path, policy: DecodePolicy) -> Pictures {
+    let mut decoder = NativeDecoder::open(path).expect("decoder");
+    decoder.set_decode_policy(policy);
+    let mut shown = Vec::new();
+    let failed = loop {
+        match decoder.decode_next(&CancelToken::default()) {
+            Ok(DecodeEvent::Video(frame)) => shown.push(frame.pts.ticks()),
+            Ok(DecodeEvent::EndOfStream) => break None,
+            Ok(event) => panic!("unexpected {event:?}"),
+            Err(error) => break Some(error),
+        }
+    };
+    Pictures {
+        shown,
+        failed,
+        diagnostics: decoder.decode_diagnostics().clone(),
+    }
+}
+
+fn packet_positions(path: &Path) -> Vec<(usize, usize, i64)> {
+    let mut input = alpha2_ffmpeg_bridge::open_input(
+        alpha2_ffmpeg_bridge::InputLocation::File(path),
+        c"mov,mpegts",
+        None,
+    )
+    .expect("opens");
+    let mut positions = Vec::new();
+    while let Some(packet) = input.read_packet().expect("a packet") {
+        positions.push((
+            usize::try_from(packet.pos).expect("a position"),
+            usize::try_from(packet.size).expect("a size"),
+            packet.pts,
+        ));
+    }
+    positions
+}
+
+fn assert_lost_hevc_pictures_are_damage(damaged: &Path, whole: &[i64], case: &str) -> usize {
+    let tolerant = pictures_of(damaged, DecodePolicy::Tolerant);
+    assert_eq!(tolerant.failed, None, "{case}");
+    let lost = whole.len() - tolerant.shown.len();
+    let records = &tolerant.diagnostics.corrupt_packets;
+    if lost > 0 {
+        assert!(
+            pictures_of(damaged, DecodePolicy::Strict).failed.is_some(),
+            "{case}"
+        );
+        assert!(!records.is_empty() && records.len() <= lost, "{case}");
+        assert!(!tolerant.diagnostics.video_gaps.is_empty(), "{case}");
+        let first = whole
+            .iter()
+            .find(|time| !tolerant.shown.contains(time))
+            .expect("a lost picture");
+        // FFmpeg's HEVC parser joins an access unit without a picture to the next one.
+        let allowed = if case.contains(".ts") { 16_000 } else { 0 };
+        let time_of = |record: &recovery::CorruptPacket| {
+            let base = rsmpeg::avutil::ra(record.time_base.0, record.time_base.1);
+            crate::convert::timestamp(record.pts?, base).map(MediaTime::ticks)
+        };
+        let named = records
+            .iter()
+            .map(time_of)
+            .collect::<Option<Vec<_>>>()
+            .and_then(|times| times.into_iter().min());
+        assert!(
+            named.is_none_or(|named| named.abs_diff(*first) <= allowed),
+            "{case}: {first}, {records:?}"
+        );
+    }
+    lost
+}
+
+#[test]
+fn hevc_pictures_that_never_come_are_damage() {
+    let directory = alpha2_test_support::scratch_dir("missing-hevc-pictures");
+    for (name, in_transport_stream) in [("hevc-open-gop.mp4", false), ("hevc-open-gop.ts", true)] {
+        let source = corpus(name);
+        let data = std::fs::read(&source).expect("fixture");
+        let whole = pictures_of(&source, DecodePolicy::Strict);
+        assert_eq!((&whole.failed, whole.shown.len()), (&None, 60), "{name}");
+        let path = directory.join(name);
+        let (mut incomplete, mut lost) = (0, 0);
+        for (index, (position, size, _)) in packet_positions(&source).into_iter().enumerate() {
+            let start = if in_transport_stream {
+                let code = data[position..]
+                    .windows(4)
+                    .position(|bytes| bytes == [0, 0, 1, 0x46])
+                    .expect("an access unit delimiter");
+                position + code + 3 + 7
+            } else {
+                position + 4
+            };
+            let mut broken = data.clone();
+            for byte in &mut broken[start..start + 12.min(size - 4)] {
+                *byte ^= 0xA5;
+            }
+            std::fs::write(&path, broken).expect("write");
+            let case = format!("{name}, packet {index}");
+            let missing = assert_lost_hevc_pictures_are_damage(&path, &whole.shown, &case);
+            incomplete += usize::from(missing > 0);
+            lost = lost.max(missing);
+        }
+        if !in_transport_stream {
+            for index in [20, 59] {
+                let (position, ..) = packet_positions(&source)[index];
+                let mut broken = data.clone();
+                broken[position + 1] = 0xff;
+                std::fs::write(&path, broken).expect("write");
+                let case = format!("{name}, the unit length of packet {index}");
+                let missing = assert_lost_hevc_pictures_are_damage(&path, &whole.shown, &case);
+                assert!(missing > 0, "{case}");
+            }
+        }
+        assert!(incomplete > 50, "{name}: {incomplete}");
+        assert!(lost > 5, "{name}: {lost}");
+    }
+}
+
+fn without_its_start(path: &Path, packets: usize) -> PathBuf {
+    use alpha2_container::{ContainerWriter as _, Mp4Flavor, Mp4Writer};
+
+    let mut reader = alpha2_container::open(path).expect("opens");
+    let track = reader.tracks()[0].clone();
+    let output = output_path("without-its-start");
+    let file = std::fs::File::create_new(&output).expect("file");
+    let mut writer = Box::new(Mp4Writer::create(file, Mp4Flavor::Mp4));
+    let written = writer.add_track(&track).expect("track");
+    for _ in 0..packets {
+        reader.next_packet(track.id).expect("packet");
+    }
+    while let Some(mut packet) = reader.next_packet(track.id).expect("packet") {
+        packet.track = written;
+        writer.write(packet).expect("write");
+    }
+    writer.finish().expect("finish");
+    output
+}
+
+fn assert_nothing_is_missing(path: &Path, open: impl Fn(&Path) -> NativeExportDecoder) {
+    let case = path.display();
+    let cancel = CancelToken::default();
+    let mut decoder = open(path);
+    decoder.set_decode_policy(DecodePolicy::Tolerant);
+    let mut shown = Vec::new();
+    while let Some(time) = decoder.peek_video_pts(&cancel).expect("a time") {
+        shown.push(time);
+        decoder.decode_video_next(&cancel).expect("a picture");
+    }
+    let records = &decoder.decode_diagnostics().corrupt_packets;
+    assert!(records.is_empty(), "{case}: {records:?}");
+    let mut decoder = open(path);
+    decoder.set_decode_policy(DecodePolicy::Tolerant);
+    for (index, time) in shown.iter().enumerate().rev().step_by(3) {
+        let request = DecodeRequest {
+            source: alpha2_media::SourceId::new("whole").expect("source ID"),
+            time: *time,
+            kind: alpha2_media::DecodeRequestKind::Seek,
+            generation: 1,
+        };
+        let sought = decoder.seek_video(request, &cancel).expect("seek");
+        assert_eq!(sought.pts(), *time, "{case}");
+        for next in shown.iter().skip(index + 1).take(20) {
+            let frame = decoder.decode_video_next(&cancel).expect("a picture");
+            assert_eq!(frame.map(|frame| frame.pts()), Some(*next), "{case}");
+        }
+    }
+    let records = &decoder.decode_diagnostics().corrupt_packets;
+    assert!(records.is_empty(), "{case}: {records:?}");
+}
+
+fn whole_hevc_files() -> Vec<PathBuf> {
+    [
+        "hevc-open-gop.mp4",
+        "hevc-open-gop.ts",
+        "hevc-open-gop-trimmed.mp4",
+        "hevc-two-parts.mp4",
+        "hevc-two-parts-crop-in-band.mp4",
+        "hevc-alpha.mov",
+        "hevc-main10-hlg.mp4",
+        "hevc-main10-padded.mp4",
+        "hevc-padded.mp4",
+        "hevc-topleft.mp4",
+    ]
+    .map(corpus)
+    .to_vec()
+}
+
+#[test]
+fn an_hevc_file_that_starts_within_a_group_of_pictures_is_whole() {
+    let path = without_its_start(&corpus("hevc-open-gop.mp4"), 5);
+    let pictures = pictures_of(&path, DecodePolicy::Strict);
+    assert_eq!(pictures.failed, None);
+    assert_eq!(pictures.shown.len(), 45);
+}
+
+#[test]
+fn whole_hevc_files_miss_no_picture() {
+    for path in whole_hevc_files() {
+        for threads in [1, 4] {
+            assert_nothing_is_missing(&path, |path| {
+                NativeExportDecoder::open_with_threads(path, threads).expect("decoder")
+            });
+        }
+    }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn whole_hevc_files_miss_no_picture_in_hardware() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let in_hardware = |path: &Path| open_hardware_decoder(path.to_path_buf(), &context);
+    let decoded = whole_hevc_files()
+        .into_iter()
+        .filter(|path| {
+            in_hardware(path)
+                .is_ok_and(|mut decoder| decoder.decode_video_next(&CancelToken::default()).is_ok())
+        })
+        .inspect(|path| {
+            assert_nothing_is_missing(path, |path| in_hardware(path).expect("opens again"));
+        })
+        .collect::<Vec<_>>();
+    eprintln!("followed in hardware: {decoded:?}");
+}

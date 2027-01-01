@@ -228,15 +228,15 @@ impl Drop for EncoderContext {
     }
 }
 
-/// Copies one packet's payload out of `FFmpeg`'s buffer.
+/// The payload of `packet`.
 #[must_use]
-pub fn packet_bytes(packet: &rsmpeg::avcodec::AVPacket) -> Vec<u8> {
+pub fn packet_bytes(packet: &rsmpeg::avcodec::AVPacket) -> &[u8] {
     let size = usize::try_from(packet.size).unwrap_or(0);
     if packet.data.is_null() || size == 0 {
-        return Vec::new();
+        return &[];
     }
     // SAFETY: the borrowed packet owns `size` readable bytes at `data`.
-    unsafe { slice::from_raw_parts(packet.data.cast_const(), size) }.to_vec()
+    unsafe { slice::from_raw_parts(packet.data.cast_const(), size) }
 }
 
 /// A copy of a stream's codec extradata (parameter sets for H.264 and HEVC).

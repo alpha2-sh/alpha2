@@ -21,6 +21,7 @@ pub use alpha2_host_media::recovery::{
     watch_decode_progress,
 };
 mod encode;
+mod expected_pictures;
 mod facts;
 mod file_end;
 pub use facts::{FileFacts, file_facts};

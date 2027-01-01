@@ -1079,7 +1079,7 @@ impl ScannedPacket {
                 && is_idr(
                     codec,
                     length_size,
-                    &alpha2_ffmpeg_bridge::packet_bytes(packet),
+                    alpha2_ffmpeg_bridge::packet_bytes(packet),
                 ),
             new_description: alpha2_ffmpeg_bridge::packet_has_side_data(
                 packet,
