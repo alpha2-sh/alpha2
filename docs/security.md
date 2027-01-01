@@ -56,7 +56,7 @@ Additional network rules:
 
 - Plugin HTTPS fetches enforce 30-second resolve, connect, response-head, and per-read timeouts, plus a 600-second global download timeout.
 - Remote media redirects, including cached `301`/`308` permanent redirects (re-checked on lookup with cycle caps), are validated against `--media-origins` before connecting.
-- Through `HTTPS_PROXY`, the host connects to the proxy and `AddressRule` does not apply to the origin's address.
+- **Proxy**: `https_proxy` or `HTTPS_PROXY`, else `all_proxy` or `ALL_PROXY`, names an `http:` or `https:` proxy for these fetches, except for the hosts in `no_proxy` or `NO_PROXY`; `HTTP_PROXY` is not read. An address of a proxy the host cannot use, such as `socks5:`, fails every fetch. The proxy resolves the origin's name, so `AddressRule` does not see its address; under `refuse` the host itself refuses URLs that name an address that is not let through, in any number form, and `localhost`.
 
 ## Cache directory permissions
 

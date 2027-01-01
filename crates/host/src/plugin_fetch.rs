@@ -16,9 +16,8 @@ use alpha2_host_plugins::{
 use alpha2_media::{CancelToken, shown_url};
 use alpha2_os::open_regular;
 use sha2::{Digest, Sha256};
-use ureq::unversioned::transport::DefaultConnector;
 
-use crate::net_policy::{AddressRefused, AddressRule, PrivateAddresses, roots};
+use crate::net_policy::{AddressRefused, Network, NoRoute, PrivateAddresses, ProxyChoice, roots};
 use crate::plugin_policy::{Origin, PluginPolicy};
 
 /// How long one download may take, connecting included.
@@ -57,11 +56,15 @@ pub trait Download: Send + Sync {
     fn get(&self, url: &str) -> Result<Answer, DownloadError>;
 }
 
-struct Https(ureq::Agent);
+struct Https(Network);
 
 impl Download for Https {
     fn get(&self, url: &str) -> Result<Answer, DownloadError> {
-        let response = self.0.get(url).call().map_err(|error| match error {
+        let agent = self.0.agent_for(url).map_err(|no_route| match no_route {
+            NoRoute::Address(refused) => DownloadError::Refused(refused.to_string()),
+            NoRoute::Proxy(why) => DownloadError::Failed(why),
+        })?;
+        let response = agent.get(url).call().map_err(|error| match error {
             ureq::Error::Other(inner) if inner.is::<AddressRefused>() => {
                 DownloadError::Refused(redacted(url, &inner.to_string()))
             }
@@ -85,7 +88,7 @@ impl Download for Https {
 /// Downloads over HTTPS through the platform's certificate verifier.
 #[must_use]
 pub fn https(private: PrivateAddresses) -> Arc<dyn Download> {
-    Arc::new(Https(agent(private)))
+    Arc::new(Https(network(private)))
 }
 
 /// Where a manifest came from, which its relative URLs resolve against.
@@ -262,7 +265,7 @@ impl Base {
     }
 }
 
-fn agent(private: PrivateAddresses) -> ureq::Agent {
+fn network(private: PrivateAddresses) -> Network {
     let config = ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(0)
@@ -271,12 +274,12 @@ fn agent(private: PrivateAddresses) -> ureq::Agent {
         .timeout_connect(Some(WAIT_TIMEOUT))
         .timeout_recv_response(Some(WAIT_TIMEOUT))
         .timeout_per_read(Some(WAIT_TIMEOUT))
-        .tls_config(ureq::tls::TlsConfig::builder().root_certs(roots()).build())
-        .build();
-    ureq::Agent::with_parts(
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(roots()).build());
+    Network::new(
         config,
-        DefaultConnector::new(),
-        AddressRule::new(private, "--plugin-private-addresses"),
+        ProxyChoice::from_environment(),
+        private,
+        "--plugin-private-addresses",
     )
 }
 
