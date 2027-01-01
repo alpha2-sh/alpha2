@@ -197,6 +197,23 @@ impl VideoTrack {
         }
     }
 
+    /// The track from the key picture in `packet` on, whose parameter sets replace those of the
+    /// record: the record, the size and the reorder depth they state. `None` when they change
+    /// nothing, and for codecs without parameter sets.
+    #[must_use]
+    pub fn with_sets_of(&self, packet: &[u8]) -> Option<Self> {
+        let codec = self.parameter_set_codec()?;
+        let record = parameter_sets::record_after(codec, &self.codec_private, packet)?;
+        let visible = parameter_sets::crop_window(codec, &record)?.visible()?;
+        Some(Self {
+            width: visible.width,
+            height: visible.height,
+            reorder_depth: mp4::nal::declared_reorder_depth(self.codec, &record),
+            codec_private: record.into(),
+            ..self.clone()
+        })
+    }
+
     pub(crate) fn needs_sets_of_packets(&self) -> bool {
         self.parameter_set_codec()
             .is_some_and(|codec| parameter_sets::lacks_parameter_sets(codec, &self.codec_private))

@@ -253,7 +253,6 @@ conformance_tests!(apple());
 alpha2_reader_conformance::reader_conformance_tests!(apple());
 
 #[test]
-#[ignore = "pictures after the crop changes keep the window of the sample description"]
 fn a_crop_that_begins_midway_starts_with_its_picture_on_each_kind_of_decoder() {
     let video: Arc<dyn VideoBackends> = Arc::new(AppleVideo::default());
     if let Err(failures) =

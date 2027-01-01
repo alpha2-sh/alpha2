@@ -244,6 +244,75 @@ pub(crate) fn completed_record(
     }
 }
 
+pub(crate) fn record_after(
+    codec: ParameterSetCodec,
+    record: &[u8],
+    packet: &[u8],
+) -> Option<Vec<u8>> {
+    let hevc = codec == ParameterSetCodec::Hevc;
+    let before = configuration_units(hevc, record)?;
+    let length_size = nal_length_size(hevc, record)?;
+    let mut units = length_prefixed_units_before_slices(hevc, length_size, packet);
+    units.retain(|unit| set_identity(hevc, unit).is_some());
+    let known = |unit: &&[u8]| {
+        before
+            .iter()
+            .any(|set| equal_but_for_trailing_zeros(set, unit))
+    };
+    if units.iter().all(known) {
+        return None;
+    }
+    let replaced = units
+        .iter()
+        .map(|unit| set_identity(hevc, unit))
+        .collect::<Vec<_>>();
+    units.extend(
+        before
+            .iter()
+            .filter(|unit| !replaced.contains(&set_identity(hevc, unit))),
+    );
+    if hevc {
+        hevc_record(&units, length_size, InBand::Possible)
+    } else {
+        avc_record(&units, length_size)
+    }
+}
+
+fn equal_but_for_trailing_zeros(one: &[u8], other: &[u8]) -> bool {
+    fn trimmed(mut unit: &[u8]) -> &[u8] {
+        while let [rest @ .., 0] = unit {
+            unit = rest;
+        }
+        unit
+    }
+    trimmed(one) == trimmed(other)
+}
+
+fn set_identity(hevc: bool, unit: &[u8]) -> Option<(u8, u32)> {
+    let kind = unit_type(hevc, *unit.first()?);
+    let header = if hevc { 2 } else { 1 };
+    let payload = unescape(unit.get(header..)?);
+    let mut bits = Bits::new(&payload);
+    let id = match (hevc, kind) {
+        (false, H264_SPS) => {
+            bits.skip(24)?; // profile_idc, constraint flags and level_idc
+            bits.ue()?
+        }
+        (true, 32..=34) if unit[0] & 1 != 0 || unit[1] >> 3 != 0 => return None,
+        (true, 32) => bits.read(4)?,
+        (true, 33) => {
+            bits.skip(4)?; // sps_video_parameter_set_id
+            let sub_layers = bits.read(3)?; // sps_max_sub_layers_minus1
+            bits.skip(1)?; // sps_temporal_id_nesting_flag
+            skip_profile_tier_level(&mut bits, true, sub_layers)?;
+            bits.ue()?
+        }
+        (false, H264_PPS) | (true, 34) => bits.ue()?,
+        _ => return None,
+    };
+    Some((kind, id))
+}
+
 fn missing_sets(hevc: bool, units: &[&[u8]]) -> Vec<u8> {
     let needed: &[u8] = if hevc {
         &HEVC_PARAMETER_SETS
@@ -2378,6 +2447,68 @@ mod tests {
             }
         }
         assert!(!super::lacks_parameter_sets(ParameterSetCodec::H264, &[]));
+    }
+
+    #[test]
+    fn the_sets_of_a_packet_take_the_place_of_those_with_the_same_id() {
+        for (codec, name, tag, slice) in [
+            (
+                ParameterSetCodec::H264,
+                "h264-full-range.mp4",
+                b"avcC",
+                0x65,
+            ),
+            (
+                ParameterSetCodec::Hevc,
+                "hevc-full-range.mp4",
+                b"hvcC",
+                0x26,
+            ),
+        ] {
+            let hevc = codec == ParameterSetCodec::Hevc;
+            let units = |record: &[u8]| {
+                let sets = if hevc {
+                    super::hvcc_units(record)
+                } else {
+                    super::avcc_units(record)
+                };
+                sets.into_iter()
+                    .filter(|unit| super::set_identity(hevc, unit).is_some())
+                    .map(<[u8]>::to_vec)
+                    .collect::<Vec<_>>()
+            };
+            let packet = |sets: &[Vec<u8>]| {
+                sets.iter()
+                    .map(Vec::as_slice)
+                    .chain([&[slice, 1, 0x88][..]])
+                    .flat_map(|unit| with_length(4, unit))
+                    .collect::<Vec<_>>()
+            };
+            let before = record(name, tag);
+            let sets = units(&before);
+            assert_eq!(super::record_after(codec, &before, &packet(&sets)), None);
+            assert_eq!(super::record_after(codec, &before, &packet(&[])), None);
+            let mut padded = sets.clone();
+            padded[0].push(0);
+            assert_eq!(super::record_after(codec, &before, &packet(&padded)), None);
+
+            let mut changed = sets.clone();
+            let last = changed.last_mut().expect("a PPS");
+            last.push(0x80);
+            let after = super::record_after(codec, &before, &packet(&changed[1..]));
+            let after = after.expect("another PPS");
+            let mut expected = changed.clone();
+            if !hevc {
+                assert_eq!(expected.len(), 2);
+            }
+            expected.sort();
+            let mut found = units(&after);
+            found.sort();
+            assert_eq!(found, expected, "{name}");
+            assert_eq!(super::record_after(codec, &after, &packet(&changed)), None);
+            let back = super::record_after(codec, &after, &packet(&sets)).expect("the first PPS");
+            assert_eq!(units(&back), sets, "{name}");
+        }
     }
 
     #[test]

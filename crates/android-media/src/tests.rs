@@ -137,7 +137,6 @@ conformance_tests!(mediacodec());
 alpha2_reader_conformance::reader_conformance_tests!(mediacodec());
 
 #[test]
-#[ignore = "pictures after the crop changes keep the window of the sample description"]
 fn a_crop_that_begins_midway_starts_with_its_picture_on_each_kind_of_decoder() {
     let video: Arc<dyn VideoBackends> = Arc::new(SuiteVideo);
     if let Err(failures) =
@@ -656,7 +655,6 @@ fn mp3_tones_keep_their_timing() {
 }
 
 #[test]
-#[ignore = "pictures after the crop changes keep the window of the sample description"]
 fn a_crop_that_begins_midway_reaches_hardware_surfaces() {
     use alpha2_host_media::video_stream::{DecodePreference, StreamOptions, VideoStream};
     use alpha2_media::CancelToken;

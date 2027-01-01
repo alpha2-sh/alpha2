@@ -6,14 +6,14 @@
 //! sequential reads keep one frame of lookahead; frames a session emits in decode order are put
 //! back in presentation order; a failing session is replaced by one of the next kind its
 //! [`DecodePreference`] names, and a session the system takes away is reopened where the stream
-//! was. Where the packets change to another sample description, the session is drained and one for
-//! that description goes on.
+//! was. Where the packets change to another sample description or to other parameter sets, the
+//! session is drained and one for those goes on.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use alpha2_container::{
-    ContainerReader, DemuxError, Packet, TrackId, TrackInfo, TrackKind, VideoCodec,
+    ContainerReader, DemuxError, Packet, TrackId, TrackInfo, TrackKind, VideoCodec, VideoTrack,
 };
 use alpha2_media::{
     CancelToken, ChromaLocation, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest,
@@ -492,6 +492,7 @@ fn dropped_alpha(video: &alpha2_container::VideoTrack) -> Option<DroppedLayer> {
 
 struct Coding {
     description: u32,
+    described: Option<VideoTrack>,
     track: TrackInfo,
     crop: Option<CropWindow>,
     bitstream: Bitstream,
@@ -513,6 +514,7 @@ impl Coding {
         };
         Ok(Self {
             description,
+            described: track.video.clone(),
             crop: sequence.map(|facts| facts.crop),
             bitstream: Bitstream {
                 vui: sequence.map(|facts| facts.vui).unwrap_or_default(),
@@ -524,6 +526,32 @@ impl Coding {
             leading: LeadingPictures::of(video),
             track,
         })
+    }
+
+    fn changed_by(&self, packet: &Packet, follows: bool) -> Result<Option<Self>, DecodeError> {
+        if !packet.keyframe {
+            return Ok(None);
+        }
+        let before = if follows {
+            &self.track.video
+        } else {
+            &self.described
+        };
+        let changed = before
+            .as_ref()
+            .and_then(|video| video.with_sets_of(&packet.data));
+        let after = changed.or_else(|| before.clone());
+        if after == self.track.video {
+            return Ok(None);
+        }
+        let track = TrackInfo {
+            video: after,
+            ..self.track.clone()
+        };
+        Ok(Some(Self {
+            described: self.described.clone(),
+            ..Self::of(track, self.description)?
+        }))
     }
 }
 
@@ -1127,7 +1155,7 @@ impl VideoStream {
         let mut advanced = false;
         if self.pending.is_none() {
             if let Some(packet) = self.next_packet()? {
-                self.next_coding = self.other_coding(packet.description).transpose();
+                self.next_coding = self.other_coding(&packet).transpose();
                 if self.next_coding.is_some() {
                     self.pending = Some(packet);
                     if self.fed {
@@ -1184,16 +1212,20 @@ impl VideoStream {
         }
     }
 
-    fn other_coding(&mut self, index: u32) -> Result<Option<Coding>, DecodeError> {
+    fn other_coding(&mut self, packet: &Packet) -> Result<Option<Coding>, DecodeError> {
+        let index = packet.description;
         if index == self.coding.description {
-            return Ok(None);
+            return self.coding.changed_by(packet, self.fed);
         }
         let track = self.reader.description(self.track.id, index)?;
-        if track.video == self.coding.track.video {
+        let described = Coding::of(track, index)?;
+        let next = described.changed_by(packet, false)?.unwrap_or(described);
+        if next.track.video == self.coding.track.video {
             self.coding.description = index;
+            self.coding.described = next.described;
             return Ok(None);
         }
-        Coding::of(track, index).map(Some)
+        Ok(Some(next))
     }
 
     fn join(&mut self) -> Result<(), Interrupt> {
