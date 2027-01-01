@@ -315,8 +315,8 @@ impl AudioPlaces {
     }
 
     /// Whether `times`, of a track's first packets, are rounded so far or so uneven that a track
-    /// needs its places. Otherwise its times are exact. `packetFrames` is how many samples the
-    /// second of the packets holds, 0 when that is unknown.
+    /// needs its places. Otherwise its times are exact. `packetFrames` is how many samples each of
+    /// the packets holds, empty when that is unknown.
     ///
     /// # Errors
     /// Rejects a time or time resolution that is not a whole number.
@@ -327,7 +327,7 @@ impl AudioPlaces {
     )]
     pub fn may_round(
         times: Vec<f64>,
-        packet_frames: u32,
+        packet_frames: Vec<u32>,
         time_resolution: f64,
         sample_rate: u32,
     ) -> Result<bool, JsValue> {
@@ -336,14 +336,14 @@ impl AudioPlaces {
             .map(|time| index(*time, "times"))
             .collect::<Result<Vec<_>, _>>()?;
         let resolution = index(time_resolution, "timeResolution")?;
+        let packets = times
+            .iter()
+            .copied()
+            .zip(packet_frames.into_iter().map(i64::from))
+            .collect::<Vec<_>>();
         let places = alpha2_time::AudioTimes::may_round(&times, 1, resolution, sample_rate)
-            || alpha2_time::AudioTimes::may_stray(
-                &times,
-                i64::from(packet_frames),
-                1,
-                resolution,
-                sample_rate,
-            );
+            || alpha2_time::AudioTimes::of(&packets, 1, resolution, sample_rate)
+                == alpha2_time::AudioTimes::Uneven;
         Ok(places)
     }
 

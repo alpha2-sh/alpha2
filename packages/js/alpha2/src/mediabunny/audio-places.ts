@@ -10,6 +10,7 @@ import {
   type AudioPlaces,
   type AudioPlacesBinding,
   firstPacketTimes,
+  PCM,
 } from "./shared.js";
 
 export class SoundPlaces {
@@ -104,22 +105,35 @@ export async function soundPlaces(
   const codec = String(track.codec ?? track.internalCodecId);
   const config = description ?? new Uint8Array();
   const channels = track.numberOfChannels;
-  const opening = await packets.getFirstPacket();
-  const second = opening && (await packets.getNextPacket(opening));
-  const packetSeconds =
-    second === null
-      ? undefined
-      : binding.audioPacketSeconds(
-          codec,
-          config,
-          sampleRate,
-          channels,
-          second.data,
-        );
+  const packetFrames = async (): Promise<Uint32Array> => {
+    if (PCM.test(codec)) {
+      const sampleBytes = Number(/\d+/.exec(codec)?.[0] ?? 8) / 8;
+      return Uint32Array.from(
+        first.byteLengths,
+        (bytes) => bytes / sampleBytes / channels,
+      );
+    }
+    const opening = await packets.getFirstPacket({ metadataOnly: true });
+    const second = opening && (await packets.getNextPacket(opening));
+    const seconds =
+      second &&
+      binding.audioPacketSeconds(
+        codec,
+        config,
+        sampleRate,
+        channels,
+        second.data,
+      );
+    return seconds
+      ? new Uint32Array(first.timestamps.length).fill(
+          Math.round(seconds * sampleRate),
+        )
+      : new Uint32Array();
+  };
   if (
     !binding.AudioPlaces.mayRound(
       Float64Array.from(first.timestamps),
-      Math.round((packetSeconds ?? 0) * sampleRate),
+      await packetFrames(),
       first.resolution,
       sampleRate,
     )
@@ -133,7 +147,7 @@ export async function soundPlaces(
     channels,
     resolution,
   );
-  let packet = opening;
+  let packet = await packets.getFirstPacket();
   while (packet !== null && places.scans()) {
     places.push(
       unitsOf(packet.timestamp, resolution, removedDelay),

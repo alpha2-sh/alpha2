@@ -305,23 +305,6 @@ impl AudioTimes {
             .unwrap_or(false)
     }
 
-    /// Whether `times` can be [`Self::Uneven`]: a step between two of them, the first and last one
-    /// aside, is not the `packet` samples of one packet to within a unit and two samples. An unknown
-    /// length, 0, says no.
-    #[must_use]
-    pub fn may_stray(times: &[i64], packet: i64, num: i64, den: i64, sample_rate: u32) -> bool {
-        let Some(clock) = Clock::new(num, den, sample_rate).filter(|_| packet > 0) else {
-            return false;
-        };
-        let allowed = clock.samples_per_unit_times_den + 2 * clock.den;
-        let between = times.get(1..times.len().saturating_sub(1));
-        between.unwrap_or_default().windows(2).any(|pair| {
-            let step = (i128::from(pair[1]) - i128::from(pair[0]))
-                .saturating_mul(clock.samples_per_unit_times_den);
-            (step - i128::from(packet) * clock.den).abs() > allowed
-        })
-    }
-
     /// What the first packets of a stream show: each one's time, in `num / den` second units, and
     /// its length in samples at `sample_rate`, in the order of the stream.
     #[must_use]
@@ -819,14 +802,6 @@ mod tests {
         assert!(!uneven(&late, 1, 48_000));
         assert!(!uneven(&trimmed, 1, 48_000));
         assert!(!uneven(&stray, 1, 48_000));
-        let may_stray = |stated: &dyn Fn(i64) -> i64, packet| {
-            let times = (0..64).map(stated).collect::<Vec<_>>();
-            AudioTimes::may_stray(&times, packet, 1, 48_000, 48_000)
-        };
-        assert!(may_stray(&jitter, 1_024));
-        assert!(may_stray(&slow, 1_024));
-        assert!(!may_stray(&|index| index * 1_024, 1_024));
-        assert!(!may_stray(&jitter, 0));
     }
 
     #[test]

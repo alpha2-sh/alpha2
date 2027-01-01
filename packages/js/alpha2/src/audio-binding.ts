@@ -25,11 +25,11 @@ export interface AudioPlacesBinding {
     ): AudioPlaces;
     /**
      * Whether a track with these first packet times needs its places; else the times are exact.
-     * `packetFrames` is how many samples the second packet holds, 0 when unknown.
+     * `packetFrames` is how many samples each of them holds, empty when unknown.
      */
     mayRound(
       times: Float64Array,
-      packetFrames: number,
+      packetFrames: Uint32Array,
       timeResolution: number,
       sampleRate: number,
     ): boolean;

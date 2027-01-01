@@ -7,7 +7,7 @@ import {
 } from "mediabunny";
 import type { AudioPacketBinding } from "../audio-binding.js";
 import { chainedRuns } from "./chained-runs.js";
-import { bufferBytes } from "./shared.js";
+import { bufferBytes, PCM } from "./shared.js";
 import { cutToEdit, type SoundEdit } from "./sound-edits.js";
 
 interface SampleDecoder {
@@ -24,9 +24,6 @@ interface DecoderSource {
     onError: (error: unknown) => unknown,
   ): Promise<SampleDecoder>;
 }
-
-// mediabunny decodes these itself and gives each packet's samples at the packet's time.
-const PCM = /^(?:pcm-|ulaw$|alaw$)/;
 
 // Opus is not among them: its header declares what the first output lacks, and mediabunny adds that.
 const UNDECLARED_DELAY: ReadonlySet<string> = new Set(["aac", "mp3"]);
