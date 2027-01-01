@@ -842,6 +842,22 @@ pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 
     hash.max(1)
 }
 
+/// The height in pixels of the box of `text` in `style` on a picture of `size`, with the room its
+/// background, highlight and strokes take: the box whose anchor lies at the style's position.
+///
+/// # Errors
+/// As [`measure_text`].
+#[expect(clippy::cast_precision_loss, reason = "pixels of a picture")]
+pub fn text_height(
+    rasterizer: &TextRasterizer,
+    text: &TextAt<'_>,
+    style: &TextStyle,
+    size: PictureSize,
+) -> Result<f32, TextRasterError> {
+    let measure = place(rasterizer, text, style, size)?.measure;
+    Ok((measure.box_height + 2 * measure.decoration_margin[1]) as f32)
+}
+
 /// Where `text` in `style` lies on a canvas of `size`, laid out with `rasterizer`'s fonts and
 /// placed exactly as a frame places it, without drawing it.
 ///
