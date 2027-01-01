@@ -158,7 +158,7 @@ const extractFrame = async (file, color, [width, height]) => {
     project: /** @type {any} */ ({ schema_version: 1, id: "bars", name: "Bars", settings: settings(width, height),
       sources: [{ id: "s", locator: "fixture://s", kind: "video", ...(color ? { color_metadata: color } : {}) }], timeline: { tracks: [] } }),
     request: { extractor: "alpha2.test.frame", version: 1,
-      input: { from: "source", source_id: "s", range: { start: 0, end: STEP }, size: width }, outputs: { one: "frames" } },
+      input: { from: "source", source_id: "s", range: { start: 0, end: STEP }, size: Math.max(width, height) }, outputs: { one: "frames" } },
   }, {
     describe: () => ({ id: "alpha2.test.frame", version: 1,
       input: { media: "video", from: ["source"], format: "rgba8", max_size: 960 }, params_schema: { type: "object" },

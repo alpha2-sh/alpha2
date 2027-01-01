@@ -10,6 +10,10 @@ export interface VideoHeaderBinding extends PictureGridBinding {
     description: Uint8Array,
     firstPacket: Uint8Array,
   ): string;
+  containerCrop(
+    kind: "mp4" | "matroska",
+    header: Uint8Array,
+  ): string | undefined;
 }
 
 /**
@@ -76,6 +80,19 @@ export function sampleAspectForStream(
   firstPacket?: AllowSharedBufferSource | null,
 ): SampleAspect | undefined {
   return streamFacts(binding, codec, description, firstPacket).sampleAspect;
+}
+
+/**
+ * The rows and columns a container hides at each side of a track's pictures before they are turned
+ * (MP4's `clap`, Matroska's `PixelCrop` elements), beside what the codec itself crops.
+ */
+export interface ContainerCrop {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  /** The shape of the samples, where the container states the size of the cropped picture. */
+  readonly sampleAspect?: SampleAspect;
 }
 
 /** A picture size in luma samples. */

@@ -1,7 +1,9 @@
 use std::time::Instant;
 
+use alpha2_media::ContainerCrop;
+
 use super::corpus_dir;
-use crate::{iso_chnl_speakers, mov_chan_speakers, mp4_moov_speakers};
+use crate::{iso_chnl_speakers, mov_chan_speakers, mp4_moov_speakers, mp4_video_crop};
 
 fn names(layout: Option<alpha2_media::SpeakerLayout>) -> Option<Vec<&'static str>> {
     layout.map(|layout| layout.speakers().iter().map(|s| s.name()).collect())
@@ -343,4 +345,39 @@ fn a_track_is_named_by_its_place_among_the_audio_tracks() {
     assert_eq!(speakers(2), None);
     assert_eq!(speakers(3), wave);
     assert_eq!(speakers(9), wave);
+}
+
+#[test]
+fn a_sample_table_gives_the_crop_the_reader_gives() {
+    let stsd = |file: &[u8]| {
+        let at = file
+            .windows(4)
+            .position(|name| name == b"stsd")
+            .expect("stsd");
+        let size = u32::from_be_bytes(file[at - 4..at].try_into().expect("size")) as usize;
+        file[at + 4..at - 4 + size].to_vec()
+    };
+    let crop = ContainerCrop {
+        top: 8,
+        bottom: 16,
+        left: 10,
+        right: 20,
+    };
+    for (name, expected) in [
+        ("h264-clap.mp4", Some(crop)),
+        ("h264-clap-turned.mp4", Some(crop)),
+        ("h264-bt709-copy.mp4", None),
+    ] {
+        let path = corpus_dir().join(name);
+        let file = std::fs::read(&path).expect("corpus");
+        assert_eq!(mp4_video_crop(&stsd(&file)), expected, "{name}");
+        let reader = crate::open(&path).expect("open");
+        let video = reader.tracks()[0].video.clone().expect("video");
+        assert_eq!(video.crop, expected.unwrap_or_default(), "{name}");
+    }
+    let file = std::fs::read(corpus_dir().join("h264-clap.mp4")).expect("corpus");
+    let table = stsd(&file);
+    for length in 0..table.len() {
+        let _ = mp4_video_crop(&table[..length]);
+    }
 }

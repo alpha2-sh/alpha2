@@ -39,8 +39,9 @@ pub use audio::{
 pub use error::{DemuxError, MuxError};
 pub use matroska::{
     MatroskaFlavor, MatroskaReader, MatroskaWriter, audio_packet_seconds, blocks_lost_between,
+    matroska_video_crop,
 };
-pub use mp4::describe::{iso_chnl_speakers, mov_chan_speakers, mp4_moov_speakers};
+pub use mp4::describe::{iso_chnl_speakers, mov_chan_speakers, mp4_moov_speakers, mp4_video_crop};
 pub use mp4::{EditedPicture, Mp4Flavor, Mp4Reader, Mp4Writer, PictureEdits, picture_edits};
 
 /// A track's number within its container (MP4 `track_ID`, Matroska `TrackNumber`).

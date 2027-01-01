@@ -213,6 +213,7 @@ import {
   transparentFramesKeepNoTrail,
   videoColorContract,
   videoDisplayAspect,
+  containerCroppedVideo,
   videoStreamColor,
   yuvAnamorphic,
 } from "./video.mjs";
@@ -342,6 +343,7 @@ export const cases = {
   "decoded-frame-color": decodedFrameColor,
   "video-stream-color": () => videoStreamColor(),
   "video-display-aspect": () => videoDisplayAspect(),
+  "container-cropped-video": () => containerCroppedVideo(),
   "transparent-frames-keep-no-trail": transparentFramesKeepNoTrail,
   "decoder-software-fallback": decoderSoftwareFallback,
   "reverse-window-pixels": reverseWindowPixels,

@@ -222,3 +222,23 @@ wasmTest(
     }
   },
 );
+
+wasmTest(
+  "a picture is as large as its container's crop leaves it",
+  async () => {
+    for (const [name, shown] of [
+      ["h264-clap.mp4", { width: 98, height: 72, pixelAspect: [1, 1] }],
+      ["h264-pixel-crop.mkv", { width: 98, height: 72, pixelAspect: [1, 1] }],
+      ["h264-clap-turned.mp4", { width: 72, height: 90, pixelAspect: [3, 4] }],
+    ]) {
+      const url = new URL(`../../../../tests/corpus/${name}`, import.meta.url);
+      const decoder = await MediabunnyVideoDecoder.open(
+        name,
+        await openAsBlob(fileURLToPath(url)),
+        wasm,
+      );
+      assert.deepEqual(decoder.opaquePicture, shown, name);
+      await decoder.close();
+    }
+  },
+);
