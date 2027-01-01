@@ -2821,18 +2821,24 @@ export function createBrowserBridge(
     haltPlayback();
     stopRendering();
     const generation = playGeneration;
-    let audible =
-      (engine?.audible(policy, rate) ?? false) && stalledAudio === null;
-    if (audible && mixer) audible = await audioStarts(mixer.resume());
+    let refused: typeof mixer = null;
+    const soundingMixer = () =>
+      engine?.audible(policy, rate) && !stalledAudio && mixer !== refused
+        ? mixer
+        : null;
+    let sounding = soundingMixer();
+    if (sounding && !(await audioStarts(sounding.resume()))) refused = sounding;
     // Play the compiled projection preview shows, never a project the renderer loaded earlier.
     let project: Project | null = null;
     await enqueue(async () => {
       if (!engine || generation !== playGeneration) return;
       project = await loaded();
       if (!hasContent(project)) return;
-      if (generation === playGeneration && audible && mixer) {
-        audible = await audioStarts(mixer.start(tick, rate));
-        if (!audible) mixer.stop();
+      if (generation !== playGeneration) return;
+      sounding = soundingMixer();
+      if (sounding && !(await audioStarts(sounding.start(tick, rate)))) {
+        sounding.stop();
+        sounding = null;
       }
     });
     if (!engine || generation !== playGeneration) return;
@@ -2854,8 +2860,13 @@ export function createBrowserBridge(
     let presented = false;
     const step = (now: number): void => {
       if (!playing || disposed || generation !== playGeneration) return;
-      const heard = audible && mixer ? (mixer.tick ?? undefined) : undefined;
-      const wanted = clock.step(now, heard, mixer?.waiting ?? false, presented);
+      const heard = sounding?.tick ?? undefined;
+      const wanted = clock.step(
+        now,
+        heard,
+        sounding?.waiting ?? false,
+        presented,
+      );
       tick = wanted.tick;
       const waits = wanted.waitForFrame;
       wanted.free();
@@ -2917,7 +2928,6 @@ export function createBrowserBridge(
     canvas: HTMLCanvasElement | OffscreenCanvas,
     token: number,
   ): Promise<boolean> {
-    stopPreview();
     await mixer?.close();
     await supplier?.close();
     await engine?.dispose();
@@ -3093,6 +3103,8 @@ export function createBrowserBridge(
     pendingStep = step;
     const resume = playing;
     const stalled = stalledAudio;
+    stopPreview();
+    const stopped = playGeneration;
     for (;;) {
       try {
         if (!(await buildPreview(boundCanvas, token))) {
@@ -3132,7 +3144,7 @@ export function createBrowserBridge(
     recoveryPending = false;
     pendingStep = null;
     previewRecoveries += 1;
-    if (resume) resumePlayback(playGeneration);
+    if (resume) resumePlayback(stopped);
     return true;
   }
   function crashedOn(error: unknown): boolean {
@@ -3150,12 +3162,13 @@ export function createBrowserBridge(
     const again = sameContent(crashedKey, key);
     crashedKey = key;
     const resumes = playing;
+    stopPreview();
+    const stopped = playGeneration;
     if (!again) {
       if (!(await buildPreview(boundCanvas, binding))) return false;
-      if (resumes) resumePlayback(playGeneration);
+      if (resumes) resumePlayback(stopped);
       return true;
     }
-    stopPreview();
     await workerPreview?.dispose();
     leaveWorker();
     await engine?.dispose();
@@ -3332,6 +3345,7 @@ export function createBrowserBridge(
     const token = binding;
     await enqueue(async () => {
       await ended;
+      if (token !== binding) return;
       recoveryPending = false;
       pendingStep = null;
       previewLadder = new GpuRecoveryLadder();
