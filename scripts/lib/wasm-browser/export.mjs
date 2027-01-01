@@ -74,6 +74,56 @@ if (typeof AudioEncoder === "undefined" || typeof AudioDecoder === "undefined") 
 `;
 }
 
+export function exportOpusEnd() {
+  return `
+const { MediabunnySink } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const mb = await import("mediabunny");
+const RATE = 48000;
+const config = { codec: "opus", sampleRate: RATE, numberOfChannels: 2, bitrate: 128000 };
+if (typeof AudioEncoder === "undefined" || !(await AudioEncoder.isConfigSupported(config)).supported) {
+  report({ skipped: "this browser has no WebCodecs encoder for Opus", capability: "webcodecs-audio" });
+} else {
+  const PICTURES = 75;
+  const FRAMES = (PICTURES * RATE * 1001) / 30000;
+  const discards = (bytes) => {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const found = [];
+    for (let at = 0; at + 11 <= bytes.length; at += 1)
+      if (view.getUint32(at) === 0x75a28800) found.push(Math.round(Number(view.getBigInt64(at + 3)) * RATE / 1e9));
+    return found;
+  };
+  const results = {};
+  for (const container of /** @type {const} */ (["mp4", "webm", "mkv"])) {
+    const sink = new MediabunnySink({
+      container, durationSeconds: FRAMES / RATE, audioCodec: "opus", audioBitrate: config.bitrate,
+      destination: { kind: "memory", maxBytes: 1 << 24 },
+    });
+    for (let start = 0; start < FRAMES; start += 4800) {
+      const channel = Float32Array.from({ length: Math.min(4800, FRAMES - start) }, (_, index) => 0.25 * Math.sin((2 * Math.PI * 997 * (start + index)) / RATE));
+      await sink.audioTrack.writeAudio({ sourceId: "mix", startSample: BigInt(start), generation: 0, sampleRate: RATE, channels: [channel, channel.slice()] });
+    }
+    await sink.audioTrack.finish();
+    const { buffer } = /** @type {{ readonly buffer: ArrayBuffer }} */ (sink.output);
+    const input = new mb.Input({ source: new mb.BufferSource(buffer), formats: mb.ALL_FORMATS });
+    const packets = [];
+    for await (const packet of new mb.EncodedPacketSink(await input.getPrimaryAudioTrack()).packets())
+      packets.push({ start: Math.round(packet.timestamp * RATE), samples: Math.round(packet.duration * RATE) });
+    input.dispose();
+    const padding = discards(new Uint8Array(buffer));
+    const sounding = packets.filter(({ start }) => start < FRAMES - RATE / 1000);
+    const { start, samples } = sounding[sounding.length - 1];
+    const isMatroska = container !== "mp4";
+    const end = start + samples;
+    results[container] = {
+      ok: Math.abs(end - FRAMES) <= (isMatroska ? RATE / 1000 : 0) && (padding.length > 0) === isMatroska,
+      first: packets[0], end, behind: packets.length - sounding.length, padding,
+    };
+  }
+  report({ ok: Object.values(results).every(({ ok }) => ok), ...results });
+}
+`;
+}
+
 // MOV offers only AAC, so without an AAC encoder (Chrome on Linux) it is written without audio and
 // the sink must refuse Opus.
 export function exportEveryContainer() {
