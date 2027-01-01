@@ -825,7 +825,7 @@ pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 
     }
     feed_runs(&mut feed, text, style);
     if let Some(highlight) = highlight {
-        feed_highlight(&mut feed, highlight);
+        feed_highlight(&mut feed, highlight, text.content.runs());
     }
     let headroom = advance_headroom(text, style);
     if headroom > 1.0 {
@@ -1076,7 +1076,7 @@ pub fn text_request_at(
         highlight: style
             .highlight
             .as_ref()
-            .filter(|_| text.content.runs().iter().any(|run| run.time.is_some()))
+            .filter(|_| has_timed_run(text.content.runs()))
             .map(|highlight| alpha2_text::TextHighlightRequest {
                 look: highlight_look(highlight, font_size),
                 steps: crate::text_animation::highlight_steps(
@@ -1120,7 +1120,11 @@ fn feed_fit(
 }
 
 /// Feeds `highlight`'s look at a one-pixel font and its timing.
-fn feed_highlight(feed: &mut impl FnMut(&[u8]), highlight: &alpha2_model::TextHighlight) {
+fn feed_highlight(
+    feed: &mut impl FnMut(&[u8]),
+    highlight: &alpha2_model::TextHighlight,
+    runs: &[alpha2_model::TextRun],
+) {
     let unit = highlight_look(highlight, 1.0);
     feed(&[0xee]);
     feed(&unit.color);
@@ -1147,7 +1151,11 @@ fn feed_highlight(feed: &mut impl FnMut(&[u8]), highlight: &alpha2_model::TextHi
             }
         }
     }
-    feed(&[highlight.gap as u8]);
+    feed(&[highlight.gap as u8, u8::from(has_timed_run(runs))]);
+}
+
+fn has_timed_run(runs: &[alpha2_model::TextRun]) -> bool {
+    runs.iter().any(|run| run.time.is_some())
 }
 
 /// `highlight`'s box look in pixels of a `font_size`-pixel font, as [`text_background`] sizes a

@@ -1324,6 +1324,10 @@ fn a_caption_stays_in_place_while_its_highlight_comes_and_goes() {
         assert!((bare - baselines[0] - 22.0 / 1080.0).abs() < 1e-5);
         let untimed = alpha2_model::TextContent::from("Hi Hi");
         assert_eq!(first_baselines(&untimed, &style), [bare; 5]);
+        let size = PictureSize::new(1920, 1080).expect("a size");
+        let [timed, untimed] = [&content, &untimed]
+            .map(|content| animated_text_key(content, &style, size, MediaTime::ZERO));
+        assert_ne!(timed, untimed);
     }
 }
 
