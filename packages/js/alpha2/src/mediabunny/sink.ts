@@ -34,6 +34,7 @@ import { type BrowserAudioBlock, validateStallTimeout } from "../media.js";
 import { interleavePcm } from "../pcm.js";
 import type { VideoRateControl } from "../rate-control.js";
 import { AAC_CODEC_STRING, AAC_FRAME_FRAMES } from "./audio-encoder-probe.js";
+import { OpusEnd } from "./opus-end.js";
 import type { AudioResampler, AudioResamplerBinding } from "./shared.js";
 import {
   tenBitCodecString,
@@ -300,16 +301,21 @@ function tenBitSinkCodecString(
   });
 }
 
-function outputFormat(container: ExportContainer): OutputFormat {
+function outputFormat(
+  container: ExportContainer,
+  opusEnd: OpusEnd | undefined,
+): OutputFormat {
+  const matroska = <Format extends OutputFormat>(format: Format): Format =>
+    opusEnd?.statedByMatroska(format) ?? format;
   switch (container) {
     case "mp4":
       return new Mp4OutputFormat({ fastStart: "reserve" });
     case "mov":
       return new MovOutputFormat({ fastStart: "reserve" });
     case "mkv":
-      return new MkvOutputFormat({ appendOnly: false });
+      return matroska(new MkvOutputFormat({ appendOnly: false }));
     case "webm":
-      return new WebMOutputFormat({ appendOnly: false });
+      return matroska(new WebMOutputFormat({ appendOnly: false }));
     case "wav":
       return new WavOutputFormat();
   }
@@ -371,6 +377,7 @@ export class MediabunnySink
   readonly #audioResampler?: AudioResamplerBinding;
   #audioConverter?: EncoderRateConverter;
   #audioFlushed = false;
+  readonly #opusEnd?: OpusEnd;
   readonly #ready: Promise<void>;
   #frameDuration?: number;
   #finished = false;
@@ -447,13 +454,15 @@ export class MediabunnySink
       this.#audioRate = rate;
       this.#audioCodec = options.audioCodec;
       this.#audioResampler = options.audioResampler;
+      if (options.audioCodec === "opus") this.#opusEnd = new OpusEnd();
       this.#audio = new AudioSampleSource({
         codec: options.audioCodec,
         quality: new Quality({ bitrate: options.audioBitrate }),
         ...(options.audioCodec === "aac"
           ? { fullCodecString: AAC_CODEC_STRING }
           : {}),
-        onEncodedPacket: () => {
+        onEncodedPacket: (packet) => {
+          this.#opusEnd?.cut(packet);
           this.#audioEncoder = "open";
           this.#movement?.reset();
         },
@@ -466,7 +475,7 @@ export class MediabunnySink
         ? this.#memoryTarget(destination.maxBytes)
         : this.#fileTarget(destination.writable.getWriter());
     this.#output = new Output({
-      format: outputFormat(options.container),
+      format: outputFormat(options.container, this.#opusEnd),
       target: this.#target,
     });
     this.#ready = this.#open(options);
@@ -719,7 +728,7 @@ export class MediabunnySink
     await this.#watched("start", this.#ready);
     if (!this.#ended.has(track)) {
       this.#ended.add(track);
-      if (track === "audio") await this.#flushAudio();
+      if (track === "audio") await this.#endAudio();
       (track === "video" ? this.#video : this.#audio)?.close();
     }
     if (
@@ -886,6 +895,11 @@ export class MediabunnySink
     );
   }
 
+  async #endAudio(): Promise<void> {
+    await this.#flushAudio();
+    this.#opusEnd?.complete();
+  }
+
   async #flushAudio(): Promise<void> {
     const converter = this.#audioConverter;
     if (converter === undefined || this.#audioFlushed) return;
@@ -927,6 +941,7 @@ export class MediabunnySink
     if (!(this.#audio instanceof AudioSampleSource))
       throw new Error("audio track is not configured");
     const frames = channels[0]?.length ?? 0;
+    this.#opusEnd?.written((startSample + frames) / sampleRate);
     const planar = new Float32Array(frames * channels.length);
     channels.forEach((channel, index) => planar.set(channel, index * frames));
     const sample = new AudioSample({
@@ -983,7 +998,7 @@ export class MediabunnySink
     try {
       await this.#finishWatched(
         (async () => {
-          await this.#flushAudio();
+          await this.#endAudio();
           await this.#output.finalize();
           if (this.#overflow) throw this.#overflow;
           if (this.#aborted !== undefined) throw this.#aborted;
