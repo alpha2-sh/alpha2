@@ -1207,6 +1207,44 @@ fn a_column_of_automatic_height_counts_limits_and_growing_content() {
     }
 }
 
+#[test]
+fn a_row_of_automatic_width_fits_its_content() {
+    let row = |child: serde_json::Value| {
+        json!({ "flex_direction": "column", "align_items": "start", "children": [
+            { "padding": css("10px"), "children": [child] }] })
+    };
+    for (name, child, expected) in [
+        (
+            "a maximum width",
+            json!({ "width": css("160px"), "max_width": css("60px"), "height": css("60px") }),
+            [80.0, 80.0],
+        ),
+        (
+            "a basis of zero",
+            json!({ "flex_basis": css("0px"), "flex_grow": constant(json!(1)),
+                "children": [{ "width": css("50px"), "height": css("50px") }] }),
+            [70.0, 70.0],
+        ),
+        (
+            "a width beyond the parent",
+            json!({ "width": css("900px"), "height": css("50px") }),
+            [920.0, 70.0],
+        ),
+    ] {
+        assert_eq!(sizes_on_640x360(row(child))[1], expected, "{name}");
+    }
+    let content =
+        "Shipping starts on Monday and every order placed before noon leaves the same day";
+    let long = json!({ "text": css(content), "font_size": css("20px") });
+    let [boxed, text] = sizes_on_640x360(row(long))[1..3] else {
+        panic!("two boxes");
+    };
+    assert_eq!(boxed[0], 640.0);
+    assert_eq!(text[0], 620.0);
+    assert_eq!(boxed[1], text[1] + 20.0);
+    assert!(text[1] > 30.0, "{text:?}");
+}
+
 fn padded(node: &serde_json::Value, padding: u32) -> serde_json::Value {
     let mut node = node.clone();
     node["padding"] = constant(json!(format!("{padding}px")));

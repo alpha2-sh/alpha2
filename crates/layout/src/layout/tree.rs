@@ -39,10 +39,7 @@ impl RatioInFlex {
         if container_style.display != Display::Flex || style.position.is_out_of_flow() {
             return None;
         }
-        let main_is_width = matches!(
-            container_style.flex_direction,
-            FlexDirection::Row | FlexDirection::RowReverse
-        );
+        let main_is_width = is_row(container_style.flex_direction);
         let sized = !style.size.width.is_auto() || !style.size.height.is_auto();
         Some(Self {
             container,
@@ -147,10 +144,15 @@ where
 
     fn compute_box(&mut self, id: NodeId, mut inputs: LayoutInput) -> LayoutOutput {
         let node = self.node(id);
-        if !node.children.is_empty()
-            && inputs.known_dimensions.height.is_none()
-            && is_single_line_column(&node.style)
-        {
+        let in_one_line = !node.children.is_empty()
+            && node.style.display == Display::Flex
+            && node.style.flex_wrap == FlexWrap::NoWrap;
+        if in_one_line && is_row(node.style.flex_direction) {
+            if let Some(width) = self.fit_content_width(id, inputs) {
+                inputs.known_dimensions.width = Some(width);
+                inputs.known_dimensions_are_definite.width = true;
+            }
+        } else if in_one_line && inputs.known_dimensions.height.is_none() {
             inputs.available_space.height = AvailableSpace::MaxContent;
         }
         taffy::compute_cached_layout(self, id, inputs, |tree, id, inputs| {
@@ -172,6 +174,31 @@ where
                 taffy::compute_oof_layout(tree, id, &mut output);
             }
             output
+        })
+    }
+
+    fn fit_content_width(&mut self, id: NodeId, inputs: LayoutInput) -> Option<f32> {
+        let style = &self.node(id).style;
+        let space = inputs.available_space.width.into_option()?;
+        let set = inputs.sizing_mode == SizingMode::InherentSize
+            && (is_set(style.size.width, inputs.parent_size.width)
+                || style.aspect_ratio.is_some()
+                    && is_set(style.size.height, inputs.parent_size.height));
+        if inputs.known_dimensions.width.is_some() || set {
+            return None;
+        }
+        let mut width = |space: AvailableSpace| {
+            let mut inputs = inputs;
+            inputs.run_mode = RunMode::ComputeSize;
+            inputs.axis = RequestedAxis::Horizontal;
+            inputs.available_space.width = space;
+            self.compute_box(id, inputs).size.width
+        };
+        let most = width(AvailableSpace::MaxContent);
+        Some(if most <= space {
+            most
+        } else {
+            most.min(width(AvailableSpace::MinContent).max(space))
         })
     }
 
@@ -224,13 +251,8 @@ where
     }
 }
 
-fn is_single_line_column(style: &Style) -> bool {
-    style.display == Display::Flex
-        && style.flex_wrap == FlexWrap::NoWrap
-        && matches!(
-            style.flex_direction,
-            FlexDirection::Column | FlexDirection::ColumnReverse
-        )
+fn is_row(direction: FlexDirection) -> bool {
+    matches!(direction, FlexDirection::Row | FlexDirection::RowReverse)
 }
 
 fn is_set(size: Dimension, parent: Option<f32>) -> bool {
