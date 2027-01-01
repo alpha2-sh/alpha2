@@ -10,6 +10,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use alpha2_audio::{Drift, PlacedSound, Stretches, TimedSound, shifted};
 use alpha2_container::{
     AudioCodec, AudioPlaces, AudioTrack, ContainerReader, CountedTrack, DemuxError, Packet,
     ParametricStereo, PcmFormat, TrackId, TrackInfo, TrackKind, audio_seek_preroll,
@@ -367,6 +368,8 @@ pub struct AudioStream {
     /// Skip-samples a packet left over for the decoded audio after it.
     carried_skip: usize,
     places: AudioPlaces,
+    stretches: Option<Stretches>,
+    drift: Drift,
     recovery: Recovery,
     damaged: bool,
     info: Vec<StreamInfo>,
@@ -757,6 +760,7 @@ impl AudioStream {
             _ if reader.parts_stand_alone(track.id) => Parts::StandAlone,
             _ => Parts::Continue,
         };
+        let time_base = (1, i64::from(track.timescale.max(1)));
         let mut recovery = Recovery::new((1, i32::try_from(track.timescale).unwrap_or(i32::MAX)));
         recovery.policy = policy;
         // Every audio stream of the file, as the desktop decoder lists them.
@@ -795,6 +799,9 @@ impl AudioStream {
             parts,
             placed_part: None,
             carried_skip: 0,
+            stretches: (parts == Parts::One && places.is_uneven())
+                .then(|| Stretches::new(time_base)),
+            drift: Drift::new(time_base),
             places,
             recovery,
             damaged: false,
@@ -899,7 +906,7 @@ impl AudioStream {
     }
 
     fn position(&mut self, target: i64, time: MediaTime) -> Result<(), DecodeError> {
-        let reach = self.places.seek_reach().ticks();
+        let reach = self.places.seek_reach(time).ticks();
         let reached = |preroll: MediaTime| MediaTime::from_ticks(preroll.ticks() + reach);
         let preroll = reached(self.coding.preroll);
         let mut landed = self.seek_reader(time, preroll)?;
@@ -1032,6 +1039,10 @@ impl AudioStream {
         self.pending_packet = None;
         self.ahead.clear();
         self.places.restart();
+        if let Some(stretches) = &mut self.stretches {
+            stretches.restart();
+        }
+        self.drift.restart();
         self.next_coding = None;
         self.refused = None;
         self.fed = false;
@@ -1062,6 +1073,10 @@ impl AudioStream {
             if self.input == Input::Drained {
                 if std::mem::take(&mut self.damaged) {
                     self.recovery.damaged_tail("audio")?;
+                }
+                if let Some(last) = self.stretches.as_mut().and_then(Stretches::finish) {
+                    self.put(last)?;
+                    continue;
                 }
                 if self.timeline.finished() {
                     return match self.refused.clone() {
@@ -1216,7 +1231,11 @@ impl AudioStream {
         };
         self.recovery.progress(Some(chunk.pts))?;
         let before_zero = if front == 0 {
-            let start = self.source_start(scaled, length, rate, chunk.pts);
+            let start = if self.stretches.is_some() {
+                scaled
+            } else {
+                self.source_start(scaled, length, rate, chunk.pts)
+            };
             usize::try_from(start.saturating_neg().max(0)).unwrap_or(usize::MAX)
         } else {
             0
@@ -1238,24 +1257,56 @@ impl AudioStream {
         if chunk.planes[0].is_empty() {
             return Ok(());
         }
-        let mut at = scaled.saturating_add(i64::try_from(front).unwrap_or(i64::MAX));
-        let frames = i64::try_from(chunk.planes[0].len()).unwrap_or(i64::MAX);
+        let cut = i64::try_from(front).unwrap_or(i64::MAX);
+        if let Some(stretches) = &mut self.stretches {
+            let complete = stretches.push(TimedSound {
+                time: chunk.pts,
+                cut,
+                rate,
+                planes: chunk.planes,
+                after_damage: std::mem::take(&mut self.damaged),
+            });
+            return complete.map_or(Ok(()), |sound| self.put(sound));
+        }
         let part = submitted.map_or(self.coding.description, |packet| packet.part);
+        self.place_counted(chunk, scaled.saturating_add(cut), part)
+    }
+
+    fn place_counted(
+        &mut self,
+        mut chunk: PcmChunk,
+        mut at: i64,
+        part: u32,
+    ) -> Result<(), DecodeError> {
+        let rate = chunk.sample_rate;
+        let frames = i64::try_from(chunk.planes[0].len()).unwrap_or(i64::MAX);
         let starts_a_part = self
             .placed_part
             .replace(part)
             .is_some_and(|last| last != part);
-        match self.timeline.expected(rate) {
+        let expected = self.timeline.expected(rate);
+        let counted = expected.filter(|expected| {
+            !starts_a_part && continues(at, *expected, frames, rate, self.unit_samples(rate))
+        });
+        if let Some(expected) = counted {
+            let length = chunk.planes[0].len();
+            let by = self.drift.due(chunk.pts, at - expected, length, rate);
+            if by != 0
+                && let Some(planes) = shifted(&chunk.planes, by, rate)
+            {
+                chunk.planes = planes;
+            }
+        } else {
+            self.drift.restart();
+        }
+        match expected {
             None => at = self.placed(at, frames, rate, chunk.pts),
             Some(expected) if starts_a_part => {
                 if at.abs_diff(expected) <= self.unit_samples(rate).unsigned_abs() {
                     at = expected;
                 }
             }
-            Some(expected) if continues(at, expected, frames, rate, self.unit_samples(rate)) => {
-                at = expected;
-            }
-            Some(_) => {}
+            Some(_) => at = counted.unwrap_or(at),
         }
         at = self.meet(rate, at, &mut chunk.planes)?;
         if chunk.planes[0].is_empty() {
@@ -1269,6 +1320,23 @@ impl AudioStream {
         }
         self.damaged = false;
         self.timeline.place(rate, at, chunk.planes)
+    }
+
+    fn put(&mut self, sound: PlacedSound) -> Result<(), DecodeError> {
+        let PlacedSound {
+            at,
+            rate,
+            mut planes,
+            after_damage,
+        } = sound;
+        let damaged = std::mem::replace(&mut self.damaged, after_damage);
+        let met = self.meet(rate, at, &mut planes);
+        self.damaged = damaged;
+        let at = met?;
+        if planes[0].is_empty() {
+            return Ok(());
+        }
+        self.timeline.place(rate, at, planes)
     }
 
     fn meet(&mut self, rate: u32, at: i64, planes: &mut [Vec<f32>]) -> Result<i64, DecodeError> {

@@ -836,7 +836,11 @@ fn a_keyframe_is_named_at_its_frame_start_when_its_container_rounds_it() {
     assert_eq!(keyframe(128_000), Some(MediaTime::from_ticks(128_000)));
 }
 
-fn matroska_pcm_of_packets(lengths: &[usize], seconds: i64) -> (PathBuf, impl Fn(i64) -> f32) {
+pub(super) fn matroska_pcm_of_packets(
+    lengths: &[usize],
+    seconds: i64,
+    stated: impl Fn(i64) -> i64,
+) -> (PathBuf, impl Fn(i64) -> f32) {
     use alpha2_container::{
         AudioCodec, AudioTrack, ContainerWriter as _, MatroskaFlavor, MatroskaWriter, PcmFormat,
         TrackId, TrackInfo, TrackKind,
@@ -885,8 +889,8 @@ fn matroska_pcm_of_packets(lengths: &[usize], seconds: i64) -> (PathBuf, impl Fn
         writer
             .write(alpha2_container::Packet {
                 track,
-                pts: at,
-                dts: at,
+                pts: stated(at).max(0),
+                dts: stated(at).max(0),
                 duration: end - at,
                 keyframe: true,
                 data: data.into(),
@@ -903,8 +907,11 @@ fn matroska_pcm_of_packets(lengths: &[usize], seconds: i64) -> (PathBuf, impl Fn
 
 #[test]
 fn a_seek_in_matroska_pcm_of_uneven_packets_gives_the_samples_of_a_straight_decode() {
-    let (path, sample) =
-        matroska_pcm_of_packets(&[1_114, 1_115, 1_114, 1_115, 1_114, 1_115, 1_115], 20);
+    let (path, sample) = matroska_pcm_of_packets(
+        &[1_114, 1_115, 1_114, 1_115, 1_114, 1_115, 1_115],
+        20,
+        |at| at,
+    );
     let mut decoder = NativeAudioDecoder::open(&path, 48_000).expect("decoder");
     let wrong = (0..20)
         .map(|seek| 1_237 + seek * 46_021)

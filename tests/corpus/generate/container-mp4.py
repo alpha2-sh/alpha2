@@ -219,7 +219,7 @@ def facts(path):
             "default": bool(disposition.get("default")),
             "attached_pic": bool(disposition.get("attached_pic")),
             "language": tags.get("language"),
-            "title": tags.get("title"),
+            "title": tags.get("title", tags.get("name")),
             "handler": tags.get("handler_name"),
         }
         if stream["codec_type"] == "video":

@@ -1,5 +1,11 @@
 import type { AudioSample, AudioSampleSink, EncodedPacket } from "mediabunny";
 import { throwIfAborted } from "../abort.js";
+import type {
+  AudioPlacesBinding,
+  PlacedStretch,
+  SoundDrift,
+  SoundStretches,
+} from "../audio-binding.js";
 import { nextSampleOrStall } from "../decoder-stall.js";
 import type { SoundPlaces } from "./audio-places.js";
 
@@ -8,6 +14,8 @@ const KEPT_SECONDS = 1;
 export interface DecodeTrack {
   readonly sourceId: string;
   readonly sink: AudioSampleSink;
+  readonly binding: AudioPlacesBinding;
+  readonly timeResolution: number | undefined;
   readonly edited: boolean;
   readonly channelCount: number;
   readonly planeOrder: readonly number[] | undefined;
@@ -30,6 +38,20 @@ interface DecodedPart {
   readonly planes: readonly Float32Array[];
 }
 
+function flat(planes: readonly Float32Array[]): Float32Array {
+  const length = planes[0].length;
+  const samples = new Float32Array(length * planes.length);
+  planes.forEach((plane, index) => samples.set(plane, index * length));
+  return samples;
+}
+
+function planesIn(samples: Float32Array, channels: number): Float32Array[] {
+  const length = samples.length / channels;
+  return Array.from({ length: channels }, (_, index) =>
+    samples.subarray(index * length, (index + 1) * length),
+  );
+}
+
 const endOf = ({ at, planes }: DecodedPart): number => at + planes[0].length;
 
 export class DecodeRun {
@@ -42,16 +64,29 @@ export class DecodeRun {
   #expected: number | undefined;
   #ended = false;
   #packets: readonly EncodedPacket[] | undefined;
+  #stretches: SoundStretches | undefined;
+  #drift: SoundDrift | undefined;
+  #startsStream = false;
+  #decoded = false;
 
   constructor(track: DecodeTrack, start: number, end?: number) {
     this.#track = track;
     this.#heldFrom = start;
+    const target = start / track.sourceRate;
     this.#decodeFrom =
-      start / track.sourceRate - track.preroll - (track.places?.reach ?? 0);
+      target - track.preroll - (track.places?.reach(target) ?? 0);
+    const { binding, places, sourceRate, timeResolution } = track;
+    if (places?.isUneven === true)
+      this.#stretches = new binding.SoundStretches(
+        sourceRate,
+        track.channelCount,
+      );
+    else if (!track.edited && Number.isSafeInteger(timeResolution))
+      this.#drift = new binding.SoundDrift(sourceRate, timeResolution ?? 0);
     this.#samples = track.sink
       .samples(
         this.#decodeFrom - track.removedDelay,
-        end === undefined
+        end === undefined || this.#stretches !== undefined
           ? undefined
           : end / track.sourceRate - track.removedDelay,
       )
@@ -104,6 +139,10 @@ export class DecodeRun {
 
   stop(): void {
     this.#held = [];
+    this.#stretches?.free?.();
+    this.#stretches = undefined;
+    this.#drift?.free?.();
+    this.#drift = undefined;
     if (this.#ended) return;
     this.#ended = true;
     void this.#samples.return?.()?.catch(() => {});
@@ -136,7 +175,7 @@ export class DecodeRun {
     });
     if (next.done) {
       this.#ended = true;
-      return undefined;
+      return this.#stretch(this.#stretches?.finish());
     }
     const sample = next.value;
     try {
@@ -166,34 +205,75 @@ export class DecodeRun {
     this.#track.decodedAny = true;
     const length = sample.numberOfFrames;
     const timestamp = sample.timestamp + removedDelay;
+    const planes = (): Float32Array[] => {
+      const ordered = new Array<Float32Array>(channelCount);
+      for (let plane = 0; plane < channelCount; plane += 1) {
+        const data = new Float32Array(length);
+        sample.copyTo(data, { planeIndex: plane, format: "f32-planar" });
+        ordered[order === undefined ? plane : order[plane]] = data;
+      }
+      return ordered;
+    };
     let at = Math.round(timestamp * rate);
+    // mediabunny starts at the packet holding the requested time, so a later first sample is the
+    // stream's first.
+    const startsStream = timestamp > this.#decodeFrom;
+    if (this.#stretches !== undefined) {
+      if (!this.#decoded) this.#startsStream = startsStream;
+      this.#decoded = true;
+      return this.#stretch(this.#stretches.push(at, flat(planes())));
+    }
     let skip = 0;
+    let by = 0;
     if (this.#expected === undefined) {
       if (places !== undefined)
         at = places.place(this.#packets ?? [], at, length, sample.timestamp);
       this.#packets = [];
-      // mediabunny starts at the packet holding the requested time, so a later first sample
-      // is the stream's first.
-      if (timestamp > this.#decodeFrom) this.#streamStart = at;
+      if (startsStream) this.#streamStart = at;
     } else {
       const ahead = at - this.#expected;
       const tolerance = this.#track.edited
         ? 2
         : Math.max(length, Math.ceil(rate / 500));
-      if (Math.abs(ahead) < tolerance) at = this.#expected;
-      else if (ahead < 0) {
-        skip = Math.min(length, -ahead);
+      if (Math.abs(ahead) < tolerance) {
+        by = this.#driftAt(timestamp, ahead, length);
         at = this.#expected;
+      } else {
+        this.#drift?.restart();
+        if (ahead < 0) {
+          skip = Math.min(length, -ahead);
+          at = this.#expected;
+        }
       }
     }
-    this.#expected = at + length - skip;
-    if (skip === length || this.#expected <= this.#heldFrom) return undefined;
-    const planes = new Array<Float32Array>(channelCount);
-    for (let plane = 0; plane < channelCount; plane += 1) {
-      const data = new Float32Array(length);
-      sample.copyTo(data, { planeIndex: plane, format: "f32-planar" });
-      planes[order === undefined ? plane : order[plane]] = data.subarray(skip);
-    }
-    return { at, planes };
+    const given = length + by - skip;
+    this.#expected = at + given;
+    if (given === 0 || this.#expected <= this.#heldFrom) return undefined;
+    if (by === 0)
+      return { at, planes: planes().map((plane) => plane.subarray(skip)) };
+    const { binding } = this.#track;
+    const moved = binding.shiftSound(flat(planes()), channelCount, by, rate);
+    return { at, planes: planesIn(moved, channelCount) };
+  }
+
+  #driftAt(timestamp: number, ahead: number, length: number): number {
+    const { timeResolution } = this.#track;
+    if (this.#drift === undefined || timeResolution === undefined) return 0;
+    const time = Math.round(timestamp * timeResolution);
+    return this.#drift.due(time, ahead, length);
+  }
+
+  #stretch(placed: PlacedStretch | undefined): DecodedPart | undefined {
+    if (placed === undefined) return undefined;
+    const planes = planesIn(placed.samples(), this.#track.channelCount);
+    const start = placed.at;
+    placed.free?.();
+    if (this.#expected === undefined && this.#startsStream)
+      this.#streamStart = start;
+    const at = Math.max(start, this.#expected ?? start);
+    const end = Math.max(at, start + planes[0].length);
+    this.#expected = end;
+    if (end === at || end <= this.#heldFrom) return undefined;
+    return { at, planes: planes.map((plane) => plane.subarray(at - start)) };
   }
 }

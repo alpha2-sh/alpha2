@@ -133,6 +133,9 @@ declare module "alpha2/wasm" {
   ): string;
   export const AudioResampler: import("alpha2/mediabunny").AudioResamplerBinding["AudioResampler"];
   export const AudioPlaces: import("alpha2/mediabunny").AudioPlacesBinding["AudioPlaces"];
+  export const SoundStretches: import("alpha2/mediabunny").AudioPlacesBinding["SoundStretches"];
+  export const SoundDrift: import("alpha2/mediabunny").AudioPlacesBinding["SoundDrift"];
+  export const shiftSound: import("alpha2/mediabunny").AudioPlacesBinding["shiftSound"];
   export const ExtractSession: import("alpha2/extract").ExtractBinding["ExtractSession"];
   export const ProcessSession: import("alpha2/process").ProcessBinding["ProcessSession"];
   export class WasmTextMeasurer {

@@ -366,6 +366,80 @@ report({ ok: Object.keys(wrong).length === 0, wrong });
 `;
 }
 
+export function audioUnevenTimes() {
+  return `
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const {
+  ALL_FORMATS, BufferSource, BufferTarget, EncodedAudioPacketSource, EncodedPacket, EncodedPacketSink, Input, MkvOutputFormat, Output,
+} = await import("mediabunny");
+const rate = 48000;
+const frames = 960;
+const count = 16 * rate / frames;
+const pcm = async () => {
+  const decoderConfig = { codec: "pcm-s16", numberOfChannels: 1, sampleRate: rate };
+  let state = 1;
+  const packets = Array.from({ length: count }, () => new Uint8Array(Int16Array.from({ length: frames }, () => {
+    state = (state * 48271) % 2147483647;
+    return (state % 65536) - 32768;
+  }).buffer));
+  return { codec: "pcm-s16", decoderConfig, packets };
+};
+const opus = async () => {
+  const bytes = await (await fetch("/tests/corpus/audio-seek-libopus.webm")).arrayBuffer();
+  const input = new Input({ source: new BufferSource(bytes), formats: ALL_FORMATS });
+  const track = await input.getPrimaryAudioTrack();
+  const packets = [];
+  for await (const packet of new EncodedPacketSink(track).packets()) packets.push(packet.data);
+  const decoderConfig = await track.getDecoderConfig();
+  input.dispose();
+  return { codec: "opus", decoderConfig, packets };
+};
+const fileOf = async ({ codec, decoderConfig, packets }, stated) => {
+  const output = new Output({ format: new MkvOutputFormat(), target: new BufferTarget() });
+  const sound = new EncodedAudioPacketSource(codec);
+  output.addAudioTrack(sound);
+  await output.start();
+  for (let index = 0; index < count; index += 1)
+    await sound.add(new EncodedPacket(packets[index % packets.length], "key", Math.max(0, stated(index)) / rate, frames / rate), { decoderConfig });
+  await output.finalize();
+  return output.target.buffer;
+};
+const read = async (decoder, start, length) => {
+  const block = await decoder.refill({
+    sourceId: "a", startMediaTimeTicks: BigInt(start * 2.5), endMediaTimeTicks: BigInt((start + length) * 2.5), generation: 1,
+  }, rate);
+  const from = start - Number(block.startSample);
+  return block.channels[0].slice(from, from + length);
+};
+const times = {
+  jittering: (index) => index * frames + ((index * 7919) % 385) - 192,
+  slow: (index) => Math.floor((index * frames * 1004) / 1000),
+};
+const wrong = {};
+for (const sound of [await pcm(), await opus()])
+  for (const [name, stated] of Object.entries(times)) {
+    const file = await fileOf(sound, stated);
+    const whole = await MediabunnyAudioDecoder.open("a", file, wasm);
+    const played = [];
+    for (let at = 0; at < 15 * rate; at += rate) played.push(await read(whole, at, rate));
+    whole.close();
+    for (const start of [2, 48000, 95998, 96000, 144000, 200002, 432000, 500002, 672000]) {
+      const decoder = await MediabunnyAudioDecoder.open("a", file, wasm);
+      const cut = await read(decoder, start, 9600);
+      decoder.close();
+      const differing = cut.filter((sample, index) => {
+        const at = start + index;
+        return Math.abs(sample - played[Math.floor(at / rate)][at % rate]) > 2e-3;
+      }).length;
+      if (cut.length !== 9600 || differing > 0) wrong[sound.codec + " " + name + " " + start] = differing;
+    }
+  }
+report({ ok: Object.keys(wrong).length === 0, wrong });
+`;
+}
+
 export function audioJoinedParts() {
   return `
 const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");

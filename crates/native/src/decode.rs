@@ -37,6 +37,7 @@ use crate::picture_times::{PictureTimes, stores_decode_order};
 ))]
 use crate::video_frame::HardwareDecoderSpec;
 use crate::video_frame::{HardwareDecodeFallback, HardwareOpenError};
+use alpha2_audio::{Drift, PlacedSound, Stretches, TimedSound, shifted};
 use alpha2_container::{AudioCodec, AudioPlaces, CountedTrack, FourCc, PcmFormat};
 use alpha2_ffmpeg_bridge::{
     CustomInput, DecodedFrame, DemuxInput, InputLocation, InputReader, OpenInputError,
@@ -431,6 +432,8 @@ pub(crate) struct FfmpegAudioDecoder {
     /// the container has real ones.
     made_up: Option<MadeUpTimestamps>,
     places: Option<(u32, AudioPlaces)>,
+    stretches: Option<Stretches>,
+    drift: Drift,
     prefetched: Prefetched,
     /// Frames placed since open; placing one counts as progress before the target is reached.
     frames_placed: u64,
@@ -674,6 +677,7 @@ impl FfmpegAudioDecoder {
             .get(selected)
             .ok_or(DecodeError::OutOfRange)?;
         let time_base = stream.time_base;
+        let unit = (time_base.num.into(), time_base.den.into());
         let first = first_packet(&prefetched, selected).map(packet_bytes);
         let seek_preroll = stream_seek_preroll(&stream.codecpar(), first);
         // ADTS has no timestamps: the `aac` demuxer counts each packet as `frame_size` samples at
@@ -715,6 +719,11 @@ impl FfmpegAudioDecoder {
             recovery: Recovery::new(crate::recovery::time_base(time_base)),
             repair_audio: AudioContinuity::Continuous,
             made_up,
+            stretches: places
+                .as_ref()
+                .is_some_and(|(_, places)| places.is_uneven())
+                .then(|| Stretches::new(unit)),
+            drift: Drift::new(unit),
             places,
             prefetched,
             frames_placed: 0,
@@ -780,7 +789,7 @@ impl FfmpegAudioDecoder {
         let timestamp = av_rescale_q(
             time.ticks()
                 .saturating_sub(self.seek_preroll)
-                .saturating_sub(self.seek_reach()),
+                .saturating_sub(self.seek_reach(time)),
             tick_base(),
             self.time_base,
         );
@@ -817,10 +826,10 @@ impl FfmpegAudioDecoder {
         Ok(event)
     }
 
-    fn seek_reach(&self) -> i64 {
+    fn seek_reach(&self, target: MediaTime) -> i64 {
         self.places
             .as_ref()
-            .map_or(0, |(_, places)| places.seek_reach().ticks())
+            .map_or(0, |(_, places)| places.seek_reach(target).ticks())
     }
 
     fn read_to_find_the_place(&mut self, target: i64) {
@@ -843,6 +852,10 @@ impl FfmpegAudioDecoder {
         self.continuity.sought();
         self.converter = None;
         self.timeline.restart(self.channel_count, first);
+        if let Some(stretches) = &mut self.stretches {
+            stretches.restart();
+        }
+        self.drift.restart();
         self.pending.iter_mut().for_each(VecDeque::clear);
         self.next_sample = None;
         self.demux_eof = false;
@@ -946,6 +959,24 @@ impl FfmpegAudioDecoder {
         let damaged = self.repair_audio == AudioContinuity::Damaged;
         self.repair_audio = AudioContinuity::Continuous;
         self.frames_placed = self.frames_placed.wrapping_add(1);
+        if let Some(stretches) = &mut self.stretches {
+            let complete = match pts {
+                Some(time) => stretches.push(TimedSound {
+                    time,
+                    cut: 0,
+                    rate,
+                    planes: std::mem::take(&mut planes),
+                    after_damage: damaged,
+                }),
+                None => stretches.finish(),
+            };
+            if let Some(sound) = complete {
+                self.put(sound)?;
+            }
+            if planes.is_empty() {
+                return Ok(());
+            }
+        }
         let frames = i64::try_from(planes.first().map_or(0, Vec::len)).unwrap_or(i64::MAX);
         let Some(expected) = self.timeline.expected(rate) else {
             let at = match (at.zip(pts), &self.places) {
@@ -958,7 +989,7 @@ impl FfmpegAudioDecoder {
             };
             return self.timeline.place(rate, at, planes);
         };
-        let Some(at) = at else {
+        let Some((at, pts)) = at.zip(pts) else {
             if damaged {
                 return Err(DecodeError::Adapter(
                     "cannot locate damaged audio gap without PTS".into(),
@@ -966,6 +997,50 @@ impl FfmpegAudioDecoder {
             }
             return self.timeline.place(rate, expected, planes);
         };
+        let den = i64::from(self.time_base.den.max(1));
+        let unit = (i64::from(rate) * i64::from(self.time_base.num) + den - 1) / den;
+        if !damaged && continues(at, expected, frames, rate, unit) {
+            let by = self.drift.due(pts, at - expected, planes[0].len(), rate);
+            if by != 0
+                && let Some(moved) = shifted(&planes, by, rate)
+            {
+                planes = moved;
+            }
+            return self.timeline.place(rate, expected, planes);
+        }
+        self.drift.restart();
+        self.place_apart(rate, at, expected, planes, damaged)
+    }
+
+    fn put(&mut self, sound: PlacedSound) -> Result<(), DecodeError> {
+        let PlacedSound {
+            at,
+            rate,
+            planes,
+            after_damage,
+        } = sound;
+        match self.timeline.expected(rate) {
+            Some(expected) if expected != at => {
+                self.place_apart(rate, at, expected, planes, after_damage)
+            }
+            _ => self.timeline.place(rate, at, planes),
+        }
+    }
+
+    fn put_last_stretch(&mut self) -> Result<bool, DecodeError> {
+        let last = self.stretches.as_mut().and_then(Stretches::finish);
+        last.map_or(Ok(false), |sound| self.put(sound).map(|()| true))
+    }
+
+    fn place_apart(
+        &mut self,
+        rate: u32,
+        at: i64,
+        expected: i64,
+        mut planes: Vec<Vec<f32>>,
+        damaged: bool,
+    ) -> Result<(), DecodeError> {
+        let frames = i64::try_from(planes.first().map_or(0, Vec::len)).unwrap_or(i64::MAX);
         let ahead = at
             .checked_sub(expected)
             .ok_or_else(|| DecodeError::Adapter("audio timestamps are out of range".into()))?;
@@ -984,11 +1059,6 @@ impl FfmpegAudioDecoder {
                 )?;
             }
             return self.timeline.place(rate, at, planes);
-        }
-        let den = i64::from(self.time_base.den.max(1));
-        let unit = (i64::from(rate) * i64::from(self.time_base.num) + den - 1) / den;
-        if continues(at, expected, frames, rate, unit) {
-            return self.timeline.place(rate, expected, planes);
         }
         if ahead > 0 {
             self.recovery.timestamp_gap(
@@ -1078,6 +1148,9 @@ impl FfmpegAudioDecoder {
                     // frame; the damage is already reported.
                     self.recovery.damaged_tail("audio")?;
                     self.repair_audio = AudioContinuity::Continuous;
+                }
+                if self.put_last_stretch()? {
+                    continue;
                 }
                 if !self.timeline.finished() {
                     self.timeline.finish();
