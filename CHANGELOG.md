@@ -283,6 +283,8 @@ All notable changes to this project are documented in this file.
   without encoding do, decodes in software. It gave no picture and no error.
 - On phones, a decoder that ends without a picture is replaced by the next kind, and a video that no
   decoder gives a picture of is refused as unsupported. It looked like an empty video.
+- On Windows, an H.264 export too small for every encoder fails with `INVALID_INPUT` and the smallest
+  size, as on the other systems. It failed with `ENCODE_ERROR`.
 - A joined H.264 or HEVC file whose header lists several parameter sets has the size, shape and
   color range of its pictures.
 - A transport stream that starts shortly before its clock wraps keeps its beginning.

@@ -938,6 +938,7 @@ fn a_seek_in_matroska_pcm_of_uneven_packets_gives_the_samples_of_a_straight_deco
                 .any(|(at, heard)| (heard - sample(at)).abs() > 1e-6)
         })
         .collect::<Vec<_>>();
+    drop(decoder);
     fs::remove_file(&path).expect("remove");
     assert!(wrong.is_empty(), "{wrong:?}");
 }

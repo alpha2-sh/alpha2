@@ -64,12 +64,18 @@ pub fn encoders_refused_error(
         }
         most_exceeded(refusal).map(|most| format!("{most} pixels"))
     };
-    let passed = refusals
-        .iter()
-        .filter(|refusal| refusal.kind == OpenFailureKind::Unsuitable)
+    let refusals_here = || {
+        refusals
+            .iter()
+            .filter(|refusal| refusal.kind != OpenFailureKind::Absent)
+    };
+    if refusals_here().any(|refusal| refusal.kind != OpenFailureKind::Unsuitable) {
+        return None;
+    }
+    let passed = refusals_here()
         .filter_map(|refusal| Some((refusal.encoder.clone(), limit_passed(refusal)?)))
         .collect::<Vec<_>>();
-    if passed.is_empty() || passed.len() != refusals.len() {
+    if passed.is_empty() {
         return None;
     }
     let mut named = Vec::<String>::new();
