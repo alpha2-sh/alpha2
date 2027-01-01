@@ -532,7 +532,7 @@ fn audio_before_a_deferred_header_waits_and_is_interleaved() {
                 packets.push((
                     packet.pts,
                     packet.duration,
-                    alpha2_ffmpeg_bridge::packet_bytes(&packet),
+                    alpha2_ffmpeg_bridge::packet_bytes(&packet).to_vec(),
                 ));
             }
         }

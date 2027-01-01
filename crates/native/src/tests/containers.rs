@@ -669,7 +669,7 @@ fn video_packets(path: &Path) -> Vec<Vec<u8>> {
     let mut packets = Vec::new();
     while let Some(packet) = input.read_packet().expect("packet") {
         if usize::try_from(packet.stream_index).ok() == Some(index) {
-            packets.push(alpha2_ffmpeg_bridge::packet_bytes(&packet));
+            packets.push(alpha2_ffmpeg_bridge::packet_bytes(&packet).to_vec());
         }
     }
     packets
