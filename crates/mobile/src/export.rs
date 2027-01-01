@@ -2,6 +2,7 @@
 //! reads sources and writes the output, and the platform's codecs do the rest.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -26,6 +27,7 @@ use alpha2_host_pipeline::export::{
     ExportError, ExportHost, ExportRenderer, SourceError, SourceStream, StreamSources, export_video,
 };
 use alpha2_host_pipeline::providers::ProviderFiles;
+use alpha2_host_pipeline::text_file::{decode_user_text, not_text};
 use alpha2_media::{
     CancelToken, Container, DecodeError, EncodeError, EncoderRefusal, OpenFailureKind, SourceId,
     SpeakerLayout,
@@ -149,8 +151,12 @@ pub(crate) fn read_resources<'a>(
         let path = effect_assets
             .get(id)
             .ok_or_else(|| format!("effect resource {id} has no asset path"))?;
-        let text = std::fs::read_to_string(path)
-            .map_err(|error| format!("effect resource {id}: {error}"))?;
+        let bytes = alpha2_os::read_regular(path, alpha2_extensions::MAX_RESOURCE_BYTES, || {
+            ControlFlow::Continue(())
+        })
+        .map_err(|error| format!("effect resource {id}: {error}"))?;
+        let text = decode_user_text(&bytes)
+            .map_err(|offset| not_text(&format!("effect resource {id}"), path, offset))?;
         let data = alpha2_render::Lut3dData::from_cube(&text)
             .map_err(|error| format!("effect resource {id}: {error}"))?;
         Ok((id, data))
@@ -1202,12 +1208,24 @@ mod tests {
                     resource("unlisted"),
                     resource("absent"),
                     resource("garbled"),
+                    resource("utf16"),
                 ],
                 "timeline": { "tracks": [] },
             })
             .to_string(),
         )
         .expect("loads");
+        let utf16 =
+            std::env::temp_dir().join(format!("alpha2-mobile-utf16-{}.cube", std::process::id()));
+        let cube = std::fs::read_to_string(tests.join("corpus/parity-grade.cube")).expect("cube");
+        let marked = std::iter::once('\u{feff}')
+            .chain(cube.chars())
+            .collect::<String>();
+        let encoded = marked
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        std::fs::write(&utf16, encoded).expect("write");
         let garbled =
             std::env::temp_dir().join(format!("alpha2-mobile-garbled-{}.cube", std::process::id()));
         std::fs::write(&garbled, "LUT_3D_SIZE 2\n0 0 0\n").expect("write");
@@ -1215,12 +1233,15 @@ mod tests {
             ("grade".to_owned(), tests.join("corpus/parity-grade.cube")),
             ("absent".to_owned(), tests.join("corpus/no-such-grade.cube")),
             ("garbled".to_owned(), garbled.clone()),
+            ("utf16".to_owned(), utf16.clone()),
         ]);
         let read = read_resources(&project.effect_resources, &assets)
             .map(|resource| resource.map(|(id, data)| (id.to_owned(), data.edge_length)))
             .collect::<Vec<_>>();
         let _ = std::fs::remove_file(garbled);
-        assert_eq!(read.len(), 4);
+        let _ = std::fs::remove_file(utf16);
+        assert_eq!(read.len(), 5);
+        assert_eq!(read[4], Ok(("utf16".to_owned(), 5)));
         assert_eq!(read[0], Ok(("grade".to_owned(), 5)));
         for (result, id) in read[1..].iter().zip(["unlisted", "absent", "garbled"]) {
             let reason = result.as_ref().expect_err(id);

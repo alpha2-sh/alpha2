@@ -628,7 +628,7 @@ Additional control and signal rules:
 | `INVALID_REQUEST` | Malformed frame, invalid UTF-8/JSON, frame too large, mismatched attachments, missing/unknown `operation`, missing/mistyped field, empty `requestId`, `cancel` without `target`, or output matching a request input. |
 | `INVALID_INPUT` | Rejected value: invalid project, range, rate, setting, or incompatible options. With `details.reader`, a file crashed its [reader](#readers). |
 | `CONFORM_FAILED` | Export media not ready; `details` holds the conform report. |
-| `MISSING_INPUT` | Required asset, effect resource, font, or frame file was not supplied. |
+| `MISSING_INPUT` | Required asset, effect resource, font, or frame file was not supplied, cannot be read, or is not a regular file. |
 | `INCOMPLETE_COMPOSITION` | Composition graph has an unconnected input or output in the rendered range (refused before frame 0). |
 | `EFFECT_ERROR` | Runtime effect definition, parameters, or shader compilation/execution failed. |
 | `GPU_INIT_FAILED` | GPU device creation failed, or `ALPHA2_RENDERER=gpu` found no hardware or pinned software adapter (`details.adapterChoice`; class `INVALID_INPUT`, permanent). |
@@ -646,7 +646,7 @@ Additional control and signal rules:
 | `OUTPUT_IN_USE` | Another running export is writing the same `output`. |
 | `OUTPUT_PUBLISH_FAILED` | Render completed but move into place failed; `details.keptPath` is the kept file's absolute path. |
 | `CANCELLED` | Request canceled via `cancel` or a termination signal. |
-| `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory, `decoder-surfaces` for hardware decode surfaces), or the system let the host start no thread for the request. The host keeps serving, so the request may be sent again. With `details.reader`, a file passed a limit of its [reader](#readers), and will again. |
+| `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory, `decoder-surfaces` for hardware decode surfaces), a font or effect resource is too large ([Bounded limits](security.md#bounded-limits)), or the system let the host start no thread for the request. The host keeps serving, so the request may be sent again. With `details.reader`, a file passed a limit of its [reader](#readers), and will again. |
 | `INVALID_EMIT` | Extractor or processor emitted a value or media record refused by the session (`details`: `{ "index", "reason" }`). |
 | `EXTRACTOR_FAILED` | Extractor or processor returned `error`/status `1`, emitted no blocks for a requested `audio` output or no frames for a `video_matte` output, or failed client-side emit checks. |
 | `EXTRACTOR_TIMEOUT` | Client did not acknowledge a step within `--extract-step-timeout`. |

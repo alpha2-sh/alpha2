@@ -27,6 +27,7 @@ use alpha2_time::MediaTime;
 use sha2::{Digest, Sha256};
 
 use alpha2_host_media::remote::SourceLocation;
+use alpha2_host_pipeline::providers::SourceReadError;
 use alpha2_host_protocol::requests::MediaLocation;
 pub use alpha2_host_protocol::requests::ProxyRequest;
 
@@ -475,14 +476,7 @@ fn provider_original(
         frames, frame_rate, ..
     } = provider
     {
-        return Ok(sequence_original(
-            &registry,
-            frames,
-            *frame_rate,
-            source,
-            resolver,
-            hardware,
-        ));
+        return sequence_original(&registry, frames, *frame_rate, source, resolver, hardware);
     }
     if !provider.reads_file() {
         let _watched = crate::termination::watch_provider_calls();
@@ -515,9 +509,11 @@ fn provider_original(
     {
         return Ok(Some(offline(path)));
     }
+    let _watched = crate::termination::watch_provider_calls();
     let bytes = match alpha2_host_pipeline::providers::read_source(&location, provider) {
         Ok(bytes) => bytes,
-        Err(alpha2_host_pipeline::providers::SourceReadError::Remote(error)) => {
+        Err(SourceReadError::Extension(ExtensionError::Cancelled)) => return Err(cancelled()),
+        Err(SourceReadError::Remote(error)) => {
             let url = location
                 .remote()
                 .map_or_else(String::new, |object| object.shown_url().to_owned());
@@ -534,7 +530,6 @@ fn provider_original(
         }
     };
     let opener = crate::reader_policy::opener();
-    let _watched = crate::termination::watch_provider_calls();
     // A Lottie source shows the animation it names, or its package's first, and a PDF source the
     // page it names, so describe that one.
     let found = match provider {
@@ -633,20 +628,25 @@ fn sequence_original(
     source: &SourceId,
     resolver: &dyn AssetResolver,
     hardware: &HardwareVideoDecode,
-) -> Option<OriginalState> {
-    let paths = resolver.sequence_frames(source)?;
+) -> Result<Option<OriginalState>, HostError> {
+    let Some(paths) = resolver.sequence_frames(source) else {
+        return Ok(None);
+    };
     if let Err(reason) = alpha2_host_pipeline::providers::frame_files(locators, paths) {
-        return Some(OriginalState::Unsupported { reason });
+        return Ok(Some(OriginalState::Unsupported { reason }));
     }
     let frames = locators.len();
     if let Some(missing) = paths.iter().flatten().find(|path| !path.is_file()) {
-        return Some(offline(missing));
+        return Ok(Some(offline(missing)));
     }
-    let first = paths.iter().flatten().next()?;
+    let Some(first) = paths.iter().flatten().next() else {
+        return Ok(None);
+    };
     let timing = alpha2_extensions::Timing::Rate {
         rate: frame_rate,
         frames,
     };
+    let _watched = crate::termination::watch_provider_calls();
     let read = alpha2_host_pipeline::providers::read_resource(
         &SourceLocation::File(first.clone()),
         alpha2_extensions::MAX_RESOURCE_BYTES,
@@ -661,9 +661,10 @@ fn sequence_original(
             Some(Err(error)) => Err(error.to_string()),
             None => fingerprint(first, false, true, hardware).map(|shape| shape.streams),
         },
+        Err(SourceReadError::Extension(ExtensionError::Cancelled)) => return Err(cancelled()),
         Err(error) => Err(error.to_string()),
     };
-    Some(match streams {
+    Ok(Some(match streams {
         Ok(streams) => OriginalState::Online {
             fingerprint: MediaFingerprint {
                 streams,
@@ -672,7 +673,7 @@ fn sequence_original(
             },
         },
         Err(reason) => OriginalState::Unsupported { reason },
-    })
+    }))
 }
 
 fn original_media(
