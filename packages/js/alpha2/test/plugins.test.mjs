@@ -149,6 +149,18 @@ const DESCRIPTOR = {
   params_schema: { type: "object" },
   outputs: [{ name: "levels", kind: "scalars", channels: ["a"] }],
 };
+const PROCESSOR_DESCRIPTOR = {
+  ...DESCRIPTOR,
+  outputs: [
+    {
+      name: "audio",
+      kind: "audio",
+      format: "f32",
+      sample_rate: 48_000,
+      channels: "mono",
+    },
+  ],
+};
 
 /**
  * A plugin whose module is the ABI's exports with WAT bodies for `begin`, `video`, `end` (each
@@ -170,9 +182,11 @@ async function hostedPlugin({
   abi = '(func (export "alpha2_abi") (result i32) i32.const 1)',
   emit = "(func $emit (param i32 i32) (result i32))",
   videoExport = "alpha2_video",
+  kind = "extractor",
 } = {}) {
   const binaryen = (await import("binaryen")).default;
-  const json = JSON.stringify(DESCRIPTOR);
+  const descriptor = kind === "processor" ? PROCESSOR_DESCRIPTOR : DESCRIPTOR;
+  const json = JSON.stringify(descriptor);
   const packed = (BigInt(json.length) << 32n).toString();
   const module = binaryen.parseText(`(module
     (import "alpha2" "fail" (func $fail (param i32 i32)))
@@ -210,7 +224,7 @@ async function hostedPlugin({
       id: DESCRIPTOR.id,
       version: "0.1.0",
       abi: "alpha2-plugin/1",
-      kind: "extractor",
+      kind,
       artifacts: [
         {
           target: "wasm32",
@@ -222,7 +236,7 @@ async function hostedPlugin({
       ],
       resources,
       about,
-      descriptor: DESCRIPTOR,
+      descriptor,
     }),
   );
   const files = { "manifest.json": manifest, "m.wasm": wasm };
@@ -528,6 +542,43 @@ test("a file is fetched from https or under the manifest, whatever the manifest'
   ])
     assert.deepEqual(await fetched(url), ["PLUGIN_FETCH_FAILED", address]);
 });
+
+test(
+  "a second run of one object records only the files it read",
+  { skip },
+  async () => {
+    const [vocab, model] = ["vocab/first.txt", "model"];
+    for (const kind of ["extractor", "processor"]) {
+      const plugin = await hostedPlugin({
+        kind,
+        resources: SLOTS,
+        options: {
+          supplied: {
+            model: new File(["weights"], "model.onnx"),
+            vocab: [picked("pick/first.txt", "one")],
+          },
+        },
+        fields: `(data (i32.const 60000) "${vocab}${model}")`,
+        video: `(if (result i32) (i64.eqz (local.get 0))
+          (then (call $read (i32.const 60000) (i32.const ${vocab.length}) (i32.const 131072) (i32.const 3)))
+          (else (call $read (i32.const ${60000 + vocab.length}) (i32.const ${model.length}) (i32.const 131072) (i32.const 7))))`,
+      });
+      const session = plugin[kind]();
+      assert.deepEqual(session.madeByPlugin().supplied, []);
+      const files = () =>
+        session.madeByPlugin().supplied.map(({ name }) => name);
+      await session.begin(CONTEXT);
+      session.video(FRAME, {});
+      session.end({});
+      assert.deepEqual(files(), [vocab], kind);
+      await session.begin(CONTEXT);
+      assert.deepEqual(files(), [], kind);
+      session.video({ ...FRAME, time: 1 }, {});
+      session.end({});
+      assert.deepEqual(files(), [model], kind);
+    }
+  },
+);
 
 test(
   "a directory handle fills a directory slot, walked in name order",
