@@ -2117,8 +2117,8 @@ const store = createProxyStore({ wasmUrl: runtimeAssets.wasmUrl });
 const rows = [];
 // The cropped files hold this one's pictures, which no decoder's treatment of a crop can move.
 const uncropped = await decodableVideo("h264-bt709-copy.mp4");
-// Firefox's software decoder shows the columns an H.264 stream hides at its left, as if they were visible.
-const streamCrops = navigator.userAgent.includes("Firefox") ? [] : [
+// Firefox and Safari show the columns an H.264 stream hides at its left, and their frames do not say so.
+const streamCrops = !navigator.userAgent.includes("Chrome") ? [] : [
   ["h264-bt709-crop-left.mp4", 960, 0, 6, { left: 8, top: 0, width: 120, height: 96 }, "120x96"],
   ["h264-clap-turned.mp4", 960, 0, 6, { left: 8, top: 20, width: 72, height: 90 }, "72x120", 270],
 ];

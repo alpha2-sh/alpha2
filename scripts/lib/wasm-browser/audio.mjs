@@ -106,7 +106,6 @@ export function audioPausedPackets() {
 const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
 const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
-const { ALL_FORMATS, BlobSource, Input } = await import("mediabunny");
 const { pausedSound } = await import("/packages/js/alpha2/test/support/paused-sound.mjs");
 if (typeof AudioDecoder === "undefined") {
   report({ skipped: "this browser has no WebCodecs AudioDecoder", capability: "webcodecs-audio" });
@@ -127,8 +126,13 @@ if (typeof AudioDecoder === "undefined") {
     try { return await reads(decoder); } finally { decoder.close(); }
   };
   const decodes = async (file) => {
-    const input = new Input({ source: new BlobSource(new Blob([file])), formats: ALL_FORMATS });
-    try { return await (await input.getPrimaryAudioTrack()).canDecode(); } finally { input.dispose(); }
+    try {
+      await opened(file, async () => {});
+      return true;
+    } catch (error) {
+      if ((await decodeRefusalSkip(error)) === null) throw error;
+      return false;
+    }
   };
   const peak = (plane) => plane.reduce((most, value) => Math.max(most, Math.abs(value)), 0);
   const results = {};

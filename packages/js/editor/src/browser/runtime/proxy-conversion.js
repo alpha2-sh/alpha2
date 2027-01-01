@@ -8,7 +8,6 @@ import {
   Output,
   Quality,
   StreamTarget,
-  VideoSample,
   VideoSampleSink,
   canEncodeVideo,
 } from "mediabunny";
@@ -406,9 +405,9 @@ async function shownRegion(file, video, engine, { hardwareAcceleration }) {
 }
 
 /**
- * `sample` with its pixels in memory, unless it is a picture as decoded. Chrome's encoders read a
- * canvas whose width is no multiple of 4 without its last two columns, and stretch the others over
- * its width.
+ * `sample` on a canvas in memory, unless it is a picture as decoded. Chrome's encoders read a canvas
+ * on the GPU whose width is no multiple of 4 without its last two columns, and stretch the others
+ * over its width.
  * @param {import("mediabunny").VideoSample} sample
  */
 function inMemory(sample) {
@@ -419,14 +418,7 @@ function inMemory(sample) {
   });
   if (!context) return sample;
   sample.draw(context, 0, 0);
-  const { data } = context.getImageData(0, 0, width, height);
-  return new VideoSample(new Uint8Array(data.buffer), {
-    format: "RGBA",
-    codedWidth: width,
-    codedHeight: height,
-    timestamp: sample.timestamp,
-    duration: sample.duration,
-  });
+  return context.canvas;
 }
 
 /**
