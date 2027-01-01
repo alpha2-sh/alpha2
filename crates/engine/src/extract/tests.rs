@@ -1812,6 +1812,17 @@ fn starts(fake: &Fake) -> Vec<i64> {
 }
 
 #[test]
+fn a_source_read_at_a_higher_frame_rate_has_no_total_and_covers_its_span() {
+    let twenty_four = (0..48).map(|frame| frame * 5_000).collect::<Vec<_>>();
+    let (_, mut session) = gridded(range(0, 240_000), vec![], (30, 1));
+    assert_eq!(session.progress()[0].total, None);
+    let seen = progress_seen(&mut session, &mut Fake::new(twenty_four));
+    assert_eq!(seen.last(), Some(&(Stage::End, 0, 48, 240_000)));
+    assert_eq!(session.progress()[0].span, 240_000);
+    assert_eq!(session.progress()[0].total, None);
+}
+
+#[test]
 fn a_source_read_at_a_frame_rate_delivers_the_frame_shown_at_each_grid_time() {
     let thirty = (0..30).map(|frame| frame * 4_000).collect::<Vec<_>>();
     let (digest, session) = gridded(range(0, 120_000), vec![], (5, 1));
@@ -1819,7 +1830,7 @@ fn a_source_read_at_a_frame_rate_delivers_the_frame_shown_at_each_grid_time() {
         session.context().frame_rate.map(FrameRate::numerator),
         Some(5)
     );
-    assert_eq!(session.progress()[0].total, Some(5));
+    assert_eq!(session.progress()[0].total, None);
     let mut fake = Fake::new(thirty.clone());
     let sets = drive(session, &mut digest.clone(), &mut fake).expect("run");
     assert_eq!(digest_times(&sets), vec![0, 24_000, 48_000, 72_000, 96_000]);

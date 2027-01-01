@@ -1104,11 +1104,8 @@ impl InputStepper {
     fn pass_total(&self, pass: usize) -> Option<u64> {
         let Pass { start, direction } = self.passes[pass];
         match &self.input {
-            Input::SourceVideo { grid: None, .. } => None,
-            Input::SourceVideo {
-                grid: Some(rate), ..
-            }
-            | Input::TimelineVideo { rate, .. } => {
+            Input::SourceVideo { .. } => None,
+            Input::TimelineVideo { rate, .. } => {
                 let (first, last) = timeline_frames(self.range(), *rate)?;
                 let at = start_frame(start, *rate, first, last)?;
                 let count = match direction {
