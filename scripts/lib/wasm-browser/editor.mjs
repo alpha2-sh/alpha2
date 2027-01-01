@@ -3057,6 +3057,99 @@ report({
 `;
 }
 
+export function editorStillsStandUpright() {
+  return `
+${prelude}${workerPreview}
+const inWorker = await presentsWebgpu();
+const SECOND = 120000;
+const SHOWN = ["ab cd", "ba dc", "dc ba", "cd ab", "ac bd", "ca db", "db ca", "bd ac"];
+const COLORS = { a: [255, 0, 0], b: [0, 255, 0], c: [0, 0, 255], d: [255, 255, 255] };
+const drawing = new OffscreenCanvas(64, 32);
+const context = /** @type {OffscreenCanvasRenderingContext2D} */ (drawing.getContext("2d"));
+for (const [index, color] of Object.values(COLORS).entries()) {
+  context.fillStyle = "rgb(" + color.join(" ") + ")";
+  context.fillRect((index % 2) * 32, index > 1 ? 16 : 0, 32, 16);
+}
+const bytesOf = async (/** @type {string} */ type) => {
+  const blob = await drawing.convertToBlob({ type, quality: 1 });
+  return blob.type === type ? new Uint8Array(await blob.arrayBuffer()) : null;
+};
+const latin = (/** @type {string} */ text) => Uint8Array.from(text, (letter) => letter.charCodeAt(0));
+const uint32 = (/** @type {number} */ value, little = false) => {
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, value, little);
+  return bytes;
+};
+const join = (/** @type {(Uint8Array | string)[]} */ ...parts) =>
+  new Uint8Array(parts.flatMap((part) => [...(typeof part === "string" ? latin(part) : part)]));
+const crc32 = (/** @type {Uint8Array} */ bytes) => {
+  let crc = -1;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return ~crc >>> 0;
+};
+const exifOf = (/** @type {number} */ orientation, /** @type {string} */ prefix) =>
+  join(prefix, "II*\\0\\x08\\0\\0\\0\\x01\\0\\x12\\x01\\x03\\0\\x01\\0\\0\\0", Uint8Array.of(orientation), "\\0\\0\\0\\0\\0\\0\\0");
+const pngWith = (/** @type {Uint8Array} */ png, /** @type {Uint8Array} */ exif) =>
+  join(png.subarray(0, 33), uint32(exif.length), "eXIf", exif, uint32(crc32(join("eXIf", exif))), png.subarray(33));
+const webpWith = (/** @type {Uint8Array} */ webp, /** @type {Uint8Array} */ exif) => {
+  const first = String.fromCharCode(...webp.subarray(12, 16));
+  const body = join("WEBP", ...(first === "VP8X" ? [] : ["VP8X", uint32(10, true), Uint8Array.of(0x18, 0, 0, 0, 63, 0, 0, 31, 0, 0)]),
+    webp.subarray(12), "EXIF", uint32(exif.length, true), exif);
+  if (first === "VP8X") body[12] |= 8;
+  return join("RIFF", uint32(body.length, true), body);
+};
+const PREFIX = "Exif\\0\\0";
+const png = /** @type {Uint8Array} */ (await bytesOf("image/png"));
+const webp = await bytesOf("image/webp");
+/** @type {{ type: string, orientation: number, bytes: Uint8Array }[]} */
+const stills = [
+  ...SHOWN.map((_, index) => ({ type: "png", orientation: index + 1, bytes: pngWith(png, exifOf(index + 1, PREFIX)) })),
+  { type: "png", orientation: 6, bytes: pngWith(png, exifOf(6, "")) },
+  ...(webp ? ["", PREFIX].map((prefix) => ({ type: "webp", orientation: 6, bytes: webpWith(webp, exifOf(6, prefix)) })) : []),
+];
+const editor = createEditor({ document: createDocument({ schema_version: 1, id: "p", name: "P",
+  settings: { width: 64, height: 64, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 }, sources: [], timeline: { tracks: [] } }) });
+/** @type {string[]} */
+const errors = [];
+const bridge = createBrowserBridge({ editor, audio: false, waveforms: false,
+  runtimeAssets: { ...runtimeAssets, ...(inWorker ? { workerFactory: recordedWorker } : {}) },
+  onError: (/** @type {any} */ error) => errors.push(String(error?.message ?? error)) });
+const ids = [];
+for (const [index, { type, bytes }] of stills.entries())
+  ids.push((await bridge.importFiles([new File([/** @type {any} */ (bytes)], index + "." + type, { type: "image/" + type })])).assetIds[0]);
+const placed = editor.dispatch({ type: "track.add", track: { id: "t", kind: "video", name: "T", clips: ids.map((id, index) => ({
+  id: "c" + index, source_id: id, timeline_range: { start: index * SECOND / 4, end: (index + 1) * SECOND / 4 },
+  source_range: { start: 0, end: SECOND / 4 } })) } });
+if (placed.ok === false) throw placed.error;
+const canvas = document.createElement("canvas");
+document.body.replaceChildren(canvas);
+await bridge.bindPreview(canvas);
+const rows = [];
+for (const [index, { type, orientation }] of stills.entries()) {
+  await bridge.seek(index * SECOND / 4 + 4000);
+  const copy = new OffscreenCanvas(64, 64);
+  const read = /** @type {OffscreenCanvasRenderingContext2D} */ (copy.getContext("2d"));
+  read.drawImage(canvas, 0, 0, 64, 64);
+  const corner = (/** @type {number} */ x, /** @type {number} */ y) => {
+    const pixel = read.getImageData(x, y, 1, 1).data;
+    return Object.entries(COLORS).find(([, color]) => color.every((value, channel) => Math.abs(value - pixel[channel]) < 40))?.[0] ?? "?";
+  };
+  const [x, y] = orientation < 5 ? [16, 24] : [24, 16];
+  const shown = corner(x, y) + corner(63 - x, y) + " " + corner(x, 63 - y) + corner(63 - x, 63 - y);
+  const { width, height } = /** @type {any} */ (bridge.getAsset(ids[index]));
+  const size = width + "x" + height;
+  rows.push({ type, orientation, shown, size,
+    ok: shown === SHOWN[orientation - 1] && size === (orientation < 5 ? "64x32" : "32x64") });
+}
+await bridge.dispose();
+editor.dispose();
+report({ ok: rows.every(({ ok }) => ok) && errors.length === 0, rows, webp: webp !== null, errors });
+`;
+}
+
 export function rendererOversizedProject({ webgpu, webgl2Opens }) {
   return `
 const LIMIT = 8192;

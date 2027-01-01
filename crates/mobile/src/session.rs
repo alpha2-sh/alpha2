@@ -942,7 +942,7 @@ mod tests {
         assert_eq!(stills[0]["frameTime"], 60_000);
         assert_eq!(stills[1]["frameTime"], 0);
         for name in ["late.png", "first.png"] {
-            let decoded = alpha2_host_media::stills::decode_still(
+            let decoded = alpha2_media::stills::decode_still(
                 &std::fs::read(directory.join(name)).expect("png"),
             )
             .expect("decodes");

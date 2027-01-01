@@ -8,7 +8,7 @@ export function orientationPage() {
 <html><head><title>pending</title>
 <script type="importmap">${JSON.stringify({ imports: IMPORTS })}</script>
 </head><body><script type="module">
-import init, { WebEffectRegistry } from "/packages/js/alpha2/wasm/alpha2_wasm.js";
+import init, * as wasm from "/packages/js/alpha2/wasm/alpha2_wasm.js";
 import { chromaSitingForCodec, copyPlanarYuvFrame, uploadPlanarYuvFrame } from "/packages/js/alpha2/dist/hdr-frames.js";
 import { readVideoOrientation } from "/packages/js/alpha2/dist/media.js";
 import { decodeStill, stillRaster } from "/packages/js/editor/dist/browser/runtime/still.js";
@@ -25,7 +25,7 @@ try {
   surface.width = width;
   surface.height = height;
   document.body.append(surface);
-  const engine = await WebEffectRegistry.createForHtmlCanvas(surface);
+  const engine = await wasm.WebEffectRegistry.createForHtmlCanvas(surface);
   engine.loadProject(JSON.stringify(project));
   const stills = {};
   const planar = {};
@@ -34,7 +34,7 @@ try {
   for (const source of project.sources) {
     const blob = await fetch(\`/tests/corpus/\${files[source.id]}\`).then((response) => response.blob());
     if (source.kind === "image") {
-      const bitmap = await decodeStill(blob);
+      const bitmap = await decodeStill(blob, async () => wasm);
       stills[source.id] = stillRaster(bitmap);
       bitmap.close();
       continue;

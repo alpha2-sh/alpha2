@@ -17,7 +17,7 @@ use alpha2_host_media::encode::{
 };
 use alpha2_host_media::partial::{OutputTarget, PartialOutput, SeekNeed};
 use alpha2_host_media::recovery::DecodeReport;
-use alpha2_host_media::stills::{decode_still, read_still};
+use alpha2_host_media::stills::read_still;
 use alpha2_host_media::video_stream::{
     BackendKind, DecodePreference, DecoderReport, StreamOptions, VideoBackends, VideoStream,
 };
@@ -28,6 +28,7 @@ use alpha2_host_pipeline::export::{
 };
 use alpha2_host_pipeline::providers::ProviderFiles;
 use alpha2_host_pipeline::text_file::{decode_user_text, not_text};
+use alpha2_media::stills::decode_still;
 use alpha2_media::{
     CancelToken, Container, DecodeError, EncodeError, EncoderRefusal, OpenFailureKind, SourceId,
     SpeakerLayout,
@@ -1266,7 +1267,7 @@ mod tests {
             .write(true)
             .open(&path)
             .expect("open")
-            .set_len(alpha2_host_media::stills::MAX_STILL_FILE_BYTES + 1)
+            .set_len(alpha2_media::stills::MAX_STILL_FILE_BYTES + 1)
             .expect("sparse length");
         let opened = open_still(&path).map(|still| still.is_some());
         let _ = std::fs::remove_dir_all(&dir);

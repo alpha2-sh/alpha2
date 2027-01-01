@@ -43,7 +43,7 @@ A remote file is measured by range requests. Raw AAC, and MP3 without a usable f
 
 Where a file lists several H.264 or HEVC sequence parameter sets, its facts are those of the set that the first picture uses. A container's crop that leaves nothing of a picture does not apply to it.
 
-A still has the size and the turn its header gives, and square pixels: a print resolution changes nothing.
+A still has the size its header gives and square pixels: a print resolution changes nothing. It stands as the Exif orientation of its PNG, JPEG or WebP file says, natively and in the browser, whether or not the metadata starts with `Exif\0\0`.
 
 | Still | Carries transparency | Opaque | Not known |
 | --- | --- | --- | --- |

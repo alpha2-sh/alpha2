@@ -9,6 +9,7 @@ use alpha2_assets::{AudioStreamFacts, FrameRateEvidence};
 use alpha2_container::{
     AudioCodec, ContainerReader, DemuxError, Source, TrackInfo, TrackKind, VideoCodec, VideoTrack,
 };
+use alpha2_media::stills::still_format;
 use alpha2_media::{CancelToken, ColorMetadata, DecodeError, SampleAspectRatio, StreamAlpha};
 use alpha2_model::{AudioStreamShape, MediaFingerprint, StreamTopology, VideoStreamShape};
 use alpha2_time::{FrameRate, MediaTime};
@@ -17,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::audio_stream::widest_sound;
 use crate::ends::reader_ends;
-use crate::stills::{probe_still_file, still_format};
+use crate::stills::probe_still_file;
 use crate::video_stream::{declared_alpha, packet_or_end, to_media_time};
 use crate::watched::Watched;
 use alpha2_container::parameter_sets::{ParameterSetCodec, SequenceFacts, sequence_facts};

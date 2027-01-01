@@ -6,13 +6,17 @@
 
 mod color;
 mod container;
+mod exif;
 mod failure;
 mod ids;
 mod io;
+mod panic_text;
 mod pcm;
 mod pixels;
 mod rate_control;
 mod rate_control_json;
+#[cfg(feature = "stills")]
+pub mod stills;
 mod url;
 
 pub use color::{
@@ -23,6 +27,7 @@ pub use container::{
     Container, ContainerError, ExportAudioCodec, ExportFormat, ExportFormatRequest,
     resolve_export_format,
 };
+pub use exif::exif_orientation;
 pub use failure::FailureClass;
 pub use ids::{IdError, MAX_ID_BYTES, SourceId};
 pub use io::{
@@ -35,6 +40,7 @@ pub use io::{
     SourceFailure, SourceUrl, Speaker, SpeakerLayout, StreamAlpha, StreamInfo, StreamKind,
     TextAlign, TextTexture, YuvFormat, frame_size_supported, sample_ticks_floor,
 };
+pub use panic_text::panic_text;
 pub use pcm::{PcmSampleFormat, pcm_integer};
 pub use pixels::{
     BitDepth, Chroma, OutputPixels, OutputPixelsError, PixelLayout, PlaneLayout, resolve_pixels,

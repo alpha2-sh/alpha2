@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 
 use resvg::usvg::roxmltree::{Document, Node, NodeId};
+use svgtypes::LengthListParser;
 
 use super::names::{
     Element, Property, attributes, copied, dashes, declaration, decorates, families,
@@ -18,7 +19,9 @@ use super::names::{
     uses_inside, values, variations,
 };
 use super::path_data::{PathData, path_data, points};
+use super::strokes::{Strokes, WIDE, pixels};
 use super::styles::{reading_steps, rule_bytes};
+use super::unread::{Declared, looks_at};
 use crate::api::ExtensionError;
 
 /// Cost of one ancestry level per element for property inheritance (about 18 ns natively, three
@@ -126,6 +129,25 @@ pub(super) struct Conversion {
     pub(super) held_bytes: u64,
 }
 
+#[derive(Default)]
+pub(super) struct Styles<'a> {
+    sheet: simplecss::StyleSheet<'a>,
+    matched: HashMap<NodeId, Vec<usize>>,
+}
+
+impl<'a> Styles<'a> {
+    pub(super) fn declared(&self, node: Node<'a, '_>) -> Vec<Declared<'a>> {
+        let matched = self.matched.get(&node.id()).into_iter().flatten();
+        let style = node.attribute("style").unwrap_or_default();
+        Declared::of(
+            node,
+            matched
+                .flat_map(|&rule| self.sheet.rules[rule].declarations.iter().copied())
+                .chain(simplecss::DeclarationTokenizer::from(style)),
+        )
+    }
+}
+
 /// Pairs per step of a use of a gradient, pattern, clip path, mask or filter and one usvg made: it
 /// looks each up among those it has collected.
 const SERVER_PAIRS_PER_STEP: u64 = 32;
@@ -171,10 +193,10 @@ fn tree_bytes(element: Element) -> u64 {
 }
 
 /// Counts the conversion cost of `doc`, refusing it past its allowance.
-pub(super) fn conversion(
-    doc: &Document,
+pub(super) fn conversion<'a>(
+    doc: &'a Document<'_>,
     allowance: Allowance,
-) -> Result<Conversion, ExtensionError> {
+) -> Result<(Conversion, Styles<'a>), ExtensionError> {
     let mut count = Count::new(allowance);
     count.match_styles(doc)?;
     count.index(doc)?;
@@ -203,11 +225,30 @@ pub(super) fn conversion(
     if root.held_bytes > count.held_budget {
         return Err(too_much_held(count.held_budget));
     }
-    Ok(Conversion {
+    let conversion = Conversion {
         steps,
         depth: root.height,
         held_bytes: root.held_bytes,
-    })
+    };
+    Ok((conversion, count.style_rules))
+}
+
+fn corner_curves(shape: Node<'_, '_>) -> (u64, u64) {
+    let size = |names: &[&str]| {
+        names
+            .iter()
+            .flat_map(|name| values(shape, name))
+            .flat_map(|value| LengthListParser::from(value).flatten())
+            .map(pixels)
+            .fold(0.0, f64::max)
+    };
+    let radius = if shape.tag_name().name() == "rect" {
+        size(&["rx", "ry"]).min(size(&["width", "height"]))
+    } else {
+        size(&["r", "rx", "ry"])
+    };
+    let curves = if radius > 0.0 { 4 } else { 0 };
+    (curves, if radius > WIDE { curves } else { 0 })
 }
 
 fn too_many() -> ExtensionError {
@@ -220,8 +261,8 @@ fn too_many() -> ExtensionError {
 fn too_costly(budget: u64) -> ExtensionError {
     ExtensionError::Budget(format!(
         "reading the SVG takes more than {budget} steps (its elements, each as deep as it nests, \
-         its `use` copies, markers, and references, its paths' arcs, and its styles read and matched \
-         against each element)"
+         its `use` copies, markers, and references, its paths' arcs, its widest strokes on curves, \
+         and its styles read and matched against each element)"
     ))
 }
 
@@ -407,6 +448,7 @@ struct Count<'a> {
     depth_limit: usize,
     held_budget: u64,
     styles: HashMap<NodeId, Styling>,
+    style_rules: Styles<'a>,
     rules: Vec<Vec<(Property, &'a str)>>,
     styled: HashMap<NodeId, Vec<usize>>,
     declared: HashMap<NodeId, Vec<(Property, &'a str)>>,
@@ -448,6 +490,7 @@ struct Count<'a> {
     nodes: u64,
     stops: HashMap<NodeId, Stops>,
     shareable: HashMap<NodeId, bool>,
+    strokes: Strokes,
 }
 
 impl<'a> Count<'a> {
@@ -457,6 +500,7 @@ impl<'a> Count<'a> {
             depth_limit: allowance.depth,
             held_budget: allowance.held_bytes,
             styles: HashMap::new(),
+            style_rules: Styles::default(),
             rules: Vec::new(),
             styled: HashMap::new(),
             declared: HashMap::new(),
@@ -487,6 +531,7 @@ impl<'a> Count<'a> {
             nodes: 0,
             stops: HashMap::new(),
             shareable: HashMap::new(),
+            strokes: Strokes::default(),
         }
     }
 
@@ -507,6 +552,7 @@ impl<'a> Count<'a> {
                 declared.extend(Property::named(name).map(|property| (property, value)));
                 hidden |= may_hide(name, value);
                 self.text_may_vanish |= may_shrink_to_nothing(name, value);
+                self.strokes.take(name, value);
             }
             if let Some(style) = node.attribute("style") {
                 let steps = reading_steps(style);
@@ -522,6 +568,7 @@ impl<'a> Count<'a> {
                     declared.extend(declaration(name, value));
                     hidden |= may_hide(name, value);
                     self.text_may_vanish |= may_shrink_to_nothing(name, value);
+                    self.strokes.take(name, value);
                 }
             }
             if hidden {
@@ -531,7 +578,7 @@ impl<'a> Count<'a> {
                 self.declared.insert(node.id(), declared);
             }
         }
-        self.matching = self.matching.saturating_add(read);
+        self.matching = self.matching.saturating_add(read.saturating_mul(3));
         for &(property, value) in self.declared.values().chain(&self.rules).flatten() {
             self.inherits_wrapping |= wraps(property) && value == "inherit";
             self.names_outer_paint |= property.paints() && outer_paint(value).is_some();
@@ -550,9 +597,10 @@ impl<'a> Count<'a> {
         Ok(())
     }
 
-    /// Matches every style rule against every element as usvg will, stopping once the budget is
-    /// spent.
-    fn match_styles(&mut self, doc: &'a Document<'_>) -> Result<(), ExtensionError> {
+    fn sheet(
+        &self,
+        doc: &'a Document<'_>,
+    ) -> Result<(simplecss::StyleSheet<'a>, u64, u64), ExtensionError> {
         let mut sheet = simplecss::StyleSheet::new();
         let (mut read, mut bytes) = (0_u64, 0_u64);
         for node in doc.descendants().filter(|node| node.has_tag_name("style")) {
@@ -571,9 +619,16 @@ impl<'a> Count<'a> {
                 sheet.parse_more(text);
             }
         }
+        Ok((sheet, read, bytes))
+    }
+
+    /// Matches every style rule against every element as usvg will, stopping once the budget is
+    /// spent.
+    fn match_styles(&mut self, doc: &'a Document<'_>) -> Result<(), ExtensionError> {
+        let (sheet, read, mut bytes) = self.sheet(doc)?;
         // usvg reads and matches the rules again, so this pass may spend half the budget and counts
-        // too.
-        self.matching = read.saturating_mul(2);
+        // too, as does the scan for what neither reads.
+        self.matching = read.saturating_mul(3);
         if sheet.rules.is_empty() {
             return Ok(());
         }
@@ -587,6 +642,9 @@ impl<'a> Count<'a> {
                     .collect()
             })
             .collect();
+        for declared in sheet.rules.iter().flat_map(|rule| &rule.declarations) {
+            self.strokes.take(declared.name, declared.value);
+        }
         let declares = |rule: &simplecss::Rule<'_>, tells: fn(&str, &str) -> bool| {
             rule.declarations
                 .iter()
@@ -597,6 +655,12 @@ impl<'a> Count<'a> {
             .iter()
             .map(|rule| declares(rule, may_hide))
             .collect();
+        let looked_at: Vec<_> = sheet
+            .rules
+            .iter()
+            .map(|rule| declares(rule, |name, _| looks_at(name)))
+            .collect();
+        let mut matched = HashMap::<NodeId, Vec<usize>>::new();
         self.text_may_vanish = sheet
             .rules
             .iter()
@@ -625,6 +689,9 @@ impl<'a> Count<'a> {
                     if bytes.saturating_add(styling.bytes) > self.held_budget {
                         return Err(too_much_read(self.held_budget));
                     }
+                    if looked_at[at] {
+                        matched.entry(node.id()).or_default().push(at);
+                    }
                     if hiding[at] {
                         self.may_be_hidden.insert(node.id());
                     }
@@ -645,6 +712,7 @@ impl<'a> Count<'a> {
             styling.steps = styling.steps.saturating_add(before - meter.left.get());
             self.styles.insert(node.id(), styling);
         }
+        self.style_rules = Styles { sheet, matched };
         // usvg's matching is added per converted copy in the subtree walk.
         self.matching = self
             .matching
@@ -976,7 +1044,11 @@ impl<'a> Count<'a> {
 
     fn charge_own(&mut self, node: Node<'a, '_>, element: Element, subtree: &mut Subtree) {
         match element {
-            Element::Path | Element::Polyline => subtree.charge_path(self.path(node)),
+            Element::Path | Element::Polyline => {
+                let path = self.path(node);
+                subtree.charge_path(path);
+                subtree.charge_work(self.strokes.curve_steps(path.wide_curves, path.curves));
+            }
             Element::TextPath => {
                 // A text path reads the path it follows again.
                 for link in self.linked(node) {
@@ -1009,7 +1081,8 @@ impl<'a> Count<'a> {
                 let pairs = chars.saturating_mul(chars) / 2;
                 subtree.elements = subtree.elements.saturating_add(chars);
                 subtree.hold(chars, TEXT_CHAR_BYTES);
-                subtree.charge_work(chars.saturating_mul(TEXT_CHAR_STEPS));
+                let steps = TEXT_CHAR_STEPS.saturating_add(self.strokes.glyph_curve_steps());
+                subtree.charge_work(chars.saturating_mul(steps));
                 subtree.charge_work(pairs / TEXT_PAIRS_PER_STEP);
                 let mut chunks = Chunks::default();
                 self.chunks(node, true, &mut chunks);
@@ -1026,8 +1099,11 @@ impl<'a> Count<'a> {
                 let primitives = node.children().filter(Node::is_element).count() as u64;
                 subtree.charge_work(inputs.saturating_mul(primitives) / INPUT_PAIRS_PER_STEP);
             }
-            Element::BasicShape
-            | Element::ClipPath
+            Element::BasicShape => {
+                let (curves, wide) = corner_curves(node);
+                subtree.charge_work(self.strokes.curve_steps(wide, curves));
+            }
+            Element::ClipPath
             | Element::FilterPrimitive
             | Element::Group
             | Element::Line
@@ -1307,7 +1383,7 @@ impl<'a> Count<'a> {
                 PathData {
                     vertices: points,
                     points,
-                    steps: 0,
+                    ..PathData::default()
                 }
             }
             _ => PathData::default(),
@@ -1913,6 +1989,10 @@ mod tests {
         depth: super::super::MAX_NESTING,
         held_bytes: super::super::MAX_CONVERTED_BYTES,
     };
+
+    fn conversion(doc: &Document, allowance: Allowance) -> Result<Conversion, ExtensionError> {
+        super::conversion(doc, allowance).map(|(conversion, _)| conversion)
+    }
 
     fn parse(text: &str) -> Document<'_> {
         Document::parse(text).expect("parses")

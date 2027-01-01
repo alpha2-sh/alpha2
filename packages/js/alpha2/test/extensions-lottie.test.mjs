@@ -85,9 +85,9 @@ test(
             attempt,
             // A trap would be a RuntimeError.
             (error) =>
-              typeof error === "string" &&
-              error.startsWith(prefix[outcome]) &&
-              error.includes(message),
+              error.kind === outcome &&
+              error.message.startsWith(prefix[outcome]) &&
+              error.message.includes(message),
             name,
           );
         }

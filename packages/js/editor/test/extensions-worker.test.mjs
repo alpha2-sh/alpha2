@@ -211,6 +211,8 @@ test(
         ),
         (error) =>
           error.code === "unreadable_media" &&
+          error.cause.name === "ExtensionSourceError" &&
+          error.cause.kind === "budget" &&
           /^Cannot read morphology\.svg: too large: drawing the SVG/.test(
             error.message,
           ),

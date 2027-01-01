@@ -1,7 +1,7 @@
 #[cfg(feature = "svg")]
 use super::hostile::{
     SvgLink, svg_doubling_masks, svg_filter_results, svg_links_back, svg_mask_chain,
-    svg_nested_patterns, svg_reference_chain, svg_self_referencing_pattern,
+    svg_nested_images, svg_nested_patterns, svg_reference_chain, svg_self_referencing_pattern,
 };
 use super::*;
 
@@ -956,6 +956,241 @@ fn an_svg_is_charged_for_the_dashes_and_edges_it_draws() {
 
 #[cfg(feature = "svg")]
 #[test]
+fn dashes_cost_what_the_same_bars_cost_as_a_filled_path() {
+    use super::hostile::{svg_dashed_copies, svg_dashed_line};
+    let too_costly = "drawing the SVG at 1920x1080 costs more than 256 times its canvas";
+    let bars = "h.5v1080h-.5zm1 0".repeat(1920);
+    refused_as(
+        svg_drawn(
+            &svg_document(1920, 1080, &format!(r#"<path fill="red" d="M0 0{bars}"/>"#)),
+            (0, 0),
+        ),
+        too_costly,
+    );
+    let thousand = vec!["0.001"; 1000].join(" ");
+    for (width, dashes) in [
+        (1080, "0.5 0.5"),
+        (1080, "0.001 0.001"),
+        (100, "0.01 0.01"),
+        (10, "0.001 0.001"),
+        (1080, thousand.as_str()),
+    ] {
+        refused_as(
+            svg_drawn(&svg_dashed_line(width, dashes), (0, 0)),
+            too_costly,
+        );
+    }
+    let lines = |count: usize, style: &str| {
+        let lines = (0..count)
+            .map(|line| format!(r#"<path d="M 0 {} H 1920"/>"#, 5 * line + 2))
+            .collect::<Vec<_>>()
+            .concat();
+        svg_document(
+            1920,
+            1080,
+            &format!(r#"<g stroke="red" {style}>{lines}</g>"#),
+        )
+    };
+    refused_as(
+        svg_drawn(
+            &lines(50, &format!(r#"stroke-dasharray="{thousand}""#)),
+            (0, 0),
+        ),
+        too_costly,
+    );
+    let circles = r#"<circle cx="960" cy="540" r="400" fill="none" stroke="red" stroke-width="40" stroke-dasharray="2"/>"#;
+    for accepted in [
+        svg_dashed_line(4, "2 2"),
+        svg_dashed_line(1080, "4 4"),
+        svg_dashed_copies(10, 1),
+        lines(
+            200,
+            r#"stroke-width="2" stroke-linecap="round" stroke-dasharray="0 4""#,
+        ),
+        lines(200, r#"stroke-dasharray="1""#),
+        svg_document(
+            1920,
+            1080,
+            r#"<path d="M 960 0 V 1080" stroke="red" stroke-width="1900" stroke-dasharray="1"/>"#,
+        ),
+        svg_document(1920, 1080, &circles.repeat(8)),
+    ] {
+        assert_eq!(svg_drawn(&accepted, (0, 0)).expect("drawn"), (1920, 1080));
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_filter_primitive_costs_more_than_its_pixels() {
+    use super::hostile::svg_small_noises;
+    let too_costly = "drawing the SVG at 1920x1080 costs more than 256 times its canvas";
+    for shapes in [100, 3900] {
+        refused_as(
+            svg_drawn(&svg_small_noises(1000, shapes), (0, 0)),
+            too_costly,
+        );
+    }
+    let floods = svg_small_noises(1000, 3900)
+        .replace(r#"<feTurbulence baseFrequency=".05"/>"#, "<feFlood/>");
+    refused_as(svg_drawn(&floods, (0, 0)), too_costly);
+    for accepted in [
+        svg_small_noises(10, 100),
+        svg_document(
+            1920,
+            1080,
+            r#"<filter id="n" x="0" y="0" width="1" height="1"><feTurbulence baseFrequency=".05" numOctaves="4"/></filter><rect width="1920" height="1080" filter="url(#n)"/>"#,
+        ),
+    ] {
+        assert_eq!(svg_drawn(&accepted, (0, 0)).expect("drawn"), (1920, 1080));
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_filter_length_past_what_resvg_holds_is_refused() {
+    let filtered = |primitive: &str| {
+        svg_document(
+            4000,
+            100,
+            &format!(
+                r#"<filter id="f" x="0" y="0" width="1" height="1">{primitive}</filter><rect width="4000" height="100" filter="url(#f)"/>"#
+            ),
+        )
+    };
+    for (primitive, says) in [
+        (
+            r#"<feGaussianBlur stdDeviation="2e6"/>"#,
+            r#"feGaussianBlur in filter "f" more than 16384 pixels"#,
+        ),
+        (
+            r#"<feGaussianBlur stdDeviation="0 16385"/>"#,
+            "feGaussianBlur",
+        ),
+        (r#"<feDropShadow stdDeviation="1e9"/>"#, "feDropShadow"),
+        (r#"<feMorphology radius="1e9"/>"#, "feMorphology"),
+        (r#"<feMorphology radius="1e30 1"/>"#, "feMorphology"),
+        (
+            r#"<feTurbulence baseFrequency="1e7" numOctaves="3"/>"#,
+            "feTurbulence in filter",
+        ),
+        (
+            r#"<feTurbulence baseFrequency="1e9" stitchTiles="stitch"/>"#,
+            "feTurbulence in filter",
+        ),
+    ] {
+        refused_as(svg_drawn(&filtered(primitive), (0, 0)), says);
+    }
+    refused_as(
+        svg_drawn(
+            &svg_document(
+                64,
+                64,
+                r#"<rect width="9" height="9" style="filter:blur(1e9px)"/>"#,
+            ),
+            (0, 0),
+        ),
+        "more than 16384 pixels",
+    );
+    for primitive in [
+        r#"<feGaussianBlur stdDeviation="16384"/>"#,
+        r#"<feTurbulence baseFrequency="0.9" numOctaves="10"/>"#,
+    ] {
+        assert_eq!(
+            svg_drawn(&filtered(primitive), (0, 0)).expect("drawn"),
+            (4000, 100)
+        );
+    }
+    let small = svg_document(
+        40,
+        40,
+        r#"<filter id="f"><feGaussianBlur stdDeviation="9000"/></filter><rect width="9" height="9" filter="url(#f)"/>"#,
+    );
+    assert_eq!(svg_drawn(&small, (0, 0)).expect("drawn"), (40, 40));
+    refused_as(svg_drawn(&small, (80, 80)), "more than 16384 pixels");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_region_too_large_to_multiply_is_refused_before_usvg_reads_it() {
+    for (what, body) in [
+        (
+            "a mask",
+            r#"<mask id="m" width="1e38" height="1e38"><path d="M0 0h9v9z"/></mask><rect width="64" height="64" mask="url(#m)"/>"#,
+        ),
+        (
+            "a pattern",
+            r#"<pattern id="m" width="1e38" height="1e38"><path d="M0 0h9v9z"/></pattern><rect width="64" height="64" fill="url(#m)"/>"#,
+        ),
+        (
+            "a filter",
+            r#"<filter id="m" width="1e38" height="1e38"><feFlood/></filter><rect width="64" height="64" filter="url(#m)"/>"#,
+        ),
+        (
+            "a masked rectangle",
+            r#"<mask id="m"><path d="M0 0h9v9z"/></mask><rect width="3.4e38" height="9" mask="url(#m)"/>"#,
+        ),
+    ] {
+        let drawn = svg_drawn(&svg_document(64, 64, body), (0, 0));
+        assert!(
+            matches!(&drawn, Err(ExtensionError::Budget(says)) if says.contains("1e15")),
+            "{what}: {drawn:?}"
+        );
+    }
+    let large = svg_document(64, 64, r#"<rect y="70" width="1e15" height="9"/>"#);
+    refused_as(svg_drawn(&large, (0, 0)), "places");
+    let noise = svg_document(
+        64,
+        64,
+        r#"<linearGradient id="g" gradientTransform="matrix(2,-1.6e-32,0,2,0,0)"><stop/><stop offset="1"/></linearGradient><rect width="9" height="9" fill="url(#g)"/>"#,
+    );
+    svg_drawn(&noise, (0, 0)).expect("a matrix with rounding noise opens");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_region_that_rounds_to_nothing_far_from_the_start_is_refused() {
+    let patterned = |x: &str| {
+        svg_document(
+            64,
+            64,
+            &format!(
+                r#"<pattern id="p" width=".25" height=".25"><circle r="2"/></pattern><rect x="{x}" width="200" height="9" fill="url(#p)"/>"#
+            ),
+        )
+    };
+    refused_as(
+        svg_drawn(&patterned("2147483648"), (0, 0)),
+        "`rect` more than 16777216 from 0",
+    );
+    svg_drawn(&patterned("200000"), (0, 0)).expect("drawn");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_stroke_too_wide_or_a_curve_too_large_to_be_stroked_is_refused_before_usvg_reads_it() {
+    let too_slow = "its widest strokes on curves";
+    for body in [
+        r#"<circle r="1e9" stroke="red" stroke-width="2147483648"/>"#.to_owned(),
+        r#"<path d="M1 2C3 4 5 6 7 1e9" stroke="red" style="stroke-width:1e8"/>"#.to_owned(),
+        r#"<style>path { stroke: red; stroke-width: 20000in }</style><path d="M1 2a3 4 5 0 0 7 8"/>"#
+            .to_owned(),
+        r#"<ellipse rx="1e7" ry="9" stroke="red" stroke-width="1e6"/>"#.repeat(99),
+        r#"<path d="M1 2q9 9 1e7 9t9 9" stroke="red" stroke-width="1e6"/>"#.repeat(199),
+    ] {
+        refused_as(svg_drawn(&svg_document(64, 64, &body), (0, 0)), too_slow);
+    }
+    let dots = r#"<circle cx="9000000" cy="9000000" r="2000" stroke="red" stroke-width="1000"/>"#;
+    for body in [
+        r#"<line x2="9" stroke="red" stroke-width="1e5"/>"#.to_owned(),
+        r#"<circle cy="9" r="9" stroke="red" stroke-width="1e5"/>"#.to_owned(),
+        format!(r#"<g transform="scale(.000006)">{}</g>"#, dots.repeat(1000)),
+    ] {
+        svg_drawn(&svg_document(64, 64, &body), (0, 0)).expect("drawn");
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
 fn an_svg_whose_style_rules_cost_more_than_half_the_reading_budget_to_match_is_refused() {
     // usvg matches the rules again after the metered pass, so each pass gets half the budget.
     let document = svg_document(
@@ -1552,4 +1787,219 @@ fn an_svg_without_text_asks_for_no_fonts() {
     assert_eq!(asked(r#"<rect width="9" height="9"/>"#), 0);
     let text = r#"<text y="9" font-family="Nope">A</text>"#;
     assert_eq!(asked(&format!("{text}{text}")), 1);
+}
+
+#[cfg(feature = "svg")]
+fn svg_source(document: &str) -> Box<dyn crate::VisualSource> {
+    Registry::with_defaults()
+        .open(
+            &ProviderSource::Svg,
+            Some(document.as_bytes().into()),
+            Arc::new(NoResources),
+        )
+        .expect("opens")
+}
+
+#[cfg(feature = "svg")]
+fn svg_unread(body: &str) -> Vec<(String, String, usize)> {
+    unread_in(&svg_document(40, 40, body))
+}
+
+#[cfg(feature = "svg")]
+fn unread_in(document: &str) -> Vec<(String, String, usize)> {
+    svg_source(document)
+        .report()
+        .diagnostics
+        .iter()
+        .map(|diagnostic| match diagnostic {
+            Diagnostic::UnsupportedFeature {
+                feature,
+                path,
+                count,
+            } => (feature.clone(), path.clone(), *count),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_value_of_an_svg_that_is_passed_over_is_reported_with_its_place() {
+    for (body, feature, path, count) in [
+        (
+            r#"<style>:root{--k:#0ff} g{--k:#ff0} .v{fill:var(--k,#f0f)}</style><g/><g><rect class="v"/><rect class="v"/></g>"#,
+            "CSS variables",
+            "/svg/g[2]/rect[1]",
+            2,
+        ),
+        (
+            r#"<rect fill="oklch(0.7 0.2 150)"/><rect style="fill:lab(50% 0 0)"/>"#,
+            "lab, lch, oklab and oklch colors",
+            "/svg/rect[1]",
+            2,
+        ),
+        (
+            r#"<linearGradient><stop/><stop stop-color="color(display-p3 1 0 0)"/></linearGradient>"#,
+            "color() and color-mix() colors",
+            "/svg/linearGradient[1]/stop[2]",
+            1,
+        ),
+        (
+            r#"<path d="M0 0" stroke="url(other.svg#paint)"/>"#,
+            "paints of another document",
+            "/svg/path[1]",
+            1,
+        ),
+        (
+            r#"<use href="other.svg#part"/>"#,
+            "parts of another document",
+            "/svg/use[1]",
+            1,
+        ),
+        (
+            r#"<rect style="transform:rotate(calc(1turn / 8))"/>"#,
+            "CSS units and functions in transform",
+            "/svg/rect[1]",
+            1,
+        ),
+        (
+            r#"<rect style="rotate:45deg"/>"#,
+            "CSS transform properties other than transform",
+            "/svg/rect[1]",
+            1,
+        ),
+        (
+            r#"<rect style="width:calc(5px + 5px)"/>"#,
+            "geometry in CSS",
+            "/svg/rect[1]",
+            1,
+        ),
+        (
+            r#"<rect style="clip-path:circle(50px at 100px 100px)"/><rect clip-path="inset(20px)"/>"#,
+            "CSS shapes in clip-path",
+            "/svg/rect[1]",
+            2,
+        ),
+        (
+            r#"<rect style="mask:linear-gradient(red, blue)"/>"#,
+            "CSS pictures in mask",
+            "/svg/rect[1]",
+            1,
+        ),
+        (
+            r#"<rect style="stroke-width:calc(5px + 5px)"/>"#,
+            "calc() and functions like it",
+            "/svg/rect[1]",
+            1,
+        ),
+        (
+            r#"<text font-size="2rem"> </text>"#,
+            "lengths in units past CSS 2",
+            "/svg/text[1]",
+            1,
+        ),
+        (
+            r#"<rect vector-effect="non-scaling-stroke"/>"#,
+            "vector-effect",
+            "/svg/rect[1]",
+            1,
+        ),
+        (
+            r#"<rect style="animation:spin 1s"/>"#,
+            "CSS animations",
+            "/svg/rect[1]",
+            1,
+        ),
+    ] {
+        assert_eq!(
+            svg_unread(body),
+            [(feature.to_owned(), path.to_owned(), count)],
+            "{body}"
+        );
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn an_element_or_rule_of_an_svg_that_is_passed_over_is_reported_with_its_place() {
+    for (body, feature, path, count) in [
+        (
+            r"<circle><set/><animate><g/></animate></circle>",
+            "animation elements",
+            "/svg/circle[1]/set[1]",
+            2,
+        ),
+        (
+            r#"<foreignObject><p xmlns="http://www.w3.org/1999/xhtml">a</p></foreignObject>"#,
+            "foreignObject elements",
+            "/svg/foreignObject[1]",
+            1,
+        ),
+        (
+            r"<style>rect:nth-child(2), g, rect:not(.k) { stroke: red }</style>",
+            "CSS selectors past CSS 2",
+            "/svg/style[1]",
+            2,
+        ),
+        (
+            r"<style/><style>@media screen { rect { fill: red } }</style>",
+            "@media rules",
+            "/svg/style[2]",
+            1,
+        ),
+        (
+            r#"<style>@import url("a.css");</style>"#,
+            "@import rules",
+            "/svg/style[1]",
+            1,
+        ),
+        (
+            r#"<text style="font:12px/1.5 Arial;fill:red"> </text>"#,
+            "styles after one the CSS reader stops at",
+            "/svg/text[1]",
+            2,
+        ),
+    ] {
+        assert_eq!(
+            svg_unread(body),
+            [(feature.to_owned(), path.to_owned(), count)],
+            "{body}"
+        );
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn an_svg_the_reader_reads_as_written_reports_nothing() {
+    for body in [
+        r#"<title>t</title><desc>d</desc><metadata><r xmlns="urn:r"/></metadata><script>s</script><view/>"#,
+        r#"<switch><foreignObject requiredExtensions="http://ns.adobe.com/AdobeIllustrator/10.0/"/><g/></switch>"#,
+        r#"<style>@charset "utf-8"; @namespace "a"; @font-face { font-family: a } @keyframes k { to { fill: red } }</style>"#,
+        r"<style>@media (prefers-color-scheme: dark) { rect { fill: #fff } } @media print { rect { fill: #000 } }</style>",
+        r#"<style>:root { --unused: 1 } .a:hover, .a:focus-visible { fill: red } rect:first-child, g > .b + [c="d"] { fill: #0a0 !important }</style><rect class="a"/>"#,
+        r"<style>/* no */ .unused { fill: oklch(1 0 0) } svg { width: 100%; height: auto; background: none }</style><rect/>",
+        r#"<rect style="fill:#f00;stroke:none;fill-opacity:1;-inkscape-stroke:none;enable-background:new 0 0 9 9;font-family:'A B', serif;line-height:125%;"/>"#,
+        r#"<rect fill="rgb(100%,50%,0%)" stroke="hsla(120,100%,25%,.5)" style="color:currentColor;mix-blend-mode:screen;opacity:50%"/>"#,
+        r#"<rect fill="url(#none) red" stroke="context-stroke" filter="url(#none) blur(2)" clip-path="url(#c)" mask="none"/>"#,
+        r#"<rect style="transform:translate(5,5) rotate(20);transform-origin:90px 90px;transform-box:view-box"/>"#,
+        r#"<rect style="fill:oklch(1 0 0);fill:red" fill="lab(1 1 1)"/><rect fill="" transform="rotate(10deg)"/>"#,
+        r#"<text style="font:italic bold 12px Arial;letter-spacing:normal" font-size="larger"> </text>"#,
+        r#"<z:foreignObject xmlns:z="urn:z"/><rect x="1" width="2" rx="auto" stroke-dasharray="1 2%"/>"#,
+    ] {
+        assert_eq!(svg_unread(body), [], "{body}");
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn the_features_of_svg_images_are_counted_with_their_places_in_them() {
+    let inner = svg_document(9, 9, r#"<g/><g><rect fill="lch(1 1 1)"/></g>"#);
+    assert_eq!(
+        unread_in(&svg_nested_images(&inner, 3)),
+        [(
+            "lab, lch, oklab and oklch colors".to_owned(),
+            "/svg/g[2]/rect[1]".to_owned(),
+            3
+        )]
+    );
 }

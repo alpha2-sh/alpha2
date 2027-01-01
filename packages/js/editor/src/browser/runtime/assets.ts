@@ -388,7 +388,7 @@ export class AssetLibrary {
     file: MediaFile,
     thumbnailWidth: number | null,
   ): Promise<ImageAsset> {
-    const bitmap = await decodeStill(file);
+    const bitmap = await decodeStill(file, engineLoader(this.#wasmUrl));
     let width: number;
     let height: number;
     let thumbnail: ThumbnailCanvas | null = null;

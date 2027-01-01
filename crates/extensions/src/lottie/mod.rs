@@ -13,6 +13,8 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use alpha2_media::Orientation;
+use alpha2_media::stills::{decode_still, probe_still};
 use alpha2_time::{FrameRate, MediaTime};
 use base64::Engine as _;
 use kurbo::{Affine, PathEl, Shape};
@@ -33,6 +35,7 @@ use crate::api::{
     Timing, VisualFrame, VisualProvider, VisualSource,
 };
 use crate::budget::{MAX_HELD_PIXELS, check_canvas, check_document_size, check_image_pixels};
+use crate::raster::refusal;
 
 /// Most frames an animation may span.
 const MAX_LOTTIE_FRAMES: f64 = 100_000.0;
@@ -116,13 +119,14 @@ impl LottieSource {
         let text = serde_json::to_vec(&sanitized)
             .map_err(|error| ExtensionError::Malformed(error.to_string()))?;
         drop(sanitized);
-        let composition = Composition::from_slice(&text)
+        let mut composition = Composition::from_slice(&text)
             .map_err(|error| ExtensionError::Malformed(format!("{error:?}")))?;
         drop(text);
+        let fades = take_fades(&mut composition, held.faded);
         // Each asset is sized from its header and counted before it is decoded; assets naming one
         // file share one decode and count once.
         let mut images = HashMap::new();
-        let mut decoded = HashMap::<String, Option<Arc<Pixmap>>>::new();
+        let mut decoded = HashMap::<String, Result<Arc<Pixmap>, Undrawn>>::new();
         let mut pixels = 0_u64;
         for (id, asset) in composition.images.iter().collect::<BTreeMap<_, _>>() {
             let key = asset_key(asset);
@@ -130,36 +134,44 @@ impl LottieSource {
                 known.clone()
             } else {
                 let pixmap = match image_bytes(asset, package.as_ref(), resolver)? {
-                    Some(bytes) => {
-                        if let Some((width, height)) = crate::raster::png_size(&bytes)
-                            && check_canvas(width, height).is_ok()
-                        {
+                    Some(bytes) => match image_size(&bytes) {
+                        Ok((width, height)) => {
                             pixels = pixels.saturating_add(u64::from(width) * u64::from(height));
                             check_image_pixels(pixels)?;
+                            decode_image(&bytes)
+                                .map(Arc::new)
+                                .map_err(Undrawn::Unreadable)
                         }
-                        decode_image(&bytes).map(Arc::new)
-                    }
-                    None => None,
+                        Err(undrawn) => Err(undrawn),
+                    },
+                    None => Err(Undrawn::Missing),
                 };
                 decoded.insert(key, pixmap.clone());
                 pixmap
             };
-            match pixmap {
-                Some(pixmap) => {
+            let href = || {
+                format!(
+                    "{}{}",
+                    asset.directory.clone().unwrap_or_default(),
+                    short(&asset.file_name)
+                )
+            };
+            report.diagnostics.push(match pixmap {
+                Ok(pixmap) => {
                     images.insert(id.clone(), pixmap);
+                    continue;
                 }
-                None => report.diagnostics.push(Diagnostic::MissingImage {
-                    href: format!(
-                        "{}{}",
-                        asset.directory.clone().unwrap_or_default(),
-                        short(&asset.file_name)
-                    ),
-                }),
-            }
+                Err(Undrawn::Missing) => Diagnostic::MissingImage { href: href() },
+                Err(Undrawn::Unreadable(reason)) => Diagnostic::UnreadableImage {
+                    href: href(),
+                    reason,
+                },
+            });
         }
         Ok(Self {
             composition,
             composition_bytes: held.composition,
+            fades,
             depth: held.depth,
             renderer: Renderer::new(),
             images,
@@ -540,6 +552,7 @@ struct Held {
     /// Most offscreen layers a frame holds, each the size drawn.
     depth: u64,
     composition: usize,
+    faded: normalize::LayersBySet,
 }
 
 fn inspect(json: Value, format: Format) -> Result<(ProbeReport, Held, Value), ExtensionError> {
@@ -567,6 +580,7 @@ fn inspect(json: Value, format: Format) -> Result<(ProbeReport, Held, Value), Ex
     let normalize::Normalized {
         diagnostics,
         depth,
+        faded,
         held,
     } = normalized;
     check_held(depth, width, height)?;
@@ -590,6 +604,7 @@ fn inspect(json: Value, format: Format) -> Result<(ProbeReport, Held, Value), Ex
         Held {
             depth,
             composition: held,
+            faded,
         },
         sanitized,
     ))
@@ -661,10 +676,39 @@ fn image_bytes(
 }
 
 /// A PNG image asset as a premultiplied pixmap; other formats are reported missing.
-fn decode_image(bytes: &[u8]) -> Option<Pixmap> {
-    let (width, height, mut pixels) = crate::raster::decode_png(bytes).ok()?;
+#[derive(Clone)]
+enum Undrawn {
+    Missing,
+    Unreadable(String),
+}
+
+fn image_size(bytes: &[u8]) -> Result<(u32, u32), Undrawn> {
+    let (width, height) = if let Some(size) = crate::raster::png_size(bytes) {
+        size
+    } else {
+        let info = probe_still(bytes).map_err(|error| Undrawn::Unreadable(refusal(error)))?;
+        (info.width, info.height)
+    };
+    check_canvas(width, height).map_err(|_| Undrawn::Missing)?;
+    Ok((width, height))
+}
+
+fn decode_image(bytes: &[u8]) -> Result<Pixmap, String> {
+    let (size, stored, orientation) = if crate::raster::png_size(bytes).is_some() {
+        let (width, height, pixels) =
+            crate::raster::decode_png(bytes).map_err(|error| error.to_string())?;
+        let orientation = probe_still(bytes).map_or(Orientation::UPRIGHT, |info| info.orientation);
+        ((width, height), pixels, orientation)
+    } else {
+        let still = decode_still(bytes).map_err(refusal)?;
+        let info = still.info;
+        ((info.width, info.height), still.rgba, info.orientation)
+    };
+    let ((width, height), mut pixels) = crate::raster::upright(size, stored, orientation);
     crate::api::premultiply(&mut pixels);
-    Pixmap::from_vec(pixels, IntSize::from_wh(width, height)?)
+    IntSize::from_wh(width, height)
+        .and_then(|size| Pixmap::from_vec(pixels, size))
+        .ok_or_else(|| "it has no pixels".into())
 }
 
 fn short(name: &str) -> String {
@@ -675,10 +719,11 @@ fn short(name: &str) -> String {
     }
 }
 
-/// An open Lottie animation; PNG assets are decoded once at open.
+/// An open Lottie animation; image assets are decoded once at open.
 struct LottieSource {
     composition: Composition,
     composition_bytes: usize,
+    fades: Vec<LayerFade>,
     /// Most offscreen layers a frame holds, each the size drawn.
     depth: u64,
     renderer: Renderer,
@@ -732,9 +777,9 @@ impl VisualSource for LottieSource {
 
     fn draw(&mut self, shape: &FrameShape, memory: &mut [u8]) -> Result<(), ExtensionError> {
         let (width, height) = (shape.width, shape.height);
-        let mut sink = SkiaSink::new(memory, width, height, &self.images)?;
         #[allow(clippy::cast_precision_loss)]
         let frame = self.composition.frames.start + shape.index as f64;
+        let mut sink = SkiaSink::new(memory, width, height, &self.images, &self.fades, frame)?;
         let transform = Affine::scale_non_uniform(
             f64::from(width) / f64::from(self.report.width),
             f64::from(height) / f64::from(self.report.height),
@@ -774,6 +819,39 @@ fn fitted(width: u32, height: u32, fit: (u32, u32)) -> (u32, u32) {
     )
 }
 
+struct LayerFade {
+    set: usize,
+    start: f64,
+    stretch: f64,
+    opacity: Option<velato::model::Value<f64>>,
+}
+
+// velato 0.12 gives a layer's name, and no other trace of the layer, to `begin_layer_group`.
+fn take_fades(composition: &mut Composition, faded: normalize::LayersBySet) -> Vec<LayerFade> {
+    let faded = faded.into_iter().collect::<HashMap<_, _>>();
+    let mut named = Vec::new();
+    let root = (None, &mut composition.layers);
+    let assets = composition.assets.iter_mut();
+    let sets = assets.map(|(id, layers)| (Some(id.clone()), layers));
+    for (set, (id, layers)) in std::iter::once(root).chain(sets).enumerate() {
+        let first = named.len();
+        for layer in layers.iter_mut() {
+            layer.name = named.len().to_string();
+            named.push(LayerFade {
+                set,
+                start: layer.start_frame,
+                stretch: layer.stretch,
+                opacity: None,
+            });
+        }
+        for &at in faded.get(&id).into_iter().flatten() {
+            let opaque = velato::model::Value::Fixed(100.0);
+            named[first + at].opacity = Some(std::mem::replace(&mut layers[at].opacity, opaque));
+        }
+    }
+    named
+}
+
 /// Draws velato's scene with tiny-skia; layers are pixmaps composited on pop.
 ///
 /// A layer is composited only within its clip and, for normal blending, only where it was drawn
@@ -786,6 +864,10 @@ struct SkiaSink<'a> {
     canvas_dirty: Option<IntRect>,
     layers: Vec<Layer>,
     images: &'a HashMap<String, Arc<Pixmap>>,
+    fades: &'a [LayerFade],
+    frame: f64,
+    groups: Vec<Group>,
+    groups_unseen: usize,
     /// An all-255 mask for a clip covering the canvas, built once a frame.
     covering: Option<Rc<Mask>>,
     /// Cleared pixmaps of popped layers, for reuse.
@@ -796,6 +878,12 @@ struct SkiaSink<'a> {
     composited: u64,
     #[cfg(test)]
     allocated: usize,
+}
+
+struct Group {
+    layer: usize,
+    frame: f64,
+    faded: bool,
 }
 
 struct Layer {
@@ -816,6 +904,8 @@ impl<'a> SkiaSink<'a> {
         width: u32,
         height: u32,
         images: &'a HashMap<String, Arc<Pixmap>>,
+        fades: &'a [LayerFade],
+        frame: f64,
     ) -> Result<Self, ExtensionError> {
         if PixmapMut::from_bytes(canvas, width, height).is_none() {
             return Err(ExtensionError::Budget(format!(
@@ -829,6 +919,10 @@ impl<'a> SkiaSink<'a> {
             canvas_dirty: None,
             layers: Vec::new(),
             images,
+            fades,
+            frame,
+            groups: Vec::new(),
+            groups_unseen: 0,
             covering: None,
             pool: Vec::new(),
             #[cfg(test)]
@@ -942,7 +1036,9 @@ impl<'a> SkiaSink<'a> {
             // Every pixel the mask can cover.
             Some(path) => self.reach(path.bounds(), transform),
         };
-        let clip = if clips_nothing && !self.whole() {
+        let clip = if clips_nothing && blend == BlendMode::SourceOver && !self.whole() {
+            None
+        } else if clips_nothing && !self.whole() {
             if self.covering.is_none() {
                 self.covering = IntSize::from_wh(self.width, self.height)
                     .and_then(|size| {
@@ -965,12 +1061,7 @@ impl<'a> SkiaSink<'a> {
                 Some(Rc::new(mask))
             })
         };
-        let pooled = if self.whole() { None } else { self.pool.pop() };
-        #[cfg(test)]
-        if pooled.is_none() {
-            self.allocated += 1;
-        }
-        let Some(pixmap) = pooled.or_else(|| Pixmap::new(self.width, self.height)) else {
+        let Some(pixmap) = self.surface() else {
             return;
         };
         self.layers.push(Layer {
@@ -985,6 +1076,47 @@ impl<'a> SkiaSink<'a> {
 }
 
 impl SkiaSink<'_> {
+    fn surface(&mut self) -> Option<Pixmap> {
+        let pooled = if self.whole() { None } else { self.pool.pop() };
+        #[cfg(test)]
+        if pooled.is_none() {
+            self.allocated += 1;
+        }
+        pooled.or_else(|| Pixmap::new(self.width, self.height))
+    }
+
+    fn fade_and_clear(&mut self, pixmap: &mut Pixmap, layer: &Layer, bounds: IntRect) {
+        #[cfg(test)]
+        {
+            self.composited += u64::from(bounds.width()) * u64::from(bounds.height());
+        }
+        let at = |value: i32| usize::try_from(value).unwrap_or(0);
+        let stride = pixmap.width() as usize * 4;
+        let across = at(bounds.left()) * 4..at(bounds.right()) * 4;
+        let rows = pixmap.data_mut().chunks_exact_mut(stride);
+        for (above, below) in rows
+            .zip(
+                self.draw_on(Some(bounds))
+                    .data_mut()
+                    .chunks_exact_mut(stride),
+            )
+            .skip(at(bounds.top()))
+            .take(bounds.height() as usize)
+        {
+            let above = above[across.clone()].chunks_mut(SCANNED_BYTES);
+            for (above, below) in above.zip(below[across.clone()].chunks_mut(SCANNED_BYTES)) {
+                if above.iter().fold(0, |any, byte| any | byte) == 0 {
+                    continue;
+                }
+                let pixels = above.as_chunks::<4>().0.iter();
+                for (above, below) in pixels.zip(below.as_chunks_mut::<4>().0) {
+                    over(*above, layer.alpha, below);
+                }
+                above.fill(0);
+            }
+        }
+    }
+
     /// Fills a `shape` that reaches too far for tiny-skia by clipping it to the canvas first
     /// ([`device`]) and moving the shader to match.
     fn fill_far(&mut self, shape: &impl Shape, transform: Affine, mut paint: Paint<'_>) {
@@ -1029,6 +1161,21 @@ impl SkiaSink<'_> {
     }
 }
 
+const SCANNED_BYTES: usize = 64;
+
+/// Draws a premultiplied pixel faded by `alpha` over another, rounded as tiny-skia 0.12 rounds.
+#[inline]
+fn over(above: [u8; 4], alpha: f32, below: &mut [u8; 4]) {
+    const BYTE: f32 = 1.0 / 255.0;
+    const LOW_BITS_ARE_WHOLE: f32 = 8_388_608.0;
+    let above = above.map(|value| f32::from(value) * BYTE * alpha);
+    let through = 1.0 - above[3];
+    for (below, above) in below.iter_mut().zip(above) {
+        let value = (f32::from(*below) * BYTE * through + above) * 255.0;
+        *below = (value + LOW_BITS_ARE_WHOLE).to_bits().to_le_bytes()[0];
+    }
+}
+
 fn union(a: IntRect, b: IntRect) -> Option<IntRect> {
     IntRect::from_ltrb(
         a.left().min(b.left()),
@@ -1046,18 +1193,73 @@ impl RenderSink for SkiaSink<'_> {
         transform: Affine,
         shape: &impl Shape,
     ) {
-        self.push(blend_mode(blend.into()), alpha, transform, shape);
+        if self.groups_unseen == 0 {
+            self.push(blend_mode(blend.into()), alpha, transform, shape);
+        }
     }
 
     fn push_clip_layer(&mut self, transform: Affine, shape: &impl Shape) {
-        self.push(BlendMode::SourceOver, 1.0, transform, shape);
+        if self.groups_unseen == 0 {
+            self.push(BlendMode::SourceOver, 1.0, transform, shape);
+        }
+    }
+
+    fn begin_layer_group(&mut self, name: &str, _index: usize) {
+        if self.groups_unseen > 0 {
+            self.groups_unseen += 1;
+            return;
+        }
+        let layer = name.parse::<usize>().expect("a running index");
+        let fades = self.fades;
+        let frame = self.groups.last().map_or(self.frame, |group| {
+            let around = &fades[group.layer];
+            if around.set == fades[layer].set {
+                // velato 0.12 draws a matte between the begin and the end of the layer it mattes.
+                group.frame
+            } else {
+                group.frame / around.stretch + -around.start / around.stretch
+            }
+        });
+        let opacity = fades[layer].opacity.as_ref();
+        let alpha = opacity.map_or(1.0, |opacity| opacity.evaluate(frame) / 100.0);
+        if alpha.is_nan() || alpha <= 0.0 {
+            self.groups_unseen = 1;
+            return;
+        }
+        let surface = if alpha < 1.0 { self.surface() } else { None };
+        self.groups.push(Group {
+            layer,
+            frame,
+            faded: surface.is_some(),
+        });
+        if let Some(pixmap) = surface {
+            self.layers.push(Layer {
+                pixmap: Some(pixmap),
+                blend: BlendMode::SourceOver,
+                #[allow(clippy::cast_possible_truncation)]
+                alpha: alpha as f32,
+                clip: None,
+                bounds: IntRect::from_xywh(0, 0, self.width, self.height),
+                dirty: None,
+            });
+        }
+    }
+
+    fn end_layer_group(&mut self) {
+        if self.groups_unseen > 0 {
+            self.groups_unseen -= 1;
+        } else if self.groups.pop().is_some_and(|group| group.faded) {
+            self.pop_layer();
+        }
     }
 
     fn pop_layer(&mut self) {
-        let Some(layer) = self.layers.pop() else {
+        if self.groups_unseen > 0 {
+            return;
+        }
+        let Some(mut layer) = self.layers.pop() else {
             return;
         };
-        let mut layer = layer;
         let Some(mut pixmap) = layer.pixmap.take() else {
             return;
         };
@@ -1066,8 +1268,17 @@ impl RenderSink for SkiaSink<'_> {
             BlendMode::SourceOver if !self.whole() => layer.dirty?.intersect(&bounds),
             _ => Some(bounds),
         });
-        if let Some(bounds) = bounds {
-            self.composite(&pixmap, &layer, bounds);
+        match bounds {
+            Some(bounds)
+                if layer.clip.is_none()
+                    && layer.blend == BlendMode::SourceOver
+                    && !self.whole() =>
+            {
+                self.fade_and_clear(&mut pixmap, &layer, bounds);
+                layer.dirty = None;
+            }
+            Some(bounds) => self.composite(&pixmap, &layer, bounds),
+            None => {}
         }
         // Clear only the drawn area so the pixmap can be reused.
         if let Some(dirty) = layer.dirty {
@@ -1092,6 +1303,9 @@ impl RenderSink for SkiaSink<'_> {
         brush: &Brush,
         shape: &impl Shape,
     ) {
+        if self.groups_unseen > 0 {
+            return;
+        }
         let Some(path) = path_of(shape) else {
             return;
         };
@@ -1177,6 +1391,9 @@ impl RenderSink for SkiaSink<'_> {
     }
 
     fn draw_image(&mut self, image: &ImageAsset, transform: Affine, alpha: f64) {
+        if self.groups_unseen > 0 {
+            return;
+        }
         let Some(pixmap) = self.images.get(&image.id).map(Arc::as_ref) else {
             return;
         };

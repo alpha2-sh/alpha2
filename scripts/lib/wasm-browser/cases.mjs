@@ -51,6 +51,7 @@ import {
   editorLoopSound,
   editorPlayAfterHistory,
   editorRangeCacheAndCancel,
+  editorStillsStandUpright,
   editorSvgWithItsImage,
   effectsPreparedWhileIdle,
   rendererOversizedProject,
@@ -305,6 +306,7 @@ export const cases = {
   "editor-title-picture-size": editorTitlePictureSize,
   "editor-title-thumbnail-per-step": editorTitleThumbnailPerStep,
   "native-raster-placement": nativeRasterPlacement,
+  "editor-stills-stand-upright": editorStillsStandUpright,
   "editor-svg-with-its-image": editorSvgWithItsImage,
   "effects-prepared-while-idle": effectsPreparedWhileIdle,
   "renderer-oversized-project": () =>
