@@ -1,6 +1,6 @@
 use std::cell::Cell;
-use std::io::Write as _;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -190,7 +190,7 @@ fn a_file_under_a_lease_opens_once_the_holder_gives_it_up() {
         let reader = scope.spawn(|| open_regular(&path).map(|file| file.metadata()));
         std::thread::sleep(Duration::from_millis(200));
         assert!(!reader.is_finished(), "the lease holds the open back");
-        (&holder).write_all(b" and written").expect("write");
+        std::io::Write::write_all(&mut &holder, b" and written").expect("write");
         assert_eq!(control(libc::F_SETLEASE, libc::F_UNLCK), 0);
         reader.join().expect("reader")
     });

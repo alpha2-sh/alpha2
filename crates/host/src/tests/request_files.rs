@@ -36,36 +36,40 @@ fn sparse(path: &Path, length: u64) {
         .expect("sparse file");
 }
 
-#[test]
 #[cfg(unix)]
-fn a_font_or_lut_that_is_no_file_to_read_whole_fails_its_request_at_once() {
-    let _gpu = gpu_test_lock();
-    let directory = scratch_directory("request-files");
-    let output = directory.join("out.mp4");
+fn devices(directory: &Path) -> Vec<PathBuf> {
     let pipe = directory.join("pipe.ttf");
     let made = std::process::Command::new("mkfifo")
         .arg(&pipe)
         .status()
         .expect("mkfifo");
     assert!(made.success());
+    vec![pipe, PathBuf::from("/dev/zero")]
+}
+
+#[cfg(windows)]
+fn devices(_directory: &Path) -> Vec<PathBuf> {
+    vec![PathBuf::from(r"\\.\NUL")]
+}
+
+#[test]
+fn a_font_or_lut_that_is_no_file_to_read_whole_fails_its_request_at_once() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("request-files");
+    let output = directory.join("out.mp4");
     let large = directory.join("large.ttf");
     sparse(&large, 300 * MIB);
     let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_RENDERER", "cpu")]);
     assert_eq!(serving.message(Duration::from_secs(60))["state"], "ready");
     let mut wrong = Vec::new();
-    for (file, code, reason) in [
-        (pipe.as_path(), "MISSING_INPUT", "not a regular file"),
-        (
-            Path::new("/dev/zero"),
-            "MISSING_INPUT",
-            "not a regular file",
-        ),
-        (large.as_path(), "RESOURCE_LIMIT", "314572800 bytes"),
-    ] {
+    let devices = devices(&directory)
+        .into_iter()
+        .map(|device| (device, "MISSING_INPUT", "not a regular file"));
+    for (file, code, reason) in devices.chain([(large, "RESOURCE_LIMIT", "314572800 bytes")]) {
         for (operation, request) in [
-            ("an export with a font", with_font("own", file, &output)),
-            ("a composition with a font", compose_with("own", file)),
-            ("an export with a LUT", with_lut("own", file, &output)),
+            ("an export with a font", with_font("own", &file, &output)),
+            ("a composition with a font", compose_with("own", &file)),
+            ("an export with a LUT", with_lut("own", &file, &output)),
         ] {
             let started = Instant::now();
             serving.write(&request);
