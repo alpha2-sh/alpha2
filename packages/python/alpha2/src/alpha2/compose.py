@@ -37,7 +37,7 @@ if TYPE_CHECKING:
         TextRole,
         VideoSpec,
     )
-    from .types import Rgba, TextShadow, TextStroke
+    from .types import Extrapolation, Rgba, TextShadow, TextStroke
 
 PathLike = str | os.PathLike[str]
 
@@ -1174,18 +1174,17 @@ def Ramp(
     )
 
 
-def Keys(*keys: tuple[float, Any] | tuple[float, Any, str | Mapping[str, Any]]) -> dict[str, Any]:
+def Keys(
+    *keys: tuple[float, Any] | tuple[float, Any, str | Mapping[str, Any]],
+    before: Extrapolation | None = None,
+    after: Extrapolation | None = None,
+) -> dict[str, Any]:
     """A value through keys ``(seconds, value)`` or ``(seconds, value, ease)``, in increasing
-    time; each ``ease`` curves the change to the next key."""
-    return {
-        "keys": [
-            cast(
-                "dict[str, Any]",
-                _plain({"t": key[0], "v": key[1], "ease": key[2] if len(key) > 2 else None}),
-            )
-            for key in keys
-        ]
-    }
+    time; each ``ease`` curves the change to the next key. ``before`` and ``after`` say what it
+    does before the first key and after the last: ``"hold"`` (the default), ``"linear"``,
+    ``"repeat"``, ``"repeat_offset"`` or ``"ping_pong"``."""
+    listed = [{"t": key[0], "v": key[1], "ease": key[2] if len(key) > 2 else None} for key in keys]
+    return cast("dict[str, Any]", _plain({"keys": listed, "before": before, "after": after}))
 
 
 def Reveal(
