@@ -1,4 +1,4 @@
-"""Hides the color a container declares: untag.py <input> <output>. `colr` becomes `free`, Matroska's Colour a Void."""
+"""Hides the color a container declares: untag.py <input> <output>."""
 
 import sys
 

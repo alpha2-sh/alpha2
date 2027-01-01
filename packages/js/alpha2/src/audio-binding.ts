@@ -72,7 +72,7 @@ export interface AudioPacketBinding extends Pick<
   ): number | undefined;
 }
 
-/** The part of `alpha2/wasm` the audio adapter parses layouts, times packets, places and resamples with. */
+/** The part of `alpha2/wasm` the audio adapter reads, places and resamples sound with. */
 export type AudioDecoderBinding = AudioResamplerBinding &
   AudioPlacesBinding &
   AudioPacketBinding &

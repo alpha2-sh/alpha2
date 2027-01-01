@@ -155,7 +155,7 @@ export async function* shownTimes(
       METADATA_ONLY,
     )) {
       if (type === "key" && timestamp >= edit.endSeconds) keysAfterEnd += 1;
-      // Pictures stored after a key picture can be shown before it, but not before the last one.
+      // H.265 7.4.2.2: a leading picture is shown after the key picture before its own.
       if (keysAfterEnd > 1) break;
       if (!isHiddenIn(edit, timestamp))
         yield shownSecondsIn(edit, grid, timestamp);

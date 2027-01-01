@@ -110,7 +110,6 @@ export class ExportJob {
     const cancelledBy = (cause: unknown) =>
       signal.aborted &&
       !(cause instanceof EditorError && cause.code === "cancel_failed");
-    // A cancel wins until the job settles, even over a finished attempt, whose output is released.
     const unlessCancelled = async (value: ExportArtifact) => {
       if (signal.aborted) {
         this.#record(this.#current, {

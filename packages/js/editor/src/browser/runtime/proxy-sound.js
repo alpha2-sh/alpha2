@@ -136,8 +136,6 @@ export async function withDecodedSound({
     sounds.map(async (sound) => {
       const { track, edits } = sound;
       const { numberOfChannels, sampleRate } = track;
-      // AAC keeps any sample rate, else PCM; Opus would resample and the engine would refuse the
-      // proxy.
       const encodesAac = await canEncodeAudio("aac", {
         numberOfChannels,
         sampleRate,

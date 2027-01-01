@@ -33,7 +33,10 @@ export interface AudioWavWriterOptions {
   readonly maxFrames?: number;
   /** Maximum total WAV size in bytes, at most 4 GiB (`0xffff_ffff`). */
   readonly maxBytes?: number;
-  /** `WAVEFORMATEXTENSIBLE` channel mask, 0 for speakers it cannot name; the mask of the default layout without it. */
+  /**
+   * `WAVEFORMATEXTENSIBLE` channel mask, 0 for speakers it cannot name; by default that of the
+   * default layout.
+   */
   readonly channelMask?: number;
   /** The planes of a block in the order a frame holds them; in their own order without it. */
   readonly planeOrder?: readonly number[];

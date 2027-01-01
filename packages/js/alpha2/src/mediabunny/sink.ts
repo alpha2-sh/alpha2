@@ -359,8 +359,7 @@ export class MediabunnySink
   readonly #stallTimeoutMs: number;
   #framesIn = 0;
   #framesOut = 0;
-  /** Active time without a video packet, so a frozen page does not count as a stall. */
-  #progress?: ActiveStopwatch;
+  #sinceVideoPacket?: ActiveStopwatch;
   #movement?: ActiveStopwatch;
   #waits = { start: 0, video: 0, audio: 0 };
   #untakenWrites = 0;
@@ -604,14 +603,14 @@ export class MediabunnySink
   }
 
   #madeProgress(): void {
-    this.#progress?.reset();
+    this.#sinceVideoPacket?.reset();
     this.#movement?.reset();
     this.#finishing?.reset();
   }
 
   #watched<T>(what: "start" | "video" | "audio", work: Promise<T>): Promise<T> {
     const waits = this.#waits;
-    const progress = (this.#progress ??= new ActiveStopwatch());
+    const progress = (this.#sinceVideoPacket ??= new ActiveStopwatch());
     const movement = (this.#movement ??= new ActiveStopwatch());
     if (what === "video" && waits.video === 0) progress.reset();
     waits[what] += 1;
@@ -670,9 +669,9 @@ export class MediabunnySink
   }
 
   #stopClocks(): void {
-    this.#progress?.dispose();
+    this.#sinceVideoPacket?.dispose();
     this.#movement?.dispose();
-    this.#progress = undefined;
+    this.#sinceVideoPacket = undefined;
     this.#movement = undefined;
   }
 

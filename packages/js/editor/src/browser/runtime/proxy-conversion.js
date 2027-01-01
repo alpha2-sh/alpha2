@@ -463,11 +463,7 @@ function inMemory(sample) {
   return context.canvas;
 }
 
-/**
- * The options for H.264 in hardware, or in software where {@link accelerationFor} has `video`
- * decoded there, or `null` where this browser does not both decode `video` and encode the size that
- * way: mediabunny's hint covers both.
- */
+// mediabunny's `hardwareAcceleration` is for the decoder and the encoder alike.
 async function preferredEncoding(video, engine, { width, height }) {
   try {
     const packets = new EncodedPacketSink(video);

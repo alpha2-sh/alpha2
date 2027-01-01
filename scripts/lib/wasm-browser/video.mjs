@@ -1582,7 +1582,7 @@ const withMatrixOf = async (file, other) => {
 };
 const upright = (x, y) => [HIDDEN.left + x, HIDDEN.top + y];
 const turnedLeft = (x, y) => [HIDDEN.left + 97 - y, HIDDEN.top + x];
-// Firefox and Safari show the columns an H.264 stream hides at its left, and their frames do not say so.
+// Firefox and Safari show the columns an H.264 stream hides at its left; no frame says so.
 const streamCrops = !navigator.userAgent.includes("Chrome") ? [] : [
   ["h264-bt709-crop-left.mp4", await mediaFile("h264-bt709-crop-left.mp4"), [120, 96], (x, y) => [8 + x, y], routes],
 ];
