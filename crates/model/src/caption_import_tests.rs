@@ -69,7 +69,7 @@ fn srt_reads_multiline_cues_strips_markup_and_skips_bad_blocks() {
             },
         ]
     );
-    assert_eq!(imported.skipped, 3);
+    assert_eq!(imported.skipped, 2);
 }
 
 #[test]
@@ -880,6 +880,133 @@ fn a_cue_ends_at_the_times_of_the_next_cue() {
     ];
     for (name, got, expected) in &cases {
         assert_eq!(got, expected, "{name}");
+    }
+}
+
+#[test]
+fn a_cue_keeps_its_text_after_a_blank_line() {
+    let read = |parsed: Result<ImportedCaptions, CaptionImportError>| {
+        let imported = parsed.expect("a subtitle file");
+        let texts = imported
+            .cues
+            .iter()
+            .map(|cue| cue.text.text().into_owned())
+            .collect::<Vec<_>>();
+        (texts, imported.skipped)
+    };
+    let first = "00:00:01,000 --> 00:00:02,000";
+    let next = "00:00:03,000 --> 00:00:04,000";
+    for (name, text, texts, skipped) in [
+        (
+            "a blank first line",
+            format!("1\n{first}\n\nHello\n\n2\n{next}\nBye\n"),
+            vec!["Hello", "Bye"],
+            0,
+        ),
+        (
+            "a blank line inside",
+            format!("1\n{first}\nHello\n \n\nthere\n\n2\n{next}\nBye\n"),
+            vec!["Hello\n\n\nthere", "Bye"],
+            0,
+        ),
+        (
+            "no numbers",
+            format!("{first}\nHello\n\nthere\n\n{next}\nBye"),
+            vec!["Hello\n\nthere", "Bye"],
+            0,
+        ),
+        (
+            "a first cue without a number",
+            format!("{first}\nHello\n\n2\n{next}\nBye"),
+            vec!["Hello", "Bye"],
+            0,
+        ),
+        (
+            "a text that is a number",
+            format!("1\n{first}\n42\n\n2\n{next}\n7\n"),
+            vec!["42", "7"],
+            0,
+        ),
+        (
+            "a cue without text",
+            format!("1\n{first}\n\n\n2\n{next}\nBye\n"),
+            vec!["Bye"],
+            1,
+        ),
+        (
+            "a block before the first time",
+            format!("some words\n\n1\n{first}\nHello\n"),
+            vec!["Hello"],
+            1,
+        ),
+        (
+            "many blank lines between cues",
+            format!(
+                "1\n{first}\nHello\n{}2\n{next}\nBye\n",
+                "\n".repeat(2 * MAX_CUE_BLOCK_LINES)
+            ),
+            vec!["Hello", "Bye"],
+            0,
+        ),
+        (
+            "more blank lines inside than a cue has lines",
+            format!(
+                "1\n{first}\nHello\n{}there\n\n2\n{next}\nBye\n",
+                "\n".repeat(2 * MAX_CUE_BLOCK_LINES)
+            ),
+            vec!["Bye"],
+            1,
+        ),
+    ] {
+        for (ending, text) in [
+            ("LF", text.clone()),
+            ("CR", text.replace('\n', "\r")),
+            ("CRLF", text.replace('\n', "\r\n")),
+        ] {
+            let expected = (
+                texts.iter().map(|text| (*text).to_owned()).collect(),
+                skipped,
+            );
+            assert_eq!(read(parse_srt(&text)), expected, "{name}, {ending}");
+        }
+    }
+    let note = "WEBVTT\n\nNOTE words\n \nmore words\n\n00:01.000 --> 00:02.000\nHello\n\nlost\n";
+    assert_eq!(read(parse_webvtt(note)), (vec!["Hello".to_owned()], 1));
+}
+
+#[test]
+fn a_webvtt_line_of_spaces_ends_no_cue() {
+    let text = "WEBVTT\nKind: captions\nLanguage: en\n\n\
+        00:00:00.320 --> 00:00:02.389 align:start position:0%\n \nhi<00:00:00.560><c> everyone</c><00:00:00.880><c> welcome</c>\n\n\
+        00:00:02.389 --> 00:00:02.399 align:start position:0%\nhi everyone welcome\n \n\n\
+        00:00:02.399 --> 00:00:04.150 align:start position:0%\nhi everyone welcome\nto<00:00:02.560><c> the</c><00:00:02.720><c> show</c>\n\n\
+        00:00:04.150 --> 00:00:04.160 align:start position:0%\nto the show\n \n\n\
+        00:00:09.000 --> 00:00:10.500 align:start position:0%\n \nafter<00:00:09.300><c> a</c><00:00:09.600><c> pause</c>\n";
+    let imported = parse_webvtt(text).expect("a WebVTT file");
+    let texts = imported
+        .cues
+        .iter()
+        .map(|cue| cue.text.text().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        texts,
+        [
+            "hi everyone welcome",
+            "hi everyone welcome",
+            "hi everyone welcome\nto the show",
+            "to the show",
+            "after a pause",
+        ]
+    );
+    assert_eq!(imported.skipped, 0);
+    for (cue, first, starts) in [(0, "hi", [0, 240, 560]), (4, "after", [0, 300, 600])] {
+        let runs = imported.cues[cue].text.runs();
+        assert_eq!(runs[0].text, first);
+        let times = runs
+            .iter()
+            .map(|run| run.time.expect("a word time").start.ticks() / 120)
+            .collect::<Vec<_>>();
+        assert_eq!(times, starts);
     }
 }
 

@@ -44,6 +44,8 @@ export interface CaptionImportNotes {
 
 /**
  * Parses SubRip (`.srt`) or WebVTT (`.vtt`) text. Timestamps are exact (1 ms is 120 ticks).
+ * A SubRip cue ends where the next begins, so its text may hold blank lines; an empty line ends a
+ * WebVTT cue, a line of spaces does not.
  *
  * A WebVTT voice sets the cue's `speaker`. Voices, `<c.class>`, `<b>`, `<i>` and `<u>` become run
  * classes, and inline timestamps split the cue into runs timed from its start. Other markup is
