@@ -106,6 +106,7 @@ export function audioPausedPackets() {
 const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
 const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { ALL_FORMATS, BlobSource, Input } = await import("mediabunny");
 const { pausedSound } = await import("/packages/js/alpha2/test/support/paused-sound.mjs");
 if (typeof AudioDecoder === "undefined") {
   report({ skipped: "this browser has no WebCodecs AudioDecoder", capability: "webcodecs-audio" });
@@ -125,8 +126,13 @@ if (typeof AudioDecoder === "undefined") {
     const decoder = await MediabunnyAudioDecoder.open("a", new Blob([file]), wasm);
     try { return await reads(decoder); } finally { decoder.close(); }
   };
+  const decodes = async (file) => {
+    const input = new Input({ source: new BlobSource(new Blob([file])), formats: ALL_FORMATS });
+    try { return await (await input.getPrimaryAudioTrack()).canDecode(); } finally { input.dispose(); }
+  };
   const peak = (plane) => plane.reduce((most, value) => Math.max(most, Math.abs(value)), 0);
   const results = {};
+  const refused = [];
   for (const [name, container, slack, tolerance] of /** @type {[string, string, number, number][]} */ ([
     ["audio-seek-opus.webm", "webm", MILLISECOND, 1e-2],
     ["audio-seek-aac.mp4", "mp4", 0, 1e-4],
@@ -137,6 +143,10 @@ if (typeof AudioDecoder === "undefined") {
   ])) {
     const bytes = await (await fetch("/tests/corpus/" + name)).arrayBuffer();
     const plain = await pausedSound(bytes, container, 0);
+    if (!(await decodes(plain.file))) {
+      refused.push(name + " " + container);
+      continue;
+    }
     const paused = await pausedSound(bytes, container, PAUSE);
     const cut = Math.round(plain.cutSeconds * RATE);
     const end = Math.floor(plain.endSeconds * RATE);
@@ -178,7 +188,9 @@ if (typeof AudioDecoder === "undefined") {
     const ok = peak(whole.subarray(cut)) > 0.05 && reads.across.before.error === 0 && wrong.length === 0;
     results[name + " " + container] = { ok, cut, end, across: reads.across, wrong: Object.fromEntries(wrong) };
   }
-  report({ ok: Object.values(results).every(({ ok }) => ok), ...results });
+  if (Object.keys(results).every((name) => name.startsWith("audio-stereo-pcm.wav")))
+    report({ skipped: "this browser decodes none of the compressed sounds", capability: "webcodecs-audio" });
+  else report({ ok: Object.values(results).every(({ ok }) => ok), refused, ...results });
 }
 `;
 }
