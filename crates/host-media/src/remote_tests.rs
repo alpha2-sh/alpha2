@@ -315,7 +315,10 @@ fn a_source_without_a_strong_etag_or_last_modified_is_refused() {
         .open(URL)
         .expect("Last-Modified is a validator");
     assert_eq!(object.etag(), None);
-    assert_eq!(object.validator(), "Sun, 06 Nov 1994 08:49:37 GMT");
+    assert_eq!(
+        object.last_modified(),
+        Some("Sun, 06 Nov 1994 08:49:37 GMT")
+    );
 }
 
 #[test]

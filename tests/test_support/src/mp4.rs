@@ -10,9 +10,9 @@ use std::ops::Range;
 /// has no edit list to replace.
 #[must_use]
 pub fn with_sound_edits(file: &[u8], edits: &[(u32, u32)]) -> Vec<u8> {
-    let moov = child(file, 0..file.len(), b"moov");
+    let moov = child(file, 0..file.len(), *b"moov");
     assert_eq!(moov.end, file.len(), "the index is last");
-    let mvhd = child(file, inside(&moov), b"mvhd");
+    let mvhd = child(file, inside(&moov), *b"mvhd");
     assert_eq!(
         file[mvhd.start + 20..mvhd.start + 24],
         1_000_u32.to_be_bytes(),
@@ -20,15 +20,15 @@ pub fn with_sound_edits(file: &[u8], edits: &[(u32, u32)]) -> Vec<u8> {
     );
     let sound = boxes(file, inside(&moov))
         .into_iter()
-        .filter(|(kind, _)| kind == b"trak")
+        .filter(|(kind, _)| *kind == *b"trak")
         .map(|(_, trak)| trak)
         .find(|trak| {
-            let media = child(file, inside(trak), b"mdia");
-            let handler = child(file, inside(&media), b"hdlr");
+            let media = child(file, inside(trak), *b"mdia");
+            let handler = child(file, inside(&media), *b"hdlr");
             &file[handler.start + 16..handler.start + 20] == b"soun"
         })
         .expect("a sound track");
-    let replaced = child(file, inside(&sound), b"edts");
+    let replaced = child(file, inside(&sound), *b"edts");
 
     let mut list = vec![0; 4];
     list.extend(length(edits.len()));
@@ -37,7 +37,7 @@ pub fn with_sound_edits(file: &[u8], edits: &[(u32, u32)]) -> Vec<u8> {
         list.extend(first_sample.to_be_bytes());
         list.extend(0x0001_0000_u32.to_be_bytes());
     }
-    let replacement = boxed(b"edts", &boxed(b"elst", &list));
+    let replacement = boxed(*b"edts", &boxed(*b"elst", &list));
 
     let mut edited = file.to_vec();
     for outer in [&moov, &sound] {
@@ -48,7 +48,7 @@ pub fn with_sound_edits(file: &[u8], edits: &[(u32, u32)]) -> Vec<u8> {
     edited
 }
 
-fn boxed(kind: &[u8; 4], content: &[u8]) -> Vec<u8> {
+fn boxed(kind: [u8; 4], content: &[u8]) -> Vec<u8> {
     [&length(content.len() + 8), &kind[..], content].concat()
 }
 
@@ -60,12 +60,14 @@ const fn inside(outer: &Range<usize>) -> Range<usize> {
     outer.start + 8..outer.end
 }
 
-fn child(file: &[u8], within: Range<usize>, kind: &[u8; 4]) -> Range<usize> {
+fn child(file: &[u8], within: Range<usize>, kind: [u8; 4]) -> Range<usize> {
     boxes(file, within)
         .into_iter()
-        .find(|(found, _)| found == kind)
-        .map(|(_, range)| range)
-        .unwrap_or_else(|| panic!("no {} box", String::from_utf8_lossy(kind)))
+        .find(|(found, _)| *found == kind)
+        .map_or_else(
+            || panic!("no {} box", String::from_utf8_lossy(&kind)),
+            |(_, range)| range,
+        )
 }
 
 fn boxes(file: &[u8], within: Range<usize>) -> Vec<([u8; 4], Range<usize>)> {
