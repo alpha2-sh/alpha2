@@ -538,7 +538,7 @@ pub enum ContainerFormat {
     Mp4,
     /// Matroska and `WebM`.
     Matroska,
-    /// RIFF WAVE.
+    /// RIFF WAVE, and its 64-bit forms RF64 and BW64.
     Wav,
     /// MPEG audio (MP3), with or without an `ID3v2` tag.
     Mp3,
@@ -562,7 +562,7 @@ pub fn sniff(head: &[u8]) -> Result<ContainerFormat, DemuxError> {
     if at(0, &[0x1a, 0x45, 0xdf, 0xa3]) {
         return Ok(ContainerFormat::Matroska);
     }
-    if at(0, b"RIFF") && at(8, b"WAVE") {
+    if (at(0, b"RIFF") || at(0, b"RF64") || at(0, b"BW64")) && at(8, b"WAVE") {
         return Ok(ContainerFormat::Wav);
     }
     if at(0, b"RIFF") && at(8, b"AVI ") {
