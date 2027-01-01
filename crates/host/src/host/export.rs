@@ -1100,6 +1100,7 @@ impl Host {
                             &mut cache_reads,
                             &exporter,
                             &snapshot,
+                            &self.texts,
                             pending,
                         )?;
                         metrics.render_cache_lookup = metrics
@@ -1139,6 +1140,7 @@ impl Host {
                             &mut cache_reads,
                             &exporter,
                             &snapshot,
+                            &self.texts,
                             pending,
                         )?;
                         metrics.render_cache_lookup = metrics

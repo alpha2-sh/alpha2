@@ -663,6 +663,77 @@ fn a_cache_stuck_while_it_looks_at_the_exports_files_is_left() {
     );
 }
 
+#[test]
+fn the_missing_fonts_of_cached_frames_are_named() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("cache-missing-fonts");
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let font = corpus("../fonts/Alpha2Fixture.ttf");
+    let supplied = alpha2_text::font_family(&std::fs::read(&font).expect("font"), 0)
+        .expect("the fixture names its family");
+    let span = |start: i64, end: i64| json!({"start": start * second, "end": end * second});
+    let text =
+        |id: &str, generator: Value| json!({"id": id, "kind": "generated", "generator": generator});
+    let style = |family: &str| {
+        json!({"font_family": family, "font_size": 0.2,
+            "position": {"x": 0.5, "y": 0.5}, "anchor": {"x": 0.5, "y": 0.5}})
+    };
+    let clip = |id: &str, start: i64, end: i64| {
+        json!({"id": id, "source_id": id, "timeline_range": span(start, end),
+            "source_range": span(0, end - start)})
+    };
+    let project = |families: [&str; 5]| {
+        let [caption, title, run, node, late] = families;
+        json!({
+            "schema_version": 1, "id": "fonts", "name": "Fonts",
+            "settings": {"width": 96, "height": 64,
+                         "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+            "sources": [
+                text("title", json!({"type": "text", "style": style(title), "text": [
+                    {"text": "one"}, {"text": "two", "style": {"font_family": run}}]})),
+                text("card", json!({"type": "layout", "root": {"children": [
+                    {"font_family": node, "text": {"mode": "constant", "value": "node"}}]}})),
+                text("late", json!({"type": "text", "style": style(late), "text": "late"})),
+            ],
+            "timeline": {"tracks": [
+                {"id": "v", "name": "V", "kind": "video", "clips": [clip("title", 0, 1), clip("late", 1, 2)]},
+                {"id": "w", "name": "W", "kind": "video", "clips": [clip("card", 0, 1)]},
+                {"id": "subs", "name": "Subtitles", "kind": "caption", "captions": {"style": style(caption), "cues": [
+                    {"timeline_range": span(0, 1), "text": "cue"}]}},
+            ]}
+        })
+    };
+    for (families, missing) in [
+        (
+            [
+                "Cue Sans",
+                "Title Sans",
+                "Run Sans",
+                "Node Sans",
+                "Late Sans",
+            ],
+            json!(["Cue Sans", "Node Sans", "Run Sans", "Title Sans"]),
+        ),
+        ([supplied.as_str(); 5], json!([])),
+    ] {
+        for hits in [0, 10] {
+            let request = json!({
+                "protocolVersion": 2, "operation": "export", "requestId": "fonts",
+                "project": project(families), "assets": {}, "fonts": [font],
+                "startTicks": 0, "endTicks": second, "frameRate": {"num": 10, "den": 1},
+                "includeAudio": false, "videoCodec": "mpeg4-part2",
+                "renderCache": {"directory": directory.join("cache"), "backlog": "wait"},
+                "output": directory.join("out.mp4"), "overwrite": true,
+            });
+            let request = parse_request(&request.to_string()).expect("request");
+            let result = host.handle(request, &mut |_| Ok(())).expect("export");
+            assert_eq!(result["renderCache"]["hits"], json!(hits), "{missing}");
+            assert_eq!(result["unmatchedFontFamilies"], missing, "{hits} hits");
+        }
+    }
+}
+
 fn slideshow_request(
     shows: &[(&str, &str)],
     pictures: &[(&str, &str)],

@@ -6,7 +6,7 @@ use crate::error::HostPipelineError;
 use crate::protocol::EffectRequest;
 use crate::render_cache::BakedFrame;
 use crate::renderer_backend::RendererBackend;
-use alpha2_engine::{EngineProject, Exporter};
+use alpha2_engine::{EngineProject, Exporter, TextTextures};
 use alpha2_native::ffmpeg_runtime_identity;
 use alpha2_time::MediaTime;
 use serde_json::{Value, json};
@@ -230,6 +230,7 @@ impl CacheReads {
         cache: &mut crate::render_cache::RenderCache,
         exporter: &Exporter,
         snapshot: &EngineProject,
+        texts: &Mutex<TextTextures>,
         time: MediaTime,
     ) {
         let ahead = u32::try_from(crate::render_cache::READ_AHEAD_FRAMES).unwrap_or(u32::MAX);
@@ -244,7 +245,7 @@ impl CacheReads {
             {
                 continue;
             }
-            let Ok(intent) = frame_cache_intent(snapshot, upcoming) else {
+            let Ok(intent) = frame_cache_intent(snapshot, texts, upcoming) else {
                 break;
             };
             self.planned
@@ -278,6 +279,7 @@ pub(super) fn render_cache_lookup(
     reads: &mut CacheReads,
     exporter: &Exporter,
     snapshot: &EngineProject,
+    texts: &Mutex<TextTextures>,
     time: MediaTime,
 ) -> Result<CacheLookup, HostPipelineError> {
     let Some(cache) = cache else {
@@ -292,12 +294,17 @@ pub(super) fn render_cache_lookup(
     }
     let key = match reads.planned.pop_front() {
         Some((_, key)) => key,
-        None => cache_key(cache, frame_cache_intent(snapshot, time)?, time, exporter),
+        None => cache_key(
+            cache,
+            frame_cache_intent(snapshot, texts, time)?,
+            time,
+            exporter,
+        ),
     };
     if let Some((key, _)) = &key {
         cache.request(key);
     }
-    reads.plan(cache, exporter, snapshot, time);
+    reads.plan(cache, exporter, snapshot, texts, time);
     let Some((key, pinned)) = key else {
         cache.bypass();
         return Ok(CacheLookup::Miss(None));
@@ -311,11 +318,16 @@ pub(super) fn render_cache_lookup(
 /// A bypassed clip keeps the frame live; a pinned one pins it.
 fn frame_cache_intent(
     snapshot: &EngineProject,
+    texts: &Mutex<TextTextures>,
     time: MediaTime,
 ) -> Result<alpha2_model::CacheIntent, HostPipelineError> {
     let frame = snapshot
         .evaluate(time)
         .map_err(HostPipelineError::from_error)?;
+    texts
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .note_font_families(&frame);
     let intents = frame.visual.iter().map(|clip| clip.cache);
     Ok(
         if intents

@@ -412,6 +412,29 @@ impl TextTextures {
         self.rasterizer.unmatched_families()
     }
 
+    /// Lists the families `frame`'s texts name that no registered font has, as [`Self::prepare`]
+    /// does, for a frame shown without preparing it.
+    pub fn note_font_families(&self, frame: &FrameDesc) {
+        for text in frame_texts(frame) {
+            self.note_text(&text);
+        }
+        for (plan, time) in frame_layouts(frame) {
+            self.note_layout(&plan.evaluate(time));
+        }
+    }
+
+    fn note_text(&self, text: &FrameText<'_>) {
+        crate::text_families::text_families(text.content, text.style, &mut |family| {
+            self.rasterizer.note_family(family);
+        });
+    }
+
+    fn note_layout(&self, layout: &alpha2_eval::EvaluatedLayout) {
+        crate::text_families::layout_families(layout, &mut |family| {
+            self.rasterizer.note_family(family);
+        });
+    }
+
     /// Rasterizes and uploads every text and resolves every layout `frame` shows at `size` that is
     /// not already held, evicting the least recently shown beyond a small number.
     ///
@@ -438,6 +461,7 @@ impl TextTextures {
         let picture = picture(size);
         for text in frame_texts(frame) {
             check_stop(stop)?;
+            self.note_text(&text);
             let key = animated_text_key(text.content, text.style, picture, text.time);
             if let Some(entry) = self.entries.get_mut(&key) {
                 entry.last_used = self.frame;
@@ -644,6 +668,7 @@ impl TextTextures {
         stop: &CancelToken,
     ) -> Result<(), TextError> {
         let evaluated = plan.evaluate(time);
+        self.note_layout(&evaluated);
         let key = layout_key(evaluated.key, size);
         if let Some(entry) = self.layouts.get_mut(&key) {
             entry.last_used = self.frame;
