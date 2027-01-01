@@ -87,7 +87,10 @@ const _: () = {
 };
 #[cfg(all(target_os = "windows", feature = "hwdevice"))]
 mod d3d12;
-#[cfg(all(feature = "hwdevice", any(target_os = "windows", test)))]
+#[cfg(all(
+    feature = "hwdevice",
+    any(target_os = "linux", target_os = "windows", test)
+))]
 mod decode_minimums;
 mod import;
 mod lifetime;

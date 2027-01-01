@@ -3,13 +3,15 @@ use std::io::{BufReader, Write};
 use std::time::{Duration, Instant};
 
 use alpha2_engine::extract::DriveError;
+use alpha2_engine::extract::fixtures::{WasmFunction, WasmPluginModule};
 use alpha2_media::CancelToken;
 use serde_json::{Value, json};
 
 use super::tests::{
-    Local, built, descriptor_of, loaded, loaded_with, manifest, native_allowed, run, scratch,
-    script, supplied_words,
+    Local, built, descriptor_of, entry, loaded, loaded_with, manifest, native_allowed, run,
+    scratch, script, supplied_words,
 };
+use super::wasm::test_hooks;
 use super::wire::{self, child, host};
 use super::*;
 
@@ -1755,4 +1757,185 @@ fn warm_worker_pool_kills_worker_when_destroy_blocks_past_grace() {
     assert_eq!(pool.idle_count(), 1);
     pool.shutdown();
     assert!(gone_within(&next_pid.to_string(), Duration::from_secs(5)));
+}
+
+fn module_slow_to_compile(blocks: u16) -> Vec<u8> {
+    const LOCALS: u16 = 1000;
+    let index = |value: u16| {
+        let [low, high] = [value & 0x7f, value >> 7].map(|half| half.to_le_bytes()[0]);
+        [low | 0x80, high]
+    };
+    let mut body = vec![0x03, 0x40];
+    for block in 0..blocks {
+        let at = |factor: u32, offset: u32| {
+            let local = (u32::from(block) * factor + offset) % u32::from(LOCALS);
+            index(u16::try_from(local).expect("a local"))
+        };
+        let step = (block % 50).to_le_bytes()[0];
+        body.push(0x20);
+        body.extend(at(1, 0));
+        body.extend([0x04, 0x40, 0x20]);
+        body.extend(at(7, 1));
+        body.extend([0x41, step, 0x6a, 0x21]);
+        body.extend(at(13, 3));
+        body.push(0x0b);
+    }
+    body.extend([0x20, 0x00, 0x0d, 0x00, 0x0b]);
+    let mut module = WasmPluginModule::default();
+    module.functions.push(WasmFunction {
+        name: "blocks",
+        params: vec![0x7f; usize::from(LOCALS)],
+        results: Vec::new(),
+        body,
+    });
+    module.bytes()
+}
+
+fn instantiated_within(
+    module: &[u8],
+    compile: CompileLimits,
+    cancel: &CancelToken,
+) -> Result<(), PluginError> {
+    wasm::WasmTransport::new(
+        "test",
+        module,
+        &sha256_hex(module),
+        resources::ResourceReader::new(resources::ResourceSet::default(), CancelToken::default()),
+        Vec::new(),
+        &Policy {
+            compile,
+            ..isolated()
+        },
+        cancel.clone(),
+    )
+    .map(drop)
+}
+
+const ROOMY: CompileLimits = CompileLimits {
+    memory_bytes: 2 << 30,
+    deadline: Duration::from_mins(5),
+};
+
+fn until(what: &str, mut holds: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !holds() {
+        assert!(started.elapsed() < Duration::from_mins(1), "{what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn the_compile_worker_of(module: &[u8]) -> String {
+    let sha256 = sha256_hex(module);
+    until("no compile worker starts", || {
+        !test_hooks::compile_workers(&sha256).is_empty()
+    });
+    test_hooks::compile_workers(&sha256)[0].to_string()
+}
+
+#[test]
+fn a_compile_past_its_memory_or_its_time_fails_with_the_limit_it_passed() {
+    let module = module_slow_to_compile(10_000);
+    for (limits, named) in [
+        (
+            CompileLimits {
+                memory_bytes: 256 << 20,
+                ..ROOMY
+            },
+            "more than 268435456 bytes of memory",
+        ),
+        (
+            CompileLimits {
+                deadline: Duration::from_secs(1),
+                ..ROOMY
+            },
+            "longer than 1000 ms",
+        ),
+    ] {
+        let error = instantiated_within(&module, limits, &CancelToken::default())
+            .expect_err("past its limits");
+        assert_eq!(error.code, codes::LIMIT, "{error:?}");
+        assert!(error.message.contains(named), "{error:?}");
+    }
+    instantiated_within(&module_slow_to_compile(50), ROOMY, &CancelToken::default())
+        .expect("within its limits");
+}
+
+#[test]
+fn a_cancelled_load_ends_the_compile_worker_it_alone_waited_for() {
+    let module = module_slow_to_compile(10_001);
+    let cancel = CancelToken::default();
+    std::thread::scope(|scope| {
+        let load = scope.spawn(|| instantiated_within(&module, ROOMY, &cancel));
+        let worker = the_compile_worker_of(&module);
+        cancel.cancel();
+        let cancelled = Instant::now();
+        let error = load.join().expect("join").expect_err("cancelled");
+        assert_eq!(error.code, CANCELLED, "{error:?}");
+        until("the worker lives on", || !alive(&worker));
+        assert!(cancelled.elapsed() < Duration::from_secs(1));
+    });
+}
+
+#[test]
+fn a_compile_goes_on_for_the_loads_that_still_wait() {
+    let module = module_slow_to_compile(4_000);
+    let sha256 = sha256_hex(&module);
+    let cancel = CancelToken::default();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| instantiated_within(&module, ROOMY, &cancel));
+        the_compile_worker_of(&module);
+        let second = scope.spawn(|| instantiated_within(&module, ROOMY, &CancelToken::default()));
+        until("the second load joins no compile", || {
+            test_hooks::waiting(&sha256) == 2
+        });
+        cancel.cancel();
+        let error = first.join().expect("join").expect_err("cancelled");
+        assert_eq!(error.code, CANCELLED, "{error:?}");
+        second.join().expect("join").expect("the other load");
+    });
+    assert_eq!(test_hooks::compiles(&sha256), 1);
+}
+
+#[test]
+fn a_module_a_worker_compiled_runs_the_same_and_is_loaded_from_disk_next() {
+    let wasm = Policy {
+        force_wasm: true,
+        ..native_allowed()
+    };
+    let cached = Policy {
+        isolation: isolated().isolation,
+        module_cache: Some(scratch("worker-module-cache").join("compiled")),
+        ..wasm.clone()
+    };
+    let mut module = std::fs::read(&built().wasm[0]).expect("wasm");
+    module.extend([0x00, 0x05, 0x04, b'c', b'o', b'p', b'y']);
+    let sha256 = sha256_hex(&module);
+    let copy = scratch("worker-module").join("copy.wasm");
+    std::fs::write(&copy, &module).expect("write");
+    let mut manifest = manifest(0, true, false);
+    for (key, value) in entry(&copy).as_object().expect("an entry") {
+        manifest["artifacts"][0][key] = value.clone();
+    }
+    let params = json!({});
+    let data = |policy: &Policy| {
+        run(
+            &mut loaded(&manifest, &params, policy).expect("loads"),
+            &params,
+        )
+        .expect("runs")
+    };
+    let from_worker = data(&cached);
+    assert_eq!(test_hooks::compile_workers(&sha256).len(), 1);
+    until("the module is not stored", || {
+        std::fs::read_dir(cached.module_cache.as_ref().expect("cache")).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.path().extension().is_some_and(|it| it == "cwasm"))
+        })
+    });
+    test_hooks::forget(&sha256);
+    assert_eq!(data(&cached), from_worker);
+    assert_eq!(test_hooks::compiles(&sha256), 1);
+    test_hooks::forget(&sha256);
+    assert_eq!(data(&wasm), from_worker);
 }

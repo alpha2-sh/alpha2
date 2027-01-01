@@ -14,6 +14,7 @@ use std::fmt::{self, Write as _};
 use std::rc::Rc;
 
 use alpha2_diagnose::read::MAX_DEPTH as MAX_LEVELS;
+use alpha2_diagnose::schema::Schema;
 use alpha2_diagnose::shape::Finding;
 use alpha2_diagnose::{Code, Diagnostic, Findings, Path, Segment, Severity};
 use serde_json::{Map, Value, json};
@@ -1982,14 +1983,17 @@ fn sample_binding(
                     problem.message,
                 )
             }),
-        Kind::Node => crate::de::from_value::<crate::spec::Node>(bound)
-            .map(|_| ())
-            .map_err(|located| {
-                error(
-                    &crate::de::join("template.node", &located.path),
-                    located.message,
-                )
-            }),
+        Kind::Node => {
+            let text = bound.to_string();
+            crate::de::from_value_at::<crate::spec::Node>(bound, "template.node").and_then(|_| {
+                let node = |schema: &Schema| {
+                    schema
+                        .definition("Node")
+                        .expect("the spec's schema defines a node")
+                };
+                crate::de::form_refusal(&text, node, "template.node").map_or(Ok(()), Err)
+            })
+        }
     };
     parsed.map_err(|problem| (&TEMPLATE_SPEC, problem))
 }

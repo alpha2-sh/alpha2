@@ -790,3 +790,44 @@ fn a_time_no_document_holds_is_refused_by_validation_as_by_loading() {
         .validate()
         .expect("the largest time a document holds");
 }
+
+#[test]
+fn whole_numbers_of_free_parameters_are_written_as_javascript_writes_them() {
+    let data = |params: &str| {
+        format!(
+            r#"{{"id":"d","anchor":{{"type":"timeline"}},"kind":"scalars","channels":["y"],"interpolation":"linear","times":[0],"values":[1.0],"made_by":{{"extractor":"com.example.x","version":1,"params":{params}}}}}"#
+        )
+    };
+    let written = |text: &str| {
+        let data: crate::DataSet = serde_json::from_str(text).unwrap();
+        serde_json::to_string(&data).unwrap()
+    };
+    let first = written(&data(
+        r#"{"a":1.0,"b":1e21,"big":1152921504606846976.0,"c":1,"half":0.5,"k":-0.0,"n":[2.0,{"m":-3.0}],"s":"1.0"}"#,
+    ));
+    let params = first
+        .split(r#""params":"#)
+        .nth(1)
+        .and_then(|rest| rest.strip_suffix("}}"))
+        .unwrap();
+    assert_eq!(
+        params,
+        r#"{"a":1,"b":1e+21,"big":1152921504606847000,"c":1,"half":0.5,"k":0,"n":[2,{"m":-3}],"s":"1.0"}"#
+    );
+    assert_eq!(written(&first), first);
+
+    let whole = serde_json::json!({ "a": 1.0 });
+    let whole = whole.as_object().unwrap();
+    let mut made: crate::DataSet = serde_json::from_str(&data("{}")).unwrap();
+    made.made_by.as_mut().unwrap().params = whole.clone();
+    let source: crate::SourceMadeBy = serde_json::from_value(serde_json::json!({
+        "processor": "com.example.x", "version": 1, "params": whole
+    }))
+    .unwrap();
+    for text in [
+        serde_json::to_string(&made).unwrap(),
+        serde_json::to_string(&source).unwrap(),
+    ] {
+        assert!(text.contains(r#""params":{"a":1}"#), "{text}");
+    }
+}

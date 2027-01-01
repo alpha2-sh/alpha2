@@ -11,6 +11,7 @@ pub mod preview_audio;
 mod project_audio;
 #[cfg(feature = "providers")]
 pub mod providers;
+pub mod text_file;
 mod threads;
 pub mod timeline_audio;
 

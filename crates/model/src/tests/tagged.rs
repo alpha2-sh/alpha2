@@ -1,4 +1,5 @@
 use super::shared_corpora::expand_repeats;
+use crate::diagnose::{DiagnoseOptions, diagnose_project};
 use crate::project::ProjectWire;
 use crate::tagged::directly_from_json;
 use crate::{Project, ProjectLoadError};
@@ -132,6 +133,10 @@ fn read_as_derived(name: &str, text: &str) -> Read {
             assert_eq!(error.to_string(), buffered, "{name}: {text}");
         }
         (Err(ProjectLoadError::InvalidProject(_)), _) => {}
+        (Err(ProjectLoadError::Form { .. }), Ok(_)) => {
+            let report = diagnose_project(text, &DiagnoseOptions::default());
+            assert!(!report.valid, "{name}: {text}");
+        }
         (loaded, buffered) => panic!("{name}: {loaded:?} for {buffered:?}: {text}"),
     }
     Read {

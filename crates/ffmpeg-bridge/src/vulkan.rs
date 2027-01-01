@@ -270,6 +270,10 @@ unsafe extern "C" {
         owner: *mut std::ffi::c_void,
         release_owner: unsafe extern "C" fn(*mut std::ffi::c_void),
     ) -> i32;
+    fn alpha2_vulkan_decode_session(
+        device: *const ffi::AVBufferRef,
+        minimums: *const crate::interop::Alpha2DecodeMinimums,
+    ) -> *mut ffi::AVBufferRef;
 }
 
 #[cfg(all(target_os = "linux", feature = "hwdevice"))]
@@ -354,6 +358,31 @@ pub unsafe fn create_vulkan_device_context(
     }
     context.init().map_err(BridgeError::Ffmpeg)?;
     Ok(context)
+}
+
+/// A reference to the `FFmpeg` device context `device` for one decoder session, which
+/// [`vulkan_get_format_callback`] refuses pictures below `minimums` and whose refusal
+/// [`crate::refused_size`] tells.
+///
+/// # Errors
+/// Returns an error when `FFmpeg` has no memory for it.
+#[cfg(all(target_os = "linux", feature = "hwdevice"))]
+pub fn vulkan_decode_session(
+    device: &AVHWDeviceContext,
+    minimums: crate::DecodeMinimums,
+) -> Result<AVHWDeviceContext, BridgeError> {
+    let minimums = minimums.descriptor();
+    // SAFETY: `device` is a live reference; the shim takes its own and copies the minimums.
+    let session = unsafe { alpha2_vulkan_decode_session(device.as_ptr(), &raw const minimums) };
+    let session = std::ptr::NonNull::new(session)
+        .ok_or(BridgeError::FfmpegCode(ffi::AVERROR(ffi::ENOMEM)))?;
+    // SAFETY: `AVHWDeviceContext` is `repr(transparent)` over `AVBufferRef`, and `session` is a new
+    // reference to a hardware device context, which this takes over.
+    Ok(unsafe {
+        std::mem::transmute::<rsmpeg::avutil::AVBufferRef, AVHWDeviceContext>(
+            rsmpeg::avutil::AVBufferRef::from_raw(session),
+        )
+    })
 }
 
 /// Opaque Vulkan handles and synchronization state for one `FFmpeg` hardware frame.

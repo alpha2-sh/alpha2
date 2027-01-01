@@ -296,8 +296,7 @@ def _diagnose(arguments: argparse.Namespace) -> int:
         except OSError as error:
             _report(f"{command}: IO_ERROR: cannot write {arguments.output}: {error}")
             return _DIAGNOSE_FAILED
-    errors = any(diagnostic["severity"] == "error" for diagnostic in report["diagnostics"])
-    return 1 if errors or not report["valid"] else 0
+    return 0 if report["valid"] else 1
 
 
 def _mcp(arguments: argparse.Namespace) -> int:

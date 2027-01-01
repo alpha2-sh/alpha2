@@ -3,12 +3,15 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include "alpha2_ffmpeg_version.h"
 #include <libavcodec/avcodec.h>
+#include <libavutil/buffer.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_vulkan.h>
 #include <libavutil/log.h>
 #include <libavutil/mem.h>
+#include "alpha2_decode_minimums.h"
 #include "alpha2_vulkan_interop.h"
 #include "alpha2_vulkan_loader.h"
 
@@ -394,13 +397,73 @@ static int alpha2_make_gated_decode_frames(AVCodecContext *context) {
     return 0;
 }
 
-/* Returns AV_PIX_FMT_NONE when Vulkan is not offered or has no pool, so the caller falls back. */
+typedef struct Alpha2VulkanDecodeSession {
+    AVBufferRef *device;
+    Alpha2DecodeMinimums minimums;
+    /* FFmpeg calls get_format on its frame threads. */
+    _Atomic uint64_t refused_size;
+} Alpha2VulkanDecodeSession;
+
+static void alpha2_free_vulkan_decode_session(void *opaque, uint8_t *data) {
+    (void)data;
+    Alpha2VulkanDecodeSession *session = opaque;
+    av_buffer_unref(&session->device);
+    av_free(session);
+}
+
+/*
+ * A reference to the device context `device` refers to, for one decoder that refuses sizes below
+ * `minimums`. Returns NULL for null arguments or without memory.
+ */
+AVBufferRef *alpha2_vulkan_decode_session(
+    const AVBufferRef *device, const Alpha2DecodeMinimums *minimums
+) {
+    if (device == NULL || minimums == NULL) return NULL;
+    Alpha2VulkanDecodeSession *session = av_mallocz(sizeof(*session));
+    if (session == NULL) return NULL;
+    session->minimums = *minimums;
+    session->device = av_buffer_ref(device);
+    AVBufferRef *reference = session->device == NULL ? NULL : av_buffer_create(
+        device->data, device->size, alpha2_free_vulkan_decode_session, session,
+        AV_BUFFER_FLAG_READONLY);
+    if (reference == NULL) alpha2_free_vulkan_decode_session(session, NULL);
+    return reference;
+}
+
+/* NULL for a device context FFmpeg made, which gives its buffer no opaque pointer. */
+static Alpha2VulkanDecodeSession *alpha2_vulkan_session(const AVCodecContext *context) {
+    if (context == NULL || context->hw_device_ctx == NULL) return NULL;
+    return av_buffer_get_opaque(context->hw_device_ctx);
+}
+
+/* Records the size, because FFmpeg's VP9 decoder restores the earlier one after a refusal. */
+static int alpha2_vulkan_refuse_size(const AVCodecContext *context) {
+    Alpha2VulkanDecodeSession *session = alpha2_vulkan_session(context);
+    uint64_t size = session == NULL ? 0 : alpha2_size_below_minimum(&session->minimums, context);
+    if (size == 0) return 0;
+    atomic_store(&session->refused_size, size);
+    return 1;
+}
+
+/* Returns 1 and fills `output` when the decoder was refused for its size. */
+int alpha2_vulkan_refused_size(const AVCodecContext *context, Alpha2RefusedSize *output) {
+    Alpha2VulkanDecodeSession *session = alpha2_vulkan_session(context);
+    if (session == NULL) return 0;
+    return alpha2_read_refused_size(
+        &session->minimums, context->codec_id, atomic_load(&session->refused_size), output);
+}
+
+/*
+ * Returns AV_PIX_FMT_NONE when Vulkan is not offered, has no pool, or decodes no picture this
+ * small, so the caller falls back.
+ */
 enum AVPixelFormat alpha2_vulkan_get_format(
     AVCodecContext *context, const enum AVPixelFormat *formats
 ) {
     if (formats == NULL) return AV_PIX_FMT_NONE;
     while (*formats != AV_PIX_FMT_NONE && *formats != AV_PIX_FMT_VULKAN) ++formats;
-    if (*formats == AV_PIX_FMT_VULKAN && alpha2_make_gated_decode_frames(context) < 0)
+    if (*formats == AV_PIX_FMT_VULKAN &&
+        (alpha2_vulkan_refuse_size(context) || alpha2_make_gated_decode_frames(context) < 0))
         return AV_PIX_FMT_NONE;
     return *formats;
 }

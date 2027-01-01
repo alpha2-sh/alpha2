@@ -58,9 +58,9 @@ pub struct Report {
     /// The document with every certain fix applied, when asked for; the report is then of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed: Option<String>,
-    /// The fixes applied to make `fixed`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub applied: Vec<Fix>,
+    /// The fixes applied to make `fixed`, when asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied: Option<Vec<Fix>>,
 }
 
 /// Where the JSON Schema of a [`Report`] is published.
@@ -120,7 +120,7 @@ impl Report {
             omitted,
             text: None,
             fixed: None,
-            applied: Vec::new(),
+            applied: None,
         };
         if options.text {
             report.text = Some(render::text(&report));

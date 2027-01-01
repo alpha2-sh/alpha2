@@ -8,8 +8,8 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use alpha2_ffmpeg_bridge::{
-    D3D12DecodeMinimum, D3D12EncodeFrameAccess, D3D12FrameLease, D3D12RefusedSize, GpuFault,
-    d3d12_frame_fence_value, d3d12_refused_size,
+    D3D12EncodeFrameAccess, D3D12FrameLease, DecodeMinimum, GpuFault, RefusedSize,
+    d3d12_frame_fence_value, refused_size,
 };
 use rsmpeg::avcodec::{AVCodec, AVCodecContext};
 use rsmpeg::avutil::AVFrame;
@@ -1871,8 +1871,8 @@ fn a_decoder_below_its_codecs_minimum_is_refused_before_ffmpeg_sees_the_size() {
     let Some(mut context) = shared_context() else {
         return;
     };
-    let from = |width, height| D3D12DecodeMinimum { width, height };
-    context.decode_minimums = D3D12DecodeMinimums {
+    let from = |width, height| DecodeMinimum { width, height };
+    context.decode_minimums = DecodeMinimums {
         h264: from(128, 160),
         hevc: from(192, 176),
         vp9: from(208, 144),
@@ -1908,7 +1908,7 @@ fn a_decoder_below_its_codecs_minimum_is_refused_before_ffmpeg_sees_the_size() {
         decoder.open(None).expect("the decoder opens");
         if minimum == from(0, 0) {
             asked(&mut decoder, 16, 16);
-            assert_eq!(d3d12_refused_size(&decoder), None, "{name:?}");
+            assert_eq!(refused_size(&decoder), None, "{name:?}");
             continue;
         }
         assert_eq!(
@@ -1916,7 +1916,7 @@ fn a_decoder_below_its_codecs_minimum_is_refused_before_ffmpeg_sees_the_size() {
             ffi::AV_PIX_FMT_D3D12,
             "{name:?}"
         );
-        assert_eq!(d3d12_refused_size(&decoder), None, "{name:?}");
+        assert_eq!(refused_size(&decoder), None, "{name:?}");
         for (width, height) in [
             (minimum.width - 1, minimum.height),
             (minimum.width, minimum.height - 1),
@@ -1927,8 +1927,8 @@ fn a_decoder_below_its_codecs_minimum_is_refused_before_ffmpeg_sees_the_size() {
                 "{name:?} {width}x{height}"
             );
             assert_eq!(
-                d3d12_refused_size(&decoder),
-                Some(D3D12RefusedSize {
+                refused_size(&decoder),
+                Some(RefusedSize {
                     width,
                     height,
                     minimum
@@ -1939,5 +1939,5 @@ fn a_decoder_below_its_codecs_minimum_is_refused_before_ffmpeg_sees_the_size() {
     }
     let mut other = AVCodecContext::new(&AVCodec::find_decoder_by_name(c"vp9").expect("vp9"));
     other.set_hw_device_ctx(context.decode_device().expect("a device context"));
-    assert_eq!(d3d12_refused_size(&other), None, "each session has its own");
+    assert_eq!(refused_size(&other), None, "each session has its own");
 }

@@ -102,6 +102,13 @@ def test_a_font_that_cannot_be_registered_is_refused_naming_it(tmp_path: Path) -
     junk.write_bytes(b"not a font")
     with pytest.raises(ValueError, match=r"Junk\.ttf"):
         alpha2.TextMeasurer([junk])
+    with pytest.raises(OSError, match="not a regular file"):
+        alpha2.TextMeasurer([tmp_path])
+    sparse = tmp_path / "Sparse.ttf"
+    with sparse.open("wb") as file:
+        file.truncate((256 << 20) + 1)
+    with pytest.raises(ValueError, match=r"Sparse\.ttf.*268435457 bytes"):
+        alpha2.TextMeasurer([sparse])
     with pytest.raises(TypeError):
         alpha2.TextMeasurer(str(FIXTURE))
 

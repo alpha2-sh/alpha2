@@ -5,11 +5,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use alpha2_engine::extract::{
-    ArtifactKind, PluginArtifact, PluginKind, PluginManifest, Reference, WASM_TARGET, reference,
+    ArtifactKind, MAX_MANIFEST_BYTES, PluginArtifact, PluginKind, PluginManifest, Reference,
+    WASM_TARGET, reference,
 };
 #[cfg(feature = "linked-plugins")]
 pub use alpha2_host_plugins::LinkedPluginEntry;
@@ -319,10 +321,19 @@ fn read_manifest(
             format!("{manifest_path}: {error}"),
         ))
     })?;
-    let bytes = std::fs::read(&canonical).map_err(|error| {
+    let bytes = alpha2_os::read_regular(&canonical, MAX_MANIFEST_BYTES as u64, || {
+        ControlFlow::Continue(())
+    })
+    .map_err(|error| {
+        let why = match error {
+            alpha2_os::RegularReadError::TooLong(_) => {
+                format!("longer than {MAX_MANIFEST_BYTES} bytes")
+            }
+            error => error.to_string(),
+        };
         plugin_error(PluginError::new(
             codes::FETCH_FAILED,
-            format!("{manifest_path}: {error}"),
+            format!("{manifest_path}: {why}"),
         ))
     })?;
     let found = sha256_hex(&bytes);
@@ -332,7 +343,7 @@ fn read_manifest(
             format!("the manifest at {manifest_path} does not match the SHA-256 the app pins"),
         )));
     }
-    let text = String::from_utf8(bytes).map_err(|_| {
+    let text = String::from_utf8(bytes.to_vec()).map_err(|_| {
         plugin_error(PluginError::new(
             codes::LOAD_FAILED,
             "the manifest is not UTF-8",
@@ -642,6 +653,29 @@ mod tests {
             .find(|case| case["name"] == name)
             .expect("case")["manifest"]
             .clone()
+    }
+
+    #[test]
+    fn a_manifest_past_its_bound_or_that_is_no_file_is_not_read() {
+        let dir = scratch_dir("manifest-bound");
+        let refused = |path: &Path, sha256: &str| {
+            Plugin::load(
+                path.to_string_lossy().into_owned(),
+                sha256.to_owned(),
+                HashMap::new(),
+            )
+            .err()
+            .expect("refused")
+            .to_string()
+        };
+        let long = dir.join("long.json");
+        let mut text = corpus_manifest("complete").to_string();
+        text.push_str(&" ".repeat(MAX_MANIFEST_BYTES + 1 - text.len()));
+        std::fs::write(&long, &text).expect("manifest");
+        let error = refused(&long, &sha256_hex(text.as_bytes()));
+        assert!(error.contains("longer than 1048576 bytes"), "{error}");
+        let error = refused(&dir, &"0".repeat(64));
+        assert!(error.contains("not a regular file"), "{error}");
     }
 
     #[test]

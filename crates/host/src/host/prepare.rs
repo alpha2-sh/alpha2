@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::error::HostPipelineError;
 use crate::metrics::ExportMetrics;
@@ -9,11 +9,14 @@ use crate::registrations::Key;
 use crate::renderer_backend::RendererBackend;
 use crate::request_project::RequestProject;
 use alpha2_engine::{EngineProject, TextTextures};
+use alpha2_extensions::MAX_RESOURCE_BYTES;
+use alpha2_host_pipeline::providers::read_step;
+use alpha2_host_pipeline::text_file::{decode_user_text, not_text};
 use alpha2_model::ValidProject;
+use alpha2_os::RegularReadError;
 use alpha2_render::{EffectId, Lut3dData};
 
 use super::Host;
-use crate::fonts::FontError;
 
 /// Why registering a runtime effect the request defined failed, when it did.
 pub struct RuntimeEffect {
@@ -31,6 +34,20 @@ fn hex_digest(bytes: &[u8]) -> String {
             let _ = write!(hex, "{byte:02x}");
             hex
         })
+}
+
+fn read_effect_resource(path: &Path, what: &str) -> Result<Arc<[u8]>, HostPipelineError> {
+    alpha2_os::read_regular(path, MAX_RESOURCE_BYTES, read_step).map_err(|error| match error {
+        RegularReadError::TooLong(length) => HostPipelineError::resource_limit(format!(
+            "{what} ({}): {length} bytes, more than the {MAX_RESOURCE_BYTES} of one effect resource",
+            path.display()
+        )),
+        RegularReadError::Stopped => HostPipelineError::cancelled("the request was cancelled"),
+        RegularReadError::Io(error) => HostPipelineError::missing_input(format!(
+            "failed to read {what} ({}): {error}",
+            path.display()
+        )),
+    })
 }
 
 type EffectIdentity = String;
@@ -96,23 +113,7 @@ impl Host {
         let alpha2_layout::FontFiles {
             faces,
             bytes: fonts,
-        } = crate::fonts::admitted_fonts(paths).map_err(|error| match error {
-            FontError::Reader(error) => error,
-            FontError::File(alpha2_layout::FontFileError::Read { path, error }) => {
-                HostPipelineError::missing_input(format!("font {}: {error}", path.display()))
-            }
-            FontError::File(alpha2_layout::FontFileError::Invalid { path, error, .. }) => {
-                HostPipelineError::coded(
-                    "INVALID_INPUT",
-                    format!(
-                        "font {}: {}",
-                        path.display(),
-                        alpha2_engine::TextError::Raster(error)
-                    ),
-                )
-            }
-            FontError::File(error) => HostPipelineError::coded("INVALID_INPUT", error.to_string()),
-        })?;
+        } = crate::fonts::admitted_fonts(paths)?;
         let mut texts = TextTextures::new();
         for face in faces {
             crate::heartbeat::request_step(crate::heartbeat::RequestSide::Compute, "fonts");
@@ -138,6 +139,7 @@ impl Host {
     ) -> Result<(ValidProject, EngineProject), HostPipelineError> {
         let effects = wanted_effects(effects)?;
         let mut luts = HashMap::new();
+        let _watched = crate::termination::watch_provider_calls();
         for resource in &project.document().effect_resources {
             let path = effect_assets.get(resource.id.as_str()).ok_or_else(|| {
                 HostPipelineError::missing_input(format!(
@@ -151,22 +153,10 @@ impl Host {
             );
             match resource.kind {
                 alpha2_model::EffectResourceKind::Lut3d => {
-                    let bytes = fs::read(path).map_err(|error| {
-                        HostPipelineError::missing_input(format!(
-                            "failed to read effect resource {} ({}): {error}",
-                            resource.id,
-                            path.display()
-                        ))
-                    })?;
-                    let cube = crate::text_file::decode_user_text(&bytes).map_err(|offset| {
-                        HostPipelineError::coded(
-                            "INVALID_INPUT",
-                            crate::text_file::not_text(
-                                &format!("effect resource {}", resource.id),
-                                path,
-                                offset,
-                            ),
-                        )
+                    let what = format!("effect resource {}", resource.id);
+                    let bytes = read_effect_resource(path, &what)?;
+                    let cube = decode_user_text(&bytes).map_err(|offset| {
+                        HostPipelineError::coded("INVALID_INPUT", not_text(&what, path, offset))
                     })?;
                     let data = Lut3dData::from_cube(&cube).map_err(|error| {
                         HostPipelineError::coded(

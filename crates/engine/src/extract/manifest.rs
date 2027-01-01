@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
+use alpha2_diagnose::{Path, Segment, forms};
 use alpha2_media::shown_url;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
@@ -895,6 +896,7 @@ impl PluginManifest {
             manifest.resources = resources_from(entries)?;
         }
         manifest.validate()?;
+        refuse_unknown_form(text)?;
         Ok(manifest)
     }
 
@@ -1054,6 +1056,24 @@ impl PluginManifest {
             .iter()
             .find(|artifact| artifact.target == target && artifact.kind == kind)
     }
+}
+
+fn refuse_unknown_form(text: &str) -> Result<(), Refusal> {
+    let schema = super::diagnose::manifest_schema();
+    let root = Path::root("plugin_manifest");
+    let Some(found) = forms::check(schema, schema.root(), text, &root) else {
+        return Ok(());
+    };
+    let place: ManifestPlace = found
+        .path
+        .segments()
+        .iter()
+        .map(|segment| match segment {
+            Segment::Key(key) => key.as_str().into(),
+            Segment::Index(index) => (*index).into(),
+        })
+        .collect();
+    Err(Refusal::at(&place, found.message))
 }
 
 fn resources_from(entries: serde_json::Value) -> Result<Vec<PluginResource>, ManifestError> {

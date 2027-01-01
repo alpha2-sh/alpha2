@@ -8,7 +8,7 @@ A React canvas for the [`alpha2`](https://github.com/alpha2-sh/alpha2/blob/main/
 npm install @alpha2-sh/react alpha2
 ```
 
-`alpha2` (at the same version as this package) and React 18 or later are peer dependencies.
+`alpha2` (at the same version as this package) and React 18 or later are peer dependencies. The package has ES modules only, which `require()` loads too on Node.js 22.21 or a later 22, and 24.5 or later.
 
 ## `Alpha2Canvas`
 
