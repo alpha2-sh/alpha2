@@ -13,15 +13,17 @@ wasm?.initSync({
 });
 const engine = async () => wasm;
 
-class BgrxFrame {
-  format = "BGRX";
+class Frame {
   #pixels;
-  constructor(rgbx, { codedWidth, codedHeight }) {
-    this.codedWidth = codedWidth;
-    this.codedHeight = codedHeight;
-    this.#pixels = Uint8Array.from(rgbx, (_, at) =>
-      at % 4 === 3 ? 255 : rgbx[at + 2 - 2 * (at % 4)],
-    );
+  constructor(pixels, { format, codedWidth, codedHeight, colorSpace }) {
+    this.format = format === "RGBX" ? "BGRX" : format;
+    this.codedWidth = this.displayWidth = codedWidth;
+    this.codedHeight = this.displayHeight = codedHeight;
+    this.colorSpace = colorSpace;
+    this.#pixels = Uint8Array.from(pixels, (value, at) => {
+      if (format !== "RGBX") return value;
+      return at % 4 === 3 ? 255 : pixels[at + 2 - 2 * (at % 4)];
+    });
   }
   allocationSize() {
     return this.#pixels.length;
@@ -31,7 +33,7 @@ class BgrxFrame {
   }
   close() {}
 }
-globalThis.VideoFrame ??= BgrxFrame;
+globalThis.VideoFrame ??= Frame;
 
 const BT709 = [0.2126, 0.7152, 0.0722];
 const BT601 = [0.299, 0.587, 0.114];

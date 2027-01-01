@@ -59,8 +59,8 @@ export function proxyTargetSize(shown, longEdge = PROXY_LONG_EDGE) {
   return { width: even(shown.width), height: even(shown.height) };
 }
 
-/** @type {ReturnType<typeof colorConversion> | undefined} */
-let probedColors;
+/** @type {{ conversion: Awaited<ReturnType<typeof colorConversion>> } | undefined} */
+let answeredColors;
 
 /** @typedef {import("../types.js").ProxyRecord} ProxyRecord */
 
@@ -121,6 +121,11 @@ export async function convertProxy(
         "unsupported_media",
         `${file.name} has transparency; a proxy is opaque and would hide the layers below it`,
         "proxy",
+      );
+    const colors =
+      answeredColors ??
+      colorConversion(engine).then(
+        (conversion) => (answeredColors = { conversion }),
       );
     // Proxies have square pixels, so use the original's displayed size.
     const target = proxyTargetSize(
@@ -194,12 +199,15 @@ export async function convertProxy(
         sink.onOverflow = cancel;
         signal?.throwIfAborted();
         armStall();
-        const colors = (probedColors ??= colorConversion(engine));
+        const shown = shownRegion(file, video, await engine(), encoder);
+        shown.catch(() => {});
+        const crop = await Promise.race([shown, stall]);
+        const { conversion: convertsColors } = await Promise.race([
+          colors,
+          stall,
+        ]);
         const convertsPicture =
-          (await Promise.race([colors, stall]).catch((error) => {
-            probedColors = undefined;
-            throw error;
-          })) ?? (fromMemory ? inMemory : null);
+          convertsColors ?? (fromMemory ? inMemory : null);
         const process =
           shownTime || convertsPicture
             ? (sample) => {
@@ -208,9 +216,6 @@ export async function convertProxy(
                 return convertsPicture ? convertsPicture(sample) : sample;
               }
             : null;
-        const shown = shownRegion(file, video, await engine(), encoder);
-        shown.catch(() => {});
-        const crop = await Promise.race([shown, stall]);
         const initialized = Conversion.init({
           input,
           output,
