@@ -517,6 +517,9 @@ fn pack(options: &Options) -> Result<PathBuf, String> {
         build(&manifest_path, target, false, &prefixes, &native_env)?;
         let file = native_file(&library, target);
         let bytes = read(&target_dir.join(target).join("release").join(&file))?;
+        if target.contains("windows") {
+            check::windows_library(&file, &bytes)?;
+        }
         let mut entry = place(&options.out, &format!("{target}/{file}"), &bytes)?;
         entry["target"] = json!(target);
         entry["type"] = json!("cdylib");

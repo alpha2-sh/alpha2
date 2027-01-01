@@ -155,6 +155,7 @@ dependencies = [
 name = "alpha2-plugin-pack"
 version = "0.17.0"
 dependencies = [
+ "object",
  "serde_json",
  "sha2",
  "wasmparser",
@@ -1295,6 +1296,15 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-metal",
+]
+
+[[package]]
+name = "object"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
