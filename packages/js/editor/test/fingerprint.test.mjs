@@ -58,16 +58,16 @@ test("an import records what every host measures", { skip }, async () => {
 });
 
 test(
-  "a file of rounded picture times starts and ends on its frame grid",
+  "a file of rounded picture times starts and ends where every host says",
   { skip },
   async () => {
-    const onGrid = evidence.files.filter(
+    const rounded = evidence.files.filter(
       ({ file }) =>
         file === "sound-past-pictures.webm" ||
-        (file.startsWith("frame-rounding-") && !file.includes("vfr")),
+        file.startsWith("frame-rounding-"),
     );
-    assert.equal(onGrid.length, 12);
-    for (const { file, start_ticks, duration_ticks } of onGrid) {
+    assert.equal(rounded.length, 14);
+    for (const { file, start_ticks, duration_ticks } of rounded) {
       const found = await probeEvidence(corpusFile(file), { engine });
       assert.deepEqual(
         [found.start_ticks, found.duration_ticks],

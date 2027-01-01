@@ -157,7 +157,24 @@ fn track_end(
         return Ok(None);
     };
     let clock = picture_clock(reader, track)?;
-    Ok(Some(clock.last_end(at(last.start), at(last.end))))
+    let end = at(last
+        .start
+        .saturating_add(nearest_length(track, last.end - last.start)));
+    Ok(Some(clock.last_end(at(last.start), end)))
+}
+
+// Matroska (RFC 9559, 5.1.4.1.13) states the length of a track's pictures in nanoseconds, and
+// FFmpeg, whose packets alpha2-container mirrors, cuts it to whole units of the track.
+fn nearest_length(track: &TrackInfo, length: i64) -> i64 {
+    let Some(rate) = track.video.as_ref().and_then(|video| video.frame_rate) else {
+        return length;
+    };
+    let units = u64::from(track.timescale) * u64::from(rate.denominator());
+    let per_second = u64::from(rate.numerator());
+    if u64::try_from(length) != Ok(units / per_second) {
+        return length;
+    }
+    i64::try_from((units + per_second / 2) / per_second).unwrap_or(length)
 }
 
 fn picture_clock(

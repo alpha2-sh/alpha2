@@ -52,6 +52,7 @@ fn hevc_is_written_as_hvc1_and_a_copy_keeps_its_entry() {
                 parameters,
                 time_base,
                 copied: true,
+                frame_rate: None,
             },
             None,
         )
@@ -635,4 +636,76 @@ fn a_copy_frames_nal_units_only_as_mp4_describes_them() {
     let h264 = [0_u8, 0, 0, 2, 0x09, 0xf0, 0, 0, 0, 2, 0x65, 0x88];
     assert!(is_idr(NativeVideoCodec::H264, 4, &h264));
     assert!(!is_idr(NativeVideoCodec::H264, 4, &h264[..6]));
+}
+
+/// The `DefaultDuration` of the one video track of `path`, in nanoseconds (RFC 9559, 5.1.4.1.13).
+pub(super) fn stated_picture_length(path: &Path) -> Option<u64> {
+    let bytes = fs::read(path).expect("output");
+    let at = bytes.windows(3).position(|id| id == [0x23, 0xe3, 0x83])? + 3;
+    let size = usize::from(bytes[at] & 0x7f);
+    let value = &bytes[at + 1..=at + size];
+    Some(
+        value
+            .iter()
+            .fold(0, |sum, byte| sum * 256 + u64::from(*byte)),
+    )
+}
+
+fn sixteen_pixel_export(container: alpha2_media::Container, rate: FrameRate) -> AvEncodeConfig {
+    let mut config = av_config(48_000);
+    config.video.container = container;
+    config.video.frame_rate = rate;
+    if container == alpha2_media::Container::Webm {
+        config.video.codec = NativeVideoCodec::Vp9;
+        config.video.color = ColorMetadata::EXPORT;
+        config.audio_codec = NativeAudioCodec::Opus;
+    }
+    config
+}
+
+#[test]
+fn matroska_exports_state_their_frame_rate() {
+    use alpha2_media::Container;
+    let cancel = CancelToken::default();
+    for (container, name) in [(Container::Mkv, "rate.mkv"), (Container::Webm, "rate.webm")] {
+        for (num, den, length) in [(144, 1, 6_944_444), (30_000, 1_001, 33_366_666)] {
+            let rate = FrameRate::new(num, den).expect("rate");
+            for count in [1, 30] {
+                let config = sixteen_pixel_export(container, rate);
+                let start = |frame| rate.frame_start(frame).expect("a frame");
+                let label = format!("{container} {num}/{den} x {count}");
+
+                let path = output_path(&format!("pictures-{name}"));
+                let _ = fs::remove_file(&path);
+                let mut sink = NativeVideoEncodeSink::create(&path, config.video).expect("video");
+                for frame in 0..count {
+                    let picture = rgba_frame(start(frame), [10, 200, 30, 255]);
+                    sink.write(EncodeEvent::Video(picture), &cancel)
+                        .expect("frame");
+                }
+                sink.finish(&cancel).expect("finish");
+                assert_eq!(stated_picture_length(&path), Some(length), "{label}");
+                let end = crate::file_facts(&path, false, &cancel).expect("facts").end;
+                let off = end.expect("an end").ticks() - start(count).ticks();
+                assert!(off.abs() <= 60, "{label}: {off} ticks");
+
+                let path = output_path(&format!("with-sound-{name}"));
+                let _ = fs::remove_file(&path);
+                let mut sink = NativeAvEncodeSink::create(&path, config).expect("both");
+                sink.write(EncodeEvent::Audio(tone_block(0, 480, 48_000)), &cancel)
+                    .expect("sound");
+                for frame in 0..count {
+                    let picture = rgba_frame(start(frame), [10, 200, 30, 255]);
+                    sink.write(EncodeEvent::Video(picture), &cancel)
+                        .expect("frame");
+                }
+                sink.finish(&cancel).expect("finish");
+                assert_eq!(
+                    stated_picture_length(&path),
+                    Some(length),
+                    "{label} with sound"
+                );
+            }
+        }
+    }
 }

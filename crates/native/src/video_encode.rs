@@ -235,6 +235,7 @@ impl NativeVideoEncodeSink {
             stream.set_time_base(stream_time_base);
             let parameters = encoder.codec_parameters();
             stream.set_codecpar(parameters);
+            crate::mux::state_frame_rate(&mut stream, config.container, config.frame_rate);
             describe_output_stream(
                 &mut stream,
                 encoder.codec_id(),

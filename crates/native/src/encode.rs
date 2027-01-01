@@ -337,6 +337,11 @@ impl NativeAvEncodeSink {
             let mut stream = output.new_stream();
             stream.set_time_base(video_encoder_time_base);
             stream.set_codecpar(video_encoder.codec_parameters());
+            crate::mux::state_frame_rate(
+                &mut stream,
+                config.video.container,
+                config.video.frame_rate,
+            );
             crate::video_encode::describe_output_stream(
                 &mut stream,
                 video_encoder.codec_id(),

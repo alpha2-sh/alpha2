@@ -99,7 +99,7 @@
     { "file": "frame-rounding-joined.mp4", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 30000, "den": 1001 } } }, "duration_ticks": 384404 },
     { "file": "frame-rounding-late.mkv", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 30000, "den": 1001 } } }, "duration_ticks": 300300, "start_ticks": 60060 },
     { "file": "frame-rounding-vfr-90000.mp4", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 4481, "den": 100 } } }, "duration_ticks": 160000 },
-    { "file": "frame-rounding-vfr-ms.mkv", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 44799, "den": 1000 } } }, "duration_ticks": 159960 },
+    { "file": "frame-rounding-vfr-ms.mkv", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 44799, "den": 1000 } } }, "duration_ticks": 160080 },
     { "file": "h264-1080p.mp4", "streams": { "video": { "width": 1920, "height": 1080, "frame_rate": { "num": 30, "den": 1 } } }, "duration_ticks": 60000 },
     { "file": "h264-4k-long-gop.mp4", "streams": { "video": { "width": 3840, "height": 2160, "frame_rate": { "num": 30, "den": 1 } } }, "duration_ticks": 1200000 },
     { "file": "h264-bt709-audio-longer.mp4", "streams": { "video": { "width": 128, "height": 96, "frame_rate": { "num": 30, "den": 1 } }, "audio": { "channels": 2, "sample_rate": 48000 } }, "duration_ticks": 300000, "color": { "primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "range": "limited", "dynamic_range": "sdr" } },

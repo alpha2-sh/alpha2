@@ -303,6 +303,7 @@ pub fn mux_proxy(
             parameters,
             time_base: tick_base(),
             copied: true,
+            frame_rate: None,
         },
         sound.as_ref().map(SoundTrack::stream).transpose()?,
     )?;

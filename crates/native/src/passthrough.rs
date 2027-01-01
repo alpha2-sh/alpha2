@@ -1,5 +1,6 @@
 //! Validates and copies compressed source video packets into an export without re-encoding.
 
+use alpha2_assets::FrameRateEvidence;
 use alpha2_container::parameter_sets::{
     HevcLayers, ParameterSetCodec, Vui, hevc_layers, lists_several_sequences, sequence_facts_in_use,
 };
@@ -10,7 +11,7 @@ use alpha2_media::{
     CancelToken, ChromaLocation, ColorMetadata, ContainerCrop, DecodeError, EncodeError,
     StreamKind, YuvEncoding,
 };
-use alpha2_time::MediaTime;
+use alpha2_time::{FrameRate, MediaTime};
 use rsmpeg::avutil::{AVRational, av_rescale_q};
 use rsmpeg::ffi;
 
@@ -79,6 +80,7 @@ pub struct PacketCopyPlan {
     contract: StreamContract,
     /// The run's first and last decode times in the output, in ticks.
     decode_span: (i64, i64),
+    frame_rate: Option<FrameRate>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -136,6 +138,12 @@ impl PacketCopy {
             }
         }
         Ok(Self { segments })
+    }
+
+    fn frame_rate(&self) -> Option<FrameRate> {
+        let rate = self.segments.first()?.frame_rate;
+        let same = self.segments.iter().all(|run| run.frame_rate == rate);
+        rate.filter(|_| same)
     }
 
     /// Video packets the copy writes: one per output frame.
@@ -581,7 +589,27 @@ fn plan_run(
         video_time_base: time_base,
         contract,
         decode_span,
+        frame_rate: even_rate(&presented, time_base),
     })
+}
+
+fn even_rate(presented: &[i64], time_base: AVRational) -> Option<FrameRate> {
+    let intervals = || presented.windows(2).map(|pair| pair[1] - pair[0]);
+    if intervals().max()? - intervals().min()? > 1 {
+        return None;
+    }
+    let mut evidence = FrameRateEvidence::new();
+    for pts in presented {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a packet time is far below 2^52 units"
+        )]
+        let units = *pts as f64;
+        if !evidence.push(units * f64::from(time_base.num) / f64::from(time_base.den)) {
+            break;
+        }
+    }
+    evidence.rate()
 }
 
 /// The video stream of a source whose container can be copied from and whose codec the output's
@@ -1246,6 +1274,7 @@ pub fn copy_packets(
             parameters: source.codecpar().clone(),
             time_base: source.time_base,
             copied: true,
+            frame_rate: copy.frame_rate(),
         }
     };
     let audio_stream = match &audio {
