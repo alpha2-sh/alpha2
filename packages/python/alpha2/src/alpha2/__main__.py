@@ -303,9 +303,13 @@ def _diagnose(arguments: argparse.Namespace) -> int:
 def _mcp(arguments: argparse.Namespace) -> int:
     from .mcp import Server, load_templates, serve
 
+    loaded = load_templates(arguments.templates)
+    for skipped in loaded.skipped:
+        _report(f"python -m alpha2 mcp: left out {skipped.file}: {skipped.problem}")
     serve(
         Server(
-            templates=load_templates(arguments.templates),
+            templates=loaded.templates,
+            skipped_templates=loaded.skipped,
             fonts=list(arguments.font),
             host_path=arguments.host,
             roots=arguments.root or [os.getcwd()],

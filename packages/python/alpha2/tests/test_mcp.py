@@ -138,7 +138,97 @@ def test_a_refusal_is_a_tool_error_naming_where() -> None:
 def test_templates_load_from_directories(tmp_path: Path) -> None:
     (tmp_path / "card.json").write_text(json.dumps(CARD), encoding="utf-8")
     (tmp_path / "notes.json").write_text("{}", encoding="utf-8")
-    assert load_templates([str(tmp_path)]) == [CARD]
+    assert load_templates([str(tmp_path)]) == ([CARD], [])
+
+
+NODE = {
+    "template": {"id": "acme/a-badge", "version": 1, "kind": "node"},
+    "params": [],
+    "node": {"type": "box", "background": "#ff0000", "width": 20, "height": 20},
+}
+
+
+def test_a_broken_template_file_is_named_and_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from alpha2 import __main__ as command
+
+    uses_badge = {
+        **CARD,
+        "template": {**CARD["template"], "id": "acme/b"},
+        "params": [],
+        "body": {"type": "acme/a-badge", "with": {}},
+    }
+    documents = {
+        "card": json.dumps(CARD),
+        "first-uses-z": json.dumps(uses_badge),
+        "half": json.dumps({"template": {"title": "half written"}, "params": []}),
+        "not-json": "not json",
+        "twin": json.dumps(CARD),
+        "z-badge": json.dumps(NODE),
+    }
+    for name, text in documents.items():
+        (tmp_path / f"{name}.json").write_text(text, encoding="utf-8")
+    served: list[Server] = []
+    monkeypatch.setattr(mcp, "serve", served.append)
+    command.main(["mcp", "--templates", str(tmp_path)])
+    printed = capsys.readouterr().err
+    [server] = served
+    assert server.templates == [CARD, uses_badge, NODE]
+    listed = answer(server, "templates", {})["structuredContent"]
+    assert [template["id"] for template in listed["templates"]][:3] == [
+        "acme/card",
+        "acme/b",
+        "acme/a-badge",
+    ]
+    skipped = {Path(entry["file"]).stem: entry["problem"] for entry in listed["skipped"]}
+    assert list(skipped) == ["half", "not-json", "twin"]
+    assert "template" in skipped["half"] and "id" in skipped["half"]
+    assert "is not JSON" in skipped["not-json"]
+    assert skipped["twin"].endswith(f"is already that of {tmp_path / 'card.json'}")
+    for name in skipped:
+        assert str(tmp_path / f"{name}.json") in printed
+    for tool, arguments in (
+        ("compose_reference", {}),
+        ("template_data_schema", {"template": "alpha2/circle-reveal"}),
+        ("bind_template", {"template": "acme/b"}),
+    ):
+        assert answer(server, tool, arguments)["isError"] is False, tool
+
+
+def test_a_missing_required_argument_is_named_and_a_fault_of_the_server_is_not_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for tool, name in (
+        ("template_data_schema", "template"),
+        ("describe_project", "project"),
+        ("render_video", "output"),
+    ):
+        assert refusal(answer(Server(), tool, {})) == f"missing argument '{name}'"
+    monkeypatch.setattr(Server, "all_templates", lambda _server: [{}])
+    faulty = answer(Server(), "templates", {})
+    assert refusal(faulty) == "KeyError: 'template'"
+    assert faulty["structuredContent"]["code"] == "INTERNAL"
+
+
+def test_a_raw_source_without_a_file_is_a_warning_of_check_and_a_refusal_to_render(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    root, _ = rooted(tmp_path)
+    server = Server(roots=[str(root)], host_path=still_host(tmp_path, fake_host))
+    picture = str(root / "a.png")
+    source = {"id": "pic", "locator": picture, "kind": "image"}
+    told = 'the source "pic" of a raw node has no file; give its path in the node\'s `assets`'
+    for assets in ({}, {"pic": picture}):
+        raw = {"type": "raw", "sources": [source], "assets": assets, "tracks": []}
+        spec = {"spec": {**SPEC, "overlays": [raw]}}
+        warnings = answer(server, "check", spec)["structuredContent"]["warnings"]
+        rendered = answer(server, "render_frame", spec)
+        if assets:
+            assert warnings == [] and rendered["isError"] is False
+        else:
+            assert [warning.startswith(told) for warning in warnings] == [True]
+            assert refusal(rendered) == warnings[0]
 
 
 def test_the_compose_reference_lists_nodes_templates_and_themes() -> None:
@@ -925,7 +1015,7 @@ def test_files_are_read_as_utf_8_or_as_marked_utf_16(encoding: str, tmp_path: Pa
     templates = tmp_path / "templates"
     templates.mkdir()
     write(templates / "t.json", CARD)
-    [template] = load_templates([str(templates)])
+    [template], _ = load_templates([str(templates)])
     assert template == CARD
 
 

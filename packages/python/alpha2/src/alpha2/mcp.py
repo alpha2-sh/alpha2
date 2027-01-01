@@ -28,7 +28,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, TypeGuard
+from typing import IO, Any, NamedTuple, TypeGuard
 
 from . import _native
 from . import compose as _compose
@@ -216,6 +216,22 @@ def _summary(project: Mapping[str, Any], end: int | None) -> dict[str, Any]:
     }
 
 
+def _sources_without_a_file(compiled: _compose.Compiled) -> list[dict[str, Any]]:
+    return [
+        source
+        for source in compiled.project.get("sources", [])
+        if source.get("kind") not in ("generated", "composition", "adjustment")
+        and source.get("id") not in compiled.assets
+    ]
+
+
+def _no_file(source: Mapping[str, Any]) -> str:
+    return (
+        f'the source "{source["id"]}" of a raw node has no file; '
+        "give its path in the node's `assets`, by source id"
+    )
+
+
 _MAX_SECONDS = (2**53 - 1) // TICKS_PER_SECOND
 
 DEFAULT_MAX_SECONDS = 3600.0
@@ -304,6 +320,8 @@ class Server:
 
     templates: list[dict[str, Any]] = field(default_factory=list)
     """Templates beside the built-in ones."""
+    skipped_templates: list[SkippedTemplate] = field(default_factory=list)
+    """Template files left out at start, which ``templates`` names."""
     fonts: list[str] = field(default_factory=list)
     """Font files text is measured and drawn with."""
     host_path: str | None = None
@@ -476,15 +494,13 @@ class Server:
         compiled = self.compiled(arguments, state)
         state.go_on()
         project = compiled.project
-        read = [
-            item
-            for item in [*project.get("sources", []), *project.get("effect_resources", [])]
-            if item.get("kind") not in ("generated", "composition", "adjustment")
-            and item.get("id") not in compiled.assets
-        ]
-        for path in [*compiled.assets.values(), *(item.get("locator") for item in read)]:
+        sources = _sources_without_a_file(compiled)
+        named = [*sources, *project.get("effect_resources", [])]
+        for path in [*compiled.assets.values(), *(item.get("locator") for item in named)]:
             if isinstance(path, str):
                 self.readable(path)
+        if sources:
+            raise ToolError(_no_file(sources[0]))
         settings = project.get("settings", {})
         pixels = int(settings.get("width", 0)) * int(settings.get("height", 0))
         if pixels > self.max_pixels:
@@ -526,7 +542,15 @@ class Server:
                     ],
                 }
             )
-        return {"templates": listed}
+        if not self.skipped_templates:
+            return {"templates": listed}
+        return {
+            "templates": listed,
+            "skipped": [
+                {"file": skipped.file, "problem": skipped.problem}
+                for skipped in self.skipped_templates
+            ],
+        }
 
     def template_data_schema(self, arguments: dict[str, Any]) -> Any:
         return _compose.data_schema(self.template(arguments["template"]))
@@ -617,7 +641,10 @@ class Server:
         compiled = self.compiled(arguments, state)
         return {
             "summary": _summary(compiled.project, _end_ticks(compiled.project)),
-            "warnings": compiled.warnings,
+            "warnings": [
+                *compiled.warnings,
+                *(_no_file(source) for source in _sources_without_a_file(compiled)),
+            ],
             "assets": compiled.assets,
         }
 
@@ -711,7 +738,8 @@ class Server:
                 "templates",
                 "List templates",
                 "The templates a spec can use, with what each takes. A `video` template binds "
-                "to a whole spec; a `node` template is one node of a spec.",
+                "to a whole spec; a `node` template is one node of a spec. `skipped` names the "
+                "template files that are broken and left out.",
                 _object({}),
                 self.list_templates,
             ),
@@ -961,6 +989,9 @@ def _check_arguments(tool: Tool, arguments: dict[str, Any]) -> None:
         kinds = [declared] if isinstance(declared, str) else list(declared)
         if not any(_JSON_TYPES[kind][1](value) for kind in kinds):
             raise ToolError(f"{name} is {' or '.join(_JSON_TYPES[kind][0] for kind in kinds)}")
+    for name in tool.input_schema.get("required", ()):
+        if name not in arguments:
+            raise ToolError(f"missing argument '{name}'")
 
 
 def _call(
@@ -978,8 +1009,6 @@ def _call(
         return _failure(f"{error.code}: {error}", {"code": error.code}, structured)
     except Alpha2InternalError as error:
         return _failure(f"INTERNAL: {error}", {"code": "INTERNAL"}, structured)
-    except KeyError as error:
-        return _failure(f"missing argument {error}", {}, structured)
     except (ValueError, TypeError, OSError) as error:
         return _failure(str(error), {}, structured)
     except BaseException as error:  # noqa: BLE001 - every tool call gets an answer
@@ -1256,12 +1285,68 @@ def _encoded(reply: dict[str, Any]) -> bytes:
         return json.dumps(_error(None, -32603, "the reply cannot be written")).encode() + b"\n"
 
 
-def load_templates(directories: Sequence[str]) -> list[dict[str, Any]]:
-    """The template documents (``*.json`` with a ``template`` header) in ``directories``."""
-    templates = []
+@dataclass(frozen=True)
+class SkippedTemplate:
+    """A file of a template directory that the server leaves out."""
+
+    file: str
+    problem: str
+
+
+class LoadedTemplates(NamedTuple):
+    """What :func:`load_templates` found."""
+
+    templates: list[dict[str, Any]]
+    skipped: list[SkippedTemplate]
+
+
+def load_templates(directories: Sequence[str]) -> LoadedTemplates:
+    """The template documents (``*.json`` with a ``template`` header) in ``directories``. A file
+    that is not JSON, a template that cannot be used and one whose id an earlier file has are
+    skipped; literal colors, files and words are left to ``lint_template``."""
+    found: dict[str, dict[str, Any]] = {}
+    problems: dict[str, str] = {}
     for directory in directories:
-        for path in sorted(Path(directory).glob("*.json")):
-            document = _read_json(str(path), "template")
+        for path in sorted(map(str, Path(directory).glob("*.json"))):
+            try:
+                document = _read_json(path, "template")
+            except ToolError as error:
+                problems[path] = str(error)
+                continue
             if isinstance(document, dict) and isinstance(document.get("template"), dict):
-                templates.append(document)
-    return templates
+                found[path] = document
+    sound: dict[str, dict[str, Any]] = {}
+    undecided = list(found)
+    while undecided:
+        decided = [path for path in undecided if _decided(path, found[path], sound, problems)]
+        if not decided:
+            break
+        undecided = [path for path in undecided if path not in decided]
+    return LoadedTemplates(
+        [document for path, document in found.items() if path in sound],
+        [SkippedTemplate(path, problem) for path, problem in sorted(problems.items())],
+    )
+
+
+def _decided(
+    path: str,
+    template: dict[str, Any],
+    sound: dict[str, dict[str, Any]],
+    problems: dict[str, str],
+) -> bool:
+    report = _compose.diagnose(template, kind="template", templates=list(sound.values()))
+    faults = (
+        item for item in report["diagnostics"] if item["severity"] == "error" and item["level"] == 1
+    )
+    error = next(faults, None)
+    if error is not None:
+        problems[path] = f"{error['path']}: {error['message']}"
+        return False
+    problems.pop(path, None)
+    template_id = template["template"]["id"]
+    for other, known in sound.items():
+        if known["template"]["id"] == template_id:
+            problems[path] = f'the template id "{template_id}" is already that of {other}'
+            return True
+    sound[path] = template
+    return True
