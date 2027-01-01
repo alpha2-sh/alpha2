@@ -1,14 +1,14 @@
 #![no_main]
 
 use alpha2_model::{
-    MAX_CLIPS_PER_TRACK, MAX_TEXT_CONTENT_BYTES, MAX_TRACKS, caption_rows, parse_srt, parse_webvtt,
+    Captions, MAX_CUES_AT_ONCE, MAX_TEXT_CONTENT_BYTES, parse_srt, parse_webvtt, stack_cues,
 };
 use alpha2_time::{MAX_SERIALIZED_TICKS, MediaTime};
 use libfuzzer_sys::fuzz_target;
 
 // Any text reads as SRT or WebVTT cues or is refused, never panics, and runs in time linear in its
-// size. Cues come out as a caption track holds them, and `caption_rows` splits them onto at most a
-// project's tracks without overlaps or losses. The first byte picks the format: odd for WebVTT.
+// size. Cues come out as a caption track holds them, and no two cues of one row are shown at once.
+// The first byte picks the format: odd for WebVTT.
 fuzz_target!(|data: &[u8]| {
     let Some((&format, text)) = data.split_first() else {
         return;
@@ -36,20 +36,16 @@ fuzz_target!(|data: &[u8]| {
         assert!(!text.trim().is_empty() && text.len() <= MAX_TEXT_CONTENT_BYTES);
     }
     assert!(cues.is_sorted_by_key(|cue| cue.timeline_range.start()));
-    let Ok(rows) = caption_rows(cues) else {
-        return;
-    };
-    assert!(rows.len() <= MAX_TRACKS);
-    let mut placed = 0;
-    for row in &rows {
-        assert!(!row.is_empty() && row.len() <= MAX_CLIPS_PER_TRACK);
-        for pair in row.windows(2) {
-            assert!(
-                pair[0].timeline_range.end() <= pair[1].timeline_range.start(),
-                "{pair:?}"
-            );
+    let mut ends = Vec::<MediaTime>::new();
+    for (cue, stacked) in cues.iter().zip(stack_cues(&Captions::default(), cues)) {
+        assert!(stacked.row < MAX_CUES_AT_ONCE && stacked.row <= ends.len());
+        let end = cue.timeline_range.end();
+        match ends.get_mut(stacked.row) {
+            Some(held) => {
+                assert!(*held <= cue.timeline_range.start(), "{cue:?}");
+                *held = end;
+            }
+            None => ends.push(end),
         }
-        placed += row.len();
     }
-    assert_eq!(placed, cues.len());
 });

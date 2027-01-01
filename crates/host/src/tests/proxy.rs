@@ -156,6 +156,27 @@ fn makes_proxies(host: &Host) -> bool {
 }
 
 #[test]
+fn a_proxy_of_an_avi_with_b_frames_holds_every_picture() {
+    let Some(mut host) = small_picture_host() else {
+        return;
+    };
+    let directory = scratch_directory("proxy-avi");
+    let proxy = directory.join("proxy.mp4");
+    let original = corpus("mpeg4-b-frames.avi");
+    make_proxy(
+        &mut host,
+        &original,
+        &proxy,
+        &json!({"longEdge": 64}),
+        &mut |_| Ok(()),
+    )
+    .expect("a proxy");
+    let every_frame = (0..15).map(|index| index * 4_000).collect::<Vec<_>>();
+    assert_eq!(picture_times(&original), every_frame);
+    assert_eq!(picture_times(&proxy), every_frame);
+}
+
+#[test]
 fn a_large_proxy_stands_in_for_its_original() {
     let _gpu = gpu_test_lock();
     let mut host = create_host(VideoDecodePolicy::Auto).expect("host");
@@ -346,6 +367,31 @@ fn a_proxy_that_cannot_be_made_is_refused_and_leaves_no_file() {
     assert_eq!(error.code, "IO_ERROR", "{}", error.message);
     assert_eq!(std::fs::read(&output).expect("read"), b"kept");
     assert_eq!(files_in(&directory), ["refused.mp4"]);
+}
+
+#[test]
+fn a_proxy_that_would_delete_its_original_is_refused() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let directory = scratch_directory("proxy-deletes-original");
+    let output = directory.join("small.mp4");
+    for name in [
+        "small.a2partial.mp4",
+        "small.a2probe1.mp4",
+        "small.a2picture.mp4",
+        "small.a2picture.a2partial.mp4",
+        "small.a2picture.a2probe2.mp4",
+    ] {
+        let original = directory.join(name);
+        std::fs::copy(corpus("h264-bt709-copy.mp4"), &original).expect("original");
+        let before = sha256_hex(&original);
+        let error =
+            make_proxy(&mut host, &original, &output, &json!({}), &mut |_| Ok(())).expect_err(name);
+        assert_eq!(error.code, "INVALID_REQUEST", "{name}: {error:?}");
+        assert!(original.exists(), "{name} was deleted");
+        assert_eq!(sha256_hex(&original), before, "{name}");
+        std::fs::remove_file(&original).expect("the next case");
+    }
 }
 
 #[test]

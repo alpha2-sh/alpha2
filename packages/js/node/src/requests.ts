@@ -5,16 +5,23 @@ import {
   resolveEngineExportFormat,
   resolvePixels,
 } from "alpha2/containers";
+import type { MediaPurpose } from "alpha2/assets";
 import type { Project } from "alpha2/project";
-import { MAX_PROJECT_JSON_BYTES, validateProject } from "alpha2/project";
+import {
+  MAX_CANVAS_DIMENSION,
+  MAX_PROJECT_JSON_BYTES,
+  validateProject,
+} from "alpha2/project";
 
 import { Alpha2HostError, Alpha2ProjectValidationError } from "./errors.js";
 import { hostStartTimeout } from "./host-start.js";
 import {
   type AudioExportProjectRequest,
+  type ComposeAction,
   type ConformRequest,
   type ExportProjectRequest,
   type ExportStem,
+  type GenerateProxyRequest,
   type PluginHostPolicy,
   type ProxyFile,
   QUALITY_LEVELS,
@@ -26,14 +33,50 @@ import {
   type VideoDecodeMode,
 } from "./types.js";
 
+const REMOTE_MEDIA_KEYS: Keys<RemoteMediaPolicy> = {
+  origins: true,
+  privateAddresses: true,
+};
+const PLUGIN_POLICY_KEYS: Keys<PluginHostPolicy> = {
+  mode: true,
+  origins: true,
+  root: true,
+  isolation: true,
+  resourceRoot: true,
+  gpu: true,
+  warmWorkers: true,
+  callTimeoutMs: true,
+  memoryLimitBytes: true,
+  privateAddresses: true,
+};
+const READER_KEYS: Keys<ReaderHostPolicy> = {
+  isolation: true,
+  memoryLimitBytes: true,
+  callTimeoutMs: true,
+};
+
+type Keys<Policy> = Readonly<Record<keyof Policy, true>>;
+
+function checkPolicy(
+  name: string,
+  policy: object,
+  keys: Readonly<Record<string, true>>,
+): void {
+  if (!isRecord(policy)) invalidShape(`${name}.must be an object`);
+  const unknown = Object.keys(policy).filter(
+    (key) => !Object.hasOwn(keys, key),
+  );
+  if (unknown.length > 0)
+    invalidShape(`${name} has unknown keys: ${unknown.join(", ")}`);
+}
+
 export function remoteMediaFlags(
   policy: RemoteMediaPolicy | undefined,
 ): string[] {
   if (policy === undefined) return [];
   const invalid = (message: string) =>
     new Alpha2HostError("INVALID_INPUT", `remoteMedia.${message}`);
-  if (typeof policy !== "object" || policy === null)
-    throw invalid("must be an object");
+  checkPolicy("remoteMedia", policy, REMOTE_MEDIA_KEYS);
   const flags: string[] = [];
   const { origins, privateAddresses } = policy;
   if (origins !== undefined) {
@@ -78,8 +121,7 @@ export function pluginFlags(
   if (policy === undefined) return [];
   const invalid = (message: string) =>
     new Alpha2HostError("INVALID_INPUT", `plugins.${message}`);
-  if (typeof policy !== "object" || policy === null)
-    throw invalid("must be an object");
+  checkPolicy("plugins", policy, PLUGIN_POLICY_KEYS);
   const flags: string[] = [];
   const {
     mode,
@@ -172,8 +214,7 @@ export function readerFlags(policy: ReaderHostPolicy | undefined): string[] {
   if (policy === undefined) return [];
   const invalid = (message: string) =>
     new Alpha2HostError("INVALID_INPUT", `readers.${message}`);
-  if (typeof policy !== "object" || policy === null)
-    throw invalid("must be an object");
+  checkPolicy("readers", policy, READER_KEYS);
   const flags: string[] = [];
   const { isolation, memoryLimitBytes, callTimeoutMs } = policy;
   if (isolation !== undefined) {
@@ -458,6 +499,79 @@ export function validateStillsRequest(request: StillsRequest): void {
   checkRenderer("renderer", request.renderer);
 }
 
+const PROXY_AUDIO: Keys<
+  Record<NonNullable<GenerateProxyRequest["audio"]>, unknown>
+> = { copy_or_aac: true, aac: true, discard: true };
+const MAX_PROXY_KEYFRAME_INTERVAL_SECONDS = 60;
+
+export function validateProxySettings(
+  request: Pick<
+    GenerateProxyRequest,
+    "longEdge" | "keyframeIntervalSeconds" | "audio"
+  >,
+): void {
+  const { longEdge, keyframeIntervalSeconds: interval, audio } = request;
+  if (
+    longEdge !== undefined &&
+    !(
+      Number.isSafeInteger(longEdge) &&
+      longEdge >= 2 &&
+      longEdge <= MAX_CANVAS_DIMENSION
+    )
+  )
+    invalidShape(
+      `longEdge must be a whole number of pixels from 2 to ${MAX_CANVAS_DIMENSION}`,
+    );
+  if (
+    interval !== undefined &&
+    !(
+      typeof interval === "number" &&
+      interval > 0 &&
+      interval <= MAX_PROXY_KEYFRAME_INTERVAL_SECONDS
+    )
+  )
+    invalidShape(
+      `keyframeIntervalSeconds must be a number above 0 and at most ${MAX_PROXY_KEYFRAME_INTERVAL_SECONDS}`,
+    );
+  if (audio !== undefined && !Object.hasOwn(PROXY_AUDIO, audio))
+    invalidShape("audio must be copy_or_aac, aac or discard");
+}
+
+const MEDIA_PURPOSES: Keys<Record<MediaPurpose, unknown>> = {
+  preview: true,
+  preview_proxy: true,
+  thumbnail: true,
+  remote_edit: true,
+  export_original: true,
+  export_proxy: true,
+};
+
+export function checkPurpose(purpose: unknown): void {
+  if (
+    purpose !== undefined &&
+    !(typeof purpose === "string" && Object.hasOwn(MEDIA_PURPOSES, purpose))
+  )
+    invalidShape(
+      `purpose must be one of ${Object.keys(MEDIA_PURPOSES).join(", ")}`,
+    );
+}
+
+const COMPOSE_ACTIONS: Keys<Record<ComposeAction, unknown>> = {
+  compile: true,
+  bind: true,
+  dataSchema: true,
+  lint: true,
+  requirements: true,
+  templates: true,
+};
+
+export function checkComposeAction(action: unknown): void {
+  if (!(typeof action === "string" && Object.hasOwn(COMPOSE_ACTIONS, action)))
+    invalidShape(
+      `compose takes an action: ${Object.keys(COMPOSE_ACTIONS).join(", ")}`,
+    );
+}
+
 export function checkOverwrite(overwrite: unknown): void {
   if (overwrite !== undefined && typeof overwrite !== "boolean")
     throw new Alpha2HostError(
@@ -480,7 +594,9 @@ export function validateExportRequest(
       "export range must be a non-empty integer tick range",
     );
   }
+  if (request.startTicks < 0) invalidShape("startTicks must be 0 or more");
   if (
+    !isRecord(request.frameRate) ||
     !Number.isSafeInteger(request.frameRate.num) ||
     request.frameRate.num <= 0 ||
     !Number.isSafeInteger(request.frameRate.den) ||
@@ -643,7 +759,8 @@ export function validateExportRequest(
   const cache = request.renderCache;
   if (
     cache !== undefined &&
-    (typeof cache.directory !== "string" ||
+    (!isRecord(cache) ||
+      typeof cache.directory !== "string" ||
       cache.directory.length === 0 ||
       (cache.quotaBytes !== undefined &&
         (!Number.isSafeInteger(cache.quotaBytes) || cache.quotaBytes <= 0)) ||
@@ -703,7 +820,7 @@ export function validateMediaPaths(
   }
 }
 
-function checkFontPaths(fonts: unknown): void {
+export function checkFontPaths(fonts: unknown): void {
   if (
     fonts !== undefined &&
     (!Array.isArray(fonts) || !fonts.every(nonEmptyString))
@@ -717,6 +834,10 @@ function checkPathRecord(field: string, value: unknown, what: string): void {
   for (const [id, path] of Object.entries(value))
     if (!nonEmptyString(path))
       invalidShape(`${what} for ${id} must be a non-empty string`);
+}
+
+export function requireRequest(request: unknown, method: string): void {
+  if (!isRecord(request)) invalidShape(`${method} takes a request object`);
 }
 
 export function invalidShape(message: string): never {

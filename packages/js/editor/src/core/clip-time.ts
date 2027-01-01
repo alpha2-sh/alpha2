@@ -21,9 +21,9 @@ export interface FrameRateValue {
  * timeline length, `S` its source length, and `F` one frame at `frameRate`:
  *
  * - forward: `floor(e*S/T)` past the source start;
- * - reverse: the forward instant at the start of the mirrored project frame, less the time into
- *   the frame, so a reversed clip shows the forward clip's frames in opposite order at the same
- *   instants (clamped to the source start);
+ * - reverse: the forward instant as long after the clip's start as the next project frame starts
+ *   before its end, less the time into the frame (clamped to the source start). A reversed clip of
+ *   whole frames shows the forward clip's frames in opposite order at the same instants;
  * - freeze: its instant;
  * - a repeating loop: `e mod S` past the source start;
  * - a ping-pong loop: the same on even passes, mirrored by frame on odd ones;
@@ -254,9 +254,9 @@ function parts(clip: Clip, frameRate: FrameRateValue) {
 /**
  * The forward offset `floor(e' * scale / length)` the mirror of `elapsed` shows within `length`
  * ticks from timeline tick `start`, by project frames of `frame / per` ticks (alpha2-eval's
- * `Mirror::offset`). With `k0` and `k1` the first and last frames starting inside and `k` the one
- * containing the instant (`k0` before it), `e'` is the start of `k0 + k1 - k` less the time into
- * `k`, from `start`, clamped at zero. A window no frame starts in shows its start.
+ * `Mirror::offset`), clamped at zero. Before the window it is that of its first tick. `e'` is the
+ * time from the start of the next frame to the end less the time into the frame; in a window of
+ * whole frames, the start of the mirrored frame less that time.
  */
 function mirrored(
   start: bigint,
@@ -268,15 +268,16 @@ function mirrored(
 ): bigint {
   const startOf = (k: bigint) => floorDiv(k * frame, per);
   const frameOf = (tick: bigint) => floorDiv((tick + 1n) * per - 1n, frame);
-  const first = frameOf(start - 1n) + 1n;
-  const last = frameOf(start + length - 1n);
-  if (first > last) return 0n;
-  const tick = start + elapsed;
-  let k = frameOf(tick);
-  let into = 0n;
-  if (k < first) k = first;
-  else into = tick - startOf(k);
-  const position = startOf(first + last - k) - into - start;
+  const end = start + length;
+  const tick = start + (elapsed < 0n ? 0n : elapsed);
+  const k = frameOf(tick);
+  const first = frameOf(start);
+  const afterLast = frameOf(end);
+  const wholeFrames = startOf(first) === start && startOf(afterLast) === end;
+  const frameStart = wholeFrames
+    ? startOf(first + afterLast - k - 1n) - start
+    : end - startOf(k + 1n);
+  const position = frameStart - (tick - startOf(k));
   if (position <= 0n) return 0n;
   return floorDiv(position * scale, length);
 }

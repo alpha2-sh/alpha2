@@ -9,6 +9,7 @@ const STROKE_TOLERANCE: f64 = 0.05;
 const MAX_STROKE_DASHES: f64 = 100_000.0;
 const MAX_PICTURE_DASHES: f64 = 200_000.0;
 const SHORTEST_PATTERN_IN_PIXELS: f64 = 0.5;
+const DOT_LENGTH_IN_PIXELS: f64 = 1.0 / 1_024.0;
 
 /// The dashes one picture may still draw: 200,000 in all, at most 100,000 of them in one stroke.
 #[derive(Clone, Debug)]
@@ -65,6 +66,17 @@ fn covered_share_of_line(pattern: &[f64], width: f64, cap: LineCap) -> f64 {
         .map(|[dash, gap]| (dash + caps).min(dash + gap))
         .sum();
     covered / pattern.iter().sum::<f64>()
+}
+
+/// Gives each dash of no length `dot` of the gap after it, because kurbo draws no caps for a
+/// segment whose ends are equal.
+fn draw_dots(pattern: &mut [f64], dot: f64) {
+    for [dash, gap] in pattern.as_chunks_mut().0 {
+        if *dash == 0.0 {
+            *dash = gap.min(dot);
+            *gap -= *dash;
+        }
+    }
 }
 
 /// The length of a path's control polygon, an upper bound on its arc length.
@@ -156,6 +168,9 @@ pub fn stroke_outline(
         if style.dash.iter().sum::<f64>() * scale >= SHORTEST_PATTERN_IN_PIXELS
             && budget.take(dashes)
         {
+            if style.cap != LineCap::Butt {
+                draw_dots(&mut pattern, DOT_LENGTH_IN_PIXELS / scale);
+            }
             stroke = stroke.with_dashes(style.dash_offset, pattern);
         } else {
             coverage = covered_share_of_line(&pattern, style.width, style.cap);

@@ -13,16 +13,57 @@ pub struct DisplayRotation {
     pub flipped: bool,
 }
 
+fn coded_side_data(parameters: &AVCodecParameters) -> &[ffi::AVPacketSideData] {
+    let count = usize::try_from(parameters.nb_coded_side_data).unwrap_or(0);
+    if count == 0 || count > 64 || parameters.coded_side_data.is_null() {
+        return &[];
+    }
+    // SAFETY: the borrowed parameters own exactly `nb_coded_side_data` entries.
+    unsafe { slice::from_raw_parts(parameters.coded_side_data, count) }
+}
+
+/// The columns and rows a container hides at each side of a stream's pictures.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct StreamCrop {
+    /// Hidden rows at the top.
+    pub top: u32,
+    /// Hidden rows at the bottom.
+    pub bottom: u32,
+    /// Hidden columns at the left.
+    pub left: u32,
+    /// Hidden columns at the right.
+    pub right: u32,
+}
+
+/// Reads the crop a container declares beside the codec's own (MP4's `clap`, Matroska's
+/// `PixelCrop` elements), all zero without one.
+#[must_use]
+pub fn stream_crop(parameters: &AVCodecParameters) -> StreamCrop {
+    let Some(entry) = coded_side_data(parameters).iter().find(|entry| {
+        entry.type_ == ffi::AV_PKT_DATA_FRAME_CROPPING
+            && entry.size >= 4 * size_of::<u32>()
+            && !entry.data.is_null()
+    }) else {
+        return StreamCrop::default();
+    };
+    // SAFETY: the matching side-data entry was validated to hold four 32-bit counts.
+    let bytes = unsafe { slice::from_raw_parts(entry.data, 4 * size_of::<u32>()) };
+    let side = |index: usize| {
+        let at = index * size_of::<u32>();
+        u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+    };
+    StreamCrop {
+        top: side(0),
+        bottom: side(1),
+        left: side(2),
+        right: side(3),
+    }
+}
+
 /// Reads a stream display matrix.
 #[must_use]
 pub fn display_rotation(parameters: &AVCodecParameters) -> Option<DisplayRotation> {
-    let count = usize::try_from(parameters.nb_coded_side_data).ok()?;
-    if count == 0 || count > 64 || parameters.coded_side_data.is_null() {
-        return None;
-    }
-    // SAFETY: the borrowed parameters own exactly `nb_coded_side_data` entries.
-    let entries = unsafe { slice::from_raw_parts(parameters.coded_side_data, count) };
-    let matrix = entries.iter().find(|entry| {
+    let matrix = coded_side_data(parameters).iter().find(|entry| {
         entry.type_ == ffi::AV_PKT_DATA_DISPLAYMATRIX
             && entry.size >= 9 * size_of::<i32>()
             && !entry.data.is_null()

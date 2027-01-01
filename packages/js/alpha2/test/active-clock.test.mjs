@@ -61,6 +61,37 @@ test("an active timeout ignores a freeze and stops when aborted", async () => {
   assert.equal(clock.ticks.size, 0, "an aborted timeout stops counting");
 });
 
+test("each tick listener is a subscription of its own, and none is called once it ended", () => {
+  const clock = fakeClock();
+  const watch = new ActiveStopwatch(clock);
+  let ticks = 0;
+  const count = () => {
+    ticks += 1;
+  };
+  const first = watch.onTick(count);
+  watch.onTick(count);
+  clock.advance(250);
+  assert.equal(ticks, 2);
+  first();
+  clock.advance(250);
+  assert.equal(ticks, 3);
+
+  let later = 0;
+  const ending = watch.onTick(() => {
+    ending();
+    removed();
+    watch.dispose();
+  });
+  const removed = watch.onTick(() => {
+    later += 1;
+  });
+  watch.onTick(() => {
+    later += 1;
+  });
+  clock.advance(250);
+  assert.equal(later, 0);
+});
+
 test("work within active time resolves, and the count stops with it", async () => {
   const clock = fakeClock();
   assert.equal(

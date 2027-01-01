@@ -45,10 +45,7 @@ pub fn rounding_quantum(timestamps: &[i64]) -> i64 {
     let quantum = intervals.iter().fold(0_i128, |quantum, &interval| {
         gcd(quantum, (interval - first).abs())
     });
-    if quantum == 0
-        || quantum.saturating_mul(2) >= shortest
-        || !fits_one_period(&sorted, &intervals, shortest, quantum)
-    {
+    if quantum == 0 || quantum.saturating_mul(2) >= shortest || !fits_one_period(&sorted, quantum) {
         return 0;
     }
     i64::try_from(quantum).unwrap_or(0)
@@ -59,9 +56,8 @@ type Fraction = (i128, i128);
 
 /// Whether `sorted` is one constant period rounded to `unit`: every timestamp congruent to the
 /// first modulo `unit`, and a period `P` with `|(t_k - t_j) - (N_k - N_j) P| <= unit` for every
-/// pair, `N` counting frames. An interval is `round(d / p0)` frames, `p0` the mean of the
-/// intervals within a unit of the shortest. An overflow means no period.
-fn fits_one_period(sorted: &[i64], intervals: &[i128], shortest: i128, unit: i128) -> bool {
+/// pair, `N` counting frames ([`whole_periods`]). An overflow means no period.
+fn fits_one_period(sorted: &[i64], unit: i128) -> bool {
     let first = i128::from(sorted[0]);
     if sorted
         .iter()
@@ -69,29 +65,9 @@ fn fits_one_period(sorted: &[i64], intervals: &[i128], shortest: i128, unit: i12
     {
         return false;
     }
-    let (sum, count) = intervals
-        .iter()
-        .filter(|&&interval| interval - shortest <= unit)
-        .fold((0_i128, 0_i128), |(sum, count), &interval| {
-            (sum.saturating_add(interval), count + 1)
-        });
-    let mut frames = vec![0_i128];
-    for &interval in intervals {
-        // round(interval * count / sum), halves up.
-        let Some(scaled) = interval
-            .checked_mul(2 * count)
-            .and_then(|twice| twice.checked_add(sum))
-        else {
-            return false;
-        };
-        let Some(next) = frames
-            .last()
-            .and_then(|&last| last.checked_add(scaled / (2 * sum)))
-        else {
-            return false;
-        };
-        frames.push(next);
-    }
+    let Some(frames) = whole_periods(sorted, unit) else {
+        return false;
+    };
     // The largest lower bound and the smallest upper bound on P, as fractions.
     let (mut low, mut high): (Option<Fraction>, Option<Fraction>) = (None, None);
     let below = |a: Fraction, b: Fraction| -> Option<bool> {
@@ -121,6 +97,29 @@ fn fits_one_period(sorted: &[i64], intervals: &[i128], shortest: i128, unit: i12
         (Some(low), Some(high)) => below(high, low) == Some(false),
         _ => false,
     }
+}
+
+/// Periods from the first of `sorted` to each: an interval is `round(d / p0)` of them, `p0` the
+/// mean of the intervals within a `unit` of the shortest. `None` on overflow.
+pub(crate) fn whole_periods(sorted: &[i64], unit: i128) -> Option<Vec<i128>> {
+    let intervals = sorted
+        .windows(2)
+        .map(|pair| i128::from(pair[1]) - i128::from(pair[0]))
+        .collect::<Vec<_>>();
+    let shortest = *intervals.iter().min()?;
+    let (sum, count) = intervals
+        .iter()
+        .filter(|&&interval| interval - shortest <= unit)
+        .fold((0_i128, 0_i128), |(sum, count), &interval| {
+            (sum.saturating_add(interval), count + 1)
+        });
+    let mut periods = vec![0_i128];
+    for interval in intervals {
+        // round(interval * count / sum), halves up.
+        let scaled = interval.checked_mul(2 * count)?.checked_add(sum)?;
+        periods.push(periods.last()?.checked_add(scaled / (2 * sum))?);
+    }
+    Some(periods)
 }
 
 fn gcd(mut a: i128, mut b: i128) -> i128 {

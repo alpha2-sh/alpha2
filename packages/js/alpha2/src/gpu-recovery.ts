@@ -209,6 +209,11 @@ export class GpuRecoveryLadder {
   }
 }
 
+/** The `rendererReason` of a CPU renderer made after a GPU loss, `reason` a step's or a failure's. */
+export function cpuAfterLoss(reason: string): string {
+  return `the GPU was lost: ${reason}`;
+}
+
 function ranFor(
   report: Pick<GpuLossReport, "gpuMs" | "measured" | "submissions">,
 ): string {

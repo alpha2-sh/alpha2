@@ -128,6 +128,10 @@ test(
     assert.equal(bridge.previewRecoveries, 2);
     assert.equal(latestEngine().options.renderer, "cpu");
     assert.equal(bridge.capabilities.renderer.renderer, "cpu");
+    assert.match(
+      bridge.capabilities.renderer.rendererReason,
+      /^the GPU was lost: the page has lost the GPU 2 times/,
+    );
     assert.equal(bridge.capabilities.renderer.runtimeEffects, false);
     assert.ok(canvas.transferred > copied, "the CPU frame is copied");
     assert.deepEqual(reported, []);
@@ -150,6 +154,42 @@ test(
       reported.map((error) => [error.code, error.entityId]),
       [["effect_unavailable", "blur@1"]],
     );
+    assert.match(reported[0].message, /\(the GPU was lost: the page has lost/);
+
+    await bridge.bindPreview(canvas);
+    assert.equal(
+      latestEngine().options.cpuReason,
+      undefined,
+      "a new binding starts over",
+    );
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a worker preview moved to the cpu by a GPU loss says so",
+  { skip },
+  async () => {
+    let workers = 0;
+    const { editor, bridge, reported } = await session({
+      workerFactory: () => {
+        workers += 1;
+        return workers === 1
+          ? failingWorker("seek", "GPU_DEVICE_HUNG", {
+              lossReport: { ...lostAtReport(Date.now()), hung: true, gpuMs: 9 },
+            })
+          : workingWorker();
+      },
+    });
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    assert.equal(workers, 2);
+    assert.equal(
+      bridge.capabilities.renderer.rendererReason,
+      "the GPU was lost: the GPU was lost after one submission ran up to 9 ms; the same work on the GPU would stop it again",
+    );
+    assert.deepEqual(reported, []);
     await bridge.dispose();
     editor.dispose();
   },
@@ -234,6 +274,13 @@ test("export retries on the cpu after device hung", { skip }, async () => {
       .slice(engines)
       .map((engine) => engine.options.renderer);
     assert.deepEqual(renderers.slice(0, 2), ["auto", "cpu"]);
+    assert.deepEqual(
+      globalThis.stubEngine.engines
+        .slice(engines)
+        .slice(0, 2)
+        .map((engine) => engine.options.cpuReason),
+      [undefined, "the GPU was lost: the GPU device hung"],
+    );
     const [first, second] = job.attempts;
     assert.equal(first.renderer, "gpu");
     assert.equal(first.failure.code, "DEVICE_HUNG");

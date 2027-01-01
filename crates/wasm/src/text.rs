@@ -598,6 +598,7 @@ impl TextRequestWire {
             },
             content_version,
             strokes: strokes(self.strokes),
+            stroke_reach: 0.0,
             split_background: self.split_background,
             background: self.background.map(BackgroundWire::into_background),
             font_family: self.font_family,
@@ -1000,6 +1001,20 @@ mod web {
         #[wasm_bindgen(js_name = clearFonts)]
         pub fn clear_fonts(&mut self) {
             self.inner = TextRasterizer::empty();
+        }
+
+        /// The font families the texts a render of the project draws ask for and no font here
+        /// has, sorted, as spelled. Those texts draw with the other fonts.
+        ///
+        /// # Errors
+        /// Rejects a document that does not load as a valid project.
+        #[wasm_bindgen(js_name = unmatchedFontFamilies)]
+        pub fn unmatched_font_families(&self, project_json: &str) -> Result<Vec<String>, JsValue> {
+            let project = alpha2_model::Project::from_json(project_json)
+                .map_err(|error| typed_error(&error))?;
+            let mut families = project.font_families();
+            families.retain(|family| !self.inner.has_family(family));
+            Ok(families.into_iter().collect())
         }
 
         /// Measures a text generator on a `width` by `height` canvas; mirrors

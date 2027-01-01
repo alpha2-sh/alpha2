@@ -32,11 +32,16 @@ pub struct Captions {
     /// [`MAX_CAPTION_STYLES`], names 1 to 64 bytes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub styles: BTreeMap<String, TextStylePatch>,
-    /// Cues in timeline order, none overlapping; a track shows one cue at a time. Empty when
-    /// `from_words` gives the cues.
+    /// Cues in the order they start, at most [`crate::MAX_CUES_AT_ONCE`] shown at once. Empty
+    /// when `from_words` gives the cues.
+    ///
+    /// Cues shown together are stacked when their styles have the same `position` and `anchor`.
+    /// Each takes the first free row when it starts and keeps it. The first row stands where the
+    /// style puts it; a higher one stands past the cues of lower rows it is shown with at any
+    /// moment: above them, or below them when `anchor.y` is under 0.5.
     #[serde(default)]
-    #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_CLIPS_PER_TRACK }>")]
-    #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_CLIPS_PER_TRACK)))]
+    #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_CAPTION_FILE_CUES }>")]
+    #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_CAPTION_FILE_CUES)))]
     pub cues: Vec<CaptionCue>,
     /// Cues built at evaluation from a `words` data set, instead of `cues`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -432,10 +437,18 @@ pub(crate) enum CaptionIssue {
     /// The track's style, a style name, a speaker, a cue's range, text or run times, or the
     /// cues' order.
     Invalid,
+    TooManyAtOnce {
+        at: alpha2_time::MediaTime,
+    },
     /// Cue `cue` names a style the track does not have.
-    UnknownStyle { cue: usize, name: String },
+    UnknownStyle {
+        cue: usize,
+        name: String,
+    },
     /// Cue `cue`'s style, its patch applied, or a run's style over it is out of range.
-    CueStyle { cue: usize },
+    CueStyle {
+        cue: usize,
+    },
 }
 
 impl Captions {
@@ -443,13 +456,11 @@ impl Captions {
     /// else none.
     #[must_use]
     pub fn cue_patch(&self, cue: &CaptionCue) -> Option<&TextStylePatch> {
-        match &cue.style {
-            Some(name) => self.styles.get(name),
-            None => cue
-                .speaker
-                .as_ref()
-                .and_then(|speaker| self.styles.get(speaker)),
-        }
+        self.patch_of(cue.style.as_deref(), cue.speaker.as_deref())
+    }
+
+    fn patch_of(&self, style: Option<&str>, speaker: Option<&str>) -> Option<&TextStylePatch> {
+        self.styles.get(style.or(speaker)?)
     }
 
     /// The style cue `cue` draws in: the track's, with its patch applied.
@@ -458,6 +469,38 @@ impl Captions {
         match self.cue_patch(cue) {
             Some(patch) => Cow::Owned(patch.apply(&self.style)),
             None => Cow::Borrowed(&self.style),
+        }
+    }
+
+    pub(crate) fn for_each_font_family(
+        &self,
+        words: Option<&[crate::DataWord]>,
+        found: &mut impl FnMut(&str),
+    ) {
+        let mut draw = |style: Option<&str>, speaker: Option<&str>, text: &crate::TextContent| {
+            let base = match self
+                .patch_of(style, speaker)
+                .and_then(|patch| patch.font_family.as_ref())
+            {
+                Some(family) => family.as_deref(),
+                None => self.style.font_family.as_deref(),
+            };
+            let label = speaker
+                .and(self.speaker_label.as_ref())
+                .and_then(|label| label.style.font_family.as_ref()?.as_deref());
+            text.font_families(base).chain(label).for_each(&mut *found);
+        };
+        for cue in &self.cues {
+            draw(cue.style.as_deref(), cue.speaker.as_deref(), &cue.text);
+        }
+        let speakers: std::collections::BTreeSet<Option<&str>> = words
+            .unwrap_or_default()
+            .iter()
+            .map(|word| word.speaker.as_deref())
+            .collect();
+        let spoken = crate::TextContent::from("-");
+        for speaker in speakers {
+            draw(None, speaker, &spoken);
         }
     }
 
@@ -481,9 +524,12 @@ impl Captions {
             && self
                 .cues
                 .windows(2)
-                .all(|pair| pair[0].timeline_range.end() <= pair[1].timeline_range.start());
+                .all(|pair| pair[0].timeline_range.start() <= pair[1].timeline_range.start());
         if !valid {
             return Err(CaptionIssue::Invalid);
+        }
+        if let Some(at) = crate::caption_stack::time_of_too_many_at_once(&self.cues) {
+            return Err(CaptionIssue::TooManyAtOnce { at });
         }
         for (index, cue) in self.cues.iter().enumerate() {
             if let Some(style) = &cue.style

@@ -174,18 +174,16 @@ console.log(
 const { parseCaptions, captionTrack } = await import("alpha2/captions");
 const imported = parseCaptions(
   wasm,
-  "1\n00:00:01,000 --> 00:00:03,000\n<i>One</i>\n\n2\n00:00:02,000 --> 00:00:04,500\nTwo\n\nbroken\n",
+  "broken\n\n1\n00:00:01,000 --> 00:00:03,000\n<i>One</i>\n\n2\n00:00:02,000 --> 00:00:04,500\nTwo\n",
   "srt",
 );
 assert.deepEqual(imported, {
-  rows: [
-    [
-      {
-        timeline_range: { start: 120_000, end: 360_000 },
-        text: [{ text: "One", class: ["i"], style: { font_style: "italic" } }],
-      },
-    ],
-    [{ timeline_range: { start: 240_000, end: 540_000 }, text: "Two" }],
+  cues: [
+    {
+      timeline_range: { start: 120_000, end: 360_000 },
+      text: [{ text: "One", class: ["i"], style: { font_style: "italic" } }],
+    },
+    { timeline_range: { start: 240_000, end: 540_000 }, text: "Two" },
   ],
   skipped: 1,
   notes: {
@@ -196,9 +194,9 @@ assert.deepEqual(imported, {
   },
 });
 assert.throws(() => parseCaptions(wasm, "no header", "webvtt"), /WEBVTT/);
-assert.equal(captionTrack("subs", "Subs", imported.rows[0]).kind, "caption");
+assert.equal(captionTrack("subs", "Subs", imported.cues).kind, "caption");
 console.log(
-  "verified the wasm caption parser splits overlapping cues onto rows",
+  "verified the wasm caption parser reads overlapping cues as one track",
 );
 
 const { lintProject } = await import("alpha2/project");

@@ -10,7 +10,7 @@ What a caption track shows: its cues, in its style.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `cues` | [`CaptionCue`](#captioncue)`[]` | default `[]` | items <= 4096 | Cues in timeline order, none overlapping; a track shows one cue at a time. Empty when `from_words` gives the cues. |
+| `cues` | [`CaptionCue`](#captioncue)`[]` | default `[]` | items <= 65536 | Cues in the order they start, at most `MAX_CUES_AT_ONCE` (256) shown at once. Empty when `from_words` gives the cues.<br>Cues shown together are stacked when their styles have the same `position` and `anchor`. Each takes the first free row when it starts and keeps it. The first row stands where the style puts it; a higher one stands past the cues of lower rows it is shown with at any moment: above them, or below them when `anchor.y` is under 0.5. |
 | `from_words` | [`CaptionsFromWords`](#captionsfromwords)` \| null` | optional |  | Cues built at evaluation from a `words` data set, instead of `cues`. |
 | `speaker_label` | [`SpeakerLabel`](#speakerlabel)` \| null` | optional |  | Text drawn before the text of cues that name a speaker, derived cues included. |
 | `style` | [`TextStyle`](text.md#textstyle) | default `{"align":"center","anchor":{"x":0.5,"y":1},"background":null,"fill":{"color":{"alpha":1,"blue":1,"green":1,"red":1},"type":"solid"},"font_size":0.05,"font_weight":400,"letter_spacing":0,"line_height":1.2,"max_width":0.9,"position":{"x":0.5,"y":0.92}}` |  | The style every cue starts from. |
@@ -30,6 +30,11 @@ Text shown over one timeline interval.
 ## CaptionsFromWords
 
 Caption cues built from a `words` data set.
+
+A word of a source-anchored set shows where a clip plays its middle, and only as far as the
+clip shows it. A cue never runs over a cut, except one between joined clips: where the next
+clip starts at the end of the one before and reads the same source on from there at the same
+speed, cues and words are those of one uncut clip.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|

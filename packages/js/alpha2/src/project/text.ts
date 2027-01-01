@@ -5,6 +5,7 @@ import {
   MAX_CAPTION_FONT_SIZE,
   MAX_CAPTION_NAME_BYTES,
   MAX_CAPTION_STYLES,
+  MAX_CUES_AT_ONCE,
   MAX_CLASS_NAME_BYTES,
   MAX_DASH_ENTRIES,
   MAX_EMBOLDEN,
@@ -104,19 +105,25 @@ export function captionsProblem(
   ) {
     return invalid;
   }
-  let previousEnd = 0;
+  let previousStart = 0;
   const cuesValid = cues.every((cue: unknown) => {
     if (!isRecord(cue) || !validRange(cue.timeline_range)) return false;
     const range = cue.timeline_range as { start: number; end: number };
     const valid =
-      range.start >= previousEnd &&
+      range.start >= previousStart &&
       validTextContent(cue.text, encoder) &&
       (cue.speaker == null || name(cue.speaker)) &&
       runTimesLieIn(cue.text, range.end - range.start);
-    previousEnd = range.end;
+    previousStart = range.start;
     return valid;
   });
   if (!cuesValid) return invalid;
+  const crowded = timeOfTooManyAtOnce(
+    cues.map((cue) => cue.timeline_range as { start: number; end: number }),
+  );
+  if (crowded !== undefined) {
+    return `track ${trackId} shows more than ${MAX_CUES_AT_ONCE} caption cues at tick ${crowded}`;
+  }
   for (const [index, cue] of (cues as Record<string, unknown>[]).entries()) {
     const own = cue.style;
     if (typeof own === "string" && !Object.hasOwn(styles, own)) {
@@ -148,6 +155,18 @@ export function captionsProblem(
     ) {
       return `cue ${index} of track ${trackId} has a style out of range once its patch is applied`;
     }
+  }
+  return undefined;
+}
+
+function timeOfTooManyAtOnce(
+  ranges: readonly { start: number; end: number }[],
+): number | undefined {
+  const ends = ranges.map((range) => range.end).sort((a, b) => a - b);
+  let ended = 0;
+  for (const [index, { start }] of ranges.entries()) {
+    while (ends[ended]! <= start) ended += 1;
+    if (index + 1 - ended > MAX_CUES_AT_ONCE) return start;
   }
   return undefined;
 }

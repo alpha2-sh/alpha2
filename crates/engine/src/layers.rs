@@ -16,6 +16,7 @@ pub type Corners = [[f64; 2]; 4];
 
 /// One clip a frame places, as the compositor places it.
 #[derive(Clone, Debug, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "each is a fact of its own")]
 pub struct EvaluatedLayer<'a> {
     /// The clip.
     pub clip: &'a ClipId,
@@ -23,8 +24,11 @@ pub struct EvaluatedLayer<'a> {
     pub track: &'a TrackId,
     /// The clip's source.
     pub source: &'a SourceId,
-    /// Whether the frame draws the clip ([`alpha2_eval::ActiveClip::drawn`]).
+    /// Whether the clip has a part in the frame ([`alpha2_eval::ActiveClip::shown`]), covered or
+    /// not.
     pub draws: bool,
+    /// Whether an opaque fill over the canvas hides the clip ([`alpha2_eval::ActiveClip::covered`]).
+    pub covered: bool,
     /// The clip's transform and opacity at the frame's time.
     pub visual: EvaluatedVisual,
     /// Where the corners of the clip's canvas-shaped layer land on the canvas.
@@ -108,7 +112,8 @@ impl EngineProject {
                     clip: clip.clip_id,
                     track: clip.track_id,
                     source: clip.source_id,
-                    draws: clip.drawn,
+                    draws: clip.shown,
+                    covered: clip.covered,
                     visual,
                     corners,
                     picture,
@@ -120,7 +125,7 @@ impl EngineProject {
     }
 
     /// [`Self::layers_at`] as JSON `{ time, canvas: { width, height }, layers }`, each layer
-    /// `{ clip, track, source, draws, opacity, transform: { position, anchor, scale,
+    /// `{ clip, track, source, draws, covered, opacity, transform: { position, anchor, scale,
     /// rotationDegrees }, corners, picture, adjustment, matte }` with `position`, `anchor` and
     /// `scale` as `{ x, y }`, and `corners` and `picture` (or `null`) as four `[x, y]` canvas
     /// pixels: top left, top right, bottom left, bottom right.
@@ -138,6 +143,7 @@ impl EngineProject {
                     "track": layer.track.as_str(),
                     "source": layer.source.as_str(),
                     "draws": layer.draws,
+                    "covered": layer.covered,
                     "opacity": layer.visual.opacity,
                     "transform": {
                         "position": point(layer.visual.position),

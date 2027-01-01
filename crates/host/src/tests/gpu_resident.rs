@@ -1049,6 +1049,62 @@ fn a_decoded_picture_is_transcoded_only_when_a_render_would_not_change_it() {
 }
 
 #[cfg(feature = "hwencode")]
+fn decoded_set(
+    color: ColorMetadata,
+) -> (
+    crate::decode::DecodedFrameSet,
+    std::sync::Weak<alpha2_native::NativeVideoFrame>,
+) {
+    let frame = Arc::new(alpha2_native::NativeVideoFrame::Cpu(DecodedVideoFrame {
+        pts: MediaTime::ZERO,
+        dts: None,
+        duration: None,
+        visible_rect: Rect {
+            x: 0,
+            y: 0,
+            width: 256,
+            height: 144,
+        },
+        sample_aspect_ratio: SampleAspectRatio::default(),
+        orientation: Orientation::UPRIGHT,
+        pixel_format: PixelFormat::Yuv(alpha2_media::YuvFormat::I420),
+        chroma_location: alpha2_media::ChromaLocation::Left,
+        color: Some(color),
+        planes: Vec::new(),
+    }));
+    let held = Arc::downgrade(&frame);
+    (
+        crate::decode::DecodedFrameSet {
+            generation: 0,
+            index: 0,
+            time: MediaTime::ZERO,
+            frames: vec![DecodedSourceFrame {
+                source: SourceId::new("video").expect("source"),
+                clip: ClipId::new("clip").expect("clip"),
+                requested: MediaTime::ZERO,
+                kind: MediaKind::Video,
+                frame,
+                following: None,
+            }],
+            stills: Vec::new(),
+            cover: None,
+            bytes: 6,
+            decode_time: Duration::ZERO,
+            stage_timings: alpha2_native::DecodeStageTimings::default(),
+            reverse_cache_hits: 0,
+            reverse_windows_built: 0,
+            reverse_cache_bytes: 0,
+            software_decoded_frames: 1,
+            hardware_decoded_frames: 0,
+            hardware_fallbacks: HardwareFallbackCounts::default(),
+            decoder_session_reopens: 0,
+            decoder_handovers: 0,
+        },
+        held,
+    )
+}
+
+#[cfg(feature = "hwencode")]
 #[test]
 fn a_transcoded_picture_is_the_last_of_its_frame_set_and_a_changed_one_renders() {
     let end = alpha2_time::TICKS_PER_SECOND / 2;
@@ -1074,57 +1130,9 @@ fn a_transcoded_picture_is_the_last_of_its_frame_set_and_a_changed_one_renders()
         alpha2_media::YuvEncoding::export(alpha2_media::VideoCodec::H264),
     )
     .unwrap_or_else(|reason| panic!("the clip is transcoded: {reason}"));
-    let set_of = |color| {
-        let frame = Arc::new(alpha2_native::NativeVideoFrame::Cpu(DecodedVideoFrame {
-            pts: MediaTime::ZERO,
-            dts: None,
-            duration: None,
-            visible_rect: Rect {
-                x: 0,
-                y: 0,
-                width: 256,
-                height: 144,
-            },
-            sample_aspect_ratio: SampleAspectRatio::default(),
-            orientation: Orientation::UPRIGHT,
-            pixel_format: PixelFormat::Yuv(alpha2_media::YuvFormat::I420),
-            chroma_location: alpha2_media::ChromaLocation::Left,
-            color: Some(color),
-            planes: Vec::new(),
-        }));
-        let held = Arc::downgrade(&frame);
-        (
-            crate::decode::DecodedFrameSet {
-                generation: 0,
-                index: 0,
-                time: MediaTime::ZERO,
-                frames: vec![DecodedSourceFrame {
-                    source: SourceId::new("video").expect("source"),
-                    clip: ClipId::new("clip").expect("clip"),
-                    requested: MediaTime::ZERO,
-                    kind: MediaKind::Video,
-                    frame,
-                    following: None,
-                }],
-                stills: Vec::new(),
-                bytes: 6,
-                decode_time: Duration::ZERO,
-                stage_timings: alpha2_native::DecodeStageTimings::default(),
-                reverse_cache_hits: 0,
-                reverse_windows_built: 0,
-                reverse_cache_bytes: 0,
-                software_decoded_frames: 1,
-                hardware_decoded_frames: 0,
-                hardware_fallbacks: HardwareFallbackCounts::default(),
-                decoder_session_reopens: 0,
-                decoder_handovers: 0,
-            },
-            held,
-        )
-    };
     let size = RenderSize::new(256, 144).expect("size");
     let encoding = alpha2_media::YuvEncoding::export(alpha2_media::VideoCodec::H264);
-    let (set, held) = set_of(ColorMetadata::EXPORT);
+    let (set, held) = decoded_set(ColorMetadata::EXPORT);
     let Ok(crate::yuv_transcode::TranscodeFrame::Repack(picture)) = plan.take(set, size, encoding)
     else {
         panic!("the frame's picture is repacked");
@@ -1139,7 +1147,7 @@ fn a_transcoded_picture_is_the_last_of_its_frame_set_and_a_changed_one_renders()
         matrix: alpha2_media::ColorMatrix::Bt601,
         ..ColorMetadata::EXPORT
     };
-    let (set, held) = set_of(bt601);
+    let (set, held) = decoded_set(bt601);
     let Ok(crate::yuv_transcode::TranscodeFrame::Render(set, reason)) =
         plan.take(set, size, encoding)
     else {

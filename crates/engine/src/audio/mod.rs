@@ -238,6 +238,7 @@ impl MixNode {
 
 struct ClipSlot {
     id: ClipId,
+    chain_at: usize,
     chain: Option<ClipChain>,
 }
 
@@ -388,7 +389,7 @@ impl AudioRenderer {
         });
         let master_latency = i64::from(master_chain.latency_samples());
         let mut graph = MixGraph::new(
-            project,
+            snapshot,
             Format {
                 layout,
                 sample_rate,
@@ -434,7 +435,7 @@ impl AudioRenderer {
             limiter_lead: 0,
             stage_leads: Vec::new(),
             master: project.audio.clone(),
-            graph: GraphKey::of(project),
+            graph: GraphKey::of(snapshot),
             limiter,
             normalization_gain: 1.0,
             hold_incomplete: false,
@@ -523,7 +524,7 @@ impl AudioRenderer {
     /// the two can differ until that history has passed.
     pub fn follow(&mut self, snapshot: &EngineProject) -> bool {
         let project = snapshot.project();
-        if GraphKey::of(project) != self.graph {
+        if GraphKey::of(snapshot) != self.graph {
             return false;
         }
         let (tracks, buses) = self.nodes.split_at_mut(self.track_count);

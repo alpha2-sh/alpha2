@@ -602,3 +602,147 @@ fn a_failed_read_of_a_local_file_is_an_error_of_its_facts() {
         assert!(failures > 4, "{name}: {failures} failures");
     }
 }
+
+const B_FRAME_PICTURES: i64 = 15;
+
+fn assert_pictures_have_their_times(path: &Path, ticks: impl Fn(i64) -> i64) {
+    const BASE: i64 = 16;
+    const STEP: i64 = 14;
+    let index = |frame: &DecodedVideoFrame| {
+        let plane = &frame.planes[0];
+        let middle = plane.bytes[usize::try_from(plane.stride * 24 + 32).expect("offset")];
+        (i64::from(middle) - BASE + STEP / 2).div_euclid(STEP)
+    };
+    let video = |event| match event {
+        DecodeEvent::Video(frame) => frame,
+        event => panic!("unexpected {event:?}"),
+    };
+    let cancel = CancelToken::default();
+    for threads in [1, 4] {
+        let case = format!("{}, {threads} threads", path.display());
+        let mut decoder = NativeDecoder::open_with_threads(path, threads).expect("decoder");
+        for picture in 0..B_FRAME_PICTURES {
+            let frame = video(decoder.decode_next(&cancel).expect("decode"));
+            let shown = (frame.pts.ticks(), index(&frame));
+            assert_eq!(shown, (ticks(picture), picture), "{case}");
+        }
+        assert_eq!(
+            decoder.decode_next(&cancel).expect("the end"),
+            DecodeEvent::EndOfStream
+        );
+        for picture in (0..B_FRAME_PICTURES).rev().chain([0, 7, 14, 3]) {
+            let request = DecodeRequest {
+                source: alpha2_media::SourceId::new("avi").expect("source ID"),
+                time: MediaTime::from_ticks(picture * 4_000),
+                kind: alpha2_media::DecodeRequestKind::Seek,
+                generation: 1,
+            };
+            let frame = video(decoder.seek(request, &cancel).expect("seek").event);
+            let shown = (frame.pts.ticks(), index(&frame));
+            assert_eq!(shown, (ticks(picture), picture), "{case}, sought");
+            if picture + 1 < B_FRAME_PICTURES {
+                let next = video(decoder.decode_next(&cancel).expect("decode"));
+                let shown = (next.pts.ticks(), index(&next));
+                let wanted = (ticks(picture + 1), picture + 1);
+                assert_eq!(shown, wanted, "{case}, after a seek");
+            }
+        }
+    }
+}
+
+#[test]
+fn pictures_of_an_avi_with_b_frames_are_shown_in_order_from_its_start_to_its_end() {
+    for name in [
+        "mpeg4-b-frames.avi",
+        "mpeg2video-b-frames.avi",
+        "h264-b-frames.avi",
+    ] {
+        assert_pictures_have_their_times(&corpus(name), |picture| picture * 4_000);
+    }
+}
+
+fn avi_video_chunks(avi: &[u8]) -> Vec<(bool, &[u8])> {
+    const VOP_START_CODE: [u8; 4] = [0, 0, 1, 0xb6];
+    const INTRA_VOP: u8 = 0;
+    let movi = avi
+        .windows(4)
+        .position(|window| window == b"movi")
+        .expect("movi");
+    let (mut at, mut chunks) = (movi + 4, Vec::new());
+    while avi.get(at..at + 4) == Some(b"00dc") {
+        let size = u32::from_le_bytes(avi[at + 4..at + 8].try_into().expect("size"));
+        let size = usize::try_from(size).expect("size");
+        let data = &avi[at + 8..at + 8 + size];
+        let vop = data
+            .windows(4)
+            .position(|window| window == VOP_START_CODE)
+            .expect("a VOP");
+        chunks.push((data[vop + 4] >> 6 == INTRA_VOP, data));
+        at += 8 + size + size % 2;
+    }
+    chunks
+}
+
+fn element(id: &[u8], content: &[u8]) -> Vec<u8> {
+    let size = 0x1000_0000 | u32::try_from(content.len()).expect("size");
+    [id, &size.to_be_bytes(), content].concat()
+}
+
+fn video_for_windows_in_matroska(avi: &[u8]) -> Vec<u8> {
+    let mut header = vec![0_u8; 40];
+    header[0] = 40;
+    header[4] = 64;
+    header[8] = 48;
+    header[12] = 1;
+    header[14] = 24;
+    header[16..20].copy_from_slice(b"XVID");
+    let track = [
+        element(&[0xd7], &[1]),
+        element(&[0x73, 0xc5], &[1]),
+        element(&[0x83], &[1]),
+        element(&[0x86], b"V_MS/VFW/FOURCC"),
+        element(&[0x63, 0xa2], &header),
+        element(
+            &[0xe0],
+            &[element(&[0xb0], &[64]), element(&[0xba], &[48])].concat(),
+        ),
+    ]
+    .concat();
+    let blocks = (0_u32..)
+        .zip(avi_video_chunks(avi))
+        .flat_map(|(index, (key, data))| {
+            let milliseconds = u16::try_from((index * 1_000 + 15) / 30).expect("time");
+            let [high, low] = milliseconds.to_be_bytes();
+            let head = [0x81, high, low, if key { 0x80 } else { 0 }];
+            element(&[0xa3], &[&head, data].concat())
+        })
+        .collect::<Vec<_>>();
+    let segment = [
+        element(
+            &[0x15, 0x49, 0xa9, 0x66],
+            &element(&[0x2a, 0xd7, 0xb1], &[0x0f, 0x42, 0x40]),
+        ),
+        element(&[0x16, 0x54, 0xae, 0x6b], &element(&[0xae], &track)),
+        element(
+            &[0x1f, 0x43, 0xb6, 0x75],
+            &[element(&[0xe7], &[0]), blocks].concat(),
+        ),
+    ]
+    .concat();
+    [
+        element(
+            &[0x1a, 0x45, 0xdf, 0xa3],
+            &element(&[0x42, 0x82], b"matroska"),
+        ),
+        element(&[0x18, 0x53, 0x80, 0x67], &segment),
+    ]
+    .concat()
+}
+
+#[test]
+fn a_video_for_windows_track_in_matroska_has_its_times_as_an_avi_does() {
+    let avi = std::fs::read(corpus("mpeg4-b-frames.avi")).expect("fixture");
+    let path = output_path("vfw").with_extension("mkv");
+    std::fs::write(&path, video_for_windows_in_matroska(&avi)).expect("write");
+    assert_pictures_have_their_times(&path, |picture| (picture * 1_000 + 15) / 30 * 120);
+}

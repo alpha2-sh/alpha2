@@ -594,12 +594,7 @@ impl Context<'_> {
     }
 
     #[inline(never)]
-    pub(super) fn emit_captions(
-        &mut self,
-        captions: &CaptionsPrim,
-        slot: &Slot,
-        out: &mut Lanes,
-    ) -> Result<(), ComposeError> {
+    pub(super) fn emit_captions(&mut self, captions: &CaptionsPrim, slot: &Slot, out: &mut Lanes) {
         let end = slot.start + slot.len;
         let own_end = slot.start + slot.own;
         let cues = captions
@@ -657,22 +652,17 @@ impl Context<'_> {
             lane.clips.push(clip);
             out.visual.push(lane);
         }
-        // Overlapping cues take a track each, as a caption track shows one at a time.
-        // A row holds as many cues as a track does; past that the cues take another row.
-        let rows = alpha2_model::caption_rows(&cues)
-            .map_err(|error| ComposeError::new(&captions.head.path, error.to_string()))?;
-        for row in rows {
+        if !cues.is_empty() {
             let mut lane = Lane::new(TrackKind::Caption, &slot.owners, self.here());
             lane.captions = Some(Captions {
                 from_words: None,
                 speaker_label: None,
                 style: captions.style.clone(),
                 styles: captions.styles.clone(),
-                cues: row,
+                cues,
             });
             out.visual.push(lane);
         }
-        Ok(())
     }
 
     #[inline(never)]

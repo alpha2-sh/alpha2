@@ -185,27 +185,34 @@ fn capabilities_say_which_renderer_draws() {
 #[test]
 fn a_videotoolbox_export_is_byte_repeatable() {
     let directory = scratch_directory("videotoolbox-repeat");
-    let export = |name: &str| {
-        complex_export_with(
-            crate::config::RendererPolicy::Cpu,
-            &directory.join(name),
-            Vec::new(),
-            None,
-            (NativeVideoCodec::H264, Some("h264_videotoolbox")),
-        )
-    };
-    let Some(first) = alpha2_test_support::available!(
-        alpha2_test_support::Capability::Videotoolbox,
-        export("first.mp4")
-    ) else {
-        return;
-    };
-    assert_eq!(first["videoEncoder"], json!("h264_videotoolbox"), "{first}");
-    export("second.mp4").expect("a second VideoToolbox export");
-    assert_eq!(
-        sha256_hex(&directory.join("first.mp4")),
-        sha256_hex(&directory.join("second.mp4"))
-    );
+    for (codec, encoder) in [
+        (NativeVideoCodec::H264, "h264_videotoolbox"),
+        (NativeVideoCodec::Hevc, "hevc_videotoolbox"),
+    ] {
+        let path = |name: &str| directory.join(format!("{encoder}-{name}.mp4"));
+        let export = |name: &str| {
+            complex_export_with(
+                crate::config::RendererPolicy::Cpu,
+                &path(name),
+                Vec::new(),
+                None,
+                (codec, Some(encoder)),
+            )
+        };
+        let Some(first) = alpha2_test_support::available!(
+            alpha2_test_support::Capability::Videotoolbox,
+            export("first")
+        ) else {
+            return;
+        };
+        assert_eq!(first["videoEncoder"], json!(encoder), "{first}");
+        export("second").expect("a second VideoToolbox export");
+        assert_eq!(
+            sha256_hex(&path("first")),
+            sha256_hex(&path("second")),
+            "{encoder}"
+        );
+    }
 }
 
 #[cfg(target_os = "macos")]

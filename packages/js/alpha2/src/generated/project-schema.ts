@@ -89,6 +89,9 @@ export const MAX_COMPOSITION_NODES = 256;
 /** Mirrors `alpha2_model::MAX_COMPRESSOR_RATIO`. */
 export const MAX_COMPRESSOR_RATIO = 100;
 
+/** Mirrors `alpha2_model::MAX_CUES_AT_ONCE`. */
+export const MAX_CUES_AT_ONCE = 256;
+
 /** Mirrors `alpha2_model::MAX_DASH_ENTRIES`. */
 export const MAX_DASH_ENTRIES = 16;
 
@@ -1263,6 +1266,11 @@ export interface AudioBus {
  * input: its signal after its effects and before its fader and pan. A clip's effects take
  * none.
  *
+ * A clip's effects start with the clip and stop at its end, tail included. Where the next clip
+ * of the track is joined to it, as the two parts of a cut are, both are heard, their effects
+ * say the same and no fade lies between them, the effects run on into the next clip and stop
+ * at the end of the last one.
+ *
  * A parameter documented as animated is keyed in timeline time and evaluated at every 32nd
  * sample of the effect's own input, counted from timeline zero; the effect moves in a straight
  * line between two such points. A constant parameter keeps its exact value.
@@ -1667,8 +1675,13 @@ export interface CaptionCue {
  */
 export interface Captions {
   /**
-   * Cues in timeline order, none overlapping; a track shows one cue at a time. Empty when
-   * `from_words` gives the cues.
+   * Cues in the order they start, at most `MAX_CUES_AT_ONCE` shown at once. Empty
+   * when `from_words` gives the cues.
+   *
+   * Cues shown together are stacked when their styles have the same `position` and `anchor`.
+   * Each takes the first free row when it starts and keeps it. The first row stands where the
+   * style puts it; a higher one stands past the cues of lower rows it is shown with at any
+   * moment: above them, or below them when `anchor.y` is under 0.5.
    *
    * @defaultValue `[]`
    */
@@ -1694,6 +1707,11 @@ export interface Captions {
 
 /**
  * Caption cues built from a `words` data set.
+ *
+ * A word of a source-anchored set shows where a clip plays its middle, and only as far as the
+ * clip shows it. A cue never runs over a cut, except one between joined clips: where the next
+ * clip starts at the end of the one before and reads the same source on from there at the same
+ * speed, cues and words are those of one uncut clip.
  */
 export interface CaptionsFromWords {
   /**
@@ -2111,7 +2129,8 @@ export interface Dash {
   /**
    * Alternating dash and gap lengths, as fractions of the shorter side: one to
    * `MAX_DASH_ENTRIES` non-negative entries, not all zero. An odd count repeats once more to
-   * pair up.
+   * pair up. A dash of length 0 draws a dot with a `round` or `square` cap and nothing with
+   * `butt`.
    */
   readonly pattern: readonly Animated<number>[];
 }
@@ -4031,9 +4050,12 @@ export type NodeOp =
       /**
        * The input as it is `offset` later in composition time (earlier when negative): every
        * node it is drawn from is sampled at the shifted time, and a clip node shows the clip at
-       * the matching timeline time, transparent outside the clip. Offsets nest and add. The
-       * input may not reach a group input, nor the clip node of a composition that an
-       * adjustment clip or a clip of a composition source shows.
+       * the matching timeline time. Outside the clip that is the picture of the clips joined to
+       * it, and transparent where there is none. Clips are joined where one of a track starts at
+       * the end of another and reads the same source on from there at the same speed and in the
+       * same direction, as the two parts of a cut do. Offsets nest and add. The input may not
+       * reach a group input, nor the clip node of a composition that an adjustment clip or a clip
+       * of a composition source shows.
        */
       readonly type: "time_offset";
     };
@@ -5786,7 +5808,8 @@ export interface TextStyle {
    */
   readonly align?: TextAlign;
   /**
-   * The point of the text, background included, placed at `position`; `(0.5, 1)` is its
+   * The point of the text placed at `position`, with its background, its highlight box and its
+   * strokes at their widest, whether they are drawn at the time or not; `(0.5, 1)` is its
    * bottom center. Each coordinate within `MAX_TEXT_POSITION`.
    *
    * @defaultValue `{"x":0.5,"y":1}`

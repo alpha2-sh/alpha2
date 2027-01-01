@@ -3,7 +3,7 @@
 //! Detects cuts using 4x4 luma histogram earth mover's distance and black runs below `black_level`.
 //! Params: `sensitivity`, `min_scene_ms`, `black_level`, `min_black_ms`.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use alpha2_plugin_sdk::{
     Context, Direction, Emitter, Error, Extractor, Frame, Host, NumberParam, TICKS_PER_SECOND,
@@ -147,9 +147,31 @@ struct Step {
 
 struct BlackRun {
     start: i64,
+    last_frame: i64,
     end: Option<i64>,
     darkness: f64,
     frames: u32,
+}
+
+struct FirstFrame {
+    time: i64,
+    pass_start: i64,
+    before: Option<i64>,
+    after: Option<i64>,
+}
+
+impl FirstFrame {
+    fn end(&self, all: &[Self]) -> i64 {
+        if let Some(after) = self.after {
+            return after;
+        }
+        let length = self.before.map_or(0, |before| self.time - before);
+        let estimate = (self.time + length).max(self.pass_start + 1);
+        all.iter()
+            .map(|other| other.time)
+            .filter(|time| *time > self.time)
+            .fold(estimate, i64::min)
+    }
 }
 
 struct Found {
@@ -160,7 +182,7 @@ struct Found {
 
 struct PassState {
     direction: Direction,
-    end_of_first_frame: i64,
+    start: i64,
     previous: Option<(i64, Picture)>,
     steps: VecDeque<Step>,
     unjudged: usize,
@@ -168,10 +190,10 @@ struct PassState {
 }
 
 impl PassState {
-    fn new(direction: Direction, end_of_first_frame: i64) -> Self {
+    fn new(direction: Direction, start: i64) -> Self {
         Self {
             direction,
-            end_of_first_frame,
+            start,
             previous: None,
             steps: VecDeque::with_capacity(MEDIAN_WINDOW + NEIGHBORS + 2),
             unjudged: 0,
@@ -187,21 +209,15 @@ pub struct Scenes {
     black_level: f64,
     min_black: i64,
     range: (i64, i64),
-    passes: Vec<(i64, Direction)>,
+    pass_starts: Vec<i64>,
     state: PassState,
     cuts: BTreeSet<i64>,
-    black_emitted: BTreeSet<(i64, i64)>,
     deferred_cuts: Vec<Found>,
-    deferred_black: Vec<Found>,
+    first_frames: Vec<FirstFrame>,
+    black_by_start: BTreeMap<i64, BlackRun>,
 }
 
 impl Scenes {
-    fn end_of_first_frame(&self, pass: usize) -> i64 {
-        self.passes
-            .get(pass)
-            .map_or(self.range.1, |(start, _)| (start + 1).min(self.range.1))
-    }
-
     fn judge(&self, index: usize) -> Option<Found> {
         let steps = &self.state.steps;
         let step = &steps[index];
@@ -243,22 +259,108 @@ impl Scenes {
         found
     }
 
-    fn take_black(&mut self, end: Option<i64>) -> Option<Found> {
-        let run = self.state.black.take()?;
-        let (start, end) = (run.start.max(self.range.0), run.end.or(end)?);
-        #[expect(clippy::cast_possible_truncation, reason = "a score from 0 to 1")]
-        let score = (run.darkness / f64::from(run.frames)) as f32;
-        (end - start >= self.min_black.max(1)).then_some(Found { start, end, score })
+    fn note_neighbors(&mut self, time: i64) {
+        let Some(previous) = self.state.previous.as_ref().map(|(time, _)| *time) else {
+            self.first_frames.push(FirstFrame {
+                time,
+                pass_start: self.state.start,
+                before: None,
+                after: None,
+            });
+            return;
+        };
+        let (earlier, later) = (previous.min(time), previous.max(time));
+        for first in &mut self.first_frames {
+            if first.time == earlier {
+                first.after = Some(later);
+            }
+            if first.time == later {
+                first.before = Some(earlier);
+            }
+        }
+    }
+
+    fn is_in_a_closed_run(&self, time: i64) -> bool {
+        self.black_by_start
+            .range(..=time)
+            .next_back()
+            .is_some_and(|(_, run)| time <= run.last_frame)
+    }
+
+    fn take_luma(&mut self, time: i64, mean_luma: f64) {
+        let is_black = mean_luma < self.black_level;
+        if !is_black || self.is_in_a_closed_run(time) {
+            self.close_black(time);
+            return;
+        }
+        let darkness = 1.0 - mean_luma / self.black_level;
+        match &mut self.state.black {
+            Some(run) => {
+                run.start = run.start.min(time);
+                run.last_frame = run.last_frame.max(time);
+                run.darkness += darkness;
+                run.frames += 1;
+            }
+            None => {
+                self.state.black = Some(BlackRun {
+                    start: time,
+                    last_frame: time,
+                    end: match self.state.direction {
+                        Direction::Forward => None,
+                        Direction::Backward => self.state.previous.as_ref().map(|(time, _)| *time),
+                    },
+                    darkness,
+                    frames: 1,
+                });
+            }
+        }
+    }
+
+    fn close_black(&mut self, next: i64) {
+        if let Some(mut run) = self.state.black.take() {
+            if self.state.direction == Direction::Forward {
+                run.end = Some(next);
+            }
+            self.black_by_start.insert(run.start, run);
+        }
+    }
+
+    fn whole_black_runs(&mut self) -> Vec<Found> {
+        let mut joined: Vec<(BlackRun, i64)> = Vec::new();
+        for run in std::mem::take(&mut self.black_by_start).into_values() {
+            let end = run.end.unwrap_or_else(|| {
+                self.first_frames
+                    .iter()
+                    .filter(|first| first.time == run.last_frame)
+                    .map(|first| first.end(&self.first_frames))
+                    .fold(run.last_frame, i64::max)
+            });
+            match joined.last_mut() {
+                Some((before, before_end)) if *before_end >= run.start => {
+                    before.darkness += run.darkness;
+                    before.frames += run.frames;
+                    *before_end = end.max(*before_end);
+                }
+                _ => joined.push((run, end)),
+            }
+        }
+        joined
+            .into_iter()
+            .map(|(run, end)| {
+                #[expect(clippy::cast_possible_truncation, reason = "a score from 0 to 1")]
+                let score = (run.darkness / f64::from(run.frames)) as f32;
+                Found {
+                    start: run.start.max(self.range.0),
+                    end: end.min(self.range.1),
+                    score,
+                }
+            })
+            .filter(|found| found.end - found.start >= self.min_black.max(1))
+            .collect()
     }
 
     fn emit_cut(out: &mut Emitter, cut: &Found) {
         out.interval("cuts", cut.start, cut.end, None, Some(cut.score));
-    }
-
-    fn emit_black(&mut self, out: &mut Emitter, black: &Found) {
-        if self.black_emitted.insert((black.start, black.end)) {
-            out.interval("black", black.start, black.end, None, Some(black.score));
-        }
     }
 
     fn close_pass(&mut self) {
@@ -267,13 +369,7 @@ impl Scenes {
                 self.deferred_cuts.push(found);
             }
         }
-        let end = match self.state.direction {
-            Direction::Forward => Some(self.range.1),
-            Direction::Backward => None,
-        };
-        if let Some(found) = self.take_black(end) {
-            self.deferred_black.push(found);
-        }
+        self.close_black(self.range.1);
     }
 }
 
@@ -283,68 +379,37 @@ impl Extractor for Scenes {
     fn begin(context: &Context, _host: &Host) -> Result<Self, Error> {
         let [sensitivity, min_scene_ms, black_level, min_black_ms] =
             context.number_params("alpha2.scenes", &PARAMS)?;
-        let passes = context
-            .passes
-            .iter()
-            .map(|pass| (pass.start, pass.direction))
-            .collect::<Vec<_>>();
-        let mut scenes = Self {
+        Ok(Self {
             strictness: (3.0 - 2.0 * sensitivity) / (1.0 + 2.0 * sensitivity),
             min_scene: ms_to_ticks(min_scene_ms),
             black_level,
             min_black: ms_to_ticks(min_black_ms),
             range: (context.range.start, context.range.end),
-            passes,
-            state: PassState::new(Direction::Forward, context.range.end),
+            pass_starts: context.passes.iter().map(|pass| pass.start).collect(),
+            state: PassState::new(Direction::Forward, context.range.start),
             cuts: BTreeSet::new(),
-            black_emitted: BTreeSet::new(),
             deferred_cuts: Vec::new(),
-            deferred_black: Vec::new(),
-        };
-        let direction = scenes
-            .passes
-            .first()
-            .map_or(Direction::Forward, |(_, direction)| *direction);
-        scenes.state = PassState::new(direction, scenes.end_of_first_frame(0));
-        Ok(scenes)
+            first_frames: Vec::new(),
+            black_by_start: BTreeMap::new(),
+        })
     }
 
     fn pass(&mut self, pass: u32, direction: Direction) -> Result<(), Error> {
         self.close_pass();
-        let end_of_first_frame =
-            self.end_of_first_frame(usize::try_from(pass).unwrap_or(usize::MAX));
-        self.state = PassState::new(direction, end_of_first_frame);
+        let start = usize::try_from(pass)
+            .ok()
+            .and_then(|pass| self.pass_starts.get(pass))
+            .copied()
+            .unwrap_or(self.range.0);
+        self.state = PassState::new(direction, start);
         Ok(())
     }
 
     fn video(&mut self, frame: &Frame<'_>, out: &mut Emitter) -> Result<(), Error> {
         let picture = Picture::of(frame)?;
         let forward = self.state.direction == Direction::Forward;
-        let previous_time = self.state.previous.as_ref().map(|(time, _)| *time);
-
-        if picture.mean_luma < self.black_level {
-            let darkness = 1.0 - picture.mean_luma / self.black_level;
-            match &mut self.state.black {
-                Some(run) => {
-                    if !forward {
-                        run.start = frame.time;
-                    }
-                    run.darkness += darkness;
-                    run.frames += 1;
-                }
-                None => {
-                    self.state.black = Some(BlackRun {
-                        start: frame.time,
-                        end: (!forward)
-                            .then_some(previous_time.unwrap_or(self.state.end_of_first_frame)),
-                        darkness,
-                        frames: 1,
-                    });
-                }
-            }
-        } else if let Some(found) = self.take_black(Some(frame.time)) {
-            self.emit_black(out, &found);
-        }
+        self.note_neighbors(frame.time);
+        self.take_luma(frame.time, picture.mean_luma);
 
         if let Some((time, before)) = self.state.previous.take() {
             if self.state.steps.len() == MEDIAN_WINDOW + 1 + NEIGHBORS {
@@ -370,8 +435,8 @@ impl Extractor for Scenes {
         for found in std::mem::take(&mut self.deferred_cuts) {
             Self::emit_cut(out, &found);
         }
-        for found in std::mem::take(&mut self.deferred_black) {
-            self.emit_black(out, &found);
+        for black in self.whole_black_runs() {
+            out.interval("black", black.start, black.end, None, Some(black.score));
         }
         Ok(())
     }

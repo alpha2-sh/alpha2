@@ -338,3 +338,89 @@ test("a session listener that throws does not stop the others or the command", (
   assert.equal(editor.document.project.name, "Renamed");
   editor.dispose();
 });
+
+const marked = (editor, id) =>
+  assert.ok(
+    editor.dispatch({ type: "marker.add", marker: { id, time: 0, name: id } })
+      .ok,
+  );
+
+test("each subscription of one listener is called, and ends on its own", async () => {
+  const editor = createEditor();
+  let calls = 0;
+  const count = () => {
+    calls += 1;
+  };
+  const [first, second] = [editor.subscribe(count), editor.subscribe(count)];
+  marked(editor, "a");
+  assert.equal(calls, 2);
+  first();
+  first();
+  marked(editor, "b");
+  assert.equal(calls, 3);
+  second();
+  marked(editor, "c");
+  assert.equal(calls, 3);
+
+  let reports = 0;
+  const exported = job({
+    run: async (_document, _signal, progress) => {
+      progress({ phase: "rendering", fraction: 0.5 });
+      return { kind: "blob" };
+    },
+  });
+  const halves = (progress) => {
+    if (progress.fraction === 0.5) reports += 1;
+  };
+  exported.subscribe(halves)();
+  exported.subscribe(halves);
+  exported.subscribe(halves);
+  await exported.result;
+  assert.equal(reports, 2);
+});
+
+test("a listener is not called after it unsubscribed or the session ended, and one added meanwhile waits for the next change", async () => {
+  const editor = createEditor();
+  const calls = [];
+  const ending = editor.subscribe(() => {
+    removed();
+    ending();
+    editor.subscribe(() => calls.push("added"));
+  });
+  const removed = editor.subscribe(() => calls.push("removed"));
+  editor.subscribe(() => calls.push("kept"));
+  marked(editor, "a");
+  assert.deepEqual(calls, ["kept"]);
+  marked(editor, "b");
+  assert.deepEqual(calls, ["kept", "kept", "added"]);
+
+  const ended = createEditor();
+  let after = 0;
+  ended.subscribe(() => void ended.dispose());
+  ended.subscribe(() => {
+    after += 1;
+  });
+  marked(ended, "a");
+  assert.equal(after, 0);
+});
+
+test("a bridge's listeners are subscriptions too", { skip }, async () => {
+  const editor = createEditor();
+  const proxyStore = { find: async () => null, remove: async () => [] };
+  const bridge = createBrowserBridge({ editor, audio: false, proxyStore });
+  let calls = 0;
+  const count = () => {
+    calls += 1;
+  };
+  const first = bridge.subscribeAssets(count);
+  const second = bridge.subscribeAssets(count);
+  first();
+  await bridge.removeProxies(["a".repeat(64)]);
+  const once = calls;
+  second();
+  await bridge.removeProxies(["a".repeat(64)]);
+  assert.ok(once > 0);
+  assert.equal(calls, once);
+  await bridge.dispose();
+  await editor.dispose();
+});

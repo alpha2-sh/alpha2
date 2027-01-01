@@ -6,12 +6,14 @@ import argparse
 import json
 import os
 import re
+import signal
 import sys
 import warnings
 from collections.abc import Sequence
 from typing import Any
 
-from ._text import UserTextError, read_user_text
+from ._output import OutputExistsError, output_file, write_output
+from ._text import UserTextError, parse_user_json, read_user_text
 from .builder import TICKS_PER_SECOND
 from .client import ExportProgress, HostClient
 from .errors import Alpha2HostError, Alpha2HostInstallError
@@ -98,27 +100,26 @@ def _pairs(values: Sequence[str], flag: str) -> dict[str, str]:
     return pairs
 
 
+class _Ended(Exception):
+    def __init__(self, exit_code: int, message: str) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
 def _read_project(path: str, command: str) -> Any:
-    """The project JSON at ``path``, or ``None`` after printing why it cannot be read."""
     try:
-        return json.loads(read_user_text(path, "project file"))
+        text = read_user_text(path, "project file")
+        return parse_user_json(text, f"project file {path}")
     except OSError as error:
-        _report(
-            f"python -m alpha2 {command}: IO_ERROR: cannot read the project file {path}: {error}"
-        )
+        raise _Ended(
+            1, f"python -m alpha2 {command}: IO_ERROR: cannot read the project file {path}: {error}"
+        ) from None
     except UserTextError as error:
-        _report(f"python -m alpha2 {command}: INVALID_INPUT: {error}")
-    except json.JSONDecodeError as error:
-        _report(
-            f"python -m alpha2 {command}: INVALID_INPUT: project file {path} is not JSON: {error}"
-        )
-    return None
+        raise _Ended(1, f"python -m alpha2 {command}: INVALID_INPUT: {error}") from None
 
 
 def _export(arguments: argparse.Namespace) -> int:
     project = _read_project(arguments.project, "export")
-    if project is None:
-        return 1
     if arguments.no_video:
         video_only = [
             flag
@@ -190,8 +191,6 @@ def _export(arguments: argparse.Namespace) -> int:
 
 def _still(arguments: argparse.Namespace) -> int:
     project = _read_project(arguments.project, "still")
-    if project is None:
-        return 1
     try:
         result = HostClient(host_path=arguments.host).still(
             project,
@@ -237,17 +236,30 @@ def _diagnose(arguments: argparse.Namespace) -> int:
     if arguments.output is not None and not arguments.fix:
         _report(f"{command}: --output writes the fixed document; add --fix")
         return _DIAGNOSE_FAILED
+    if arguments.overwrite and arguments.output is None:
+        _report(f"{command}: --overwrite lets --output replace a file; add --output")
+        return _DIAGNOSE_FAILED
     try:
         text = read_user_text(arguments.file, "document")
         facts = (
             None
             if arguments.facts is None
-            else json.loads(read_user_text(arguments.facts, "facts file"))
+            else parse_user_json(
+                read_user_text(arguments.facts, "facts file"), f"facts file {arguments.facts}"
+            )
         )
+        output = (
+            None
+            if arguments.output is None
+            else output_file(arguments.output, arguments.file, overwrite=arguments.overwrite)
+        )
+    except OutputExistsError as error:
+        _report(f"{command}: {error}")
+        return _DIAGNOSE_FAILED
     except OSError as error:
         _report(f"{command}: IO_ERROR: {error}")
         return _DIAGNOSE_FAILED
-    except (UserTextError, json.JSONDecodeError) as error:
+    except UserTextError as error:
         _report(f"{command}: INVALID_INPUT: {error}")
         return _DIAGNOSE_FAILED
     kind = arguments.kind or document_kind(text)
@@ -278,10 +290,9 @@ def _diagnose(arguments: argparse.Namespace) -> int:
         print(json.dumps(report, indent=2))
     else:
         print(report.get("text", ""), end="")
-    if arguments.output is not None:
+    if output is not None:
         try:
-            with open(arguments.output, "w", encoding="utf-8", newline="") as file:
-                file.write(report.get("fixed", text))
+            write_output(output, report.get("fixed", text))
         except OSError as error:
             _report(f"{command}: IO_ERROR: cannot write {arguments.output}: {error}")
             return _DIAGNOSE_FAILED
@@ -292,9 +303,13 @@ def _diagnose(arguments: argparse.Namespace) -> int:
 def _mcp(arguments: argparse.Namespace) -> int:
     from .mcp import Server, load_templates, serve
 
+    loaded = load_templates(arguments.templates)
+    for skipped in loaded.skipped:
+        _report(f"python -m alpha2 mcp: left out {skipped.file}: {skipped.problem}")
     serve(
         Server(
-            templates=load_templates(arguments.templates),
+            templates=loaded.templates,
+            skipped_templates=loaded.skipped,
             fonts=list(arguments.font),
             host_path=arguments.host,
             roots=arguments.root or [os.getcwd()],
@@ -398,7 +413,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="apply every certain fix and report on the result",
     )
-    diagnose.add_argument("--output", metavar="PATH", help="with --fix, write the fixed document")
+    diagnose.add_argument(
+        "--output",
+        metavar="PATH",
+        help="with --fix, write the fixed document to PATH, which may be the file itself",
+    )
+    diagnose.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="let --output replace a file other than the document's own",
+    )
     diagnose.add_argument("--json", action="store_true", help="print the report as JSON")
     diagnose.add_argument(
         "--limit", type=int, metavar="N", help="the most diagnostics printed (default 50)"
@@ -454,8 +478,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     report.set_defaults(run=_capabilities)
 
     arguments = parser.parse_args(argv)
-    return int(arguments.run(arguments))
+    try:
+        return int(arguments.run(arguments))
+    except _Ended as ended:
+        _report(str(ended))
+        return ended.exit_code
+    except KeyboardInterrupt:
+        if sys.stderr.isatty():
+            sys.stderr.write("\n")
+        return _INTERRUPTED
+
+
+_INTERRUPTED = 128 + signal.SIGINT
+_TERMINATED = 128 + signal.SIGTERM
+
+
+def _terminate(_signal: int, _frame: object) -> None:
+    raise SystemExit(_TERMINATED)
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _terminate)
     sys.exit(main())

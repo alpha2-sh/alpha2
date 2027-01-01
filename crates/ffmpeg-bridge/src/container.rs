@@ -231,6 +231,102 @@ impl DemuxInput {
     }
 }
 
+/// The bytes of an open [`DemuxInput`], read through the I/O its demuxer reads through. Dropping
+/// it puts the demuxer back where it was.
+pub struct InputBytes<'a> {
+    input: &'a mut DemuxInput,
+    demuxer_at: i64,
+}
+
+impl DemuxInput {
+    /// The input's own bytes, whatever its path names by now.
+    ///
+    /// # Errors
+    /// An input without I/O of its own, or whose position cannot be told.
+    pub fn bytes(&mut self) -> io::Result<InputBytes<'_>> {
+        let mut bytes = InputBytes {
+            input: self,
+            demuxer_at: 0,
+        };
+        bytes.demuxer_at = bytes.seek_to(0, ffi::SEEK_CUR)?;
+        Ok(bytes)
+    }
+}
+
+impl InputBytes<'_> {
+    /// The input's length in bytes.
+    ///
+    /// # Errors
+    /// The failure to tell it.
+    pub fn length(&mut self) -> io::Result<u64> {
+        let io = self.io()?;
+        // SAFETY: `io` is the exclusively borrowed input's open I/O context.
+        let length = unsafe { ffi::avio_size(io) };
+        u64::try_from(length).map_err(|_| self.failure(length))
+    }
+
+    fn io(&self) -> io::Result<*mut ffi::AVIOContext> {
+        let io = self.input.input.pb;
+        if io.is_null() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        Ok(io)
+    }
+
+    fn seek_to(&mut self, offset: i64, whence: u32) -> io::Result<i64> {
+        let io = self.io()?;
+        let whence = c_int::try_from(whence).unwrap_or(c_int::MAX);
+        // SAFETY: as in `length`.
+        let at = unsafe { ffi::avio_seek(io, offset, whence) };
+        if at < 0 {
+            return Err(self.failure(at));
+        }
+        Ok(at)
+    }
+
+    fn failure(&self, code: i64) -> io::Error {
+        self.input.take_read_error().unwrap_or_else(|| {
+            io::Error::other(RsmpegError::AVError(
+                c_int::try_from(code).unwrap_or(ffi::AVERROR_EXTERNAL),
+            ))
+        })
+    }
+}
+
+impl Read for InputBytes<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let io = self.io()?;
+        let wanted = c_int::try_from(buffer.len()).unwrap_or(c_int::MAX);
+        // SAFETY: as in `length`; `buffer` holds `wanted` writable bytes.
+        let read = unsafe { ffi::avio_read_partial(io, buffer.as_mut_ptr(), wanted) };
+        if read == ffi::AVERROR_EOF {
+            return Ok(0);
+        }
+        usize::try_from(read).map_err(|_| self.failure(i64::from(read)))
+    }
+}
+
+impl Seek for InputBytes<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let invalid = |_| io::Error::from(io::ErrorKind::InvalidInput);
+        let at = match to {
+            SeekFrom::Start(at) => self.seek_to(at.try_into().map_err(invalid)?, ffi::SEEK_SET),
+            SeekFrom::Current(offset) => self.seek_to(offset, ffi::SEEK_CUR),
+            SeekFrom::End(offset) => {
+                let end = i64::try_from(self.length()?).map_err(invalid)?;
+                self.seek_to(end.saturating_add(offset), ffi::SEEK_SET)
+            }
+        }?;
+        u64::try_from(at).map_err(invalid)
+    }
+}
+
+impl Drop for InputBytes<'_> {
+    fn drop(&mut self) {
+        self.seek_to(self.demuxer_at, ffi::SEEK_SET).ok();
+    }
+}
+
 /// One sample of a stream as the demuxer indexed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndexEntry {

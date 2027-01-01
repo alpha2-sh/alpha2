@@ -1,8 +1,12 @@
 """Edit operations that apply data to a project once, run by the engine in this process.
 
 The operations are named for primitives: ``remove_ranges`` (drop silences, keep highlights),
-``split_at`` (cut on beats) and ``bake`` (data bindings to keyframes, words to cues). Every kept
-moment renders as before, and the result is the same canonical document on every surface::
+``split_at`` (cut on beats) and ``bake`` (data bindings to keyframes, words to cues).
+``split_at`` changes nothing the project shows or sounds, but for a 5 ms fade and a restart of
+effects and time offsets where a cut makes a loop's wrap or turn the edge of two parts.
+``remove_ranges`` changes only what reached into the removed time, such as an effect's tail, a time
+offset or the grouping of words into cues. The result is the same canonical document on every
+surface::
 
     import alpha2
 

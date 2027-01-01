@@ -647,7 +647,7 @@ export const PROJECT_SHAPE: unknown = {
         cues: {
           default: [],
           items: { $ref: "#/$defs/CaptionCue" },
-          maxItems: 4096,
+          maxItems: 65536,
           type: "array",
         },
         from_words: {

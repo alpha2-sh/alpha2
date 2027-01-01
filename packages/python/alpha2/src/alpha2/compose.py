@@ -1250,8 +1250,8 @@ def Transition(
 
 @dataclass(frozen=True)
 class Compiled:
-    """A compiled spec. :func:`alpha2.export` accepts it as a project, with ``assets``, ``fonts``
-    and ``loudness`` as defaults. ``project`` is a plain ``dict``."""
+    """A compiled spec. :func:`alpha2.export` accepts it as a project, with its ``assets``, and with
+    ``fonts`` and ``loudness`` as defaults. ``project`` is a plain ``dict``."""
 
     project: dict[str, Any]
     """The project document."""

@@ -340,7 +340,10 @@ with alpha2.HostClient() as client:
 `alpha2.edit.apply(project, request)` runs one of the engine's edit operations in this process, no
 host needed, and returns `Edited(project, project_json, report)`. `remove_ranges` drops ranges
 (silences from an extractor, or a list on a source or the timeline) and closes the gaps,
-`split_at` cuts at times, and `bake` turns data bindings into keyframes and words into cues:
+`split_at` cuts at times, and `bake` turns data bindings into keyframes and words into cues.
+`split_at` alone changes nothing the project shows or sounds, and `remove_ranges` changes only what
+reached into the removed time
+([exact terms](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md#edit-semantics)):
 
 ```python
 edited = alpha2.edit.apply(
@@ -476,7 +479,7 @@ if not report["valid"]:
 ```
 
 - `validate_project` returns errors as `path: message` lines; `ProjectBuilder.build()` raises `ValueError` with the text rendering.
-- CLI: `python -m alpha2 diagnose FILE` (`--fix --output FIXED`, `--json`, `--kind project|spec|template|plugin_manifest`). Switch on `code`, `severity`, and `path`; messages may change between releases.
+- CLI: `python -m alpha2 diagnose FILE` (`--fix --output FIXED`, where FIXED may be FILE itself and replaces another file only with `--overwrite`; `--json`, `--kind project|spec|template|plugin_manifest`). Switch on `code`, `severity`, and `path`; messages may change between releases.
 
 ## MCP server
 
@@ -486,7 +489,7 @@ if not report["valid"]:
 claude mcp add alpha2 -- python -m alpha2 mcp --font Inter.ttf --templates ./templates
 ```
 
-- `--font` supplies fonts for text rendering; `--templates` loads extra template JSON files; `--host` sets the `alpha2-host` binary.
+- `--font` supplies fonts for text rendering; `--templates` loads extra template JSON files, and names a broken one on standard error and in the answer of `templates` instead of loading it; `--host` sets the `alpha2-host` binary.
 - All file reads and writes are confined to `--root DIR` (default: working directory) with symlinks resolved and symlink outputs refused; `--templates` and `--font` are read at startup outside roots.
 - Tools run one at a time; the server answers a ping while one runs. `notifications/cancelled` stops a render and drops a call that waits. `render_video` sends `notifications/progress` in frames to a caller that gave a `progressToken`.
 - `--read-only` omits `render_frame` and `render_video`. `--max-seconds` (default `3600`) and `--max-pixels` (default `7680 x 4320`) cap render bounds.

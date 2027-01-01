@@ -5,7 +5,7 @@ use crate::{
 };
 use alpha2_time::{FrameRate, MediaTime};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The newest project-document schema understood by this build.
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
@@ -159,6 +159,29 @@ impl serde_json::ser::Formatter for WidestFloats {
     }
 }
 
+#[derive(Default)]
+struct Drawn<'a> {
+    sources: HashSet<&'a alpha2_media::SourceId>,
+    pictures: HashSet<&'a alpha2_media::SourceId>,
+    generators: Vec<&'a crate::Generator>,
+}
+
+impl<'a> Drawn<'a> {
+    fn add_picture(
+        &mut self,
+        id: &'a alpha2_media::SourceId,
+        sources: &HashMap<&'a alpha2_media::SourceId, &'a MediaSource>,
+    ) -> Option<&'a crate::CompositionId> {
+        self.sources.insert(id);
+        let source = *sources.get(id)?;
+        if !self.pictures.insert(id) {
+            return None;
+        }
+        self.generators.extend(&source.generator);
+        source.composition.as_ref()
+    }
+}
+
 impl Project {
     pub(crate) fn assemble(wire: ProjectWire) -> Self {
         Self {
@@ -293,6 +316,46 @@ impl Project {
     /// unshown compositions, inputs a bypassed node skips and unread group ports read nothing.
     #[must_use]
     pub fn used_sources(&self) -> Vec<&MediaSource> {
+        let used = self.drawn().sources;
+        self.sources
+            .iter()
+            .filter(|source| used.contains(&source.id))
+            .collect()
+    }
+
+    /// The font families the texts a render of this project draws ask for, sorted, as spelled:
+    /// those of caption cues, text generators and layouts, runs included. A composition nothing
+    /// draws ([`Self::used_sources`]) asks for none.
+    #[must_use]
+    pub fn font_families(&self) -> BTreeSet<String> {
+        let mut families = BTreeSet::new();
+        let mut found = |family: &str| {
+            if !families.contains(family) {
+                families.insert(family.to_owned());
+            }
+        };
+        for generator in self.drawn().generators {
+            generator.for_each_font_family(&mut found);
+        }
+        for captions in self
+            .timeline
+            .tracks
+            .iter()
+            .filter_map(|track| track.captions.as_ref())
+        {
+            let words = captions.from_words.as_ref().and_then(|from| {
+                let set = self.data.iter().find(|set| set.id == from.data)?;
+                match &set.values {
+                    crate::DataValues::Words(words) => Some(words.as_slice()),
+                    _ => None,
+                }
+            });
+            captions.for_each_font_family(words, &mut found);
+        }
+        families
+    }
+
+    fn drawn(&self) -> Drawn<'_> {
         let sources = self
             .sources
             .iter()
@@ -304,23 +367,21 @@ impl Project {
             .map(|composition| (&composition.id, composition))
             .collect::<HashMap<_, _>>();
         let reads = crate::CompositionReads::new(&compositions);
-        let mut used = HashSet::new();
+        let mut drawn = Drawn::default();
         let mut walked = HashSet::new();
         let mut pending = Vec::new();
         for clip in self.timeline.tracks.iter().flat_map(|track| &track.clips) {
-            used.insert(&clip.source_id);
             // A composition source is the clip's picture, drawn only where the clip's own
             // composition draws the clip.
-            let drawn = clip
+            if clip
                 .composition
                 .as_ref()
-                .is_none_or(|reference| reads.draws_clip(&reference.id));
-            pending.extend(
-                sources
-                    .get(&clip.source_id)
-                    .and_then(|source| source.composition.as_ref())
-                    .filter(|_| drawn),
-            );
+                .is_none_or(|reference| reads.draws_clip(&reference.id))
+            {
+                pending.extend(drawn.add_picture(&clip.source_id, &sources));
+            } else {
+                drawn.sources.insert(&clip.source_id);
+            }
             pending.extend(clip.composition.as_ref().map(|reference| &reference.id));
         }
         // Validation rules out cycles. `walked` also keeps a composition that many clips or groups
@@ -345,12 +406,10 @@ impl Project {
                 };
                 match &node.op {
                     crate::NodeOp::Media { source_id, .. } => {
-                        used.insert(source_id);
-                        pending.extend(
-                            sources
-                                .get(source_id)
-                                .and_then(|source| source.composition.as_ref()),
-                        );
+                        pending.extend(drawn.add_picture(source_id, &sources));
+                    }
+                    crate::NodeOp::Generator { generator, .. } if !node.bypass => {
+                        drawn.generators.push(generator);
                     }
                     crate::NodeOp::Group { composition, .. } => pending.push(composition),
                     _ => {}
@@ -363,10 +422,7 @@ impl Project {
                 );
             }
         }
-        self.sources
-            .iter()
-            .filter(|source| used.contains(&source.id))
-            .collect()
+        drawn
     }
 
     /// Returns the declared color of the video source `id`, per
@@ -1246,12 +1302,12 @@ pub(crate) fn ensure_overlaps_have_transitions(track: &crate::Track) -> Result<(
 /// Checks that a caption track holds only valid captions and that no other track holds any.
 fn validate_captions(track: &crate::Track) -> Result<(), ModelError> {
     if let Some(captions) = &track.captions
-        && captions.cues.len() > MAX_CLIPS_PER_TRACK
+        && captions.cues.len() > crate::MAX_CAPTION_FILE_CUES
     {
         return Err(ModelError::TooManyCaptionCues {
             track: track.id.clone(),
             found: captions.cues.len(),
-            maximum: MAX_CLIPS_PER_TRACK,
+            maximum: crate::MAX_CAPTION_FILE_CUES,
         });
     }
     let valid = match (&track.kind, &track.captions) {
@@ -1264,6 +1320,12 @@ fn validate_captions(track: &crate::Track) -> Result<(), ModelError> {
             match captions.validate() {
                 Ok(()) => true,
                 Err(crate::caption::CaptionIssue::Invalid) => false,
+                Err(crate::caption::CaptionIssue::TooManyAtOnce { at }) => {
+                    return Err(ModelError::TooManyCuesAtOnce {
+                        track: track.id.clone(),
+                        at_ticks: at.ticks(),
+                    });
+                }
                 Err(crate::caption::CaptionIssue::UnknownStyle { cue, name }) => {
                     return Err(ModelError::UnknownCaptionStyle {
                         track: track.id.clone(),

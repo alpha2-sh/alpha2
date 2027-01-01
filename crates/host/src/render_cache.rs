@@ -1,5 +1,6 @@
 //! Disk cache of baked YUV420 export frames keyed by render inputs.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -7,16 +8,18 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(test)]
 use crate::heartbeat::InjectedStall;
 use crate::heartbeat::{CommandProgress, Joined, STALL_POLL, WorkerHeartbeat, join_or_leave};
+use alpha2_host_media::remote::RemoteObject;
 use alpha2_media::{
     CancelToken, ChromaLocation, ColorMatrix, ColorPrimaries, ColorRange, DynamicRange,
     TransferFunction, YuvEncoding,
 };
 
+use alpha2_os::FileStamp;
 use alpha2_time::{FrameRate, MediaTime};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -46,6 +49,9 @@ pub const READ_AHEAD_FRAMES: usize = 2 * READER_THREADS;
 /// exports wrote and deleted.
 const RESCAN_FRACTION: u64 = 16;
 
+const PROOF_INTERVAL: Duration = Duration::from_secs(1);
+const QUICK_PROOF: Duration = Duration::from_millis(50);
+
 /// Failed writes in a row after which an export stops writing frames.
 pub const MAX_CONSECUTIVE_WRITE_FAILURES: u32 = 8;
 
@@ -54,6 +60,7 @@ const FULL: u8 = 1;
 const FAILED: u8 = 2;
 /// The writer or the reader was left stuck in the filesystem.
 const ABANDONED: u8 = 3;
+const CHANGED: u8 = 4;
 
 static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
@@ -92,40 +99,74 @@ impl SnapshotIdentity {
         self.0.update(bytes);
     }
 
-    /// By length and modification time; a missing file is an identity too.
-    pub fn add_file(&mut self, label: &str, path: &Path) {
+    /// A file without a stamp, such as a missing one, is an identity too.
+    pub fn add_file(&mut self, label: &str, path: &Path, stamp: Option<&FileStamp>) {
         let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         self.add(label, canonical.to_string_lossy().as_bytes());
-        match fs::metadata(&canonical) {
-            Ok(metadata) => {
-                let modified = metadata
-                    .modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
-                    .map_or(0, |since| since.as_nanos());
-                self.add("length", &metadata.len().to_le_bytes());
-                self.add("modified", &modified.to_le_bytes());
-            }
-            Err(_) => self.add("missing", &[]),
+        match stamp {
+            Some(stamp) => self.add("stamp", &stamp.key_bytes()),
+            None => self.add("missing", &[]),
         }
     }
 
-    /// A file by [`Self::add_file`]; a remote object by origin and path (not the query, so a new
-    /// signature of the same object hits), validator and length, as this request's probe found it.
-    pub fn add_source(&mut self, label: &str, source: &alpha2_host_media::remote::SourceLocation) {
-        match source {
-            alpha2_host_media::remote::SourceLocation::File(path) => self.add_file(label, path),
-            alpha2_host_media::remote::SourceLocation::Remote(object) => {
-                self.add(label, object.shown_url().as_bytes());
-                self.add("validator", object.validator().as_bytes());
-                self.add("length", &object.len().to_le_bytes());
-            }
-        }
+    pub fn add_object(&mut self, label: &str, object: &RemoteObject) {
+        let identity = object.identity();
+        self.add(label, identity.url.as_bytes());
+        self.add("etag", identity.etag.unwrap_or_default().as_bytes());
+        self.add(
+            "last-modified",
+            identity.last_modified.unwrap_or_default().as_bytes(),
+        );
+        self.add("length", &identity.length.to_le_bytes());
     }
 
     #[must_use]
     pub fn finish(self) -> [u8; 32] {
         self.0.finalize().into()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StampedFiles(BTreeMap<PathBuf, Option<FileStamp>>);
+
+impl StampedFiles {
+    pub fn add(&mut self, path: &Path) {
+        if !self.0.contains_key(path) {
+            crate::heartbeat::beat_request();
+            self.0
+                .insert(path.to_owned(), alpha2_os::file_stamp_at(path).ok());
+        }
+    }
+
+    #[must_use]
+    pub fn stamp(&self, path: &Path) -> Option<&FileStamp> {
+        self.0.get(path).and_then(Option::as_ref)
+    }
+
+    fn first_changed(&self, heartbeat: &WorkerHeartbeat) -> Option<&Path> {
+        self.0
+            .iter()
+            .find(|(path, stamp)| {
+                heartbeat.beat();
+                alpha2_os::file_stamp_at(path).ok() != **stamp
+            })
+            .map(|(path, _)| path.as_path())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub identity: [u8; 32],
+    pub files: StampedFiles,
+}
+
+#[cfg(test)]
+impl From<[u8; 32]> for Snapshot {
+    fn from(identity: [u8; 32]) -> Self {
+        Self {
+            identity,
+            files: StampedFiles::default(),
+        }
     }
 }
 
@@ -215,6 +256,7 @@ pub struct RenderCacheStats {
     pub quota_skips: u64,
     /// The writer was full (`Backlog::Skip`).
     pub busy_skips: u64,
+    pub discarded: u64,
 }
 
 impl RenderCacheStats {
@@ -229,6 +271,7 @@ impl RenderCacheStats {
         self.evictions += other.evictions;
         self.quota_skips += other.quota_skips;
         self.busy_skips += other.busy_skips;
+        self.discarded += other.discarded;
     }
 }
 
@@ -397,8 +440,14 @@ struct Bake {
     pinned: bool,
 }
 
+enum Order {
+    Store(Box<Bake>),
+    #[cfg(test)]
+    Prove(mpsc::Sender<()>),
+}
+
 struct Writer {
-    sender: mpsc::SyncSender<Bake>,
+    sender: mpsc::SyncSender<Order>,
     thread: JoinHandle<Store>,
     heartbeat: Arc<WorkerHeartbeat>,
     /// A `Backlog::Wait` write waits on this, not in a blocking send.
@@ -494,7 +543,7 @@ impl RenderCache {
     /// earlier export of this process abandoned. The export then runs without the cache.
     pub fn open(
         request: &RenderCacheRequest,
-        snapshot: [u8; 32],
+        snapshot: impl Into<Snapshot>,
         format: FrameFormat,
         cancel: &CancelToken,
     ) -> Result<Self, String> {
@@ -505,7 +554,8 @@ impl RenderCache {
                 request.directory.display()
             ));
         }
-        let snapshot = format_snapshot(snapshot, format);
+        let Snapshot { identity, files } = snapshot.into();
+        let snapshot = format_snapshot(identity, format);
         let root = request.directory.join(format!("v{LAYOUT_VERSION}"));
         let own = root.join(hex(&snapshot));
         let layout = Layout { root, own, format };
@@ -551,7 +601,13 @@ impl RenderCache {
             stored_bytes: 0,
             written_since_scan: 0,
             evictable: std::collections::VecDeque::new(),
-            failures_in_a_row: 0,
+            failed_writes_in_a_row: 0,
+            failed_renames_in_a_row: 0,
+            files,
+            unproven: Vec::new(),
+            unproven_bytes: 0,
+            proven_at: Instant::now(),
+            proof_interval: PROOF_INTERVAL,
         };
         let writer = Self::start_writer(store, write_beat, Arc::clone(&in_flight));
         let mut cache = Self {
@@ -582,7 +638,7 @@ impl RenderCache {
         let progress = Arc::new(CommandProgress::default());
         let finishing = Arc::new(AtomicBool::new(false));
         // The writer takes the frame it stores out of the queue, so the queue holds one fewer.
-        let (sender, receiver) = mpsc::sync_channel::<Bake>(BACKLOG_FRAMES - 1);
+        let (sender, receiver) = mpsc::sync_channel::<Order>(BACKLOG_FRAMES - 1);
         let (beat, taken, closing) = (
             Arc::clone(&heartbeat),
             Arc::clone(&progress),
@@ -594,14 +650,31 @@ impl RenderCache {
                 let work = beat.begin_work();
                 store.rescan();
                 drop(work);
-                for bake in receiver {
+                for order in receiver {
                     taken.took_one();
                     let work = beat.begin_work();
-                    store.write(&bake.key, &bake.frame, bake.pinned);
-                    store.publish();
-                    drop(work);
-                    in_flight.fetch_sub(1, Ordering::Release);
+                    match order {
+                        Order::Store(bake) => {
+                            store.write(&bake.key, &bake.frame, bake.pinned);
+                            if store.proven_at.elapsed() >= store.proof_interval {
+                                store.prove();
+                            }
+                            store.publish();
+                            drop(work);
+                            in_flight.fetch_sub(1, Ordering::Release);
+                        }
+                        #[cfg(test)]
+                        Order::Prove(proven) => {
+                            store.prove();
+                            store.publish();
+                            let _ = proven.send(());
+                        }
+                    }
                 }
+                let work = beat.begin_work();
+                store.prove();
+                store.publish();
+                drop(work);
                 if closing.load(Ordering::Acquire) {
                     let _work = beat.begin_close();
                     store.evict();
@@ -801,6 +874,10 @@ impl RenderCache {
                 self.stats.quota_skips += 1;
                 return false;
             }
+            CHANGED => {
+                self.stats.discarded += 1;
+                return false;
+            }
             _ => return false,
         }
         if self.backlog == Backlog::Skip && self.in_flight.load(Ordering::Acquire) >= BACKLOG_FRAMES
@@ -821,13 +898,13 @@ impl RenderCache {
             return;
         };
         self.in_flight.fetch_add(1, Ordering::AcqRel);
-        let mut bake = Bake { key, frame, pinned };
+        let mut order = Order::Store(Box::new(Bake { key, frame, pinned }));
         loop {
             // Read before trying, so a frame the writer takes in between still ends the wait.
             let seen = writer.progress.current();
-            match writer.sender.try_send(bake) {
+            match writer.sender.try_send(order) {
                 Ok(()) => return,
-                Err(TrySendError::Full(back)) => bake = back,
+                Err(TrySendError::Full(back)) => order = back,
                 Err(TrySendError::Disconnected(_)) => {
                     self.in_flight.fetch_sub(1, Ordering::AcqRel);
                     self.stats.write_errors += 1;
@@ -895,6 +972,7 @@ impl RenderCache {
             "evictions": stats.evictions,
             "quotaSkips": stats.quota_skips,
             "busySkips": stats.busy_skips,
+            "discarded": stats.discarded,
             "quotaBytes": self.quota_bytes,
             "backlog": self.backlog.as_str(),
             "abandoned": self.abandoned,
@@ -913,8 +991,11 @@ impl RenderCache {
 
     #[cfg(test)]
     pub fn settle(&self) {
-        while self.in_flight.load(Ordering::Acquire) > 0 {
-            std::thread::yield_now();
+        let (proven, waited) = mpsc::channel();
+        if let Some(writer) = &self.writer
+            && writer.sender.send(Order::Prove(proven)).is_ok()
+        {
+            let _ = waited.recv();
         }
     }
 
@@ -1073,15 +1154,35 @@ struct Store {
     written_since_scan: u64,
     /// Other snapshots' frames this export may delete, unpinned and least recently accessed first.
     evictable: std::collections::VecDeque<(PathBuf, u64)>,
-    failures_in_a_row: u32,
+    failed_writes_in_a_row: u32,
+    failed_renames_in_a_row: u32,
+    files: StampedFiles,
+    unproven: Vec<Unproven>,
+    unproven_bytes: u64,
+    proven_at: Instant,
+    proof_interval: Duration,
 }
 
-/// The step of [`Store::store`] that failed.
+struct Unproven {
+    temporary: PathBuf,
+    path: PathBuf,
+    bytes: u64,
+}
+
+/// The step of storing a frame that failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StoreStep {
     Create,
     Write,
     Rename,
+}
+
+fn proof_interval_after(stamping: Duration) -> Duration {
+    if stamping > QUICK_PROOF {
+        PROOF_INTERVAL.max(stamping * 20)
+    } else {
+        PROOF_INTERVAL
+    }
 }
 
 /// Whether every later write into the directory would fail the same way.
@@ -1104,13 +1205,18 @@ impl Store {
                 self.stats.quota_skips += 1;
                 return;
             }
+            CHANGED => {
+                self.stats.discarded += 1;
+                return;
+            }
             _ => return,
         }
         if self.layout.existing(key).is_some() {
             return;
         }
         let Ok(encoded) = self.encode(frame) else {
-            self.failed(false);
+            self.failed_writes_in_a_row += 1;
+            self.failed(self.failed_writes_in_a_row, false);
             return;
         };
         let bytes = encoded.len() as u64;
@@ -1119,30 +1225,90 @@ impl Store {
             self.rescan();
         }
         // Once a frame finds no room, later ones are not compressed only to be dropped.
-        self.make_room(bytes);
-        if self.stored_bytes.saturating_add(bytes) > self.quota_bytes {
+        let needed = self.unproven_bytes.saturating_add(bytes);
+        self.make_room(needed);
+        if self.stored_bytes.saturating_add(needed) > self.quota_bytes {
             self.stats.quota_skips += 1;
             self.state.store(FULL, Ordering::Release);
             return;
         }
-        match self.store(key, &encoded, pinned) {
-            Ok(()) => {
-                self.stats.writes += 1;
-                self.stats.bytes_written += bytes;
-                self.stored_bytes += bytes;
-                self.written_since_scan += bytes;
-                self.failures_in_a_row = 0;
+        match self.write_temporary(key, &encoded, pinned) {
+            Ok(temporary) => {
+                self.unproven.push(Unproven {
+                    temporary,
+                    path: self.layout.path(key, pinned),
+                    bytes,
+                });
+                self.unproven_bytes = needed;
+                self.failed_writes_in_a_row = 0;
             }
-            Err((step, error)) => self.failed(fails_again(step, &error)),
+            Err((step, error)) => {
+                self.failed_writes_in_a_row += 1;
+                self.failed(self.failed_writes_in_a_row, fails_again(step, &error));
+            }
         }
     }
 
     /// Drops the frame; writing stops when the failure repeats or too many came in a row.
-    fn failed(&mut self, repeats: bool) {
+    fn failed(&mut self, in_a_row: u32, repeats: bool) {
         self.stats.write_errors += 1;
-        self.failures_in_a_row += 1;
-        if repeats || self.failures_in_a_row >= MAX_CONSECUTIVE_WRITE_FAILURES {
+        if repeats || in_a_row >= MAX_CONSECUTIVE_WRITE_FAILURES {
             self.state.store(FAILED, Ordering::Release);
+        }
+    }
+
+    fn prove(&mut self) {
+        let batch = std::mem::take(&mut self.unproven);
+        self.unproven_bytes = 0;
+        if !batch.is_empty() {
+            let started = Instant::now();
+            let changed = self
+                .files
+                .first_changed(&self.heartbeat)
+                .map(Path::to_owned);
+            self.proof_interval = proof_interval_after(started.elapsed());
+            if let Some(changed) = changed {
+                self.discard(&batch, &changed);
+            } else {
+                for frame in batch {
+                    self.place(&frame);
+                }
+            }
+        }
+        self.proven_at = Instant::now();
+    }
+
+    fn discard(&mut self, batch: &[Unproven], changed: &Path) {
+        for frame in batch {
+            self.heartbeat.progressed();
+            let _ = fs::remove_file(&frame.temporary);
+        }
+        self.stats.discarded += batch.len() as u64;
+        self.state.store(CHANGED, Ordering::Release);
+        alpha2_os::diagnostic!(
+            "alpha2 native render cache: {} changed while the export ran, so its frames are not stored from here on",
+            changed.display()
+        );
+    }
+
+    fn place(&mut self, frame: &Unproven) {
+        self.heartbeat.progressed();
+        match fs::rename(&frame.temporary, &frame.path) {
+            Ok(()) => {
+                self.stats.writes += 1;
+                self.stats.bytes_written += frame.bytes;
+                self.stored_bytes += frame.bytes;
+                self.written_since_scan += frame.bytes;
+                self.failed_renames_in_a_row = 0;
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&frame.temporary);
+                self.failed_renames_in_a_row += 1;
+                self.failed(
+                    self.failed_renames_in_a_row,
+                    fails_again(StoreStep::Rename, &error),
+                );
+            }
         }
     }
 
@@ -1212,7 +1378,12 @@ impl Store {
         Ok(encoded)
     }
 
-    fn store(&self, key: &str, encoded: &[u8], pinned: bool) -> Result<(), (StoreStep, io::Error)> {
+    fn write_temporary(
+        &self,
+        key: &str,
+        encoded: &[u8],
+        pinned: bool,
+    ) -> Result<PathBuf, (StoreStep, io::Error)> {
         let path = self.layout.path(key, pinned);
         let parent = path
             .parent()
@@ -1231,13 +1402,15 @@ impl Store {
                 fs::create_dir_all(parent).map_err(at(StoreStep::Create))?;
                 File::create(&temporary).map_err(at(StoreStep::Create))?
             };
-            file.write_all(encoded).map_err(at(StoreStep::Write))?;
-            fs::rename(&temporary, &path).map_err(at(StoreStep::Rename))
+            file.write_all(encoded).map_err(at(StoreStep::Write))
         })();
-        if written.is_err() {
-            let _ = fs::remove_file(&temporary);
+        match written {
+            Ok(()) => Ok(temporary),
+            Err(error) => {
+                let _ = fs::remove_file(&temporary);
+                Err(error)
+            }
         }
-        written
     }
 
     /// Also deletes temporaries left an hour or more ago and removes emptied directories. This
@@ -1277,8 +1450,17 @@ pub fn unavailable(reason: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{StoreStep, fails_again};
+    use super::{PROOF_INTERVAL, StoreStep, fails_again, proof_interval_after};
     use std::io::{Error, ErrorKind};
+    use std::time::Duration;
+
+    #[test]
+    fn slow_stamping_takes_a_twentieth_of_the_time_at_most() {
+        let after = |milliseconds| proof_interval_after(Duration::from_millis(milliseconds));
+        assert_eq!(after(50), PROOF_INTERVAL);
+        assert_eq!(after(51), Duration::from_millis(1_020));
+        assert_eq!(after(3_000), Duration::from_mins(1));
+    }
 
     #[test]
     fn only_a_failure_every_later_write_would_meet_stops_the_writing() {

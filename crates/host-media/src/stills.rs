@@ -9,7 +9,7 @@ use std::path::Path;
 use alpha2_media::{
     CancelToken, ChromaLocation, DecodeError, DecodeEvent, DecodeRequest, DecodeResult,
     DecodedVideoFrame, Decoder, Orientation, PixelFormat, Plane, Rect, SampleAspectRatio,
-    StreamInfo, StreamKind, frame_size_supported,
+    SourceAlpha, StreamAlpha, StreamInfo, StreamKind, frame_size_supported,
 };
 use alpha2_time::MediaTime;
 
@@ -65,6 +65,9 @@ pub struct StillInfo {
     pub orientation: Orientation,
     /// Bits per stored sample: 16 for a 16-bit PNG, else 8.
     pub bit_depth: u8,
+    /// Whether the picture is opaque. A lossless WebP that states no alpha stays
+    /// [`StreamAlpha::Unknown`], since its `alpha_is_used` bit is a hint (WebP lossless, 3).
+    pub alpha: StreamAlpha,
 }
 
 /// A decoded still picture.
@@ -139,6 +142,10 @@ pub fn probe_still(bytes: &[u8]) -> Result<StillInfo, DecodeError> {
         height,
         orientation: orientation(format, bytes),
         bit_depth,
+        alpha: still_alpha(
+            format,
+            &mut Walk::new(Cursor::new(bytes), bytes.len() as u64)?,
+        )?,
     })
 }
 
@@ -224,12 +231,14 @@ pub fn probe_still_file<R: Read + Seek>(file: &mut R) -> Result<StillInfo, Decod
         }
     };
     check_size(format, width, height)?;
+    let alpha = still_alpha(format, &mut walk)?;
     Ok(StillInfo {
         format,
         width,
         height,
         orientation: exif_orientation_of(exif.as_deref()),
         bit_depth,
+        alpha,
     })
 }
 
@@ -296,6 +305,71 @@ impl<R: Read + Seek> Walk<R> {
         self.read(at, &mut bytes)?;
         Ok(Some(bytes))
     }
+}
+
+fn still_alpha<R: Read + Seek>(
+    format: StillFormat,
+    walk: &mut Walk<R>,
+) -> Result<StreamAlpha, DecodeError> {
+    match format {
+        StillFormat::Png => png_alpha(walk),
+        StillFormat::Jpeg => Ok(StreamAlpha::Opaque),
+        StillFormat::WebP => webp_alpha(walk),
+    }
+}
+
+fn png_alpha<R: Read + Seek>(walk: &mut Walk<R>) -> Result<StreamAlpha, DecodeError> {
+    const PLANAR: StreamAlpha = StreamAlpha::Carried(SourceAlpha::Planar);
+    const COLOR_TYPE_AT: u64 = 25;
+    match walk.array::<1>(COLOR_TYPE_AT)? {
+        Some([0 | 2 | 3]) => {}
+        Some([4 | 6]) => return Ok(PLANAR),
+        _ => return Ok(StreamAlpha::Unknown),
+    }
+    let mut at = 8_u64;
+    for _ in 0..MAX_METADATA_STEPS {
+        let Some([a, b, c, d, kind @ ..]) = walk.array::<8>(at)? else {
+            break;
+        };
+        match &kind {
+            b"tRNS" => return Ok(PLANAR),
+            b"IDAT" => return Ok(StreamAlpha::Opaque),
+            _ => at += 12 + u64::from(u32::from_be_bytes([a, b, c, d])),
+        }
+    }
+    Ok(StreamAlpha::Unknown)
+}
+
+/// `FFmpeg` and `libwebp` apply an `ALPH` chunk without the `VP8X` alpha flag too.
+fn webp_alpha<R: Read + Seek>(walk: &mut Walk<R>) -> Result<StreamAlpha, DecodeError> {
+    const PLANAR: StreamAlpha = StreamAlpha::Carried(SourceAlpha::Planar);
+    let mut at = 12_u64;
+    for _ in 0..MAX_METADATA_STEPS {
+        let Some([kind @ .., a, b, c, d]) = walk.array::<8>(at)? else {
+            break;
+        };
+        let length = u64::from(u32::from_le_bytes([a, b, c, d]));
+        match &kind {
+            b"VP8X"
+                if walk
+                    .array::<1>(at + 8)?
+                    .is_some_and(|[flags]| flags & 0x10 != 0) =>
+            {
+                return Ok(PLANAR);
+            }
+            b"ALPH" => return Ok(PLANAR),
+            b"VP8 " => return Ok(StreamAlpha::Opaque),
+            b"VP8L" => {
+                let stated = walk
+                    .array::<5>(at + 8)?
+                    .is_some_and(|[.., last]| last & 0x10 != 0);
+                return Ok(if stated { PLANAR } else { StreamAlpha::Unknown });
+            }
+            b"ANIM" | b"ANMF" => break,
+            _ => at += 8 + length + (length & 1),
+        }
+    }
+    Ok(StreamAlpha::Unknown)
 }
 
 /// Mirrors [`png_exif`].
@@ -837,7 +911,7 @@ impl StillStream {
             sample_aspect_ratio: SampleAspectRatio::default(),
             color: None,
             frame_bytes: None,
-            alpha: None,
+            alpha: still.info.alpha,
             language: None,
             title: None,
         };

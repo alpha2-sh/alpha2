@@ -260,6 +260,7 @@ fn fixture_requests_match_the_pinned_rasters() {
                     })
                     .collect()
             }),
+            stroke_reach: 0.0,
             split_background: request["splitBackground"].as_bool().unwrap_or(false),
             background: request.get("background").map(|background| {
                 let float = |value: &serde_json::Value| value.as_f64().expect("number") as f32;
@@ -375,6 +376,17 @@ fn fixture_requests_match_the_pinned_rasters() {
             (None, None) => rasterizer.rasterize(&pinned),
         }
         .expect("fixture rasterizes");
+        if let Ok(dir) = std::env::var("DUMPTMP") {
+            std::fs::create_dir_all(&dir).unwrap();
+            let t = &result.descriptor.texture;
+            let mut out = format!(
+                "P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",
+                t.width, t.height
+            )
+            .into_bytes();
+            out.extend(result.pixels.rgba8.iter());
+            std::fs::write(format!("{dir}/{}.pam", case["name"].as_str().unwrap()), out).unwrap();
+        }
         let descriptor = &result.descriptor;
         let mut actual = serde_json::json!({
             "width": descriptor.texture.width,
@@ -506,6 +518,7 @@ fn metrics_pixels_cache_and_invalidation_are_stable() {
         emoji_policy: EmojiPolicy::Replace,
         content_version: 7,
         strokes: Vec::new(),
+        stroke_reach: 0.0,
         split_background: false,
         background: None,
         font_family: None,
@@ -760,7 +773,6 @@ fn a_family_is_found_by_its_localized_name() {
         rasterizer.font_order(Some(KOREAN_FAMILY), FontStyle::Normal, 400),
         [1, 0]
     );
-    assert_eq!(rasterizer.unmatched_families(), Vec::<String>::new());
 }
 
 #[test]
@@ -783,31 +795,32 @@ fn a_family_is_found_whatever_its_normalization_or_case() {
         [1, 0]
     );
     assert_eq!(fold_family("\u{C5}LPHA"), fold_family("A\u{30A}lpha"));
-    assert_eq!(rasterizer.unmatched_families(), Vec::<String>::new());
 }
 
 #[test]
 fn an_unmatched_family_is_reported() {
-    let (rasterizer, _) = localized_stack();
-    assert_eq!(
-        rasterizer.font_order(Some("Missing Sans"), FontStyle::Normal, 400),
-        [0, 1]
-    );
-    assert_eq!(
-        rasterizer.font_order(Some("Missing Sans"), FontStyle::Normal, 700),
-        [0, 1]
-    );
-    assert_eq!(
-        rasterizer.font_order(Some("Absent"), FontStyle::Normal, 400),
-        [0, 1]
-    );
-    rasterizer.font_order(Some(KOREAN_FAMILY), FontStyle::Normal, 400);
+    use unicode_normalization::UnicodeNormalization;
+
+    let (rasterizer, other) = localized_stack();
+    let decomposed = KOREAN_FAMILY.nfd().collect::<String>();
+    let spelled_otherwise = format!("  {}  ", other.to_uppercase());
+    for family in [KOREAN_FAMILY, &decomposed, &other, &spelled_otherwise] {
+        rasterizer.note_family(family);
+    }
+    assert_eq!(rasterizer.unmatched_families(), Vec::<String>::new());
+    for family in ["Missing Sans", "Missing Sans", "Absent"] {
+        assert_eq!(
+            rasterizer.font_order(Some(family), FontStyle::Normal, 400),
+            [0, 1]
+        );
+        rasterizer.note_family(family);
+    }
     assert_eq!(
         rasterizer.unmatched_families(),
         ["Absent".to_owned(), "Missing Sans".to_owned()]
     );
     let empty = TextRasterizer::empty();
-    empty.font_order(Some("Missing Sans"), FontStyle::Normal, 400);
+    empty.note_family("Missing Sans");
     assert_eq!(empty.unmatched_families(), Vec::<String>::new());
 }
 
@@ -888,6 +901,7 @@ fn caption(text: &str, outline: Option<TextStroke>, version: u64) -> TextRasterR
         emoji_policy: EmojiPolicy::Color,
         content_version: version,
         strokes: outline.into_iter().collect(),
+        stroke_reach: 0.0,
         split_background: false,
         background: Some(TextBackground::padded([0, 0, 0, 160], 8.0)),
         font_family: None,
@@ -1140,6 +1154,7 @@ fn plain(
             emoji_policy: EmojiPolicy::Color,
             content_version: 1,
             strokes: Vec::new(),
+            stroke_reach: 0.0,
             split_background: false,
             background: None,
             font_family: None,
@@ -1432,6 +1447,7 @@ fn request(text: &str, size: f32) -> TextRasterRequest {
         emoji_policy: EmojiPolicy::Color,
         content_version: 1,
         strokes: Vec::new(),
+        stroke_reach: 0.0,
         split_background: false,
         background: None,
         font_family: None,
@@ -2016,7 +2032,7 @@ fn the_background_is_every_line_box_byte_for_byte() {
                 width,
                 [margin, margin],
                 &line_boxes,
-                (&[], &[], &[]),
+                (&[], &[], None),
                 &[],
                 &[],
                 Vec::new(),
@@ -2109,6 +2125,74 @@ fn an_emoji_tries_the_color_fonts_first_and_a_text_request_the_others() {
     assert_eq!(
         under(emoji, &[2, 0, 1, 3], EmojiPolicy::Color),
         [(2, emoji.into())]
+    );
+}
+
+#[test]
+fn digits_and_spaces_around_an_emoji_come_from_the_first_font() {
+    let rasterizer = color_stack();
+    let order = [0, 1, 2, 3];
+    let under = |text: &str| runs_under(&rasterizer, text, &order, EmojiPolicy::Color);
+    let (thumb, keycap) = ("\u{1f44d}", "1\u{fe0f}\u{20e3}");
+    assert_eq!(
+        under(&format!("{thumb} 11% OFF")),
+        [(1, thumb.into()), (0, " 11% OFF".into())]
+    );
+    assert_eq!(
+        under(&format!("11% {thumb} 11 {keycap} 1")),
+        [
+            (0, "11% ".into()),
+            (1, thumb.into()),
+            (0, " 11 ".into()),
+            (1, keycap.into()),
+            (0, " 1".into()),
+        ]
+    );
+    for joiner in ["\u{ad}", "\u{2060}", "\u{200e}"] {
+        let joined = format!("{thumb}{joiner}{thumb}");
+        assert_eq!(under(&joined), [(1, joined)]);
+    }
+}
+
+#[test]
+fn digits_between_letters_of_a_fallback_font_come_from_the_first_font() {
+    let korean = || TextFont {
+        family: "Korean".into(),
+        bytes: built_fonts::squares_for(&[' ', '(', '1', '2', '\u{2605}', '년', '월']).into(),
+        face_index: 0,
+    };
+    let rasterizer = TextRasterizer::new(vec![
+        TextFont {
+            family: "Latin".into(),
+            bytes: built_fonts::squares_for(&[' ', '(', '1', '2', 'A']).into(),
+            face_index: 0,
+        },
+        korean(),
+    ])
+    .expect("fonts");
+    assert_eq!(
+        runs(&rasterizer, "12년 1월 (2월", &[0, 1]),
+        [
+            (0, "12".into()),
+            (1, "년".into()),
+            (0, " 1".into()),
+            (1, "월".into()),
+            (0, " (2".into()),
+            (1, "월".into()),
+        ]
+    );
+    assert_eq!(
+        runs(&rasterizer, "A\u{2605}A", &[0, 1]),
+        [(0, "A".into()), (1, "\u{2605}".into()), (0, "A".into())],
+        "a character the first font lacks"
+    );
+    assert_eq!(
+        runs(&rasterizer, "년\u{ad}월\u{200d}년", &[0, 1]),
+        [(1, "년\u{ad}월\u{200d}년".into())]
+    );
+    assert_eq!(
+        runs(&rasterizer, "12년 1월", &[1, 0]),
+        [(1, "12년 1월".into())]
     );
 }
 
@@ -2294,6 +2378,7 @@ fn a_measure_holds_the_ink_the_raster_draws_and_no_more() {
             "outlined",
             TextRasterRequest {
                 strokes: outline.into_iter().collect(),
+                stroke_reach: 0.0,
                 split_background: false,
                 ..request("Outlined Qg", 56.0)
             },

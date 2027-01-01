@@ -9,7 +9,8 @@ use std::time::Instant;
 use crate::WORKER_RETRY_INTERVAL;
 use crate::config::{ResolvedAudioRate, configured_encode_channel_depth};
 use crate::config::{codec_thread_policy, configured_cancel_at_frame, decoder_thread_policy};
-use crate::decode::{DecodeScheduler, DecodeWorker};
+use crate::cover_check::{CoverInputs, RefutedCover};
+use crate::decode::{Acceptance, DecodeScheduler, DecodeWorker};
 use crate::encode::{
     EncodeCommand, EncodeProgressState, EncodeWorker, GpuFrameBound, NativeExportSink,
     PipelineFailure, drain_encode_worker, encode_event_bytes, handle_encode_worker_event,
@@ -572,8 +573,9 @@ impl Host {
         // Set when the run stopped itself, so the report names the cancel instead of the encode
         // worker's "cancelled" notice.
         let mut cancelled_at = None;
+        let mut snapshot = std::borrow::Cow::Borrowed(snapshot);
         let result = (|| -> Result<(), HostPipelineError> {
-            decode_scheduler.refill(&exporter, snapshot, &decode_worker, &mut metrics)?;
+            decode_scheduler.refill(&exporter, &snapshot, &decode_worker, &mut metrics)?;
             metrics.phases.setup = started.elapsed();
             loop {
                 let audio_ticks = (audio_produced < audio_frames).then(|| {
@@ -652,35 +654,29 @@ impl Host {
                 if let Some(sink) = metrics.trace.as_ref() {
                     frame_trace.decoded = sink.now();
                 }
-                metrics.decode = metrics.decode.saturating_add(decoded.decode_time);
-                metrics.decode_stages = metrics.decode_stages.merged(decoded.stage_timings);
-                metrics.decoder_session_reopens = metrics
-                    .decoder_session_reopens
-                    .saturating_add(decoded.decoder_session_reopens);
-                metrics.decoder_handovers = metrics
-                    .decoder_handovers
-                    .saturating_add(decoded.decoder_handovers);
-                metrics.software_decoded_frames = metrics
-                    .software_decoded_frames
-                    .saturating_add(decoded.software_decoded_frames);
-                metrics.hardware_decoded_frames = metrics
-                    .hardware_decoded_frames
-                    .saturating_add(decoded.hardware_decoded_frames);
-                metrics
-                    .hardware_fallbacks
-                    .merge(&decoded.hardware_fallbacks);
-                metrics.reverse_cache_hits = metrics
-                    .reverse_cache_hits
-                    .saturating_add(decoded.reverse_cache_hits);
-                metrics.reverse_windows_built = metrics
-                    .reverse_windows_built
-                    .saturating_add(decoded.reverse_windows_built);
-                metrics.peak_reverse_cache_bytes = metrics
-                    .peak_reverse_cache_bytes
-                    .max(decoded.reverse_cache_bytes);
+                metrics.record_decoded(&decoded);
                 // Without this the scheduler thinks every set is outstanding, stops refilling at
                 // its depth, and the wait above never ends.
-                decode_scheduler.accept(&decoded, exporter.progress().completed)?;
+                let accepted = decode_scheduler.accept(&decoded, exporter.progress().completed)?;
+                if let Acceptance::Refuted(source) = accepted {
+                    let mut upcoming = exporter.clone();
+                    self.uncover(
+                        RefutedCover { source, decoded },
+                        &CoverInputs {
+                            assets,
+                            sources: decode_sources,
+                            worker: &decode_worker,
+                        },
+                        snapshot.to_mut(),
+                        &mut decode_scheduler,
+                        std::iter::from_fn(|| {
+                            upcoming.take_next().ok().flatten().map(|(_, time)| time)
+                        }),
+                        &mut metrics,
+                    )?;
+                    decode_scheduler.refill(&exporter, &snapshot, &decode_worker, &mut metrics)?;
+                    continue;
+                }
                 let bytes = decoded.bytes;
                 // A transcoded frame is copied into the encoder's planes once acquired; anything
                 // else is installed now. The set's bytes are released after its last use.
@@ -790,7 +786,7 @@ impl Host {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(time) = exporter.pending_time() {
                         texts
-                            .prepare_at_until(self.gpu_renderer(), snapshot, time, size, &cancel)
+                            .prepare_at_until(self.gpu_renderer(), &snapshot, time, size, &cancel)
                             .map_err(HostPipelineError::from_error)?;
                     }
                     let frame_provider =
@@ -798,7 +794,7 @@ impl Host {
                     self.failure.enter(ExportPhase::Render, Some(frame_index));
                     exporter
                         .render_next_nv12_timed(
-                            snapshot,
+                            &snapshot,
                             self.gpu_renderer(),
                             &frame_provider,
                             targets,
@@ -879,7 +875,7 @@ impl Host {
                     cancelled_at = Some(encode_state.completed_video);
                     return Err(HostPipelineError::cancelled("native export was cancelled"));
                 }
-                decode_scheduler.refill(&exporter, snapshot, &decode_worker, &mut metrics)?;
+                decode_scheduler.refill(&exporter, &snapshot, &decode_worker, &mut metrics)?;
             }
             // No frame is read back, so canaries are checked only when a later frame submits; the
             // last ones are checked here so an unrendered export fails before the file finishes.

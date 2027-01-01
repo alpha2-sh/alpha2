@@ -79,6 +79,7 @@ alpha2-gpu = { workspace = true, features = ["lossy-device", "serial-acquisition
 alpha2-native-gpu = { workspace = true, features = ["lossy-device", "test-hooks"] }
 alpha2-provider-contract = { workspace = true, default-features = false }
 alpha2-text.workspace = true
+image-webp = "0.2.4"
 png.workspace = true
 rcgen = "0.14.9"
 

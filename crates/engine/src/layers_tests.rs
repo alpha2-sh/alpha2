@@ -236,3 +236,72 @@ fn layers_find_their_sources_in_time_linear_in_the_sources() {
         },
     );
 }
+
+fn part_of(project: &EngineProject, time: MediaTime) -> Vec<(String, bool, Option<bool>)> {
+    let answer: Value =
+        serde_json::from_str(&project.layers_json(time).expect("layers")).expect("JSON");
+    answer["layers"]
+        .as_array()
+        .expect("layers")
+        .iter()
+        .map(|layer| {
+            (
+                layer["clip"].as_str().expect("a clip").to_owned(),
+                layer["draws"].as_bool().expect("draws"),
+                layer["covered"].as_bool(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_clip_under_an_opaque_fill_is_covered_and_still_draws() {
+    let project = project("tests/cases/covered-layers-project.json");
+    for (time, cover, covered) in [(12_000, "shade-clip", false), (72_000, "cover-clip", true)] {
+        let expected = [
+            ("under", true, covered),
+            ("under-unseen", false, covered),
+            ("under-matte", true, covered),
+            ("under-matted", true, covered),
+            ("above-matte", true, false),
+            (cover, true, false),
+            ("above", true, false),
+        ]
+        .map(|(clip, draws, covered)| (clip.to_owned(), draws, Some(covered)));
+        assert_eq!(part_of(&project, MediaTime(time)), expected, "{cover}");
+    }
+}
+
+#[test]
+fn what_is_known_of_the_files_changes_no_layer() {
+    let document = repository_file("tests/cases/covered-layers-project.json")
+        .replace(r#""source_id": "shade""#, r#""source_id": "video""#);
+    let mut project =
+        EngineProject::new(alpha2_model::Project::from_json(&document).expect("a project"))
+            .expect("a valid project");
+    let time = MediaTime(12_000);
+    let answers = |project: &EngineProject| {
+        (
+            project
+                .evaluate(time)
+                .expect("a frame")
+                .visual
+                .iter()
+                .filter(|clip| clip.drawn)
+                .count(),
+            part_of(project, time),
+        )
+    };
+    let (drawn, layers) = answers(&project);
+    project.set_opaque_sources(HashMap::from([(
+        SourceId::new("video").expect("a source"),
+        alpha2_eval::OpaqueSource {
+            size: (160, 90),
+            pixel_aspect: (1, 1),
+        },
+    )]));
+    let (drawn_known, layers_known) = answers(&project);
+    assert_eq!(layers_known, layers);
+    assert!(layers.iter().all(|(_, _, covered)| *covered == Some(false)));
+    assert!(drawn_known < drawn, "{drawn_known} of {drawn}");
+}

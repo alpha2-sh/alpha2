@@ -12,6 +12,7 @@ mod bleed;
 #[cfg(test)]
 mod builtin_effects_tests;
 mod capabilities;
+mod caption_stack;
 mod downmix;
 pub mod effect_request;
 mod error;
@@ -34,6 +35,7 @@ mod quality;
 mod schedule;
 mod snapshot;
 mod text;
+mod text_families;
 
 pub use alpha2_layout::{
     Baselines, CanvasRect, LAYOUT_WRAP_SLACK, LayoutBounds, NodeBounds, PictureSize,

@@ -125,7 +125,10 @@ fn copy_program_config(payload: &mut Bits, out: &mut BitWriter) -> Option<u32> {
     (channels > 0).then_some(channels)
 }
 
-pub(super) fn open(mut input: Input, start: u64) -> Result<Box<dyn ContainerReader>, DemuxError> {
+pub(super) fn open(
+    mut input: Input<'static>,
+    start: u64,
+) -> Result<Box<dyn ContainerReader>, DemuxError> {
     let mut framer = AdtsFramer {
         state: AdtsState { pos: start, pts: 0 },
     };

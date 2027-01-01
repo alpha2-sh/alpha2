@@ -697,7 +697,7 @@ fn a_result_that_breaks_a_rule_that_is_no_limit_is_a_defect() {
 }
 
 #[test]
-fn baking_more_cues_than_a_track_holds_is_refused_by_count() {
+fn a_bake_writes_more_cues_than_a_track_holds_clips_and_too_many_cues_are_refused_by_count() {
     let mut document = corpus();
     let words = (0..5_000_i64)
         .map(|k| json!({ "start": k * 10 * FRAME, "end": k * 10 * FRAME + 5 * FRAME, "text": "Yes." }))
@@ -709,12 +709,26 @@ fn baking_more_cues_than_a_track_holds_is_refused_by_count() {
         json!({ "from_words": { "data": "speech", "max_chars": 40 } });
     let project = load(&document);
     let bake = json!({ "op": "bake", "targets": [{ "track": "t-subs", "property": "captions" }] });
+    let (baked, _) = apply(&project, &request(&bake)).expect("a bake");
+    let mut baked = Project::clone(&baked);
+    let cues = &mut baked.timeline.tracks[8]
+        .captions
+        .as_mut()
+        .expect("captions")
+        .cues;
+    assert_eq!(cues.len(), 5_000);
+    let maximum = alpha2_model::MAX_CAPTION_FILE_CUES;
+    cues.resize(maximum + 1, cues[4_999].clone());
     assert_eq!(
-        apply(&project, &request(&bake)).expect_err("refused"),
+        apply(
+            &baked,
+            &request(&split(&[20], &json!({ "track": "t-rev" })))
+        )
+        .expect_err("refused"),
         EditError::TooManyCues {
             track: alpha2_model::TrackId::new("t-subs").expect("id"),
-            found: Some(5_000),
-            maximum: alpha2_model::MAX_CLIPS_PER_TRACK,
+            found: Some(maximum + 1),
+            maximum,
         }
     );
 }

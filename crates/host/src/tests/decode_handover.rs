@@ -117,6 +117,7 @@ fn decode_cuts(state: &mut ExportDecodeState, cuts: &[Cut], knows_reads: bool) -
                     media_time,
                     following: false,
                     reduction: 1,
+                    covers: false,
                 })
             })
             .collect();

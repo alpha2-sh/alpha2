@@ -20,6 +20,11 @@ FFMPEG=(ffmpeg -hide_banner -loglevel error -y -fflags +bitexact)
 "${FFMPEG[@]}" -f lavfi -i testsrc2=size=64x48:rate=30:duration=1.1 \
   -an -c:v mpeg4 -pix_fmt yuv420p -g 30 -bf 2 long-gop.mp4
 
+for codec in mpeg4 mpeg2video; do
+  "${FFMPEG[@]}" -f lavfi -i "nullsrc=s=64x48:r=30,format=yuv420p,geq=lum='16+14*N':cb=128:cr=128" \
+    -frames:v 15 -an -c:v "$codec" -q:v 1 -g 8 -bf 2 -flags:v +bitexact -fflags +bitexact "$codec-b-frames.avi"
+done
+
 # Frame times off the tick grid (90 fps in 1/90000) and rounded by Matroska's milliseconds.
 "${FFMPEG[@]}" -f lavfi -i "nullsrc=s=64x48:r=90,format=yuv420p,geq=lum='16+6*N':cb=128:cr=128" \
   -frames:v 30 -an -c:v mpeg4 -q:v 1 -g 1 -video_track_timescale 90000 frame-index-90fps.mov
@@ -449,6 +454,14 @@ if [[ -n "${FFMPEG_ENCODERS:-}" ]]; then
   printf "file vp9-128.webm\nfile vp9.webm\n" > .vp9-res-change.txt
   "${FFMPEG[@]}" -f concat -safe 0 -i .vp9-res-change.txt -map 0:v -c copy -fflags +bitexact vp9-res-change.webm
   rm -f .vp9-res-change.txt
+  for size in 320x180 180x320; do
+    "${ENCODE[@]}" -f lavfi -i testsrc2=size="$size":rate=30:duration=0.5 \
+      -an -c:v libvpx -b:v 300k -pix_fmt yuv420p -threads 1 \
+      -fflags +bitexact -flags:v +bitexact ".vp8-$size.webm"
+    echo "file .vp8-$size.webm"
+  done > .vp8-turned.txt
+  "${FFMPEG[@]}" -f concat -safe 0 -i .vp8-turned.txt -map 0:v -c copy -fflags +bitexact vp8-turned.webm
+  rm -f .vp8-turned.txt .vp8-320x180.webm .vp8-180x320.webm
   # Lossless VP9 with alpha bands 0, 128 and 255.
   "${ENCODE[@]}" -f lavfi -i "color=c=0x00ff00:s=64x48:r=30:d=0.4,format=yuva420p,\
 geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if(lt(X,16),0,if(lt(X,32),128,255))'" \
@@ -624,6 +637,8 @@ PATCH
     -an -c:v libx265 -pix_fmt yuv420p \
     -x265-params log-level=0:pools=1:frame-threads=1:keyint=15:min-keyint=15:open-gop=1:bframes=3:scenecut=0 \
     -tag:v hvc1 -flags:v +bitexact hevc-open-gop.mp4
+  "${FFMPEG[@]}" -i hevc-open-gop.mp4 -map 0:v -c copy hevc-open-gop.ts
+  "${FFMPEG[@]}" -ss 0.3 -i hevc-open-gop.mp4 -map 0:v -c copy hevc-open-gop-trimmed.mp4
   nal_trace() {
     "$FFMPEG_ENCODERS" -hide_banner -loglevel trace -i "$1" -map 0:v -c copy -bsf:v trace_headers \
       -f null - 2>&1
@@ -684,6 +699,8 @@ drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
     -enc_time_base 1/90000 "${ROUND[@]}" -video_track_timescale 90000 frame-rounding-joined.mp4
   "${ENCODE[@]}" -f lavfi -i "$(index 30 3)" -frames:v 64 "${ROUND[@]}" -g 32 -keyint_min 32 \
     -sc_threshold 0 frame-rounding-30-gop32.mkv
+  "${ENCODE[@]}" -f lavfi -i "$(index 30 14)" -frames:v 15 "${ROUND[@]}" -bf 3 -b_strategy 0 \
+    h264-b-frames.avi
   # 23.976 fps rounded by Matroska, MP4 and MPEG-TS time bases, and 60 fps VP9 in WebM.
   "${ENCODE[@]}" -f lavfi -i "$(index 24000/1001 3)" -frames:v 60 "${ROUND[@]}" \
     frame-rounding-23976.mkv
@@ -748,6 +765,10 @@ drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
   printf "file '%s'\n" .first.ts .second.ts >.two-parts.txt
   "${FFMPEG[@]}" -f concat -safe 0 -i .two-parts.txt -c copy -tag:v hev1 -fflags +bitexact \
     -video_track_timescale 15360 hevc-two-parts-crop-in-band.mp4
+  "${FFMPEG[@]}" -i h264-two-parts-first.mp4 -c copy -f mpegts .first.ts
+  "${FFMPEG[@]}" -i h264-two-parts-second.mp4 -c copy -bsf:v h264_metadata=crop_left=8 -f mpegts .second.ts
+  "${FFMPEG[@]}" -f concat -safe 0 -i .two-parts.txt -c copy -fflags +bitexact \
+    -video_track_timescale 15360 h264-two-parts-crop-in-band.mp4
   part .ten-bit.mp4 testsrc=size=320x192:rate=30:duration=1 yuv420p10le -c:v libx264 \
     -profile:v high10 -crf 24 -bf 0 -threads 1 -x264-params "keyint=30:scenecut=0:ref=1"
   python3 "$here/join-mp4.py" h264-two-parts-first.mp4 .ten-bit.mp4 h264-two-parts-ten-bit.mp4

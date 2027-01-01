@@ -2,9 +2,9 @@ use crate::keyed::{self, NumberSegment, Segment};
 use crate::{EvaluatedVisual, SampleContext};
 use alpha2_geometry::spatial::PathMeasure;
 use alpha2_model::{
-    Animated, AnimatedPoint, EffectValue, Extrapolation, GradientStop, Insets, Interpolation,
-    Keyframe, LayoutLength, LayoutOffset, LayoutSize, MotionPath, Orient, Paint, Path,
-    PointKeyframe, Vec2, VisualProperties,
+    Animated, AnimatedPoint, EffectValue, Extrapolation, GradientStop, Insets, Keyframe,
+    LayoutLength, LayoutOffset, LayoutSize, MotionPath, Orient, Paint, Path, PointKeyframe, Vec2,
+    VisualProperties,
 };
 use alpha2_time::MediaTime;
 use std::sync::Arc;
@@ -174,7 +174,7 @@ pub fn path_angle(
             };
             let direction = |index: usize, amount: f64| {
                 let (left, right) = (keyframes.get(index)?, keyframes.get(index + 1)?);
-                if matches!(left.interpolation, Interpolation::Hold) {
+                if !left.moves_to(right) {
                     return None;
                 }
                 alpha2_geometry::spatial::direction_along(

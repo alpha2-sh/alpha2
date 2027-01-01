@@ -3,8 +3,8 @@
 
 use crate::{
     Animated, AnimatedPoint, AudioEffect, AudioProperties, BusId, Clip, ClipId, ClipTransition,
-    DataBinding, DataVia, Domain, Extrapolation, Project, ShapeGeometry, ShapeMask, TimeMap,
-    TrackId, VisualProperties,
+    DataBinding, DataVia, Domain, Extrapolation, PointKeyframe, Project, ShapeGeometry, ShapeMask,
+    TimeMap, TrackId, VisualProperties,
 };
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -66,7 +66,8 @@ pub trait TimelineValue {
     fn shift(&mut self, delta: i64);
     /// Keeps the keyframes that decide values inside `window` (ticks, end exclusive): those
     /// inside it and the nearest one on each side, or all of them when the window reaches past
-    /// an end the value does not hold at.
+    /// an end the value does not hold at. A position also keeps the move that gives it its
+    /// direction while it waits.
     fn keep_window(&mut self, window: (i64, i64));
     /// Calls `visit` with each clip a data binding of the value reads through: the value's own
     /// binding, or those of its `split` channels.
@@ -82,6 +83,22 @@ fn decisive<K>(keys: &[K], time: impl Fn(&K) -> MediaTime, window: (i64, i64)) -
         .saturating_sub(1);
     let last = (keys.partition_point(|key| time(key).ticks() < window.1) + 1).min(keys.len());
     (first, last.max(first))
+}
+
+fn decisive_with_direction(keys: &[PointKeyframe], window: (i64, i64)) -> (usize, usize) {
+    let (first, last) = decisive(keys, |key| key.time, window);
+    let moves = |index: &usize| keys[*index].moves_to(&keys[*index + 1]);
+    let at = keys
+        .partition_point(|key| key.time.ticks() < window.1)
+        .saturating_sub(1);
+    let segments = keys.len().saturating_sub(1);
+    if let Some(next) = (at..segments).find(moves) {
+        (first, last.max(next + 2))
+    } else if let Some(before) = (0..at).rev().find(moves) {
+        (first.min(before), last)
+    } else {
+        (first, last)
+    }
 }
 
 fn reaches_past_its_keys<K>(
@@ -230,7 +247,7 @@ impl TimelineValue for AnimatedPoint {
                 after,
             } => {
                 if !reaches_past_its_keys(keyframes, |key| key.time, window, *before, *after) {
-                    let (first, last) = decisive(keyframes, |key| key.time, window);
+                    let (first, last) = decisive_with_direction(keyframes, window);
                     keyframes.truncate(last);
                     keyframes.drain(..first);
                 }

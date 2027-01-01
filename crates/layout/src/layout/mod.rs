@@ -6,6 +6,7 @@
 //! measured and when drawn.
 
 mod resolve;
+mod tree;
 
 #[cfg(test)]
 mod tests;
@@ -159,6 +160,7 @@ pub(crate) fn text_request(
         emoji_policy: EmojiPolicy::Color,
         content_version,
         strokes: stroke_pixels(&text.strokes, font_size),
+        stroke_reach: 0.0,
         background: None,
         split_background,
         font_family: text.font_family.clone(),

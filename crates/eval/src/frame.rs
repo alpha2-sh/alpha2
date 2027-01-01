@@ -78,17 +78,25 @@ impl FrameShutter {
     }
 }
 
-/// The cue one caption track shows at a timestamp.
+/// One of the cues a caption track shows at a timestamp.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ActiveCaption<'a> {
     /// The caption track.
     pub track_id: &'a TrackId,
+    /// The cue's index in [`crate::CaptionStack::cues`].
+    pub cue: usize,
     /// The cue's text.
     pub text: &'a alpha2_model::TextContent,
     /// Time since the cue started, which keys its style's animators.
     pub local_time: alpha2_time::MediaTime,
     /// The track style with the cue's (or else its speaker's) named style patch applied.
     pub style: &'a TextStyle,
+    /// The cue's row among those of its place on the track, 0 where its style puts it.
+    pub row: usize,
+    /// Indexes of the lower cues it stands past, shown now or at another moment of the cue.
+    pub over: &'a [u32],
+    /// Every cue of the track, to measure the lower ones.
+    pub stack: &'a std::sync::Arc<crate::CaptionStack>,
     /// How many [`FrameDesc::visual`] clips lie under the caption by track order, counting clips
     /// the frame does not draw ([`ActiveClip::drawn`]) so an undrawn clip never shifts a caption.
     pub layers_below: usize,
@@ -96,6 +104,7 @@ pub struct ActiveCaption<'a> {
 
 /// A visible or audible clip mapped to its source timestamp.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "each is a fact of its own")]
 pub struct ActiveClip<'a> {
     /// Active clip identity.
     pub clip_id: &'a ClipId,
@@ -131,6 +140,15 @@ pub struct ActiveClip<'a> {
     /// other reason. A clip under one that covers the canvas ([`OpaqueSource`]) is not drawn. A
     /// clip that is not drawn needs no source and changes no pixel.
     pub drawn: bool,
+    /// As [`Self::drawn`], but also true for a clip that one covering the canvas hides.
+    pub shown: bool,
+    /// Whether an opaque generated fill that covers the canvas lies over the clip or, for a matte,
+    /// over every shown clip it is the matte of. It follows from the project alone, without
+    /// [`OpaqueSource`].
+    pub covered: bool,
+    /// Whether this is the clip of a host picture that hides what lies under it
+    /// ([`OpaqueSource`]); at most one of a frame is.
+    pub covers: bool,
     /// Whether the clip is an adjustment clip: it has no picture, and its composition's clip steps
     /// read the scene composited beneath it. It has no generator, plan, source composition or
     /// correction, and needs only the frames its composition's media steps read.
@@ -235,6 +253,10 @@ pub struct FrameNeed {
     /// How many times smaller than the canvas, per axis, the picture may be stored
     /// ([`crate::SourceReductions`]).
     pub reduction: u32,
+    /// Whether clips or captions under this picture were left out because an [`OpaqueSource`] says
+    /// it fills the canvas; at most one need of a frame is so. If the decoded picture does not
+    /// fill it, the host calls [`crate::ActiveIndex::withdraw_opaque_source`] and asks again.
+    pub covers: bool,
 }
 
 /// A transition evaluated at one timeline timestamp.

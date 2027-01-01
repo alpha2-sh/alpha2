@@ -858,6 +858,11 @@ pub struct CorrectionRef {
 }
 
 /// Caption cues built from a `words` data set.
+///
+/// A word of a source-anchored set shows where a clip plays its middle, and only as far as the
+/// clip shows it. A cue never runs over a cut, except one between joined clips: where the next
+/// clip starts at the end of the one before and reads the same source on from there at the same
+/// speed, cues and words are those of one uncut clip.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

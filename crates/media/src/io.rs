@@ -978,12 +978,35 @@ pub struct StreamInfo {
     /// Bytes per decoded picture in the decoder's output format (`av_image_get_buffer_size` at
     /// the coded size), or `None` when the format is unknown.
     pub frame_bytes: Option<u64>,
-    /// How a video stream carries alpha, when it does; `None` for an opaque stream.
-    pub alpha: Option<SourceAlpha>,
+    /// Whether a video stream's pictures are opaque, as its headers tell.
+    pub alpha: StreamAlpha,
     /// The stream's `language` tag, when tagged.
     pub language: Option<String>,
     /// The stream's `title` tag, when tagged.
     pub title: Option<String>,
+}
+
+/// What a stream's headers tell of its pictures' transparency.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub enum StreamAlpha {
+    /// The headers do not tell, or were not read for it. Such a stream may be transparent.
+    #[default]
+    Unknown,
+    /// Every picture is opaque.
+    Opaque,
+    /// The stream has an alpha channel.
+    Carried(SourceAlpha),
+}
+
+impl StreamAlpha {
+    /// The alpha channel the stream is known to have.
+    #[must_use]
+    pub const fn carried(self) -> Option<SourceAlpha> {
+        match self {
+            Self::Carried(alpha) => Some(alpha),
+            Self::Unknown | Self::Opaque => None,
+        }
+    }
 }
 
 /// How a video stream carries an alpha channel.

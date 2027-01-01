@@ -123,6 +123,10 @@ pub struct TextRasterRequest {
     pub content_version: u64,
     /// Outlines, innermost first, each drawn behind the previous. At most 8.
     pub strokes: Vec<TextStroke>,
+    /// Pixels of margin kept for strokes at least, drawn or not: how far the strokes of a text
+    /// whose widths change reach at their widest, so its margins are the same at every time. 0
+    /// keeps what `strokes` need.
+    pub stroke_reach: f32,
     /// A box behind each line, drawn behind the strokes.
     pub background: Option<TextBackground>,
     /// Draws the background into [`TextRasterResult::background`] instead of under the glyphs,
@@ -130,7 +134,7 @@ pub struct TextRasterRequest {
     pub split_background: bool,
     /// Preferred family, matched against any [`crate::font_family_names`] entry after NFC and
     /// lowercasing; the fallback stack fills missing glyphs. An unknown family keeps the fallback
-    /// order and is listed by [`crate::TextRasterizer::unmatched_families`].
+    /// order.
     pub font_family: Option<String>,
     /// Space after each grapheme cluster, like CSS `letter-spacing`, in `[-0.5, 1]` font sizes.
     /// Not applied after a line's last cluster or within cursive scripts. Non-zero values disable
@@ -412,7 +416,7 @@ pub struct TextHighlightRequest {
     /// the first at 1, at most [`MAX_HIGHLIGHT_STEPS`]. The box starts as the first range's first
     /// line fragment (its clusters' advances, white space at its ends excluded, by its largest
     /// em box) and moves toward each next one's by that one's progress; the last range's other
-    /// fragments are drawn whole.
+    /// fragments are drawn whole. Without steps no box is drawn, and the margins keep room for it.
     pub steps: Vec<(Range<usize>, f32)>,
 }
 
@@ -770,6 +774,8 @@ pub(crate) fn validate_request(request: &TextRasterRequest) -> Result<(), TextRa
         && request.content_version > 0
         && request.fill.is_valid()
         && valid_strokes(&request.strokes)
+        && request.stroke_reach.is_finite()
+        && request.stroke_reach >= 0.0
         && request.background.as_ref().is_none_or(|background| {
             background.is_valid()
                 && !(background.follow == BoxFollow::Units

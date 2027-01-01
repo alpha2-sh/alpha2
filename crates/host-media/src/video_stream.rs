@@ -18,16 +18,16 @@ use alpha2_container::{
 use alpha2_media::{
     CancelToken, ChromaLocation, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest,
     DecodeResult, DecodedVideoFrame, Decoder, Orientation, PixelFormat, Plane, Rect,
-    SampleAspectRatio, SourceAlpha, StreamInfo, StreamKind, YuvFormat,
+    SampleAspectRatio, SourceAlpha, StreamAlpha, StreamInfo, StreamKind, YuvFormat,
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 
 use crate::recovery::{
     BudgetSpent, DECODE_WORK_LIMIT, DecodeFailure, DecodePolicy, Recovery, WorkBudget,
 };
+use alpha2_container::hevc_pictures::{HevcPicture, HevcPictures};
 use alpha2_container::parameter_sets::{
-    CropWindow, HevcPictureClass, ParameterSetCodec, Vui, hevc_nal_length_size, hevc_picture_class,
-    sequence_facts,
+    CropWindow, ParameterSetCodec, Vui, hevc_nal_length_size, sequence_facts,
 };
 
 /// Whether a decoder session runs on dedicated hardware.
@@ -459,30 +459,35 @@ pub struct DroppedLayer {
     pub reason: String,
 }
 
-/// The alpha a track declares, which the platform sessions decode opaque.
-fn dropped_alpha(video: &alpha2_container::VideoTrack) -> Option<(SourceAlpha, DroppedLayer)> {
-    if !video.alpha {
-        return None;
+pub(crate) fn declared_alpha(video: &alpha2_container::VideoTrack) -> StreamAlpha {
+    match (video.alpha, video.codec) {
+        (true, VideoCodec::Vp9) => StreamAlpha::Carried(SourceAlpha::Vp9SideData),
+        (true, VideoCodec::Hevc) => StreamAlpha::Carried(SourceAlpha::HevcAuxiliaryLayer),
+        (true, _) => StreamAlpha::Carried(SourceAlpha::Planar),
+        (
+            false,
+            VideoCodec::H264
+            | VideoCodec::Hevc
+            | VideoCodec::Vp8
+            | VideoCodec::Vp9
+            | VideoCodec::Av1
+            | VideoCodec::Mpeg4Part2,
+        ) => StreamAlpha::Opaque,
+        (false, _) => StreamAlpha::Unknown,
     }
-    let (alpha, reason) = match video.codec {
-        VideoCodec::Vp9 => (
-            SourceAlpha::Vp9SideData,
-            "VP9 alpha in block additions is not decoded on this platform",
-        ),
-        VideoCodec::Hevc => (
-            SourceAlpha::HevcAuxiliaryLayer,
-            "alpha in an HEVC auxiliary layer is not decoded",
-        ),
-        _ => (
-            SourceAlpha::Planar,
-            "the alpha plane is not decoded on this platform",
-        ),
+}
+
+/// The alpha a track declares, which the platform sessions decode opaque.
+fn dropped_alpha(video: &alpha2_container::VideoTrack) -> Option<DroppedLayer> {
+    let reason = match declared_alpha(video).carried()? {
+        SourceAlpha::Vp9SideData => "VP9 alpha in block additions is not decoded on this platform",
+        SourceAlpha::HevcAuxiliaryLayer => "alpha in an HEVC auxiliary layer is not decoded",
+        SourceAlpha::Planar => "the alpha plane is not decoded on this platform",
     };
-    let dropped = DroppedLayer {
+    Some(DroppedLayer {
         code: "alpha-dropped",
         reason: reason.into(),
-    };
-    Some((alpha, dropped))
+    })
 }
 
 struct Coding {
@@ -654,50 +659,40 @@ pub struct VideoStream {
     dropped: Option<DroppedLayer>,
 }
 
-// ITU-T H.265 8.1.3: the first IRAP picture of a bitstream has NoRaslOutputFlag 1, and the RASL
-// pictures of such a picture are not output and may reference pictures that are not present.
 struct LeadingPictures {
-    hevc_nal_length_size: Option<usize>,
-    iraps_since_flush: u32,
+    hevc: Option<HevcPictures>,
     skipped_since_flush: bool,
 }
 
 impl LeadingPictures {
     fn of(video: &alpha2_container::VideoTrack) -> Self {
         Self {
-            hevc_nal_length_size: (video.codec == VideoCodec::Hevc)
-                .then(|| hevc_nal_length_size(&video.codec_private))
-                .flatten(),
-            iraps_since_flush: 0,
+            hevc: (video.codec == VideoCodec::Hevc
+                && hevc_nal_length_size(&video.codec_private).is_some())
+            .then(|| HevcPictures::new(&video.codec_private)),
             skipped_since_flush: false,
         }
     }
 
     fn flushed(&mut self) {
-        self.iraps_since_flush = 0;
+        if let Some(pictures) = &mut self.hevc {
+            pictures.flushed();
+        }
         self.skipped_since_flush = false;
     }
 
     fn skips_next(&mut self, packet: &Packet) -> bool {
-        let Some(length_size) = self.hevc_nal_length_size else {
-            return false;
-        };
-        match hevc_picture_class(&packet.data, length_size) {
-            Some(HevcPictureClass::Irap) => {
-                self.iraps_since_flush = self.iraps_since_flush.saturating_add(1);
-                false
-            }
-            Some(HevcPictureClass::Rasl) if self.iraps_since_flush <= 1 => {
-                if !std::mem::replace(&mut self.skipped_since_flush, true) {
-                    alpha2_os::diagnostic!(
-                        "alpha2: skipping the leading pictures of the random access point a decode starts at, from {}",
-                        packet.pts
-                    );
-                }
-                true
-            }
-            _ => false,
+        let skips = self
+            .hevc
+            .as_mut()
+            .is_some_and(|pictures| pictures.next(&packet.data) == HevcPicture::SkippedLeading);
+        if skips && !std::mem::replace(&mut self.skipped_since_flush, true) {
+            alpha2_os::diagnostic!(
+                "alpha2: skipping the leading pictures of the random access point a decode starts at, from {}",
+                packet.pts
+            );
         }
+        skips
     }
 }
 
@@ -748,7 +743,7 @@ impl VideoStream {
                 (rect.width, rect.height)
             });
         let reorder = ReorderBuffer::new(reorder_depth(backend.as_ref(), &track));
-        let (alpha, dropped) = dropped_alpha(&video).unzip();
+        let dropped = dropped_alpha(&video);
         let info = vec![StreamInfo {
             index,
             kind: StreamKind::Video,
@@ -770,7 +765,7 @@ impl VideoStream {
                 .or(video.color)
                 .or(bitstream.vui.color),
             frame_bytes: None,
-            alpha,
+            alpha: declared_alpha(&video),
             language: track.language.clone(),
             title: track.title.clone(),
         }];

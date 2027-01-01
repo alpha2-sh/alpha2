@@ -843,6 +843,93 @@ fn an_audio_extractor_over_the_timeline_runs() {
     assert_eq!(serving.finish(), Some(0));
 }
 
+fn write_float_wav(path: &Path, samples: Vec<f32>) {
+    use alpha2_media::{AudioBlock, AudioBlockSink, CancelToken, SpeakerLayout};
+
+    let cancel = CancelToken::default();
+    let mut sink =
+        alpha2_native::NativeWavEncodeSink::create_with_speakers(path, 48_000, SpeakerLayout::MONO)
+            .expect("wav");
+    sink.write_audio(
+        &AudioBlock {
+            start_sample: 0,
+            sample_rate: 48_000,
+            speakers: SpeakerLayout::MONO,
+            channels: vec![samples],
+        },
+        &cancel,
+    )
+    .expect("write");
+    sink.finish_audio(&cancel).expect("finish");
+}
+
+#[test]
+fn a_sound_with_an_invalid_sample_is_read_as_one_with_silence_there() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("extract-invalid-sample");
+    let mut samples = (0..9_600_u16)
+        .map(|at| f32::from(at % 100) / 200.0)
+        .collect::<Vec<_>>();
+    samples[4_000] = 0.0;
+    let silent = dir.join("silent.wav");
+    write_float_wav(&silent, samples.clone());
+    samples[4_000] = f32::NAN;
+    let broken = dir.join("broken.wav");
+    write_float_wav(&broken, samples);
+
+    let mut serving = ServeChild::start(SERVE_CHILD, &[]);
+    for (from, channels) in [
+        ("source", "mono"),
+        ("source", "source"),
+        ("timeline", "mono"),
+    ] {
+        let mut values = Vec::new();
+        for path in [&silent, &broken] {
+            let id = format!(
+                "{from}-{channels}-{}",
+                path.file_stem().expect("a name").display()
+            );
+            let mut input = json!({ "from": from, "range": { "start": 0, "end": 24_000 },
+                                    "channels": channels });
+            if from == "source" {
+                input["source_id"] = json!("a");
+            }
+            let line = json!({
+                "protocolVersion": 2, "requestId": id, "operation": "extract",
+                "project": {
+                    "schema_version": 1, "id": "p", "name": "P",
+                    "settings": { "width": 64, "height": 36,
+                        "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+                    "sources": [{ "id": "a", "kind": "audio", "locator": "a.wav" }],
+                    "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "audio", "clips": [{
+                        "id": "c", "source_id": "a",
+                        "timeline_range": { "start": 0, "end": 24_000 },
+                        "source_range": { "start": 0, "end": 24_000 } }] }] }
+                },
+                "assets": { "a": path },
+                "descriptor": {
+                    "id": "alpha2.test.digest", "version": 1,
+                    "input": { "media": "audio", "from": ["source", "timeline"],
+                               "format": "f32", "sample_rate": 48_000 },
+                    "params_schema": { "type": "object" },
+                    "outputs": [{ "name": "digest", "kind": "scalars", "channels": ["hi", "lo"],
+                                  "interpolation": "hold" }]
+                },
+                "request": { "extractor": "alpha2.test.digest", "version": 1, "input": input,
+                             "outputs": { "digest": "d" } }
+            });
+            serving.write(&line.to_string());
+            let (answer, _) = run_client(&mut serving, &id, |_, _| None);
+            assert_eq!(answer["ok"], true, "{id}: {answer}");
+            let sets: Vec<alpha2_model::DataSet> =
+                serde_json::from_value(answer["result"]["dataSets"].clone()).expect("data sets");
+            values.push(digests(&sets));
+        }
+        assert_eq!(values[0], values[1], "{from} {channels}");
+    }
+    assert_eq!(serving.finish(), Some(0));
+}
+
 #[test]
 fn an_unknown_node_is_refused_before_anything_is_decoded() {
     let _gpu = gpu_test_lock();

@@ -922,7 +922,7 @@
       "type": "object"
     },
     "AudioEffect": {
-      "description": "A serializable audio effect applied to a clip, a track, a bus or the master.\n\nAn effect with a `sidechain` follows the level of that track or bus instead of its own\ninput: its signal after its effects and before its fader and pan. A clip's effects take\nnone.\n\nA parameter documented as animated is keyed in timeline time and evaluated at every 32nd\nsample of the effect's own input, counted from timeline zero; the effect moves in a straight\nline between two such points. A constant parameter keeps its exact value.",
+      "description": "A serializable audio effect applied to a clip, a track, a bus or the master.\n\nAn effect with a `sidechain` follows the level of that track or bus instead of its own\ninput: its signal after its effects and before its fader and pan. A clip's effects take\nnone.\n\nA clip's effects start with the clip and stop at its end, tail included. Where the next clip\nof the track is joined to it, as the two parts of a cut are, both are heard, their effects\nsay the same and no fade lies between them, the effects run on into the next clip and stop\nat the end of the last one.\n\nA parameter documented as animated is keyed in timeline time and evaluated at every 32nd\nsample of the effect's own input, counted from timeline zero; the effect moves in a straight\nline between two such points. A constant parameter keeps its exact value.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -1527,11 +1527,11 @@
       "properties": {
         "cues": {
           "default": [],
-          "description": "Cues in timeline order, none overlapping; a track shows one cue at a time. Empty when\n`from_words` gives the cues.",
+          "description": "Cues in the order they start, at most [`crate::MAX_CUES_AT_ONCE`] shown at once. Empty\nwhen `from_words` gives the cues.\n\nCues shown together are stacked when their styles have the same `position` and `anchor`.\nEach takes the first free row when it starts and keeps it. The first row stands where the\nstyle puts it; a higher one stands past the cues of lower rows it is shown with at any\nmoment: above them, or below them when `anchor.y` is under 0.5.",
           "items": {
             "$ref": "#/$defs/CaptionCue"
           },
-          "maxItems": 4096,
+          "maxItems": 65536,
           "type": "array"
         },
         "from_words": {
@@ -1598,7 +1598,7 @@
     },
     "CaptionsFromWords": {
       "additionalProperties": false,
-      "description": "Caption cues built from a `words` data set.",
+      "description": "Caption cues built from a `words` data set.\n\nA word of a source-anchored set shows where a clip plays its middle, and only as far as the\nclip shows it. A cue never runs over a cut, except one between joined clips: where the next\nclip starts at the end of the one before and reads the same source on from there at the same\nspeed, cues and words are those of one uncut clip.",
       "properties": {
         "data": {
           "$ref": "#/$defs/DataSetId",
@@ -2263,7 +2263,7 @@
           "description": "How far into the pattern the stroke starts."
         },
         "pattern": {
-          "description": "Alternating dash and gap lengths, as fractions of the shorter side: one to\n[`MAX_DASH_ENTRIES`] non-negative entries, not all zero. An odd count repeats once more to\npair up.",
+          "description": "Alternating dash and gap lengths, as fractions of the shorter side: one to\n[`MAX_DASH_ENTRIES`] non-negative entries, not all zero. An odd count repeats once more to\npair up. A dash of length 0 draws a dot with a `round` or `square` cap and nothing with\n`butt`.",
           "items": {
             "$ref": "#/$defs/Animated_float"
           },
@@ -6810,7 +6810,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The input as it is `offset` later in composition time (earlier when negative): every\nnode it is drawn from is sampled at the shifted time, and a clip node shows the clip at\nthe matching timeline time, transparent outside the clip. Offsets nest and add. The\ninput may not reach a group input, nor the clip node of a composition that an\nadjustment clip or a clip of a composition source shows.",
+          "description": "The input as it is `offset` later in composition time (earlier when negative): every\nnode it is drawn from is sampled at the shifted time, and a clip node shows the clip at\nthe matching timeline time. Outside the clip that is the picture of the clips joined to\nit, and transparent where there is none. Clips are joined where one of a track starts at\nthe end of another and reads the same source on from there at the same speed and in the\nsame direction, as the two parts of a cut do. Offsets nest and add. The input may not\nreach a group input, nor the clip node of a composition that an adjustment clip or a clip\nof a composition source shows.",
           "properties": {
             "input": {
               "anyOf": [
@@ -9584,7 +9584,7 @@
             "x": 0.5,
             "y": 1.0
           },
-          "description": "The point of the text, background included, placed at `position`; `(0.5, 1)` is its\nbottom center. Each coordinate within [`MAX_TEXT_POSITION`]."
+          "description": "The point of the text placed at `position`, with its background, its highlight box and its\nstrokes at their widest, whether they are drawn at the time or not; `(0.5, 1)` is its\nbottom center. Each coordinate within [`MAX_TEXT_POSITION`]."
         },
         "animator_grouping": {
           "$ref": "#/$defs/AnimatorGrouping",

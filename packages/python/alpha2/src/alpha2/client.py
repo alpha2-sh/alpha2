@@ -99,6 +99,15 @@ RemoteContentHash = Literal["skip", "verify"]
 
 _RENDERER_MODES = ("auto", "gpu", "cpu")
 
+_MEDIA_PURPOSES = (
+    "preview",
+    "preview_proxy",
+    "thumbnail",
+    "remote_edit",
+    "export_original",
+    "export_proxy",
+)
+
 QUALITY_LEVELS = ("very-low", "low", "medium", "high", "very-high")
 """The engine's five quality levels, lowest first."""
 
@@ -617,11 +626,30 @@ def _absolute(text: str) -> str:
     return text if os.path.isabs(text) else os.path.join(os.getcwd(), text)
 
 
+def _path_text(path: object, name: str, problem: str) -> str:
+    if isinstance(path, bytes):
+        raise _invalid(f"{name}: a path is a str or an os.PathLike, not bytes")
+    text = os.fspath(path) if isinstance(path, (str, os.PathLike)) else None
+    if isinstance(text, bytes):
+        raise _invalid(f"{name}: a path is a str or an os.PathLike, not bytes")
+    if not text:
+        raise _invalid(problem)
+    return text
+
+
 _MEDIA_URL = re.compile(r"https?://", re.IGNORECASE)
 
 
 def _media_record(field: str, value: object, what: str) -> dict[str, str]:
     return _path_record(field, value, what, urls=True)
+
+
+def _with_compiled_assets(
+    compiled: Compiled, assets: Mapping[str, PathLike] | None
+) -> Mapping[str, PathLike]:
+    if assets is None:
+        return compiled.assets
+    return {**compiled.assets, **assets} if isinstance(assets, Mapping) else assets
 
 
 def _path_record(field: str, value: object, what: str, *, urls: bool = False) -> dict[str, str]:
@@ -631,9 +659,10 @@ def _path_record(field: str, value: object, what: str, *, urls: bool = False) ->
         raise _invalid(f"{field} must map ids to paths")
     record: dict[str, str] = {}
     for key, path in value.items():
-        text = os.fspath(path) if isinstance(path, (str, os.PathLike)) else None
-        if not isinstance(key, str) or not isinstance(text, str) or not text:
-            raise _invalid(f"{what} for {key} must be a non-empty string")
+        problem = f"{what} for {key} must be a non-empty string"
+        if not isinstance(key, str):
+            raise _invalid(problem)
+        text = _path_text(path, f"{field}[{key!r}]", problem)
         record[key] = text if urls and _MEDIA_URL.match(text) else _absolute(text)
     return record
 
@@ -651,9 +680,7 @@ def _proxies_payload(proxies: object) -> dict[str, list[dict[str, Any]]]:
         entries: list[dict[str, Any]] = []
         for file in files:
             path = file.get("path") if isinstance(file, Mapping) else None
-            text = os.fspath(path) if isinstance(path, (str, os.PathLike)) else None
-            if not isinstance(text, str) or not text:
-                raise _invalid(message)
+            text = _path_text(path, f"proxies[{source!r}]", message)
             entry: dict[str, Any] = {"path": _absolute(text)}
             if file.get("made_from") is not None:
                 entry["madeFrom"] = file["made_from"]
@@ -679,10 +706,7 @@ def _frames_payload(frames: object) -> dict[str, list[str | None]]:
             if file is None:
                 entries.append(None)
                 continue
-            text = os.fspath(file) if isinstance(file, (str, os.PathLike)) else None
-            if not isinstance(text, str) or not text:
-                raise _invalid(message)
-            entries.append(_absolute(text))
+            entries.append(_absolute(_path_text(file, f"frames[{source!r}]", message)))
         payload[source] = entries
     return payload
 
@@ -728,10 +752,9 @@ def _request_inputs(
         if isinstance(fonts, (str, bytes, os.PathLike)) or not isinstance(fonts, Sequence):
             raise _invalid("fonts must be a list of font file paths")
         for font in fonts:
-            text = os.fspath(font) if isinstance(font, (str, os.PathLike)) else None
-            if not isinstance(text, str) or not text:
-                raise _invalid("fonts must be a list of font file paths")
-            font_paths.append(_absolute(text))
+            font_paths.append(
+                _absolute(_path_text(font, "fonts", "fonts must be a list of font file paths"))
+            )
     for resource in (project.get("effect_resources") or []) if effect_resources else []:
         if not effect_payload.get(resource["id"]):
             raise Alpha2HostError(
@@ -758,11 +781,14 @@ def _flag(field: str, value: object) -> bool:
     return value
 
 
+_LARGEST_SAFE_INTEGER = 9_007_199_254_740_991
+
+
 def _safe_integer(value: object) -> bool:
     return (
         isinstance(value, int)
         and not isinstance(value, bool)
-        and abs(value) <= 9_007_199_254_740_991
+        and abs(value) <= _LARGEST_SAFE_INTEGER
     )
 
 
@@ -846,10 +872,9 @@ def _stems(stems: object, include_audio: bool) -> list[dict[str, Any]] | None:
         tap = stem.get("tap")
         if tap not in (None, "post_fader", "pre_fader"):
             raise _invalid(f"stems[{index}].tap must be post_fader or pre_fader")
-        output = stem.get("output")
-        output_text = os.fspath(output) if isinstance(output, (str, os.PathLike)) else None
-        if not isinstance(output_text, str) or not output_text:
-            raise _invalid(f"stems[{index}].output must not be empty")
+        output_text = _path_text(
+            stem.get("output"), f"stems[{index}].output", f"stems[{index}].output must not be empty"
+        )
         codec = stem.get("audio_codec")
         _optional_name(f"stems[{index}].audio_codec", codec)
         try:
@@ -933,14 +958,11 @@ def _render_cache(cache: object) -> dict[str, Any] | None:
     )
     if not isinstance(cache, Mapping):
         raise _invalid(message)
-    directory = cache.get("directory")
-    text = os.fspath(directory) if isinstance(directory, (str, os.PathLike)) else None
+    text = _path_text(cache.get("directory"), "render_cache.directory", message)
     quota = cache.get("quota_bytes")
     backlog = cache.get("backlog")
     if (
-        not isinstance(text, str)
-        or not text
-        or (quota is not None and (not _safe_integer(quota) or quota <= 0))
+        (quota is not None and (not _safe_integer(quota) or quota <= 0))
         or (backlog is not None and backlog not in ("skip", "wait"))
         or any(key not in ("directory", "quota_bytes", "backlog") for key in cache)
     ):
@@ -1146,6 +1168,8 @@ class HostClient:
         """
         project_json, _ = _checked_project(project)
         hash_policy = _remote_content_hash(remote_content_hash)
+        if purpose not in _MEDIA_PURPOSES:
+            raise _invalid(f"purpose must be one of {', '.join(_MEDIA_PURPOSES)}")
         payload: dict[str, Any] = {
             "assets": _media_record("assets", assets, "asset path"),
             "proxies": _proxies_payload(proxies),
@@ -1203,11 +1227,13 @@ class HostClient:
     ) -> ExportResult:
         """Render and encode ``project`` to ``output`` as :class:`~alpha2.results.ExportResult`.
 
-        - ``project``: project dict or :class:`~alpha2.compose.Compiled` (supplies default
-          ``assets``, ``fonts``, and ``loudness``).
-        - ``assets``: source ID to path mapping (missing/mismatched media raises
+        - ``project``: project dict or :class:`~alpha2.compose.Compiled` (supplies its ``assets``,
+          and default ``fonts`` and ``loudness``).
+        - ``assets``: source ID to path mapping, added to a compiled spec's own, whose paths it
+          replaces for the same ID (missing/mismatched media raises
           :class:`~alpha2.Alpha2ConformError`).
-        - ``start_ticks`` / ``end_ticks`` / ``frame_rate``: export range widened to the frame grid.
+        - ``start_ticks`` / ``end_ticks`` / ``frame_rate``: export range from 0, widened to the
+          frame grid.
         - ``output`` / ``container`` / ``alpha`` / ``bit_depth``: extension (``.mp4``, ``.m4v``,
           ``.mov``, ``.mkv``, ``.webm``) selects container; ``alpha`` uses VP9 or ProRes 4444;
           ``bit_depth=10`` supports HEVC, AV1, VP9, and ProRes.
@@ -1232,14 +1258,12 @@ class HostClient:
         if isinstance(project, Compiled):
             compiled = project
             project = compiled.project
-            assets = compiled.assets if assets is None else assets
+            assets = _with_compiled_assets(compiled, assets)
             fonts = compiled.fonts if fonts is None else fonts
             if loudness is None and include_audio:
                 loudness = compiled.loudness
         project_json, whole_end = _checked_project(project)
-        output_text = os.fspath(output) if isinstance(output, (str, os.PathLike)) else None
-        if not isinstance(output_text, str) or not output_text:
-            raise _invalid("output must not be empty")
+        output_text = _path_text(output, "output", "output must not be empty")
         if end_ticks is None:
             end_ticks = whole_end
             if end_ticks is None:
@@ -1250,6 +1274,8 @@ class HostClient:
             or end_ticks <= start_ticks
         ):
             raise _invalid("export range must be a non-empty integer tick range")
+        if start_ticks < 0:
+            raise _invalid("start_ticks must be 0 or more")
         rate = _frame_rate(
             frame_rate if frame_rate is not None else project["settings"]["frame_rate"]
         )
@@ -1304,7 +1330,7 @@ class HostClient:
             "startTicks": start_ticks,
             "endTicks": end_ticks,
             "frameRate": rate,
-            "includeAudio": include_audio,
+            "includeAudio": _flag("include_audio", include_audio),
             "inputPolicy": input_policy,
             "strategy": strategy,
             "output": _absolute(output_text),
@@ -1400,13 +1426,11 @@ class HostClient:
         if isinstance(project, Compiled):
             compiled = project
             project = compiled.project
-            assets = compiled.assets if assets is None else assets
+            assets = _with_compiled_assets(compiled, assets)
             if loudness is None:
                 loudness = compiled.loudness
         project_json, whole_end = _checked_project(project)
-        output_text = os.fspath(output) if isinstance(output, (str, os.PathLike)) else None
-        if not isinstance(output_text, str) or not output_text:
-            raise _invalid("output must not be empty")
+        output_text = _path_text(output, "output", "output must not be empty")
         if end_ticks is None:
             end_ticks = whole_end
             if end_ticks is None:
@@ -1417,6 +1441,8 @@ class HostClient:
             or end_ticks <= start_ticks
         ):
             raise _invalid("export range must be a non-empty integer tick range")
+        if start_ticks < 0:
+            raise _invalid("start_ticks must be 0 or more")
         rate = _frame_rate(
             frame_rate if frame_rate is not None else project["settings"]["frame_rate"]
         )
@@ -1508,7 +1534,7 @@ class HostClient:
         if isinstance(project, Compiled):
             compiled = project
             project = compiled.project
-            assets = compiled.assets if assets is None else assets
+            assets = _with_compiled_assets(compiled, assets)
             fonts = compiled.fonts if fonts is None else fonts
         project_json, _ = _checked_project(project)
         if isinstance(stills, (str, bytes, Mapping)) or not isinstance(stills, Sequence):
@@ -1525,14 +1551,16 @@ class HostClient:
                 at = to_ticks(time_value)
             except ValueError as error:
                 raise _invalid(f"a still's time: {error}") from None
-            if at < 0:
-                raise _invalid(f"a still's time is from 0, not {time_value!r}")
+            if at < 0 or not _safe_integer(at):
+                raise _invalid(
+                    f"a still's time is from 0 to {_LARGEST_SAFE_INTEGER} ticks, not {time_value!r}"
+                )
             if output is None:
                 entries.append({"time": at})
                 continue
-            output_text = os.fspath(output) if isinstance(output, (str, os.PathLike)) else None
-            if not isinstance(output_text, str) or not output_text:
-                raise _invalid("a still's output must not be empty")
+            output_text = _path_text(
+                output, "a still's output", "a still's output must not be empty"
+            )
             absolute = _absolute(output_text)
             # Windows and macOS file systems are case- and normalization-insensitive.
             key = unicodedata.normalize("NFC", os.path.normpath(absolute)).lower()
@@ -1714,12 +1742,10 @@ class HostClient:
             raise _invalid("outputs must map at least one output name to a file path")
         resolved_outputs: dict[str, str] = {}
         for name, path in outputs.items():
-            if not isinstance(name, str) or not name or not isinstance(path, (str, os.PathLike)):
-                raise _invalid("outputs must map non-empty names to file paths")
-            text_path = os.fspath(path)
-            if not text_path:
-                raise _invalid("outputs must map non-empty names to file paths")
-            resolved_outputs[name] = _absolute(text_path)
+            problem = "outputs must map non-empty names to file paths"
+            if not isinstance(name, str) or not name:
+                raise _invalid(problem)
+            resolved_outputs[name] = _absolute(_path_text(path, f"outputs[{name!r}]", problem))
         plugin_data = _plugin_payload(plugin)
         from_timeline = input.get("from") == "timeline"
         inputs = _request_inputs(
@@ -2798,17 +2824,18 @@ def _plugin_payload(plugin: ExtractPlugin | None) -> dict[str, Any]:
     if unknown:
         raise _invalid(f"plugin has unknown keys: {', '.join(sorted(map(str, unknown)))}")
     supplied = plugin.get("supplied", {})
-    if not isinstance(supplied, Mapping) or not all(
-        isinstance(slot, str) and isinstance(path, (str, os.PathLike)) and os.fspath(path) != ""
-        for slot, path in supplied.items()
-    ):
-        raise _invalid("plugin.supplied maps resource slots to file or directory paths")
+    problem = "plugin.supplied maps resource slots to file or directory paths"
+    if not isinstance(supplied, Mapping) or not all(isinstance(slot, str) for slot in supplied):
+        raise _invalid(problem)
     return {
         "manifest": manifest if _URL_SCHEME.match(manifest) else _absolute(manifest),
         "sha256": sha256,
         "allow_native": _flag("plugin.allow_native", plugin.get("allow_native", False)),
         "force_wasm": _flag("plugin.force_wasm", plugin.get("force_wasm", False)),
-        "supplied": {slot: _absolute(os.fspath(path)) for slot, path in supplied.items()},
+        "supplied": {
+            slot: _absolute(_path_text(path, f"plugin.supplied[{slot!r}]", problem))
+            for slot, path in supplied.items()
+        },
     }
 
 
