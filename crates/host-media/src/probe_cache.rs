@@ -533,23 +533,26 @@ mod tests {
     #[test]
     fn a_probe_that_outlives_its_timeout_runs_once_for_every_later_question() {
         let answers = Mutex::new(KeptAnswers::new());
-        let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (start, starts) = std::sync::mpsc::channel();
+        let hang = std::sync::Arc::new(Mutex::new(()));
+        let hanging = hang.lock().expect("the probes hang");
         for _ in 0..3 {
-            let counted = std::sync::Arc::clone(&runs);
+            let (start, hang) = (start.clone(), std::sync::Arc::clone(&hang));
             let answer = bounded_kept_probe(
                 &answers,
                 "h264_videotoolbox",
                 "hung",
                 std::time::Duration::from_millis(20),
                 move || {
-                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    start.send(()).expect("counted");
+                    drop(hang.lock());
                     (Ok(()), Keep::Process)
                 },
             );
             assert!(answer.expect_err("timed out").contains("did not finish"));
         }
-        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        drop((hanging, start));
+        assert_eq!(starts.iter().count(), 1);
         let lost = |adapter| {
             lost_encoders()
                 .into_iter()

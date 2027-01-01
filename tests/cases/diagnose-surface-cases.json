@@ -239,5 +239,96 @@
       "valid": false
     },
     "text": "{\n  \"body\": {\n    \"type\": \"stak\",\n    \"children\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"Hi\",\n        \"duration\": 2\n      }\n    ]\n  }\n}"
+  },
+  {
+    "document": "spec",
+    "name": "spec-not-compiled-with-an-error",
+    "options": {
+      "text": true
+    },
+    "report": {
+      "diagnostics": [
+        {
+          "code": "shape.out_of_range",
+          "count": 1,
+          "data": {
+            "found": 30,
+            "maximum": 2.0,
+            "minimum": 0.0
+          },
+          "fixes": [],
+          "help": [],
+          "level": 1,
+          "message": "30 is outside 0..=2.",
+          "path": "spec.body.generator.inner_radius",
+          "reference": {
+            "definition": "GeneratorUse",
+            "topic": "compose"
+          },
+          "severity": "error",
+          "span": {
+            "column": 23,
+            "length": 2,
+            "line": 6,
+            "offset": 112
+          }
+        },
+        {
+          "code": "compose.not_compiled",
+          "count": 1,
+          "data": {
+            "files": [
+              "music.mp3"
+            ]
+          },
+          "fixes": [],
+          "help": [
+            "give `facts` for every file `requirements` lists to compile it"
+          ],
+          "level": 1,
+          "message": "the spec names \"music.mp3\" and no facts were given, so it was parsed and not compiled",
+          "path": "spec",
+          "severity": "hint"
+        }
+      ],
+      "document": "spec",
+      "omitted": 0,
+      "text": "spec: invalid, 1 error, 1 hint\n\nerror[shape.out_of_range] spec.body.generator.inner_radius (line 6, column 23)\n  30 is outside 0..=2.\n  see: compose GeneratorUse\n\nhint[compose.not_compiled] spec\n  the spec names \"music.mp3\" and no facts were given, so it was parsed and not compiled\n  help: give `facts` for every file `requirements` lists to compile it\n",
+      "valid": false
+    },
+    "text": "{\n  \"body\": {\n    \"type\": \"generator\",\n    \"generator\": {\n      \"effect\": \"radial-lines\",\n      \"inner_radius\": 30\n    }\n  },\n  \"duration\": 2,\n  \"audio\": [\n    {\n      \"type\": \"music_bed\",\n      \"path\": \"music.mp3\"\n    }\n  ]\n}"
+  },
+  {
+    "document": "spec",
+    "name": "spec-not-compiled",
+    "options": {
+      "text": true
+    },
+    "report": {
+      "diagnostics": [
+        {
+          "code": "compose.not_compiled",
+          "count": 1,
+          "data": {
+            "files": [
+              "music.mp3"
+            ]
+          },
+          "fixes": [],
+          "help": [
+            "give `facts` for every file `requirements` lists to compile it"
+          ],
+          "level": 1,
+          "message": "the spec names \"music.mp3\" and no facts were given, so it was parsed and not compiled",
+          "path": "spec",
+          "severity": "hint"
+        }
+      ],
+      "document": "spec",
+      "omitted": 0,
+      "text": "spec: valid, 1 hint\n\nhint[compose.not_compiled] spec\n  the spec names \"music.mp3\" and no facts were given, so it was parsed and not compiled\n  help: give `facts` for every file `requirements` lists to compile it\n",
+      "valid": true
+    },
+    "text": "{\n  \"body\": {\n    \"type\": \"generator\",\n    \"generator\": {\n      \"effect\": \"radial-lines\",\n      \"inner_radius\": 1\n    }\n  },\n  \"duration\": 2,\n  \"audio\": [\n    {\n      \"type\": \"music_bed\",\n      \"path\": \"music.mp3\"\n    }\n  ]\n}"
   }
 ]

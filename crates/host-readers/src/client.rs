@@ -61,7 +61,7 @@ pub struct ReaderPolicy {
 
 impl ReaderPolicy {
     /// The default of [`Self::memory_limit`].
-    pub const DEFAULT_MEMORY_LIMIT: u64 = 2 << 30;
+    pub const DEFAULT_MEMORY_LIMIT: u64 = alpha2_host_worker::MOST_DEFAULT_MEMORY_LIMIT;
     /// The default of [`Self::call_limit`].
     pub const DEFAULT_CALL_LIMIT: Duration = Duration::from_secs(30);
     /// The default of [`Self::max_idle`].

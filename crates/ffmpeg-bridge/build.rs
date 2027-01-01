@@ -25,6 +25,7 @@ fn main() {
             shared.join("alpha2_vulkan_interop.h"),
             "include/alpha2_videotoolbox_interop.h".into(),
             "include/alpha2_d3d12_interop.h".into(),
+            "include/alpha2_decode_minimums.h".into(),
         ],
         &[
             "Alpha2VulkanFrameInfo",
@@ -33,8 +34,8 @@ fn main() {
             "Alpha2VulkanQueueFamily",
             "Alpha2VideoToolboxFrameInfo",
             "Alpha2D3D12FrameInfo",
-            "Alpha2D3D12DecodeMinimums",
-            "Alpha2D3D12RefusedSize",
+            "Alpha2DecodeMinimums",
+            "Alpha2RefusedSize",
         ],
         "interop.rs",
     );

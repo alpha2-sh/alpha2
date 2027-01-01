@@ -46,17 +46,16 @@ Additional containment rules:
 
 ### SSRF and private-address rules
 
-Under `--plugin-private-addresses refuse` and `--media-private-addresses refuse`, HTTPS fetches apply `AddressRule` to the resolved IP addresses used by each connection, refusing any address that is not global unicast:
+Under `--plugin-private-addresses refuse` and `--media-private-addresses refuse`, HTTPS fetches apply `AddressRule` to the resolved IP addresses used by each connection, refusing any address the public internet does not reach. Let through are only:
 
-- Loopback, private, shared, link-local (including cloud metadata endpoints), unique-local, multicast, broadcast, and documentation ranges.
-- RFC 6890/8215 NAT64 blocks (`64:ff9b::/96` and `64:ff9b:1::/48`) and RFC 6890 discard (`100::/64`).
-- IPv4-mapped IPv6 forms of any of the above.
+- **IPv4** outside the special-purpose blocks: not loopback, private, shared, link-local (including cloud metadata endpoints), 6to4 relay (`192.88.99.0/24`), benchmarking, documentation, multicast, or reserved. An IPv4-mapped IPv6 address counts as its IPv4 address.
+- **IPv6** global unicast (`2000::/3`), without the protocol blocks in `2001::/23` (Teredo among them), 6to4 (`2002::/16`), and documentation (`2001:db8::/32`, `3fff::/20`). Everything else is refused, such as loopback, link-local, unique-local, multicast, and NAT64.
 
 Additional network rules:
 
 - Plugin HTTPS fetches enforce 30-second resolve, connect, response-head, and per-read timeouts, plus a 600-second global download timeout.
 - Remote media redirects, including cached `301`/`308` permanent redirects (re-checked on lookup with cycle caps), are validated against `--media-origins` before connecting.
-- Through `HTTPS_PROXY`, the host connects to the proxy and `AddressRule` does not apply to the origin's address.
+- **Proxy**: `https_proxy` or `HTTPS_PROXY`, else `all_proxy` or `ALL_PROXY`, names an `http:` or `https:` proxy for these fetches, except for the hosts in `no_proxy` or `NO_PROXY`; `HTTP_PROXY` is not read. An address of a proxy the host cannot use, such as `socks5:`, fails every fetch. The proxy resolves the origin's name, so `AddressRule` does not see its address; under `refuse` the host itself refuses URLs that name an address that is not let through, in any number form, and `localhost`.
 
 ## Cache directory permissions
 
@@ -65,7 +64,7 @@ Private cache directories (such as `ALPHA2_PLUGIN_CACHE` and its `native/` and `
 - **Unix**: checks `symlink_metadata`, refuses symlinks and group/other permission bits, enforces mode `0700` owned by the current user, and verifies ancestor directories are not world-writable without the sticky bit.
 - **Windows**: applies a protected DACL granting access to the current user, `SYSTEM`, and `Administrators` to the directory and to every missing parent it creates, refuses reparse points, requires the current user as owner (or `Administrators` when the process runs with that group enabled), and refuses an allow ACE granting any write right to anyone else, as well as ACE types it cannot check; deny ACEs are ignored. Existing parents are not examined. A directory refused this way names the SID that can write it; remove that ACE (`icacls <dir> /remove <sid>`) or point the cache elsewhere.
 - **macOS native plugin cache**: native plugin copies cached under `native/` are ad-hoc signed with `codesign --force --sign - --identifier <sha256>` and paired with an atomic `.signed-sha256` sidecar whose digest is verified before loading. A host signed with library validation cannot load them; see [Signing the macOS host into an application](native.md#signing-the-macos-host-into-an-application).
-- **Compiled wasm modules**: `compiled/` holds machine code that the host runs in its own process. Its digest finds damage but not tampering, since whoever can write a file can write its digest. Only the directory's permissions protect it: do not share one `ALPHA2_PLUGIN_CACHE` between hosts of different trust.
+- **Compiled wasm modules**: `compiled/` holds machine code that the host runs in its own process, made by a worker that is the host's own program. Its digest finds damage but not tampering, since whoever can write a file can write its digest. Only the directory's permissions protect it: do not share one `ALPHA2_PLUGIN_CACHE` between hosts of different trust.
 
 ## Readers
 
@@ -148,13 +147,14 @@ Each boundary below fails with a typed error before or while performing work:
 - **Compose templates**: one binding makes at most 100,000 values, and nests arrays, objects and directives at most 127 deep once its templates are expanded, as deep as a document's text may.
 - **Captions from words**: 65,536 cues and 200,000 mapped words a track, and 400,000 mapped words a project (`MAX_PROJECT_DERIVED_WORDS`), where tracks that ask for the same cues count once.
 - **Dashed strokes**: 100,000 dashes in one stroke and 200,000 in one picture; a stroke past either, or with a pattern shorter than half a pixel, is drawn as an even stroke.
-- **Extension sources** (SVG, PDF, Lottie, OpenEXR, LaTeX, animated images, image sequences): cost budgets in [`crates/extensions/README.md`](../crates/extensions/README.md#source-limits), shared by native hosts and the browser module. On `alpha2-host` a [reader](#readers) adds a limit of memory and of time to documents. A file a native host reads for a source is at most 256 MiB and a regular file, checked before it is read or opened.
+- **Extension sources** (SVG, PDF, Lottie, OpenEXR, LaTeX, animated images, image sequences): cost budgets in [`crates/extensions/README.md`](../crates/extensions/README.md#source-limits), shared by native hosts and the browser module. On `alpha2-host` a [reader](#readers) adds a limit of memory and of time to documents.
+- **Files read whole** (provider source files, font files, effect resources such as `.cube` LUTs): a regular file of at most 256 MiB each, and font files of at most 1 GiB together. A device, a named pipe or a directory is refused before it is read, a longer file from its length, and a file that grows stops at the limit.
 - **Mobile stills** (PNG, JPEG, WebP on iOS and Android): a file over 576 MiB (the frame pixel limit in 16-bit RGBA, plus one eighth) is refused before it is read; the probe reads only headers and at most 64 KiB of Exif, walking at most 65,536 chunks or segments, without reading image data. An image sequence's first frame is read up to the 256 MiB provider limit, as on the desktop host.
 - **Fonts**: validated on registration (at most 256 faces per collection, cycle/expansion checks on composite glyphs, 65,536 charstring steps per CFF or CFF2 glyph, color glyph paint graph budgets, color glyph lists sorted by glyph) with fixed budgets on outline, painting, and bitmap sinks, and 2^29 drawing steps for all letters and strokes of a text together (in proportion to a picture larger than 1920x1080, at most 2^31). On `alpha2-host` a [reader](#readers) reads each font file whole first, within its memory and time.
 - **Diagnose**: recoveries, diagnostics and fixes are capped and their cost is linear in the document ([Diagnostics: Limits](diagnostics.md#limits)).
 - **Caption files**: cue and word count limits, and file size capped at the project document limit.
 - **Runtime effects**: definition size, code rules, allowed calls, and a cost model.
-- **wasm plugins**: one feature set for native and browser loaders ([Plugin ABI: Trust](plugin-abi.md#trust)), one memory up to `--plugin-memory-limit` (1 GiB default, 2 GiB max), 1,048,576 table elements, `--plugin-call-timeout` per call, output data limits, and pinned size/hash checks on plugin files.
+- **wasm plugins**: one feature set for native and browser loaders ([Plugin ABI: Trust](plugin-abi.md#trust)), one memory up to `--plugin-memory-limit` (1 GiB default, 2 GiB max), 1,048,576 table elements, `--plugin-call-timeout` per call, output data limits, and pinned size/hash checks on plugin files. A module is compiled in a worker process with a memory limit of at most 2 GiB and a deadline of five minutes or the call timeout, except with `--plugin-isolation in-process`.
 - **Native plugins in a worker**: `--plugin-call-timeout` per call (enforced by killing the worker and its child processes) and output data limits.
 - **Render cache**: disk quota (4 GiB by default).
 

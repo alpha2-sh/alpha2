@@ -950,6 +950,23 @@ fn the_deepest_parsed_generator_trees_fit_a_small_thread_stack() {
     }
 }
 
+#[test]
+fn a_project_with_its_tags_last_loads_on_the_stack_its_parser_needs() {
+    let leaf = r#"{"center":{"value":{"x":0.5,"y":0.5},"mode":"constant"},"size":{"value":{"x":0.2,"y":0.2},"mode":"constant"},"type":"rectangle"}"#;
+    let levels = crate::MAX_SHAPE_DEPTH - 1;
+    let item = format!(
+        "{}{leaf}{}",
+        r#"{"items":["#.repeat(levels),
+        r#"],"type":"group"}"#.repeat(levels)
+    );
+    let text = nested_generator_project(0, true).replacen(
+        r#"{"type":"shapes","items":["#,
+        &format!(r#"{{"type":"shapes","items":[{item},"#),
+        1,
+    );
+    parse_on_stack(text, 640 * 1024).expect("the project loads");
+}
+
 const SHAPE_GROUP: &str = r#"{"type":"group","items":["#;
 const SHAPE_LEAF: &str = r#"{"type":"rectangle","center":{"mode":"constant","value":{"x":0.5,"y":0.5}},"size":{"mode":"constant","value":{"x":0.2,"y":0.2}}}"#;
 

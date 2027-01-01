@@ -2,8 +2,10 @@
 
 use std::path::PathBuf;
 
+use alpha2_layout::FontFileError;
 use serde_json::{Value, json};
 
+use crate::error::HostPipelineError;
 use crate::fonts::FontError;
 use crate::protocol::{ComposeRequest, EditRequest, HostError};
 
@@ -17,9 +19,19 @@ pub(crate) fn read_fonts(paths: &[PathBuf]) -> Result<Vec<alpha2_compose::TextFo
     crate::fonts::admitted_fonts(paths)
         .map(|fonts| fonts.faces.iter().map(|face| face.font().clone()).collect())
         .map_err(|error| match error {
-            FontError::File(error) => HostError::new("INVALID_INPUT", error.to_string()),
-            FontError::Reader(error) => error.into(),
+            FontError::File(error) if is_invalid(&error) => {
+                HostError::new("INVALID_INPUT", error.to_string())
+            }
+            error => HostPipelineError::from(error).into(),
         })
+}
+
+fn is_invalid(error: &FontFileError) -> bool {
+    match error {
+        FontFileError::Read { error, .. } => error.kind() != std::io::ErrorKind::InvalidInput,
+        FontFileError::Invalid { .. } => true,
+        _ => false,
+    }
 }
 
 fn required<'a>(value: Option<&'a Value>, field: &str) -> Result<&'a Value, HostError> {
@@ -79,7 +91,7 @@ pub fn answer_edit(request: &EditRequest) -> Result<Value, HostError> {
 ///
 /// # Errors
 /// `INVALID_REQUEST` for an unknown action or a missing field, `INVALID_INPUT` for a spec,
-/// template or data that does not compile or bind, and an I/O failure reading a font file.
+/// template or data that does not compile or bind, and why a font was not read.
 pub fn answer(request: &ComposeRequest) -> Result<Value, HostError> {
     #[cfg(test)]
     injected_panic("compose");

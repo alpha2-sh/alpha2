@@ -31,35 +31,35 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "default": "./dist/index.js"
     },
     "./browser": {
       "types": "./dist/browser/index.d.ts",
-      "import": "./dist/browser/index.js"
+      "default": "./dist/browser/index.js"
     },
     "./preview-worker": {
       "types": "./dist/browser/worker-entry.d.ts",
-      "import": "./dist/browser/worker-entry.js"
+      "default": "./dist/browser/worker-entry.js"
     },
     "./hash-worker": {
       "types": "./dist/browser/hash-worker-entry.d.ts",
-      "import": "./dist/browser/hash-worker-entry.js"
+      "default": "./dist/browser/hash-worker-entry.js"
     },
     "./extensions-worker": {
       "types": "./dist/browser/extensions-worker-entry.d.ts",
-      "import": "./dist/browser/extensions-worker-entry.js"
+      "default": "./dist/browser/extensions-worker-entry.js"
     },
     "./extract-worker": {
       "types": "./dist/browser/extract-worker-entry.d.ts",
-      "import": "./dist/browser/extract-worker-entry.js"
+      "default": "./dist/browser/extract-worker-entry.js"
     },
     "./proxy-worker": {
       "types": "./dist/browser/proxy-worker-entry.d.ts",
-      "import": "./dist/browser/proxy-worker-entry.js"
+      "default": "./dist/browser/proxy-worker-entry.js"
     },
     "./react": {
       "types": "./dist/react/index.d.ts",
-      "import": "./dist/react/index.js"
+      "default": "./dist/react/index.js"
     }
   },
   "scripts": {

@@ -592,6 +592,7 @@ dependencies = [
  "alpha2-geometry",
  "alpha2-media",
  "alpha2-model",
+ "alpha2-os",
  "alpha2-text",
  "alpha2-time",
  "libm",

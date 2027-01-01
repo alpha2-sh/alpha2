@@ -202,6 +202,12 @@ export function checkShape(
 // as `alpha2_model::layout_values` words them.
 export const SHAPE_DEFS = shapeRoot.$defs as Record<string, ShapeNode>;
 
+const STYLED_SHAPES = new Set(
+  Object.entries(SHAPE_DEFS)
+    .filter(([name]) => name.startsWith("Styled_"))
+    .map(([, shape]) => shape),
+);
+
 type ShapeReader = (
   value: unknown,
   path: string,
@@ -397,6 +403,14 @@ function walkShape(
     );
     if (schema === EFFECT_ANIMATION_SHAPE && problems.length === before)
       effectExtrapolationProblem(value, path, problems);
+    if (
+      STYLED_SHAPES.has(schema) &&
+      problems.length === before &&
+      isRecord(value) &&
+      value.mode === "keyframes" &&
+      (value.keyframes as readonly unknown[]).length === 0
+    )
+      problems.push(`${path}.keyframes must have at least 1 items`);
     return read;
   }
   if ("const" in schema && value !== schema.const) {

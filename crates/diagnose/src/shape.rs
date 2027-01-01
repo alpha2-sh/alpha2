@@ -68,6 +68,16 @@ const TRIAL_VISITS_PER_NODE: usize = 16;
 /// Checks `tree` against `schema` and answers every shape problem found, in walk order.
 #[must_use]
 pub fn check(schema: &Schema, tree: &Node, root: &Path, options: &CheckOptions<'_>) -> Findings {
+    check_at(schema, schema.root(), tree, root, options)
+}
+
+pub(crate) fn check_at(
+    schema: &Schema,
+    at: SchemaId,
+    tree: &Node,
+    root: &Path,
+    options: &CheckOptions<'_>,
+) -> Findings {
     let mut walker = Walker {
         schema,
         incomplete: options.incomplete,
@@ -78,11 +88,11 @@ pub fn check(schema: &Schema, tree: &Node, root: &Path, options: &CheckOptions<'
     };
     let mut out = Findings::for_text(options.text_length);
     let context = Context {
-        definition: schema.definition_of(schema.root()),
+        definition: schema.definition_of(at),
         parent: None,
     };
     walker.walk(
-        schema.root(),
+        at,
         tree,
         &mut root.clone(),
         context,

@@ -25,11 +25,25 @@ export interface WasmModuleOptions {
   readonly compile?: (url: string | URL) => Promise<WebAssembly.Module>;
 }
 
+const BUNDLER_HINT =
+  "a bundler must serve the .wasm file there, or leave `alpha2` out of its dependency bundling";
+
+function contentType(response: Response): string | undefined {
+  return response.headers.get("content-type")?.split(";")[0]?.trim();
+}
+
+function refuseWebPage(response: Response, url: string | URL): void {
+  if (contentType(response)?.toLowerCase() === "text/html")
+    throw new Error(
+      `${String(url)} answered a web page (text/html), not a wasm file: ${BUNDLER_HINT}`,
+    );
+}
+
 /**
  * Fetches and compiles the `.wasm` file at `url`, streaming where the server types it
  * `application/wasm`.
  *
- * @throws When the file cannot be fetched or is not a valid module.
+ * @throws When the file cannot be fetched, is a web page or is not a valid module.
  */
 export async function compileWasm(
   url: string | URL,
@@ -39,11 +53,29 @@ export async function compileWasm(
     throw new Error(
       `failed to fetch ${String(url)}: ${response.status} ${response.statusText}`,
     );
-  const type = response.headers.get("content-type")?.split(";")[0]?.trim();
+  refuseWebPage(response, url);
   return typeof WebAssembly.compileStreaming === "function" &&
-    type === "application/wasm"
+    contentType(response) === "application/wasm"
     ? WebAssembly.compileStreaming(response)
     : WebAssembly.compile(await response.arrayBuffer());
+}
+
+async function explainCompileError(
+  error: unknown,
+  input: string | URL | WebAssembly.Module | undefined,
+): Promise<never> {
+  if (error instanceof WebAssembly.CompileError) {
+    if (input === undefined)
+      throw new Error(
+        `the .wasm file beside alpha2's module did not compile: ${error.message}. If its address answers a web page, ${BUNDLER_HINT}`,
+        { cause: error },
+      );
+    if (!(input instanceof WebAssembly.Module)) {
+      const response = await fetch(input).catch(() => null);
+      if (response !== null) refuseWebPage(response, input);
+    }
+  }
+  throw error;
 }
 
 /**
@@ -80,9 +112,9 @@ export class WasmModule<Glue extends WasmBindgenGlue> {
           ? compile(wasm)
           : Promise.resolve(wasm),
       ]);
-      await glue.default(
-        input === undefined ? undefined : { module_or_path: input },
-      );
+      await glue
+        .default(input === undefined ? undefined : { module_or_path: input })
+        .catch((error: unknown) => explainCompileError(error, input));
       this.#module = input instanceof WebAssembly.Module ? input : null;
       this.#glue = glue;
       return glue;

@@ -105,6 +105,7 @@ export type {
   HostCapabilities,
   HostDecodeCapabilities,
   HostEncodeCapabilities,
+  HostRendererReport,
   HostRuntimeReport,
   InputPolicy,
   LayerDroppedDiagnostic,

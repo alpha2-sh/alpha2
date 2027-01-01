@@ -391,17 +391,27 @@ mod hardware {
         assert_eq!(differ, 0);
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[test]
     fn a_video_that_shrinks_below_the_devices_minimum_goes_on_in_software() {
         let _gpu = gpu_test_lock();
         let Some(mut state) = hardware_cut_state() else {
             return;
         };
-        state.shared_d3d12 = state
-            .shared_d3d12
-            .take()
-            .map(|context| context.with_decode_minimum(128, 128));
+        #[cfg(target_os = "linux")]
+        {
+            state.shared_vulkan = state
+                .shared_vulkan
+                .take()
+                .map(|context| context.with_decode_minimum(128, 128));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            state.shared_d3d12 = state
+                .shared_d3d12
+                .take()
+                .map(|context| context.with_decode_minimum(128, 128));
+        }
         let cuts = [cut("a", "shrinking", 0, 45, 0)];
         let decoded = decode_cuts(&mut state, &cuts, true);
         let hardware = decoded.hardware_pictures.get("a").copied().unwrap_or(0);

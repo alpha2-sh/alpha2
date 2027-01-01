@@ -1,4 +1,5 @@
-//! The wire between a host and the worker process that runs a native plugin for it.
+//! The wire between a host and the worker process that runs a native plugin or compiles a wasm
+//! module for it.
 
 use std::mem::size_of;
 
@@ -15,7 +16,7 @@ use super::{CANCELLED, OutputCap, PLUGIN_CODES, PluginError};
 /// What the worker writes before its first frame.
 pub const MAGIC: [u8; 8] = *b"A2PLUGW\n";
 /// The version of this wire, which a host and its worker must share.
-pub const WIRE_VERSION: u32 = 5;
+pub const WIRE_VERSION: u32 = 6;
 const MAX_AUDIO_RECORD_BYTES: usize = RECORD_HEADER_BYTES
     + AUDIO_BLOCK_HEADER_BYTES
     + DEFAULT_MAX_AUDIO_FRAMES * DEFAULT_MAX_AUDIO_CHANNELS * size_of::<f32>();
@@ -64,6 +65,8 @@ pub mod host {
     /// Empty; destroys the loaded instance and unmaps frame memory so the worker can serve
     /// another run.
     pub const RESET: u8 = 11;
+    /// `u64` memory limit in bytes, then a wasm module the worker compiles under that limit.
+    pub const COMPILE: u8 = 12;
 }
 
 /// Tags of frames a worker writes.
@@ -95,6 +98,12 @@ pub mod child {
     pub const REGION_FAILED: u8 = 0x4B;
     /// `u32` sequence: the worker destroyed its plugin instance and reset per-run state.
     pub const RESET_OK: u8 = 0x4C;
+    /// The next bytes of the compiled module.
+    pub const MACHINE_CODE: u8 = 0x4D;
+    /// `u32` sequence: the compiled module is whole.
+    pub const COMPILED: u8 = 0x4E;
+    /// `u32` sequence, then JSON [`super::Failure`]: the module did not compile.
+    pub const COMPILE_FAILED: u8 = 0x4F;
 }
 
 /// The worker's first frame.
@@ -104,6 +113,21 @@ pub struct Hello {
     pub wire: u32,
     /// The version of `alpha2-host-plugins` the worker was built with.
     pub host_core: String,
+}
+
+impl Hello {
+    /// Why this host cannot work with the worker; `None` for one of its own build.
+    #[must_use]
+    pub fn refusal(&self) -> Option<String> {
+        let version = env!("CARGO_PKG_VERSION");
+        (self.wire != WIRE_VERSION || self.host_core != version).then(|| {
+            format!(
+                "the plugin worker is another build (wire {}, alpha2-host-plugins {}); this host \
+                 speaks wire {WIRE_VERSION} as alpha2-host-plugins {version}",
+                self.wire, self.host_core
+            )
+        })
+    }
 }
 
 /// An error that crosses the wire.
@@ -219,6 +243,20 @@ pub enum ChildMessage {
         /// The request's sequence number.
         sequence: u32,
     },
+    /// The next bytes of the compiled module.
+    MachineCode(Vec<u8>),
+    /// The compiled module is whole.
+    Compiled {
+        /// The request's sequence number.
+        sequence: u32,
+    },
+    /// The module did not compile.
+    CompileFailed {
+        /// The request's sequence number.
+        sequence: u32,
+        /// Why.
+        failure: Failure,
+    },
 }
 
 impl ChildMessage {
@@ -232,7 +270,9 @@ impl ChildMessage {
             | Self::RegionMapped { sequence }
             | Self::RegionFailed { sequence, .. }
             | Self::Returned { sequence, .. }
-            | Self::ResetOk { sequence } => Some(*sequence),
+            | Self::ResetOk { sequence }
+            | Self::Compiled { sequence }
+            | Self::CompileFailed { sequence, .. } => Some(*sequence),
             _ => None,
         }
     }
@@ -321,6 +361,17 @@ pub fn parse_child(frame: Frame) -> Result<ChildMessage, WireError> {
         child::RESET_OK if payload.len() == 4 => ChildMessage::ResetOk {
             sequence: split_u32(&payload, "reset_ok")?.0,
         },
+        child::MACHINE_CODE => ChildMessage::MachineCode(payload),
+        child::COMPILED if payload.len() == 4 => ChildMessage::Compiled {
+            sequence: split_u32(&payload, "compiled")?.0,
+        },
+        child::COMPILE_FAILED => {
+            let (sequence, failure) = split_u32(&payload, "compile_failed")?;
+            ChildMessage::CompileFailed {
+                sequence,
+                failure: json(&failure, "compile_failed")?,
+            }
+        }
         other => {
             return Err(WireError::Malformed(format!(
                 "a frame with the unknown tag {other}"

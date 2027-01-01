@@ -145,11 +145,12 @@ fn analyze(pack: &dyn Pack, text: &str) -> Pass {
     findings.extend(judged_findings.into_kept());
     let advisors = pack.advisors();
     let diagnostics = advise::run(findings, schema, &tree, &advisors);
+    let valid = accepted && !recovered && !diagnostics.iter().any(Diagnostic::is_error);
     Pass {
         diagnostics,
         dropped,
         tree: Some(tree),
-        valid: accepted && !recovered,
+        valid,
     }
 }
 
@@ -174,7 +175,7 @@ pub fn diagnose(pack: &dyn Pack, text: &str, options: &Options) -> Report {
     }
     let mut report = assemble(pack, pass, &current, options);
     report.fixed = Some(current);
-    report.applied = applied;
+    report.applied = Some(applied);
     if options.text {
         report.text = Some(crate::render::text(&report));
     }

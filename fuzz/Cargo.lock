@@ -106,6 +106,7 @@ name = "alpha2-diagnose"
 version = "0.17.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -311,6 +312,7 @@ dependencies = [
  "alpha2-geometry",
  "alpha2-media",
  "alpha2-model",
+ "alpha2-os",
  "alpha2-text",
  "alpha2-time",
  "libm",
