@@ -74,7 +74,7 @@ impl HardwareVideoDecode {
             })
         };
         self.may_decode(&video.codec)
-            && video.dimensions.is_some_and(subsampled)
+            && video.uncropped_dimensions().is_some_and(subsampled)
             && !matches!(
                 video.alpha.carried(),
                 Some(SourceAlpha::HevcAuxiliaryLayer | SourceAlpha::Planar)
@@ -161,7 +161,7 @@ pub struct VideoFrameSize {
 
 impl VideoFrameSize {
     pub fn of(video: &alpha2_media::StreamInfo) -> Option<Self> {
-        let (width, height) = video.dimensions?;
+        let (width, height) = video.uncropped_dimensions()?;
         let pixels = u64::from(width).saturating_mul(u64::from(height));
         Some(Self {
             pixels,

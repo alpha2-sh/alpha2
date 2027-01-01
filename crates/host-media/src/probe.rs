@@ -472,11 +472,10 @@ fn sequence_of(video: &VideoTrack) -> Option<SequenceFacts> {
 }
 
 fn visible_size(video: &VideoTrack, sequence: Option<&SequenceFacts>) -> (u32, u32) {
-    sequence
-        .and_then(|facts| facts.crop.visible())
-        .map_or((video.width, video.height), |rect| {
-            (rect.width, rect.height)
-        })
+    video.crop.size_of(crate::video_stream::codec_size(
+        video,
+        sequence.and_then(|facts| facts.crop.visible()),
+    ))
 }
 
 fn sample_aspect_ratio(

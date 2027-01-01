@@ -1,9 +1,9 @@
 //! Codec, decoder configuration, picture and sound facts of a `trak`, read by `FFmpeg`'s rules.
 
 use alpha2_media::{
-    ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, DynamicRange, MAX_AUDIO_CHANNELS,
-    Orientation, Rect, Rotation, SampleAspectRatio, Speaker, SpeakerLayout, TransferFunction,
-    frame_size_supported,
+    ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, ContainerCrop, DynamicRange,
+    MAX_AUDIO_CHANNELS, Orientation, Rotation, SampleAspectRatio, Speaker, SpeakerLayout,
+    TransferFunction, frame_size_supported,
 };
 use bytes::{BufMut, Bytes, BytesMut};
 
@@ -78,7 +78,7 @@ pub(crate) fn describe(trak: &Trak, entry: usize) -> Result<Described, DemuxErro
                 color: color(entry),
                 coded_color: None,
                 bit_depth: None,
-                clean_aperture: clean_aperture(entry, width, height),
+                crop: clean_aperture(entry, width, height).unwrap_or_default(),
                 frame_rate: None,
                 alpha: codec == VideoCodec::Hevc
                     && find(&entry.children, b"hvcC")
@@ -378,9 +378,9 @@ fn colr_color(entry: &SampleEntry) -> Option<ColorMetadata> {
     })
 }
 
-/// The `clap` clean aperture inside a `width` x `height` picture, by `FFmpeg`'s arithmetic;
+/// What the `clap` clean aperture hides of a `width` x `height` picture, by `FFmpeg`'s arithmetic;
 /// `None` when it is the whole picture or does not fit.
-fn clean_aperture(entry: &SampleEntry, width: u32, height: u32) -> Option<Rect> {
+fn clean_aperture(entry: &SampleEntry, width: u32, height: u32) -> Option<ContainerCrop> {
     let clap = find(&entry.children, b"clap")?;
     let mut reader = Reader::new(clap.payload(), "clap");
     let mut fraction = || -> Option<(i32, i32)> { Some((reader.i32().ok()?, reader.i32().ok()?)) };
@@ -418,11 +418,11 @@ fn clean_aperture(entry: &SampleEntry, width: u32, height: u32) -> Option<Rect> 
     if left | right | top | bottom == 0 || left + right >= width || top + bottom >= height {
         return None;
     }
-    Some(Rect {
-        x: u32::try_from(left).ok()?,
-        y: u32::try_from(top).ok()?,
-        width: u32::try_from(width - left - right).ok()?,
-        height: u32::try_from(height - top - bottom).ok()?,
+    Some(ContainerCrop {
+        top: u32::try_from(top).ok()?,
+        bottom: u32::try_from(bottom).ok()?,
+        left: u32::try_from(left).ok()?,
+        right: u32::try_from(right).ok()?,
     })
 }
 

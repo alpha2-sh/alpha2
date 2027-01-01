@@ -521,7 +521,7 @@ impl EncodeSink {
                 color: Some(config.color),
                 coded_color: None,
                 bit_depth: None,
-                clean_aperture: None,
+                crop: alpha2_media::ContainerCrop::default(),
                 frame_rate: Some(config.frame_rate),
                 alpha: config.layout.alpha,
                 reorder_depth: None,

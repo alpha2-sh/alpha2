@@ -24,6 +24,55 @@ pub struct Rect {
     pub height: u32,
 }
 
+/// The columns and rows a container hides at each side of a stream's pictures (MP4's `clap`,
+/// Matroska's `PixelCrop` elements), beside what the codec itself crops.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct ContainerCrop {
+    /// Hidden rows at the top.
+    pub top: u32,
+    /// Hidden rows at the bottom.
+    pub bottom: u32,
+    /// Hidden columns at the left.
+    pub left: u32,
+    /// Hidden columns at the right.
+    pub right: u32,
+}
+
+impl ContainerCrop {
+    /// The part of a picture's `visible` rectangle that is shown. A crop that leaves nothing of it
+    /// does not apply.
+    #[must_use]
+    pub fn of(self, visible: Rect) -> Rect {
+        let cut = |x: u32, length: u32, before: u32, after: u32| {
+            let left = length.checked_sub(before)?.checked_sub(after)?;
+            (left > 0).then_some((x + before, left))
+        };
+        let columns = cut(visible.x, visible.width, self.left, self.right);
+        let rows = cut(visible.y, visible.height, self.top, self.bottom);
+        match (columns, rows) {
+            (Some((x, width)), Some((y, height))) => Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            _ => visible,
+        }
+    }
+
+    /// [`Self::of`] a picture of `width` x `height`, as a size.
+    #[must_use]
+    pub fn size_of(self, (width, height): (u32, u32)) -> (u32, u32) {
+        let shown = self.of(Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        });
+        (shown.width, shown.height)
+    }
+}
+
 /// Clockwise rotation to apply when displaying a frame.
 ///
 /// Matches `WebCodecs` `VideoFrame.rotation`. `FFmpeg`'s display matrix angle is
@@ -961,8 +1010,11 @@ pub struct StreamInfo {
     pub codec: String,
     /// Stream duration when known.
     pub duration: Option<MediaTime>,
-    /// Video dimensions.
+    /// The size of the stream's pictures in stored pixels, cut by the codec's crop and then by
+    /// `container_crop`.
     pub dimensions: Option<(u32, u32)>,
+    /// What the container crops of the pictures the codec shows.
+    pub container_crop: ContainerCrop,
     /// Video frame rate.
     pub frame_rate: Option<FrameRate>,
     /// Audio sample rate.
@@ -996,6 +1048,18 @@ pub enum StreamAlpha {
     Opaque,
     /// The stream has an alpha channel.
     Carried(SourceAlpha),
+}
+
+impl StreamInfo {
+    /// The size the codec shows, before `container_crop`.
+    #[must_use]
+    pub fn uncropped_dimensions(&self) -> Option<(u32, u32)> {
+        let ((width, height), crop) = (self.dimensions?, self.container_crop);
+        Some((
+            width.saturating_add(crop.left).saturating_add(crop.right),
+            height.saturating_add(crop.top).saturating_add(crop.bottom),
+        ))
+    }
 }
 
 impl StreamAlpha {
@@ -1499,7 +1563,30 @@ pub trait EncodeSink {
 
 #[cfg(test)]
 mod tests {
-    use super::SampleAspectRatio;
+    use super::{ContainerCrop, Rect, SampleAspectRatio};
+
+    #[test]
+    fn a_container_crop_cuts_what_the_codec_shows_unless_nothing_would_be_left() {
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let crop = ContainerCrop {
+            top: 8,
+            bottom: 16,
+            left: 10,
+            right: 20,
+        };
+        assert_eq!(crop.of(rect(0, 0, 128, 96)), rect(10, 8, 98, 72));
+        assert_eq!(crop.of(rect(4, 2, 120, 90)), rect(14, 10, 90, 66));
+        assert_eq!(crop.size_of((31, 25)), (1, 1));
+        assert_eq!(crop.size_of((30, 96)), (30, 96));
+        assert_eq!(crop.size_of((128, 24)), (128, 24));
+        assert_eq!(crop.size_of((12, 12)), (12, 12));
+        assert_eq!(ContainerCrop::default().size_of((0, 0)), (0, 0));
+    }
 
     #[test]
     fn a_pixel_aspect_ratio_is_kept_in_lowest_terms_and_shows_as_a_browser_shows_it() {

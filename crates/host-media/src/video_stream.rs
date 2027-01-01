@@ -16,8 +16,8 @@ use alpha2_container::{
     ContainerReader, DemuxError, Packet, TrackId, TrackInfo, TrackKind, VideoCodec, VideoTrack,
 };
 use alpha2_media::{
-    CancelToken, ChromaLocation, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest,
-    DecodeResult, DecodedVideoFrame, Decoder, Orientation, PixelFormat, Plane, Rect,
+    CancelToken, ChromaLocation, ColorMetadata, ContainerCrop, DecodeError, DecodeEvent,
+    DecodeRequest, DecodeResult, DecodedVideoFrame, Decoder, Orientation, PixelFormat, Plane, Rect,
     SampleAspectRatio, SourceAlpha, StreamAlpha, StreamInfo, StreamKind, YuvFormat,
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
@@ -765,11 +765,8 @@ impl VideoStream {
         let mut recovery = Recovery::new((1, i32::try_from(timescale).unwrap_or(i32::MAX)));
         recovery.policy = options.policy;
         recovery.set_hardware(backend.kind() == BackendKind::Hardware);
-        let dimensions = crop
-            .and_then(|crop| crop.visible())
-            .map_or((video.width, video.height), |rect| {
-                (rect.width, rect.height)
-            });
+        let uncropped = codec_size(&video, crop.and_then(|crop| crop.visible()));
+        let dimensions = video.crop.size_of(uncropped);
         let reorder = ReorderBuffer::new(reorder_depth(backend.as_ref(), &track));
         let dropped = dropped_alpha(&video);
         let info = vec![StreamInfo {
@@ -780,6 +777,11 @@ impl VideoStream {
                 .duration
                 .map(|duration| to_media_time(duration, track.timescale)),
             dimensions: Some(dimensions),
+            container_crop: if dimensions == uncropped {
+                ContainerCrop::default()
+            } else {
+                video.crop
+            },
             frame_rate: video.frame_rate,
             sample_rate: None,
             channels: None,
@@ -1367,6 +1369,7 @@ impl VideoStream {
             }
         });
         let visible = window.or(picture.visible).unwrap_or(whole);
+        let visible = video.map_or(visible, |video| video.crop.of(visible));
         let chroma_location = picture
             .chroma_location
             .or(self.coding.bitstream.chroma_location)
@@ -1528,6 +1531,12 @@ fn rescale(value: i64, numerator: i64, denominator: i64, floor: bool) -> i64 {
         }
     };
     i64::try_from(scaled).unwrap_or(if scaled < 0 { i64::MIN } else { i64::MAX })
+}
+
+pub(crate) fn codec_size(video: &VideoTrack, window: Option<Rect>) -> (u32, u32) {
+    window.map_or((video.width, video.height), |rect| {
+        (rect.width, rect.height)
+    })
 }
 
 pub(crate) fn codec_name(codec: VideoCodec) -> String {

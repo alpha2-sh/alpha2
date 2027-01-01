@@ -1,5 +1,5 @@
 use super::*;
-use alpha2_media::ChromaLocation;
+use alpha2_media::{ChromaLocation, ContainerCrop};
 use rsmpeg::avutil::AVChannelLayout;
 
 /// A device type the loaded `FFmpeg` lacks is an error, where `AVHWDeviceContext::alloc` would
@@ -74,7 +74,7 @@ fn display_rotation_reads_the_angle_and_the_mirror() {
 #[test]
 fn stream_crop_reads_each_side() {
     let mut parameters = AVCodecParameters::new();
-    assert_eq!(stream_crop(&parameters), StreamCrop::default());
+    assert_eq!(stream_crop(&parameters), ContainerCrop::default());
     let raw = parameters.as_mut_ptr();
     // SAFETY: `raw` is live; the new entry has room for the four 32-bit counts written to it.
     unsafe {
@@ -89,7 +89,7 @@ fn stream_crop_reads_each_side() {
         let crop = [1_u32, 2, 3, 400].map(u32::to_le_bytes).concat();
         std::ptr::copy_nonoverlapping(crop.as_ptr(), (*entry).data, crop.len());
     }
-    let expected = StreamCrop {
+    let expected = ContainerCrop {
         top: 1,
         bottom: 2,
         left: 3,

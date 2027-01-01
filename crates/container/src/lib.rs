@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use alpha2_media::{ColorMetadata, Orientation, Rect, SampleAspectRatio, SpeakerLayout};
+use alpha2_media::{ColorMetadata, ContainerCrop, Orientation, SampleAspectRatio, SpeakerLayout};
 use alpha2_time::FrameRate;
 use bytes::Bytes;
 
@@ -175,8 +175,8 @@ pub struct VideoTrack {
     pub coded_color: Option<ColorMetadata>,
     /// Bits per luma sample, as the configuration record or the stream's headers state them.
     pub bit_depth: Option<u8>,
-    /// The clean aperture (`clap`), when declared.
-    pub clean_aperture: Option<Rect>,
+    /// What the container crops of the pictures the codec shows.
+    pub crop: ContainerCrop,
     /// The nominal frame rate, when the container states one.
     pub frame_rate: Option<FrameRate>,
     /// Whether the track carries alpha the way alpha2 reads it (HEVC alpha layer, VP9 block

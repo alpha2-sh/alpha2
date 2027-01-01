@@ -81,7 +81,7 @@ fn track() -> TrackInfo {
             color: None,
             coded_color: None,
             bit_depth: None,
-            clean_aperture: None,
+            crop: alpha2_media::ContainerCrop::default(),
             frame_rate: None,
             alpha: false,
             reorder_depth: None,

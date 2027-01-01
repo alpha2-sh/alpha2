@@ -213,7 +213,7 @@ macro_rules! conformance_tests {
             video_mirroring_display_matrix,
             video_frame_color_is_the_streams,
             video_chroma_siting_is_the_streams,
-            video_crop_shows_exactly_the_cropped_columns,
+            video_crop_shows_exactly_what_is_left,
             video_parameter_sets_in_the_packets_decode_as_those_in_the_record,
             video_uses_the_parameter_sets_its_pictures_name,
             video_vp9_and_av1_decode_exactly,

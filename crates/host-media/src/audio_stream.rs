@@ -518,6 +518,7 @@ fn audio_stream_info(index: usize, track: &TrackInfo) -> Option<StreamInfo> {
             .duration
             .map(|duration| crate::video_stream::to_media_time(duration, track.timescale)),
         dimensions: None,
+        container_crop: alpha2_media::ContainerCrop::default(),
         frame_rate: None,
         sample_rate: Some(audio.sample_rate),
         channels: Some(audio.channels),

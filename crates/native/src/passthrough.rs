@@ -5,9 +5,10 @@ use alpha2_container::parameter_sets::{
 };
 use alpha2_host_media::remote::SourceLocation;
 
-use alpha2_ffmpeg_bridge::{DemuxInput, StreamCrop, stream_crop};
+use alpha2_ffmpeg_bridge::{DemuxInput, stream_crop};
 use alpha2_media::{
-    CancelToken, ChromaLocation, ColorMetadata, DecodeError, EncodeError, StreamKind, YuvEncoding,
+    CancelToken, ChromaLocation, ColorMetadata, ContainerCrop, DecodeError, EncodeError,
+    StreamKind, YuvEncoding,
 };
 use alpha2_time::MediaTime;
 use rsmpeg::avutil::{AVRational, av_rescale_q};
@@ -369,7 +370,7 @@ struct VideoParameters {
     time_base: AVRational,
     width: i32,
     height: i32,
-    crop: StreamCrop,
+    crop: ContainerCrop,
     tags: (
         ffi::AVColorPrimaries,
         ffi::AVColorTransferCharacteristic,
@@ -616,7 +617,7 @@ fn copyable_video(
 fn check_picture(
     probed: &crate::ProbeResult,
     video_index: usize,
-    crop: StreamCrop,
+    crop: ContainerCrop,
     (width, height): (u32, u32),
     color: ColorMetadata,
 ) -> Result<(), String> {
@@ -625,7 +626,7 @@ fn check_picture(
         .iter()
         .find(|stream| stream.index == video_index)
         .ok_or_else(|| "the source's video stream is missing".to_owned())?;
-    if crop != StreamCrop::default() {
+    if crop != ContainerCrop::default() {
         return Err(format!(
             "the source's container crops the picture by {} rows at the top, {} at the bottom, {} columns at the left and {} at the right",
             crop.top, crop.bottom, crop.left, crop.right

@@ -831,58 +831,50 @@ pub fn video_chroma_siting_is_the_streams(backend: &dyn Backend) -> Outcome {
     failures.outcome()
 }
 
-/// A stream whose SPS crops 8 columns off the left shows exactly the 120 columns after them.
+/// A stream that its SPS, its container or both crop shows exactly the samples they leave.
 ///
 /// # Errors
 /// What differed.
-pub fn video_crop_shows_exactly_the_cropped_columns(backend: &dyn Backend) -> Outcome {
-    let (Some(mut cropped), Some(mut whole)) = (
-        video_or_refusal(backend, "h264-bt709-crop-left.mp4")?,
-        video_or_refusal(backend, "h264-bt709-copy.mp4")?,
-    ) else {
-        return Ok(());
-    };
+pub fn video_crop_shows_exactly_what_is_left(backend: &dyn Backend) -> Outcome {
     let mut failures = Failures::default();
-    let stream = video_stream(&*cropped).and_then(|stream| stream.dimensions);
-    failures.check(stream == Some((120, 96)), || {
-        format!("the stream is {stream:?}, not 120x96")
-    });
-    for index in 0..3 {
-        let shown = first_frame(&mut *cropped)?;
-        let coded = first_frame(&mut *whole)?;
-        let rect = shown.visible_rect;
-        if (rect.width, rect.height) != (120, 96) {
-            failures.check(false, || format!("frame {index}: {rect:?}"));
+    for (name, left, top, width, height) in [
+        ("h264-bt709-crop-left.mp4", 8, 0, 120, 96),
+        ("h264-clap.mp4", 10, 8, 98, 72),
+        ("h264-pixel-crop.mkv", 10, 8, 98, 72),
+        ("h264-clap-turned.mp4", 18, 8, 90, 72),
+    ] {
+        let (Some(mut cropped), Some(mut whole)) = (
+            video_or_refusal(backend, name)?,
+            video_or_refusal(backend, "h264-bt709-copy.mp4")?,
+        ) else {
             continue;
-        }
-        failures.check(shown.chroma_location == coded.chroma_location, || {
-            format!("frame {index}: chroma siting changed")
+        };
+        let stream = video_stream(&*cropped).and_then(|stream| stream.dimensions);
+        failures.check(stream == Some((width, height)), || {
+            format!("{name}: the stream is {stream:?}, not {width}x{height}")
         });
-        let mut differ = None;
-        'components: for (component, step) in [(0_usize, 1_u32), (1, 2), (2, 2)] {
-            let rows = coded
-                .planes
-                .get(component.min(1))
-                .map_or(0, |plane| plane.height);
-            for row in 0..rows {
-                for column in 0..120 / step {
-                    let shown_sample = sample(
-                        &shown,
-                        component,
-                        rect.y / step + row,
-                        rect.x / step + column,
-                    );
-                    let coded_sample = sample(&coded, component, row, 8 / step + column);
-                    if shown_sample.is_none() || shown_sample != coded_sample {
-                        differ = Some(format!("component {component}, row {row}, column {column}"));
-                        break 'components;
-                    }
-                }
-            }
+        for index in 0..3 {
+            let shown = first_frame(&mut *cropped)?;
+            let mut coded = first_frame(&mut *whole)?;
+            coded.visible_rect = Rect {
+                x: coded.visible_rect.x + left,
+                y: coded.visible_rect.y + top,
+                width,
+                height,
+            };
+            let rect = shown.visible_rect;
+            failures.check((rect.width, rect.height) == (width, height), || {
+                format!("{name}, frame {index}: {rect:?}")
+            });
+            failures.check(shown.chroma_location == coded.chroma_location, || {
+                format!("{name}, frame {index}: chroma siting changed")
+            });
+            let samples = visible_samples_hash(&shown, FNV_OFFSET);
+            failures.check(
+                samples.is_some() && samples == visible_samples_hash(&coded, FNV_OFFSET),
+                || format!("{name}, frame {index}: other samples"),
+            );
         }
-        failures.check(differ.is_none(), || {
-            format!("frame {index}: {}", differ.unwrap_or_default())
-        });
     }
     failures.outcome()
 }

@@ -1,8 +1,8 @@
 //! Track entries read into the vocabulary, by the rules of `FFmpeg`'s Matroska demuxer.
 
 use alpha2_media::{
-    ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, DynamicRange, Orientation,
-    SampleAspectRatio, SpeakerLayout, TransferFunction, frame_size_supported,
+    ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, ContainerCrop, DynamicRange,
+    Orientation, SampleAspectRatio, SpeakerLayout, TransferFunction, frame_size_supported,
 };
 use alpha2_time::FrameRate;
 use bytes::{Bytes, BytesMut};
@@ -561,6 +561,7 @@ fn video_track(entry: &Entry) -> Result<VideoParts, DemuxError> {
             "{width}x{height} pictures are larger than alpha2 decodes"
         )));
     }
+    let side = |hidden: u64| u32::try_from(hidden).unwrap_or(u32::MAX);
     let depth = timed_depth(codec, &private);
     let frame = (entry.default_duration > 0 || fields.frame_rate > 0.0)
         .then(|| frame_rate(entry))
@@ -577,7 +578,12 @@ fn video_track(entry: &Entry) -> Result<VideoParts, DemuxError> {
         color: fields.colour.as_ref().and_then(color),
         coded_color: None,
         bit_depth: None,
-        clean_aperture: None,
+        crop: ContainerCrop {
+            top: side(top),
+            bottom: side(bottom),
+            left: side(left),
+            right: side(right),
+        },
         frame_rate: frame.and_then(|(num, den)| {
             FrameRate::new(u32::try_from(num).ok()?, u32::try_from(den).ok()?).ok()
         }),

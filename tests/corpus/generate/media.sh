@@ -528,6 +528,12 @@ PATCH
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy -bsf:v h264_metadata=crop_left=8 h264-bt709-crop-left.mp4
   # A bottom crop, so a hardware surface is taller than the picture.
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy -bsf:v h264_metadata=crop_bottom=6 h264-bt709-crop-bottom.mp4
+  "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy .whole.mp4
+  python3 "$here/container-crop.py" .whole.mp4 h264-clap.mp4 8 16 10 20
+  "${FFMPEG[@]}" -i h264-clap.mp4 -map 0:v -c copy h264-pixel-crop.mkv
+  "${FFMPEG[@]}" -display_rotation:v 90 -i h264-bt709-crop-left.mp4 -map 0:v -c copy -aspect 5:3 .whole.mp4
+  python3 "$here/container-crop.py" .whole.mp4 h264-clap-turned.mp4 8 16 10 20
+  rm -f .whole.mp4
   # Unspecified colour a copy must not assume is BT.709 (`colr` renamed `free`).
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy \
     -bsf:v h264_metadata=colour_primaries=2:transfer_characteristics=2:matrix_coefficients=2 .range-only.mp4

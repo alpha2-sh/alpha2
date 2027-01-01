@@ -27,8 +27,8 @@ pub use failure::FailureClass;
 pub use ids::{IdError, MAX_ID_BYTES, SourceId};
 pub use io::{
     AudioBlock, AudioBlockProvider, AudioBlockSink, AudioSpan, CancelToken, ChromaLocation,
-    DecodeError, DecodeEvent, DecodeRequest, DecodeRequestKind, DecodeResult, DecodedVideoFrame,
-    Decoder, EmojiPolicy, EncodeError, EncodeEvent, EncodeSink, EncoderRefusal,
+    ContainerCrop, DecodeError, DecodeEvent, DecodeRequest, DecodeRequestKind, DecodeResult,
+    DecodedVideoFrame, Decoder, EmojiPolicy, EncodeError, EncodeEvent, EncodeSink, EncoderRefusal,
     GPU_TIMEOUT_MESSAGE, GpuFault, HostTexture, HostTexturePixels, MAX_AUDIO_CHANNELS,
     MAX_FRAME_DIMENSION, MAX_FRAME_PIXELS, OpenFailureKind, Orientation, PixelFormat, Plane,
     Premultiplication, RasterColorSpace, Rect, Rotation, SampleAspectRatio, SourceAlpha,

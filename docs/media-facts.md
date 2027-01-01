@@ -35,13 +35,13 @@ A remote file is measured by range requests. Raw AAC, and MP3 without a usable f
 
 | Fact | Rule |
 | --- | --- |
-| Size | The picture as shown, in square pixels: the coded picture, cut by the crop of the H.264 or HEVC parameter sets, stretched along the longer side of its samples, then turned |
+| Size | The picture as shown, in square pixels: the coded picture, cut by the crop of the H.264 or HEVC parameter sets and then by the container's, which is the `clap` box of MP4 and MOV or the `PixelCrop` elements of Matroska, stretched along the longer side of its samples, then turned |
 | Pixel shape | The container's, unless it states square samples or none; then the parameter sets' |
 | Color | What the container declares, else what the stream declares. The container's declaration is the `colr` box, the Matroska `Colour` element or the `vpcC` box of VP9. The stream's is the VUI of H.264 and HEVC, the sequence header of AV1 or the frame header of VP9, whose color space names a whole recommendation, primaries included |
 | Frame rate | Measured from the presentation times of the first packets |
 | Transparency | Carried, opaque or not known, from the headers alone. Only an opaque picture hides what lies under it |
 
-Where a file lists several H.264 or HEVC sequence parameter sets, its facts are those of the set that the first picture uses.
+Where a file lists several H.264 or HEVC sequence parameter sets, its facts are those of the set that the first picture uses. A container's crop that leaves nothing of a picture does not apply to it.
 
 A still has the size and the turn its header gives, and square pixels: a print resolution changes nothing.
 
