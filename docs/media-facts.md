@@ -59,6 +59,7 @@ An MP4 or MOV track can play pieces of its media, each a range that an edit name
 - A picture plays at the edit's start plus its composition time minus the media time of the edit.
 - A picture already on screen where an edit begins is shown from the edit's start until the next picture.
 - The last picture of a piece ends where its edit ends. Pictures wholly outside every edit are decoded where others need them, and not shown.
+- Sound plays from the first to the last sample of every edit.
 - An edit without media is a gap: nothing plays in it.
 - Movie fragments keep the times their composition offsets state, negative ones included.
 

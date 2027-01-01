@@ -19,8 +19,8 @@ use crate::sound_parts::bytes;
 ///
 /// Blocks keep the stream's channel order ([`Self::speakers`]). The source timeline places every
 /// frame by its timestamp and `alpha2_audio::Resampler` (shared with the browser host) brings it to
-/// the project rate. Ogg and FLAC files, and MP4 and MOV sound of several sample descriptions, are
-/// read by `alpha2-container`, every other file by `FFmpeg`'s demuxer.
+/// the project rate. Ogg and FLAC files, and MP4 and MOV sound of several sample descriptions or
+/// edits, are read by `alpha2-container`, every other file by `FFmpeg`'s demuxer.
 pub struct NativeAudioDecoder(Reader);
 
 enum Reader {

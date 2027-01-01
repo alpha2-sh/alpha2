@@ -101,6 +101,7 @@ mod project_audio;
 mod proxies;
 mod remote;
 mod seeking;
+mod sound_edits;
 mod stills;
 
 thread_local! {

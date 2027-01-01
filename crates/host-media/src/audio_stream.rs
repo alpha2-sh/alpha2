@@ -328,6 +328,7 @@ enum Parts {
 struct Submitted {
     hidden: bool,
     part: u32,
+    discard: (u32, u32),
 }
 
 fn mean(planes: &[Vec<f32>]) -> Vec<f32> {
@@ -359,8 +360,6 @@ pub struct AudioStream {
     input: Input,
     pending_packet: Option<Packet>,
     ahead: VecDeque<Result<Option<Packet>, DemuxError>>,
-    /// Skip-samples of submitted packets, by presentation time.
-    discards: HashMap<i64, (u32, u32)>,
     submitted: HashMap<i64, VecDeque<Submitted>>,
     parts: Parts,
     placed_part: Option<u32>,
@@ -791,7 +790,6 @@ impl AudioStream {
             input: Input::Open,
             pending_packet: None,
             ahead: VecDeque::new(),
-            discards: HashMap::new(),
             submitted: HashMap::new(),
             parts,
             placed_part: None,
@@ -994,7 +992,6 @@ impl AudioStream {
             Ok((coding, backend)) => {
                 self.backend = backend;
                 self.coding = coding;
-                self.discards.clear();
                 self.submitted.clear();
                 self.fed = false;
                 self.input = Input::Open;
@@ -1033,7 +1030,6 @@ impl AudioStream {
         self.next_coding = None;
         self.refused = None;
         self.fed = false;
-        self.discards.clear();
         self.submitted.clear();
         self.placed_part = None;
         self.carried_skip = 0;
@@ -1144,15 +1140,13 @@ impl AudioStream {
         };
         match self.backend.submit(packet) {
             Ok(Submit::Accepted) => {
-                if packet.discard != (0, 0) {
-                    self.discards.insert(packet.pts, packet.discard);
-                }
                 self.submitted
                     .entry(packet.pts)
                     .or_default()
                     .push_back(Submitted {
                         hidden: packet.hidden,
                         part: packet.description,
+                        discard: packet.discard,
                     });
                 self.pending_packet = None;
                 self.fed = true;
@@ -1196,9 +1190,9 @@ impl AudioStream {
         } else {
             mix_part(&planes, speakers, self.speakers)
         };
-        let (front, back) = self.discards.remove(&chunk.pts).unwrap_or((0, 0));
         let length = chunk.planes[0].len();
         let submitted = self.take_submitted(chunk.pts);
+        let (front, back) = submitted.map_or((0, 0), |packet| packet.discard);
         if submitted.is_some_and(|packet| packet.hidden) {
             self.carried_skip = usize::try_from(front)
                 .unwrap_or(usize::MAX)

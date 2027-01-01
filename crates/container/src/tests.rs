@@ -185,10 +185,8 @@ fn a_presented_end_is_where_the_last_packet_ends() {
             "audio-eac3-5.0.mp4",
             "audio-eac3-mono-stereo-entry.mp4",
             "audio-eac3-three-blocks.mp4",
-            "h264-edit-gap.mp4",
             "h264-edit-mid-picture.mp4",
             "h264-edit-mid-picture.mp4",
-            "h264-edits-off-grid.mp4",
             "h264-edits-off-grid.mp4",
             "h264-frame-count-2398.mp4"
         ]

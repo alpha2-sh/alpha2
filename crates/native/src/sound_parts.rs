@@ -64,7 +64,7 @@ fn joined_sound(
     }
     let parted = sound_tracks(bytes(source)?)?
         .into_iter()
-        .filter(|track| track.formats.len() > 1)
+        .filter(|track| track.formats.len() > 1 || track.edits > 1)
         .collect::<Vec<_>>();
     if parted.is_empty() {
         return Ok(Vec::new());
