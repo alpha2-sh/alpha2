@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use alpha2_model::{
-    AnimatedPoint, Clip, ClipComposition, ClipEffect, ClipId, Composition, CompositionNode,
-    Extrapolation, Generator, Interpolation, MediaKind as ModelKind, MediaSource, MergeLayer,
-    NodeId, NodeOp, Paint, Rgba, ShapeMask, TimeKeyframe, TimeMap, TimeScale, TrackKind, Vec2,
-    VisualProperties,
+    AnimatedPoint, Clip, ClipBlendMode, ClipComposition, ClipEffect, ClipId, Composition,
+    CompositionNode, Extrapolation, Generator, Interpolation, MediaKind as ModelKind, MediaSource,
+    MergeLayer, NodeId, NodeOp, Paint, Rgba, ShapeMask, TimeKeyframe, TimeMap, TimeScale,
+    TrackKind, Vec2, VisualProperties,
 };
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -14,7 +14,7 @@ use crate::lower::{
     Prim, StackPrim,
 };
 
-use super::join::place_picture;
+use super::join::{Span, merged, place_picture};
 use super::motion::{Opacity, Placement, Ramp, animated, effect_param, keys_fit, windowed};
 use super::timeline::coverage_commutes;
 use super::visual::still_source;
@@ -86,7 +86,6 @@ impl Context<'_> {
             end,
             fade_in: 0,
             fade_out: 0,
-            ramp: slot.ramp,
         };
         clip.visual.opacity = opacity.animation(clip.timeline_range);
         if !slot.motions.is_empty() {
@@ -174,7 +173,6 @@ impl Context<'_> {
             end,
             fade_in: 0,
             fade_out: 0,
-            ramp: slot.ramp,
         };
         clip.visual.opacity = opacity.animation(clip.timeline_range);
         if !slot.motions.is_empty() {
@@ -216,7 +214,6 @@ impl Context<'_> {
         // Coverage moves with its node but does not fade: the content already does.
         let still = Slot {
             rect,
-            ramp: None,
             motions: slot
                 .motions
                 .iter()
@@ -300,7 +297,6 @@ impl Context<'_> {
                 end,
                 fade_in: 0,
                 fade_out: 0,
-                ramp: None,
             };
             let whole = clip.timeline_range;
             self.apply_motion(&mut clip.visual, &opacity, &still.motions, whole);
@@ -495,13 +491,6 @@ impl Context<'_> {
         len: i64,
         path: &str,
     ) -> Result<NodeId, ComposeError> {
-        if lanes.visual.iter().any(|lane| !lane.transitions.is_empty()) {
-            return Err(ComposeError::new(
-                path,
-                "a group draws its children as one picture over one time, so it holds no \
-                 transitions; put the group in the sequence instead",
-            ));
-        }
         if lanes
             .visual
             .iter()
@@ -527,7 +516,15 @@ impl Context<'_> {
             .map(|clip| (&clip.id, *clip))
             .collect::<HashMap<_, _>>();
         let mut layers = Vec::with_capacity(clips.len());
-        for clip in &clips {
+        for (lane, clip) in lanes
+            .visual
+            .iter()
+            .flat_map(|lane| lane.clips.iter().map(move |clip| (lane, clip)))
+        {
+            let crossed = !lane.transitions.is_empty();
+            if crossed && lane.clips.first().is_some_and(|first| first.id == clip.id) {
+                layers.extend(self.crossed_layers(graph, lane, &lanes.visual, len));
+            }
             if mattes.contains_key(&clip.id) {
                 continue;
             }
@@ -537,6 +534,9 @@ impl Context<'_> {
                 });
                 let adjusted = self.group_adjustment(graph, clip, backdrop, len, path)?;
                 layers.push(MergeLayer::new(Some(adjusted)));
+                continue;
+            }
+            if crossed {
                 continue;
             }
             let mut node = self.group_layer(graph, clip, len, path)?;
@@ -568,6 +568,25 @@ impl Context<'_> {
             ));
         }
         Ok(graph.add(NodeOp::Merge { layers }))
+    }
+
+    fn crossed_layers(
+        &self,
+        graph: &mut Graph,
+        lane: &Lane,
+        lanes: &[Lane],
+        len: i64,
+    ) -> Vec<MergeLayer> {
+        let whole = Span { start: 0, len };
+        let layers = self.lane_layers(graph, lane, lanes, whole, range(0, len));
+        let one_at_a_time = layers
+            .iter()
+            .all(|layer| layer.blend_mode == ClipBlendMode::Normal);
+        if one_at_a_time {
+            vec![MergeLayer::new(Some(merged(graph, layers)))]
+        } else {
+            layers
+        }
     }
 
     fn group_adjustment(

@@ -135,8 +135,8 @@ def Sequence(
     duration: float | None = None,
 ) -> Node:
     """Children one after another. ``transition`` (:func:`Crossfade`, :func:`Transition`, a name,
-    ``"theme"`` or ``"none"``) overlaps neighbours by its duration; only single pictures (media,
-    text, color, layout) take transitions other than a crossfade."""
+    ``"theme"`` or ``"none"``) overlaps neighbours by its duration. Any two nodes join; one with
+    an adjustment or a blend mode at the join takes only a crossfade."""
     return _node(
         "sequence",
         children=list(children),
