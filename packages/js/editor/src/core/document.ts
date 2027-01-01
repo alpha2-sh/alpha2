@@ -695,8 +695,8 @@ function assertEditorMetadata(document: EditorDocument): void {
 }
 /**
  * A new frozen document holding a copy of `project`, with an asset for each source and effect
- * resource (offline unless generated or a composition), overridden by `assets`. Throws an
- * `EditorError` when the result does not validate.
+ * resource (offline unless generated or a composition, with the source's `fingerprint`), overridden
+ * by `assets`. Throws an `EditorError` when the result does not validate.
  */
 export function createDocument(
   project: Project,
@@ -734,6 +734,9 @@ function documentOf(
               name: source.id,
               contentRevision: 0,
               missing: readsMediaFile(source),
+              ...("fingerprint" in source && source.fingerprint
+                ? { fingerprint: source.fingerprint }
+                : {}),
             },
           ],
         ),

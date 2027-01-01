@@ -2712,6 +2712,87 @@ report({
 `;
 }
 
+export function editorOpenSecondProject() {
+  return `${prelude}
+const { createEmptyDocument, parseDocument, serializeDocument } = await import("/packages/js/editor/dist/index.js");
+const { CanvasSink } = await import("mediabunny");
+const SIZE = { width: 128, height: 72 };
+const span = { start: 0, end: 60000 };
+const COLORS = { red: [1, 0, 0], blue: [0, 0, 1] };
+const meanOf = (/** @type {any} */ canvas) => {
+  const copy = new OffscreenCanvas(1, 1);
+  const context = /** @type {OffscreenCanvasRenderingContext2D} */ (copy.getContext("2d"));
+  context.drawImage(canvas, 0, 0, 1, 1);
+  return Array.from(context.getImageData(0, 0, 1, 1).data.subarray(0, 3));
+};
+const nearest = (/** @type {number[]} */ [red, , blue]) => (red > 180 && blue < 60 ? "red" : blue > 180 && red < 60 ? "blue" : "neither");
+const bridgeFor = (/** @type {any} */ editor) => createBrowserBridge({ editor, runtimeAssets, audio: false, waveforms: false });
+const clipOf = async (/** @type {"red" | "blue"} */ name) => {
+  const [red, green, blue] = COLORS[name];
+  const editor = createEditor({ document: createDocument({
+    ...createEmptyDocument(SIZE).project,
+    sources: [{ id: "fill", kind: "generated", generator: { type: "fill",
+      paint: { type: "solid", color: { red, green, blue, alpha: 1 } } } }],
+    timeline: { tracks: [{ id: "v", kind: "video", name: "V", clips: [
+      { id: "c", source_id: "fill", timeline_range: span, source_range: span }] }] },
+  }) });
+  const bridge = bridgeFor(editor);
+  await bridge.conform("export_original");
+  const artifact = /** @type {any} */ (await bridge.startExport({ ...(await exportFormat(bridge)), output: { kind: "memory" } }).result);
+  await bridge.dispose();
+  editor.dispose();
+  return new File([artifact.blob], name + (/webm/.test(artifact.blob.type) ? ".webm" : ".mp4"), { type: artifact.blob.type });
+};
+const files = { red: await clipOf("red"), blue: await clipOf("blue") };
+const project = (/** @type {string} */ name) => ({
+  ...createEmptyDocument(SIZE).project, id: name, name,
+  sources: [{ id: "s1", kind: /** @type {const} */ ("video"), locator: name }],
+  timeline: { tracks: [{ id: "v", kind: /** @type {const} */ ("video"), name: "V", clips: [
+    { id: "c", source_id: "s1", timeline_range: span, source_range: span }] }] },
+});
+const making = createEditor({ document: createDocument(project("blue")) });
+const maker = bridgeFor(making);
+await maker.relink("s1", files.blue);
+const saved = serializeDocument(making.document);
+await maker.dispose();
+making.dispose();
+
+const editor = createEditor({ document: createDocument(project("red")) });
+const bridge = bridgeFor(editor);
+const canvas = document.createElement("canvas");
+document.body.replaceChildren(canvas);
+await bridge.bindPreview(canvas);
+await bridge.relink("s1", files.red);
+await bridge.seek(0);
+const first = { shown: nearest(meanOf(canvas)), revision: editor.document.assets.s1.contentRevision };
+const second = parseDocument(saved);
+const sameNumber = second.assets.s1.contentRevision === first.revision;
+editor.open(second);
+const unlinked = {
+  seek: await codeOf(bridge.seek(0)),
+  ready: (await bridge.conform("export_original")).ready,
+  exported: await codeOf((async () => bridge.startExport({ output: { kind: "memory" } }).result)()),
+};
+await bridge.relink("s1", files.blue);
+await bridge.seek(0);
+const shown = nearest(meanOf(canvas));
+await bridge.conform("export_original");
+const artifact = /** @type {any} */ (await bridge.startExport({ ...(await exportFormat(bridge)), output: { kind: "memory" } }).result);
+const input = new Input({ source: new BlobSource(artifact.blob), formats: ALL_FORMATS });
+const track = /** @type {any} */ (await input.getPrimaryVideoTrack());
+const picture = await new CanvasSink(track).getCanvas(0);
+const exported = nearest(meanOf(picture?.canvas));
+input.dispose();
+report({
+  ok: first.shown === "red" && sameNumber && unlinked.seek === "missing_asset" && !unlinked.ready
+    && unlinked.exported === "conform_failed" && shown === "blue" && exported === "blue",
+  first, sameNumber, unlinked, shown, exported,
+});
+await bridge.dispose();
+editor.dispose();
+`;
+}
+
 export function editorTitlePictureSize() {
   return `${prelude}${workerPreview}
 const { createEmptyDocument } = await import("/packages/js/editor/dist/index.js");

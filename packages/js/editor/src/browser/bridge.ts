@@ -292,6 +292,7 @@ interface ProxyEntry {
 interface OwnerEntry {
   readonly lease: Lease<BridgeRuntime>;
   readonly revision: number;
+  readonly fingerprint?: MediaFingerprint;
 }
 
 interface ProviderDescribeResult {
@@ -882,11 +883,12 @@ export function createBrowserBridge(
     measuredFonts: readonly CaptionFontLike[] | null = null;
   const registry = new ResourceRegistry<BridgeRuntime>(resourceLimit);
   /**
-   * Runtimes this session holds, by {@link ownerKey}: a lease and its registry revision. Media is
-   * keyed by content revision; text by what it draws, since an edit after an undo may reuse an
-   * undone edit's revision for other text.
+   * Runtimes this session holds, by {@link ownerKey}: a lease, its registry revision and the
+   * fingerprint of its file. Media is keyed by content revision and hash; text by what it draws,
+   * since an edit after an undo may reuse an undone edit's revision for other text.
    */
   const owners = new Map<string, OwnerEntry>();
+  const letGo: OwnerEntry[] = [];
   /**
    * The highest registry revision issued per runtime ID. Never reused, so a runtime released while
    * an export still leases it cannot collide with its replacement.
@@ -899,7 +901,7 @@ export function createBrowserBridge(
   };
   /** Proxies by their original's hash: kept record, runtime lease and registry revision. */
   const proxies = new Map<string, ProxyEntry>();
-  /** Progress (0 to 1) of proxies being made, by source ID. */
+  /** Progress (0 to 1) of proxies being made, by their original's hash. */
   const proxyJobs = new Map<string, number>();
   let previewSelection = new Map<string, Selection>();
   /** The key `previewSelection` was decided from (see `loaded`). */
@@ -1000,13 +1002,14 @@ export function createBrowserBridge(
         const record = hash ? proxies.get(hash)?.record : undefined;
         const revision = descriptor?.contentRevision ?? 0;
         const original = originalOf(document, source.id);
+        const held = descriptor && ownerOf(document, descriptor)?.fingerprint;
         return {
           source_id: source.id,
           revision,
           original: original
             ? {
                 state: "online" as const,
-                fingerprint: descriptor?.fingerprint ?? {},
+                fingerprint: held ?? {},
               }
             : { state: "offline" as const },
           ...(original?.audioStreams
@@ -1397,8 +1400,8 @@ export function createBrowserBridge(
   const library = {
     get: (id: string) => loadedAssets.get(id) ?? previewMedia(editor.draft, id),
   };
-  const key = (id: string, revision: number): string =>
-    JSON.stringify([id, revision]);
+  const key = (asset: AssetDescriptor): string =>
+    JSON.stringify([asset.id, asset.contentRevision, hashOf(asset) ?? null]);
   /** Font families a text style draws with: imported fonts by their registered family. */
   function familiesOf(document: EditorDocument, text: unknown): string[] {
     const fontFamily =
@@ -1414,7 +1417,7 @@ export function createBrowserBridge(
       return (font && ownerOf(document, font)?.lease.value.family) ?? plain;
     });
   }
-  /** Which runtime `asset` reads: media by content revision, text by authoring and fonts. */
+  /** Which runtime `asset` reads: media by {@link key}, text by authoring and fonts. */
   function ownerKey(document: EditorDocument, asset: AssetDescriptor): string {
     const text = textAuthoringOf(asset);
     return asset.kind === "text"
@@ -1424,7 +1427,7 @@ export function createBrowserBridge(
           text ?? null,
           familiesOf(document, text),
         ])
-      : key(asset.id, asset.contentRevision);
+      : key(asset);
   }
   function ownerOf(
     document: EditorDocument,
@@ -2007,6 +2010,8 @@ export function createBrowserBridge(
             "import",
           ),
         );
+      forgetUnidentifiedMedia();
+      fileless.clear();
       stopPreview();
       renderKey = null;
       shownTick = null;
@@ -2104,6 +2109,15 @@ export function createBrowserBridge(
     }
     if (changed) notifyAssets();
   }
+  function forgetUnidentifiedMedia(): void {
+    for (const [resourceKey, owner] of owners) {
+      const { kind, resourceFiles } = owner.lease.value;
+      if (kind === "text") continue;
+      if (owner.fingerprint?.content_sha256 && !resourceFiles?.size) continue;
+      owners.delete(resourceKey);
+      letGo.push(owner);
+    }
+  }
   let sweepQueued = false;
   /** Releases, after queued preview work, what no reachable document reads. */
   function scheduleSweep(): void {
@@ -2131,8 +2145,7 @@ export function createBrowserBridge(
       if (seen.has(document.assets)) continue;
       seen.add(document.assets);
       for (const asset of Object.values(document.assets)) {
-        if (asset.kind !== "text")
-          media.add(key(asset.id, asset.contentRevision));
+        if (asset.kind !== "text") media.add(key(asset));
         const hash = hashOf(asset);
         if (hash) hashes.add(hash);
       }
@@ -2144,9 +2157,12 @@ export function createBrowserBridge(
     for (const [resourceKey, owner] of owners)
       if (!media.has(resourceKey) && !shown.has(resourceKey)) {
         owners.delete(resourceKey);
-        analyses.get(owner.lease.value)?.abort();
-        owner.lease.release();
+        letGo.push(owner);
       }
+    for (const owner of letGo.splice(0)) {
+      analyses.get(owner.lease.value)?.abort();
+      owner.lease.release();
+    }
     for (const resourceKey of textFailures.keys())
       if (!shown.has(resourceKey)) textFailures.delete(resourceKey);
     for (const [hash, proxy] of proxies)
@@ -3500,11 +3516,7 @@ export function createBrowserBridge(
     const staged = new Array<
         (StagedAsset & { readonly name?: string }) | undefined
       >(units.length),
-      leases: {
-        id: string;
-        contentRevision: number;
-        lease: Lease<BridgeRuntime>;
-      }[] = [],
+      imported: { asset: AssetDescriptor; lease: Lease<BridgeRuntime> }[] = [],
       commands: Command[] = [];
     try {
       if (relinkId && units.length !== 1)
@@ -3571,10 +3583,14 @@ export function createBrowserBridge(
           );
         // Equal hashes match whatever else differs. Without hashes, any recorded part that differs
         // means other media.
-        if (old?.fingerprint && item.fingerprint && binding) {
+        const recorded =
+          old &&
+          (old.fingerprint ??
+            (previous as Partial<MediaSource> | undefined)?.fingerprint);
+        if (recorded && item.fingerprint && binding) {
           const match = compareFingerprints(
             binding,
-            old.fingerprint,
+            recorded,
             item.fingerprint,
           );
           if (match.kind === "mismatch")
@@ -3658,7 +3674,7 @@ export function createBrowserBridge(
             { cause: error },
           );
         }
-        leases.push({ id, contentRevision, lease });
+        imported.push({ asset, lease });
         const resource: EffectResource | undefined =
           runtime.kind === "lut3d"
             ? { id, kind: "lut3d", locator: asset.locator ?? `browser://${id}` }
@@ -3697,22 +3713,23 @@ export function createBrowserBridge(
           ...(source ? { source } : {}),
         });
       }
-      for (const entry of leases)
-        owners.set(key(entry.id, entry.contentRevision), {
-          lease: entry.lease,
-          revision: entry.contentRevision,
+      for (const { asset, lease } of imported)
+        owners.set(key(asset), {
+          lease,
+          revision: asset.contentRevision,
+          ...(asset.fingerprint ? { fingerprint: asset.fingerprint } : {}),
         });
       scope.assert(operation);
       const result = editor.dispatch({ type: "transaction", commands });
       if (!result.ok) throw result.error;
-      for (const entry of leases) analyze(entry.lease.value);
-      return { assetIds: leases.map((e) => e.id) };
+      for (const { lease } of imported) analyze(lease.value);
+      return { assetIds: imported.map(({ asset }) => asset.id) };
     } catch (error) {
-      for (const entry of leases) {
-        owners.delete(key(entry.id, entry.contentRevision));
-        entry.lease.release();
+      for (const { asset, lease } of imported) {
+        owners.delete(key(asset));
+        lease.release();
       }
-      for (const item of staged.slice(leases.length)) item?.dispose();
+      for (const item of staged.slice(imported.length)) item?.dispose();
       throw error;
     } finally {
       pendingImports.delete(controller);
@@ -4927,10 +4944,10 @@ export function createBrowserBridge(
           "proxy",
           id,
         );
-      if (proxyJobs.has(id))
+      if (proxyJobs.has(hash))
         throw new EditorError(
           "proxy_busy",
-          "A proxy of this source is being made",
+          "A proxy of this media is being made",
           "proxy",
           id,
         );
@@ -4964,7 +4981,7 @@ export function createBrowserBridge(
         : lifetime.signal;
       let hold: ProxyHold | null = null;
       try {
-        proxyJobs.set(id, 0);
+        proxyJobs.set(hash, 0);
         notifyAssets();
         for (;;) {
           // One proxy at a time and none during an export; a starting export preempts it.
@@ -4993,7 +5010,7 @@ export function createBrowserBridge(
                 longEdge: edge,
                 hold: true,
                 onProgress: (fraction: number) => {
-                  proxyJobs.set(id, fraction);
+                  proxyJobs.set(hash, fraction);
                   const next = Math.floor(fraction * 100);
                   if (next === percent) return;
                   percent = next;
@@ -5026,7 +5043,7 @@ export function createBrowserBridge(
               if (engine && !playingOrStarting()) refreshPreview();
             }
             if (!turn.signal.aborted || stop.aborted) throw error;
-            proxyJobs.set(id, 0);
+            proxyJobs.set(hash, 0);
             notifyAssets();
           } finally {
             replacingProxies.delete(hash);
@@ -5035,7 +5052,7 @@ export function createBrowserBridge(
         }
       } finally {
         void hold?.release();
-        proxyJobs.delete(id);
+        proxyJobs.delete(hash);
         notifyAssets();
       }
       // The next load asks the engine again. Playback reads only online sources, so leave it alone.
@@ -5079,7 +5096,7 @@ export function createBrowserBridge(
       const hash = hashOf(descriptor);
       return {
         available: !!hash && proxies.has(hash),
-        generating: proxyJobs.get(id) ?? null,
+        generating: hash ? (proxyJobs.get(hash) ?? null) : null,
         reading: previewSelection.get(id)?.media ?? "original",
       };
     },

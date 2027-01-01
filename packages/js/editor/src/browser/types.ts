@@ -885,8 +885,9 @@ export interface BrowserBridge {
    *   When the file at the URL is replaced later (another length, or another strong `ETag` where
    *   the server exposes it), reading it fails with `media_changed`: import or relink it again.
    * - `contentHash: false`: fingerprints record no `content_sha256`, so a file is not read whole
-   *   (a long original over the network). A relink then compares the probed evidence only, and
-   *   `generateProxy` refuses the asset with `missing_asset`.
+   *   (a long original over the network). A relink then compares the probed evidence only,
+   *   `generateProxy` refuses the asset with `missing_asset`, and the asset is offline after
+   *   `EditorSession.open`.
    * - `thumbnail` (default `true`): the size of each picture's thumbnail. With `false` it is
    *   `null` and none of a video's pictures is decoded.
    * - `resources`: the files the SVG and Lottie documents among `files` refer to. A document draws

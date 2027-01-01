@@ -70,6 +70,7 @@ const audioAdapter = {
         hasAudio: true,
       },
       description: { id: `src-${file.name}`, kind: "audio", name: file.name },
+      fingerprint: { content_sha256: "a".repeat(64), byte_length: file.size },
       dispose() {},
     };
   },
