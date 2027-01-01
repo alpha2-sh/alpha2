@@ -220,6 +220,30 @@ for (const [label, { bytes, edits }] of Object.entries(FILES)) {
       }
     });
 
+  test(`${label}: any time shows the last picture that began by then`, async () => {
+    const decoder = await MediabunnyVideoDecoder.open("v", bytes, noHeaders);
+    const end = expected.at(-1)[0] + 9_000;
+    try {
+      for (let step = 0; step < 60; step += 1) {
+        const time = (step * 37_189) % end;
+        const shown = expected.findLast(([begins]) => begins <= time);
+        const { decodedTimeTicks, frame } = await decoder.refill({
+          sourceId: "v",
+          mediaTimeTicks: BigInt(time),
+          reason: step % 3 === 0 ? "seek" : "prefetch",
+          generation: 0,
+        });
+        assertShown(
+          [[Number(decodedTimeTicks), frame.picture]],
+          [shown ?? expected[0]],
+          `${time}`,
+        );
+      }
+    } finally {
+      decoder.close();
+    }
+  });
+
   test(`${label}: the picture after each one is the next it plays`, async () => {
     const decoder = await MediabunnyVideoDecoder.open("v", bytes, noHeaders);
     try {

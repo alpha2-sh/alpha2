@@ -163,11 +163,13 @@ export class KeyPictures {
 
 class PacketsToDecode extends EditPackets {
   readonly #track: InputVideoTrack;
+  readonly #endSeconds: number;
   readonly #skip: PacketSkip;
 
   constructor(track: InputVideoTrack, edit: PictureEdit, skip: PacketSkip) {
     super(track, edit);
     this.#track = track;
+    this.#endSeconds = edit.endSeconds;
     this.#skip = skip;
   }
 
@@ -197,7 +199,10 @@ class PacketsToDecode extends EditPackets {
         );
         continue;
       }
-      if (packet.timestamp <= this.#skip.toSeconds)
+      if (
+        packet.timestamp <= this.#skip.toSeconds &&
+        packet.timestamp < this.#endSeconds
+      )
         reached = Math.max(reached, packet.timestamp);
       yield packet;
     }
