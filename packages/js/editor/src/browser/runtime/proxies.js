@@ -331,7 +331,10 @@ async function targetSizeOf(file, longEdge, engine) {
   try {
     const video = await defaultVideoTrack(input);
     if (!video) throw proxyWithoutVideo(file);
-    return proxyTargetSize(await displaySize(video, await engine()), longEdge);
+    return proxyTargetSize(
+      await displaySize(file, video, await engine()),
+      longEdge,
+    );
   } finally {
     input.dispose();
   }

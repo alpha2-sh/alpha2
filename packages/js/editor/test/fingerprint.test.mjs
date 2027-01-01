@@ -37,9 +37,6 @@ const UNLIKE_THE_ENGINE = {
   "audio-adts-rate-change.aac":
     "mediabunny ends an ADTS stream where its sample rate changes",
   "audio-flac.ogg": "mediabunny does not read FLAC in Ogg",
-  "h264-clap-turned.mp4": "mediabunny does not read the container's crop",
-  "h264-clap.mp4": "mediabunny does not read the container's crop",
-  "h264-pixel-crop.mkv": "mediabunny does not read the container's crop",
 };
 
 test("an import records what every host measures", { skip }, async () => {

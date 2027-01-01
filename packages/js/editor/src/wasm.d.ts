@@ -38,6 +38,10 @@ declare module "alpha2/wasm" {
     description: Uint8Array,
     first_packet: Uint8Array,
   ): string;
+  export function containerCrop(
+    kind: "mp4" | "matroska",
+    header: Uint8Array,
+  ): string | undefined;
   export function pictureGrid(
     timestamps: BigInt64Array,
     num: bigint,

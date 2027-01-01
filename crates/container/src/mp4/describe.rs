@@ -8,7 +8,7 @@ use alpha2_media::{
 use bytes::{BufMut, Bytes, BytesMut};
 
 use super::boxes::{RawBox, Reader, children, find};
-use super::movie::{AudioFields, EntryFields, Matrix, SampleEntry, Trak};
+use super::movie::{AudioFields, Brands, EntryFields, Matrix, SampleEntry, Trak, parse_stsd};
 use crate::{
     AudioCodec, AudioTrack, DemuxError, FourCc, PcmFormat, TrackKind, VideoCodec, VideoTrack,
 };
@@ -424,6 +424,27 @@ fn clean_aperture(entry: &SampleEntry, width: u32, height: u32) -> Option<Contai
         left: u32::try_from(left).ok()?,
         right: u32::try_from(right).ok()?,
     })
+}
+
+/// What the `clap` box of a video track's first sample entry hides of its pictures, from the
+/// payload of the track's `stsd` box; `None` when it hides nothing.
+#[must_use]
+pub fn mp4_video_crop(stsd: &[u8]) -> Option<ContainerCrop> {
+    let table = RawBox {
+        kind: FourCc(*b"stsd"),
+        header: 0,
+        bytes: Bytes::copy_from_slice(stsd),
+    };
+    let mut trak = Trak {
+        handler: *b"vide",
+        ..Trak::default()
+    };
+    parse_stsd(&table, &mut trak, Brands::default()).ok()?;
+    let entry = trak.entries.first()?;
+    let EntryFields::Video { width, height } = entry.fields else {
+        return None;
+    };
+    clean_aperture(entry, u32::from(width), u32::from(height))
 }
 
 fn sound_boxes(entry: &SampleEntry) -> Vec<RawBox> {

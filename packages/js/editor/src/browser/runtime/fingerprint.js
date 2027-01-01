@@ -8,6 +8,7 @@ import {
 import {
   defaultAudioTrack,
   defaultVideoTrack,
+  streamCrop,
   streamSampleAspect,
   streamSound,
   streamVisibleSize,
@@ -77,7 +78,7 @@ export async function probeEvidence(
     if (video) {
       const binding = await engine();
       const rate = await orUnstated(measuredRate(video, binding));
-      const shown = await displaySize(video, binding);
+      const shown = await displaySize(file, video, binding);
       streams.video = {
         width: shown.width,
         height: shown.height,
@@ -134,17 +135,25 @@ function decodesTo(header, decoded) {
 /**
  * A video track's displayed size in square pixels, rotated as shown, as every host computes it
  * ({@link streamVisibleSize}, {@link streamSampleAspect}). Rejects when the file could not be read.
+ * @param {import("./media-end.js").MediaFile} file
  * @param {import("mediabunny").InputVideoTrack} track
  * @param {import("alpha2/mediabunny").VideoHeaderBinding} binding
  * @returns {Promise<{ width: number, height: number }>}
  */
-export async function displaySize(track, binding) {
+export async function displaySize(file, track, binding) {
   const packets = new EncodedPacketSink(track);
-  const visible = await streamVisibleSize(track, packets, binding, orUnstated);
+  const crop = await streamCrop(file, track, binding, orUnstated);
+  const visible = await streamVisibleSize(
+    track,
+    packets,
+    binding,
+    crop,
+    orUnstated,
+  );
   const { width, height } = squarePixelSize(
     visible.width,
     visible.height,
-    await streamSampleAspect(track, packets, binding, orUnstated),
+    await streamSampleAspect(track, packets, binding, crop, orUnstated),
   );
   return track.rotation % 180 === 0
     ? { width, height }
