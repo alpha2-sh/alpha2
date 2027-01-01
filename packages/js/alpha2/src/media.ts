@@ -243,11 +243,41 @@ export async function readVideoOrientation(
   track: OrientedTrack,
 ): Promise<VideoOrientation> {
   const reader = new ByteReader(container);
-  const head = await reader.read(0, 4);
-  if (head.length === 4 && readU32(head, 0) === EBML_MAGIC)
+  if (await startsMatroska(reader))
     return matroskaOrientation(reader, track.number);
   const [a = 1, b = 0, , c = 0, d = 1] = await track.getTransformationMatrix();
   return matrixOrientation([a, b, c, d]);
+}
+
+/**
+ * What `container` crops of the pictures of `track`, `undefined` for nothing. Rejects when the file
+ * could not be read.
+ */
+export async function readContainerCrop(
+  container: ContainerBytes,
+  track: Pick<OrientedTrack, "number">,
+  binding: VideoHeaderBinding,
+): Promise<ContainerCrop | undefined> {
+  const reader = new ByteReader(container);
+  const matroska = await startsMatroska(reader);
+  const header = matroska
+    ? (await matroskaVideoTrack(reader, track.number))?.entry
+    : (await isobmffTrack(reader, "vide", track.number))?.sampleEntries;
+  if (
+    header === undefined ||
+    header.end - header.start > MAX_SAMPLE_ENTRY_BYTES
+  )
+    return undefined;
+  const crop = binding.containerCrop(
+    matroska ? "matroska" : "mp4",
+    await reader.read(header.start, header.end - header.start),
+  );
+  return crop === undefined ? undefined : (JSON.parse(crop) as ContainerCrop);
+}
+
+async function startsMatroska(reader: ByteReader): Promise<boolean> {
+  const head = await reader.read(0, 4);
+  return head.length === 4 && readU32(head, 0) === EBML_MAGIC;
 }
 
 function startsIsobmff(head: Uint8Array): boolean {
@@ -845,11 +875,12 @@ async function stripsHeaders(
   );
 }
 
-/** FFmpeg reads a roll as a counter-clockwise turn and a 180 degree yaw as a mirror. */
-async function matroskaOrientation(
+async function matroskaVideoTrack(
   reader: ByteReader,
   number: number,
-): Promise<VideoOrientation> {
+): Promise<
+  { readonly entry: Element; readonly track: MatroskaTrack } | undefined
+> {
   const walk = { left: MAX_BOXES_PER_LEVEL };
   const seen = new Set<number>();
   let videoTracks = 0;
@@ -870,19 +901,26 @@ async function matroskaOrientation(
     if (!track.width || !track.height) continue;
     seen.add(track.number);
     videoTracks += 1;
-    if (videoTracks < number) continue;
-    const { pose } = track;
-    if (
-      pose === undefined ||
-      pose.type !== 0 ||
-      pose.pitch !== 0 ||
-      (pose.yaw !== 0 && Math.abs(pose.yaw) !== 180) ||
-      !Number.isFinite(pose.roll)
-    )
-      return UPRIGHT;
-    return rotationOrientation(-pose.roll, pose.yaw !== 0);
+    if (videoTracks === number) return { entry, track };
   }
-  return UPRIGHT;
+  return undefined;
+}
+
+/** FFmpeg reads a roll as a counter-clockwise turn and a 180 degree yaw as a mirror. */
+async function matroskaOrientation(
+  reader: ByteReader,
+  number: number,
+): Promise<VideoOrientation> {
+  const pose = (await matroskaVideoTrack(reader, number))?.track.pose;
+  if (
+    pose === undefined ||
+    pose.type !== 0 ||
+    pose.pitch !== 0 ||
+    (pose.yaw !== 0 && Math.abs(pose.yaw) !== 180) ||
+    !Number.isFinite(pose.roll)
+  )
+    return UPRIGHT;
+  return rotationOrientation(-pose.roll, pose.yaw !== 0);
 }
 
 /** A demuxer-independent encoded video source consumed by WebCodecs. */
@@ -2186,6 +2224,7 @@ import {
   type ChromaSiting,
   chromaSitingForStream,
   needsFirstPacket,
+  type ContainerCrop,
   type SampleAspect,
   type VideoHeaderBinding,
 } from "./chroma-siting.js";

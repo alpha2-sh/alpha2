@@ -44,9 +44,6 @@ const UNLIKE_THE_ENGINE = {
   "joined-alac-rates.m4a": "mediabunny keeps the last sample entry of a track",
   "joined-alac-stereo-mono.m4a":
     "mediabunny keeps the last sample entry of a track",
-  "h264-clap-turned.mp4": "mediabunny does not read the container's crop",
-  "h264-clap.mp4": "mediabunny does not read the container's crop",
-  "h264-pixel-crop.mkv": "mediabunny does not read the container's crop",
 };
 
 test("an import records what every host measures", { skip }, async () => {

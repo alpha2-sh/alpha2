@@ -1,7 +1,12 @@
 // Decoded frames reach the engine as planar YUV for its own shader to convert, because a canvas or
 // external texture would tone-map or clip HDR and misplace subsampled chroma.
 
-import type { ChromaSiting, SampleAspect } from "./chroma-siting.js";
+import type {
+  ChromaSiting,
+  ContainerCrop,
+  PictureSize,
+  SampleAspect,
+} from "./chroma-siting.js";
 import type { FrameUploadReceipt } from "./effects.js";
 import type { KnownErrorCode } from "./export-failure.js";
 import type { ColorMetadata } from "./generated/project-schema.js";
@@ -584,20 +589,63 @@ export function squarePixelSize(
     : { width, height: Math.floor((height * den * 2 + num) / (2 * num)) };
 }
 
+/** The part of a `visible` picture that `crop` leaves, all of it when nothing would be left. */
+export function withinCrop(
+  visible: PictureSize,
+  crop: ContainerCrop | undefined,
+): PictureSize {
+  if (crop === undefined) return visible;
+  const width = visible.width - crop.left - crop.right;
+  const height = visible.height - crop.top - crop.bottom;
+  return width > 0 && height > 0 ? { width, height } : visible;
+}
+
+function croppedRect(
+  frame: VideoFrame,
+  visible: DOMRectReadOnly,
+  crop: ContainerCrop | undefined,
+): DOMRectInit | undefined {
+  const size = withinCrop(visible, crop);
+  if (crop === undefined || size === visible) return undefined;
+  const [columns, rows] = chromaStep(frame.format);
+  const x = visible.x + crop.left;
+  const y = visible.y + crop.top;
+  return {
+    x: x - (x % columns),
+    y: y - (y % rows),
+    width: size.width,
+    height: size.height,
+  };
+}
+
+// WebCodecs, "Verify Rect Offset Alignment": a visible rectangle starts at a whole chroma sample.
+function chromaStep(
+  format: VideoPixelFormat | null,
+): readonly [columns: number, rows: number] {
+  if (format === null || format.startsWith("I420") || format === "NV12")
+    return [2, 2];
+  return format.startsWith("I422") ? [2, 1] : [1, 1];
+}
+
 /**
- * `frame` with the display size its track's sample `aspect` gives its visible picture: itself when
- * it has that size, else a new frame over the same picture, and `frame` is closed. Safari's
- * decoders ignore the display aspect of their configuration, and a frame a demuxer merged from
- * color and alpha planes has none.
+ * `frame` less what its track's `crop` hides, with the display size the sample `aspect` gives what
+ * is left: itself when it is that already, else a new frame over the same picture, and `frame` is
+ * closed. Safari's decoders ignore the display aspect of their configuration, and a frame a demuxer
+ * merged from color and alpha planes has none.
  */
 export function shownAs(
   frame: VideoFrame,
   aspect: SampleAspect | undefined,
+  crop?: ContainerCrop,
 ): VideoFrame {
   const visible = frame.visibleRect;
-  if (aspect === undefined || !visible) return frame;
-  const shown = squarePixelSize(visible.width, visible.height, aspect);
+  if (!visible) return frame;
+  const visibleRect = croppedRect(frame, visible, crop);
+  if (aspect === undefined && visibleRect === undefined) return frame;
+  const size = withinCrop(visible, crop);
+  const shown = squarePixelSize(size.width, size.height, aspect);
   if (
+    visibleRect === undefined &&
     frame.displayWidth === shown.width &&
     frame.displayHeight === shown.height
   )
@@ -606,6 +654,7 @@ export function shownAs(
     return new VideoFrame(frame, {
       timestamp: frame.timestamp,
       duration: frame.duration ?? undefined,
+      ...(visibleRect === undefined ? {} : { visibleRect }),
       displayWidth: shown.width,
       displayHeight: shown.height,
     });

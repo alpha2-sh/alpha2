@@ -33,6 +33,7 @@ export {
   probeAudioStreams,
   probePlanarDecode,
   streamChromaSiting,
+  streamCrop,
   streamSampleAspect,
   streamSound,
   streamVisibleSize,
