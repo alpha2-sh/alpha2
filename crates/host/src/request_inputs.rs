@@ -54,6 +54,14 @@ impl RequestInputs<'_> {
         named
     }
 
+    pub fn stamped_files(&self) -> crate::render_cache::StampedFiles {
+        let mut files = crate::render_cache::StampedFiles::default();
+        for (_, path) in self.named() {
+            files.add(path);
+        }
+        files
+    }
+
     /// # Errors
     /// `INVALID_REQUEST` naming the input, or `IO_ERROR` when a file's identity cannot be read.
     pub fn refuse_outputs(

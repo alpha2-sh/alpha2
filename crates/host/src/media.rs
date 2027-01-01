@@ -2,7 +2,6 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use crate::capture::FrameCapture;
 use crate::error::HostPipelineError;
 use crate::render_cache::BakedFrame;
 use crate::trace::VideoFrameTrace;
@@ -110,7 +109,6 @@ impl PendingVideoReadback {
     pub fn finish_into(
         self,
         frame: &mut Yuv420pFrameBuffer,
-        capture: Option<&mut FrameCapture>,
         bake: Option<&mut BakedFrame>,
     ) -> Result<(), HostPipelineError> {
         if self.readback.pixel_layout().is_some() {
@@ -137,13 +135,6 @@ impl PendingVideoReadback {
         self.readback
             .finish_into(&mut targets)
             .map_err(HostPipelineError::from_error)?;
-        if let Some(capture) = capture {
-            capture.write(
-                (targets.y.bytes(), y_stride),
-                (targets.u.bytes(), chroma_stride),
-                (targets.v.bytes(), chroma_stride),
-            )?;
-        }
         if let Some(bake) = bake {
             let chroma = (width.div_ceil(2), height.div_ceil(2));
             bake.y = pack_rows(targets.y.bytes(), y_stride, (width, height));
@@ -163,35 +154,24 @@ impl PendingVideoReadback {
 
 pub fn finish_drawn(
     frame: &mut Yuv420pFrameBuffer,
-    capture: Option<&mut FrameCapture>,
     bake: Option<&mut BakedFrame>,
 ) -> Result<(), HostPipelineError> {
-    if capture.is_none() && bake.is_none() {
+    let Some(bake) = bake else {
         return Ok(());
-    }
+    };
     let (width, height) = frame.dimensions();
     let planes = frame.begin_write().map_err(HostPipelineError::from_error)?;
     let (y_stride, chroma_stride) = (planes.y_stride, planes.chroma_stride);
-    if let Some(capture) = capture {
-        capture.write(
-            (&*planes.y, y_stride),
-            (&*planes.u, chroma_stride),
-            (&*planes.v, chroma_stride),
-        )?;
-    }
-    if let Some(bake) = bake {
-        let chroma = (width.div_ceil(2), height.div_ceil(2));
-        bake.y = pack_rows(planes.y, y_stride, (width, height));
-        bake.u = pack_rows(planes.u, chroma_stride, chroma);
-        bake.v = pack_rows(planes.v, chroma_stride, chroma);
-    }
+    let chroma = (width.div_ceil(2), height.div_ceil(2));
+    bake.y = pack_rows(planes.y, y_stride, (width, height));
+    bake.u = pack_rows(planes.u, chroma_stride, chroma);
+    bake.v = pack_rows(planes.v, chroma_stride, chroma);
     Ok(())
 }
 
 pub fn unpack_baked(
     baked: &BakedFrame,
     frame: &mut Yuv420pFrameBuffer,
-    capture: Option<&mut FrameCapture>,
 ) -> Result<(), HostPipelineError> {
     let (width, height) = frame.dimensions();
     let chroma = (width.div_ceil(2), height.div_ceil(2));
@@ -200,13 +180,6 @@ pub fn unpack_baked(
     unpack_rows(&baked.y, planes.y, y_stride, (width, height));
     unpack_rows(&baked.u, planes.u, chroma_stride, chroma);
     unpack_rows(&baked.v, planes.v, chroma_stride, chroma);
-    if let Some(capture) = capture {
-        capture.write(
-            (&baked.y, width),
-            (&baked.u, chroma.0),
-            (&baked.v, chroma.0),
-        )?;
-    }
     Ok(())
 }
 

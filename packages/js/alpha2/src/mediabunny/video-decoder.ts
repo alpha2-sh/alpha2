@@ -42,7 +42,7 @@ import {
   type VideoOrientation,
 } from "../media.js";
 import { mediaSource } from "../media-source.js";
-import { PictureSink } from "./picture-sink.js";
+import { type KeyPicture, KeyPictures, PictureSink } from "./picture-sink.js";
 import {
   streamChromaSiting,
   streamSampleAspect,
@@ -54,8 +54,10 @@ import {
   DEFAULT_STALL_TIMEOUT_MS,
   defaultVideoTrack,
   type MediabunnyInput,
+  type PictureClock,
+  readPictureClock,
   TICKS_PER_SECOND,
-  trackPresentationSlack,
+  ticksOfSeconds,
 } from "./shared.js";
 
 const MAX_BACKWARD_STEP_TICKS = 240_000n;
@@ -99,7 +101,7 @@ interface VideoTrackDecoding {
   readonly streamColor: VideoColorSpaceInit;
   readonly sampleAspect: SampleAspect | undefined;
   readonly orientation: VideoOrientation;
-  readonly slack: bigint;
+  readonly clock: PictureClock;
   readonly opaquePicture: OpaquePicture | null;
 }
 
@@ -201,16 +203,17 @@ async function openVideoTrack(
     const refusal = await videoDecodeRefusal(resource, track);
     if (refusal !== undefined) return { input, track, refusal };
     const orientation = await readVideoOrientation(resource, track);
+    const clock = await readPictureClock(track, binding);
     const packets = new EncodedPacketSink(track);
     const sampleAspect = await streamSampleAspect(track, packets, binding);
     const decoding = {
       packets,
-      keyframes: new KeyframeIndex(packets),
+      keyframes: new KeyframeIndex(new KeyPictures(packets, clock.grid)),
       chromaSiting: await streamChromaSiting(track, packets, binding),
       streamColor: await track.getColorSpace(),
       sampleAspect,
       orientation,
-      slack: await trackPresentationSlack(track, packets),
+      clock,
       opaquePicture: await opaquePictureOf(
         track,
         packets,
@@ -265,6 +268,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   readonly #orientation: VideoOrientation;
   readonly #cache: MediabunnyFrameWindow;
   readonly #reverse: ReverseFrameWindow;
+  readonly #clock: PictureClock;
   readonly #slack: bigint;
   #reverseCacheHits = 0;
   #reverseWindowsBuilt = 0;
@@ -279,7 +283,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       streamColor,
       sampleAspect,
       orientation,
-      slack,
+      clock,
       opaquePicture,
     }: VideoTrackDecoding,
     releaseInput: () => void,
@@ -300,6 +304,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#track = track;
     this.#openedAcceleration = hardwareAcceleration;
     this.#hardwareAcceleration = hardwareAcceleration;
+    this.#clock = clock;
     this.#sink = this.#newSink();
     this.#packets = packets;
     this.#keyframes = keyframes;
@@ -308,13 +313,16 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#sampleAspect = sampleAspect;
     this.#orientation = orientation;
     this.#stallTimeoutMs = limits.stallTimeoutMs;
-    this.#slack = slack;
+    this.#slack = clock.slack;
     this.#cache = new MediabunnyFrameWindow(
       limits.maxCachedFrameBytes,
       limits.maxCachedFrames,
-      slack,
+      clock.slack,
     );
-    this.#reverse = new ReverseFrameWindow(limits.maxReverseFrameBytes, slack);
+    this.#reverse = new ReverseFrameWindow(
+      limits.maxReverseFrameBytes,
+      clock.slack,
+    );
   }
 
   /**
@@ -663,7 +671,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       start = await this.#keyframeStart(target + this.#slack);
       this.#requireOpen();
       mustSeek =
-        ticksOfSeconds(start.seconds) > this.#cursorTicks + this.#slack;
+        ticksOfSeconds(start.shownSeconds) > this.#cursorTicks + this.#slack;
     }
     if (mustSeek) {
       await this.#resetIterator();
@@ -744,16 +752,18 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
 
   #startAt(start: KeyframeStart, generation: number): void {
     this.#sink = this.#newSink();
-    this.#iterator = this.#sink.samples(start.seconds)[Symbol.asyncIterator]();
+    this.#iterator = this.#sink
+      .samplesFromStored(start.storedSeconds)
+      [Symbol.asyncIterator]();
     this.#place = {};
     this.#generation = generation;
     this.#headSinceSeek = start.head;
     this.#keyframeNext = true;
-    this.#startTicks = ticksOfSeconds(start.seconds);
+    this.#startTicks = ticksOfSeconds(start.shownSeconds);
   }
 
   #newSink(): PictureSink {
-    return new PictureSink(this.#track, {
+    return new PictureSink(this.#track, this.#clock.grid, {
       hardwareAcceleration: this.#hardwareAcceleration,
     });
   }
@@ -852,10 +862,12 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     await this.#resetIterator();
     this.#cache.clear();
     this.#reverse.clear();
-    const seconds = await this.#keyframeSeconds(target);
+    const { storedSeconds } = await this.#keyframeStart(target);
     this.#requireOpen();
     this.#sink = this.#newSink();
-    const iterator = this.#sink.samples(seconds)[Symbol.asyncIterator]();
+    const iterator = this.#sink
+      .samplesFromStored(storedSeconds)
+      [Symbol.asyncIterator]();
     let floor: bigint | undefined;
     try {
       for (;;) {
@@ -913,21 +925,14 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     });
   }
 
-  async #keyframeSeconds(target: bigint): Promise<number> {
-    return (await this.#keyframeStart(target)).seconds;
-  }
-
   async #keyframeStart(target: bigint): Promise<KeyframeStart> {
     const seconds = Number(target) / TICKS_PER_SECOND;
     const key = await this.#keyframes.before(seconds);
-    if (key !== null) return { seconds: Math.min(seconds, key), head: false };
-    const first = await this.#packets.getFirstKeyPacket({
-      verifyKeyPackets: true,
-    });
-    return {
-      seconds: Math.min(seconds, first?.timestamp ?? seconds),
-      head: true,
-    };
+    const from = key ?? (await this.#keyframes.first());
+    const head = key === null;
+    return from === null || from.shownSeconds > seconds
+      ? { shownSeconds: seconds, storedSeconds: seconds, head }
+      : { ...from, head };
   }
 
   async #endIterator(): Promise<void> {
@@ -953,41 +958,43 @@ function frameTicks(frame: VideoFrame): bigint {
   );
 }
 
-function ticksOfSeconds(seconds: number): bigint {
-  return BigInt(Math.round(seconds * TICKS_PER_SECOND));
-}
-
 class KeyframeIndex {
-  readonly #packets: EncodedPacketSink;
+  readonly #pictures: KeyPictures;
   readonly #foundUntil = new Map<number, number>();
-  #starts: number[] = [];
+  #starts: KeyPicture[] = [];
 
-  constructor(packets: EncodedPacketSink) {
-    this.#packets = packets;
+  constructor(pictures: KeyPictures) {
+    this.#pictures = pictures;
   }
 
-  async before(seconds: number): Promise<number | null> {
-    const known = this.#starts.filter((start) => start <= seconds).at(-1);
+  first(): Promise<KeyPicture | null> {
+    return this.#pictures.first();
+  }
+
+  async before(seconds: number): Promise<KeyPicture | null> {
+    const known = this.#starts
+      .filter(({ shownSeconds }) => shownSeconds <= seconds)
+      .at(-1);
     if (
       known !== undefined &&
-      seconds <= (this.#foundUntil.get(known) ?? known)
+      seconds <=
+        (this.#foundUntil.get(known.shownSeconds) ?? known.shownSeconds)
     )
       return known;
-    const key = await this.#packets.getKeyPacket(seconds, {
-      verifyKeyPackets: true,
-    });
+    const key = await this.#pictures.before(seconds);
     if (key === null) return null;
-    const start = key.timestamp;
+    const start = key.shownSeconds;
     const last = this.#foundUntil.get(start);
     if (last === undefined)
-      this.#starts = [...this.#starts, start].sort((a, b) => a - b);
+      this.#starts = [...this.#starts, key].sort(
+        (a, b) => a.shownSeconds - b.shownSeconds,
+      );
     this.#foundUntil.set(start, Math.max(last ?? start, seconds));
-    return start;
+    return key;
   }
 }
 
-interface KeyframeStart {
-  readonly seconds: number;
+interface KeyframeStart extends KeyPicture {
   readonly head: boolean;
 }
 

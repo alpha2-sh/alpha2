@@ -138,7 +138,97 @@ def test_a_refusal_is_a_tool_error_naming_where() -> None:
 def test_templates_load_from_directories(tmp_path: Path) -> None:
     (tmp_path / "card.json").write_text(json.dumps(CARD), encoding="utf-8")
     (tmp_path / "notes.json").write_text("{}", encoding="utf-8")
-    assert load_templates([str(tmp_path)]) == [CARD]
+    assert load_templates([str(tmp_path)]) == ([CARD], [])
+
+
+NODE = {
+    "template": {"id": "acme/a-badge", "version": 1, "kind": "node"},
+    "params": [],
+    "node": {"type": "box", "background": "#ff0000", "width": 20, "height": 20},
+}
+
+
+def test_a_broken_template_file_is_named_and_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from alpha2 import __main__ as command
+
+    uses_badge = {
+        **CARD,
+        "template": {**CARD["template"], "id": "acme/b"},
+        "params": [],
+        "body": {"type": "acme/a-badge", "with": {}},
+    }
+    documents = {
+        "card": json.dumps(CARD),
+        "first-uses-z": json.dumps(uses_badge),
+        "half": json.dumps({"template": {"title": "half written"}, "params": []}),
+        "not-json": "not json",
+        "twin": json.dumps(CARD),
+        "z-badge": json.dumps(NODE),
+    }
+    for name, text in documents.items():
+        (tmp_path / f"{name}.json").write_text(text, encoding="utf-8")
+    served: list[Server] = []
+    monkeypatch.setattr(mcp, "serve", served.append)
+    command.main(["mcp", "--templates", str(tmp_path)])
+    printed = capsys.readouterr().err
+    [server] = served
+    assert server.templates == [CARD, uses_badge, NODE]
+    listed = answer(server, "templates", {})["structuredContent"]
+    assert [template["id"] for template in listed["templates"]][:3] == [
+        "acme/card",
+        "acme/b",
+        "acme/a-badge",
+    ]
+    skipped = {Path(entry["file"]).stem: entry["problem"] for entry in listed["skipped"]}
+    assert list(skipped) == ["half", "not-json", "twin"]
+    assert "template" in skipped["half"] and "id" in skipped["half"]
+    assert "is not JSON" in skipped["not-json"]
+    assert skipped["twin"].endswith(f"is already that of {tmp_path / 'card.json'}")
+    for name in skipped:
+        assert str(tmp_path / f"{name}.json") in printed
+    for tool, arguments in (
+        ("compose_reference", {}),
+        ("template_data_schema", {"template": "alpha2/circle-reveal"}),
+        ("bind_template", {"template": "acme/b"}),
+    ):
+        assert answer(server, tool, arguments)["isError"] is False, tool
+
+
+def test_a_missing_required_argument_is_named_and_a_fault_of_the_server_is_not_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for tool, name in (
+        ("template_data_schema", "template"),
+        ("describe_project", "project"),
+        ("render_video", "output"),
+    ):
+        assert refusal(answer(Server(), tool, {})) == f"missing argument '{name}'"
+    monkeypatch.setattr(Server, "all_templates", lambda _server: [{}])
+    faulty = answer(Server(), "templates", {})
+    assert refusal(faulty) == "KeyError: 'template'"
+    assert faulty["structuredContent"]["code"] == "INTERNAL"
+
+
+def test_a_raw_source_without_a_file_is_a_warning_of_check_and_a_refusal_to_render(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    root, _ = rooted(tmp_path)
+    server = Server(roots=[str(root)], host_path=still_host(tmp_path, fake_host))
+    picture = str(root / "a.png")
+    source = {"id": "pic", "locator": picture, "kind": "image"}
+    told = 'the source "pic" of a raw node has no file; give its path in the node\'s `assets`'
+    for assets in ({}, {"pic": picture}):
+        raw = {"type": "raw", "sources": [source], "assets": assets, "tracks": []}
+        spec = {"spec": {**SPEC, "overlays": [raw]}}
+        warnings = answer(server, "check", spec)["structuredContent"]["warnings"]
+        rendered = answer(server, "render_frame", spec)
+        if assets:
+            assert warnings == [] and rendered["isError"] is False
+        else:
+            assert [warning.startswith(told) for warning in warnings] == [True]
+            assert refusal(rendered) == warnings[0]
 
 
 def test_the_compose_reference_lists_nodes_templates_and_themes() -> None:
@@ -264,6 +354,28 @@ def test_a_spec_that_does_not_compile_is_answered_with_its_diagnostics(tmp_path:
     )
     assert "template: invalid" in refusal(unbound)
     assert unbound["structuredContent"]["path"] == "data.colour"
+
+
+def test_a_file_that_gives_a_field_twice_is_refused_naming_it(tmp_path: Path) -> None:
+    server = Server(host_path=sys.executable, roots=[str(tmp_path)])
+    once = '"width": 64, '
+    spec = (
+        '{"duration": 1, "canvas": {"width": 64, "height": 36},'
+        ' "body": {"type": "color", "color": "#336699"}}'
+    )
+    path = tmp_path / "spec.json"
+    path.write_text(spec, encoding="utf-8")
+    assert answer(server, "check", {"spec": str(path)})["isError"] is False
+    path.write_text(spec.replace(once, once * 2), encoding="utf-8")
+    refused = answer(server, "check", {"spec": str(path)})
+    assert refused["isError"] is True
+    assert "width" in refused["content"][0]["text"]
+    template = tmp_path / "card.json"
+    template.write_text(
+        json.dumps(CARD).replace('"duration": 1', '"duration": 1, "duration": 2'), encoding="utf-8"
+    )
+    refused = answer(server, "template_data_schema", {"template": str(template)})
+    assert 'gives the field "duration" twice' in refused["content"][0]["text"]
 
 
 def raw_call(name: Any, arguments: Any) -> str:
@@ -637,7 +749,10 @@ class Session:
             thread.start()
 
     def send(self, message: dict[str, Any]) -> None:
-        os.write(self._write, json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+        self.write({"jsonrpc": "2.0", **message})
+
+    def write(self, message: Any) -> None:
+        os.write(self._write, json.dumps(message).encode() + b"\n")
 
     def ids(self) -> list[Any]:
         return [message.get("id") for message in self.received]
@@ -679,6 +794,62 @@ def test_a_call_cancelled_while_it_waits_never_reaches_the_host(
     assert session.ids() == [1]
     assert session.received[0]["result"]["isError"] is False
     assert lines_in(log) == ["export"]
+
+
+BATCHES = "2025-03-26"
+
+
+def ping(request_id: int) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "method": "ping"}
+
+
+def test_a_batch_is_answered_with_one_array_where_the_version_has_batches() -> None:
+    notice = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    first = {"jsonrpc": "2.0", "id": 9, "method": "initialize", "params": {}}
+    pings, empty, number, started, mixed = exchange(
+        Server(templates=[CARD]),
+        [ping(1), ping(2)],
+        [notice],
+        [],
+        [1],
+        [first, ping(5)],
+        [ping(3), notice, call("template_data_schema", {"template": "acme/card"}, 4)],
+        version=BATCHES,
+    )
+    assert pings == [{"jsonrpc": "2.0", "id": n, "result": {}} for n in (1, 2)]
+    assert {reply["id"]: "result" in reply for reply in mixed} == {3: True, 4: True}
+    assert (empty["id"], empty["error"]["code"]) == (None, -32600)
+    assert [(reply["id"], reply["error"]["code"]) for reply in number] == [(None, -32600)]
+    assert started[0]["error"]["code"] == -32600
+    assert started[1] == {"jsonrpc": "2.0", "id": 5, "result": {}}
+
+
+def test_a_batch_is_refused_where_the_version_has_none() -> None:
+    [refused] = exchange(Server(), [ping(1), ping(2)], version="2025-06-18")
+    writer = io.BytesIO()
+    serve(Server(), io.BytesIO(json.dumps([ping(1)]).encode() + b"\n"), writer)
+    for reply in (refused, json.loads(writer.getvalue())):
+        assert (reply["id"], reply["error"]["code"]) == (None, -32600)
+        assert "has no batches" in reply["error"]["message"]
+
+
+def test_a_call_cancelled_in_a_batch_is_left_out_of_its_array(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    host_path = cancellable_host(tmp_path, fake_host, log, seconds=20)
+    session = Session(Server(roots=[str(tmp_path)], host_path=host_path))
+    session.send({"id": 0, "method": "initialize", "params": {"protocolVersion": BATCHES}})
+    session.write([ping(1), render(tmp_path / "a.mp4", 2)])
+    wait_for(lambda: lines_in(log) == ["export"])
+    assert len(session.received) == 1
+    session.send({"method": "notifications/cancelled", "params": {"requestId": 2}})
+    wait_for(lambda: len(session.received) == 2)
+    session.write([render(tmp_path / "b.mp4", 3)])
+    wait_for(lambda: lines_in(log).count("export") == 2)
+    session.send({"method": "notifications/cancelled", "params": {"requestId": 3}})
+    session.end()
+    assert session.received[1:] == [[{"jsonrpc": "2.0", "id": 1, "result": {}}]]
 
 
 def test_a_call_whose_id_is_in_use_is_refused(tmp_path: Path, fake_host: FakeHost) -> None:
@@ -903,7 +1074,7 @@ def test_files_are_read_as_utf_8_or_as_marked_utf_16(encoding: str, tmp_path: Pa
     templates = tmp_path / "templates"
     templates.mkdir()
     write(templates / "t.json", CARD)
-    [template] = load_templates([str(templates)])
+    [template], _ = load_templates([str(templates)])
     assert template == CARD
 
 

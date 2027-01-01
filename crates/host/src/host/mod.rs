@@ -170,7 +170,10 @@ pub struct Host {
     /// plan probes the files itself.
     pub conformed_video_frames: Option<HashMap<String, crate::assets::VideoFrameSize>>,
     pub opaque_sources: HashMap<alpha2_media::SourceId, alpha2_eval::OpaqueSource>,
-    pub render_cache: Option<(crate::render_cache::RenderCacheRequest, [u8; 32])>,
+    pub render_cache: Option<(
+        crate::render_cache::RenderCacheRequest,
+        crate::render_cache::Snapshot,
+    )>,
     pub input_policy: crate::config::VideoInputPolicy,
     pub strategy: crate::config::ExportStrategy,
     pub paced: Option<crate::proxy_request::PacedPictures>,

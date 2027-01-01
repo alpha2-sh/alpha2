@@ -611,7 +611,7 @@ Severity `error`, level 1.
 
 ## model.too_many_caption_cues
 
-A caption track holds more than `MAX_CLIPS_PER_TRACK` cues.
+A caption track holds more than `MAX_CAPTION_FILE_CUES` cues.
 
 Severity `error`, level 1.
 
@@ -636,6 +636,12 @@ Severity `error`, level 1.
 ## model.too_many_compositions
 
 The project contains too many compositions.
+
+Severity `error`, level 1.
+
+## model.too_many_cues_at_once
+
+A caption track shows more than `MAX_CUES_AT_ONCE` cues at once.
 
 Severity `error`, level 1.
 

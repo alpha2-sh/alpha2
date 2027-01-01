@@ -2,10 +2,8 @@
 
 use super::*;
 
-/// A seek to a keyframe stored a few ticks after the time (30 fps in milliseconds) lands on it
-/// rather than decoding the previous GOP.
 #[test]
-fn a_seek_lands_on_a_keyframe_stored_up_to_the_slack_after_its_time() {
+fn a_seek_lands_on_a_keyframe_its_container_rounds_to_a_later_time() {
     let path = corpus("frame-rounding-30-gop32.mkv");
     let presented = presented_ticks(&path);
     let mut decoder = NativeDecoder::open(&path).expect("decoder");
@@ -13,7 +11,7 @@ fn a_seek_lands_on_a_keyframe_stored_up_to_the_slack_after_its_time() {
         .expect("rate")
         .frame_start(32)
         .expect("frame start");
-    assert!(presented[32] > time.ticks());
+    assert_eq!(presented[32], time.ticks());
     let frames_decoded = || crate::decode::VIDEO_FRAMES_DECODED.with(std::cell::Cell::get);
     let before = frames_decoded();
     let result = decoder
@@ -744,5 +742,13 @@ fn a_video_for_windows_track_in_matroska_has_its_times_as_an_avi_does() {
     let avi = std::fs::read(corpus("mpeg4-b-frames.avi")).expect("fixture");
     let path = output_path("vfw").with_extension("mkv");
     std::fs::write(&path, video_for_windows_in_matroska(&avi)).expect("write");
-    assert_pictures_have_their_times(&path, |picture| (picture * 1_000 + 15) / 30 * 120);
+    assert_pictures_have_their_times(&path, |picture| picture * 4_000);
+}
+
+#[test]
+fn a_keyframe_is_named_at_its_frame_start_when_its_container_rounds_it() {
+    let decoder = NativeDecoder::open(corpus("frame-rounding-30-gop32.mkv")).expect("decoder");
+    let keyframe = |ticks| decoder.keyframe_before(MediaTime::from_ticks(ticks));
+    assert_eq!(keyframe(127_999), Some(MediaTime::ZERO));
+    assert_eq!(keyframe(128_000), Some(MediaTime::from_ticks(128_000)));
 }

@@ -631,10 +631,10 @@ impl Host {
             .render_cache
             .as_ref()
             .filter(|_| pixels.is_yuv420p())
-            .and_then(|(request, identity)| {
+            .and_then(|(request, snapshot)| {
                 crate::render_cache::RenderCache::open(
                     request,
-                    *identity,
+                    snapshot.clone(),
                     crate::render_cache::FrameFormat {
                         width: size.width,
                         height: size.height,
@@ -1093,6 +1093,7 @@ impl Host {
                             &mut cache_reads,
                             &exporter,
                             &drawn,
+                            &self.texts,
                             pending,
                         )?;
                         metrics.render_cache_lookup = metrics
@@ -1132,6 +1133,7 @@ impl Host {
                             &mut cache_reads,
                             &exporter,
                             &drawn,
+                            &self.texts,
                             pending,
                         )?;
                         metrics.render_cache_lookup = metrics
@@ -1266,11 +1268,7 @@ impl Host {
                                     u: Vec::new(),
                                     v: Vec::new(),
                                 });
-                                crate::media::finish_drawn(
-                                    frame.buffer_mut(),
-                                    frame_capture.as_mut(),
-                                    baked.as_mut(),
-                                )?;
+                                crate::media::finish_drawn(frame.buffer_mut(), baked.as_mut())?;
                                 if let (Some(cache), Some((key, pinned)), Some(baked)) =
                                     (render_cache.as_mut(), bake, baked)
                                 {
@@ -1422,7 +1420,7 @@ impl Host {
                     self.failure
                         .enter(crate::failure::ExportPhase::Readback, Some(index));
                     let mut frame = frame_pool.take()?;
-                    unpack_baked(&baked, frame.buffer_mut(), frame_capture.as_mut())?;
+                    unpack_baked(&baked, frame.buffer_mut())?;
                     metrics.output_cpu_pack_bytes = metrics
                         .output_cpu_pack_bytes
                         .saturating_add(packed_bytes_per_frame);
@@ -1485,11 +1483,7 @@ impl Host {
                         u: Vec::new(),
                         v: Vec::new(),
                     });
-                    readback.finish_into(
-                        frame.buffer_mut(),
-                        frame_capture.as_mut(),
-                        baked.as_mut(),
-                    )?;
+                    readback.finish_into(frame.buffer_mut(), baked.as_mut())?;
                     if let (Some(cache), Some((key, pinned)), Some(baked)) =
                         (render_cache.as_mut(), bake, baked)
                     {
@@ -1532,7 +1526,10 @@ impl Host {
                 (Some(event), _) => {
                     encode_worker.send(EncodeCommand::Event { event, video_index })?
                 }
-                (None, Some((frame, video_index, pts))) => {
+                (None, Some((mut frame, video_index, pts))) => {
+                    if let Some(capture) = frame_capture.as_mut() {
+                        capture.write(frame.buffer_mut())?;
+                    }
                     encode_worker.send(EncodeCommand::PreparedVideo {
                         frame,
                         video_index,

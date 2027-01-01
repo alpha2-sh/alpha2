@@ -1,12 +1,8 @@
 //! Lossless SRT and WebVTT subtitle import into caption cues.
 
-use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap};
-
 use crate::{
-    CaptionCue, MAX_CLIPS_PER_TRACK, MAX_PROJECT_JSON_BYTES, MAX_RUN_CLASSES,
-    MAX_TEXT_CONTENT_BYTES, MAX_TEXT_RUNS, MAX_TRACKS, RunTime, TextContent, TextRun,
-    valid_class_name,
+    CaptionCue, MAX_CUES_AT_ONCE, MAX_PROJECT_JSON_BYTES, MAX_RUN_CLASSES, MAX_TEXT_CONTENT_BYTES,
+    MAX_TEXT_RUNS, RunTime, TextContent, TextRun, valid_class_name,
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND, TimeRange};
 
@@ -33,7 +29,7 @@ pub const MAX_HELD_CLASSES: usize = 64;
 /// Cues read from a subtitle file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ImportedCaptions {
-    /// Cues in file order, sorted by start time. They may overlap; see [`caption_rows`].
+    /// Cues in file order, sorted by start time: the cues of one caption track. They may overlap.
     pub cues: Vec<CaptionCue>,
     /// Blocks that were not cues and could not be read as one.
     pub skipped: usize,
@@ -75,13 +71,10 @@ pub enum CaptionImportError {
         /// The most cues read from a file.
         maximum: usize,
     },
-    /// The cues need more caption tracks than a project holds: too many overlap at once, or there
-    /// are too many to fit [`MAX_CLIPS_PER_TRACK`] to a track.
-    TooManyRows {
-        /// Caption tracks the cues need.
-        rows: usize,
-        /// Tracks a project holds.
-        maximum: usize,
+    /// More than [`MAX_CUES_AT_ONCE`] cues are shown at once.
+    TooManyAtOnce {
+        /// The earliest time in the file at which too many are shown.
+        at: MediaTime,
     },
 }
 
@@ -97,9 +90,11 @@ impl std::fmt::Display for CaptionImportError {
                 formatter,
                 "the subtitle file holds more than {maximum} cues"
             ),
-            Self::TooManyRows { rows, maximum } => write!(
+            Self::TooManyAtOnce { at } => write!(
                 formatter,
-                "the captions need {rows} caption tracks; a project holds at most {maximum} tracks"
+                "the subtitle file shows more than {MAX_CUES_AT_ONCE} cues at once, at {}.{:03} s",
+                at.ticks() / TICKS_PER_SECOND,
+                at.ticks() % TICKS_PER_SECOND / TICKS_PER_MILLISECOND,
             ),
         }
     }
@@ -109,15 +104,16 @@ impl std::error::Error for CaptionImportError {}
 
 const TICKS_PER_MILLISECOND: i64 = TICKS_PER_SECOND / 1_000;
 
-/// Reads SubRip (`.srt`) text. A cue ends at a blank line or at the number and times of the next.
+/// Reads SubRip (`.srt`) text. A cue ends at the number and times of the next, so its text may
+/// hold blank lines; blank lines around the text are dropped.
 ///
 /// # Errors
-/// Returns [`CaptionImportError::FileTooLarge`] or [`CaptionImportError::TooManyCues`] for a
-/// file past the import limits.
+/// Returns [`CaptionImportError::FileTooLarge`], [`CaptionImportError::TooManyCues`] or
+/// [`CaptionImportError::TooManyAtOnce`] for a file past the import limits.
 pub fn parse_srt(text: &str) -> Result<ImportedCaptions, CaptionImportError> {
     check_file_size(text)?;
     let mut imported = ImportedCaptions::default();
-    for block in Blocks::new(text, true) {
+    for block in Blocks::new(text, Format::SubRip) {
         let Some(block) = block else {
             imported.skipped += 1;
             continue;
@@ -141,17 +137,17 @@ pub fn parse_srt(text: &str) -> Result<ImportedCaptions, CaptionImportError> {
         let marked = range.map(|_| srt_markup(&body));
         imported.read(range, marked)?;
     }
-    imported.cues.sort_by_key(|cue| cue.timeline_range.start());
-    Ok(imported)
+    imported.in_start_order()
 }
 
-/// Reads WebVTT (`.vtt`) text. A cue ends at a blank line or at the times of the next. `NOTE`,
-/// `STYLE`, and `REGION` blocks are ignored.
+/// Reads WebVTT (`.vtt`) text. A cue ends at an empty line or at the times of the next; a line of
+/// spaces is text, and is dropped at the start and end of a cue. `NOTE`, `STYLE`, and `REGION`
+/// blocks are ignored.
 ///
 /// # Errors
 /// Returns [`CaptionImportError::MissingWebVttHeader`] unless the text begins with `WEBVTT`,
-/// and [`CaptionImportError::FileTooLarge`] or [`CaptionImportError::TooManyCues`] for a
-/// file past the import limits.
+/// and [`CaptionImportError::FileTooLarge`], [`CaptionImportError::TooManyCues`] or
+/// [`CaptionImportError::TooManyAtOnce`] for a file past the import limits.
 pub fn parse_webvtt(text: &str) -> Result<ImportedCaptions, CaptionImportError> {
     check_file_size(text)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -162,7 +158,7 @@ pub fn parse_webvtt(text: &str) -> Result<ImportedCaptions, CaptionImportError> 
         return Err(CaptionImportError::MissingWebVttHeader);
     }
     let mut imported = ImportedCaptions::default();
-    let mut blocks = Blocks::new(text, false);
+    let mut blocks = Blocks::new(text, Format::WebVtt);
     // The header is the first block up to a timing line; as in the WebVTT parser, a cue may
     // follow it without a blank line.
     let header = blocks.next().flatten().unwrap_or_default();
@@ -199,11 +195,18 @@ pub fn parse_webvtt(text: &str) -> Result<ImportedCaptions, CaptionImportError> 
         let marked = range.map(|range| vtt_markup(&body.join("\n"), range));
         imported.read(range, marked)?;
     }
-    imported.cues.sort_by_key(|cue| cue.timeline_range.start());
-    Ok(imported)
+    imported.in_start_order()
 }
 
 impl ImportedCaptions {
+    fn in_start_order(mut self) -> Result<Self, CaptionImportError> {
+        self.cues.sort_by_key(|cue| cue.timeline_range.start());
+        match crate::caption_stack::time_of_too_many_at_once(&self.cues) {
+            Some(at) => Err(CaptionImportError::TooManyAtOnce { at }),
+            None => Ok(self),
+        }
+    }
+
     /// Keeps a block's cue, or counts it skipped when its timing or text is invalid. `marked` is
     /// the cue's text with the speaker and runs its markup gives.
     fn read(
@@ -249,58 +252,15 @@ fn check_file_size(text: &str) -> Result<(), CaptionImportError> {
     Ok(())
 }
 
-/// Splits cues onto rows, one caption track each. Every cue goes to the first row with room
-/// (a track holds [`MAX_CLIPS_PER_TRACK`]) whose last cue has ended by its start.
-/// O(n log n) in the cues, however many overlap.
-///
-/// # Errors
-/// Returns [`CaptionImportError::TooManyRows`] for cues that need more rows than a project
-/// holds tracks.
-pub fn caption_rows(cues: &[CaptionCue]) -> Result<Vec<Vec<CaptionCue>>, CaptionImportError> {
-    let mut sorted = cues.to_vec();
-    sorted.sort_by_key(|cue| cue.timeline_range.start());
-    let mut rows: Vec<Vec<CaptionCue>> = Vec::new();
-    // Rows with room, split into those whose last cue has ended by the cue being placed and the
-    // others keyed by when theirs ends. A full row is in neither.
-    let mut ended = BTreeSet::<usize>::new();
-    let mut ending = BinaryHeap::<Reverse<(MediaTime, usize)>>::new();
-    for cue in sorted {
-        let start = cue.timeline_range.start();
-        while let Some(&Reverse((end, row))) = ending.peek()
-            && end <= start
-        {
-            ending.pop();
-            ended.insert(row);
-        }
-        let row = ended.pop_first().unwrap_or_else(|| {
-            rows.push(Vec::new());
-            rows.len() - 1
-        });
-        let end = cue.timeline_range.end();
-        rows[row].push(cue);
-        if rows[row].len() < MAX_CLIPS_PER_TRACK {
-            ending.push(Reverse((end, row)));
-        }
-    }
-    if rows.len() > MAX_TRACKS {
-        return Err(CaptionImportError::TooManyRows {
-            rows: rows.len(),
-            maximum: MAX_TRACKS,
-        });
-    }
-    Ok(rows)
-}
-
 /// Reads a subtitle file (`format` is `srt` or `webvtt`) into caption cues, returned as JSON
-/// `{ rows, skipped, notes }`.
+/// `{ cues, skipped, notes }`.
 ///
-/// `rows` holds one caption track's `CaptionCue`s per row ([`caption_rows`]). `skipped` counts
-/// blocks that were not cues; `notes` counts markup read but not kept (`extraVoices`,
-/// `droppedTimestamps`, `droppedClasses`, `flattened`).
+/// `cues` holds the `CaptionCue`s of one caption track. `skipped` counts blocks that were not
+/// cues; `notes` counts markup read but not kept (`extraVoices`, `droppedTimestamps`,
+/// `droppedClasses`, `flattened`).
 ///
 /// # Errors
-/// Refuses an unknown format, a WebVTT file without its header, and cues that need more caption
-/// tracks than a project holds.
+/// Refuses an unknown format, a WebVTT file without its header, and a file past the import limits.
 pub fn parse_captions_json(text: &str, format: &str) -> Result<String, String> {
     let imported = match format {
         "srt" => parse_srt(text),
@@ -308,10 +268,9 @@ pub fn parse_captions_json(text: &str, format: &str) -> Result<String, String> {
         other => return Err(format!("caption format must be srt or webvtt, not {other}")),
     }
     .map_err(|error| error.to_string())?;
-    let rows = caption_rows(&imported.cues).map_err(|error| error.to_string())?;
     let notes = imported.notes;
     Ok(serde_json::json!({
-        "rows": rows,
+        "cues": imported.cues,
         "skipped": imported.skipped,
         "notes": {
             "extraVoices": notes.extra_voices,
@@ -323,14 +282,20 @@ pub fn parse_captions_json(text: &str, format: &str) -> Result<String, String> {
     .to_string())
 }
 
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum Format {
+    SubRip,
+    WebVtt,
+}
+
 struct Blocks<'a> {
     lines: Lines<'a>,
-    numbered_cues: bool,
+    format: Format,
     next: Vec<&'a str>,
 }
 
 impl<'a> Blocks<'a> {
-    fn new(text: &'a str, numbered_cues: bool) -> Self {
+    fn new(text: &'a str, format: Format) -> Self {
         Self {
             lines: Lines {
                 text: text.strip_prefix('\u{feff}').unwrap_or(text),
@@ -338,10 +303,24 @@ impl<'a> Blocks<'a> {
                 pending_blanks: 0,
                 done: false,
             },
-            numbered_cues,
+            format,
             next: Vec::new(),
         }
     }
+
+    fn ends_at_blank(&self, block: &Block<'_>, line: &str) -> bool {
+        block.last.is_some()
+            && match self.format {
+                Format::SubRip => !block.timed,
+                Format::WebVtt => line.is_empty(),
+            }
+    }
+}
+
+struct LastLine<'a> {
+    text: &'a str,
+    follows_blank: bool,
+    inner_blanks: usize,
 }
 
 #[derive(Default)]
@@ -351,22 +330,40 @@ struct Block<'a> {
     bytes: usize,
     timed: bool,
     numbered: bool,
-    last: &'a str,
+    has_text: bool,
+    blanks: usize,
+    last: Option<LastLine<'a>>,
 }
 
 impl<'a> Block<'a> {
     fn push(&mut self, line: &'a str) {
-        if !self.timed && self.count <= 1 && is_timing(line) {
+        let blanks = std::mem::take(&mut self.blanks);
+        let last = LastLine {
+            text: line,
+            follows_blank: blanks > 0,
+            inner_blanks: if self.has_text { blanks } else { 0 },
+        };
+        let previous = self.last.replace(last);
+        if self.timed {
+            self.has_text = true;
+        } else if self.count == 0 && is_timing(line) {
             self.timed = true;
-            self.numbered = self.count == 1 && is_number(self.last);
+            self.numbered = previous.as_ref().is_some_and(|last| is_number(last.text));
         }
-        self.count += 1;
-        self.bytes += line.len() + 1;
-        self.last = line;
+        if let Some(previous) = previous {
+            self.keep(&previous);
+        }
+    }
+
+    fn keep(&mut self, line: &LastLine<'a>) {
+        self.count += line.inner_blanks + 1;
+        self.bytes += line.inner_blanks + line.text.len() + 1;
         if self.oversized() {
             self.lines = Vec::new();
         } else {
-            self.lines.push(line);
+            self.lines
+                .extend(std::iter::repeat_n("", line.inner_blanks));
+            self.lines.push(line.text);
         }
     }
 
@@ -374,8 +371,16 @@ impl<'a> Block<'a> {
         self.bytes > MAX_CUE_BLOCK_BYTES || self.count > MAX_CUE_BLOCK_LINES
     }
 
-    fn last_numbers_the_next_cue(&self) -> bool {
-        is_number(self.last) && (self.numbered || !self.timed)
+    fn take_next_number(&mut self) -> Option<&'a str> {
+        let numbers_the_next = self.last.as_ref().is_some_and(|last| {
+            is_number(last.text)
+                && self.blanks == 0
+                && (self.numbered || !self.timed || last.follows_blank)
+        });
+        numbers_the_next
+            .then(|| self.last.take())
+            .flatten()
+            .map(|last| last.text)
     }
 }
 
@@ -387,22 +392,25 @@ impl<'a> Iterator for Blocks<'a> {
         for line in std::mem::take(&mut self.next) {
             block.push(line);
         }
-        for line in self.lines.by_ref() {
+        while let Some(line) = self.lines.next() {
             if line.trim().is_empty() {
-                if block.count > 0 {
+                if self.ends_at_blank(&block, line) {
                     break;
                 }
+                block.blanks += 1;
                 continue;
             }
-            if (block.timed || block.count > 1) && is_timing(line) {
-                if self.numbered_cues && block.last_numbers_the_next_cue() {
-                    self.next.push(block.last);
-                    block.lines.pop();
+            if (block.timed || block.count > 0) && is_timing(line) {
+                if self.format == Format::SubRip {
+                    self.next.extend(block.take_next_number());
                 }
                 self.next.push(line);
                 break;
             }
             block.push(line);
+        }
+        if let Some(last) = block.last.take() {
+            block.keep(&last);
         }
         (block.count > 0).then(|| (!block.oversized()).then_some(block.lines))
     }

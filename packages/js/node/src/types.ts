@@ -806,6 +806,8 @@ export type RenderCacheReport =
       readonly quotaSkips: number;
       /** Frames not baked because the writer was full (`backlog: "skip"`). */
       readonly busySkips: number;
+      /** Frames not stored because an input file changed while the export ran. */
+      readonly discarded: number;
       readonly quotaBytes: number;
       readonly backlog: "skip" | "wait";
       /**
@@ -873,6 +875,7 @@ export interface ExportProjectRequest {
    */
   readonly effects?: readonly EffectDefinition[];
   /** The timeline range to export, in ticks; widened to the frame grid (see `effectiveRange`). */
+  /** From 0. */
   readonly startTicks: number;
   readonly endTicks: number;
   /** The output frame rate. */

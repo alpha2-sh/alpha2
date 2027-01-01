@@ -772,7 +772,7 @@ fn error_place<'a>(
             (Anchor::Root, field("timeline.tracks"))
         }
         E::TooManyClipsOnTrack { track, .. } => (Anchor::Track(track.as_str()), field("clips")),
-        E::TooManyCaptionCues { track, .. } => {
+        E::TooManyCaptionCues { track, .. } | E::TooManyCuesAtOnce { track, .. } => {
             (Anchor::Track(track.as_str()), field("captions.cues"))
         }
         E::ZeroCanvasDimension => {

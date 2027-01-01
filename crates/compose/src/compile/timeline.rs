@@ -368,7 +368,10 @@ impl Context<'_> {
             Prim::Coverage(coverage) => self.emit_coverage(coverage, slot, out),
             Prim::Box(node) => self.emit_box(node, slot, out),
             Prim::Visual(visual) => self.emit_visual(visual, slot, out),
-            Prim::Captions(captions) => self.emit_captions(captions, slot, out),
+            Prim::Captions(captions) => {
+                self.emit_captions(captions, slot, out);
+                Ok(())
+            }
             Prim::Audio(audio) => {
                 self.emit_audio(audio, slot, out);
                 Ok(())
@@ -804,7 +807,7 @@ fn check_lanes(lanes: &Lanes, path: &str, placed: &str) -> Result<(), ComposeErr
                 "transitions",
                 alpha2_model::MAX_TRANSITIONS_PER_TRACK,
             ),
-            (cues, "caption cues", alpha2_model::MAX_CLIPS_PER_TRACK),
+            (cues, "caption cues", alpha2_model::MAX_CAPTION_FILE_CUES),
         ] {
             if count > most {
                 return Err(ComposeError::new(

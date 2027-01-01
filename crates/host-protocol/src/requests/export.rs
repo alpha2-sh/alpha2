@@ -182,10 +182,11 @@ impl ExportRequest {
     /// before a device or encoder opens.
     ///
     /// # Errors
-    /// `INVALID_REQUEST` for a URL in a path field; `INVALID_INPUT` naming the rule: loudness and
-    /// stems need `includeAudio`, an export without video needs it too and names nothing of a
-    /// video stream, the container and codecs must resolve ([`Self::format`],
-    /// [`Self::audio_format`]), and every stem must resolve and write a file of its own.
+    /// `INVALID_REQUEST` for a URL in a path field; `INVALID_INPUT` naming the rule: the range
+    /// starts at 0 or later, loudness and stems need `includeAudio`, an export without video needs
+    /// it too and names nothing of a video stream, the container and codecs must resolve
+    /// ([`Self::format`], [`Self::audio_format`]), and every stem must resolve and write a file of
+    /// its own.
     pub fn check(&self) -> Result<(), RequestError> {
         super::refuse_urls(
             &self.proxies,
@@ -199,6 +200,9 @@ impl ExportRequest {
         }
         for stem in &self.stems {
             super::refuse_url("a stem's output", &stem.output)?;
+        }
+        if self.start_ticks < 0 {
+            return Err(RequestError::invalid_input("startTicks must be 0 or more"));
         }
         if self.loudness.is_some() && !self.include_audio {
             return Err(RequestError::invalid_input(

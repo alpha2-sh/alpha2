@@ -20,7 +20,7 @@ use alpha2_media::{
     DecodeResult, DecodedVideoFrame, Decoder, Orientation, PixelFormat, Plane, Rect,
     SampleAspectRatio, SourceAlpha, StreamAlpha, StreamInfo, StreamKind, YuvFormat,
 };
-use alpha2_time::{MediaTime, TICKS_PER_SECOND};
+use alpha2_time::{MediaTime, PictureClock, TICKS_PER_SECOND};
 
 use crate::recovery::{
     BudgetSpent, DECODE_WORK_LIMIT, DecodeFailure, DecodePolicy, Recovery, WorkBudget,
@@ -649,12 +649,12 @@ pub struct VideoStream {
     input: Input,
     fed: bool,
     /// The last frame handed out, which a replacement session decodes past.
-    last_returned: Option<i64>,
+    last_returned: Option<MediaTime>,
     /// Frames at or before this time are dropped: they were handed out by a lost session.
-    resume_after: Option<i64>,
+    resume_after: Option<MediaTime>,
     /// The stream's first keyframe, where a seek cannot step back from.
     first_keyframe: Option<i64>,
-    slack: MediaTime,
+    clock: PictureClock,
     info: Vec<StreamInfo>,
     dropped: Option<DroppedLayer>,
 }
@@ -733,7 +733,7 @@ impl VideoStream {
         let (backend, refusals) = open_first(backends.as_ref(), &track, options)?;
         let first_keyframe = reader.seek(track.id, i64::MIN)?;
         let timescale = i64::from(track.timescale.max(1));
-        let slack = scan_slack(reader.as_mut(), &track)?;
+        let clock = scan_clock(reader.as_mut(), &track)?;
         let mut recovery = Recovery::new((1, i32::try_from(timescale).unwrap_or(i32::MAX)));
         recovery.policy = options.policy;
         recovery.set_hardware(backend.kind() == BackendKind::Hardware);
@@ -791,7 +791,7 @@ impl VideoStream {
             last_returned: None,
             resume_after: None,
             first_keyframe,
-            slack,
+            clock,
             info,
             dropped,
             track,
@@ -837,15 +837,21 @@ impl VideoStream {
     /// How far after a time a frame may be stored and still be the one shown at it.
     #[must_use]
     pub const fn presentation_slack(&self) -> MediaTime {
-        self.slack
+        self.clock.slack()
     }
 
     /// The last keyframe shown at or before `time` that the file's index names.
     #[must_use]
     pub fn keyframe_before(&self, time: MediaTime) -> Option<MediaTime> {
-        let pts = self.track_units_floor(time);
-        let keyframe = self.reader.keyframe_before(self.track.id, pts)?;
-        Some(to_media_time(keyframe, self.track.timescale))
+        let mut until = self.stored_until(time);
+        loop {
+            let keyframe = self.reader.keyframe_before(self.track.id, until)?;
+            let shown = self.shown_at(keyframe);
+            if shown <= time {
+                return Some(shown);
+            }
+            until = keyframe.checked_sub(1)?;
+        }
     }
 
     /// The span of the frames a seek costs until the session gives its first one, at 30 frames a
@@ -895,7 +901,7 @@ impl VideoStream {
             None => self.decode_next(cancel)?,
         };
         if let Some(frame) = &frame {
-            self.last_returned = Some(self.track_units(frame.facts.pts));
+            self.last_returned = Some(frame.facts.pts);
         }
         Ok(frame)
     }
@@ -941,7 +947,7 @@ impl VideoStream {
         loop {
             match self.seek_once(time, cancel, passed.as_deref_mut()) {
                 Ok(frame) => {
-                    self.last_returned = Some(self.track_units(frame.facts.pts));
+                    self.last_returned = Some(frame.facts.pts);
                     return Ok(frame);
                 }
                 Err(Interrupt::Decode(error)) => return Err(error),
@@ -957,8 +963,8 @@ impl VideoStream {
         mut passed: Option<&mut (dyn FnMut(StreamFrame, MediaTime) + 'a)>,
     ) -> Result<StreamFrame, Interrupt> {
         self.resume_after = None;
-        let deadline = time.presentation_deadline(self.slack);
-        let mut target = self.track_units_floor(deadline);
+        let deadline = time.presentation_deadline(self.clock.slack());
+        let mut target = self.stored_until(deadline);
         let mut keyframe = self.reader.seek(self.track.id, target)?;
         let first = loop {
             self.reset(None)?;
@@ -1007,7 +1013,7 @@ impl VideoStream {
     /// decoding; `None` when it reached none or the stream was read since.
     pub fn take_passed(&mut self) -> Option<StreamFrame> {
         let passed = self.passed.take()?;
-        self.last_returned = Some(self.track_units(passed.facts.pts));
+        self.last_returned = Some(passed.facts.pts);
         Some(passed)
     }
 
@@ -1033,7 +1039,7 @@ impl VideoStream {
         loop {
             if let Some(picture) = self.reorder.take() {
                 let frame = self.facts(picture);
-                let pts = self.track_units(frame.facts.pts);
+                let pts = frame.facts.pts;
                 // A frame dropped on the way back to the resume point is progress too.
                 budget.progressed();
                 if self.resume_after.is_some_and(|after| pts <= after) {
@@ -1041,7 +1047,7 @@ impl VideoStream {
                 }
                 self.resume_after = None;
                 self.reopens = 0;
-                self.recovery.progress(Some(pts))?;
+                self.recovery.progress(Some(self.track_units(pts)))?;
                 return Ok(Some(frame));
             }
             if self.input == Input::Drained {
@@ -1308,9 +1314,9 @@ impl VideoStream {
         let lookahead = self.lookahead.take();
         let after = lookahead
             .as_ref()
-            .map(|frame| self.track_units(frame.facts.pts))
+            .map(|frame| frame.facts.pts)
             .or(self.last_returned);
-        self.reader.seek(self.track.id, after.unwrap_or(i64::MIN))?;
+        self.seek_to_resume_after(after)?;
         self.reset(lookahead)?;
         self.resume_after = after;
         Ok(())
@@ -1344,7 +1350,7 @@ impl VideoStream {
             .unwrap_or(ChromaLocation::Unspecified);
         StreamFrame {
             facts: FrameFacts {
-                pts: to_media_time(picture.pts, self.track.timescale),
+                pts: self.shown_at(picture.pts),
                 visible_rect: visible,
                 orientation: video.map(|video| video.orientation).unwrap_or_default(),
                 sample_aspect_ratio: video
@@ -1374,10 +1380,20 @@ impl VideoStream {
         )
     }
 
-    /// `time` in the track's units, rounded down.
-    fn track_units_floor(&self, time: MediaTime) -> i64 {
+    fn shown_at(&self, stored: i64) -> MediaTime {
+        self.clock
+            .place(to_media_time(stored, self.track.timescale))
+    }
+
+    fn seek_to_resume_after(&mut self, after: Option<MediaTime>) -> Result<(), DemuxError> {
+        let from = after.map_or(i64::MIN, |after| self.stored_until(after));
+        self.reader.seek(self.track.id, from)?;
+        Ok(())
+    }
+
+    fn stored_until(&self, time: MediaTime) -> i64 {
         rescale(
-            time.ticks(),
+            self.clock.stored_until(time).ticks(),
             i64::from(self.track.timescale.max(1)),
             TICKS_PER_SECOND,
             true,
@@ -1427,18 +1443,16 @@ fn reorder_depth(backend: &dyn VideoDecodeBackend, track: &TrackInfo) -> Option<
     track.video.as_ref().and_then(|video| video.reorder_depth)
 }
 
-/// The presentation slack `track`'s first timestamps show ([`alpha2_time::presentation_slack`]),
-/// read from `reader`, which is left at the track's start.
-fn scan_slack(
+fn scan_clock(
     reader: &mut dyn ContainerReader,
     track: &TrackInfo,
-) -> Result<MediaTime, DecodeError> {
+) -> Result<PictureClock, DecodeError> {
     let timestamps = first_timestamps(reader, track)?;
     reader.seek(track.id, i64::MIN)?;
-    Ok(alpha2_time::presentation_slack(
+    Ok(PictureClock::of(
+        &timestamps,
         1,
         i64::from(track.timescale.max(1)),
-        alpha2_time::rounding_quantum(&timestamps),
     ))
 }
 
@@ -1524,7 +1538,7 @@ impl Decoder for VideoStream {
 
     fn flush(&mut self) -> Result<(), DecodeError> {
         let after = self.last_returned;
-        self.reader.seek(self.track.id, after.unwrap_or(i64::MIN))?;
+        self.seek_to_resume_after(after)?;
         match self.reset(None) {
             Ok(()) => {}
             Err(Interrupt::Decode(error)) => return Err(error),

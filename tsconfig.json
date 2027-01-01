@@ -10,6 +10,7 @@
   "include": [
     "packages/js/*/src/**/*.ts",
     "packages/js/*/src/**/*.tsx",
-    "packages/js/alpha2/test/*.check.ts"
+    "packages/js/alpha2/test/*.check.ts",
+    "packages/js/node/test/*.check.ts"
   ]
 }

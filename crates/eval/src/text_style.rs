@@ -11,6 +11,7 @@ use alpha2_time::MediaTime;
 
 use crate::SampleContext;
 use crate::keyed::{self, Segment};
+use crate::text_animation::segment_largest;
 
 /// `style` with every keyframed style value sampled at `time` (the holder's time, as its
 /// animators take it), borrowed when none is keyframed.
@@ -62,6 +63,31 @@ pub fn sample_strokes(strokes: &[TextStroke], time: MediaTime) -> Vec<TextStroke
                 rgba(&stroke.color, time),
                 scalar(&stroke.width, time).clamp(f32::MIN_POSITIVE, MAX_TEXT_STROKE_EXTENT),
             )
+        })
+        .collect()
+}
+
+/// The widest each of `strokes` gets from its first keyframe to its last, in font sizes: an
+/// easing that passes a keyframe's value counts, an extrapolation past the ends does not.
+#[must_use]
+pub fn widest_strokes(strokes: &[TextStroke]) -> Vec<f32> {
+    strokes
+        .iter()
+        .map(|stroke| {
+            let Animated::Keyframes { keyframes, .. } = stroke.width.animation() else {
+                return *stroke.width.get();
+            };
+            let widest = keyframes
+                .iter()
+                .zip(keyframes.iter().skip(1).map(Some).chain([None]))
+                .map(|(left, right)| segment_largest(left, right, &|width| *width))
+                .fold(f64::NEG_INFINITY, f64::max);
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "at most the largest stroke extent"
+            )]
+            let widest = widest.min(f64::from(MAX_TEXT_STROKE_EXTENT)) as f32;
+            widest.max(f32::MIN_POSITIVE)
         })
         .collect()
 }

@@ -153,12 +153,17 @@ impl RangeTransport for MediaTransport {
             let response = self.send(&current, request)?;
             let status = response.status().as_u16();
             if matches!(status, 301 | 302 | 303 | 307 | 308) {
-                let location = header(&response, "location").ok_or_else(|| {
-                    TransportFailure::Rejected(format!(
-                        "{}: a {status} redirect without a Location",
-                        shown_url(&current)
-                    ))
-                })?;
+                let location = response
+                    .headers()
+                    .get("location")
+                    .ok_or("without a Location")
+                    .and_then(|value| crate::url_ref::location(value.as_bytes()))
+                    .map_err(|why| {
+                        TransportFailure::Rejected(format!(
+                            "{}: a {status} redirect {why}",
+                            shown_url(&current)
+                        ))
+                    })?;
                 let target = crate::url_ref::resolve(&current, &location);
                 self.policy.check(&target, RefusalPolicy::Redirect)?;
                 if matches!(status, 301 | 308) {

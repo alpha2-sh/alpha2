@@ -64,6 +64,7 @@ fn shaped(rasterizer: &TextRasterizer, content: &str, pixels: f32) -> ShapedText
             emoji_policy: EmojiPolicy::Color,
             content_version: 1,
             strokes: Vec::new(),
+            stroke_reach: 0.0,
             split_background: false,
             background: None,
             font_family: None,

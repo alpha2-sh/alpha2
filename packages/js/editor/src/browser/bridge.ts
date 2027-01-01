@@ -5005,13 +5005,13 @@ export function createBrowserBridge(
       const { parseCaptions } = await loadWasm();
       const text = await readUserText(file);
       let imported: {
-        rows: Parameters<typeof captionsAsset>[2];
+        cues: Parameters<typeof captionsAsset>[2];
         skipped: number;
       };
       try {
         imported = JSON.parse(
           parseCaptions(text, /\.vtt$/i.test(file.name) ? "webvtt" : "srt"),
-        ) as { rows: Parameters<typeof captionsAsset>[2]; skipped: number };
+        ) as typeof imported;
       } catch (error) {
         throw new EditorError(
           "invalid_captions",
@@ -5026,7 +5026,7 @@ export function createBrowserBridge(
       const assetId = crypto.randomUUID();
       const result = editor.dispatch({
         type: "asset.put",
-        asset: captionsAsset(assetId, file.name, imported.rows),
+        asset: captionsAsset(assetId, file.name, imported.cues),
       });
       if (!result.ok) throw result.error;
       return { assetId, skipped: imported.skipped };

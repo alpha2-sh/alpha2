@@ -22,6 +22,7 @@ mod adjustments;
 mod alpha_exports;
 mod backgrounds;
 mod cache;
+mod caption_stacks;
 mod captions_and_text;
 mod composition;
 mod data_driven;
@@ -349,6 +350,14 @@ impl FrameProvider for CaptionFrames<'_> {
 
     fn text(&self, key: u64) -> Option<crate::TextTexture<'_>> {
         self.0.get(key)
+    }
+
+    fn caption_shift(
+        &self,
+        caption: &alpha2_eval::ActiveCaption<'_>,
+        size: RenderSize,
+    ) -> Option<f32> {
+        self.0.caption_shift(caption, size)
     }
 }
 

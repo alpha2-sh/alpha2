@@ -120,7 +120,7 @@ fn packets_of_the_bare_encoder_with_alpha() -> Result<Vec<Units>, String> {
         while let Ok(mut packet) = encoder.receive_packet() {
             crate::vt_sei::strip_vt_user_data_sei(&mut packet, alpha2_media::VideoCodec::Hevc)
                 .map_err(|error| error.to_string())?;
-            packets.push(start_coded(&alpha2_ffmpeg_bridge::packet_bytes(&packet)));
+            packets.push(start_coded(alpha2_ffmpeg_bridge::packet_bytes(&packet)));
         }
     }
     Ok(packets)
