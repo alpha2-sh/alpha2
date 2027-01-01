@@ -333,6 +333,26 @@ fn sequence_in_use(hevc: bool, record: &[u8], units: &[&[u8]], packet: &[u8]) ->
     last(units, (sps, sequence_set_of(hevc, picture_set)?))
 }
 
+/// The parameter sets that `record` (`avcC` or `hvcC`) lists, without those of every SPS but the
+/// first. The SPS a stream's first picture uses is listed first.
+#[must_use]
+pub fn sets_of_first_sequence(codec: ParameterSetCodec, record: &[u8]) -> Vec<&[u8]> {
+    let hevc = codec == ParameterSetCodec::Hevc;
+    let (sps, pps) = if hevc { (33, 34) } else { (H264_SPS, H264_PPS) };
+    let sequence_of = |unit: &[u8]| match set_identity(hevc, unit)? {
+        (kind, id) if kind == sps => Some(id),
+        (kind, _) if kind == pps => sequence_set_of(hevc, unit),
+        _ => None,
+    };
+    let mut units = listed_units(hevc, record);
+    let first = units
+        .iter()
+        .find(|unit| is_sps(hevc, unit))
+        .and_then(|unit| sequence_of(unit));
+    units.retain(|unit| first.is_none() || sequence_of(unit).is_none_or(|id| Some(id) == first));
+    units
+}
+
 const SLICE_HEADER_BYTES: usize = 32;
 
 fn picture_set_of(hevc: bool, slice: &[u8]) -> Option<u32> {
@@ -2606,6 +2626,21 @@ mod tests {
                 assert_eq!(of_kind(&next, *kind), of_kind(&listed, *kind), "{name}");
             }
             assert_eq!(super::record_in_use(codec, &next, &packet), None, "{name}");
+            let in_use = super::configuration_units(hevc, &next).expect("a record");
+            let named = super::sets_of_first_sequence(codec, &next);
+            assert_eq!(named.len(), in_use.len() - 2, "{name}");
+            let alone = super::record_of(hevc, &named, 4).expect("a record");
+            assert_eq!(size(sequence_facts(codec, &alone)), used, "{name}");
+            assert_eq!(
+                size(sequence_facts_in_use(codec, &alone, &packet)),
+                used,
+                "{name}"
+            );
+            assert_eq!(
+                super::sets_of_first_sequence(codec, &alone),
+                named,
+                "{name}"
+            );
 
             let mut video = first_video(name);
             assert_eq!(video.with_sets_of(&packet), None, "{name}");
