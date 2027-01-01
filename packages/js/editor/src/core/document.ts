@@ -113,7 +113,11 @@ export interface EditorMetadata {
    */
   readonly instanceIds: Readonly<Record<string, readonly string[]>>;
   readonly markers: readonly Marker[];
-  /** Default export range in timeline ticks; `null` for the whole timeline. */
+  /**
+   * Default export range in timeline ticks; `null` for the whole timeline. It moves with a ripple
+   * that reaches every track; time the ripple removes is cut from it, and an emptied range becomes
+   * `null`.
+   */
   readonly exportRange: TimeRange | null;
   readonly graphLayout?: GraphLayout;
   /** Names of compositions drawn as groups, by composition id. */

@@ -33,6 +33,7 @@ import type {
   EffectResource,
   DataSet,
   DataReference,
+  TimeRange,
 } from "alpha2/project";
 import {
   dataReferences,
@@ -678,14 +679,45 @@ function withEntry<T extends object>(
   const { [id]: _empty, ...rest } = entries;
   return rest;
 }
-function shiftMarkers(
-  document: DraftDocument,
-  { removed = [], opened }: Omit<edit.TimelineChange, "everyTrack">,
-): DraftDocument {
-  const { markers } = document.metadata;
-  if (!markers.length || (!removed.length && !opened?.length)) return document;
+type TimeMove = Omit<edit.TimelineChange, "everyTrack">;
+function movedTick(
+  tick: number,
+  { removed = [], opened }: TimeMove,
+  follows: boolean,
+): number {
+  return removed.reduce(
+    (at, { start, end }) => at - Math.max(0, Math.min(tick, end) - start),
+    opened && follows ? tick + opened.length : tick,
+  );
+}
+function movedRange(
+  { start, end }: TimeRange,
+  move: TimeMove,
+): { start: number; end: number } {
+  const openedAt = move.opened?.at ?? 0;
+  return {
+    start: movedTick(start, move, start >= openedAt),
+    end: movedTick(end, move, end > openedAt),
+  };
+}
+function movedExportRange(
+  range: TimeRange | null,
+  move: TimeMove,
+): TimeRange | null {
+  if (!range) return null;
+  const moved = movedRange(range, move);
+  const start = Math.max(0, moved.start);
+  if (moved.end <= start) return null;
+  return start === range.start && moved.end === range.end
+    ? range
+    : { start, end: moved.end };
+}
+function movedMarkers(
+  markers: readonly Marker[],
+  move: TimeMove,
+): readonly Marker[] {
   const inside = markers.find((m) =>
-    removed.some(({ start, end }) =>
+    (move.removed ?? []).some(({ start, end }) =>
       m.end === undefined
         ? m.time >= start && m.time < end
         : m.time < end && m.end > start,
@@ -698,34 +730,43 @@ function shiftMarkers(
       "dispatch",
       inside.id,
     );
-  const moved = (tick: number, follows: boolean) =>
-    removed.reduce(
-      (at, { start, end }) => (tick >= end ? at - (end - start) : at),
-      opened && follows ? tick + opened.length : tick,
+  const moved = markers.map((m) => {
+    const { start: time, end } = movedRange(
+      { start: m.time, end: m.end ?? m.time },
+      move,
     );
-  const shifted = markers.map((m) => {
-    const time = moved(m.time, m.time >= (opened?.at ?? 0));
     if (m.end === undefined) return time === m.time ? m : { ...m, time };
-    const end = moved(m.end, m.end > (opened?.at ?? 0));
     return time === m.time && end === m.end ? m : { ...m, time, end };
   });
-  if (shifted.some((m) => m.time < 0))
+  if (moved.some((m) => m.time < 0))
     fail("The edit would move a marker before the timeline start");
+  return moved;
+}
+function moveTimeMetadata(
+  document: DraftDocument,
+  move: TimeMove,
+): DraftDocument {
+  const { markers, exportRange } = document.metadata;
+  if (!move.removed?.length && !move.opened?.length) return document;
   return {
     ...document,
-    metadata: { ...document.metadata, markers: shifted },
+    metadata: {
+      ...document.metadata,
+      markers: movedMarkers(markers, move),
+      exportRange: movedExportRange(exportRange, move),
+    },
   };
 }
 /**
- * `document` with its markers moved as `result`'s ripple moved time. Like timeline-anchored data,
- * markers move only when the ripple reached every track.
+ * `document` with its markers and export range moved as `result`'s ripple moved time. Like
+ * timeline-anchored data, they move only when the ripple reached every track.
  */
 function followTimeline(
   document: DraftDocument,
   result: edit.EditResult,
 ): DraftDocument {
   const change = result.ok ? result.timeline : undefined;
-  return change?.everyTrack ? shiftMarkers(document, change) : document;
+  return change?.everyTrack ? moveTimeMetadata(document, change) : document;
 }
 const clipsOn =
   ({ project }: DraftDocument, trackId: string) =>
@@ -2245,7 +2286,7 @@ function editedDocument(
     request.op === "remove_ranges" &&
     (request.ripple ?? "timeline") === "timeline"
   )
-    next = shiftMarkers(next, { removed: applied.report.removed });
+    next = moveTimeMetadata(next, { removed: applied.report.removed });
   assertLocksKept(document, next, { type: "edit" });
   const result = freeze(withInstanceIds(canonicalDocument(next)));
   try {
