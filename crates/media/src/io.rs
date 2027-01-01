@@ -1012,9 +1012,9 @@ impl StreamAlpha {
 /// How a video stream carries an alpha channel.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum SourceAlpha {
-    /// VP9 in Matroska or `WebM` with `alpha_mode` 1: the alpha plane is the luma of a second VP9
-    /// stream in each block's addition 1.
-    Vp9SideData,
+    /// VP8 or VP9 in Matroska or `WebM` with `alpha_mode` 1: the alpha plane is the luma of a
+    /// second stream of the same codec in each block's addition 1.
+    BlockAddition,
     /// HEVC with an auxiliary alpha layer (Apple's HEVC with alpha). No supported decoder reads
     /// it, so the base layer decodes opaque.
     HevcAuxiliaryLayer,
@@ -1027,7 +1027,7 @@ impl SourceAlpha {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Vp9SideData => "vp9-side-data",
+            Self::BlockAddition => "block-addition",
             Self::HevcAuxiliaryLayer => "hevc-auxiliary-layer",
             Self::Planar => "planar",
         }

@@ -31,7 +31,7 @@ pub use codec::{
     runtime_configuration, runtime_version, sample_profile, set_codec_parameters_extradata,
     set_frame_color, set_output_stream_extradata, set_packet_side_data, set_stream_codec_tag,
     set_stream_display_matrix, set_stream_initial_padding, shrink_packet_to, take_packet_side_data,
-    video_codec_parameters, vp9_frame_is_keyframe,
+    video_codec_parameters, vp8_frame_is_keyframe, vp9_frame_is_keyframe,
 };
 pub use container::{
     CreateOutputError, CustomInput, DemuxInput, FragmentTimes, IndexEntry, InputBytes,

@@ -1419,8 +1419,14 @@ impl NativeDecoder {
         let time_base = recipe.time_base;
         let decoder = recipe.open()?;
         let (prefetched, clock) = read_picture_clock(&mut input, video_index, time_base);
-        let (alpha, alpha_dropped) =
-            alpha_companion(alpha, &prefetched, video_index, threads, time_base)?;
+        let (alpha, alpha_dropped) = alpha_companion(
+            alpha,
+            &prefetched,
+            video_index,
+            decoder.codec_id,
+            threads,
+            time_base,
+        )?;
         let expected = ExpectedPictures::of(decoder.codec_id, &recipe.record());
         Ok(Self {
             time_base,
@@ -1601,9 +1607,15 @@ impl NativeDecoder {
             .open()
             .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
         let (prefetched, clock) = read_picture_clock(&mut input, video_index, time_base);
-        let (alpha, alpha_dropped) =
-            alpha_companion(alpha, &prefetched, video_index, threads, time_base)
-                .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
+        let (alpha, alpha_dropped) = alpha_companion(
+            alpha,
+            &prefetched,
+            video_index,
+            decoder.codec_id,
+            threads,
+            time_base,
+        )
+        .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
         let expected = ExpectedPictures::of(decoder.codec_id, &recipe.record());
         Ok(Self {
             time_base,
@@ -1639,7 +1651,7 @@ impl NativeDecoder {
         })
     }
 
-    /// Whether this decoder decodes an alpha stream beside its pictures (VP9 alpha).
+    /// Whether this decoder decodes an alpha stream beside its pictures (VP8 and VP9 alpha).
     #[must_use]
     pub const fn decodes_alpha_stream(&self) -> bool {
         self.alpha.is_some()
@@ -2395,7 +2407,7 @@ const NO_ALPHA_STREAM: &str = "its blocks carry no alpha data";
 pub fn alpha_dropped_reason(stream: &StreamInfo) -> Option<&'static str> {
     match stream.alpha.carried()? {
         SourceAlpha::HevcAuxiliaryLayer => Some(HEVC_ALPHA_NOT_DECODED),
-        SourceAlpha::Vp9SideData | SourceAlpha::Planar => None,
+        SourceAlpha::BlockAddition | SourceAlpha::Planar => None,
     }
 }
 
@@ -2403,10 +2415,11 @@ fn alpha_companion(
     alpha: Option<SourceAlpha>,
     prefetched: &Prefetched,
     video_index: usize,
+    codec_id: ffi::AVCodecID,
     threads: i64,
     time_base: AVRational,
 ) -> Result<(Option<AlphaCompanion>, Option<DroppedLayer>), DecodeError> {
-    if alpha != Some(SourceAlpha::Vp9SideData) {
+    if alpha != Some(SourceAlpha::BlockAddition) {
         return Ok((None, None));
     }
     if !first_packet(prefetched, video_index).is_some_and(crate::alpha::carries_alpha_stream) {
@@ -2418,7 +2431,10 @@ fn alpha_companion(
             }),
         ));
     }
-    Ok((Some(AlphaCompanion::open(threads, time_base)?), None))
+    Ok((
+        Some(AlphaCompanion::open(codec_id, threads, time_base)?),
+        None,
+    ))
 }
 
 /// `FFmpeg` decodes no HEVC auxiliary alpha layer or MV-HEVC view.
@@ -2452,18 +2468,16 @@ fn source_alpha(
     metadata: Option<rsmpeg::avutil::AVDictionaryRef<'_>>,
     parameters: &rsmpeg::avcodec::AVCodecParameters,
 ) -> StreamAlpha {
-    let tagged = || {
-        metadata
-            .and_then(|metadata| {
-                metadata
-                    .get(c"alpha_mode", None, 0)
-                    .map(|entry| entry.value().to_bytes() == b"1")
-            })
-            .unwrap_or(false)
-    };
+    let tagged = metadata
+        .and_then(|metadata| {
+            metadata
+                .get(c"alpha_mode", None, 0)
+                .map(|entry| entry.value().to_bytes() == b"1")
+        })
+        .unwrap_or(false);
     match parameters.codec_id {
-        ffi::AV_CODEC_ID_VP9 if tagged() => {
-            return StreamAlpha::Carried(SourceAlpha::Vp9SideData);
+        ffi::AV_CODEC_ID_VP8 | ffi::AV_CODEC_ID_VP9 if tagged => {
+            return StreamAlpha::Carried(SourceAlpha::BlockAddition);
         }
         ffi::AV_CODEC_ID_HEVC
             if alpha2_container::parameter_sets::hevc_layers(
@@ -2648,6 +2662,7 @@ pub const ALPHA_DECODERS: &[(&str, &str)] = &[
     ("prores", "prores"),
     ("qtrle", "qtrle"),
     ("rawvideo", "rawvideo"),
+    ("vp8", "vp8"),
     ("vp9", "vp9"),
 ];
 
