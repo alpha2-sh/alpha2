@@ -2141,6 +2141,50 @@ report({
 `;
 }
 
+export function editorProxyTimes() {
+  return `${prelude}
+const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
+const { EncodedPacketSink } = await import("mediabunny");
+if (!(await VideoEncoder.isConfigSupported({ codec: "avc1.640028", width: 64, height: 48 })).supported)
+  skip("webcodecs-video", "this browser has no H.264 encoder");
+const store = createProxyStore({ wasmUrl: runtimeAssets.wasmUrl });
+const pictureTicks = async (file) => {
+  const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+  const track = await input.getPrimaryVideoTrack();
+  if (!track) throw new Error("no video");
+  if (!(await track.canDecode())) skip("webcodecs-video", "this browser does not decode " + track.codec);
+  const times = [];
+  for await (const { timestamp } of new EncodedPacketSink(track).packets(undefined, undefined, { metadataOnly: true }))
+    times.push(Math.round(timestamp * 120000));
+  input.dispose();
+  return times.sort((one, other) => one - other);
+};
+const rows = [];
+for (const [name, num, den, count, first] of /** @type {[string, number, number, number, number][]} */ ([
+  ["frame-rounding-60.webm", 60, 1, 60, 0],
+  ["frame-rounding-2997.mkv", 30000, 1001, 60, 0],
+  ["frame-rounding-23976.mkv", 24000, 1001, 60, 0],
+  ["frame-rounding-30-gop32.mkv", 30, 1, 64, 0],
+  ["frame-rounding-late.mkv", 30000, 1001, 60, 60060],
+  ["frame-rounding-30-600.mp4", 30, 1, 60, 0],
+])) {
+  const media = await (await fetch("/tests/corpus/" + name)).blob();
+  const off = (times) => Math.max(...times.map((time, frame) => Math.abs(time - first - (frame * 120000 * den) / num)));
+  const original = await pictureTicks(media);
+  const content_sha256 = await sha256(await media.arrayBuffer());
+  const { file } = await store.generate(media, { content_sha256, byte_length: media.size }, { longEdge: 64 });
+  const proxy = await pictureTicks(file);
+  rows.push({ name, pictures: [original.length, proxy.length, count], originalOff: off(original), proxyOff: off(proxy) });
+  await store.remove([content_sha256]);
+}
+report({
+  ok: rows.every(({ pictures: [original, proxy, count], proxyOff }) =>
+    original === count && proxy === count && proxyOff <= 3),
+  rows,
+});
+`;
+}
+
 export function editorProxyEncoder() {
   return `${prelude}
 const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");

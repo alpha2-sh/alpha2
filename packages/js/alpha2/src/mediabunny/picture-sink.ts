@@ -9,10 +9,15 @@ import {
 } from "mediabunny";
 import {
   type PictureGrid,
+  type PictureGridBinding,
   placeOnPictureGrid,
   storedUntilOnPictureGrid,
 } from "../picture-grid.js";
-import { TICKS_PER_SECOND, ticksOfSeconds } from "./shared.js";
+import {
+  readPictureClock,
+  TICKS_PER_SECOND,
+  ticksOfSeconds,
+} from "./shared.js";
 
 interface PacketSkip {
   toSeconds: number;
@@ -81,6 +86,20 @@ function storedSecondsUntil(
   if (grid === undefined || !Number.isFinite(shownSeconds)) return shownSeconds;
   const stored = storedUntilOnPictureGrid(grid, ticksOfSeconds(shownSeconds));
   return Number(stored) / TICKS_PER_SECOND;
+}
+
+/**
+ * How the times `track` stores become the ones its pictures are shown at, both in seconds, for a
+ * container that rounds them; `null` when the stored times are the ones shown.
+ */
+export async function shownPictureTimes(
+  track: InputVideoTrack,
+  binding: PictureGridBinding,
+): Promise<((storedSeconds: number) => number) | null> {
+  const { grid } = await readPictureClock(track, binding);
+  return grid === undefined
+    ? null
+    : (storedSeconds) => shownSeconds(grid, storedSeconds);
 }
 
 export interface KeyPicture {

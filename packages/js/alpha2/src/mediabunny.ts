@@ -16,6 +16,7 @@ export {
   defaultVideoTrack,
   removedEncoderDelay,
 } from "./mediabunny/shared.js";
+export { shownPictureTimes } from "./mediabunny/picture-sink.js";
 export {
   MediabunnyVideoDecoder,
   type MediabunnyVideoDecoderOptions,

@@ -16,7 +16,11 @@ import {
   MEMORY_OUTPUT_COPIES,
   WritableFileDestination,
 } from "alpha2/export-destination";
-import { defaultAudioTrack, defaultVideoTrack } from "alpha2/mediabunny";
+import {
+  defaultAudioTrack,
+  defaultVideoTrack,
+  shownPictureTimes,
+} from "alpha2/mediabunny";
 import { EditorError } from "../../core/document.js";
 import { displaySize, probeEvidence } from "./fingerprint.js";
 import { proxyDirectory } from "./proxy-storage.js";
@@ -100,6 +104,7 @@ export async function convertProxy(
       await displaySize(video, await engine()),
       longEdge,
     );
+    const shownTime = await shownPictureTimes(video, await engine());
     const audio = await defaultAudioTrack(input);
     // AAC keeps any sample rate, else PCM; Opus would resample and the engine would refuse the
     // proxy.
@@ -166,6 +171,16 @@ export async function convertProxy(
                   height: target.height,
                   fit: "fill",
                   ...encoder,
+                  ...(shownTime
+                    ? {
+                        process: (sample) => {
+                          sample.setTimestamp(
+                            Math.max(0, shownTime(sample.timestamp)),
+                          );
+                          return sample;
+                        },
+                      }
+                    : {}),
                   keyFrameInterval: 1,
                   quality: new Quality({
                     quality: "high",
