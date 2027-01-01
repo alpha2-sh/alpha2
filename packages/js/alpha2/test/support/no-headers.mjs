@@ -1,1 +1,4 @@
-export const noHeaders = { videoStreamFacts: () => "{}" };
+export const noHeaders = {
+  videoStreamFacts: () => "{}",
+  pictureGrid: () => undefined,
+};

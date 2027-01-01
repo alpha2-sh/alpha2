@@ -1,6 +1,7 @@
 // Expected picks come from `tests/golden/frame-selection-corpus.json`, written by the native host.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
 import {
@@ -22,10 +23,30 @@ import {
   ROUNDING_SCAN_BYTES,
   ROUNDING_SCAN_FRAMES,
   WebCodecsVideoDecoder,
+  pictureGrid,
   roundingQuantum,
 } from "../dist/media.js";
 import { MediabunnyVideoDecoder } from "../dist/mediabunny.js";
+import {
+  missingCapability,
+  suiteOf,
+} from "../../../../scripts/lib/capabilities.mjs";
 import { noHeaders } from "./support/no-headers.mjs";
+
+const wasmUrl = new URL("../wasm/alpha2_wasm_bg.wasm", import.meta.url);
+const needsWasm =
+  !existsSync(wasmUrl) &&
+  missingCapability(
+    "wasm",
+    suiteOf(import.meta.url),
+    "the wasm package is not built",
+  );
+const binding = { ...noHeaders };
+if (existsSync(wasmUrl)) {
+  const wasm = await import(new URL("../wasm/alpha2_wasm.js", import.meta.url));
+  wasm.initSync({ module: await readFile(wasmUrl) });
+  binding.pictureGrid = wasm.pictureGrid;
+}
 
 const corpusUrl = new URL("../../../../tests/corpus/", import.meta.url);
 const table = JSON.parse(
@@ -138,7 +159,7 @@ registerDecoder(TimestampDecoder);
 const ticks = (microseconds) =>
   (BigInt(microseconds) * 120_000n + 500_000n) / 1_000_000n;
 
-/** Serves packets from the keyframe at or before a time, with its first packets' rounding. */
+/** Serves packets from the keyframe at or before a time, with its first packets' grid and rounding. */
 async function encodedSource(bytes) {
   const input = new Input({
     source: new BufferSource(bytes),
@@ -159,14 +180,14 @@ async function encodedSource(bytes) {
     });
   const timeResolution = await track.getTimeResolution();
   input.dispose();
+  const first = packets
+    .slice(0, ROUNDING_SCAN_FRAMES)
+    .map((packet) => Math.round(packet.seconds * timeResolution));
   return {
     config: { codec: "fake" },
     timeResolution,
-    roundingQuantum: roundingQuantum(
-      packets
-        .slice(0, ROUNDING_SCAN_FRAMES)
-        .map((packet) => Math.round(packet.seconds * timeResolution)),
-    ),
+    roundingQuantum: roundingQuantum(first),
+    pictureGrid: pictureGrid(binding, first, timeResolution),
     chunksFrom: (targetTicks) =>
       (async function* chunks() {
         let start = 0;
@@ -184,9 +205,9 @@ async function encodedSource(bytes) {
 }
 
 const opens = {
-  mediabunny: (bytes) => MediabunnyVideoDecoder.open("clip", bytes, noHeaders),
+  mediabunny: (bytes) => MediabunnyVideoDecoder.open("clip", bytes, binding),
   webcodecs: async (bytes) =>
-    new WebCodecsVideoDecoder("clip", await encodedSource(bytes), noHeaders),
+    new WebCodecsVideoDecoder("clip", await encodedSource(bytes), binding),
 };
 
 function frameTimes({ num, den }, last) {
@@ -200,80 +221,125 @@ function frameTimes({ num, den }, last) {
 }
 
 for (const [adapter, open] of Object.entries(opens))
-  test(`the ${adapter} adapter shows the frames a native export does`, async () => {
-    const original = globalThis.VideoDecoder;
-    globalThis.VideoDecoder = TimestampVideoDecoder;
-    try {
-      for (const source of table.sources) {
-        const bytes = new Uint8Array(
-          await readFile(new URL(source.file, corpusUrl)),
-        );
-        const frameTicks = source.frameTicks.map(BigInt);
-        const index = (decoded) => {
-          const found = frameTicks.indexOf(decoded);
-          assert.notEqual(found, -1, `${source.file}: no frame at ${decoded}`);
-          return found;
-        };
-        for (const { rate, frames } of source.rates) {
-          const label = `${source.file} at ${rate.num}/${rate.den}`;
-          const times = frameTimes(rate, frameTicks.at(-1));
-          assert.equal(times.length, frames.length, label);
-          const shown = async (decoder, time, reason) => {
-            const answer = await decoder.refill({
-              sourceId: "clip",
-              mediaTimeTicks: time,
-              reason,
-              generation: 0,
-            });
-            answer.frame.close();
-            return index(answer.decodedTimeTicks);
+  test(
+    `the ${adapter} adapter shows the frames a native export does`,
+    { skip: needsWasm },
+    async () => {
+      const original = globalThis.VideoDecoder;
+      globalThis.VideoDecoder = TimestampVideoDecoder;
+      try {
+        for (const source of table.sources) {
+          const bytes = new Uint8Array(
+            await readFile(new URL(source.file, corpusUrl)),
+          );
+          const frameTicks = source.frameTicks.map(BigInt);
+          const index = (decoded) => {
+            const found = frameTicks.indexOf(decoded);
+            assert.notEqual(
+              found,
+              -1,
+              `${source.file}: no frame at ${decoded}`,
+            );
+            return found;
           };
-          const sequential = await open(bytes);
-          const inOrder = [];
-          for (const time of times)
-            inOrder.push(await shown(sequential, time, "prefetch"));
-          sequential.close();
-          assert.deepEqual(inOrder, frames, `${label} in order`);
-          const seeking = await open(bytes);
-          const sought = [];
-          for (const time of [...times].reverse())
-            sought.unshift(await shown(seeking, time, "seek"));
-          seeking.close();
-          assert.deepEqual(sought, frames, `${label} sought`);
+          for (const { rate, frames } of source.rates) {
+            const label = `${source.file} at ${rate.num}/${rate.den}`;
+            const times = frameTimes(rate, frameTicks.at(-1));
+            assert.equal(times.length, frames.length, label);
+            const shown = async (decoder, time, reason) => {
+              const answer = await decoder.refill({
+                sourceId: "clip",
+                mediaTimeTicks: time,
+                reason,
+                generation: 0,
+              });
+              answer.frame.close();
+              return index(answer.decodedTimeTicks);
+            };
+            const sequential = await open(bytes);
+            const inOrder = [];
+            for (const time of times)
+              inOrder.push(await shown(sequential, time, "prefetch"));
+            sequential.close();
+            assert.deepEqual(inOrder, frames, `${label} in order`);
+            const seeking = await open(bytes);
+            const sought = [];
+            for (const time of [...times].reverse())
+              sought.unshift(await shown(seeking, time, "seek"));
+            seeking.close();
+            assert.deepEqual(sought, frames, `${label} sought`);
+          }
         }
+      } finally {
+        globalThis.VideoDecoder = original;
       }
-    } finally {
-      globalThis.VideoDecoder = original;
-    }
-  });
+    },
+  );
 
 for (const [adapter, open] of Object.entries(opens))
-  test(`the ${adapter} adapter seeks onto a keyframe stored up to the slack after its time`, async () => {
-    const original = globalThis.VideoDecoder;
-    globalThis.VideoDecoder = TimestampVideoDecoder;
-    try {
-      const bytes = new Uint8Array(
-        await readFile(new URL("frame-rounding-30-gop32.mkv", corpusUrl)),
-      );
-      const decoder = await open(bytes);
-      counts.decoded = 0;
-      const answer = await decoder.refill({
-        sourceId: "clip",
-        mediaTimeTicks: 128_000n,
-        reason: "seek",
-        generation: 0,
-      });
-      answer.frame.close();
-      decoder.close();
-      assert.equal(answer.decodedTimeTicks, 128_040n);
-      assert.ok(
-        counts.decoded <= 2,
-        `${counts.decoded} frames decoded for a seek onto a keyframe`,
-      );
-    } finally {
-      globalThis.VideoDecoder = original;
-    }
-  });
+  test(
+    `the ${adapter} adapter seeks onto a keyframe its container rounds to a later time`,
+    { skip: needsWasm },
+    async () => {
+      const original = globalThis.VideoDecoder;
+      globalThis.VideoDecoder = TimestampVideoDecoder;
+      try {
+        const bytes = new Uint8Array(
+          await readFile(new URL("frame-rounding-30-gop32.mkv", corpusUrl)),
+        );
+        const decoder = await open(bytes);
+        counts.decoded = 0;
+        const answer = await decoder.refill({
+          sourceId: "clip",
+          mediaTimeTicks: 128_000n,
+          reason: "seek",
+          generation: 0,
+        });
+        answer.frame.close();
+        decoder.close();
+        assert.equal(answer.decodedTimeTicks, 128_000n);
+        assert.ok(
+          counts.decoded <= 2,
+          `${counts.decoded} frames decoded for a seek onto a keyframe`,
+        );
+      } finally {
+        globalThis.VideoDecoder = original;
+      }
+    },
+  );
+
+for (const [adapter, open] of Object.entries(opens))
+  test(
+    `the ${adapter} adapter shows every picture of a clip that starts just after one`,
+    { skip: needsWasm },
+    async () => {
+      const original = globalThis.VideoDecoder;
+      globalThis.VideoDecoder = TimestampVideoDecoder;
+      try {
+        const decoder = await open(
+          await readFile(new URL("frame-rounding-30-gop32.mkv", corpusUrl)),
+        );
+        const shown = [];
+        for (let frame = 0n; frame < 45n; frame += 1n) {
+          const answer = await decoder.refill({
+            sourceId: "clip",
+            mediaTimeTicks: 39_960n + frame * 4_000n,
+            reason: "prefetch",
+            generation: 0,
+          });
+          answer.frame.close();
+          shown.push(answer.decodedTimeTicks / 4_000n);
+        }
+        decoder.close();
+        assert.deepEqual(
+          shown,
+          Array.from({ length: 45 }, (_, frame) => BigInt(frame + 9)),
+        );
+      } finally {
+        globalThis.VideoDecoder = original;
+      }
+    },
+  );
 
 async function mp4WithPackets(units, bytes) {
   const target = new BufferTarget();
@@ -322,7 +388,7 @@ test("the mediabunny adapter reads the slack from no more than 16 MiB of first p
   const decoder = await MediabunnyVideoDecoder.open(
     "clip",
     await mp4WithPackets(units, frameBytes),
-    noHeaders,
+    binding,
   );
   try {
     const ninth = (BigInt(units[exact]) * 120_000n) / 16_000n;
