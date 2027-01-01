@@ -10,6 +10,7 @@ mod flight;
 mod location;
 mod protocol;
 mod reader;
+mod signature;
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -487,6 +488,20 @@ impl RemoteSession {
     }
 }
 
+/// An object and its version, for a key that outlives the request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectIdentity<'a> {
+    /// The URL with the query that names the object, without the parameters of a known signature
+    /// scheme. Not for messages: an unknown scheme's signature stays in it.
+    pub url: String,
+    /// The probe's `ETag`.
+    pub etag: Option<&'a str>,
+    /// The probe's `Last-Modified`.
+    pub last_modified: Option<&'a str>,
+    /// Bytes.
+    pub length: u64,
+}
+
 /// One URL as the probe found it: its length and validator, its blocks in the session's cache.
 pub struct RemoteObject {
     id: u64,
@@ -538,13 +553,15 @@ impl RemoteObject {
         i64::try_from(since.as_millis()).ok()
     }
 
-    /// The validator the object is identified by in the request: its strong entity tag, else its
-    /// `Last-Modified`.
+    /// What keeps this object apart from every other one and from its other versions.
     #[must_use]
-    pub fn validator(&self) -> &str {
-        self.etag()
-            .or_else(|| self.last_modified())
-            .unwrap_or_default()
+    pub fn identity(&self) -> ObjectIdentity<'_> {
+        ObjectIdentity {
+            url: signature::object_url(&self.url),
+            etag: self.etag(),
+            last_modified: self.last_modified(),
+            length: self.len(),
+        }
     }
 
     /// A reader at offset 0 that reads through the session's block cache.

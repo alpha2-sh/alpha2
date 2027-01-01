@@ -44,6 +44,23 @@ pub(crate) fn add_adapter_identity(
     }
 }
 
+fn add_file(identity: &mut crate::render_cache::SnapshotIdentity, label: &str, path: &Path) {
+    identity.add_file(label, path, alpha2_os::file_stamp_at(path).ok().as_ref());
+}
+
+fn add_source(
+    identity: &mut crate::render_cache::SnapshotIdentity,
+    label: &str,
+    source: &alpha2_host_media::remote::SourceLocation,
+) {
+    match source {
+        alpha2_host_media::remote::SourceLocation::File(path) => add_file(identity, label, path),
+        alpha2_host_media::remote::SourceLocation::Remote(object) => {
+            identity.add_object(label, object);
+        }
+    }
+}
+
 impl Host {
     /// Adds this request's result-cache budget to the renderer's, which holds every running
     /// request's, and clears the cache when no other request could be using it.
@@ -137,13 +154,13 @@ impl Host {
         sources.sort_by(|a, b| a.0.cmp(b.0));
         for (id, source) in sources {
             identity.add("asset", id.as_bytes());
-            identity.add_source("file", source);
+            add_source(&mut identity, "file", source);
         }
         let mut files = effect_assets.iter().collect::<Vec<_>>();
         files.sort();
         for (id, path) in files {
             identity.add("effect-asset", id.as_bytes());
-            identity.add_file("file", path);
+            add_file(&mut identity, "file", path);
         }
         let mut sequences = providers.frames.iter().collect::<Vec<_>>();
         sequences.sort_by(|a, b| a.0.cmp(b.0));
@@ -151,7 +168,7 @@ impl Host {
             identity.add("sequence", id.as_bytes());
             for file in files {
                 match file {
-                    Some(path) => identity.add_file("frame", path),
+                    Some(path) => add_file(&mut identity, "frame", path),
                     None => identity.add("gap", &[]),
                 }
             }
@@ -164,11 +181,11 @@ impl Host {
             files.sort_by(|a, b| a.0.cmp(b.0));
             for (locator, source) in files {
                 identity.add("locator", locator.as_bytes());
-                identity.add_source("resource", source);
+                add_source(&mut identity, "resource", source);
             }
         }
         for font in font_files {
-            identity.add_file("font", font);
+            add_file(&mut identity, "font", font);
         }
         // Only the request's own runtime effects; nothing an earlier request registered survives.
         identity.add("effects", format!("{effects:?}").as_bytes());
