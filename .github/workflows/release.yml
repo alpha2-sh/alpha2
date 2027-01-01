@@ -572,6 +572,7 @@ jobs:
           sparse-checkout: |
             package.json
             packages/js/*/package.json
+            scripts/release/
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -587,12 +588,16 @@ jobs:
           name: alpha2-npm-node-pinned
           path: npm-pinned
       - run: cp -f npm-pinned/*.tgz npm-packages/
+      - name: Choose the npm tag of this version
+        id: line
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: node scripts/release/release-line.mjs "$VERSION"
       - name: Publish unpublished npm packages
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          DIST_TAG: ${{ steps.line.outputs.npm_tag }}
         run: |
-          dist_tag=latest
-          if [[ "$VERSION" == *-* ]]; then dist_tag=next; fi
           for manifest in $(jq -r '.workspaces[] + "/package.json"' package.json); do
             name="$(jq -r .name "$manifest")"
             tarball="./npm-packages/$(jq -r '.name | ltrimstr("@") | gsub("/"; "-")' "$manifest")-$VERSION.tgz"
@@ -608,7 +613,7 @@ jobs:
               echo "$name@$VERSION is on npm from this build; skipped"
               continue
             fi
-            npm publish "$tarball" --provenance --access public --tag "$dist_tag"
+            npm publish "$tarball" --provenance --access public --tag "$DIST_TAG"
           done
 
   publish-pypi:
@@ -730,6 +735,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: node scripts/release/release-identity.mjs decide --tag "$TAG" --dir artifacts
 
+      - name: Check whether this version is the newest
+        id: line
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: node scripts/release/release-line.mjs "$VERSION"
+
       - name: Publish release assets
         if: steps.identity.outputs.publish == 'true'
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
@@ -737,6 +748,7 @@ jobs:
           name: alpha2 ${{ github.ref_name }}
           draft: false
           prerelease: ${{ contains(needs.version.outputs.version, '-') }}
+          make_latest: ${{ steps.line.outputs.newest }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           preserve_order: true
@@ -758,3 +770,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: node scripts/release/release-identity.mjs verify --tag "$TAG" --dir artifacts
+
+  registries:
+    name: Install the release from the registries
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      needs.version.result == 'success' && needs.release.result == 'success' &&
+      needs.publish-crates.result == 'success' && needs.publish-npm.result == 'success' &&
+      needs.publish-pypi.result == 'success' }}
+    needs: [version, release, publish-crates, publish-npm, publish-pypi]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/release
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Install from npm, PyPI and crates.io and check the versions
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: scripts/release/install-from-registries.sh
