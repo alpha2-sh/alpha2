@@ -2942,7 +2942,9 @@ pub(crate) fn probe_context(
                 )
             });
             let declared_crop = alpha2_ffmpeg_bridge::stream_crop(&parameters);
-            let dimensions = uncropped.map(|size| declared_crop.size_of(size));
+            let dimensions = uncropped
+                .filter(|(width, height)| *width > 0 && *height > 0)
+                .map(|size| declared_crop.size_of(size));
             let frame_rate = guessed_frame_rate(stream);
             Some(StreamInfo {
                 index,

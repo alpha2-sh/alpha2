@@ -888,8 +888,7 @@ fn probe_media(
     });
     let audio_shape =
         audio.and_then(|audio| Some(AudioStreamShape::new(audio.channels?, audio.sample_rate?)));
-    let measured = video.is_some() == video_shape.is_some()
-        && (video_shape.is_some() || audio.is_some() == audio_shape.is_some());
+    let measured = video_shape.is_some() || audio.is_some() == audio_shape.is_some();
     let fingerprint = MediaFingerprint {
         content_sha256,
         byte_length: Some(facts.byte_length),
