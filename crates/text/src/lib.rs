@@ -623,7 +623,7 @@ impl TextRasterizer {
                     None => shaped.place(range.clone(), at_line, &mut clusters),
                 };
                 line.size = size;
-                if line.has_glyphs {
+                if line.has_glyphs || cut {
                     kept = lines.len() + 1;
                 }
                 lines.push(line);

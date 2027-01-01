@@ -116,7 +116,7 @@ A box's `text` can be a plain string or an array of styled runs (as in captions 
 
 - `max_lines`: maximum number of lines to keep (CSS `max-lines`).
 - `block_ellipsis`: CSS `block-ellipsis`, one of `"ellipsis"` (`U+2026`, default), `"no_ellipsis"`, or `{ "string": " ..." }` (1 to 64 bytes on one line).
-- Clamp point: after the last line within `max_lines` that fits inside the content box's height, and never before the first line. Height always applies (unlike CSS, which applies height only for `max-lines: auto`). A box with `height: auto` ends at the clamp point.
+- Clamp point: after the last line within `max_lines` that fits inside the content box's height, and never before the first line. Height always applies (unlike CSS, which applies height only for `max-lines: auto`). A blank line counts as a line: the clamp can end at one, which then holds the ellipsis. A box with `height: auto` ends at the clamp point.
 - Truncation: lines after the clamp point are omitted. The last kept line trims back to the last word boundary (or character, if needed) that leaves room for the ellipsis, drawn at the line's end (left for RTL) in the text's style.
 
 ### Font size fitting

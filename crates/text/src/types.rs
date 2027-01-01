@@ -669,6 +669,9 @@ impl ShapedText {
                         || self.paragraphs[index + 1..]
                             .iter()
                             .any(|clusters| !clusters.is_empty());
+                    if truncated {
+                        kept = count;
+                    }
                     break 'paragraphs;
                 }
             }
