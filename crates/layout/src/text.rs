@@ -313,6 +313,7 @@ pub fn shaped_key(request: &TextRasterRequest) -> u64 {
         animator_pivot: _,
         highlight: _,
         separate_characters,
+        picture_pixels: _,
     } = request;
     feed(text.as_bytes());
     feed(&[0xff]);
@@ -368,6 +369,7 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
         animator_pivot,
         highlight,
         separate_characters,
+        picture_pixels,
     } = request;
     feed(text.as_bytes());
     feed(&[0xff]);
@@ -428,6 +430,8 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
     }
     feed_motion(feed, *animator_grouping, *animator_pivot);
     feed_separate(feed, *separate_characters);
+    feed(&[0xe7]);
+    feed(&picture_pixels.to_le_bytes());
     if let Some(highlight) = highlight {
         feed(&[0xee]);
         feed(&highlight.look.color);
@@ -1101,6 +1105,7 @@ pub fn text_request_at(
         animator_grouping: cluster_grouping(style.animator_grouping),
         animator_pivot: [style.animator_pivot.x, style.animator_pivot.y],
         separate_characters: alpha2_eval::counts_characters(&style.animators),
+        picture_pixels: size.pixels(),
         highlight: style
             .highlight
             .as_ref()

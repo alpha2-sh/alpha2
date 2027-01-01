@@ -145,6 +145,7 @@ fuzz_target!(|data: &[u8]| {
         animator_pivot,
         highlight: None,
         separate_characters: false,
+        picture_pixels: 0,
     };
     let mut rasterizer = rasterizer()
         .lock()

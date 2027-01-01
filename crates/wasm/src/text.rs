@@ -60,6 +60,8 @@ pub(crate) struct TextRequestWire {
     #[serde(default)]
     separate_characters: bool,
     #[serde(default)]
+    picture_pixels: u64,
+    #[serde(default)]
     highlight: Option<HighlightWire>,
 }
 
@@ -623,6 +625,7 @@ impl TextRequestWire {
             },
             animator_pivot: self.animator_pivot,
             separate_characters: self.separate_characters,
+            picture_pixels: self.picture_pixels,
             highlight,
         };
         let mut start = 0;

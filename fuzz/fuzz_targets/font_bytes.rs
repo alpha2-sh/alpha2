@@ -83,6 +83,7 @@ fuzz_target!(|data: &[u8]| {
             background: None,
             stroke_reach: 0.0,
             separate_characters: false,
+            picture_pixels: 0,
             font_family: None,
             letter_spacing: 0.0,
             font_weight: 400,

@@ -238,6 +238,11 @@ export interface WasmTextRequest {
    * characters.
    */
   readonly separateCharacters?: boolean;
+  /**
+   * Pixels of the picture the text is drawn on. Past 1920x1080 a text may take more work, up to
+   * four times as much from 3840x2160 on.
+   */
+  readonly picturePixels?: number;
   /** One animation state applied to every cluster. Tracking never re-wraps lines. */
   readonly clusterState?: WasmClusterState;
   /** One animation state per cluster, in logical order. */

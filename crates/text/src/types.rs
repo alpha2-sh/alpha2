@@ -174,6 +174,10 @@ pub struct TextRasterRequest {
     /// Turns the optional ligatures (`liga`, `clig`, `dlig`, `hlig`) off, so an animation counts
     /// every letter. Cursive joins and the other required forms stay.
     pub separate_characters: bool,
+    /// Pixels of the picture the text is drawn on. Past 1920x1080 a text may take more work in
+    /// proportion, up to four times as much from 3840x2160 on, and twice the memory for the
+    /// letters of an animated one. 0 allows what 1920x1080 does.
+    pub picture_pixels: u64,
 }
 
 impl TextRasterRequest {
@@ -748,6 +752,22 @@ pub enum TextRasterError {
     InvalidRequest,
     /// Computed dimensions cannot be represented safely.
     TooLarge,
+    /// The text takes more drawing steps than a picture of its size allows
+    /// ([`TextRasterRequest::picture_pixels`]).
+    TooManySteps {
+        /// The steps the text takes, or as many as were counted before the count ended.
+        needed: u64,
+        /// The most steps a text on this picture may take.
+        allowed: u64,
+    },
+    /// The letters of an animated text take more memory than a picture of its size allows
+    /// ([`TextRasterRequest::picture_pixels`]).
+    LettersTooLarge {
+        /// Bytes the letters take.
+        needed: u64,
+        /// The most bytes the letters of a text on this picture may take.
+        allowed: u64,
+    },
 }
 
 impl fmt::Display for TextRasterError {
@@ -757,6 +777,16 @@ impl fmt::Display for TextRasterError {
             Self::InvalidFont(error) => write!(formatter, "invalid text font: {error}"),
             Self::InvalidRequest => formatter.write_str("invalid text raster request"),
             Self::TooLarge => formatter.write_str("text raster result is too large"),
+            Self::TooManySteps { needed, allowed } => write!(
+                formatter,
+                "the text needs at least {needed} drawing steps and a picture of this size \
+                 allows {allowed}; use fewer strokes, a smaller scale or a smaller font"
+            ),
+            Self::LettersTooLarge { needed, allowed } => write!(
+                formatter,
+                "the letters of the text need {needed} bytes and a picture of this size allows \
+                 {allowed}; use fewer strokes, a smaller scale or a smaller font"
+            ),
         }
     }
 }

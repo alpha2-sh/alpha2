@@ -31,6 +31,7 @@ fn request(text: &str, max_width: f32) -> TextRasterRequest {
         background: None,
         stroke_reach: 0.0,
         separate_characters: false,
+        picture_pixels: 0,
         split_background: false,
         font_family: None,
         letter_spacing: 0.0,
@@ -139,7 +140,7 @@ fn a_soft_hyphen_no_line_ends_at_draws_nothing() {
     let rasterizer = fixture();
     for text in ["Donau\u{ad}dampf", "Donau\u{ad}", "\u{ad}Donau"] {
         let plain = text.replace('\u{ad}', "");
-        assert_eq!(lines(&rasterizer, text, 0.0), [plain.clone()]);
+        assert_eq!(lines(&rasterizer, text, 0.0), std::slice::from_ref(&plain));
         assert!((width(&rasterizer, text) - width(&rasterizer, &plain)).abs() < 1e-3);
     }
     let narrow = width(&rasterizer, "well-") + 0.01;

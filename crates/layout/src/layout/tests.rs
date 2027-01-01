@@ -66,6 +66,7 @@ fn shaped(rasterizer: &TextRasterizer, content: &str, pixels: f32) -> ShapedText
             strokes: Vec::new(),
             stroke_reach: 0.0,
             separate_characters: false,
+            picture_pixels: 0,
             split_background: false,
             background: None,
             font_family: None,
@@ -751,6 +752,30 @@ fn a_clamp_cuts_at_a_fixed_height_and_the_draw_asks_for_the_same_cut() {
     assert!((clamp.max_height - (0.15 * 720.0 + LAYOUT_WRAP_SLACK)).abs() < 0.01);
     let measure = fixture().measure(&requests[0].1.request).expect("measures");
     assert_eq!((measure.line_count, measure.truncated), (2, true));
+}
+
+#[test]
+fn a_request_to_draw_tells_the_pixels_of_its_picture_and_has_a_key_for_each() {
+    let root = node(json!({ "children": [
+        { "font_size": length(0.05), "text": constant(json!(QUICK)) } ] }));
+    let drawn = |picture: PictureSize| {
+        let evaluated = LayoutPlan::new(&root, (1280, 720)).evaluate(MediaTime::ZERO);
+        let resolved = resolved(&fixture(), &root, picture);
+        let (_, requests) = layout_texts(&evaluated, &resolved, picture);
+        (requests[0].0, requests[0].1.request.picture_pixels)
+    };
+    let (key, pixels) = drawn(size(1280, 720));
+    let (larger_key, larger_pixels) = drawn(size(2560, 1440));
+    assert_eq!((pixels, larger_pixels), (1280 * 720, 2560 * 1440));
+    assert_ne!(key, larger_key);
+
+    let caption = crate::text_request(
+        &crate::TextAt::from("Hello"),
+        &alpha2_model::TextStyle::default(),
+        size(3840, 2160),
+        1,
+    );
+    assert_eq!(caption.picture_pixels, 3840 * 2160);
 }
 
 #[test]

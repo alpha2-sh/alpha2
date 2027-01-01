@@ -46,6 +46,7 @@ fn request(text: &str, size: f32) -> TextRasterRequest {
         strokes: Vec::new(),
         stroke_reach: 0.0,
         separate_characters: false,
+        picture_pixels: 0,
         split_background: false,
         background: None,
         font_family: None,

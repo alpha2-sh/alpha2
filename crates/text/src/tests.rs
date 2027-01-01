@@ -9,6 +9,7 @@ mod outline_bands;
 mod painted_layers;
 mod repeated_points;
 mod variable_gradient;
+mod work_budget;
 
 /// An f32 is read through an f64, as `Math.fround` reads a JSON number: at an exact f32 midpoint
 /// the f64 rounds to the midpoint and the f32 then to even.
@@ -262,6 +263,7 @@ fn fixture_requests_match_the_pinned_rasters() {
             }),
             stroke_reach: 0.0,
             separate_characters: false,
+            picture_pixels: 0,
             split_background: request["splitBackground"].as_bool().unwrap_or(false),
             background: request.get("background").map(|background| {
                 let float = |value: &serde_json::Value| value.as_f64().expect("number") as f32;
@@ -522,6 +524,7 @@ fn metrics_pixels_cache_and_invalidation_are_stable() {
         strokes: Vec::new(),
         stroke_reach: 0.0,
         separate_characters: false,
+        picture_pixels: 0,
         split_background: false,
         background: None,
         font_family: None,
@@ -906,6 +909,7 @@ fn caption(text: &str, outline: Option<TextStroke>, version: u64) -> TextRasterR
         strokes: outline.into_iter().collect(),
         stroke_reach: 0.0,
         separate_characters: false,
+        picture_pixels: 0,
         split_background: false,
         background: Some(TextBackground::padded([0, 0, 0, 160], 8.0)),
         font_family: None,
@@ -1160,6 +1164,7 @@ fn plain(
             strokes: Vec::new(),
             stroke_reach: 0.0,
             separate_characters: false,
+            picture_pixels: 0,
             split_background: false,
             background: None,
             font_family: None,
@@ -1454,6 +1459,7 @@ fn request(text: &str, size: f32) -> TextRasterRequest {
         strokes: Vec::new(),
         stroke_reach: 0.0,
         separate_characters: false,
+        picture_pixels: 0,
         split_background: false,
         background: None,
         font_family: None,
@@ -2386,6 +2392,7 @@ fn a_measure_holds_the_ink_the_raster_draws_and_no_more() {
                 strokes: outline.into_iter().collect(),
                 stroke_reach: 0.0,
                 separate_characters: false,
+                picture_pixels: 0,
                 split_background: false,
                 ..request("Outlined Qg", 56.0)
             },
@@ -3287,7 +3294,7 @@ fn a_tile_reused_from_the_cache_draws_what_a_fresh_tile_draws() {
 }
 
 #[test]
-fn an_animated_raster_past_its_tile_budget_is_too_large() {
+fn animated_letters_past_the_memory_of_their_picture_are_refused() {
     let mut rasterizer = fixture();
     let caption = TextRasterRequest {
         strokes: vec![TextStroke {
@@ -3300,10 +3307,10 @@ fn an_animated_raster_past_its_tile_budget_is_too_large() {
     for state in &mut states {
         state.scale = [10.0, 10.0];
     }
-    assert_eq!(
+    assert!(matches!(
         rasterizer.rasterize_animated(&caption, &states).map(drop),
-        Err(TextRasterError::TooLarge)
-    );
+        Err(TextRasterError::LettersTooLarge { .. })
+    ));
 }
 
 #[test]
@@ -4455,10 +4462,10 @@ fn a_stroked_text_past_the_work_budget_is_refused_and_a_smaller_one_draws() {
         strokes: strokes(8, 8.0),
         ..request("HelloHelloHello", size)
     };
-    assert_eq!(
+    assert!(matches!(
         rasterizer.rasterize(&stroked(1_400.0, 1)),
-        Err(TextRasterError::TooLarge)
-    );
+        Err(TextRasterError::TooManySteps { .. })
+    ));
     assert!(rasterizer.rasterize(&stroked(200.0, 2)).is_ok());
 }
 
@@ -4477,6 +4484,9 @@ fn animated_stroked_tiles_past_the_work_budget_are_refused_and_smaller_ones_draw
         }
         rasterizer.rasterize_animated(&word, &states).map(drop)
     };
-    assert_eq!(scaled(9.0), Err(TextRasterError::TooLarge));
+    assert!(matches!(
+        scaled(9.0),
+        Err(TextRasterError::TooManySteps { .. })
+    ));
     assert_eq!(scaled(1.5), Ok(()));
 }

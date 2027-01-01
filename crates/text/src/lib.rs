@@ -90,7 +90,7 @@ pub(crate) use types::{
 };
 
 use coverage::Window;
-use work::Work;
+use work::{Budget, Work};
 
 /// Default result cache budget in bytes: a few full-frame 4K titles.
 pub const DEFAULT_TEXT_CACHE_BYTES: usize = 64 << 20;
@@ -747,11 +747,12 @@ impl TextRasterizer {
         {
             return Err(TextRasterError::TooLarge);
         }
-        let mut work = Work::default();
+        let mut work = Work::within(&Budget::of_picture(request.picture_pixels));
         work.charge_bands(pixel_count as u64, request.strokes.len())?;
         for (key, origin, scale, pixels) in &placed {
             drawings[key].charge(&mut work, *origin, *scale, *pixels)?;
         }
+        work.check()?;
         let mut coverage = vec![0_u8; pixel_count];
         // Allocated only once a color glyph is placed.
         let mut colors: Option<Vec<u8>> = None;
