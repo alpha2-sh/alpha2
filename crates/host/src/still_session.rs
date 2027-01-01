@@ -16,13 +16,14 @@ use alpha2_render::RenderSize;
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 
 use crate::WORKER_RETRY_INTERVAL;
+use crate::cover_check::{CoverInputs, RefutedCover};
 use crate::cpu_frames::NativeCpuFrames;
 use crate::decode::{
-    DecodeCursorKey, DecodeScheduler, DecodeWorker, DecodedFrameSet, REVERSE_RUN_FRAMES,
+    Acceptance, DecodeCursorKey, DecodeScheduler, DecodeWorker, DecodedFrameSet, REVERSE_RUN_FRAMES,
 };
 use crate::encode::PipelineFailure;
 use crate::error::HostPipelineError;
-use crate::export_decode::ExportDecodePlan;
+use crate::export_decode::{DecodeSourcePlan, ExportDecodePlan};
 use crate::frames::NativeGpuFrames;
 use crate::host::Host;
 use crate::metrics::ExportMetrics;
@@ -63,6 +64,12 @@ enum PassDirection {
     Backward,
 }
 
+#[derive(Eq, PartialEq)]
+enum Supply {
+    Complete,
+    CoverRefuted,
+}
+
 struct Passes {
     range: TimeRange,
     rate: FrameRate,
@@ -80,6 +87,9 @@ pub(crate) struct StillSession {
     worker: DecodeWorker,
     scheduler: DecodeScheduler,
     passes: Option<Passes>,
+    assets: HashMap<String, alpha2_host_media::remote::SourceLocation>,
+    decode_sources: DecodeSourcePlan,
+    listed: Vec<MediaTime>,
     failure: PipelineFailure,
     cancel: ExportCancel,
     pub metrics: ExportMetrics,
@@ -140,18 +150,24 @@ impl StillSession {
         let mut cpu_frames = NativeCpuFrames::new(size, host.cache_scope);
         cpu_frames.color = gpu_frames.color;
         cpu_frames.reductions = gpu_frames.reductions.clone();
-        let passes = match *times {
-            StillTimes::Listed(_) => None,
-            StillTimes::Passes { range, rate } => Some(Passes {
-                range,
-                rate,
-                last: None,
-                direction: PassDirection::Forward,
-            }),
+        let (passes, listed) = match *times {
+            StillTimes::Listed(times) => (None, times.to_vec()),
+            StillTimes::Passes { range, rate } => (
+                Some(Passes {
+                    range,
+                    rate,
+                    last: None,
+                    direction: PassDirection::Forward,
+                }),
+                Vec::new(),
+            ),
         };
         Ok(Self {
             scheduler: DecodeScheduler::new(1, &project),
             passes,
+            assets: assets.clone(),
+            decode_sources,
+            listed,
             project,
             snapshot,
             size,
@@ -185,21 +201,8 @@ impl StillSession {
             .pending_time()
             .ok_or_else(|| HostPipelineError::new("a still has no frame"))?;
         let decode_started = Instant::now();
-        let index = self.scheduler.next_index;
-        let wanted = self.needs(index, frame_time)?;
-        let reverse_runs = self.reverse_runs(&wanted, time)?;
-        self.scheduler
-            .send_frame(wanted, reverse_runs, &self.worker, &mut self.metrics)?;
-        let decoded = loop {
-            if let Some(decoded) = self.worker.result_timeout(WORKER_RETRY_INTERVAL)? {
-                break decoded;
-            }
-            self.check_cancel()?;
-        };
-        let bytes = decoded.bytes;
-        let installed = self.install(host, index, decoded);
-        self.worker.release(bytes);
-        installed?;
+        let coming = self.coming(time);
+        while self.supply(host, frame_time, &coming)? == Supply::CoverRefuted {}
         self.timings.decode += decode_started.elapsed();
         let render_started = Instant::now();
         let pixels = self.draw(host, &mut exporter, frame_time)?;
@@ -211,6 +214,67 @@ impl StillSession {
             height: self.size.height,
             rgba,
         })
+    }
+
+    fn supply(
+        &mut self,
+        host: &Host,
+        time: MediaTime,
+        coming: &[MediaTime],
+    ) -> Result<Supply, HostPipelineError> {
+        let index = self.scheduler.next_index;
+        let wanted = self.needs(index, time)?;
+        let reverse_runs = self.reverse_runs(&wanted, coming)?;
+        self.scheduler
+            .send_frame(wanted, reverse_runs, &self.worker, &mut self.metrics)?;
+        let decoded = loop {
+            if let Some(decoded) = self.worker.result_timeout(WORKER_RETRY_INTERVAL)? {
+                break decoded;
+            }
+            self.check_cancel()?;
+        };
+        self.metrics.record_decoded(&decoded);
+        host.refuse_software_frames(&self.metrics)?;
+        if let Acceptance::Refuted(source) = self.scheduler.accept(&decoded, index)? {
+            let times = match &self.passes {
+                Some(passes) => StillTimes::Passes {
+                    range: passes.range,
+                    rate: passes.rate,
+                },
+                None => StillTimes::Listed(&self.listed),
+            };
+            host.uncover(
+                RefutedCover { source, decoded },
+                &CoverInputs {
+                    assets: &self.assets,
+                    sources: &self.decode_sources,
+                    worker: &self.worker,
+                },
+                &mut self.snapshot,
+                &mut self.scheduler,
+                grid_times(self.project.settings.frame_rate, &times),
+                &mut self.metrics,
+            )?;
+            return Ok(Supply::CoverRefuted);
+        }
+        let bytes = decoded.bytes;
+        let installed = self.install(host, decoded);
+        self.worker.release(bytes);
+        installed.map(|()| Supply::Complete)
+    }
+
+    fn coming(&mut self, asked: MediaTime) -> Vec<MediaTime> {
+        let Some(passes) = &mut self.passes else {
+            return Vec::new();
+        };
+        let direction = match passes.last.replace(asked) {
+            Some(last) if asked < last => PassDirection::Backward,
+            _ => PassDirection::Forward,
+        };
+        if std::mem::replace(&mut passes.direction, direction) != direction {
+            self.scheduler.planned_runs.clear();
+        }
+        passes.coming(asked, direction)
     }
 
     fn needs(&self, index: u64, time: MediaTime) -> Result<ExportFrameNeeds, HostPipelineError> {
@@ -225,19 +289,11 @@ impl StillSession {
     fn reverse_runs(
         &mut self,
         wanted: &ExportFrameNeeds,
-        asked: MediaTime,
+        coming: &[MediaTime],
     ) -> Result<HashMap<DecodeCursorKey, Vec<MediaTime>>, HostPipelineError> {
-        let Some(passes) = &mut self.passes else {
+        if self.passes.is_none() {
             return Ok(HashMap::new());
-        };
-        let direction = match passes.last.replace(asked) {
-            Some(last) if asked < last => PassDirection::Backward,
-            _ => PassDirection::Forward,
-        };
-        if std::mem::replace(&mut passes.direction, direction) != direction {
-            self.scheduler.planned_runs.clear();
         }
-        let coming = passes.coming(asked, direction);
         let frame_rate = self.project.settings.frame_rate;
         let snapshot = &self.snapshot;
         let runs = self.scheduler.plan_backward_runs(
@@ -264,33 +320,7 @@ impl StillSession {
         Ok(runs)
     }
 
-    fn install(
-        &mut self,
-        host: &Host,
-        index: u64,
-        decoded: DecodedFrameSet,
-    ) -> Result<(), HostPipelineError> {
-        self.scheduler.accept(&decoded, index)?;
-        let metrics = &mut self.metrics;
-        metrics.software_decoded_frames = metrics
-            .software_decoded_frames
-            .saturating_add(decoded.software_decoded_frames);
-        metrics.hardware_decoded_frames = metrics
-            .hardware_decoded_frames
-            .saturating_add(decoded.hardware_decoded_frames);
-        metrics
-            .hardware_fallbacks
-            .merge(&decoded.hardware_fallbacks);
-        metrics.decoder_session_reopens = metrics
-            .decoder_session_reopens
-            .saturating_add(decoded.decoder_session_reopens);
-        metrics.reverse_cache_hits = metrics
-            .reverse_cache_hits
-            .saturating_add(decoded.reverse_cache_hits);
-        metrics.reverse_windows_built = metrics
-            .reverse_windows_built
-            .saturating_add(decoded.reverse_windows_built);
-        host.refuse_software_frames(metrics)?;
+    fn install(&mut self, host: &Host, decoded: DecodedFrameSet) -> Result<(), HostPipelineError> {
         match &host.renderer {
             RendererBackend::Gpu(renderer) => {
                 self.gpu_frames.install(renderer, decoded).map(|_| ())

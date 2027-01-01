@@ -1,4 +1,5 @@
 use super::*;
+use crate::decode::Acceptance;
 
 fn frame_needs(index: u64, needs: &[(&str, i64)]) -> ExportFrameNeeds {
     let source = SourceId::new("video-source").expect("source ID");
@@ -61,6 +62,7 @@ fn a_decoded_frame_set_from_another_generation_is_refused() {
         time: MediaTime::ZERO,
         frames: Vec::new(),
         stills: Vec::new(),
+        cover: None,
         bytes: 0,
         decode_time: Duration::ZERO,
         stage_timings: alpha2_native::DecodeStageTimings::default(),
@@ -1834,7 +1836,10 @@ fn reversed_clip_costs(before: i64) -> (u64, u64) {
                 break decoded;
             }
         };
-        scheduler.accept(&decoded, index).expect("in order");
+        assert_eq!(
+            scheduler.accept(&decoded, index).expect("in order"),
+            Acceptance::Accepted
+        );
         worker.release(decoded.bytes);
         seeks += decoded.stage_timings.seeks;
         windows += decoded.reverse_windows_built;

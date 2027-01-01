@@ -14,7 +14,7 @@ pub use crate::heartbeat::InjectedStall;
 use crate::heartbeat::{CommandProgress, STALL_POLL, WorkerHeartbeat};
 use crate::metrics::ExportMetrics;
 use alpha2_engine::{EngineProject, ExportFrameNeeds, Exporter};
-use alpha2_eval::FrameNeed;
+use alpha2_eval::{FrameNeed, OpaqueSource};
 #[cfg(test)]
 pub use alpha2_host_pipeline::cursor::BackwardRun;
 pub use alpha2_host_pipeline::cursor::{
@@ -54,6 +54,17 @@ pub struct DecodedSourceFrame {
     pub following: Option<DecodedFollowing>,
 }
 
+impl DecodedSourceFrame {
+    fn shape(&self) -> OpaqueSource {
+        let shown = self.frame.metadata();
+        crate::cover_check::shown_shape(
+            (shown.visible_rect.width, shown.visible_rect.height),
+            shown.orientation,
+            shown.sample_aspect_ratio,
+        )
+    }
+}
+
 pub enum DecodedFollowing {
     /// `frame` is its source's last.
     Last,
@@ -77,6 +88,7 @@ pub struct DecodedFrameSet {
     /// keeps exactly these, so a still that leaves the picture is decoded again if it comes back
     /// ([`still_needs_for_job`]).
     pub stills: Vec<SourceId>,
+    pub cover: Option<(SourceId, MediaTime)>,
     /// Charged to the decode queue budget until the host releases them.
     pub bytes: u64,
     pub decode_time: Duration,
@@ -226,8 +238,16 @@ impl DecodeTally {
     }
 }
 
+fn cover_of(needs: &[FrameNeed]) -> Option<(SourceId, MediaTime)> {
+    needs
+        .iter()
+        .find(|need| need.covers)
+        .map(|need| (need.source_id.clone(), need.media_time))
+}
+
 pub enum DecodeCommand {
     Frame(DecodeJob),
+    DecodeInSoftware(Arc<HashSet<SourceId>>),
     Finish,
 }
 
@@ -535,6 +555,19 @@ impl DecodeWorker {
         self.hand_over(sender, DecodeCommand::Frame(job), "a frame")
     }
 
+    pub fn decode_in_software(&self, sources: HashSet<SourceId>) -> Result<(), HostPipelineError> {
+        let sender = self
+            .commands
+            .as_ref()
+            .ok_or_else(|| HostPipelineError::new("decode worker is closed"))?;
+        self.hand_over(
+            sender,
+            DecodeCommand::DecodeInSoftware(Arc::new(sources)),
+            "a move to software",
+        )
+        .map(|_| ())
+    }
+
     /// `what` names the command in the error for a pool that stopped first.
     fn hand_over(
         &self,
@@ -770,6 +803,16 @@ pub struct DecodeScheduler {
     pub last_cursor_times: HashMap<DecodeCursorKey, MediaTime>,
     /// The last frame index of each backward run already handed to the pool.
     pub planned_runs: HashMap<DecodeCursorKey, u64>,
+    pub moved_to_software: HashSet<SourceId>,
+    canvas: (u32, u32),
+    still_shapes: HashMap<SourceId, OpaqueSource>,
+}
+
+#[must_use]
+#[derive(Debug, Eq, PartialEq)]
+pub enum Acceptance {
+    Accepted,
+    Refuted(SourceId),
 }
 
 impl DecodeScheduler {
@@ -787,7 +830,39 @@ impl DecodeScheduler {
                 .collect(),
             last_cursor_times: HashMap::new(),
             planned_runs: HashMap::new(),
+            moved_to_software: HashSet::new(),
+            canvas: (project.settings.width, project.settings.height),
+            still_shapes: HashMap::new(),
         }
+    }
+
+    pub(crate) fn restart(
+        &mut self,
+        refused: DecodedFrameSet,
+        worker: &DecodeWorker,
+        metrics: &mut ExportMetrics,
+        mut waiting: impl FnMut(),
+    ) -> Result<(), HostPipelineError> {
+        self.next_index = refused.index;
+        let discard = |set: DecodedFrameSet| {
+            let bytes = set.bytes;
+            drop(set);
+            worker.release(bytes);
+        };
+        discard(refused);
+        while self.outstanding > 0 {
+            if let Some(stale) = worker.result_timeout(WORKER_RETRY_INTERVAL)? {
+                self.outstanding -= 1;
+                metrics.record_decoded(&stale);
+                discard(stale);
+            } else {
+                waiting();
+            }
+        }
+        self.generation = self.generation.saturating_add(1);
+        self.last_cursor_times.clear();
+        self.planned_runs.clear();
+        Ok(())
     }
 
     /// Lookahead stays at its configured depth for backward cursors too: a shard serves a backward
@@ -920,7 +995,7 @@ impl DecodeScheduler {
         &mut self,
         frame: &DecodedFrameSet,
         expected_index: u64,
-    ) -> Result<(), HostPipelineError> {
+    ) -> Result<Acceptance, HostPipelineError> {
         self.outstanding = self.outstanding.saturating_sub(1);
         if frame.generation != self.generation || frame.index != expected_index {
             return Err(HostPipelineError::new(format!(
@@ -928,7 +1003,27 @@ impl DecodeScheduler {
                 frame.generation, frame.index, self.generation, expected_index
             )));
         }
-        Ok(())
+        let stills = frame
+            .frames
+            .iter()
+            .filter(|source| source.kind == MediaKind::Image);
+        for still in stills {
+            self.still_shapes
+                .insert(still.source.clone(), still.shape());
+        }
+        let Some((source, time)) = &frame.cover else {
+            return Ok(Acceptance::Accepted);
+        };
+        let shape = frame
+            .frames
+            .iter()
+            .find(|decoded| decoded.source == *source && decoded.requested == *time)
+            .map(DecodedSourceFrame::shape)
+            .or_else(|| self.still_shapes.get(source).copied());
+        Ok(match shape {
+            Some(shape) if !shape.fills(self.canvas) => Acceptance::Refuted(source.clone()),
+            _ => Acceptance::Accepted,
+        })
     }
 }
 
@@ -1263,6 +1358,7 @@ impl ExportDecodeState {
                 .then(left.media_time.cmp(&right.media_time))
         });
         let stills = shown_stills(&job.needs, &self.kinds);
+        let cover = cover_of(&job.needs);
         self.job_order.clear();
         for (position, need) in job.needs.iter().enumerate() {
             self.job_order
@@ -1310,6 +1406,7 @@ impl ExportDecodeState {
             time: job.time,
             frames,
             stills,
+            cover,
             bytes,
             decode_time: started.elapsed(),
             stage_timings,
@@ -1430,6 +1527,20 @@ impl ExportDecodeState {
         self.decoded.remove(cursor);
         self.session_use.remove(cursor);
         self.drop_reverse_window(cursor);
+    }
+
+    fn decode_in_software(&mut self, sources: &HashSet<SourceId>) {
+        let _work = self.heartbeat.begin_work();
+        let hardware = self
+            .decoders
+            .iter()
+            .filter(|(cursor, decoder)| sources.contains(&cursor.0) && decoder.is_hardware())
+            .map(|(cursor, _)| cursor.clone())
+            .collect::<Vec<_>>();
+        for cursor in hardware {
+            self.close_session(&cursor);
+        }
+        self.software_only.extend(sources.iter().cloned());
     }
 
     fn close_finished_sessions(&mut self, time: MediaTime) {
@@ -2249,6 +2360,7 @@ impl ExportDecodeState {
 
 enum DecodeShardCommand {
     Frame(DecodeJob),
+    DecodeInSoftware(Arc<HashSet<SourceId>>),
     Finish,
 }
 
@@ -2377,6 +2489,9 @@ pub fn decode_pool_loop(
                                 break;
                             }
                         }
+                        DecodeShardCommand::DecodeInSoftware(sources) => {
+                            state.decode_in_software(&sources);
+                        }
                         DecodeShardCommand::Finish => break,
                     }
                 }
@@ -2415,6 +2530,7 @@ pub fn decode_pool_loop(
                     .as_ref()
                     .filter(|(generation, _)| *generation == job.generation)
                     .map(|(_, stills)| stills.as_slice());
+                let cover = cover_of(&job.needs);
                 let (stills, job_needs) = still_needs_for_job(job.needs, &kinds, held);
                 previous_stills = Some((job.generation, stills.clone()));
                 let runs = job.reverse_runs.into_iter().collect::<Vec<_>>();
@@ -2544,6 +2660,7 @@ pub fn decode_pool_loop(
                     bytes: unique_decoded_frame_bytes(&decoded_frames),
                     frames: decoded_frames,
                     stills,
+                    cover,
                     decode_time: started.elapsed(),
                     stage_timings,
                     reverse_cache_hits,
@@ -2574,6 +2691,11 @@ pub fn decode_pool_loop(
                 waits.record_handoff(handoff_started.elapsed());
                 if !handed_over {
                     return;
+                }
+            }
+            DecodeCommand::DecodeInSoftware(sources) => {
+                for sender in shard_senders {
+                    let _ = sender.send(DecodeShardCommand::DecodeInSoftware(Arc::clone(&sources)));
                 }
             }
             DecodeCommand::Finish => {
