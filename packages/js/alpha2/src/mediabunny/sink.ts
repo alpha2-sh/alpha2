@@ -16,7 +16,7 @@ import {
   WavOutputFormat,
   WebMOutputFormat,
 } from "mediabunny";
-import { ActiveStopwatch } from "../active-clock.js";
+import { ActiveStopwatch, activeTimeout } from "../active-clock.js";
 import type { BrowserAudioBlockSink } from "../audio.js";
 import { coded } from "../coded-error.js";
 import {
@@ -100,7 +100,10 @@ export interface MediabunnySinkOptions {
   readonly videoLatencyMode?: VideoEncoderLatencyMode;
   /** Default `"no-preference"`. Check {@link canEncodeInSoftware} before asking for software. */
   readonly videoHardwareAcceleration?: "no-preference" | "prefer-software";
-  /** Writes reject with `ENCODE_STALLED` after this long without output (default 10 s). */
+  /**
+   * A write rejects with `ENCODE_STALLED` once it has waited this long with neither a packet from
+   * an encoder nor data taken by the destination (default 10 s). `abort` waits no longer either.
+   */
   readonly stallTimeoutMs?: number;
   /** Bits per second. Required with an `audioCodec` of `aac` or `opus`. */
   readonly audioBitrate?: number;
@@ -269,6 +272,16 @@ function pastLength(what: string, index: ReservedIndex): ExportFailureError {
   });
 }
 
+function stalledError(
+  message: string,
+  phase: "encode" | "mux",
+  stage: string,
+): Error {
+  return Object.assign(coded("ENCODE_STALLED", message), {
+    failure: { code: "GPU_TIMEOUT", phase, stage, resource: "unknown" },
+  });
+}
+
 function tenBitSinkCodecString(
   codec: "avc" | "hevc" | "vp9" | "av1",
   size: MediabunnySinkOptions["videoSize"],
@@ -340,8 +353,12 @@ export class MediabunnySink
   readonly #stallTimeoutMs: number;
   #framesIn = 0;
   #framesOut = 0;
-  /** Active time, so a frozen page does not count as a stall. */
+  /** Active time without a video packet, so a frozen page does not count as a stall. */
   #progress?: ActiveStopwatch;
+  #movement?: ActiveStopwatch;
+  #waits = { start: 0, video: 0, audio: 0 };
+  #untakenWrites = 0;
+  #destinationStalled = false;
   /** Active time since the last packet or write while `finish` runs. */
   #finishing?: ActiveStopwatch;
   #aborted: Error | undefined;
@@ -438,6 +455,7 @@ export class MediabunnySink
           : {}),
         onEncodedPacket: () => {
           this.#audioEncoder = "open";
+          this.#movement?.reset();
         },
       });
     }
@@ -482,9 +500,14 @@ export class MediabunnySink
     this.#file = file;
     const muxed = new WritableStream<PositionedWrite>({
       write: async (chunk) => {
+        this.#untakenWrites += 1;
         await file.ready;
         void file.write(chunk).then(
-          () => this.#finishing?.reset(),
+          () => {
+            this.#untakenWrites -= 1;
+            this.#movement?.reset();
+            this.#finishing?.reset();
+          },
           () => {},
         );
       },
@@ -568,38 +591,76 @@ export class MediabunnySink
   }
 
   #madeProgress(): void {
-    (this.#progress ??= new ActiveStopwatch()).reset();
+    this.#progress?.reset();
+    this.#movement?.reset();
     this.#finishing?.reset();
   }
 
-  #watched<T>(work: Promise<T>): Promise<T> {
+  #watched<T>(what: "start" | "video" | "audio", work: Promise<T>): Promise<T> {
+    const waits = this.#waits;
     const progress = (this.#progress ??= new ActiveStopwatch());
+    const movement = (this.#movement ??= new ActiveStopwatch());
+    if (what === "video" && waits.video === 0) progress.reset();
+    waits[what] += 1;
     return new Promise<T>((resolve, reject) => {
-      const stop = progress.onTick(() => {
-        const waited = progress.elapsed();
-        if (this.#framesOut >= this.#framesIn || waited < this.#stallTimeoutMs)
-          return;
+      const unsubscribe = movement.onTick(() => {
+        const stalled = this.#stall(what, progress, movement);
+        if (stalled === undefined) return;
         stop();
-        const held = this.#framesIn - this.#framesOut;
-        reject(
-          Object.assign(
-            coded(
-              "ENCODE_STALLED",
-              `video encoder stalled: no output for ${Math.round(waited)} ms with ${held} frames queued`,
-            ),
-            {
-              failure: {
-                code: "GPU_TIMEOUT",
-                phase: "encode",
-                stage: "encoder-stalled",
-                resource: "unknown",
-              },
-            },
-          ),
-        );
+        reject(stalled);
       });
+      let waiting = true;
+      const stop = (): void => {
+        if (!waiting) return;
+        waiting = false;
+        unsubscribe();
+        waits[what] -= 1;
+        if (waits.start + waits.video + waits.audio === 0) this.#stopClocks();
+      };
       void work.finally(stop).then(resolve, reject);
     });
+  }
+
+  #stall(
+    what: "start" | "video" | "audio",
+    progress: ActiveStopwatch,
+    movement: ActiveStopwatch,
+  ): Error | undefined {
+    const still = movement.elapsed();
+    if (this.#untakenWrites > 0 && still >= this.#stallTimeoutMs) {
+      this.#destinationStalled = true;
+      return stalledError(
+        `export destination stalled: no write taken for ${Math.round(still)} ms`,
+        "mux",
+        "destination-stalled",
+      );
+    }
+    const held = this.#framesIn - this.#framesOut;
+    const silent = progress.elapsed();
+    if (what === "video" && held > 0 && silent >= this.#stallTimeoutMs)
+      return stalledError(
+        `video encoder stalled: no output for ${Math.round(silent)} ms with ${held} frames queued`,
+        "encode",
+        "encoder-stalled",
+      );
+    if (
+      what === "audio" &&
+      this.#audioEncoder === "open" &&
+      still >= this.#stallTimeoutMs
+    )
+      return stalledError(
+        `audio encoder stalled: no output for ${Math.round(still)} ms`,
+        "encode",
+        "encoder-stalled",
+      );
+    return undefined;
+  }
+
+  #stopClocks(): void {
+    this.#progress?.dispose();
+    this.#movement?.dispose();
+    this.#progress = undefined;
+    this.#movement = undefined;
   }
 
   /** Undefined until the sink has started. */
@@ -655,7 +716,7 @@ export class MediabunnySink
 
   /** The last configured track to end finishes the file; earlier ones resolve at once. */
   async #endTrack(track: "video" | "audio"): Promise<void> {
-    await this.#ready;
+    await this.#watched("start", this.#ready);
     if (!this.#ended.has(track)) {
       this.#ended.add(track);
       if (track === "audio") await this.#flushAudio();
@@ -685,7 +746,7 @@ export class MediabunnySink
    */
   async writeVideo(output: ExportedFrame): Promise<void> {
     try {
-      await this.#ready;
+      await this.#watched("start", this.#ready);
     } catch (error) {
       output.frame.close();
       throw error;
@@ -716,14 +777,13 @@ export class MediabunnySink
       duration: this.#frameDuration,
     });
     if (this.#framesIn === 0) this.#frameColor = encodedColor(output.frame);
-    if (this.#framesOut >= this.#framesIn) this.#madeProgress();
     this.#framesIn += 1;
     this.#addedAt.set(
       Math.round((Number(output.timeTicks) / 120_000) * 1_000_000),
       performance.now(),
     );
     try {
-      await this.#watched(this.#video.add(sample));
+      await this.#watched("video", this.#video.add(sample));
     } finally {
       sample.close();
       output.frame.close();
@@ -733,12 +793,12 @@ export class MediabunnySink
   /**
    * Encodes one block at `block.startSample`, from the output's zero. Blocks that need rate
    * conversion, and PCM blocks, must be contiguous. Rejects with `INVALID_INPUT` past
-   * `durationSeconds`, with `RESOURCE_LIMIT`, when no audio track is configured, for ragged
-   * channels, or with `RangeError` for a gap, a missing `audioResampler`, or a PCM block whose
-   * rate or channel count changed.
+   * `durationSeconds`, with `RESOURCE_LIMIT`, with `ENCODE_STALLED`, when no audio track is
+   * configured, for ragged channels, or with `RangeError` for a gap, a missing `audioResampler`,
+   * or a PCM block whose rate or channel count changed.
    */
   async writeAudio(block: BrowserAudioBlock): Promise<void> {
-    await this.#ready;
+    await this.#watched("start", this.#ready);
     if (this.#overflow) throw this.#overflow;
     if (this.#audio === undefined || block.channels.length === 0)
       throw new Error("audio track is not configured");
@@ -809,17 +869,20 @@ export class MediabunnySink
       frames / block.sampleRate,
     );
     this.#pcmFrames += frames;
-    await source.add(
-      packet,
-      first
-        ? {
-            decoderConfig: {
-              codec,
-              numberOfChannels: block.channels.length,
-              sampleRate: block.sampleRate,
-            },
-          }
-        : undefined,
+    await this.#watched(
+      "audio",
+      source.add(
+        packet,
+        first
+          ? {
+              decoderConfig: {
+                codec,
+                numberOfChannels: block.channels.length,
+                sampleRate: block.sampleRate,
+              },
+            }
+          : undefined,
+      ),
     );
   }
 
@@ -875,9 +938,10 @@ export class MediabunnySink
     });
     try {
       const added = this.#audio.add(sample);
-      await (this.#audioEncoder === "open"
-        ? added
-        : this.#untilEncoderOpens(added));
+      await this.#watched(
+        "audio",
+        this.#audioEncoder === "open" ? added : this.#untilEncoderOpens(added),
+      );
     } finally {
       sample.close();
     }
@@ -893,19 +957,10 @@ export class MediabunnySink
         const waited = waiting.elapsed();
         if (waited < this.#stallTimeoutMs) return;
         reject(
-          Object.assign(
-            coded(
-              "ENCODE_STALLED",
-              `audio encoder stalled: not open after ${Math.round(waited)} ms`,
-            ),
-            {
-              failure: {
-                code: "GPU_TIMEOUT",
-                phase: "encode",
-                stage: "encoder-stalled",
-                resource: "unknown",
-              },
-            },
+          stalledError(
+            `audio encoder stalled: not open after ${Math.round(waited)} ms`,
+            "encode",
+            "encoder-stalled",
           ),
         );
       });
@@ -923,7 +978,7 @@ export class MediabunnySink
    */
   async finish(): Promise<void> {
     if (this.#finished) return;
-    await this.#ready;
+    await this.#watched("start", this.#ready);
     const finishing = (this.#finishing = new ActiveStopwatch());
     try {
       await this.#finishWatched(
@@ -944,7 +999,6 @@ export class MediabunnySink
       throw error;
     } finally {
       finishing.dispose();
-      this.#progress?.dispose();
     }
     if (this.#aborted !== undefined) throw this.#aborted;
     this.#finished = true;
@@ -962,30 +1016,17 @@ export class MediabunnySink
         stop();
         const held = this.#framesIn - this.#framesOut;
         reject(
-          Object.assign(
-            coded(
-              "ENCODE_STALLED",
-              held > 0
-                ? `video encoder stalled: no output for ${Math.round(waited)} ms with ${held} frames queued`
-                : `export finalize stalled: no packet or write for ${Math.round(waited)} ms`,
-            ),
-            {
-              failure:
-                held > 0
-                  ? {
-                      code: "GPU_TIMEOUT",
-                      phase: "encode",
-                      stage: "encoder-stalled",
-                      resource: "unknown",
-                    }
-                  : {
-                      code: "GPU_TIMEOUT",
-                      phase: "mux",
-                      stage: "finalize-stalled",
-                      resource: "unknown",
-                    },
-            },
-          ),
+          held > 0
+            ? stalledError(
+                `video encoder stalled: no output for ${Math.round(waited)} ms with ${held} frames queued`,
+                "encode",
+                "encoder-stalled",
+              )
+            : stalledError(
+                `export finalize stalled: no packet or write for ${Math.round(waited)} ms`,
+                "mux",
+                "finalize-stalled",
+              ),
         );
       });
       void work.finally(stop).then(resolve, reject);
@@ -994,12 +1035,12 @@ export class MediabunnySink
 
   /**
    * Discards the output unless already finished, also while `finish` is pending; rejects if the
-   * destination refuses.
+   * destination refuses. A destination that does not answer within `stallTimeoutMs`, or that made a
+   * write fail as stalled, is no longer waited for.
    */
   async abort(reason: Error): Promise<void> {
     if (this.#finished) return;
     this.#aborted ??= reason;
-    this.#progress?.dispose();
     if (this.#audioConverter !== undefined && !this.#audioFlushed) {
       this.#audioFlushed = true;
       this.#audioConverter.free();
@@ -1013,10 +1054,28 @@ export class MediabunnySink
       ) {
         const cancelled = this.#output.cancel();
         if (this.#audioEncoder === "opening") void cancelled.catch(() => {});
-        else await cancelled;
+        else await this.#withinStallTime(cancelled);
       }
     } finally {
-      await this.#discard(reason);
+      await this.#withinStallTime(this.#discard(reason));
+    }
+  }
+
+  async #withinStallTime(work: Promise<void>): Promise<void> {
+    if (this.#destinationStalled) {
+      void work.catch(() => {});
+      return;
+    }
+    const done = new AbortController();
+    try {
+      await Promise.race([
+        work,
+        activeTimeout(this.#stallTimeoutMs, done.signal).then(() => {
+          this.#destinationStalled = true;
+        }),
+      ]);
+    } finally {
+      done.abort();
     }
   }
 
@@ -1060,7 +1119,10 @@ export interface MediabunnyAudioSinkOptions {
   readonly sampleRate?: number;
   /** Required when `sampleRate` differs from the blocks' rate. */
   readonly audioResampler?: AudioResamplerBinding;
-  /** Writes reject with `ENCODE_STALLED` after this long without output (default 10 s). */
+  /**
+   * A write rejects with `ENCODE_STALLED` once it has waited this long with neither a packet from
+   * an encoder nor data taken by the destination (default 10 s). `abort` waits no longer either.
+   */
   readonly stallTimeoutMs?: number;
   /** As {@link MediabunnySinkOptions.destination}. */
   readonly destination: ExportDestination;
