@@ -1325,10 +1325,15 @@ export interface WorkerPreview {
    * With `onProvisional`, a frame a decoder needs a while for is drawn first as the keyframe before
    * it. `onProvisional` is then called once before the reply, unless a later seek was asked for;
    * its `bitmap` is as the reply's. A `cancel` from then on stops the decode at once.
+   *
+   * With `redraw`, the frame is drawn, and its `bitmap` comes, even when it equals the one shown.
    */
   seek(
     tick: number,
-    options?: { readonly onProvisional?: (bitmap?: ImageBitmap) => void },
+    options?: {
+      readonly onProvisional?: (bitmap?: ImageBitmap) => void;
+      readonly redraw?: boolean;
+    },
   ): Promise<{
     rendered: boolean;
     unchanged: boolean;

@@ -24,6 +24,7 @@ import {
   type RecoveryStep,
   type SurfaceProbe,
   cpuAfterLoss,
+  restored2dCanvas,
 } from "./gpu-recovery.js";
 import {
   createGpuRenderer,
@@ -726,12 +727,12 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
     this.#physicalFrames.record(identity, exact);
   }
 
-  // Async to match the worker contract, though this in-process host never awaits.
-  // eslint-disable-next-line @typescript-eslint/require-await
   async present(
     timeTicks: bigint,
     { aheadTicks = 0n }: PresentOptions = {},
   ): Promise<PresentedFrame> {
+    if (this.rendererChoice.renderer === "cpu")
+      await restored2dCanvas(this.#canvas);
     const result = JSON.parse(this.#wasm.renderAt(timeTicks)) as {
       requestedTimeTicks: number;
       // `null` until the engine has presented a frame, and after each reset.
