@@ -10,6 +10,10 @@ export interface VideoHeaderBinding extends PictureGridBinding {
     description: Uint8Array,
     firstPacket: Uint8Array,
   ): string;
+  containerCrop(
+    kind: "mp4" | "matroska",
+    header: Uint8Array,
+  ): string | undefined;
 }
 
 /**
@@ -40,8 +44,8 @@ export function chromaSitingForCodec(
  * Chroma siting a stream signals, matching the native host's reading of FFmpeg's decoder.
  *
  * Read from the H.264/HEVC SPS VUI or the AV1 sequence header, found in the configuration's
- * `description` (`avcC`, `hvcC`, `av1C`) or else in the first packet. Falls back to
- * {@link chromaSitingForCodec}.
+ * `description` (`avcC`, `hvcC`, `av1C`) or else in the first packet, which also tells the SPS in
+ * use where the description lists several. Falls back to {@link chromaSitingForCodec}.
  *
  * An H.264 stream with no VUI or a reserved type (above 5) is `left`, as H.264 infers (E.2.1).
  * H.264 or HEVC types 3 to 5, AV1's unknown position, and non-4:2:0 HEVC are `unspecified`.
@@ -78,6 +82,19 @@ export function sampleAspectForStream(
   return streamFacts(binding, codec, description, firstPacket).sampleAspect;
 }
 
+/**
+ * The rows and columns a container hides at each side of a track's pictures before they are turned
+ * (MP4's `clap`, Matroska's `PixelCrop` elements), beside what the codec itself crops.
+ */
+export interface ContainerCrop {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  /** The shape of the samples, where the container states the size of the cropped picture. */
+  readonly sampleAspect?: SampleAspect;
+}
+
 /** A picture size in luma samples. */
 export interface PictureSize {
   readonly width: number;
@@ -102,6 +119,22 @@ interface StreamFacts {
   readonly chromaSiting?: ChromaSiting;
   readonly sampleAspect?: SampleAspect;
   readonly visibleSize?: PictureSize;
+  readonly needsPacket?: boolean;
+}
+
+/**
+ * Whether only the stream's first packet tells its headers: there is no `description`, or it has no
+ * sequence header, or several H.264 or HEVC ones.
+ */
+export function needsFirstPacket(
+  binding: VideoHeaderBinding,
+  codec: string | null | undefined,
+  description: AllowSharedBufferSource | null | undefined,
+): boolean {
+  return (
+    description == null ||
+    streamFacts(binding, codec, description, null).needsPacket === true
+  );
 }
 
 function streamFacts(

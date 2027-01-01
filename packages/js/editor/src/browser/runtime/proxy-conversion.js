@@ -2,6 +2,7 @@ import {
   ALL_FORMATS,
   BufferTarget,
   Conversion,
+  EncodedPacketSink,
   Input,
   Mp4OutputFormat,
   Output,
@@ -18,6 +19,8 @@ import {
   defaultVideoTrack,
   probeAudioStreams,
   shownPictureTimes,
+  streamCrop,
+  streamVisibleSize,
 } from "alpha2/mediabunny";
 import { EditorError } from "../../core/document.js";
 import { displaySize, probeEvidence } from "./fingerprint.js";
@@ -29,6 +32,7 @@ import {
 } from "./proxy-sound.js";
 import { proxyDirectory } from "./proxy-storage.js";
 import { mediaSource } from "./range-file.js";
+import { orUnstated } from "./read-failure.js";
 
 /** A proxy's longer displayed edge, in pixels, unless its maker asks for another. */
 export const PROXY_LONG_EDGE = 960;
@@ -111,9 +115,10 @@ export async function convertProxy(
       );
     // Proxies have square pixels, so use the original's displayed size.
     const target = proxyTargetSize(
-      await displaySize(video, await engine()),
+      await displaySize(file, video, await engine()),
       longEdge,
     );
+    const crop = await shownRegion(file, video, await engine());
     const shownTime = await shownPictureTimes(file, video, await engine());
     const heard = await defaultAudioTrack(input);
     const soundOfDefault = async () => {
@@ -181,6 +186,7 @@ export async function convertProxy(
                   width: target.width,
                   height: target.height,
                   fit: "fill",
+                  ...(crop ? { crop } : {}),
                   ...encoder,
                   ...(shownTime
                     ? {
@@ -336,6 +342,49 @@ export async function convertProxy(
     signal?.removeEventListener("abort", onAbort);
     input.dispose();
   }
+}
+
+/**
+ * The region of `video` to convert, since mediabunny does not apply a container's crop; `null` for
+ * the whole picture.
+ * @param {import("./media-end.js").MediaFile} file
+ * @param {import("mediabunny").InputVideoTrack} video
+ * @param {import("./media-end.js").EngineWasm} engine
+ * @returns {Promise<import("mediabunny").CropRectangle | null>}
+ */
+async function shownRegion(file, video, engine) {
+  const crop = await streamCrop(file, video, engine, orUnstated);
+  if (!crop) return null;
+  const { width, height } = await streamVisibleSize(
+    video,
+    new EncodedPacketSink(video),
+    engine,
+    undefined,
+    orUnstated,
+  );
+  const stored = [
+    { hidden: crop.top, of: height },
+    { hidden: crop.right, of: width },
+    { hidden: crop.bottom, of: height },
+    { hidden: crop.left, of: width },
+  ];
+  const turns = (await video.getRotation()) / 90;
+  const turned = stored.map((_, side) => stored[(side + 4 - turns) % 4]);
+  const [top, right, bottom, left] = (await video.getFlip())
+    ? [turned[0], turned[3], turned[2], turned[1]]
+    : turned;
+  const shown = {
+    width: await video.getDisplayWidth(),
+    height: await video.getDisplayHeight(),
+  };
+  const cut = (side, length) => Math.ceil((side.hidden * length) / side.of);
+  const region = {
+    left: cut(left, shown.width),
+    top: cut(top, shown.height),
+    width: shown.width - cut(left, shown.width) - cut(right, shown.width),
+    height: shown.height - cut(top, shown.height) - cut(bottom, shown.height),
+  };
+  return region.width > 0 && region.height > 0 ? region : null;
 }
 
 /**

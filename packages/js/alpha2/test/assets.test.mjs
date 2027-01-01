@@ -215,6 +215,59 @@ test(
 );
 
 test(
+  "conform blocks a source whose file has no stream of its kind",
+  { skip },
+  async () => {
+    const wasm = await binding();
+    const found = (streams, audio_streams) => ({
+      assets: [
+        {
+          source_id: "video",
+          revision: 0,
+          original: { state: "online", fingerprint: { streams } },
+          audio_streams,
+          proxies: [],
+        },
+      ],
+    });
+    const of = (kind) => {
+      const { fingerprint: _, ...source } = project.sources[0];
+      return {
+        ...project,
+        sources: [{ ...source, kind, color_metadata: null }],
+        timeline: {
+          tracks: [
+            {
+              ...project.timeline.tracks[0],
+              kind: kind === "audio" ? "audio" : "video",
+            },
+          ],
+        },
+      };
+    };
+    const sound = { audio: { channels: 2, sample_rate: 48000 } };
+    const adpcm = [{ channels: 1, codec: "adpcm_ima_wav" }];
+    const issues = (kind, streams, listed) =>
+      blockingIssues(
+        conformProject(wasm, of(kind), found(streams, listed), "preview"),
+      ).map(({ issue }) => issue);
+    assert.deepEqual(issues("video", sound, []), [
+      { kind: "missing_stream", stream: "video", blocking: true },
+    ]);
+    assert.deepEqual(issues("audio", {}, adpcm), [
+      {
+        kind: "missing_stream",
+        stream: "audio",
+        codec: "adpcm_ima_wav",
+        blocking: true,
+      },
+    ]);
+    assert.deepEqual(issues("audio", sound, []), []);
+    assert.deepEqual(issues("audio", undefined, []), []);
+  },
+);
+
+test(
   "a composition scale with a zero denominator is refused as input, and the binding keeps working",
   { skip },
   async () => {

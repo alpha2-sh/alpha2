@@ -313,6 +313,12 @@ impl NativeMatteEncodeSink {
         })
     }
 
+    /// The partial file, to publish it with others by
+    /// [`publish_together`](alpha2_host_media::partial::publish_together).
+    pub const fn partial(&mut self) -> &mut PartialOutput {
+        &mut self.partial
+    }
+
     /// Moves the sealed MP4 file into place.
     ///
     /// # Errors

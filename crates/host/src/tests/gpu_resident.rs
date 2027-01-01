@@ -898,6 +898,7 @@ fn a_decoded_picture_is_transcoded_only_when_a_render_would_not_change_it() {
             width: 256,
             height: 144,
         },
+        container_crop: alpha2_media::ContainerCrop::default(),
         orientation: alpha2_media::Orientation::UPRIGHT,
         sample_aspect_ratio: alpha2_media::SampleAspectRatio::default(),
         color: Some(ColorMetadata::EXPORT),

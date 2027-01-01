@@ -2,24 +2,23 @@
 //!
 //! Declared rates are unreliable (browser demuxers report none, and `FFmpeg` reports the base
 //! rate, which is wrong for variable-rate media), so every host measures the presentation rate
-//! near the start from packet timestamps alone and rounds it with [`rational_rate`].
-//! `tests/cases/media-evidence-corpus.json` pins the expected results for all hosts.
+//! near the start from packet timestamps alone. `tests/cases/media-evidence-corpus.json` pins the
+//! expected results for all hosts.
 
 use alpha2_time::FrameRate;
 
-/// Measures a frame rate from packet presentation times, fed in storage order.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Measures a frame rate from picture presentation times, fed in storage order.
+///
+/// The times of the first [`Self::FRAMES`] pictures, and of more until they span
+/// [`Self::MIN_SPAN_SECONDS`], are measured whatever order the file stores them in.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrameRateEvidence {
-    count: usize,
-    first: f64,
-    last: f64,
+    waiting: Vec<f64>,
+    measured: Vec<f64>,
 }
 
-impl Default for FrameRateEvidence {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+/// The greatest `max_num_reorder_frames` of H.264 (E.2.1) and HEVC (7.4.3.2.1).
+const MAX_REORDERED: usize = 16;
 
 impl FrameRateEvidence {
     /// Minimum number of frames measured.
@@ -31,70 +30,175 @@ impl FrameRateEvidence {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            count: 0,
-            first: f64::INFINITY,
-            last: f64::NEG_INFINITY,
+            waiting: Vec::new(),
+            measured: Vec::new(),
         }
     }
 
-    /// Adds a packet's presentation time in seconds and returns whether more are wanted.
-    ///
-    /// After [`Self::FRAMES`] packets spanning at least [`Self::MIN_SPAN_SECONDS`] it stops at
-    /// the first packet later than all seen, so reordered frames still fall inside the span.
+    /// Adds a picture's presentation time in seconds and returns whether more are wanted.
     pub fn push(&mut self, seconds: f64) -> bool {
-        if !seconds.is_finite() {
-            return true;
+        if seconds.is_finite() && self.wants_more() {
+            let at = self.waiting.partition_point(|waiting| *waiting <= seconds);
+            self.waiting.insert(at, seconds);
+            if self.waiting.len() > MAX_REORDERED {
+                self.measured.push(self.waiting.remove(0));
+            }
         }
-        if self.count >= Self::FRAMES
-            && self.last - self.first >= Self::MIN_SPAN_SECONDS
-            && seconds > self.last
-        {
-            return false;
-        }
-        self.first = self.first.min(seconds);
-        self.last = self.last.max(seconds);
-        self.count += 1;
-        true
+        self.wants_more()
     }
 
-    /// The measured rate rounded by [`rational_rate`], or `None` with fewer than two frames or a
-    /// zero span.
+    fn wants_more(&self) -> bool {
+        self.measured.len() < Self::FRAMES || span(&self.measured) < Self::MIN_SPAN_SECONDS
+    }
+
+    /// The measured rate, or `None` with fewer than two frames or a zero span.
+    ///
+    /// Evenly spaced pictures give the slope of a line through them, in which a missing picture or
+    /// a first one shown at another time does not count. It is rounded as [`rational_rate`] does,
+    /// with a tolerance as wide as rounded times make the slope uncertain. Other pictures give
+    /// their number over the time they span.
     #[must_use]
     pub fn rate(&self) -> Option<FrameRate> {
-        let span = self.last - self.first;
-        if self.count < 2 || span.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        let mut whole = self.clone();
+        for time in std::mem::take(&mut whole.waiting) {
+            if whole.wants_more() {
+                whole.measured.push(time);
+            }
+        }
+        let times = whole.measured;
+        if span(&times) <= 0.0 {
             return None;
         }
-        #[allow(clippy::cast_precision_loss)] // A packet count is far below 2^52.
-        let frames = (self.count - 1) as f64;
-        rational_rate(frames / span)
+        match least_squares_interval(&times) {
+            Some(fitted) => nearest_rate(
+                1.0 / fitted.seconds,
+                (STANDARD_ERRORS_ALLOWED * fitted.standard_error / fitted.seconds)
+                    .max(RATE_MATCH_TOLERANCE),
+            ),
+            None => rational_rate(count(times.len() - 1) / span(&times)),
+        }
     }
+}
+
+const STANDARD_ERRORS_ALLOWED: f64 = 3.0;
+const MAX_IRREGULARITY: f64 = 0.25;
+const MAX_IRREGULAR_SHARE: f64 = 0.25;
+
+struct FittedInterval {
+    seconds: f64,
+    standard_error: f64,
+}
+
+fn least_squares_interval(times: &[f64]) -> Option<FittedInterval> {
+    let intervals = times
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .collect::<Vec<_>>();
+    let mut sorted = intervals.clone();
+    sorted.sort_by(f64::total_cmp);
+    let median = *sorted.get(sorted.len() / 2)?;
+    let regular = |interval: f64| (interval - median).abs() <= median * MAX_IRREGULARITY;
+    let after_first = &intervals[1..];
+    let irregular = after_first
+        .iter()
+        .filter(|interval| !regular(**interval))
+        .count();
+    if median <= 0.0 || count(irregular) > count(after_first.len()) * MAX_IRREGULAR_SHARE {
+        return None;
+    }
+    let runs = times
+        .chunk_by(|a, b| regular(b - a))
+        .map(Run::of)
+        .collect::<Vec<_>>();
+    let spread = runs.iter().map(|run| run.index_spread).sum::<f64>();
+    let seconds = runs.iter().map(|run| run.covariance).sum::<f64>() / spread;
+    let left = runs
+        .iter()
+        .map(|run| run.time_spread - seconds * run.covariance)
+        .sum::<f64>()
+        .max(0.0);
+    let freedom = times.len().saturating_sub(runs.len() + 1);
+    let standard_error = if freedom == 0 {
+        0.0
+    } else {
+        (left / count(freedom) / spread).sqrt()
+    };
+    Some(FittedInterval {
+        seconds,
+        standard_error,
+    })
+}
+
+struct Run {
+    index_spread: f64,
+    time_spread: f64,
+    covariance: f64,
+}
+
+impl Run {
+    fn of(times: &[f64]) -> Self {
+        let frames = count(times.len());
+        let middle = (frames - 1.0) / 2.0;
+        let mean = times.iter().map(|time| time - times[0]).sum::<f64>() / frames;
+        let mut run = Self {
+            index_spread: 0.0,
+            time_spread: 0.0,
+            covariance: 0.0,
+        };
+        for (index, time) in times.iter().enumerate() {
+            let index = count(index) - middle;
+            let time = time - times[0] - mean;
+            run.index_spread += index * index;
+            run.time_spread += time * time;
+            run.covariance += index * time;
+        }
+        run
+    }
+}
+
+fn span(times: &[f64]) -> f64 {
+    match times {
+        [first, .., last] => last - first,
+        _ => 0.0,
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a number of pictures is far below 2^52"
+)]
+fn count(pictures: usize) -> f64 {
+    pictures as f64
 }
 
 const RATE_MATCH_TOLERANCE: f64 = 2.6e-4;
 
-/// Rounds a measured rate to the rational a stream would declare.
+/// Rounds a stated rate to the rational a stream would declare.
 ///
 /// NTSC and whole rates are matched within a relative difference of 2.6e-4, others are
 /// rounded to a thousandth. Returns `None` for rates a project cannot hold, which only broken
 /// timestamps produce.
 #[must_use]
 pub fn rational_rate(measured: f64) -> Option<FrameRate> {
+    nearest_rate(measured, RATE_MATCH_TOLERANCE)
+}
+
+fn nearest_rate(measured: f64, tolerance: f64) -> Option<FrameRate> {
     if !measured.is_finite() || measured <= 0.0 {
         return None;
     }
-    let matches = |candidate: f64| (measured / candidate - 1.0).abs() < RATE_MATCH_TOLERANCE;
-    for base in [24.0, 30.0, 48.0, 60.0, 120.0] {
-        if matches(base * 1_000.0 / 1_001.0) {
-            return whole(base * 1_000.0).and_then(|num| FrameRate::new(num, 1_001).ok());
-        }
-    }
-    let rounded = measured.round();
-    let (num, den) = if rounded > 0.0 && matches(rounded) {
-        (rounded, 1)
-    } else {
-        ((measured * 1_000.0).round(), 1_000)
-    };
+    let (num, den) = [24.0, 30.0, 48.0, 60.0, 120.0]
+        .map(|base| (base * 1_000.0, 1_001_u32))
+        .into_iter()
+        .chain([(measured.round(), 1)])
+        .filter(|(num, _)| *num > 0.0)
+        .map(|(num, den)| ((measured * f64::from(den) / num - 1.0).abs(), num, den))
+        .filter(|(distance, ..)| *distance < tolerance)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or_else(
+            || ((measured * 1_000.0).round(), 1_000),
+            |(_, num, den)| (num, den),
+        );
     whole(num).and_then(|num| FrameRate::new(num, den).ok())
 }
 

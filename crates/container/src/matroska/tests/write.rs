@@ -2,17 +2,18 @@ use std::io::Cursor;
 use std::sync::atomic::Ordering;
 
 use alpha2_media::{
-    ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, DynamicRange, Orientation, Rotation,
-    SampleAspectRatio, TransferFunction,
+    ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, ContainerCrop, DynamicRange,
+    Orientation, Rotation, SampleAspectRatio, TransferFunction,
 };
 use bytes::Bytes;
 
+use crate::matroska::ebml::{Children, id};
 use crate::mp4::tests::{Shared, packets};
 use crate::tests::CountedReads;
 use crate::{
     AudioCodec, AudioTrack, ContainerReader, ContainerWriter, FourCc, MatroskaFlavor,
     MatroskaReader, MatroskaWriter, MuxError, Packet, PcmFormat, TrackId, TrackInfo, TrackKind,
-    VideoCodec, VideoTrack,
+    VideoCodec, VideoTrack, matroska_video_crop,
 };
 
 fn video_info(codec: VideoCodec) -> TrackInfo {
@@ -34,7 +35,9 @@ fn video_info(codec: VideoCodec) -> TrackInfo {
             orientation: Orientation::UPRIGHT,
             sample_aspect_ratio: Some(SampleAspectRatio { num: 1, den: 1 }),
             color: None,
-            clean_aperture: None,
+            coded_color: None,
+            bit_depth: None,
+            crop: alpha2_media::ContainerCrop::default(),
             frame_rate: alpha2_time::FrameRate::new(30, 1).ok(),
             alpha: false,
             reorder_depth: None,
@@ -478,4 +481,52 @@ fn a_seek_stops_at_its_target() {
         assert_eq!(landed, 0);
         assert!(read < 8 << 20, "{read} bytes read of {seconds} s");
     }
+}
+
+#[test]
+fn a_track_entry_gives_its_crop_and_the_shape_of_what_is_left() {
+    let track_entry = |buffer: &Shared| {
+        let file = buffer.contents();
+        let child = |parent: &[u8], wanted: u32| {
+            Children::new(parent)
+                .find(|(element, _)| *element == wanted)
+                .map(|(_, body)| body.to_vec())
+                .expect("element")
+        };
+        let segment = child(&file, id::SEGMENT);
+        child(&child(&segment, id::TRACKS), id::TRACK_ENTRY)
+    };
+    let written = |crop: ContainerCrop, aspect: Option<SampleAspectRatio>| {
+        let mut info = video_info(VideoCodec::Vp9);
+        let video = info.video.as_mut().expect("video");
+        video.crop = crop;
+        video.sample_aspect_ratio = aspect;
+        let buffer = Shared::default();
+        let mut writer = Box::new(MatroskaWriter::new(
+            buffer.clone(),
+            MatroskaFlavor::Matroska,
+        ));
+        let track = writer.add_track(&info).expect("track");
+        writer.write(frame(track, 0, 0, true)).expect("write");
+        writer.finish().expect("finish");
+        buffer
+    };
+    let crop = ContainerCrop {
+        top: 8,
+        bottom: 16,
+        left: 10,
+        right: 20,
+    };
+    let wide = Some(SampleAspectRatio { num: 4, den: 3 });
+    for aspect in [None, wide] {
+        let file = written(crop, aspect);
+        let (read, shape) = matroska_video_crop(&track_entry(&file)).expect("crop");
+        assert_eq!(read, crop);
+        assert_eq!(shape.filter(|shape| shape.num != shape.den), aspect);
+        let reader = read_back(&file);
+        let video = reader.tracks()[0].video.clone().expect("video");
+        assert_eq!((video.crop, video.sample_aspect_ratio), (read, shape));
+    }
+    let whole = written(ContainerCrop::default(), wide);
+    assert_eq!(matroska_video_crop(&track_entry(&whole)), None);
 }

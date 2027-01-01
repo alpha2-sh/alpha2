@@ -1153,6 +1153,12 @@ impl NativeWavEncodeSink {
             .map_err(|error| self.partial.explain(encode_adapter_error(error)))
     }
 
+    /// The partial file, to publish it with others by
+    /// [`publish_together`](alpha2_host_media::partial::publish_together).
+    pub const fn partial(&mut self) -> &mut PartialOutput {
+        &mut self.partial
+    }
+
     /// Moves the sealed file into place.
     ///
     /// # Errors

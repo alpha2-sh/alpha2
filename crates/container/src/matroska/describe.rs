@@ -1,8 +1,8 @@
 //! Track entries read into the vocabulary, by the rules of `FFmpeg`'s Matroska demuxer.
 
 use alpha2_media::{
-    ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, DynamicRange, Orientation,
-    SampleAspectRatio, SpeakerLayout, TransferFunction, frame_size_supported,
+    ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, ContainerCrop, DynamicRange,
+    Orientation, SampleAspectRatio, SpeakerLayout, TransferFunction, frame_size_supported,
 };
 use alpha2_time::FrameRate;
 use bytes::{Bytes, BytesMut};
@@ -547,13 +547,9 @@ fn video_track(entry: &Entry) -> Result<VideoParts, DemuxError> {
             .any(|prefix| codec_id.starts_with(prefix));
         (VideoCodec::Other(fourcc_of(codec_id)), intra)
     };
-    let [top, bottom, left, right] = fields.crop;
+    let crop = container_crop(fields)
+        .ok_or_else(|| invalid("a Matroska track crops away its whole picture"))?;
     let (width, height) = (fields.pixel_width, fields.pixel_height);
-    if left.saturating_add(right) >= width && (left | right) != 0
-        || top.saturating_add(bottom) >= height && (top | bottom) != 0
-    {
-        return Err(invalid("a Matroska track crops away its whole picture"));
-    }
     let width = u32::try_from(width).unwrap_or(u32::MAX);
     let height = u32::try_from(height).unwrap_or(u32::MAX);
     if !frame_size_supported(width, height) {
@@ -561,12 +557,7 @@ fn video_track(entry: &Entry) -> Result<VideoParts, DemuxError> {
             "{width}x{height} pictures are larger than alpha2 decodes"
         )));
     }
-    let depth = match codec {
-        VideoCodec::H264 => crate::mp4::nal::avc_reorder_depth(&private).unwrap_or(0),
-        VideoCodec::Hevc => crate::mp4::nal::hevc_reorder_depth(&private).unwrap_or(0),
-        VideoCodec::Mpeg4Part2 => usize::from(crate::mp4::nal::mpeg4_has_b_frames(&private)),
-        _ => 0,
-    };
+    let depth = timed_depth(codec, &private);
     let frame = (entry.default_duration > 0 || fields.frame_rate > 0.0)
         .then(|| frame_rate(entry))
         .flatten();
@@ -580,7 +571,9 @@ fn video_track(entry: &Entry) -> Result<VideoParts, DemuxError> {
         orientation: orientation(fields.projection.as_ref()),
         sample_aspect_ratio: aspect(fields),
         color: fields.colour.as_ref().and_then(color),
-        clean_aperture: None,
+        coded_color: None,
+        bit_depth: None,
+        crop,
         frame_rate: frame.and_then(|(num, den)| {
             FrameRate::new(u32::try_from(num).ok()?, u32::try_from(den).ok()?).ok()
         }),
@@ -596,6 +589,15 @@ fn video_track(entry: &Entry) -> Result<VideoParts, DemuxError> {
         intra,
         decode_times,
     ))
+}
+
+pub(super) fn timed_depth(codec: VideoCodec, private: &[u8]) -> usize {
+    match codec {
+        VideoCodec::H264 => crate::mp4::nal::avc_reorder_depth(private).unwrap_or(0),
+        VideoCodec::Hevc => crate::mp4::nal::hevc_reorder_depth(private).unwrap_or(0),
+        VideoCodec::Mpeg4Part2 => usize::from(crate::mp4::nal::mpeg4_has_b_frames(private)),
+        _ => 0,
+    }
 }
 
 /// The average frame rate `FFmpeg` takes from `DefaultDuration` (or the old `FrameRate`).
@@ -656,6 +658,35 @@ fn orientation(projection: Option<&Projection>) -> Orientation {
         }
     }
     crate::mp4::describe::orientation(&matrix)
+}
+
+fn container_crop(fields: &VideoFields) -> Option<ContainerCrop> {
+    let [top, bottom, left, right] = fields.crop;
+    let hides_all = |before: u64, after: u64, length: u64| before.saturating_add(after) >= length;
+    if (left | right) != 0 && hides_all(left, right, fields.pixel_width)
+        || (top | bottom) != 0 && hides_all(top, bottom, fields.pixel_height)
+    {
+        return None;
+    }
+    let side = |hidden: u64| u32::try_from(hidden).unwrap_or(u32::MAX);
+    Some(ContainerCrop {
+        top: side(top),
+        bottom: side(bottom),
+        left: side(left),
+        right: side(right),
+    })
+}
+
+/// What the `PixelCrop` elements of a video track hide of its pictures, and the pixel aspect ratio
+/// the display size gives what is left, from the payload of its `TrackEntry`; `None` when they hide
+/// nothing.
+#[must_use]
+pub fn matroska_video_crop(
+    track_entry: &[u8],
+) -> Option<(ContainerCrop, Option<SampleAspectRatio>)> {
+    let fields = entry(track_entry).video;
+    let crop = container_crop(&fields).filter(|crop| *crop != ContainerCrop::default())?;
+    Some((crop, aspect(&fields)))
 }
 
 /// The pixel aspect ratio the display size declares, as `FFmpeg` derives it; `None` when the

@@ -1,4 +1,10 @@
 declare module "alpha2/wasm" {
+  export class FrameRateMeter {
+    constructor();
+    free(): void;
+    push(seconds: number): boolean;
+    rate(): string | undefined;
+  }
   export function checkFont(bytes: Uint8Array, face_index: number): void;
   export function checkLut3d(cube: string): void;
   export function fontFamily(
@@ -32,6 +38,10 @@ declare module "alpha2/wasm" {
     description: Uint8Array,
     first_packet: Uint8Array,
   ): string;
+  export function containerCrop(
+    kind: "mp4" | "matroska",
+    header: Uint8Array,
+  ): string | undefined;
   export function pictureGrid(
     timestamps: BigInt64Array,
     num: bigint,
@@ -85,6 +95,10 @@ declare module "alpha2/wasm" {
     rate: number,
   ): number;
   export function ac3AudioSpeakers(packet: Uint8Array): string[] | undefined;
+  export function packetSound(
+    codec: string,
+    packet: Uint8Array,
+  ): string | undefined;
   export function dtsAudioSpeakers(packet: Uint8Array): string[] | undefined;
   export function opusMappingFamily(description?: Uint8Array): number;
   export function codecAudioSpeakers(

@@ -9,6 +9,7 @@ import {
 import { throwIfAborted } from "../abort.js";
 import type {
   ChromaSiting,
+  ContainerCrop,
   SampleAspect,
   VideoHeaderBinding,
 } from "../chroma-siting.js";
@@ -45,6 +46,7 @@ import { mediaSource } from "../media-source.js";
 import { type KeyPicture, KeyPictures, PictureSink } from "./picture-sink.js";
 import {
   streamChromaSiting,
+  streamCrop,
   streamSampleAspect,
   streamVisibleSize,
   videoDecodeRefusal,
@@ -100,6 +102,7 @@ interface VideoTrackDecoding {
   readonly chromaSiting: ChromaSiting;
   readonly streamColor: VideoColorSpaceInit;
   readonly sampleAspect: SampleAspect | undefined;
+  readonly crop: ContainerCrop | undefined;
   readonly orientation: VideoOrientation;
   readonly clock: PictureClock;
   readonly opaquePicture: OpaquePicture | null;
@@ -181,10 +184,16 @@ async function opaquePictureOf(
   packets: EncodedPacketSink,
   { rotationDegrees }: VideoOrientation,
   sampleAspect: SampleAspect | undefined,
+  crop: ContainerCrop | undefined,
   binding: VideoHeaderBinding,
 ): Promise<OpaquePicture | null> {
   if (await track.canBeTransparent()) return null;
-  const { width, height } = await streamVisibleSize(track, packets, binding);
+  const { width, height } = await streamVisibleSize(
+    track,
+    packets,
+    binding,
+    crop,
+  );
   const { num, den } = sampleAspect ?? { num: 1, den: 1 };
   return rotationDegrees % 180 === 0
     ? { width, height, pixelAspect: [num, den] }
@@ -205,13 +214,20 @@ async function openVideoTrack(
     const orientation = await readVideoOrientation(resource, track);
     const clock = await readPictureClock(resource, track, binding);
     const packets = new EncodedPacketSink(track);
-    const sampleAspect = await streamSampleAspect(track, packets, binding);
+    const crop = await streamCrop(resource, track, binding);
+    const sampleAspect = await streamSampleAspect(
+      track,
+      packets,
+      binding,
+      crop,
+    );
     const decoding = {
       packets,
       keyframes: new KeyframeIndex(new KeyPictures(track, clock)),
       chromaSiting: await streamChromaSiting(track, packets, binding),
       streamColor: await track.getColorSpace(),
       sampleAspect,
+      crop,
       orientation,
       clock,
       opaquePicture: await opaquePictureOf(
@@ -219,6 +235,7 @@ async function openVideoTrack(
         packets,
         orientation,
         sampleAspect,
+        crop,
         binding,
       ),
     };
@@ -250,6 +267,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   readonly #chromaSiting: ChromaSiting;
   readonly #streamColor: VideoColorSpaceInit;
   readonly #sampleAspect: SampleAspect | undefined;
+  readonly #crop: ContainerCrop | undefined;
   readonly #stallTimeoutMs: number;
   #iterator?: AsyncIterator<VideoSample>;
   #place: SamplePlace<VideoSample> = {};
@@ -282,6 +300,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       chromaSiting,
       streamColor,
       sampleAspect,
+      crop,
       orientation,
       clock,
       opaquePicture,
@@ -311,6 +330,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#chromaSiting = chromaSiting;
     this.#streamColor = streamColor;
     this.#sampleAspect = sampleAspect;
+    this.#crop = crop;
     this.#orientation = orientation;
     this.#stallTimeoutMs = limits.stallTimeoutMs;
     this.#slack = clock.slack;
@@ -841,7 +861,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   }
 
   #frameOf(sample: VideoSample): VideoFrame {
-    return shownAs(sample.toVideoFrame(), this.#sampleAspect);
+    return shownAs(sample.toVideoFrame(), this.#sampleAspect, this.#crop);
   }
 
   #requireOpen(): void {

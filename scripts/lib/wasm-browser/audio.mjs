@@ -992,7 +992,7 @@ const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
 const { MediabunnyAudioDecoder, probeAudioStreams } = await import("/packages/js/alpha2/dist/mediabunny.js");
 const bytes = new Uint8Array(await (await fetch("/tests/corpus/audio-two-streams.mov")).arrayBuffer());
-const streams = await probeAudioStreams(bytes);
+const streams = await probeAudioStreams(bytes, wasm);
 const engine = wasm.WebEffectRegistry.createCpu();
 const clip = { id: "c", source_id: "mics", timeline_range: { start: 0, end: 12000 },
   source_range: { start: 0, end: 12000 }, audio: { stream: 1, channel_map: { left: [{ channel: 3 }], right: [{ channel: 0 }] } } };

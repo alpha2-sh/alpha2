@@ -15,9 +15,15 @@ import {
 import {
   DecodeUnavailableError,
   PlanarDecodeUnavailableError,
+  shownAs,
   squarePixelSize,
 } from "../dist/hdr-frames.js";
-import { probePlanarDecode, streamSampleAspect } from "../dist/mediabunny.js";
+import {
+  probeAudioStreams,
+  probePlanarDecode,
+  streamCrop,
+  streamSampleAspect,
+} from "../dist/mediabunny.js";
 import { wasm, wasmTestOf } from "./support/wasm.mjs";
 
 const wasmTest = wasmTestOf(import.meta.url);
@@ -109,7 +115,12 @@ async function aspectOf(name) {
   });
   try {
     const track = await input.getPrimaryVideoTrack();
-    return await streamSampleAspect(track, new EncodedPacketSink(track), wasm);
+    return await streamSampleAspect(
+      track,
+      new EncodedPacketSink(track),
+      wasm,
+      await streamCrop(new Blob([await corpus(name)]), track, wasm),
+    );
   } finally {
     input.dispose();
   }
@@ -225,6 +236,7 @@ wasmTest(
       ["h264-bt709-vui-sar.mp4", 171],
       ["h264-bt709-vui-sar.ts", 171],
       ["h264-bt709-copy.mp4", 128],
+      ["h264-pixel-crop.mkv", 128],
     ])
       assert.deepEqual(
         squarePixelSize(128, 96, await aspectOf(name)),
@@ -244,4 +256,80 @@ test("a frame is shown at the size its track's samples give it", () => {
       width: shown[0],
       height: shown[1],
     });
+});
+
+test("a frame shows what its container's crop leaves", () => {
+  const whole = globalThis.VideoFrame;
+  class PartFrame {
+    constructor(source, init) {
+      Object.assign(this, source, init);
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+  const decoded = (format, x = 0) =>
+    new PartFrame(
+      {},
+      {
+        format,
+        timestamp: 40_000,
+        duration: null,
+        visibleRect: { x, y: 0, width: 128 - x, height: 96 },
+        displayWidth: 128 - x,
+        displayHeight: 96,
+      },
+    );
+  const crop = { top: 8, bottom: 16, left: 10, right: 20 };
+  const odd = { top: 7, bottom: 17, left: 9, right: 21 };
+  const rect = (x, y) => ({ x, y, width: 98, height: 72 });
+  globalThis.VideoFrame = PartFrame;
+  try {
+    for (const [frame, aspect, cut, visibleRect, shown] of [
+      [decoded("I420"), undefined, crop, rect(10, 8), [98, 72]],
+      [decoded("I420"), { num: 4, den: 3 }, crop, rect(10, 8), [131, 72]],
+      [decoded("NV12"), undefined, odd, rect(8, 6), [98, 72]],
+      [decoded(null), undefined, odd, rect(8, 6), [98, 72]],
+      [decoded("I422"), undefined, odd, rect(8, 7), [98, 72]],
+      [decoded("BGRX"), undefined, odd, rect(9, 7), [98, 72]],
+      [
+        decoded("I420", 8),
+        undefined,
+        crop,
+        { x: 18, y: 8, width: 90, height: 72 },
+        [90, 72],
+      ],
+    ]) {
+      const part = shownAs(frame, aspect, cut);
+      assert.deepEqual(part.visibleRect, visibleRect);
+      assert.deepEqual([part.displayWidth, part.displayHeight], shown);
+      assert.equal(part.timestamp, 40_000);
+      assert.equal(frame.closed, true);
+    }
+    const kept = decoded("I420");
+    assert.equal(shownAs(kept, undefined, { ...crop, left: 108 }), kept);
+    assert.equal(shownAs(kept, undefined), kept);
+    assert.equal(kept.closed, undefined);
+  } finally {
+    globalThis.VideoFrame = whole;
+  }
+});
+
+wasmTest("a sound's channels are those its packets state", async () => {
+  const channels = async (name) => {
+    const file = new URL(`../../../../tests/corpus/${name}`, import.meta.url);
+    const streams = await probeAudioStreams(
+      new Blob([await readFile(file)]),
+      wasm,
+    );
+    return streams.map((stream) => stream.channels);
+  };
+  for (const [name, expected] of [
+    ["audio-mp3-mono-stereo-entry.mp4", 1],
+    ["audio-eac3-mono-stereo-entry.mp4", 1],
+    ["audio-ac3-5.1-stereo-entry.mp4", 6],
+    ["audio-ac3-5.1.mp4", 6],
+    ["h264-bt709-copy.mp4", 2],
+  ])
+    assert.deepEqual(await channels(name), [expected], name);
 });

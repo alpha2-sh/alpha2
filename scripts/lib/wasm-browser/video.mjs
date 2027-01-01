@@ -1547,6 +1547,64 @@ report(await judgeRoutes(rows));
 `;
 }
 
+export function containerCroppedVideo(simulations) {
+  return `${BARS}${DRAW_HOST}${EXTRACT_HOST}${EDITOR_HOST}
+const edited = async (file, name, size, options) => {
+  const opened = await openEditor(file, name, { size, frames: 4, ...options });
+  try {
+    for (const frame of [2, 1, 0]) await opened.seek(frame);
+    return pixelsOf(opened.canvas, ...size);
+  } finally {
+    await opened.close();
+  }
+};
+const routes = {
+  drawn: (file, name, size) => drawFile(file, null, size),
+  extracted: (file, name, size) => extractFrame(file, null, size),
+  "editor page": (file, name, size) => edited(file, name, size, {}),
+  "editor worker": (file, name, size) => edited(file, name, size, { simulated: ${JSON.stringify(simulations ?? [])} }),
+  reversed: (file, name, size) => edited(file, name, size, { clip: { time_map: { type: "reverse" } } }),
+};
+const { drawn: _, ...withoutSubsampling } = routes;
+const WHOLE = [128, 96];
+const whole = await mediaFile("h264-bt709-copy.mp4");
+const HIDDEN = { top: 8, left: 10 };
+const clap = await mediaFile("h264-clap.mp4");
+const withMatrixOf = async (file, other) => {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const source = new Uint8Array(await other.arrayBuffer());
+  const matrix = (of) => {
+    const name = of.findIndex((_, at) => String.fromCharCode(...of.subarray(at, at + 4)) === "tkhd");
+    return of.subarray(name + 44, name + 80);
+  };
+  matrix(bytes).set(matrix(source));
+  return new Blob([bytes], { type: file.type });
+};
+const upright = (x, y) => [HIDDEN.left + x, HIDDEN.top + y];
+const turnedLeft = (x, y) => [HIDDEN.left + 97 - y, HIDDEN.top + x];
+const rows = [];
+for (const [name, file, size, stored, pictures] of /** @type {[string, Blob, [number, number], (x: number, y: number) => number[], object][]} */ ([
+  ["h264-clap.mp4", clap, [98, 72], upright, routes],
+  ["h264-pixel-crop.mkv", await mediaFile("h264-pixel-crop.mkv"), [98, 72], upright, routes],
+  ["h264-clap-quarter.mp4", await withMatrixOf(clap, await mediaFile("h264-clap-turned.mp4")), [72, 98], turnedLeft, withoutSubsampling],
+])) {
+  const points = [];
+  for (let y = 4; y < size[1] - 4; y += 5)
+    for (let x = 4; x < size[0] - 4; x += 5) points.push([x, y]);
+  rows.push([name, false, 4, Object.fromEntries(Object.entries(pictures).map(([route, picture]) => [route, async () => {
+    const wholeAt = await picture(whole, "h264-bt709-copy.mp4", WHOLE);
+    const shownAt = await picture(file, name, size);
+    return { picture: {
+      got: points.map(([x, y]) => shownAt(x, y)),
+      expected: points.map(([x, y]) => wholeAt(...stored(x, y))),
+    } };
+  }]))]);
+}
+const { found, ...answer } = await judgeRoutes(rows);
+report({ ...answer, found: Object.fromEntries(Object.entries(found).map(([key, { off }]) => [key, off])) });
+`;
+}
+
 export function transparentFramesKeepNoTrail() {
   return `${BARS}${DRAW_HOST}
 const [W, H, FRAMES] = [128, 96, 5];

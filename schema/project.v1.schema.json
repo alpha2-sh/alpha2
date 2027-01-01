@@ -6136,7 +6136,7 @@
               "type": "null"
             }
           ],
-          "description": "The streams the file carries."
+          "description": "The streams the file carries: empty for a measured file without pictures or sound that\nalpha2 reads, absent when they were not measured."
         }
       },
       "type": "object"

@@ -1,11 +1,14 @@
 //! Validates and copies compressed source video packets into an export without re-encoding.
 
-use alpha2_container::parameter_sets::{HevcLayers, hevc_layers};
+use alpha2_container::parameter_sets::{
+    HevcLayers, ParameterSetCodec, Vui, hevc_layers, lists_several_sequences, sequence_facts_in_use,
+};
 use alpha2_host_media::remote::SourceLocation;
 
-use alpha2_ffmpeg_bridge::{DemuxInput, StreamCrop, stream_crop};
+use alpha2_ffmpeg_bridge::{DemuxInput, stream_crop};
 use alpha2_media::{
-    CancelToken, ChromaLocation, ColorMetadata, DecodeError, EncodeError, StreamKind, YuvEncoding,
+    CancelToken, ChromaLocation, ColorMetadata, ContainerCrop, DecodeError, EncodeError,
+    StreamKind, YuvEncoding,
 };
 use alpha2_time::MediaTime;
 use rsmpeg::avutil::{AVRational, av_rescale_q};
@@ -367,13 +370,14 @@ struct VideoParameters {
     time_base: AVRational,
     width: i32,
     height: i32,
-    crop: StreamCrop,
+    crop: ContainerCrop,
     tags: (
         ffi::AVColorPrimaries,
         ffi::AVColorTransferCharacteristic,
         ffi::AVColorSpace,
         ffi::AVColorRange,
     ),
+    vui: Option<Vui>,
 }
 
 impl PacketCopyPlanner {
@@ -613,7 +617,7 @@ fn copyable_video(
 fn check_picture(
     probed: &crate::ProbeResult,
     video_index: usize,
-    crop: StreamCrop,
+    crop: ContainerCrop,
     (width, height): (u32, u32),
     color: ColorMetadata,
 ) -> Result<(), String> {
@@ -622,7 +626,7 @@ fn check_picture(
         .iter()
         .find(|stream| stream.index == video_index)
         .ok_or_else(|| "the source's video stream is missing".to_owned())?;
-    if crop != StreamCrop::default() {
+    if crop != ContainerCrop::default() {
         return Err(format!(
             "the source's container crops the picture by {} rows at the top, {} at the bottom, {} columns at the left and {} at the right",
             crop.top, crop.bottom, crop.left, crop.right
@@ -721,7 +725,8 @@ pub fn check_yuv_transcode(
         encoding.color,
     )?;
     let extradata = alpha2_ffmpeg_bridge::codec_parameters_extradata(&parameters);
-    if let Some(declared) = stream_vui(parameters.codec_id, &extradata).and_then(|vui| vui.color)
+    if let Some(declared) =
+        stream_vui(source, video_index, parameters.codec_id, &extradata).and_then(|vui| vui.color)
         && declared != encoding.color
     {
         return Err(format!(
@@ -745,19 +750,35 @@ pub fn check_yuv_transcode(
     Ok(())
 }
 
-/// The VUI of an H.264 or HEVC stream's first SPS. `FFmpeg`'s decoders give the pictures its
-/// color over the container's.
-fn stream_vui(
+/// The VUI of the SPS that an H.264 or HEVC stream's first picture uses. `FFmpeg`'s decoders give
+/// the pictures its color over the container's.
+pub(crate) fn stream_vui(
+    source: &SourceLocation,
+    index: usize,
     codec_id: ffi::AVCodecID,
     extradata: &[u8],
-) -> Option<alpha2_container::parameter_sets::Vui> {
-    use alpha2_container::parameter_sets::{ParameterSetCodec, sequence_facts};
+) -> Option<Vui> {
     let codec = match codec_id {
         ffi::AV_CODEC_ID_H264 => ParameterSetCodec::H264,
         ffi::AV_CODEC_ID_HEVC => ParameterSetCodec::Hevc,
         _ => return None,
     };
-    Some(sequence_facts(codec, extradata)?.vui)
+    let packet = if lists_several_sequences(codec, extradata) {
+        first_packet(source, index).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Some(sequence_facts_in_use(codec, extradata, &packet)?.vui)
+}
+
+fn first_packet(source: &SourceLocation, index: usize) -> Option<Vec<u8>> {
+    let mut input = crate::decode::open_input(source).ok()?;
+    loop {
+        let packet = input.read_packet().ok()??;
+        if usize::try_from(packet.stream_index) == Ok(index) {
+            return Some(alpha2_ffmpeg_bridge::packet_bytes(&packet).to_vec());
+        }
+    }
 }
 
 /// Whether chroma sited at `source` matches `output`, reading unspecified as centred like import.
@@ -780,12 +801,14 @@ fn video_parameters(source: &SourceLocation, index: usize) -> Result<VideoParame
         .get(index)
         .ok_or_else(|| "the source's video stream is missing".to_owned())?;
     let parameters = stream.codecpar();
+    let extradata = alpha2_ffmpeg_bridge::codec_parameters_extradata(&parameters);
     Ok(VideoParameters {
+        vui: stream_vui(source, index, parameters.codec_id, &extradata),
         codec_id: parameters.codec_id,
         format: parameters.format,
         field_order: parameters.field_order,
         sample_aspect_ratio: parameters.sample_aspect_ratio,
-        extradata: alpha2_ffmpeg_bridge::codec_parameters_extradata(&parameters),
+        extradata,
         time_base: stream.time_base,
         width: parameters.width,
         height: parameters.height,
@@ -828,9 +851,7 @@ fn stream_framing(
             request.color
         ));
     }
-    if let Some(signal) =
-        stream_vui(parameters.codec_id, &parameters.extradata).and_then(|vui| vui.signal)
-    {
+    if let Some(signal) = parameters.vui.and_then(|vui| vui.signal) {
         let tags = crate::convert::color_tags(request.color);
         let output = [tags.0, tags.1, tags.2].map(|tag| u8::try_from(tag).unwrap_or(u8::MAX));
         if signal.full_range != (tags.3 == ffi::AVCOL_RANGE_JPEG)

@@ -817,8 +817,9 @@ export interface BrowserBridge {
   readonly monitorVolume: number;
   /**
    * Shifts the preview picture against its sound by `ms` milliseconds (positive shows it later),
-   * for output delay the browser does not report, such as a wireless headset's. Kept across
-   * bindings. Throws for a value that is not finite or beyond 2000 ms either way.
+   * for output delay the browser does not report, such as a wireless headset's. When the picture is
+   * ahead, a play stays on the last frame until its sound is over. Kept across bindings. Throws for
+   * a value that is not finite or beyond 2000 ms either way.
    */
   setAudioOffset(ms: number): void;
   /** The offset `setAudioOffset` last set; 0 until then. */

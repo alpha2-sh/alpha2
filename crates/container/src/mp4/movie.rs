@@ -583,7 +583,7 @@ const VIDEO_FIELDS: usize = 78;
 /// Bytes of a version 0 sound sample entry's fixed fields after its 8-byte header.
 const AUDIO_FIELDS: usize = 28;
 
-fn parse_stsd(stsd: &RawBox, trak: &mut Trak, brands: Brands) -> Result<(), DemuxError> {
+pub(crate) fn parse_stsd(stsd: &RawBox, trak: &mut Trak, brands: Brands) -> Result<(), DemuxError> {
     if !trak.entries.is_empty() {
         return Err(DemuxError::Invalid("a track has two stsd boxes".into()));
     }

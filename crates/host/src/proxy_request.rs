@@ -71,20 +71,29 @@ impl Host {
         let started = Instant::now();
         let assets = HashMap::from([(ORIGINAL.to_owned(), request.input)]);
         let one_tick = MediaTime::from_ticks(1);
-        let PreparedRequest { resolved, .. } = self.prepare_request(
-            one_clip((2, 2), one_per_second(), one_tick, (1.0, 1.0))?.document(),
-            &RequestInputs {
-                assets: &assets,
-                proxies: &HashMap::new(),
-                frames: &HashMap::new(),
-                resources: &HashMap::new(),
-                effect_assets: &HashMap::new(),
-                font_files: &[],
-                remote_content_hash: alpha2_host_protocol::requests::RemoteContentHash::default(),
-            },
-            crate::protocol::ExportMedia::Original,
-            &[proxy_names(&request.output_path)],
-        )?;
+        let PreparedRequest { resolved, .. } = self
+            .prepare_request(
+                one_clip((2, 2), one_per_second(), one_tick, (1.0, 1.0))?.document(),
+                &RequestInputs {
+                    assets: &assets,
+                    proxies: &HashMap::new(),
+                    frames: &HashMap::new(),
+                    resources: &HashMap::new(),
+                    effect_assets: &HashMap::new(),
+                    font_files: &[],
+                    remote_content_hash: alpha2_host_protocol::requests::RemoteContentHash::default(
+                    ),
+                },
+                crate::protocol::ExportMedia::Original,
+                &[proxy_names(&request.output_path)],
+            )
+            .map_err(|error| {
+                if lacks_a_stream(&error) {
+                    no_video()
+                } else {
+                    error
+                }
+            })?;
         let id =
             SourceId::new(ORIGINAL).map_err(|error| HostError::invalid_input(error.to_string()))?;
         let fingerprint = crate::extract_request::original_fingerprint(&resolved.catalog, &id)
@@ -92,7 +101,7 @@ impl Host {
         let shown = fingerprint
             .streams
             .and_then(|streams| streams.video)
-            .ok_or_else(|| HostError::invalid_input("the input has no video to make a proxy of"))?;
+            .ok_or_else(no_video)?;
         if fingerprint
             .color
             .is_some_and(alpha2_media::ColorMetadata::is_hdr)
@@ -306,6 +315,18 @@ impl Drop for EncodedPictures {
 fn one_per_tick() -> FrameRate {
     let ticks = u32::try_from(alpha2_time::TICKS_PER_SECOND).expect("120,000 ticks");
     FrameRate::new(ticks, 1).expect("a tick is a frame long enough")
+}
+
+fn no_video() -> HostError {
+    HostError::invalid_input("the input has no video to make a proxy of")
+}
+
+fn lacks_a_stream(conform_failure: &HostError) -> bool {
+    conform_failure
+        .details
+        .as_ref()
+        .and_then(|report| report.pointer("/sources/0/issues")?.as_array())
+        .is_some_and(|issues| issues.iter().any(|issue| issue["kind"] == "missing_stream"))
 }
 
 fn one_per_second() -> FrameRate {

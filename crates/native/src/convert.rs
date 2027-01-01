@@ -18,6 +18,19 @@ pub(crate) fn shown_timestamp(frame: &AVFrame) -> Option<i64> {
     crate::recovery::pts(frame.best_effort_timestamp).or_else(|| crate::recovery::pts(frame.pts))
 }
 
+pub(crate) fn codec_visible_rect(frame: &AVFrame, (width, height): (u32, u32)) -> Rect {
+    Rect {
+        x: u32::try_from(frame.crop_left).unwrap_or(0),
+        y: u32::try_from(frame.crop_top).unwrap_or(0),
+        width: width.saturating_sub(
+            u32::try_from(frame.crop_left.saturating_add(frame.crop_right)).unwrap_or(0),
+        ),
+        height: height.saturating_sub(
+            u32::try_from(frame.crop_top.saturating_add(frame.crop_bottom)).unwrap_or(0),
+        ),
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 pub(crate) fn convert_video_frame(
     frame: &DecodedFrame,
@@ -29,16 +42,7 @@ pub(crate) fn convert_video_frame(
 ) -> Result<DecodedVideoFrame, DecodeError> {
     let width = u32::try_from(frame.width).map_err(|_| DecodeError::OutOfRange)?;
     let height = u32::try_from(frame.height).map_err(|_| DecodeError::OutOfRange)?;
-    let visible_rect = Rect {
-        x: u32::try_from(frame.crop_left).unwrap_or(0),
-        y: u32::try_from(frame.crop_top).unwrap_or(0),
-        width: width.saturating_sub(
-            u32::try_from(frame.crop_left.saturating_add(frame.crop_right)).unwrap_or(0),
-        ),
-        height: height.saturating_sub(
-            u32::try_from(frame.crop_top.saturating_add(frame.crop_bottom)).unwrap_or(0),
-        ),
-    };
+    let visible_rect = codec_visible_rect(frame, (width, height));
     check_frame_size(width, height)?;
     // YCbCr layouts the renderer samples go as planes (shared when fully written, else copied); the
     // GPU applies subsampling, depth, crop, rotation and aspect ratio.
