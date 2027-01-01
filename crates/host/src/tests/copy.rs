@@ -673,6 +673,55 @@ fn an_hevc_source_with_an_alpha_layer_is_not_copied() {
 }
 
 #[test]
+fn a_video_its_container_crops_is_not_copied() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let directory = scratch_directory("copy-container-crop");
+    let fixture = std::fs::read(corpus("h264-bt709-copy.mp4")).expect("fixture");
+    let source = directory.join("source.mp4");
+    std::fs::write(
+        &source,
+        alpha2_test_support::mp4::with_clean_aperture(&fixture, 112, 80),
+    )
+    .expect("source");
+    let end = alpha2_time::TICKS_PER_SECOND;
+    let mut export = |(width, height): (u32, u32)| {
+        let request = parse_request(
+            &json!({
+                "protocolVersion": 2, "requestId": "copy-container-crop", "operation": "export",
+                "project": {
+                    "schema_version": 1, "id": "copy", "name": "Copy",
+                    "settings": {"width": width, "height": height, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+                    "sources": [{"id": "video", "locator": "fixture://video", "kind": "video"}],
+                    "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [{
+                        "id": "clip", "source_id": "video",
+                        "timeline_range": {"start": 0, "end": end},
+                        "source_range": {"start": 0, "end": end}
+                    }]}]}
+                },
+                "assets": {"video": source},
+                "startTicks": 0, "endTicks": end,
+                "frameRate": {"num": 30, "den": 1},
+                "includeAudio": false,
+                "videoCodec": "h264",
+                "strategy": "require-copy",
+                "output": directory.join(format!("{width}.mp4"))
+            })
+            .to_string(),
+        )
+        .expect("request");
+        host.handle(request, &mut |_| Ok(()))
+    };
+    for size in [(128, 96), (112, 80)] {
+        let refused = export(size).map(|copied| copied.to_string());
+        let error = refused.expect_err("a copy shows other pictures than a render");
+        assert_eq!(error.code, "COPY_INELIGIBLE", "{error:?}");
+        assert!(error.message.contains("crops the picture"), "{error:?}");
+    }
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+#[test]
 fn sound_a_copy_would_play_otherwise_is_the_renders_beside_copied_pictures() {
     use crate::config::ExportStrategy;
     let _gpu = gpu_test_lock();
