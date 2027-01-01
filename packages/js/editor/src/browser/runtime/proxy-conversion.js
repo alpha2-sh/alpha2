@@ -21,6 +21,7 @@ import {
   WritableFileDestination,
 } from "alpha2/export-destination";
 import {
+  accelerationFor,
   defaultAudioTrack,
   defaultVideoTrack,
   streamCrop,
@@ -268,10 +269,10 @@ export async function convertProxy(
     const refused = (error) =>
       signal?.aborted ||
       (error instanceof EditorError && error.code !== "unsupported_media");
-    const hardware = await hardwareEncoding(video, target);
-    if (hardware)
+    const preferred = await preferredEncoding(video, await engine(), target);
+    if (preferred)
       try {
-        return await convert(hardware);
+        return await convert(preferred);
       } catch (error) {
         if (refused(error)) throw error;
       }
@@ -369,12 +370,18 @@ function inMemory(sample) {
 }
 
 /**
- * The options for H.264 in hardware, or `null` where this browser does not both decode `video` and
- * encode `size` in hardware: mediabunny's hint covers both.
+ * The options for H.264 in hardware, or in software where {@link accelerationFor} has `video`
+ * decoded there, or `null` where this browser does not both decode `video` and encode the size that
+ * way: mediabunny's hint covers both.
  */
-async function hardwareEncoding(video, { width, height }) {
-  const hardwareAcceleration = "prefer-hardware";
+async function preferredEncoding(video, engine, { width, height }) {
   try {
+    const packets = new EncodedPacketSink(video);
+    const hardwareAcceleration = await accelerationFor(
+      video,
+      await streamVisiblePart(video, packets, engine),
+      "prefer-hardware",
+    );
     const config = await video.getDecoderConfig();
     const [decodes, encodes] = await Promise.all([
       VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration }),

@@ -19,6 +19,7 @@ import {
   squarePixelSize,
 } from "../dist/hdr-frames.js";
 import {
+  accelerationFor,
   probeAudioStreams,
   probePlanarDecode,
   streamCrop,
@@ -332,6 +333,34 @@ test("a frame shows what its container's crop leaves", () => {
     assert.equal(kept.closed, undefined);
   } finally {
     globalThis.VideoFrame = whole;
+  }
+});
+
+test("a stream that hides columns at its left is decoded in software where there is a decoder", async () => {
+  const native = globalThis.VideoDecoder;
+  const track = { getDecoderConfig: () => Promise.resolve({ codec: "avc1" }) };
+  const cropped = { left: 8, width: 120, height: 96 };
+  try {
+    for (const [software, visible, expected] of [
+      [true, cropped, "prefer-software"],
+      [false, cropped, "prefer-hardware"],
+      [true, { ...cropped, left: 0 }, "prefer-hardware"],
+      [true, undefined, "prefer-hardware"],
+    ]) {
+      globalThis.VideoDecoder = {
+        isConfigSupported: ({ codec, hardwareAcceleration }) => {
+          assert.equal(codec, "avc1");
+          assert.equal(hardwareAcceleration, "prefer-software");
+          return Promise.resolve({ supported: software });
+        },
+      };
+      assert.equal(
+        await accelerationFor(track, visible, "prefer-hardware"),
+        expected,
+      );
+    }
+  } finally {
+    globalThis.VideoDecoder = native;
   }
 });
 

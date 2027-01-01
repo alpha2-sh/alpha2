@@ -150,6 +150,29 @@ export async function streamVisiblePart(
 }
 
 /**
+ * How to decode `track`: in software where its stream hides columns at the left and the browser
+ * can, else as `asked`. VideoToolbox decodes such a stream as if only its right were cropped, and
+ * nothing in the frame says so.
+ */
+export async function accelerationFor<
+  T extends HardwareAcceleration | undefined,
+>(
+  track: InputVideoTrack,
+  visible: VisiblePart | undefined,
+  asked: T,
+): Promise<T | "prefer-software"> {
+  if (!visible?.left || typeof VideoDecoder === "undefined") return asked;
+  const config = await track.getDecoderConfig();
+  if (config === null) return asked;
+  const hardwareAcceleration = "prefer-software";
+  const { supported } = await VideoDecoder.isConfigSupported({
+    ...config,
+    hardwareAcceleration,
+  });
+  return supported === true ? hardwareAcceleration : asked;
+}
+
+/**
  * The size of `track`'s picture before its rotation: less the crop its H.264 or HEVC parameter sets
  * declare, where mediabunny may state the coded size, and less the container's `crop`. `crop` and
  * `read` are those of {@link streamCrop}.

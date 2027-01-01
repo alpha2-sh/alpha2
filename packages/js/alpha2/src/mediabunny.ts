@@ -23,6 +23,7 @@ export {
   MediabunnyVideoInput,
 } from "./mediabunny/video-decoder.js";
 export {
+  accelerationFor,
   type AudioTrialDecode,
   type DecodableAudioTrack,
   type HeaderRead,

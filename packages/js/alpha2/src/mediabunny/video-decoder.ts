@@ -46,6 +46,7 @@ import {
 import { mediaSource } from "../media-source.js";
 import { type KeyPicture, KeyPictures, PictureSink } from "./picture-sink.js";
 import {
+  accelerationFor,
   streamChromaSiting,
   streamCrop,
   streamSampleAspect,
@@ -428,7 +429,11 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         track,
         decoding,
         () => lease.release(),
-        options.hardwareAcceleration ?? "no-preference",
+        await accelerationFor(
+          track,
+          decoding.stated,
+          options.hardwareAcceleration ?? "no-preference",
+        ),
         limits,
       );
     } catch (error) {
