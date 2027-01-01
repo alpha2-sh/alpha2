@@ -71,7 +71,7 @@ Lines are `line_height` font sizes apart, baseline to baseline. Each line's em b
 `font_weight` and `font_synthesis_weight`:
 
 - `font_weight` is a CSS `font-weight` number from `1` to `1000` (does not animate).
-- A family's faces are narrowed in this order: faces that carry the requested name themselves (`Foo Condensed` in the family `Foo`), the width nearest to normal (the narrower of two as near), the style, the weight.
+- A family's faces are narrowed in this order: faces that carry the requested name themselves (`Foo Condensed` in the family `Foo`), the width nearest to normal (the narrower of two as near), the style, the weight. In a family the text did not ask for, the width nearest to that of its first registered face stands in place of normal.
 - Weight matching follows CSS Fonts 4: an exact weight wins; for `400`-`500`, faces up to `500` come first, then lighter, then over `500`; below `400`, lighter faces first; above `500`, heavier faces first. A variable font draws at the requested weight clamped to its `wght` axis.
 - A host registers every face of a font collection (`.ttc`) so each weight can be matched; missing glyphs fall back to other faces of the same family before other families.
 - `font_synthesis_weight` defaults to `none` (CSS defaults to `auto`). With `none`, missing weights draw the nearest available face without emboldening.

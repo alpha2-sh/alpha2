@@ -853,11 +853,11 @@ impl TextRasterizer {
                 .as_ref()
                 .is_some_and(|wanted| self.fonts[index].aliases.contains(wanted))
         };
+        let asked = groups
+            .iter()
+            .position(|(_, faces)| faces.iter().any(|&index| is_named_so(index)));
         if let Some(requested) = family {
-            match groups
-                .iter()
-                .position(|(_, faces)| faces.iter().any(|&index| is_named_so(index)))
-            {
+            match asked {
                 Some(at) => {
                     let preferred = groups.remove(at);
                     groups.insert(0, preferred);
@@ -873,7 +873,13 @@ impl TextRasterizer {
         }
         groups
             .into_iter()
-            .flat_map(|(_, faces)| {
+            .enumerate()
+            .flat_map(|(place, (_, faces))| {
+                let width = if asked.is_some() && place == 0 {
+                    rustybuzz::ttf_parser::Width::Normal.to_number()
+                } else {
+                    self.fonts[faces[0]].width
+                };
                 let weights = faces
                     .iter()
                     .map(|&index| self.fonts[index].weights())
@@ -883,7 +889,7 @@ impl TextRasterizer {
                     let font = &self.fonts[faces[at]];
                     (
                         !is_named_so(faces[at]),
-                        font.distance_from_normal_width_then_narrower(),
+                        (font.width.abs_diff(width), font.width),
                         font.style_rank(style),
                     )
                 });
