@@ -19,12 +19,14 @@ export {
   defaultVideoTrack,
   removedEncoderDelay,
 } from "./mediabunny/shared.js";
+export { shownPictureTimes } from "./mediabunny/picture-sink.js";
 export {
   MediabunnyVideoDecoder,
   type MediabunnyVideoDecoderOptions,
   MediabunnyVideoInput,
 } from "./mediabunny/video-decoder.js";
 export {
+  accelerationFor,
   type AudioTrialDecode,
   type DecodableAudioTrack,
   type HeaderRead,
@@ -36,6 +38,7 @@ export {
   streamCrop,
   streamSampleAspect,
   streamSound,
+  streamVisiblePart,
   streamVisibleSize,
   videoDecodeRefusal,
   videoTrackFacts,

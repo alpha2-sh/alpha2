@@ -1142,8 +1142,9 @@ test("an export without video writes the mix alone, and stems beside it", async 
     assert.equal(mix.readUInt16LE(34), 16);
     assert.equal(mix.readUInt32LE(40), 19_200 * 2 * 2);
     const stemBytes = await readFile(stem);
-    assert.equal(stemBytes.readUInt16LE(20), 3);
-    assert.equal(stemBytes.readUInt32LE(40), 19_200 * 2 * 4);
+    assert.equal(stemBytes.readUInt16LE(20), 0xfffe);
+    assert.equal(stemBytes.readUInt16LE(44), 3);
+    assert.equal(stemBytes.readUInt32LE(76), 19_200 * 2 * 4);
     assert.equal(
       (await readFile(encodedStem)).toString("latin1", 4, 12),
       "ftypM4A ",

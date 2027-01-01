@@ -314,11 +314,11 @@ fn an_encode_sink_converts_red_green_and_blue_planes_into_its_matrix() {
         let _ = fs::remove_file(&path);
         let mut sink = NativeVideoEncodeSink::create(
             &path,
-            VideoEncodeConfig {
+            &VideoEncodeConfig {
                 width: 96,
                 height: 64,
                 frame_rate: FrameRate::new(12, 1).expect("rate"),
-                keyframe_interval: None,
+                key_frames: None,
                 color: ColorMetadata {
                     primaries: frame.color.unwrap_or_default().primaries,
                     ..ColorMetadata::EXPORT

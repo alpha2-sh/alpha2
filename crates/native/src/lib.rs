@@ -55,7 +55,7 @@ pub use openh264::{
     OpenH264Library, OpenH264Provider, OpenH264Status, openh264_status,
 };
 mod proxy;
-pub use proxy::{ProxyMux, ProxyMuxReport, ProxyOriginal, ProxySound, mux_proxy};
+pub use proxy::{ProxyAudioStream, ProxyMux, ProxyMuxReport, ProxyOriginal, ProxySound, mux_proxy};
 mod rate_control;
 pub use alpha2_host_media::rate_control::{AppliedRateControl, RateControlMechanism};
 mod sound_parts;
@@ -133,7 +133,7 @@ pub use hwencode::{VulkanEncodeProbe, probe_vulkan_encode};
 pub use matte_encode::{
     EncodedFileReport, MATTE_COLOR, MatteEncodeConfig, NativeMatteEncodeSink, SealedFileReport,
 };
-pub use video_encode::{NativeVideoEncodeSink, VideoDisplay, VideoEncodeConfig};
+pub use video_encode::{KeyFrames, NativeVideoEncodeSink, VideoDisplay, VideoEncodeConfig};
 pub use video_frame::{
     HardwareDecodeFallback, HardwareFrameLease, HardwareOpenError, NativeExportDecoder,
     NativePlaneLayout, NativeVideoFrame, NativeVideoFrameMetadata,

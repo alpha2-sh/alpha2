@@ -1,6 +1,6 @@
 //! Codec capability discovery and encoder selection.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fmt::Write as _;
 use std::sync::{LazyLock, Mutex};
 #[cfg(target_os = "linux")]
@@ -21,7 +21,7 @@ use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 
 /// Configuration for transactional audio/video export.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AvEncodeConfig {
     /// Video encoder settings.
     pub video: VideoEncodeConfig,
@@ -1244,7 +1244,11 @@ pub(crate) fn open_video_encoder(
     let candidates = video_encoder_candidates(request.config.codec, request.requested_name)?;
     let (backend, selection) = open_first_video_encoder(request, candidates)?;
     Ok((
-        crate::video_backend::TaggedVideoEncoder::new(backend, request.config.color)?,
+        crate::video_backend::TaggedVideoEncoder::new(
+            backend,
+            request.config.color,
+            request.config.key_frames.as_ref(),
+        )?,
         selection,
     ))
 }
@@ -1475,8 +1479,11 @@ fn open_openh264(
             color: config.color,
             sample_aspect_ratio: config.display.sample_aspect_ratio,
             rate,
-            keyframe_interval: u32::try_from(gop_size(config.frame_rate, config.keyframe_interval))
-                .unwrap_or(1),
+            keyframe_interval: u32::try_from(gop_size(
+                config.frame_rate,
+                config.key_frames.as_ref().map(|keys| keys.interval),
+            ))
+            .unwrap_or(1),
         },
         time_base,
     )
@@ -1608,7 +1615,7 @@ fn open_context_with(
     ));
     encoder.set_gop_size(gop_size(
         request.config.frame_rate,
-        request.config.keyframe_interval,
+        request.config.key_frames.as_ref().map(|keys| keys.interval),
     ));
     encoder.set_max_b_frames(b_frames);
     if request.global_header {
@@ -1628,6 +1635,15 @@ fn open_context_with(
         threads,
         request.config.width,
     );
+    if request
+        .config
+        .key_frames
+        .as_ref()
+        .is_some_and(|keys| !keys.times.is_empty())
+        && let Some(option) = named_key_frames_option(name)
+    {
+        base = crate::convert::set_encoder_option(base, option, "1");
+    }
     if candidate.codec() == NativeVideoCodec::ProRes {
         for (key, value) in crate::convert::prores_options(pixels) {
             base = crate::convert::set_encoder_option(base, key, &value);
@@ -1654,6 +1670,16 @@ fn open_context_with(
     reject_unused_encode_options(unused)
         .map_err(|error| (NativeEncoderRejection::OptionsIgnored, error))?;
     Ok(encoder)
+}
+
+fn named_key_frames_option(name: &str) -> Option<&'static CStr> {
+    // Without it these FFmpeg encoders may write a requested I frame that is no random access point.
+    match name.rsplit_once('_') {
+        Some((_, "nvenc")) => Some(c"forced-idr"),
+        Some((_, "qsv" | "amf")) => Some(c"forced_idr"),
+        _ if matches!(name, "libx264" | "libx265") => Some(c"forced-idr"),
+        _ => None,
+    }
 }
 
 /// The largest time base denominator encoders of `codec` can write, if limited. MPEG-4 Part 2 and

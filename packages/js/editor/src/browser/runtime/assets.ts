@@ -79,6 +79,7 @@ export interface VideoTrackProbe {
   width: number;
   height: number;
   frameRate: number;
+  alpha: boolean;
   decodable: boolean;
   facts: TrackDecodeFacts;
 }
@@ -122,6 +123,7 @@ export interface VideoAsset {
   audioDecodeFacts?: TrackDecodeFacts;
   decodedAudio?: SoundShape;
   audioStreams?: AudioStreamFacts[];
+  alpha: boolean;
   colorMetadata: ColorMetadata | null;
   planarDecode: "available" | "unavailable";
   fit: "contain";
@@ -500,6 +502,7 @@ export class AssetLibrary {
       width: video.videoWidth,
       height: video.videoHeight,
       frameRate: 30,
+      alpha: false,
       colorMetadata: null,
     };
     // A chunked WebM (MediaRecorder timeslice) has no Duration and the element reports +Infinity.
@@ -527,6 +530,7 @@ export class AssetLibrary {
         : {}),
       ...(probe?.decodedAudio ? { decodedAudio: probe.decodedAudio } : {}),
       ...(probe?.audioStreams ? { audioStreams: probe.audioStreams } : {}),
+      alpha: read.alpha,
       colorMetadata: read.colorMetadata,
       // Whether this browser hands frames over as planes (a session fact). "unavailable" previews
       // degraded and is never exported here.
@@ -766,10 +770,11 @@ async function readVideoTrack(
   wasmUrl: string | URL | undefined,
 ): Promise<VideoTrackProbe> {
   const binding = await engineLoader(wasmUrl)();
-  const [stats, space, shown, refusal, facts] = await allRead([
+  const [stats, space, shown, alpha, refusal, facts] = await allRead([
     track.computePacketStats(120).catch(() => null),
     track.getColorSpace().catch(() => null),
     displaySize(file, track, binding),
+    track.canBeTransparent(),
     videoDecodeRefusal(file, track).catch(() => videoTrackFacts(track)),
     videoTrackFacts(track),
   ]);
@@ -782,6 +787,8 @@ async function readVideoTrack(
     width: shown.width,
     height: shown.height,
     frameRate: stats?.averagePacketRate ?? 30,
+    // mediabunny answers `undefined` for a Matroska track without an alpha mode.
+    alpha: alpha === true,
     decodable: refusal === undefined,
     facts: refusal ?? facts,
   };

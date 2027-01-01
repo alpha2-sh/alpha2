@@ -14,7 +14,7 @@ use alpha2_render::{Renderer, builtin_catalog};
 use serde_json::{Value, json};
 
 use super::Host;
-use super::conform::{conform_answer, media_selections, request_media};
+use super::conform::{SourceRead, conform_answer, media_selections, request_media};
 
 pub(crate) struct ExportRequestFacts<'a> {
     project: &'a str,
@@ -455,7 +455,7 @@ impl Host {
         effect_assets: &HashMap<String, PathBuf>,
         font_files: &[PathBuf],
         media: crate::protocol::ExportMedia,
-        source: Option<&alpha2_media::SourceId>,
+        source: Option<SourceRead<'_>>,
         remote_content_hash: alpha2_host_protocol::requests::RemoteContentHash,
     ) -> Result<
         (
@@ -489,7 +489,8 @@ impl Host {
                         .with_details(json!(resolved.report)),
                 );
             }
-            let original = crate::extract_request::original_fingerprint(&resolved.catalog, source);
+            let original =
+                crate::extract_request::original_fingerprint(&resolved.catalog, source.source);
             return Ok((resolved.paths, original));
         }
         let PreparedRequest {

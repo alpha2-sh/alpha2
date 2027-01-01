@@ -12,6 +12,7 @@ import type {
   ContainerCrop,
   SampleAspect,
   VideoHeaderBinding,
+  VisiblePart,
 } from "../chroma-siting.js";
 import {
   decodeFailureOf,
@@ -45,9 +46,11 @@ import {
 import { mediaSource } from "../media-source.js";
 import { type KeyPicture, KeyPictures, PictureSink } from "./picture-sink.js";
 import {
+  accelerationFor,
   streamChromaSiting,
   streamCrop,
   streamSampleAspect,
+  streamVisiblePart,
   streamVisibleSize,
   videoDecodeRefusal,
   videoTrackFacts,
@@ -103,6 +106,7 @@ interface VideoTrackDecoding {
   readonly streamColor: VideoColorSpaceInit;
   readonly sampleAspect: SampleAspect | undefined;
   readonly crop: ContainerCrop | undefined;
+  readonly stated: VisiblePart | undefined;
   readonly orientation: VideoOrientation;
   readonly clock: PictureClock;
   readonly opaquePicture: OpaquePicture | null;
@@ -228,6 +232,7 @@ async function openVideoTrack(
       streamColor: await track.getColorSpace(),
       sampleAspect,
       crop,
+      stated: await streamVisiblePart(track, packets, binding),
       orientation,
       clock,
       opaquePicture: await opaquePictureOf(
@@ -268,6 +273,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   readonly #streamColor: VideoColorSpaceInit;
   readonly #sampleAspect: SampleAspect | undefined;
   readonly #crop: ContainerCrop | undefined;
+  readonly #stated: VisiblePart | undefined;
   readonly #stallTimeoutMs: number;
   #iterator?: AsyncIterator<VideoSample>;
   #place: SamplePlace<VideoSample> = {};
@@ -301,6 +307,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       streamColor,
       sampleAspect,
       crop,
+      stated,
       orientation,
       clock,
       opaquePicture,
@@ -331,6 +338,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#streamColor = streamColor;
     this.#sampleAspect = sampleAspect;
     this.#crop = crop;
+    this.#stated = stated;
     this.#orientation = orientation;
     this.#stallTimeoutMs = limits.stallTimeoutMs;
     this.#slack = clock.slack;
@@ -421,7 +429,11 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         track,
         decoding,
         () => lease.release(),
-        options.hardwareAcceleration ?? "no-preference",
+        await accelerationFor(
+          track,
+          decoding.stated,
+          options.hardwareAcceleration ?? "no-preference",
+        ),
         limits,
       );
     } catch (error) {
@@ -861,7 +873,12 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   }
 
   #frameOf(sample: VideoSample): VideoFrame {
-    return shownAs(sample.toVideoFrame(), this.#sampleAspect, this.#crop);
+    return shownAs(
+      sample.toVideoFrame(),
+      this.#sampleAspect,
+      this.#crop,
+      this.#stated,
+    );
   }
 
   #requireOpen(): void {

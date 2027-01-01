@@ -39,11 +39,25 @@ pub struct MediaProbe {
     pub audio_streams: Vec<AudioStreamFacts>,
 }
 
+impl MediaProbe {
+    /// The video track a source reads: the first one flagged as a default, else the first.
+    #[must_use]
+    pub fn default_video(&self) -> Option<&TrackFacts> {
+        let mut pictures = self.tracks.iter().filter(|track| track.video.is_some());
+        pictures
+            .clone()
+            .find(|track| track.default)
+            .or_else(|| pictures.next())
+    }
+}
+
 /// What a file is checked by: a file without pictures or sound has empty `streams`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileEvidence {
     /// The evidence a project records of the file.
     pub fingerprint: MediaFingerprint,
+    /// Whether the picture a source reads has transparency.
+    pub alpha: bool,
     /// The audio tracks in container order, as an asset catalog lists them.
     pub audio_streams: Vec<AudioStreamFacts>,
 }
@@ -60,6 +74,7 @@ impl Measured {
         let FileEvidence {
             fingerprint,
             audio_streams,
+            alpha: _,
         } = self.evidence;
         Ok(MediaProbe {
             kind: self.kind.ok_or_else(|| {
@@ -403,6 +418,7 @@ fn probe_image(file: &mut (impl Read + Seek)) -> Result<Measured, ProbeError> {
             audio: None,
         }],
         evidence: FileEvidence {
+            alpha: info.alpha.carried().is_some(),
             fingerprint: MediaFingerprint {
                 streams: Some(StreamTopology {
                     video: Some(VideoStreamShape::new(width, height, None)),
@@ -481,15 +497,20 @@ fn probe_container(
             facts
         })
         .collect();
+    let tracks = tracks
+        .iter()
+        .zip(&ends.tracks)
+        .map(|(track, end)| track_facts(track, *end))
+        .collect::<Vec<_>>();
+    let alpha = video_index
+        .and_then(|index| tracks[index].video.as_ref())
+        .is_some_and(|video| video.alpha);
     Ok(Measured {
         kind,
-        tracks: tracks
-            .iter()
-            .zip(&ends.tracks)
-            .map(|(track, end)| track_facts(track, *end))
-            .collect(),
+        tracks,
         evidence: FileEvidence {
             fingerprint,
+            alpha,
             audio_streams,
         },
     })

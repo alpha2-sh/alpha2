@@ -459,7 +459,8 @@ fn open_matte_encoder(
         let unused = alpha2_ffmpeg_bridge::open_codec_context(&mut encoder, options)
             .map_err(encode_adapter_error)?;
         reject_unused_encode_options(unused)?;
-        let tagged = TaggedVideoEncoder::new(VideoEncoderBackend::Ffmpeg(encoder), MATTE_COLOR)?;
+        let tagged =
+            TaggedVideoEncoder::new(VideoEncoderBackend::Ffmpeg(encoder), MATTE_COLOR, None)?;
         return Ok((tagged, "libvpx-vp9".to_owned(), "vp9"));
     }
 
@@ -482,7 +483,7 @@ fn open_matte_encoder(
             display: VideoDisplay::default(),
             container: Container::Mp4,
             pixels: PixelLayout::YUV420P,
-            keyframe_interval: None,
+            key_frames: None,
         };
         let threads = |_: Option<usize>| codec_thread_budget();
         match open_video_encoder(&VideoEncoderOpenRequest {

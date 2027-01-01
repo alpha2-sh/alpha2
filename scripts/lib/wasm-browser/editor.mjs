@@ -2093,7 +2093,7 @@ export function editorProxyPicture() {
   return `${prelude}
 const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
 const { VideoSampleSink } = await import("mediabunny");
-const shown = async (blob, time, size, crop) => {
+const shown = async (blob, time, size, part) => {
   const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
   const track = await input.getPrimaryVideoTrack();
   if (!track) throw new Error("no video");
@@ -2103,7 +2103,7 @@ const shown = async (blob, time, size, crop) => {
   const { supported } = await VideoDecoder.isConfigSupported({ ...(await track.getDecoderConfig()), ...software });
   const sample = await new VideoSampleSink(track, supported ? software : {}).getSample(time);
   if (!sample) throw new Error("no picture");
-  const scaled = await sample.transform({ width, height, fit: "fill", ...(crop ? { crop } : {}) });
+  const scaled = await sample.transform({ width, height, fit: "fill", ...part });
   const context = /** @type {OffscreenCanvasRenderingContext2D} */ (new OffscreenCanvas(width, height).getContext("2d"));
   scaled.draw(context, 0, 0);
   sample.close();
@@ -2115,7 +2115,14 @@ if (!(await VideoEncoder.isConfigSupported({ codec: "avc1.640028", width: 480, h
   skip("webcodecs-video", "this browser has no H.264 encoder");
 const store = createProxyStore({ wasmUrl: runtimeAssets.wasmUrl });
 const rows = [];
-for (const [name, longEdge, time, limit, region, size] of /** @type {[string, number, number, number, any?, string?][]} */ ([
+// The cropped files hold this one's pictures, which no decoder's treatment of a crop can move.
+const uncropped = await decodableVideo("h264-bt709-copy.mp4");
+// Firefox and Safari show the columns an H.264 stream hides at its left, and their frames do not say so.
+const streamCrops = !navigator.userAgent.includes("Chrome") ? [] : [
+  ["h264-bt709-crop-left.mp4", 960, 0, 6, { left: 8, top: 0, width: 120, height: 96 }, "120x96"],
+  ["h264-clap-turned.mp4", 960, 0, 6, { left: 8, top: 20, width: 72, height: 90 }, "72x120", 270],
+];
+for (const [name, longEdge, time, limit, crop, size, rotate] of /** @type {[string, number, number, number, any?, string?, any?][]} */ ([
   ["h264-1080p.mp4", 480, 0.2, 3],
   ["h264-1080p.mp4", 240, 0.2, 4],
   ["h264-1080p.mp4", 500, 0.2, 3],
@@ -2123,15 +2130,15 @@ for (const [name, longEdge, time, limit, region, size] of /** @type {[string, nu
   ["h264-bars-sar.mp4", 256, 0, 6],
   ["h264-bt709-transverse.mp4", 960, 0, 6],
   ["h264-bt709-copy.mp4", 960, 0, 6],
-  ["h264-clap.mp4", 960, 0, 12, { left: 10, top: 8, width: 98, height: 72 }, "98x72"],
-  ["h264-pixel-crop.mkv", 960, 0, 12, { left: 10, top: 8, width: 98, height: 72 }, "98x72"],
-  ["h264-clap-turned.mp4", 960, 0, 6, { left: 8, top: 27, width: 72, height: 119 }, "72x120"],
+  ["h264-clap.mp4", 960, 0, 6, { left: 10, top: 8, width: 98, height: 72 }, "98x72"],
+  ["h264-pixel-crop.mkv", 960, 0, 6, { left: 10, top: 8, width: 98, height: 72 }, "98x72"],
+  ...streamCrops,
 ])) {
   const media = await decodableVideo(name);
   const content_sha256 = await sha256(await media.arrayBuffer());
   const { file } = await store.generate(media, { content_sha256, byte_length: media.size }, { longEdge });
   const proxy = await shown(file, time);
-  const original = await shown(media, time, proxy, region);
+  const original = await shown(crop ? uncropped : media, time, proxy, crop && { crop, rotate });
   const sized = size === undefined || size === proxy.width + "x" + proxy.height;
   let total = 0;
   for (let at = 0; at < proxy.pixels.length; at += 1) total += Math.abs(proxy.pixels[at] - original.pixels[at]);
@@ -2141,6 +2148,236 @@ for (const [name, longEdge, time, limit, region, size] of /** @type {[string, nu
 }
 report({
   ok: rows.every(({ sized, mean, limit }) => sized && mean <= limit),
+  rows,
+});
+`;
+}
+
+/** Exports the sound of a clip from the original and from its proxy. */
+const proxySounds = `
+const { BufferTarget, EncodedAudioPacketSource, EncodedPacketSink, EncodedVideoPacketSource, MkvOutputFormat, Mp4OutputFormat, Output } =
+  await import("mediabunny");
+const AUDIO_RATE = 48000;
+/** A file with the packets of every stream of \`blobs\`. */
+const joined = async (format, blobs) => {
+  const output = new Output({ format, target: new BufferTarget() });
+  const inputs = blobs.map((blob) => new Input({ source: new BlobSource(blob), formats: ALL_FORMATS }));
+  const tracks = (await Promise.all(inputs.map((input) => input.getTracks()))).flat();
+  const copies = tracks.map((track) => {
+    const source = track.isVideoTrack()
+      ? new EncodedVideoPacketSource(track.codec) : new EncodedAudioPacketSource(track.codec);
+    if (source instanceof EncodedVideoPacketSource) output.addVideoTrack(source);
+    else output.addAudioTrack(source, { name: track.name ?? undefined, languageCode: track.languageCode, disposition: track.disposition });
+    return async () => {
+      const decoderConfig = await track.getDecoderConfig();
+      for await (const packet of new EncodedPacketSink(track).packets()) await source.add(packet, { decoderConfig });
+      source.close();
+    };
+  });
+  await output.start();
+  await Promise.all(copies.map((copy) => copy()));
+  await output.finalize();
+  for (const input of inputs) input.dispose();
+  return new File([/** @type {ArrayBuffer} */ (output.target.buffer)], "joined" + format.fileExtension);
+};
+const soundOf = async (artifact) => {
+  const file = artifact.kind === "blob" ? artifact.blob : artifact.file;
+  const view = new DataView(await file.arrayBuffer());
+  let at = 12;
+  while (view.getUint32(at, false) !== 0x64617461) at += 8 + view.getUint32(at + 4, true);
+  const channels = view.getUint16(22, true);
+  return Float32Array.from({ length: view.getUint32(at + 4, true) / 4 / channels },
+    (_, frame) => view.getFloat32(at + 8 + frame * 4 * channels, true));
+};
+const listened = async (media, seconds, /** @type {(number | undefined)[]} */ streams) => {
+  const errors = [];
+  const results = [];
+  for (const stream of streams) {
+    const editor = createEditor({ document: createDocument({
+      schema_version: 1, id: "p", name: "P",
+      settings: { width: 128, height: 96, frame_rate: { num: 30, den: 1 }, sample_rate: AUDIO_RATE },
+      sources: [], timeline: { tracks: [{ id: "t", name: "T", kind: "video", clips: [] }] },
+    }) });
+    const bridge = createBrowserBridge({ editor, runtimeAssets, renderer: "cpu", previewScale: 1,
+      onError: (error) => errors.push(String(error)) });
+    const canvas = document.createElement("canvas");
+    document.body.append(canvas);
+    await bridge.bindPreview(canvas);
+    const id = await importVideo(bridge, media, media);
+    const span = { start: 0, end: seconds * 120000 };
+    const placed = editor.dispatch({ type: "clip.insert", trackId: "t", clip: {
+      id: "c", source_id: id, timeline_range: span, source_range: span,
+      ...(stream === undefined ? {} : { audio: { stream } }),
+    } });
+    if (placed.ok === false) throw placed.error;
+    const heard = async (purpose, media) => {
+      await bridge.conform(purpose);
+      return soundOf(await bridge.startExport({ media, video: false, container: "wav", output: { kind: "memory" } }).result);
+    };
+    const original = await heard("export_original", "original");
+    await bridge.generateProxy(id, { longEdge: 64 });
+    bridge.setPreviewMedia("proxies");
+    await bridge.seek(0);
+    const reading = bridge.proxyStatus(id).reading;
+    const proxy = await heard("export_proxy", "proxies");
+    await bridge.play();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    bridge.pause();
+    await bridge.removeProxies((await bridge.listProxies()).map(({ hash }) => hash));
+    await bridge.dispose();
+    canvas.remove();
+    results.push({ stream, reading, original, proxy });
+  }
+  return { errors, results };
+};
+const energy = (samples) => samples.reduce((sum, value) => sum + value * value, 0);
+const apart = (one, other) => energy(one.map((value, at) => value - (other[at] ?? 0)));
+`;
+
+export function editorProxySounds() {
+  return `${prelude}${proxySounds}
+const two = new File([await (await fetch("/tests/corpus/h264-two-sounds.mp4")).blob()], "two.mp4");
+const rows = {};
+for (const [name, media] of Object.entries({ mp4: two, mkv: await joined(new MkvOutputFormat(), [two]) })) {
+  const { errors, results } = await listened(media, 2, [0, 1, undefined]);
+  const [tone, noise] = results.map(({ original }) => original);
+  rows[name] = {
+    errors,
+    reading: results.map(({ reading }) => reading),
+    near: results.map(({ proxy, original }) => {
+      const other = original === tone ? noise : tone;
+      return apart(proxy, original) < 0.5 * apart(proxy, other);
+    }),
+    loud: results.map(({ proxy }) => energy(proxy) > 1),
+  };
+}
+report({
+  ok: Object.values(rows).every(({ errors, reading, near, loud }) => errors.length === 0
+    && reading.every((media) => media === "proxy") && near.every(Boolean) && loud.every(Boolean)),
+  rows,
+});
+`;
+}
+
+export function editorProxyPausedSound() {
+  return `${prelude}${proxySounds}
+const { pausedSound } = await import("/packages/js/alpha2/test/support/paused-sound.mjs");
+const PAUSE = 1.5;
+const MILLISECOND = AUDIO_RATE / 1000;
+const pictures = await (await fetch("/tests/corpus/h264-1080p.mp4")).blob();
+const rows = [];
+for (const [name, gap] of /** @type {[string, number][]} */ ([
+  ["audio-seek-aac.mp4", 1e-3], ["audio-seek-opus.webm", 0.1], ["audio-mp3-lame.mp3", 1e-3],
+])) {
+  const bytes = await (await fetch("/tests/corpus/" + name)).arrayBuffer();
+  const { file, cutSeconds, endSeconds: withoutPause } = await pausedSound(bytes, "mkv", PAUSE);
+  const endSeconds = withoutPause + PAUSE;
+  const media = await joined(new Mp4OutputFormat(), [pictures, new Blob([file])]);
+  const { errors, results: [{ reading, original, proxy }] } =
+    await listened(media, Math.ceil(endSeconds), [undefined]);
+  const resumed = Math.round((cutSeconds + PAUSE) * AUDIO_RATE) + 2 * MILLISECOND;
+  const after = original.subarray(resumed, Math.floor(endSeconds * AUDIO_RATE) - 2 * MILLISECOND);
+  const lags = Array.from({ length: 2 * MILLISECOND + 1 }, (_, at) => at - MILLISECOND);
+  const off = Math.min(...lags.map((lag) => apart(after, proxy.subarray(resumed + lag)))) / energy(after);
+  const early = Math.round(cutSeconds * AUDIO_RATE) + 2 * MILLISECOND;
+  const pause = energy(proxy.subarray(early, resumed - 4 * MILLISECOND));
+  rows.push({
+    ok: errors.length === 0 && reading === "proxy" && energy(after) > 0.1 && off < gap && pause < 1e-6,
+    name, errors, reading, cutSeconds, endSeconds, loud: energy(after), off, pause,
+  });
+}
+report({ ok: rows.every(({ ok }) => ok), rows });
+`;
+}
+
+export function editorProxyTransparency() {
+  return `${prelude}
+if (!(await VideoDecoder.isConfigSupported({ codec: "vp09.00.10.08" })).supported)
+  skip("webcodecs-video", "this browser does not decode VP9");
+const editor = createEditor({ document: createDocument({
+  schema_version: 1, id: "p", name: "P",
+  settings: { width: 64, height: 48, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "red", kind: "generated", generator: { type: "fill",
+    paint: { type: "solid", color: { red: 1, green: 0, blue: 0, alpha: 1 } } } }],
+  timeline: { tracks: [
+    { id: "below", name: "B", kind: "video", clips: [{ id: "r", source_id: "red",
+      timeline_range: { start: 0, end: 40000 }, source_range: { start: 0, end: 40000 } }] },
+    { id: "v", name: "V", kind: "video", clips: [] },
+  ] },
+}) });
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false, renderer: "cpu", previewScale: 1 });
+const canvas = document.createElement("canvas");
+document.body.append(canvas);
+await bridge.bindPreview(canvas);
+const media = await (await fetch("/tests/corpus/vp9-alpha.webm")).blob();
+const id = await importVideo(bridge, media, new File([media], "over.webm", { type: "video/webm" }));
+const span = { start: 0, end: 40000 };
+const placed = editor.dispatch({ type: "clip.insert", trackId: "v",
+  clip: { id: "c", source_id: id, timeline_range: span, source_range: span } });
+if (placed.ok === false) throw placed.error;
+const picture = async () => {
+  await bridge.seek(4000);
+  const copy = new OffscreenCanvas(canvas.width, canvas.height);
+  const context = /** @type {OffscreenCanvasRenderingContext2D} */ (copy.getContext("2d"));
+  context.drawImage(canvas, 0, 0);
+  return [...context.getImageData(0, 0, copy.width, copy.height).data];
+};
+const before = await picture();
+const red = before.filter((value, at) => at % 4 === 0 && value > 200).length;
+const refused = await bridge.generateProxy(id).then(
+  () => "made", (error) => error.code + ": " + error.message);
+bridge.setPreviewMedia("proxies");
+const after = await picture();
+const status = bridge.proxyStatus(id);
+await bridge.dispose();
+report({
+  ok: refused.startsWith("unsupported_media: ") && refused.includes("transparency")
+    && red > 0 && before.every((value, at) => value === after[at])
+    && status.available === false && status.reading === "original",
+  refused, status, red, of: before.length / 4,
+});
+`;
+}
+
+export function editorProxyTimes() {
+  return `${prelude}
+const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
+const { EncodedPacketSink } = await import("mediabunny");
+if (!(await VideoEncoder.isConfigSupported({ codec: "avc1.640028", width: 64, height: 48 })).supported)
+  skip("webcodecs-video", "this browser has no H.264 encoder");
+const store = createProxyStore({ wasmUrl: runtimeAssets.wasmUrl });
+const pictureTicks = async (file) => {
+  const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+  const track = await input.getPrimaryVideoTrack();
+  if (!track) throw new Error("no video");
+  if (!(await track.canDecode())) skip("webcodecs-video", "this browser does not decode " + track.codec);
+  const times = [];
+  for await (const { timestamp } of new EncodedPacketSink(track).packets(undefined, undefined, { metadataOnly: true }))
+    times.push(Math.round(timestamp * 120000));
+  input.dispose();
+  return times.sort((one, other) => one - other);
+};
+const rows = [];
+for (const [name, num, den, count, first] of /** @type {[string, number, number, number, number][]} */ ([
+  ["frame-rounding-60.webm", 60, 1, 60, 0],
+  ["frame-rounding-2997.mkv", 30000, 1001, 60, 0],
+  ["frame-rounding-23976.mkv", 24000, 1001, 60, 0],
+  ["frame-rounding-30-gop32.mkv", 30, 1, 64, 0],
+  ["frame-rounding-late.mkv", 30000, 1001, 60, 60060],
+  ["frame-rounding-30-600.mp4", 30, 1, 60, 0],
+])) {
+  const media = new File([await (await fetch("/tests/corpus/" + name)).blob()], name);
+  const off = (times) => Math.max(...times.map((time, frame) => Math.abs(time - first - (frame * 120000 * den) / num)));
+  const original = await pictureTicks(media);
+  const content_sha256 = await sha256(await media.arrayBuffer());
+  const { file } = await store.generate(media, { content_sha256, byte_length: media.size }, { longEdge: 64 });
+  const proxy = await pictureTicks(file);
+  rows.push({ name, pictures: [original.length, proxy.length, count], originalOff: off(original), proxyOff: off(proxy) });
+  await store.remove([content_sha256]);
+}
+report({
+  ok: rows.every(({ pictures: [original, proxy, count], proxyOff }) =>
+    original === count && proxy === count && proxyOff <= 3),
   rows,
 });
 `;

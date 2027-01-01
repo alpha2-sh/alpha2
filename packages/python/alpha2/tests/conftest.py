@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import sys
 import textwrap
 import threading
@@ -25,6 +26,13 @@ CAPABILITIES: dict[str, Any] = json.loads(
 """Shared with the Rust and JS tests."""
 
 _SKIP_LOG_LOCK = threading.Lock()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def child_programs_can_be_interrupted() -> None:
+    """POSIX shells start background jobs, and what those start, with SIGINT ignored."""
+    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
 def required_capabilities(environ: dict[str, str] | None = None) -> set[str]:

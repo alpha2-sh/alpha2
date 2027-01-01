@@ -9,7 +9,7 @@ fn an_audio_encode_thread_that_cannot_start_fails_the_open_and_leaves_no_partial
     let path = output_path("audio-thread-refused");
     let _ = fs::remove_file(&path);
     crate::encode::REFUSE_AUDIO_ENCODE_THREAD.set(true);
-    let error = NativeAvEncodeSink::create(&path, av_config(48_000))
+    let error = NativeAvEncodeSink::create(&path, &av_config(48_000))
         .err()
         .expect("the open fails");
     assert!(
@@ -18,7 +18,7 @@ fn an_audio_encode_thread_that_cannot_start_fails_the_open_and_leaves_no_partial
     );
     assert!(!partial_beside(&path).exists());
     assert!(!path.exists());
-    let sink = NativeAvEncodeSink::create(&path, av_config(48_000)).expect("the retry opens");
+    let sink = NativeAvEncodeSink::create(&path, &av_config(48_000)).expect("the retry opens");
     drop(sink);
     assert!(!partial_beside(&path).exists());
 
@@ -66,7 +66,7 @@ fn an_output_that_fails_to_open_removes_the_partial_it_created() {
     let _ = fs::remove_file(&path);
     let error = NativeAvEncodeSink::create_with_video_encoder(
         &path,
-        av_config(48_000),
+        &av_config(48_000),
         "alpha2_no_such_encoder",
     )
     .err()
@@ -78,7 +78,7 @@ fn an_output_that_fails_to_open_removes_the_partial_it_created() {
     let _ = fs::remove_file(&video);
     let error = NativeVideoEncodeSink::create_selected(
         &video,
-        av_config(48_000).video,
+        &av_config(48_000).video,
         Some("alpha2_no_such_encoder"),
         &|_| 1,
     )
@@ -119,10 +119,10 @@ fn open_each_output(
 ) -> Result<Box<dyn std::any::Any>, EncodeError> {
     let target = target.into();
     Ok(match kind {
-        "av" => Box::new(NativeAvEncodeSink::create(&target, av_config(48_000))?),
+        "av" => Box::new(NativeAvEncodeSink::create(&target, &av_config(48_000))?),
         "video" => Box::new(NativeVideoEncodeSink::create(
             &target,
-            av_config(48_000).video,
+            &av_config(48_000).video,
         )?),
         "wav" => Box::new(NativeWavEncodeSink::create(&target, 48_000, 2)?),
         "mux" => Box::new(crate::mux::Muxer::open(
@@ -385,7 +385,7 @@ fn removing_a_stale_partial_leaves_a_running_exports_partial() {
     let _ = fs::remove_file(&path);
     let partial = partial_beside(&path);
     assert!(!crate::remove_stale_partial_output(&path).expect("nothing to remove"));
-    let running = NativeAvEncodeSink::create(&path, av_config(48_000)).expect("sink");
+    let running = NativeAvEncodeSink::create(&path, &av_config(48_000)).expect("sink");
     let refused = crate::remove_stale_partial_output(&path);
     assert!(
         matches!(&refused, Err(EncodeError::OutputInUse(message)) if message.starts_with(crate::PARTIAL_OUTPUT_IN_USE)),
@@ -468,7 +468,7 @@ fn export_until_it_fails(sink: &str, output: &Path) -> Result<(), EncodeError> {
     };
     match sink {
         "video" => {
-            let mut sink = NativeVideoEncodeSink::create(output, video)?;
+            let mut sink = NativeVideoEncodeSink::create(output, &video)?;
             for frame in frames {
                 sink.write(frame, &cancel)?;
             }
@@ -477,7 +477,7 @@ fn export_until_it_fails(sink: &str, output: &Path) -> Result<(), EncodeError> {
         "av" => {
             let mut sink = NativeAvEncodeSink::create(
                 output,
-                AvEncodeConfig {
+                &AvEncodeConfig {
                     video,
                     ..av_config(48_000)
                 },
@@ -602,7 +602,7 @@ fn a_file_that_appears_at_the_output_during_an_export_is_not_replaced() {
         let error = (|| -> Result<(), EncodeError> {
             match kind {
                 "av" => {
-                    let mut sink = NativeAvEncodeSink::create(&path, av_config(48_000))?;
+                    let mut sink = NativeAvEncodeSink::create(&path, &av_config(48_000))?;
                     sink.write(
                         EncodeEvent::Video(rgba_frame(MediaTime::ZERO, [0; 4])),
                         &cancel,
@@ -611,7 +611,7 @@ fn a_file_that_appears_at_the_output_during_an_export_is_not_replaced() {
                     sink.finish(&cancel)
                 }
                 "video" => {
-                    let mut sink = NativeVideoEncodeSink::create(&path, av_config(48_000).video)?;
+                    let mut sink = NativeVideoEncodeSink::create(&path, &av_config(48_000).video)?;
                     sink.write(
                         EncodeEvent::Video(rgba_frame(MediaTime::ZERO, [0; 4])),
                         &cancel,
@@ -664,7 +664,7 @@ fn a_file_that_appears_at_the_output_during_an_export_is_not_replaced() {
 
 fn one_frame_video(path: &Path) -> NativeVideoEncodeSink {
     let mut sink =
-        NativeVideoEncodeSink::create(path, av_config(48_000).video).expect("the sink opens");
+        NativeVideoEncodeSink::create(path, &av_config(48_000).video).expect("the sink opens");
     sink.write(
         EncodeEvent::Video(rgba_frame(MediaTime::ZERO, [40, 80, 120, 255])),
         &CancelToken::default(),
@@ -724,7 +724,7 @@ fn an_output_folder_that_cannot_seek_is_staged_locally() {
     let path = output_path("staged").with_extension("mp4");
     let _ = fs::remove_file(&path);
     crate::partial::hooks::NOT_SEEKABLE.set(true);
-    let opened = NativeVideoEncodeSink::create(&path, av_config(48_000).video);
+    let opened = NativeVideoEncodeSink::create(&path, &av_config(48_000).video);
     crate::partial::hooks::NOT_SEEKABLE.set(false);
     let mut sink = opened.expect("the sink opens");
     let staging = sink.partial.write_path().to_owned();
@@ -792,9 +792,9 @@ fn a_cancel_while_the_encoder_flushes_ends_cancelled() {
     let path = output_path("cancelled-flush").with_extension("webm");
     let _ = fs::remove_file(&path);
     let sinks: [Box<dyn EncodeSink>; 2] = [
-        Box::new(NativeVideoEncodeSink::create(&path, config.video).expect("the video sink")),
+        Box::new(NativeVideoEncodeSink::create(&path, &config.video).expect("the video sink")),
         Box::new(
-            NativeAvEncodeSink::create(path.with_extension("av.webm"), config)
+            NativeAvEncodeSink::create(path.with_extension("av.webm"), &config)
                 .expect("the audio-video sink"),
         ),
     ];
@@ -868,7 +868,7 @@ fn an_audio_encode_thread_that_panics_at_finish_fails_the_export() {
     let path = output_path("audio-thread-panics");
     let _ = fs::remove_file(&path);
     crate::encode::PANIC_NEXT_AUDIO_ENCODER_AT_FINISH.set(true);
-    let mut sink = NativeAvEncodeSink::create(&path, av_config(48_000)).expect("av sink");
+    let mut sink = NativeAvEncodeSink::create(&path, &av_config(48_000)).expect("av sink");
     let cancel = CancelToken::default();
     sink.write(
         EncodeEvent::Video(rgba_frame(MediaTime::ZERO, [0, 0, 0, 255])),
@@ -929,10 +929,10 @@ fn every_mp4_and_mov_writer_puts_the_index_first() {
         let mut config = av_config(48_000);
         config.video.container = container;
         let path = place("video", container);
-        finished(&mut NativeVideoEncodeSink::create(&path, config.video).expect("video"));
+        finished(&mut NativeVideoEncodeSink::create(&path, &config.video).expect("video"));
 
         let path = place("video-and-sound", container);
-        let mut sink = NativeAvEncodeSink::create(&path, config).expect("video and sound");
+        let mut sink = NativeAvEncodeSink::create(&path, &config).expect("video and sound");
         sink.write(
             EncodeEvent::Audio(tone_block(0, 6_400, 48_000)),
             &CancelToken::default(),

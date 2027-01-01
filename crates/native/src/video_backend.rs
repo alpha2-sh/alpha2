@@ -8,12 +8,13 @@ use std::fmt;
 use alpha2_ffmpeg_bridge::EncoderContext;
 use alpha2_media::{ColorMetadata, EncodeError};
 use rsmpeg::avcodec::{AVCodecParameters, AVPacket};
-use rsmpeg::avutil::{AVFrame, AVRational};
+use rsmpeg::avutil::{AVFrame, AVRational, av_rescale_q};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 
 use crate::bitstream::EncodedVideoFilter;
 use crate::openh264::OpenH264Encoder;
+use crate::video_encode::KeyFrames;
 
 pub(crate) enum VideoEncoderBackend {
     /// Closed under the `MediaFoundation` lock when it is an `_mf` encoder.
@@ -74,8 +75,18 @@ impl VideoEncoderBackend {
     }
 }
 
+pub(crate) fn stamp(frame: &mut AVFrame, pts: i64, is_key: bool) {
+    frame.set_pts(pts);
+    frame.set_pict_type(if is_key {
+        ffi::AV_PICTURE_TYPE_I
+    } else {
+        ffi::AV_PICTURE_TYPE_NONE
+    });
+}
+
 pub(crate) struct TaggedVideoEncoder {
     backend: VideoEncoderBackend,
+    key_frame_pts: Vec<i64>,
     color: (
         ffi::AVColorPrimaries,
         ffi::AVColorTransferCharacteristic,
@@ -98,6 +109,7 @@ impl TaggedVideoEncoder {
     pub(crate) fn new(
         backend: VideoEncoderBackend,
         color: ColorMetadata,
+        key_frames: Option<&KeyFrames>,
     ) -> Result<Self, EncodeError> {
         let filter =
             EncodedVideoFilter::tagging(&backend.codec_parameters(), color, backend.time_base())?;
@@ -109,8 +121,16 @@ impl TaggedVideoEncoder {
             },
             VideoEncoderBackend::OpenH264(_) => None,
         };
+        let time_base = backend.time_base();
+        let key_frame_pts = key_frames.map_or_else(Vec::new, |keys| {
+            keys.times
+                .iter()
+                .map(|time| av_rescale_q(time.ticks(), crate::convert::tick_base(), time_base))
+                .collect()
+        });
         Ok(Self {
             backend,
+            key_frame_pts,
             color: crate::convert::color_tags(color),
             filter,
             filtered: VecDeque::new(),
@@ -140,6 +160,8 @@ impl TaggedVideoEncoder {
         };
         let mut tagged = frame.clone();
         alpha2_ffmpeg_bridge::set_frame_color(&mut tagged, self.color);
+        let is_key = self.key_frame_pts.binary_search(&frame.pts).is_ok();
+        stamp(&mut tagged, frame.pts, is_key);
         self.backend.send_frame(Some(&tagged))
     }
 

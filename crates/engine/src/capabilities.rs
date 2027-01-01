@@ -135,6 +135,10 @@ pub struct Feature {
     /// Why not, when it does not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The recipe the feature makes its files by now, for one that makes files an application
+    /// keeps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<&'static str>,
 }
 
 impl Feature {
@@ -144,6 +148,17 @@ impl Feature {
         Self {
             available: true,
             reason: None,
+            recipe: None,
+        }
+    }
+
+    /// An available feature that makes its files by `recipe`.
+    #[must_use]
+    pub const fn making(recipe: &'static str) -> Self {
+        Self {
+            available: true,
+            reason: None,
+            recipe: Some(recipe),
         }
     }
 
@@ -153,6 +168,7 @@ impl Feature {
         Self {
             available: false,
             reason: Some(reason.into()),
+            recipe: None,
         }
     }
 }

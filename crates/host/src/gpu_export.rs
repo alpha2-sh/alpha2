@@ -386,10 +386,7 @@ impl Host {
                     speakers: SpeakerLayout::STEREO,
                     bit_rate: audio_rate.bitrate,
                 }),
-                keyframe_interval: self
-                    .paced
-                    .as_ref()
-                    .map(|paced| paced.keyframe_interval_frames),
+                key_frames: self.paced.as_ref().map(|paced| paced.key_frames.clone()),
             })
             .inspect_err(|error| {
                 if !matches!(error, HardwareEncodeOpenError::Busy(_)) {

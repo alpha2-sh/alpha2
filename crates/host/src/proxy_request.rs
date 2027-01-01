@@ -9,13 +9,14 @@ use alpha2_engine::Exporter;
 use alpha2_host_media::partial::proxy_names;
 use alpha2_host_media::request_watch::beat_request;
 use alpha2_host_protocol::requests::{
-    GenerateProxyRequest, GenerateProxyResult, ProxyAudio, proxy_size,
+    GenerateProxyRequest, GenerateProxyResult, PROXY_RECIPE, ProxyAudio, ProxyAudioTrack,
+    proxy_size,
 };
 use alpha2_media::{Container, PixelLayout, SourceId};
 use alpha2_model::VideoStreamShape;
 use alpha2_native::{
-    CopyError, NativeAudioCodec, NativeVideoCodec, OutputTarget, PartialOutput, ProxyMux,
-    ProxyOriginal, ProxySound, SeekNeed,
+    CopyError, KeyFrames, NativeAudioCodec, NativeVideoCodec, OutputTarget, PartialOutput,
+    ProxyMux, ProxyOriginal, ProxySound, SeekNeed,
 };
 use alpha2_time::{FrameRate, MediaTime};
 use serde_json::{Value, json};
@@ -33,7 +34,7 @@ const PROJECT_SAMPLE_RATE: u32 = 48_000;
 #[derive(Clone, Debug)]
 pub struct PacedPictures {
     times: Arc<[MediaTime]>,
-    pub keyframe_interval_frames: u32,
+    pub key_frames: KeyFrames,
 }
 
 impl Host {
@@ -107,6 +108,11 @@ impl Host {
         {
             return Err(HostError::invalid_input(
                 "the input is HDR, and a proxy is SDR: its colors would not be the original's",
+            ));
+        }
+        if resolved.catalog.entry(&id).is_some_and(|entry| entry.alpha) {
+            return Err(HostError::invalid_input(
+                "the input has transparency, and a proxy is opaque: it would hide the layers below",
             ));
         }
         self.write_proxy(
@@ -186,16 +192,22 @@ impl Host {
         let performance = &encoded["performance"];
         let result = GenerateProxyResult {
             output: written_path(&job.output.path),
+            recipe: PROXY_RECIPE,
             width: size.0,
             height: size.1,
             frame_rate: written.frame_rate,
             duration_ticks: written.end.map(MediaTime::ticks),
-            audio_sample_rate: written
+            audio_streams: written
                 .probe
-                .selected_audio_stream()
-                .and_then(|audio| audio.sample_rate),
-            audio_codec: muxed.audio_codec,
-            audio_copied: muxed.audio_copied,
+                .audio_streams()
+                .zip(&muxed.audio)
+                .map(|(stream, muxed)| ProxyAudioTrack {
+                    codec: muxed.codec,
+                    sample_rate: stream.sample_rate.unwrap_or(0),
+                    channels: stream.channels.unwrap_or(0),
+                    copied: muxed.copied,
+                })
+                .collect(),
             video_encoder: encoded["videoEncoder"]
                 .as_str()
                 .unwrap_or_default()
@@ -241,8 +253,8 @@ impl Host {
             (1.0 / f64::from(share.x), 1.0 / f64::from(share.y)),
         )?;
         self.paced = Some(PacedPictures {
+            key_frames: key_frames(times, job.keyframe_interval_seconds, rate),
             times: times.into(),
-            keyframe_interval_frames: frames_within(job.keyframe_interval_seconds, rate),
         });
         #[cfg(all(target_os = "linux", feature = "hwencode"))]
         if crate::smaller_export::encodes_smaller(self, size) {
@@ -300,6 +312,11 @@ impl Drop for EncodedPictures {
     }
 }
 
+fn one_per_tick() -> FrameRate {
+    let ticks = u32::try_from(alpha2_time::TICKS_PER_SECOND).expect("120,000 ticks");
+    FrameRate::new(ticks, 1).expect("a tick is a frame long enough")
+}
+
 fn no_video() -> HostError {
     HostError::invalid_input("the input has no video to make a proxy of")
 }
@@ -350,6 +367,34 @@ fn one_clip(
         })
         .to_string(),
     )
+}
+
+fn key_frames(times: &[MediaTime], seconds: f64, rate: FrameRate) -> KeyFrames {
+    let interval = frames_within(seconds, rate);
+    let rounding = 1;
+    let longest = i64::from(frames_within(seconds, one_per_tick())) + rounding;
+    let mut last = 0;
+    let mut keys = vec![0];
+    for (next, time) in times.iter().enumerate().skip(2) {
+        if time.ticks() - times[last].ticks() > longest {
+            last = next - 1;
+            keys.push(last);
+        }
+    }
+    let is_regular = keys
+        .iter()
+        .copied()
+        .eq((0..times.len().saturating_sub(1)).step_by(interval as usize));
+    KeyFrames {
+        interval,
+        times: if is_regular {
+            [].into()
+        } else {
+            keys.iter()
+                .filter_map(|picture| rate.frame_start(i64::try_from(*picture).ok()?))
+                .collect()
+        },
+    }
 }
 
 fn frames_within(seconds: f64, rate: FrameRate) -> u32 {

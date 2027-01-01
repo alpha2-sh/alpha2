@@ -1866,9 +1866,12 @@ fn capabilities_are_the_shared_capability_report() {
             "extensions.{format}"
         );
     }
+    let proxies = &report["features"]["proxyGeneration"];
+    let h264 = report["encode"]["h264"]["status"] != "unavailable";
+    let recipe = h264.then_some(alpha2_host_protocol::requests::PROXY_RECIPE);
     assert_eq!(
-        report["features"]["proxyGeneration"]["available"],
-        json!(report["encode"]["h264"]["status"] != "unavailable")
+        (&proxies["available"], &proxies["recipe"]),
+        (&json!(h264), &json!(recipe))
     );
     assert_eq!(
         report["features"]["frames.following"]["available"],
