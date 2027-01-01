@@ -159,7 +159,6 @@ registerDecoder(TimestampDecoder);
 const ticks = (microseconds) =>
   (BigInt(microseconds) * 120_000n + 500_000n) / 1_000_000n;
 
-/** Serves packets from the keyframe at or before a time, with its first packets' grid and rounding. */
 async function encodedSource(bytes) {
   const input = new Input({
     source: new BufferSource(bytes),

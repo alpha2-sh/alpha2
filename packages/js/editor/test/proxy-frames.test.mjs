@@ -13,7 +13,6 @@ wasm?.initSync({
 });
 const engine = async () => wasm;
 
-/** Keeps its picture as BGRX, as browsers may. */
 class BgrxFrame {
   format = "BGRX";
   #pixels;
@@ -37,7 +36,6 @@ globalThis.VideoFrame ??= BgrxFrame;
 const BT709 = [0.2126, 0.7152, 0.0722];
 const BT601 = [0.299, 0.587, 0.114];
 
-/** The formula of the engine's export shader, without rounding. */
 function yuv([red, green, blue], [kr, kg, kb] = BT709) {
   const luma = kr * red + kg * green + kb * blue;
   return [
@@ -54,7 +52,6 @@ function rgbOf([y, u, v], [kr, kg, kb] = BT709) {
   return [red, (luma - kr * red - kb * blue) / kg, blue];
 }
 
-/** Each plane of `width` x `height` I420 as rows. */
 function planesOf(data, width, height) {
   const sizes = [
     [width, height],
@@ -72,10 +69,6 @@ function planesOf(data, width, height) {
   return planes;
 }
 
-/**
- * A browser that converts RGB with `matrix` and shows the blue difference of a picture times
- * `blue`.
- */
 const browser =
   (matrix, blue = 1) =>
   async (rgb, width, height, convert = async (sample) => sample) => {

@@ -35,11 +35,6 @@ def read_user_text(path: str | os.PathLike[str], what: str, limit: int | None = 
 
 
 def parse_user_json(text: str, what: str) -> Any:
-    """The JSON document ``text``, which a message calls ``what``.
-
-    Raises :class:`UserTextError` when it is not JSON or gives a field of one object twice.
-    """
-
     def without_repeats(fields: list[tuple[str, Any]]) -> dict[str, Any]:
         document: dict[str, Any] = {}
         for name, value in fields:

@@ -285,6 +285,7 @@ export class ProxyStore {
           true,
           { details: { mismatches } },
         );
+      signal?.throwIfAborted();
       return {
         record,
         file: await commit(() =>

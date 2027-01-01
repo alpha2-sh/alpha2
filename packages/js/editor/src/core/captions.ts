@@ -57,7 +57,6 @@ function isCaptionCue(value: unknown): value is CaptionCue {
   );
 }
 
-/** A captions asset's `{ captions: { cues } }` cues, or `undefined` for anything else. */
 function cuesOf(
   authoring: Json | undefined,
 ): readonly CaptionCue[] | undefined {

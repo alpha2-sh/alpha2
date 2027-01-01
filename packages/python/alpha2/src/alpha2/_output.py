@@ -23,10 +23,6 @@ class OutputFile:
 
 
 def output_file(output: str, source: str, *, overwrite: bool) -> OutputFile:
-    """The file ``output`` names.
-
-    Raises :class:`OutputExistsError` when it is there, is not ``source``, and ``overwrite`` is off.
-    """
     streamed = OutputFile(output, None, replaces=False)
     if re.fullmatch(r"/dev/(stdout|stderr|fd/\d+)", output):
         return streamed
@@ -45,7 +41,6 @@ def output_file(output: str, source: str, *, overwrite: bool) -> OutputFile:
 
 
 def write_output(file: OutputFile, text: str) -> None:
-    """Writes ``text``, leaving what was there when any step fails."""
     if not file.replaces:
         with open(file.path, "w", encoding="utf-8", newline="") as stream:
             stream.write(text)
