@@ -2714,3 +2714,72 @@ test("a gesture step on one clip's effect checks that clip, not every clip", asy
   assert.ok(move >= 1 && move < 10, `control: a move checks ${move}`);
   assert.ok(effect < 10, `an effect step checks ${effect} of ${2 * count}`);
 });
+
+test("undefined in a patch removes an optional field, and undo brings it back", () => {
+  const base = simple();
+  const visual = { opacity: { mode: "constant", value: 0.5 } };
+  const clipOf = (document) => document.project.timeline.tracks[0].clips[0];
+  for (const [set, field, read] of [
+    [
+      { type: "clip.metadata", id: "c", patch: { name: "Take 3" } },
+      "name",
+      (document) => document.metadata.clips.c,
+    ],
+    [
+      { type: "track.metadata", id: "t", patch: { color: "#ff0000" } },
+      "color",
+      (document) => document.metadata.tracks.t,
+    ],
+    [{ type: "clip.update", id: "c", patch: { visual } }, "visual", clipOf],
+    [
+      {
+        type: "track.update",
+        id: "t",
+        patch: { audio: { gain: { mode: "constant", value: 0.5 } } },
+      },
+      "audio",
+      (document) => document.project.timeline.tracks[0],
+    ],
+    [
+      { type: "project.update", patch: { audio: { limiter: null } } },
+      "audio",
+      (document) => document.project,
+    ],
+  ]) {
+    const e = createEditor({ document: base });
+    const go = (command) => {
+      const result = e.dispatch(command);
+      assert.ok(result.ok, `${command.type}: ${result.error?.message}`);
+    };
+    go(set);
+    const before = structuredClone(read(e.document)[field]);
+    assert.ok(before !== undefined, set.type);
+    go({ ...set, patch: { [field]: undefined } });
+    assert.equal(field in (read(e.document) ?? {}), false, set.type);
+    assert.deepEqual(JSON.parse(serializeDocument(e.document)), {
+      ...JSON.parse(serializeDocument(base)),
+    });
+    assert.ok(e.undo());
+    assert.deepEqual(read(e.document)[field], before, set.type);
+  }
+});
+
+test("undefined clears the export range, and is refused by name for a required field", () => {
+  const e = createEditor({ document: simple() });
+  const range = { start: 0, end: 120000 };
+  assert.ok(
+    e.dispatch({ type: "metadata.update", patch: { exportRange: range } }).ok,
+  );
+  assert.ok(
+    e.dispatch({ type: "metadata.update", patch: { exportRange: undefined } })
+      .ok,
+  );
+  assert.equal(e.document.metadata.exportRange, null);
+  const nameless = e.dispatch({
+    type: "track.update",
+    id: "t",
+    patch: { name: undefined },
+  });
+  assert.equal(nameless.ok, false);
+  assert.match(nameless.error.message, /name/);
+});

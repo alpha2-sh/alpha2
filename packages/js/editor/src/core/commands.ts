@@ -87,7 +87,8 @@ export interface TransitionToInsert {
 /**
  * An edit of an {@link EditorDocument}, run by {@link executeCommand} or
  * `EditorSession.dispatch`. Times are timeline ticks unless a variant says otherwise. Ids that
- * name an entity the document lacks are refused, and so is any change to a locked track.
+ * name an entity the document lacks are refused, and so is any change to a locked track. In every
+ * `patch`, `undefined` removes an optional field (`exportRange` becomes `null`).
  */
 export type Command =
   /**
@@ -206,7 +207,7 @@ export type Command =
     }
   /** Adds a marker; its id must be new. */
   | { readonly type: "marker.add"; readonly marker: Marker }
-  /** Applies `patch` to a marker; a field patched to `undefined` is removed. */
+  /** Applies `patch` to a marker. */
   | {
       readonly type: "marker.update";
       readonly id: string;
@@ -658,15 +659,24 @@ function syncLockedIds(document: DraftDocument): string[] {
 function syncTrackIds(document: DraftDocument, trackId: string): string[] {
   return syncLockedIds(document).filter((id) => id !== trackId);
 }
-/** `marker` with `patch` applied; a field patched to `undefined` is removed. */
-function patchedMarker(
-  marker: Marker,
-  patch: Partial<Omit<Marker, "id">>,
-): Marker {
-  const next: Record<string, unknown> = { ...marker, ...patch };
-  for (const [key, value] of Object.entries(next))
-    if (value === undefined) delete next[key];
-  return next as unknown as Marker;
+/** `value` with `patch` applied; a field patched to `undefined` is removed. */
+function patched<T extends object>(
+  value: T,
+  patch: { readonly [K in keyof T]?: T[K] | undefined },
+): { -readonly [K in keyof T]: T[K] } {
+  const next: Record<string, unknown> = { ...value, ...patch };
+  for (const [key, field] of Object.entries(patch))
+    if (field === undefined) delete next[key];
+  return next as { -readonly [K in keyof T]: T[K] };
+}
+function withEntry<T extends object>(
+  entries: Readonly<Record<string, T>>,
+  id: string,
+  entry: T,
+): Readonly<Record<string, T>> {
+  if (Object.keys(entry).length) return { ...entries, [id]: entry };
+  const { [id]: _empty, ...rest } = entries;
+  return rest;
 }
 function shiftMarkers(
   document: DraftDocument,
@@ -1000,11 +1010,16 @@ function reduce(
     }
 
     case "project.update":
-      return { ...document, project: { ...project, ...command.patch } };
+      return { ...document, project: patched(project, command.patch) };
     case "metadata.update":
       return {
         ...document,
-        metadata: { ...document.metadata, ...command.patch },
+        metadata: {
+          ...patched(document.metadata, command.patch),
+          ...("exportRange" in command.patch
+            ? { exportRange: command.patch.exportRange ?? null }
+            : {}),
+        },
       };
     case "track.add": {
       const { clips } = command.track;
@@ -1062,20 +1077,18 @@ function reduce(
     case "track.update":
       return {
         ...document,
-        project: replaceTrack(project, { ...track!, ...command.patch }),
+        project: replaceTrack(project, patched(track!, command.patch)),
       };
     case "track.metadata":
       return {
         ...document,
         metadata: {
           ...document.metadata,
-          tracks: {
-            ...document.metadata.tracks,
-            [command.id]: {
-              ...document.metadata.tracks[command.id],
-              ...command.patch,
-            },
-          },
+          tracks: withEntry(
+            document.metadata.tracks,
+            command.id,
+            patched(document.metadata.tracks[command.id] ?? {}, command.patch),
+          ),
         },
       };
     case "clip.metadata":
@@ -1085,13 +1098,11 @@ function reduce(
         ...document,
         metadata: {
           ...document.metadata,
-          clips: {
-            ...document.metadata.clips,
-            [command.id]: {
-              ...document.metadata.clips[command.id],
-              ...command.patch,
-            },
-          },
+          clips: withEntry(
+            document.metadata.clips,
+            command.id,
+            patched(document.metadata.clips[command.id] ?? {}, command.patch),
+          ),
         },
       };
     case "clip.insert": {
@@ -1203,7 +1214,7 @@ function reduce(
             command.type === "marker.remove"
               ? document.metadata.markers.filter((m) => m.id !== command.id)
               : document.metadata.markers.map((m) =>
-                  m.id === command.id ? patchedMarker(m, command.patch) : m,
+                  m.id === command.id ? patched(m, command.patch) : m,
                 ),
         },
       };
@@ -1263,7 +1274,7 @@ function reduce(
       return deleteClips(document, command.ids, command);
     case "clip.update":
       return changeClip(document, command.id, (c) => {
-        const next = { ...c, ...command.patch };
+        const next = patched(c, command.patch);
         if (next.cache === "auto") delete next.cache;
         if (next.motion_blur === false) delete next.motion_blur;
         if (next.frame_interpolation === "hold")
