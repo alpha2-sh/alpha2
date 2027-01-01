@@ -314,7 +314,7 @@ fn a_source_without_a_strong_etag_or_last_modified_is_refused() {
     let object = session(&script)
         .open(URL)
         .expect("Last-Modified is a validator");
-    assert_eq!(object.etag(), None);
+    assert_eq!(object.etag(), Some("W/\"weak\""));
     assert_eq!(
         object.last_modified(),
         Some("Sun, 06 Nov 1994 08:49:37 GMT")
@@ -369,6 +369,76 @@ fn an_etag_change_between_ranges_fails_as_media_changed() {
     );
 }
 
+fn read_after_a_change(
+    etag: Option<&str>,
+    later: impl Fn(&mut ResponseHeaders, usize) + Send + Sync + 'static,
+) -> (std::io::Result<[u8; 16]>, usize, Vec<Duration>) {
+    let clock = Arc::new(ManualClock::default());
+    let script = Script::with_hook(2 * MIB, move |script, request, index| {
+        (index > 0).then(|| {
+            let bytes = script.range_bytes(request);
+            let mut answer = script.served(request, Box::new(std::io::Cursor::new(bytes)));
+            later(&mut answer.headers, index);
+            Ok(answer)
+        })
+    });
+    script.set_etag(etag);
+    let object = manual_session(&script, &clock).open(URL).unwrap();
+    script.object.lock().unwrap().bytes.fill(9);
+    let read = read_with_nothing_ahead(&object);
+    (read, script.requests().len(), clock.sleeps())
+}
+
+#[test]
+fn a_range_without_the_validator_of_the_probe_is_asked_again_and_then_media_changed() {
+    let dated = || Some("Sun, 06 Nov 1994 08:49:37 GMT".to_owned());
+    for (probed, named) in [
+        (Some("\"v1\""), None),
+        (Some("\"v1\""), dated()),
+        (Some("W/\"v1\""), None),
+        (Some("W/\"v1\""), dated()),
+        (None, None),
+    ] {
+        let case = format!("{probed:?}, then {named:?}");
+        let (read, requests, sleeps) = read_after_a_change(probed, move |headers, _| {
+            headers.etag = None;
+            headers.last_modified.clone_from(&named);
+        });
+        let error = read.expect_err(&case);
+        assert_eq!(failure(&error), RemoteFailure::Changed, "{case}: {error}");
+        assert_eq!(RemoteError::of(&error).unwrap().status, Some(206), "{case}");
+        assert_eq!(requests, 1 + MAX_ATTEMPTS, "{case}");
+        assert_eq!(sleeps, BACKOFF, "{case}");
+    }
+}
+
+#[test]
+fn another_validator_is_media_changed_at_once() {
+    for (probed, later) in [(Some("W/\"v1\""), "W/\"v2\""), (Some("\"v1\""), "W/\"v2\"")] {
+        let (read, requests, _) = read_after_a_change(probed, move |headers, _| {
+            headers.etag = Some(later.to_owned());
+        });
+        let error = read.expect_err("another tag");
+        assert_eq!(failure(&error), RemoteFailure::Changed, "{error}");
+        assert_eq!(requests, 2, "{probed:?}");
+    }
+}
+
+#[test]
+fn a_validator_left_out_once_is_asked_again() {
+    let (read, _, sleeps) = read_after_a_change(Some("\"v1\""), |headers, index| {
+        if index == 1 {
+            headers.etag = None;
+        }
+    });
+    assert_eq!(read.expect("the second answer"), [9; 16]);
+    assert_eq!(sleeps, [BACKOFF[0]]);
+
+    let (read, requests, _) = read_after_a_change(Some("W/\"v1\""), |_, _| {});
+    assert_eq!(read.expect("the same weak tag"), [9; 16]);
+    assert_eq!(requests, 2);
+}
+
 #[test]
 fn a_total_change_between_ranges_fails_as_media_changed() {
     let script = Script::new(2 * MIB);
@@ -406,8 +476,7 @@ fn a_body_that_ends_early_resumes_from_the_first_missing_byte() {
     assert_eq!(read_all(&mut object.reader()).unwrap(), content(2 * MIB));
     let requests = script.requests();
     assert_eq!(requests[2].first, requests[1].first + SENT as u64);
-    assert_eq!(requests[2].last, requests[1].last);
-    assert_eq!(clock.sleeps(), [BACKOFF[0]]);
+    assert_eq!(clock.sleeps(), []);
 }
 
 #[test]
@@ -1150,13 +1219,13 @@ fn closing_after(length: u64, announced: bool) -> Arc<Script> {
 
 #[test]
 fn a_stream_whose_every_attempt_delivers_is_read_whole() {
-    for length in [MIB, BLOCK_BYTES] {
+    for length in [MIB, BLOCK_BYTES, 200_000, LEAST_PROGRESS] {
         let clock = Arc::new(ManualClock::default());
         let script = closing_after(length, false);
         let object = manual_session(&script, &clock).open(URL).unwrap();
         assert_eq!(read_all(&mut object.stream()).unwrap(), content(8 * MIB));
         assert_eq!(read_all(&mut object.reader()).unwrap(), content(8 * MIB));
-        assert!(clock.sleeps().iter().all(|sleep| *sleep == BACKOFF[0]));
+        assert_eq!(clock.sleeps(), [], "{length}");
     }
 }
 
@@ -1170,14 +1239,135 @@ fn announced_short_ranges_are_read_whole() {
 }
 
 #[test]
-fn attempts_that_bring_less_than_a_block_still_end_after_five() {
+fn attempts_that_bring_less_than_16_kib_still_end_after_five() {
     let clock = Arc::new(ManualClock::default());
-    let script = closing_after(BLOCK_BYTES - 1, false);
+    let script = closing_after(LEAST_PROGRESS - 1, false);
     let object = manual_session(&script, &clock).open(URL).unwrap();
     let error = read_all(&mut object.stream()).expect_err("five short bodies");
     assert_eq!(failure(&error), RemoteFailure::Unreachable);
     assert_eq!(script.requests().len(), 1 + MAX_ATTEMPTS);
     assert_eq!(clock.sleeps(), BACKOFF);
+}
+
+struct Paced {
+    clock: Arc<ManualClock>,
+    bytes: std::io::Cursor<Vec<u8>>,
+    step: usize,
+    every: Duration,
+    hangs_from: Duration,
+}
+
+impl Read for Paced {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.clock.advance(self.every);
+        if self.clock.now() >= self.hangs_from {
+            std::thread::sleep(Duration::from_secs(1));
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let length = buffer.len().min(self.step);
+        self.bytes.read(&mut buffer[..length])
+    }
+}
+
+fn paced(
+    clock: &Arc<ManualClock>,
+    step: usize,
+    every: Duration,
+    hangs_from: Duration,
+) -> Arc<Script> {
+    let clock = Arc::clone(clock);
+    Script::with_hook(2 * MIB, move |script, request, index| {
+        (index > 0).then(|| {
+            let body = Paced {
+                clock: Arc::clone(&clock),
+                bytes: std::io::Cursor::new(script.range_bytes(request)),
+                step,
+                every,
+                hangs_from,
+            };
+            Ok(script.served(request, Box::new(body)))
+        })
+    })
+}
+
+#[test]
+fn a_server_that_sends_almost_nothing_is_given_up_on() {
+    let clock = Arc::new(ManualClock::default());
+    let script = paced(&clock, 1, Duration::from_secs(5), NO_PROGRESS_LIMIT);
+    let object = manual_session(&script, &clock).open(URL).unwrap();
+    let error = read_with_nothing_ahead(&object).expect_err("a byte every 5 s");
+    assert_eq!(failure(&error), RemoteFailure::Unreachable);
+    assert!(error.to_string().contains("for 30 s"), "{error}");
+    assert_eq!(script.requests().len(), 3, "15 s are one attempt");
+
+    let clock = Arc::new(ManualClock::default());
+    let script = paced(&clock, 16 * 1024, Duration::from_secs(10), Duration::MAX);
+    let object = manual_session(&script, &clock).open(URL).unwrap();
+    assert_eq!(read_all(&mut object.stream()).unwrap(), content(2 * MIB));
+    assert_eq!(script.requests().len(), 2);
+    assert_eq!(clock.sleeps(), []);
+}
+
+#[test]
+fn a_server_that_refuses_long_ranges_is_read_block_by_block() {
+    let script = || {
+        Script::with_hook(4 * MIB, |_, request, _| {
+            (request.last + 1 - request.first > BLOCK_BYTES)
+                .then(|| Ok(status(503, ResponseHeaders::default())))
+        })
+    };
+    let clock = Arc::new(ManualClock::default());
+    let object = manual_session(&script(), &clock).open(URL).unwrap();
+    assert_eq!(read_all(&mut object.reader()).unwrap(), content(4 * MIB));
+    let object = manual_session(&script(), &clock).open(URL).unwrap();
+    assert_eq!(read_all(&mut object.stream()).unwrap(), content(4 * MIB));
+}
+
+#[test]
+fn ranges_grow_again_after_a_failed_attempt() {
+    let clock = Arc::new(ManualClock::default());
+    let script = Script::with_hook(16 * MIB, |_, _, index| {
+        (index == 1).then(|| Err(TransportFailure::Unreachable("connection reset".into())))
+    });
+    let object = manual_session(&script, &clock).open(URL).unwrap();
+    assert_eq!(read_all(&mut object.stream()).unwrap(), content(16 * MIB));
+    let blocks = asked(&script)
+        .iter()
+        .map(|length| length / BLOCK_BYTES)
+        .collect::<Vec<_>>();
+    assert_eq!(blocks, [64, 1, 2, 4, 8, 16, 32, 1]);
+}
+
+#[test]
+fn a_retry_after_lengthens_the_backoff_and_never_shortens_it() {
+    let sleeps = |retry_after: &'static str, date: Option<&'static str>, refusals: usize| {
+        let clock = Arc::new(ManualClock::default());
+        let script = Script::with_hook(2 * MIB, move |_, _, index| {
+            (1..=refusals).contains(&index).then(|| {
+                let headers = ResponseHeaders {
+                    retry_after: Some(retry_after.into()),
+                    date: date.map(Into::into),
+                    ..ResponseHeaders::default()
+                };
+                Ok(status(503, headers))
+            })
+        });
+        let object = manual_session(&script, &clock).open(URL).unwrap();
+        let read = read_with_nothing_ahead(&object);
+        assert_eq!(read.is_err(), refusals == MAX_ATTEMPTS, "{retry_after}");
+        clock.sleeps()
+    };
+    let second = Duration::from_secs(1);
+    assert_eq!(sleeps("0", None, MAX_ATTEMPTS), BACKOFF);
+    let date = Some("Sun, 06 Nov 1994 08:49:37 GMT");
+    let behind = "Sun, 06 Nov 1994 08:49:32 GMT";
+    assert_eq!(sleeps(behind, date, MAX_ATTEMPTS), BACKOFF);
+    assert_eq!(
+        sleeps("Sun, 06 Nov 1994 08:49:39 GMT", date, 1),
+        [second * 2]
+    );
+    assert_eq!(sleeps("1", None, 1), [second]);
+    assert_eq!(sleeps("1", None, 4), [second, second, second, second * 2]);
 }
 
 #[test]

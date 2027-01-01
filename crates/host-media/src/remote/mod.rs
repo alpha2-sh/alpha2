@@ -33,7 +33,16 @@ pub const BLOCK_BYTES: u64 = 256 * 1024;
 pub const MIN_CACHE_BYTES: u64 = 4 * 1024 * 1024;
 /// The block cache of a request that names none, before it is fitted to the machine.
 pub const DEFAULT_CACHE_BYTES: u64 = 64 * 1024 * 1024;
-/// Attempts in a row that bring less than [`BLOCK_BYTES`] of a range before it fails.
+/// What a server must send to count as sending, which every limit on waiting goes by.
+///
+/// An attempt at a range that brought it is no failed one and is continued at once from the next
+/// unread byte; otherwise the next attempt waits for the [`BACKOFF`] or a longer `Retry-After`,
+/// and [`MAX_ATTEMPTS`] such attempts in a row fail the range. An attempt ends when reading its
+/// body took [`BODY_IDLE_TIMEOUT`] without bringing it, and a waiting read when it did not see it
+/// for [`NO_PROGRESS_LIMIT`]. After a failed attempt the next request asks for one
+/// [`BLOCK_BYTES`], and each answered request doubles that.
+pub const LEAST_PROGRESS: u64 = 16 * 1024;
+/// Attempts in a row that bring less than [`LEAST_PROGRESS`] of a range before it fails.
 pub const MAX_ATTEMPTS: usize = 5;
 /// The waits between attempts.
 pub const BACKOFF: [Duration; MAX_ATTEMPTS - 1] = [
@@ -42,7 +51,7 @@ pub const BACKOFF: [Duration; MAX_ATTEMPTS - 1] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
 ];
-/// A read waiting this long with no byte of what it waits for fails as unreachable.
+/// A read waiting this long without [`LEAST_PROGRESS`] of what it waits for fails as unreachable.
 pub const NO_PROGRESS_LIMIT: Duration = Duration::from_secs(30);
 /// The longest `Retry-After` a busy failure reports.
 pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
@@ -50,7 +59,7 @@ pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a transport may wait for a response head.
 pub const HEAD_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long a response body may go without a byte.
+/// How long reading a response body may take to bring [`LEAST_PROGRESS`].
 pub const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const WAIT_POLL: Duration = Duration::from_millis(5);
 
@@ -110,6 +119,8 @@ pub struct ResponseHeaders {
     pub last_modified: Option<String>,
     /// `Retry-After`.
     pub retry_after: Option<String>,
+    /// `Date`.
+    pub date: Option<String>,
 }
 
 /// A response that is not a redirect, with its body unread.
@@ -125,10 +136,10 @@ pub struct RangeResponse {
 
 impl RangeResponse {
     fn retry_delay(&self) -> Option<Duration> {
-        self.headers
-            .retry_after
-            .as_deref()
-            .and_then(|value| protocol::retry_after(value, std::time::SystemTime::now()))
+        self.headers.retry_after.as_deref().and_then(|value| {
+            let date = self.headers.date.as_deref().and_then(protocol::http_date);
+            protocol::retry_after(value, date.unwrap_or_else(std::time::SystemTime::now))
+        })
     }
 }
 
@@ -531,7 +542,7 @@ impl RemoteObject {
         &self.shown
     }
 
-    /// The probe's strong entity tag, if it named one.
+    /// The probe's `ETag` as sent, strong or weak, if it named one.
     #[must_use]
     pub fn etag(&self) -> Option<&str> {
         self.facts.etag.as_deref()
