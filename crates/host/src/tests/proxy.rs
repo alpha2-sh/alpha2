@@ -85,6 +85,39 @@ fn assert_key_frames(proxy: &Path, seconds: f64, count: usize) {
     );
 }
 
+fn with_pictures_at(original: &Path, millis: &[i64], path: &Path) {
+    use alpha2_container::{ContainerWriter as _, Mp4Flavor, Mp4Writer};
+
+    let (mut packets, _) = video_packets(original);
+    assert_eq!(packets.len(), millis.len());
+    let reader = alpha2_container::open(original).expect("open");
+    let mut track = reader.tracks()[reader.default_video().expect("a video track")].clone();
+    track.timescale = 1_000;
+    let mut shown = packets.iter().map(|packet| packet.pts).collect::<Vec<_>>();
+    assert!(!shown.is_sorted(), "B-frames");
+    shown.sort_unstable();
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .expect("file");
+    let mut writer = Box::new(Mp4Writer::create(file, Mp4Flavor::Mp4));
+    let written = writer.add_track(&track).expect("track");
+    for (stored, mut packet) in packets.drain(..).enumerate() {
+        let picture = shown.binary_search(&packet.pts).expect("a picture");
+        packet.track = written;
+        packet.pts = millis[picture];
+        packet.dts = match stored.checked_sub(2) {
+            Some(earlier) => millis[earlier],
+            None => i64::try_from(stored).expect("small") - 2,
+        };
+        packet.duration = 33;
+        writer.write(packet).expect("write");
+    }
+    writer.finish().expect("finish");
+}
+
 fn files_in(directory: &Path) -> Vec<String> {
     let mut names = std::fs::read_dir(directory)
         .expect("directory")
@@ -174,6 +207,38 @@ fn a_proxy_of_an_avi_with_b_frames_holds_every_picture() {
     let every_frame = (0..15).map(|index| index * 4_000).collect::<Vec<_>>();
     assert_eq!(picture_times(&original), every_frame);
     assert_eq!(picture_times(&proxy), every_frame);
+}
+
+#[test]
+fn a_proxy_of_uneven_pictures_with_b_frames_ends_where_its_original_does() {
+    let Some(mut host) = small_picture_host() else {
+        return;
+    };
+    let directory = alpha2_test_support::scratch_dir("uneven-proxy");
+    let slower = |picture: i64| (picture.min(57) * 50 + (picture - 57).max(0) * 100) / 3;
+    let pause = |picture: i64| picture * 100 / 3 + if picture < 57 { 0 } else { 1_000 };
+    for (name, millis) in [
+        ("slower.mp4", (0..60).map(slower).collect::<Vec<_>>()),
+        ("pause.mp4", (0..60).map(pause).collect::<Vec<_>>()),
+    ] {
+        let original = directory.join(name);
+        with_pictures_at(&corpus("h264-bt709-copy.mp4"), &millis, &original);
+        let proxy = directory.join(format!("proxy-{name}"));
+        make_proxy(
+            &mut host,
+            &original,
+            &proxy,
+            &json!({"longEdge": 64}),
+            &mut |_| Ok(()),
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let report = conformed(&original, &proxy);
+        assert_eq!(
+            report["report"]["sources"][0]["usable_proxy"],
+            json!("video#proxy0"),
+            "{name}: {report}"
+        );
+    }
 }
 
 #[test]
