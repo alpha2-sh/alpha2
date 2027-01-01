@@ -82,8 +82,8 @@ pub(crate) use retime::{Mirror, Placement};
 pub use shapes::{ShapesPlan, evaluate_geometry, evaluate_item, evaluate_items};
 pub use shutter::sample_shutter;
 pub use text_animation::{
-    SampledAnimator, SampledReveal, SampledSelector, advance_headroom, hash_sampled_animators,
-    sample_text_animators,
+    SampledAnimator, SampledReveal, SampledSelector, advance_headroom, counts_characters,
+    hash_sampled_animators, sample_text_animators,
 };
 pub use text_style::{
     sample_background, sample_shadows, sample_strokes, sample_styled_paint, sample_text_style,

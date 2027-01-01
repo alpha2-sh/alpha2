@@ -14,12 +14,14 @@ compile_error!(
 #[allow(unsafe_code)]
 mod tests;
 
+mod motion;
 mod source;
 
+use motion::{Glide, Motion};
 use source::SourceStream;
 
 use alpha2_audio::{
-    Biquad, BiquadKind, ChannelLayout, Compressor, CompressorSettings, Delay, Detector,
+    Biquad, BiquadKind, ChannelLayout, Compressor, CompressorSettings, Controls, Delay, Detector,
     DetectorFilter, Expander, ExpanderSettings, Matrix, PeakLimiter, ProcessCtx, Processor,
     ProcessorChain, SchroederReverb, TransportState,
 };
@@ -60,7 +62,10 @@ struct WorkletProcessor {
     limiter: Option<PeakLimiter>,
     /// The threshold and release [`Self::limiter`] was built from.
     limiter_settings: Option<(f32, f32)>,
-    gain: f32,
+    gain: Glide,
+    motion: Option<Motion>,
+    configured: bool,
+    played: bool,
     config: Vec<u8>,
     sample_position: i64,
     /// Converts host samples fed at another rate (the project's) to `sample_rate`; `None` when
@@ -95,7 +100,10 @@ impl WorkletProcessor {
             effects: Vec::new(),
             limiter: Some(limiter),
             limiter_settings: Some(limiter_settings),
-            gain: 1.0,
+            gain: Glide::at_rest(1.0),
+            motion: None,
+            configured: false,
+            played: false,
             config: vec![0; CONFIG_CAPACITY],
             sample_position: 0,
             source: None,
@@ -107,7 +115,9 @@ impl WorkletProcessor {
     /// A configuration edits the running master rather than restarting it. The chain is rebuilt
     /// only when its nodes change, and each node of the same kind at the same place keeps its
     /// predecessor's history, as the limiter does. Only a compressor whose lookahead changed
-    /// starts empty. The gain applies from the next block.
+    /// starts empty. The gain and the parameters [`Processor::control`] takes move to their new
+    /// values over [`motion::SAMPLES`]; the first configuration, and one before any audio since a
+    /// reset, applies at once.
     ///
     /// Runs on the worklet rendering thread between two `process` calls and allocates there,
     /// so hosts send a configuration only when the master bus is edited.
@@ -116,6 +126,8 @@ impl WorkletProcessor {
         else {
             return INVALID_CONFIG;
         };
+        let moves = self.configured && self.played;
+        self.configured = true;
         if config.effects != self.effects {
             let Some(layout) = ChannelLayout::from_channels(self.channels) else {
                 return INVALID_SHAPE;
@@ -157,6 +169,14 @@ impl WorkletProcessor {
                     let _ = chain.load_node_state(index, &state);
                 }
             }
+            self.motion = moves
+                .then(|| {
+                    Motion::between(&self.effects, &config.effects, |node| {
+                        let upstream = self.chain.latency_samples() - self.chain.latency_from(node);
+                        self.motion.as_ref()?.values(node, upstream)
+                    })
+                })
+                .flatten();
             self.chain = chain;
             self.effects = config.effects;
         }
@@ -173,15 +193,17 @@ impl WorkletProcessor {
             });
             self.limiter_settings = config.limiter;
         }
-        self.gain = config.gain;
+        if moves {
+            self.gain.move_to(config.gain);
+        } else {
+            self.gain = Glide::at_rest(config.gain);
+        }
         OK
     }
 
     /// Whether [`Self::process`] is the identity: unity gain, no limiter, and no effects.
     fn is_transparent(&self) -> bool {
-        self.gain.to_bits() == 1.0_f32.to_bits()
-            && self.limiter.is_none()
-            && self.chain.passes_through()
+        self.gain.is_unity() && self.limiter.is_none() && self.chain.passes_through()
     }
 
     /// Runs the master bus over the first `frames` of each input plane and advances the
@@ -190,6 +212,7 @@ impl WorkletProcessor {
         if frames > self.max_frames || channels != self.channels {
             return INVALID_SHAPE;
         }
+        self.played = true;
         let ticks = self
             .sample_position
             .saturating_mul(TICKS_PER_SECOND)
@@ -210,32 +233,53 @@ impl WorkletProcessor {
                 self.scratch[base + index] = if sample.is_finite() { sample } else { 0.0 };
             }
         }
+        let latency = self.chain.latency_samples();
+        let heard = self
+            .motion
+            .as_ref()
+            .filter(|motion| motion.is_heard(latency));
+        let (chain_ctx, controls) = match heard {
+            Some(motion) => (
+                ProcessCtx {
+                    sample_position: motion.elapsed(),
+                    ..ctx
+                },
+                motion.controls(),
+            ),
+            None => (ctx, Controls::default()),
+        };
         match channels {
-            1 => self.chain.process(
-                &ctx,
+            1 => self.chain.process_controlled(
+                &chain_ctx,
                 &[&self.scratch[..frames]],
+                &[],
+                &controls,
                 &mut [&mut self.output[..frames]],
             ),
             2 => {
                 let (left, right) = self.output.split_at_mut(offset);
-                self.chain.process(
-                    &ctx,
+                self.chain.process_controlled(
+                    &chain_ctx,
                     &[
                         &self.scratch[..frames],
                         &self.scratch[offset..offset + frames],
                     ],
+                    &[],
+                    &controls,
                     &mut [&mut left[..frames], &mut right[..frames]],
                 );
             }
             _ => return INVALID_SHAPE,
         }
-        if self.gain.to_bits() != 1.0_f32.to_bits() {
+        if let Some(motion) = &mut self.motion {
+            motion.advance(frames);
+        }
+        if !self.gain.is_unity() {
             for channel in 0..channels {
                 let base = channel * offset;
-                for sample in &mut self.output[base..base + frames] {
-                    *sample *= self.gain;
-                }
+                self.gain.apply(&mut self.output[base..base + frames]);
             }
+            self.gain.advance(frames);
         }
         if let Some(limiter) = self.limiter.as_mut() {
             for channel in 0..channels {
@@ -267,6 +311,38 @@ impl WorkletProcessor {
             .sample_position
             .saturating_add(i64::try_from(frames).unwrap_or(i64::MAX));
         OK
+    }
+}
+
+impl ConfigEffect {
+    fn control_values(&self) -> Vec<f32> {
+        match *self {
+            Self::EqBand {
+                frequency_hz,
+                q,
+                gain_db,
+                ..
+            } => vec![frequency_hz, q, gain_db],
+            Self::Compressor(settings) => vec![
+                settings.threshold_db,
+                settings.ratio,
+                settings.knee_db,
+                settings.makeup_db,
+            ],
+            Self::Reverb { mix, .. } => vec![mix],
+            Self::Expander(settings) => {
+                vec![settings.threshold_db, settings.ratio, settings.range_db]
+            }
+            Self::Delay { feedback, mix, .. } => vec![feedback, mix],
+            Self::Matrix { left, right } => vec![left[0], left[1], right[0], right[1]],
+        }
+    }
+
+    fn moves_to(&self, next: &Self) -> bool {
+        match (self, next) {
+            (Self::EqBand { kind: from, .. }, Self::EqBand { kind: to, .. }) => from == to,
+            _ => core::mem::discriminant(self) == core::mem::discriminant(next),
+        }
     }
 }
 
@@ -734,12 +810,17 @@ pub extern "C" fn alpha2_worklet_process(handle: u32, frames: u32, channels: u32
 /// (including for an invalid handle).
 ///
 /// The host may then copy input to output itself and skip [`alpha2_worklet_process`] until
-/// the next configuration. Skipped blocks do not advance the transport position, which no
-/// installable effect reads.
+/// the next configuration, which moves from there as after a processed block. Skipped blocks do
+/// not advance the transport position, which no installable effect reads.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn alpha2_worklet_transparent(handle: u32) -> u32 {
-    boundary::with_instance(handle, |instance| u32::from(instance.is_transparent())).unwrap_or(0)
+    boundary::with_instance(handle, |instance| {
+        let transparent = instance.is_transparent();
+        instance.played |= transparent;
+        u32::from(transparent)
+    })
+    .unwrap_or(0)
 }
 
 /// Returns the master bus delay in samples: the sum of its compressors' lookahead, or 0 (also
@@ -908,6 +989,11 @@ pub extern "C" fn alpha2_worklet_configure(handle: u32, length: u32) -> i32 {
 pub extern "C" fn alpha2_worklet_reset(handle: u32) -> i32 {
     boundary::with_instance(handle, |instance| {
         instance.sample_position = 0;
+        instance.played = false;
+        instance.gain.settle();
+        if let Some(motion) = &mut instance.motion {
+            motion.settle();
+        }
         instance.chain.reset();
         if let Some(limiter) = instance.limiter.as_mut() {
             limiter.reset();

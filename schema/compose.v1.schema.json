@@ -211,7 +211,7 @@
       "oneOf": [
         {
           "const": "outline",
-          "description": "Text with a dark band around the glyphs, near the bottom.",
+          "description": "Text with a band around the glyphs, near the bottom: black, or white around dark text.",
           "type": "string"
         },
         {
@@ -221,7 +221,7 @@
         },
         {
           "const": "bar-bottom",
-          "description": "Text centered on a translucent bar across the canvas near the bottom, shown as long as\nthe captions.",
+          "description": "Text centered on a translucent bar across the canvas near the bottom, shown as long as\nthe captions. It is as high as the cues at its place need, measured with the fonts given.\nA speaker with a `position` has a bar there, shown with their cues.",
           "type": "string"
         },
         {
@@ -231,7 +231,7 @@
         },
         {
           "const": "bold",
-          "description": "White text with a black stroke and a soft shadow, near the bottom.",
+          "description": "White text, or `color`, with a stroke and a soft shadow, near the bottom. The stroke is\nblack, or white around dark text.",
           "type": "string"
         },
         {
@@ -248,7 +248,7 @@
     },
     "CaptionsNode": {
       "additionalProperties": false,
-      "description": "Timed text.",
+      "description": "Timed text. Cues take the entrances, exits and transitions of the nodes they are in. Without\nfonts, cues that overlap in time keep still, as their rows cannot be measured.",
       "properties": {
         "at": {
           "description": "Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.",
@@ -8417,7 +8417,7 @@
                   "type": "null"
                 }
               ],
-              "description": "What joins neighbors: a transition overlaps them by its duration, and their sound\ncrosses over it. Default `none`. Only single pictures (media, text, color, layout) can\ntransition into each other; anything else, or a part shorter than the transition,\njoins by crossfade."
+              "description": "What joins neighbors: a transition overlaps them by its duration, and their sound\ncrosses over it. Default `none`. Any two nodes join as one picture each. A node that\nchanges what is under it at the join (an adjustment, or a blend mode other than `normal`)\nis not one picture: it takes only a crossfade, which then fades each of its layers."
             },
             "type": {
               "const": "sequence",
@@ -11885,7 +11885,7 @@
       "properties": {
         "box": {
           "additionalProperties": true,
-          "description": "Item fields of an engine layout box, as it writes them; lengths may be theme lengths.\n`children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused, and so is\na field that would replace one the node writes itself, or an `opacity`, `translate` or\n`scale` that its fades and motions change.\n\nA child the layout does not draw itself (a video, a group, a sequence) takes `width`,\n`height`, `min_width`, `min_height`, `max_width`, `max_height`, `aspect_ratio`, `margin`,\n`flex_grow`, `flex_shrink`, `flex_basis`, `align_self`, `justify_self`, `grid_column`,\n`grid_row` and `border_radius`; any other field is refused.",
+          "description": "Item fields of an engine layout box, as it writes them; lengths may be theme lengths.\n`children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused, and so is\na field that would replace one the node writes itself, or an `opacity`, `translate` or\n`scale` that its fades and motions change.\n\nA child the layout does not draw itself (a video, a group, a sequence) takes `width`,\n`height`, `min_width`, `min_height`, `max_width`, `max_height`, `aspect_ratio`, `margin`,\n`flex_grow`, `flex_shrink`, `flex_basis`, `align_self`, `justify_self`, `grid_column`,\n`grid_row` and `border_radius`; any other field is refused.\n\nA picture or video with only a `width` or only a `height` takes the other side from its own\nshape, unless it has an `aspect_ratio`, or the other side is stretched or flexed by the box\nit is in. A percentage `width` in a row that stretches its children takes the row's height.",
           "type": "object"
         },
         "node": {

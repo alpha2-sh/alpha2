@@ -41,7 +41,7 @@ pub(crate) fn source_fit(
 
 pub(crate) fn working_set_refusal(refusal: WorkingSetOverBudget) -> JsValue {
     let error = coded_error(
-        Code::ResourceLimit,
+        Code::RESOURCE_LIMIT,
         format!(
             "the frame shows {} source pictures that need at least {} bytes at once, over the \
              {}-byte limit for one frame; show fewer sources at once, draw them smaller or \

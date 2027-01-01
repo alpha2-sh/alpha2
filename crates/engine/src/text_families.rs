@@ -82,6 +82,7 @@ fn node_families<'t>(node: &'t EvaluatedNode, add: &mut impl FnMut(&'t str)) {
                 advance_headroom: _,
                 font_size_fit: _,
                 line_clamp: _,
+                separate_characters: _,
             } = &**text;
             content_families(content, font_family.as_deref(), add);
         }

@@ -322,3 +322,66 @@ fn reading_an_open_inputs_bytes_leaves_its_demuxer_where_it_was() {
         }
     }
 }
+
+#[test]
+fn packet_times_are_taken_only_for_the_index_they_describe() {
+    let file = corpus("h264-bt709-copy.mp4");
+    let open = || open_input(InputLocation::File(&file), c"mov", None).expect("open");
+    let moved = {
+        let input = open();
+        (0..input.index_len(0))
+            .map(|at| {
+                let entry = input.index_entry(0, at).expect("an entry");
+                PacketTime {
+                    position: entry.position,
+                    demuxed_dts: entry.timestamp,
+                    demuxed_pts: entry.timestamp,
+                    keyframe: entry.keyframe,
+                    dts: entry.timestamp + 7,
+                    pts: entry.timestamp + 9,
+                    duration: 11,
+                    role: match at {
+                        1 => PacketRole::Hidden,
+                        2 => PacketRole::Dropped,
+                        _ => PacketRole::Shown,
+                    },
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let read = |input: &mut DemuxInput| {
+        input.discard_all_but(0);
+        let mut packets = Vec::new();
+        while let Some(packet) = input.read_packet().expect("read") {
+            if packet.stream_index != 0 {
+                continue;
+            }
+            let discarded = packet.flags & ffi::AV_PKT_FLAG_DISCARD.cast_signed() != 0;
+            packets.push((packet.pts, packet.dts, packet.duration, discarded));
+        }
+        packets
+    };
+    let stored = read(&mut open());
+
+    let mut short = moved.clone();
+    short.pop();
+    let mut elsewhere = moved.clone();
+    elsewhere[5].position += 1;
+    for wrong in [short, elsewhere] {
+        let mut input = open();
+        assert!(!input.retime(0, wrong));
+        assert_eq!(read(&mut input), stored);
+    }
+
+    let mut input = open();
+    assert!(input.retime(0, moved.clone()));
+    let handed_out = moved
+        .iter()
+        .filter(|packet| packet.role != PacketRole::Dropped)
+        .map(|packet| {
+            let hidden = packet.role == PacketRole::Hidden;
+            (packet.pts, packet.dts, packet.duration, hidden)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(read(&mut input), handed_out);
+}

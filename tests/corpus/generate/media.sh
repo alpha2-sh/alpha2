@@ -472,6 +472,14 @@ geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if(lt(X,16),0,if(lt(X,32),128,25
 geq=lum='40+6*N':cb=128:cr=128:a='250-8*N'" \
     -frames:v 30 -an -c:v libvpx-vp9 -pix_fmt yuva420p -lossless 1 -g 10 -threads 1 \
     -fflags +bitexact -flags:v +bitexact vp9-alpha-gop.webm
+  "${ENCODE[@]}" -f lavfi -i "color=c=0x00ff00:s=64x48:r=30:d=0.4,format=yuva420p,\
+geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if(lt(X,16),0,if(lt(X,32),128,255))'" \
+    -an -c:v libvpx -pix_fmt yuva420p -auto-alt-ref 0 -b:v 4M -threads 1 \
+    -fflags +bitexact -flags:v +bitexact vp8-alpha.webm
+  "${ENCODE[@]}" -f lavfi -i "nullsrc=s=192x128:r=30,format=yuva420p,\
+geq=lum='40+6*N':cb=128:cr=128:a='250-8*N'" \
+    -frames:v 30 -an -c:v libvpx -pix_fmt yuva420p -auto-alt-ref 0 -b:v 4M -g 10 -threads 1 \
+    -fflags +bitexact -flags:v +bitexact vp8-alpha-gop.webm
   # Lossless BT.709 limited, so a browser's conversion can be compared with the frame's planes.
   "${ENCODE[@]}" -f lavfi -i "color=gray:size=256x64:rate=30:duration=0.5,format=yuv420p,geq=\
 lum='if(lt(Y,32),16+219*X/255,if(lt(X,64),110,if(lt(X,128),145,if(lt(X,192),80,170))))':\
@@ -547,6 +555,14 @@ PATCH
   python3 "$here/two-stsd.py" .first.mp4 h264-bt709-level.mp4 h264-bt709-two-stsd.mp4
   python3 "$here/two-edits.py" .first.mp4 h264-two-edits.mp4 2048:500 17920:500
   rm -f .first.mp4
+  "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0 -c copy .whole.mp4
+  python3 "$here/edits.py" .whole.mp4 h264-edit-gap.mp4 1024:700,-1:300,16384:900 1024:700,-1:300,49024:900
+  python3 "$here/edits.py" .whole.mp4 h264-edit-mid-picture.mp4 9165:1000 26464:1000
+  python3 "$here/edits.py" .whole.mp4 h264-edit-first-offset.mp4 0:2067 1024:2000
+  python3 "$here/edits.py" .whole.mp4 h264-edits-off-grid.mp4 9165:410,20000:605 26464:410,60325:605
+  rm -f .whole.mp4
+  "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0 -c copy \
+    -movflags +frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets h264-fragmented-negative-offsets.mp4
   "${ENCODE[@]}" -f lavfi -i testsrc2=size=160x96:rate=30 -frames:v 15 -an -c:v libx264 -profile:v high \
     -pix_fmt yuv420p -crf 26 -bf 0 -g 30 -x264-params threads=1:sliced-threads=0:ref=3 \
     -flags:v +bitexact -video_track_timescale 15360 .high.mp4
@@ -661,6 +677,10 @@ PATCH
     echo "error: h264-open-gop.mp4 has $idr IDR pictures and $recovery_points recovery points" >&2
     exit 1
   fi
+  "${ENCODE[@]}" -f lavfi -i testsrc2=size=128x96:rate=30:duration=2 \
+    -an -c:v libx264 -profile:v high -pix_fmt yuv420p -g 60 -bf 8 \
+    -x264-params threads=1:sliced-threads=0:keyint=60:min-keyint=60:scenecut=0:b-adapt=0:b-pyramid=none \
+    -flags:v +bitexact h264-long-b-runs.mp4
   "${ENCODE[@]}" -f lavfi -i "testsrc2=size=480x270:rate=1:duration=1,\
 scale=3840:2160:flags=neighbor,loop=loop=-1:size=1,fps=30,trim=duration=10,\
 drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \

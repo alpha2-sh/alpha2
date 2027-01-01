@@ -85,6 +85,9 @@ fn request(text: &str, font_size: f32, strokes: Vec<TextStroke>) -> TextRasterRe
         emoji_policy: EmojiPolicy::Color,
         content_version: 1,
         strokes,
+        stroke_reach: 0.0,
+        separate_characters: false,
+        picture_pixels: 0,
         split_background: false,
         background: None,
         font_family: None,
@@ -136,8 +139,12 @@ fn a_caption_scaled_tenfold_past_the_tile_budget_is_refused_before_its_tiles_are
     PEAK.store(start, Ordering::Relaxed);
     let result = rasterizer.rasterize_animated(&caption, &scaled);
     let peak = PEAK.load(Ordering::Relaxed) - start;
-    assert_eq!(result.map(drop), Err(TextRasterError::TooLarge));
     assert!(peak < 16 << 20, "peak {peak} bytes");
+    assert!(
+        matches!(result, Err(TextRasterError::LettersTooLarge { .. })),
+        "{:?}",
+        result.map(drop)
+    );
 }
 
 #[test]

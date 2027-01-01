@@ -556,10 +556,7 @@ fn a_hidden_picture_sharing_the_time_of_a_shown_one_is_not_handed_out() {
 
 #[test]
 fn an_mp4_edit_list_hands_out_only_the_frames_inside_its_edits() {
-    let shown = (0..15)
-        .chain(16..31)
-        .map(|frame| frame * 512)
-        .collect::<Vec<_>>();
+    let shown = (0..30).map(|frame| frame * 512).collect::<Vec<_>>();
     for presentation_order in [false, true] {
         let open = || {
             let reader = alpha2_container::Mp4Reader::open(&alpha2_test_support::corpus(

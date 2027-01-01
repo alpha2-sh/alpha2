@@ -12,10 +12,17 @@ import {
   placeOnPictureGrid,
   storedUntilOnPictureGrid,
 } from "../picture-grid.js";
-import { TICKS_PER_SECOND, ticksOfSeconds } from "./shared.js";
+import { chainedRuns, type DecodedRun } from "./chained-runs.js";
+import { EditPackets, type PictureEdit, WHOLE_TRACK } from "./picture-edits.js";
+import {
+  type PictureClock,
+  TICKS_PER_SECOND,
+  ticksOfSeconds,
+} from "./shared.js";
 
 interface PacketSkip {
   toSeconds: number;
+  reachedSeconds: number;
   completeFromSeconds: number;
 }
 
@@ -83,51 +90,118 @@ function storedSecondsUntil(
   return Number(stored) / TICKS_PER_SECOND;
 }
 
+function isHiddenIn(edit: PictureEdit, storedSeconds: number): boolean {
+  return storedSeconds < edit.startSeconds || storedSeconds >= edit.endSeconds;
+}
+
+function shownSecondsIn(
+  edit: PictureEdit,
+  grid: PictureGrid | undefined,
+  storedSeconds: number,
+): number {
+  return storedSeconds === edit.startSeconds
+    ? storedSeconds
+    : Math.max(edit.startSeconds, shownSeconds(grid, storedSeconds));
+}
+
+function storedSecondsIn(
+  edit: PictureEdit,
+  grid: PictureGrid | undefined,
+  shownSeconds: number,
+): number {
+  return Math.min(
+    edit.lastSeconds,
+    Math.max(edit.startSeconds, storedSecondsUntil(grid, shownSeconds)),
+  );
+}
+
+function editAt(edits: readonly PictureEdit[], seconds: number): number {
+  let at = 0;
+  while (at + 1 < edits.length && edits[at + 1].startSeconds <= seconds)
+    at += 1;
+  return at;
+}
+
+type PicturePlaces = Pick<PictureClock, "grid" | "edits">;
+
+/** A keyframe from which decoding gives the pictures of an edit. */
 export interface KeyPicture {
+  readonly edit: number;
+  /** One tick before the start of the edit for one that is decoded only for others. */
   readonly shownSeconds: number;
   readonly storedSeconds: number;
 }
 
 export class KeyPictures {
-  readonly #packets: EncodedPacketSink;
-  readonly #grid: PictureGrid | undefined;
+  readonly #track: InputVideoTrack;
+  readonly #clock: PicturePlaces;
+  readonly #packets = new Map<number, EditPackets>();
 
-  constructor(packets: EncodedPacketSink, grid: PictureGrid | undefined) {
-    this.#packets = packets;
-    this.#grid = grid;
+  constructor(track: InputVideoTrack, clock: PicturePlaces) {
+    this.#track = track;
+    this.#clock = clock;
+  }
+
+  editAt(seconds: number): number {
+    return editAt(this.#clock.edits, seconds);
   }
 
   async first(): Promise<KeyPicture | null> {
-    return this.#pictureOf(
-      await this.#packets.getFirstKeyPacket({ verifyKeyPackets: true }),
+    return (
+      (await this.before(this.#clock.edits[0].startSeconds)) ??
+      this.#pictureOf(
+        0,
+        await this.#packetsOf(0).getFirstKeyPacket({ verifyKeyPackets: true }),
+      )
     );
   }
 
   async before(seconds: number): Promise<KeyPicture | null> {
+    const { edits, grid } = this.#clock;
+    const at = editAt(edits, seconds);
+    const edit = edits[at];
+    if (seconds < edit.startSeconds) return null;
     return this.#pictureOf(
-      await this.#packets.getKeyPacket(
-        storedSecondsUntil(this.#grid, seconds),
+      at,
+      await this.#packetsOf(at).getKeyPacket(
+        storedSecondsIn(edit, grid, seconds),
         { verifyKeyPackets: true },
       ),
     );
   }
 
-  #pictureOf(packet: EncodedPacket | null): KeyPicture | null {
+  #packetsOf(at: number): EditPackets {
+    const packets =
+      this.#packets.get(at) ??
+      new EditPackets(this.#track, this.#clock.edits[at]);
+    this.#packets.set(at, packets);
+    return packets;
+  }
+
+  #pictureOf(at: number, packet: EncodedPacket | null): KeyPicture | null {
     if (packet === null) return null;
+    const { edits, grid } = this.#clock;
+    const edit = edits[at];
+    const { timestamp } = packet;
     return {
-      shownSeconds: shownSeconds(this.#grid, packet.timestamp),
-      storedSeconds: packet.timestamp,
+      edit: at,
+      shownSeconds: isHiddenIn(edit, timestamp)
+        ? edit.startSeconds - 1 / TICKS_PER_SECOND
+        : shownSecondsIn(edit, grid, timestamp),
+      storedSeconds: timestamp,
     };
   }
 }
 
-class PacketsToDecode extends EncodedPacketSink {
+class PacketsToDecode extends EditPackets {
   readonly #track: InputVideoTrack;
+  readonly #endSeconds: number;
   readonly #skip: PacketSkip;
 
-  constructor(track: InputVideoTrack, skip: PacketSkip) {
-    super(track);
+  constructor(track: InputVideoTrack, edit: PictureEdit, skip: PacketSkip) {
+    super(track, edit);
     this.#track = track;
+    this.#endSeconds = edit.endSeconds;
     this.#skip = skip;
   }
 
@@ -141,108 +215,160 @@ class PacketsToDecode extends EncodedPacketSink {
     // and mediabunny, which hands packet times to samples in order, then stamps every later one too
     // early.
     let shownFrom = start?.timestamp ?? -Infinity;
-    let reached = -Infinity;
+    this.#skip.reachedSeconds = -Infinity;
     for await (const packet of super.packets(start, end, options)) {
       if (packet.type === "key" && packet.timestamp > shownFrom)
         shownFrom = -Infinity;
       if (packet.timestamp < shownFrom) continue;
       if (
-        packet.timestamp < reached &&
+        packet.timestamp < this.#skip.reachedSeconds &&
         lengthSize !== null &&
         isDisposable(packet.data, lengthSize)
       ) {
         this.#skip.completeFromSeconds = Math.max(
           this.#skip.completeFromSeconds,
-          reached,
+          this.#skip.reachedSeconds,
         );
         continue;
       }
-      if (packet.timestamp <= this.#skip.toSeconds)
-        reached = Math.max(reached, packet.timestamp);
+      if (
+        packet.timestamp <= this.#skip.toSeconds &&
+        packet.timestamp < this.#endSeconds
+      )
+        this.#skip.reachedSeconds = Math.max(
+          this.#skip.reachedSeconds,
+          packet.timestamp,
+        );
       yield packet;
     }
   }
 }
 
-/** Decodes one run of a track's pictures; a run that starts elsewhere takes a new sink. */
-export class PictureSink extends VideoSampleSink {
+class EditSink extends VideoSampleSink {
   readonly #track: InputVideoTrack;
-  readonly #grid: PictureGrid | undefined;
-  readonly #skip: PacketSkip = {
-    toSeconds: -Infinity,
-    completeFromSeconds: -Infinity,
-  };
+  readonly #edit: PictureEdit;
+  readonly #skip: PacketSkip;
 
   constructor(
     track: InputVideoTrack,
-    grid: PictureGrid | undefined,
+    edit: PictureEdit,
+    skip: PacketSkip,
     options?: VideoSinkDecoderOptions,
   ) {
     super(track, options);
     this.#track = track;
-    this.#grid = grid;
-  }
-
-  override samples(
-    startSeconds?: number,
-    endSeconds?: number,
-  ): AsyncGenerator<VideoSample, void, unknown> {
-    const grid = this.#grid;
-    if (grid === undefined) return super.samples(startSeconds, endSeconds);
-    return this.#shown(
-      super.samples(
-        startSeconds === undefined
-          ? undefined
-          : storedSecondsUntil(grid, startSeconds),
-        endSeconds === undefined
-          ? undefined
-          : storedSecondsUntil(grid, endSeconds - 1 / TICKS_PER_SECOND) +
-              1 / TICKS_PER_SECOND,
-      ),
-    );
-  }
-
-  samplesFromStored(
-    seconds: number,
-  ): AsyncGenerator<VideoSample, void, unknown> {
-    return this.#shown(super.samples(seconds));
-  }
-
-  // mediabunny rounds the time of every decoded sample to the track's time resolution, so a packet
-  // cannot carry the placed one.
-  #shown(
-    samples: AsyncGenerator<VideoSample, void, unknown>,
-  ): AsyncGenerator<VideoSample, void, unknown> {
-    const grid = this.#grid;
-    if (grid === undefined) return samples;
-    const next = samples.next.bind(samples);
-    return Object.assign(samples, {
-      next: async () => {
-        const result = await next();
-        if (result.done !== true)
-          result.value.setTimestamp(shownSeconds(grid, result.value.timestamp));
-        return result;
-      },
-    });
-  }
-
-  /**
-   * Leaves out pictures before `seconds` that no other picture needs. The one shown at `seconds`,
-   * and all after it, are still decoded.
-   */
-  skipTo(seconds: number): void {
-    this.#skip.toSeconds = storedSecondsUntil(this.#grid, seconds);
-  }
-
-  /** The time in seconds from which on no picture was left out. */
-  get completeFrom(): number {
-    return shownSeconds(this.#grid, this.#skip.completeFromSeconds);
+    this.#edit = edit;
+    this.#skip = skip;
   }
 
   // mediabunny's sinks read packets through this method, which its typings leave out.
   _createPacketSink(): EncodedPacketSink {
     return this.#track.codec === "avc"
-      ? new PacketsToDecode(this.#track, this.#skip)
-      : new EncodedPacketSink(this.#track);
+      ? new PacketsToDecode(this.#track, this.#edit, this.#skip)
+      : new EditPackets(this.#track, this.#edit);
+  }
+}
+
+const WITHOUT_CLOCK: PicturePlaces = {
+  grid: undefined,
+  edits: [WHOLE_TRACK],
+};
+
+/** Decodes one run of a track's pictures; a run that starts elsewhere takes a new sink. */
+export class PictureSink {
+  readonly #track: InputVideoTrack;
+  readonly #clock: PicturePlaces;
+  readonly #options: VideoSinkDecoderOptions | undefined;
+  readonly #hidden = new WeakSet<VideoSample>();
+  readonly #skip: PacketSkip = {
+    toSeconds: -Infinity,
+    reachedSeconds: -Infinity,
+    completeFromSeconds: -Infinity,
+  };
+
+  constructor(
+    track: InputVideoTrack,
+    clock: PicturePlaces = WITHOUT_CLOCK,
+    options?: VideoSinkDecoderOptions,
+  ) {
+    this.#track = track;
+    this.#clock = clock;
+    this.#options = options;
+  }
+
+  /** The pictures from the one shown at `startSeconds` up to `endSeconds`. */
+  samples(
+    startSeconds = -Infinity,
+    endSeconds = Infinity,
+  ): AsyncGenerator<VideoSample, void, unknown> {
+    const { grid, edits } = this.#clock;
+    const storedEnd =
+      storedSecondsUntil(grid, endSeconds - 1 / TICKS_PER_SECOND) +
+      1 / TICKS_PER_SECOND;
+    const first = editAt(edits, startSeconds);
+    return chainedRuns((index) => {
+      const edit = edits[first + index];
+      if (edit === undefined || (index > 0 && edit.startSeconds >= endSeconds))
+        return null;
+      return this.#run(
+        edit,
+        storedSecondsIn(edit, grid, startSeconds),
+        Math.min(edit.endSeconds, storedEnd),
+      );
+    });
+  }
+
+  /**
+   * The pictures from `key`, with those decoded only for others, which {@link isHidden} tells.
+   */
+  samplesFrom(key: KeyPicture): AsyncGenerator<VideoSample, void, unknown> {
+    const keys = new KeyPictures(this.#track, this.#clock);
+    return chainedRuns(async (index) => {
+      const edit = this.#clock.edits[key.edit + index];
+      if (edit === undefined) return null;
+      const from = index === 0 ? key : await keys.before(edit.startSeconds);
+      return this.#run(
+        edit,
+        from?.storedSeconds ?? edit.startSeconds,
+        edit.endSeconds,
+      );
+    });
+  }
+
+  isHidden(sample: VideoSample): boolean {
+    return this.#hidden.has(sample);
+  }
+
+  #run(edit: PictureEdit, from: number, end: number): DecodedRun<VideoSample> {
+    const sink = new EditSink(this.#track, edit, this.#skip, this.#options);
+    return {
+      samples: sink.samples(from, end),
+      // mediabunny rounds the time of every decoded sample to the track's time resolution, so a
+      // packet cannot carry the placed one.
+      place: (sample) => {
+        const { timestamp } = sample;
+        if (isHiddenIn(edit, timestamp)) this.#hidden.add(sample);
+        else
+          sample.setTimestamp(
+            shownSecondsIn(edit, this.#clock.grid, timestamp),
+          );
+        return sample;
+      },
+    };
+  }
+
+  /**
+   * Leaves out pictures before `seconds` that no other picture needs. The one shown at `seconds`,
+   * and all after it, are still decoded, from the next packet on when the sink already runs.
+   */
+  skipTo(seconds: number): void {
+    const stored = storedSecondsUntil(this.#clock.grid, seconds);
+    if (stored < this.#skip.toSeconds) this.#skip.reachedSeconds = -Infinity;
+    this.#skip.toSeconds = stored;
+  }
+
+  /** The time in seconds from which on no picture was left out. */
+  get completeFrom(): number {
+    return shownSeconds(this.#clock.grid, this.#skip.completeFromSeconds);
   }
 }

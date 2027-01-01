@@ -266,7 +266,6 @@ impl Context<'_> {
             end,
             fade_in: 0,
             fade_out: 0,
-            ramp: slot.ramp,
         };
         clip.visual.opacity = opacity.animation(clip.timeline_range);
         if !slot.motions.is_empty() {
@@ -530,9 +529,8 @@ impl Context<'_> {
                     let mut placeholder = json!({});
                     if let Prim::Visual(visual) = prim
                         && let Some((w, h)) = self.picture_size(visual)
-                        && !kid.item.contains_key("width")
-                        && !kid.item.contains_key("height")
                         && !kid.item.contains_key("aspect_ratio")
+                        && takes_its_picture_ratio(&tree.css, &kid.item)
                     {
                         #[allow(clippy::cast_precision_loss)]
                         let ratio = w as f32 / h.max(1) as f32;
@@ -672,7 +670,6 @@ impl Context<'_> {
             end,
             fade_in: visual.fade_in,
             fade_out: visual.fade_out,
-            ramp: None,
         };
         let center = Vec2::new(0.5, 0.5);
         let mut moved = VisualProperties {
@@ -727,6 +724,44 @@ impl Context<'_> {
         }
         node
     }
+}
+
+type BoxFields = BTreeMap<String, serde_json::Value>;
+
+fn takes_its_picture_ratio(container: &BoxFields, item: &BoxFields) -> bool {
+    let set =
+        |fields: &BoxFields, name: &str| fields.get(name).filter(|value| !value.is_null()).cloned();
+    let (width, height) = (set(item, "width"), set(item, "height"));
+    let misses_width = match (&width, &height) {
+        (None, None) => return true,
+        (Some(_), Some(_)) => return false,
+        (None, Some(_)) => true,
+        (Some(_), None) => false,
+    };
+    let is_stretched = |of_item: &str, of_container: &str| {
+        let align = set(item, of_item).or_else(|| set(container, of_container));
+        align.is_none_or(|align| align == "stretch")
+    };
+    if set(container, "display").is_some_and(|display| display == "grid") {
+        return if misses_width {
+            !is_stretched("justify_self", "justify_items")
+        } else {
+            !is_stretched("align_self", "align_items")
+        };
+    }
+    let direction = set(container, "flex_direction");
+    let is_column = direction.is_some_and(|direction| {
+        direction
+            .as_str()
+            .is_some_and(|direction| direction.starts_with("column"))
+    });
+    let misses_main = misses_width != is_column;
+    if misses_main {
+        let flexes = set(item, "flex_grow").is_some_and(|grow| grow != 0);
+        return !flexes && set(item, "flex_basis").is_none();
+    }
+    let is_percentage = width.is_some_and(|width| width.to_string().contains('%'));
+    !is_stretched("align_self", "align_items") || !is_column && !is_percentage
 }
 
 #[derive(Default)]

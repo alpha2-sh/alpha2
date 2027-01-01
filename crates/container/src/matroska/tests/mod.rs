@@ -1,6 +1,7 @@
 mod corpus;
 mod cut;
 mod hostile;
+mod lost;
 mod mux;
 mod seek;
 mod write;

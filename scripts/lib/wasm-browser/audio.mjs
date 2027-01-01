@@ -101,6 +101,149 @@ if (typeof AudioDecoder === "undefined") {
 `;
 }
 
+export function audioPausedPackets() {
+  return `
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { pausedSound } = await import("/packages/js/alpha2/test/support/paused-sound.mjs");
+if (typeof AudioDecoder === "undefined") {
+  report({ skipped: "this browser has no WebCodecs AudioDecoder", capability: "webcodecs-audio" });
+} else {
+  const RATE = 48000;
+  const PAUSE = 1.5;
+  const SHIFT = PAUSE * RATE;
+  const MILLISECOND = 48;
+  const ticks = (sample) => BigInt(Math.round(sample * 120000 / RATE));
+  const read = async (decoder, from, to) => {
+    const { startSample, channels } = await decoder.refill({ sourceId: "a", startMediaTimeTicks: ticks(from), endMediaTimeTicks: ticks(to), generation: 1 }, RATE);
+    const plane = new Float32Array(to - from);
+    plane.set(channels[0].subarray(Math.max(0, from - Number(startSample)), to - Number(startSample)), Math.max(0, Number(startSample) - from));
+    return plane;
+  };
+  const opened = async (file, reads) => {
+    const decoder = await MediabunnyAudioDecoder.open("a", new Blob([file]), wasm);
+    try { return await reads(decoder); } finally { decoder.close(); }
+  };
+  const peak = (plane) => plane.reduce((most, value) => Math.max(most, Math.abs(value)), 0);
+  const results = {};
+  for (const [name, container, slack, tolerance] of /** @type {[string, string, number, number][]} */ ([
+    ["audio-seek-opus.webm", "webm", MILLISECOND, 1e-2],
+    ["audio-seek-aac.mp4", "mp4", 0, 1e-4],
+    ["audio-seek-aac.mp4", "mkv", MILLISECOND, 1e-4],
+    ["audio-flac-4.0.mkv", "mkv", MILLISECOND, 1e-6],
+    ["audio-vorbis-5.1.ogg", "webm", MILLISECOND, 1e-4],
+    ["audio-stereo-pcm.wav", "mkv", MILLISECOND, 1e-6],
+  ])) {
+    const bytes = await (await fetch("/tests/corpus/" + name)).arrayBuffer();
+    const plain = await pausedSound(bytes, container, 0);
+    const paused = await pausedSound(bytes, container, PAUSE);
+    const cut = Math.round(plain.cutSeconds * RATE);
+    const end = Math.floor(plain.endSeconds * RATE);
+    const whole = await opened(plain.file, (decoder) => read(decoder, 0, end));
+    const lags = Array.from({ length: 2 * slack + 1 }, (_, index) => index - slack);
+    // Matroska rounds packet times to the millisecond.
+    const placed = (plane, from, shift) => {
+      let best = { error: Infinity, lag: 0 };
+      for (const lag of lags) {
+        let error = 0;
+        for (let at = slack; at < plane.length - slack && error < best.error; at += 1)
+          error = Math.max(error, Math.abs(plane[at] - (whole[from + at - shift - lag] ?? 0)));
+        if (error < best.error) best = { error, lag };
+      }
+      return best;
+    };
+    const resumed = cut + SHIFT;
+    const last = end + SHIFT - MILLISECOND;
+    const parts = (plane, from) => ({
+      before: placed(plane.subarray(0, Math.max(0, cut - MILLISECOND - from)), from, 0),
+      pause: peak(plane.subarray(Math.max(0, cut + MILLISECOND - from), Math.max(0, resumed - MILLISECOND - from))),
+      after: placed(plane.subarray(Math.max(0, resumed + MILLISECOND - from)), Math.max(from, resumed + MILLISECOND), SHIFT),
+    });
+    const from = (start) => opened(paused.file, async (decoder) => parts(await read(decoder, start, last), start));
+    const reads = {
+      across: await from(0),
+      within: await from(cut + SHIFT / 2),
+      behind: await from(resumed + MILLISECOND),
+    };
+    const WINDOW = 9600;
+    await opened(paused.file, async (decoder) => {
+      for (let to = last; to > 0; to -= WINDOW) {
+        const start = Math.max(0, to - WINDOW);
+        reads["backward from " + to] = parts(await read(decoder, start, to), start);
+      }
+    });
+    const wrong = Object.entries(reads).filter(([, { before, pause, after }]) =>
+      before.error > tolerance || pause > 0 || after.error > tolerance);
+    const ok = peak(whole.subarray(cut)) > 0.05 && reads.across.before.error === 0 && wrong.length === 0;
+    results[name + " " + container] = { ok, cut, end, across: reads.across, wrong: Object.fromEntries(wrong) };
+  }
+  report({ ok: Object.values(results).every(({ ok }) => ok), ...results });
+}
+`;
+}
+
+export function audioEditedPackets() {
+  return `
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { withEdits } = await import("/packages/js/alpha2/test/support/edit-list.mjs");
+if (typeof AudioDecoder === "undefined") {
+  report({ skipped: "this browser has no WebCodecs AudioDecoder", capability: "webcodecs-audio" });
+} else {
+  const RATE = 48000;
+  const WINDOW = 4800;
+  const ticks = (sample) => BigInt(Math.round(sample * 120000 / RATE));
+  const read = async (decoder, from, to) => {
+    const { startSample, channels } = await decoder.refill({ sourceId: "a", startMediaTimeTicks: ticks(from), endMediaTimeTicks: ticks(to), generation: 1 }, RATE);
+    const plane = new Float32Array(to - from);
+    plane.set(channels[0].subarray(Math.max(0, from - Number(startSample)), to - Number(startSample)), Math.max(0, Number(startSample) - from));
+    return plane;
+  };
+  const opened = async (file, reads) => {
+    const decoder = await MediabunnyAudioDecoder.open("a", new Blob([file]), wasm);
+    try { return await reads(decoder); } finally { decoder.close(); }
+  };
+  const results = {};
+  for (const [name, media, edits, tolerance] of /** @type {[string, number, [number, number][], number][]} */ ([
+    ["audio-seek-aac.mp4", 77824, [[20000, 400], [-1, 300], [60001, 250], [5000, 500]], 1e-4],
+    ["audio-seek-aac.mp4", 77824, [[4096, 300], [-1, 7], [40000, 300]], 1e-4],
+    ["audio-opus.mp4", 28800, [[15000, 200], [6000, 150], [-1, 100], [20000, 100]], 1e-2],
+  ])) {
+    const bytes = await (await fetch("/tests/corpus/" + name)).arrayBuffer();
+    const one = withEdits(bytes, 0, [{ mediaTime: 0, duration: Math.ceil(media / 48) }]);
+    const whole = await opened(one, (decoder) => read(decoder, 0, media));
+    const expected = Float32Array.from(edits.flatMap(([mediaTime, duration]) =>
+      Array.from({ length: duration * 48 }, (_, index) => mediaTime < 0 ? 0 : whole[mediaTime + index])));
+    const end = expected.length;
+    const edited = withEdits(bytes, 0, edits.map(([mediaTime, duration]) => ({ mediaTime, duration })));
+    const errorOf = (plane, from) =>
+      plane.reduce((most, value, index) => Math.max(most, Math.abs(value - (expected[from + index] ?? 0))), 0);
+    const errors = {};
+    errors.run = errorOf(await opened(edited, (decoder) => read(decoder, 0, end + WINDOW)), 0);
+    let start = 0;
+    for (const [, duration] of edits) {
+      const middle = start + duration * 24;
+      errors["from " + middle] = errorOf(await opened(edited, (decoder) => read(decoder, middle, end)), middle);
+      start += duration * 48;
+    }
+    await opened(edited, async (decoder) => {
+      errors.backward = 0;
+      for (let from = end - WINDOW; from > -WINDOW; from -= WINDOW) {
+        const first = Math.max(0, from);
+        errors.backward = Math.max(errors.backward, errorOf(await read(decoder, first, from + WINDOW), first));
+      }
+    });
+    const peak = expected.reduce((most, value) => Math.max(most, Math.abs(value)), 0);
+    const ok = peak > 0.05 && Object.values(errors).every((error) => error <= tolerance);
+    results[name + " " + edits.length] = { ok, peak, tolerance, errors };
+  }
+  report({ ok: Object.values(results).every(({ ok }) => ok), ...results });
+}
+`;
+}
+
 export function audioMatroskaCodecDelay() {
   return `
 const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");

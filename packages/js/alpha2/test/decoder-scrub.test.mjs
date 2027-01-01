@@ -27,7 +27,13 @@ const SIZE = 16;
 const FRAME_BYTES = SIZE * SIZE * 4;
 
 const surfaces = { held: 0, readable: true, reading: null };
-const decoders = { opened: 0, fed: [], broken: [], paced: false };
+const decoders = {
+  opened: 0,
+  fed: [],
+  broken: [],
+  paced: false,
+  afterFeeding: () => {},
+};
 const lookups = { keyframes: 0 };
 
 const { getKeyPacket } = EncodedPacketSink.prototype;
@@ -94,6 +100,7 @@ class ReorderingDecoder extends CustomVideoDecoder {
       decoders.broken.push(index);
     this.#decoded.add(index);
     decoders.fed.push(index);
+    decoders.afterFeeding();
     this.#waiting.push({ index, packet });
     this.#output(3);
   }
@@ -156,7 +163,16 @@ function* groupsOfFourInDecodingOrder() {
   }
 }
 
-async function clip() {
+function* groupsOfNineInDecodingOrder() {
+  yield picture(0, [], 5, 3);
+  for (let from = 0; from + 9 < 60; from += 9) {
+    yield picture(from + 9, [from, from], 1, 2);
+    for (let index = from + 1; index < from + 9; index += 1)
+      yield picture(index, [from, from + 9], 1, 0);
+  }
+}
+
+async function clip(packets) {
   const output = new Output({
     format: new Mp4OutputFormat(),
     target: new BufferTarget(),
@@ -172,7 +188,7 @@ async function clip() {
       description: new Uint8Array([1, 0x64, 0, 0x1f, 0xff, 0xe0, 0]),
     },
   };
-  for (const packet of groupsOfFourInDecodingOrder()) {
+  for (const packet of packets) {
     await source.add(packet, config);
     config = undefined;
   }
@@ -180,7 +196,8 @@ async function clip() {
   return new Blob([output.target.buffer], { type: "video/mp4" });
 }
 
-const blob = await clip();
+const blob = await clip(groupsOfFourInDecodingOrder());
+const longRuns = await clip(groupsOfNineInDecodingOrder());
 
 async function open(options, resource = blob) {
   const video = await MediabunnyVideoDecoder.open(
@@ -309,6 +326,44 @@ test("the read after an aborted one gives the frame the decoder got to, when tha
     video.close();
   }
 });
+
+for (const scrubs of [false, true])
+  test(`an earlier target after an aborted read gets its own picture in a file with eight B-frames in a row${scrubs ? ", while scrubbing" : ""}`, async () => {
+    const wrong = [];
+    let aborted = 0;
+    decoders.paced = true;
+    try {
+      for (const far of [38, 40, 45])
+        for (let pictures = 1; pictures < far; pictures += 1)
+          for (const back of [1, 3, 5, 8, 10, 12, 15]) {
+            const video = await open({}, longRuns);
+            try {
+              const stop = new AbortController();
+              const reason = new Error("superseded");
+              decoders.afterFeeding = () => {
+                if (decoders.fed.length >= pictures) stop.abort(reason);
+              };
+              await show(video, far, { scrubs, signal: stop.signal }).catch(
+                (error) => {
+                  assert.equal(error, reason);
+                  aborted += 1;
+                },
+              );
+              decoders.afterFeeding = () => {};
+              const shown = await show(video, far - back, { scrubs });
+              if (shown !== far - back)
+                wrong.push(`${far} after ${pictures}, ${far - back}: ${shown}`);
+            } finally {
+              video.close();
+            }
+          }
+    } finally {
+      decoders.paced = false;
+      decoders.afterFeeding = () => {};
+    }
+    assert.ok(aborted > 100, String(aborted));
+    assert.deepEqual(wrong, []);
+  });
 
 test("small steps back after a scrub show copies and decode nothing", async () => {
   const video = await open();

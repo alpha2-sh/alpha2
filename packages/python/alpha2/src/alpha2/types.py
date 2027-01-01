@@ -1309,6 +1309,10 @@ class CaptionsFromWords(TypedDict):
     clip shows it. A cue never runs over a cut, except one between joined clips: where the next
     clip starts at the end of the one before and reads the same source on from there at the same
     speed, cues and words are those of one uncut clip.
+
+    A cue ends where the next one starts. Two are shown together, stacked, where that would hide
+    a word of the first for more than half its time: when people talk at once, or when a
+    transition blends two clips.
     """
 
     data: DataSetId
@@ -4599,7 +4603,7 @@ class TextStyle(TypedDict):
     `MAX_TEXT_STROKES`, widths summing to at most `MAX_TEXT_STROKE_EXTENT`. A band takes 5
     steps per pixel of the text's raster (of each character's, in an animated text), whatever
     its width; a frame with a text of more than 2^29 steps, those of its letters included,
-    fails.
+    fails. Past 1920x1080 the limit grows with the picture, up to 2^31 from 3840x2160 on.
     """
     underline: NotRequired[bool]
     """A line under the glyphs, as CSS `text-decoration-line: underline`, placed by the font."""

@@ -1,15 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 
-import {
-  ALL_FORMATS,
-  AudioSampleSink,
-  BufferSource,
-  EncodedPacketSink,
-  Input,
-} from "mediabunny";
+import { AudioSampleSink } from "mediabunny";
 
 import { AudioTrackSink, MediabunnyAudioDecoder } from "../dist/mediabunny.js";
+import {
+  corpusSound,
+  installNamingDecoder,
+  namedOutputs,
+} from "./support/naming-decoder.mjs";
 import { wasm, wasmTestOf } from "./support/wasm.mjs";
 
 const test = wasmTestOf(import.meta.url);
@@ -29,129 +27,23 @@ const RECORDED = [
   { file: "audio-adts.aac", rate: 48_000, frame: 1_024, trimmed: 0 },
 ];
 
-const STEP = 2 ** -20;
-const nameOf = (bytes) =>
-  bytes.reduce((hash, byte) => (hash * 31 + byte) % 1_000_003, 7);
-const inputOf = (file) =>
-  new Input({
-    source: new BufferSource(
-      readFileSync(
-        new URL(`../../../../tests/corpus/${file}`, import.meta.url),
-      ),
-    ),
-    formats: ALL_FORMATS,
-  });
-
-async function installDecoder(file, { rate, frame, trimmed, first = frame }) {
-  const input = inputOf(file);
-  const packets = new Map();
-  try {
-    const track = await input.getPrimaryAudioTrack();
-    for await (const packet of new EncodedPacketSink(track).packets())
-      packets.set(nameOf(packet.data), packets.size);
-  } finally {
-    input.dispose();
-  }
-  class Audio {
-    constructor(init) {
-      Object.assign(this, init);
-    }
-    copyTo(target) {
-      target.set(this.data);
-    }
-    clone() {
-      return new Audio(this);
-    }
-    close() {}
-  }
-  class Chunk {
-    constructor(init) {
-      Object.assign(this, init);
-    }
-  }
-  class Decoder extends EventTarget {
-    state = "unconfigured";
-    decodeQueueSize = 0;
-    static isConfigSupported(config) {
-      return Promise.resolve({ supported: true, config });
-    }
-    constructor({ output }) {
-      super();
-      this.output = output;
-    }
-    configure({ numberOfChannels }) {
-      this.numberOfChannels = numberOfChannels;
-      this.state = "configured";
-    }
-    #put(timestamp, from, frames) {
-      this.output(
-        new Audio({
-          format: "f32-planar",
-          sampleRate: rate,
-          numberOfChannels: this.numberOfChannels,
-          numberOfFrames: frames,
-          timestamp,
-          data: Float32Array.from(
-            { length: frames },
-            (_, index) => (from + index + 1) * STEP,
-          ),
-        }),
-      );
-    }
-    decode({ timestamp, duration, data }) {
-      const start = packets.get(nameOf(new Uint8Array(data))) * frame;
-      const missing = this.last === undefined ? trimmed + frame - first : 0;
-      this.#put(timestamp, start + missing, frame - missing);
-      this.last = { timestamp: timestamp + duration, start: start + frame };
-    }
-    flush() {
-      if (trimmed > 0) this.#put(this.last.timestamp, this.last.start, trimmed);
-      this.last = undefined;
-      return Promise.resolve();
-    }
-    close() {
-      this.state = "closed";
-    }
-  }
-  Object.assign(globalThis, {
-    AudioData: Audio,
-    AudioDecoder: Decoder,
-    EncodedAudioChunk: Chunk,
-  });
-}
-
-async function outputs(Sink, file, start) {
-  const input = inputOf(file);
-  try {
-    const found = [];
-    const track = await input.getPrimaryAudioTrack();
-    for await (const sample of new Sink(track).samples(start)) {
-      const plane = new Float32Array(sample.numberOfFrames);
-      sample.copyTo(plane, { planeIndex: 0, format: "f32-planar" });
-      found.push({
-        at: Math.round(sample.timestamp * sample.sampleRate),
-        frames: sample.numberOfFrames,
-        names: Math.round(plane[0] / STEP) - 1,
-      });
-      sample.close();
-    }
-    return found;
-  } finally {
-    input.dispose();
-  }
-}
-
 for (const shape of RECORDED)
   test(`every sample of ${shape.file} keeps its time when the decoder leaves out its delay`, async () => {
     const { file, rate, frame, trimmed } = shape;
-    await installDecoder(file, { ...shape, trimmed: 0 });
-    const [{ at: streamStart }] = await outputs(AudioTrackSink, file);
-    await installDecoder(file, shape);
-    const played = await outputs(AudioTrackSink, file);
+    await installNamingDecoder(corpusSound(file), { ...shape, trimmed: 0 });
+    const [{ at: streamStart }] = await namedOutputs(
+      AudioTrackSink,
+      corpusSound(file),
+    );
+    await installNamingDecoder(corpusSound(file), shape);
+    const played = await namedOutputs(AudioTrackSink, corpusSound(file));
     assert.equal(played[0].at, streamStart + trimmed);
     assert.equal(played[0].frames, frame - trimmed);
     const middle = (streamStart + 5.5 * frame) / rate;
-    for (const run of [played, await outputs(AudioTrackSink, file, middle)])
+    for (const run of [
+      played,
+      await namedOutputs(AudioTrackSink, corpusSound(file), middle),
+    ])
       for (const { at, names } of run) assert.equal(at - names, streamStart);
   });
 
@@ -161,9 +53,7 @@ for (const shape of RECORDED)
     const read = async (from, to) => {
       const decoder = await MediabunnyAudioDecoder.open(
         "a",
-        readFileSync(
-          new URL(`../../../../tests/corpus/${file}`, import.meta.url),
-        ),
+        corpusSound(file),
         wasm,
       );
       try {
@@ -182,9 +72,9 @@ for (const shape of RECORDED)
       }
     };
     const [from, to] = [6 * frame, 7 * frame + 100];
-    await installDecoder(file, { ...shape, trimmed: 0 });
+    await installNamingDecoder(corpusSound(file), { ...shape, trimmed: 0 });
     const whole = await read(0, to);
-    await installDecoder(file, shape);
+    await installNamingDecoder(corpusSound(file), shape);
     const played = await read(0, to);
     const sought = await read(from, to);
     const heard = played.plane.findIndex((sample) => sample !== 0);
@@ -199,24 +89,27 @@ for (const shape of RECORDED)
 
 test("a first output shortened by the pre-skip an Opus header declares keeps its time", async () => {
   const file = "audio-seek-opus.webm";
-  await installDecoder(file, {
+  await installNamingDecoder(corpusSound(file), {
     rate: 48_000,
     frame: 960,
     trimmed: 0,
     first: 840,
   });
-  const found = await outputs(AudioTrackSink, file);
+  const found = await namedOutputs(AudioTrackSink, corpusSound(file));
   assert.deepEqual(
     found.slice(0, 2).map(({ frames }) => frames),
     [840, 960],
   );
-  assert.deepEqual(found, await outputs(AudioSampleSink, file));
+  assert.deepEqual(
+    found,
+    await namedOutputs(AudioSampleSink, corpusSound(file)),
+  );
 });
 
 test("a gap in the packet times ends the correction", async () => {
   const [shape] = RECORDED;
   const { file, rate, frame, trimmed } = shape;
-  await installDecoder(file, shape);
+  await installNamingDecoder(corpusSound(file), shape);
   const plain = AudioSampleSink.prototype._createPacketSink;
   AudioSampleSink.prototype._createPacketSink = function () {
     const sink = plain.call(this);
@@ -231,7 +124,7 @@ test("a gap in the packet times ends the correction", async () => {
     return sink;
   };
   try {
-    const found = await outputs(AudioTrackSink, file);
+    const found = await namedOutputs(AudioTrackSink, corpusSound(file));
     const start = found[0].at - trimmed;
     const late = Math.round(rate / 2);
     for (const { at, names } of found)

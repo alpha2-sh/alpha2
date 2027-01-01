@@ -160,6 +160,25 @@ fn in_process_of(video: &str, input: &Value) -> Vec<alpha2_model::DataSet> {
     .expect("run")
 }
 
+#[test]
+fn an_extraction_reads_the_picture_on_screen_where_an_edit_begins() {
+    let digests = |video: &str, start: i64, end: i64| {
+        let input = json!({
+            "from": "source", "source_id": "v", "range": { "start": start, "end": end }, "size": 64
+        });
+        let sets = in_process_of(video, &input);
+        let alpha2_model::DataValues::Scalars(samples) = &sets[0].values else {
+            panic!("scalars");
+        };
+        samples.clone()
+    };
+    let edited = digests("h264-edit-mid-picture.mp4", 0, 8_000);
+    let whole = digests(VIDEO, 15 * 4_000, 18 * 4_000);
+    let slack = alpha2_time::presentation_slack(1, 15_360, 0).ticks();
+    assert_eq!(ticks(&edited.times), [0, 398 - slack, 4_398 - slack]);
+    assert_eq!(edited.values, whole.values);
+}
+
 struct Acknowledging<F> {
     acks: Arc<OnceLock<Arc<crate::extract_request::AckRoutes>>>,
     seen: F,

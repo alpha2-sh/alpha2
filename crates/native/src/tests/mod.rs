@@ -84,6 +84,8 @@ mod copies;
 mod cut_off;
 mod damaged_input;
 mod decoders;
+mod dropped_blocks;
+mod edit_lists;
 mod encoders;
 mod frame_metadata;
 mod hardware_decode;

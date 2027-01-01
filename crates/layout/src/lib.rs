@@ -93,6 +93,10 @@ impl PictureSize {
         self.height
     }
 
+    pub(crate) fn pixels(self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+
     /// The shorter side in pixels, which lengths (font sizes included) are fractions of.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]

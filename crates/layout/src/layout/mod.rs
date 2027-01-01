@@ -173,6 +173,8 @@ pub(crate) fn text_request(
         advance_headroom: text.advance_headroom,
         animator_grouping: crate::text::cluster_grouping(text.animator_grouping),
         animator_pivot: [text.animator_pivot.x, text.animator_pivot.y],
+        separate_characters: text.separate_characters,
+        picture_pixels: 0,
         highlight: None,
     }
 }
@@ -330,6 +332,7 @@ pub fn layout_texts(
             .as_ref()
             .map(|clamp| text_clamp(clamp, rects.text_height + LAYOUT_WRAP_SLACK));
         let mut request = text_request(text, font_size, wrap(rects.text_width), clamp, 1);
+        request.picture_pixels = size.pixels();
         let shadows = crate::text::shadow_pixels(&text.shadows, request.font_size);
         let run_shadows = crate::run_shadows(
             &crate::TextAt::new(&text.content, alpha2_time::MediaTime::ZERO),

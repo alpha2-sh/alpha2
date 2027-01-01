@@ -54,10 +54,10 @@ fn small_painted_layers_cost_their_own_area() {
 #[test]
 fn letters_of_many_large_layers_are_refused_and_of_small_ones_drawn() {
     let letters = next_request("AAAAAAAA", 432.0);
-    assert_eq!(
+    assert!(matches!(
         registered(letter_a_of_a_square_and_small_layers(2_000, 5_000, 5_000)).rasterize(&letters),
-        Err(TextRasterError::TooLarge)
-    );
+        Err(TextRasterError::TooManySteps { .. })
+    ));
     assert!(
         registered(letter_a_of_a_square_and_small_layers(2_000, 5_000, 60))
             .rasterize(&letters)

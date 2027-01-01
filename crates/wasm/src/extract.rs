@@ -31,7 +31,7 @@ pub(crate) fn refused(error: impl std::fmt::Display) -> JsValue {
 fn refused_audio(error: SessionError) -> JsValue {
     match error {
         SessionError::OutputTooLarge { .. } => {
-            BindingError::new(Code::ResourceLimit, error.to_string()).into()
+            BindingError::new(Code::RESOURCE_LIMIT, error.to_string()).into()
         }
         other => refused(other),
     }

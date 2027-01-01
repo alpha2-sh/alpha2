@@ -510,6 +510,8 @@ impl<'a> RenderGraph<'a> {
         resources: EffectResources,
         runtime: EffectRuntime,
     ) -> RenderNodeId {
+        let (effect, params) =
+            crate::placed_generator::placed(&effect, &params).unwrap_or((effect, params));
         let key = effect_cache_key_with_resources(
             b"generator",
             self.size,

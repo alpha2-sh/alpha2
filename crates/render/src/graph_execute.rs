@@ -159,6 +159,7 @@ impl Renderer {
     ) -> Result<FrameStart, GraphError> {
         self.forget_after_reported_errors();
         self.validate_size(graph.size)?;
+        self.check_packed_readback(graph.size, pack)?;
         graph.check_stop()?;
         let plan = graph.compile()?;
         if matches!(graph.nodes[plan.output.index], RenderNode::Source(_)) {

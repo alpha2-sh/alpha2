@@ -106,6 +106,14 @@ pub enum RenderError {
         /// The adapter's memory budget, in bytes.
         budget: u64,
     },
+    /// Reading the frame back needs a larger buffer than the device allows, so the frame was not
+    /// drawn. A smaller frame fits.
+    ReadbackExceedsBufferLimit {
+        /// Bytes of the buffer the frame is read through.
+        needed: u64,
+        /// The largest buffer the device allows, in bytes.
+        limit: u64,
+    },
 }
 
 const fn article(kind: alpha2_gpu::GpuErrorKind) -> &'static str {
@@ -212,6 +220,9 @@ impl fmt::Display for RenderError {
             Self::FrameExceedsGpuMemory { needed, budget } => {
                 frame_exceeds_memory(formatter, *needed, *budget)
             }
+            Self::ReadbackExceedsBufferLimit { needed, limit } => {
+                readback_exceeds_limit(formatter, *needed, *limit)
+            }
         }
     }
 }
@@ -310,6 +321,18 @@ fn frame_exceeds_memory(
         formatter,
         "GPU out of memory: one frame needs {needed} bytes of textures, more than the \
          {budget}-byte GPU memory budget"
+    )
+}
+
+fn readback_exceeds_limit(
+    formatter: &mut fmt::Formatter<'_>,
+    needed: u64,
+    limit: u64,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "reading one frame back needs a buffer of {needed} bytes, more than the {limit} bytes \
+         this GPU device allows"
     )
 }
 

@@ -672,27 +672,89 @@ fn a_word_of_white_space_makes_no_run() {
     as_explicit_cues(cues).expect("valid");
 }
 
-#[test]
-fn of_two_cues_with_one_start_the_later_is_kept() {
-    let words = [
-        word(0, 60_000, "Hi", Some("B")),
-        word(0, 120_000, "Hello", Some("A")),
-        word(240_000, 300_000, "Later", Some("B")),
-    ];
-    let cues = crate::group_words(&words, 42);
-    let shown = cues
+fn lines(words: &[crate::DataWord], max_chars: u32) -> Vec<(i64, i64, String)> {
+    crate::group_words(words, max_chars)
         .iter()
-        .map(|cue| (cue.speaker.clone(), cue.text.text().into_owned()))
-        .collect::<Vec<_>>();
+        .map(|cue| {
+            (
+                cue.timeline_range.start().ticks(),
+                cue.timeline_range.end().ticks(),
+                cue.text.text().into_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn every_word_said_at_the_same_time_as_another_is_shown_for_half_its_time() {
+    let (long, other) = ("a".repeat(25), "b".repeat(25));
+    let cases = [
+        vec![
+            word(0, 40_000, "Hello", Some("A")),
+            word(0, 40_000, "Goodbye", Some("B")),
+        ],
+        vec![
+            word(0, 20_000, "Yes.", None),
+            word(0, 40_000, "Right", None),
+        ],
+        vec![
+            word(0, 8_000, "I", Some("A")),
+            word(8_000, 12_000, "No", Some("B")),
+            word(8_000, 20_000, "think", Some("A")),
+            word(20_000, 30_000, "so", Some("A")),
+        ],
+        vec![word(0, 10_000, &long, None), word(0, 30_000, &other, None)],
+    ];
+    for words in cases {
+        let cues = crate::group_words(&words, 40);
+        for said in &words {
+            let shown = cues
+                .iter()
+                .flat_map(|cue| cue.text.runs().iter().map(move |run| (cue, run)))
+                .filter(|(_, run)| run.text.trim() == said.text)
+                .filter_map(|(cue, run)| Some((cue.timeline_range.start().ticks(), run.time?)))
+                .map(|(start, time)| (start + time.start.ticks(), start + time.end.ticks()))
+                .collect::<Vec<_>>();
+            let [(from, to)] = shown[..] else {
+                panic!("{} is shown {} times", said.text, shown.len());
+            };
+            assert_eq!(from, said.start.ticks());
+            assert!(2 * (to - from) >= said.end.ticks() - from, "{}", said.text);
+        }
+        as_explicit_cues(cues).expect("valid");
+    }
+}
+
+#[test]
+fn words_that_overlap_by_less_than_half_give_cues_one_after_another() {
+    let words = [
+        word(0, 30_000, "Hello.", None),
+        word(27_600, 60_000, "There", None),
+    ];
     assert_eq!(
-        shown,
+        lines(&words, 42),
         [
-            (Some("A".to_owned()), "Hello".to_owned()),
-            (Some("B".to_owned()), "Later".to_owned())
+            (0, 27_600, "Hello.".to_owned()),
+            (27_600, 60_000, "There".to_owned())
         ]
     );
-    assert!(cues[0].timeline_range.end() <= cues[1].timeline_range.start());
-    as_explicit_cues(cues).expect("valid");
+}
+
+#[test]
+fn a_cue_ends_at_the_first_start_after_the_middle_of_each_of_its_words() {
+    let words = [
+        word(0, 60_000, "first", Some("A")),
+        word(20_000, 90_000, "second", Some("B")),
+        word(40_000, 120_000, "third", Some("C")),
+    ];
+    assert_eq!(
+        lines(&words, 42),
+        [
+            (0, 40_000, "first".to_owned()),
+            (20_000, 90_000, "second".to_owned()),
+            (40_000, 120_000, "third".to_owned())
+        ]
+    );
 }
 
 #[test]

@@ -305,6 +305,15 @@ pub(crate) struct RendererFacts {
     pub hardware_decode_fallback: Option<String>,
 }
 
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "hwencode")),
+    allow(dead_code, reason = "only a Linux host makes a second device")
+)]
+pub(crate) struct LostGpu {
+    pub name: String,
+    pub reason: String,
+}
+
 #[derive(Default)]
 struct Life {
     draining: Option<(DrainReason, Instant)>,
@@ -315,6 +324,7 @@ struct Life {
     /// A request's panic was caught.
     defect: bool,
     renderer: Option<RendererFacts>,
+    lost_gpus: Vec<LostGpu>,
     degradations_sent: usize,
 }
 
@@ -364,6 +374,27 @@ impl Lifecycle {
         if life.renderer.replace(facts).is_none() {
             life.baseline_footprint = None;
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    pub(crate) fn note_first_loss_of_gpu(&self, lost: LostGpu) {
+        alpha2_os::diagnostic!("alpha2-host lost the GPU {}: {}", lost.name, lost.reason);
+        let mut life = self.lock();
+        if life
+            .lost_gpus
+            .iter()
+            .all(|earlier| earlier.name != lost.name)
+        {
+            life.lost_gpus.push(lost);
+        }
+    }
+
+    fn all_degradations(&self) -> Vec<Value> {
+        let mut all = (self.degradations)();
+        all.extend(self.lock().lost_gpus.iter().map(
+            |lost| json!({ "kind": "gpu", "name": lost.name, "on": null, "reason": lost.reason }),
+        ));
+        all
     }
 
     pub(crate) fn record_defect(&self) {
@@ -422,7 +453,7 @@ impl Lifecycle {
         &self,
         out: &Responder,
     ) -> Result<(), crate::protocol::HostError> {
-        self.announce(&(self.degradations)(), out)
+        self.announce(&self.all_degradations(), out)
     }
 
     fn announce(
@@ -446,7 +477,7 @@ impl Lifecycle {
 
     /// `{type: "state", state, reason, details}` as the host is now.
     pub(crate) fn state_message(&self) -> Value {
-        let degradations = (self.degradations)();
+        let degradations = self.all_degradations();
         self.lock().degradations_sent = degradations.len();
         self.state_message_with(&degradations)
     }
@@ -460,7 +491,7 @@ impl Lifecycle {
 
     /// `{state, reason, details}` as the host is now.
     pub(crate) fn status(&self) -> Value {
-        self.status_with(&(self.degradations)())
+        self.status_with(&self.all_degradations())
     }
 
     fn status_with(&self, degradations: &[Value]) -> Value {

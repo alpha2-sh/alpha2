@@ -203,12 +203,12 @@ async function openVideoTrack(
     const refusal = await videoDecodeRefusal(resource, track);
     if (refusal !== undefined) return { input, track, refusal };
     const orientation = await readVideoOrientation(resource, track);
-    const clock = await readPictureClock(track, binding);
+    const clock = await readPictureClock(resource, track, binding);
     const packets = new EncodedPacketSink(track);
     const sampleAspect = await streamSampleAspect(track, packets, binding);
     const decoding = {
       packets,
-      keyframes: new KeyframeIndex(new KeyPictures(packets, clock.grid)),
+      keyframes: new KeyframeIndex(new KeyPictures(track, clock)),
       chromaSiting: await streamChromaSiting(track, packets, binding),
       streamColor: await track.getColorSpace(),
       sampleAspect,
@@ -651,6 +651,9 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       const reversed = this.#reverse.presentedAt(target);
       if (reversed !== undefined) return answer(reversed);
     }
+    const scrubs = onNearest !== undefined;
+    const neededFrom = scrubs ? target - PASSED_TICKS_KEPT : target;
+    this.#skipTo(neededFrom);
     let start: KeyframeStart | undefined;
     let mustSeek =
       seek ||
@@ -677,6 +680,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       start ??= await this.#keyframeStart(target + this.#slack);
       this.#requireOpen();
       this.#startAt(start, request.generation);
+      this.#skipTo(neededFrom);
     }
     const giveNearest = (nearest: VideoFrame): boolean => {
       const ticks = ticksFromVideoFrame(nearest);
@@ -694,11 +698,9 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     const left =
       !mustSeek && last === undefined ? this.#cache.newest() : undefined;
     if (left !== undefined) giveNearest(left);
-    const scrubs = onNearest !== undefined;
     this.#lastTargetTicks = target;
     this.#cursorTicks = target;
     if (scrubs) this.#scrubbedTicks = target;
-    this.#skipTo(scrubs ? target - PASSED_TICKS_KEPT : target);
     for (;;) {
       if (this.#iterator === undefined) {
         throw new RangeError(
@@ -750,9 +752,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
 
   #startAt(start: KeyframeStart, generation: number): void {
     this.#sink = this.#newSink();
-    this.#iterator = this.#sink
-      .samplesFromStored(start.storedSeconds)
-      [Symbol.asyncIterator]();
+    this.#iterator = this.#sink.samplesFrom(start)[Symbol.asyncIterator]();
     this.#place = {};
     this.#generation = generation;
     this.#headSinceSeek = start.head;
@@ -761,7 +761,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   }
 
   #newSink(): PictureSink {
-    return new PictureSink(this.#track, this.#clock.grid, {
+    return new PictureSink(this.#track, this.#clock, {
       hardwareAcceleration: this.#hardwareAcceleration,
     });
   }
@@ -783,7 +783,13 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     const iterator = this.#iterator;
     if (iterator === undefined) throw new Error("no forward decode is open");
     try {
-      return await this.#nextSample(iterator, signal, this.#place);
+      for (;;) {
+        const next = await this.#nextSample(iterator, signal, this.#place);
+        if (next.done === true || !this.#sink.isHidden(next.value)) return next;
+        this.#decodedAny = true;
+        next.value.close();
+        this.#requireOpen();
+      }
     } catch (error) {
       if (this.#place.pending !== undefined) this.#leaveCursor();
       else {
@@ -860,12 +866,10 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     await this.#resetIterator();
     this.#cache.clear();
     this.#reverse.clear();
-    const { storedSeconds } = await this.#keyframeStart(target);
+    const start = await this.#keyframeStart(target);
     this.#requireOpen();
     this.#sink = this.#newSink();
-    const iterator = this.#sink
-      .samplesFromStored(storedSeconds)
-      [Symbol.asyncIterator]();
+    const iterator = this.#sink.samplesFrom(start)[Symbol.asyncIterator]();
     let floor: bigint | undefined;
     try {
       for (;;) {
@@ -878,6 +882,10 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         }
         const sample = next.value;
         this.#decodedAny = true;
+        if (this.#sink.isHidden(sample)) {
+          sample.close();
+          continue;
+        }
         try {
           const ticks = microsecondsToTicks(sample.microsecondTimestamp);
           if (ticks > target + this.#slack) {
@@ -929,7 +937,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     const from = key ?? (await this.#keyframes.first());
     const head = key === null;
     return from === null || from.shownSeconds > seconds
-      ? { shownSeconds: seconds, storedSeconds: seconds, head }
+      ? { edit: 0, shownSeconds: seconds, storedSeconds: seconds, head }
       : { ...from, head };
   }
 
@@ -956,10 +964,13 @@ function frameTicks(frame: VideoFrame): bigint {
   );
 }
 
+interface FoundKey extends KeyPicture {
+  untilSeconds: number;
+}
+
 class KeyframeIndex {
   readonly #pictures: KeyPictures;
-  readonly #foundUntil = new Map<number, number>();
-  #starts: KeyPicture[] = [];
+  #found: FoundKey[] = [];
 
   constructor(pictures: KeyPictures) {
     this.#pictures = pictures;
@@ -970,25 +981,28 @@ class KeyframeIndex {
   }
 
   async before(seconds: number): Promise<KeyPicture | null> {
-    const known = this.#starts
-      .filter(({ shownSeconds }) => shownSeconds <= seconds)
+    const at = this.#pictures.editAt(seconds);
+    const known = this.#found
+      .filter(
+        ({ edit, shownSeconds }) => edit === at && shownSeconds <= seconds,
+      )
       .at(-1);
-    if (
-      known !== undefined &&
-      seconds <=
-        (this.#foundUntil.get(known.shownSeconds) ?? known.shownSeconds)
-    )
-      return known;
+    if (known !== undefined && seconds <= known.untilSeconds) return known;
     const key = await this.#pictures.before(seconds);
     if (key === null) return null;
-    const start = key.shownSeconds;
-    const last = this.#foundUntil.get(start);
-    if (last === undefined)
-      this.#starts = [...this.#starts, key].sort(
-        (a, b) => a.shownSeconds - b.shownSeconds,
-      );
-    this.#foundUntil.set(start, Math.max(last ?? start, seconds));
-    return key;
+    const again = this.#found.find(
+      ({ edit, storedSeconds }) =>
+        edit === key.edit && storedSeconds === key.storedSeconds,
+    );
+    if (again !== undefined) {
+      again.untilSeconds = Math.max(again.untilSeconds, seconds);
+      return again;
+    }
+    const found = { ...key, untilSeconds: seconds };
+    this.#found = [...this.#found, found].sort(
+      (a, b) => a.shownSeconds - b.shownSeconds,
+    );
+    return found;
   }
 }
 

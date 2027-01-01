@@ -11,6 +11,7 @@ const WINDOW_BYTES: usize = 4 << 20;
 pub(crate) struct KernelScratch {
     pub(super) constants: Constants,
     pub(super) rows: RowWindow,
+    pub(super) to_rows: RowWindow,
     pub(super) line: Vec<[f32; 4]>,
 }
 
@@ -103,6 +104,7 @@ pub(super) fn texel_offset(offset: f64, extent: u32) -> (i64, f32) {
 pub(super) struct FixedTaps {
     offsets: Vec<[f32; 2]>,
     placed: Option<PlacedTaps>,
+    input: usize,
 }
 
 struct PlacedTaps {
@@ -136,6 +138,10 @@ impl PlacedTaps {
                 }
             })
             .collect::<Vec<_>>();
+        Self::of(taps)
+    }
+
+    fn of(taps: Vec<PlacedTap>) -> Self {
         let range = |of: fn(&PlacedTap) -> i64| {
             let least = taps.iter().map(of).min().unwrap_or(0);
             [least, taps.iter().map(of).max().unwrap_or(0)]
@@ -151,13 +157,52 @@ impl PlacedTaps {
 
 impl FixedTaps {
     pub(super) fn new(context: &KernelContext<'_>, offsets: Vec<[f32; 2]>) -> Self {
-        let place = context.source_a.size() == context.size;
+        Self::of(context, offsets, 0)
+    }
+
+    fn of(context: &KernelContext<'_>, offsets: Vec<[f32; 2]>, input: usize) -> Self {
+        let image = [context.source_a, context.source_b][input];
+        let place = image.size() == context.size;
         #[cfg(test)]
         let place = place && !SAMPLE_TAPS.get();
         Self {
             placed: place.then(|| PlacedTaps::new(context.size, &offsets)),
             offsets,
+            input,
         }
+    }
+
+    pub(super) fn whole_texels(
+        context: &KernelContext<'_>,
+        steps: &[[f32; 2]],
+        input: usize,
+    ) -> Self {
+        let [width, height] = context.resolution();
+        let mut taps = Self::of(
+            context,
+            steps.iter().map(|[x, y]| [x / width, y / height]).collect(),
+            input,
+        );
+        if let Some(placed) = &mut taps.placed {
+            *placed = PlacedTaps::of(
+                steps
+                    .iter()
+                    .map(|&[x, y]| {
+                        let ((column, across), (row, down)) = (
+                            texel_offset(x.into(), context.size.width),
+                            texel_offset(y.into(), context.size.height),
+                        );
+                        PlacedTap {
+                            column,
+                            row,
+                            across,
+                            down,
+                        }
+                    })
+                    .collect(),
+            );
+        }
+        taps
     }
 
     pub(super) fn each(
@@ -172,18 +217,32 @@ impl FixedTaps {
         let Some(placed) = &self.placed else {
             for (index, offset) in self.offsets.iter().enumerate() {
                 shade_row(context, y, x0, samples, |_, uv| {
-                    context.sample_src([uv[0] + offset[0], uv[1] + offset[1]])
+                    let uv = [uv[0] + offset[0], uv[1] + offset[1]];
+                    context.texels[self.input].sample(uv[0], uv[1])
                 });
                 put(index, samples);
             }
             return;
         };
+        let image = [context.source_a, context.source_b][self.input];
         let [left, right] = placed.columns;
         #[allow(clippy::cast_possible_truncation)]
         let width = samples.len() + left.abs_diff(right) as usize + 1;
-        rows.fit(context.source_a, i64::from(x0) + left, width, placed.rows);
+        rows.fit(image, i64::from(x0) + left, width, placed.rows);
         for (index, tap) in placed.taps.iter().enumerate() {
-            match rows.pair(context.source_a, i64::from(y) + tap.row) {
+            if tap.across == 0.0 && tap.down == 0.0 {
+                let row = rows.row(image, i64::from(y) + tap.row);
+                #[allow(clippy::cast_possible_truncation)]
+                let first = left.abs_diff(tap.column) as usize;
+                if let Some(row) = row {
+                    put(index, &row[first..first + samples.len()]);
+                } else {
+                    samples.fill([0.0; 4]);
+                    put(index, samples);
+                }
+                continue;
+            }
+            match rows.pair(image, i64::from(y) + tap.row) {
                 Some(pair) => {
                     #[allow(clippy::cast_possible_truncation)]
                     let first = left.abs_diff(tap.column) as usize;
