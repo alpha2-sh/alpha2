@@ -306,6 +306,26 @@ test("a frame shows what its container's crop leaves", () => {
       assert.equal(part.timestamp, 40_000);
       assert.equal(frame.closed, true);
     }
+    const stated = { left: 8, width: 120, height: 96 };
+    for (const [x, aspect, cut, visibleRect, shown] of [
+      [0, undefined, undefined, { x: 8, y: 0, width: 120, height: 96 }, 120],
+      [
+        0,
+        { num: 4, den: 3 },
+        crop,
+        { x: 18, y: 8, width: 90, height: 72 },
+        120,
+      ],
+      [8, undefined, crop, { x: 18, y: 8, width: 90, height: 72 }, 90],
+    ]) {
+      const part = shownAs(decoded("I420", x), aspect, cut, stated);
+      assert.deepEqual(part.visibleRect, visibleRect);
+      assert.equal(part.displayWidth, shown);
+    }
+    for (const other of [stated, { ...stated, left: 0 }]) {
+      const frame = decoded("I420", other.left);
+      assert.equal(shownAs(frame, undefined, undefined, other), frame);
+    }
     const kept = decoded("I420");
     assert.equal(shownAs(kept, undefined, { ...crop, left: 108 }), kept);
     assert.equal(shownAs(kept, undefined), kept);

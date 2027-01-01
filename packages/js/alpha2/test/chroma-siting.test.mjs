@@ -17,7 +17,7 @@ import {
   chromaSitingForStream,
   needsFirstPacket,
   sampleAspectForStream,
-  visibleSizeForStream,
+  visiblePartForStream,
 } from "../dist/chroma-siting.js";
 import { WebCodecsVideoDecoder } from "../dist/media.js";
 import { MediabunnyVideoDecoder } from "../dist/mediabunny.js";
@@ -198,17 +198,17 @@ test("a stream's parameter sets say the shape of its samples, as FFmpeg's decode
   );
 });
 
-test("a stream's visible size is its coded picture less the crop", async () => {
+test("a stream's visible part is its coded picture less the crop", async () => {
   for (const [name, size] of [
-    ["h264-bt709-crop-bottom.mp4", { width: 128, height: 90 }],
-    ["h264-bt709-crop-left.mp4", { width: 120, height: 96 }],
-    ["h264-bt709-copy.ts", { width: 128, height: 96 }],
-    ["hevc-hvc1.mp4", { width: 64, height: 48 }],
+    ["h264-bt709-crop-bottom.mp4", { left: 0, width: 128, height: 90 }],
+    ["h264-bt709-crop-left.mp4", { left: 8, width: 120, height: 96 }],
+    ["h264-bt709-copy.ts", { left: 0, width: 128, height: 96 }],
+    ["hevc-hvc1.mp4", { left: 0, width: 64, height: 48 }],
     ["vp9.webm", undefined],
   ]) {
     const { codec, description, packet } = await streamOf(name);
     assert.deepEqual(
-      visibleSizeForStream(wasm, codec, description, packet),
+      visiblePartForStream(wasm, codec, description, packet),
       size,
       name,
     );
@@ -219,17 +219,17 @@ test("the sequence header that the first picture uses is read where the record l
   for (const name of ["h264-two-sps.mp4", "hevc-two-sps.mp4"]) {
     const { codec, description, packet } = await streamOf(name);
     const facts = (first) => [
-      visibleSizeForStream(wasm, codec, description, first),
+      visiblePartForStream(wasm, codec, description, first),
       sampleAspectForStream(wasm, codec, description, first),
       chromaSitingForStream(wasm, codec, description, first),
     ];
     assert.ok(packet, name);
     assert.deepEqual(
       facts(packet),
-      [{ width: 128, height: 90 }, { num: 4, den: 3 }, "top-left"],
+      [{ left: 0, width: 128, height: 90 }, { num: 4, den: 3 }, "top-left"],
       name,
     );
-    assert.deepEqual(facts(null)[0], { width: 128, height: 96 }, name);
+    assert.deepEqual(facts(null)[0], { left: 0, width: 128, height: 96 }, name);
   }
   for (const name of ["h264-bt709-copy.mp4", "hevc-hvc1.mp4"])
     assert.equal((await streamOf(name)).packet, undefined, name);

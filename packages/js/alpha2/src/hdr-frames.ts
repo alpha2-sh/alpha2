@@ -6,6 +6,7 @@ import type {
   ContainerCrop,
   PictureSize,
   SampleAspect,
+  VisiblePart,
 } from "./chroma-siting.js";
 import type { FrameUploadReceipt } from "./effects.js";
 import type { KnownErrorCode } from "./export-failure.js";
@@ -41,7 +42,8 @@ export {
   type SampleAspect,
   sampleAspectForStream,
   type VideoHeaderBinding,
-  visibleSizeForStream,
+  visiblePartForStream,
+  type VisiblePart,
 } from "./chroma-siting.js";
 
 /** Frame metadata a planar copy carries beyond the `VideoFrame` itself. */
@@ -598,16 +600,33 @@ export function withinCrop(
   return width > 0 && height > 0 ? { width, height } : visible;
 }
 
+/**
+ * How many columns that the stream hides at the left are in a decoded picture `width` wide, whose
+ * `visible` part its headers state. FFmpeg's `av_frame_apply_cropping` leaves those in that are in
+ * front of an aligned address, and browsers' software decoders show them.
+ */
+export function shownHiddenColumns(
+  width: number,
+  visible: VisiblePart | undefined,
+): number {
+  if (visible === undefined) return 0;
+  const more = width - visible.width;
+  return more > 0 && more <= visible.left ? more : 0;
+}
+
 function croppedRect(
   frame: VideoFrame,
-  visible: DOMRectReadOnly,
+  decoded: DOMRectReadOnly,
+  hidden: number,
   crop: ContainerCrop | undefined,
-): DOMRectInit | undefined {
+): (PictureSize & { x: number; y: number }) | undefined {
+  const visible = { width: decoded.width - hidden, height: decoded.height };
   const size = withinCrop(visible, crop);
-  if (crop === undefined || size === visible) return undefined;
+  const cut = size === visible ? undefined : crop;
+  if (hidden === 0 && cut === undefined) return undefined;
   const [columns, rows] = chromaStep(frame.format);
-  const x = visible.x + crop.left;
-  const y = visible.y + crop.top;
+  const x = decoded.x + hidden + (cut?.left ?? 0);
+  const y = decoded.y + (cut?.top ?? 0);
   return {
     x: x - (x % columns),
     y: y - (y % rows),
@@ -626,21 +645,24 @@ function chromaStep(
 }
 
 /**
- * `frame` less what its track's `crop` hides, with the display size the sample `aspect` gives what
- * is left: itself when it is that already, else a new frame over the same picture, and `frame` is
- * closed. Safari's decoders ignore the display aspect of their configuration, and a frame a demuxer
- * merged from color and alpha planes has none.
+ * `frame` less what its track's `crop` hides and what its decoder left of the columns the stream
+ * hides, which `stated` tells, with the display size the sample `aspect` gives what is left: itself
+ * when it is that already, else a new frame over the same picture, and `frame` is closed. Safari's
+ * decoders ignore the display aspect of their configuration, and a frame a demuxer merged from color
+ * and alpha planes has none.
  */
 export function shownAs(
   frame: VideoFrame,
   aspect: SampleAspect | undefined,
   crop?: ContainerCrop,
+  stated?: VisiblePart,
 ): VideoFrame {
   const visible = frame.visibleRect;
   if (!visible) return frame;
-  const visibleRect = croppedRect(frame, visible, crop);
+  const hidden = shownHiddenColumns(visible.width, stated);
+  const visibleRect = croppedRect(frame, visible, hidden, crop);
   if (aspect === undefined && visibleRect === undefined) return frame;
-  const size = withinCrop(visible, crop);
+  const size = visibleRect ?? visible;
   const shown = squarePixelSize(size.width, size.height, aspect);
   if (
     visibleRect === undefined &&

@@ -34,6 +34,7 @@ export {
   streamCrop,
   streamSampleAspect,
   streamSound,
+  streamVisiblePart,
   streamVisibleSize,
   videoDecodeRefusal,
   videoTrackFacts,

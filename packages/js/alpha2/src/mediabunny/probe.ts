@@ -24,7 +24,8 @@ import {
   type SampleAspect,
   sampleAspectForStream,
   type VideoHeaderBinding,
-  visibleSizeForStream,
+  visiblePartForStream,
+  type VisiblePart,
 } from "../chroma-siting.js";
 import type { ColorMetadata } from "../generated/project-schema.js";
 import {
@@ -133,6 +134,22 @@ export async function streamSampleAspect(
 }
 
 /**
+ * What the H.264 or HEVC parameter sets of `track` leave of its coded pictures, `undefined` when
+ * they do not say. `read` is that of {@link streamCrop}.
+ */
+export async function streamVisiblePart(
+  track: InputVideoTrack,
+  packets: EncodedPacketSink,
+  binding: VideoHeaderBinding,
+  read = nullOnFailure,
+): Promise<VisiblePart | undefined> {
+  return visiblePartForStream(
+    binding,
+    ...(await streamHeader(track, packets, binding, read)),
+  );
+}
+
+/**
  * The size of `track`'s picture before its rotation: less the crop its H.264 or HEVC parameter sets
  * declare, where mediabunny may state the coded size, and less the container's `crop`. `crop` and
  * `read` are those of {@link streamCrop}.
@@ -145,10 +162,7 @@ export async function streamVisibleSize(
   read = nullOnFailure,
 ): Promise<PictureSize> {
   return withinCrop(
-    visibleSizeForStream(
-      binding,
-      ...(await streamHeader(track, packets, binding, read)),
-    ) ?? {
+    (await streamVisiblePart(track, packets, binding, read)) ?? {
       width: track.codedWidth,
       height: track.codedHeight,
     },
