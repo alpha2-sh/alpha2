@@ -734,6 +734,93 @@ fn the_missing_fonts_of_cached_frames_are_named() {
     }
 }
 
+#[test]
+fn a_frame_dump_has_cached_frames_in_the_order_of_the_video() {
+    let directory = scratch_directory("cache-frame-dump");
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "tests::render_cache::frame_dump_child",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("ALPHA2_EXPORT_FRAMES_Y4M", directory.join("frames.y4m"))
+        .output()
+        .expect("child");
+    alpha2_test_support::assert_child_ran(&output, "frame_dump_child");
+}
+
+#[test]
+#[ignore = "run by a_frame_dump_has_cached_frames_in_the_order_of_the_video"]
+fn frame_dump_child() {
+    let dump = PathBuf::from(std::env::var_os("ALPHA2_EXPORT_FRAMES_Y4M").expect("a dump"));
+    let directory = dump.parent().expect("directory");
+    let mut host = create_host_with(
+        VideoDecodePolicy::Software,
+        crate::config::RendererPolicy::Cpu,
+    )
+    .expect("host");
+    let frames = 45_i64;
+    let frame_ticks = 4_000;
+    let names = (0..frames).map(|index| format!("gray{index}"));
+    let sources = names.clone().zip(1_u8..).map(|(id, level)| {
+        let level = f64::from(level) / 50.0;
+        json!({"id": id, "kind": "generated", "generator": {"type": "fill", "paint": {
+            "type": "solid", "color": {"red": level, "green": level, "blue": level, "alpha": 1}}}})
+    });
+    let clips = names.zip(0_i64..).map(|(id, index)| {
+        json!({"id": id, "source_id": id,
+            "timeline_range": {"start": index * frame_ticks, "end": (index + 1) * frame_ticks},
+            "source_range": {"start": 0, "end": frame_ticks}})
+    });
+    let project = json!({
+        "schema_version": 1, "id": "grays", "name": "Grays",
+        "settings": {"width": 32, "height": 32,
+                     "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
+        "sources": sources.collect::<Vec<_>>(),
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video",
+                                 "clips": clips.collect::<Vec<_>>()}]}
+    });
+    let mut dumped = |from: i64, until: i64, cached: bool| {
+        let mut request = json!({
+            "protocolVersion": 2, "operation": "export", "requestId": "dump",
+            "project": project, "assets": {},
+            "startTicks": from * frame_ticks, "endTicks": until * frame_ticks,
+            "frameRate": {"num": 30, "den": 1},
+            "includeAudio": false, "videoCodec": "mpeg4-part2",
+            "output": directory.join("out.mp4"), "overwrite": true,
+        });
+        if cached {
+            request["renderCache"] =
+                json!({"directory": directory.join("cache"), "backlog": "wait"});
+        }
+        let request = parse_request(&request.to_string()).expect("request");
+        let result = host.handle(request, &mut |_| Ok(())).expect("export");
+        let hits = result["renderCache"]["hits"].as_u64();
+        (hits, std::fs::read(&dump).expect("the dump"))
+    };
+    let (_, plain) = dumped(0, frames, false);
+    assert_eq!(dumped(10, 20, true).0, Some(0));
+    let (hits, mixed) = dumped(0, frames, true);
+    assert_eq!(hits, Some(10));
+    let lumas = |bytes: &[u8]| {
+        let picture = b"FRAME\n".len() + 32 * 32 * 3 / 2;
+        let pictures = bytes.len() - bytes.len() % picture;
+        let first = bytes.len() - pictures + b"FRAME\n".len();
+        bytes[first..]
+            .iter()
+            .step_by(picture)
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    let wanted = lumas(&plain);
+    assert_eq!(wanted.len(), 45);
+    assert!(wanted.is_sorted_by(|a, b| a < b), "{wanted:?}");
+    assert_eq!(lumas(&mixed), wanted);
+    assert!(mixed == plain, "the dumps differ beyond their order");
+}
+
 fn slideshow_request(
     shows: &[(&str, &str)],
     pictures: &[(&str, &str)],
