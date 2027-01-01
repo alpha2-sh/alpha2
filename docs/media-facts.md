@@ -29,7 +29,7 @@ What reads a length needs one: fitting media to it, or trimming to an open end. 
 
 ### Start
 
-`fingerprint.start_ticks` is where the first picture or sound is, on the same timeline. Most files begin at 0 and have none. A transport stream counts from any time, and a recording or an edit can begin late.
+`fingerprint.start_ticks` is where the first picture or sound is, on the same timeline. Most files begin at 0 and have none. A transport stream counts from any time, and a recording or an edit can begin late. Its clock wraps after 26.5 hours; a stream that begins before that is counted on past it.
 
 - It is the earliest presentation time over all video and audio tracks, in the order they are shown. An encoder's delay at the start of a sound counts as sound.
 - It is absent at 0 and below, and without a length. A comparison never reads it.

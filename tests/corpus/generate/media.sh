@@ -532,6 +532,12 @@ PATCH
   # Inexact demuxer seeks: MPEG-TS marks every packet a keyframe; Matroska rounds to milliseconds.
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy -f mpegts h264-bt709-copy.ts
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy -fflags +bitexact h264-bt709-copy.mkv
+  # MPEG-TS times have 33 bits at 90 kHz (ISO/IEC 13818-1, 2.4.3.7), which wrap at 95 443.717689 s.
+  for start in wraps:95441.3 before-wrap:95041.3; do
+    "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 \
+      -map 0:v -map 1:a -c:v copy -c:a aac -b:a 64k -flags:a +bitexact \
+      -output_ts_offset "${start#*:}" -f mpegts "clock-${start%%:*}.ts"
+  done
   # A left crop below FFmpeg's alignment, and no VUI (chroma siting inferred, reported unspecified).
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy -bsf:v h264_metadata=crop_left=8 h264-bt709-crop-left.mp4
   # A bottom crop, so a hardware surface is taller than the picture.

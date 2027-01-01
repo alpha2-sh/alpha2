@@ -17,6 +17,7 @@ export {
   defaultVideoTrack,
   removedEncoderDelay,
 } from "./mediabunny/shared.js";
+export { INPUT_FORMATS } from "./mediabunny/input-formats.js";
 export {
   MediabunnyVideoDecoder,
   type MediabunnyVideoDecoderOptions,

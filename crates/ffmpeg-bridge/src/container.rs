@@ -20,6 +20,7 @@ use rsmpeg::{
     avcodec::AVPacket,
     avformat::{
         AVFormatContextInput, AVFormatContextOutput, AVIOContextContainer, AVIOContextCustom,
+        AVStreamRef,
     },
     avutil::{AVDictionary, AVMem},
     error::RsmpegError,
@@ -75,6 +76,7 @@ pub struct DemuxInput {
     read_error: ReadError,
     interrupt: Arc<InputInterrupt>,
     retimed: Vec<(usize, Retimed)>,
+    clock_lead: i64,
 }
 
 /// The failure a custom input's reader returned last, which `FFmpeg` sees only as `AVERROR_EXIT`.
@@ -172,6 +174,10 @@ impl DemuxInput {
             let Some(mut packet) = self.unless_read_failed(packet)? else {
                 return Ok(None);
             };
+            if self.clock_lead != 0 {
+                packet.set_pts(self.stated_time(packet.pts));
+                packet.set_dts(self.stated_time(packet.dts));
+            }
             if self.retime_packet(&mut packet)? {
                 return Ok(Some(packet));
             }
@@ -207,6 +213,34 @@ impl DemuxInput {
         let timestamp = self.demuxed_seek_time(stream_index, timestamp, flags);
         let sought = self.input.seek(stream_index, timestamp, flags);
         self.unless_read_failed(sought)
+    }
+
+    fn count_on_past_a_wrap(&mut self) {
+        // `FFmpeg` counts a stream that starts in the last minute before its 33-bit clock wraps from
+        // below zero (`update_wrap_reference` in its `libavformat/demux.c`).
+        const WRAP: i64 = 1 << 33;
+        let below_zero = |stream: &AVStreamRef<'_>| {
+            stream.start_time != ffi::AV_NOPTS_VALUE && stream.start_time < 0
+        };
+        if self.input.iformat().name() != c"mpegts" || !self.streams().iter().any(below_zero) {
+            return;
+        }
+        self.clock_lead = WRAP;
+        for stream in 0..self.streams().len() {
+            self.set_start_time(stream, |start| start.saturating_add(WRAP));
+        }
+        if self.input.start_time != ffi::AV_NOPTS_VALUE {
+            let start = self.input.start_time.saturating_add(WRAP * 100 / 9);
+            // SAFETY: the context is exclusively borrowed; `start_time` is a plain field.
+            unsafe { (*self.input.as_mut_ptr()).start_time = start };
+        }
+    }
+
+    fn stated_time(&self, demuxed: i64) -> i64 {
+        if demuxed == ffi::AV_NOPTS_VALUE {
+            return demuxed;
+        }
+        demuxed.saturating_add(self.clock_lead)
     }
 
     /// `FFmpeg` keeps the error of a read across seeks and returns it at the end of the file.
@@ -419,6 +453,10 @@ impl DemuxInput {
             .filter(|_| by_time)
             .and_then(|stream| self.retimed(stream));
         match retimed {
+            None if by_time && stream < 0 => {
+                timestamp.saturating_sub(self.clock_lead.saturating_mul(100) / 9)
+            }
+            None if by_time => timestamp.saturating_sub(self.clock_lead),
             None => timestamp,
             Some(Retimed::Whole { packets, .. }) => match keyframe_of(packets, timestamp) {
                 Some(keyframe) => keyframe.demuxed_pts,
@@ -557,7 +595,9 @@ impl DemuxInput {
     #[must_use]
     pub fn keyframe_before(&self, stream: usize, timestamp: i64) -> Option<i64> {
         match self.retimed(stream) {
-            None => self.demuxed_keyframe_before(stream, timestamp),
+            None => self
+                .demuxed_keyframe_before(stream, timestamp.saturating_sub(self.clock_lead))
+                .map(|keyframe| self.stated_time(keyframe)),
             Some(Retimed::Whole { packets, .. }) => {
                 keyframe_of(packets, timestamp).map(|packet| packet.dts)
             }
@@ -590,7 +630,7 @@ impl DemuxInput {
         Some(IndexEntry {
             position: entry.pos,
             size: entry.size(),
-            timestamp: entry.timestamp,
+            timestamp: self.stated_time(entry.timestamp),
             keyframe: entry.flags() & ffi::AVINDEX_KEYFRAME.cast_signed() != 0,
         })
     }
@@ -928,13 +968,16 @@ fn open_with(
     {
         return Err(OpenFailure::Read(error));
     }
-    Ok(DemuxInput {
+    let mut input = DemuxInput {
         input,
         _custom: custom,
         read_error,
         interrupt,
         retimed: Vec::new(),
-    })
+        clock_lead: 0,
+    };
+    input.count_on_past_a_wrap();
+    Ok(input)
 }
 
 /// Up to the first 1 MiB of an input, for [`refused_format`].

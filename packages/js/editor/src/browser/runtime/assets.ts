@@ -13,6 +13,7 @@ import type { TrackDecodeFacts } from "alpha2/hdr-frames";
 import { raceAbort } from "alpha2/abort";
 import type { AudioStreamFacts } from "alpha2/assets";
 import {
+  INPUT_FORMATS,
   AudioTrackSink,
   defaultAudioTrack,
   defaultVideoTrack,
@@ -29,7 +30,7 @@ import { TICKS_PER_SECOND } from "alpha2/project";
 import type { ColorMetadata } from "alpha2/project";
 import { OffscreenTextRasterizer, type TextBreaksBinding } from "alpha2/text";
 import type { BrowserTextTexture } from "alpha2/text";
-import { ALL_FORMATS, Input } from "mediabunny";
+import { Input } from "mediabunny";
 import type { InputVideoTrack } from "mediabunny";
 import { isRangeFile, mediaSource } from "./range-file.js";
 import {
@@ -731,7 +732,7 @@ async function readVideoProbe(
 ): Promise<VideoProbe> {
   const input = new Input({
     source: mediaSource(file),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   try {
     const track = await defaultVideoTrack(input);
@@ -851,7 +852,7 @@ async function containerSpan(
 ): Promise<MediaSpan> {
   const input = new Input({
     source: mediaSource(file),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   try {
     return await mediaSpan(input, file, wasmUrl);
@@ -899,7 +900,7 @@ async function probeAudio(
 ): Promise<AudioDecoding & MediaSpan> {
   const input = new Input({
     source: mediaSource(file),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   try {
     const track = await defaultAudioTrack(input);
@@ -928,7 +929,7 @@ export async function streamPeaks(
 ): Promise<Float32Array | null> {
   const input = new Input({
     source: mediaSource(file, { cache: false }),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   try {
     const track = await defaultAudioTrack(input);

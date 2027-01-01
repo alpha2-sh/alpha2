@@ -1,5 +1,4 @@
 import {
-  ALL_FORMATS,
   BufferTarget,
   Conversion,
   Input,
@@ -16,7 +15,11 @@ import {
   MEMORY_OUTPUT_COPIES,
   WritableFileDestination,
 } from "alpha2/export-destination";
-import { defaultAudioTrack, defaultVideoTrack } from "alpha2/mediabunny";
+import {
+  INPUT_FORMATS,
+  defaultAudioTrack,
+  defaultVideoTrack,
+} from "alpha2/mediabunny";
 import { EditorError } from "../../core/document.js";
 import { displaySize, probeEvidence } from "./fingerprint.js";
 import { proxyDirectory } from "./proxy-storage.js";
@@ -75,7 +78,7 @@ export async function convertProxy(
   signal?.throwIfAborted();
   const input = new Input({
     source: mediaSource(file, { cache: false }),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   // Installed before setup awaits, so an earlier abort cancels the conversion once it exists.
   let cancel = () => {};

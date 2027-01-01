@@ -132,6 +132,89 @@ fn speech_after_silence_has_its_own_length() {
 }
 
 #[test]
+fn a_transport_stream_is_counted_on_past_the_wrap_of_its_clock() {
+    const FILES_APART: i64 = 400 * alpha2_time::TICKS_PER_SECOND;
+    let cancel = CancelToken::default();
+    let [wrapping, other] = ["clock-wraps.ts", "clock-before-wrap.ts"].map(corpus);
+    let facts = |path: &Path| file_facts(path, false, &cancel).expect("facts");
+    let ends = |path: &Path| {
+        let facts = facts(path);
+        [facts.start, facts.end].map(|at| at.expect("measured").ticks())
+    };
+    assert_eq!(ends(&wrapping), [11_453_121_440, 11_453_364_640]);
+    assert_eq!(ends(&other).map(|at| at + FILES_APART), ends(&wrapping));
+    assert_eq!(facts(&wrapping).frame_rate, FrameRate::new(30, 1).ok());
+
+    let pictures = |path: &Path| {
+        let mut decoder = NativeDecoder::open(path).expect("pictures");
+        let mut pictures = Vec::new();
+        while let DecodeEvent::Video(frame) = decoder.decode_next(&cancel).expect("picture") {
+            pictures.push(frame);
+        }
+        pictures
+    };
+    let (moved, kept) = (pictures(&wrapping), pictures(&other));
+    assert_eq!((moved.len(), moved[0].pts.ticks()), (60, 11_453_124_000));
+    for (index, (moved, kept)) in moved.iter().zip(&kept).enumerate() {
+        assert_eq!(moved.pts.ticks(), kept.pts.ticks() + FILES_APART, "{index}");
+        assert!(moved.planes == kept.planes, "picture {index}");
+    }
+    let mut decoder = NativeDecoder::open(wrapping.as_path()).expect("pictures");
+    for index in [45, 10, 31, 0, 59] {
+        let sought = decoder
+            .seek(
+                DecodeRequest {
+                    source: alpha2_media::SourceId::new("clock").expect("source ID"),
+                    time: moved[index].pts,
+                    kind: alpha2_media::DecodeRequestKind::Seek,
+                    generation: 0,
+                },
+                &cancel,
+            )
+            .expect("a seek");
+        assert!(
+            sought.event == DecodeEvent::Video(moved[index].clone()),
+            "picture {index}"
+        );
+    }
+
+    let sound = |path: &Path, from: Option<i64>| {
+        let mut decoder = NativeAudioDecoder::open(path, 48_000).expect("sound");
+        let first = match from {
+            None => decoder.decode_next(&cancel).expect("sound"),
+            Some(from) => {
+                let request = DecodeRequest {
+                    source: alpha2_media::SourceId::new("clock").expect("source ID"),
+                    time: MediaTime::from_ticks(from),
+                    kind: alpha2_media::DecodeRequestKind::Seek,
+                    generation: 0,
+                };
+                decoder.seek(request, &cancel).expect("a seek").event
+            }
+        };
+        let mut samples = Vec::new();
+        let mut next = first;
+        while let DecodeEvent::Audio(block) = next {
+            samples.push((block.start_sample, block.channels));
+            next = decoder.decode_next(&cancel).expect("sound");
+        }
+        samples
+    };
+    let second = alpha2_time::TICKS_PER_SECOND;
+    for from in [None, Some(second / 2), Some(3 * second / 2)] {
+        let from = from.map(|after| ends(&other)[0] + after);
+        let moved = sound(&wrapping, from.map(|at| at + FILES_APART));
+        let kept = sound(&other, from);
+        assert!(kept.len() > 10, "from {from:?}");
+        for (moved, kept) in moved.iter().zip(&kept) {
+            assert_eq!(moved.0, kept.0 + 400 * 48_000, "from {from:?}");
+            assert!(moved.1 == kept.1, "from {from:?}");
+        }
+        assert_eq!(moved.len(), kept.len(), "from {from:?}");
+    }
+}
+
+#[test]
 fn the_facts_of_a_file_take_one_input() {
     let opened = || crate::decode::INPUTS_OPENED.with(std::cell::Cell::get);
     for name in [

@@ -6,13 +6,14 @@ import {
   squarePixelSize,
 } from "alpha2/hdr-frames";
 import {
+  INPUT_FORMATS,
   defaultAudioTrack,
   defaultVideoTrack,
   streamSampleAspect,
   streamSound,
   streamVisibleSize,
 } from "alpha2/mediabunny";
-import { ALL_FORMATS, EncodedPacketSink, Input } from "mediabunny";
+import { EncodedPacketSink, Input } from "mediabunny";
 import { engineLoader, mediaEndTicks, mediaStartTicks } from "./media-end.js";
 import { mediaSource } from "./range-file.js";
 import { orUnstated } from "./read-failure.js";
@@ -67,7 +68,7 @@ export async function probeEvidence(
 ) {
   const input = new Input({
     source: mediaSource(file),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   try {
     const video = await defaultVideoTrack(input);
