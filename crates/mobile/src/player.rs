@@ -7,7 +7,7 @@
 //! seek or update sent while paused takes effect, with one frame drawn, when the session resumes.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{
     self, Receiver, RecvError, RecvTimeoutError, Sender, SyncSender, TryRecvError,
@@ -32,6 +32,7 @@ use alpha2_host_pipeline::preview_audio::{PreviewAudio, looped_sample};
 use alpha2_host_pipeline::providers::{ProviderMedia, is_drawn_at_its_stored_size};
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{Project, ProjectParts, ProviderSource, ValidProject};
+use alpha2_os::FileStamp;
 use alpha2_render::{EffectId, RenderedTexture, Renderer, SurfacePresenter};
 use alpha2_time::{FrameRate, MediaTime};
 
@@ -559,9 +560,9 @@ impl Player {
 
     /// Shows `request` instead of what the player shows now, as a browser preview's `loadProject`
     /// does: the position stays (within the new timeline), playing goes on, and sources whose
-    /// media and files are unchanged keep their decoders and decoded frames. Text uses the
-    /// session's fonts as they are now. Updates sent faster than the preview takes them are
-    /// skipped up to the newest.
+    /// media and files are unchanged keep their decoders and decoded frames. A file changed when
+    /// its path, identity, length or times did. Text uses the session's fonts as they are now.
+    /// Updates sent faster than the preview takes them are skipped up to the newest.
     ///
     /// # Errors
     /// [`Alpha2Error::InvalidInput`] for a project that does not load, leaving the player as is.
@@ -1000,6 +1001,7 @@ struct Showing {
     reads: Arc<CursorReads>,
     effects: EffectSet,
     revision: u64,
+    files: FileStamps,
 }
 
 impl Showing {
@@ -1027,6 +1029,10 @@ impl Showing {
         if !sources.is_empty() {
             Arc::make_mut(&mut self.snapshot).set_opaque_sources(sources);
         }
+    }
+
+    fn stamp_files(&mut self) {
+        self.files = FileStamps::of(&self.request);
     }
 
     fn new(
@@ -1080,6 +1086,7 @@ impl Showing {
             reads: Arc::new(reads),
             effects,
             revision,
+            files: FileStamps::default(),
         })
     }
 
@@ -1103,6 +1110,64 @@ impl Showing {
         providers.share_budget(self.kept_peak);
         providers
     }
+}
+
+#[derive(Default)]
+struct FileStamps(HashMap<PathBuf, Option<FileStamp>>);
+
+impl FileStamps {
+    fn of(request: &PlayerRequest) -> Self {
+        let sequences = request.frames.values().flatten();
+        let resources = request.resources.values().flat_map(HashMap::values);
+        let paths = request
+            .assets
+            .values()
+            .chain(request.effect_assets.values())
+            .chain(sequences)
+            .chain(resources)
+            .filter(|path| !path.is_empty())
+            .collect::<HashSet<_>>();
+        Self(
+            paths
+                .into_iter()
+                .map(|path| {
+                    let path = PathBuf::from(path);
+                    let stamp = alpha2_os::file_stamp_at(&path).ok();
+                    (path, stamp)
+                })
+                .collect(),
+        )
+    }
+
+    fn of_path(&self, path: &Path) -> Option<&FileStamp> {
+        self.0.get(path)?.as_ref()
+    }
+}
+
+fn sources_with_replaced_files(previous: &Showing, next: &Showing) -> HashSet<SourceId> {
+    let request = &next.request;
+    let replaced = |path: &String| {
+        let path = Path::new(path);
+        previous.files.of_path(path) != next.files.of_path(path)
+    };
+    previous
+        .project()
+        .sources
+        .iter()
+        .filter(|source| {
+            let id = source.id.as_str();
+            request.assets.get(id).is_some_and(replaced)
+                || request
+                    .frames
+                    .get(id)
+                    .is_some_and(|paths| paths.iter().any(replaced))
+                || request
+                    .resources
+                    .get(id)
+                    .is_some_and(|files| files.values().any(replaced))
+        })
+        .map(|source| source.id.clone())
+        .collect()
 }
 
 fn provider_specs(project: &Project) -> HashMap<&SourceId, &ProviderSource> {
@@ -1736,6 +1801,7 @@ impl Drop for State {
 impl State {
     fn new(session: &Session, mut showing: Showing, shared: &Shared) -> Self {
         let mut opaque = crate::covers::OpaqueFiles::default();
+        showing.stamp_files();
         showing.state_opaque_sources(&mut opaque, &shared.stop);
         let providers = Arc::new(showing.providers());
         Self {
@@ -2620,9 +2686,11 @@ impl State {
         shared: &Arc<Shared>,
         token: &CancelToken,
     ) {
+        next.stamp_files();
         next.state_opaque_sources(&mut self.opaque, &shared.stop);
         let (before, after) = (self.showing.given(), next.given());
         let mut stale = stale_sources(&before, &after);
+        stale.extend(sources_with_replaced_files(&self.showing, &next));
         let all_frames = matches!(
             alpha2_engine::stale_presentations(self.showing.project(), next.project()),
             StalePresentations::All
@@ -2922,7 +2990,11 @@ fn register_resources(
         .iter()
         .map(|resource| {
             let path = effect_assets.get(resource.id.as_str());
-            (resource.id.as_str(), format!("{resource:?} {path:?}"))
+            let file = path.and_then(|path| showing.files.of_path(path));
+            (
+                resource.id.as_str(),
+                format!("{resource:?} {path:?} {file:?}"),
+            )
         })
         .collect::<HashMap<_, _>>();
     registered.retain(|id, declared| {
@@ -2971,6 +3043,9 @@ fn record(shared: &Shared, error: String) {
 #[cfg(test)]
 #[path = "player_cut_tests.rs"]
 mod cut_tests;
+#[cfg(test)]
+#[path = "player_files_tests.rs"]
+mod files_tests;
 #[cfg(test)]
 #[path = "player_parts_tests.rs"]
 mod parts_tests;
@@ -3672,18 +3747,18 @@ mod tests {
         Command::Update(Box::new(showing(&[("a", "a.mp4")], &[], revision)), 0)
     }
 
-    fn ids(ids: &[&str]) -> HashSet<SourceId> {
+    pub(super) fn ids(ids: &[&str]) -> HashSet<SourceId> {
         ids.iter()
             .map(|id| SourceId::new(*id).expect("id"))
             .collect()
     }
 
-    fn graded(locator: &str, path: Option<&std::path::Path>) -> Showing {
+    pub(super) fn graded(locator: &str, path: Option<&std::path::Path>) -> Showing {
         let mut project: serde_json::Value =
             serde_json::from_str(&project_json(&[])).expect("JSON");
         project["effect_resources"] =
             serde_json::json!([{"id": "grade", "kind": "lut3d", "locator": locator}]);
-        Showing::new(
+        let mut showing = Showing::new(
             PlayerRequest {
                 project_json: project.to_string(),
                 effect_assets: path
@@ -3695,7 +3770,9 @@ mod tests {
             Vec::new(),
             0,
         )
-        .expect("loads")
+        .expect("loads");
+        showing.stamp_files();
+        showing
     }
 
     #[test]
@@ -3727,24 +3804,20 @@ mod tests {
         );
         assert_eq!(error(), None);
         assert_eq!(registered.len(), 1);
+        let unchanged = graded("asset://grade", Some(&copy));
         std::fs::remove_file(&copy).expect("remove");
+        register_resources(&mut registered, &renderer, &unchanged, &shared);
+        assert_eq!(error(), None, "an unchanged resource was read again");
+        assert_eq!(registered.len(), 1);
         register_resources(
             &mut registered,
             &renderer,
             &graded("asset://grade", Some(&copy)),
             &shared,
         );
-        assert_eq!(error(), None, "an unchanged resource was read again");
-        assert_eq!(registered.len(), 1);
-        register_resources(
-            &mut registered,
-            &renderer,
-            &graded("asset://graded", Some(&copy)),
-            &shared,
-        );
         assert!(
             error().is_some_and(|error| error.starts_with("effect resource grade")),
-            "a changed resource was not read again"
+            "a resource whose file is gone was not read again"
         );
         assert!(registered.is_empty());
         register_resources(
