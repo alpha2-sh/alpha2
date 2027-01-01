@@ -657,10 +657,9 @@ fn attempt(
     let applied_rate_control = sink.video_encoder().2;
     let stems = stems.seal().map_err(encode)?;
     sink.finish().map_err(encode)?;
-    let (stems, published) = stems.publish(&job.cancel).map_err(encode)?;
-    partial
-        .finish(&job.cancel)
-        .map_err(|error| encode(crate::export_audio::already_in_place(error, &published)))?;
+    let stems = stems
+        .publish_with(&mut partial, &job.cancel)
+        .map_err(encode)?;
     let mut report = json!({
         "container": container.as_str(),
         "videoCodec": video_codec.as_str(),
@@ -1135,6 +1134,7 @@ pub(crate) fn audio_opener(
 mod tests {
     mod cut_off;
     mod named_codecs;
+    mod published_together;
 
     use alpha2_host_media::encode::{AudioEncodeBackend, EncodePoll, VideoEncodeBackend};
 
@@ -1286,6 +1286,9 @@ mod tests {
     struct Encoders {
         /// Hardware video sessions fail to submit this frame.
         hardware_fails_at: Option<u64>,
+        hardware_only: bool,
+        cancelled_by_the_retry: bool,
+        cancel: CancelToken,
         /// The audio encoder fails every frame.
         audio_fails: bool,
         audio_finish_fails: bool,
@@ -1574,7 +1577,7 @@ mod tests {
                 ..crate::EngineConfig::default()
             },
             fonts: Vec::new(),
-            cancel: CancelToken::default(),
+            cancel: encoders.cancel.clone(),
             paused: Arc::default(),
             held: Arc::default(),
             budget: alpha2_host_pipeline::export::FrameBudget::new(1 << 30),

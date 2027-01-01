@@ -26,6 +26,7 @@ use alpha2_host_media::encode::{
 };
 use alpha2_host_media::partial::{
     ExistingOutput, OutputTarget, PartialOutput, SeekNeed, TakenNames, claimed_names,
+    publish_together,
 };
 use alpha2_host_media::probe::{ProbeError, sha256};
 use alpha2_host_media::video_stream::Submit;
@@ -353,19 +354,14 @@ impl FloatWavSink {
         })
     }
 
-    pub(crate) fn publish(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
-        self.partial.finish(cancel)?;
-        self.complete = true;
-        Ok(())
-    }
-
     #[cfg(test)]
     pub(crate) fn finish(
         &mut self,
         cancel: &CancelToken,
     ) -> Result<EncodedFileReport, EncodeError> {
         let report = self.seal_report(cancel)?;
-        self.publish(cancel)?;
+        self.partial.finish(cancel)?;
+        self.complete = true;
         Ok(report)
     }
 
@@ -646,19 +642,14 @@ impl MobileMatteSink {
         })
     }
 
-    pub(crate) fn publish(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
-        self.partial.finish(cancel)?;
-        self.complete = true;
-        Ok(())
-    }
-
     #[cfg(test)]
     pub(crate) fn finish(
         &mut self,
         cancel: &CancelToken,
     ) -> Result<EncodedFileReport, EncodeError> {
         let report = self.seal_report(cancel)?;
-        self.publish(cancel)?;
+        self.partial.finish(cancel)?;
+        self.complete = true;
         Ok(report)
     }
 
@@ -718,7 +709,7 @@ impl MobileMatteSink {
                     color: Some(self.config.color),
                     coded_color: None,
                     bit_depth: None,
-                    clean_aperture: None,
+                    crop: alpha2_media::ContainerCrop::default(),
                     frame_rate: Some(self.config.frame_rate),
                     alpha: false,
                     reorder_depth: None,
@@ -876,12 +867,6 @@ enum SealedSink {
 }
 
 impl SealedSink {
-    fn path(&self) -> &Path {
-        match self {
-            Self::Audio { path, .. } | Self::VideoMatte { path, .. } => path,
-        }
-    }
-
     fn abort(&mut self) {
         match self {
             Self::Audio { sink, .. } => {
@@ -893,7 +878,14 @@ impl SealedSink {
         }
     }
 
-    fn publish(mut self, cancel: &CancelToken) -> Result<Value, Alpha2Error> {
+    const fn partial(&mut self) -> &mut PartialOutput {
+        match self {
+            Self::Audio { sink, .. } => &mut sink.partial,
+            Self::VideoMatte { sink, .. } => &mut sink.partial,
+        }
+    }
+
+    fn into_report(mut self) -> Value {
         match &mut self {
             Self::Audio {
                 path,
@@ -902,8 +894,8 @@ impl SealedSink {
                 sample_rate,
                 channels,
             } => {
-                sink.publish(cancel).map_err(Alpha2Error::from)?;
-                Ok(json!({
+                sink.complete = true;
+                json!({
                     "kind": "audio",
                     "path": path.to_string_lossy(),
                     "sha256": report.sha256,
@@ -911,7 +903,7 @@ impl SealedSink {
                     "sampleRate": *sample_rate,
                     "channels": *channels,
                     "frames": report.frames,
-                }))
+                })
             }
             Self::VideoMatte {
                 path,
@@ -920,8 +912,8 @@ impl SealedSink {
                 width,
                 height,
             } => {
-                sink.publish(cancel).map_err(Alpha2Error::from)?;
-                Ok(json!({
+                sink.complete = true;
+                json!({
                     "kind": "video_matte",
                     "path": path.to_string_lossy(),
                     "sha256": report.sha256,
@@ -930,7 +922,7 @@ impl SealedSink {
                     "width": *width,
                     "height": *height,
                     "frames": report.frames,
-                }))
+                })
             }
         }
     }
@@ -957,24 +949,19 @@ impl SealedSinks<'_> {
             self.abort_all();
             return Err(Alpha2Error::Aborted);
         }
-        let mut results = serde_json::Map::new();
-        let mut published = Vec::new();
-        let mut pending = std::mem::take(&mut self.sealed).into_iter();
-        while let Some((name, sink)) = pending.next() {
-            let path = sink.path().to_path_buf();
-            match sink.publish(self.cancel) {
-                Ok(entry) => {
-                    published.push(path);
-                    results.insert(name, entry);
-                }
-                Err(error) => {
-                    for (_, mut leftover) in pending {
-                        leftover.abort();
-                    }
-                    return Err(after_published(error, &published));
-                }
-            }
-        }
+        let mut outputs = self
+            .sealed
+            .iter_mut()
+            .map(|(_, sink)| sink.partial())
+            .collect::<Vec<_>>();
+        publish_together(&mut outputs, self.cancel).map_err(|stopped| {
+            after_published(Alpha2Error::from(stopped.error), &stopped.in_place)
+        })?;
+        let results = self
+            .sealed
+            .into_iter()
+            .map(|(name, sink)| (name, sink.into_report()))
+            .collect::<serde_json::Map<_, _>>();
         if results.len() != summaries.len() {
             return Err(Alpha2Error::Failed {
                 details: None,
@@ -2335,6 +2322,67 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&first).expect("first"), b"keep-first");
         assert!(!second.exists());
         assert_eq!(partial_files(&dir).len(), 0);
+    }
+
+    #[test]
+    fn a_cancel_once_the_first_output_is_in_place_is_too_late() {
+        let dir = scratch_dir("cancel-too-late");
+        let paths = ["a", "b"].map(|name| dir.join(format!("{name}.wav")));
+        for (step, at, replaced) in [("sync", 2, false), ("rename", 1, true)] {
+            for path in &paths {
+                std::fs::write(path, b"earlier").expect("an older file");
+            }
+            let cancel = CancelToken::default();
+            let mut sinks = MobileMediaSinks::new(
+                &two_audio_descriptor(),
+                &["a", "b"]
+                    .map(String::from)
+                    .into_iter()
+                    .zip(paths.clone())
+                    .collect(),
+                FrameRate::new(30, 1).expect("fps"),
+                MediaTime(0),
+                ExistingOutput::Replace,
+                None,
+                &cancel,
+            )
+            .expect("sinks");
+            let mut summaries = BTreeMap::new();
+            for name in ["a", "b"] {
+                sinks
+                    .audio_block(name, 0, 16, 48_000, &SpeakerLayout::MONO, &[0.25; 16])
+                    .expect("a block");
+                let summary = OutputSummary::Audio {
+                    sample_rate: 48_000,
+                    channels: 1,
+                    frames: 16,
+                    range_start_sample: 0,
+                };
+                summaries.insert(name.to_owned(), summary);
+            }
+            let sealed = sinks.seal_all().expect("sealed");
+            let (token, steps) = (cancel.clone(), std::cell::Cell::new(0));
+            alpha2_host_media::partial::hooks::ON_EVENT.set(Some(Box::new(move |event| {
+                if event == step {
+                    steps.set(steps.get() + 1);
+                    if steps.get() == at {
+                        token.cancel();
+                    }
+                }
+            })));
+            let published = sealed.publish_all(&summaries);
+            alpha2_host_media::partial::hooks::ON_EVENT.set(None);
+            assert!(cancel.is_cancelled(), "{step} {at} is never reached");
+            assert_eq!(published.is_ok(), replaced, "{step}: {published:?}");
+            if let Err(error) = published {
+                assert_eq!(error.code(), "CANCELLED");
+            }
+            for path in &paths {
+                let bytes = std::fs::read(path).expect("an output");
+                assert_eq!(bytes != b"earlier", replaced, "{step}: {}", path.display());
+            }
+            assert_eq!(partial_files(&dir).len(), 0);
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ use alpha2_host_media::audio_stream::AudioStream;
 use alpha2_host_media::encode::AudioEncodeConfig;
 use alpha2_host_media::partial::{
     ExistingOutput, OutputTarget, PartialOutput, SeekNeed, TakenNames, claimed_names,
+    publish_together,
 };
 use alpha2_host_media::recovery::DecodeReport;
 use alpha2_host_media::{LoudnessOutcome, LoudnessTarget};
@@ -379,7 +380,7 @@ impl OpenStems {
             entry["output"] = json!(stem.output.path.to_string_lossy());
             sink.finish()?;
             report.push(entry);
-            partials.push((partial, stem.output.path.clone()));
+            partials.push(partial);
         }
         Ok(SealedStems { report, partials })
     }
@@ -387,26 +388,23 @@ impl OpenStems {
 
 pub(crate) struct SealedStems {
     report: Vec<Value>,
-    partials: Vec<(PartialOutput, PathBuf)>,
+    partials: Vec<PartialOutput>,
 }
 
 impl SealedStems {
-    pub(crate) fn publish(
-        self,
+    pub(crate) fn publish_with(
+        mut self,
+        main: &mut PartialOutput,
         cancel: &CancelToken,
-    ) -> Result<(Value, Vec<PathBuf>), EncodeError> {
-        let mut published = Vec::with_capacity(self.partials.len());
-        for (mut partial, path) in self.partials {
-            partial
-                .finish(cancel)
-                .map_err(|error| already_in_place(error, &published))?;
-            published.push(path);
-        }
-        Ok((Value::Array(self.report), published))
+    ) -> Result<Value, EncodeError> {
+        let mut outputs = self.partials.iter_mut().chain([main]).collect::<Vec<_>>();
+        publish_together(&mut outputs, cancel)
+            .map_err(|stopped| already_in_place(stopped.error, &stopped.in_place))?;
+        Ok(Value::Array(self.report))
     }
 }
 
-pub(crate) fn already_in_place(error: EncodeError, published: &[PathBuf]) -> EncodeError {
+fn already_in_place(error: EncodeError, published: &[PathBuf]) -> EncodeError {
     if published.is_empty() {
         return error;
     }
@@ -659,10 +657,7 @@ pub(crate) fn export_without_video(
     let mut report = output.report(&sink);
     let stems = stems.seal()?;
     sink.finish()?;
-    let (stems, published) = stems.publish(&job.cancel)?;
-    partial
-        .finish(&job.cancel)
-        .map_err(|error| already_in_place(error, &published))?;
+    let stems = stems.publish_with(&mut partial, &job.cancel)?;
     report["videoCodec"] = Value::Null;
     report["videoEncoder"] = Value::Null;
     report["videoRateControl"] = Value::Null;
