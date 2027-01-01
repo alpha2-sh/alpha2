@@ -368,11 +368,11 @@ enum AudioContinuity {
 
 /// Streaming `FFmpeg` audio decoder normalized to project-rate planar `f32`.
 ///
-/// Blocks keep the stream's channel order ([`NativeAudioDecoder::speakers`]). `swresample` converts
+/// Blocks keep the stream's channel order ([`Self::speakers`]). `swresample` converts
 /// each frame to `f32` at its own rate, rematrixing only a frame whose layout differs from the
 /// stream's; the source timeline places it by timestamp and `alpha2_audio::Resampler` (shared with
 /// the browser host) brings it to the project rate.
-pub struct NativeAudioDecoder {
+pub(crate) struct FfmpegAudioDecoder {
     pub(crate) source: SourceLocation,
     file_end: FileEnd,
     pub(crate) input: DemuxInput,
@@ -412,6 +412,101 @@ pub struct NativeAudioDecoder {
     frames_placed: u64,
     /// The codec's seek pre-roll, in ticks.
     seek_preroll: i64,
+    stated_end: Option<MediaTime>,
+}
+
+pub(crate) struct ProbedSound {
+    pub(crate) source: SourceLocation,
+    input: DemuxInput,
+    pub(crate) probe: ProbeResult,
+    index: usize,
+    channels: usize,
+}
+
+impl ProbedSound {
+    pub(crate) fn open(source: SourceLocation, stream: Option<u32>) -> Result<Self, DecodeError> {
+        let input = open_input(&source)?;
+        let probe = probe_context(&input, &source)?;
+        let index = audio_stream_index(&probe, stream)?;
+        let info = probe
+            .stream(index)
+            .ok_or_else(|| DecodeError::Adapter("selected audio stream disappeared".into()))?;
+        check_source_sample_rate(i64::from(info.sample_rate.unwrap_or(0)))?;
+        let channels =
+            usize::try_from(info.channels.unwrap_or(0)).map_err(|_| DecodeError::OutOfRange)?;
+        if channels == 0 {
+            return Err(DecodeError::Unsupported(
+                "audio stream declares no channels".into(),
+            ));
+        }
+        check_audio_channels(channels)?;
+        Ok(Self {
+            source,
+            input,
+            probe,
+            index,
+            channels,
+        })
+    }
+
+    pub(crate) fn is_read_by_the_container_reader(&self) -> bool {
+        match self.input.iformat().name().to_bytes() {
+            b"flac" => true,
+            b"ogg" => self.probe.audio_streams().count() == 1,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn speakers(
+        &self,
+        decoder: Option<&AVCodecContext>,
+    ) -> Result<(SpeakerLayout, bool), DecodeError> {
+        let stream = self
+            .input
+            .streams()
+            .get(self.index)
+            .ok_or(DecodeError::OutOfRange)?;
+        let parameters = stream.codecpar();
+        let declared = decoder
+            .map(AVCodecContext::ch_layout)
+            .into_iter()
+            .chain([parameters.ch_layout()])
+            .find(|layout| {
+                layout.order != ffi::AV_CHANNEL_ORDER_UNSPEC
+                    && usize::try_from(layout.nb_channels).ok() == Some(self.channels)
+            })
+            .map_or_else(
+                || vec![Speaker::Unnamed; self.channels],
+                |layout| layout_speakers(&layout),
+            );
+        SpeakerLayout::declared_or_default(&declared)
+            .ok_or_else(|| unsupported_channels(self.channels))
+    }
+
+    pub(crate) fn stated_end(&self) -> Option<MediaTime> {
+        if self.input.duration_estimation_method == ffi::AVFMT_DURATION_FROM_BITRATE {
+            return None;
+        }
+        let time_base = self.input.streams().get(self.index)?.time_base;
+        let start = av_rescale_q(
+            stream_start(&self.input, self.index),
+            time_base,
+            tick_base(),
+        );
+        let duration = self.probe.stream(self.index)?.duration?;
+        Some(MediaTime::from_ticks(
+            start.saturating_add(duration.ticks()),
+        ))
+    }
+}
+
+fn stream_start(input: &DemuxInput, index: usize) -> i64 {
+    input
+        .streams()
+        .get(index)
+        .map(|stream| stream.start_time)
+        .filter(|start| *start != ffi::AV_NOPTS_VALUE)
+        .unwrap_or(0)
 }
 
 /// The `AVStream` index of audio stream `stream` ([`ProbeResult::audio_stream`]), or of the
@@ -513,7 +608,7 @@ fn stream_seek_preroll(parameters: &AVCodecParameters, first: Option<&[u8]>) -> 
     alpha2_container::audio_seek_preroll(&codec, config, rate).ticks()
 }
 
-impl NativeAudioDecoder {
+impl FfmpegAudioDecoder {
     /// Selects strict failure (default) or bounded, reported recovery.
     pub fn set_decode_policy(&mut self, policy: DecodePolicy) {
         self.recovery.policy = policy;
@@ -533,48 +628,18 @@ impl NativeAudioDecoder {
         &self.recovery.diagnostics
     }
 
-    /// Decodes the selected audio stream through the linked `FFmpeg` 8 libraries.
-    ///
-    /// # Errors
-    /// Returns a platform-neutral error for invalid rates, missing streams, unsupported layouts,
-    /// codec failures, or malformed decoded audio.
-    pub fn open(
-        source: impl Into<SourceLocation>,
-        project_sample_rate: u32,
-    ) -> Result<Self, DecodeError> {
-        Self::open_stream(source, project_sample_rate, None)
-    }
-
-    /// Decodes audio stream `stream`, counted over the file's audio streams in demuxer order
-    /// ([`ProbeResult::audio_stream`]); `None` decodes the selected one, as [`Self::open`] does.
-    ///
-    /// # Errors
-    /// As [`Self::open`], and `Unsupported` when the file has no such audio stream.
-    pub fn open_stream(
-        source: impl Into<SourceLocation>,
-        project_sample_rate: u32,
-        stream: Option<u32>,
-    ) -> Result<Self, DecodeError> {
-        if project_sample_rate == 0 {
-            return Err(DecodeError::OutOfRange);
-        }
-        let source = source.into();
-        let mut input = open_input(&source)?;
-        let probe = probe_context(&input, &source)?;
-        let selected = audio_stream_index(&probe, stream)?;
-        let stream = probe
-            .stream(selected)
-            .ok_or_else(|| DecodeError::Adapter("selected audio stream disappeared".into()))?;
-        check_source_sample_rate(i64::from(stream.sample_rate.unwrap_or(0)))?;
-        let source_channels =
-            usize::try_from(stream.channels.unwrap_or(0)).map_err(|_| DecodeError::OutOfRange)?;
-        if source_channels == 0 {
-            return Err(DecodeError::Unsupported(
-                "audio stream declares no channels".into(),
-            ));
-        }
-        check_audio_channels(source_channels)?;
-        let decoder = open_audio_decoder(&mut input, selected)?;
+    pub(crate) fn over(sound: ProbedSound, project_sample_rate: u32) -> Result<Self, DecodeError> {
+        let (selected, source_channels) = (sound.index, sound.channels);
+        let mut sound = sound;
+        let decoder = open_audio_decoder(&mut sound.input, selected)?;
+        let (speakers, speakers_assumed) = sound.speakers(Some(&decoder))?;
+        let stated_end = sound.stated_end();
+        let ProbedSound {
+            source,
+            mut input,
+            probe,
+            ..
+        } = sound;
         let (sample_rate, mut places) = sound_places(&input, selected, source_channels)?;
         let prefetched = read_first_sound(&mut input, selected, &mut places);
         let stream = input
@@ -596,20 +661,6 @@ impl NativeAudioDecoder {
                 rate_changed: false,
             });
         let places = made_up.is_none().then_some((sample_rate, places));
-        // Channels keep the stream's layout; the engine folds them by speaker. The layout comes
-        // from the decoder, else the container, else the count's default.
-        let declared = [decoder.ch_layout(), stream.codecpar().ch_layout()]
-            .into_iter()
-            .find(|layout| {
-                layout.order != ffi::AV_CHANNEL_ORDER_UNSPEC
-                    && usize::try_from(layout.nb_channels).ok() == Some(source_channels)
-            })
-            .map_or_else(
-                || vec![Speaker::Unnamed; source_channels],
-                |layout| layout_speakers(&layout),
-            );
-        let (speakers, speakers_assumed) = SpeakerLayout::declared_or_default(&declared)
-            .ok_or_else(|| unsupported_channels(source_channels))?;
         let channel_count = speakers.channels();
         let output_layout = ffmpeg_layout(&speakers)?;
         Ok(Self {
@@ -641,25 +692,8 @@ impl NativeAudioDecoder {
             prefetched,
             frames_placed: 0,
             seek_preroll,
+            stated_end,
         })
-    }
-
-    /// Sets the maximum observable block size returned by `decode_next`.
-    ///
-    /// # Errors
-    /// Returns [`DecodeError::OutOfRange`] for zero frames.
-    pub fn set_block_frames(&mut self, frames: usize) -> Result<(), DecodeError> {
-        if frames == 0 {
-            return Err(DecodeError::OutOfRange);
-        }
-        self.block_frames = frames;
-        Ok(())
-    }
-
-    /// Channels of every block this decoder returns: the source's, 1 to [`MAX_AUDIO_CHANNELS`].
-    #[must_use]
-    pub const fn channels(&self) -> usize {
-        self.channel_count
     }
 
     /// The speaker each plane feeds: the stream's declared layout, or its count's default.
@@ -677,28 +711,12 @@ impl NativeAudioDecoder {
     /// Where the container says the selected stream ends on the source's timeline, if it says so. A
     /// length guessed from the bit rate does not count.
     #[must_use]
-    pub fn stated_end(&self) -> Option<MediaTime> {
-        let stream = self
-            .streams
-            .iter()
-            .find(|stream| stream.index == self.audio_index)?;
-        if self.input.duration_estimation_method == ffi::AVFMT_DURATION_FROM_BITRATE {
-            return None;
-        }
-        let start = av_rescale_q(self.stream_start(), self.time_base, tick_base());
-        Some(MediaTime::from_ticks(
-            start.saturating_add(stream.duration?.ticks()),
-        ))
+    pub(crate) const fn stated_end(&self) -> Option<MediaTime> {
+        self.stated_end
     }
 
-    /// The selected stream's first timestamp in its time base, or zero when unknown.
     fn stream_start(&self) -> i64 {
-        self.input
-            .streams()
-            .get(self.audio_index)
-            .map(|stream| stream.start_time)
-            .filter(|start| *start != ffi::AV_NOPTS_VALUE)
-            .unwrap_or(0)
+        stream_start(&self.input, self.audio_index)
     }
 
     /// The most decoded samples per channel held at once since the last open or seek.
@@ -872,41 +890,9 @@ impl NativeAudioDecoder {
         check_source_sample_rate(i64::from(frame.sample_rate))?;
         let rate = u32::try_from(frame.sample_rate).map_err(|_| DecodeError::OutOfRange)?;
         let pts = self.true_timestamp(pts, rate, frame.nb_samples);
-        let planes = self.convert_audio_frame(&frame)?;
+        let planes = frame_planes(&frame, &self.output_layout, &mut self.converter)?;
         self.place_audio(rate, pts, planes)?;
         Ok(true)
-    }
-
-    /// The frame as `f32` planes feeding [`Self::speakers`], at its own rate.
-    fn convert_audio_frame(&mut self, frame: &AVFrame) -> Result<Vec<Vec<f32>>, DecodeError> {
-        let mut packed = audio_output_frame(frame.sample_rate, &self.output_layout);
-        let mut converter = match self.converter.take() {
-            Some(converter) => converter,
-            None => audio_converter(frame, &self.output_layout)?,
-        };
-        if let Err(error) = converter.convert_frame(Some(frame), &mut packed) {
-            if error.raw_error() != Some(ffi::AVERROR_INPUT_CHANGED) {
-                return Err(adapter_error(error));
-            }
-            converter = audio_converter(frame, &self.output_layout)?;
-            packed = audio_output_frame(frame.sample_rate, &self.output_layout);
-            converter
-                .convert_frame(Some(frame), &mut packed)
-                .map_err(adapter_error)?;
-        }
-        self.converter = Some(converter);
-        // At one rate `swresample` holds nothing back: what goes in comes out.
-        if packed.nb_samples != frame.nb_samples {
-            return Err(DecodeError::Adapter(format!(
-                "converting {} decoded audio samples gave {}",
-                frame.nb_samples, packed.nb_samples
-            )));
-        }
-        let mut planes = (0..self.channel_count)
-            .map(|_| VecDeque::new())
-            .collect::<Vec<_>>();
-        append_interleaved_audio(&packed, &mut planes)?;
-        Ok(planes.into_iter().map(Vec::from).collect())
     }
 
     /// Places one decoded frame where its timestamp says.
@@ -1122,7 +1108,7 @@ impl NativeAudioDecoder {
     }
 }
 
-impl Decoder for NativeAudioDecoder {
+impl Decoder for FfmpegAudioDecoder {
     fn streams(&self) -> &[StreamInfo] {
         &self.streams
     }
@@ -1214,6 +1200,40 @@ fn open_audio_decoder(
     decoder.set_pkt_timebase(stream.time_base);
     decoder.open(None).map_err(adapter_error)?;
     Ok(decoder)
+}
+
+pub(crate) fn frame_planes(
+    frame: &AVFrame,
+    layout: &AVChannelLayout,
+    converter: &mut Option<SwrContext>,
+) -> Result<Vec<Vec<f32>>, DecodeError> {
+    let mut packed = audio_output_frame(frame.sample_rate, layout);
+    let mut ready = match converter.take() {
+        Some(ready) => ready,
+        None => audio_converter(frame, layout)?,
+    };
+    if let Err(error) = ready.convert_frame(Some(frame), &mut packed) {
+        if error.raw_error() != Some(ffi::AVERROR_INPUT_CHANGED) {
+            return Err(adapter_error(error));
+        }
+        ready = audio_converter(frame, layout)?;
+        packed = audio_output_frame(frame.sample_rate, layout);
+        ready
+            .convert_frame(Some(frame), &mut packed)
+            .map_err(adapter_error)?;
+    }
+    *converter = Some(ready);
+    // At one rate `swresample` holds nothing back: what goes in comes out.
+    if packed.nb_samples != frame.nb_samples {
+        return Err(DecodeError::Adapter(format!(
+            "converting {} decoded audio samples gave {}",
+            frame.nb_samples, packed.nb_samples
+        )));
+    }
+    let channels = usize::try_from(layout.nb_channels).unwrap_or(0);
+    let mut planes = vec![VecDeque::new(); channels];
+    append_interleaved_audio(&packed, &mut planes)?;
+    Ok(planes.into_iter().map(Vec::from).collect())
 }
 
 /// Accepted source sample rates (1 kHz to 768 kHz, the `alpha2_audio::Resampler` range).
@@ -3036,16 +3056,4 @@ pub(crate) fn probe_context(
         selected_video,
         selected_audio,
     })
-}
-
-/// The desktop decoder behind the host's audio windows.
-#[cfg(feature = "timeline")]
-impl alpha2_host_pipeline::audio_windows::WindowedAudioDecoder for NativeAudioDecoder {
-    fn channels(&self) -> usize {
-        Self::channels(self)
-    }
-
-    fn speakers(&self) -> SpeakerLayout {
-        Self::speakers(self)
-    }
 }

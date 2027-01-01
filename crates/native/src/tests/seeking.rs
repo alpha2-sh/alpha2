@@ -323,7 +323,7 @@ fn a_decoder_has_the_demuxer_skip_the_streams_it_does_not_read() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        discards(&audio.input),
+        discards(&audio.ffmpeg().input),
         [ffi::AVDISCARD_ALL, ffi::AVDISCARD_DEFAULT]
     );
     assert_eq!(
@@ -376,7 +376,7 @@ fn a_seek_past_a_raw_adts_rate_change_reaches_a_distant_target_holding_little() 
             },
             &cancel,
         );
-        (seconds, seeked, decoder.peak_held_samples())
+        (seconds, seeked, decoder.ffmpeg().peak_held_samples())
     });
     crate::recovery::WORK_STEPS.with(|steps| steps.set(65_536));
     std::fs::remove_file(&path).expect("remove");

@@ -317,6 +317,7 @@ pub struct AudioStream {
     fed: bool,
     backend: Box<dyn AudioDecodeBackend>,
     project_rate: u32,
+    block_frames: usize,
     channels: usize,
     speakers: SpeakerLayout,
     timeline: SourceTimeline,
@@ -681,6 +682,7 @@ impl AudioStream {
             reader,
             backend,
             project_rate,
+            block_frames: BLOCK_FRAMES,
             channels,
             speakers,
             timeline: SourceTimeline::new(project_rate, channels, None),
@@ -723,6 +725,16 @@ impl AudioStream {
         &self.recovery
     }
 
+    /// Selects strict failure or bounded, reported recovery.
+    pub fn set_decode_policy(&mut self, policy: DecodePolicy) {
+        self.recovery.policy = policy;
+    }
+
+    /// Sets the most samples a block holds, 1024 at first; zero counts as one.
+    pub fn set_block_frames(&mut self, frames: usize) {
+        self.block_frames = frames.max(1);
+    }
+
     /// Hands each gap, overlap and damaged packet to `reporter` as it is met.
     pub fn set_decode_reporter(
         &mut self,
@@ -731,13 +743,14 @@ impl AudioStream {
         self.recovery.reporter = Some(Box::new(reporter));
     }
 
-    /// The next block of up to 1024 samples at the project rate; `None` at the end.
+    /// The next block at the project rate, of up to [`Self::set_block_frames`] samples; `None` at the
+    /// end.
     ///
     /// # Errors
     /// Cancellation, a spent work budget, or a decoder failure.
     pub fn next_block(&mut self, cancel: &CancelToken) -> Result<Option<AudioBlock>, DecodeError> {
-        self.fill(BLOCK_FRAMES, cancel)?;
-        let frames = self.pending[0].len().min(BLOCK_FRAMES);
+        self.fill(self.block_frames, cancel)?;
+        let frames = self.pending[0].len().min(self.block_frames);
         if frames == 0 {
             return Ok(None);
         }
@@ -776,8 +789,8 @@ impl AudioStream {
         time: MediaTime,
         cancel: &CancelToken,
     ) -> Result<AudioBlock, DecodeError> {
-        let target =
-            i128::from(time.ticks()) * i128::from(self.project_rate) / i128::from(TICKS_PER_SECOND);
+        let target = (i128::from(time.ticks()) * i128::from(self.project_rate))
+            .div_euclid(i128::from(TICKS_PER_SECOND));
         let target = i64::try_from(target).unwrap_or(i64::MAX);
         self.position(target, time)?;
         self.next_block(cancel)?.ok_or(DecodeError::OutOfRange)
@@ -1085,7 +1098,11 @@ impl AudioStream {
                 let overlap = usize::try_from(expected.saturating_sub(at)).unwrap_or(usize::MAX);
                 let dropped = overlap.min(chunk.planes[0].len());
                 let end = at.saturating_add(i64::try_from(dropped).unwrap_or(i64::MAX));
-                self.recovery.timestamp_overlap(at, end, rate);
+                self.recovery.timestamp_overlap(
+                    self.timeline.output_at(rate, at),
+                    self.timeline.output_at(rate, end),
+                    self.project_rate,
+                );
                 for plane in &mut chunk.planes {
                     plane.drain(..dropped);
                 }
@@ -1094,7 +1111,11 @@ impl AudioStream {
                     return Ok(());
                 }
             } else if at > expected {
-                self.recovery.timestamp_gap(expected, at, rate);
+                self.recovery.timestamp_gap(
+                    self.timeline.output_at(rate, expected),
+                    self.timeline.output_at(rate, at),
+                    self.project_rate,
+                );
             }
         }
         self.timeline.place(rate, at, chunk.planes)
