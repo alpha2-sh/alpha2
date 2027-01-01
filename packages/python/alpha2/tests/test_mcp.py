@@ -749,7 +749,10 @@ class Session:
             thread.start()
 
     def send(self, message: dict[str, Any]) -> None:
-        os.write(self._write, json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+        self.write({"jsonrpc": "2.0", **message})
+
+    def write(self, message: Any) -> None:
+        os.write(self._write, json.dumps(message).encode() + b"\n")
 
     def ids(self) -> list[Any]:
         return [message.get("id") for message in self.received]
@@ -791,6 +794,62 @@ def test_a_call_cancelled_while_it_waits_never_reaches_the_host(
     assert session.ids() == [1]
     assert session.received[0]["result"]["isError"] is False
     assert lines_in(log) == ["export"]
+
+
+BATCHES = "2025-03-26"
+
+
+def ping(request_id: int) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "method": "ping"}
+
+
+def test_a_batch_is_answered_with_one_array_where_the_version_has_batches() -> None:
+    notice = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    first = {"jsonrpc": "2.0", "id": 9, "method": "initialize", "params": {}}
+    pings, empty, number, started, mixed = exchange(
+        Server(templates=[CARD]),
+        [ping(1), ping(2)],
+        [notice],
+        [],
+        [1],
+        [first, ping(5)],
+        [ping(3), notice, call("template_data_schema", {"template": "acme/card"}, 4)],
+        version=BATCHES,
+    )
+    assert pings == [{"jsonrpc": "2.0", "id": n, "result": {}} for n in (1, 2)]
+    assert {reply["id"]: "result" in reply for reply in mixed} == {3: True, 4: True}
+    assert (empty["id"], empty["error"]["code"]) == (None, -32600)
+    assert [(reply["id"], reply["error"]["code"]) for reply in number] == [(None, -32600)]
+    assert started[0]["error"]["code"] == -32600
+    assert started[1] == {"jsonrpc": "2.0", "id": 5, "result": {}}
+
+
+def test_a_batch_is_refused_where_the_version_has_none() -> None:
+    [refused] = exchange(Server(), [ping(1), ping(2)], version="2025-06-18")
+    writer = io.BytesIO()
+    serve(Server(), io.BytesIO(json.dumps([ping(1)]).encode() + b"\n"), writer)
+    for reply in (refused, json.loads(writer.getvalue())):
+        assert (reply["id"], reply["error"]["code"]) == (None, -32600)
+        assert "has no batches" in reply["error"]["message"]
+
+
+def test_a_call_cancelled_in_a_batch_is_left_out_of_its_array(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    host_path = cancellable_host(tmp_path, fake_host, log, seconds=20)
+    session = Session(Server(roots=[str(tmp_path)], host_path=host_path))
+    session.send({"id": 0, "method": "initialize", "params": {"protocolVersion": BATCHES}})
+    session.write([ping(1), render(tmp_path / "a.mp4", 2)])
+    wait_for(lambda: lines_in(log) == ["export"])
+    assert len(session.received) == 1
+    session.send({"method": "notifications/cancelled", "params": {"requestId": 2}})
+    wait_for(lambda: len(session.received) == 2)
+    session.write([render(tmp_path / "b.mp4", 3)])
+    wait_for(lambda: lines_in(log).count("export") == 2)
+    session.send({"method": "notifications/cancelled", "params": {"requestId": 3}})
+    session.end()
+    assert session.received[1:] == [[{"jsonrpc": "2.0", "id": 1, "result": {}}]]
 
 
 def test_a_call_whose_id_is_in_use_is_refused(tmp_path: Path, fake_host: FakeHost) -> None:

@@ -46,6 +46,8 @@ PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
 _STRUCTURED_SINCE = "2025-06-18"
 
+_BATCH_VERSION = "2025-03-26"
+
 INSTRUCTIONS = """\
 alpha2 renders videos from JSON. To make one from a template: `templates` lists them,
 `template_data_schema` says what a template's data takes, `bind_template` or `check` tries the
@@ -1023,7 +1025,12 @@ class _Outbox:
         self.on_failure: Callable[[], None] = lambda: None
 
     def send(self, message: dict[str, Any]) -> None:
-        line = _encoded(message)
+        self._write(_encoded(message) + b"\n")
+
+    def send_batch(self, messages: list[dict[str, Any]]) -> None:
+        self._write(b"[" + b",".join(map(_encoded, messages)) + b"]\n")
+
+    def _write(self, line: bytes) -> None:
         with self._lock:
             if self.error is not None:
                 return
@@ -1036,6 +1043,29 @@ class _Outbox:
         self.on_failure()
 
 
+class _Batch:
+    def __init__(self, outbox: _Outbox) -> None:
+        self._outbox = outbox
+        self._lock = threading.Lock()
+        self._holders = 1
+        self._replies: list[dict[str, Any]] = []
+
+    def add(self, reply: dict[str, Any]) -> None:
+        with self._lock:
+            self._replies.append(reply)
+
+    def hold(self) -> None:
+        with self._lock:
+            self._holders += 1
+
+    def release(self) -> None:
+        with self._lock:
+            self._holders -= 1
+            complete = self._holders == 0
+        if complete and self._replies:
+            self._outbox.send_batch(self._replies)
+
+
 @dataclass(frozen=True, eq=False)
 class _ToolCall:
     id: int | str
@@ -1043,6 +1073,7 @@ class _ToolCall:
     arguments: dict[str, Any]
     structured: bool
     state: CallState
+    batch: _Batch | None
 
 
 class _Calls:
@@ -1060,6 +1091,8 @@ class _Calls:
             if call.id in self._unanswered:
                 return False
             self._unanswered[call.id] = call
+        if call.batch is not None:
+            call.batch.hold()
         self._queue.put(call)
         return True
 
@@ -1069,14 +1102,20 @@ class _Calls:
         with self._lock:
             call = self._unanswered.pop(request_id, None)
         if call is not None:
-            call.state.cancel.set()
+            self._drop(call)
 
     def cancel_all(self) -> None:
         with self._lock:
             calls = list(self._unanswered.values())
             self._unanswered.clear()
         for call in calls:
-            call.state.cancel.set()
+            self._drop(call)
+
+    @staticmethod
+    def _drop(call: _ToolCall) -> None:
+        call.state.cancel.set()
+        if call.batch is not None:
+            call.batch.release()
 
     def finish(self) -> None:
         self._queue.put(None)
@@ -1092,8 +1131,14 @@ class _Calls:
                 answered = self._unanswered.get(call.id) is call
                 if answered:
                     del self._unanswered[call.id]
-            if answered:
-                self._outbox.send(_result(call.id, answer))
+            if not answered:
+                continue
+            reply = _result(call.id, answer)
+            if call.batch is None:
+                self._outbox.send(reply)
+            else:
+                call.batch.add(reply)
+                call.batch.release()
 
 
 # CPython on Windows: Ctrl-C interrupts only a wait with a timeout.
@@ -1137,7 +1182,7 @@ class _Protocol:
         self.tools = {tool.name: tool for tool in server.tools()}
         self.version = PROTOCOL_VERSIONS[0]
 
-    def answer(self, message: Any) -> dict[str, Any] | None:
+    def answer(self, message: Any, batch: _Batch | None = None) -> dict[str, Any] | None:
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
             return _error(None, -32600, "a message is a JSON-RPC 2.0 object")
         method = message.get("method")
@@ -1150,6 +1195,8 @@ class _Protocol:
         if not isinstance(method, str) or not isinstance(params, dict):
             return _error(request_id, -32600, "a request has a method and object params")
         if method == "initialize":
+            if batch is not None:
+                return _error(request_id, -32600, "initialize is sent alone, not in a batch")
             asked = params.get("protocolVersion")
             self.version = asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
             return _result(
@@ -1181,7 +1228,7 @@ class _Protocol:
             token = _get(params.get("_meta"), "progressToken", object)
             state = CallState(cancel, _progress_sender(self.outbox, token, cancel))
             structured = self.version >= _STRUCTURED_SINCE
-            if self.calls.accept(_ToolCall(request_id, tool, arguments, structured, state)):
+            if self.calls.accept(_ToolCall(request_id, tool, arguments, structured, state, batch)):
                 return None
             return _error(request_id, -32600, "a call with this id has not been answered yet")
         return _error(request_id, -32601, f"unknown method {method!r}")
@@ -1214,9 +1261,8 @@ def serve(server: Server, reader: IO[bytes] | None = None, writer: IO[bytes] | N
     try:
         try:
             for line in reader:
-                reply = _reply(protocol, line) if line.strip() else None
-                if reply is not None:
-                    outbox.send(reply)
+                if line.strip():
+                    _receive(protocol, line)
                 if outbox.error is not None:
                     raise outbox.error
             calls.finish()
@@ -1250,17 +1296,39 @@ def _nested_too_deep(line: bytes) -> bool:
     return False
 
 
-def _reply(protocol: _Protocol, line: bytes) -> dict[str, Any] | None:
+def _receive(protocol: _Protocol, line: bytes) -> None:
+    outbox = protocol.outbox
     if _nested_too_deep(line):
-        return _error(None, -32700, f"nested deeper than {_DEEPEST}")
+        outbox.send(_error(None, -32700, f"nested deeper than {_DEEPEST}"))
+        return
     try:
         message = json.loads(line)
     except (KeyboardInterrupt, SystemExit, GeneratorExit):
         raise
     except BaseException:  # noqa: BLE001 - also not UTF-8
-        return _error(None, -32700, "not JSON")
+        outbox.send(_error(None, -32700, "not JSON"))
+        return
+    if not isinstance(message, list):
+        reply = _reply(protocol, message)
+        if reply is not None:
+            outbox.send(reply)
+    elif protocol.version != _BATCH_VERSION:
+        problem = f"MCP {protocol.version} has no batches; send each message on a line of its own"
+        outbox.send(_error(None, -32600, problem))
+    elif not message:
+        outbox.send(_error(None, -32600, "a batch has at least one message"))
+    else:
+        batch = _Batch(outbox)
+        for member in message:
+            reply = _reply(protocol, member, batch)
+            if reply is not None:
+                batch.add(reply)
+        batch.release()
+
+
+def _reply(protocol: _Protocol, message: Any, batch: _Batch | None = None) -> dict[str, Any] | None:
     try:
-        return protocol.answer(message)
+        return protocol.answer(message, batch)
     except (KeyboardInterrupt, SystemExit, GeneratorExit):
         raise
     except BaseException as error:  # noqa: BLE001 - every request gets a reply
@@ -1271,7 +1339,7 @@ def _reply(protocol: _Protocol, line: bytes) -> dict[str, Any] | None:
 
 def _encoded(reply: dict[str, Any]) -> bytes:
     try:
-        return json.dumps(reply, ensure_ascii=False).encode() + b"\n"
+        return json.dumps(reply, ensure_ascii=False).encode()
     except UnicodeEncodeError:
         # A lone surrogate has no UTF-8 form; an escape carries it.
         pass
@@ -1280,9 +1348,9 @@ def _encoded(reply: dict[str, Any]) -> bytes:
     except BaseException as error:  # noqa: BLE001 - every request gets a reply
         reply = _error(reply.get("id"), -32603, f"the reply cannot be written: {error}")
     try:
-        return json.dumps(reply).encode() + b"\n"
+        return json.dumps(reply).encode()
     except (ValueError, TypeError, RecursionError):
-        return json.dumps(_error(None, -32603, "the reply cannot be written")).encode() + b"\n"
+        return json.dumps(_error(None, -32603, "the reply cannot be written")).encode()
 
 
 @dataclass(frozen=True)
