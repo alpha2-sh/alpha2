@@ -27,6 +27,10 @@ fn stamped(request: &PlayerRequest) -> Showing {
     showing
 }
 
+fn stale_between(previous: &Showing, next: &Showing) -> HashSet<SourceId> {
+    sources_with_replaced_files(previous, next, &HashSet::new())
+}
+
 #[test]
 fn a_source_whose_file_was_replaced_under_its_name_is_stale() {
     let directory = alpha2_test_support::scratch_dir("player-replaced-files");
@@ -36,19 +40,14 @@ fn a_source_whose_file_was_replaced_under_its_name_is_stale() {
         path
     };
     let text = |path: &PathBuf| path.to_string_lossy().into_owned();
-    let (video, first, second, image) =
-        (file("video"), file("first"), file("second"), file("image"));
-    let sources = [("a", "a.mp4"), ("b", "b"), ("c", "c.svg"), ("d", "d.mp4")];
+    let (video, image) = (file("video"), file("image"));
+    let sources = [("a", "a.mp4"), ("c", "c.svg"), ("d", "d.mp4")];
     let request = PlayerRequest {
         project_json: project_json(&sources),
         assets: HashMap::from([
             ("a".to_owned(), text(&video)),
             ("d".to_owned(), text(&file("other"))),
         ]),
-        frames: HashMap::from([(
-            "b".to_owned(),
-            vec![text(&first), String::new(), text(&second)],
-        )]),
         resources: HashMap::from([(
             "c".to_owned(),
             HashMap::from([("image.png".to_owned(), text(&image))]),
@@ -56,25 +55,21 @@ fn a_source_whose_file_was_replaced_under_its_name_is_stale() {
         ..PlayerRequest::default()
     };
     let mut shown = stamped(&request);
-    for (replaced, source) in [(&video, "a"), (&second, "b"), (&image, "c")] {
+    for (replaced, source) in [(&video, "a"), (&image, "c")] {
         let same = stamped(&request);
-        assert!(sources_with_replaced_files(&shown, &same).is_empty());
+        assert!(stale_between(&shown, &same).is_empty());
         replace_keeping_length_and_date(replaced, b"new");
         let next = stamped(&request);
-        assert_eq!(
-            sources_with_replaced_files(&shown, &next),
-            ids(&[source]),
-            "{source}"
-        );
+        assert_eq!(stale_between(&shown, &next), ids(&[source]), "{source}");
         shown = next;
     }
     std::fs::remove_file(&video).expect("remove");
     let gone = stamped(&request);
-    assert_eq!(sources_with_replaced_files(&shown, &gone), ids(&["a"]));
-    assert!(sources_with_replaced_files(&gone, &stamped(&request)).is_empty());
+    assert_eq!(stale_between(&shown, &gone), ids(&["a"]));
+    assert!(stale_between(&gone, &stamped(&request)).is_empty());
     std::fs::write(&video, "back").expect("write");
     let back = stamped(&request);
-    assert_eq!(sources_with_replaced_files(&gone, &back), ids(&["a"]));
+    assert_eq!(stale_between(&gone, &back), ids(&["a"]));
 }
 
 #[test]
@@ -147,33 +142,99 @@ fn a_table_rewritten_in_place_is_read_again() {
     assert!(error().is_some_and(|error| error.starts_with("effect resource grade")));
 }
 
+fn sequence_of(frames: &[PathBuf]) -> PlayerRequest {
+    let names = (0..frames.len())
+        .map(|frame| frame.to_string())
+        .collect::<Vec<_>>();
+    let range = serde_json::json!({"start": 0, "end": second(frames.len()).ticks()});
+    let mut project: serde_json::Value =
+        serde_json::from_str(&project_json(&[("b", "sequence://b")])).expect("JSON");
+    project["sources"][0]["provider"] = serde_json::json!({
+        "format": "image_sequence", "frames": names, "frame_rate": {"num": 1, "den": 1}
+    });
+    let clip = &mut project["timeline"]["tracks"][0]["clips"][0];
+    clip["timeline_range"] = range.clone();
+    clip["source_range"] = range;
+    let paths = frames
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned());
+    PlayerRequest {
+        project_json: project.to_string(),
+        frames: HashMap::from([("b".to_owned(), paths.collect())]),
+        ..PlayerRequest::default()
+    }
+}
+
+fn second(at: usize) -> MediaTime {
+    MediaTime::from_ticks(alpha2_time::TICKS_PER_SECOND * i64::try_from(at).expect("seconds"))
+}
+
+fn read_frames(showing: &Showing, count: usize) -> ProviderMedia {
+    let providers = showing.providers();
+    for frame in 0..count {
+        for need in showing.snapshot.frame_needs(second(frame)).expect("needs") {
+            let cursor = alpha2_host_pipeline::cursor::decode_cursor_key(&need);
+            providers
+                .frame(&cursor, need.media_time, 0, &CancelToken::default())
+                .expect("a frame");
+        }
+    }
+    providers
+}
+
+#[test]
+fn a_sequence_is_stale_when_a_frame_it_read_was_replaced() {
+    let directory = alpha2_test_support::scratch_dir("player-replaced-frames");
+    let corpus = crate::extract_cases::tests_dir().join("corpus");
+    let frames = ["a", "b", "c"].map(|name| {
+        let path = directory.join(name).with_extension("png");
+        std::fs::copy(corpus.join("parity-image.png"), &path).expect("copy");
+        path
+    });
+    let request = sequence_of(&frames);
+    let shown = stamped(&request);
+    let providers = read_frames(&shown, 2);
+    let stale =
+        || sources_with_replaced_files(&shown, &stamped(&request), &providers.changed_frames());
+    assert!(stale().is_empty());
+    let bytes = std::fs::read(&frames[1]).expect("read");
+    replace_keeping_length_and_date(&frames[2], &bytes);
+    assert!(
+        stale().is_empty(),
+        "no picture of the third frame was shown"
+    );
+    replace_keeping_length_and_date(&frames[1], &bytes);
+    assert_eq!(stale(), ids(&["b"]));
+}
+
 #[test]
 #[ignore = "a measurement"]
-fn measure_the_stamps_of_a_thousand_frames() {
+fn measure_the_stamps_an_update_takes_of_a_thousand_frames() {
     const FRAMES: usize = 1_000;
     const UPDATES: usize = 60;
 
     let directory = alpha2_test_support::scratch_dir("player-thousand-frames");
+    let picture = crate::extract_cases::tests_dir().join("corpus/parity-image.png");
     let frames = (0..FRAMES)
         .map(|frame| {
             let path = directory.join(format!("{frame:04}.png"));
-            std::fs::write(&path, "frame").expect("write");
-            path.to_string_lossy().into_owned()
+            std::fs::copy(&picture, &path).expect("copy");
+            path
         })
         .collect::<Vec<_>>();
-    let request = PlayerRequest {
-        frames: HashMap::from([("sequence".to_owned(), frames)]),
-        ..PlayerRequest::default()
-    };
-    let taken = (0..UPDATES)
-        .map(|_| {
-            let started = Instant::now();
-            drop(FileStamps::of(&request));
-            started.elapsed().as_secs_f64() * 1_000.0
-        })
-        .collect::<Vec<_>>();
-    crate::measurements::measured(&format!(
-        "stamps of {FRAMES} files: {}",
-        crate::measurements::Spread::of(&taken)
-    ));
+    let showing = stamped(&sequence_of(&frames));
+    for read in [30, FRAMES] {
+        let providers = read_frames(&showing, read);
+        let taken = (0..UPDATES)
+            .map(|_| {
+                let started = Instant::now();
+                assert!(providers.changed_frames().is_empty());
+                started.elapsed().as_secs_f64() * 1_000.0
+            })
+            .collect::<Vec<_>>();
+        crate::measurements::measured(&format!(
+            "stamps of {FRAMES} files, {read} read: {}",
+            crate::measurements::Spread::of(&taken)
+        ));
+    }
 }

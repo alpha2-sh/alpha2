@@ -1117,13 +1117,11 @@ struct FileStamps(HashMap<PathBuf, Option<FileStamp>>);
 
 impl FileStamps {
     fn of(request: &PlayerRequest) -> Self {
-        let sequences = request.frames.values().flatten();
         let resources = request.resources.values().flat_map(HashMap::values);
         let paths = request
             .assets
             .values()
             .chain(request.effect_assets.values())
-            .chain(sequences)
             .chain(resources)
             .filter(|path| !path.is_empty())
             .collect::<HashSet<_>>();
@@ -1144,7 +1142,11 @@ impl FileStamps {
     }
 }
 
-fn sources_with_replaced_files(previous: &Showing, next: &Showing) -> HashSet<SourceId> {
+fn sources_with_replaced_files(
+    previous: &Showing,
+    next: &Showing,
+    changed_frames: &HashSet<PathBuf>,
+) -> HashSet<SourceId> {
     let request = &next.request;
     let replaced = |path: &String| {
         let path = Path::new(path);
@@ -1157,10 +1159,11 @@ fn sources_with_replaced_files(previous: &Showing, next: &Showing) -> HashSet<So
         .filter(|source| {
             let id = source.id.as_str();
             request.assets.get(id).is_some_and(replaced)
-                || request
-                    .frames
-                    .get(id)
-                    .is_some_and(|paths| paths.iter().any(replaced))
+                || request.frames.get(id).is_some_and(|paths| {
+                    paths
+                        .iter()
+                        .any(|path| changed_frames.contains(Path::new(path)))
+                })
                 || request
                     .resources
                     .get(id)
@@ -2690,7 +2693,12 @@ impl State {
         next.state_opaque_sources(&mut self.opaque, &shared.stop);
         let (before, after) = (self.showing.given(), next.given());
         let mut stale = stale_sources(&before, &after);
-        stale.extend(sources_with_replaced_files(&self.showing, &next));
+        let changed_frames = self.providers.changed_frames();
+        stale.extend(sources_with_replaced_files(
+            &self.showing,
+            &next,
+            &changed_frames,
+        ));
         let all_frames = matches!(
             alpha2_engine::stale_presentations(self.showing.project(), next.project()),
             StalePresentations::All
