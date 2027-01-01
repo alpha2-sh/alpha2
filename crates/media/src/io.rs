@@ -1179,6 +1179,49 @@ pub enum DecodeError {
     Source(SourceFailure),
 }
 
+/// A source's URL, for a failure to name: shown, debugged and serialized without user info, query
+/// or fragment, which may hold credentials, and compared whole.
+#[derive(Clone, Eq, PartialEq)]
+pub struct SourceUrl {
+    whole: Box<str>,
+    shown: Box<str>,
+}
+
+impl SourceUrl {
+    /// `whole`, shown as `shown`.
+    #[must_use]
+    pub fn new(whole: &str, shown: &str) -> Self {
+        Self {
+            whole: whole.into(),
+            shown: shown.into(),
+        }
+    }
+
+    /// The URL as it was read, to compare with another. Not for messages.
+    #[must_use]
+    pub const fn whole(&self) -> &str {
+        &self.whole
+    }
+}
+
+impl std::fmt::Display for SourceUrl {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.shown)
+    }
+}
+
+impl std::fmt::Debug for SourceUrl {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.shown, formatter)
+    }
+}
+
+impl serde::Serialize for SourceUrl {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.shown)
+    }
+}
+
 /// Why a source's bytes could not be read, as the host protocol answers it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SourceFailure {
@@ -1186,8 +1229,8 @@ pub struct SourceFailure {
     pub code: &'static str,
     /// What failed, naming the source without credentials.
     pub message: String,
-    /// The source's URL without user info, query or fragment.
-    pub url: Option<String>,
+    /// The source's URL.
+    pub url: Option<SourceUrl>,
     /// The status the server answered, when it answered.
     pub status: Option<u16>,
     /// How long a busy server asks to wait, in milliseconds.
