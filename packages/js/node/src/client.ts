@@ -22,6 +22,7 @@ import {
   type HostAnswer,
   type HostModes,
   HostPool,
+  outsideSteps,
   clientEnvironment,
 } from "./host-pool.js";
 import { type Frame, encodeMessage } from "./host-wire.js";
@@ -129,6 +130,7 @@ export class Alpha2NodeClient {
     );
     this.#videoDecode = options.videoDecode;
     this.#renderer = options.renderer;
+    droppedClients.register(this, this.#pool);
   }
 
   /**
@@ -152,11 +154,13 @@ export class Alpha2NodeClient {
     let probe = this.#probes.get(key);
     if (probe === undefined) {
       const controller = new AbortController();
-      const result = this.#request(
-        "capabilities",
-        {},
-        { videoDecode, renderer },
-        controller.signal,
+      const result = outsideSteps(() =>
+        this.#request(
+          "capabilities",
+          {},
+          { videoDecode, renderer },
+          controller.signal,
+        ),
       ).then((answer) => answer.result as HostCapabilities);
       // A report from before an OpenH264 install is not kept once a newer one is asked for.
       const generation = openH264InstallGeneration();
@@ -186,18 +190,27 @@ export class Alpha2NodeClient {
     waited.waiting += 1;
     return new Promise((resolveCall, rejectCall) => {
       const leave = (): void => {
-        signal?.removeEventListener("abort", withdraw);
+        signal?.removeEventListener("abort", abort);
+        unblock();
         waited.waiting -= 1;
       };
-      const withdraw = (): void => {
+      const withdraw = (error: Error): void => {
         leave();
         if (waited.waiting === 0 && !waited.settled) {
           if (this.#probes.get(key) === waited) this.#probes.delete(key);
           waited.controller.abort();
         }
-        rejectCall(new Alpha2AbortError());
+        rejectCall(error);
       };
-      signal?.addEventListener("abort", withdraw, { once: true });
+      const abort = (): void => withdraw(new Alpha2AbortError());
+      let unblock = (): void => {};
+      try {
+        unblock = this.#pool.block();
+      } catch (error) {
+        withdraw(error as Error);
+        return;
+      }
+      signal?.addEventListener("abort", abort, { once: true });
       waited.result.then(
         (report) => {
           leave();
@@ -484,7 +497,8 @@ export class Alpha2NodeClient {
 
   /**
    * Ends every host this client has started: each finishes the request it runs, then its standard
-   * input closes. Resolves once they have exited. Later requests start new hosts.
+   * input closes. Resolves once they have exited. Later requests start new hosts. A client that is
+   * dropped without it ends its hosts when it is collected, with a `ResourceWarning`.
    */
   async close(): Promise<void> {
     await this.#pool.close();
@@ -835,6 +849,10 @@ function withStillImages(answer: HostAnswer): StillResult {
 }
 
 const convenienceClients = new Map<string, Alpha2NodeClient>();
+
+const droppedClients = new FinalizationRegistry<HostPool>((pool) => {
+  pool.drop();
+});
 
 /**
  * {@link Alpha2NodeClient.getCapabilities} on a client shared by module-level calls with the same

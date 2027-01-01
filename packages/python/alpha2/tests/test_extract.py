@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import math
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from alpha2.extract import Emitter, schema_problem
+from alpha2.extract import Emitter, schema_problem, take_step
 
 
 class FloatLike:
@@ -81,3 +83,41 @@ def test_string_lengths_inherited_names_and_object_order_follow_json_schema() ->
     )
     assert schema_problem({"const": {"a": 1, "b": 2}}, {"b": 2, "a": 1}) is None
     assert schema_problem({"enum": [{"a": 1, "b": 2}]}, {"b": 2, "a": 1}) is None
+
+
+STEPS: dict[str, dict[str, Any]] = {
+    "begin": {"step": "begin", "context": {}},
+    "pass_": {"step": "pass", "pass": 0},
+    "video": {"step": "video", "time": 0, "width": 1, "height": 1},
+    "audio": {
+        "step": "audio",
+        "start": 0,
+        "startSample": 0,
+        "frames": 0,
+        "rate": 48_000,
+        "channels": 1,
+    },
+    "end": {"step": "end"},
+}
+
+
+async def _async_step(*_: object) -> None: ...
+
+
+def _generator_step(*_: object) -> Iterator[int]:
+    yield 1
+
+
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize("method", STEPS)
+def test_a_step_that_returns_something_fails_naming_its_method(method: str) -> None:
+    def step(function: Callable[..., object]) -> dict[str, Any]:
+        return take_step(type("Made", (), {method: function})(), STEPS[method], [])
+
+    plain = step(_async_step)["error"]["message"]
+    assert f"{method} " in plain and "plain function" in plain
+    gc.collect()
+    for function in (lambda *_: [0.5], _generator_step):
+        returned = step(function)["error"]["message"]
+        assert f"{method} " in returned and "`out`" in returned
+    assert step(lambda *_: None) == {"emits": []}
