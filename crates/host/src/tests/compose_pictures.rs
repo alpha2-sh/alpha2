@@ -157,3 +157,20 @@ fn a_stack_scales_as_a_group_of_the_same_children_does() {
         }
     }
 }
+
+#[test]
+fn a_circle_reveal_uncovers_every_pixel_of_its_area() {
+    let mut stills = Stills::new("circle");
+    for (width, height) in [(160, 90), (90, 160), (90, 90), (240, 60), (60, 240)] {
+        let spec = json!({"canvas": {"width": width, "height": height},
+            "body": {"type": "alpha2/circle-reveal",
+                "with": {"content": {"type": "color", "color": "#ff8800", "duration": 2}}}});
+        let shown = stills.of(&spec, &[SECOND / 4, SECOND]);
+        let covered = |picture: &Picture| {
+            let pixels = picture.pixels.chunks(4);
+            pixels.filter(|pixel| pixel[0] < 254).count()
+        };
+        assert!(covered(&shown[0]) > 100, "{width} x {height}");
+        assert_eq!(covered(&shown[1]), 0, "{width} x {height}");
+    }
+}

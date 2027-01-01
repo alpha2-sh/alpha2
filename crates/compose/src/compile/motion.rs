@@ -442,6 +442,17 @@ impl Placement {
                 size: size(extent),
                 rotation_degrees: animated(rotation, clip),
             }),
+            GeometryPrim::Circle {
+                center,
+                half_diagonals,
+            } => ShapeGeometry::Ellipse(EllipseGeometry {
+                center: point(center),
+                size: animated(half_diagonals, clip).map(|radius| {
+                    let across = radius * libm::hypotf(self.rect.width, self.rect.height);
+                    Vec2::new(across / self.canvas.0, across / self.canvas.1)
+                }),
+                rotation_degrees: constant(0.0),
+            }),
             #[allow(clippy::cast_precision_loss)]
             GeometryPrim::Polystar {
                 kind,
