@@ -26,6 +26,7 @@ fn request(text: &str, max_width: f32, clamp: Option<TextClamp>) -> TextRasterRe
         strokes: Vec::new(),
         background: None,
         stroke_reach: 0.0,
+        separate_characters: false,
         split_background: false,
         font_family: None,
         letter_spacing: 0.0,

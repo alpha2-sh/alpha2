@@ -312,6 +312,7 @@ pub fn shaped_key(request: &TextRasterRequest) -> u64 {
         animator_grouping: _,
         animator_pivot: _,
         highlight: _,
+        separate_characters,
     } = request;
     feed(text.as_bytes());
     feed(&[0xff]);
@@ -330,7 +331,14 @@ pub fn shaped_key(request: &TextRasterRequest) -> u64 {
         feed(&[0xe5]);
     }
     feed_shaped_spans(&mut feed, spans);
+    feed_separate(&mut feed, *separate_characters);
     hash
+}
+
+fn feed_separate(feed: &mut impl FnMut(&[u8]), separate_characters: bool) {
+    if separate_characters {
+        feed(&[0xe6]);
+    }
 }
 
 fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
@@ -359,6 +367,7 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
         animator_grouping,
         animator_pivot,
         highlight,
+        separate_characters,
     } = request;
     feed(text.as_bytes());
     feed(&[0xff]);
@@ -418,6 +427,7 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
         feed(&advance_headroom.to_bits().to_le_bytes());
     }
     feed_motion(feed, *animator_grouping, *animator_pivot);
+    feed_separate(feed, *separate_characters);
     if let Some(highlight) = highlight {
         feed(&[0xee]);
         feed(&highlight.look.color);
@@ -837,6 +847,7 @@ pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 
         cluster_grouping(*animator_grouping),
         [animator_pivot.x, animator_pivot.y],
     );
+    feed_separate(&mut feed, alpha2_eval::counts_characters(&style.animators));
     feed(&size.width().to_le_bytes());
     feed(&size.height().to_le_bytes());
     hash.max(1)
@@ -1089,6 +1100,7 @@ pub fn text_request_at(
         advance_headroom: advance_headroom(text, style),
         animator_grouping: cluster_grouping(style.animator_grouping),
         animator_pivot: [style.animator_pivot.x, style.animator_pivot.y],
+        separate_characters: alpha2_eval::counts_characters(&style.animators),
         highlight: style
             .highlight
             .as_ref()

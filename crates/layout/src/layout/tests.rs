@@ -65,6 +65,7 @@ fn shaped(rasterizer: &TextRasterizer, content: &str, pixels: f32) -> ShapedText
             content_version: 1,
             strokes: Vec::new(),
             stroke_reach: 0.0,
+            separate_characters: false,
             split_background: false,
             background: None,
             font_family: None,

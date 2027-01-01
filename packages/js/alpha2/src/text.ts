@@ -233,6 +233,11 @@ export interface WasmTextRequest {
    * from its left and top (default `[0.5, 0.5]`).
    */
   readonly animatorPivot?: readonly [number, number];
+  /**
+   * Turns the font's optional ligatures off, as the engine does for a text whose animators count
+   * characters.
+   */
+  readonly separateCharacters?: boolean;
   /** One animation state applied to every cluster. Tracking never re-wraps lines. */
   readonly clusterState?: WasmClusterState;
   /** One animation state per cluster, in logical order. */

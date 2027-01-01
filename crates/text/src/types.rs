@@ -171,6 +171,9 @@ pub struct TextRasterRequest {
     /// Where in each group's box (its clusters' advances by their em boxes) the pivot lies,
     /// fractions from its left and top in `[0, 1]`; `[0.5, 0.5]` is its centre.
     pub animator_pivot: [f32; 2],
+    /// Turns the optional ligatures (`liga`, `clig`, `dlig`, `hlig`) off, so an animation counts
+    /// every letter. Cursive joins and the other required forms stay.
+    pub separate_characters: bool,
 }
 
 impl TextRasterRequest {

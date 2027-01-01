@@ -145,6 +145,7 @@ A box's `text` can be a plain string or an array of styled runs (as in captions 
 Layout text boxes support per-unit text animation with the following fields and rules:
 
 - `text_animators`: accepts every selector supported by text styles except `timing` and `class`.
+- Ligatures: text with an animator that counts characters is set without optional ligatures (`liga`, `clig`, `dlig`, `hlig`), so each letter is a unit. Joined scripts keep their forms.
 - Ellipsis handling: animators do not count the `line_clamp` ellipsis as a unit; it moves, scales, and fades with the preceding character.
 - Combined scale: scales from multiple animators multiply and are clamped to at most `10` per axis.
 - `text_animator_grouping`: `character` (default), `word`, `line`, or `all` (like After Effects Anchor Point Grouping), setting the unit each animator scales and rotates around.

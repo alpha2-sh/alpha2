@@ -58,6 +58,8 @@ pub(crate) struct TextRequestWire {
     #[serde(default = "centre")]
     animator_pivot: [f32; 2],
     #[serde(default)]
+    separate_characters: bool,
+    #[serde(default)]
     highlight: Option<HighlightWire>,
 }
 
@@ -620,6 +622,7 @@ impl TextRequestWire {
                 GroupingWire::All => alpha2_text::ClusterGrouping::All,
             },
             animator_pivot: self.animator_pivot,
+            separate_characters: self.separate_characters,
             highlight,
         };
         let mut start = 0;

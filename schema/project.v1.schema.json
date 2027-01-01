@@ -10011,7 +10011,7 @@
       "oneOf": [
         {
           "const": "characters",
-          "description": "Grapheme clusters, spaces included.",
+          "description": "Grapheme clusters, spaces included. A text whose animators count characters is set without\nthe font's optional ligatures, so each letter is one; joined scripts keep their forms.",
           "type": "string"
         },
         {

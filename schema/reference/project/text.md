@@ -351,7 +351,7 @@ The units a Range selector counts.
 
 | Value | Text |
 |---|---|
-| `"characters"` | Grapheme clusters, spaces included. |
+| `"characters"` | Grapheme clusters, spaces included. A text whose animators count characters is set without the font's optional ligatures, so each letter is one; joined scripts keep their forms. |
 | `"characters_excluding_spaces"` | Grapheme clusters that are not white space. |
 | `"words"` | UAX #29 words that hold a letter or digit; a CJK ideograph is a word. |
 | `"lines"` | Laid-out lines. |

@@ -261,6 +261,7 @@ fn fixture_requests_match_the_pinned_rasters() {
                     .collect()
             }),
             stroke_reach: 0.0,
+            separate_characters: false,
             split_background: request["splitBackground"].as_bool().unwrap_or(false),
             background: request.get("background").map(|background| {
                 let float = |value: &serde_json::Value| value.as_f64().expect("number") as f32;
@@ -519,6 +520,7 @@ fn metrics_pixels_cache_and_invalidation_are_stable() {
         content_version: 7,
         strokes: Vec::new(),
         stroke_reach: 0.0,
+        separate_characters: false,
         split_background: false,
         background: None,
         font_family: None,
@@ -902,6 +904,7 @@ fn caption(text: &str, outline: Option<TextStroke>, version: u64) -> TextRasterR
         content_version: version,
         strokes: outline.into_iter().collect(),
         stroke_reach: 0.0,
+        separate_characters: false,
         split_background: false,
         background: Some(TextBackground::padded([0, 0, 0, 160], 8.0)),
         font_family: None,
@@ -1155,6 +1158,7 @@ fn plain(
             content_version: 1,
             strokes: Vec::new(),
             stroke_reach: 0.0,
+            separate_characters: false,
             split_background: false,
             background: None,
             font_family: None,
@@ -1448,6 +1452,7 @@ fn request(text: &str, size: f32) -> TextRasterRequest {
         content_version: 1,
         strokes: Vec::new(),
         stroke_reach: 0.0,
+        separate_characters: false,
         split_background: false,
         background: None,
         font_family: None,
@@ -2379,6 +2384,7 @@ fn a_measure_holds_the_ink_the_raster_draws_and_no_more() {
             TextRasterRequest {
                 strokes: outline.into_iter().collect(),
                 stroke_reach: 0.0,
+                separate_characters: false,
                 split_background: false,
                 ..request("Outlined Qg", 56.0)
             },

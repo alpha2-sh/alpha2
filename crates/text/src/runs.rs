@@ -95,6 +95,7 @@ pub(crate) fn valid_spans(request: &TextRasterRequest) -> bool {
 pub(crate) struct Shaping {
     pub(crate) looks: Vec<Look>,
     pub(crate) orders: Vec<Vec<usize>>,
+    pub(crate) separate_characters: bool,
     at: Vec<u16>,
 }
 
@@ -150,7 +151,12 @@ impl Shaping {
     }
 
     pub(crate) const fn new(looks: Vec<Look>, orders: Vec<Vec<usize>>, at: Vec<u16>) -> Self {
-        Self { looks, orders, at }
+        Self {
+            looks,
+            orders,
+            separate_characters: false,
+            at,
+        }
     }
 
     pub(crate) fn at(&self, byte: usize) -> u16 {

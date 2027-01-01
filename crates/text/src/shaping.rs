@@ -334,7 +334,7 @@ pub(crate) fn shape_paragraph(
         let look = &shaping.looks[usize::from(segments[run.segment].look)];
         let font_size = look.size;
         // CSS Text 3: letter spacing disables optional ligatures only.
-        let features = if look.spacing == 0.0 {
+        let features = if look.spacing == 0.0 && !shaping.separate_characters {
             Vec::new()
         } else {
             [b"liga", b"clig", b"dlig", b"hlig"]

@@ -514,7 +514,9 @@ impl TextRasterizer {
                     .collect::<Result<_, _>>()?,
             );
         }
-        Ok((faces, runs::Shaping::new(looks, orders, at)))
+        let mut shaping = runs::Shaping::new(looks, orders, at);
+        shaping.separate_characters = request.separate_characters;
+        Ok((faces, shaping))
     }
 
     #[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
