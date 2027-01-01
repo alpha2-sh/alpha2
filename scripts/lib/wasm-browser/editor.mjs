@@ -2093,7 +2093,7 @@ export function editorProxyPicture() {
   return `${prelude}
 const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
 const { VideoSampleSink } = await import("mediabunny");
-const shown = async (blob, time, size, crop) => {
+const shown = async (blob, time, size, part) => {
   const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
   const track = await input.getPrimaryVideoTrack();
   if (!track) throw new Error("no video");
@@ -2103,7 +2103,7 @@ const shown = async (blob, time, size, crop) => {
   const { supported } = await VideoDecoder.isConfigSupported({ ...(await track.getDecoderConfig()), ...software });
   const sample = await new VideoSampleSink(track, supported ? software : {}).getSample(time);
   if (!sample) throw new Error("no picture");
-  const scaled = await sample.transform({ width, height, fit: "fill", ...(crop ? { crop } : {}) });
+  const scaled = await sample.transform({ width, height, fit: "fill", ...part });
   const context = /** @type {OffscreenCanvasRenderingContext2D} */ (new OffscreenCanvas(width, height).getContext("2d"));
   scaled.draw(context, 0, 0);
   sample.close();
@@ -2115,7 +2115,14 @@ if (!(await VideoEncoder.isConfigSupported({ codec: "avc1.640028", width: 480, h
   skip("webcodecs-video", "this browser has no H.264 encoder");
 const store = createProxyStore({ wasmUrl: runtimeAssets.wasmUrl });
 const rows = [];
-for (const [name, longEdge, time, limit, region, size] of /** @type {[string, number, number, number, any?, string?][]} */ ([
+// The cropped files hold this one's pictures, which no decoder's treatment of a crop can move.
+const uncropped = await decodableVideo("h264-bt709-copy.mp4");
+// Firefox's software decoder shows the columns an H.264 stream hides at its left, as if they were visible.
+const streamCrops = navigator.userAgent.includes("Firefox") ? [] : [
+  ["h264-bt709-crop-left.mp4", 960, 0, 6, { left: 8, top: 0, width: 120, height: 96 }, "120x96"],
+  ["h264-clap-turned.mp4", 960, 0, 6, { left: 8, top: 20, width: 72, height: 90 }, "72x120", 270],
+];
+for (const [name, longEdge, time, limit, crop, size, rotate] of /** @type {[string, number, number, number, any?, string?, any?][]} */ ([
   ["h264-1080p.mp4", 480, 0.2, 3],
   ["h264-1080p.mp4", 240, 0.2, 4],
   ["h264-1080p.mp4", 500, 0.2, 3],
@@ -2123,15 +2130,15 @@ for (const [name, longEdge, time, limit, region, size] of /** @type {[string, nu
   ["h264-bars-sar.mp4", 256, 0, 6],
   ["h264-bt709-transverse.mp4", 960, 0, 6],
   ["h264-bt709-copy.mp4", 960, 0, 6],
-  ["h264-clap.mp4", 960, 0, 12, { left: 10, top: 8, width: 98, height: 72 }, "98x72"],
-  ["h264-pixel-crop.mkv", 960, 0, 12, { left: 10, top: 8, width: 98, height: 72 }, "98x72"],
-  ["h264-clap-turned.mp4", 960, 0, 6, { left: 8, top: 27, width: 72, height: 119 }, "72x120"],
+  ["h264-clap.mp4", 960, 0, 6, { left: 10, top: 8, width: 98, height: 72 }, "98x72"],
+  ["h264-pixel-crop.mkv", 960, 0, 6, { left: 10, top: 8, width: 98, height: 72 }, "98x72"],
+  ...streamCrops,
 ])) {
   const media = await decodableVideo(name);
   const content_sha256 = await sha256(await media.arrayBuffer());
   const { file } = await store.generate(media, { content_sha256, byte_length: media.size }, { longEdge });
   const proxy = await shown(file, time);
-  const original = await shown(media, time, proxy, region);
+  const original = await shown(crop ? uncropped : media, time, proxy, crop && { crop, rotate });
   const sized = size === undefined || size === proxy.width + "x" + proxy.height;
   let total = 0;
   for (let at = 0; at < proxy.pixels.length; at += 1) total += Math.abs(proxy.pixels[at] - original.pixels[at]);
