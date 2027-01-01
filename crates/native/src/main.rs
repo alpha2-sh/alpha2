@@ -750,11 +750,7 @@ fn transcode(
     let frame_rate = stream
         .frame_rate
         .ok_or_else(|| "missing frame rate".to_owned())?;
-    let container = std::path::Path::new(&output)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .and_then(Container::from_extension)
-        .ok_or_else(|| "the output must end in .mp4, .m4v, .mov, .mkv or .webm".to_owned())?;
+    let container = named_container(&output)?;
     let codec = transcode_codec(requested_codec.as_deref(), container, (width, height))?;
     let mut decoder = decoding.video(path)?;
     let mut sink = NativeVideoEncodeSink::create(
@@ -763,7 +759,7 @@ fn transcode(
             width,
             height,
             frame_rate,
-            color: transcode_color(stream.color)?,
+            color: transcode_color(stream.color, codec)?,
             rate_control: VideoRateControl {
                 bitrate: 8_000_000 / u64::from(factor * factor),
                 mode: BitrateMode::Variable,
@@ -775,7 +771,12 @@ fn transcode(
                 sample_aspect_ratio: stream.sample_aspect_ratio,
             },
             container,
-            pixels: alpha2_media::PixelLayout::YUV420P,
+            pixels: alpha2_media::resolve_pixels(
+                codec.model(),
+                container,
+                alpha2_media::OutputPixels::default(),
+            )
+            .map_err(|error| error.to_string())?,
             keyframe_interval: None,
         },
     )
@@ -822,6 +823,14 @@ fn transcode(
         );
     }
     Ok(())
+}
+
+fn named_container(output: &str) -> Result<Container, String> {
+    std::path::Path::new(output)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .and_then(Container::from_extension)
+        .ok_or_else(|| "the output must end in .mp4, .m4v, .mov, .mkv or .webm".to_owned())
 }
 
 const fn shrunk_size((width, height): (u32, u32), factor: u32) -> (u32, u32) {
@@ -871,9 +880,13 @@ fn transcode_codec(
     Ok(chosen.codec)
 }
 
-/// The colour `transcode`'s 4:2:0 output is tagged with. YCbCr keeps its tags; RGB is converted to
-/// BT.709 limited range. HDR is refused, since nothing here tone-maps.
-fn transcode_color(source: Option<ColorMetadata>) -> Result<ColorMetadata, String> {
+/// The colour `transcode`'s output is tagged with. YCbCr keeps its tags, but `ProRes` is limited
+/// range, since its `MOV` stream cannot say otherwise; RGB is converted to BT.709 limited range.
+/// HDR is refused, since nothing here tone-maps.
+fn transcode_color(
+    source: Option<ColorMetadata>,
+    codec: NativeVideoCodec,
+) -> Result<ColorMetadata, String> {
     let color = source.unwrap_or_default();
     if color.is_hdr() {
         return Err(format!(
@@ -884,6 +897,11 @@ fn transcode_color(source: Option<ColorMetadata>) -> Result<ColorMetadata, Strin
     Ok(if color.matrix == ColorMatrix::Rgb {
         ColorMetadata {
             matrix: ColorMatrix::Bt709,
+            range: ColorRange::Limited,
+            ..color
+        }
+    } else if codec == NativeVideoCodec::ProRes {
+        ColorMetadata {
             range: ColorRange::Limited,
             ..color
         }
