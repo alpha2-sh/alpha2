@@ -12,6 +12,7 @@ import {
   placeOnPictureGrid,
   storedUntilOnPictureGrid,
 } from "../picture-grid.js";
+import { chainedRuns, type DecodedRun } from "./chained-runs.js";
 import { EditPackets, type PictureEdit, WHOLE_TRACK } from "./picture-edits.js";
 import {
   type PictureClock,
@@ -269,11 +270,6 @@ const WITHOUT_CLOCK: PicturePlaces = {
   edits: [WHOLE_TRACK],
 };
 
-interface EditRun {
-  readonly edit: PictureEdit;
-  readonly samples: AsyncGenerator<VideoSample, void, unknown>;
-}
-
 /** Decodes one run of a track's pictures; a run that starts elsewhere takes a new sink. */
 export class PictureSink {
   readonly #track: InputVideoTrack;
@@ -304,15 +300,17 @@ export class PictureSink {
     const storedEnd =
       storedSecondsUntil(grid, endSeconds - 1 / TICKS_PER_SECOND) +
       1 / TICKS_PER_SECOND;
-    return this.#runs(editAt(edits, startSeconds), (edit, at) =>
-      at > 0 && edit.startSeconds >= endSeconds
-        ? null
-        : this.#run(
-            edit,
-            storedSecondsIn(edit, grid, startSeconds),
-            Math.min(edit.endSeconds, storedEnd),
-          ),
-    );
+    const first = editAt(edits, startSeconds);
+    return chainedRuns((index) => {
+      const edit = edits[first + index];
+      if (edit === undefined || (index > 0 && edit.startSeconds >= endSeconds))
+        return null;
+      return this.#run(
+        edit,
+        storedSecondsIn(edit, grid, startSeconds),
+        Math.min(edit.endSeconds, storedEnd),
+      );
+    });
   }
 
   /**
@@ -320,8 +318,10 @@ export class PictureSink {
    */
   samplesFrom(key: KeyPicture): AsyncGenerator<VideoSample, void, unknown> {
     const keys = new KeyPictures(this.#track, this.#clock);
-    return this.#runs(key.edit, async (edit, at) => {
-      const from = at === key.edit ? key : await keys.before(edit.startSeconds);
+    return chainedRuns(async (index) => {
+      const edit = this.#clock.edits[key.edit + index];
+      if (edit === undefined) return null;
+      const from = index === 0 ? key : await keys.before(edit.startSeconds);
       return this.#run(
         edit,
         from?.storedSeconds ?? edit.startSeconds,
@@ -334,74 +334,22 @@ export class PictureSink {
     return this.#hidden.has(sample);
   }
 
-  #run(edit: PictureEdit, from: number, end: number): EditRun {
+  #run(edit: PictureEdit, from: number, end: number): DecodedRun<VideoSample> {
     const sink = new EditSink(this.#track, edit, this.#skip, this.#options);
-    return { edit, samples: sink.samples(from, end) };
-  }
-
-  // ECMAScript holds the `return` of an async generator back until its pending `next` ends, which a
-  // stalled decoder never does.
-  #runs(
-    first: number,
-    open: (
-      edit: PictureEdit,
-      at: number,
-    ) => EditRun | null | Promise<EditRun | null>,
-  ): AsyncGenerator<VideoSample, void, unknown> {
-    const { edits } = this.#clock;
-    let at = first;
-    let run: EditRun | null | undefined;
-    let isOver = false;
-    const ended = { done: true, value: undefined } as const;
-    const end = async (): Promise<void> => {
-      isOver = true;
-      await run?.samples.return();
-    };
-    const next = async (): Promise<IteratorResult<VideoSample, void>> => {
-      while (!isOver && at < edits.length) {
-        run ??= await open(edits[at], at);
-        if (run === null) break;
-        if (isOver) {
-          await run.samples.return();
-          break;
-        }
-        const result = await run.samples.next();
-        if (result.done !== true) return this.#placed(run.edit, result);
-        run = undefined;
-        at += 1;
-      }
-      isOver = true;
-      return ended;
-    };
     return {
-      next,
-      return: async () => {
-        await end();
-        return ended;
-      },
-      throw: async (error) => {
-        await end();
-        throw error;
-      },
-      [Symbol.asyncIterator]() {
-        return this;
+      samples: sink.samples(from, end),
+      // mediabunny rounds the time of every decoded sample to the track's time resolution, so a
+      // packet cannot carry the placed one.
+      place: (sample) => {
+        const { timestamp } = sample;
+        if (isHiddenIn(edit, timestamp)) this.#hidden.add(sample);
+        else
+          sample.setTimestamp(
+            shownSecondsIn(edit, this.#clock.grid, timestamp),
+          );
+        return sample;
       },
     };
-  }
-
-  // mediabunny rounds the time of every decoded sample to the track's time resolution, so a packet
-  // cannot carry the placed one.
-  #placed(
-    edit: PictureEdit,
-    result: IteratorYieldResult<VideoSample>,
-  ): IteratorYieldResult<VideoSample> {
-    const sample = result.value;
-    if (isHiddenIn(edit, sample.timestamp)) this.#hidden.add(sample);
-    else
-      sample.setTimestamp(
-        shownSecondsIn(edit, this.#clock.grid, sample.timestamp),
-      );
-    return result;
   }
 
   /**

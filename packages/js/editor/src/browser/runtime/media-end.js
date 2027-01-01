@@ -1,3 +1,4 @@
+import { editList } from "alpha2/media";
 import { TICKS_PER_SECOND } from "alpha2/project";
 import { removedEncoderDelay } from "alpha2/mediabunny";
 import { ADTS, EncodedPacketSink, MP3, OGG } from "mediabunny";
@@ -74,11 +75,49 @@ function lastPacket(track) {
  * @param {() => Promise<EngineWasm>} engine
  */
 async function lastPacketEnd(track, file, engine) {
-  const last = await lastPacket(track);
-  if (last === null) return 0;
-  if (!track.isAudioTrack()) return last.timestamp + last.duration;
-  const start = last.timestamp + (await removedEncoderDelay(file, track));
-  if (last.duration > 0) return start + last.duration;
+  const removed = track.isAudioTrack()
+    ? await removedEncoderDelay(file, track)
+    : 0;
+  /** @param {PacketTime} packet */
+  const endOf = async ({ timestamp, duration }) =>
+    timestamp +
+    removed +
+    (duration > 0 || !track.isAudioTrack()
+      ? duration
+      : await lastPacketSeconds(track, engine));
+  const list = await editList(
+    file,
+    track.isVideoTrack() ? "vide" : "soun",
+    track.number,
+  );
+  if (list === undefined) {
+    const last = await lastPacket(track);
+    return last === null ? 0 : endOf(last);
+  }
+  const { timescale, edits } = list;
+  const firstOffset = edits[0].start - edits[0].mediaTime;
+  const packets = new EncodedPacketSink(track);
+  let latest = 0;
+  for (const { start, end, mediaTime } of edits) {
+    // mediabunny places every packet by the first edit.
+    const later = start - mediaTime - firstOffset;
+    const last = await packets.getPacket(
+      (end - 0.5 - later) / timescale - removed,
+      { metadataOnly: true },
+    );
+    if (last === null) continue;
+    const packetEnd = (await endOf(last)) + later / timescale;
+    if (start < end && packetEnd > start / timescale)
+      latest = Math.max(latest, Math.min(packetEnd, end / timescale));
+  }
+  return latest;
+}
+
+/**
+ * @param {import("mediabunny").InputAudioTrack} track
+ * @param {() => Promise<EngineWasm>} engine
+ */
+async function lastPacketSeconds(track, engine) {
   const packet = await new EncodedPacketSink(track).getPacket(Infinity);
   const config = await orUnstated(track.getDecoderConfig());
   const { audioPacketSeconds } = await engine();
@@ -89,7 +128,7 @@ async function lastPacketEnd(track, file, engine) {
     track.numberOfChannels,
     packet?.data ?? new Uint8Array(),
   );
-  return start + (seconds ?? 0);
+  return seconds ?? 0;
 }
 
 /**

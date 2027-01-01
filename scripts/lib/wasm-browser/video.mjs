@@ -813,9 +813,31 @@ const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediab
 const { runExtractor } = await import("alpha2/extract");
 const { withEdits } = await import("/packages/js/alpha2/test/support/edit-list.mjs");
 const whole = await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).arrayBuffer();
-const MEDIA_TIME = 9165;
-const cut = new Blob([withEdits(whole, 0, [{ mediaTime: MEDIA_TIME, duration: 1000 }])]);
-const times = Array.from({ length: 31 }, (_, index) => index === 0 ? 0 : 398 + (index - 1) * 4000).filter((time) => time < 120000);
+const MOVIE = 1000;
+const MEDIA = 15360;
+const PICTURE = 512;
+const FIRST_PICTURE = 1024;
+const files = Object.entries({
+  "one edit": [[9165, 1000]],
+  "two edits": [[9165, 410], [20000, 605]],
+  "two edits and a gap": [[1024, 700], [-1, 300], [16384, 900]],
+}).map(([name, edits]) => {
+  const pictures = [];
+  let start = 0;
+  let movie = 0;
+  for (const [mediaTime, duration] of edits) {
+    movie += duration;
+    const end = Math.round((movie * MEDIA) / MOVIE);
+    for (let picture = 0; mediaTime >= 0 && picture < 60; picture += 1) {
+      const at = FIRST_PICTURE + picture * PICTURE - mediaTime + start;
+      const shown = Math.max(at, start);
+      if (shown < Math.min(at + PICTURE, end)) pictures.push({ time: Math.round((shown * 120000) / MEDIA), picture });
+    }
+    start = end;
+  }
+  const entries = edits.map(([mediaTime, duration]) => ({ mediaTime, duration }));
+  return { name, pictures, blob: new Blob([withEdits(whole, 0, entries)]), ticks: Math.round((start * 120000) / MEDIA) };
+});
 const lumaOf = async (frame) => {
   const canvas = new OffscreenCanvas(frame.displayWidth, frame.displayHeight);
   const context = canvas.getContext("2d");
@@ -839,39 +861,47 @@ const reads = async (blob, wanted, reason) => {
   decoder.close();
   return pictures;
 };
-const inWhole = await reads(new Blob([whole]), times.map((_, index) => (15 + index) * 4000), "prefetch");
-for (const [reason, order] of /** @type {["seek" | "prefetch", number[]][]} */ ([["seek", [29, 0, 12]], ["prefetch", [...times.keys()]], ["prefetch", [...times.keys()].reverse()]])) {
-  const found = await reads(cut, order.map((index) => times[index]), reason);
-  for (const [at, index] of order.entries())
-    if (Math.abs(found[at].time - times[index]) > 1 || differs(found[at].data, inWhole[index].data))
-      wrong.push({ reason, index, time: found[at].time, wanted: times[index] });
+const extractedTimes = async (blob, ticks) => {
+  const extracted = [];
+  await runExtractor({
+    binding: wasm, media: { v: blob },
+    project: /** @type {any} */ ({
+      schema_version: 1, id: "p", name: "P",
+      settings: { width: 320, height: 180, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+      sources: [{ id: "v", kind: "video", locator: "v.mp4" }],
+      timeline: { tracks: [] },
+    }),
+    request: { extractor: "alpha2.test.times", version: 1, input: { from: "source", source_id: "v", range: { start: 0, end: ticks } }, outputs: { n: "n" } },
+  }, {
+    describe: () => ({
+      id: "alpha2.test.times", version: 1,
+      input: { media: "video", from: ["source"], format: "luma8", max_size: 320 },
+      params_schema: { type: "object" },
+      outputs: [{ name: "n", kind: "scalars", channels: ["n"], interpolation: "hold" }],
+    }),
+    video(frame, out) {
+      extracted.push(frame.time);
+      out.sample("n", frame.time, [extracted.length]);
+    },
+  });
+  return extracted;
+};
+const inWhole = await reads(new Blob([whole]), Array.from({ length: 60 }, (_, picture) => picture * 4000), "prefetch");
+const extracts = {};
+for (const { name, pictures, blob, ticks } of files) {
+  const all = [...pictures.keys()];
+  for (const [reason, order] of /** @type {["seek" | "prefetch", number[]][]} */ ([["seek", [all.length - 1, 0, 12]], ["prefetch", all], ["prefetch", all.toReversed()]])) {
+    const found = await reads(blob, order.map((index) => pictures[index].time), reason);
+    for (const [at, index] of order.entries())
+      if (Math.abs(found[at].time - pictures[index].time) > 1 || differs(found[at].data, inWhole[pictures[index].picture].data))
+        wrong.push({ name, reason, index, time: found[at].time, wanted: pictures[index] });
+  }
+  const extracted = await extractedTimes(blob, ticks);
+  extracts[name] = extracted;
+  if (extracted.length !== pictures.length || extracted.some((time, index) => Math.abs(time - pictures[index].time) > 1))
+    wrong.push({ name, extracted: extracted.length, wanted: pictures.length });
 }
-const extracted = [];
-await runExtractor({
-  binding: wasm, media: { v: cut },
-  project: /** @type {any} */ ({
-    schema_version: 1, id: "p", name: "P",
-    settings: { width: 320, height: 180, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
-    sources: [{ id: "v", kind: "video", locator: "v.mp4" }],
-    timeline: { tracks: [] },
-  }),
-  request: { extractor: "alpha2.test.times", version: 1, input: { from: "source", source_id: "v", range: { start: 0, end: 120000 } }, outputs: { n: "n" } },
-}, {
-  describe: () => ({
-    id: "alpha2.test.times", version: 1,
-    input: { media: "video", from: ["source"], format: "luma8", max_size: 320 },
-    params_schema: { type: "object" },
-    outputs: [{ name: "n", kind: "scalars", channels: ["n"], interpolation: "hold" }],
-  }),
-  video(frame, out) {
-    extracted.push(frame.time);
-    out.sample("n", frame.time, [extracted.length]);
-  },
-});
-report({
-  ok: wrong.length === 0 && JSON.stringify(extracted) === JSON.stringify(times),
-  wrong: wrong.slice(0, 8), extracted,
-});
+report({ ok: wrong.length === 0, wrong: wrong.slice(0, 8), extracts });
 `;
 }
 

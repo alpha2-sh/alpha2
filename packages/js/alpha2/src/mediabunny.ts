@@ -38,6 +38,7 @@ export {
 } from "./mediabunny/probe.js";
 export { MediabunnyAudioDecoder } from "./mediabunny/audio-decoder.js";
 export { AudioTrackSink } from "./mediabunny/audio-track-sink.js";
+export { readSoundEdits, type SoundEdit } from "./mediabunny/sound-edits.js";
 export {
   type AvcProfile,
   canEncodeInSoftware,

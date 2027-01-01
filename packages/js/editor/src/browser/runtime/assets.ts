@@ -20,6 +20,7 @@ import {
   probeAudioSource,
   probeAudioStreams,
   probePlanarDecode,
+  readSoundEdits,
   removedEncoderDelay,
   videoDecodeRefusal,
   videoTrackFacts,
@@ -921,7 +922,8 @@ export async function streamPeaks(
     const scale = buckets / duration;
     const removedDelay = await removedEncoderDelay(file, track);
     const packetTimes = await engineLoader(wasmUrl)().catch(() => undefined);
-    const sink = new AudioTrackSink(track, packetTimes);
+    const edits = await readSoundEdits(file, track);
+    const sink = new AudioTrackSink(track, packetTimes, edits);
     let plane = new Float32Array(0);
     for await (const sample of sink.samples()) {
       try {

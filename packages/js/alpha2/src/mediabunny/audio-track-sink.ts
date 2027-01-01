@@ -3,9 +3,12 @@ import {
   AudioSampleSink,
   type EncodedPacket,
   type InputAudioTrack,
+  type PacketRetrievalOptions,
 } from "mediabunny";
 import type { AudioPacketBinding } from "../audio-binding.js";
+import { chainedRuns } from "./chained-runs.js";
 import { bufferBytes } from "./shared.js";
+import { cutToEdit, type SoundEdit } from "./sound-edits.js";
 
 interface SampleDecoder {
   decode(packet: EncodedPacket): void;
@@ -206,21 +209,69 @@ class SoundAtItsPackets {
 /**
  * mediabunny's `AudioSampleSink`, with every sample at the time its packet declares: also after a
  * pause in the packet times, and where the browser's decoder leaves its own delay out of what it
- * gives first.
+ * gives first. `samples` also plays every edit of a track with several.
  */
 export class AudioTrackSink extends AudioSampleSink {
   readonly #track: InputAudioTrack;
   readonly #binding: AudioPacketBinding | undefined;
+  readonly #edits: readonly SoundEdit[];
 
   /**
    * Reads the samples of `track`. `binding`, the `alpha2/wasm` module, tells how long a packet
    * lasts; without it, and for a codec it does not know, the container's durations do, which can
-   * hide a pause.
+   * hide a pause. `edits` are what {@link readSoundEdits} gives for the track.
    */
-  constructor(track: InputAudioTrack, binding?: AudioPacketBinding) {
+  constructor(
+    track: InputAudioTrack,
+    binding?: AudioPacketBinding,
+    edits: readonly SoundEdit[] = [],
+  ) {
     super(track);
     this.#track = track;
     this.#binding = binding;
+    this.#edits = edits;
+  }
+
+  override samples(
+    startTimestamp = -Infinity,
+    endTimestamp = Infinity,
+    options?: PacketRetrievalOptions,
+  ): AsyncGenerator<AudioSample, void, unknown> {
+    if (this.#edits.length === 0)
+      return super.samples(startTimestamp, endTimestamp, options);
+    const left = this.#edits.filter(
+      ({ startSeconds, endSeconds }) =>
+        endSeconds > startTimestamp && startSeconds < endTimestamp,
+    );
+    return chainedRuns(async (index) => {
+      const edit = left[index];
+      if (edit === undefined) return null;
+      const { startSeconds, endSeconds, laterSeconds } = edit;
+      const from =
+        startTimestamp > startSeconds
+          ? startTimestamp
+          : startSeconds - (await this.#prerollSeconds());
+      return {
+        samples: super.samples(
+          from - laterSeconds,
+          Math.min(endTimestamp, endSeconds) - laterSeconds,
+          options,
+        ),
+        place: (sample) => cutToEdit(sample, edit),
+      };
+    });
+  }
+
+  async #prerollSeconds(): Promise<number> {
+    const codec = await this.#track.getCodec();
+    const config = await this.#track.getDecoderConfig();
+    return (
+      this.#binding?.audioSeekPreroll(
+        codec ?? undefined,
+        bufferBytes(config?.description) ?? undefined,
+        this.#track.sampleRate,
+      ) ?? 0
+    );
   }
 
   // mediabunny's sinks make their decoder through this method, which its typings leave out.
