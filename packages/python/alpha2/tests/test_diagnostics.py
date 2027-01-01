@@ -188,6 +188,17 @@ def test_the_command_line_prints_the_text_and_exits_one_on_an_error(tmp_path: Pa
     assert missing.returncode == 2 and "IO_ERROR" in missing.stderr
 
 
+@pytest.mark.parametrize(
+    "case", corpus("diagnose-surface-cases.json"), ids=lambda case: str(case["name"])
+)
+def test_the_exit_code_follows_the_report(case: dict[str, Any], tmp_path: Path) -> None:
+    document = tmp_path / "document.json"
+    document.write_text(case["text"], encoding="utf-8")
+    answer = run_cli(str(document), "--kind", case["document"])
+    assert answer.returncode == (0 if case["report"]["valid"] else 1), answer
+    assert answer.stdout.startswith(case["report"]["text"].splitlines()[0]), answer
+
+
 def broken_project(path: Path, name: str = "Project") -> tuple[str, dict[str, Any]]:
     project = corpus("builder-tutorial-project.json")
     project["name"] = name

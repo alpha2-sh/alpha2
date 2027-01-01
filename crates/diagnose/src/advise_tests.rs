@@ -482,3 +482,39 @@ fn a_refusal_that_quotes_a_value_moves_to_the_one_place_that_holds_it() {
         "spec"
     );
 }
+
+struct Lenient(Schema);
+
+impl Pack for Lenient {
+    fn document(&self) -> &'static str {
+        "doc"
+    }
+
+    fn schema(&self) -> Option<&Schema> {
+        Some(&self.0)
+    }
+
+    fn judge(&self, _: &Judged<'_>, _: &mut crate::Findings) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_report_with_an_error_is_not_valid_whatever_the_judge_says() {
+    let pack = Lenient(schema());
+    for limit in [0, 200] {
+        let options = Options {
+            limit,
+            ..Options::default()
+        };
+        let broken = run::diagnose(&pack, &clip(r#", "visual": {"opacity": []}"#), &options);
+        assert_eq!(
+            broken.diagnostics.len() + broken.omitted,
+            1,
+            "{:?}",
+            broken.diagnostics
+        );
+        assert!(!broken.valid, "limit {limit}");
+        assert!(run::diagnose(&pack, &clip(""), &options).valid);
+    }
+}
