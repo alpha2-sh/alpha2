@@ -1,10 +1,14 @@
 //! Codec configuration records read and written for the frameworks.
 
-/// The first SPS and the PPS of an `avcC` record, and its NAL length size.
+use alpha2_container::parameter_sets::{ParameterSetCodec, sets_of_first_sequence};
+
+/// The first SPS and its PPS of an `avcC` record, and its NAL length size.
 /// `CMVideoFormatDescriptionCreateFromH264ParameterSets` refuses several different SPS with -12710
-/// (macOS 27.2).
+/// (macOS 27.2), and the iOS 26 simulator's decoder fails at the first picture when a PPS names an
+/// SPS it was not given.
 pub(crate) fn avc_parameter_sets(record: &[u8]) -> Option<(Vec<&[u8]>, usize)> {
     let length_size = usize::from(record.get(4)? & 3) + 1;
+    let used = sets_of_first_sequence(ParameterSetCodec::H264, record);
     let mut sets = Vec::new();
     let mut at = 5;
     for mask in [0x1f, 0xff] {
@@ -12,7 +16,7 @@ pub(crate) fn avc_parameter_sets(record: &[u8]) -> Option<(Vec<&[u8]>, usize)> {
         at += 1;
         for index in 0..count {
             let (unit, next) = length_prefixed(record, at)?;
-            if mask == 0xff || index == 0 {
+            if used.contains(&unit) && (mask == 0xff || index == 0) {
                 sets.push(unit);
             }
             at = next;
@@ -21,12 +25,14 @@ pub(crate) fn avc_parameter_sets(record: &[u8]) -> Option<(Vec<&[u8]>, usize)> {
     Some((sets, length_size))
 }
 
-/// The VPS, the first SPS of each layer and the PPS of an `hvcC` record, and its NAL length size.
+/// The VPS, the first SPS of each layer and the PPS of an `hvcC` record, without the base layer's PPS
+/// of another SPS, and its NAL length size.
 /// `CMVideoFormatDescriptionCreateFromHEVCParameterSets` refuses several different SPS with -12712
 /// (macOS 27.2), and SEI.
 pub(crate) fn hevc_parameter_sets(record: &[u8]) -> Option<(Vec<&[u8]>, usize)> {
     let length_size = alpha2_container::parameter_sets::hevc_nal_length_size(record)?;
     let arrays = *record.get(22)?;
+    let used = sets_of_first_sequence(ParameterSetCodec::Hevc, record);
     let mut sets = Vec::new();
     let mut layers = Vec::new();
     let mut at = 23;
@@ -43,7 +49,8 @@ pub(crate) fn hevc_parameter_sets(record: &[u8]) -> Option<(Vec<&[u8]>, usize)> 
                     layers.push(layer);
                     true
                 }
-                kind => kind == 32 || kind == 34,
+                34 => layer != 0 || used.contains(&unit),
+                kind => kind == 32,
             };
             if wanted {
                 sets.push(unit);
