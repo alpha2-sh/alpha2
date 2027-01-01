@@ -63,8 +63,23 @@ fn assert_shows_what_its_nodes_show(transition: &str, rate: &Value, nodes: [&Val
             wanted.extend(frames_shown(&alone[1].0, &alone[1].1, time - second));
         }
         let found = frames_shown(&joined, &index, time);
+        let frame =
+            120_000 * rate["den"].as_i64().unwrap_or(1) / rate["num"].as_i64().unwrap_or(30);
+        let is_cut_through = [second, second + SECOND]
+            .iter()
+            .any(|edge| (1..=frame).contains(&(edge - time)));
+        let is_backward = nodes.iter().any(|node| node["reverse"] == true);
+        let slack = match (is_backward, is_cut_through) {
+            (false, _) => 0,
+            (true, false) => 3,
+            (true, true) => 2 * frame,
+        };
+        let is_found = |(file, at): &(String, i64)| {
+            let mut found = found.iter();
+            found.any(|(other, found)| file == other && (found - at).abs() <= slack)
+        };
         assert!(
-            found.is_superset(&wanted),
+            wanted.iter().all(is_found),
             "{transition} at {time} of {rate}: {nodes:?}: {found:?}, not {wanted:?}"
         );
     }
@@ -96,8 +111,7 @@ fn a_join_of_a_video_in_parts_shows_the_frames_its_parts_show() {
         json!({"num": 24_000, "den": 1001}),
         json!({"num": 90, "den": 1}),
     ] {
-        let on_the_grid = |part: &&Value| part["reverse"].is_null() || rate["num"] == 30;
-        for part in parts.iter().filter(on_the_grid) {
+        for part in &parts {
             assert_shows_what_its_nodes_show("wipe-left", &rate, [part, &photo]);
             assert_shows_what_its_nodes_show("wipe-left", &rate, [&photo, part]);
         }
