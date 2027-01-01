@@ -981,7 +981,8 @@ export interface BrowserBridge {
   seek(tick: number): Promise<boolean>;
   /**
    * Start playback from the playhead at `rate` (negative reverses) under `policy` (default
-   * `drop_video_keep_audio`), stopping at export/content end or looping with `loop`.
+   * `drop_video_keep_audio`), stopping at export/content end or looping with `loop`. Nothing past
+   * that end is heard, and a loop goes on without a gap, `playing` staying `true`.
    * - Audio plays only at `rate === 1` when allowed; audio startup failures (>3 s) or undecodable
    *   streams fall back to silence and report `audio_unavailable` via `onError`.
    * - An edit is shown and heard while playback goes on, its sound after what is already buffered
