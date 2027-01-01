@@ -1128,7 +1128,8 @@ def children_of(pid: int) -> list[int]:
                 "powershell",
                 "-NoProfile",
                 "-Command",
-                f'(Get-CimInstance Win32_Process -Filter "ParentProcessId={pid}").ProcessId',
+                "(Get-CimInstance Win32_Process -Filter"
+                f' "ParentProcessId={pid} AND ProcessId<>$PID").ProcessId',
             ],
             capture_output=True,
             text=True,
