@@ -26,14 +26,50 @@ import {
   type VideoDecodeMode,
 } from "./types.js";
 
+const REMOTE_MEDIA_KEYS: Keys<RemoteMediaPolicy> = {
+  origins: true,
+  privateAddresses: true,
+};
+const PLUGIN_POLICY_KEYS: Keys<PluginHostPolicy> = {
+  mode: true,
+  origins: true,
+  root: true,
+  isolation: true,
+  resourceRoot: true,
+  gpu: true,
+  warmWorkers: true,
+  callTimeoutMs: true,
+  memoryLimitBytes: true,
+  privateAddresses: true,
+};
+const READER_KEYS: Keys<ReaderHostPolicy> = {
+  isolation: true,
+  memoryLimitBytes: true,
+  callTimeoutMs: true,
+};
+
+type Keys<Policy> = Readonly<Record<keyof Policy, true>>;
+
+function checkPolicy(
+  name: string,
+  policy: object,
+  keys: Readonly<Record<string, true>>,
+): void {
+  if (!isRecord(policy)) invalidShape(`${name}.must be an object`);
+  const unknown = Object.keys(policy).filter(
+    (key) => !Object.hasOwn(keys, key),
+  );
+  if (unknown.length > 0)
+    invalidShape(`${name} has unknown keys: ${unknown.join(", ")}`);
+}
+
 export function remoteMediaFlags(
   policy: RemoteMediaPolicy | undefined,
 ): string[] {
   if (policy === undefined) return [];
   const invalid = (message: string) =>
     new Alpha2HostError("INVALID_INPUT", `remoteMedia.${message}`);
-  if (typeof policy !== "object" || policy === null)
-    throw invalid("must be an object");
+  checkPolicy("remoteMedia", policy, REMOTE_MEDIA_KEYS);
   const flags: string[] = [];
   const { origins, privateAddresses } = policy;
   if (origins !== undefined) {
@@ -78,8 +114,7 @@ export function pluginFlags(
   if (policy === undefined) return [];
   const invalid = (message: string) =>
     new Alpha2HostError("INVALID_INPUT", `plugins.${message}`);
-  if (typeof policy !== "object" || policy === null)
-    throw invalid("must be an object");
+  checkPolicy("plugins", policy, PLUGIN_POLICY_KEYS);
   const flags: string[] = [];
   const {
     mode,
@@ -172,8 +207,7 @@ export function readerFlags(policy: ReaderHostPolicy | undefined): string[] {
   if (policy === undefined) return [];
   const invalid = (message: string) =>
     new Alpha2HostError("INVALID_INPUT", `readers.${message}`);
-  if (typeof policy !== "object" || policy === null)
-    throw invalid("must be an object");
+  checkPolicy("readers", policy, READER_KEYS);
   const flags: string[] = [];
   const { isolation, memoryLimitBytes, callTimeoutMs } = policy;
   if (isolation !== undefined) {

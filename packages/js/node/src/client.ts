@@ -883,28 +883,24 @@ function sharedClient(options: Alpha2NodeOptions): Alpha2NodeClient {
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
     throw new RangeError("concurrency must be a positive integer");
   }
-  checkVideoDecode("videoDecode", options.videoDecode);
-  checkRenderer("renderer", options.renderer);
+  const { videoDecode, renderer, ...kept } = options;
+  checkVideoDecode("videoDecode", videoDecode);
+  checkRenderer("renderer", renderer);
   const hostStartTimeoutMs = checkHostStartTimeout(options.hostStartTimeoutMs);
   const binary = resolveHostBinary(options);
   const cacheDirectory =
     options.cacheDirectory === undefined
       ? undefined
       : resolve(options.cwd ?? process.cwd(), options.cacheDirectory);
-  const shared: Alpha2NodeOptions = {
-    hostPath: binary,
-    concurrency,
-    hostStartTimeoutMs,
-    ...(cacheDirectory === undefined ? {} : { cacheDirectory }),
-    ...(options.extractStepTimeoutMs === undefined
-      ? {}
-      : { extractStepTimeoutMs: options.extractStepTimeoutMs }),
-    ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
-    ...(options.remoteMedia === undefined
-      ? {}
-      : { remoteMedia: options.remoteMedia }),
-    ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-  };
+  const shared = Object.fromEntries(
+    Object.entries({
+      ...kept,
+      hostPath: binary,
+      concurrency,
+      hostStartTimeoutMs,
+      cacheDirectory,
+    }).filter(([, value]) => value !== undefined),
+  ) as Alpha2NodeOptions;
   const flags = JSON.stringify(serveFlagsOf(shared));
   const key = `${concurrency}\0${hostStartTimeoutMs}\0${binary}\0${cacheDirectory ?? ""}\0${flags}`;
   let client = convenienceClients.get(key);

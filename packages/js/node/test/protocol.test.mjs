@@ -45,6 +45,7 @@ import { createServer } from "node:http";
 import { failureOf } from "alpha2/export-failure";
 import { hostTarget, installOpenH264 } from "../dist/index.js";
 import { OPENH264_TARGETS } from "../dist/install.js";
+import { optionValues } from "./client-options.check.ts";
 import { assertScalesBelow } from "../../../../scripts/lib/timing.mjs";
 import { decideRetry, RETRY_PROFILES } from "alpha2/export-retry";
 
@@ -5038,6 +5039,74 @@ test("module-level calls share a host per plugin and remote media policy", async
     ["--media-origins", "https://other.example"],
   ]);
   assert.deepEqual(lines[2], ["--plugin-root", join(root, "plugins")]);
+});
+
+test("module-level calls start their hosts as a client made with the same option does", async () => {
+  const root = await scratch("alpha2-node-option-paths-");
+  const starts = join(root, "starts");
+  const pids = join(root, "pids");
+  loggingHostPids.push(pids);
+  const hostPath = await fakeHost(
+    root,
+    `import { appendFileSync } from "node:fs";
+import { respond, serve } from ${IO};
+const { ALPHA2_VIDEO_DECODE, ALPHA2_RENDERER, ALPHA2_HOST_CACHE_DIR } = process.env;
+appendFileSync(${JSON.stringify(pids)}, process.pid + "\\n");
+appendFileSync(${JSON.stringify(starts)}, JSON.stringify({ flags: process.argv.slice(2), ALPHA2_VIDEO_DECODE, ALPHA2_RENDERER, ALPHA2_HOST_CACHE_DIR }) + "\\n");
+serve((request) => respond(request, { ok: true, result: { status: "ready", capabilities: {}, effectCatalog: {} } }));
+`,
+  );
+  const started = async () =>
+    (await startsIn(starts)).map((line) => JSON.parse(line));
+  for (const [option, value] of Object.entries(optionValues)) {
+    const options = {
+      hostPath,
+      cwd: root,
+      ...(option === "hostPath" ? {} : { [option]: value }),
+    };
+    await new Alpha2NodeClient(options).getCapabilities();
+    await getCapabilities(options);
+    const [byClient, byModule] = (await started()).slice(-2);
+    assert.deepEqual(byModule, byClient, option);
+  }
+  const before = (await started()).length;
+  const { readers } = optionValues;
+  await getCapabilities({ hostPath, cwd: root, readers: { ...readers } });
+  assert.equal((await started()).length, before);
+  await getCapabilities({
+    hostPath,
+    cwd: root,
+    readers: { ...readers, callTimeoutMs: 4_321 },
+  });
+  assert.equal((await started()).length, before + 1);
+});
+
+test("an unknown policy key is refused, also by a module-level call", async () => {
+  const hostPath = process.execPath;
+  for (const [policy, value, message] of [
+    [
+      "plugins",
+      { rot: "x", gpuu: "off" },
+      "plugins has unknown keys: rot, gpuu",
+    ],
+    ["remoteMedia", { origin: "none" }, "remoteMedia has unknown keys: origin"],
+    ["readers", { memory: 1 }, "readers has unknown keys: memory"],
+    [
+      "readers",
+      { isolation: "zzz" },
+      "readers.isolation must be process or in-process",
+    ],
+  ]) {
+    const refused = { code: "INVALID_INPUT", message };
+    assert.throws(
+      () => new Alpha2NodeClient({ hostPath, [policy]: value }),
+      refused,
+    );
+    await assert.rejects(
+      getCapabilities({ hostPath, [policy]: value }),
+      refused,
+    );
+  }
 });
 
 test("the remote cache budget reaches the host", async () => {
