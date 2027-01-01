@@ -15,6 +15,7 @@ export type {
 export {
   defaultAudioTrack,
   defaultVideoTrack,
+  pictureSpanTicks,
   removedEncoderDelay,
 } from "./mediabunny/shared.js";
 export { INPUT_FORMATS } from "./mediabunny/input-formats.js";

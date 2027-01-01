@@ -8,6 +8,7 @@ import {
   fingerprintFile,
   probeEvidence,
 } from "../dist/browser/runtime/fingerprint.js";
+import { fileEndTicks } from "../dist/browser/runtime/media-end.js";
 import { RangeFile } from "../dist/browser/runtime/range-file.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
@@ -54,6 +55,53 @@ test("an import records what every host measures", { skip }, async () => {
     if (match.kind !== "consistent" || !measured) differing.push(file);
   }
   assert.deepEqual(differing.sort(), Object.keys(UNLIKE_THE_ENGINE));
+});
+
+test(
+  "a file of rounded picture times starts and ends on its frame grid",
+  { skip },
+  async () => {
+    const onGrid = evidence.files.filter(
+      ({ file }) =>
+        file === "sound-past-pictures.webm" ||
+        (file.startsWith("frame-rounding-") && !file.includes("vfr")),
+    );
+    assert.equal(onGrid.length, 12);
+    for (const { file, start_ticks, duration_ticks } of onGrid) {
+      const found = await probeEvidence(corpusFile(file), { engine });
+      assert.deepEqual(
+        [found.start_ticks, found.duration_ticks],
+        [start_ticks, duration_ticks],
+        file,
+      );
+    }
+  },
+);
+
+test(
+  "the padding a Matroska file states after its last sound is not part of its length",
+  { skip },
+  async () => {
+    for (const file of ["audio-opus-5.1.webm", "audio-seek-libopus.webm"]) {
+      const recorded = evidence.files.find((row) => row.file === file);
+      const found = await probeEvidence(corpusFile(file), { engine });
+      const off = found.duration_ticks - recorded.duration_ticks;
+      assert.ok(Math.abs(off) < 120, `${file}: ${off} ticks`);
+    }
+  },
+);
+
+test("sound ends with the pictures when it is less than a millisecond longer", () => {
+  for (const [pictures, sound, end] of [
+    [148_000, 148_001, 148_000],
+    [148_000, 148_119, 148_000],
+    [148_000, 148_120, 148_120],
+    [148_000, 148_240, 148_240],
+    [148_000, 140_000, 148_000],
+    [148_000, -Infinity, 148_000],
+    [-Infinity, 148_001, 148_001],
+  ])
+    assert.equal(fileEndTicks(pictures, sound), end, `${pictures}, ${sound}`);
 });
 
 test(

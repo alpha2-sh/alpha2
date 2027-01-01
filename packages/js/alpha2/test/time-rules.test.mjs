@@ -25,6 +25,7 @@ import {
 } from "../dist/media.js";
 import {
   PLACED_SLACK_TICKS,
+  lastEndOnPictureGrid,
   pictureGrid,
   storedUntilOnPictureGrid,
   placeOnPictureGrid,
@@ -159,6 +160,7 @@ test("a picture is placed on the frame grid where the engine places it", () => {
     timestamps,
     grid,
     placements,
+    lastEnds,
   } of corpus.pictureGrid) {
     const label = `1/${timeResolution} [${timestamps.slice(0, 4)}...]`;
     if (grid === null) {
@@ -179,6 +181,13 @@ test("a picture is placed on the frame grid where the engine places it", () => {
         placeOnPictureGrid(ticks, BigInt(at)),
         BigInt(placed),
         `${label} at ${at}`,
+      );
+    assert.equal(lastEnds.length, 7, label);
+    for (const [start, end, shown] of lastEnds)
+      assert.equal(
+        lastEndOnPictureGrid(ticks, BigInt(start), BigInt(end)),
+        BigInt(shown),
+        `${label} from ${start} to ${end}`,
       );
     for (
       let shown = ticks.phase - 50n;

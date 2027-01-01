@@ -20,8 +20,8 @@ use crate::partial::{OutputTarget, PartialOutput, PublishReport, SeekNeed};
 use alpha2_ffmpeg_bridge::OutputFile;
 use alpha2_ffmpeg_bridge::Yuv420pFrameBuffer;
 use alpha2_media::{
-    AudioBlock, AudioBlockSink, CancelToken, DecodedVideoFrame, EncodeError, EncodeEvent,
-    EncodeSink, MAX_AUDIO_CHANNELS, PcmSampleFormat, PixelFormat, SpeakerLayout,
+    AudioBlock, AudioBlockSink, CancelToken, Container, DecodedVideoFrame, EncodeError,
+    EncodeEvent, EncodeSink, MAX_AUDIO_CHANNELS, PcmSampleFormat, PixelFormat, SpeakerLayout,
 };
 use alpha2_time::MediaTime;
 use rsmpeg::avcodec::{AVCodecContext, AVPacket};
@@ -373,6 +373,7 @@ impl NativeAvEncodeSink {
             stream_time_base: audio_stream_time_base,
             sample_rate: audio.encoder_rate,
             sample_format: audio.sample_format,
+            states_aac_padding: config.video.container == Container::Mkv,
         })?;
         Ok(Self {
             output: Some(output),
@@ -676,6 +677,25 @@ pub(crate) struct AudioEncoderConfig {
     pub(crate) sample_rate: u32,
     /// The sample format its frames carry.
     pub(crate) sample_format: ffi::AVSampleFormat,
+    pub(crate) states_aac_padding: bool,
+}
+
+impl AudioEncoderConfig {
+    fn state_padding(&self, packet: &mut AVPacket) -> Result<(), EncodeError> {
+        let frame = i64::from(self.encoder.frame_size);
+        let padding = frame.saturating_sub(packet.duration);
+        if !self.states_aac_padding
+            || self.encoder.codec_id != ffi::AV_CODEC_ID_AAC
+            || packet.duration <= 0
+            || padding <= 0
+        {
+            return Ok(());
+        }
+        let mut skip = [0; 10];
+        skip[4..8].copy_from_slice(&u32::try_from(padding).unwrap_or(0).to_le_bytes());
+        alpha2_ffmpeg_bridge::set_packet_side_data(packet, ffi::AV_PKT_DATA_SKIP_SAMPLES, &skip)
+            .map_err(encode_adapter_error)
+    }
 }
 
 /// Starts the audio encoder on its own thread.
@@ -834,6 +854,7 @@ pub(crate) fn encode_audio_block(
         });
         match received {
             Ok(mut packet) => {
+                config.state_padding(&mut packet)?;
                 packet.set_stream_index(config.stream_index);
                 packet.rescale_ts(config.encoder_time_base, config.stream_time_base);
                 let timestamp = if packet.dts == ffi::AV_NOPTS_VALUE {

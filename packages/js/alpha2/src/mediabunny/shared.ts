@@ -25,9 +25,11 @@ import {
 } from "../media.js";
 import {
   PLACED_SLACK_TICKS,
+  lastEndOnPictureGrid,
   type PictureGrid,
   pictureGrid,
   type PictureGridBinding,
+  placeOnPictureGrid,
 } from "../picture-grid.js";
 import { type PictureEdit, readPictureEdits } from "./picture-edits.js";
 
@@ -164,6 +166,27 @@ export async function readPictureClock(
         ? presentationSlackTicks(resolution, roundingQuantum(timestamps))
         : PLACED_SLACK_TICKS,
     edits,
+  };
+}
+
+/**
+ * From when to when `track` shows pictures, in ticks: its first stored picture is at `first`
+ * seconds, and the one that ends last is stored from `last.start` to `last.end`.
+ */
+export async function pictureSpanTicks(
+  track: InputVideoTrack,
+  binding: PictureGridBinding,
+  first: number,
+  last: { readonly start: number; readonly end: number },
+): Promise<{ readonly start: bigint; readonly end: bigint }> {
+  const [from, start, end] = [first, last.start, last.end].map(ticksOfSeconds);
+  const times = await firstPacketTimes(track, new EncodedPacketSink(track));
+  const grid =
+    times && pictureGrid(binding, times.timestamps, times.resolution);
+  if (grid === undefined) return { start: from, end };
+  return {
+    start: placeOnPictureGrid(grid, from),
+    end: lastEndOnPictureGrid(grid, start, end),
   };
 }
 

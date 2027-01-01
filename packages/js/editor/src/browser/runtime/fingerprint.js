@@ -14,7 +14,7 @@ import {
   streamVisibleSize,
 } from "alpha2/mediabunny";
 import { EncodedPacketSink, Input } from "mediabunny";
-import { engineLoader, mediaEndTicks, mediaStartTicks } from "./media-end.js";
+import { engineLoader, mediaSpanTicks } from "./media-end.js";
 import { mediaSource } from "./range-file.js";
 import { orUnstated } from "./read-failure.js";
 
@@ -107,12 +107,11 @@ export async function probeEvidence(
           ? { channels: decoded.channels, sample_rate: decoded.sample_rate }
           : header;
     }
-    const duration_ticks = await mediaEndTicks(input, file, engine);
-    const start_ticks = await mediaStartTicks(input, file, duration_ticks);
+    const { start, end } = await mediaSpanTicks(input, file, engine);
     return {
       streams,
-      ...(duration_ticks === null ? {} : { duration_ticks }),
-      ...(start_ticks === null ? {} : { start_ticks }),
+      ...(end === null ? {} : { duration_ticks: end }),
+      ...(start === null ? {} : { start_ticks: start }),
       ...(color ? { color } : {}),
     };
   } finally {

@@ -2,7 +2,7 @@
 
 use alpha2_assets::FrameRateEvidence;
 use alpha2_ffmpeg_bridge::DemuxInput;
-use alpha2_host_media::ends::{MAX_COUNTED_REMOTE_BYTES, media_ends};
+use alpha2_host_media::ends::{MAX_COUNTED_REMOTE_BYTES, file_end, media_ends};
 use alpha2_host_media::remote::SourceLocation;
 use alpha2_host_media::request_watch::beat_request;
 use alpha2_host_media::{StillFormat, StillInfo};
@@ -276,7 +276,7 @@ fn demuxer_ends(
                 .selected_video_stream()
                 .and_then(|stream| end(stream.duration));
             Ok(Ends {
-                file: end(probe.duration),
+                file: file_end(video, end(probe.duration)),
                 video,
                 ..Ends::default()
             })
@@ -318,24 +318,27 @@ fn packet_ends(
         .iter()
         .map(|stream| {
             let kind = stream.codecpar().codec_type();
-            (kind.is_audio() || kind.is_video()).then_some(stream.time_base)
+            (kind.is_audio() || kind.is_video()).then_some((stream.time_base, kind.is_video()))
         })
         .collect::<Vec<_>>();
     let mut ends = Ends::default();
+    let (mut pictures, mut sound) = (None, None);
     visit_presented_packets(input, cancel, |packet| {
         let stream = usize::try_from(packet.stream_index).unwrap_or(usize::MAX);
-        if let Some(Some(time_base)) = time_bases.get(stream)
+        if let Some(Some((time_base, is_video))) = time_bases.get(stream)
             && packet.pts != ffi::AV_NOPTS_VALUE
         {
             let end = packet.pts.saturating_add(packet.duration.max(0));
             let end = av_rescale_q(end, *time_base, tick_base());
             let end = (end > 0).then(|| MediaTime::from_ticks(end));
-            ends.file = ends.file.max(end);
+            let latest = if *is_video { &mut pictures } else { &mut sound };
+            *latest = end.max(*latest);
             if Some(stream) == video {
                 ends.video = ends.video.max(end);
             }
         }
         true
     })?;
+    ends.file = file_end(pictures, sound);
     Ok(ends)
 }

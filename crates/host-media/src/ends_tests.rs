@@ -153,3 +153,20 @@ fn a_failed_read_is_an_error_and_not_an_end() {
         assert!(failures > 0, "{name}");
     }
 }
+
+#[test]
+fn sound_ends_with_the_pictures_when_it_is_less_than_a_millisecond_longer() {
+    let at = |ticks: i64| Some(MediaTime::from_ticks(ticks));
+    for (pictures, sound, end) in [
+        (at(148_000), at(148_001), at(148_000)),
+        (at(148_000), at(148_119), at(148_000)),
+        (at(148_000), at(148_120), at(148_120)),
+        (at(148_000), at(148_240), at(148_240)),
+        (at(148_000), at(140_000), at(148_000)),
+        (at(148_000), None, at(148_000)),
+        (None, at(148_001), at(148_001)),
+        (None, None, None),
+    ] {
+        assert_eq!(file_end(pictures, sound), end, "{pictures:?} {sound:?}");
+    }
+}

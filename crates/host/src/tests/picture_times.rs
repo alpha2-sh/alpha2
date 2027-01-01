@@ -143,3 +143,60 @@ fn a_still_at_the_start_of_an_edit_shows_the_picture_on_screen_there() {
         );
     }
 }
+
+fn with_sound(rate: (u32, u32), end: i64) -> Value {
+    let mut project = one_clip(rate, (0, end));
+    project["sources"]
+        .as_array_mut()
+        .expect("sources")
+        .push(json!({"id": "tone", "locator": "fixture://tone", "kind": "audio"}));
+    let span = json!({"start": 0, "end": end});
+    project["timeline"]["tracks"]
+        .as_array_mut()
+        .expect("tracks")
+        .push(json!({"id": "a", "name": "A", "kind": "audio", "clips": [{
+            "id": "sound", "source_id": "tone", "timeline_range": span, "source_range": span
+        }]}));
+    project
+}
+
+#[test]
+fn an_export_with_sound_is_as_long_as_its_pictures() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("export-lengths");
+    let input = corpus("h264-bt709-copy.mp4");
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    for (file, rate, frames, length) in [
+        ("ntsc.mp4", (30_000, 1_001), 8, 32_032),
+        ("whole.mkv", (30, 1), 37, 148_000),
+        ("ntsc.mkv", (30_000, 1_001), 37, 148_148),
+        ("whole.webm", (30, 1), 37, 148_000),
+    ] {
+        let output = directory.join(file);
+        let webm = file.ends_with("webm");
+        let request = json!({
+            "protocolVersion": 2, "requestId": "length", "operation": "export",
+            "project": with_sound(rate, length),
+            "assets": {"video": input, "tone": input},
+            "startTicks": 0, "endTicks": length,
+            "frameRate": {"num": rate.0, "den": rate.1},
+            "videoCodec": if webm { "vp9" } else { "mpeg4-part2" },
+            "audioCodec": if webm { "opus" } else { "aac" },
+            "output": output
+        });
+        host.handle(
+            parse_request(&request.to_string()).expect("request"),
+            &mut |_| Ok(()),
+        )
+        .unwrap_or_else(|error| panic!("{file}: {error:?}"));
+        assert_eq!(decoded_luma(&output).len(), frames, "{file}");
+        let facts =
+            alpha2_native::file_facts(&output, false, &CancelToken::default()).expect("facts");
+        let length = MediaTime::from_ticks(length);
+        assert_eq!(facts.end, Some(length), "{file}");
+        assert_eq!(facts.video_end, Some(length), "{file}");
+        let phone = alpha2_host_media::probe::probe_file(&output, false, &CancelToken::default())
+            .expect("probed");
+        assert_eq!(phone.fingerprint.duration_ticks, Some(length), "{file}");
+    }
+}

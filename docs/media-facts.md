@@ -9,6 +9,8 @@ A file is as long as its last presented packet: `fingerprint.duration_ticks` is 
 - It is the latest `presentation time + duration - end discard` over all video and audio tracks, whatever their codec. Attached pictures, other tracks and packets outside every edit do not count. A packet that an edit cuts ends at the cut.
 - A file whose first packet starts late is as long as its last packet's end, not that end minus the late start.
 - A packet without a stated duration lasts what its codec says.
+- A picture track of a constant rate ends one frame after its last picture begins, on the same frame grid its pictures are placed on. A last picture that is held longer or cut by more than the container's rounding keeps its stored end.
+- Sound that ends less than a millisecond after the last picture does not make the file longer. A file holds whole sound samples and sometimes only whole milliseconds, so the two rarely end at the same tick.
 - A file cut short, such as a download that stopped, ends where the last packet it holds whole ends. A packet its index lists beyond that does not count. What it holds plays and exports like any other file, and [`conform`](host-protocol.md#conform) reports it with the issue `cut_short`.
 - A read that fails, or is stopped, is an error of the whole measurement and never the end of the file. Nothing of it is kept, so the next request measures again.
 - The length a header states is never used on its own, and a length is never estimated from a bit rate.
@@ -31,7 +33,7 @@ What reads a length needs one: fitting media to it, or trimming to an open end. 
 
 `fingerprint.start_ticks` is where the first picture or sound is, on the same timeline. Most files begin at 0 and have none. A transport stream counts from any time, and a recording or an edit can begin late. Its clock wraps after 26.5 hours; a stream that begins before that is counted on past it.
 
-- It is the earliest presentation time over all video and audio tracks, in the order they are shown. An encoder's delay at the start of a sound counts as sound.
+- It is the earliest presentation time over all video and audio tracks, in the order they are shown, with pictures on their frame grid. An encoder's delay at the start of a sound counts as sound.
 - It is absent at 0 and below, and without a length. A comparison never reads it.
 - Before it the file has nothing to show. To play a whole file, start its clip's `source_range` at `start_ticks` and end it at `duration_ticks`.
 

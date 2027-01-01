@@ -6,6 +6,7 @@
 //! Inputs are untrusted: dimensions (<= 16384 per side, <= 2^26 pixels), track counts (<= 256),
 //! and index entries (<= 2^23) are bounded before allocation with checked arithmetic.
 
+use std::ops::Range;
 use std::path::Path;
 
 use alpha2_media::{ColorMetadata, ContainerCrop, Orientation, SampleAspectRatio, SpeakerLayout};
@@ -466,6 +467,15 @@ pub trait ContainerReader: Send {
         walked_end(self, track)
     }
 
+    /// From when to when the packet of `track` that ends last is presented, otherwise as
+    /// [`Self::presented_end`].
+    ///
+    /// # Errors
+    /// As [`Self::presented_end`].
+    fn last_presented(&mut self, track: TrackId) -> Result<Option<Range<i64>>, DemuxError> {
+        walked_last(self, track)
+    }
+
     /// Whether [`Self::presented_end`] reads the file from its first byte to its last, since only
     /// the frames tell how long it is.
     fn end_needs_every_frame(&self) -> bool {
@@ -477,6 +487,13 @@ fn walked_end<R: ContainerReader + ?Sized>(
     reader: &mut R,
     track: TrackId,
 ) -> Result<Option<i64>, DemuxError> {
+    Ok(walked_last(reader, track)?.map(|last| last.end))
+}
+
+fn walked_last<R: ContainerReader + ?Sized>(
+    reader: &mut R,
+    track: TrackId,
+) -> Result<Option<Range<i64>>, DemuxError> {
     reader.seek(track, i64::MIN)?;
     let info = reader
         .tracks()
@@ -488,11 +505,17 @@ fn walked_end<R: ContainerReader + ?Sized>(
     loop {
         match reader.next_packet(track) {
             Ok(Some(packet)) if packet.hidden => {}
-            Ok(Some(packet)) => latest = latest.max(Some(packet_end(&info, &packet))),
+            Ok(Some(packet)) => {
+                latest = later(latest, Some(packet.pts..packet_end(&info, &packet)));
+            }
             Ok(None) | Err(DemuxError::Truncated { .. }) => return Ok(latest),
             Err(error) => return Err(error),
         }
     }
+}
+
+fn later(one: Option<Range<i64>>, other: Option<Range<i64>>) -> Option<Range<i64>> {
+    one.into_iter().chain(other).max_by_key(|shown| shown.end)
 }
 
 fn packet_end(track: &TrackInfo, packet: &Packet) -> i64 {

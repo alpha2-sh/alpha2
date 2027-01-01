@@ -513,6 +513,7 @@ struct Unwritten {
     audio_stream_index: i32,
     opened_audio: Option<OpenedAudioEncoder>,
     copied_audio: Option<AVRational>,
+    states_aac_padding: bool,
 }
 
 impl Unwritten {
@@ -602,6 +603,7 @@ impl Unwritten {
             audio_stream_index,
             opened_audio,
             copied_audio,
+            states_aac_padding: container == Container::Mkv,
         })
     }
 
@@ -628,6 +630,7 @@ impl Unwritten {
             audio_stream_index,
             opened_audio,
             copied_audio,
+            states_aac_padding,
         } = self;
         // Started after the header, which fixes the stream index and time base, except for a
         // deferred header ([`Muxer::open_deferred`]).
@@ -641,6 +644,7 @@ impl Unwritten {
                     stream_time_base: audio_stream_time_base,
                     sample_rate: opened.encoder_rate,
                     sample_format: opened.sample_format,
+                    states_aac_padding,
                 })?,
             })),
             (None, Some(source_time_base)) => Some(MuxedAudioTrack::Copied {

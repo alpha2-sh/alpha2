@@ -799,6 +799,14 @@ drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
   "${ENCODE[@]}" -f lavfi -i "$(index 60 3)" -frames:v 60 -an -c:v libvpx-vp9 -lossless 1 \
     -pix_fmt yuv420p -g 30 -auto-alt-ref 0 -lag-in-frames 0 -threads 1 -fflags +bitexact \
     -flags:v +bitexact frame-rounding-60.webm
+  "${ENCODE[@]}" -f lavfi -i "$(index 30 3)" -frames:v 37 -an -c:v libvpx-vp9 -lossless 1 \
+    -pix_fmt yuv420p -g 30 -auto-alt-ref 0 -lag-in-frames 0 -threads 1 -fflags +bitexact \
+    -flags:v +bitexact pictures.webm
+  "${ENCODE[@]}" -f lavfi -i sine=frequency=440:sample_rate=48000 -af atrim=end_sample=59200 \
+    -c:a libopus -b:a 32k -flags:a +bitexact -fflags +bitexact sound.mka
+  "${ENCODE[@]}" -i pictures.webm -i sound.mka -map 0:v -map 1:a -c copy \
+    -avoid_negative_ts disabled -fflags +bitexact sound-past-pictures.webm
+  rm pictures.webm sound.mka
   # The audio seek tones as Opus in WebM (312-sample pre-skip).
   "${ENCODE[@]}" -f lavfi -i "$SEEK_TONES:s=48000" -c:a libopus -b:a 96k -fflags +bitexact \
     -flags:a +bitexact audio-seek-libopus.webm

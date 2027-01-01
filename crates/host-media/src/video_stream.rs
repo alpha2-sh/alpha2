@@ -1532,7 +1532,7 @@ pub(crate) fn packet_or_end(
 pub(crate) fn first_timestamps(
     reader: &mut dyn ContainerReader,
     track: &TrackInfo,
-) -> Result<Vec<i64>, DecodeError> {
+) -> Result<Vec<i64>, DemuxError> {
     let mut timestamps = Vec::with_capacity(alpha2_time::ROUNDING_SCAN_FRAMES);
     let mut bytes = 0_u64;
     while timestamps.len() < alpha2_time::ROUNDING_SCAN_FRAMES

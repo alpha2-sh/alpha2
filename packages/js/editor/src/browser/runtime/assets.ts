@@ -49,7 +49,7 @@ import { EditorError } from "../../core/document.js";
 import { TEXT_DEFAULTS } from "../../core/text.js";
 import { displaySize } from "./fingerprint.js";
 import type { SoundShape } from "./sound-shape.js";
-import { engineLoader, mediaEndTicks, mediaStartTicks } from "./media-end.js";
+import { engineLoader, mediaSpanTicks } from "./media-end.js";
 import type { RangeFile, ThumbnailOption } from "../types.js";
 
 const uid = (prefix: string): string => `${prefix}-${crypto.randomUUID()}`;
@@ -866,8 +866,11 @@ async function mediaSpan(
   file: MediaFile,
   wasmUrl?: string | URL,
 ): Promise<MediaSpan> {
-  const end = await mediaEndTicks(input, file, engineLoader(wasmUrl));
-  const start = await mediaStartTicks(input, file, end);
+  const { start, end } = await mediaSpanTicks(
+    input,
+    file,
+    engineLoader(wasmUrl),
+  );
   return {
     start: (start ?? 0) / TICKS_PER_SECOND,
     duration: (end ?? 0) / TICKS_PER_SECOND,
