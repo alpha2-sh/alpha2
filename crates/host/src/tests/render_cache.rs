@@ -194,6 +194,7 @@ fn the_synchronous_frame_supply_keys_a_frame_by_its_picture() {
             media_time: MediaTime::from_ticks(ticks),
             following: false,
             reduction: 1,
+            covers: false,
         };
         frames
             .supply(&renderer, std::slice::from_ref(&need))

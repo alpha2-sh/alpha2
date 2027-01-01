@@ -4192,6 +4192,9 @@ pub(crate) fn frame_needs_json(needs: &[alpha2_eval::FrameNeed]) -> Result<Strin
             if need.reduction > 1 {
                 json["reduction"] = serde_json::Value::from(need.reduction);
             }
+            if need.covers {
+                json["covers"] = serde_json::Value::Bool(true);
+            }
             json
         })
         .collect();

@@ -96,6 +96,7 @@ pub struct ActiveCaption<'a> {
 
 /// A visible or audible clip mapped to its source timestamp.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "each is a fact of its own")]
 pub struct ActiveClip<'a> {
     /// Active clip identity.
     pub clip_id: &'a ClipId,
@@ -131,6 +132,9 @@ pub struct ActiveClip<'a> {
     /// other reason. A clip under one that covers the canvas ([`OpaqueSource`]) is not drawn. A
     /// clip that is not drawn needs no source and changes no pixel.
     pub drawn: bool,
+    /// Whether this is the clip of a host picture that hides what lies under it
+    /// ([`OpaqueSource`]); at most one of a frame is.
+    pub covers: bool,
     /// Whether the clip is an adjustment clip: it has no picture, and its composition's clip steps
     /// read the scene composited beneath it. It has no generator, plan, source composition or
     /// correction, and needs only the frames its composition's media steps read.
@@ -235,6 +239,10 @@ pub struct FrameNeed {
     /// How many times smaller than the canvas, per axis, the picture may be stored
     /// ([`crate::SourceReductions`]).
     pub reduction: u32,
+    /// Whether clips or captions under this picture were left out because an [`OpaqueSource`] says
+    /// it fills the canvas; at most one need of a frame is so. If the decoded picture does not
+    /// fill it, the host calls [`crate::ActiveIndex::withdraw_opaque_source`] and asks again.
+    pub covers: bool,
 }
 
 /// A transition evaluated at one timeline timestamp.

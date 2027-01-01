@@ -64,6 +64,7 @@ fn frame(source: &SourceId, cache: CacheIntent, opacity: f32) -> FrameDesc<'stat
             matte: None,
             is_matte: false,
             drawn: true,
+            covers: false,
             generator: None,
             plan: None,
             source_composition: None,
