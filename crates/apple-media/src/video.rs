@@ -20,7 +20,7 @@ use alpha2_host_media::video_stream::{
     BackendError, BackendFrame, BackendImage, BackendKind, Poll, Submit, SurfaceLease,
     VideoBackends, VideoDecodeBackend,
 };
-use alpha2_media::{ColorRange, Plane, Rect, YuvFormat};
+use alpha2_media::{ColorMetadata, ColorRange, Plane, Rect, YuvFormat};
 use bytes::Bytes;
 use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFRetained, CFString, CFType};
 use objc2_core_media::{
@@ -114,9 +114,8 @@ fn vui_full_range(codec: ParameterSetCodec, record: &[u8]) -> bool {
 
 fn picture(video: &VideoTrack) -> Result<Picture, BackendError> {
     let record = &video.codec_private[..];
-    let container_full = video
-        .color
-        .is_some_and(|color| color.range == ColorRange::Full);
+    let is_full = |color: ColorMetadata| color.range == ColorRange::Full;
+    let container_full = video.color.is_some_and(is_full);
     let unreadable = || {
         BackendError::Unsupported(format!(
             "an unreadable {} configuration",
@@ -155,7 +154,7 @@ fn picture(video: &VideoTrack) -> Result<Picture, BackendError> {
                     _ => 12,
                 },
                 chroma: if flags >> 4 & 1 == 1 { 1 } else { chroma },
-                full_range: container_full,
+                full_range: video.coded_color.map_or(container_full, is_full),
             }
         }
         VideoCodec::Vp9 => {

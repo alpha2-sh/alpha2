@@ -86,9 +86,19 @@
       "tones": [300, 500, 700, 60, 1300, 1500]
     },
     {
+      "source": "corpus/audio-ac3-5.1-stereo-entry.mp4",
+      "speakers": ["FL", "FR", "FC", "LFE", "SL", "SR"],
+      "tones": [300, 500, 700, 60, 1300, 1500]
+    },
+    {
       "source": "corpus/audio-eac3-5.0.mp4",
       "speakers": ["FL", "FR", "FC", "SL", "SR"],
       "tones": [300, 500, 700, 1300, 1500]
+    },
+    {
+      "source": "corpus/audio-eac3-mono-stereo-entry.mp4",
+      "speakers": ["FC"],
+      "tones": [440]
     },
     {
       "source": "corpus/audio-dts-5.1.mkv",

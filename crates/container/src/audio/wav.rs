@@ -1,4 +1,4 @@
-//! RIFF WAVE files of integer or float PCM, packetized as `FFmpeg`'s wav demuxer does.
+//! RIFF, RF64 and BW64 WAVE files of integer or float PCM, packetized as `FFmpeg`'s wav demuxer does.
 
 use bytes::Bytes;
 
@@ -33,6 +33,10 @@ fn le16(bytes: &[u8], at: usize) -> u16 {
 
 fn le32(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn le64(bytes: &[u8], at: usize) -> u64 {
+    u64::from(le32(bytes, at)) | u64::from(le32(bytes, at + 4)) << 32
 }
 
 /// Parses a `fmt ` chunk as `ff_get_wav_header` does.
@@ -78,6 +82,46 @@ fn parse_format(body: &[u8]) -> Result<Format, DemuxError> {
     Ok(format)
 }
 
+/// The 64-bit sizes of an RF64 or BW64 file (EBU Tech 3306, ITU-R BS.2088), which a chunk size of
+/// `0xFFFFFFFF` refers to.
+#[derive(Default)]
+struct LongSizes {
+    data: Option<u64>,
+    others: Vec<([u8; 4], u64)>,
+}
+
+impl LongSizes {
+    /// RIFF size, data size, sample count, then a counted table of chunk tags and sizes.
+    fn parse(body: &[u8]) -> Self {
+        let Some((fixed, table)) = body.split_first_chunk::<28>() else {
+            return Self::default();
+        };
+        let count = usize::try_from(le32(fixed, 24)).unwrap_or(usize::MAX);
+        Self {
+            data: Some(le64(fixed, 8)),
+            others: table
+                .as_chunks::<12>()
+                .0
+                .iter()
+                .take(count)
+                .map(|entry| ([entry[0], entry[1], entry[2], entry[3]], le64(entry, 4)))
+                .collect(),
+        }
+    }
+
+    fn size_of(&self, header: &[u8]) -> u64 {
+        let size = le32(header, 4);
+        let long = match &header[..4] {
+            b"data" => self.data,
+            tag => {
+                let entry = self.others.iter().find(|(other, _)| other == tag);
+                entry.map(|(_, size)| *size)
+            }
+        };
+        long.filter(|_| size == u32::MAX).unwrap_or(size.into())
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Data {
     start: u64,
@@ -86,11 +130,13 @@ struct Data {
 
 /// Walks the chunks as `wav_read_header` does: the first `fmt ` chunk and the last `data` chunk
 /// before the end of the file or a `data` chunk of unknown size.
-fn chunks(input: &mut Input) -> Result<(Format, Data), DemuxError> {
+fn chunks(input: &mut Input) -> Result<(Format, Data, LongSizes), DemuxError> {
     let riff = input.exact(0, 12)?;
-    if &riff[..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
+    if !matches!(&riff[..4], b"RIFF" | b"RF64" | b"BW64") || &riff[8..12] != b"WAVE" {
         return Err(DemuxError::Invalid("not a RIFF WAVE file".into()));
     }
+    let long = &riff[..4] != b"RIFF";
+    let mut sizes = LongSizes::default();
     let mut format = None;
     let mut data = None;
     let mut pos = 12_u64;
@@ -100,10 +146,16 @@ fn chunks(input: &mut Input) -> Result<(Format, Data), DemuxError> {
             break;
         }
         let tag: [u8; 4] = [header[0], header[1], header[2], header[3]];
-        let size = u64::from(le32(header, 4));
+        let size = sizes.size_of(header);
         let body = pos + 8;
-        let mut next = body + size;
-        if &tag == b"fmt " && format.is_none() {
+        let mut next = body.saturating_add(size);
+        if long && &tag == b"ds64" {
+            let bytes = input.peek(
+                body,
+                usize::try_from(size).unwrap_or(usize::MAX).min(1 << 16),
+            )?;
+            sizes = LongSizes::parse(bytes);
+        } else if &tag == b"fmt " && format.is_none() {
             // A format is tens of bytes; more is never read.
             let bytes = input.peek(
                 body,
@@ -132,11 +184,11 @@ fn chunks(input: &mut Input) -> Result<(Format, Data), DemuxError> {
     let format =
         format.ok_or_else(|| DemuxError::Invalid("the WAVE file has no fmt chunk".into()))?;
     let data = data.ok_or_else(|| DemuxError::Invalid("the WAVE file has no data chunk".into()))?;
-    Ok((format, data))
+    Ok((format, data, sizes))
 }
 
 pub(super) fn open(mut input: Input<'static>) -> Result<Box<dyn ContainerReader>, DemuxError> {
-    let (format, data) = chunks(&mut input)?;
+    let (format, data, sizes) = chunks(&mut input)?;
     let float = match format.tag {
         1 => false,
         3 => true,
@@ -202,6 +254,7 @@ pub(super) fn open(mut input: Input<'static>) -> Result<Box<dyn ContainerReader>
         first: data,
         packet: u64::try_from(packet).unwrap_or(u64::MAX),
         frame_bits: align * 8,
+        sizes,
         state: WavState {
             pos: data.start,
             end: data.end,
@@ -230,6 +283,7 @@ struct WavFramer {
     packet: u64,
     /// Bits of one sample frame.
     frame_bits: i64,
+    sizes: LongSizes,
     state: WavState,
 }
 
@@ -242,13 +296,16 @@ impl WavFramer {
             if header.len() < 8 {
                 return Ok(false);
             }
-            let size = u64::from(le32(header, 4));
+            let size = self.sizes.size_of(header);
             if &header[..4] == b"data" {
                 self.state.pos = pos + 8;
                 self.state.end = (pos + 8).saturating_add(size);
                 return Ok(true);
             }
-            pos = pos.saturating_add(8 + size + (size & 1));
+            pos = pos
+                .saturating_add(8)
+                .saturating_add(size)
+                .saturating_add(size & 1);
         }
     }
 }

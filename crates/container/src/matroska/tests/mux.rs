@@ -176,3 +176,55 @@ fn written_files_open_through_the_sniffer() {
     assert_eq!(reader.tracks().len(), tracks.len());
     assert_eq!(packets(reader.as_mut(), TrackId(2)), read[1]);
 }
+
+#[test]
+fn the_sequence_that_the_first_block_uses_comes_first() {
+    for (name, tag) in [("h264-two-sps.mp4", b"avcC"), ("hevc-two-sps.mp4", b"hvcC")] {
+        let path = corpus_dir().join(name);
+        let file = std::fs::read(&path).expect(name);
+        let at = file.windows(4).position(|window| window == tag);
+        let at = at.expect("a record");
+        let size = u32::from_be_bytes(file[at - 4..at].try_into().expect("a size")) as usize;
+        let listed = &file[at + 4..at - 4 + size];
+
+        let mut reader = crate::open(&path).expect(name);
+        let read_from_mp4 = reader.tracks().to_vec();
+        let read = packets(reader.as_mut(), read_from_mp4[0].id);
+        let mut tracks = read_from_mp4.clone();
+        tracks[0].video.as_mut().expect("pictures").codec_private = listed.to_vec().into();
+        let written = mux(&tracks, &[read], MatroskaFlavor::Matroska);
+        let reader = MatroskaReader::new(Cursor::new(written)).expect("read back");
+        let record = |tracks: &[TrackInfo]| {
+            let video = tracks[0].video.clone().expect("pictures");
+            video.codec_private
+        };
+        assert_ne!(record(&read_from_mp4), listed, "{name}");
+        assert_eq!(record(reader.tracks()), record(&read_from_mp4), "{name}");
+    }
+}
+
+#[test]
+fn a_record_without_parameter_sets_is_completed_from_the_first_block() {
+    for (name, listed) in [
+        ("h264-full-range-sets-in-band.mp4", 5),
+        ("hevc-full-range-sets-in-band.mp4", 22),
+    ] {
+        let mut reader = crate::open(&corpus_dir().join(name)).expect(name);
+        let complete = reader.tracks().to_vec();
+        let read = packets(reader.as_mut(), complete[0].id);
+        let mut stripped = complete.clone();
+        let video = stripped[0].video.as_mut().expect("pictures");
+        let mut record = video.codec_private[..listed].to_vec();
+        record.extend_from_slice(if listed == 5 { &[0xe0, 0] } else { &[0] });
+        video.codec_private = record.into();
+        let written = mux(&stripped, &[read], MatroskaFlavor::Matroska);
+        let mut reader = MatroskaReader::new(Cursor::new(written)).expect("read back");
+        let facts = |tracks: &[TrackInfo]| {
+            let video = tracks[0].video.clone().expect("pictures");
+            (video.codec_private, video.reorder_depth)
+        };
+        assert_eq!(facts(reader.tracks()), facts(&complete), "{name}");
+        assert_eq!(facts(&complete).1, Some(2), "{name}");
+        assert_eq!(packets(&mut reader, TrackId(1)).len(), 30, "{name}");
+    }
+}

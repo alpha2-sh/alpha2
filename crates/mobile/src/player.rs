@@ -7,7 +7,7 @@
 //! seek or update sent while paused takes effect, with one frame drawn, when the session resumes.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{
     self, Receiver, RecvError, RecvTimeoutError, Sender, SyncSender, TryRecvError,
@@ -32,6 +32,7 @@ use alpha2_host_pipeline::preview_audio::{PreviewAudio, looped_sample};
 use alpha2_host_pipeline::providers::{ProviderMedia, is_drawn_at_its_stored_size};
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{Project, ProjectParts, ProviderSource, ValidProject};
+use alpha2_os::FileStamp;
 use alpha2_render::{EffectId, RenderedTexture, Renderer, SurfacePresenter};
 use alpha2_time::{FrameRate, MediaTime};
 
@@ -559,9 +560,9 @@ impl Player {
 
     /// Shows `request` instead of what the player shows now, as a browser preview's `loadProject`
     /// does: the position stays (within the new timeline), playing goes on, and sources whose
-    /// media and files are unchanged keep their decoders and decoded frames. Text uses the
-    /// session's fonts as they are now. Updates sent faster than the preview takes them are
-    /// skipped up to the newest.
+    /// media and files are unchanged keep their decoders and decoded frames. A file changed when
+    /// its path, identity, length or times did. Text uses the session's fonts as they are now.
+    /// Updates sent faster than the preview takes them are skipped up to the newest.
     ///
     /// # Errors
     /// [`Alpha2Error::InvalidInput`] for a project that does not load, leaving the player as is.
@@ -677,7 +678,8 @@ impl Player {
     }
 
     /// Shifts the picture against its sound by `ms` milliseconds (positive shows it later), for
-    /// output delay the system does not report, such as a wireless headset's. 0 at first.
+    /// output delay the system does not report, such as a wireless headset's. When the picture is
+    /// ahead, a play stays on the last frame until its sound is over. 0 at first.
     ///
     /// # Errors
     /// [`Alpha2Error::InvalidInput`] beyond 2000 ms either way.
@@ -763,7 +765,8 @@ impl Player {
     }
 
     /// Ends the preview and waits for its thread, which stops the frame or audio decode it is
-    /// working on and skips the commands still queued; the player does nothing afterwards.
+    /// working on and skips the commands still queued; the player does nothing afterwards. On that
+    /// thread, as in a [`crate::DiagnosticListener`] the preview calls, it returns at once.
     /// Dropping the player (Kotlin `close()`, Swift release) ends it too.
     pub fn end(&self) {
         self.shared.events.end();
@@ -776,12 +779,12 @@ impl Player {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take(),
         );
-        if let Some(thread) = self
+        let other_thread = self
             .thread
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+            .take_if(|thread| thread.thread().id() != std::thread::current().id());
+        if let Some(thread) = other_thread {
             let _ = thread.join();
         }
     }
@@ -1000,6 +1003,7 @@ struct Showing {
     reads: Arc<CursorReads>,
     effects: EffectSet,
     revision: u64,
+    files: FileStamps,
 }
 
 impl Showing {
@@ -1027,6 +1031,10 @@ impl Showing {
         if !sources.is_empty() {
             Arc::make_mut(&mut self.snapshot).set_opaque_sources(sources);
         }
+    }
+
+    fn stamp_files(&mut self) {
+        self.files = FileStamps::of(&self.request);
     }
 
     fn new(
@@ -1080,6 +1088,7 @@ impl Showing {
             reads: Arc::new(reads),
             effects,
             revision,
+            files: FileStamps::default(),
         })
     }
 
@@ -1103,6 +1112,67 @@ impl Showing {
         providers.share_budget(self.kept_peak);
         providers
     }
+}
+
+#[derive(Default)]
+struct FileStamps(HashMap<PathBuf, Option<FileStamp>>);
+
+impl FileStamps {
+    fn of(request: &PlayerRequest) -> Self {
+        let resources = request.resources.values().flat_map(HashMap::values);
+        let paths = request
+            .assets
+            .values()
+            .chain(request.effect_assets.values())
+            .chain(resources)
+            .filter(|path| !path.is_empty())
+            .collect::<HashSet<_>>();
+        Self(
+            paths
+                .into_iter()
+                .map(|path| {
+                    let path = PathBuf::from(path);
+                    let stamp = alpha2_os::file_stamp_at(&path).ok();
+                    (path, stamp)
+                })
+                .collect(),
+        )
+    }
+
+    fn of_path(&self, path: &Path) -> Option<&FileStamp> {
+        self.0.get(path)?.as_ref()
+    }
+}
+
+fn sources_with_replaced_files(
+    previous: &Showing,
+    next: &Showing,
+    changed_frames: &HashSet<PathBuf>,
+) -> HashSet<SourceId> {
+    let request = &next.request;
+    let replaced = |path: &String| {
+        let path = Path::new(path);
+        previous.files.of_path(path) != next.files.of_path(path)
+    };
+    previous
+        .project()
+        .sources
+        .iter()
+        .filter(|source| {
+            let id = source.id.as_str();
+            request.assets.get(id).is_some_and(replaced)
+                || request.frames.get(id).is_some_and(|paths| {
+                    paths
+                        .iter()
+                        .any(|path| changed_frames.contains(Path::new(path)))
+                })
+                || request
+                    .resources
+                    .get(id)
+                    .is_some_and(|files| files.values().any(replaced))
+        })
+        .map(|source| source.id.clone())
+        .collect()
 }
 
 fn provider_specs(project: &Project) -> HashMap<&SourceId, &ProviderSource> {
@@ -1674,7 +1744,7 @@ impl Run {
         MediaTime::from_ticks(self.from.ticks().saturating_add(advanced.floor() as i64))
     }
 
-    fn turn(&mut self, now_ms: f64, heard: Heard, content_end: MediaTime) -> Turn {
+    fn turn(&mut self, now_ms: f64, heard: Heard, content_end: MediaTime, lead: i64) -> Turn {
         let step = self.clock.step(now_ms, heard, true);
         let (start, end) = self.options.range(content_end, self.frame_rate);
         let (first, last) = (
@@ -1686,7 +1756,7 @@ impl Run {
                 MediaTime::from_ticks(looped_sample(step.tick, Some((start.ticks(), end.ticks()))));
             return Turn::Show(frame_start(self.frame_rate, wrapped).clamp(first, last));
         }
-        if self.options.forward() && step.tick >= end.ticks() {
+        if self.options.forward() && step.tick >= end.ticks().saturating_add(lead) {
             return if self.options.looping {
                 Turn::Wrap(start)
             } else {
@@ -1736,6 +1806,7 @@ impl Drop for State {
 impl State {
     fn new(session: &Session, mut showing: Showing, shared: &Shared) -> Self {
         let mut opaque = crate::covers::OpaqueFiles::default();
+        showing.stamp_files();
         showing.state_opaque_sources(&mut opaque, &shared.stop);
         let providers = Arc::new(showing.providers());
         Self {
@@ -2098,6 +2169,22 @@ impl State {
     }
 
     fn clock_time_of(&self, run: &Run) -> MediaTime {
+        let time = self.led_time_of(run);
+        if self.ticks_ahead_of_sound(run) == 0 {
+            return time;
+        }
+        let (_, end) = run.options.range(self.showing.end, self.showing.frame_rate);
+        time.min(MediaTime::from_ticks(end.ticks() - 1))
+    }
+
+    fn ticks_ahead_of_sound(&self, run: &Run) -> i64 {
+        if self.audio.is_none() || !run.options.audible() || run.gapless {
+            return 0;
+        }
+        i64::from(self.audio_offset_ms.min(0).unsigned_abs()) * alpha2_time::TICKS_PER_SECOND / 1000
+    }
+
+    fn led_time_of(&self, run: &Run) -> MediaTime {
         let audio = self.audio.as_ref().filter(|_| run.options.audible());
         audio
             .map_or_else(
@@ -2128,9 +2215,10 @@ impl State {
                 waiting: !audio.buffered(),
             });
         let end = self.showing.end;
+        let lead = self.ticks_ahead_of_sound(self.run.as_ref()?);
         let run = self.run.as_mut()?;
         let now = run.now_ms();
-        Some(run.turn(now, heard, end))
+        Some(run.turn(now, heard, end, lead))
     }
 
     fn until_next_frame(&self, frame: i64) -> Duration {
@@ -2139,9 +2227,13 @@ impl State {
         };
         let rate = self.showing.frame_rate;
         let start = |frame: i64| rate.frame_start(frame).map_or(i64::MAX, MediaTime::ticks);
-        let (this, next) = (start(frame), start(frame.saturating_add(1)));
+        let (this, mut next) = (start(frame), start(frame.saturating_add(1)));
+        let (_, end) = run.options.range(self.showing.end, rate);
+        if next >= end.ticks() {
+            next = next.saturating_add(self.ticks_ahead_of_sound(run));
+        }
         let span = next.saturating_sub(this).max(1);
-        let now = self.clock_time_of(run).ticks();
+        let now = self.led_time_of(run).ticks();
         let ahead = if run.options.forward() {
             next.saturating_sub(now)
         } else {
@@ -2502,18 +2594,13 @@ impl State {
                 .store(self.position.ticks(), Ordering::Release);
             return Ok(());
         }
-        let (Some(output), Some(cache)) = (self.output.as_ref(), self.cache.as_mut()) else {
-            return Ok(());
-        };
-        if cancel.is_cancelled() {
+        if self.output.is_none() || self.cache.is_none() || cancel.is_cancelled() {
             return Ok(());
         }
         let time = self.position;
-        let showing = &self.showing;
-        let snapshot = &showing.snapshot;
         let size = self
             .quality
-            .render_size(&showing.project().settings)
+            .render_size(&self.showing.project().settings)
             .map_err(|error| error.to_string())?;
         #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
         {
@@ -2522,46 +2609,12 @@ impl State {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some((size.width, size.height));
         }
-        let color = alpha2_engine::color_policy(&showing.project().settings.color);
-        let needs = snapshot
-            .frame_needs(time)
-            .map_err(|error| error.to_string())?;
-        let reads = decode_reads(&needs);
-        if let Some(back) = went_back(&self.reads, &reads) {
-            self.sought_back = back;
-        }
-        self.reads = reads;
-        if self.run.as_ref().is_some_and(|run| run.options.forward()) {
-            self.sources.park_finished(time);
-        }
-        self.index += 1;
-        cache.follow(
-            &session.budget,
-            alpha2_host_pipeline::export::SourceFrames::held_bytes(&self.sources),
-        );
-        ExportRenderer::Gpu(&output.renderer).keep_pictures(&session.budget, size);
-        cache.keep_passed(passed_share(
-            self.run.as_ref().map(|run| run.options),
-            self.sought_back,
-            session.budget.bytes(),
-        ));
-        if let Err(error) = cache.fill(
-            ExportRenderer::Gpu(&output.renderer),
-            size,
-            color,
-            (self.index, &needs),
-            &mut self.sources,
-            cancel,
-        ) {
-            self.sources_lost_device = matches!(
-                error,
-                ExportError::Render {
-                    code: alpha2_engine::ErrorCode::GpuDeviceLost,
-                    ..
-                }
-            );
-            return Err(error.to_string());
-        }
+        self.fill(session, size, time, cancel)?;
+        let (Some(output), Some(cache)) = (self.output.as_ref(), self.cache.as_mut()) else {
+            return Ok(());
+        };
+        let showing = &self.showing;
+        let snapshot = &showing.snapshot;
         self.texts
             .prepare_at(&output.renderer, snapshot, time, size)
             .map_err(|error| error.to_string())?;
@@ -2598,6 +2651,77 @@ impl State {
         Ok(())
     }
 
+    fn fill(
+        &mut self,
+        session: &Session,
+        size: alpha2_render::RenderSize,
+        time: MediaTime,
+        cancel: &CancelToken,
+    ) -> Result<(), String> {
+        let (Some(output), Some(cache)) = (self.output.as_ref(), self.cache.as_mut()) else {
+            return Ok(());
+        };
+        let color = alpha2_engine::color_policy(&self.showing.project().settings.color);
+        let mut needs = self
+            .showing
+            .snapshot
+            .frame_needs(time)
+            .map_err(|error| error.to_string())?;
+        let reads = decode_reads(&needs);
+        if let Some(back) = went_back(&self.reads, &reads) {
+            self.sought_back = back;
+        }
+        self.reads = reads;
+        if self.run.as_ref().is_some_and(|run| run.options.forward()) {
+            self.sources.park_finished(time);
+        }
+        self.index += 1;
+        cache.follow(
+            &session.budget,
+            alpha2_host_pipeline::export::SourceFrames::held_bytes(&self.sources),
+        );
+        ExportRenderer::Gpu(&output.renderer).keep_pictures(&session.budget, size);
+        cache.keep_passed(passed_share(
+            self.run.as_ref().map(|run| run.options),
+            self.sought_back,
+            session.budget.bytes(),
+        ));
+        loop {
+            if let Err(error) = cache.fill(
+                ExportRenderer::Gpu(&output.renderer),
+                size,
+                color,
+                (self.index, &needs),
+                &mut self.sources,
+                cancel,
+            ) {
+                self.sources_lost_device = matches!(
+                    error,
+                    ExportError::Render {
+                        code: alpha2_engine::ErrorCode::GpuDeviceLost,
+                        ..
+                    }
+                );
+                return Err(error.to_string());
+            }
+            let Some(source) = cache.refuted_cover(&self.showing.snapshot, &needs) else {
+                break;
+            };
+            self.opaque.withdraw(
+                &source,
+                Arc::make_mut(&mut self.showing.snapshot),
+                &asset_paths(&self.showing.request),
+            );
+            needs = self
+                .showing
+                .snapshot
+                .frame_needs(time)
+                .map_err(|error| error.to_string())?;
+            self.reads = decode_reads(&needs);
+        }
+        Ok(())
+    }
+
     fn read_as(&mut self, next: &Showing, stale: &HashSet<SourceId>, session: &Session) {
         self.sources.forget(stale);
         self.sources
@@ -2620,9 +2744,16 @@ impl State {
         shared: &Arc<Shared>,
         token: &CancelToken,
     ) {
+        next.stamp_files();
         next.state_opaque_sources(&mut self.opaque, &shared.stop);
         let (before, after) = (self.showing.given(), next.given());
         let mut stale = stale_sources(&before, &after);
+        let changed_frames = self.providers.changed_frames();
+        stale.extend(sources_with_replaced_files(
+            &self.showing,
+            &next,
+            &changed_frames,
+        ));
         let all_frames = matches!(
             alpha2_engine::stale_presentations(self.showing.project(), next.project()),
             StalePresentations::All
@@ -2922,7 +3053,11 @@ fn register_resources(
         .iter()
         .map(|resource| {
             let path = effect_assets.get(resource.id.as_str());
-            (resource.id.as_str(), format!("{resource:?} {path:?}"))
+            let file = path.and_then(|path| showing.files.of_path(path));
+            (
+                resource.id.as_str(),
+                format!("{resource:?} {path:?} {file:?}"),
+            )
         })
         .collect::<HashMap<_, _>>();
     registered.retain(|id, declared| {
@@ -2968,9 +3103,18 @@ fn record(shared: &Shared, error: String) {
     shared.events.post(PlayerEvent::Failed { message: error });
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "player_cover_tests.rs"]
+mod cover_tests;
 #[cfg(test)]
 #[path = "player_cut_tests.rs"]
 mod cut_tests;
+#[cfg(test)]
+#[path = "player_end_tests.rs"]
+mod end_tests;
+#[cfg(test)]
+#[path = "player_files_tests.rs"]
+mod files_tests;
 #[cfg(test)]
 #[path = "player_parts_tests.rs"]
 mod parts_tests;
@@ -3672,18 +3816,18 @@ mod tests {
         Command::Update(Box::new(showing(&[("a", "a.mp4")], &[], revision)), 0)
     }
 
-    fn ids(ids: &[&str]) -> HashSet<SourceId> {
+    pub(super) fn ids(ids: &[&str]) -> HashSet<SourceId> {
         ids.iter()
             .map(|id| SourceId::new(*id).expect("id"))
             .collect()
     }
 
-    fn graded(locator: &str, path: Option<&std::path::Path>) -> Showing {
+    pub(super) fn graded(locator: &str, path: Option<&std::path::Path>) -> Showing {
         let mut project: serde_json::Value =
             serde_json::from_str(&project_json(&[])).expect("JSON");
         project["effect_resources"] =
             serde_json::json!([{"id": "grade", "kind": "lut3d", "locator": locator}]);
-        Showing::new(
+        let mut showing = Showing::new(
             PlayerRequest {
                 project_json: project.to_string(),
                 effect_assets: path
@@ -3695,7 +3839,9 @@ mod tests {
             Vec::new(),
             0,
         )
-        .expect("loads")
+        .expect("loads");
+        showing.stamp_files();
+        showing
     }
 
     #[test]
@@ -3727,24 +3873,20 @@ mod tests {
         );
         assert_eq!(error(), None);
         assert_eq!(registered.len(), 1);
+        let unchanged = graded("asset://grade", Some(&copy));
         std::fs::remove_file(&copy).expect("remove");
+        register_resources(&mut registered, &renderer, &unchanged, &shared);
+        assert_eq!(error(), None, "an unchanged resource was read again");
+        assert_eq!(registered.len(), 1);
         register_resources(
             &mut registered,
             &renderer,
             &graded("asset://grade", Some(&copy)),
             &shared,
         );
-        assert_eq!(error(), None, "an unchanged resource was read again");
-        assert_eq!(registered.len(), 1);
-        register_resources(
-            &mut registered,
-            &renderer,
-            &graded("asset://graded", Some(&copy)),
-            &shared,
-        );
         assert!(
             error().is_some_and(|error| error.starts_with("effect resource grade")),
-            "a changed resource was not read again"
+            "a resource whose file is gone was not read again"
         );
         assert!(registered.is_empty());
         register_resources(
@@ -3809,7 +3951,7 @@ mod tests {
         };
         let content_end = MediaTime::from_ticks(600_000);
         let mut run = Run::new(MediaTime::from_ticks(2_000_000), options, frame_rate);
-        let time = match run.turn(0.0, Heard::None, content_end) {
+        let time = match run.turn(0.0, Heard::None, content_end, 0) {
             Turn::Show(time) | Turn::End(time) | Turn::Wrap(time) => time,
         };
         assert!(time >= MediaTime::ZERO && time < content_end, "{time:?}");
@@ -3843,7 +3985,10 @@ mod tests {
         let content_end = MediaTime::from_ticks(600_000);
         let (start, _) = options.range(content_end, frame_rate);
         let mut run = Run::new(start, options, frame_rate);
-        assert_ne!(run.turn(0.0, Heard::None, content_end), Turn::Wrap(start));
+        assert_ne!(
+            run.turn(0.0, Heard::None, content_end, 0),
+            Turn::Wrap(start)
+        );
     }
 
     fn frames_asked(rate: f64, from: i64, range: (i64, i64)) -> (Vec<i64>, Turn) {
@@ -3861,6 +4006,7 @@ mod tests {
                 f64::from(ms),
                 Heard::None,
                 MediaTime::from_ticks(range.1 * 2),
+                0,
             ) {
                 Turn::Show(time) => {
                     if asked.last() != Some(&time.ticks()) {
@@ -3905,7 +4051,7 @@ mod tests {
             FrameRate::new(30, 1).expect("rate"),
         );
         assert_eq!(
-            run.turn(200.0, Heard::None, MediaTime::from_ticks(60 * frame)),
+            run.turn(200.0, Heard::None, MediaTime::from_ticks(60 * frame), 0),
             Turn::Wrap(MediaTime::from_ticks(3 * frame))
         );
         let mut gapless = Run::new(
@@ -3915,11 +4061,11 @@ mod tests {
         );
         gapless.gapless = true;
         assert_eq!(
-            gapless.turn(200.0, Heard::None, MediaTime::from_ticks(60 * frame)),
+            gapless.turn(200.0, Heard::None, MediaTime::from_ticks(60 * frame), 0),
             Turn::Show(MediaTime::from_ticks(3 * frame))
         );
         assert_eq!(
-            gapless.turn(250.0, Heard::None, MediaTime::from_ticks(60 * frame)),
+            gapless.turn(250.0, Heard::None, MediaTime::from_ticks(60 * frame), 0),
             Turn::Show(MediaTime::from_ticks(4 * frame))
         );
         let mut backwards = Run::new(
@@ -3931,7 +4077,7 @@ mod tests {
             FrameRate::new(30, 1).expect("rate"),
         );
         assert_eq!(
-            backwards.turn(40.0, Heard::None, MediaTime::from_ticks(60 * frame)),
+            backwards.turn(40.0, Heard::None, MediaTime::from_ticks(60 * frame), 0),
             Turn::Wrap(MediaTime::from_ticks(5 * frame))
         );
     }
@@ -3953,7 +4099,7 @@ mod tests {
                     tick: i64::from(ms.min(500)) * 120,
                     waiting: waiting && ms > 500,
                 };
-                shown = run.turn(f64::from(ms), heard, MediaTime::from_ticks(1_200_000));
+                shown = run.turn(f64::from(ms), heard, MediaTime::from_ticks(1_200_000), 0);
             }
             let Turn::Show(time) = shown else {
                 panic!("playing ended: {shown:?}");
@@ -3962,6 +4108,42 @@ mod tests {
         };
         assert!((60_000..=72_000).contains(&shown_after(true)));
         assert!(shown_after(false) > 180_000);
+    }
+
+    #[test]
+    fn a_picture_ahead_of_its_sound_stays_on_the_last_frame_until_the_sound_is_over() {
+        let rate = FrameRate::new(30, 1).expect("rate");
+        let end = MediaTime::from_ticks(SECOND);
+        let last = last_frame(rate, end);
+        let lead = 400 * SECOND / 1000;
+        for (options, over) in [
+            (PlayOptions::default(), Turn::End(last)),
+            (
+                PlayOptions {
+                    looping: true,
+                    ..PlayOptions::default()
+                },
+                Turn::Wrap(MediaTime::ZERO),
+            ),
+        ] {
+            let mut run = Run::new(MediaTime::ZERO, options, rate);
+            let mut ended = None;
+            for ms in (0..=1500).step_by(10) {
+                let heard = Heard::At {
+                    tick: i64::from(ms) * SECOND / 1000,
+                    waiting: false,
+                };
+                let turn = run.turn(f64::from(ms), heard, end, lead);
+                if !matches!(turn, Turn::Show(_)) {
+                    ended = Some((ms, turn));
+                    break;
+                }
+                assert!(ms < 1000 || turn == Turn::Show(last), "{ms} ms: {turn:?}");
+            }
+            let (ms, turn) = ended.expect("an end");
+            assert_eq!(turn, over);
+            assert!((1383..=1400).contains(&ms), "{ms}");
+        }
     }
 
     fn state_at_rate(numerator: u32) -> (State, Arc<Shared>) {

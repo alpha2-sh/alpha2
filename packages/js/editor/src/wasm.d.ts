@@ -85,6 +85,10 @@ declare module "alpha2/wasm" {
     rate: number,
   ): number;
   export function ac3AudioSpeakers(packet: Uint8Array): string[] | undefined;
+  export function packetSound(
+    codec: string,
+    packet: Uint8Array,
+  ): string | undefined;
   export function dtsAudioSpeakers(packet: Uint8Array): string[] | undefined;
   export function opusMappingFamily(description?: Uint8Array): number;
   export function codecAudioSpeakers(

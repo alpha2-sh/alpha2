@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use alpha2_engine::frame_store::StoredFrame;
-use alpha2_media::{DecodedVideoFrame, PixelFormat};
+use alpha2_eval::OpaqueSource;
+use alpha2_media::{DecodedVideoFrame, Orientation, PixelFormat, SampleAspectRatio};
 pub use alpha2_render::decoded::present_decoded as prepare_cpu;
 use alpha2_render::decoded::{
     coded_size, plane, presentation, refuse_hdr, skipped_hdr, yuv_source,
@@ -51,6 +52,20 @@ impl StoredFrame for GpuSource {
 
     fn pending_work(&self) -> Option<&PendingSourceWork> {
         self.pending.as_ref()
+    }
+}
+
+/// The shape a picture of `size` pixels is shown with, which [`OpaqueSource::fills`] compares with
+/// a canvas.
+#[must_use]
+pub fn shown_shape(
+    (width, height): (u32, u32),
+    orientation: Orientation,
+    pixels: SampleAspectRatio,
+) -> OpaqueSource {
+    OpaqueSource {
+        size: orientation.displayed_size(width, height),
+        pixel_aspect: orientation.displayed_size(pixels.num, pixels.den),
     }
 }
 

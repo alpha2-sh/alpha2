@@ -573,6 +573,8 @@ enum PartialState {
     Writing,
     /// Written and closed but not published: kept if dropped.
     Finished,
+    /// Synced, and waits for the other outputs of its request: removed if dropped.
+    Settled,
     /// Moved into place.
     Published,
     /// Moved aside after a failed publish, or left in place when even that failed.
@@ -806,13 +808,17 @@ impl PartialOutput {
     /// partial and any staging file are removed). Any other failure keeps the finished file
     /// beside the target ([`EncodeError::Publish`]).
     pub fn finish(&mut self, cancel: &CancelToken) -> Result<PublishReport, EncodeError> {
+        self.settle(cancel)?;
+        self.place(cancel)
+    }
+
+    fn settle(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         if self.state != PartialState::Writing {
             return Err(EncodeError::Adapter(
                 "the output was already finished".into(),
             ));
         }
         self.state = PartialState::Finished;
-        let staged_locally = self.staging.is_some();
         if let Some(staging) = &self.staging {
             match self.copy_staging(&staging.path, cancel) {
                 Ok(true) => {}
@@ -823,6 +829,19 @@ impl PartialOutput {
                 Err(error) => return Err(self.keep_staging(&error)),
             }
         }
+        let synced = self.sync();
+        if cancel.is_cancelled() {
+            self.state = PartialState::Writing;
+            return Err(cancelled_after_discard(self.discard()));
+        }
+        synced.map_err(|message| self.keep(message))?;
+        self.state = PartialState::Settled;
+        Ok(())
+    }
+
+    fn place(&mut self, cancel: &CancelToken) -> Result<PublishReport, EncodeError> {
+        let staged_locally = self.staging.is_some();
+        self.state = PartialState::Finished;
         let beat_unless_cancelled = || {
             crate::encode_watch::beat_encode_call();
             !cancel.is_cancelled()
@@ -831,12 +850,7 @@ impl PartialOutput {
             budget: PUBLISH_RETRY_BUDGET,
             on_wait: &beat_unless_cancelled,
         };
-        let synced = self.sync();
-        if cancel.is_cancelled() {
-            self.state = PartialState::Writing;
-            return Err(cancelled_after_discard(self.discard()));
-        }
-        match synced.and_then(|()| self.publish(&retry)) {
+        match self.publish(&retry) {
             Ok(published) => {
                 self.state = PartialState::Published;
                 drop(self.lock.take());
@@ -1041,7 +1055,7 @@ impl PartialOutput {
     /// When the file system refuses the removal.
     pub fn discard(&mut self) -> Result<(), EncodeError> {
         match self.state {
-            PartialState::Writing => {}
+            PartialState::Writing | PartialState::Settled => {}
             PartialState::Finished => {
                 let kept = self.keep("the export stopped before its output was published".into());
                 alpha2_os::diagnostic!("alpha2: {kept}");
@@ -1085,6 +1099,55 @@ impl Drop for PartialOutput {
     fn drop(&mut self) {
         let _ = self.discard();
     }
+}
+
+/// Why [`publish_together`] stopped.
+#[derive(Debug)]
+pub struct PublishStopped {
+    /// What failed.
+    pub error: EncodeError,
+    /// The outputs already in place, in the order given; empty for a cancel.
+    pub in_place: Vec<PathBuf>,
+}
+
+/// Publishes the finished outputs of one request in the order given, each as
+/// [`PartialOutput::finish`] does, but moves none into place before all are synced. A `cancel` that
+/// comes after the first move is too late.
+///
+/// # Errors
+/// When one failed or `cancel` was set before the first move. The outputs not yet in place are then
+/// removed, except one that failed, which is kept beside its target ([`EncodeError::Publish`]).
+pub fn publish_together(
+    outputs: &mut [&mut PartialOutput],
+    cancel: &CancelToken,
+) -> Result<(), PublishStopped> {
+    let mut in_place = Vec::new();
+    let published = move_all(outputs, cancel, &mut in_place);
+    published.map_err(|error| {
+        for output in outputs {
+            let _ = output.discard();
+        }
+        PublishStopped { error, in_place }
+    })
+}
+
+fn move_all(
+    outputs: &mut [&mut PartialOutput],
+    cancel: &CancelToken,
+    in_place: &mut Vec<PathBuf>,
+) -> Result<(), EncodeError> {
+    for output in &mut *outputs {
+        output.settle(cancel)?;
+    }
+    if cancel.is_cancelled() {
+        return Err(EncodeError::Cancelled);
+    }
+    let too_late = CancelToken::default();
+    for output in outputs {
+        output.place(&too_late)?;
+        in_place.push(output.target.path.clone());
+    }
+    Ok(())
 }
 
 /// [`EncodeError::Cancelled`] whatever removing a cancelled output's files did. A failed removal

@@ -15,6 +15,7 @@ import {
 import {
   chromaSitingForCodec,
   chromaSitingForStream,
+  needsFirstPacket,
   sampleAspectForStream,
   visibleSizeForStream,
 } from "../dist/chroma-siting.js";
@@ -61,10 +62,9 @@ async function streamOf(name) {
     const track = await input.getPrimaryVideoTrack();
     const config = await track.getDecoderConfig();
     const description = config.description ?? undefined;
-    const first =
-      description === undefined
-        ? await new EncodedPacketSink(track).getFirstPacket()
-        : null;
+    const first = needsFirstPacket(wasm, config.codec, description)
+      ? await new EncodedPacketSink(track).getFirstPacket()
+      : null;
     return { codec: config.codec, description, packet: first?.data };
   } finally {
     input.dispose();
@@ -210,6 +210,41 @@ test("a stream's visible size is its coded picture less the crop", async () => {
     assert.deepEqual(
       visibleSizeForStream(wasm, codec, description, packet),
       size,
+      name,
+    );
+  }
+});
+
+test("the sequence header that the first picture uses is read where the record lists several", async () => {
+  for (const name of ["h264-two-sps.mp4", "hevc-two-sps.mp4"]) {
+    const { codec, description, packet } = await streamOf(name);
+    const facts = (first) => [
+      visibleSizeForStream(wasm, codec, description, first),
+      sampleAspectForStream(wasm, codec, description, first),
+      chromaSitingForStream(wasm, codec, description, first),
+    ];
+    assert.ok(packet, name);
+    assert.deepEqual(
+      facts(packet),
+      [{ width: 128, height: 90 }, { num: 4, den: 3 }, "top-left"],
+      name,
+    );
+    assert.deepEqual(facts(null)[0], { width: 128, height: 96 }, name);
+  }
+  for (const name of ["h264-bt709-copy.mp4", "hevc-hvc1.mp4"])
+    assert.equal((await streamOf(name)).packet, undefined, name);
+});
+
+test("the sequence header is read from the first picture where the record has none", async () => {
+  for (const name of [
+    "h264-full-range-sets-in-band.mp4",
+    "hevc-full-range-sets-in-band.mp4",
+  ]) {
+    const { codec, description, packet } = await streamOf(name);
+    assert.ok(description, name);
+    assert.deepEqual(
+      sampleAspectForStream(wasm, codec, description, packet),
+      { num: 4, den: 3 },
       name,
     );
   }

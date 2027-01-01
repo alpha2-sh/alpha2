@@ -184,7 +184,7 @@ impl LightDrag {
     }
 }
 
-struct Spread {
+pub(crate) struct Spread {
     count: usize,
     median: f64,
     ninetieth_percentile: f64,
@@ -192,7 +192,7 @@ struct Spread {
 }
 
 impl Spread {
-    fn of(milliseconds: &[f64]) -> Self {
+    pub(crate) fn of(milliseconds: &[f64]) -> Self {
         let mut sorted = milliseconds.to_vec();
         sorted.sort_by(f64::total_cmp);
         let share = |percent: usize| sorted[(sorted.len() * percent).div_ceil(100) - 1];
