@@ -1,5 +1,5 @@
 import { Listeners } from "../core/notify.js";
-import { frameAt, frameStart } from "../core/time.js";
+import { frameAt, frameStart, TICKS_PER_SECOND } from "../core/time.js";
 import {
   compileEditorDocument,
   EditorError,
@@ -2861,12 +2861,19 @@ export function createBrowserBridge(
       wanted.free();
       const end = editor.draft.metadata.exportRange?.end ?? loadedEnd;
       const lower = editor.draft.metadata.exportRange?.start ?? 0;
-      if ((rate > 0 && tick >= end) || (rate < 0 && tick <= lower)) {
+      const last = frameStart(
+        frameAt(Math.max(0, end - 1), loadedProject.settings.frame_rate),
+        loadedProject.settings.frame_rate,
+      );
+      const pictureLead =
+        heard === undefined
+          ? 0
+          : (Math.max(0, -audioOffsetMs) * TICKS_PER_SECOND) / 1000;
+      if (
+        (rate > 0 && tick >= end + pictureLead) ||
+        (rate < 0 && tick <= lower)
+      ) {
         pause();
-        const last = frameStart(
-          frameAt(Math.max(0, end - 1), loadedProject.settings.frame_rate),
-          loadedProject.settings.frame_rate,
-        );
         tick = rate > 0 ? last : lower;
         const stoppedGeneration = playGeneration;
         void enqueue(() => renderAt(tick, loadedProject))
@@ -2879,6 +2886,7 @@ export function createBrowserBridge(
           .catch(onError);
         return;
       }
+      if (rate > 0) tick = Math.min(tick, last);
       // The clock requests frame starts, so each frame is asked for once at any refresh rate. A
       // waiting policy moves on only after the frame is shown; the others drop late frames.
       const due = playbackRequestedTick !== tick;

@@ -906,6 +906,33 @@ test(
 );
 
 test(
+  "a picture ahead of its sound stays on the last frame until the sound is over",
+  { skip },
+  async (t) => {
+    const { bridge, reported } = await soundingSession(t);
+    let heard = 0;
+    globalThis.stubEngine.clock = () => ({
+      step: () => ({ tick: heard, waitForFrame: false, free() {} }),
+      free() {},
+    });
+    bridge.setAudioOffset(-400);
+    await bridge.play();
+    for (const ahead of [120000, 164000]) {
+      heard = ahead;
+      await settle(40);
+      assert.equal(bridge.playing, true);
+      assert.equal(bridge.tick, 116000);
+      assert.equal(latestEngine().renders.at(-1).seconds, 116000 / 120000);
+    }
+    heard = 168000;
+    await settle(40);
+    assert.equal(bridge.playing, false);
+    assert.equal(bridge.tick, 116000);
+    assert.deepEqual(reported, []);
+  },
+);
+
+test(
   "an edit that ends the project before the playhead ends playback on the new last frame",
   { skip },
   async (t) => {
