@@ -500,7 +500,7 @@
   {
     "name": "spec-srt-with-a-block-that-is-not-a-cue",
     "document": "spec",
-    "text": "{\n  \"body\": {\n    \"type\": \"captions\",\n    \"srt\": \"1\\n00:00:00,000 --> 00:00:01,000\\nHi\\n\\nnot a cue\\n\\n2\\n00:00:01,000 --> 00:00:02,000\\nYo\\n\"\n  }\n}",
+    "text": "{\n  \"body\": {\n    \"type\": \"captions\",\n    \"srt\": \"not a cue\\n\\n1\\n00:00:00,000 --> 00:00:01,000\\nHi\\n\\n2\\n00:00:01,000 --> 00:00:02,000\\nYo\\n\"\n  }\n}",
     "valid": true,
     "expect": [{"code": "lint.skipped_caption_blocks", "path": "spec.body.srt"}]
   },
