@@ -38,7 +38,7 @@ A remote file is measured by range requests. Raw AAC, and MP3 without a usable f
 | Size | The picture as shown, in square pixels: the coded picture, cut by the crop of the H.264 or HEVC parameter sets, stretched along the longer side of its samples, then turned |
 | Pixel shape | The container's, unless it states square samples or none; then the parameter sets' |
 | Color | What the container declares, else what the stream declares. The color space of VP9 names a whole recommendation, primaries included |
-| Frame rate | Measured from the presentation times of the first packets |
+| Frame rate | Measured from the presentation times of the first pictures, at least 120 and 4 s of them, in the order they are shown ([below](#frame-rate)) |
 | Transparency | Carried, opaque or not known, from the headers alone. Only an opaque picture hides what lies under it |
 
 A still has the size and the turn its header gives, and square pixels: a print resolution changes nothing.
@@ -59,6 +59,14 @@ An MP4 or MOV track can play pieces of its media, each a range that an edit name
 - The last picture of a piece ends where its edit ends. Pictures wholly outside every edit are decoded where others need them, and not shown.
 - An edit without media is a gap: nothing plays in it.
 - Movie fragments keep the times their composition offsets state, negative ones included.
+
+### Frame rate
+
+The rate a container declares is never used: it is a guess for variable rates, and a browser does not give it.
+
+- Evenly spaced pictures give the rate of the straight line through their times. A picture that is missing, and a first picture shown at another time than the rest, do not change it.
+- That rate becomes the nearest whole or NTSC rate (such as 30000/1001) when the difference is under 0.026 %, or under what rounded times, such as the milliseconds of Matroska, leave open. Any other rate is kept to a thousandth.
+- When more than a quarter of the intervals differ from the middle one by over a quarter, the rate is variable: it is the number of pictures over the time they span.
 
 ## Sound
 

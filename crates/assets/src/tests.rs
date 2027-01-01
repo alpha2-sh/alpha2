@@ -795,9 +795,8 @@ fn a_rate_only_one_side_declares_sets_the_duration_tolerance_either_way() {
     );
 }
 
-/// `tests/cases/media-evidence-corpus.json` holds every host to the same table.
 #[test]
-fn a_measured_rate_rounds_as_every_host_rounds_it() {
+fn a_stated_rate_is_rounded_to_a_rational() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/cases/media-evidence-corpus.json");
     let corpus: serde_json::Value =
@@ -841,10 +840,75 @@ fn a_frame_rate_is_measured_from_presentation_times() {
         .collect::<Vec<_>>();
     let (taken, measured) = measure(&reordered);
     assert_eq!(measured, Some(rate(30_000, 1_001)));
-    assert_eq!(taken, 121);
+    assert_eq!(taken, 136);
     assert_eq!(measure(&[0.0]).1, None);
     assert_eq!(measure(&[1.0, 1.0, 1.0]).1, None);
     assert_eq!(measure(&[f64::NAN, 0.0, 0.5]).1, Some(rate(2, 1)));
+}
+
+fn measured_rate(times: impl IntoIterator<Item = f64>) -> Option<FrameRate> {
+    let mut evidence = crate::FrameRateEvidence::new();
+    for time in times {
+        if !evidence.push(time) {
+            break;
+        }
+    }
+    evidence.rate()
+}
+
+#[test]
+fn a_missing_picture_rounding_and_a_first_picture_at_another_time_do_not_change_the_rate() {
+    let at = |rate: f64| move |frame: u32| f64::from(frame) / rate;
+    let rounded = |seconds: f64| (seconds * 1_000.0).round() / 1_000.0;
+    let thirty = at(30.0);
+    assert_eq!(
+        measured_rate((0..30).map(|frame| rounded(thirty(frame)))),
+        Some(rate(30, 1))
+    );
+    assert_eq!(
+        measured_rate((0..150).filter(|frame| *frame != 70).map(thirty)),
+        Some(rate(30, 1))
+    );
+    let jitter =
+        |frame: u32| thirty(frame) + [0.0, 0.002, -0.001, 0.001, -0.002][frame as usize % 5];
+    assert_eq!(measured_rate((0..150).map(jitter)), Some(rate(30, 1)));
+    for (num, den) in [(24_000, 1_001), (25, 1), (30_000, 1_001), (30, 1), (60, 1)] {
+        let time = at(f64::from(num) / f64::from(den));
+        let late = (0..150).map(|frame| if frame == 0 { 0.0 } else { 0.021 + time(frame) });
+        assert_eq!(measured_rate(late), Some(rate(num, den)));
+    }
+    let cut_by_an_edit = [0.0, 398.0, 4_398.0, 8_398.0];
+    assert_eq!(
+        measured_rate(cut_by_an_edit.map(|ticks| ticks / 120_000.0)),
+        Some(rate(30, 1))
+    );
+}
+
+#[test]
+fn a_variable_or_unusual_rate_is_kept() {
+    let telecine =
+        (0..150).map(|frame| f64::from(frame / 2 * 5 + frame % 2 * 2) * 1_001.0 / 60_000.0);
+    assert_eq!(measured_rate(telecine), Some(rate(24_016, 1_000)));
+    let fast = (0..1_200).map(|frame| f64::from(frame) * 1_001.0 / 240_000.0);
+    assert_eq!(measured_rate(fast), Some(rate(239_760, 1_000)));
+}
+
+#[test]
+fn the_order_pictures_are_stored_in_does_not_change_the_rate() {
+    let mut time = 0.0;
+    let times = (0..400_u32)
+        .map(|frame| {
+            time += f64::from(20 + frame * frame % 47) / 1_000.0;
+            time
+        })
+        .collect::<Vec<_>>();
+    let mut stored = vec![times[0]];
+    for group in times[1..].chunks(4) {
+        stored.extend(group.last());
+        stored.extend(&group[..group.len() - 1]);
+    }
+    assert_ne!(stored, times);
+    assert_eq!(measured_rate(stored), measured_rate(times));
 }
 
 #[test]

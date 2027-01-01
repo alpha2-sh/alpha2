@@ -3,12 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { compareFingerprints } from "alpha2/assets";
-import { validateProject } from "alpha2/project";
 
 import {
   fingerprintFile,
   probeEvidence,
-  rationalRate,
 } from "../dist/browser/runtime/fingerprint.js";
 import { RangeFile } from "../dist/browser/runtime/range-file.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
@@ -25,32 +23,6 @@ const corpusPath = (name) =>
   new URL(`../../../../tests/corpus/${name}`, import.meta.url);
 const corpusFile = (name) => new File([readFileSync(corpusPath(name))], name);
 
-test("a measured rate is the rational a stream declares", () => {
-  assert.deepEqual(rationalRate(29.97003), { num: 30000, den: 1001 });
-  assert.deepEqual(rationalRate(25.001), { num: 25, den: 1 });
-  assert.deepEqual(rationalRate(12.5), { num: 12500, den: 1000 });
-  assert.deepEqual(rationalRate(120000), { num: 120000, den: 1 });
-});
-
-test("a measure no project holds records no rate", () => {
-  for (const rate of [1_200_000, 120_000.6, 120_001, 0.0004, 0, -30, NaN]) {
-    assert.equal(rationalRate(rate), null, String(rate));
-  }
-  for (const rate of [0.006, 1, 23.976, 59.94, 1000.5, 119_999.6]) {
-    const frame_rate = rationalRate(rate);
-    assert.ok(frame_rate, String(rate));
-    const document = {
-      schema_version: 1,
-      id: "rate",
-      name: "Rate",
-      settings: { width: 64, height: 64, frame_rate, sample_rate: 48000 },
-      sources: [],
-      timeline: { tracks: [] },
-    };
-    assert.deepEqual(validateProject(document), [], String(rate));
-  }
-});
-
 const evidence = JSON.parse(
   readFileSync(
     new URL(
@@ -60,11 +32,6 @@ const evidence = JSON.parse(
     "utf8",
   ),
 );
-
-test("a measured rate rounds as the engine rounds it", () => {
-  for (const [measured, expected] of evidence.rational)
-    assert.deepEqual(rationalRate(measured), expected, String(measured));
-});
 
 const UNLIKE_THE_ENGINE = {
   "audio-adts-rate-change.aac":
