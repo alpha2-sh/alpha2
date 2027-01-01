@@ -65,8 +65,8 @@ pub(crate) fn open(
 }
 
 /// Random access to a source through a read-ahead window.
-pub(crate) struct Input {
-    source: Box<dyn Source>,
+pub(crate) struct Input<'a> {
+    source: Box<dyn Source + 'a>,
     len: u64,
     window: Vec<u8>,
     start: u64,
@@ -81,8 +81,8 @@ const HEADER_WINDOW: usize = 1 << 12;
 /// Bytes kept before a request.
 const BEHIND: u64 = 1 << 14;
 
-impl Input {
-    pub(crate) fn new(mut source: Box<dyn Source>) -> Result<Self, DemuxError> {
+impl<'a> Input<'a> {
+    pub(crate) fn new(mut source: Box<dyn Source + 'a>) -> Result<Self, DemuxError> {
         let len = source.seek(SeekFrom::End(0))?;
         Ok(Self {
             source,
@@ -365,7 +365,7 @@ const INDEX_STRIDE: u32 = 32;
 
 /// A reader over a [`Framer`] that indexes the packets it passes so later seeks resume nearby.
 pub(crate) struct ScanReader<F: Framer> {
-    input: Input,
+    input: Input<'static>,
     tracks: [TrackInfo; 1],
     framer: F,
     start: F::State,
@@ -374,7 +374,7 @@ pub(crate) struct ScanReader<F: Framer> {
 }
 
 impl<F: Framer> ScanReader<F> {
-    pub(crate) fn new(input: Input, facts: Facts, framer: F) -> Self {
+    pub(crate) fn new(input: Input<'static>, facts: Facts, framer: F) -> Self {
         let start = framer.state();
         Self {
             input,

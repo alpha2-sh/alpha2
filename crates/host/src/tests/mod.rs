@@ -79,6 +79,7 @@ mod media_time_map;
 mod openh264;
 mod outputs;
 mod paths;
+mod picture_times;
 mod plugins;
 mod providers;
 mod proxy;

@@ -135,7 +135,7 @@ fn chunks(input: &mut Input) -> Result<(Format, Data), DemuxError> {
     Ok((format, data))
 }
 
-pub(super) fn open(mut input: Input) -> Result<Box<dyn ContainerReader>, DemuxError> {
+pub(super) fn open(mut input: Input<'static>) -> Result<Box<dyn ContainerReader>, DemuxError> {
     let (format, data) = chunks(&mut input)?;
     let float = match format.tag {
         1 => false,

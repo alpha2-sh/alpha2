@@ -495,7 +495,7 @@ fn ten_bit_colour_takes_its_alpha_widened_to_ten_bits() {
         &picture,
         Some(crate::alpha::FrameAlpha::Decoded(&alpha)),
         ffi::AV_CODEC_ID_VP9,
-        ra(1, 30),
+        (MediaTime::ZERO, None),
         alpha2_media::ColorMetadata::EXPORT,
         &mut crate::convert::FrameScaler::default(),
     )
