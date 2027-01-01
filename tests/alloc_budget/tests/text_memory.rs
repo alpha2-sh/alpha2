@@ -139,8 +139,12 @@ fn a_caption_scaled_tenfold_past_the_tile_budget_is_refused_before_its_tiles_are
     PEAK.store(start, Ordering::Relaxed);
     let result = rasterizer.rasterize_animated(&caption, &scaled);
     let peak = PEAK.load(Ordering::Relaxed) - start;
-    assert_eq!(result.map(drop), Err(TextRasterError::TooLarge));
     assert!(peak < 16 << 20, "peak {peak} bytes");
+    assert!(
+        matches!(result, Err(TextRasterError::LettersTooLarge { .. })),
+        "{:?}",
+        result.map(drop)
+    );
 }
 
 #[test]
