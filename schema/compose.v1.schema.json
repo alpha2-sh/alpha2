@@ -211,7 +211,7 @@
       "oneOf": [
         {
           "const": "outline",
-          "description": "Text with a dark band around the glyphs, near the bottom.",
+          "description": "Text with a band around the glyphs, near the bottom: black, or white around dark text.",
           "type": "string"
         },
         {
@@ -221,7 +221,7 @@
         },
         {
           "const": "bar-bottom",
-          "description": "Text centered on a translucent bar across the canvas near the bottom, shown as long as\nthe captions.",
+          "description": "Text centered on a translucent bar across the canvas near the bottom, shown as long as\nthe captions. It is as high as the cues at its place need, measured with the fonts given.\nA speaker with a `position` has a bar there, shown with their cues.",
           "type": "string"
         },
         {
@@ -231,7 +231,7 @@
         },
         {
           "const": "bold",
-          "description": "White text with a black stroke and a soft shadow, near the bottom.",
+          "description": "White text, or `color`, with a stroke and a soft shadow, near the bottom. The stroke is\nblack, or white around dark text.",
           "type": "string"
         },
         {

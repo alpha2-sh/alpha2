@@ -354,3 +354,36 @@ fn a_cue_drawn_as_a_text_is_the_cue() {
         }
     }
 }
+
+#[test]
+fn every_line_of_captions_on_a_bar_lies_on_it() {
+    let mut stills = Stills::new("bar");
+    let cases = [
+        ("one line", json!({"text": "AB"}), 70..90),
+        ("four lines", json!({"text": "AB\nBA\nAB\nBA"}), 55..90),
+        (
+            "a speaker above",
+            json!({"text": "AB\nBA", "speaker": "A"}),
+            10..45,
+        ),
+    ];
+    for (name, mut cue, place) in cases {
+        cue["start"] = json!(0);
+        cue["end"] = json!(1);
+        let spec = json!({"canvas": canvas(), "body": {"type": "stack", "duration": 1,
+            "children": [{"type": "color", "color": "#ffffff"},
+                {"type": "captions", "style": "bar-bottom", "color": "#ff0000", "cues": [cue],
+                 "speakers": {"A": {"position": {"x": 0.5, "y": 0.3}}}}]}});
+        let picture = &stills.of(&spec, &[SECOND / 2])[0];
+        let rows = picture.pixels.chunks(160 * 4).zip(0_i32..);
+        let mut lines = 0;
+        for (row, y) in rows {
+            let is_red = |pixel: &[u8]| pixel[0] > pixel[2].saturating_add(60);
+            let (has_text, has_bar) = (row.chunks(4).any(is_red), row[1] < 200);
+            assert!(has_bar || !has_text, "{name}: text off the bar at {y}");
+            assert!(place.contains(&y) || !has_bar, "{name}: a bar at {y}");
+            lines += i32::from(has_text);
+        }
+        assert!(lines > 3, "{name}: {lines} rows of text");
+    }
+}

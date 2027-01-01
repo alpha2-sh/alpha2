@@ -614,7 +614,18 @@ impl Context<'_> {
                 })
             })
             .collect::<Vec<_>>();
-        if let Some((center, bar_height, color)) = captions.bar {
+        let mut shown = Captions {
+            from_words: None,
+            speaker_label: None,
+            style: captions.style.clone(),
+            styles: captions.styles.clone(),
+            cues,
+        };
+        let bar = captions.bar.as_ref();
+        if let Some((bar, (top, bottom))) =
+            bar.and_then(|bar| Some((bar, self.bar_edges(&shown, bar)?)))
+        {
+            let color = bar.color;
             let opacity = Opacity {
                 base: color.alpha,
                 start: slot.start,
@@ -637,10 +648,10 @@ impl Context<'_> {
                 correction: None,
                 orient: alpha2_model::Orient::None,
                 position: AnimatedPoint::Constant {
-                    value: Vec2::new(0.5, center),
+                    value: Vec2::new(0.5, f32::midpoint(top, bottom)),
                 },
                 anchor: Vec2::new(0.5, 0.5),
-                scale: constant(Vec2::new(1.0, bar_height)),
+                scale: constant(Vec2::new(1.0, bottom - top)),
                 rotation_degrees: constant(0.0),
                 opacity: opacity.animation(clip.timeline_range),
             };
@@ -652,20 +663,13 @@ impl Context<'_> {
             lane.clips.push(clip);
             out.visual.push(lane);
         }
-        if !cues.is_empty() {
+        if !shown.cues.is_empty() {
             let node = range(slot.start, end);
             let moving = slot
                 .motions
                 .iter()
                 .filter_map(|ramp| ramp.moves_over(node))
                 .collect::<Vec<_>>();
-            let mut shown = Captions {
-                from_words: None,
-                speaker_label: None,
-                style: captions.style.clone(),
-                styles: captions.styles.clone(),
-                cues,
-            };
             let moved = self.cues_as_texts(&mut shown, &moving);
             if !shown.cues.is_empty() {
                 let mut lane = Lane::new(TrackKind::Caption, &slot.owners, self.here());

@@ -1,4 +1,4 @@
-use alpha2_model::{Clip, Generator, Project, Track, TrackKind};
+use alpha2_model::{Captions, Clip, Generator, Project, TextStroke, Track, TrackKind};
 use serde_json::{Value, json};
 
 use super::{SECOND, compile, compile_error, compile_with_font, project};
@@ -137,4 +137,120 @@ fn a_wipe_over_captions_shown_together_asks_for_the_fonts() {
     compile(&spec("crossfade"));
     let drawn = project(&compile_with_font(&spec("wipe-left")).expect("compiles"));
     assert_eq!(drawn.timeline.tracks[0].transitions.len(), 1);
+}
+
+fn look(captions: &Value) -> Captions {
+    let compiled = compile(
+        &json!({"theme": captions["theme"], "body": {"type": "stack",
+        "duration": 2, "children": [captions["node"]]}}),
+    );
+    let project = project(&compiled);
+    let track = of_kind(&project, TrackKind::Caption)[0];
+    track.captions.clone().expect("captions")
+}
+
+#[test]
+fn the_band_around_caption_text_contrasts_with_it() {
+    let shown = |theme: &str, style: &str, extra: Value| {
+        let mut node = cues(&[(0.0, 2.0, "text")]);
+        node["style"] = json!(style);
+        for (key, value) in extra.as_object().expect("fields") {
+            node[key] = value.clone();
+        }
+        look(&json!({"theme": theme, "node": node}))
+    };
+    let band = |value: f32, alpha: f32, width: f32| {
+        vec![TextStroke::new(
+            alpha2_model::Rgba::new(value, value, value, alpha),
+            width,
+        )]
+    };
+    for (theme, style, color, strokes) in [
+        ("clean-light", "outline", None, band(1.0, 0.85, 0.12)),
+        ("clean-light", "bold-center", None, band(1.0, 0.85, 0.16)),
+        ("clean-light", "bold", None, band(0.0, 1.0, 0.12)),
+        ("clean-dark", "outline", None, band(0.0, 0.85, 0.12)),
+        ("clean-dark", "bold-center", None, band(0.0, 0.85, 0.16)),
+        ("clean-dark", "bold", Some("#102040"), band(1.0, 1.0, 0.12)),
+        (
+            "clean-light",
+            "outline",
+            Some("#ffe000"),
+            band(0.0, 0.85, 0.12),
+        ),
+    ] {
+        let extra = color.map_or(json!({}), |color| json!({"color": color}));
+        let found = shown(theme, style, extra);
+        assert_eq!(found.style.strokes, strokes, "{theme} {style} {color:?}");
+    }
+    let spoken = shown(
+        "clean-dark",
+        "outline",
+        json!({"speakers": {"A": {"color": "#101010"}, "B": {"color": "#ffe000"}}}),
+    );
+    assert_eq!(spoken.styles["A"].strokes, Some(band(1.0, 0.85, 0.12)));
+    assert_eq!(spoken.styles["B"].strokes, None);
+}
+
+fn bar_of(project: &Project) -> Option<(f32, f32)> {
+    let clips = of_kind(project, TrackKind::Video);
+    let clips = clips.into_iter().flat_map(|track| &track.clips);
+    let mut bars = clips.filter_map(|clip| {
+        let alpha2_model::AnimatedPoint::Constant { value: at } = &clip.visual.position else {
+            panic!("a moving bar");
+        };
+        let alpha2_model::Animated::Constant { value: scale } = &clip.visual.scale else {
+            panic!("a growing bar");
+        };
+        (scale.y < 1.0).then_some((at.y - scale.y / 2.0, at.y + scale.y / 2.0))
+    });
+    bars.next()
+}
+
+#[test]
+fn the_bar_behind_captions_holds_every_line() {
+    let bar = |canvas: &str, given: &[(f64, f64, &str)]| {
+        let mut node = cues(given);
+        node["style"] = json!("bar-bottom");
+        let spec = json!({"canvas": canvas, "body": {"type": "stack", "duration": 4,
+            "children": [node]}});
+        let measured = project(&compile_with_font(&spec).expect("compiles"));
+        let unmeasured = project(&compile(&spec));
+        (
+            bar_of(&measured).expect("a bar"),
+            bar_of(&unmeasured).expect("a bar"),
+        )
+    };
+    let high = |(top, bottom): (f32, f32)| bottom - top;
+    let (one, least) = bar("1080p", &[(0.0, 2.0, "AB")]);
+    assert_eq!(one, least, "one line keeps its bar");
+    let (four, least) = bar("vertical", &[(0.0, 2.0, "A\nB\nA\nB")]);
+    assert!(high(four) > high(least) * 1.2, "{four:?} {least:?}");
+    let middle = |(top, bottom): (f32, f32)| f32::midpoint(top, bottom);
+    assert!((middle(four) - middle(least)).abs() < 1e-5);
+    let (stacked, least) = bar("vertical", &[(0.0, 2.0, "A\nB"), (1.0, 3.0, "B\nA")]);
+    assert!(stacked.0 < least.0 - 0.03, "{stacked:?} {least:?}");
+    assert!((stacked.1 - least.1).abs() < 0.02, "{stacked:?} {least:?}");
+}
+
+#[test]
+fn a_speaker_elsewhere_has_a_bar_there() {
+    let compiled = |speakers: &[&str]| {
+        let cues = speakers.iter().zip(0..).map(
+            |(speaker, at)| json!({"start": at, "end": at + 1, "text": "AB", "speaker": speaker}),
+        );
+        project(&compile(
+            &json!({"body": {"type": "stack", "duration": 3, "children": [
+            {"type": "captions", "style": "bar-bottom", "cues": cues.collect::<Vec<_>>(),
+             "speakers": {"A": {"position": {"x": 0.5, "y": 0.3}}, "B": {"color": "#ffe000"}}}]}}),
+        ))
+    };
+    let alone = compiled(&["A", "A"]);
+    assert_eq!(bar_of(&alone), None);
+    let captions = of_kind(&alone, TrackKind::Caption)[0].captions.as_ref();
+    let styles = &captions.expect("captions").styles;
+    let own = styles["A"].background.clone().flatten().expect("a bar");
+    assert!(own.bleed.left && own.bleed.right && own.min_size.y > 2.0);
+    assert_eq!(styles["B"].background, None);
+    assert!(bar_of(&compiled(&["A", "B"])).is_some());
 }

@@ -1602,17 +1602,19 @@ pub struct SpeakerLook {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum CaptionStyle {
-    /// Text with a dark band around the glyphs, near the bottom.
+    /// Text with a band around the glyphs, near the bottom: black, or white around dark text.
     #[default]
     Outline,
     /// Text on a panel behind each line, near the bottom.
     Boxed,
     /// Text centered on a translucent bar across the canvas near the bottom, shown as long as
-    /// the captions.
+    /// the captions. It is as high as the cues at its place need, measured with the fonts given.
+    /// A speaker with a `position` has a bar there, shown with their cues.
     BarBottom,
     /// Larger outlined text a little below the middle, as short-form video draws it.
     BoldCenter,
-    /// White text with a black stroke and a soft shadow, near the bottom.
+    /// White text, or `color`, with a stroke and a soft shadow, near the bottom. The stroke is
+    /// black, or white around dark text.
     Bold,
     /// `bold`, each word turning the highlight color as it is said. Needs word times (`words`
     /// or WebVTT inline timestamps), else draws as `bold`.

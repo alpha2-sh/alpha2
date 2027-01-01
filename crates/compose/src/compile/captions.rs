@@ -1,10 +1,13 @@
 use std::collections::HashMap;
 
-use alpha2_model::{AnimatedPoint, Captions, Clip, Generator, StackedCue, TextStyle, Vec2};
+use alpha2_model::{
+    AnimatedPoint, CaptionCue, Captions, Clip, Generator, StackedCue, TextStyle, Vec2,
+};
 use alpha2_time::{MediaTime, TimeRange};
 
 use super::join::meets;
 use super::{Context, range};
+use crate::lower::CaptionBar;
 
 impl Context<'_> {
     pub(super) fn cues_as_texts(
@@ -60,6 +63,35 @@ impl Context<'_> {
             !taken[bunches[position - 1]]
         });
         lanes
+    }
+
+    pub(super) fn bar_edges(&self, captions: &Captions, bar: &CaptionBar) -> Option<(f32, f32)> {
+        let has_own_bar = |cue: &CaptionCue| {
+            captions
+                .cue_patch(cue)
+                .is_some_and(|patch| patch.background.is_some())
+        };
+        let on_bar = captions.cues.iter().filter(|cue| !has_own_bar(cue));
+        let on_bar = Captions {
+            cues: on_bar.cloned().collect(),
+            ..captions.clone()
+        };
+        if on_bar.cues.is_empty() && !captions.cues.is_empty() {
+            return None;
+        }
+        let least = bar.least_height / 2.0;
+        let (mut above, mut below) = (least, least);
+        let stacked = alpha2_model::stack_cues(&on_bar, &on_bar.cues);
+        let shifts = self.shifts(&on_bar, &stacked, |_| true);
+        for (index, cue) in on_bar.cues.iter().enumerate() {
+            let height = self.text_height(&on_bar, index, &on_bar.cue_style(cue));
+            if let (Some(shift), Some(height)) = (shifts[index], height) {
+                let half = height / 2.0 + bar.padding;
+                above = above.max(shift + half);
+                below = below.max(half - shift);
+            }
+        }
+        Some((bar.center - above, bar.center + below))
     }
 
     fn shifts(
