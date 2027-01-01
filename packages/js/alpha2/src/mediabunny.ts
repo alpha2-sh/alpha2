@@ -8,6 +8,8 @@ export type {
   AudioDecoderBinding,
   AudioLayoutBinding,
   AudioResampler,
+  AudioPlaces,
+  AudioPlacesBinding,
   AudioResamplerBinding,
   MediabunnyInput,
 } from "./mediabunny/shared.js";

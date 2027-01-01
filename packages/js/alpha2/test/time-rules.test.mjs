@@ -17,12 +17,7 @@ import {
   timingCurveBetween,
   valueCurveAt,
 } from "../dist/curve-kernel.js";
-import {
-  audioFrameGrid,
-  placeOnAudioFrameGrid,
-  presentationSlackTicks,
-  roundingQuantum,
-} from "../dist/media.js";
+import { presentationSlackTicks, roundingQuantum } from "../dist/media.js";
 import {
   PLACED_SLACK_TICKS,
   pictureGrid,
@@ -206,26 +201,6 @@ test(
     }
   },
 );
-
-test("an audio stream's first timestamps give the frame grid the engine's do", () => {
-  for (const {
-    timeResolution,
-    sampleRate,
-    timestamps,
-    grid,
-    placements,
-  } of corpus.audioFrameGrid) {
-    const label = `1/${timeResolution} at ${sampleRate} Hz [${timestamps.slice(0, 4)}...]`;
-    const found = audioFrameGrid(timestamps, timeResolution, sampleRate);
-    assert.deepEqual(found ?? null, grid, label);
-    for (const [at, frames, placed] of placements)
-      assert.equal(
-        placeOnAudioFrameGrid(found, at, frames),
-        placed,
-        `${label}: ${frames} samples at ${at}`,
-      );
-  }
-});
 
 test("time coordinates are valid exactly where the engine says a curve never runs backwards", () => {
   const { first, step, valid } = corpus.timeHandles;

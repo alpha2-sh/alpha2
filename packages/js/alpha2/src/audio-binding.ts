@@ -13,8 +13,36 @@ export interface AudioResamplerBinding {
   ) => AudioResampler;
 }
 
-/** The part of `alpha2/wasm` the audio adapter parses layouts and resamples with. */
-export type AudioDecoderBinding = AudioResamplerBinding & AudioLayoutBinding;
+/** The part of `alpha2/wasm` the audio adapter places decoded sound with. */
+export interface AudioPlacesBinding {
+  readonly AudioPlaces: new (
+    codec: string,
+    config: Uint8Array,
+    sampleRate: number,
+    channels: number,
+    timeResolution: number,
+  ) => AudioPlaces;
+}
+
+/** The part of `alpha2/wasm` the audio adapter parses layouts, places and resamples with. */
+export type AudioDecoderBinding = AudioResamplerBinding &
+  AudioPlacesBinding &
+  AudioLayoutBinding;
+
+/**
+ * One `alpha2/wasm` `AudioPlaces`: where the first sound decoded after a seek starts, by the rule
+ * native hosts use. Packet times are whole units of `1 / timeResolution` seconds.
+ */
+export interface AudioPlaces {
+  push(time: number, packet: Uint8Array): void;
+  scans(): boolean;
+  open(): void;
+  restart(): void;
+  /** Seconds of packets before its target that a seek reads to find its place. */
+  seekReach(): number;
+  place(at: number, frames: number, time: number): number;
+  free?(): void;
+}
 
 /**
  * One `alpha2/wasm` `AudioResampler`. Source positions are at the source rate, outputs at the

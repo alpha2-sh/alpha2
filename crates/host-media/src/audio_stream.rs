@@ -11,14 +11,14 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use alpha2_container::{
-    AudioCodec, AudioTrack, ContainerReader, DemuxError, Packet, ParametricStereo, PcmFormat,
-    TrackId, TrackInfo, TrackKind, audio_seek_preroll,
+    AudioCodec, AudioPlaces, AudioTrack, ContainerReader, CountedTrack, DemuxError, Packet,
+    ParametricStereo, PcmFormat, TrackId, TrackInfo, TrackKind, audio_seek_preroll,
 };
 use alpha2_media::{
     AudioBlock, CancelToken, DecodeError, DecodeEvent, DecodeRequest, DecodeResult, Decoder,
     Orientation, SampleAspectRatio, Speaker, SpeakerLayout, StreamAlpha, StreamInfo, StreamKind,
 };
-use alpha2_time::{AudioFrameGrid, MediaTime, TICKS_PER_SECOND, audio_frame_grid};
+use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 
 use crate::audio_timeline::{SourceTimeline, continues};
 use crate::recovery::{
@@ -325,14 +325,13 @@ pub struct AudioStream {
     last_end: Option<i64>,
     input: Input,
     pending_packet: Option<Packet>,
+    ahead: VecDeque<Result<Option<Packet>, DemuxError>>,
     /// Skip-samples of submitted packets, by presentation time.
     discards: HashMap<i64, (u32, u32)>,
     submitted: HashMap<i64, VecDeque<bool>>,
     /// Skip-samples a packet left over for the decoded audio after it.
     carried_skip: usize,
-    /// The frame grid of the first packet timestamps, which places the first chunk after an open
-    /// or seek where a straight decode puts it; `None` where timestamps are exact.
-    grid: Option<AudioFrameGrid>,
+    places: AudioPlaces,
     recovery: Recovery,
     info: Vec<StreamInfo>,
 }
@@ -389,20 +388,28 @@ fn select(mut planes: Vec<Vec<f32>>, from: SpeakerLayout, to: SpeakerLayout) -> 
         .collect()
 }
 
-/// The frame grid `track`'s first packet timestamps show ([`audio_frame_grid`]), read from
-/// `reader`, which the caller seeks back.
-fn frame_grid(
+fn audio_places(
     reader: &mut dyn ContainerReader,
     track: &TrackInfo,
-    sample_rate: u32,
-) -> Result<Option<AudioFrameGrid>, DecodeError> {
-    let timestamps = crate::video_stream::first_timestamps(reader, track)?;
-    Ok(audio_frame_grid(
-        &timestamps,
-        1,
-        i64::from(track.timescale.max(1)),
-        sample_rate,
-    ))
+    audio: &AudioTrack,
+) -> Result<AudioPlaces, DecodeError> {
+    let mut places = AudioPlaces::new(CountedTrack {
+        codec: audio.codec,
+        config: &audio.codec_private,
+        sample_rate: audio.sample_rate,
+        channels: audio.channels,
+        time_base: (1, i64::from(track.timescale.max(1))),
+    });
+    while places.scans() {
+        let Some(packet) = packet_or_end(reader, track.id)? else {
+            break;
+        };
+        if !packet.hidden {
+            places.push(packet.pts, &packet.data);
+        }
+    }
+    places.open();
+    Ok(places)
 }
 
 fn open_as_pair(track: &mut TrackInfo, audio: &mut AudioTrack) {
@@ -649,7 +656,7 @@ impl AudioStream {
         let mut coding = Coding::of(track.clone(), 0, project_rate)?;
         let mut backend = backends.open(&coding.track)?;
         let mut audio = coding.described.clone();
-        let grid = frame_grid(reader.as_mut(), &track, audio.sample_rate)?;
+        let places = audio_places(reader.as_mut(), &track, &audio)?;
         reader.seek(track.id, i64::MIN)?;
         if coding.may_pair && decodes_to_a_pair(reader.as_mut(), backend.as_mut(), track.id)? {
             open_as_pair(&mut track, &mut audio);
@@ -682,10 +689,11 @@ impl AudioStream {
             last_end: None,
             input: Input::Open,
             pending_packet: None,
+            ahead: VecDeque::new(),
             discards: HashMap::new(),
             submitted: HashMap::new(),
             carried_skip: 0,
-            grid,
+            places,
             recovery,
             info,
             track,
@@ -776,17 +784,22 @@ impl AudioStream {
     }
 
     fn position(&mut self, target: i64, time: MediaTime) -> Result<(), DecodeError> {
-        let preroll = self.coding.preroll;
+        let reach = self.places.seek_reach().ticks();
+        let reached = |preroll: MediaTime| MediaTime::from_ticks(preroll.ticks() + reach);
+        let preroll = reached(self.coding.preroll);
         let mut landed = self.seek_reader(time, preroll)?;
         if let Some(coding) = landed
             .as_ref()
             .and_then(|packet| self.other_coding(packet.description).transpose())
             .transpose()?
-            && coding.preroll > preroll
+            && reached(coding.preroll) > preroll
         {
-            landed = self.seek_reader(time, coding.preroll)?;
+            landed = self.seek_reader(time, reached(coding.preroll))?;
         }
         self.restart(Some(target))?;
+        if let Some(packet) = &landed {
+            self.read_ahead(packet, self.units(time));
+        }
         self.pending_packet = landed;
         Ok(())
     }
@@ -797,15 +810,43 @@ impl AudioStream {
         preroll: MediaTime,
     ) -> Result<Option<Packet>, DecodeError> {
         let from = MediaTime::from_ticks(time.ticks().saturating_sub(preroll.ticks()));
-        let units = i128::from(from.ticks()) * i128::from(self.track.timescale.max(1))
-            / i128::from(TICKS_PER_SECOND);
-        self.reader
-            .seek(self.track.id, i64::try_from(units).unwrap_or(i64::MIN))?;
+        self.reader.seek(self.track.id, self.units(from))?;
         Ok(packet_or_end(self.reader.as_mut(), self.track.id)?)
     }
 
+    fn units(&self, time: MediaTime) -> i64 {
+        let units = i128::from(time.ticks()) * i128::from(self.track.timescale.max(1))
+            / i128::from(TICKS_PER_SECOND);
+        i64::try_from(units).unwrap_or(i64::MIN)
+    }
+
+    fn read_ahead(&mut self, landed: &Packet, target: i64) {
+        if landed.description != 0 {
+            return;
+        }
+        self.places.push(landed.pts, &landed.data);
+        while self.places.reads_to(target) {
+            let read = self.reader.next_packet(self.track.id);
+            let goes_on = match &read {
+                Ok(Some(packet)) if packet.description == 0 => {
+                    self.places.push(packet.pts, &packet.data);
+                    true
+                }
+                _ => false,
+            };
+            self.ahead.push_back(read);
+            if !goes_on {
+                break;
+            }
+        }
+    }
+
     fn next_packet(&mut self) -> Result<Option<Packet>, DecodeError> {
-        match self.reader.next_packet(self.track.id) {
+        let read = self
+            .ahead
+            .pop_front()
+            .unwrap_or_else(|| self.reader.next_packet(self.track.id));
+        match read {
             Err(DemuxError::Truncated { at, .. }) => self.recovery.cut_off(at).map(|()| None),
             other => Ok(other?),
         }
@@ -856,6 +897,8 @@ impl AudioStream {
         self.next_sample = None;
         self.input = Input::Open;
         self.pending_packet = None;
+        self.ahead.clear();
+        self.places.restart();
         self.next_coding = None;
         self.refused = None;
         self.fed = false;
@@ -996,7 +1039,9 @@ impl AudioStream {
         }
         let rate = chunk.sample_rate;
         let timescale = i64::from(self.track.timescale.max(1));
-        let scaled = i128::from(chunk.pts) * i128::from(rate) / i128::from(timescale);
+        let doubled = 2 * i128::from(chunk.pts) * i128::from(rate);
+        let half_up = doubled.signum() * i128::from(timescale);
+        let scaled = (doubled + half_up) / (2 * i128::from(timescale));
         let Some(scaled) = i64::try_from(scaled)
             .ok()
             .filter(|_| audio_timestamp_in_range(chunk.pts, 1, timescale))
@@ -1004,7 +1049,7 @@ impl AudioStream {
             return self.recovery.corrupt("audio timestamp", Some(chunk.pts));
         };
         let before_zero = if front == 0 {
-            let start = self.source_start(scaled, length, rate);
+            let start = self.source_start(scaled, length, rate, chunk.pts);
             usize::try_from(start.saturating_neg().max(0)).unwrap_or(usize::MAX)
         } else {
             0
@@ -1029,11 +1074,7 @@ impl AudioStream {
         let mut at = scaled.saturating_add(i64::try_from(front).unwrap_or(i64::MAX));
         let frames = i64::try_from(chunk.planes[0].len()).unwrap_or(i64::MAX);
         match self.timeline.expected(rate) {
-            None => {
-                if let Some(grid) = self.grid_at(rate) {
-                    at = grid.place(at, frames);
-                }
-            }
+            None => at = self.placed(at, frames, rate, chunk.pts),
             Some(expected) if continues(at, expected, frames, rate, self.unit_samples(rate)) => {
                 at = expected;
             }
@@ -1070,9 +1111,12 @@ impl AudioStream {
         hidden
     }
 
-    fn grid_at(&self, rate: u32) -> Option<AudioFrameGrid> {
-        self.grid
-            .filter(|_| self.coding.description == 0 && self.coding.described.sample_rate == rate)
+    fn placed(&self, at: i64, frames: i64, rate: u32, pts: i64) -> i64 {
+        if self.coding.description == 0 && self.coding.described.sample_rate == rate {
+            self.places.place(at, frames, pts)
+        } else {
+            at
+        }
     }
 
     fn unit_samples(&self, rate: u32) -> i64 {
@@ -1082,12 +1126,10 @@ impl AudioStream {
 
     /// Where a `length`-sample chunk whose timestamp says `scaled` starts before any skip, as
     /// [`Self::place`] would put it.
-    fn source_start(&self, scaled: i64, length: usize, rate: u32) -> i64 {
+    fn source_start(&self, scaled: i64, length: usize, rate: u32, pts: i64) -> i64 {
         let frames = i64::try_from(length).unwrap_or(i64::MAX);
         match self.timeline.expected(rate) {
-            None => self
-                .grid_at(rate)
-                .map_or(scaled, |grid| grid.place(scaled, frames)),
+            None => self.placed(scaled, frames, rate, pts),
             Some(expected)
                 if continues(scaled, expected, frames, rate, self.unit_samples(rate)) =>
             {

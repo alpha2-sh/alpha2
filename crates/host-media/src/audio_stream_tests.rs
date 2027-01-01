@@ -29,11 +29,20 @@ fn pcm_with(
     priming: u32,
     hidden: &[usize],
 ) -> Box<dyn ContainerReader> {
-    Box::new(Pcm {
+    Box::new(pcm_at(48_000, packets, priming, hidden))
+}
+
+fn pcm_at(
+    timescale: u32,
+    packets: &[(i64, usize, (u32, u32))],
+    priming: u32,
+    hidden: &[usize],
+) -> Pcm {
+    Pcm {
         tracks: vec![TrackInfo {
             id: TrackId(1),
             kind: TrackKind::Audio,
-            timescale: 48_000,
+            timescale,
             duration: None,
             language: Some("eng".into()),
             title: None,
@@ -59,7 +68,17 @@ fn pcm_with(
         packets: packets.to_vec(),
         hidden: hidden.to_vec(),
         next: 0,
-    })
+    }
+}
+
+impl Pcm {
+    fn stated(&self, sample: i64) -> i64 {
+        let timescale = i64::from(self.tracks[0].timescale);
+        if timescale == 48_000 {
+            return sample;
+        }
+        (2 * sample * timescale + 48_000).div_euclid(96_000)
+    }
 }
 
 impl ContainerReader for Pcm {
@@ -75,9 +94,12 @@ impl ContainerReader for Pcm {
         self.next = self
             .packets
             .iter()
-            .rposition(|packet| packet.0 <= pts)
+            .rposition(|packet| self.stated(packet.0) <= pts)
             .unwrap_or(0);
-        Ok(self.packets.get(self.next).map(|packet| packet.0))
+        Ok(self
+            .packets
+            .get(self.next)
+            .map(|packet| self.stated(packet.0)))
     }
 
     fn next_packet(
@@ -100,11 +122,12 @@ impl ContainerReader for Pcm {
             data.extend_from_slice(&value.to_le_bytes());
             data.extend_from_slice(&value.to_le_bytes());
         }
+        let stated = self.stated(pts);
         Ok(Some(Packet {
             track,
-            pts,
-            dts: pts,
-            duration: i64::try_from(samples).expect("small"),
+            pts: stated,
+            dts: stated,
+            duration: self.stated(i64::try_from(samples).expect("small")),
             keyframe: true,
             data: Bytes::from(data),
             discard,
@@ -319,6 +342,36 @@ fn packets_of_uneven_length_at_exact_times_are_read_in_place() {
         (block.start_sample, block.channels[0][0]),
         (48_000, value(48_000))
     );
+}
+
+#[test]
+fn packets_of_uneven_length_at_rounded_times_are_read_in_place() {
+    for lengths in [
+        &[1_114, 1_115, 1_114, 1_115, 1_114, 1_115, 1_115][..],
+        &[128, 576, 1_024, 1_024, 576],
+    ] {
+        let mut from = 0;
+        let uneven = lengths.iter().cycle().map_while(|&length: &usize| {
+            let packet = (from, length, (0, 0));
+            from += i64::try_from(length).expect("small");
+            (packet.0 < 20 * 48_000).then_some(packet)
+        });
+        let reader = pcm_at(1_000, &uneven.collect::<Vec<_>>(), 0, &[]);
+        let backends = Arc::new(WithPcm(PcmOnly));
+        let mut stream =
+            AudioStream::open(Box::new(reader), 0, backends, 48_000, DecodePolicy::Strict)
+                .expect("open");
+        for start in 0..20 {
+            let target = 1_237 + start * 46_021;
+            let time = MediaTime::from_ticks(target * TICKS_PER_SECOND / 48_000);
+            let block = stream.seek(time, &CancelToken::default()).expect("seek");
+            assert_eq!(
+                block.channels[0][0],
+                value(block.start_sample),
+                "{lengths:?} from {target}"
+            );
+        }
+    }
 }
 
 #[test]

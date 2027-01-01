@@ -31,6 +31,7 @@ pub use audio::layout::{
     dts_speakers, flac_comment_speakers, flac_description_speakers, opus_mapping_family,
     speakers_of_mask, speakers_with_lfe, wav_fmt_speakers,
 };
+pub use audio::places::{AudioPlaces, CountedTrack};
 pub use audio::preroll::{SeekPreroll, audio_seek_preroll};
 pub use audio::{
     MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges, WavShape, WavTooLong, WavWriter, derived_wave_layout,

@@ -746,3 +746,102 @@ fn a_video_for_windows_track_in_matroska_has_its_times_as_an_avi_does() {
     std::fs::write(&path, video_for_windows_in_matroska(&avi)).expect("write");
     assert_pictures_have_their_times(&path, |picture| (picture * 1_000 + 15) / 30 * 120);
 }
+
+fn matroska_pcm_of_packets(lengths: &[usize], seconds: i64) -> (PathBuf, impl Fn(i64) -> f32) {
+    use alpha2_container::{
+        AudioCodec, AudioTrack, ContainerWriter as _, MatroskaFlavor, MatroskaWriter, PcmFormat,
+        TrackId, TrackInfo, TrackKind,
+    };
+    let sample = |at: i64| i16::try_from((at * 40_503).rem_euclid(65_521) - 32_760).expect("i16");
+    let path = output_path("pcm-of-uneven-packets").with_extension("mkv");
+    let file = fs::File::create(&path).expect("file");
+    let mut writer = Box::new(MatroskaWriter::create(file, MatroskaFlavor::Matroska));
+    let track = writer
+        .add_track(&TrackInfo {
+            id: TrackId(0),
+            kind: TrackKind::Audio,
+            timescale: 48_000,
+            duration: None,
+            language: None,
+            title: None,
+            default: true,
+            enabled: true,
+            video: None,
+            audio: Some(AudioTrack {
+                codec: AudioCodec::Pcm(PcmFormat {
+                    bits: 16,
+                    float: false,
+                    big_endian: false,
+                    signed: true,
+                }),
+                codec_private: bytes::Bytes::new(),
+                sample_rate: 48_000,
+                channels: 1,
+                speakers: None,
+                bits_per_sample: Some(16),
+                priming: 0,
+                seek_preroll: None,
+            }),
+        })
+        .expect("track");
+    let mut at = 0;
+    for length in lengths.iter().cycle() {
+        if at >= seconds * 48_000 {
+            break;
+        }
+        let end = at + i64::try_from(*length).expect("small");
+        let data = (at..end)
+            .flat_map(|at| sample(at).to_le_bytes())
+            .collect::<Vec<_>>();
+        writer
+            .write(alpha2_container::Packet {
+                track,
+                pts: at,
+                dts: at,
+                duration: end - at,
+                keyframe: true,
+                data: data.into(),
+                discard: (0, 0),
+                hidden: false,
+                description: 0,
+            })
+            .expect("packet");
+        at = end;
+    }
+    writer.finish().expect("finish");
+    (path, move |at| f32::from(sample(at)) / 32_768.0)
+}
+
+#[test]
+fn a_seek_in_matroska_pcm_of_uneven_packets_gives_the_samples_of_a_straight_decode() {
+    let (path, sample) =
+        matroska_pcm_of_packets(&[1_114, 1_115, 1_114, 1_115, 1_114, 1_115, 1_115], 20);
+    let mut decoder = NativeAudioDecoder::open(&path, 48_000).expect("decoder");
+    let wrong = (0..20)
+        .map(|seek| 1_237 + seek * 46_021)
+        .filter(|target| {
+            let event = decoder
+                .seek(
+                    DecodeRequest {
+                        source: alpha2_media::SourceId::new("pcm").expect("source ID"),
+                        time: MediaTime::from_ticks(
+                            target * alpha2_time::TICKS_PER_SECOND / 48_000,
+                        ),
+                        kind: alpha2_media::DecodeRequestKind::Seek,
+                        generation: 1,
+                    },
+                    &CancelToken::default(),
+                )
+                .expect("seek")
+                .event;
+            let DecodeEvent::Audio(block) = event else {
+                panic!("{event:?}");
+            };
+            (block.start_sample..)
+                .zip(&block.channels[0])
+                .any(|(at, heard)| (heard - sample(at)).abs() > 1e-6)
+        })
+        .collect::<Vec<_>>();
+    fs::remove_file(&path).expect("remove");
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

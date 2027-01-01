@@ -12,8 +12,8 @@ use crate::audio::layout::{FLAC_FFMPEG_MASKS, aac_config};
 use crate::audio::ogg::VorbisModes;
 use crate::audio::{flac, speakers_from_mask, vorbis_order};
 use crate::{
-    AudioCodec, AudioTrack, DemuxError, FourCc, PcmFormat, TrackId, TrackInfo, TrackKind,
-    VideoCodec, VideoTrack,
+    AudioCodec, AudioTrack, CountedTrack, DemuxError, FourCc, PcmFormat, TrackId, TrackInfo,
+    TrackKind, VideoCodec, VideoTrack,
 };
 
 /// A `TrackEntry` as stored, with `FFmpeg`'s defaults for absent elements.
@@ -1108,6 +1108,53 @@ pub fn audio_packet_seconds(
 ) -> Option<f64> {
     let aac_frame = aac_config(config).map(|config| (config.core_frame, config.core_rate));
     audio_timing(codec, config, aac_frame, sample_rate, channels).packet_seconds(packet)
+}
+
+pub(crate) struct PacketSamples {
+    timing: Timing,
+    sample_rate: u32,
+    vorbis_previous: Option<i64>,
+}
+
+impl PacketSamples {
+    pub(crate) fn new(track: CountedTrack<'_>) -> Option<Self> {
+        let aac_frame =
+            aac_config(track.config).map(|config| (config.core_frame, config.core_rate));
+        let timing = audio_timing(
+            track.codec,
+            track.config,
+            aac_frame,
+            track.sample_rate,
+            track.channels,
+        );
+        (!matches!(timing, Timing::Plain)).then_some(Self {
+            timing,
+            sample_rate: track.sample_rate,
+            vorbis_previous: None,
+        })
+    }
+
+    pub(crate) fn restart(&mut self) {
+        self.vorbis_previous = None;
+    }
+
+    pub(crate) fn next(&mut self, packet: &[u8]) -> Option<i64> {
+        let (samples, rate) = match &self.timing {
+            Timing::Parsed {
+                parser: parser @ Parser::Vorbis(_),
+                rate,
+            } => {
+                let follows = self.vorbis_previous.is_some();
+                let previous = self.vorbis_previous.get_or_insert(0);
+                let samples = parser.samples(packet, previous)?;
+                (follows.then_some(samples)?, *rate)
+            }
+            timing => timing.packet_samples(packet)?,
+        };
+        let scaled = i128::from(samples) * i128::from(self.sample_rate);
+        let rate = i128::from(rate);
+        (scaled.checked_rem(rate) == Some(0)).then(|| i64::try_from(scaled / rate).ok())?
+    }
 }
 
 fn vorbis_modes(private: &[u8]) -> Option<VorbisModes> {

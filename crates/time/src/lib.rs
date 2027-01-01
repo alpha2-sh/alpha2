@@ -7,7 +7,7 @@ mod media_time;
 mod picture_grid;
 mod range;
 
-pub use audio_grid::{AudioFrameGrid, audio_frame_grid};
+pub use audio_grid::{AudioFrameGrid, AudioTimes, RoundedTimes};
 pub use error::{FrameRateError, TimeRangeError};
 pub use frame_rate::FrameRate;
 pub use media_time::{

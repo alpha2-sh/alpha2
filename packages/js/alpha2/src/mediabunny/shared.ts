@@ -9,6 +9,8 @@ import {
 } from "mediabunny";
 import type {
   AudioDecoderBinding,
+  AudioPlaces,
+  AudioPlacesBinding,
   AudioResampler,
   AudioResamplerBinding,
   MediabunnyInput,
@@ -29,6 +31,8 @@ export const TICKS_PER_SECOND = 120_000;
 export type {
   AudioDecoderBinding,
   AudioLayoutBinding,
+  AudioPlaces,
+  AudioPlacesBinding,
   AudioResampler,
   AudioResamplerBinding,
   MediabunnyInput,

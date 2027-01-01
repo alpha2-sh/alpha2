@@ -36,7 +36,7 @@ use crate::picture_times::{PictureTimes, stores_decode_order};
 ))]
 use crate::video_frame::HardwareDecoderSpec;
 use crate::video_frame::{HardwareDecodeFallback, HardwareOpenError};
-use alpha2_container::{AudioCodec, FourCc};
+use alpha2_container::{AudioCodec, AudioPlaces, CountedTrack, FourCc, PcmFormat};
 use alpha2_ffmpeg_bridge::{
     CustomInput, DecodedFrame, DemuxInput, InputLocation, InputReader, OpenInputError,
     codec_parameters_extradata, packet_bytes,
@@ -246,6 +246,53 @@ fn read_first_packets(input: &mut DemuxInput, index: usize) -> (Prefetched, Vec<
     (read, timestamps)
 }
 
+fn read_first_sound(input: &mut DemuxInput, index: usize, places: &mut AudioPlaces) -> Prefetched {
+    let mut read = VecDeque::new();
+    while places.scans() && read_sound_packet(input, index, places, &mut read) {}
+    places.open();
+    read
+}
+
+fn read_sound_packet(
+    input: &mut DemuxInput,
+    index: usize,
+    places: &mut AudioPlaces,
+    read: &mut Prefetched,
+) -> bool {
+    let packet = input.read_packet();
+    let goes_on = match &packet {
+        Ok(Some(packet)) if usize::try_from(packet.stream_index).ok() == Some(index) => {
+            let time = crate::recovery::pts(packet.pts);
+            if let Some(time) = time {
+                places.push(time, packet_bytes(packet));
+            }
+            time.is_some()
+        }
+        Ok(Some(_)) => true,
+        Ok(None) | Err(_) => false,
+    };
+    read.push_back(packet);
+    goes_on
+}
+
+fn sound_places(
+    input: &DemuxInput,
+    index: usize,
+    channels: usize,
+) -> Result<(u32, AudioPlaces), DecodeError> {
+    let stream = input.streams().get(index).ok_or(DecodeError::OutOfRange)?;
+    let parameters = stream.codecpar();
+    let sample_rate = u32::try_from(parameters.sample_rate).unwrap_or(0);
+    let places = AudioPlaces::new(CountedTrack {
+        codec: audio_codec(parameters.codec_id),
+        config: &codec_parameters_extradata(&parameters),
+        sample_rate,
+        channels: u32::try_from(channels).unwrap_or(0),
+        time_base: (stream.time_base.num.into(), stream.time_base.den.into()),
+    });
+    Ok((sample_rate, places))
+}
+
 fn first_packet(prefetched: &Prefetched, index: usize) -> Option<&AVPacket> {
     prefetched
         .iter()
@@ -359,10 +406,7 @@ pub struct NativeAudioDecoder {
     /// How a demuxer's made-up timestamps (raw ADTS) compare with the audio; `None` when
     /// the container has real ones.
     made_up: Option<MadeUpTimestamps>,
-    /// The source rate and frame grid of the stream's first timestamps
-    /// ([`alpha2_time::audio_frame_grid`]), used to place the first frame after an open or seek.
-    grid: Option<(u32, alpha2_time::AudioFrameGrid)>,
-    /// Packets read ahead for [`Self::grid`], consumed before the demuxer until a seek drops them.
+    places: Option<(u32, AudioPlaces)>,
     prefetched: Prefetched,
     /// Frames placed since open; placing one counts as progress before the target is reached.
     frames_placed: u64,
@@ -409,8 +453,48 @@ fn audio_codec(id: ffi::AVCodecID) -> AudioCodec {
         ffi::AV_CODEC_ID_AC3 => AudioCodec::Ac3,
         ffi::AV_CODEC_ID_EAC3 => AudioCodec::Eac3,
         ffi::AV_CODEC_ID_DTS => AudioCodec::Dts,
-        _ => AudioCodec::Other(FourCc([0; 4])),
+        ffi::AV_CODEC_ID_MP2 => AudioCodec::Mp2,
+        ffi::AV_CODEC_ID_FLAC => AudioCodec::Flac,
+        ffi::AV_CODEC_ID_ALAC => AudioCodec::Alac,
+        _ => pcm_bits(id).map_or(AudioCodec::Other(FourCc([0; 4])), |bits| {
+            AudioCodec::Pcm(PcmFormat {
+                bits,
+                float: matches!(
+                    id,
+                    ffi::AV_CODEC_ID_PCM_F32LE
+                        | ffi::AV_CODEC_ID_PCM_F32BE
+                        | ffi::AV_CODEC_ID_PCM_F64LE
+                        | ffi::AV_CODEC_ID_PCM_F64BE
+                ),
+                big_endian: matches!(
+                    id,
+                    ffi::AV_CODEC_ID_PCM_S16BE
+                        | ffi::AV_CODEC_ID_PCM_S24BE
+                        | ffi::AV_CODEC_ID_PCM_S32BE
+                        | ffi::AV_CODEC_ID_PCM_F32BE
+                        | ffi::AV_CODEC_ID_PCM_F64BE
+                ),
+                signed: bits > 8 || id == ffi::AV_CODEC_ID_PCM_S8,
+            })
+        }),
     }
+}
+
+fn pcm_bits(id: ffi::AVCodecID) -> Option<u16> {
+    Some(match id {
+        ffi::AV_CODEC_ID_PCM_U8
+        | ffi::AV_CODEC_ID_PCM_S8
+        | ffi::AV_CODEC_ID_PCM_ALAW
+        | ffi::AV_CODEC_ID_PCM_MULAW => 8,
+        ffi::AV_CODEC_ID_PCM_S16LE | ffi::AV_CODEC_ID_PCM_S16BE => 16,
+        ffi::AV_CODEC_ID_PCM_S24LE | ffi::AV_CODEC_ID_PCM_S24BE => 24,
+        ffi::AV_CODEC_ID_PCM_S32LE
+        | ffi::AV_CODEC_ID_PCM_S32BE
+        | ffi::AV_CODEC_ID_PCM_F32LE
+        | ffi::AV_CODEC_ID_PCM_F32BE => 32,
+        ffi::AV_CODEC_ID_PCM_F64LE | ffi::AV_CODEC_ID_PCM_F64BE => 64,
+        _ => return None,
+    })
 }
 
 /// How far before a seek target decoding of a stream restarts, in ticks.
@@ -491,7 +575,8 @@ impl NativeAudioDecoder {
         }
         check_audio_channels(source_channels)?;
         let decoder = open_audio_decoder(&mut input, selected)?;
-        let (prefetched, timestamps) = read_first_packets(&mut input, selected);
+        let (sample_rate, mut places) = sound_places(&input, selected, source_channels)?;
+        let prefetched = read_first_sound(&mut input, selected, &mut places);
         let stream = input
             .streams()
             .get(selected)
@@ -510,19 +595,7 @@ impl NativeAudioDecoder {
                 drift: 0,
                 rate_changed: false,
             });
-        // Made-up timestamps count samples exactly, so there is no rounding grid.
-        let grid = u32::try_from(stream.codecpar().sample_rate)
-            .ok()
-            .filter(|_| made_up.is_none())
-            .and_then(|rate| {
-                alpha2_time::audio_frame_grid(
-                    &timestamps,
-                    i64::from(time_base.num),
-                    i64::from(time_base.den),
-                    rate,
-                )
-                .map(|grid| (rate, grid))
-            });
+        let places = made_up.is_none().then_some((sample_rate, places));
         // Channels keep the stream's layout; the engine folds them by speaker. The layout comes
         // from the decoder, else the container, else the count's default.
         let declared = [decoder.ch_layout(), stream.codecpar().ch_layout()]
@@ -564,7 +637,7 @@ impl NativeAudioDecoder {
             recovery: Recovery::new(crate::recovery::time_base(time_base)),
             repair_audio: AudioContinuity::Continuous,
             made_up,
-            grid,
+            places,
             prefetched,
             frames_placed: 0,
             seek_preroll,
@@ -646,6 +719,9 @@ impl NativeAudioDecoder {
             self.input_position = InputPosition::Opened;
             self.prefetched.clear();
         }
+        if let Some((_, places)) = &mut self.places {
+            places.restart();
+        }
         self.restart(None);
         Ok(())
     }
@@ -657,7 +733,9 @@ impl NativeAudioDecoder {
         cancel: &CancelToken,
     ) -> Result<DecodeEvent, DecodeError> {
         let timestamp = av_rescale_q(
-            time.ticks().saturating_sub(self.seek_preroll),
+            time.ticks()
+                .saturating_sub(self.seek_preroll)
+                .saturating_sub(self.seek_reach()),
             tick_base(),
             self.time_base,
         );
@@ -679,6 +757,7 @@ impl NativeAudioDecoder {
                     i32::try_from(ffi::AVSEEK_FLAG_BACKWARD).expect("seek flag fits i32"),
                 )
                 .map_err(|error| fatal_demux_failure(&self.input, error, cancel))?;
+            self.read_to_find_the_place(av_rescale_q(time.ticks(), tick_base(), self.time_base));
         }
         self.decoder.flush_buffers();
         self.restart(Some(target));
@@ -691,6 +770,27 @@ impl NativeAudioDecoder {
             event = self.decode_next(cancel)?;
         }
         Ok(event)
+    }
+
+    fn seek_reach(&self) -> i64 {
+        self.places
+            .as_ref()
+            .map_or(0, |(_, places)| places.seek_reach().ticks())
+    }
+
+    fn read_to_find_the_place(&mut self, target: i64) {
+        let Some((_, places)) = &mut self.places else {
+            return;
+        };
+        places.restart();
+        while places.reads_to(target)
+            && read_sound_packet(
+                &mut self.input,
+                self.audio_index,
+                places,
+                &mut self.prefetched,
+            )
+        {}
     }
 
     /// Forgets everything decoded; the next output is no earlier than `first`.
@@ -834,13 +934,13 @@ impl NativeAudioDecoder {
         self.frames_placed = self.frames_placed.wrapping_add(1);
         let frames = i64::try_from(planes.first().map_or(0, Vec::len)).unwrap_or(i64::MAX);
         let Some(expected) = self.timeline.expected(rate) else {
-            // Snap the first frame after an open or seek to the stream's grid, so it lands where
-            // a straight decode puts it.
-            let at = match (at, self.grid) {
-                (Some(at), Some((grid_rate, grid))) if !damaged && grid_rate == rate => {
-                    grid.place(at, frames)
+            let at = match (at.zip(pts), &self.places) {
+                (Some((at, pts)), Some((stated_rate, sound)))
+                    if !damaged && *stated_rate == rate =>
+                {
+                    sound.place(at, frames, pts)
                 }
-                (at, _) => at.unwrap_or(0),
+                _ => at.unwrap_or(0),
             };
             return self.timeline.place(rate, at, planes);
         };

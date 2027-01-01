@@ -100,6 +100,7 @@ declare module "alpha2/wasm" {
     ceilingDbtp: number,
   ): string;
   export const AudioResampler: import("alpha2/mediabunny").AudioResamplerBinding["AudioResampler"];
+  export const AudioPlaces: import("alpha2/mediabunny").AudioPlacesBinding["AudioPlaces"];
   export const ExtractSession: import("alpha2/extract").ExtractBinding["ExtractSession"];
   export const ProcessSession: import("alpha2/process").ProcessBinding["ProcessSession"];
   export class WasmTextMeasurer {

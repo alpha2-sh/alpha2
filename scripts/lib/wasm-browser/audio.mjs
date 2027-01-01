@@ -154,6 +154,59 @@ if (typeof AudioDecoder === "undefined") {
 }
 
 // Planes must match speakers whatever order the decoder delivers (Safari's AAC uses C L R).
+export function audioSeekUnevenPcm() {
+  return `
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { BufferTarget, EncodedAudioPacketSource, EncodedPacket, MkvOutputFormat, Output } = await import("mediabunny");
+const rate = 48000;
+const frames = 20 * rate;
+const lengths = [1114, 1115, 1114, 1115, 1114, 1115, 1115];
+let state = 1;
+const noise = Int16Array.from({ length: frames + 2000 }, () => {
+  state = (state * 48271) % 2147483647;
+  return (state % 65536) - 32768;
+});
+const output = new Output({ format: new MkvOutputFormat(), target: new BufferTarget() });
+const sound = new EncodedAudioPacketSource("pcm-s16");
+output.addAudioTrack(sound);
+await output.start();
+for (let at = 0, index = 0; at < frames; index += 1) {
+  const length = lengths[index % lengths.length];
+  await sound.add(new EncodedPacket(new Uint8Array(noise.slice(at, at + length).buffer), "key", at / rate, length / rate), {
+    decoderConfig: { codec: "pcm-s16", numberOfChannels: 1, sampleRate: rate },
+  });
+  at += length;
+}
+await output.finalize();
+const wrongFrom = async (decoder, start) => {
+  const block = await decoder.refill({
+    sourceId: "a", startMediaTimeTicks: BigInt(start * 2.5), endMediaTimeTicks: BigInt((start + 4800) * 2.5), generation: 1,
+  }, rate);
+  let wrong = 0;
+  for (let at = start; at < start + 4800; at += 1)
+    if (Math.abs(block.channels[0][at - Number(block.startSample)] - noise[at] / 32768) > 1e-3) wrong += 1;
+  return wrong;
+};
+const wrong = {};
+for (let seek = 0; seek < 20; seek += 1) {
+  const start = 1238 + (19 - seek) * 46022;
+  const decoder = await MediabunnyAudioDecoder.open("a", output.target.buffer, wasm);
+  const samples = await wrongFrom(decoder, start);
+  decoder.close();
+  if (samples > 0) wrong[start] = samples;
+}
+const backward = await MediabunnyAudioDecoder.open("a", output.target.buffer, wasm);
+for (let start = 800000; start > 0; start -= 90000) {
+  const samples = await wrongFrom(backward, start);
+  if (samples > 0) wrong["backward " + start] = samples;
+}
+backward.close();
+report({ ok: Object.keys(wrong).length === 0, wrong });
+`;
+}
+
 export function audioSpeakerLayout() {
   return `
 const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");

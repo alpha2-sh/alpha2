@@ -20,6 +20,7 @@ pub(crate) mod flac;
 pub mod layout;
 pub(crate) mod mpeg;
 pub(crate) mod ogg;
+pub(crate) mod places;
 pub(crate) mod preroll;
 mod wav;
 mod wav_write;
