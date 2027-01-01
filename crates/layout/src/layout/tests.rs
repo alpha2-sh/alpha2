@@ -1162,6 +1162,51 @@ fn a_ratio_yields_to_content_and_to_an_explicit_minimum() {
     }
 }
 
+#[test]
+fn a_column_of_automatic_height_counts_limits_and_growing_content() {
+    let limited =
+        || json!({ "width": css("60px"), "height": css("160px"), "max_height": css("60px") });
+    let growing = || {
+        json!({ "flex_basis": css("0px"), "flex_grow": constant(json!(1)),
+            "children": [{ "width": css("40px"), "height": css("50px") }] })
+    };
+    let column = |child: serde_json::Value, key: &str, value: serde_json::Value| {
+        let mut column =
+            json!({ "flex_direction": "column", "padding": css("10px"), "children": [child] });
+        column[key] = value;
+        json!({ "align_items": "start", "children": [column] })
+    };
+    let plain = |child| column(child, "flex_shrink", constant(json!(1)));
+    for (name, root, expected) in [
+        ("a maximum height", plain(limited()), [80.0, 80.0]),
+        ("a basis of zero", plain(growing()), [60.0, 70.0]),
+        (
+            "a reversed column",
+            column(growing(), "flex_direction", json!("column_reverse")),
+            [60.0, 70.0],
+        ),
+        (
+            "a set height",
+            column(growing(), "height", css("200px")),
+            [60.0, 200.0],
+        ),
+        (
+            "a minimum height of the child",
+            plain(json!({ "width": css("60px"), "min_height": css("90px") })),
+            [80.0, 110.0],
+        ),
+        (
+            "a row",
+            json!({ "align_items": "start", "children": [
+                { "padding": css("10px"), "children": [
+                    { "width": css("160px"), "max_width": css("60px"), "height": css("60px") }] }] }),
+            [80.0, 80.0],
+        ),
+    ] {
+        assert_eq!(sizes_on_640x360(root)[1], expected, "{name}");
+    }
+}
+
 fn padded(node: &serde_json::Value, padding: u32) -> serde_json::Value {
     let mut node = node.clone();
     node["padding"] = constant(json!(format!("{padding}px")));

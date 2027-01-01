@@ -145,7 +145,14 @@ where
         taffy::round_layout(self, root);
     }
 
-    fn compute_box(&mut self, id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+    fn compute_box(&mut self, id: NodeId, mut inputs: LayoutInput) -> LayoutOutput {
+        let node = self.node(id);
+        if !node.children.is_empty()
+            && inputs.known_dimensions.height.is_none()
+            && is_single_line_column(&node.style)
+        {
+            inputs.available_space.height = AvailableSpace::MaxContent;
+        }
         taffy::compute_cached_layout(self, id, inputs, |tree, id, inputs| {
             tree.node_mut(id).definite = definite_sides(&tree.node(id).style, inputs);
             let node = tree.node(id);
@@ -215,6 +222,15 @@ where
         let set = is_set(cross, container_cross);
         set || container.style.flex_wrap == FlexWrap::NoWrap && container_definite
     }
+}
+
+fn is_single_line_column(style: &Style) -> bool {
+    style.display == Display::Flex
+        && style.flex_wrap == FlexWrap::NoWrap
+        && matches!(
+            style.flex_direction,
+            FlexDirection::Column | FlexDirection::ColumnReverse
+        )
 }
 
 fn is_set(size: Dimension, parent: Option<f32>) -> bool {
