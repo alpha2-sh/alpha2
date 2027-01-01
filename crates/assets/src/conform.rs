@@ -135,11 +135,31 @@ pub enum ConformIssue {
         /// What is missing, in words.
         reason: String,
     },
+    /// The original lacks what its source's `kind` stands for: a picture for `video` and `image`,
+    /// sound a host decodes for `audio`.
+    MissingStream {
+        /// What the original lacks.
+        stream: MissingStreamKind,
+        /// The codec of the first track of that kind, when the original has one no host decodes.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        codec: Option<String>,
+    },
+}
+
+/// What an original lacks ([`ConformIssue::MissingStream`]).
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingStreamKind {
+    /// Pictures.
+    Video,
+    /// Sound.
+    Audio,
 }
 
 /// Checks every host-supplied source a render of `project` reads against `catalog`.
 ///
-/// A source without media blocks every purpose. An original export also blocks on an offline,
+/// A source without media blocks every purpose, and so does an original that is read and has no
+/// stream of its source's kind. An original export also blocks on an offline,
 /// undecodable or mismatched original, even when a proxy exists; a preview only warns about a
 /// mismatch. An HDR source in a project that rejects HDR always blocks. Undeclared color and
 /// dropped alpha are reported without blocking.
@@ -295,6 +315,9 @@ fn conform_source(
         });
     }
     issues.extend(alpha_dropped(entry, &selection));
+    if selection == Selection::Original {
+        issues.extend(missing_stream(source, entry, found));
+    }
     issues.extend(audio_selection(project, source, entry));
     SourceConform {
         source_id: source.id.clone(),
@@ -364,6 +387,33 @@ fn audio_selection(
         }
     }
     issues
+}
+
+fn missing_stream(
+    source: &MediaSource,
+    entry: &AssetEntry,
+    found: Option<&MediaFingerprint>,
+) -> Option<ConformEntry> {
+    let streams = found?.streams.as_ref()?;
+    let listed = entry.audio_streams.as_deref().unwrap_or_default();
+    let (stream, codec) = match source.kind {
+        MediaKind::Video | MediaKind::Image if streams.video.is_none() => {
+            (MissingStreamKind::Video, None)
+        }
+        MediaKind::Audio
+            if streams.audio.is_none() && !listed.iter().any(|stream| stream.default) =>
+        {
+            (
+                MissingStreamKind::Audio,
+                listed.first().and_then(|stream| stream.codec.clone()),
+            )
+        }
+        _ => return None,
+    };
+    Some(ConformEntry {
+        issue: ConformIssue::MissingStream { stream, codec },
+        blocking: true,
+    })
 }
 
 fn alpha_dropped(entry: &AssetEntry, selection: &Selection) -> Option<ConformEntry> {

@@ -982,7 +982,11 @@ mod tests {
             Value::Null
         }
 
-        fn open_check(&self, _path: &std::path::Path) -> Result<Option<String>, String> {
+        fn open_check(
+            &self,
+            _path: &std::path::Path,
+            _kind: alpha2_model::MediaKind,
+        ) -> Result<Option<String>, String> {
             Ok(None)
         }
 

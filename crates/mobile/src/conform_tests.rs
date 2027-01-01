@@ -179,3 +179,85 @@ fn a_sequence_frame_past_the_provider_read_limit_is_refused_before_it_is_read() 
         );
     }
 }
+
+struct OpensEverything;
+
+impl crate::platform::Platform for OpensEverything {
+    fn media_capabilities(&self) -> Value {
+        json!({})
+    }
+
+    fn open_check(&self, _path: &Path, _kind: MediaKind) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn export(
+        &self,
+        _job: crate::platform::ExportJob,
+    ) -> Result<crate::session::ExportOutcome, Alpha2Error> {
+        Err(Alpha2Error::Aborted)
+    }
+}
+
+#[test]
+fn a_source_whose_file_lacks_its_stream_is_not_ready() {
+    for (kind, name, expected) in [
+        (
+            "video",
+            "audio-only-aac-priming.m4a",
+            Some(json!({"kind": "missing_stream", "stream": "video", "blocking": true})),
+        ),
+        (
+            "audio",
+            "video-only.mp4",
+            Some(json!({"kind": "missing_stream", "stream": "audio", "blocking": true})),
+        ),
+        (
+            "audio",
+            "audio-undecodable.mp4",
+            Some(json!({
+                "kind": "missing_stream", "stream": "audio", "codec": "ac-4", "blocking": true
+            })),
+        ),
+        ("video", "parity-image.png", None),
+        ("image", "video-only.mp4", None),
+        ("audio", "audio-two-streams.mov", None),
+    ] {
+        let mut document: Value = serde_json::from_str(&project(None)).expect("JSON");
+        document["sources"][0]["kind"] = json!(kind);
+        if kind == "audio" {
+            document["timeline"]["tracks"][0]["kind"] = json!("audio");
+        }
+        let project = Project::from_json(&document.to_string()).expect("project");
+        let request = ConformRequest {
+            assets: HashMap::from([("still".into(), corpus(name).display().to_string())]),
+            ..ConformRequest::default()
+        };
+        let catalog = catalog(
+            &project,
+            &request,
+            &OpensEverything,
+            &CancelToken::default(),
+        )
+        .expect("catalog");
+        let report = json!(alpha2_assets::conform(
+            &project,
+            &catalog,
+            MediaPurpose::ExportOriginal
+        ));
+        assert_eq!(
+            report["ready"],
+            expected.is_none(),
+            "{kind} {name}: {report}"
+        );
+        if let Some(expected) = expected {
+            assert_eq!(
+                report["sources"][0]["issues"]
+                    .as_array()
+                    .and_then(|issues| issues.last()),
+                Some(&expected),
+                "{kind} {name}"
+            );
+        }
+    }
+}

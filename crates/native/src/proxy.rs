@@ -97,10 +97,14 @@ impl ProxyOriginal {
                 sound.push(&packet);
             }
         }
-        let (starts, end) = pictures
+        let (starts, last_end) = pictures
             .finish(time_base)
             .or_else(|| evenly_timed(facts))
             .ok_or_else(no_picture)?;
+        let end = facts
+            .video_end
+            .filter(|end| starts.last() < Some(end))
+            .unwrap_or(last_end);
         Ok(Self {
             starts,
             end,
