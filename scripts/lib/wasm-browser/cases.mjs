@@ -82,6 +82,8 @@ import {
   audioOnlyMp4AndWebmHoldOneAudioTrack,
   audioJoinedParts,
   audioOnlyWavIsTheMix,
+  audioEditedPackets,
+  audioPausedPackets,
   audioSeekState,
   audioSeekUnevenPcm,
   audioSpeakerLayout,
@@ -163,6 +165,7 @@ import {
   exportEveryContainer,
   exportPixels,
   exportEveryProjectRate,
+  exportOpusEnd,
   exportSchedule,
   exportSurvivesFrozenPage,
   exportTenBitLevels,
@@ -200,6 +203,7 @@ import {
   decodedFrameColor,
   decoderCursorBudget,
   decoderDamagedPacket,
+  editedPictureTimes,
   roundedPictureTimes,
   webcodecsDecodeOrder,
   webcodecsDecoderQueue,
@@ -218,7 +222,7 @@ import {
 import { cpuWorkingSet, cpuWorkingSetEditor } from "./cpu-working-set.mjs";
 import { manyPictures } from "./many-pictures.mjs";
 import { shiftedClipRead } from "./time-offset.mjs";
-import { slowedMix } from "./frame-mix.mjs";
+import { coverOfAnotherShape, slowedMix } from "./frame-mix.mjs";
 import { heavyEffectSplit, splitFrameRejectedSubmission } from "./watchdog.mjs";
 import { pluginSilenceLongTasks } from "./plugin-perf.mjs";
 import {
@@ -348,6 +352,7 @@ export const cases = {
   "decoder-cursor-budget": decoderCursorBudget,
   "editor-audio-open-files": editorAudioOpenFiles,
   "decoder-damaged-packet": decoderDamagedPacket,
+  "edited-picture-times": editedPictureTimes,
   "rounded-picture-times": roundedPictureTimes,
   "webcodecs-decoder-queue": webcodecsDecoderQueue,
   "hdr-hevc-source": hdrHevcSource,
@@ -355,6 +360,7 @@ export const cases = {
   "export-survives-frozen-page": exportSurvivesFrozenPage,
   "sdr-chroma-siting": sdrChromaSiting,
   "time-offset-shifted-read": shiftedClipRead,
+  "cover-of-another-shape": coverOfAnotherShape,
   "frame-mix-slowed": () => slowedMix("webgpu"),
   "webgl2-frame-mix-slowed": () => slowedMix("webgl2"),
   "cpu-frame-mix-slowed": () => slowedMix("cpu"),
@@ -390,6 +396,8 @@ export const cases = {
   "audio-matroska-codec-delay": audioMatroskaCodecDelay,
   "audio-joined-parts": audioJoinedParts,
   "audio-seek-uneven-pcm": audioSeekUnevenPcm,
+  "audio-edited-packets": audioEditedPackets,
+  "audio-paused-packets": audioPausedPackets,
   "audio-sample-positions": audioSamplePositions,
   "audio-speaker-layout": audioSpeakerLayout,
   "audio-stream-selection": audioStreamSelection,
@@ -402,6 +410,7 @@ export const cases = {
     audioOnlyMp4AndWebmHoldOneAudioTrack,
   "stems-are-written-from-taps": stemsAreWrittenFromTaps,
   "export-every-project-rate": exportEveryProjectRate,
+  "export-opus-end": exportOpusEnd,
   "export-every-container": exportEveryContainer,
   "export-pixels": exportPixels,
   "export-ten-bit-levels": exportTenBitLevels,

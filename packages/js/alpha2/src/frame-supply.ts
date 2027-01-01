@@ -233,22 +233,52 @@ export interface OpaquePicture {
   readonly pixelAspect?: readonly [width: number, height: number];
 }
 
+function isShapedUnlike(
+  source: FrameSupplySource,
+  { width, height, pixelAspect: [across, down] = [1, 1] }: OpaquePicture,
+): boolean {
+  if (!("kind" in source) || source.kind === "raster-frame") return false;
+  const size =
+    source.kind === "video-frame"
+      ? [source.frame.displayWidth, source.frame.displayHeight]
+      : [source.sourceWidth, source.sourceHeight];
+  if ((source.rotation ?? 0) % 180 !== 0) size.reverse();
+  const stated = [width * across, height * down];
+  const apart = Math.abs(size[0] * stated[1] - size[1] * stated[0]);
+  // WebCodecs display sizes are whole, so pixels that are not square round one side.
+  return across === down ? apart !== 0 : apart >= Math.max(...stated);
+}
+
+const needKey = (need: FrameNeed): string =>
+  JSON.stringify([
+    need.clipId,
+    need.readerId ?? null,
+    need.sourceId,
+    need.mediaTimeTicks,
+    need.following === true,
+    need.reduction ?? 1,
+  ]);
+
+function sameOpaquePicture(
+  one: OpaquePicture | undefined,
+  other: OpaquePicture | undefined,
+): boolean {
+  return (
+    one?.width === other?.width &&
+    one?.height === other?.height &&
+    one?.pixelAspect?.[0] === other?.pixelAspect?.[0] &&
+    one?.pixelAspect?.[1] === other?.pixelAspect?.[1]
+  );
+}
+
 function sameOpaquePictures(
   one: ReadonlyMap<string, OpaquePicture>,
   other: ReadonlyMap<string, OpaquePicture>,
 ): boolean {
   if (one.size !== other.size) return false;
-  for (const [id, picture] of one) {
-    const known = other.get(id);
-    if (
-      known === undefined ||
-      picture.width !== known.width ||
-      picture.height !== known.height ||
-      picture.pixelAspect?.[0] !== known.pixelAspect?.[0] ||
-      picture.pixelAspect?.[1] !== known.pixelAspect?.[1]
-    )
+  for (const [id, picture] of one)
+    if (!other.has(id) || !sameOpaquePicture(picture, other.get(id)))
       return false;
-  }
   return true;
 }
 
@@ -716,6 +746,7 @@ interface SourceContent {
   refused?: PlanarDecodeUnavailableError;
   /** Set instead of `refused` under `opaqueEngineFrames: "present-degraded"`. */
   degraded?: true;
+  misstatedShape?: OpaquePicture;
 }
 
 /** RGBA8 pixels at the output size, or a provider frame at its own size. */
@@ -963,13 +994,15 @@ export class FrameSupply {
   #stateOpaque(
     liveSourceIds: ReadonlySet<string>,
     opaqueOf: FrameSupplyOptions["opaqueOf"],
+    contentOf: FrameSupplyOptions["contentOf"],
   ): void {
     if (this.#engine.setOpaqueSources === undefined) return;
     const known = new Map<string, OpaquePicture>();
     if (opaqueOf !== undefined)
       for (const id of liveSourceIds) {
         const picture = opaqueOf(id);
-        if (picture) known.set(id, picture);
+        if (picture && !this.#isMisstated(id, picture, contentOf))
+          known.set(id, picture);
       }
     const engineKeptAll =
       this.#engine.opaqueSourceCount === this.#statedOpaque.size;
@@ -983,21 +1016,43 @@ export class FrameSupply {
     this.#statedOpaque = known;
   }
 
+  #isMisstated(
+    id: string,
+    picture: OpaquePicture,
+    contentOf: FrameSupplyOptions["contentOf"],
+  ): boolean {
+    if (this.#contents.get(id)?.misstatedShape === undefined) return false;
+    this.#contentEpoch(id, contentOf);
+    const misstated = this.#contents.get(id)?.misstatedShape;
+    return misstated !== undefined && sameOpaquePicture(misstated, picture);
+  }
+
+  #coversLessThanStated(decoded: readonly DecodedNeed[]): boolean {
+    let coversLess = false;
+    for (const { need, source } of decoded) {
+      const stated = this.#statedOpaque.get(need.sourceId);
+      const content = this.#contents.get(need.sourceId);
+      if (stated === undefined || content === undefined || source === null)
+        continue;
+      if (!isShapedUnlike(source, stated)) continue;
+      content.misstatedShape = stated;
+      coversLess ||= need.covers === true;
+    }
+    return coversLess;
+  }
+
   async #supplyNeeds(
     timeTicks: bigint,
-    {
-      width,
-      height,
+    options: FrameSupplyOptions,
+    nearest?: NearestPass,
+  ): Promise<SuppliedFrame | null> {
+    const {
       contentOf,
       liveSourceIds,
       opaqueOf,
-      getLayer,
-      pixelsFor,
       retainVideoConsumers,
       isCurrent,
-    }: FrameSupplyOptions,
-    nearest?: NearestPass,
-  ): Promise<SuppliedFrame | null> {
+    } = options;
     if (!isCurrent()) return null;
     if (this.#engine.deviceLost) {
       // Same code the binding uses, so the owner recreates the renderer.
@@ -1009,10 +1064,41 @@ export class FrameSupply {
       error.fatal = true;
       throw error;
     }
-    this.#stateOpaque(liveSourceIds, opaqueOf);
-    const needs = JSON.parse(this.#engine.holdFrame(timeTicks)) as FrameNeed[];
-    await retainVideoConsumers?.(new Set(needs.map(consumerOf)));
-    if (!isCurrent()) return null;
+    const uploaded: FrameUploadReceipt[] = [];
+    const stills = new Map<string, Still>();
+    const supplied = new Set<string>();
+    try {
+      for (let pass = nearest; ; pass = undefined) {
+        this.#stateOpaque(liveSourceIds, opaqueOf, contentOf);
+        const needs = JSON.parse(
+          this.#engine.holdFrame(timeTicks),
+        ) as FrameNeed[];
+        await retainVideoConsumers?.(new Set(needs.map(consumerOf)));
+        if (!isCurrent()) break;
+        this.#forgetSourcesExcept(liveSourceIds);
+        const outcome = await this.#uploadNeeds(
+          needs.filter((need) => !supplied.has(needKey(need))),
+          options,
+          uploaded,
+          stills,
+          pass,
+        );
+        if (outcome === null) break;
+        if (outcome === "complete") {
+          this.#evictImages(stills);
+          return { needs, uploaded };
+        }
+        for (const need of needs) supplied.add(needKey(need));
+      }
+    } catch (error) {
+      this.retire(uploaded);
+      throw error;
+    }
+    if (uploaded.length > 0) this.retire(uploaded);
+    return null;
+  }
+
+  #forgetSourcesExcept(liveSourceIds: ReadonlySet<string>): void {
     for (const [id, entry] of this.#images) {
       if (!liveSourceIds.has(id)) {
         this.#removeImage(id, entry);
@@ -1021,6 +1107,22 @@ export class FrameSupply {
     for (const id of this.#contents.keys()) {
       if (!liveSourceIds.has(id)) this.#contents.delete(id);
     }
+  }
+
+  async #uploadNeeds(
+    needs: readonly FrameNeed[],
+    {
+      width,
+      height,
+      contentOf,
+      getLayer,
+      pixelsFor,
+      isCurrent,
+    }: FrameSupplyOptions,
+    uploaded: FrameUploadReceipt[],
+    stills: Map<string, Still>,
+    nearest: NearestPass | undefined,
+  ): Promise<"complete" | "uncovered" | null> {
     const epochs = new Map<string, number>();
     for (const { sourceId } of needs) {
       if (!epochs.has(sourceId))
@@ -1040,8 +1142,7 @@ export class FrameSupply {
       closeDecodedNeeds(decoded);
       return null;
     }
-    const uploaded: FrameUploadReceipt[] = [];
-    const stills = new Map<string, Still>();
+    const uncovers = this.#coversLessThanStated(decoded);
     let follows: DecodedNeed[] | undefined;
     for (const entry of decoded) {
       if (entry.follow !== undefined) (follows ??= []).push(entry);
@@ -1224,11 +1325,9 @@ export class FrameSupply {
       if (follows !== undefined) this.#linkFollowing(follows);
     } catch (error) {
       closeDecodedNeeds(decoded.slice(decodedIndex));
-      this.retire(uploaded);
       throw error;
     }
-    this.#evictImages(stills);
-    return { needs, uploaded };
+    return uncovers ? "uncovered" : "complete";
   }
 
   #linkFollowing(follows: readonly DecodedNeed[]): void {

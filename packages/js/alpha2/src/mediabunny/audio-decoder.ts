@@ -16,6 +16,7 @@ import {
 import { mediaSource } from "../media-source.js";
 import { AudioTrackSink } from "./audio-track-sink.js";
 import { soundPlaces } from "./audio-places.js";
+import { readSoundEdits } from "./sound-edits.js";
 import { DecodeRun, type DecodedSpan, type DecodeTrack } from "./decode-run.js";
 import { probeAudioDecode } from "./probe.js";
 import {
@@ -198,17 +199,22 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
       );
     }
     const removedDelay = await removedEncoderDelay(resource, track);
-    const places = await soundPlaces(
-      track,
-      binding,
-      description,
-      sourceRate,
-      removedDelay,
-    );
+    const edits = await readSoundEdits(resource, track);
+    const places =
+      edits.length > 0
+        ? undefined
+        : await soundPlaces(
+            track,
+            binding,
+            description,
+            sourceRate,
+            removedDelay,
+          );
     return new MediabunnyAudioDecoder(
       {
         sourceId,
-        sink: new AudioTrackSink(track),
+        sink: new AudioTrackSink(track, binding, edits),
+        edited: edits.length > 0,
         channelCount,
         planeOrder:
           planeOrder === null ||

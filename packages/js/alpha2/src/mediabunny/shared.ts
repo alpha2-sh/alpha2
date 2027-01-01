@@ -9,6 +9,7 @@ import {
 } from "mediabunny";
 import type {
   AudioDecoderBinding,
+  AudioPacketBinding,
   AudioPlaces,
   AudioPlacesBinding,
   AudioResampler,
@@ -17,7 +18,7 @@ import type {
 } from "../audio-binding.js";
 import type { AudioLayoutBinding, ByteReader } from "../audio-layout.js";
 import {
-  editSkipsAudioStart,
+  editList,
   isRangeReader,
   presentationSlackTicks,
   ROUNDING_SCAN_BYTES,
@@ -30,6 +31,7 @@ import {
   pictureGrid,
   type PictureGridBinding,
 } from "../picture-grid.js";
+import { type PictureEdit, readPictureEdits } from "./picture-edits.js";
 
 export const DEFAULT_STALL_TIMEOUT_MS = 5_000;
 export const TICKS_PER_SECOND = 120_000;
@@ -41,6 +43,7 @@ export function ticksOfSeconds(seconds: number): bigint {
 export type {
   AudioDecoderBinding,
   AudioLayoutBinding,
+  AudioPacketBinding,
   AudioPlaces,
   AudioPlacesBinding,
   AudioResampler,
@@ -133,8 +136,9 @@ export async function removedEncoderDelay(
   const tag = (await track.input.getMetadataTags()).raw?.iTunSMPB;
   if (typeof tag !== "string") return 0;
   const priming = Number.parseInt(tag.trim().split(/\s+/)[1] ?? "", 16);
-  if (!(priming > 0) || (await editSkipsAudioStart(resource, track.number)))
-    return 0;
+  if (!(priming > 0)) return 0;
+  const edits = (await editList(resource, "soun", track.number))?.edits;
+  if (edits !== undefined && edits[0].mediaTime !== 0) return 0;
   const resolution = await track.getTimeResolution();
   return Math.round((priming / track.sampleRate) * resolution) / resolution;
 }
@@ -142,15 +146,19 @@ export async function removedEncoderDelay(
 export interface PictureClock {
   readonly grid: PictureGrid | undefined;
   readonly slack: bigint;
+  /** At least one. */
+  readonly edits: readonly PictureEdit[];
 }
 
 export async function readPictureClock(
+  resource: MediabunnyInput,
   track: InputVideoTrack,
   binding: PictureGridBinding,
 ): Promise<PictureClock> {
+  const edits = await readPictureEdits(resource, track);
   const first = await firstPacketTimes(track, new EncodedPacketSink(track));
   if (first === undefined)
-    return { grid: undefined, slack: presentationSlackTicks() };
+    return { grid: undefined, slack: presentationSlackTicks(), edits };
   const { resolution, timestamps } = first;
   const grid = pictureGrid(binding, timestamps, resolution);
   return {
@@ -159,6 +167,7 @@ export async function readPictureClock(
       grid === undefined
         ? presentationSlackTicks(resolution, roundingQuantum(timestamps))
         : PLACED_SLACK_TICKS,
+    edits,
   };
 }
 

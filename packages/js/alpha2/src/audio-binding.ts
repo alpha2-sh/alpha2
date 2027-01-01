@@ -32,9 +32,28 @@ export interface AudioPlacesBinding {
   };
 }
 
-/** The part of `alpha2/wasm` the audio adapter parses layouts, places and resamples with. */
+/** The part of `alpha2/wasm` that times encoded packets. */
+export interface AudioPacketBinding extends Pick<
+  AudioLayoutBinding,
+  "audioSeekPreroll"
+> {
+  /**
+   * Seconds by the codec's own framing, `undefined` when the packet does not parse. `codec` is
+   * mediabunny's name or the container's codec ID.
+   */
+  audioPacketSeconds(
+    codec: string,
+    config: Uint8Array,
+    sampleRate: number,
+    channels: number,
+    packet: Uint8Array,
+  ): number | undefined;
+}
+
+/** The part of `alpha2/wasm` the audio adapter parses layouts, times packets, places and resamples with. */
 export type AudioDecoderBinding = AudioResamplerBinding &
   AudioPlacesBinding &
+  AudioPacketBinding &
   AudioLayoutBinding;
 
 /**

@@ -275,6 +275,22 @@ export async function videoSettingsChange(
   return new Set(await decoderSettings(bytes)).size > 1;
 }
 
+/** One range of media that an MP4 or QuickTime track plays, in units of the track's timescale. */
+export interface TrackEdit {
+  /** Where the range plays in the movie. */
+  readonly start: number;
+  /** Where it ends in the movie; `Infinity` when the file leaves that open. */
+  readonly end: number;
+  /** The composition time of the media that plays at `start`. */
+  readonly mediaTime: number;
+}
+
+/** The edit list of a track (ISO/IEC 14496-12, 8.6.6), without its empty edits. */
+export interface TrackEdits {
+  readonly timescale: number;
+  readonly edits: readonly TrackEdit[];
+}
+
 /**
  * Whether audio track `number` of an MP4 or QuickTime file has sample entries that need differently
  * configured decoders, as sound joined without encoding has. mediabunny keeps one entry of a track.
@@ -306,32 +322,88 @@ export async function audioSettingsChange(
 }
 
 /**
- * Whether the edit list of audio track `number` of an MP4 or QuickTime file starts the track after
- * its first sample, as one that skips an encoder's delay does.
+ * The edits of track `number` of an MP4 or QuickTime file, or `undefined` when the file has no
+ * edit list for it, or one that plays media at another rate. Fragments follow the first edit alone,
+ * whose end the file then leaves open.
  */
-export async function editSkipsAudioStart(
+export async function editList(
   container: ContainerBytes,
+  handler: "vide" | "soun",
   number: number,
-): Promise<boolean> {
+): Promise<TrackEdits | undefined> {
   const reader = new ByteReader(container);
-  const track = await isobmffTrack(reader, "soun", number);
+  const track = await isobmffTrack(reader, handler, number);
   const edts = track && (await child(reader, track.trak, "edts"));
   const elst = edts && (await child(reader, edts, "elst"));
-  if (elst === undefined) return false;
+  if (track === undefined || elst === undefined) return undefined;
+  const mdia = await child(reader, track.trak, "mdia");
+  const mdhd = mdia && (await child(reader, mdia, "mdhd"));
+  const mvhd = await child(reader, track.moov, "mvhd");
+  const timescale = mdhd && (await timescaleOf(reader, mdhd));
+  const movieTimescale = mvhd && (await timescaleOf(reader, mvhd));
+  if (!timescale || !movieTimescale) return undefined;
+  const fragmented = (await child(reader, track.moov, "mvex")) !== undefined;
+  const entries = await editEntries(reader, elst);
+  const onTrack = (movieTime: number): number =>
+    Math.round((movieTime / movieTimescale) * timescale);
+  const edits: TrackEdit[] = [];
+  let movieTime = 0;
+  for (const [index, { duration, mediaTime, rate }] of entries.entries()) {
+    const start = onTrack(movieTime);
+    movieTime += duration;
+    if (mediaTime === EMPTY_EDIT) continue;
+    if (rate !== NORMAL_RATE) return undefined;
+    const open = fragmented || (duration === 0 && index === entries.length - 1);
+    edits.push({ start, end: open ? Infinity : onTrack(movieTime), mediaTime });
+    if (fragmented) break;
+  }
+  return edits.length === 0 ? undefined : { timescale, edits };
+}
+
+const EMPTY_EDIT = -1;
+const NORMAL_RATE = 0x0001_0000;
+
+interface EditEntry {
+  readonly duration: number;
+  readonly mediaTime: number;
+  readonly rate: number;
+}
+
+async function editEntries(
+  reader: ByteReader,
+  elst: Box,
+): Promise<readonly EditEntry[]> {
   const head = await reader.read(elst.start, 8);
-  if (head.length < 8) return false;
+  if (head.length < 8) return [];
   const wide = head[0] === 1;
   const size = wide ? 20 : 12;
-  const count = Math.min(readU32(head, 4), MAX_BOXES_PER_LEVEL);
-  for (let index = 0; index < count; index += 1) {
-    const at = elst.start + 8 + index * size + (wide ? 8 : 4);
-    const bytes = await reader.read(at, wide ? 8 : 4);
-    if (at + bytes.length > elst.end || bytes.length < (wide ? 8 : 4))
-      return false;
-    const empty = bytes.every((byte) => byte === 0xff);
-    if (!empty) return bytes.some((byte) => byte !== 0);
-  }
-  return false;
+  const count = Math.min(
+    readU32(head, 4),
+    Math.floor((elst.end - elst.start - 8) / size),
+    MAX_BOXES_PER_LEVEL,
+  );
+  const bytes = await reader.read(elst.start + 8, count * size);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return Array.from({ length: Math.floor(bytes.length / size) }, (_, index) => {
+    const at = index * size;
+    return wide
+      ? {
+          duration: Number(view.getBigUint64(at)),
+          mediaTime: Number(view.getBigInt64(at + 8)),
+          rate: view.getUint32(at + 16),
+        }
+      : {
+          duration: view.getUint32(at),
+          mediaTime: view.getInt32(at + 4),
+          rate: view.getUint32(at + 8),
+        };
+  });
+}
+
+async function timescaleOf(reader: ByteReader, header: Box): Promise<number> {
+  const head = await reader.read(header.start, 24);
+  const at = head[0] === 1 ? 20 : 12;
+  return head.length < at + 4 ? 0 : readU32(head, at);
 }
 
 /** Track `number` of a handler type, counted from 1 over the tracks mediabunny numbers. */
@@ -339,7 +411,14 @@ async function isobmffTrack(
   reader: ByteReader,
   handler: "vide" | "soun",
   number: number,
-): Promise<{ readonly trak: Box; readonly sampleEntries: Box } | undefined> {
+): Promise<
+  | {
+      readonly moov: Box;
+      readonly trak: Box;
+      readonly sampleEntries: Box;
+    }
+  | undefined
+> {
   if (!startsIsobmff(await reader.read(0, 12))) return undefined;
   const file: Box = { type: "", start: 0, end: reader.size };
   const moov = await child(reader, file, "moov");
@@ -350,7 +429,7 @@ async function isobmffTrack(
     const sampleEntries = await sampleEntriesOf(reader, trak, handler);
     if (sampleEntries === undefined) continue;
     numbered += 1;
-    if (numbered === number) return { trak, sampleEntries };
+    if (numbered === number) return { moov, trak, sampleEntries };
   }
   return undefined;
 }

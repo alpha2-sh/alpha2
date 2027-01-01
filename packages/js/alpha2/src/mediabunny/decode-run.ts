@@ -8,6 +8,7 @@ const KEPT_SECONDS = 1;
 export interface DecodeTrack {
   readonly sourceId: string;
   readonly sink: AudioSampleSink;
+  readonly edited: boolean;
   readonly channelCount: number;
   readonly planeOrder: readonly number[] | undefined;
   readonly sourceRate: number;
@@ -176,7 +177,9 @@ export class DecodeRun {
       if (timestamp > this.#decodeFrom) this.#streamStart = at;
     } else {
       const ahead = at - this.#expected;
-      const tolerance = Math.max(length, Math.ceil(rate / 500));
+      const tolerance = this.#track.edited
+        ? 2
+        : Math.max(length, Math.ceil(rate / 500));
       if (Math.abs(ahead) < tolerance) at = this.#expected;
       else if (ahead < 0) {
         skip = Math.min(length, -ahead);

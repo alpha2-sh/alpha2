@@ -15,6 +15,7 @@ mod audio_input;
 pub use audio_input::AudioStreamConfig;
 mod bitstream;
 mod capabilities;
+mod continuity;
 mod convert;
 mod decode;
 mod recovery;
@@ -26,7 +27,6 @@ pub use alpha2_host_media::recovery::{
 mod encode;
 mod expected_pictures;
 mod facts;
-mod file_end;
 pub use facts::{FileFacts, file_facts};
 mod matte_encode;
 mod mux;

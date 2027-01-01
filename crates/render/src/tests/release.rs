@@ -81,10 +81,10 @@ fn releasing_idle_memory_destroys_every_idle_texture_and_buffer() {
     let idle_upload_handle = idle_upload.texture().clone();
     drop(idle_upload);
 
-    let idle_readback =
-        renderer
-            .readback_buffers
-            .acquire(renderer.gpu.device(), 256, "idle readback");
+    let idle_readback = renderer
+        .readback_buffers
+        .acquire(renderer.gpu.device(), 256, "idle readback")
+        .expect("within the limit");
     let idle_readback_handle = idle_readback.buffer().clone();
     idle_readback.recycle();
 
@@ -182,6 +182,7 @@ fn what_a_pool_evicts_or_declines_to_keep_is_destroyed() {
             renderer
                 .readback_buffers
                 .acquire(renderer.gpu.device(), 256, "readback")
+                .expect("within the limit")
         })
         .collect::<Vec<_>>();
     let oldest = leases[0].buffer().clone();
@@ -194,10 +195,10 @@ fn what_a_pool_evicts_or_declines_to_keep_is_destroyed() {
     );
 
     // A readback abandoned before it finished.
-    let abandoned =
-        renderer
-            .readback_buffers
-            .acquire(renderer.gpu.device(), 256, "abandoned readback");
+    let abandoned = renderer
+        .readback_buffers
+        .acquire(renderer.gpu.device(), 256, "abandoned readback")
+        .expect("within the limit");
     let abandoned_handle = abandoned.buffer().clone();
     drop(abandoned);
     assert_destroyed(
