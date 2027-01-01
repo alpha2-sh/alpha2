@@ -4527,7 +4527,7 @@
             },
             {
               "name": "model.too_many_caption_cues",
-              "summary": "A caption track holds more than `MAX_CLIPS_PER_TRACK` cues.",
+              "summary": "A caption track holds more than `MAX_CAPTION_FILE_CUES` cues.",
               "refers_to": []
             },
             {
@@ -4548,6 +4548,11 @@
             {
               "name": "model.too_many_compositions",
               "summary": "The project contains too many compositions.",
+              "refers_to": []
+            },
+            {
+              "name": "model.too_many_cues_at_once",
+              "summary": "A caption track shows more than `MAX_CUES_AT_ONCE` cues at once.",
               "refers_to": []
             },
             {

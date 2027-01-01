@@ -248,7 +248,7 @@ fn every_bounded_sequence_is_refused_by_the_parser_one_past_its_limit() {
         ),
         (
             "/timeline/tracks/2/captions/cues",
-            crate::MAX_CLIPS_PER_TRACK,
+            crate::MAX_CAPTION_FILE_CUES,
             Box::new(copy_of("/timeline/tracks/2/captions/cues")),
         ),
         (

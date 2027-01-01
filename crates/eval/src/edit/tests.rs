@@ -144,7 +144,8 @@ pub(super) fn corpus() -> Value {
                 { "timeline_range": { "start": 2 * FRAME, "end": 22 * FRAME }, "text": [
                     { "text": "one ", "time": { "start": 0, "end": 5 * FRAME } },
                     { "text": "two", "time": { "start": 12 * FRAME, "end": 20 * FRAME } } ] },
-                { "timeline_range": { "start": 40 * FRAME, "end": 44 * FRAME }, "text": "three" } ] } },
+                { "timeline_range": { "start": 40 * FRAME, "end": 44 * FRAME }, "text": "three" },
+                { "timeline_range": { "start": 42 * FRAME, "end": 52 * FRAME }, "text": "over three" } ] } },
             { "id": "t-crv", "name": "K", "kind": "video", "clips": [held_curve, repeating_curve] }
         ] },
         "data": [

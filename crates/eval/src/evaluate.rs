@@ -58,24 +58,33 @@ pub fn evaluate<'a>(
     let mut captions = index
         .captions
         .iter()
-        .filter_map(|track| {
-            let cues = &track.cues;
-            // Cues are ordered and disjoint, so only the last one starting at or before `time` can
-            // be active.
-            let candidate = cues.partition_point(|cue| cue.timeline_range.start() <= time);
-            let cue = &cues[candidate.checked_sub(1)?];
-            cue.timeline_range.contains(time).then(|| ActiveCaption {
-                track_id: &track.track_id,
-                text: &cue.text,
-                local_time: MediaTime(time.ticks() - cue.timeline_range.start().ticks()),
-                style: track.style_of(cue),
-                layers_below: active
+        .flat_map(|track| {
+            let shown = track.stack.shown_at(time);
+            let layers_below = if shown.is_empty() {
+                0
+            } else {
+                active
                     .iter()
                     .filter(|entry| {
                         entry.track_kind == TrackKind::Video
                             && entry.track_order < track.track_order
                     })
-                    .count(),
+                    .count()
+            };
+            shown.into_iter().map(move |index| {
+                let cue = &track.stack.cues()[index];
+                let stacked = &track.stack.stacked()[index];
+                ActiveCaption {
+                    track_id: &track.track_id,
+                    cue: index,
+                    text: &cue.text,
+                    local_time: MediaTime(time.ticks() - cue.timeline_range.start().ticks()),
+                    style: track.stack.style_of(cue),
+                    row: stacked.row,
+                    over: &stacked.over,
+                    stack: &track.stack,
+                    layers_below,
+                }
             })
         })
         .collect();

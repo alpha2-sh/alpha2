@@ -2,6 +2,7 @@
 
 mod animation;
 mod audio;
+mod caption_stack;
 mod captions;
 mod composition;
 pub mod curves;
@@ -40,6 +41,7 @@ pub use animation::{
 pub use audio::{
     ActiveAudioClip, AudioSpan, AudioSpanDesc, AudioSpanScratch, evaluate_audio, evaluate_audio_in,
 };
+pub use caption_stack::CaptionStack;
 pub use captions::caption_cues;
 pub(crate) use composition::IndexedComposition;
 pub use composition::{

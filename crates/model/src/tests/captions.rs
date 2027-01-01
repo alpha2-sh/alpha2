@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn a_caption_track_holds_as_many_cues_as_a_track_holds_clips() {
+fn a_caption_track_holds_as_many_cues_as_a_subtitle_file() {
     use crate::{CaptionCue, Captions, TextStyle};
 
     let cue = |start: i64, end: i64| CaptionCue {
@@ -32,15 +32,15 @@ fn a_caption_track_holds_as_many_cues_as_a_track_holds_clips() {
             .map(|index| cue(index * 10, index * 10 + 10))
             .collect::<Vec<_>>()
     };
-    with_cues(sequential(crate::MAX_CLIPS_PER_TRACK))
+    with_cues(sequential(crate::MAX_CAPTION_FILE_CUES))
         .validate()
         .expect("a full caption track");
-    let error = with_cues(sequential(crate::MAX_CLIPS_PER_TRACK + 1))
+    let error = with_cues(sequential(crate::MAX_CAPTION_FILE_CUES + 1))
         .validate()
         .expect_err("one cue too many");
     assert_eq!(
         error.to_string(),
-        "track track-captions has 4097 caption cues; the maximum is 4096"
+        "track track-captions has 65537 caption cues; the maximum is 65536"
     );
 }
 
@@ -82,12 +82,20 @@ fn caption_tracks_hold_ordered_cues_and_nothing_else() {
     )
     .validate()
     .expect("cues that meet");
-    // Overlapping, out of order, empty text, a caption track without captions, captions on a video
-    // track.
-    assert!(invalid(&with_captions(
+    with_captions(
         captions(vec![cue(0, 150), cue(100, 200)]),
-        TrackKind::Caption
-    )));
+        TrackKind::Caption,
+    )
+    .validate()
+    .expect("cues that overlap");
+    let crowded = with_captions(
+        captions(vec![cue(0, 150); crate::MAX_CUES_AT_ONCE + 1]),
+        TrackKind::Caption,
+    );
+    assert_eq!(
+        crowded.validate().expect_err("a cue too many").to_string(),
+        "track track-captions shows more than 256 caption cues at tick 0"
+    );
     assert!(invalid(&with_captions(
         captions(vec![cue(100, 200), cue(0, 50)]),
         TrackKind::Caption

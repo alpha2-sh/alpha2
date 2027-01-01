@@ -97,6 +97,9 @@ MAX_COMPOSITION_NODES = 256
 MAX_COMPRESSOR_RATIO = 100
 """Mirrors `alpha2_model::MAX_COMPRESSOR_RATIO`."""
 
+MAX_CUES_AT_ONCE = 256
+"""Mirrors `alpha2_model::MAX_CUES_AT_ONCE`."""
+
 MAX_DASH_ENTRIES = 16
 """Mirrors `alpha2_model::MAX_DASH_ENTRIES`."""
 
@@ -1272,8 +1275,13 @@ class Captions(TypedDict):
     """What a caption track shows: its cues, in its style."""
 
     cues: NotRequired[list[CaptionCue]]
-    """Cues in timeline order, none overlapping; a track shows one cue at a time. Empty when
-    `from_words` gives the cues.
+    """Cues in the order they start, at most `MAX_CUES_AT_ONCE` shown at once. Empty
+    when `from_words` gives the cues.
+
+    Cues shown together are stacked when their styles have the same `position` and `anchor`.
+    Each takes the first free row when it starts and keeps it. The first row stands where the
+    style puts it; a higher one stands past the cues of lower rows it is shown with at any
+    moment: above them, or below them when `anchor.y` is under 0.5.
 
     Default: `[]`.
     """

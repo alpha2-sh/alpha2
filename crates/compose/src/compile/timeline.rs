@@ -526,7 +526,7 @@ fn check_lanes(lanes: &Lanes, path: &str, index: usize) -> Result<(), ComposeErr
                 "transitions",
                 alpha2_model::MAX_TRANSITIONS_PER_TRACK,
             ),
-            (cues, "caption cues", alpha2_model::MAX_CLIPS_PER_TRACK),
+            (cues, "caption cues", alpha2_model::MAX_CAPTION_FILE_CUES),
         ] {
             if count > most {
                 return Err(ComposeError::new(

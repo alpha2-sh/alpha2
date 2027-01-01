@@ -2035,7 +2035,10 @@ fn tracks_with_one_derivation_share_its_cues() {
     let project = captions_of_words(100, &[at_most(40), at_most(40), at_most(20), named]);
     let index = ActiveIndex::build(&project).expect("index");
     let shared = |left: usize, right: usize| {
-        std::sync::Arc::ptr_eq(&index.captions[left].cues, &index.captions[right].cues)
+        std::sync::Arc::ptr_eq(
+            index.captions[left].stack.cues(),
+            index.captions[right].stack.cues(),
+        )
     };
     assert!(shared(0, 1));
     assert!(!shared(0, 2));
