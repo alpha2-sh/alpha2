@@ -175,7 +175,7 @@ pub fn diagnose(pack: &dyn Pack, text: &str, options: &Options) -> Report {
     }
     let mut report = assemble(pack, pass, &current, options);
     report.fixed = Some(current);
-    report.applied = applied;
+    report.applied = Some(applied);
     if options.text {
         report.text = Some(crate::render::text(&report));
     }

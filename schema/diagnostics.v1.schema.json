@@ -402,11 +402,14 @@
   "description": "The answer for one document.",
   "properties": {
     "applied": {
-      "description": "The fixes applied to make `fixed`.",
+      "description": "The fixes applied to make `fixed`, when asked for.",
       "items": {
         "$ref": "#/$defs/Fix"
       },
-      "type": "array"
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "diagnostics": {
       "description": "The problems, by place in the text, errors first at one place.",
