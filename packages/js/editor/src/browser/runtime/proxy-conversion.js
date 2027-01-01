@@ -4,33 +4,45 @@ import {
   Conversion,
   EncodedPacketSink,
   Input,
-  MP4,
   Mp4OutputFormat,
   Output,
-  QTFF,
   Quality,
   StreamTarget,
-  canEncodeAudio,
+  VideoSampleSink,
   canEncodeVideo,
 } from "mediabunny";
+import { shownHiddenColumns } from "alpha2";
 import {
   MEMORY_OUTPUT_COPIES,
   WritableFileDestination,
 } from "alpha2/export-destination";
 import {
+  accelerationFor,
   defaultAudioTrack,
   defaultVideoTrack,
+  probeAudioStreams,
+  shownPictureTimes,
   streamCrop,
+  streamVisiblePart,
   streamVisibleSize,
 } from "alpha2/mediabunny";
 import { EditorError } from "../../core/document.js";
 import { displaySize, probeEvidence } from "./fingerprint.js";
+import {
+  LostSoundError,
+  canConvert,
+  proxySound,
+  withDecodedSound,
+} from "./proxy-sound.js";
 import { proxyDirectory } from "./proxy-storage.js";
 import { mediaSource } from "./range-file.js";
 import { orUnstated } from "./read-failure.js";
 
 /** A proxy's longer displayed edge, in pixels, unless its maker asks for another. */
 export const PROXY_LONG_EDGE = 960;
+
+/** Names how {@link convertProxy} makes a proxy; a change of what it writes changes it. */
+export const PROXY_RECIPE = "alpha2-editor/1";
 
 /**
  * The size of a proxy whose original is displayed at `shown`: its longer edge at most `longEdge`,
@@ -99,26 +111,33 @@ export async function convertProxy(
         `${file.name} is HDR; the browser cannot make a proxy that keeps its color`,
         "proxy",
       );
+    if (await video.canBeTransparent())
+      throw new EditorError(
+        "unsupported_media",
+        `${file.name} has transparency; a proxy is opaque and would hide the layers below it`,
+        "proxy",
+      );
     // Proxies have square pixels, so use the original's displayed size.
     const target = proxyTargetSize(
       await displaySize(file, video, await engine()),
       longEdge,
     );
-    const crop = await shownRegion(file, video, await engine());
-    const audio = await defaultAudioTrack(input);
-    // AAC keeps any sample rate, else PCM; Opus would resample and the engine would refuse the
-    // proxy.
-    const audioCodec =
-      audio &&
-      ((await copiesAac(input, audio)) ||
-        (await canEncodeAudio("aac", {
-          numberOfChannels: audio.numberOfChannels,
-          sampleRate: audio.sampleRate,
-        }).catch(() => false)))
-        ? "aac"
-        : "pcm-s16";
+    const fromMemory = target.width % 4 !== 0;
+    const shownTime = await shownPictureTimes(file, video, await engine());
+    const heard = await defaultAudioTrack(input);
+    const soundOfDefault = async () => {
+      const sound = await proxySound(input, file, heard ? [heard] : []);
+      if (await canConvert(sound)) return sound;
+      if (!fingerprint.streams?.audio) return proxySound(input, file, []);
+      throw new EditorError(
+        "unsupported_media",
+        `Cannot make a proxy of ${file.name}: this browser cannot convert its audio (undecodable_source_codec)`,
+        "proxy",
+      );
+    };
+    const every = await proxySound(input, file, await input.getAudioTracks());
     signal?.throwIfAborted();
-    const convert = async (encoder) => {
+    const convert = async (sound, encoder) => {
       cancel = () => {};
       const sink = await openOutput(unfinished, memory);
       let stallTimer = 0;
@@ -130,8 +149,8 @@ export async function convertProxy(
         });
         // Raced against the conversion, since a stalled encoder may not settle even when cancelled.
         let stalled = null;
-        /** @type {Conversion | null} */
-        let conversion = null;
+        /** @type {{ execute(): Promise<void>, cancel(): Promise<void> } | null} */
+        let running = null;
         let failStalled = () => {};
         const stall = new Promise((_, reject) => {
           failStalled = reject;
@@ -151,15 +170,19 @@ export async function convertProxy(
         // Discard before the output closes it so a cancelled proxy is never committed.
         cancel = () => {
           void sink.discard();
-          if (conversion) void conversion.cancel();
+          if (running) void running.cancel();
           else failStalled(signal?.reason);
         };
         sink.onOverflow = cancel;
         signal?.throwIfAborted();
         armStall();
+        const shown = shownRegion(file, video, await engine(), encoder);
+        shown.catch(() => {});
+        const crop = await Promise.race([shown, stall]);
         const initialized = Conversion.init({
           input,
           output,
+          composable: !sound.copied,
           tracks: "all",
           // Without it a conversion starts at the first frame, shifting an original with a late
           // one.
@@ -172,6 +195,17 @@ export async function convertProxy(
                   fit: "fill",
                   ...(crop ? { crop } : {}),
                   ...encoder,
+                  ...(shownTime || fromMemory
+                    ? {
+                        process: (sample) => {
+                          if (shownTime)
+                            sample.setTimestamp(
+                              Math.max(0, shownTime(sample.timestamp)),
+                            );
+                          return fromMemory ? inMemory(sample) : sample;
+                        },
+                      }
+                    : {}),
                   keyFrameInterval: 1,
                   quality: new Quality({
                     quality: "high",
@@ -180,11 +214,14 @@ export async function convertProxy(
                 }
               : { discard: true },
           audio: (track) =>
-            track === audio ? { codec: audioCodec } : { discard: true },
+            sound.copied && sound.sounds.some((kept) => kept.track === track)
+              ? { codec: "aac" }
+              : { discard: true },
           showWarnings: false,
         });
         initialized.catch(() => {});
-        conversion = await Promise.race([initialized, stall]);
+        const conversion = await Promise.race([initialized, stall]);
+        running = conversion;
         if (!conversion.isValid)
           throw new EditorError(
             "unsupported_media",
@@ -196,7 +233,8 @@ export async function convertProxy(
         // The engine reads a proxy only with every stream its original's fingerprint records.
         const left = conversion.discardedTracks.find(
           ({ track }) =>
-            track === video || (track === audio && fingerprint.streams?.audio),
+            track === video ||
+            (sound.copied && track === heard && fingerprint.streams?.audio),
         );
         if (left)
           throw new EditorError(
@@ -204,12 +242,27 @@ export async function convertProxy(
             `Cannot make a proxy of ${file.name}: this browser cannot convert its ${left.track === video ? "video" : "audio"} (${left.reason})`,
             "proxy",
           );
-        conversion.onProgress = (fraction) => {
+        const progressed = (fraction) => {
           armStall();
           onProgress?.(fraction);
         };
         armStall();
-        const executed = conversion.execute();
+        if (sound.copied) conversion.onProgress = progressed;
+        else
+          running = await Promise.race([
+            withDecodedSound({
+              conversion,
+              output,
+              file,
+              sounds: sound.sounds,
+              heard,
+              engine: await engine(),
+              onProgress: progressed,
+            }),
+            stall,
+          ]);
+        signal?.throwIfAborted();
+        const executed = running.execute();
         executed.catch(() => {});
         try {
           await Promise.race([executed, stall]);
@@ -231,6 +284,7 @@ export async function convertProxy(
         /** @type {ProxyRecord} */
         const record = {
           made_from: fingerprint,
+          recipe: PROXY_RECIPE,
           width: shape?.width ?? 0,
           height: shape?.height ?? 0,
           ...(shape?.frame_rate ? { frame_rate: shape.frame_rate } : {}),
@@ -239,6 +293,9 @@ export async function convertProxy(
             : { duration_ticks: evidence.duration_ticks }),
           ...(evidence.streams?.audio
             ? { audio_sample_rate: evidence.streams.audio.sample_rate }
+            : {}),
+          ...(sound === every && every.sounds.length > 0
+            ? { audio_streams: await probeAudioStreams(proxy) }
             : {}),
         };
         if (
@@ -260,25 +317,35 @@ export async function convertProxy(
     };
     const refused = (error) =>
       signal?.aborted ||
+      error instanceof LostSoundError ||
       (error instanceof EditorError && error.code !== "unsupported_media");
-    const hardware = await hardwareEncoding(video, target);
-    if (hardware)
+    const preferred = await preferredEncoding(video, await engine(), target);
+    const convertWith = async (sound) => {
+      if (preferred)
+        try {
+          return await convert(sound, preferred);
+        } catch (error) {
+          if (refused(error)) throw error;
+        }
       try {
-        return await convert(hardware);
+        return await convert(sound, {});
       } catch (error) {
-        if (refused(error)) throw error;
-      }
-    try {
-      return await convert({});
-    } catch (error) {
-      if (error instanceof EditorError || refused(error)) throw error;
-      // The browser may have chosen a hardware decoder or encoder that fails.
-      return await convert({ hardwareAcceleration: "prefer-software" }).catch(
-        (again) => {
+        if (error instanceof EditorError || refused(error)) throw error;
+        // The browser may have chosen a hardware decoder or encoder that fails.
+        return await convert(sound, {
+          hardwareAcceleration: "prefer-software",
+        }).catch((again) => {
           throw refused(again) ? again : error;
-        },
-      );
-    }
+        });
+      }
+    };
+    if (await canConvert(every))
+      try {
+        return await convertWith(every);
+      } catch (error) {
+        if (signal?.aborted || !(error instanceof LostSoundError)) throw error;
+      }
+    return await convertWith(await soundOfDefault());
   } finally {
     signal?.removeEventListener("abort", onAbort);
     input.dispose();
@@ -286,28 +353,37 @@ export async function convertProxy(
 }
 
 /**
- * The region of `video` to convert, since mediabunny does not apply a container's crop; `null` for
- * the whole picture.
+ * The region of `video` to convert, since mediabunny does not apply a container's crop, nor does
+ * every decoder apply the stream's at the left; `null` for the whole picture. Where the stream has
+ * one, a picture decoded as the conversion does tells.
  * @param {import("./media-end.js").MediaFile} file
  * @param {import("mediabunny").InputVideoTrack} video
  * @param {import("./media-end.js").EngineWasm} engine
+ * @param {{ hardwareAcceleration?: HardwareAcceleration }} decoding
  * @returns {Promise<import("mediabunny").CropRectangle | null>}
  */
-async function shownRegion(file, video, engine) {
+async function shownRegion(file, video, engine, { hardwareAcceleration }) {
   const crop = await streamCrop(file, video, engine, orUnstated);
-  if (!crop) return null;
-  const { width, height } = await streamVisibleSize(
-    video,
-    new EncodedPacketSink(video),
-    engine,
-    undefined,
-    orUnstated,
-  );
+  const packets = new EncodedPacketSink(video);
+  const stated = await streamVisiblePart(video, packets, engine, orUnstated);
+  const first = stated?.left
+    ? await new VideoSampleSink(video, { hardwareAcceleration })
+        .getSample(await video.getFirstTimestamp())
+        .catch(() => null)
+    : null;
+  first?.close();
+  const hidden = first
+    ? shownHiddenColumns(first.visibleRect.width, stated)
+    : 0;
+  if (!crop && hidden === 0) return null;
+  const { width, height } =
+    first?.visibleRect ??
+    (await streamVisibleSize(video, packets, engine, undefined, orUnstated));
   const stored = [
-    { hidden: crop.top, of: height },
-    { hidden: crop.right, of: width },
-    { hidden: crop.bottom, of: height },
-    { hidden: crop.left, of: width },
+    { hidden: crop?.top ?? 0, of: height },
+    { hidden: crop?.right ?? 0, of: width },
+    { hidden: crop?.bottom ?? 0, of: height },
+    { hidden: (crop?.left ?? 0) + hidden, of: width },
   ];
   const turns = (await video.getRotation()) / 90;
   const turned = stored.map((_, side) => stored[(side + 4 - turns) % 4]);
@@ -315,8 +391,8 @@ async function shownRegion(file, video, engine) {
     ? [turned[0], turned[3], turned[2], turned[1]]
     : turned;
   const shown = {
-    width: await video.getDisplayWidth(),
-    height: await video.getDisplayHeight(),
+    width: first?.displayWidth ?? (await video.getDisplayWidth()),
+    height: first?.displayHeight ?? (await video.getDisplayHeight()),
   };
   const cut = (side, length) => Math.ceil((side.hidden * length) / side.of);
   const region = {
@@ -329,12 +405,35 @@ async function shownRegion(file, video, engine) {
 }
 
 /**
- * The options for H.264 in hardware, or `null` where this browser does not both decode `video` and
- * encode `size` in hardware: mediabunny's hint covers both.
+ * `sample` on a canvas in memory, unless it is a picture as decoded. Chrome's encoders read a canvas
+ * on the GPU whose width is no multiple of 4 without its last two columns, and stretch the others
+ * over its width.
+ * @param {import("mediabunny").VideoSample} sample
  */
-async function hardwareEncoding(video, { width, height }) {
-  const hardwareAcceleration = "prefer-hardware";
+function inMemory(sample) {
+  if (/^(I4|NV)/.test(sample.format ?? "")) return sample;
+  const { displayWidth: width, displayHeight: height } = sample;
+  const context = new OffscreenCanvas(width, height).getContext("2d", {
+    willReadFrequently: true,
+  });
+  if (!context) return sample;
+  sample.draw(context, 0, 0);
+  return context.canvas;
+}
+
+/**
+ * The options for H.264 in hardware, or in software where {@link accelerationFor} has `video`
+ * decoded there, or `null` where this browser does not both decode `video` and encode the size that
+ * way: mediabunny's hint covers both.
+ */
+async function preferredEncoding(video, engine, { width, height }) {
   try {
+    const packets = new EncodedPacketSink(video);
+    const hardwareAcceleration = await accelerationFor(
+      video,
+      await streamVisiblePart(video, packets, engine),
+      "prefer-hardware",
+    );
     const config = await video.getDecoderConfig();
     const [decodes, encodes] = await Promise.all([
       VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration }),
@@ -346,11 +445,6 @@ async function hardwareEncoding(video, { width, height }) {
   } catch {
     return null;
   }
-}
-
-async function copiesAac(input, audio) {
-  const format = await input.getFormat();
-  return audio.codec === "aac" && (format === MP4 || format === QTFF);
 }
 
 /**

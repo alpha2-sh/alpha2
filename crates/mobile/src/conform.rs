@@ -151,6 +151,7 @@ pub(crate) fn catalog(
                 };
                 match opened {
                     Ok(alpha_dropped) => {
+                        entry.alpha = found.alpha && alpha_dropped.is_none();
                         entry.original = OriginalState::Online {
                             fingerprint: found.fingerprint,
                         };

@@ -100,6 +100,9 @@ pub struct AssetEntry {
     /// Proxies made from the original, in the host's order of preference.
     #[serde(default)]
     pub proxies: Vec<ProxyVariant>,
+    /// Whether the original's pictures have alpha that the host shows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alpha: bool,
     /// Why the host decodes the original's video without the alpha it carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha_dropped: Option<String>,
@@ -110,7 +113,7 @@ pub struct AssetEntry {
     pub audio_streams: Option<Vec<AudioStreamFacts>>,
 }
 
-/// One audio stream of an original, as the host probed it.
+/// One audio stream of an original or a proxy, as the host probed it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -158,6 +161,7 @@ impl AssetEntry {
             revision,
             original,
             proxies: Vec::new(),
+            alpha: false,
             alpha_dropped: None,
             audio_streams: None,
         }
@@ -210,12 +214,27 @@ pub struct ProxyVariant {
     /// Its audio sample rate, when it carries audio.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_sample_rate: Option<u32>,
+    /// Whether its pictures have alpha that the host shows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alpha: bool,
+    /// Every audio stream of the proxy in container order, which a clip's `audio.stream` counts
+    /// over as in the original. Absent when it holds only the original's default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_streams: Option<Vec<AudioStreamFacts>>,
     /// The color pipeline baked in by tone mapping ([`color_pipeline_fingerprint`]); absent when
     /// the proxy carries the original signal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_pipeline: Option<String>,
     /// Whether it is ready.
     pub state: ProxyState,
+}
+
+impl ProxyVariant {
+    fn audio_stream_count(&self) -> usize {
+        self.audio_streams
+            .as_ref()
+            .map_or(usize::from(self.audio_sample_rate.is_some()), Vec::len)
+    }
 }
 
 /// A proxy's generation state.
@@ -225,6 +244,8 @@ pub struct ProxyVariant {
 pub enum ProxyState {
     /// Made and readable.
     Ready,
+    /// Readable, but made by another recipe than the host's maker follows now.
+    Outdated,
     /// Being made.
     Generating,
     /// Making it failed.
@@ -293,6 +314,9 @@ pub enum ProxyProblem {
         /// Why, in words.
         reason: String,
     },
+    /// Made by another recipe than the host's maker follows now. It is read only when nothing
+    /// else can be.
+    Outdated,
     /// It does not stand in for the original.
     Invalid {
         /// What differs.
@@ -315,8 +339,12 @@ pub enum ProxyMismatch {
     Aspect,
     /// It has no audio where the original has.
     AudioMissing,
+    /// Its pictures are opaque, and the original's are not.
+    Alpha,
     /// Its audio sample rate differs.
     AudioSampleRate,
+    /// It does not have as many audio streams, and a clip names one by its number.
+    AudioStreams,
 }
 
 /// A color pipeline's identity, as a proxy that bakes it in records it.
@@ -332,13 +360,15 @@ pub fn color_pipeline_fingerprint(pipeline: &ColorPipeline) -> String {
 /// Why `proxy` cannot stand in for the source of `entry`, or `None` when it can.
 ///
 /// `reference` is the best evidence of the recorded media: the found media unless it mismatches
-/// the recording, otherwise the recording itself.
+/// the recording, otherwise the recording itself. `named_streams` are the audio streams of the
+/// source that are read by their number (`audio.stream`).
 #[must_use]
 pub fn proxy_problem(
     entry: &AssetEntry,
     proxy: &ProxyVariant,
     reference: Option<&MediaFingerprint>,
     pipeline: &ColorPipeline,
+    named_streams: &[u32],
 ) -> Option<ProxyProblem> {
     match &proxy.state {
         ProxyState::Generating => return Some(ProxyProblem::Pending),
@@ -347,7 +377,7 @@ pub fn proxy_problem(
                 reason: reason.clone(),
             });
         }
-        ProxyState::Ready => {}
+        ProxyState::Ready | ProxyState::Outdated => {}
     }
     if proxy.source_revision != entry.revision {
         return Some(ProxyProblem::StaleRevision);
@@ -359,10 +389,22 @@ pub fn proxy_problem(
     {
         return Some(ProxyProblem::StaleColorPipeline);
     }
-    let reasons = reference
+    let mut reasons = reference
         .map(|reference| mismatches(proxy, reference))
         .unwrap_or_default();
-    (!reasons.is_empty()).then_some(ProxyProblem::Invalid { reasons })
+    if entry.alpha && !proxy.alpha {
+        reasons.push(ProxyMismatch::Alpha);
+    }
+    if !named_streams.is_empty()
+        && let Some(streams) = &entry.audio_streams
+        && streams.len() != proxy.audio_stream_count()
+    {
+        reasons.push(ProxyMismatch::AudioStreams);
+    }
+    if !reasons.is_empty() {
+        return Some(ProxyProblem::Invalid { reasons });
+    }
+    (proxy.state == ProxyState::Outdated).then_some(ProxyProblem::Outdated)
 }
 
 fn mismatches(proxy: &ProxyVariant, reference: &MediaFingerprint) -> Vec<ProxyMismatch> {
@@ -417,34 +459,43 @@ fn aspects_agree(original: (u32, u32), proxy: (u32, u32)) -> bool {
     (a - b).abs() <= a.max(b) * 0.02
 }
 
-/// The media `purpose` reads for `entry`, with `reference` as in [`proxy_problem`].
+/// The media `purpose` reads for `entry`, with `reference` and `named_streams` as in
+/// [`proxy_problem`].
 ///
 /// Preview prefers the original and an original export requires it; other purposes prefer a
-/// proxy. Stale or invalid proxies are never selected.
+/// proxy. Stale or invalid proxies are never selected, and an outdated one only where a proxy is
+/// allowed and there is nothing else to read.
 #[must_use]
 pub fn select(
     entry: &AssetEntry,
     purpose: MediaPurpose,
     reference: Option<&MediaFingerprint>,
     pipeline: &ColorPipeline,
+    named_streams: &[u32],
 ) -> Selection {
     let original = matches!(entry.original, OriginalState::Online { .. });
-    let proxy = || {
+    let proxy = |wanted: Option<&ProxyProblem>| {
         entry
             .proxies
             .iter()
-            .find(|proxy| proxy_problem(entry, proxy, reference, pipeline).is_none())
+            .find(|proxy| {
+                proxy_problem(entry, proxy, reference, pipeline, named_streams).as_ref() == wanted
+            })
             .map(|proxy| Selection::Proxy {
                 id: proxy.id.clone(),
             })
     };
+    let ready = || proxy(None);
+    let original = || original.then_some(Selection::Original);
     let chosen = match purpose {
-        MediaPurpose::Preview => original.then_some(Selection::Original).or_else(proxy),
+        MediaPurpose::Preview => original().or_else(ready),
         MediaPurpose::PreviewProxy
         | MediaPurpose::Thumbnail
         | MediaPurpose::RemoteEdit
-        | MediaPurpose::ExportProxy => proxy().or_else(|| original.then_some(Selection::Original)),
-        MediaPurpose::ExportOriginal => original.then_some(Selection::Original),
+        | MediaPurpose::ExportProxy => ready().or_else(original),
+        MediaPurpose::ExportOriginal => return original().unwrap_or(Selection::Unavailable),
     };
-    chosen.unwrap_or(Selection::Unavailable)
+    chosen
+        .or_else(|| proxy(Some(&ProxyProblem::Outdated)))
+        .unwrap_or(Selection::Unavailable)
 }

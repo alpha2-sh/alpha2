@@ -125,8 +125,18 @@ if (typeof AudioDecoder === "undefined") {
     const decoder = await MediabunnyAudioDecoder.open("a", new Blob([file]), wasm);
     try { return await reads(decoder); } finally { decoder.close(); }
   };
+  const decodes = async (file) => {
+    try {
+      await opened(file, async () => {});
+      return true;
+    } catch (error) {
+      if ((await decodeRefusalSkip(error)) === null) throw error;
+      return false;
+    }
+  };
   const peak = (plane) => plane.reduce((most, value) => Math.max(most, Math.abs(value)), 0);
   const results = {};
+  const refused = [];
   for (const [name, container, slack, tolerance] of /** @type {[string, string, number, number][]} */ ([
     ["audio-seek-opus.webm", "webm", MILLISECOND, 1e-2],
     ["audio-seek-aac.mp4", "mp4", 0, 1e-4],
@@ -137,6 +147,10 @@ if (typeof AudioDecoder === "undefined") {
   ])) {
     const bytes = await (await fetch("/tests/corpus/" + name)).arrayBuffer();
     const plain = await pausedSound(bytes, container, 0);
+    if (!(await decodes(plain.file))) {
+      refused.push(name + " " + container);
+      continue;
+    }
     const paused = await pausedSound(bytes, container, PAUSE);
     const cut = Math.round(plain.cutSeconds * RATE);
     const end = Math.floor(plain.endSeconds * RATE);
@@ -178,7 +192,9 @@ if (typeof AudioDecoder === "undefined") {
     const ok = peak(whole.subarray(cut)) > 0.05 && reads.across.before.error === 0 && wrong.length === 0;
     results[name + " " + container] = { ok, cut, end, across: reads.across, wrong: Object.fromEntries(wrong) };
   }
-  report({ ok: Object.values(results).every(({ ok }) => ok), ...results });
+  if (Object.keys(results).every((name) => name.startsWith("audio-stereo-pcm.wav")))
+    report({ skipped: "this browser decodes none of the compressed sounds", capability: "webcodecs-audio" });
+  else report({ ok: Object.values(results).every(({ ok }) => ok), refused, ...results });
 }
 `;
 }
@@ -297,6 +313,93 @@ if (typeof AudioDecoder === "undefined") {
 }
 
 // Planes must match speakers whatever order the decoder delivers (Safari's AAC uses C L R).
+export function audioSeekUnevenPcm() {
+  return `
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { BufferTarget, EncodedAudioPacketSource, EncodedPacket, MkvOutputFormat, Output } = await import("mediabunny");
+const rate = 48000;
+const frames = 20 * rate;
+const lengths = [1114, 1115, 1114, 1115, 1114, 1115, 1115];
+let state = 1;
+const noise = Int16Array.from({ length: frames + 2000 }, () => {
+  state = (state * 48271) % 2147483647;
+  return (state % 65536) - 32768;
+});
+const output = new Output({ format: new MkvOutputFormat(), target: new BufferTarget() });
+const sound = new EncodedAudioPacketSource("pcm-s16");
+output.addAudioTrack(sound);
+await output.start();
+for (let at = 0, index = 0; at < frames; index += 1) {
+  const length = lengths[index % lengths.length];
+  await sound.add(new EncodedPacket(new Uint8Array(noise.slice(at, at + length).buffer), "key", at / rate, length / rate), {
+    decoderConfig: { codec: "pcm-s16", numberOfChannels: 1, sampleRate: rate },
+  });
+  at += length;
+}
+await output.finalize();
+const wrongFrom = async (decoder, start) => {
+  const block = await decoder.refill({
+    sourceId: "a", startMediaTimeTicks: BigInt(start * 2.5), endMediaTimeTicks: BigInt((start + 4800) * 2.5), generation: 1,
+  }, rate);
+  let wrong = 0;
+  for (let at = start; at < start + 4800; at += 1)
+    if (Math.abs(block.channels[0][at - Number(block.startSample)] - noise[at] / 32768) > 1e-3) wrong += 1;
+  return wrong;
+};
+const wrong = {};
+for (let seek = 0; seek < 20; seek += 1) {
+  const start = 1238 + (19 - seek) * 46022;
+  const decoder = await MediabunnyAudioDecoder.open("a", output.target.buffer, wasm);
+  const samples = await wrongFrom(decoder, start);
+  decoder.close();
+  if (samples > 0) wrong[start] = samples;
+}
+const backward = await MediabunnyAudioDecoder.open("a", output.target.buffer, wasm);
+for (let start = 800000; start > 0; start -= 90000) {
+  const samples = await wrongFrom(backward, start);
+  if (samples > 0) wrong["backward " + start] = samples;
+}
+backward.close();
+report({ ok: Object.keys(wrong).length === 0, wrong });
+`;
+}
+
+export function audioJoinedParts() {
+  return `
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const load = async (name) => new Uint8Array(await (await fetch("/tests/corpus/" + name)).arrayBuffer());
+const wrong = {};
+for (const name of ["aac-joined.m4a", "joined-aac-alac.m4a", "joined-aac-mono-stereo.m4a", "joined-alac-depths.m4a",
+  "joined-alac-rates.m4a", "joined-alac-stereo-mono.m4a", "joined-flac-depths.mp4", "audio-chained.oga"]) {
+  const refused = await MediabunnyAudioDecoder.open(name, await load(name), wasm).then((decoder) => {
+    decoder.close();
+    return null;
+  }, (error) => ({ code: error.code, changes: error.facts?.changesSettings, message: error.message }));
+  if (refused?.code !== "DECODE_UNAVAILABLE" || refused.changes !== true || !refused.message.includes("settings change partway"))
+    wrong[name] = refused;
+}
+const ok = () => Object.keys(wrong).length === 0;
+try {
+  const decoder = await MediabunnyAudioDecoder.open("equal", await load("joined-aac-equal.m4a"), wasm);
+  const block = await decoder.refill({ sourceId: "equal", startMediaTimeTicks: 72000n, endMediaTimeTicks: 96000n, generation: 1 }, 48000);
+  decoder.close();
+  const at = 28800 - Number(block.startSample);
+  const plane = block.channels[0].slice(at, at + 9600);
+  const crossings = plane.filter((sample, index) => index > 0 && sample >= 0 && plane[index - 1] < 0).length;
+  if (Math.abs(crossings / 0.2 - 880) > 10) wrong.equal = crossings;
+  report({ ok: ok(), wrong });
+} catch (error) {
+  const skipped = await decodeRefusalSkip(error);
+  if (skipped === null) throw error;
+  report(ok() ? skipped : { ok: false, wrong });
+}
+`;
+}
+
 export function audioSpeakerLayout() {
   return `
 const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");

@@ -36,7 +36,7 @@ pub(super) fn config(
         display: crate::VideoDisplay::default(),
         container,
         pixels,
-        keyframe_interval: None,
+        key_frames: None,
     }
 }
 
@@ -76,7 +76,7 @@ pub(super) fn fill(
 /// Encodes `frames` frames of `value` into `path` and returns the encoder's selection.
 fn encode(
     path: &Path,
-    config: VideoEncodeConfig,
+    config: &VideoEncodeConfig,
     frames: u32,
     value: impl Fn(usize, usize, usize) -> u16 + Copy,
 ) -> crate::NativeVideoEncoderSelection {
@@ -177,7 +177,7 @@ fn vp9_alpha_webm_round_trips_its_alpha() {
     let path = output_path("vp9-alpha").with_extension("webm");
     let selection = encode(
         &path,
-        config(NativeVideoCodec::Vp9, Container::Webm, pixels, 64, 32),
+        &config(NativeVideoCodec::Vp9, Container::Webm, pixels, 64, 32),
         3,
         half_transparent(255, 1),
     );
@@ -208,7 +208,7 @@ fn prores_4444_keeps_alpha_and_422_hq_has_none() {
     let path = output_path("prores-4444").with_extension("mov");
     let selection = encode(
         &path,
-        config(NativeVideoCodec::ProRes, Container::Mov, alpha, 64, 32),
+        &config(NativeVideoCodec::ProRes, Container::Mov, alpha, 64, 32),
         2,
         half_transparent(1023, 4),
     );
@@ -225,7 +225,7 @@ fn prores_4444_keeps_alpha_and_422_hq_has_none() {
     let path = output_path("prores-hq").with_extension("mov");
     encode(
         &path,
-        config(NativeVideoCodec::ProRes, Container::Mov, hq, 64, 32),
+        &config(NativeVideoCodec::ProRes, Container::Mov, hq, 64, 32),
         2,
         half_transparent(0, 4),
     );
@@ -273,7 +273,7 @@ fn ten_bit_outputs_keep_more_luma_codes_than_eight_bits_have() {
         let _ = fs::remove_file(&path);
         let mut sink = NativeVideoEncodeSink::create_with_encoder_threads(
             &path,
-            config(codec, container, pixels, 1024, 128),
+            &config(codec, container, pixels, 1024, 128),
             None,
             &|_| 2,
         )
@@ -360,7 +360,7 @@ fn a_decoded_ten_bit_picture_keeps_its_levels_in_a_ten_bit_output() {
 
     let path = output_path("decoded-prores").with_extension("mov");
     let target = config(NativeVideoCodec::ProRes, Container::Mov, prores, 320, 180);
-    let mut sink = NativeVideoEncodeSink::create(&path, target).expect("sink");
+    let mut sink = NativeVideoEncodeSink::create(&path, &target).expect("sink");
     sink.write(EncodeEvent::Video(frame.clone()), &cancel)
         .expect("a decoded picture");
     sink.finish(&cancel).expect("trailer");
@@ -369,7 +369,7 @@ fn a_decoded_ten_bit_picture_keeps_its_levels_in_a_ten_bit_output() {
     let path = output_path("decoded-prores-sound").with_extension("mov");
     let mut with_sound = av_config(48_000);
     with_sound.video = target;
-    let mut sink = NativeAvEncodeSink::create(&path, with_sound).expect("sink");
+    let mut sink = NativeAvEncodeSink::create(&path, &with_sound).expect("sink");
     sink.write(EncodeEvent::Video(frame.clone()), &cancel)
         .expect("a decoded picture");
     sink.write(EncodeEvent::Audio(tone_block(0, 1_600, 48_000)), &cancel)
@@ -380,7 +380,7 @@ fn a_decoded_ten_bit_picture_keeps_its_levels_in_a_ten_bit_output() {
     let path = output_path("decoded-vp9").with_extension("webm");
     let ten = layout(Chroma::Yuv420, BitDepth::Ten, false);
     let target = config(NativeVideoCodec::Vp9, Container::Webm, ten, 320, 180);
-    let mut sink = NativeVideoEncodeSink::create(&path, target).expect("sink");
+    let mut sink = NativeVideoEncodeSink::create(&path, &target).expect("sink");
     sink.write(EncodeEvent::Video(frame.clone()), &cancel)
         .expect("a decoded picture");
     sink.finish(&cancel).expect("trailer");
@@ -389,7 +389,7 @@ fn a_decoded_ten_bit_picture_keeps_its_levels_in_a_ten_bit_output() {
     let path = output_path("decoded-alpha").with_extension("mov");
     let alpha = layout(Chroma::Yuv444, BitDepth::Ten, true);
     let target = config(NativeVideoCodec::ProRes, Container::Mov, alpha, 320, 180);
-    let mut sink = NativeVideoEncodeSink::create(&path, target).expect("sink");
+    let mut sink = NativeVideoEncodeSink::create(&path, &target).expect("sink");
     let refused = sink
         .write(EncodeEvent::Video(frame), &cancel)
         .expect_err("a decoded picture has no alpha");
@@ -405,7 +405,7 @@ fn an_encoder_without_the_pixel_format_is_passed_over() {
     let path = output_path("mpeg4-ten").with_extension("mp4");
     let error = NativeVideoEncodeSink::create_with_encoder_threads(
         &path,
-        config(
+        &config(
             NativeVideoCodec::Mpeg4Part2,
             Container::Mp4,
             pixels,
@@ -427,7 +427,7 @@ fn vp9_alpha_off_the_16_pixel_grid_decodes_every_column_opaque() {
         let path = output_path(&format!("vp9-alpha-{width}x{height}")).with_extension("webm");
         let selection = encode(
             &path,
-            config(
+            &config(
                 NativeVideoCodec::Vp9,
                 Container::Webm,
                 pixels,
@@ -491,7 +491,7 @@ fn tiny_rgba_frames_encode_through_the_event_path() {
         let _ = fs::remove_file(&path);
         let mut sink = NativeVideoEncodeSink::create(
             &path,
-            config(
+            &config(
                 NativeVideoCodec::Mpeg4Part2,
                 Container::Mp4,
                 alpha2_media::PixelLayout::YUV420P,
@@ -535,7 +535,7 @@ fn a_prepared_frame_of_another_pixel_format_is_refused_by_both_sinks() {
 
     let path = output_path("prepared-format-video").with_extension("mov");
     let _ = fs::remove_file(&path);
-    let mut sink = NativeVideoEncodeSink::create_with_encoder_threads(&path, video, None, &|_| 1)
+    let mut sink = NativeVideoEncodeSink::create_with_encoder_threads(&path, &video, None, &|_| 1)
         .expect("a sink");
     assert_eq!(sink.selection().pixels, opened);
     let mut frame = crate::packed_frame(width, height, PixelLayout::YUV420P).expect("frame");
@@ -553,7 +553,7 @@ fn a_prepared_frame_of_another_pixel_format_is_refused_by_both_sinks() {
     let _ = fs::remove_file(&path);
     let mut config = super::av_config(48_000);
     config.video = video;
-    let mut sink = NativeAvEncodeSink::create(&path, config).expect("a sink");
+    let mut sink = NativeAvEncodeSink::create(&path, &config).expect("a sink");
     let mut frame = crate::packed_frame(width, height, PixelLayout::YUV420P).expect("frame");
     let error = sink
         .write_prepared_video(&mut frame, MediaTime::ZERO)
@@ -638,7 +638,7 @@ fn a_bt709_4444_source_keeps_its_ten_bits() {
             matrix,
             ..ColorMetadata::EXPORT
         };
-        encode(&path, made, 1, ramp);
+        encode(&path, &made, 1, ramp);
         let (format, codes) = first_software_codes(&path);
         assert!(
             matches!(format, PixelFormat::Yuv(format) if format.alpha && format.bit_depth >= 10),

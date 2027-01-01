@@ -5,11 +5,35 @@ use std::f32::consts::FRAC_1_SQRT_2;
 
 use alpha2_media::{Speaker, SpeakerLayout};
 
-pub(crate) fn rematrix(
+pub(crate) fn mix_part(
     planes: &[Vec<f32>],
     from: SpeakerLayout,
     to: SpeakerLayout,
 ) -> Vec<Vec<f32>> {
+    let [mono] = planes else {
+        return rematrix(planes, from, to);
+    };
+    let to = to.speakers();
+    let gives = |speaker: Speaker| to.contains(&speaker);
+    let targets: &[Speaker] = if gives(Speaker::FrontLeft) && gives(Speaker::FrontRight) {
+        &[Speaker::FrontLeft, Speaker::FrontRight]
+    } else if gives(Speaker::FrontCenter) {
+        &[Speaker::FrontCenter]
+    } else {
+        &to[..1]
+    };
+    to.iter()
+        .map(|speaker| {
+            if targets.contains(speaker) {
+                mono.clone()
+            } else {
+                vec![0.0; mono.len()]
+            }
+        })
+        .collect()
+}
+
+fn rematrix(planes: &[Vec<f32>], from: SpeakerLayout, to: SpeakerLayout) -> Vec<Vec<f32>> {
     let frames = planes.first().map_or(0, Vec::len);
     let mut mixed = vec![vec![0.0_f32; frames]; to.speakers().len()];
     for (speaker, plane) in from.speakers().iter().zip(planes) {
@@ -103,6 +127,23 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_part_of_one_channel_plays_on_both_sides_else_in_the_center() {
+        let part = |from: Speaker, to: &[Speaker]| {
+            let layout = |speakers| SpeakerLayout::new(speakers).expect("layout");
+            mix_part(&[vec![0.5]], layout(&[from]), layout(to)).concat()
+        };
+        for from in [FrontCenter, FrontLeft, LowFrequency] {
+            assert_eq!(part(from, &[FrontLeft, FrontRight]), [0.5, 0.5]);
+            assert_eq!(
+                part(from, &[FrontLeft, FrontRight, FrontCenter, LowFrequency]),
+                [0.5, 0.5, 0.0, 0.0]
+            );
+            assert_eq!(part(from, &[FrontCenter, BackCenter]), [0.5, 0.0]);
+            assert_eq!(part(from, &[FrontLeft]), [0.5]);
+        }
     }
 
     #[test]

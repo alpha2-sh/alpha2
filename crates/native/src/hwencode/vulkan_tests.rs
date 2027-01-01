@@ -73,6 +73,7 @@ fn open(
     device: &HardwareEncodeDevice,
     codec: NativeVideoCodec,
     output: &std::path::Path,
+    key_frames: Option<crate::KeyFrames>,
 ) -> (HardwareEncodeSession, HardwareEncodeInput) {
     device
         .open(&HardwareEncodeRequest {
@@ -86,7 +87,7 @@ fn open(
             output: &OutputTarget::from(output),
             container: alpha2_media::Container::Mp4,
             audio: None,
-            keyframe_interval: None,
+            key_frames,
         })
         .unwrap_or_else(|error| panic!("the session opens: {error}"))
 }
@@ -116,7 +117,8 @@ fn the_gpu_path_counts_its_muxer_writes() {
         return;
     };
     let directory = scratch_dir("vulkan-encode-mux-time");
-    let (mut session, mut input) = open(&device, capability.codec, &directory.join("out.mp4"));
+    let (mut session, mut input) =
+        open(&device, capability.codec, &directory.join("out.mp4"), None);
     encode_frames(&shared, &mut session, &mut input).expect("the frames are encoded");
     assert!(session.stage_timings().video_mux_write > std::time::Duration::ZERO);
     input.finish().expect("the input finishes");
@@ -133,7 +135,7 @@ fn a_refused_frame_on_a_working_device_is_a_rejection() {
         (FailingSend::Flush, "the flush", 3),
     ] {
         let output = directory.join("out.mp4");
-        let (mut session, mut input) = open(&device, capability.codec, &output);
+        let (mut session, mut input) = open(&device, capability.codec, &output, None);
         FAILING_SEND.set(Some(refused));
         let refusal = encode_frames(&shared, &mut session, &mut input);
         FAILING_SEND.set(None);
@@ -152,4 +154,23 @@ fn a_refused_frame_on_a_working_device_is_a_rejection() {
         input.finish().expect("the input finishes");
         assert!(!output.exists());
     }
+}
+
+#[test]
+fn the_frames_a_request_names_are_key_frames() {
+    let Some((_lock, shared, device, capability)) = encoding_device() else {
+        return;
+    };
+    let directory = scratch_dir("vulkan-encode-key-frames");
+    let output = directory.join("out.mp4");
+    let key_frames = crate::KeyFrames {
+        interval: 60,
+        times: [0, 1, 3]
+            .map(|index| MediaTime::from_ticks(index * TICKS_PER_SECOND / 30))
+            .into(),
+    };
+    let (mut session, mut input) = open(&device, capability.codec, &output, Some(key_frames));
+    encode_frames(&shared, &mut session, &mut input).expect("the frames are encoded");
+    input.finish().expect("the input finishes");
+    assert_eq!(crate::tests::key_frame_indices(&output, 30), [0, 1, 3]);
 }

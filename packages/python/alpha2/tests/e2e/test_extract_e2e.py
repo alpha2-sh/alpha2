@@ -689,7 +689,9 @@ def test_process_plugin_runs_audio_gain_and_matte_box_over_nonzero_start_range(
         assert wav_bytes[:4] == b"RIFF"
         assert wav_bytes[8:12] == b"WAVE"
         audio_format, channels, sample_rate = struct.unpack_from("<HHI", wav_bytes, 20)
-        assert (audio_format, channels, sample_rate) == (3, 2, 48_000)
+        (sample_format,) = struct.unpack_from("<H", wav_bytes, 44)
+        assert (audio_format, sample_format) == (0xFFFE, 3)
+        assert (channels, sample_rate) == (2, 48_000)
         data_offset = wav_bytes.find(b"data", 12)
         assert data_offset >= 36
         (data_bytes,) = struct.unpack_from("<I", wav_bytes, data_offset + 4)

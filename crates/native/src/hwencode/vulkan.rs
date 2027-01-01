@@ -357,7 +357,10 @@ pub(super) fn open(
         request.rate_control,
         frame_rate,
         request.color,
-        crate::capabilities::gop_size(request.frame_rate, request.keyframe_interval),
+        crate::capabilities::gop_size(
+            request.frame_rate,
+            request.key_frames.as_ref().map(|keys| keys.interval),
+        ),
     )
     .map_err(|error| super::open_refusal(encoder, mark, &error))?;
     let time_base = ra(frame_rate.1, frame_rate.0);
@@ -610,8 +613,8 @@ pub(super) struct VulkanEncodeInput {
 pub(super) struct VulkanEncoderFrame(AVFrame);
 
 impl VulkanEncoderFrame {
-    pub(super) fn set_pts(&mut self, pts: i64) {
-        self.0.set_pts(pts);
+    pub(super) fn frame_mut(&mut self) -> &mut AVFrame {
+        &mut self.0
     }
 }
 
@@ -766,7 +769,7 @@ impl VulkanEncodeSession {
         &mut self,
         block: &alpha2_media::AudioBlock,
     ) -> Result<(), EncodeError> {
-        self.muxer.write_audio(block, &mut self.stages)
+        self.muxer.write_audio(0, block, &mut self.stages)
     }
 
     /// Flushes audio and encoder, then closes the output, which renames

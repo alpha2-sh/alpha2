@@ -161,7 +161,7 @@ impl Host {
                     .unwrap_or("this host has no H.264 encoder"),
             )
         } else {
-            alpha2_engine::Feature::available()
+            alpha2_engine::Feature::making(alpha2_host_protocol::requests::PROXY_RECIPE)
         };
         let mut report = match &self.renderer {
             RendererBackend::Gpu(renderer) => {

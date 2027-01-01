@@ -123,6 +123,7 @@ export type {
   ProcessPluginResult,
   ProcessProgress,
   ProviderDiagnostic,
+  ProxyAudioStream,
   ProxyFile,
   PublishReport,
   QualityLevel,

@@ -122,7 +122,7 @@ pub(crate) fn whole_periods(sorted: &[i64], unit: i128) -> Option<Vec<i128>> {
     Some(periods)
 }
 
-fn gcd(mut a: i128, mut b: i128) -> i128 {
+pub(crate) fn gcd(mut a: i128, mut b: i128) -> i128 {
     while b != 0 {
         (a, b) = (b, a % b);
     }

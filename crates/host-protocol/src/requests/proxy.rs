@@ -11,6 +11,10 @@ use super::RequestError;
 /// The longer edge of a proxy whose request names none, in pixels.
 pub const DEFAULT_PROXY_LONG_EDGE: u32 = 960;
 
+/// Names how the host makes a proxy. Another value means that it makes other files now than the
+/// ones that carry this one.
+pub const PROXY_RECIPE: &str = "alpha2-host/1";
+
 /// The longest time between two key frames a proxy may have, in seconds.
 pub const MAX_PROXY_KEYFRAME_INTERVAL_SECONDS: f64 = 60.0;
 
@@ -50,6 +54,9 @@ pub struct GenerateProxyRequest {
     /// What happens to an HDR original.
     #[serde(default)]
     pub hdr: ProxyHdr,
+    /// What happens to an original with transparency.
+    #[serde(default)]
+    pub alpha: ProxyAlpha,
 }
 
 /// The video codec of a proxy.
@@ -78,6 +85,15 @@ pub enum ProxyAudio {
 #[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyHdr {
+    /// It is refused.
+    #[default]
+    Reject,
+}
+
+/// How a proxy treats an original with transparency.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyAlpha {
     /// It is refused.
     #[default]
     Reject,
@@ -144,12 +160,28 @@ pub fn proxy_size(shown: (u32, u32), long_edge: u32) -> (u32, u32) {
     (even(shown.0), even(shown.1))
 }
 
+/// One audio stream of a proxy.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyAudioTrack {
+    /// `aac`, or `pcm-s16` at a sample rate AAC does not have.
+    pub codec: &'static str,
+    /// The original's sample rate.
+    pub sample_rate: u32,
+    /// The original's channel count.
+    pub channels: u32,
+    /// Whether it is the original's packets.
+    pub copied: bool,
+}
+
 /// The result of a `proxy` request.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerateProxyResult {
     /// The absolute path of the file written.
     pub output: String,
+    /// [`PROXY_RECIPE`], to keep with the file.
+    pub recipe: &'static str,
     /// Width in square pixels.
     pub width: u32,
     /// Height in square pixels.
@@ -158,12 +190,8 @@ pub struct GenerateProxyResult {
     pub frame_rate: Option<FrameRate>,
     /// The proxy's measured duration, in ticks.
     pub duration_ticks: Option<i64>,
-    /// The sample rate of the proxy's sound, `None` without sound.
-    pub audio_sample_rate: Option<u32>,
-    /// The codec of the proxy's sound: `aac`, or `pcm-s16` at a sample rate AAC does not have.
-    pub audio_codec: Option<&'static str>,
-    /// Whether the sound is the original's packets.
-    pub audio_copied: bool,
+    /// The proxy's audio streams, in the order of the original's.
+    pub audio_streams: Vec<ProxyAudioTrack>,
     /// The video encoder's `FFmpeg` name.
     pub video_encoder: String,
     /// `gpu-resident` when pictures reached the encoder without a readback, else `readback`.

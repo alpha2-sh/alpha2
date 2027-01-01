@@ -875,7 +875,8 @@ test("processPlugin runs audio-gain and matte-box over a non-zero start range", 
     );
     assert.equal(wavBytes.subarray(0, 4).toString("ascii"), "RIFF");
     assert.equal(wavBytes.subarray(8, 12).toString("ascii"), "WAVE");
-    assert.equal(wavBytes.readUInt16LE(20), 3);
+    assert.equal(wavBytes.readUInt16LE(20), 0xfffe);
+    assert.equal(wavBytes.readUInt16LE(44), 3);
     assert.equal(wavBytes.readUInt16LE(22), 2);
     assert.equal(wavBytes.readUInt32LE(24), 48_000);
     const dataOffset = wavBytes.indexOf(Buffer.from("data", "ascii"), 12);

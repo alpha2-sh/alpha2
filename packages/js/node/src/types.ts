@@ -1693,21 +1693,32 @@ export interface GenerateProxyRequest {
   readonly onProgress?: ExportProgressCallback;
 }
 
+/** An audio stream of a proxy, at the original's sample rate and with its channels. */
+export interface ProxyAudioStream {
+  /** `pcm-s16` at a sample rate AAC does not have. */
+  readonly codec: "aac" | "pcm-s16";
+  readonly sampleRate: number;
+  readonly channels: number;
+  /** Whether it is the original's packets. */
+  readonly copied: boolean;
+}
+
 /** The proxy {@link Alpha2NodeClient.generateProxy} wrote. */
 export interface GenerateProxyResult {
   /** The proxy's absolute path. */
   readonly output: string;
+  /**
+   * Names how the host made it. Keep it with the file, and make the proxy again when
+   * `capabilities.features.proxyGeneration.recipe` has another value.
+   */
+  readonly recipe: string;
   readonly width: number;
   readonly height: number;
   /** As measured in the proxy; `null` when its pictures give none. */
   readonly frameRate: FrameRate | null;
   readonly durationTicks: number | null;
-  /** `null` without sound. */
-  readonly audioSampleRate: number | null;
-  /** `null` without sound. */
-  readonly audioCodec: "aac" | "pcm-s16" | null;
-  /** Whether the sound is the original's packets. */
-  readonly audioCopied: boolean;
+  /** The proxy's audio streams in the order of the original's; empty without sound. */
+  readonly audioStreams: readonly ProxyAudioStream[];
   /** FFmpeg's name of the encoder. */
   readonly videoEncoder: string;
   readonly videoPipeline: "gpu-resident" | "readback";

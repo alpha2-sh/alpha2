@@ -755,7 +755,7 @@ fn transcode(
     let mut decoder = decoding.video(path)?;
     let mut sink = NativeVideoEncodeSink::create(
         &output,
-        VideoEncodeConfig {
+        &VideoEncodeConfig {
             width,
             height,
             frame_rate,
@@ -777,7 +777,7 @@ fn transcode(
                 alpha2_media::OutputPixels::default(),
             )
             .map_err(|error| error.to_string())?,
-            keyframe_interval: None,
+            key_frames: None,
         },
     )
     .map_err(|error| format!("{error:?}"))?;

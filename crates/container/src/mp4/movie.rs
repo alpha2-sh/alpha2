@@ -605,7 +605,7 @@ pub(crate) fn parse_stsd(stsd: &RawBox, trak: &mut Trak, brands: Brands) -> Resu
         let format = raw.kind;
         let index = u32::try_from(index).unwrap_or(u32::MAX);
         if let Some(first) = first_format {
-            if !same_codec(first, format) {
+            if &trak.handler != b"soun" && !same_codec(first, format) {
                 // `FFmpeg` reads one codec per track and skips entries of another.
                 trak.entries.push(SampleEntry {
                     format,

@@ -23,8 +23,8 @@ pub(crate) use cache::hold_host_binary;
 pub(crate) use cache::{INJECT_UNREADABLE_BINARY, add_adapter_identity};
 #[cfg(test)]
 pub use conform::PANIC_IN_CONFORM;
+pub(crate) use conform::{SourceRead, media_selections, request_media};
 pub use conform::{conform_hardware, conform_media};
-pub(crate) use conform::{media_selections, request_media};
 #[cfg(test)]
 pub use export::{
     CAPTURE_ENCODED_AUDIO, INJECT_CLEANUP_FAILURE, INJECT_SLOW_RENDER, INJECT_SOFTWARE_FRAMES,

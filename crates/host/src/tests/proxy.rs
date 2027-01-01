@@ -156,15 +156,21 @@ fn stands_in(
         (&json!(size.0), &json!(size.1)),
         "{name}"
     );
+    let sound = made["audioStreams"]
+        .as_array()
+        .expect("audio streams")
+        .iter()
+        .map(|stream| {
+            (
+                stream["codec"].as_str().expect("codec"),
+                stream["copied"] == true,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sound, audio.into_iter().collect::<Vec<_>>(), "{name}");
     assert_eq!(
-        made["audioCodec"],
-        json!(audio.map(|audio| audio.0)),
-        "{name}"
-    );
-    assert_eq!(
-        made["audioCopied"],
-        json!(audio.is_some_and(|audio| audio.1)),
-        "{name}"
+        made["recipe"],
+        json!(alpha2_host_protocol::requests::PROXY_RECIPE)
     );
     let report = conformed(&original, &proxy);
     assert_eq!(
@@ -207,6 +213,18 @@ fn a_proxy_of_an_avi_with_b_frames_holds_every_picture() {
     let every_frame = (0..15).map(|index| index * 4_000).collect::<Vec<_>>();
     assert_eq!(picture_times(&original), every_frame);
     assert_eq!(picture_times(&proxy), every_frame);
+}
+
+#[test]
+fn a_vp9_original_without_transparency_gets_a_proxy() {
+    let Some(mut host) = small_picture_host() else {
+        return;
+    };
+    let directory = scratch_directory("proxy-vp9");
+    let proxy = directory.join("proxy.mp4");
+    let original = corpus("vp9.webm");
+    make_proxy(&mut host, &original, &proxy, &json!({}), &mut |_| Ok(())).expect("a proxy");
+    assert_eq!(picture_times(&proxy), picture_times(&original));
 }
 
 #[test]
@@ -319,6 +337,7 @@ fn a_small_proxy_stands_in_for_its_original() {
         ("edit-list.mp4", (64, 48), Some(("aac", true))),
         ("h264-pcm-index-first.mov", (64, 48), Some(("aac", false))),
         ("video-ima4.mov", (128, 96), None),
+        ("hevc-alpha.mov", (128, 96), None),
     ] {
         stands_in(&mut host, &directory, name, 960, size, audio);
     }
@@ -342,14 +361,62 @@ fn the_sound_of_a_proxy_is_encoded_or_left_out_on_request() {
             &mut |_| Ok(()),
         )
         .expect(audio);
-        assert_eq!(made["audioCodec"], json!(codec), "{audio}");
-        assert_eq!(made["audioCopied"], json!(false), "{audio}");
+        let sound = codec.map(
+            |codec| json!({"codec": codec, "sampleRate": 48_000, "channels": 2, "copied": false}),
+        );
         assert_eq!(
-            made["audioSampleRate"],
-            json!(codec.map(|_| 48_000)),
+            made["audioStreams"],
+            json!(sound.into_iter().collect::<Vec<_>>()),
             "{audio}"
         );
     }
+}
+
+#[test]
+fn a_proxy_plays_every_sound_track_of_its_original() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("proxy-sound-tracks");
+    let Some(mut host) = small_picture_host() else {
+        return;
+    };
+    let original = corpus("h264-two-sounds.mp4");
+    let proxy = directory.join("proxy.mp4");
+    let made =
+        make_proxy(&mut host, &original, &proxy, &json!({}), &mut |_| Ok(())).expect("a proxy");
+    let track = json!({"codec": "aac", "sampleRate": 48_000, "channels": 1, "copied": true});
+    assert_eq!(made["audioStreams"], json!([track, track]));
+    let heard = |media: &str, audio: &Value| {
+        let output = directory.join("heard.wav");
+        let request = json!({
+            "protocolVersion": 2, "operation": "export", "requestId": "heard",
+            "project": {
+                "schema_version": 1, "id": "p", "name": "P",
+                "settings": {
+                    "width": 128, "height": 96, "frame_rate": {"num": 30, "den": 1},
+                    "sample_rate": 48_000,
+                },
+                "sources": [{"id": "s", "locator": "s", "kind": "video", "has_audio": true}],
+                "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [{
+                    "id": "c", "source_id": "s", "audio": audio,
+                    "timeline_range": {"start": 0, "end": 240_000},
+                    "source_range": {"start": 0, "end": 240_000},
+                }]}]},
+            },
+            "assets": {"s": original}, "proxies": {"s": [{"path": proxy}]}, "media": media,
+            "startTicks": 0, "endTicks": 240_000, "frameRate": {"num": 30, "den": 1},
+            "includeVideo": false, "overwrite": true, "output": output,
+        });
+        super::audio_export::export_audio(&request).expect("an export");
+        let mut sound = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&std::fs::read(&output).expect("sound"), &mut sound);
+        std::hash::Hasher::finish(&sound)
+    };
+    let [tone, noise] = [0, 1].map(|stream| json!({"stream": stream}));
+    for audio in [&tone, &noise, &json!({})] {
+        assert_eq!(heard("original", audio), heard("proxies", audio), "{audio}");
+    }
+    assert_ne!(heard("proxies", &tone), heard("proxies", &noise));
+    assert_eq!(heard("proxies", &json!({})), heard("proxies", &noise));
 }
 
 #[test]
@@ -399,6 +466,78 @@ fn a_proxy_has_a_key_frame_in_every_interval() {
     }
 }
 
+fn write_video_that_slows_from_60_pictures_a_second_to_one(path: &Path) {
+    let (width, height) = (64, 48);
+    let rate = alpha2_time::FrameRate::new(60, 1).expect("rate");
+    let mut sink = alpha2_native::NativeVideoEncodeSink::create(
+        path,
+        &alpha2_native::VideoEncodeConfig {
+            width,
+            height,
+            frame_rate: rate,
+            color: alpha2_media::ColorMetadata::EXPORT,
+            rate_control: alpha2_media::VideoRateControl::bitrate(
+                400_000,
+                alpha2_media::BitrateMode::Variable,
+            )
+            .expect("rate control"),
+            codec: alpha2_native::NativeVideoCodec::Mpeg4Part2,
+            display: alpha2_native::VideoDisplay::default(),
+            container: alpha2_media::Container::Mp4,
+            pixels: alpha2_media::PixelLayout::YUV420P,
+            key_frames: None,
+        },
+    )
+    .expect("sink");
+    let mut frame = alpha2_native::packed_frame(width, height, alpha2_media::PixelLayout::YUV420P)
+        .expect("frame");
+    for index in (0..240).chain((240..960).step_by(60)) {
+        let time = rate.frame_start(index).expect("time");
+        sink.write_prepared_video(&mut frame, time).expect("write");
+    }
+    alpha2_media::EncodeSink::finish(&mut sink, &CancelToken::default()).expect("finish");
+}
+
+#[test]
+fn a_proxy_of_pictures_far_apart_has_a_key_frame_in_every_interval() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("proxy-sparse-key-frames");
+    let original = directory.join("sparse.mp4");
+    write_video_that_slows_from_60_pictures_a_second_to_one(&original);
+    let Some(mut host) = small_picture_host() else {
+        return;
+    };
+    for (seconds, longest) in [(0.5, 1.0), (1.0, 1.0), (2.0, 2.0)] {
+        let proxy = directory.join("keys.mp4");
+        make_proxy(
+            &mut host,
+            &original,
+            &proxy,
+            &json!({"keyframeIntervalSeconds": seconds, "overwrite": true}),
+            &mut |_| Ok(()),
+        )
+        .expect("proxy");
+        let (packets, timescale) = video_packets(&proxy);
+        let seconds_of = |packet: &Packet| {
+            f64::from(i32::try_from(packet.pts).expect("pts")) / f64::from(timescale)
+        };
+        let keys = packets
+            .iter()
+            .filter(|packet| packet.keyframe)
+            .map(seconds_of)
+            .collect::<Vec<_>>();
+        let gap = keys
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .fold(0.0, f64::max);
+        assert!((gap - longest).abs() < 1e-3, "{seconds}: {gap} in {keys:?}");
+        assert!(
+            seconds_of(packets.last().expect("a packet")) - keys[keys.len() - 1] <= longest + 1e-3,
+            "{seconds}: {keys:?}"
+        );
+    }
+}
+
 #[test]
 fn a_proxy_that_cannot_be_made_is_refused_and_leaves_no_file() {
     let _gpu = gpu_test_lock();
@@ -408,6 +547,12 @@ fn a_proxy_that_cannot_be_made_is_refused_and_leaves_no_file() {
     for (name, code, said) in [
         ("h264-bars-hlg.mp4", "INVALID_INPUT", "HDR"),
         ("hdr-pq.mp4", "INVALID_INPUT", "HDR"),
+        ("vp9-alpha.webm", "INVALID_INPUT", "transparency"),
+        (
+            "prores4444-frame-count.mov",
+            "INVALID_INPUT",
+            "transparency",
+        ),
         ("audio-opus.mp4", "INVALID_INPUT", "no video"),
         ("no-such-file.mp4", "CONFORM_FAILED", ""),
     ] {
@@ -432,6 +577,30 @@ fn a_proxy_that_cannot_be_made_is_refused_and_leaves_no_file() {
     assert_eq!(error.code, "IO_ERROR", "{}", error.message);
     assert_eq!(std::fs::read(&output).expect("read"), b"kept");
     assert_eq!(files_in(&directory), ["refused.mp4"]);
+}
+
+#[test]
+fn an_opaque_proxy_does_not_stand_in_for_a_transparent_original() {
+    let opaque_here = "hevc-alpha.mov";
+    for (original, proxy, refused) in [
+        ("vp9-alpha.webm", opaque_here, true),
+        ("vp9-alpha.webm", "qtrle-alpha.mov", false),
+        (opaque_here, opaque_here, false),
+    ] {
+        let report = conformed(&corpus(original), &corpus(proxy));
+        let source = &report["report"]["sources"][0];
+        let named = source["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .filter_map(|issue| issue["problem"]["reasons"].as_array())
+            .any(|reasons| reasons.contains(&json!("alpha")));
+        assert_eq!(named, refused, "{original} {proxy}: {source}");
+        if refused {
+            assert_eq!(source["selection"], json!({"media": "original"}));
+            assert_eq!(source.get("usable_proxy"), None, "{source}");
+        }
+    }
 }
 
 #[test]

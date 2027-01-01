@@ -10,7 +10,7 @@ Per-clip audio presentation controls.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `channel_map` | [`ChannelMap`](#channelmap)` \| null` | optional |  | What each project channel plays of the stream's channels. Absent plays every channel, folded by speaker position. |
+| `channel_map` | [`ChannelMap`](#channelmap)` \| null` | optional |  | What each project channel plays of the stream's channels. Absent plays every channel, folded by speaker position; a stream of one channel plays on both sides, whatever speaker it names. |
 | `effects` | [`AudioEffect`](#audioeffect)`[]` | default `[]` | items <= 16 | Ordered effects applied before the track bus, at most `MAX_CHAIN_EFFECTS` (16). None takes a `sidechain`. |
 | `fade_in` | [`MediaTime`](timeline.md#mediatime) | default `0` |  | Fade-in duration measured from the clip's timeline start. Non-negative. |
 | `fade_in_shape` | [`FadeShape`](#fadeshape) | default `"linear"` |  | Curve of the fade in. |

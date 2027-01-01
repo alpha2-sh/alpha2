@@ -1142,7 +1142,8 @@ class AudioProperties(TypedDict):
 
     channel_map: NotRequired[ChannelMap | None]
     """What each project channel plays of the stream's channels. Absent plays every channel,
-    folded by speaker position.
+    folded by speaker position; a stream of one channel plays on both sides, whatever speaker
+    it names.
     """
     effects: NotRequired[list[AudioEffect]]
     """Ordered effects applied before the track bus, at most `MAX_CHAIN_EFFECTS`. None takes

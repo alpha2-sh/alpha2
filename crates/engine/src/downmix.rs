@@ -83,7 +83,7 @@ impl Downmix {
             return None;
         }
         let mut channels = [ChannelMix::EMPTY; 2];
-        if let [Speaker::FrontCenter] = speakers {
+        if speakers.len() == 1 {
             for mix in &mut channels[..layout.channels()] {
                 mix.add(0, 1.0);
             }
@@ -258,6 +258,24 @@ mod tests {
         let stereo = default_fold(2, ChannelLayout::Stereo).expect("stereo");
         assert_eq!(stereo.channel(0).unity(), Some(0));
         assert_eq!(stereo.channel(1).unity(), Some(1));
+    }
+
+    #[test]
+    fn one_channel_reaches_every_side_whatever_speaker_it_names() {
+        for speaker in [
+            Speaker::FrontCenter,
+            Speaker::FrontLeft,
+            Speaker::FrontRight,
+            Speaker::BackLeft,
+            Speaker::LowFrequency,
+            Speaker::Unnamed,
+        ] {
+            let stereo = Downmix::new(&[speaker], ChannelLayout::Stereo).expect("stereo");
+            assert_eq!(stereo.channel(0).unity(), Some(0), "{speaker:?}");
+            assert_eq!(stereo.channel(1).unity(), Some(0), "{speaker:?}");
+            let mono = Downmix::new(&[speaker], ChannelLayout::Mono).expect("mono");
+            assert_eq!(mono.channel(0).unity(), Some(0), "{speaker:?}");
+        }
     }
 
     #[test]

@@ -5,14 +5,6 @@ use alpha2_media::{Container, ExportAudioCodec, PcmSampleFormat, SpeakerLayout};
 use super::*;
 use crate::{AudioFileCodec, AudioFileConfig, NativeAudioFileSink};
 
-fn le16(bytes: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes([bytes[at], bytes[at + 1]])
-}
-
-fn le32(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
-}
-
 #[expect(clippy::float_cmp, reason = "a tie is exactly half a step")]
 fn round_half_even(value: f64) -> f64 {
     let floor = value.floor();
@@ -100,7 +92,7 @@ fn integer_wav_rounds_to_nearest_even_and_clips() {
         let bytes = fs::read(&path).expect("wav bytes");
         fs::remove_file(&path).expect("cleanup");
         let width = usize::from(bits / 8);
-        let data = &bytes[44..];
+        let data = &bytes[if bits == 16 { 44 } else { 68 }..];
         assert_eq!(data.len(), left.len() * 2 * width);
         for (frame, pair) in data.chunks_exact(width * 2).enumerate() {
             for (channel, plane) in [&left, &right].into_iter().enumerate() {
@@ -122,64 +114,88 @@ fn integer_wav_rounds_to_nearest_even_and_clips() {
     }
 }
 
-#[test]
-fn a_wav_header_says_what_it_holds() {
-    for (samples, tag, bits) in [
-        (PcmSampleFormat::F32, 3_u16, 32_u16),
-        (PcmSampleFormat::S24, 1, 24),
-        (PcmSampleFormat::S16, 1, 16),
-    ] {
-        let (_, plain) = wav_of(
-            &format!("wav-header-{bits}"),
-            samples,
-            SpeakerLayout::STEREO,
-        );
-        let data_bytes = 7 * 2 * u32::from(bits / 8);
-        assert_eq!(&plain[0..4], b"RIFF");
-        assert_eq!(le32(&plain, 4), 36 + data_bytes);
-        assert_eq!(&plain[8..16], b"WAVEfmt ");
-        assert_eq!(le32(&plain, 16), 16);
-        assert_eq!(le16(&plain, 20), tag, "{bits} bits");
-        assert_eq!(le16(&plain, 22), 2);
-        assert_eq!(le32(&plain, 24), 44_100);
-        assert_eq!(le32(&plain, 28), 44_100 * 2 * u32::from(bits / 8));
-        assert_eq!(le16(&plain, 32), 2 * bits / 8);
-        assert_eq!(le16(&plain, 34), bits);
-        assert_eq!(&plain[36..40], b"data");
-        assert_eq!(le32(&plain, 40), data_bytes);
-        assert_eq!(
-            plain.len(),
-            44 + usize::try_from(data_bytes).expect("small")
-        );
-
-        let lcr = SpeakerLayout::new(&[
-            Speaker::FrontCenter,
-            Speaker::FrontLeft,
-            Speaker::FrontRight,
-        ])
-        .expect("layout");
-        let (_, extensible) = wav_of(&format!("wav-header-mask-{bits}"), samples, lcr);
-        let data_bytes = 7 * 3 * u32::from(bits / 8);
-        assert_eq!(le32(&extensible, 4), 60 + data_bytes);
-        assert_eq!(le32(&extensible, 16), 40);
-        assert_eq!(le16(&extensible, 20), 0xfffe);
-        assert_eq!(le16(&extensible, 22), 3);
-        assert_eq!(le32(&extensible, 28), 44_100 * 3 * u32::from(bits / 8));
-        assert_eq!(le16(&extensible, 32), 3 * bits / 8);
-        assert_eq!(le16(&extensible, 34), bits);
-        assert_eq!(le16(&extensible, 36), 22);
-        assert_eq!(le16(&extensible, 38), bits);
-        assert_eq!(le32(&extensible, 40), 0x7);
-        assert_eq!(le16(&extensible, 44), tag);
-        assert_eq!(
-            extensible[46..60],
-            [
-                0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71
-            ]
-        );
-        assert_eq!(&extensible[60..64], b"data");
-        assert_eq!(le32(&extensible, 64), data_bytes);
+fn samples_named(codec: &str) -> PcmSampleFormat {
+    match codec {
+        "pcm-s16" => PcmSampleFormat::S16,
+        "pcm-s24" => PcmSampleFormat::S24,
+        "pcm-f32" => PcmSampleFormat::F32,
+        other => panic!("{other}"),
     }
+}
+
+#[test]
+fn a_wav_has_the_header_every_writer_shares_and_every_reader_finds_its_frames() {
+    crate::require_pinned_ffmpeg_for_tests();
+    let cases: serde_json::Value = serde_json::from_slice(
+        &fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cases/wav-headers.json"))
+            .expect("cases"),
+    )
+    .expect("json");
+    let number = |case: &serde_json::Value, key: &str| {
+        usize::try_from(case[key].as_u64().expect("a number")).expect("small")
+    };
+    let mut written = 0;
+    for case in cases["cases"].as_array().expect("cases") {
+        let (channels, frames) = (number(case, "channels"), number(case, "frames"));
+        let speakers = SpeakerLayout::default_for(channels).expect("layout");
+        let mask = usize::try_from(alpha2_container::derived_wave_layout(&speakers).0);
+        if mask != Ok(number(case, "channelMask")) {
+            continue;
+        }
+        written += 1;
+        let samples = samples_named(case["codec"].as_str().expect("codec"));
+        let rate = u32::try_from(number(case, "sampleRate")).expect("small");
+        let path =
+            output_path(&format!("wav-shared-{}-{channels}", samples.bits())).with_extension("wav");
+        let _ = fs::remove_file(&path);
+        let cancel = CancelToken::default();
+        let mut sink = NativeWavEncodeSink::create_with_format(&path, rate, speakers, samples)
+            .expect("wav sink");
+        sink.write_audio(
+            &AudioBlock {
+                start_sample: 0,
+                sample_rate: rate,
+                speakers,
+                channels: vec![vec![0.25; frames]; channels],
+            },
+            &cancel,
+        )
+        .expect("block");
+        sink.finish_audio(&cancel).expect("finish");
+        let bytes = fs::read(&path).expect("wav bytes");
+        let header = case["header"].as_str().expect("hex");
+        let header_bytes = header.len() / 2;
+        let hex = bytes[..header_bytes]
+            .iter()
+            .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
+        assert_eq!(hex, header, "{case}");
+        let data = frames * channels * samples.bytes();
+        let pad = number(case, "padBytes");
+        assert_eq!(bytes.len(), header_bytes + data + pad, "{case}");
+        assert!(bytes[header_bytes + data..].iter().all(|byte| *byte == 0));
+
+        let mut ours = alpha2_container::open(&path).expect("our reader");
+        let track = ours.tracks()[0].clone();
+        let audio = track.audio.expect("audio");
+        assert_eq!(audio.speakers.unwrap_or(speakers), speakers, "{case}");
+        let mut read = 0;
+        while let Some(packet) = ours.next_packet(track.id).expect("packet") {
+            read += packet.data.len();
+        }
+        assert_eq!(read, data, "{case}");
+
+        let mut decoder = NativeAudioDecoder::open(&path, rate).expect("open");
+        let mut heard = 0;
+        while let DecodeEvent::Audio(block) = decoder.decode_next(&cancel).expect("decode") {
+            assert_eq!(block.channels.len(), channels, "{case}");
+            assert_eq!(block.speakers, speakers, "{case}");
+            heard += block.channels[0].len();
+        }
+        assert_eq!(heard, frames, "{case}");
+        drop(decoder);
+        fs::remove_file(&path).expect("cleanup");
+    }
+    assert!(written >= 9, "{written}");
 }
 
 #[test]

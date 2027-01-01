@@ -13,7 +13,6 @@ import {
   StreamTarget,
   VideoSample,
   VideoSampleSource,
-  WavOutputFormat,
   WebMOutputFormat,
 } from "mediabunny";
 import { ActiveStopwatch, activeTimeout } from "../active-clock.js";
@@ -34,6 +33,7 @@ import { type BrowserAudioBlock, validateStallTimeout } from "../media.js";
 import { interleavePcm } from "../pcm.js";
 import type { VideoRateControl } from "../rate-control.js";
 import { AAC_CODEC_STRING, AAC_FRAME_FRAMES } from "./audio-encoder-probe.js";
+import { wavOutputFormat } from "./muxers.js";
 import { OpusEnd } from "./opus-end.js";
 import type { AudioResampler, AudioResamplerBinding } from "./shared.js";
 import {
@@ -317,7 +317,7 @@ function outputFormat(
     case "webm":
       return matroska(new WebMOutputFormat({ appendOnly: false }));
     case "wav":
-      return new WavOutputFormat();
+      return wavOutputFormat();
   }
 }
 

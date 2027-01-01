@@ -9,13 +9,16 @@ import {
 } from "mediabunny";
 import {
   type PictureGrid,
+  type PictureGridBinding,
   placeOnPictureGrid,
   storedUntilOnPictureGrid,
 } from "../picture-grid.js";
 import { chainedRuns, type DecodedRun } from "./chained-runs.js";
 import { EditPackets, type PictureEdit, WHOLE_TRACK } from "./picture-edits.js";
 import {
+  type MediabunnyInput,
   type PictureClock,
+  readPictureClock,
   TICKS_PER_SECOND,
   ticksOfSeconds,
 } from "./shared.js";
@@ -88,6 +91,21 @@ function storedSecondsUntil(
   if (grid === undefined || !Number.isFinite(shownSeconds)) return shownSeconds;
   const stored = storedUntilOnPictureGrid(grid, ticksOfSeconds(shownSeconds));
   return Number(stored) / TICKS_PER_SECOND;
+}
+
+/**
+ * How the times `track` stores become the ones its pictures are shown at, both in seconds, for a
+ * container that rounds them; `null` when the stored times are the ones shown.
+ */
+export async function shownPictureTimes(
+  resource: MediabunnyInput,
+  track: InputVideoTrack,
+  binding: PictureGridBinding,
+): Promise<((storedSeconds: number) => number) | null> {
+  const { grid } = await readPictureClock(resource, track, binding);
+  return grid === undefined
+    ? null
+    : (storedSeconds) => shownSeconds(grid, storedSeconds);
 }
 
 function isHiddenIn(edit: PictureEdit, storedSeconds: number): boolean {
