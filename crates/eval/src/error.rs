@@ -116,6 +116,8 @@ pub(crate) struct IndexedClip {
     pub(crate) timeline_range: TimeRange,
     pub(crate) source_range: TimeRange,
     pub(crate) time_map: alpha2_model::TimeMap,
+    pub(crate) joined: Option<crate::joins::JoinedClip>,
+    pub(crate) joined_sound: Option<crate::joins::SoundingClip>,
     pub(crate) visual: VisualProperties,
     pub(crate) motion_blur: bool,
     pub(crate) composition: Option<crate::IndexedComposition>,
@@ -136,6 +138,15 @@ pub(crate) struct IndexedClip {
     pub(crate) source_composition: Option<(alpha2_model::CompositionId, crate::index::PlanSlot)>,
     pub(crate) track_order: usize,
     pub(crate) clip_order: usize,
+}
+
+impl IndexedClip {
+    pub(crate) fn placement(&self) -> crate::Placement<'_> {
+        self.joined.as_ref().map_or_else(
+            || crate::Placement::alone(self.timeline_range, self.source_range, &self.time_map),
+            crate::joins::JoinedClip::placement,
+        )
+    }
 }
 
 #[derive(Clone, Debug)]

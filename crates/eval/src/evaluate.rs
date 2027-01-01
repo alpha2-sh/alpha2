@@ -1,7 +1,6 @@
 use crate::{
     ActiveCaption, ActiveClip, ActiveComposition, ActiveEffect, ActiveIndex, ActiveTransition,
-    EvalError, FrameDesc, FrameNeed, IndexedClip, IndexedTransition, collect_active,
-    map_source_time, sample_visual,
+    EvalError, FrameDesc, FrameNeed, IndexedClip, IndexedTransition, collect_active, sample_visual,
 };
 use alpha2_model::{Project, TrackKind};
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
@@ -245,16 +244,13 @@ fn active_clip<'a>(
     aspect: f64,
     context: &crate::SampleContext<'a>,
 ) -> Result<ActiveClip<'a>, EvalError> {
-    let source_time = map_source_time(
-        entry.timeline_range,
-        entry.source_range,
-        &entry.time_map,
-        crate::Mirror::frame(rate),
-        time,
-    )
-    .ok_or_else(|| EvalError::UnmappableClip {
-        clip: entry.clip_id.clone(),
-    })?;
+    let source_time =
+        entry
+            .placement()
+            .picture_time(rate, time)
+            .ok_or_else(|| EvalError::UnmappableClip {
+                clip: entry.clip_id.clone(),
+            })?;
     Ok(ActiveClip {
         clip_id: &entry.clip_id,
         source_id: &entry.source_id,
@@ -280,14 +276,7 @@ fn active_clip<'a>(
             .map(|plan| plan.with_data(*context)),
         data: *context,
         correction: (entry.track_kind == TrackKind::Video && !entry.adjustment)
-            .then(|| {
-                crate::data::clip_correction(
-                    &entry.visual,
-                    (entry.timeline_range, entry.source_range, &entry.time_map),
-                    time,
-                    context,
-                )
-            })
+            .then(|| crate::data::clip_correction(&entry.visual, entry.placement(), time, context))
             .flatten(),
     })
 }
@@ -342,9 +331,8 @@ fn active_composition(
             clip: entry.clip_id.clone(),
         })?;
     let shown_by = crate::composition::ShowingClip {
-        timeline_range: entry.timeline_range,
-        source_range: entry.source_range,
-        time_map: &entry.time_map,
+        placement: entry.placement(),
+        joined: entry.joined.as_ref(),
         rate,
         scale: indexed.reference.scale,
         timeline_time: time,

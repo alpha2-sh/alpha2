@@ -470,7 +470,7 @@ enum Reader<'a> {
 }
 
 fn composition_reader<'a>(
-    context: &BakeContext<'a>,
+    context: &'a BakeContext<'_>,
     composition: &'a alpha2_model::Composition,
     binding: &DataBinding,
 ) -> Result<Reader<'a>, ()> {
@@ -490,7 +490,7 @@ fn composition_reader<'a>(
             let rate = context.project.settings.frame_rate;
             context
                 .only_clip_showing(&composition.id)
-                .and_then(|clip| OneClip::new(clip, rate))
+                .and_then(|clip| OneClip::new(clip, context.data.joins(), rate))
                 .map(Reader::Shown)
                 .ok_or(())
         }
@@ -619,15 +619,9 @@ fn line_breaks(
     };
     let (start, end) = (window.start().ticks(), window.end().ticks());
     let rate = project.settings.frame_rate;
-    let mut breaks = crate::picture_line_breaks(
-        clip.timeline_range,
-        clip.source_range,
-        &clip.time_map,
-        rate,
-        (start, end),
-        alpha2_model::MAX_KEYFRAMES,
-    )
-    .ok_or_else(|| too_many_keyframes(at))?;
+    let mut breaks = crate::ClipTimes::placed(context.data.joins().placement(clip), rate)
+        .and_then(|times| times.line_breaks((start, end), alpha2_model::MAX_KEYFRAMES))
+        .ok_or_else(|| too_many_keyframes(at))?;
     if let Some(curve) = crate::TimeCurve::of(&clip.time_map) {
         let bends = curve
             .bend_spans(start, end, alpha2_model::MAX_KEYFRAMES)

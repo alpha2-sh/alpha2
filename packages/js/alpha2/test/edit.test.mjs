@@ -25,6 +25,7 @@ import {
 import * as edit from "../dist/edit.js";
 import { validateProject } from "../dist/project.js";
 import { applyEdit } from "../dist/apply-edit.js";
+import { clipSourceTimes } from "../dist/curves.js";
 import {
   missingCapability,
   suiteOf,
@@ -2093,3 +2094,78 @@ test("every ripple edit refuses content of a sync track in the time it closes", 
     accepted(edited(project({ overlay: [40, 50], cue: [31, 39] })));
   }
 });
+
+test(
+  "an edit of one edge keeps the pictures of a clip played backward",
+  { skip: noWasm },
+  async () => {
+    const wasm = await import(
+      pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+    );
+    wasm.initSync({
+      module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+    });
+    const frame = 4000;
+    const edits = {
+      "trim of the start": (p) => trim(p, "b", "start", 70 * frame + 1),
+      "trim of the end": (p) => trim(p, "b", "end", 110 * frame + 2001),
+      "roll into it": (p) => rollTrim(p, "a", "b", 63 * frame),
+      "roll out of it": (p) => rollTrim(p, "b", "c", 117 * frame),
+      "slide of the clip after": (p) => slide(p, "c", 3 * frame + 1),
+      "slide of the clip before": (p) => slide(p, "a", -frame - 700),
+      transition: (p) => edit.addTransition(p, "a", "b", 10 * frame, fade),
+    };
+    for (const [startShift, endShift] of [
+      [0, 0],
+      [1333, 0],
+      [0, 700],
+      [1333, 1],
+    ]) {
+      const starts = [10 * frame, 60 * frame + startShift];
+      const ends = [120 * frame + endShift, 180 * frame];
+      const document = tracksProject([
+        {
+          id: "main",
+          name: "Main",
+          kind: "video",
+          clips: [
+            span("a", "v", starts[0], starts[1], 2 * second),
+            {
+              ...span("b", "v", starts[1], ends[0], 5 * second),
+              time_map: { type: "reverse" },
+            },
+            span("c", "v", ends[0], ends[1], 2 * second),
+          ],
+        },
+      ]);
+      const shown = (clip, ticks) =>
+        clipSourceTimes(wasm, clip, document.settings.frame_rate, ticks);
+      for (const [name, change] of Object.entries(edits)) {
+        const before = clipOf(document, "b");
+        const after = clipOf(accepted(change(document)), "b");
+        const label = `${name}, edges ${startShift} and ${endShift} off the grid`;
+        const from = Math.max(
+          before.timeline_range.start,
+          after.timeline_range.start,
+        );
+        const to = Math.min(
+          before.timeline_range.end,
+          after.timeline_range.end,
+        );
+        const ticks = [];
+        for (let k = Math.ceil(from / frame); (k + 1) * frame <= to; k++)
+          ticks.push(k * frame);
+        assert.ok(ticks.length >= 30, label);
+        if (name !== "slide of the clip before")
+          assert.notDeepEqual(before.timeline_range, after.timeline_range);
+        const was = shown(before, ticks);
+        shown(after, ticks).forEach((now, index) => {
+          assert.ok(
+            Math.abs(now - was[index]) <= 3,
+            `${label}, at ${ticks[index]}: ${was[index]} became ${now}`,
+          );
+        });
+      }
+    }
+  },
+);

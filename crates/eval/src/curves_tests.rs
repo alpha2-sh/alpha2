@@ -1871,3 +1871,164 @@ mod path_keys {
         );
     }
 }
+
+const WIDE: f64 = 16.0 / 9.0;
+const LINEAR_ENDS: (Extrapolation, Extrapolation) = (Extrapolation::Linear, Extrapolation::Linear);
+
+fn upright_segments() -> [(&'static str, Interpolation, usize); 6] {
+    [
+        ("upright at its end", timing(0.55, 0.0, 1.0, 0.45), 1),
+        ("upright at its start", timing(0.0, 0.55, 0.45, 1.0), 1),
+        ("upright at both", timing(0.0, 0.55, 1.0, 0.45), 2),
+        (
+            "a value curve upright at its end",
+            value(ValueBezier::weighted(0.5, 0.2, 1.0, -0.6)),
+            1,
+        ),
+        (
+            "a value curve upright at its start",
+            value(ValueBezier::weighted(0.0, 0.7, 0.5, 0.0)),
+            1,
+        ),
+        ("upright at neither", timing(0.3, 0.1, 0.8, 0.9), 0),
+    ]
+}
+
+#[test]
+fn an_inserted_key_keeps_the_lines_after_upright_ends() {
+    for (case, interpolation, lines) in upright_segments() {
+        for (from, to) in [(0.0, 1.0), (4.0, -3.0)] {
+            let keys = [
+                (100_000, from, interpolation.clone()),
+                (200_000, to, Interpolation::Linear),
+            ];
+            let before = extrapolated(&keys, LINEAR_ENDS.0, LINEAR_ENDS.1);
+            let mut after = before.clone();
+            insert_key(&mut after, MediaTime(150_000), Domain::ANY).expect("a cut");
+            assert_eq!(keys_of(&after).len(), 3 + lines, "{case}");
+            assert!(well_formed(&after));
+            for step in -200..=500 {
+                let tick = step * 1_000;
+                let (was, is) = (at(&before, tick), at(&after, tick));
+                assert!(
+                    (was - is).abs() <= 1e-5 * was.abs().max(1.0),
+                    "{case} at {tick}: {was} became {is}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_key_outside_an_upright_end_is_added_only_where_it_fits() {
+    let upright = timing(0.55, 0.0, 1.0, 0.45);
+    let keys = |before, after| {
+        extrapolated(
+            &[
+                (0, 0.0, upright.clone()),
+                (100_000, 1.0, Interpolation::Linear),
+            ],
+            before,
+            after,
+        )
+    };
+    let inserted = |mut animation: Animated<f32>, domain| {
+        let before = animation.clone();
+        let result = insert_key(&mut animation, MediaTime(50_000), domain);
+        assert!(result.is_ok() || animation == before);
+        result.map(|()| keys_of(&animation).len())
+    };
+    let (hold, linear) = (Extrapolation::Hold, Extrapolation::Linear);
+    assert_eq!(inserted(keys(hold, linear), Domain::ANY), Ok(4));
+    assert_eq!(inserted(keys(linear, hold), Domain::UNIT), Ok(3));
+    assert_eq!(
+        inserted(keys(hold, linear), Domain::UNIT),
+        Err(CurveError::OutsideRange)
+    );
+    for repeating in [
+        Extrapolation::Repeat,
+        Extrapolation::RepeatOffset,
+        Extrapolation::PingPong,
+    ] {
+        assert_eq!(
+            inserted(keys(repeating, linear), Domain::ANY),
+            Err(CurveError::OutsideRange)
+        );
+        assert_eq!(inserted(keys(repeating, hold), Domain::ANY), Ok(3));
+    }
+    let mut full = (0..MAX_KEYFRAMES - 1)
+        .map(|index| {
+            (
+                i64::try_from(index).expect("small") * 10,
+                0.0,
+                Interpolation::Linear,
+            )
+        })
+        .collect::<Vec<_>>();
+    let last = full.len() - 1;
+    full[last].1 = 1.0;
+    full[last - 1].2 = upright.clone();
+    let mut full = extrapolated(&full, hold, linear);
+    let time = MediaTime(i64::try_from(last).expect("small") * 10 - 5);
+    assert_eq!(
+        insert_key(&mut full, time, Domain::ANY),
+        Err(CurveError::TooManyKeys)
+    );
+    assert_eq!(keys_of(&full).len(), MAX_KEYFRAMES - 1);
+}
+
+#[test]
+fn an_inserted_position_key_keeps_the_lines_after_upright_ends() {
+    let key = |time, x, y, interpolation, leave: (f32, f32), arrive: (f32, f32)| PointKeyframe {
+        time: MediaTime(time),
+        value: Vec2::new(x, y),
+        interpolation,
+        out_tangent: Vec2::new(leave.0, leave.1),
+        in_tangent: Vec2::new(arrive.0, arrive.1),
+    };
+    for (case, interpolation, lines) in upright_segments() {
+        if matches!(interpolation, Interpolation::ValueBezier(_)) {
+            continue;
+        }
+        for bend in [0.0, 0.4] {
+            let before = AnimatedPoint::Keyframes {
+                keyframes: vec![
+                    key(
+                        100_000,
+                        0.1,
+                        0.2,
+                        interpolation.clone(),
+                        (0.0, bend),
+                        (bend, 0.1),
+                    ),
+                    key(
+                        200_000,
+                        0.7,
+                        0.9,
+                        Interpolation::Linear,
+                        (0.3, bend),
+                        (-bend, 0.0),
+                    ),
+                ],
+                before: Extrapolation::Linear,
+                after: Extrapolation::Linear,
+            };
+            let mut after = before.clone();
+            insert_point_key(&mut after, MediaTime(150_000), WIDE).expect("a cut");
+            let AnimatedPoint::Keyframes { keyframes, .. } = &after else {
+                panic!("still keyed");
+            };
+            assert_eq!(keyframes.len(), 3 + lines, "{case}");
+            for step in -200..=500 {
+                let time = MediaTime(step * 1_000);
+                let was = sample_point(&before, time, WIDE, &NONE);
+                let is = sample_point(&after, time, WIDE, &NONE);
+                let apart = (was.x - is.x).abs().max((was.y - is.y).abs());
+                assert!(
+                    apart < 2e-4,
+                    "{case}, {bend} at {step}: {was:?} became {is:?}"
+                );
+            }
+        }
+    }
+}

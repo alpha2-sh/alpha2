@@ -14,7 +14,7 @@ use super::{
     AudioTap, ChainControl, ChainLayout, ClipSlot, MAX_AUDIO_TAPS, MixNode, Settling, TapPoint,
     buffers, clip_slots, constant_value, push_effects,
 };
-use crate::EngineError;
+use crate::{EngineError, EngineProject};
 
 pub(super) struct MixGraph {
     pub(super) nodes: Vec<MixNode>,
@@ -43,7 +43,7 @@ pub(super) struct MasterChain<'a> {
 impl MixNode {
     fn new(
         id: AudioNodeRef,
-        track: Option<&Track>,
+        track: Option<(&Track, &EngineProject)>,
         (gain, pan): (&Animated<f32>, &Animated<f32>),
         effects: &[AudioEffect],
         format: Format,
@@ -59,12 +59,12 @@ impl MixNode {
         let control =
             ChainControl::new(std::mem::take(&mut chain_layout.retuned), &chain, max_block);
         let latency = i64::from(chain.latency_samples());
-        let clips: Vec<ClipSlot> = track.map_or_else(Vec::new, |track| {
-            clip_slots(&track.clips, layout, sample_rate, max_block)
+        let clips: Vec<ClipSlot> = track.map_or_else(Vec::new, |(track, snapshot)| {
+            clip_slots(&track.clips, snapshot, layout, sample_rate, max_block)
         });
         let node = Self {
             id,
-            track: track.map(|track| track.id.clone()),
+            track: track.map(|(track, _)| track.id.clone()),
             gain: gain.clone(),
             pan: pan.clone(),
             chain,
@@ -107,11 +107,12 @@ impl MixNode {
     }
 }
 
-fn nodes_of(project: &Project, format: Format) -> (Vec<MixNode>, Vec<ChainLayout>) {
+fn nodes_of(snapshot: &EngineProject, format: Format) -> (Vec<MixNode>, Vec<ChainLayout>) {
+    let project = snapshot.project();
     let tracks = project.timeline.tracks.iter().map(|track| {
         MixNode::new(
             AudioNodeRef::Track(track.id.clone()),
-            Some(track),
+            Some((track, snapshot)),
             (&track.audio.gain, &track.audio.pan),
             &track.audio.effects,
             format,
@@ -305,11 +306,12 @@ fn buffer_moving_faders_read_twice(nodes: &mut [MixNode], edges: &[Edge], max_bl
 
 impl MixGraph {
     pub(super) fn new(
-        project: &Project,
+        snapshot: &EngineProject,
         format: Format,
         master: &MasterChain<'_>,
         taps: &[AudioTap],
     ) -> Result<Self, EngineError> {
+        let project = snapshot.project();
         let routing = project
             .audio_routing()
             .map_err(|_| EngineError::InvalidAudioConfiguration)?;
@@ -319,7 +321,7 @@ impl MixGraph {
             &tapped.iter().map(|&(node, _)| node).collect::<Vec<_>>(),
         );
         let track_count = project.timeline.tracks.len();
-        let (mut nodes, chain_layouts) = nodes_of(project, format);
+        let (mut nodes, chain_layouts) = nodes_of(snapshot, format);
         debug_assert!(
             nodes
                 .iter()
