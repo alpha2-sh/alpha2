@@ -169,6 +169,20 @@ impl TextContent {
             && self.runs().iter().all(TextRun::is_valid)
     }
 
+    pub(crate) fn font_families<'a>(
+        &'a self,
+        base: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a str> {
+        let of_runs = self
+            .runs()
+            .iter()
+            .filter_map(|run| run.style.as_ref()?.font_family.as_ref()?.as_deref());
+        (!self.is_empty())
+            .then(|| base.into_iter().chain(of_runs))
+            .into_iter()
+            .flatten()
+    }
+
     /// Whether any run has a style.
     #[must_use]
     pub fn has_run_styles(&self) -> bool {

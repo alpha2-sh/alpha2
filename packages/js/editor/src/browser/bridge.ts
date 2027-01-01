@@ -373,6 +373,7 @@ interface PreviewEngine {
   invalidate(): void;
   stop(): void;
   setCaptionFonts(fonts: readonly CaptionFontLike[]): RefusedFont[];
+  readonly unmatchedFontFamilies: readonly string[];
   loadProject(project: Project, mode?: string): void;
   projectRuntimeEffects(): string[];
   resize(width: number, height: number): void;
@@ -451,6 +452,7 @@ interface UndecodableAudioSource {
 interface TextMeasurerHandle {
   clearFonts(): void;
   addFont(family: string, bytes: Uint8Array, faceIndex: number): void;
+  unmatchedFontFamilies(projectJson: string): string[];
   measure(generatorJson: string, width: number, height: number): string;
   measureLayout(
     generatorJson: string,
@@ -4521,6 +4523,7 @@ export function createBrowserBridge(
               videoConversion: exportConversion,
               decodeFallbacks: pixels.decodeFallbacks,
               silentAudioSources: silentAudio.map((source) => source.id),
+              unmatchedFontFamilies: renderer.unmatchedFontFamilies,
               renderer: renderer.rendererChoice,
             },
           } as unknown as ExportArtifact;

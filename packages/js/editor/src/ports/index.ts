@@ -121,7 +121,8 @@ export type ExportArtifact = (
   /**
    * The exporter's run report: timings, `performance` (with `memory` and `output`), rates. A
    * browser export adds `videoDecode` (the decode mode used), `videoConversion` (`engine` or
-   * `browser`), `silentAudioSources` (ids of sources whose audio was written silent) and
+   * `browser`), `silentAudioSources` (ids of sources whose audio was written silent),
+   * `unmatchedFontFamilies` (sorted families the drawn texts name that no supplied font has) and
    * `decodeFallbacks`, which lists per source the frames read by element seeks instead of decoding
    * (`kind: "element-seek"`, with reason, count and whether permanent) and sources that
    * `videoDecode: "software"` could not decode in software (`kind: "software-unavailable"`).

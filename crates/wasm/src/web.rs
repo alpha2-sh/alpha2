@@ -2928,6 +2928,14 @@ impl WebEffectRegistry {
         Ok(())
     }
 
+    /// Families that drawn texts asked for and no font of this renderer had, sorted, as spelled,
+    /// since the last `clearFonts`.
+    #[wasm_bindgen(getter, js_name = unmatchedFontFamilies)]
+    #[must_use]
+    pub fn unmatched_font_families(&self) -> Vec<String> {
+        self.texts.unmatched_font_families()
+    }
+
     /// Drops every font, and the text drawn with them.
     #[wasm_bindgen(js_name = clearFonts)]
     pub fn clear_fonts(&mut self) {
