@@ -230,6 +230,12 @@ impl<I> Player<I> {
         })
     }
 
+    /// Draws the next frame even when it is the one drawn last, for a host that could not present it.
+    /// The held frame is kept.
+    pub fn forget_shown(&mut self) {
+        self.shown = None;
+    }
+
     /// Drops the held frame, for example after a seek or project swap.
     pub fn reset(&mut self) {
         self.last_frame = None;

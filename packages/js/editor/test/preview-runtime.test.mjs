@@ -669,7 +669,14 @@ async function soundingSession(t, options) {
   const trackId = addColor(editor);
   await bridge.bindPreview(new FakeCanvas(64, 36));
   const mixer = globalThis.stubEngine.mixers.at(-1);
-  const sound = { calls: [], tick: null, updated: null, starting: null };
+  const sound = {
+    calls: [],
+    tick: null,
+    updated: null,
+    starting: null,
+    range: null,
+    movesRange: true,
+  };
   Object.defineProperties(mixer, {
     supported: { get: () => true },
     tick: { get: () => sound.tick },
@@ -680,10 +687,15 @@ async function soundingSession(t, options) {
     sound.calls.push("attach");
     return true;
   };
-  mixer.start = async (from) => {
+  mixer.start = async (from, _rate, range) => {
     await sound.starting;
     sound.calls.push("start");
     sound.tick = from;
+    sound.range = range;
+  };
+  mixer.setRange = (range) => {
+    if (sound.movesRange) sound.range = range;
+    return sound.movesRange;
   };
   mixer.stop = () => {
     if (sound.tick !== null) sound.calls.push("stop");
@@ -776,6 +788,137 @@ test(
     editor.dispose();
   },
 );
+
+const heardClock = () => ({
+  step: (_now, heard) => ({
+    tick: Math.floor((heard ?? 0) / 4000) * 4000,
+    waitForFrame: false,
+    free() {},
+  }),
+  free() {},
+});
+
+const exporting = (start, end) => ({
+  type: "metadata.update",
+  patch: { exportRange: { start, end } },
+});
+
+test(
+  "a loop with sound wraps the picture in place and the sound goes on",
+  { skip },
+  async (t) => {
+    const { editor, bridge, reported, sound } = await soundingSession(t);
+    globalThis.stubEngine.clock = heardClock;
+    ok(editor.dispatch(exporting(20_000, 60_000)));
+    await bridge.seek(40_000);
+    sound.calls.length = 0;
+    await bridge.play(1, { loop: true });
+    assert.deepEqual(sound.range, { start: 20_000, end: 60_000, loop: true });
+    for (const [heard, shown] of [
+      [56_000, 56_000],
+      [60_000, 20_000],
+      [99_999, 56_000],
+      [100_000, 20_000],
+      [180_000, 20_000],
+    ]) {
+      sound.tick = heard;
+      await settle(40);
+      assert.equal(bridge.tick, shown, `heard at ${heard}`);
+      assert.equal(latestEngine().renders.at(-1).seconds, shown / 120_000);
+      assert.equal(bridge.playing, true);
+    }
+    assert.deepEqual(sound.calls, ["start"]);
+
+    ok(editor.dispatch(exporting(20_000, 64_000)));
+    await settle(40);
+    assert.deepEqual(sound.calls, ["start"]);
+    assert.deepEqual(sound.range, { start: 20_000, end: 64_000, loop: true });
+    sound.movesRange = false;
+    ok(editor.dispatch(exporting(24_000, 64_000)));
+    await settle(40);
+    assert.deepEqual(sound.calls, ["start", "stop", "start"]);
+    assert.deepEqual(sound.range, { start: 24_000, end: 64_000, loop: true });
+    assert.equal(bridge.playing, true);
+
+    bridge.pause();
+    await bridge.seek(80_000);
+    await bridge.play(1, { loop: true });
+    assert.equal(sound.tick, 24_000, "a loop asked past its end starts over");
+    assert.deepEqual(reported, []);
+  },
+);
+
+test(
+  "a range without a loop ends the sound with it and shows its last frame",
+  { skip },
+  async (t) => {
+    const { editor, bridge, sound } = await soundingSession(t);
+    globalThis.stubEngine.clock = heardClock;
+    ok(editor.dispatch(exporting(0, 60_000)));
+    await bridge.play();
+    assert.deepEqual(sound.range, { start: 0, end: 60_000, loop: false });
+    sound.tick = 60_000;
+    await until(() => !bridge.playing);
+    await settle(20);
+    assert.equal(bridge.tick, 56_000);
+    assert.equal(latestEngine().renders.at(-1).seconds, 56_000 / 120_000);
+  },
+);
+
+for (const [policy, rate] of [
+  ["silent_scrub", 1],
+  ["silent_scrub", -1],
+  ["preserve_every_video_frame", 1],
+  ["preserve_every_video_frame", -1],
+  ["offline_exact", -1],
+])
+  test(
+    `a silent loop under ${policy} at ${rate} shows each frame of the range and stays playing`,
+    { skip },
+    async () => {
+      const { editor, bridge, reported } = await session();
+      addColor(editor);
+      const { PlaybackClock } = await engineWasm();
+      const waits = policy !== "silent_scrub";
+      globalThis.stubEngine.clock = (_policy, { num, den }, ...rest) =>
+        new PlaybackClock(policy, num, den, ...rest);
+      try {
+        await bridge.bindPreview(new FakeCanvas(64, 36));
+        ok(editor.dispatch(exporting(16_000, 32_000)));
+        await bridge.seek(rate > 0 ? 16_000 : 28_000);
+        const engine = latestEngine();
+        engine.renders.length = 0;
+        let stopped = false;
+        await bridge.play(rate, { policy, loop: true });
+        const from = performance.now();
+        while (performance.now() - from < 900) {
+          stopped ||= !bridge.playing;
+          await settle(5);
+        }
+        bridge.pause();
+        assert.equal(stopped, false);
+        const frames = engine.renders.map(({ seconds }) =>
+          Math.round(seconds * 30),
+        );
+        const range = rate > 0 ? [4, 5, 6, 7] : [7, 6, 5, 4];
+        assert.ok(frames.length >= 9, `${frames}`);
+        assert.ok(
+          frames.every((frame) => range.includes(frame)),
+          `${frames}`,
+        );
+        if (waits)
+          assert.deepEqual(
+            frames.slice(0, 9),
+            [...range, ...range, ...range].slice(0, 9),
+          );
+      } finally {
+        globalThis.stubEngine.clock = null;
+      }
+      assert.deepEqual(reported, []);
+      await bridge.dispose();
+      editor.dispose();
+    },
+  );
 
 test(
   "a draft and a committed edit play on without stopping the sound",

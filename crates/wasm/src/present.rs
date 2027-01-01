@@ -2,10 +2,11 @@
 
 use alpha2_engine::frame_store::StoredFrame;
 use alpha2_render::{PendingSourceWork, RenderedTexture, SourceView, UploadTexture};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use wasm_bindgen::prelude::*;
 
 use crate::error::Code;
+use crate::interop::DeviceHealth;
 use crate::web::{coded_error, invalid_state};
 
 /// Draws `source` into the canvas surface's current texture and presents it.
@@ -20,7 +21,7 @@ pub(crate) fn present_texture(
     presenter: Option<&alpha2_render::SurfacePresenter>,
     device: &wgpu::Device,
     gpu: &alpha2_gpu::GpuContext,
-    device_lost: &AtomicBool,
+    health: &DeviceHealth,
     source: &wgpu::TextureView,
 ) -> Result<(), JsValue> {
     let surface = surface.ok_or_else(|| invalid_state("renderer was created without a canvas"))?;
@@ -45,18 +46,18 @@ pub(crate) fn present_texture(
         }
         // A browser can drop a context's configuration while the device lives on (Firefox after
         // `transferToImageBitmap`), which wgpu reports as lost, so configure once more.
-        wgpu::CurrentSurfaceTexture::Lost if !device_lost.load(Ordering::Acquire) => {
+        wgpu::CurrentSurfaceTexture::Lost if !health.lost.load(Ordering::Acquire) => {
             let config = surface_config
                 .ok_or_else(|| invalid_state("surface configuration is unavailable"))?;
             surface.configure(device, config);
             match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(texture)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
-                _ => return Err(surface_lost(device_lost)),
+                _ => return Err(surface_lost(health)),
             }
         }
         wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Validation => {
-            return Err(surface_lost(device_lost));
+            return Err(surface_lost(health));
         }
         wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
             // The surface may return on the next frame; the binding stays usable.
@@ -77,9 +78,10 @@ pub(crate) fn present_texture(
     Ok(())
 }
 
-fn surface_lost(device_lost: &AtomicBool) -> JsValue {
-    device_lost.store(true, Ordering::Release);
-    coded_error(Code::GPU_DEVICE_LOST, "canvas GPU surface was lost")
+fn surface_lost(health: &DeviceHealth) -> JsValue {
+    const MESSAGE: &str = "canvas GPU surface was lost";
+    health.mark_lost("canvas-surface-lost", MESSAGE);
+    coded_error(Code::GPU_DEVICE_LOST, MESSAGE)
 }
 
 pub(crate) enum UploadedTextureBacking {
