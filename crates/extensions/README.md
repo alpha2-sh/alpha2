@@ -13,15 +13,23 @@ Hosts draw SVG, PDF and LaTeX sources once, at the size that fits the output. `a
 
 ## SVG
 
-An SVG is read as SVG 1.1 with the styles and selectors of CSS 2, `mix-blend-mode`, `isolation`, `transform-origin`, `context-fill` and CSS filter functions. What else would change the picture is left out and reported as `UnsupportedFeature`, with the path of the first element that uses it and the number of places:
+An SVG is read as SVG 1.1 with the styles and selectors of CSS 2, `mix-blend-mode`, `isolation`, `transform-origin`, `context-fill` and CSS filter functions. Of newer CSS it reads:
+
+- `rgb()`, `hsl()` and `hwb()` in every syntax of CSS Color 4, and `rebeccapurple`
+- `var()` of a variable with one value, set by a rule for `:root`, `svg` or `*` or by the `style` of the root, and else its fallback; a value fills in to at most 4,096 bytes
+- `transform` in two dimensions, with absolute lengths, angles and percentages of a scale
+- `x`, `y`, `width`, `height`, `cx`, `cy`, `r`, `rx`, `ry` and `d` set in a style, where the element has such an attribute
+- a plain color as the `background` of the root
+
+What else would change the picture is left out and reported as `UnsupportedFeature`, with the path of the first element that uses it and the number of places:
 
 | Left out | Examples |
 | --- | --- |
-| colors | `oklch()`, `lab()`, `hwb()`, `color()`, `color-mix()`, `rgb(0 0 0 / 50%)`, `hsl(200deg 80% 50%)`, `rebeccapurple` |
-| values | `var()`, `calc()`, `rem`, `vw` |
-| properties | `x`, `width`, `r`, `d` and the other geometry set in CSS; `transform` with units; `rotate`, `scale`, `translate`; `vector-effect`; `animation`; CSS shapes in `clip-path`, pictures in `mask`; a `background` on the root |
+| colors | `oklch()`, `lab()`, `color()`, `color-mix()`, system colors |
+| values | `calc()`, `rem`, `vw`; `var()` of a variable with several values, or set on another element |
+| properties | geometry set in CSS with `calc()` or without a unit; `transform` with percentages of a box, `em` or a third dimension; `rotate`, `scale`, `translate`; `vector-effect`; `animation`; CSS shapes in `clip-path`, pictures in `mask`; a `background` of the root that is more than a color |
 | elements | `foreignObject` without a branch of a `switch` that is read, `animate` and its kin, `textArea`, meshes and hatches; a `use` of another document |
-| style sheets | selectors past CSS 2 such as `:root`, `:nth-child()` and `:not()`; `@import`, `@media` other than for print or a dark screen, `@supports`, `@layer`; the styles after a value that CSS 2 cannot hold, such as a custom property |
+| style sheets | selectors past CSS 2 such as `:root`, `:nth-child()` and `:not()`; `@import`, `@media` other than for print or a dark screen, `@supports`, `@layer`; the styles after a value that CSS 2 cannot hold, such as `font: 12px/1.5 Arial` |
 
 ## Lottie
 

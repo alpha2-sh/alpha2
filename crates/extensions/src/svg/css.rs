@@ -48,17 +48,27 @@ pub(super) fn declarations(
     text: &str,
     block: Range<usize>,
 ) -> impl Iterator<Item = Declaration> + '_ {
-    split(text, block, b';').filter_map(|whole| {
+    whole_declarations(text, block).map(|(_, declaration)| declaration)
+}
+
+pub(super) fn whole_declarations(
+    text: &str,
+    block: Range<usize>,
+) -> impl Iterator<Item = (Range<usize>, Declaration)> + '_ {
+    let block_end = block.end;
+    split(text, block, b';').filter_map(move |whole| {
         let colon = until(text, whole.clone(), b":");
         if colon == whole.end {
             return None;
         }
         let value = colon + 1..whole.end;
         let value = value.start..until(text, value, b"!");
-        Some(Declaration {
+        let after = until(text, whole.end..block_end, b";");
+        let declaration = Declaration {
             name: trim(text, whole.start..colon),
             value: trim(text, value),
-        })
+        };
+        Some((whole.start..(after + 1).min(block_end), declaration))
     })
 }
 
@@ -80,7 +90,7 @@ pub(super) fn split(
     .filter(|part| !part.is_empty())
 }
 
-fn until(text: &str, range: Range<usize>, stops: &[u8]) -> usize {
+pub(super) fn until(text: &str, range: Range<usize>, stops: &[u8]) -> usize {
     let bytes = &text.as_bytes()[..range.end];
     let (mut at, mut depth) = (range.start, 0_usize);
     while at < range.end {
@@ -104,7 +114,7 @@ fn until(text: &str, range: Range<usize>, stops: &[u8]) -> usize {
     range.end
 }
 
-fn string_end(bytes: &[u8], open: usize) -> usize {
+pub(super) fn string_end(bytes: &[u8], open: usize) -> usize {
     let mut at = open + 1;
     while at < bytes.len() && bytes[at] != bytes[open] {
         at += if bytes[at] == b'\\' { 2 } else { 1 };

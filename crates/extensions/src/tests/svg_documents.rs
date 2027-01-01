@@ -1827,7 +1827,7 @@ fn unread_in(document: &str) -> Vec<(String, String, usize)> {
 fn a_value_of_an_svg_that_is_passed_over_is_reported_with_its_place() {
     for (body, feature, path, count) in [
         (
-            r#"<style>:root{--k:#0ff} .v{fill:var(--k,#f0f)}</style><g/><g><rect class="v"/><rect class="v"/></g>"#,
+            r#"<style>:root{--k:#0ff} g{--k:#ff0} .v{fill:var(--k,#f0f)}</style><g/><g><rect class="v"/><rect class="v"/></g>"#,
             "CSS variables",
             "/svg/g[2]/rect[1]",
             2,
@@ -1957,12 +1957,6 @@ fn an_element_or_rule_of_an_svg_that_is_passed_over_is_reported_with_its_place()
             r#"<text style="font:12px/1.5 Arial;fill:red"> </text>"#,
             "styles after one the CSS reader stops at",
             "/svg/text[1]",
-            2,
-        ),
-        (
-            r#"<g style="--a:1;fill:red;stroke:red"/>"#,
-            "styles after one the CSS reader stops at",
-            "/svg/g[1]",
             2,
         ),
     ] {

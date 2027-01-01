@@ -8,6 +8,7 @@ use svgtypes::{Color, FilterValueListParser, FuncIRI, IRI, Length, LengthListPar
 
 use super::css::{Statement, declarations, split, statements};
 use super::document::Styles;
+use super::modern::{geometry, is_page_share};
 use super::names::{Element, attributes, values};
 use crate::api::Diagnostic;
 
@@ -208,10 +209,12 @@ fn unread_value(node: Node<'_, '_>, declared: &Declared<'_>) -> Option<&'static 
             .any(|function| function.is_err())
             .then_some("filter functions the reader does not know"),
         Property::Geometry => {
-            let percent_of_page = is_root && value.ends_with('%');
+            let attribute = geometry(declared.name, value);
+            let written = attribute.is_some() && attribute == node.attribute(declared.name);
             (declared.styled
                 && is_sized_by(node.tag_name().name(), declared.name)
-                && !percent_of_page)
+                && !is_page_share(node, value)
+                && !written)
                 .then_some("geometry in CSS")
         }
         Property::Length => {
@@ -270,7 +273,7 @@ fn length(value: &str) -> &'static str {
     }
 }
 
-fn is_sized_by(tag: &str, name: &str) -> bool {
+pub(super) fn is_sized_by(tag: &str, name: &str) -> bool {
     match tag {
         "circle" => matches!(name, "cx" | "cy" | "r"),
         "ellipse" => matches!(name, "cx" | "cy" | "rx" | "ry"),

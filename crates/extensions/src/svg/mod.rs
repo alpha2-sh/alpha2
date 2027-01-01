@@ -12,6 +12,7 @@
 mod css;
 mod document;
 mod markup;
+mod modern;
 mod names;
 mod numbers;
 mod path_data;
@@ -304,6 +305,57 @@ impl Reading {
         self.text.store(left, Ordering::Relaxed);
         Ok(())
     }
+
+    fn take_steps(&self, steps: u64) {
+        self.steps.fetch_sub(steps, Ordering::Relaxed);
+    }
+
+    fn conversion<'a>(
+        &self,
+        xml: &'a roxmltree::Document<'_>,
+        depth: usize,
+    ) -> Result<(document::Conversion, document::Styles<'a>), ExtensionError> {
+        let allowance = document::Allowance {
+            steps: self.steps.load(Ordering::Relaxed),
+            depth,
+            held_bytes: self.held_bytes.load(Ordering::Relaxed),
+        };
+        document::conversion(xml, allowance)
+    }
+
+    fn parsed_again<'a>(
+        &self,
+        xml: roxmltree::Document<'a>,
+        rewritten: Option<&'a str>,
+    ) -> Result<roxmltree::Document<'a>, ExtensionError> {
+        let Some(rewritten) = rewritten else {
+            return Ok(xml);
+        };
+        self.take_text(rewritten.len().saturating_sub(xml.input_text().len()))?;
+        drop(xml);
+        parse_xml(rewritten)
+    }
+}
+
+fn malformed(error: &usvg::Error) -> ExtensionError {
+    ExtensionError::Malformed(error.to_string())
+}
+
+fn parse_xml(text: &str) -> Result<roxmltree::Document<'_>, ExtensionError> {
+    roxmltree::Document::parse_with_options(
+        text,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            nodes_limit: MAX_NODES,
+            ..roxmltree::ParsingOptions::default()
+        },
+    )
+    .map_err(|error| match error {
+        roxmltree::Error::NodesLimitReached => {
+            ExtensionError::Budget(format!("the SVG parses to more than {MAX_NODES} nodes"))
+        }
+        error => malformed(&usvg::Error::ParsingFailed(error)),
+    })
 }
 
 fn too_much_text(limit: usize) -> ExtensionError {
@@ -320,55 +372,41 @@ fn read_document(
     options: &Options,
     reading: &Reading,
 ) -> Result<Tree, ExtensionError> {
-    let malformed = |error: usvg::Error| ExtensionError::Malformed(error.to_string());
     reading.take_text(text.len())?;
-    let text = std::str::from_utf8(text).map_err(|_| malformed(usvg::Error::NotAnUtf8Str))?;
+    let text = std::str::from_utf8(text).map_err(|_| malformed(&usvg::Error::NotAnUtf8Str))?;
     let base = reading.nesting.load(Ordering::Relaxed);
     let limit = MAX_NESTING.saturating_sub(base);
     // The parser copies or reads every byte an entity reference expands to.
     reading.take_text(markup::entity_expansion(text, limit)?)?;
-    let xml = roxmltree::Document::parse_with_options(
-        text,
-        roxmltree::ParsingOptions {
-            allow_dtd: true,
-            nodes_limit: MAX_NODES,
-            ..roxmltree::ParsingOptions::default()
-        },
-    )
-    .map_err(|error| match error {
-        roxmltree::Error::NodesLimitReached => {
-            ExtensionError::Budget(format!("the SVG parses to more than {MAX_NODES} nodes"))
-        }
-        error => malformed(usvg::Error::ParsingFailed(error)),
-    })?;
-    let steps = reading.steps.load(Ordering::Relaxed);
-    let held_bytes = reading.held_bytes.load(Ordering::Relaxed);
-    let (conversion, styles) = document::conversion(
-        &xml,
-        document::Allowance {
-            steps,
-            depth: limit,
-            held_bytes,
-        },
-    )?;
+    let xml = parse_xml(text)?;
+    let spelled_out = modern::spelled_out(&xml, reading.text.load(Ordering::Relaxed))
+        .map_err(|modern::TooLong| too_much_text(reading.limit))?;
+    let xml = reading.parsed_again(xml, spelled_out.as_deref())?;
+    let sized = if modern::sizes_shapes(&xml) {
+        let (conversion, styles) = reading.conversion(&xml, limit)?;
+        reading.take_steps(conversion.steps);
+        modern::sized(&xml, &styles)
+    } else {
+        None
+    };
+    let xml = reading.parsed_again(xml, sized.as_deref())?;
+    let (conversion, styles) = reading.conversion(&xml, limit)?;
     numbers::check(&xml)?;
     reading
         .unread
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .scan(&xml, &styles);
-    reading
-        .steps
-        .store(steps - conversion.steps, Ordering::Relaxed);
+    reading.take_steps(conversion.steps);
     reading
         .held_bytes
-        .store(held_bytes - conversion.held_bytes, Ordering::Relaxed);
+        .fetch_sub(conversion.held_bytes, Ordering::Relaxed);
     reading
         .nesting
         .store(base + conversion.depth, Ordering::Relaxed);
     let tree = Tree::from_xmltree(&xml, options);
     reading.nesting.store(base, Ordering::Relaxed);
-    tree.map_err(malformed)
+    tree.map_err(|error| malformed(&error))
 }
 
 /// Parses a document with only `resolver`'s resources, at most `text` bytes of SVG text and

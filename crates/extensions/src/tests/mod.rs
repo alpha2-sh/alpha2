@@ -52,6 +52,8 @@ mod providers;
 mod sequences;
 #[cfg(feature = "svg")]
 mod svg_documents;
+#[cfg(feature = "svg")]
+mod svg_styles;
 
 fn corpus(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
