@@ -187,6 +187,7 @@ impl ActiveIndex {
         let mut entries = Vec::new();
         let mut transitions = Vec::new();
         let matte_sources = project.timeline.matte_sources();
+        let joins = std::sync::Arc::new(crate::joins::Joins::of(project));
         let mixed = project
             .timeline
             .tracks
@@ -232,6 +233,7 @@ impl ActiveIndex {
                     timeline_range: clip.timeline_range,
                     source_range: clip.source_range,
                     time_map: clip.time_map.clone(),
+                    joined: joins.get(&clip.id).cloned(),
                     visual: clip.visual.clone(),
                     motion_blur: clip.motion_blur,
                     // Validation guarantees the composition exists.
@@ -326,6 +328,7 @@ impl ActiveIndex {
             max_active,
             data: crate::DataIndex::after(
                 project,
+                &joins,
                 previous.map(|(project, index)| (project, &index.data)),
             ),
             generators: lookup.into_planned(),

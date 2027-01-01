@@ -60,13 +60,8 @@ impl ActiveAudioClip<'_> {
     /// Maps a timeline timestamp inside [`Self::timeline_range`] to source time.
     #[must_use]
     pub fn source_time_at(&self, time: MediaTime) -> Option<MediaTime> {
-        crate::map_source_time(
-            self.timeline_range,
-            self.source_range,
-            self.time_map,
-            crate::Mirror::TICK,
-            time,
-        )
+        crate::Placement::alone(self.timeline_range, self.source_range, self.time_map)
+            .source_time(crate::Mirror::TICK, time)
     }
 }
 
@@ -197,14 +192,10 @@ fn fill_span<'a, 's>(
                 return;
             }
             // Reject retiming the mixer could not map, matching visual evaluation.
-            if crate::map_source_time(
-                entry.timeline_range,
-                entry.source_range,
-                &entry.time_map,
-                crate::Mirror::TICK,
-                active_range.start(),
-            )
-            .is_none()
+            if entry
+                .placement()
+                .source_time(crate::Mirror::TICK, active_range.start())
+                .is_none()
             {
                 if unmappable.is_none_or(|first| mix_order(entry) < mix_order(first)) {
                     unmappable = Some(entry);

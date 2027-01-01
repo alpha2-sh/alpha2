@@ -263,7 +263,8 @@ fn timeline_ranges(
         ),
         DataAnchor::Source { source_id } => {
             let intervals = SourceIntervals::new(intervals);
-            for times in clip_times(project, targets, source_id) {
+            let joins = crate::joins::Joins::of(project);
+            for times in clip_times(project, &joins, targets, source_id) {
                 for (start, end) in intervals.reaching(times.shown_ends()) {
                     let mapped = times.timeline_ranges(*start, *end).unwrap_or_default();
                     ranges.extend(
@@ -280,6 +281,7 @@ fn timeline_ranges(
 
 fn clip_times<'a>(
     project: &Project,
+    joins: &'a crate::joins::Joins,
     targets: &[(usize, &'a Clip)],
     source: &SourceId,
 ) -> impl Iterator<Item = crate::ClipTimes<'a>> {
@@ -287,9 +289,7 @@ fn clip_times<'a>(
     targets
         .iter()
         .filter(move |(_, clip)| &clip.source_id == source)
-        .filter_map(move |(_, clip)| {
-            crate::ClipTimes::new(clip.timeline_range, clip.source_range, &clip.time_map, rate)
-        })
+        .filter_map(move |(_, clip)| crate::ClipTimes::placed(joins.placement(clip), rate))
 }
 
 struct SourceIntervals {
@@ -1060,7 +1060,8 @@ fn split_cuts(
         DataAnchor::Timeline => instants.into_iter().map(snapped).collect(),
         DataAnchor::Source { source_id } => {
             instants.sort_unstable();
-            clip_times(project, targets, source_id)
+            let joins = crate::joins::Joins::of(project);
+            clip_times(project, &joins, targets, source_id)
                 .flat_map(|times| {
                     let (low, high) = times.shown_ends();
                     let first = instants.partition_point(|time| time.ticks() < low);

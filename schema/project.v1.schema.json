@@ -6810,7 +6810,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The input as it is `offset` later in composition time (earlier when negative): every\nnode it is drawn from is sampled at the shifted time, and a clip node shows the clip at\nthe matching timeline time, transparent outside the clip. Offsets nest and add. The\ninput may not reach a group input, nor the clip node of a composition that an\nadjustment clip or a clip of a composition source shows.",
+          "description": "The input as it is `offset` later in composition time (earlier when negative): every\nnode it is drawn from is sampled at the shifted time, and a clip node shows the clip at\nthe matching timeline time. Outside the clip that is the picture of the clips joined to\nit, and transparent where there is none. Clips are joined where one of a track starts at\nthe end of another and reads the same source on from there at the same speed and in the\nsame direction, as the two parts of a cut do. Offsets nest and add. The input may not\nreach a group input, nor the clip node of a composition that an adjustment clip or a clip\nof a composition source shows.",
           "properties": {
             "input": {
               "anyOf": [
