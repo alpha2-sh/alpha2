@@ -1296,22 +1296,21 @@ fn data_made_from_other_media_is_reported_stale() {
     );
 }
 
+fn online_with(streams: Option<StreamTopology>, listed: Vec<AudioStreamFacts>) -> AssetEntry {
+    let fingerprint = MediaFingerprint {
+        streams,
+        ..MediaFingerprint::default()
+    };
+    AssetEntry {
+        audio_streams: Some(listed),
+        ..entry(OriginalState::Online { fingerprint }, Vec::new())
+    }
+}
+
 #[test]
 fn a_source_whose_file_has_no_stream_of_its_kind_blocks_every_purpose() {
     let picture = || Some(alpha2_model::VideoStreamShape::new(1920, 1080, None));
     let sound = || Some(alpha2_model::AudioStreamShape::new(2, 48_000));
-    let original = |streams: Option<StreamTopology>, listed: Vec<AudioStreamFacts>| AssetEntry {
-        audio_streams: Some(listed),
-        ..entry(
-            OriginalState::Online {
-                fingerprint: MediaFingerprint {
-                    streams,
-                    ..MediaFingerprint::default()
-                },
-            },
-            Vec::new(),
-        )
-    };
     let adpcm = || {
         let mut facts = AudioStreamFacts::new(1, false);
         facts.codec = Some("adpcm_ima_wav".into());
@@ -1380,7 +1379,7 @@ fn a_source_whose_file_has_no_stream_of_its_kind_blocks_every_purpose() {
                 source.kind = kind;
                 source.fingerprint = None;
             });
-        let catalog = catalog(original(streams.clone(), listed));
+        let catalog = catalog(online_with(streams.clone(), listed));
         for purpose in [MediaPurpose::Preview, MediaPurpose::ExportOriginal] {
             let report = conform(&project, &catalog, purpose);
             assert_eq!(
@@ -1391,13 +1390,20 @@ fn a_source_whose_file_has_no_stream_of_its_kind_blocks_every_purpose() {
             assert_eq!(report.ready, expected.is_none(), "{kind:?} {streams:?}");
         }
     }
+}
 
+#[test]
+fn a_ready_proxy_does_not_hide_that_the_original_has_no_video() {
+    let sound = StreamTopology {
+        video: None,
+        audio: Some(alpha2_model::AudioStreamShape::new(2, 48_000)),
+    };
     let proxied = AssetEntry {
         proxies: vec![ProxyVariant {
             made_from: MediaFingerprint::default(),
             ..proxy("half")
         }],
-        ..original(topology(None, sound()), vec![])
+        ..online_with(Some(sound), vec![])
     };
     let json = serde_json::to_value(conform(
         &project(),

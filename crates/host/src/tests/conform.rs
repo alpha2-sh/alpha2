@@ -979,14 +979,13 @@ fn conform_reports_data_made_from_other_media_as_stale() {
     assert!(relinked.report.ready, "stale data never blocks");
 }
 
-/// A RIFF WAVE file of two blocks of IMA ADPCM (format tag 0x11), which FFmpeg reads and the
-/// decoder list leaves out.
 fn write_adpcm_wav(path: &Path) {
+    const WAVE_FORMAT_IMA_ADPCM: u16 = 0x11;
     const BLOCK: u16 = 256;
     const SAMPLES_PER_BLOCK: u16 = (BLOCK - 4) * 2 + 1;
     let data = vec![0_u8; usize::from(BLOCK) * 2];
     let mut fmt = Vec::new();
-    for word in [0x11_u16, 1] {
+    for word in [WAVE_FORMAT_IMA_ADPCM, 1] {
         fmt.extend(word.to_le_bytes());
     }
     for long in [8_000_u32, 4_055] {
