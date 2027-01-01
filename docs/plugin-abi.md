@@ -300,7 +300,7 @@ All surfaces report the same canonical error codes (see also [`host-protocol.md#
 | `PLUGIN_UNSUPPORTED_FEATURE` | Unsupported wasm feature or unknown host import. |
 | `PLUGIN_LOAD_FAILED` | Malformed manifest, disallowed URL, or unloadable artifact. |
 | `PLUGIN_TRAPPED` | wasm trap, caught native panic, worker exit without reply (`details.exit`/`details.signal`), or worker protocol violation (`details.wire`). |
-| `PLUGIN_LIMIT` | Memory/table cap exceeded, or call deadline exceeded (wasm or worker-isolated native). |
+| `PLUGIN_LIMIT` | Memory/table cap exceeded, a wasm module that takes too much memory or time to compile (on `alpha2-host`), or call deadline exceeded (wasm or worker-isolated native). |
 | `PLUGIN_RESOURCE_INVALID` | Invalid supplied slot file (`details`: `{ "slot", "reason" }` where `reason` is `missing`, `unknown_slot`, `shape`, `too_large`, `too_many_files` (> 1,024 across slots), `too_deep` (> 8 or cyclic), `name_too_long` (> 512 bytes), or `not_utf8`). |
 | `INVALID_EMIT` | Emit batch refused by session validation or data limits. |
 | `EXTRACTOR_FAILED` | Plugin call returned `1` (carries the plugin's `fail` message). |

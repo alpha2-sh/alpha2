@@ -18,6 +18,9 @@ use alpha2_test_support::plugins::Prepacked;
 
 use super::*;
 
+#[global_allocator]
+static ALLOCATOR: alpha2_os::LimitedAllocator = alpha2_os::LimitedAllocator;
+
 pub(super) const MANIFEST_SHA256: &str =
     "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
@@ -158,7 +161,7 @@ impl Fetch for Local {
 }
 
 /// A manifest entry for `path`, which lies under `built().dir`.
-fn entry(path: &Path) -> Value {
+pub(super) fn entry(path: &Path) -> Value {
     let bytes = std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let url = path
         .strip_prefix(&built().dir)

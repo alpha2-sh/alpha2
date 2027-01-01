@@ -16,7 +16,7 @@ use super::PartialFile;
 
 const TAG: &[u8; 16] = b"alpha2-cwasm-1\0\0";
 const DIGEST_BYTES: usize = 32;
-const MAX_FILE_BYTES: u64 = 1 << 30;
+pub(super) const MAX_FILE_BYTES: u64 = 1 << 30;
 const LAST_USE_STEP: Duration = Duration::from_mins(30);
 
 pub(super) struct ModuleFile {
@@ -89,6 +89,10 @@ impl ModuleFile {
             Ok(payload) => payload,
             Err(error) => return skipped(&self.path(), &error.to_string()),
         };
+        self.store_machine_code(&payload);
+    }
+
+    pub(super) fn store_machine_code(&self, payload: &[u8]) {
         if payload.len() as u64 + (TAG.len() + DIGEST_BYTES) as u64 > MAX_FILE_BYTES
             || !self.private_directory()
         {
@@ -96,8 +100,8 @@ impl ModuleFile {
         }
         let written = PartialFile::create(&self.directory, &self.name).and_then(|mut partial| {
             partial.write_all(TAG)?;
-            partial.write_all(&Sha256::digest(&payload))?;
-            partial.write_all(&payload)?;
+            partial.write_all(&Sha256::digest(payload))?;
+            partial.write_all(payload)?;
             partial.publish(&self.path())
         });
         if let Err(error) = written {
@@ -133,10 +137,11 @@ fn checked(bytes: &[u8]) -> Option<&[u8]> {
 
 #[expect(
     unsafe_code,
-    reason = "wasmtime runs the bytes as machine code; only this user can write the directory they come from"
+    reason = "wasmtime runs the bytes as machine code; they come from a directory only this user can write or from this program's own worker"
 )]
-fn deserialize(engine: &Engine, payload: &[u8]) -> wasmtime::Result<Module> {
-    // SAFETY: `Module::serialize` made the payload, in a directory only this user can write.
+pub(super) fn deserialize(engine: &Engine, payload: &[u8]) -> wasmtime::Result<Module> {
+    // SAFETY: `Module::serialize` or `Engine::precompile_module` made the payload, in a directory
+    // only this user can write or in a worker that is this program itself.
     unsafe { Module::deserialize(engine, payload) }
 }
 

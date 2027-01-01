@@ -65,7 +65,7 @@ Private cache directories (such as `ALPHA2_PLUGIN_CACHE` and its `native/` and `
 - **Unix**: checks `symlink_metadata`, refuses symlinks and group/other permission bits, enforces mode `0700` owned by the current user, and verifies ancestor directories are not world-writable without the sticky bit.
 - **Windows**: applies a protected DACL granting access to the current user, `SYSTEM`, and `Administrators` to the directory and to every missing parent it creates, refuses reparse points, requires the current user as owner (or `Administrators` when the process runs with that group enabled), and refuses an allow ACE granting any write right to anyone else, as well as ACE types it cannot check; deny ACEs are ignored. Existing parents are not examined. A directory refused this way names the SID that can write it; remove that ACE (`icacls <dir> /remove <sid>`) or point the cache elsewhere.
 - **macOS native plugin cache**: native plugin copies cached under `native/` are ad-hoc signed with `codesign --force --sign - --identifier <sha256>` and paired with an atomic `.signed-sha256` sidecar whose digest is verified before loading. A host signed with library validation cannot load them; see [Signing the macOS host into an application](native.md#signing-the-macos-host-into-an-application).
-- **Compiled wasm modules**: `compiled/` holds machine code that the host runs in its own process. Its digest finds damage but not tampering, since whoever can write a file can write its digest. Only the directory's permissions protect it: do not share one `ALPHA2_PLUGIN_CACHE` between hosts of different trust.
+- **Compiled wasm modules**: `compiled/` holds machine code that the host runs in its own process, made by a worker that is the host's own program. Its digest finds damage but not tampering, since whoever can write a file can write its digest. Only the directory's permissions protect it: do not share one `ALPHA2_PLUGIN_CACHE` between hosts of different trust.
 
 ## Readers
 
@@ -155,7 +155,7 @@ Each boundary below fails with a typed error before or while performing work:
 - **Diagnose**: recoveries, diagnostics and fixes are capped and their cost is linear in the document ([Diagnostics: Limits](diagnostics.md#limits)).
 - **Caption files**: cue and word count limits, and file size capped at the project document limit.
 - **Runtime effects**: definition size, code rules, allowed calls, and a cost model.
-- **wasm plugins**: one feature set for native and browser loaders ([Plugin ABI: Trust](plugin-abi.md#trust)), one memory up to `--plugin-memory-limit` (1 GiB default, 2 GiB max), 1,048,576 table elements, `--plugin-call-timeout` per call, output data limits, and pinned size/hash checks on plugin files.
+- **wasm plugins**: one feature set for native and browser loaders ([Plugin ABI: Trust](plugin-abi.md#trust)), one memory up to `--plugin-memory-limit` (1 GiB default, 2 GiB max), 1,048,576 table elements, `--plugin-call-timeout` per call, output data limits, and pinned size/hash checks on plugin files. A module is compiled in a worker process with a memory limit of at most 2 GiB and a deadline of five minutes or the call timeout, except with `--plugin-isolation in-process`.
 - **Native plugins in a worker**: `--plugin-call-timeout` per call (enforced by killing the worker and its child processes) and output data limits.
 - **Render cache**: disk quota (4 GiB by default).
 

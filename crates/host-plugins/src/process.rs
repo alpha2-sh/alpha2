@@ -45,36 +45,34 @@ impl Parked for PluginWorker {
     }
 }
 
-fn cancel_check(cancel: &CancelToken) -> CancelCheck {
+pub(super) fn cancel_check(cancel: &CancelToken) -> CancelCheck {
     let cancel = cancel.clone();
     Arc::new(move || cancel.is_cancelled())
 }
 
-/// The details and message of a worker that ended without its reply.
-fn crash(status: Option<ExitStatus>) -> PluginError {
+pub(super) fn crash(what: &str, code: &'static str, status: Option<ExitStatus>) -> PluginError {
     let mut details = serde_json::Map::new();
     let ended = alpha2_host_worker::ended(status);
     let message = match (ended.signal, ended.exit) {
         (Some(signal), _) => {
             details.insert("signal".to_owned(), signal.into());
             if signal == 9 {
-                "the plugin process was killed (signal 9), possibly for running out of memory"
-                    .to_owned()
+                format!("the {what} was killed (signal 9), possibly for running out of memory")
             } else {
-                format!("the plugin process crashed (signal {signal})")
+                format!("the {what} crashed (signal {signal})")
             }
         }
-        (None, Some(code)) => {
-            details.insert("exit".to_owned(), code.into());
+        (None, Some(exit)) => {
+            details.insert("exit".to_owned(), exit.into());
             if cfg!(windows) {
-                format!("the plugin process ended without its reply (exit code {code:#010x})")
+                format!("the {what} ended without its reply (exit code {exit:#010x})")
             } else {
-                format!("the plugin process ended without its reply (exit code {code})")
+                format!("the {what} ended without its reply (exit code {exit})")
             }
         }
-        (None, None) => "the plugin process ended without its reply".to_owned(),
+        (None, None) => format!("the {what} ended without its reply"),
     };
-    PluginError::new(codes::TRAPPED, message).with_details(details)
+    PluginError::new(code, message).with_details(details)
 }
 
 fn wire_violation(what: &str) -> PluginError {
@@ -255,7 +253,6 @@ impl ProcessTransport {
     }
 
     fn read_hello(&mut self) -> Result<(), PluginError> {
-        let failed = |why: String| PluginError::new(codes::LOAD_FAILED, why);
         self.arm(self.deadline);
         let hello = self.worker.as_mut().map_or_else(
             || Err(WireError::Closed { clean: true }),
@@ -269,25 +266,15 @@ impl ProcessTransport {
         );
         self.disarm();
         match hello {
-            Ok(ChildMessage::Hello(hello))
-                if hello.wire == wire::WIRE_VERSION
-                    && hello.host_core == env!("CARGO_PKG_VERSION") =>
-            {
-                Ok(())
-            }
-            Ok(ChildMessage::Hello(hello)) => {
-                if let Some(worker) = &self.worker {
-                    worker.live.kill(Killed::Wire);
+            Ok(ChildMessage::Hello(hello)) => match hello.refusal() {
+                None => Ok(()),
+                Some(why) => {
+                    if let Some(worker) = &self.worker {
+                        worker.live.kill(Killed::Wire);
+                    }
+                    Err(PluginError::new(codes::LOAD_FAILED, why))
                 }
-                Err(failed(format!(
-                    "the plugin worker is another build (wire {}, alpha2-host-plugins {}); this \
-                     host speaks wire {} as alpha2-host-plugins {}",
-                    hello.wire,
-                    hello.host_core,
-                    wire::WIRE_VERSION,
-                    env!("CARGO_PKG_VERSION")
-                )))
-            }
+            },
             Ok(_) => Err(self.violation("a first frame that is not hello")),
             Err(error) => Err(self.ended(&error, self.deadline)),
         }
@@ -383,7 +370,7 @@ impl ProcessTransport {
                 }
                 wire_violation(&format!("{error} while the worker lives"))
             }
-            None => crash(status),
+            None => crash("plugin process", codes::TRAPPED, status),
         };
         self.broken = Some(failure.clone());
         failure

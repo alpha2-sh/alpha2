@@ -1,4 +1,4 @@
-//! The worker process that runs one native plugin for its host.
+//! The worker process that runs one native plugin or compiles one wasm module for its host.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -48,7 +48,8 @@ impl Forward for WireForward {
 
 /// Runs a plugin worker: call it from a subcommand of a program that loads plugins, which a
 /// [`super::WorkerCommand`] names. It takes its standard input and output as the host's pipes and
-/// never returns.
+/// never returns. The memory limit of a module compile is exact when
+/// [`alpha2_os::LimitedAllocator`] is the program's global allocator.
 pub fn main() -> ! {
     let (mut input, output) = enter("plugin worker");
     let writer: Writer = Arc::new(Mutex::new(output));
@@ -117,6 +118,19 @@ fn serve(input: &mut BufReader<Input>, writer: &Writer) -> ! {
                     send(writer, child::LOAD_FAILED, &[&seq, &failure]);
                 }
             },
+            (host::COMPILE, None) => match compile(&frame.payload) {
+                Some(Ok(machine_code)) => {
+                    for part in machine_code.chunks(wire::MAX_CHILD_FRAME_BYTES) {
+                        send(writer, child::MACHINE_CODE, &[part]);
+                    }
+                    send(writer, child::COMPILED, &[&seq]);
+                }
+                Some(Err(error)) => {
+                    let failure = serde_json::to_vec(&Failure::from(&error)).unwrap_or_default();
+                    send(writer, child::COMPILE_FAILED, &[&seq, &failure]);
+                }
+                None => alpha2_os::exit_without_handlers(BROKEN_WIRE_EXIT),
+            },
             (host::REGION, _) => match region.flatten() {
                 Some(Ok(region)) => {
                     mapped = Some(region);
@@ -151,6 +165,21 @@ fn serve(input: &mut BufReader<Input>, writer: &Writer) -> ! {
             (_, None) => alpha2_os::exit_without_handlers(BROKEN_WIRE_EXIT),
         }
     }
+}
+
+fn compile(payload: &[u8]) -> Option<Result<Vec<u8>, PluginError>> {
+    let (limit, module) = payload.split_first_chunk::<8>()?;
+    let limit = u64::from_le_bytes(*limit);
+    Some(
+        alpha2_os::limit_own_memory(limit)
+            .map_err(|error| {
+                PluginError::new(
+                    codes::LOAD_FAILED,
+                    format!("the compile worker's memory limit: {error}"),
+                )
+            })
+            .and_then(|()| super::wasm::machine_code(module, limit)),
+    )
 }
 
 fn shared_video(
