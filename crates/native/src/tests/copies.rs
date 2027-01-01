@@ -803,3 +803,23 @@ fn sound_joined_from_two_parts_is_not_copied() {
         );
     }
 }
+
+#[test]
+fn a_stream_declares_what_the_sequence_its_pictures_use_declares() {
+    for name in ["h264-two-sps.mp4", "hevc-two-sps.mp4"] {
+        let source = alpha2_host_media::remote::SourceLocation::from(&corpus(name));
+        let input = crate::decode::open_input(&source).expect("opens");
+        let parameters = input.streams()[0].codecpar();
+        let extradata = alpha2_ffmpeg_bridge::codec_parameters_extradata(&parameters);
+        let vui = crate::passthrough::stream_vui(&source, 0, parameters.codec_id, &extradata);
+        let vui = vui.expect("a VUI");
+        let four_thirds = alpha2_media::SampleAspectRatio { num: 4, den: 3 };
+        assert_eq!(vui.sample_aspect_ratio, Some(four_thirds), "{name}");
+        assert!(vui.signal.expect("a signal").full_range, "{name}");
+
+        let probed = crate::probe(&source).expect("probed");
+        let video = &probed.streams[0];
+        assert_eq!(video.dimensions, Some((128, 90)), "{name}");
+        assert_eq!(video.sample_aspect_ratio, four_thirds, "{name}");
+    }
+}

@@ -236,6 +236,19 @@ fn facts_left_to_the_packets_are_those_of_a_file_that_lists_them() {
 }
 
 #[test]
+fn facts_are_those_of_the_sequence_the_pictures_use() {
+    for name in ["h264-two-sps.mp4", "hevc-two-sps.mp4"] {
+        let video = probe(name).tracks[0].video.clone().expect("pictures");
+        assert_eq!((video.coded_width, video.coded_height), (128, 90), "{name}");
+        assert_eq!(video.sample_aspect_ratio, Some(Ratio { num: 4, den: 3 }));
+        let color = video.color.expect("a color");
+        assert_eq!(color.range, alpha2_media::ColorRange::Full, "{name}");
+        let shape = opaque_picture(&corpus(name), &CancelToken::default()).expect("opaque");
+        assert_eq!((shape.size, shape.pixel_aspect), ((128, 90), (4, 3)));
+    }
+}
+
+#[test]
 fn audio_streams_are_listed_with_the_default_and_the_kind_follows_the_tracks() {
     let two = probe("audio-two-streams.mov");
     assert_eq!(two.kind, ProbedKind::Audio);

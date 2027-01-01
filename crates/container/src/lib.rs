@@ -205,12 +205,14 @@ impl VideoTrack {
     }
 
     /// The track from the key picture in `packet` on, whose parameter sets replace those of the
-    /// record: the record, the size and the reorder depth they state. `None` when they change
-    /// nothing, and for codecs without parameter sets.
+    /// record: the record, with the SPS the picture uses first, the size and the reorder depth they
+    /// state. `None` when they change nothing, and for codecs without parameter sets.
     #[must_use]
     pub fn with_sets_of(&self, packet: &[u8]) -> Option<Self> {
         let codec = self.parameter_set_codec()?;
-        let record = parameter_sets::record_after(codec, &self.codec_private, packet)?;
+        let after = parameter_sets::record_after(codec, &self.codec_private, packet);
+        let before = after.as_deref().unwrap_or(&self.codec_private);
+        let record = parameter_sets::record_in_use(codec, before, packet).or(after)?;
         let visible = parameter_sets::crop_window(codec, &record)?.visible()?;
         let mut next = Self {
             width: visible.width,
@@ -275,22 +277,25 @@ impl VideoTrack {
     }
 
     fn needs_sets_of_packets(&self) -> bool {
-        self.parameter_set_codec()
-            .is_some_and(|codec| parameter_sets::lacks_parameter_sets(codec, &self.codec_private))
+        self.parameter_set_codec().is_some_and(|codec| {
+            parameter_sets::lacks_parameter_sets(codec, &self.codec_private)
+                || parameter_sets::lists_several_sequences(codec, &self.codec_private)
+        })
     }
 
     pub(crate) fn take_sets_of_packet(&mut self, packet: &[u8]) {
-        if !self.needs_sets_of_packets() {
-            return;
-        }
-        let Some(record) = self
-            .parameter_set_codec()
-            .and_then(|codec| parameter_sets::completed_record(codec, &self.codec_private, packet))
-        else {
+        let Some(codec) = self.parameter_set_codec() else {
             return;
         };
-        self.reorder_depth = mp4::nal::declared_reorder_depth(self.codec, &record);
-        self.codec_private = record.into();
+        for next in [
+            parameter_sets::completed_record,
+            parameter_sets::record_in_use,
+        ] {
+            if let Some(record) = next(codec, &self.codec_private, packet) {
+                self.reorder_depth = mp4::nal::declared_reorder_depth(self.codec, &record);
+                self.codec_private = record.into();
+            }
+        }
     }
 }
 

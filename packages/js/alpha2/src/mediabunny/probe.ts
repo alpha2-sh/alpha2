@@ -18,6 +18,7 @@ import {
 import {
   type ChromaSiting,
   chromaSitingForStream,
+  needsFirstPacket,
   type PictureSize,
   type SampleAspect,
   sampleAspectForStream,
@@ -69,13 +70,16 @@ const nullOnFailure: HeaderRead = (reading) => reading.catch(() => null);
 async function streamHeader(
   track: InputVideoTrack,
   packets: EncodedPacketSink,
+  binding: VideoHeaderBinding,
   read = nullOnFailure,
 ): Promise<StreamHeader> {
   const config = await read(track.getDecoderConfig());
   const description = config?.description ?? undefined;
-  const first =
-    description === undefined ? await read(packets.getFirstPacket()) : null;
-  return [config?.codec ?? track.codec, description, first?.data];
+  const codec = config?.codec ?? track.codec;
+  const first = needsFirstPacket(binding, codec, description)
+    ? await read(packets.getFirstPacket())
+    : null;
+  return [codec, description, first?.data];
 }
 
 export async function streamChromaSiting(
@@ -85,7 +89,7 @@ export async function streamChromaSiting(
 ): Promise<ChromaSiting> {
   return chromaSitingForStream(
     binding,
-    ...(await streamHeader(track, packets)),
+    ...(await streamHeader(track, packets, binding)),
   );
 }
 
@@ -105,7 +109,7 @@ export async function streamSampleAspect(
   if (declared && declared.num !== declared.den) return declared;
   return sampleAspectForStream(
     binding,
-    ...(await streamHeader(track, packets, read)),
+    ...(await streamHeader(track, packets, binding, read)),
   );
 }
 
@@ -122,7 +126,7 @@ export async function streamVisibleSize(
   return (
     visibleSizeForStream(
       binding,
-      ...(await streamHeader(track, packets, read)),
+      ...(await streamHeader(track, packets, binding, read)),
     ) ?? {
       width: track.codedWidth,
       height: track.codedHeight,

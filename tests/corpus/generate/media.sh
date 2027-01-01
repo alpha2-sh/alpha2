@@ -619,6 +619,17 @@ PATCH
       -an -c:v "$codec" -pix_fmt "$format" -crf 20 -g 15 -bf 2 "${options[@]}" -flags:v +bitexact \
       -color_range pc -color_primaries bt709 -color_trc bt709 -colorspace bt709 "$name-full-range.mp4"
     python3 "$here/strip-sets.py" "$name-full-range.mp4" "$name-full-range-sets-in-band.mp4"
+    used=(format=yuv420p,scale=out_range=pc,setsar=4/3,setparams=range=pc -color_range pc)
+    case "$codec" in
+      libx264) plain=(-x264-params threads=1:sliced-threads=0) located=("${plain[@]}:chromaloc=2") ;;
+      libx265) plain=(-tag:v hvc1 -x265-params log-level=0:pools=1:frame-threads=1) located=("${plain[@]}:chromaloc=2") ;;
+    esac
+    "${ENCODE[@]}" -f lavfi -i testsrc2=size=128x96:rate=30 -frames:v 1 -an -c:v "$codec" \
+      -pix_fmt yuv420p "${plain[@]}" -flags:v +bitexact .unused.mp4
+    "${ENCODE[@]}" -f lavfi -i testsrc2=size=128x90:rate=30 -frames:v 15 -vf "${used[@]}" -an -c:v "$codec" \
+      -pix_fmt yuv420p "${located[@]}" -flags:v +bitexact .used.mp4
+    python3 "$here/two-sps.py" .unused.mp4 .used.mp4 "$name-two-sps.mp4"
+    rm -f .unused.mp4 .used.mp4
   done
   for spec in av1-pq-untagged.mp4:libaom-av1:pq av1-bt601-full-untagged.mp4:libaom-av1:full \
     vp9-pq-vpcc.mp4:libvpx-vp9:pq vp9-bt601-full-untagged.webm:libvpx-vp9:full; do

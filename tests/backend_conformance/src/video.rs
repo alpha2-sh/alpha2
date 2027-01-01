@@ -496,6 +496,30 @@ pub fn video_seek_into_a_joined_part_shows_its_picture(backend: &dyn Backend) ->
     failures.outcome()
 }
 
+/// The pictures of a file whose record lists the parameter sets of another video first have the size
+/// and shape of their own.
+///
+/// # Errors
+/// What differed.
+pub fn video_uses_the_parameter_sets_its_pictures_name(backend: &dyn Backend) -> Outcome {
+    let mut failures = Failures::default();
+    for name in ["h264-two-sps.mp4", "hevc-two-sps.mp4"] {
+        let Some(mut decoder) = video_or_refusal(backend, name)? else {
+            continue;
+        };
+        for index in 0..15 {
+            let seen = first_frame(&mut *decoder).map(|frame| {
+                let (rect, aspect) = (frame.visible_rect, frame.sample_aspect_ratio);
+                (rect.width, rect.height, aspect.num, aspect.den)
+            });
+            failures.check(matches!(seen, Ok((128, 90, 4, 3))), || {
+                format!("{name}: picture {index} is {seen:?}")
+            });
+        }
+    }
+    failures.outcome()
+}
+
 const CROP_BEGINS_MIDWAY: [(&str, &str); 2] = [
     ("h264-two-parts", "h264-two-parts-crop-in-band.mp4"),
     ("hevc-two-parts", "hevc-two-parts-crop-in-band.mp4"),

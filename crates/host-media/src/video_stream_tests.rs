@@ -1925,6 +1925,15 @@ fn a_key_picture_with_other_parameter_sets_drains_and_opens_a_session_for_them()
 }
 
 #[test]
+fn a_sequence_the_pictures_do_not_use_opens_no_session() {
+    for name in ["h264-two-sps.mp4", "hevc-two-sps.mp4"] {
+        let (mut stream, backends) = open_corpus(name, Behavior::default());
+        assert_eq!(every_picture(&mut stream).len(), 15, "{name}");
+        assert_eq!(backends.opened.lock().expect("lock").len(), 1, "{name}");
+    }
+}
+
+#[test]
 fn parameter_sets_repeated_in_the_packets_open_no_session() {
     for name in [
         "h264-full-range.mp4",
