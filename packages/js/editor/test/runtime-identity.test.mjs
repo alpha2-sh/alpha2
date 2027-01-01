@@ -11,6 +11,8 @@ import {
 } from "../dist/index.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
+const RECIPE = "now";
+
 const skip = wasmSkip(import.meta.url);
 const browser = skip ? {} : await import("../dist/browser/index.js");
 const { createBrowserBridge } = browser;
@@ -143,6 +145,7 @@ async function session({
     ...(resourceLimit === undefined ? {} : { resourceLimit }),
     ...(runtimeAssets ? { runtimeAssets } : {}),
     proxyStore: {
+      recipe: RECIPE,
       async hold() {
         return { release: async () => {} };
       },
@@ -702,6 +705,7 @@ test(
         {
           record: {
             made_from: fingerprint("e"),
+            recipe: RECIPE,
             width: 32,
             height: 18,
           },
@@ -788,7 +792,12 @@ test(
 );
 
 const keptProxy = (digit) => ({
-  record: { made_from: fingerprint(digit), width: 32, height: 18 },
+  record: {
+    made_from: fingerprint(digit),
+    recipe: RECIPE,
+    width: 32,
+    height: 18,
+  },
   file: { name: `${digit}.proxy`, fingerprint: {} },
 });
 

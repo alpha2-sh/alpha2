@@ -5,13 +5,13 @@ use std::collections::HashMap;
 
 use alpha2_media::{ColorMetadata, SourceId};
 use alpha2_model::{
-    ClipId, DataSetId, HdrSources, MediaFingerprint, MediaKind, MediaSource, Project,
+    Clip, ClipId, DataSetId, HdrSources, MediaFingerprint, MediaKind, MediaSource, Project,
 };
 use serde::Serialize;
 
 use crate::catalog::{
-    AssetCatalog, AssetEntry, MediaPurpose, OriginalState, ProxyProblem, Selection, proxy_problem,
-    select,
+    AssetCatalog, AssetEntry, AudioStreamFacts, MediaPurpose, OriginalState, ProxyProblem,
+    Selection, proxy_problem, select,
 };
 use crate::evidence::{FingerprintField, FingerprintMatch, compare};
 
@@ -127,7 +127,7 @@ pub enum ConformIssue {
         /// Why, in words.
         reason: String,
     },
-    /// A clip plays an audio stream or channel the original does not have
+    /// A clip plays an audio stream or channel the media read does not have
     /// (`audio.stream`, `audio.channel_map`).
     AudioSelection {
         /// The clip.
@@ -165,14 +165,16 @@ pub enum MissingStreamKind {
 /// dropped alpha are reported without blocking.
 #[must_use]
 pub fn conform(project: &Project, catalog: &AssetCatalog, purpose: MediaPurpose) -> ConformReport {
-    conform_sources(project, project.used_sources(), catalog, purpose)
+    conform_sources(project, project.used_sources(), &[], catalog, purpose)
 }
 
-/// [`conform`] over `sources` instead of those a render reads, such as an extraction's source.
+/// [`conform`] over `sources` instead of those a render reads, such as an extraction's source,
+/// whose audio streams `read_streams` are read by their number besides those its clips name.
 #[must_use]
 pub fn conform_sources(
     project: &Project,
     sources: Vec<&MediaSource>,
+    read_streams: &[u32],
     catalog: &AssetCatalog,
     purpose: MediaPurpose,
 ) -> ConformReport {
@@ -182,12 +184,23 @@ pub fn conform_sources(
     for entry in &catalog.assets {
         entries.entry(&entry.source_id).or_insert(entry);
     }
+    let mut audio_clips = HashMap::<&SourceId, Vec<&Clip>>::new();
+    for clip in project
+        .timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .filter(|clip| clip.audio.stream.is_some() || clip.audio.channel_map.is_some())
+    {
+        audio_clips.entry(&clip.source_id).or_default().push(clip);
+    }
     let sources = sources
         .into_iter()
         .filter(|source| source.is_host_supplied())
         .map(|source| {
             let entry = entries.get(&source.id).copied();
-            conform_source(project, source, entry, purpose)
+            let clips = audio_clips.get(&source.id).map_or(&[][..], Vec::as_slice);
+            conform_source(project, source, entry, clips, read_streams, purpose)
         })
         .collect::<Vec<_>>();
     let stale_data = project
@@ -223,6 +236,8 @@ fn conform_source(
     project: &Project,
     source: &MediaSource,
     entry: Option<&AssetEntry>,
+    audio_clips: &[&Clip],
+    read_streams: &[u32],
     purpose: MediaPurpose,
 ) -> SourceConform {
     let pipeline = &project.settings.color;
@@ -253,48 +268,41 @@ fn conform_source(
         Some(FingerprintMatch::Mismatch { .. }) => source.fingerprint.as_ref(),
         _ => found.or(source.fingerprint.as_ref()),
     };
-    let selection = select(entry, purpose, reference, pipeline);
-    let unavailable = selection == Selection::Unavailable;
-    match &entry.original {
-        OriginalState::Online { .. } => {}
-        OriginalState::Offline { path } => issues.push(ConformEntry {
-            issue: ConformIssue::Offline { path: path.clone() },
-            blocking: unavailable,
-        }),
-        OriginalState::Unsupported { reason } => issues.push(ConformEntry {
-            issue: ConformIssue::Unsupported {
-                reason: reason.clone(),
-            },
-            blocking: unavailable,
-        }),
-    }
-    if let Some(matched) = matched {
-        match matched {
-            FingerprintMatch::Mismatch { fields } => issues.push(ConformEntry {
-                issue: ConformIssue::FingerprintMismatch { fields },
-                blocking: purpose.is_export() && selection == Selection::Original,
-            }),
-            FingerprintMatch::Unverified => issues.push(ConformEntry {
-                issue: ConformIssue::FingerprintUnverified,
-                blocking: false,
-            }),
-            _ => {}
-        }
-    }
+    let named_streams = audio_clips
+        .iter()
+        .filter_map(|clip| clip.audio.stream)
+        .chain(read_streams.iter().copied())
+        .collect::<Vec<_>>();
+    let selection = select(entry, purpose, reference, pipeline, &named_streams);
+    issues.extend(original_issues(
+        &entry.original,
+        matched,
+        &selection,
+        purpose,
+    ));
     let mut usable_proxy = None;
+    let mut outdated_proxy = None;
     for proxy in &entry.proxies {
-        match proxy_problem(entry, proxy, reference, pipeline) {
-            Some(problem) => issues.push(ConformEntry {
-                issue: ConformIssue::Proxy {
-                    proxy: proxy.id.clone(),
-                    problem,
-                },
-                blocking: false,
-            }),
+        match proxy_problem(entry, proxy, reference, pipeline, &named_streams) {
+            Some(problem) => {
+                if problem == ProxyProblem::Outdated {
+                    outdated_proxy.get_or_insert_with(|| proxy.id.clone());
+                }
+                issues.push(ConformEntry {
+                    issue: ConformIssue::Proxy {
+                        proxy: proxy.id.clone(),
+                        problem,
+                    },
+                    blocking: false,
+                });
+            }
             None => {
                 usable_proxy.get_or_insert_with(|| proxy.id.clone());
             }
         }
+    }
+    if !matches!(entry.original, OriginalState::Online { .. }) {
+        usable_proxy = usable_proxy.or(outdated_proxy);
     }
     if let Selection::Proxy { id } = &selection {
         issues.push(ConformEntry {
@@ -318,7 +326,10 @@ fn conform_source(
     if selection == Selection::Original {
         issues.extend(missing_stream(source, entry, found));
     }
-    issues.extend(audio_selection(project, source, entry));
+    issues.extend(audio_selection(
+        audio_clips,
+        &ReadAudio::of(entry, &selection),
+    ));
     SourceConform {
         source_id: source.id.clone(),
         selection,
@@ -327,39 +338,99 @@ fn conform_source(
     }
 }
 
-fn audio_selection(
-    project: &Project,
-    source: &MediaSource,
-    entry: &AssetEntry,
+fn original_issues(
+    original: &OriginalState,
+    matched: Option<FingerprintMatch>,
+    selection: &Selection,
+    purpose: MediaPurpose,
 ) -> Vec<ConformEntry> {
-    let Some(streams) = entry.audio_streams.as_deref() else {
-        return Vec::new();
-    };
-    let clips = project
-        .timeline
-        .tracks
-        .iter()
-        .flat_map(|track| &track.clips)
-        .filter(|clip| clip.source_id == source.id)
-        .filter(|clip| clip.audio.stream.is_some() || clip.audio.channel_map.is_some());
     let mut issues = Vec::new();
-    for clip in clips {
-        let stream = match clip.audio.stream {
-            Some(index) => streams
+    let unavailable = *selection == Selection::Unavailable;
+    match original {
+        OriginalState::Online { .. } => {}
+        OriginalState::Offline { path } => issues.push(ConformEntry {
+            issue: ConformIssue::Offline { path: path.clone() },
+            blocking: unavailable,
+        }),
+        OriginalState::Unsupported { reason } => issues.push(ConformEntry {
+            issue: ConformIssue::Unsupported {
+                reason: reason.clone(),
+            },
+            blocking: unavailable,
+        }),
+    }
+    if let Some(matched) = matched {
+        match matched {
+            FingerprintMatch::Mismatch { fields } => issues.push(ConformEntry {
+                issue: ConformIssue::FingerprintMismatch { fields },
+                blocking: purpose.is_export() && *selection == Selection::Original,
+            }),
+            FingerprintMatch::Unverified => issues.push(ConformEntry {
+                issue: ConformIssue::FingerprintUnverified,
+                blocking: false,
+            }),
+            _ => {}
+        }
+    }
+    issues
+}
+
+enum ReadAudio<'a> {
+    Listed(&'a [AudioStreamFacts]),
+    OriginalsDefault,
+    Unlisted,
+}
+
+impl<'a> ReadAudio<'a> {
+    fn of(entry: &'a AssetEntry, selection: &Selection) -> Self {
+        let original = entry.audio_streams.as_deref().map(Self::Listed);
+        let Selection::Proxy { id } = selection else {
+            return original.unwrap_or(Self::Unlisted);
+        };
+        entry
+            .proxies
+            .iter()
+            .find(|proxy| proxy.id == *id)
+            .and_then(|proxy| proxy.audio_streams.as_deref())
+            .map(Self::Listed)
+            .or(original)
+            .unwrap_or(Self::OriginalsDefault)
+    }
+
+    fn stream(&self, named: Option<u32>) -> Result<Option<&AudioStreamFacts>, String> {
+        match (self, named) {
+            (Self::Listed(streams), Some(index)) => streams
                 .get(usize::try_from(index).unwrap_or(usize::MAX))
+                .map(Some)
                 .ok_or_else(|| {
                     format!(
                         "audio stream {index} does not exist; the media has {} audio streams",
                         streams.len()
                     )
                 }),
-            None => streams
+            (Self::Listed(streams), None) => streams
                 .iter()
                 .find(|stream| stream.default)
                 .or_else(|| streams.first())
+                .map(Some)
                 .ok_or_else(|| "the media has no audio stream".to_owned()),
-        };
+            (Self::OriginalsDefault, Some(index)) => Err(format!(
+                "audio stream {index} may not be the one the proxy has, which is the original's \
+                 default"
+            )),
+            (Self::OriginalsDefault, None) | (Self::Unlisted, _) => Ok(None),
+        }
+    }
+}
+
+fn audio_selection(clips: &[&Clip], audio: &ReadAudio<'_>) -> Vec<ConformEntry> {
+    let mut issues = Vec::new();
+    for clip in clips {
+        let stream = audio.stream(clip.audio.stream);
         let missing = stream.and_then(|stream| {
+            let Some(stream) = stream else {
+                return Ok(());
+            };
             let map = clip.audio.channel_map.as_ref();
             let named = map
                 .into_iter()

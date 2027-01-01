@@ -56,7 +56,7 @@ fn request(output: &OutputTarget, rate_control: VideoRateControl) -> HardwareEnc
         output,
         container: alpha2_media::Container::Mp4,
         audio: None,
-        keyframe_interval: None,
+        key_frames: None,
     }
 }
 
@@ -354,4 +354,39 @@ fn a_quality_level_runs_as_videotoolbox_quality() {
         "{selection:?}"
     );
     assert_eq!(selection.quantizer_refused, None);
+}
+
+#[test]
+fn the_frames_a_request_names_are_key_frames() {
+    let Some((metal, device)) = device() else {
+        return;
+    };
+    let directory = scratch("key-frames");
+    let output = directory.join("out.mp4");
+    let key_frames = crate::KeyFrames {
+        interval: 60,
+        times: [0, 1, 3]
+            .map(|index| MediaTime::from_ticks(index * TICKS_PER_SECOND / 30))
+            .into(),
+    };
+    let (mut session, mut input) = device
+        .open(&HardwareEncodeRequest {
+            key_frames: Some(key_frames),
+            ..request(&OutputTarget::from(output.as_path()), variable())
+        })
+        .unwrap_or_else(|error| panic!("the session opens: {error}"));
+    for index in 0..5_u8 {
+        let mut surface = input.acquire_surface().expect("a surface");
+        let frame = input.begin_frame(&surface).expect("begin");
+        pack(&metal, &input, &frame, 32 + index * 20);
+        input.submit(frame, &mut surface).expect("submit");
+        let time = MediaTime::from_ticks(i64::from(index) * TICKS_PER_SECOND / 30);
+        input.set_time(&mut surface, time);
+        session.encode(&surface).expect("encode");
+    }
+    session
+        .finish(&alpha2_media::CancelToken::default())
+        .expect("finish");
+    input.finish().expect("the input finishes");
+    assert_eq!(crate::tests::key_frame_indices(&output, 30), [0, 1, 3]);
 }

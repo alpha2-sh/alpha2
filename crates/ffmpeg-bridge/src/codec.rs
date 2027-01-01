@@ -1,6 +1,6 @@
 use std::{ffi::CStr, ptr, slice};
 
-use rsmpeg::{avcodec::AVCodecParameters, error::RsmpegError, ffi};
+use rsmpeg::{avcodec::AVCodecParameters, avutil::AVDictionary, error::RsmpegError, ffi};
 
 use crate::{BridgeError, DisplayRotation};
 
@@ -153,8 +153,8 @@ pub fn pixel_format_name(format: ffi::AVPixelFormat) -> Option<String> {
 /// Returns the `FFmpeg` status when the encoder or decoder cannot be opened.
 pub fn open_codec_context(
     context: &mut rsmpeg::avcodec::AVCodecContext,
-    options: rsmpeg::avutil::AVDictionary,
-) -> Result<Option<rsmpeg::avutil::AVDictionary>, RsmpegError> {
+    options: AVDictionary,
+) -> Result<Option<AVDictionary>, RsmpegError> {
     let _media_foundation = media_foundation_lock(context);
     let mut dictionary = options.into_raw().as_ptr();
     // SAFETY: `context` is live and FFmpeg owns `dictionary`, replacing it with a null or owned
@@ -168,7 +168,7 @@ pub fn open_codec_context(
     };
     // SAFETY: a non-null remainder is a dictionary FFmpeg handed back; this is its only owner.
     let unused = ptr::NonNull::new(dictionary)
-        .map(|dictionary| unsafe { rsmpeg::avutil::AVDictionary::from_raw(dictionary) });
+        .map(|dictionary| unsafe { AVDictionary::from_raw(dictionary) });
     if status < 0 {
         return Err(RsmpegError::from(status));
     }
@@ -627,6 +627,31 @@ pub fn set_stream_codec_tag(stream: &mut rsmpeg::avformat::AVStreamMut<'_>, tag:
     let mut parameters = stream.codecpar_mut();
     // SAFETY: the mutably borrowed stream owns its codec parameters; `codec_tag` is a plain field.
     unsafe { (*parameters.as_mut_ptr()).codec_tag = tag };
+}
+
+/// Sets the metadata `texts` (a key and its value, left out where `None`) of a stream, and whether
+/// it is a default one of its kind.
+pub fn set_stream_tags(
+    stream: &mut rsmpeg::avformat::AVStreamMut<'_>,
+    texts: &[(&std::ffi::CStr, Option<&str>)],
+    default: bool,
+) {
+    let metadata = texts.iter().fold(None, |metadata, (key, value)| {
+        let Some(value) = value.and_then(|value| std::ffi::CString::new(value).ok()) else {
+            return metadata;
+        };
+        Some(match metadata {
+            None => AVDictionary::new(key, &value, 0),
+            Some(metadata) => AVDictionary::set(metadata, key, &value, 0),
+        })
+    });
+    stream.set_metadata(metadata);
+    if default {
+        // SAFETY: the stream is mutably borrowed, and `disposition` is a plain field.
+        unsafe {
+            (*stream.as_mut_ptr()).disposition |= ffi::AV_DISPOSITION_DEFAULT.cast_signed();
+        }
+    }
 }
 
 /// Sets how many samples at a stream's start a player drops, which Matroska stores as the codec

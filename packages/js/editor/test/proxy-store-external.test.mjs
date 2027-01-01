@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 import { createEditor, createEmptyDocument } from "../dist/index.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
+const RECIPE = "now";
+
 const skip = wasmSkip(import.meta.url);
 const { createBrowserBridge, createProxyStore } = skip
   ? {}
@@ -59,6 +61,7 @@ function applicationStore(fileOf) {
     seen,
     kept,
     store: {
+      recipe: RECIPE,
       async find(hash) {
         return kept.get(hash) ?? null;
       },
@@ -74,7 +77,12 @@ function applicationStore(fileOf) {
         seen.generated.push({ file, madeFrom, options });
         options.onProgress?.(0.5);
         const proxy = {
-          record: { made_from: madeFrom, width: 32, height: 18 },
+          record: {
+            made_from: madeFrom,
+            recipe: RECIPE,
+            width: 32,
+            height: 18,
+          },
           file: fileOf(madeFrom.content_sha256),
         };
         kept.set(madeFrom.content_sha256, proxy);
@@ -179,6 +187,7 @@ for (const [given, fileOf] of [
         assert.equal(seen.generated[0].options.hold, true);
         assert.deepEqual(bridge.proxyStatus("clip"), {
           available: true,
+          outdated: false,
           generating: null,
           reading: "original",
         });
@@ -265,7 +274,7 @@ test(
     const server = await proxyServer();
     const { store, seen, kept } = applicationStore(() => null);
     kept.set(HASH, {
-      record: { made_from: fingerprint, width: 32, height: 18 },
+      record: { made_from: fingerprint, recipe: RECIPE, width: 32, height: 18 },
       file: { url: server.url("gone.mp4"), name: "gone.mp4" },
     });
     const { editor, bridge, reported } = await session(

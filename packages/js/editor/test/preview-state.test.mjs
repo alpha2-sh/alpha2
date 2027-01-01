@@ -11,6 +11,8 @@ import {
 } from "../dist/index.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
+const RECIPE = "now";
+
 const skip = wasmSkip(import.meta.url);
 // Loaded after the stubs' module hook is registered, which a static import would precede.
 const { createBrowserBridge } = skip
@@ -88,6 +90,8 @@ async function session({
   stageProxy,
   resourceLimit,
   workerFactory,
+  audioStreams,
+  alpha,
 } = {}) {
   const reported = [];
   const engine = await engineWasm();
@@ -123,6 +127,8 @@ async function session({
             file,
             width: 64,
             height: 36,
+            ...(audioStreams ? { audioStreams } : {}),
+            ...(alpha ? { alpha } : {}),
           },
           description: {},
           fingerprint: file.fingerprint,
@@ -131,6 +137,7 @@ async function session({
       },
     },
     proxyStore: {
+      recipe: RECIPE,
       async hold() {
         counts.holds += 1;
         return {
@@ -143,6 +150,10 @@ async function session({
         counts.find += 1;
         return kept[hash] ?? null;
       },
+      async remove(hashes) {
+        for (const hash of hashes) delete kept[hash];
+        return { inUse: [] };
+      },
       generate(file, made_from, { signal, longEdge }) {
         return new Promise((resolve, reject) => {
           const conversion = {
@@ -152,7 +163,7 @@ async function session({
             fail: reject,
             finish: ({ width = 32, height = 18 } = {}) => {
               const found = {
-                record: { made_from, width, height },
+                record: { made_from, recipe: RECIPE, width, height },
                 file: {
                   name: `${file.name}.proxy-${width}`,
                   fingerprint: {},
@@ -208,6 +219,7 @@ async function importClip(bridge, name, digit) {
 const keptProxy = (sha) => ({
   record: {
     made_from: { content_sha256: sha, byte_length: 10 },
+    recipe: RECIPE,
     width: 32,
     height: 18,
   },
@@ -399,6 +411,7 @@ test(
         [hash("a")]: {
           record: {
             made_from: { content_sha256: hash("a"), byte_length: 10 },
+            recipe: RECIPE,
             width: 32,
             height: 18,
           },
@@ -798,6 +811,59 @@ test(
 );
 
 test(
+  "what the preview reads changes while it plays, and playback goes on",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await watchingProxy();
+    const proxy = drawnFile();
+    await bridge.play();
+    for (const unused of [[], [hash("f")]]) {
+      await bridge.removeProxies(unused);
+      assert.equal(bridge.playing, true);
+      assert.equal(drawnFile(), proxy);
+    }
+    bridge.setPreviewMedia("original");
+    await until(() => drawnFile() === "clip", "the original plays");
+    assert.equal(bridge.playing, true);
+    bridge.setPreviewMedia("proxies");
+    await until(() => drawnFile() === proxy, "the proxy plays");
+    bridge.setPreviewOutput({ compositionId: "none", nodeId: "none" });
+    bridge.setPreviewOutput(null);
+    assert.equal(bridge.playing, true);
+    await bridge.removeProxies([hash("a")]);
+    assert.equal(drawnFile(), "clip");
+    assert.equal(bridge.proxyStatus("clip").reading, "original");
+    assert.equal(bridge.playing, true);
+    await bridge.seek(0);
+    assert.equal(bridge.playing, false);
+
+    const starting = bridge.play();
+    bridge.setPreviewMedia("original");
+    await starting;
+    assert.equal(bridge.playing, true);
+    bridge.pause();
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a paused preview shows the original once a proxy it read is removed",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await watchingProxy();
+    await bridge.removeProxies([hash("a")]);
+    assert.equal(drawnFile(), "clip");
+    assert.equal(bridge.proxyStatus("clip").reading, "original");
+    assert.equal(bridge.playing, false);
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
   "preview reads the original while the proxy it showed is made in another size",
   { skip },
   async () => {
@@ -899,6 +965,138 @@ test(
       await bridge.dispose();
       editor.dispose();
     }
+  },
+);
+
+for (const [kind, recipe] of [
+  ["without a recipe", undefined],
+  ["of another recipe", "before"],
+])
+  test(
+    `a kept proxy ${kind} is read only while its original is offline, and is made again`,
+    { skip },
+    async () => {
+      const proxy = keptProxy(hash("a"));
+      const record = { ...proxy.record, recipe };
+      const { editor, bridge, conversions, reported } = await session({
+        kept: { [hash("a")]: { ...proxy, record } },
+      });
+      await importClip(bridge, "clip", "a");
+      place(editor, "clip");
+      const original = editor.document.assets.clip;
+      bridge.setPreviewMedia("proxies");
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.equal(await bridge.seek(0), true);
+      assert.deepEqual(bridge.proxyStatus("clip"), {
+        available: false,
+        outdated: true,
+        generating: null,
+        reading: "original",
+      });
+
+      ok(
+        editor.dispatch({
+          type: "asset.put",
+          asset: { ...original, missing: true },
+        }),
+      );
+      assert.equal(await bridge.seek(4000), true);
+      assert.equal(bridge.proxyStatus("clip").outdated, true);
+      assert.equal(bridge.proxyStatus("clip").reading, "proxy");
+
+      ok(editor.dispatch({ type: "asset.put", asset: original }));
+      const making = bridge.generateProxy("clip", { longEdge: 32 });
+      await until(() => conversions.length === 1, "the conversion starts");
+      conversions[0].finish();
+      await making;
+      assert.equal(await bridge.seek(0), true);
+      assert.deepEqual(bridge.proxyStatus("clip"), {
+        available: true,
+        outdated: false,
+        generating: null,
+        reading: "proxy",
+      });
+      await bridge.generateProxy("clip", { longEdge: 32 });
+      assert.equal(conversions.length, 1);
+      assert.deepEqual(reported, []);
+      await bridge.dispose();
+      editor.dispose();
+    },
+  );
+
+test(
+  "a video with transparency is not shown through the opaque proxy kept of it",
+  { skip },
+  async () => {
+    const { editor, bridge } = await session({
+      kept: { [hash("a")]: keptProxy(hash("a")) },
+      alpha: true,
+    });
+    await importClip(bridge, "clip", "a");
+    place(editor, "clip");
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    bridge.setPreviewMedia("proxies");
+    assert.equal(await bridge.seek(0), true);
+    assert.equal(bridge.proxyStatus("clip").reading, "original");
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a clip that names an audio stream is not shown through a proxy that lacks it",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await watchingProxy({
+      audioStreams: [
+        { channels: 2, default: false },
+        { channels: 2, default: true },
+      ],
+    });
+    const clip = editor.document.project.timeline.tracks[0].clips[0];
+    const play = async (audio) => {
+      ok(
+        editor.dispatch({
+          type: "clip.update",
+          id: clip.id,
+          patch: { audio: { ...clip.audio, ...audio } },
+        }),
+      );
+      assert.equal(await bridge.seek(0), true);
+      return bridge.proxyStatus("clip").reading;
+    };
+    assert.equal(await play({ stream: 0 }), "original");
+    assert.equal(await play({}), "proxy");
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "an outdated proxy an offline source is shown through is not replaced",
+  { skip },
+  async () => {
+    const proxy = keptProxy(hash("a"));
+    const { editor, bridge, conversions } = await session({
+      kept: {
+        [hash("a")]: {
+          ...proxy,
+          record: { ...proxy.record, recipe: "before" },
+        },
+      },
+    });
+    await importClip(bridge, "clip", "a");
+    await importClip(bridge, "twin", "a");
+    place(editor, "twin");
+    addOffline(editor, "twin");
+    await assert.rejects(bridge.generateProxy("clip"), {
+      code: "proxy_in_use",
+      message: /is outdated/,
+    });
+    assert.equal(conversions.length, 0);
+    await bridge.dispose();
+    editor.dispose();
   },
 );
 

@@ -12,6 +12,8 @@ import { pathToFileURL } from "node:url";
 import { createEditor, createEmptyDocument } from "../dist/index.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
+const RECIPE = "now";
+
 register("./support/gated-wasm-hook.mjs", import.meta.url);
 const skip = wasmSkip(import.meta.url);
 // Loaded after the module hooks are registered, which a static import would precede.
@@ -148,6 +150,7 @@ async function proxySession() {
       },
     },
     proxyStore: {
+      recipe: RECIPE,
       async hold() {
         seen.holds += 1;
         return {
@@ -163,7 +166,12 @@ async function proxySession() {
             signal,
             finish: () =>
               resolve({
-                record: { made_from: madeFrom, width: 32, height: 18 },
+                record: {
+                  made_from: madeFrom,
+                  recipe: RECIPE,
+                  width: 32,
+                  height: 18,
+                },
                 file: { name: `${file.name}.proxy`, fingerprint: {} },
               }),
           };

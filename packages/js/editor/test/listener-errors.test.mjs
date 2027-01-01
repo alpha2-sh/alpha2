@@ -7,6 +7,8 @@ import { createEditor, createEmptyDocument } from "../dist/index.js";
 import { FakeLocks } from "./support/fake-locks.mjs";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
+const RECIPE = "now";
+
 const skip = wasmSkip(import.meta.url);
 const { createBrowserBridge, ExportJob } = skip
   ? {}
@@ -276,10 +278,11 @@ for (const [control, throwing] of listeners) {
           },
         },
         proxyStore: {
+          recipe: RECIPE,
           hold: async () => ({ release: async () => {} }),
           find: async () => null,
           generate: async (_file, made_from) => ({
-            record: { made_from, width: 32, height: 18 },
+            record: { made_from, recipe: RECIPE, width: 32, height: 18 },
             file: new File(["proxy"], "clip.proxy.mp4"),
           }),
         },
@@ -293,6 +296,7 @@ for (const [control, throwing] of listeners) {
       await bridge.generateProxy("clip");
       assert.deepEqual(bridge.proxyStatus("clip"), {
         available: true,
+        outdated: false,
         generating: null,
         reading: "original",
       });

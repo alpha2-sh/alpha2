@@ -105,7 +105,7 @@ fn parsed(request: &Value) -> crate::protocol::ExportRequest {
     }
 }
 
-fn export_audio(request: &Value) -> Result<Value, HostError> {
+pub(super) fn export_audio(request: &Value) -> Result<Value, HostError> {
     as_a_request(|| {
         crate::audio_export::handle(&parsed(request), VideoDecodePolicy::Software, &mut |_| {
             Ok(())

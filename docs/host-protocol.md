@@ -156,7 +156,7 @@ Takes no extra fields. Returns `HostCapabilities` (typed in `@alpha2-sh/node`) d
 | `capabilities.gpu` | GPU adapter info, tier, and `gpu.memory.budgetBytes` (DXGI local segment budget, Vulkan `VK_EXT_memory_budget` device-local heaps, or Metal recommended working set; `null` if unavailable). The host caps idle texture pools and default `inFlightBytes` at a quarter of this budget. |
 | `capabilities.decode` | Active decode mode, hardware decoders, codecs whose alpha the host keeps (`alpha`: those of `ffv1`, `gif`, `png`, `prores`, `qtrle`, `rawvideo`, `vp8` and `vp9` its FFmpeg decodes, color and alpha at the bit depth of the source), allowed source decoders (`sourceDecoders`), and `everyDecoder` (`true` under `--allow-every-decoder`; see [`native.md`](native.md#which-decoders-a-source-may-use)). |
 | `capabilities.encode` | Supported containers (`containers`), video/audio encoders (`video`, `audio`), alpha/10-bit output support (`output`), H.264/OpenH264 status, and GPU-resident encode path info. |
-| `capabilities.features` | Feature flags (including `renderer.gpu`, `renderer.cpu`, `effects.runtime`, `output.tenBit`, and `proxyGeneration`: whether the host makes proxies with [`proxy`](#proxy)). |
+| `capabilities.features` | Feature flags (including `renderer.gpu`, `renderer.cpu`, `effects.runtime`, `output.tenBit`, and `proxyGeneration`: whether the host makes proxies with [`proxy`](#proxy), and the `recipe` it makes them by now). |
 | `capabilities.adapters` | Selected GPU adapter, `ALPHA2_GPU_ADAPTER` policy (default `auto`), selection reason, and all evaluated candidates (`null` on CPU renderer; see [`native.md`](native.md#which-gpu-adapter)). |
 | `effectCatalog` | Built-in effects, transitions, and generators. |
 | `plugins` | Operator plugin policy: `mode` (`off`, `wasm`, `native` from `--plugins`), `slots` (boolean, whether `--plugin-resource-root` is not `none` with plugins enabled), `isolation` (`process` or `in-process` from `--plugin-isolation`), and `gpu` (`{ "allowed", "adapterClass", "backend" }`: `{ "allowed": false, "adapterClass": "none", "backend": "none" }` without probing unless `mode` is `native` and `--plugin-gpu` is not `off`, otherwise reflecting the probed hardware adapter with `adapterClass` one of `discrete`, `apple_unified`, `integrated`, `mobile`, `none` and `backend` one of `vulkan`, `metal`, `dx12`, `none`). |
@@ -569,7 +569,7 @@ Runs a `kind: "processor"` [plugin](plugin-abi.md) over a source or the timeline
 
 ## `proxy`
 
-Makes a proxy: a lighter H.264 MP4 copy of one media file's default video and audio tracks, in the size and with the timing an editor needs to preview it in place of the original. It takes no project. Hosts offer it when `capabilities.features.proxyGeneration.available` is `true`.
+Makes a proxy: a lighter H.264 MP4 copy of one media file's default video track and every audio track, in the size and with the timing an editor needs to preview it in place of the original. It takes no project. Hosts offer it when `capabilities.features.proxyGeneration.available` is `true`.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -577,24 +577,25 @@ Makes a proxy: a lighter H.264 MP4 copy of one media file's default video and au
 | `outputPath` | path | required | Destination file, ending in `.mp4`. Refused if it exists unless `overwrite: true`; refused if it is the `input` file. |
 | `overwrite` | boolean | `false` | Atomically replaces an existing regular file once the proxy is whole. |
 | `longEdge` | integer | `960` | The proxy's longer displayed edge in pixels, from 2 to the largest canvas edge. An original is never enlarged. |
-| `keyframeIntervalSeconds` | number | `1` | The longest time between two key frames, above 0 and at most 60. |
+| `keyframeIntervalSeconds` | number | `1` | The longest time between two key frames, unless two pictures are further apart. Above 0 and at most 60. |
 | `videoCodec` | `h264` | `h264` | Video codec. |
 | `audio` | `copy_or_aac`, `aac`, `discard` | `copy_or_aac` | `copy_or_aac` copies the original's AAC packets where the MP4 plays them at the same times, and encodes otherwise. `aac` always encodes. `discard` writes no sound. |
 | `hdr` | `reject` | `reject` | A PQ or HLG original is refused with `INVALID_INPUT`. |
+| `alpha` | `reject` | `reject` | An original with transparency is refused with `INVALID_INPUT`, since an H.264 proxy is opaque and would hide the layers below. One whose alpha the host drops (`alpha_dropped` in the conform report) is opaque already and gets a proxy. |
 
 - **Picture**: square pixels, upright (the original's rotation, mirroring and sample aspect ratio are applied), each edge rounded to an even number. Every picture keeps the original's time, so the proxy passes `conform` for its original.
-- **Sound**: the original's sample rate and channels. A sample rate that AAC does not have is written as `pcm-s16`.
+- **Sound**: every audio track of the original, in its order, with its sample rate and channels, so a clip's `audio.stream` names the same track in both. Of several tracks the proxy also keeps the title, the language and which are the default. A sample rate that AAC does not have is written as `pcm-s16`. When the host cannot decode one of the tracks, the proxy has the default one alone, and `conform` does not accept it for a clip that names a track.
 - **Progress**: `frames` while pictures are encoded, then `finalizing`.
-- **Errors**: `INVALID_INPUT` (an input without video, an HDR input, a value out of range, a proxy smaller than any H.264 encoder of the host takes), `CONFORM_FAILED` (the input cannot be read), `IO_ERROR`, `OUTPUT_IN_USE`, `MEDIA_*` and the decode and encode codes of `export`. A failed or canceled request leaves no file. Responses carry no `failure` report.
+- **Errors**: `INVALID_INPUT` (an input without video, an HDR input, one with transparency, a value out of range, a proxy smaller than any H.264 encoder of the host takes), `CONFORM_FAILED` (the input cannot be read), `IO_ERROR`, `OUTPUT_IN_USE`, `MEDIA_*` and the decode and encode codes of `export`. A failed or canceled request leaves no file. Responses carry no `failure` report.
 
 | Result field | Description |
 | --- | --- |
 | `output` | Absolute path of the proxy. |
+| `recipe` | Names how the host made it. Keep it with the file: when `capabilities.features.proxyGeneration.recipe` has another value, a proxy made now would differ, so make the kept one again. |
 | `width`, `height` | Size in pixels. |
 | `frameRate` | `{ "num", "den" }` as measured in the proxy ([Media facts](media-facts.md)), or `null`. |
 | `durationTicks` | Duration in ticks as measured in the proxy, or `null`. |
-| `audioSampleRate`, `audioCodec` | Sample rate and codec (`aac` or `pcm-s16`), or `null` without sound. |
-| `audioCopied` | Whether the sound is the original's packets. |
+| `audioStreams` | The proxy's audio tracks in the order of the original's: `[{ "codec", "sampleRate", "channels", "copied" }]`, with `codec` `aac` or `pcm-s16`, and `copied` telling whether the track is the original's packets. Empty without sound. |
 | `videoEncoder` | FFmpeg name of the encoder. |
 | `videoPipeline` | `gpu-resident` or `readback`, as for `export`. |
 | `hardwareDecode` | Whether every picture was decoded in hardware. |

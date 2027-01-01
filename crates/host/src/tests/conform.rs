@@ -948,6 +948,70 @@ fn conform_lists_each_audio_stream_and_names_a_missing_one() {
     );
 }
 
+#[test]
+fn a_clip_that_names_an_audio_stream_is_given_a_proxy_that_has_it_or_the_original() {
+    use alpha2_assets::{MediaPurpose, Selection};
+    let directory = scratch_directory("named-audio-stream");
+    let one = directory.join("one.wav");
+    write_float_wav(&one, 12_000, &vec![0.0; 12_000]);
+    let two = corpus("audio-default-second.mov");
+    let read = |audio: Value, online: bool, proxy: &Path| {
+        let project = json!({
+            "schema_version": 1, "id": "lanes", "name": "Lanes",
+            "settings": {"width": 96, "height": 64, "frame_rate": {"num": 12, "den": 1}, "sample_rate": 48_000},
+            "sources": [{"id": "mics", "locator": "asset://mics", "kind": "audio"}],
+            "timeline": {"tracks": [{"id": "a1", "name": "A1", "kind": "audio", "clips": [{
+                "id": "lane", "source_id": "mics", "audio": audio,
+                "timeline_range": {"start": 0, "end": 12_000},
+                "source_range": {"start": 0, "end": 12_000}
+            }]}]}
+        });
+        let originals = online.then(|| ("mics", two.clone()));
+        let report = resolve(
+            &project,
+            originals.as_slice(),
+            &[("mics", proxy.to_owned())],
+            MediaPurpose::ExportProxy,
+        )
+        .report;
+        (
+            report.ready,
+            report.sources[0].selection.clone(),
+            serde_json::to_value(&report.sources[0].issues).expect("issues"),
+        )
+    };
+    let proxy = Selection::Proxy {
+        id: "mics#proxy0".into(),
+    };
+    for stream in [0, 1] {
+        let (ready, selection, issues) = read(json!({"stream": stream}), true, &one);
+        assert!(ready, "{issues}");
+        assert_eq!(selection, Selection::Original, "{issues}");
+        assert!(
+            issues.as_array().expect("issues").iter().any(|issue| {
+                issue["problem"] == json!({"kind": "invalid", "reasons": ["audio_streams"]})
+            }),
+            "{issues}"
+        );
+        for online in [true, false] {
+            let (ready, selection, issues) = read(json!({"stream": stream}), online, &two);
+            assert!(ready && selection == proxy, "{issues}");
+        }
+    }
+    let (ready, _, issues) = read(json!({"stream": 1}), false, &one);
+    assert!(!ready, "{issues}");
+    assert!(
+        issues
+            .as_array()
+            .expect("issues")
+            .iter()
+            .any(|issue| issue["kind"] == "audio_selection" && issue["blocking"] == true),
+        "{issues}"
+    );
+    let (ready, selection, issues) = read(json!({}), true, &one);
+    assert!(ready && selection == proxy, "{issues}");
+}
+
 /// Data made from one file is stale once its source is relinked to another.
 #[test]
 fn conform_reports_data_made_from_other_media_as_stale() {
