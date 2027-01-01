@@ -598,6 +598,7 @@ impl TextRequestWire {
             },
             content_version,
             strokes: strokes(self.strokes),
+            stroke_reach: 0.0,
             split_background: self.split_background,
             background: self.background.map(BackgroundWire::into_background),
             font_family: self.font_family,

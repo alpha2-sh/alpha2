@@ -5787,7 +5787,8 @@ export interface TextStyle {
    */
   readonly align?: TextAlign;
   /**
-   * The point of the text, background included, placed at `position`; `(0.5, 1)` is its
+   * The point of the text placed at `position`, with its background, its highlight box and its
+   * strokes at their widest, whether they are drawn at the time or not; `(0.5, 1)` is its
    * bottom center. Each coordinate within `MAX_TEXT_POSITION`.
    *
    * @defaultValue `{"x":0.5,"y":1}`

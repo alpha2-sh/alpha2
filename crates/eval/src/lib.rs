@@ -81,6 +81,7 @@ pub use text_animation::{
 };
 pub use text_style::{
     sample_background, sample_shadows, sample_strokes, sample_styled_paint, sample_text_style,
+    widest_strokes,
 };
 pub use time_curve::{
     PieceMotion, SpeedPoint, TimeControlSegment, TimeCurve, TimeCurveError, TimeCurveSample,

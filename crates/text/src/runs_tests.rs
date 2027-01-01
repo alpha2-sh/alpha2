@@ -44,6 +44,7 @@ fn request(text: &str, size: f32) -> TextRasterRequest {
         emoji_policy: EmojiPolicy::Color,
         content_version: 1,
         strokes: Vec::new(),
+        stroke_reach: 0.0,
         split_background: false,
         background: None,
         font_family: None,

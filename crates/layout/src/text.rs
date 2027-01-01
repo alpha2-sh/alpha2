@@ -298,6 +298,7 @@ pub fn shaped_key(request: &TextRasterRequest) -> u64 {
         emoji_policy,
         content_version: _,
         strokes: _,
+        stroke_reach: _,
         background: _,
         split_background: _,
         font_family,
@@ -344,6 +345,7 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
         emoji_policy,
         content_version: _,
         strokes,
+        stroke_reach,
         background,
         split_background,
         font_family,
@@ -380,6 +382,11 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
         feed(&stroke.color);
         feed(&stroke.width.to_bits().to_le_bytes());
     }
+    feed_stroke_reach(
+        feed,
+        *stroke_reach,
+        strokes.iter().map(|stroke| stroke.width),
+    );
     if *split_background {
         feed(&[0xfd]);
     }
@@ -421,6 +428,13 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
             feed(&bytes.end.to_le_bytes());
             feed(&progress.to_bits().to_le_bytes());
         }
+    }
+}
+
+fn feed_stroke_reach(feed: &mut impl FnMut(&[u8]), reach: f32, widths: impl Iterator<Item = f32>) {
+    if reach > widths.sum() {
+        feed(&[0xe7]);
+        feed(&reach.to_bits().to_le_bytes());
     }
 }
 
@@ -674,12 +688,19 @@ fn feed_paint(feed: &mut impl FnMut(&[u8]), paint: &Paint) {
 
 /// A text style's strokes and shadows for a text key. One stroke feeds what an outline fed,
 /// and no shadows feed nothing.
-fn feed_look(feed: &mut impl FnMut(&[u8]), strokes: &[TextStroke], shadows: &[TextShadow]) {
+fn feed_look(
+    feed: &mut impl FnMut(&[u8]),
+    strokes: &[TextStroke],
+    stroke_reach: f32,
+    shadows: &[TextShadow],
+) {
     feed_count(feed, strokes.len());
     for stroke in strokes {
         feed(&rgba8(*stroke.color.get()));
         feed(&stroke.width.get().to_bits().to_le_bytes());
     }
+    let widths = strokes.iter().map(|stroke| *stroke.width.get());
+    feed_stroke_reach(feed, stroke_reach, widths);
     if !shadows.is_empty() {
         feed(&[0xfd]);
         feed_count(feed, shadows.len());
@@ -719,6 +740,7 @@ fn generated_bytes(content: &alpha2_model::TextContent) -> usize {
 /// zero.
 #[must_use]
 pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 {
+    let reach = stroke_reach(style, 1.0);
     let style = &*alpha2_eval::sample_text_style(style, text.time);
     // No `..`: a new field must decide whether it is part of the key.
     let TextStyle {
@@ -779,7 +801,7 @@ pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 
         TextAlign::Center => 1,
         TextAlign::End => 2,
     }]);
-    feed_look(&mut feed, strokes, shadows);
+    feed_look(&mut feed, strokes, reach, shadows);
     match background {
         Some(background) => {
             let unit = text_background(background, 1.0);
@@ -1010,6 +1032,7 @@ pub fn text_request_at(
     key: u64,
     font_size: f32,
 ) -> TextRasterRequest {
+    let stroke_reach = stroke_reach(style, font_size);
     let style = &*alpha2_eval::sample_text_style(style, text.time);
     let spans = text_spans(text, style, font_size);
     TextRasterRequest {
@@ -1026,6 +1049,7 @@ pub fn text_request_at(
         emoji_policy: EmojiPolicy::Color,
         content_version: key,
         strokes: stroke_pixels(&style.strokes, font_size),
+        stroke_reach,
         split_background: (!style.shadows.is_empty() || spans.iter().any(|span| span.caster != 0))
             && (style.background.is_some()
                 || style.highlight.is_some()
@@ -1049,15 +1073,26 @@ pub fn text_request_at(
         advance_headroom: advance_headroom(text, style),
         animator_grouping: cluster_grouping(style.animator_grouping),
         animator_pivot: [style.animator_pivot.x, style.animator_pivot.y],
-        highlight: style.highlight.as_ref().and_then(|highlight| {
-            let steps =
-                crate::text_animation::highlight_steps(text.content.runs(), text.time, highlight);
-            (!steps.is_empty()).then(|| alpha2_text::TextHighlightRequest {
+        highlight: style
+            .highlight
+            .as_ref()
+            .filter(|_| text.content.runs().iter().any(|run| run.time.is_some()))
+            .map(|highlight| alpha2_text::TextHighlightRequest {
                 look: highlight_look(highlight, font_size),
-                steps,
-            })
-        }),
+                steps: crate::text_animation::highlight_steps(
+                    text.content.runs(),
+                    text.time,
+                    highlight,
+                ),
+            }),
     }
+}
+
+fn stroke_reach(style: &TextStyle, font_size: f32) -> f32 {
+    alpha2_eval::widest_strokes(&style.strokes)
+        .iter()
+        .map(|width| width * font_size)
+        .sum()
 }
 
 /// Feeds a style's box height, fit and clamp, each only when set.
