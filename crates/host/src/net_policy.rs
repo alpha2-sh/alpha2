@@ -504,12 +504,17 @@ mod tests {
         }
         let proxied = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
-            let mut asked = [0; 1024];
-            let read = stream.read(&mut asked).expect("read");
+            let mut asked = Vec::new();
+            while !asked.ends_with(b"\r\n\r\n") {
+                let mut part = [0; 1024];
+                let read = stream.read(&mut part).expect("read");
+                assert_ne!(read, 0, "{}", String::from_utf8_lossy(&asked));
+                asked.extend_from_slice(&part[..read]);
+            }
             stream
                 .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                 .expect("write");
-            String::from_utf8_lossy(&asked[..read]).into_owned()
+            String::from_utf8(asked).expect("text")
         });
         let agent = network
             .agent_for("https://media.example/")

@@ -33,6 +33,8 @@ export interface AudioLayoutBinding {
     trackNumber: number,
     channels: number,
   ): string[] | undefined;
+  audioSettingsChange(ftyp: Uint8Array, stsd: Uint8Array): boolean;
+  oggIsChained(head: Uint8Array, tail: Uint8Array): boolean;
   flacCommentAudioSpeakers(
     block: Uint8Array,
     channels: number,

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use alpha2_media::{Speaker, SpeakerLayout};
+use alpha2_media::{PcmSampleFormat, Speaker, SpeakerLayout};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -977,7 +977,7 @@ fn derived_sound_with_speakers_a_mask_cannot_say_names_no_positions() {
     let twice = SpeakerLayout::new(&[Speaker::FrontRight, Speaker::FrontRight, Speaker::FrontLeft])
         .expect("layout");
     assert!(crate::wave_channel_layout(&twice).is_err());
-    assert_eq!(crate::derived_wave_layout(&twice), (Some(0), vec![0, 1, 2]));
+    assert_eq!(crate::derived_wave_layout(&twice), (0, vec![0, 1, 2]));
     let swapped = SpeakerLayout::new(&[Speaker::FrontRight, Speaker::FrontLeft]).expect("layout");
     assert_eq!(
         crate::derived_wave_layout(&swapped),
@@ -985,7 +985,7 @@ fn derived_sound_with_speakers_a_mask_cannot_say_names_no_positions() {
     );
     assert_eq!(
         crate::derived_wave_layout(&SpeakerLayout::STEREO),
-        (None, vec![0, 1])
+        (3, vec![0, 1])
     );
 }
 
@@ -1174,22 +1174,117 @@ fn a_failed_read_leaves_no_bytes_to_read_again() {
     assert_eq!(input.peek(far as u64, 8).expect("bytes"), &data[far..]);
 }
 
+fn wav_headers() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cases/wav-headers.json");
+    serde_json::from_slice(&std::fs::read(path).expect("cases")).expect("json")
+}
+
+#[test]
+fn the_default_layout_of_every_channel_count_has_its_mask() {
+    let file = wav_headers();
+    let masks = file["defaultChannelMasks"].as_object().expect("masks");
+    assert_eq!(masks.len(), alpha2_media::MAX_AUDIO_CHANNELS);
+    for (channels, mask) in masks {
+        let channels = channels.parse().expect("a count");
+        let speakers = SpeakerLayout::default_for(channels).expect("layout");
+        let (written, order) = crate::wave_channel_layout(&speakers).expect("a default layout");
+        assert_eq!(
+            u64::from(written),
+            mask.as_u64().expect("mask"),
+            "{channels}"
+        );
+        assert!(order.into_iter().eq(0..channels), "{channels}");
+    }
+}
+
+fn wav_cases() -> Vec<(crate::WavShape, u64, Vec<u8>, u32)> {
+    let file = wav_headers();
+    let number = |case: &Value, key: &str| {
+        u32::try_from(case[key].as_u64().expect("a number")).expect("32 bits")
+    };
+    file["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .map(|case| {
+            let header = case["header"].as_str().expect("hex");
+            let shape = crate::WavShape {
+                sample_rate: number(case, "sampleRate"),
+                channels: u16::try_from(number(case, "channels")).expect("16 bits"),
+                samples: match case["codec"].as_str().expect("codec") {
+                    "pcm-s16" => PcmSampleFormat::S16,
+                    "pcm-s24" => PcmSampleFormat::S24,
+                    "pcm-f32" => PcmSampleFormat::F32,
+                    other => panic!("{other}"),
+                },
+                channel_mask: number(case, "channelMask"),
+            };
+            let header = (0..header.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&header[at..at + 2], 16).expect("hex"))
+                .collect();
+            (
+                shape,
+                u64::from(number(case, "frames")),
+                header,
+                number(case, "padBytes"),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_wav_header_is_the_one_every_writer_shares() {
+    for (shape, frames, header, pad) in wav_cases() {
+        let data_bytes = shape.data_bytes(frames).expect("short");
+        assert_eq!(shape.header(data_bytes), header, "{shape:?}");
+        assert_eq!(shape.header_bytes() as usize, header.len(), "{shape:?}");
+        assert_eq!(crate::WavShape::pad_bytes(data_bytes), pad, "{shape:?}");
+    }
+}
+
+#[test]
+fn a_wav_written_in_packets_has_the_shared_header_and_its_pad_byte() {
+    for (shape, frames, header, pad) in wav_cases() {
+        let speakers = SpeakerLayout::default_for(usize::from(shape.channels)).expect("layout");
+        if crate::derived_wave_layout(&speakers).0 != shape.channel_mask {
+            continue;
+        }
+        let pcm = PcmFormat {
+            bits: shape.samples.bits(),
+            float: shape.samples == PcmSampleFormat::F32,
+            big_endian: false,
+            signed: true,
+        };
+        let mut track = pcm_track(pcm, speakers);
+        track.audio.as_mut().expect("audio").sample_rate = shape.sample_rate;
+        let samples = vec![0x11; shape.data_bytes(frames).expect("short") as usize];
+        let path = written_wav("shared-header", &track, std::slice::from_ref(&samples));
+        let bytes = std::fs::read(&path).expect("wav");
+        std::fs::remove_file(path).expect("cleanup");
+        let expected = [header, samples, vec![0; pad as usize]].concat();
+        assert_eq!(bytes, expected, "{shape:?}");
+    }
+}
+
 #[test]
 fn a_wav_holds_every_frame_its_riff_size_can_count() {
-    let shape = |channels, bytes_per_sample, extensible| crate::WavShape {
+    use PcmSampleFormat::{F32, S16, S24};
+    let shape = |channels, samples, channel_mask| crate::WavShape {
         sample_rate: 48_000,
         channels,
-        bytes_per_sample,
-        extensible,
+        samples,
+        channel_mask,
     };
     for (shape, overhead) in [
-        (shape(2, 4, false), 36),
-        (shape(2, 2, false), 36),
-        (shape(1, 3, false), 36),
-        (shape(6, 4, true), 60),
+        (shape(2, F32, 3), 72),
+        (shape(2, S16, 3), 36),
+        (shape(1, S24, 4), 60),
+        (shape(6, F32, 0x3f), 72),
+        (shape(6, S16, 0x3f), 60),
     ] {
-        let frame = u64::from(shape.channels) * u64::from(shape.bytes_per_sample);
-        let most = (u64::from(u32::MAX) - overhead) / frame;
+        let frame = u64::from(shape.channels) * u64::from(shape.samples.bits() / 8);
+        let most = (u64::from(u32::MAX) - 1 - overhead) / frame;
         assert_eq!(
             shape.data_bytes(most).map(u64::from),
             Ok(most * frame),
@@ -1198,12 +1293,157 @@ fn a_wav_holds_every_frame_its_riff_size_can_count() {
         assert!(shape.data_bytes(most + 1).is_err(), "{shape:?}");
         assert!(shape.data_bytes(u64::MAX).is_err(), "{shape:?}");
     }
-    let refused = shape(2, 4, false)
+    let refused = shape(2, F32, 3)
         .data_bytes(4 * 3_600 * 48_000)
         .expect_err("four hours");
     assert_eq!(
         refused.to_string(),
         "4.00 hours of sound in 2 channels are more than the 4 GiB a WAV file holds, which are \
          3.11 hours at 48000 Hz and 32 bits"
+    );
+}
+
+fn link(name: &str, serial: u32) -> Vec<u8> {
+    let mut data = std::fs::read(corpus().join(name)).expect("read");
+    for (at, len) in ogg_pages(&data) {
+        data[at + 14..at + 18].copy_from_slice(&serial.to_le_bytes());
+        data[at + 22..at + 26].fill(0);
+        let crc = crc::crc32(0, &data[at..at + len]);
+        data[at + 22..at + 26].copy_from_slice(&crc.to_le_bytes());
+    }
+    data
+}
+
+#[test]
+fn the_links_of_a_chained_ogg_file_play_one_after_another() {
+    let files = [
+        "audio-opus-pages.ogg",
+        "audio-vorbis-bursts.ogg",
+        "audio-flac-pages.ogg",
+        "audio-opus.ogg",
+        "audio-vorbis-5.1-pages.ogg",
+        "audio-flac-sweep-quiet.ogg",
+    ];
+    let timescale = 7_056_000;
+    let mut chain = Vec::new();
+    let mut expected = Vec::new();
+    let mut joins = vec![0];
+    for (index, file) in files.iter().enumerate() {
+        let serial = u32::try_from(index).expect("small");
+        chain.extend(link(file, 70 - serial));
+        let mut alone = open_bytes(link(file, 9)).expect("open");
+        let scale = i64::from(timescale / alone.tracks()[0].timescale);
+        let shift = joins[index];
+        expected.extend(read_all(alone.as_mut()).into_iter().map(|packet| Packet {
+            pts: packet.pts * scale + shift,
+            dts: packet.dts * scale + shift,
+            duration: packet.duration * scale,
+            description: serial,
+            ..packet
+        }));
+        let end = alone.presented_end(TRACK).expect("end").expect("sound");
+        joins.push(shift + end * scale);
+    }
+    let end = *joins.last().expect("links");
+
+    let mut reader = open_bytes(chain).expect("open");
+    let track = reader.tracks()[0].clone();
+    assert_eq!((track.timescale, track.duration), (timescale, Some(end)));
+    assert_eq!(reader.descriptions(TRACK), [0, 1, 2, 3, 4, 5]);
+    for (index, file) in files.iter().enumerate() {
+        let alone = open_bytes(link(file, 9)).expect("open");
+        let index = u32::try_from(index).expect("small");
+        let part = reader.description(TRACK, index).expect("part");
+        assert_eq!(part.audio, alone.tracks()[0].audio, "{file}");
+    }
+    assert_eq!(read_all(reader.as_mut()), expected);
+    assert_eq!(reader.presented_end(TRACK).expect("end"), Some(end));
+
+    let plays_from = |packet: &Packet| {
+        packet
+            .pts
+            .max(joins[usize::try_from(packet.description).expect("small")])
+    };
+    for (index, packet) in expected.iter().enumerate().rev().step_by(3) {
+        let mut fresh = open_bytes(
+            files
+                .iter()
+                .zip(0..)
+                .flat_map(|(file, serial)| link(file, 70 - serial))
+                .collect(),
+        )
+        .expect("open");
+        for reader in [&mut reader, &mut fresh] {
+            let from = plays_from(packet);
+            let until = expected.get(index + 1).map_or(end, plays_from);
+            for at in [from, until - 1] {
+                let found = reader.seek(TRACK, at).expect("seek");
+                let next = reader.next_packet(TRACK).expect("read").expect("packet");
+                assert_eq!(found, Some(next.pts));
+                assert_eq!(
+                    (next.pts, next.description),
+                    (packet.pts, packet.description),
+                    "the packet that plays {at}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hundred_links_are_found_without_reading_the_file_many_times() {
+    for (name, samples) in [
+        ("audio-flac.ogg", 4_800),
+        ("audio-flac-sweep-loud.ogg", 48_000),
+    ] {
+        let chain = (0..100)
+            .flat_map(|serial| link(name, serial))
+            .collect::<Vec<_>>();
+        let bytes = chain.len() as u64;
+        let (source, read) = CountedReads::of(chain);
+        let mut reader = crate::open_source(Box::new(source)).expect("open");
+        assert_eq!(reader.tracks()[0].duration, Some(100 * samples));
+        let opened = read.load(Ordering::Relaxed);
+        assert!(opened < 3 * bytes, "{name}: {opened} bytes of {bytes}");
+        let last = read_all(reader.as_mut()).pop().expect("sound");
+        assert_eq!(last.pts + last.duration, 100 * samples);
+    }
+}
+
+#[test]
+fn a_chained_ogg_file_that_cannot_play_to_its_end_says_so() {
+    let sound = link("audio-opus.ogg", 1);
+    let mut speex = link("audio-flac.ogg", 2);
+    let (at, len) = ogg_pages(&speex)[0];
+    speex[at + 28..at + 33].copy_from_slice(b"Speex");
+    speex[at + 22..at + 26].fill(0);
+    let crc = crc::crc32(0, &speex[at..at + len]);
+    speex[at + 22..at + 26].copy_from_slice(&crc.to_le_bytes());
+    let headless = link("audio-flac.ogg", 2)[len..].to_vec();
+    for (second, reason) in [
+        (speex, "is not Opus, Vorbis or FLAC"),
+        (headless, "has no first page"),
+    ] {
+        let Err(error) = open_bytes([sound.clone(), second].concat()) else {
+            panic!("opened");
+        };
+        assert!(matches!(&error, DemuxError::Invalid(_)), "{error}");
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+
+    let twice = [sound.clone(), sound].concat();
+    let mut reader = open_bytes(twice).expect("open");
+    let error = loop {
+        match reader.next_packet(TRACK) {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the second stream is dropped"),
+            Err(error) => break error,
+        }
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("two Ogg streams have the serial number 1"),
+        "{error}"
     );
 }

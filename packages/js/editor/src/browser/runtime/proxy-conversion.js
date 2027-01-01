@@ -4,15 +4,12 @@ import {
   Conversion,
   EncodedPacketSink,
   Input,
-  MP4,
   Mp4OutputFormat,
   Output,
-  QTFF,
   Quality,
   StreamTarget,
   VideoSample,
   VideoSampleSink,
-  canEncodeAudio,
   canEncodeVideo,
 } from "mediabunny";
 import { shownHiddenColumns } from "alpha2";
@@ -24,18 +21,29 @@ import {
   accelerationFor,
   defaultAudioTrack,
   defaultVideoTrack,
+  probeAudioStreams,
+  shownPictureTimes,
   streamCrop,
   streamVisiblePart,
   streamVisibleSize,
 } from "alpha2/mediabunny";
 import { EditorError } from "../../core/document.js";
 import { displaySize, probeEvidence } from "./fingerprint.js";
+import {
+  LostSoundError,
+  canConvert,
+  proxySound,
+  withDecodedSound,
+} from "./proxy-sound.js";
 import { proxyDirectory } from "./proxy-storage.js";
 import { mediaSource } from "./range-file.js";
 import { orUnstated } from "./read-failure.js";
 
 /** A proxy's longer displayed edge, in pixels, unless its maker asks for another. */
 export const PROXY_LONG_EDGE = 960;
+
+/** Names how {@link convertProxy} makes a proxy; a change of what it writes changes it. */
+export const PROXY_RECIPE = "alpha2-editor/1";
 
 /**
  * The size of a proxy whose original is displayed at `shown`: its longer edge at most `longEdge`,
@@ -104,25 +112,33 @@ export async function convertProxy(
         `${file.name} is HDR; the browser cannot make a proxy that keeps its color`,
         "proxy",
       );
+    if (await video.canBeTransparent())
+      throw new EditorError(
+        "unsupported_media",
+        `${file.name} has transparency; a proxy is opaque and would hide the layers below it`,
+        "proxy",
+      );
     // Proxies have square pixels, so use the original's displayed size.
     const target = proxyTargetSize(
       await displaySize(file, video, await engine()),
       longEdge,
     );
-    const audio = await defaultAudioTrack(input);
-    // AAC keeps any sample rate, else PCM; Opus would resample and the engine would refuse the
-    // proxy.
-    const audioCodec =
-      audio &&
-      ((await copiesAac(input, audio)) ||
-        (await canEncodeAudio("aac", {
-          numberOfChannels: audio.numberOfChannels,
-          sampleRate: audio.sampleRate,
-        }).catch(() => false)))
-        ? "aac"
-        : "pcm-s16";
+    const fromMemory = target.width % 4 !== 0;
+    const shownTime = await shownPictureTimes(file, video, await engine());
+    const heard = await defaultAudioTrack(input);
+    const soundOfDefault = async () => {
+      const sound = await proxySound(input, file, heard ? [heard] : []);
+      if (await canConvert(sound)) return sound;
+      if (!fingerprint.streams?.audio) return proxySound(input, file, []);
+      throw new EditorError(
+        "unsupported_media",
+        `Cannot make a proxy of ${file.name}: this browser cannot convert its audio (undecodable_source_codec)`,
+        "proxy",
+      );
+    };
+    const every = await proxySound(input, file, await input.getAudioTracks());
     signal?.throwIfAborted();
-    const convert = async (encoder) => {
+    const convert = async (sound, encoder) => {
       cancel = () => {};
       const sink = await openOutput(unfinished, memory);
       let stallTimer = 0;
@@ -134,8 +150,8 @@ export async function convertProxy(
         });
         // Raced against the conversion, since a stalled encoder may not settle even when cancelled.
         let stalled = null;
-        /** @type {Conversion | null} */
-        let conversion = null;
+        /** @type {{ execute(): Promise<void>, cancel(): Promise<void> } | null} */
+        let running = null;
         let failStalled = () => {};
         const stall = new Promise((_, reject) => {
           failStalled = reject;
@@ -155,7 +171,7 @@ export async function convertProxy(
         // Discard before the output closes it so a cancelled proxy is never committed.
         cancel = () => {
           void sink.discard();
-          if (conversion) void conversion.cancel();
+          if (running) void running.cancel();
           else failStalled(signal?.reason);
         };
         sink.onOverflow = cancel;
@@ -167,6 +183,7 @@ export async function convertProxy(
         const initialized = Conversion.init({
           input,
           output,
+          composable: !sound.copied,
           tracks: "all",
           // Without it a conversion starts at the first frame, shifting an original with a late
           // one.
@@ -178,8 +195,18 @@ export async function convertProxy(
                   height: target.height,
                   fit: "fill",
                   ...(crop ? { crop } : {}),
-                  ...(target.width % 4 === 0 ? {} : { process: inMemory }),
                   ...encoder,
+                  ...(shownTime || fromMemory
+                    ? {
+                        process: (sample) => {
+                          if (shownTime)
+                            sample.setTimestamp(
+                              Math.max(0, shownTime(sample.timestamp)),
+                            );
+                          return fromMemory ? inMemory(sample) : sample;
+                        },
+                      }
+                    : {}),
                   keyFrameInterval: 1,
                   quality: new Quality({
                     quality: "high",
@@ -188,11 +215,14 @@ export async function convertProxy(
                 }
               : { discard: true },
           audio: (track) =>
-            track === audio ? { codec: audioCodec } : { discard: true },
+            sound.copied && sound.sounds.some((kept) => kept.track === track)
+              ? { codec: "aac" }
+              : { discard: true },
           showWarnings: false,
         });
         initialized.catch(() => {});
-        conversion = await Promise.race([initialized, stall]);
+        const conversion = await Promise.race([initialized, stall]);
+        running = conversion;
         if (!conversion.isValid)
           throw new EditorError(
             "unsupported_media",
@@ -204,7 +234,8 @@ export async function convertProxy(
         // The engine reads a proxy only with every stream its original's fingerprint records.
         const left = conversion.discardedTracks.find(
           ({ track }) =>
-            track === video || (track === audio && fingerprint.streams?.audio),
+            track === video ||
+            (sound.copied && track === heard && fingerprint.streams?.audio),
         );
         if (left)
           throw new EditorError(
@@ -212,12 +243,27 @@ export async function convertProxy(
             `Cannot make a proxy of ${file.name}: this browser cannot convert its ${left.track === video ? "video" : "audio"} (${left.reason})`,
             "proxy",
           );
-        conversion.onProgress = (fraction) => {
+        const progressed = (fraction) => {
           armStall();
           onProgress?.(fraction);
         };
         armStall();
-        const executed = conversion.execute();
+        if (sound.copied) conversion.onProgress = progressed;
+        else
+          running = await Promise.race([
+            withDecodedSound({
+              conversion,
+              output,
+              file,
+              sounds: sound.sounds,
+              heard,
+              engine: await engine(),
+              onProgress: progressed,
+            }),
+            stall,
+          ]);
+        signal?.throwIfAborted();
+        const executed = running.execute();
         executed.catch(() => {});
         try {
           await Promise.race([executed, stall]);
@@ -239,6 +285,7 @@ export async function convertProxy(
         /** @type {ProxyRecord} */
         const record = {
           made_from: fingerprint,
+          recipe: PROXY_RECIPE,
           width: shape?.width ?? 0,
           height: shape?.height ?? 0,
           ...(shape?.frame_rate ? { frame_rate: shape.frame_rate } : {}),
@@ -247,6 +294,9 @@ export async function convertProxy(
             : { duration_ticks: evidence.duration_ticks }),
           ...(evidence.streams?.audio
             ? { audio_sample_rate: evidence.streams.audio.sample_rate }
+            : {}),
+          ...(sound === every && every.sounds.length > 0
+            ? { audio_streams: await probeAudioStreams(proxy) }
             : {}),
         };
         if (
@@ -268,25 +318,35 @@ export async function convertProxy(
     };
     const refused = (error) =>
       signal?.aborted ||
+      error instanceof LostSoundError ||
       (error instanceof EditorError && error.code !== "unsupported_media");
     const preferred = await preferredEncoding(video, await engine(), target);
-    if (preferred)
+    const convertWith = async (sound) => {
+      if (preferred)
+        try {
+          return await convert(sound, preferred);
+        } catch (error) {
+          if (refused(error)) throw error;
+        }
       try {
-        return await convert(preferred);
+        return await convert(sound, {});
       } catch (error) {
-        if (refused(error)) throw error;
-      }
-    try {
-      return await convert({});
-    } catch (error) {
-      if (error instanceof EditorError || refused(error)) throw error;
-      // The browser may have chosen a hardware decoder or encoder that fails.
-      return await convert({ hardwareAcceleration: "prefer-software" }).catch(
-        (again) => {
+        if (error instanceof EditorError || refused(error)) throw error;
+        // The browser may have chosen a hardware decoder or encoder that fails.
+        return await convert(sound, {
+          hardwareAcceleration: "prefer-software",
+        }).catch((again) => {
           throw refused(again) ? again : error;
-        },
-      );
-    }
+        });
+      }
+    };
+    if (await canConvert(every))
+      try {
+        return await convertWith(every);
+      } catch (error) {
+        if (signal?.aborted || !(error instanceof LostSoundError)) throw error;
+      }
+    return await convertWith(await soundOfDefault());
   } finally {
     signal?.removeEventListener("abort", onAbort);
     input.dispose();
@@ -393,11 +453,6 @@ async function preferredEncoding(video, engine, { width, height }) {
   } catch {
     return null;
   }
-}
-
-async function copiesAac(input, audio) {
-  const format = await input.getFormat();
-  return audio.codec === "aac" && (format === MP4 || format === QTFF);
 }
 
 /**

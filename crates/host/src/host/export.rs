@@ -754,10 +754,7 @@ impl Host {
             display: alpha2_native::VideoDisplay::default(),
             container,
             pixels,
-            keyframe_interval: self
-                .paced
-                .as_ref()
-                .map(|paced| paced.keyframe_interval_frames),
+            key_frames: self.paced.as_ref().map(|paced| paced.key_frames.clone()),
         };
         // A hardware encoder can fail `avcodec_open2` and fall through to a software one, which
         // needs a software encoder's share of the CPU.
@@ -794,7 +791,7 @@ impl Host {
             NativeExportSink::AudioVideo(
                 NativeAvEncodeSink::create_with_video_encoder_threads(
                     output,
-                    AvEncodeConfig {
+                    &AvEncodeConfig {
                         video: video_config,
                         audio_sample_rate: project.settings.sample_rate,
                         audio_speakers: SpeakerLayout::STEREO,
@@ -810,7 +807,7 @@ impl Host {
             NativeExportSink::Video(
                 NativeVideoEncodeSink::create_with_encoder_threads(
                     output,
-                    video_config,
+                    &video_config,
                     requested_video_encoder,
                     &software_encoder_threads,
                 )

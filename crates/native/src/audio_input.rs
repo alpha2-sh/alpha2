@@ -1,9 +1,9 @@
 //! Audio encoder input: project audio at a rate the codec carries, cut into whole frames plus an
 //! exact last frame, in the encoder's sample format.
 //!
-//! `aac` takes only MPEG-4 rates and `libopus` only 8, 12, 16, 24 and 48 kHz, while projects run at
-//! 8 to 96 kHz. Unsupported rates export at the next one up (48 kHz for Opus above 24), resampled
-//! by `alpha2_audio::Resampler`. The last frame is exactly what is left (`aac` accepts a short
+//! `aac` takes only MPEG-4 rates, while projects run at 8 to 96 kHz. Unsupported rates export at the
+//! next one up, and Opus always at the 48 kHz its decoders put out, resampled by
+//! `alpha2_audio::Resampler`. The last frame is exactly what is left (`aac` accepts a short
 //! frame, `libopus` pads it), so the track ends where the export's audio does.
 
 use alpha2_media::{EncodeError, SpeakerLayout};
@@ -14,6 +14,8 @@ use rsmpeg::ffi;
 use crate::capabilities::NativeAudioCodec;
 use crate::convert::encode_adapter_error;
 pub(crate) use alpha2_host_media::audio_frames::EncoderAudioInput;
+
+const OPUS_RATE: u32 = 48_000;
 
 /// The audio stream an export encodes, beside its video or alone.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -151,6 +153,9 @@ pub(crate) fn encoder_sample_format(codec: &AVCodecRef<'_>) -> Option<ffi::AVSam
 /// The rate `codec` encodes a `project_rate` project at
 /// ([`alpha2_host_media::audio_frames::encoder_sample_rate`]).
 pub(crate) fn encoder_sample_rate(codec: &AVCodecRef<'_>, project_rate: u32) -> u32 {
+    if codec.id == ffi::AV_CODEC_ID_OPUS {
+        return OPUS_RATE;
+    }
     let rates = codec.supported_samplerates().map(|rates| {
         rates
             .iter()

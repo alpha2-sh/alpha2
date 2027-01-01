@@ -3123,6 +3123,7 @@
         "ok": true,
         "result": {
           "output": "/proxies/clip.mp4",
+          "recipe": "alpha2-host/1",
           "width": 960,
           "height": 540,
           "frameRate": {
@@ -3130,9 +3131,14 @@
             "den": 1001
           },
           "durationTicks": 240240,
-          "audioSampleRate": 48000,
-          "audioCodec": "aac",
-          "audioCopied": true,
+          "audioStreams": [
+            {
+              "codec": "aac",
+              "sampleRate": 48000,
+              "channels": 2,
+              "copied": true
+            }
+          ],
           "videoEncoder": "h264_nvenc",
           "videoPipeline": "readback",
           "hardwareDecode": true,

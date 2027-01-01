@@ -693,12 +693,12 @@ async function processing(
           const endSample = Number(session.rangeEndSample(rateU32));
           const { channelMask, planeOrder } = JSON.parse(
             session.outputWave(output, channelsU32),
-          ) as { channelMask: number | null; planeOrder: number[] };
+          ) as { channelMask: number; planeOrder: number[] };
           writer = new AudioWavWriter({
             originSample,
             maxFrames: Math.max(0, endSample - originSample),
             planeOrder,
-            ...(channelMask === null ? {} : { channelMask }),
+            channelMask,
           });
           audioWriters.set(output, writer);
         }

@@ -18,6 +18,8 @@ export interface CapabilityFeature {
   readonly available: boolean;
   /** Why the feature is unavailable, or a caveat on an available one. */
   readonly reason?: string;
+  /** The recipe the feature makes its files by now, for one that makes files to keep. */
+  readonly recipe?: string;
 }
 
 export interface GpuCapability {

@@ -29,11 +29,20 @@ fn pcm_with(
     priming: u32,
     hidden: &[usize],
 ) -> Box<dyn ContainerReader> {
-    Box::new(Pcm {
+    Box::new(pcm_at(48_000, packets, priming, hidden))
+}
+
+fn pcm_at(
+    timescale: u32,
+    packets: &[(i64, usize, (u32, u32))],
+    priming: u32,
+    hidden: &[usize],
+) -> Pcm {
+    Pcm {
         tracks: vec![TrackInfo {
             id: TrackId(1),
             kind: TrackKind::Audio,
-            timescale: 48_000,
+            timescale,
             duration: None,
             language: Some("eng".into()),
             title: None,
@@ -59,7 +68,17 @@ fn pcm_with(
         packets: packets.to_vec(),
         hidden: hidden.to_vec(),
         next: 0,
-    })
+    }
+}
+
+impl Pcm {
+    fn stated(&self, sample: i64) -> i64 {
+        let timescale = i64::from(self.tracks[0].timescale);
+        if timescale == 48_000 {
+            return sample;
+        }
+        (2 * sample * timescale + 48_000).div_euclid(96_000)
+    }
 }
 
 impl ContainerReader for Pcm {
@@ -75,9 +94,12 @@ impl ContainerReader for Pcm {
         self.next = self
             .packets
             .iter()
-            .rposition(|packet| packet.0 <= pts)
+            .rposition(|packet| self.stated(packet.0) <= pts)
             .unwrap_or(0);
-        Ok(self.packets.get(self.next).map(|packet| packet.0))
+        Ok(self
+            .packets
+            .get(self.next)
+            .map(|packet| self.stated(packet.0)))
     }
 
     fn next_packet(
@@ -100,11 +122,12 @@ impl ContainerReader for Pcm {
             data.extend_from_slice(&value.to_le_bytes());
             data.extend_from_slice(&value.to_le_bytes());
         }
+        let stated = self.stated(pts);
         Ok(Some(Packet {
             track,
-            pts,
-            dts: pts,
-            duration: i64::try_from(samples).expect("small"),
+            pts: stated,
+            dts: stated,
+            duration: self.stated(i64::try_from(samples).expect("small")),
             keyframe: true,
             data: Bytes::from(data),
             discard,
@@ -298,6 +321,57 @@ fn a_seek_starts_at_its_sample_with_the_samples_a_linear_decode_gives() {
         .seek(MediaTime::ZERO, &cancel)
         .expect("seek");
     assert_eq!(late.start_sample, 4_800);
+}
+
+#[test]
+fn packets_of_uneven_length_at_exact_times_are_read_in_place() {
+    let mut from = 0;
+    let uneven = [24_576, 25_600, 25_600, 24_576, 25_600, 25_600].map(|length: usize| {
+        let packet = (from, length, (0, 0));
+        from += i64::try_from(length).expect("small");
+        packet
+    });
+    let mut stream = open(&uneven, 48_000);
+    let (start, samples) = linear(&mut stream);
+    assert_eq!((start, samples[0]), (0, value(0)));
+    assert_eq!(i64::try_from(samples.len()), Ok(from));
+    let block = stream
+        .seek(MediaTime::from_seconds(1), &CancelToken::default())
+        .expect("seek");
+    assert_eq!(
+        (block.start_sample, block.channels[0][0]),
+        (48_000, value(48_000))
+    );
+}
+
+#[test]
+fn packets_of_uneven_length_at_rounded_times_are_read_in_place() {
+    for lengths in [
+        &[1_114, 1_115, 1_114, 1_115, 1_114, 1_115, 1_115][..],
+        &[128, 576, 1_024, 1_024, 576],
+    ] {
+        let mut from = 0;
+        let uneven = lengths.iter().cycle().map_while(|&length: &usize| {
+            let packet = (from, length, (0, 0));
+            from += i64::try_from(length).expect("small");
+            (packet.0 < 20 * 48_000).then_some(packet)
+        });
+        let reader = pcm_at(1_000, &uneven.collect::<Vec<_>>(), 0, &[]);
+        let backends = Arc::new(WithPcm(PcmOnly));
+        let mut stream =
+            AudioStream::open(Box::new(reader), 0, backends, 48_000, DecodePolicy::Strict)
+                .expect("open");
+        for start in 0..20 {
+            let target = 1_237 + start * 46_021;
+            let time = MediaTime::from_ticks(target * TICKS_PER_SECOND / 48_000);
+            let block = stream.seek(time, &CancelToken::default()).expect("seek");
+            assert_eq!(
+                block.channels[0][0],
+                value(block.start_sample),
+                "{lengths:?} from {target}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -773,11 +847,12 @@ struct TrialDecoder {
     busy: bool,
     after_finish: bool,
     refuses_from: Option<(i64, i64)>,
+    refuses_on_receive: bool,
 }
 
 struct TrialSession {
     decoder: TrialDecoder,
-    out: std::collections::VecDeque<PcmChunk>,
+    out: std::collections::VecDeque<Result<PcmChunk, BackendError>>,
     finished: bool,
     refused: bool,
 }
@@ -806,14 +881,19 @@ impl AudioDecodeBackend for TrialSession {
             .refuses_from
             .is_some_and(|(from, to)| (from..to).contains(&packet.pts))
         {
-            return Err(BackendError::Corrupt("bad data".into()));
+            let refusal = BackendError::Corrupt("bad data".into());
+            if self.decoder.refuses_on_receive {
+                self.out.push_back(Err(refusal));
+                return Ok(Submit::Accepted);
+            }
+            return Err(refusal);
         }
-        self.out.push_back(PcmChunk {
+        self.out.push_back(Ok(PcmChunk {
             pts: packet.pts,
             sample_rate: 48_000,
             planes: vec![vec![0.25; 2048]; self.decoder.planes],
             speakers: None,
-        });
+        }));
         Ok(Submit::Accepted)
     }
 
@@ -822,7 +902,7 @@ impl AudioDecodeBackend for TrialSession {
             return Ok(AudioPoll::Pending);
         }
         Ok(match self.out.pop_front() {
-            Some(chunk) => AudioPoll::Chunk(chunk),
+            Some(chunk) => AudioPoll::Chunk(chunk?),
             None if self.finished => AudioPoll::Drained,
             None => AudioPoll::Pending,
         })
@@ -946,11 +1026,13 @@ fn a_decoder_that_answers_only_after_the_input_ends_still_reveals_its_pair() {
 
 fn sounding_packets_and_record(
     refuses_from: (i64, i64),
+    refuses_on_receive: bool,
     policy: DecodePolicy,
 ) -> Result<(Vec<bool>, crate::recovery::DecodeDiagnostics), DecodeError> {
     let decoder = TrialDecoder {
         planes: 2,
         refuses_from: Some(refuses_from),
+        refuses_on_receive,
         ..TrialDecoder::default()
     };
     let mut stream = AudioStream::open(
@@ -983,37 +1065,42 @@ fn sounding_packets_and_record(
 #[test]
 fn a_packet_the_decoder_calls_corrupt_is_damage_and_the_rest_keeps_its_time() {
     let third = (2 * 2048, 3 * 2048);
-    let strict = sounding_packets_and_record(third, DecodePolicy::Strict).map(|_| ());
-    assert!(matches!(strict, Err(DecodeError::Damaged(_))), "{strict:?}");
+    for (on_receive, stage, pts) in [
+        (false, "audio send", Some(2 * 2048)),
+        (true, "audio receive", None),
+    ] {
+        let decoded = |policy| sounding_packets_and_record(third, on_receive, policy);
+        let strict = decoded(DecodePolicy::Strict).map(|_| ());
+        assert!(matches!(strict, Err(DecodeError::Damaged(_))), "{strict:?}");
 
-    let (sounding, recorded) =
-        sounding_packets_and_record(third, DecodePolicy::Tolerant).expect("tolerant");
-    assert_eq!(sounding, [true, true, false, true, true, true, true, true]);
-    let [packet] = &recorded.corrupt_packets[..] else {
-        panic!("{recorded:?}");
-    };
-    assert_eq!(
-        (packet.stage, packet.pts, packet.detail.as_deref()),
-        ("audio send", Some(2 * 2048), Some("bad data"))
-    );
-    let [gap] = &recorded.audio_gaps[..] else {
-        panic!("{recorded:?}");
-    };
-    assert_eq!(
-        (gap.start_sample, gap.end_sample, gap.reason),
-        (2 * 2048, 3 * 2048, "corrupt input")
-    );
+        let (sounding, recorded) = decoded(DecodePolicy::Tolerant).expect("tolerant");
+        assert_eq!(sounding, [true, true, false, true, true, true, true, true]);
+        let [packet] = &recorded.corrupt_packets[..] else {
+            panic!("{recorded:?}");
+        };
+        assert_eq!(
+            (packet.stage, packet.pts, packet.detail.as_deref()),
+            (stage, pts, Some("bad data"))
+        );
+        let [gap] = &recorded.audio_gaps[..] else {
+            panic!("{recorded:?}");
+        };
+        assert_eq!(
+            (gap.start_sample, gap.end_sample, gap.reason),
+            (2 * 2048, 3 * 2048, "corrupt input")
+        );
+    }
 }
 
 #[test]
 fn damaged_sound_to_the_end_ends_at_the_last_sound_and_damage_alone_fails() {
     let tail = (6 * 2048, i64::MAX);
     let (sounding, recorded) =
-        sounding_packets_and_record(tail, DecodePolicy::Tolerant).expect("tail");
+        sounding_packets_and_record(tail, false, DecodePolicy::Tolerant).expect("tail");
     assert_eq!(sounding, [true; 6]);
     assert_eq!(recorded.corrupt_packets.len(), 2);
 
-    let all = sounding_packets_and_record((0, i64::MAX), DecodePolicy::Tolerant).map(|_| ());
+    let all = sounding_packets_and_record((0, i64::MAX), false, DecodePolicy::Tolerant).map(|_| ());
     assert!(matches!(all, Err(DecodeError::Damaged(_))), "{all:?}");
 }
 
@@ -1037,6 +1124,7 @@ const PART: i64 = 9_600;
 struct Joined {
     parts: Vec<(TrackInfo, f32)>,
     unread: Option<usize>,
+    tail: i64,
     next: i64,
 }
 
@@ -1061,6 +1149,7 @@ impl Joined {
         Self {
             parts,
             unread: None,
+            tail: 0,
             next: 0,
         }
     }
@@ -1090,6 +1179,10 @@ impl ContainerReader for Joined {
         Ok(self.parts[index].0.clone())
     }
 
+    fn descriptions(&self, _track: TrackId) -> Vec<u32> {
+        (0..u32::try_from(self.parts.len()).expect("small")).collect()
+    }
+
     fn seek(&mut self, _track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
         self.next = pts.max(0) / 960 * 960;
         Ok(Some(self.next))
@@ -1103,7 +1196,9 @@ impl ContainerReader for Joined {
         };
         self.next += 960;
         let audio = info.audio.as_ref().expect("audio");
-        let samples = 960 * i64::from(audio.sample_rate) / 48_000 * i64::from(audio.channels);
+        let tail = if self.next % PART == 0 { self.tail } else { 0 };
+        let samples =
+            (960 + tail) * i64::from(audio.sample_rate) / 48_000 * i64::from(audio.channels);
         #[allow(clippy::cast_possible_truncation)]
         let value = (level * 32_768.0) as i16;
         Ok(Some(Packet {
@@ -1133,8 +1228,7 @@ fn a_join_of_another_rate_keeps_the_clock() {
     let mut stream = Joined::new(&parts).open();
     let (start, samples) = linear(&mut stream);
     assert_eq!((start, samples.len()), (0, 28_800));
-    let mono = 0.25 * std::f32::consts::FRAC_1_SQRT_2;
-    for (level, expected) in levels(&samples).into_iter().zip([0.5, mono, 0.125]) {
+    for (level, expected) in levels(&samples).into_iter().zip([0.5, 0.25, 0.125]) {
         assert!(
             (level - expected).abs() < 1e-3,
             "{level} against {expected}"
@@ -1161,13 +1255,46 @@ fn a_join_of_another_rate_keeps_the_clock() {
 }
 
 #[test]
+fn a_part_of_more_channels_widens_the_stream() {
+    let mut stream = Joined::new(&[(48_000, 1, 0.5), (48_000, 2, 0.25)]).open();
+    assert_eq!(stream.channels(), 2);
+    assert_eq!(stream.streams()[0].channels, Some(2));
+    let block = stream.next_block(&CancelToken::default()).expect("decode");
+    let block = block.expect("sound");
+    assert_eq!(
+        [block.channels[0][0], block.channels[1][0]].map(|level| (level * 1_000.0).round()),
+        [500.0; 2]
+    );
+    let (_, samples) = linear(&mut stream);
+    assert!((samples.last().expect("sound") - 0.25).abs() < 1e-3);
+}
+
+#[test]
+fn samples_past_the_start_of_the_next_part_are_not_played() {
+    let joined = Joined {
+        tail: 400,
+        ..Joined::new(&[(48_000, 2, 0.5), (48_000, 1, 0.25)])
+    };
+    let (_, samples) = linear(&mut joined.open());
+    assert!(samples[..9_600].iter().all(|sample| *sample > 0.49));
+    assert!(samples[9_600..].iter().all(|sample| *sample < 0.26));
+    assert_eq!(samples.len(), 19_600);
+}
+
+#[test]
 fn a_part_that_cannot_be_read_fails_after_the_samples_before_it() {
-    for joined in [
-        Joined {
-            unread: Some(1),
-            ..Joined::new(&[(48_000, 2, 0.5), (48_000, 1, 0.5)])
-        },
-        Joined::new(&[(48_000, 2, 0.5), (48_000, 0, 0.5)]),
+    for (joined, reason) in [
+        (
+            Joined {
+                unread: Some(1),
+                ..Joined::new(&[(48_000, 2, 0.5), (48_000, 1, 0.5)])
+            },
+            "a broken description",
+        ),
+        (
+            Joined::new(&[(48_000, 2, 0.5), (48_000, 0, 0.5)]),
+            "the sound from 0.200 s on: ",
+        ),
     ] {
         let mut stream = joined.open();
         let cancel = CancelToken::default();
@@ -1180,6 +1307,7 @@ fn a_part_that_cannot_be_read_fails_after_the_samples_before_it() {
             }
         };
         assert_eq!(frames, 9_600);
+        assert!(first.to_string().contains(reason), "{first}");
         assert_eq!(
             stream.next_block(&cancel).expect_err("again").to_string(),
             first.to_string()

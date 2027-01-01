@@ -10,11 +10,12 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::expected;
+use crate::matroska::PacketSamples;
 use crate::mp4::tests::corpus::{
     expected_color, expected_line, expected_orientation, kind_name, packet_line,
 };
 use crate::mp4::tests::{cases_dir, corpus_dir, packets};
-use crate::{AudioCodec, ContainerReader, MatroskaReader, Packet, TrackInfo};
+use crate::{AudioCodec, ContainerReader, CountedTrack, MatroskaReader, Packet, TrackInfo};
 
 /// Facts the reader reports differently from `FFmpeg` on purpose: file, field, and why.
 const FACT_EXCEPTIONS: &[(&str, &str, &str)] = &[
@@ -374,5 +375,48 @@ fn a_packet_alone_says_how_long_it_lasts() {
             (alone - read).abs() < 0.001,
             "{name}: {alone} s for {read} s"
         );
+    }
+}
+
+#[test]
+fn counted_packets_agree_with_their_rounded_times() {
+    for (folder, name, unknown) in [
+        (corpus_dir(), "audio-flac-4.0.mkv", 0),
+        (corpus_dir(), "audio-opus-5.1.webm", 0),
+        (corpus_dir(), "audio-seek-aac-44100.mkv", 0),
+        (cases_dir(), "container-matroska-ac3.mkv", 0),
+        (cases_dir(), "container-matroska-vorbis.webm", 1),
+    ] {
+        let mut reader = MatroskaReader::open(&folder.join(name)).expect(name);
+        let track = reader
+            .tracks()
+            .iter()
+            .find(|track| track.audio.is_some())
+            .expect(name)
+            .clone();
+        let audio = track.audio.expect(name);
+        let mut counter = PacketSamples::new(CountedTrack {
+            codec: audio.codec,
+            config: &audio.codec_private,
+            sample_rate: audio.sample_rate,
+            channels: audio.channels,
+            time_base: (1, i64::from(track.timescale)),
+        })
+        .expect(name);
+        let (mut next, mut packets) = (None, 0);
+        while let Some(packet) = reader.next_packet(track.id).expect(name) {
+            let samples = counter.next(&packet.data);
+            assert_eq!(samples.is_none(), packets < unknown, "{name}: {packets}");
+            packets += 1;
+            let Some(samples) = samples else {
+                continue;
+            };
+            let at = packet.pts * i64::from(audio.sample_rate) / i64::from(track.timescale);
+            let expected = *next.get_or_insert(at);
+            let unit = i64::from(audio.sample_rate.div_ceil(track.timescale));
+            assert!((expected - at).abs() <= unit, "{name}: {expected} at {at}");
+            next = Some(expected + samples);
+        }
+        assert!(packets > 3, "{name}");
     }
 }

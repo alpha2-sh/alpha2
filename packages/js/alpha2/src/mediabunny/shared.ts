@@ -10,6 +10,8 @@ import {
 import type {
   AudioDecoderBinding,
   AudioPacketBinding,
+  AudioPlaces,
+  AudioPlacesBinding,
   AudioResampler,
   AudioResamplerBinding,
   MediabunnyInput,
@@ -42,6 +44,8 @@ export type {
   AudioDecoderBinding,
   AudioLayoutBinding,
   AudioPacketBinding,
+  AudioPlaces,
+  AudioPlacesBinding,
   AudioResampler,
   AudioResamplerBinding,
   MediabunnyInput,

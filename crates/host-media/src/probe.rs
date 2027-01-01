@@ -15,6 +15,7 @@ use alpha2_time::{FrameRate, MediaTime};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::audio_stream::widest_sound;
 use crate::ends::reader_ends;
 use crate::stills::{probe_still_file, still_format};
 use crate::video_stream::{declared_alpha, packet_or_end, to_media_time};
@@ -37,11 +38,25 @@ pub struct MediaProbe {
     pub audio_streams: Vec<AudioStreamFacts>,
 }
 
+impl MediaProbe {
+    /// The video track a source reads: the first one flagged as a default, else the first.
+    #[must_use]
+    pub fn default_video(&self) -> Option<&TrackFacts> {
+        let mut pictures = self.tracks.iter().filter(|track| track.video.is_some());
+        pictures
+            .clone()
+            .find(|track| track.default)
+            .or_else(|| pictures.next())
+    }
+}
+
 /// What a file is checked by: a file without pictures or sound has empty `streams`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileEvidence {
     /// The evidence a project records of the file.
     pub fingerprint: MediaFingerprint,
+    /// Whether the picture a source reads has transparency.
+    pub alpha: bool,
     /// The audio tracks in container order, as an asset catalog lists them.
     pub audio_streams: Vec<AudioStreamFacts>,
 }
@@ -58,6 +73,7 @@ impl Measured {
         let FileEvidence {
             fingerprint,
             audio_streams,
+            alpha: _,
         } = self.evidence;
         Ok(MediaProbe {
             kind: self.kind.ok_or_else(|| {
@@ -401,6 +417,7 @@ fn probe_image(file: &mut (impl Read + Seek)) -> Result<Measured, ProbeError> {
             audio: None,
         }],
         evidence: FileEvidence {
+            alpha: info.alpha.carried().is_some(),
             fingerprint: MediaFingerprint {
                 streams: Some(StreamTopology {
                     video: Some(VideoStreamShape::new(width, height, None)),
@@ -417,7 +434,13 @@ fn probe_container(
     reader: &mut dyn ContainerReader,
     cancel: &CancelToken,
 ) -> Result<Measured, ProbeError> {
-    let tracks = reader.tracks().to_vec();
+    let mut tracks = reader.tracks().to_vec();
+    for track in &mut tracks {
+        let channels = widest_sound(reader, track).map(|audio| audio.channels);
+        if let (Some(audio), Some(channels)) = (&mut track.audio, channels) {
+            audio.channels = channels;
+        }
+    }
     let video_index = reader.default_video();
     let audio_index = reader.default_audio();
     let mut video_shape = None;
@@ -473,15 +496,20 @@ fn probe_container(
             facts
         })
         .collect();
+    let tracks = tracks
+        .iter()
+        .zip(&ends.tracks)
+        .map(|(track, end)| track_facts(track, *end))
+        .collect::<Vec<_>>();
+    let alpha = video_index
+        .and_then(|index| tracks[index].video.as_ref())
+        .is_some_and(|video| video.alpha);
     Ok(Measured {
         kind,
-        tracks: tracks
-            .iter()
-            .zip(&ends.tracks)
-            .map(|(track, end)| track_facts(track, *end))
-            .collect(),
+        tracks,
         evidence: FileEvidence {
             fingerprint,
+            alpha,
             audio_streams,
         },
     })

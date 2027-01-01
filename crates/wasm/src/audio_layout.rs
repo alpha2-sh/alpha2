@@ -1,10 +1,12 @@
 //! Audio speaker layout bindings backed by `alpha2-container`.
 
 use alpha2_container::{
-    AacLayout, AudioCodec, CodecLayout, FourCc, Mp3Edges, ParametricStereo, PcmFormat,
+    AacLayout, AudioCodec, CodecLayout, CountedTrack, FourCc, Mp3Edges, ParametricStereo, PcmFormat,
 };
 use alpha2_media::{Speaker, SpeakerLayout};
 use wasm_bindgen::prelude::*;
+
+use crate::resample::{index, number};
 
 fn speaker_names(speakers: &[Speaker]) -> Vec<String> {
     speakers
@@ -72,6 +74,21 @@ pub fn chnl_audio_speakers(chnl: &[u8], channels: u32) -> Option<Vec<String>> {
 #[must_use]
 pub fn mp4_moov_audio_speakers(moov: &[u8], number: u32, channels: u32) -> Option<Vec<String>> {
     layout_names(alpha2_container::mp4_moov_speakers(moov, number, channels))
+}
+
+/// Whether an Ogg file holds several streams one after another, by its first and last 64 KiB.
+#[wasm_bindgen(js_name = oggIsChained)]
+#[must_use]
+pub fn ogg_is_chained(head: &[u8], tail: &[u8]) -> bool {
+    alpha2_container::ogg_is_chained(head, tail)
+}
+
+/// Whether the sample descriptions in the `stsd` box of an MP4 or `QuickTime` sound track need
+/// decoders of different settings. `ftyp` is the payload of the file's `ftyp` box.
+#[wasm_bindgen(js_name = audioSettingsChange)]
+#[must_use]
+pub fn audio_settings_change(ftyp: &[u8], stsd: &[u8]) -> bool {
+    alpha2_container::sound_settings_change(ftyp, stsd)
 }
 
 /// Speakers declared by a `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` entry in a FLAC `VORBIS_COMMENT`.
@@ -262,6 +279,110 @@ pub fn audio_packet_seconds(
 ) -> Option<f64> {
     let codec = codec_named(codec)?;
     alpha2_container::audio_packet_seconds(codec, config, sample_rate, channels, packet)
+}
+
+/// Where the first sound decoded after an open or a seek starts, so that a seek gives the samples
+/// of a decode from the start. Times count `1 / timeResolution` seconds.
+#[wasm_bindgen]
+pub struct AudioPlaces {
+    places: alpha2_container::AudioPlaces,
+}
+
+#[wasm_bindgen]
+impl AudioPlaces {
+    /// Before the scan of a track's first packets. `codec` is as `audioPacketSeconds` takes it, and
+    /// `sampleRate` the rate the track decodes at.
+    ///
+    /// # Errors
+    /// Rejects a time resolution that is not a whole number.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        codec: &str,
+        config: &[u8],
+        sample_rate: u32,
+        channels: u32,
+        time_resolution: f64,
+    ) -> Result<Self, JsValue> {
+        Ok(Self {
+            places: alpha2_container::AudioPlaces::new(CountedTrack {
+                codec: codec_named(codec).unwrap_or(AudioCodec::Other(FourCc([0; 4]))),
+                config,
+                sample_rate,
+                channels,
+                time_base: (1, index(time_resolution, "timeResolution")?),
+            }),
+        })
+    }
+
+    /// Whether `times`, of a track's first packets, are rounded so far that a track needs its
+    /// places. Otherwise its times are exact.
+    ///
+    /// # Errors
+    /// Rejects a time or time resolution that is not a whole number.
+    #[wasm_bindgen(js_name = mayRound)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen passes arrays by value."
+    )]
+    pub fn may_round(
+        times: Vec<f64>,
+        time_resolution: f64,
+        sample_rate: u32,
+    ) -> Result<bool, JsValue> {
+        let times = times
+            .iter()
+            .map(|time| index(*time, "times"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let resolution = index(time_resolution, "timeResolution")?;
+        Ok(alpha2_time::AudioTimes::may_round(
+            &times,
+            1,
+            resolution,
+            sample_rate,
+        ))
+    }
+
+    /// Takes the packet at `time`, in the order of the stream.
+    ///
+    /// # Errors
+    /// Rejects a time that is not a whole number.
+    pub fn push(&mut self, time: f64, packet: &[u8]) -> Result<(), JsValue> {
+        self.places.push(index(time, "time")?, packet);
+        Ok(())
+    }
+
+    /// Whether another of the first packets would tell more about the stream.
+    #[must_use]
+    pub fn scans(&mut self) -> bool {
+        self.places.scans()
+    }
+
+    /// Ends the scan of the first packets.
+    pub fn open(&mut self) {
+        self.places.open();
+    }
+
+    /// Forgets the packets taken. After a seek, the ones from there on are pushed anew.
+    pub fn restart(&mut self) {
+        self.places.restart();
+    }
+
+    /// Seconds of packets before its target that a seek reads to find its place.
+    #[wasm_bindgen(js_name = seekReach)]
+    #[must_use]
+    pub fn seek_reach(&self) -> f64 {
+        number(self.places.seek_reach().ticks()) / number(alpha2_time::TICKS_PER_SECOND)
+    }
+
+    /// The start of the first `frames` samples decoded after an open or a seek, which the time
+    /// `time` puts at sample `at`.
+    ///
+    /// # Errors
+    /// Rejects a position or a time that is not a whole number.
+    pub fn place(&self, at: f64, frames: u32, time: f64) -> Result<f64, JsValue> {
+        let (at, time) = (index(at, "at")?, index(time, "time")?);
+        Ok(number(self.places.place(at, i64::from(frames), time)))
+    }
 }
 
 fn codec_named(name: &str) -> Option<AudioCodec> {

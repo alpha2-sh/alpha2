@@ -7,7 +7,12 @@ import { pathToFileURL } from "node:url";
 import { ALL_FORMATS, BufferSource, Input } from "mediabunny";
 
 import { readAudioSpeakers } from "../dist/audio-layout.js";
-import { readVideoOrientation, videoSettingsChange } from "../dist/media.js";
+import { decodeRefusalMessage } from "../dist/hdr-frames.js";
+import {
+  audioSettingsChange,
+  readVideoOrientation,
+  videoSettingsChange,
+} from "../dist/media.js";
 import { withOneByteTrackNumbers } from "./matroska-tracks.mjs";
 
 const corpus = (name) =>
@@ -166,3 +171,46 @@ test(
     );
   },
 );
+
+test(
+  "sound joined from parts of other settings changes them, of equal ones not",
+  { skip },
+  async () => {
+    for (const [name, changes] of [
+      ["aac-joined.m4a", true],
+      ["joined-aac-alac.m4a", true],
+      ["joined-aac-mono-stereo.m4a", true],
+      ["joined-alac-depths.m4a", true],
+      ["joined-alac-rates.m4a", true],
+      ["joined-alac-stereo-mono.m4a", true],
+      ["joined-flac-depths.mp4", true],
+      ["joined-aac-equal.m4a", false],
+      ["aac-joined-first.m4a", false],
+      ["h264-bt709-copy.mp4", false],
+      ["audio-flac.ogg", false],
+      ["audio-opus-pages.ogg", false],
+      ["audio-chained.oga", true],
+    ])
+      assert.equal(
+        await audioSettingsChange(corpus(name), 1, wasm),
+        changes,
+        name,
+      );
+    assert.equal(
+      await audioSettingsChange(corpus("aac-joined.m4a"), 2, wasm),
+      false,
+    );
+  },
+);
+
+test("the refusal of joined sound says what changes and what to do", () => {
+  assert.equal(
+    decodeRefusalMessage("take.m4a", {
+      kind: "audio",
+      codec: "mp4a.40.2",
+      channels: 2,
+      changesSettings: true,
+    }),
+    "take.m4a is AAC audio with 2 channels: its coding settings change partway, which browsers' decoders cannot follow. Convert it, or export with the native host.",
+  );
+});

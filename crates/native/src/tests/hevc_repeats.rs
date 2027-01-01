@@ -18,7 +18,7 @@ fn moving(picture: u32, plane: usize, x: usize, y: usize) -> u8 {
     u8::try_from(32 + texture % 192).expect("a byte")
 }
 
-fn written(name: &str, settings: VideoEncodeConfig) -> Result<PathBuf, EncodeError> {
+fn written(name: &str, settings: &VideoEncodeConfig) -> Result<PathBuf, EncodeError> {
     let path = output_path(name);
     let _ = fs::remove_file(&path);
     let mut sink = NativeVideoEncodeSink::create_with_encoder(&path, settings, ENCODER)?;
@@ -178,11 +178,11 @@ fn two_hevc_encodes_of_the_same_pictures_are_the_same_bytes() {
         );
         for pair in 0..PAIRS {
             let Some(first) =
-                available!(Capability::VideotoolboxEncode, written("first", settings))
+                available!(Capability::VideotoolboxEncode, written("first", &settings))
             else {
                 return;
             };
-            let second = written("second", settings).expect("a second encode");
+            let second = written("second", &settings).expect("a second encode");
             let same = fs::read(&first).expect("first") == fs::read(&second).expect("second");
             let units = differing_units(&file_packets(&first), &file_packets(&second));
             if !units.is_empty() || !same {

@@ -1,7 +1,7 @@
-import type { AudioSample, AudioSampleSink } from "mediabunny";
+import type { AudioSample, AudioSampleSink, EncodedPacket } from "mediabunny";
 import { throwIfAborted } from "../abort.js";
 import { nextSampleOrStall } from "../decoder-stall.js";
-import { type AudioFrameGrid, placeOnAudioFrameGrid } from "../media.js";
+import type { SoundPlaces } from "./audio-places.js";
 
 const KEPT_SECONDS = 1;
 
@@ -12,7 +12,7 @@ export interface DecodeTrack {
   readonly channelCount: number;
   readonly planeOrder: readonly number[] | undefined;
   readonly sourceRate: number;
-  readonly grid: AudioFrameGrid | undefined;
+  readonly places: SoundPlaces | undefined;
   readonly preroll: number;
   readonly removedDelay: number;
   readonly stallTimeoutMs: number;
@@ -41,11 +41,13 @@ export class DecodeRun {
   #streamStart: number | undefined;
   #expected: number | undefined;
   #ended = false;
+  #packets: readonly EncodedPacket[] | undefined;
 
   constructor(track: DecodeTrack, start: number, end?: number) {
     this.#track = track;
     this.#heldFrom = start;
-    this.#decodeFrom = start / track.sourceRate - track.preroll;
+    this.#decodeFrom =
+      start / track.sourceRate - track.preroll - (track.places?.reach ?? 0);
     this.#samples = track.sink
       .samples(
         this.#decodeFrom - track.removedDelay,
@@ -120,6 +122,12 @@ export class DecodeRun {
     signal: AbortSignal | undefined,
   ): Promise<DecodedPart | undefined> {
     const track = this.#track;
+    this.#packets ??=
+      (await track.places?.packets(
+        this.#decodeFrom,
+        this.#heldFrom / track.sourceRate,
+        signal,
+      )) ?? [];
     const next = await nextSampleOrStall(this.#samples, {
       stallMs: track.stallTimeoutMs,
       signal,
@@ -144,7 +152,7 @@ export class DecodeRun {
       channelCount,
       sourceRate: rate,
       planeOrder: order,
-      grid,
+      places,
       removedDelay,
     } = this.#track;
     if (sample.numberOfChannels !== channelCount)
@@ -161,7 +169,9 @@ export class DecodeRun {
     let at = Math.round(timestamp * rate);
     let skip = 0;
     if (this.#expected === undefined) {
-      if (grid !== undefined) at = placeOnAudioFrameGrid(grid, at, length);
+      if (places !== undefined)
+        at = places.place(this.#packets ?? [], at, length, sample.timestamp);
+      this.#packets = [];
       // mediabunny starts at the packet holding the requested time, so a later first sample
       // is the stream's first.
       if (timestamp > this.#decodeFrom) this.#streamStart = at;

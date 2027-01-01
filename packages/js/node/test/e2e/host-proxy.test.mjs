@@ -44,7 +44,8 @@ test("a proxy conforms to its original", { skip }, async () => {
   });
   assert.deepEqual([result.width, result.height], [640, 360]);
   assert.deepEqual(result.frameRate, { num: 30, den: 1 });
-  assert.equal(result.audioCodec, null);
+  assert.deepEqual(result.audioStreams, []);
+  assert.equal(result.recipe, capabilities.features.proxyGeneration.recipe);
   assert.deepEqual([...phases].at(-1), "finalizing");
   assert.deepEqual(
     typeErrors(`

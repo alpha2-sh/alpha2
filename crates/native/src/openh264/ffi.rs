@@ -297,8 +297,7 @@ struct EncoderVtbl {
     encode_frame:
         unsafe extern "C" fn(*mut EncoderObject, *const SourcePicture, *mut FrameBsInfo) -> c_int,
     encode_parameter_sets: unsafe extern "C" fn(*mut EncoderObject, *mut FrameBsInfo) -> c_int,
-    // The C++ method's second argument (`iLayerId = -1`) is passed too, as its
-    // ABI expects; never called.
+    // The C++ method's second argument (`iLayerId = -1`) is passed too, as its ABI expects.
     force_intra_frame: unsafe extern "C" fn(*mut EncoderObject, bool, c_int) -> c_int,
     set_option: unsafe extern "C" fn(*mut EncoderObject, c_int, *mut c_void) -> c_int,
     get_option: unsafe extern "C" fn(*mut EncoderObject, c_int, *mut c_void) -> c_int,
@@ -489,6 +488,18 @@ impl Encoder {
     }
 
     /// Encodes one 8-bit 4:2:0 frame of the initialized size.
+    pub(crate) fn make_next_picture_idr(&mut self) -> Result<(), String> {
+        if !self.initialized {
+            return Err("the encoder is not initialized".into());
+        }
+        // SAFETY: an initialized encoder; -1 names every layer.
+        let status = unsafe { (self.vtbl().force_intra_frame)(self.object, true, -1) };
+        if status != RESULT_SUCCESS {
+            return Err(format!("ForceIntraFrame failed ({status})"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn encode(
         &mut self,
         frame: &AVFrame,

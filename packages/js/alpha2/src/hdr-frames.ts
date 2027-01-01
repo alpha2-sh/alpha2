@@ -276,7 +276,7 @@ export interface TrackDecodeFacts {
   /** Decoded frame format; null for an opaque frame. */
   readonly frameFormat?: VideoPixelFormat | null;
   readonly softwareDecoder?: "none" | "opaque" | "planar";
-  /** Parts of the track need differently configured decoders, as in a video joined without encoding. */
+  /** Parts of the track need differently configured decoders, as in a file joined without encoding. */
   readonly changesSettings?: true;
   /** The browser's error, for diagnostics only. */
   readonly browserError?: string;
@@ -391,6 +391,8 @@ export function decodeRefusalMessage(
               ? ` (${facts.layout.join(" ")})`
               : ""
           }`;
+    if (facts.changesSettings)
+      return `${name} is ${codec} audio${channels}: its coding settings change partway, which browsers' decoders cannot follow. Convert it, or export with the native host.`;
     const stereo =
       facts.channels !== undefined && facts.channels > 2
         ? " or convert it to stereo"
