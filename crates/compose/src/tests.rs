@@ -5,6 +5,7 @@ use crate::{Facts, bind_json, compile_json, requirements_json};
 mod circles;
 mod groups;
 mod holds;
+mod joins;
 mod lengths;
 mod scales;
 
@@ -2859,7 +2860,7 @@ fn incoming_ramps_in_over(compiled: &Value, overlap: i64) {
 }
 
 #[test]
-fn a_join_into_or_out_of_a_part_shorter_than_its_transition_crossfades_or_is_refused() {
+fn a_join_into_or_out_of_a_part_shorter_than_its_transition_is_of_its_kind() {
     // wide.mp4 lasts 10 s: in 10.5 s its held last frame lasts 0.5 s.
     let held_out = |transition: &str| {
         json!({"body": {"type": "sequence", "transition": {"type": transition, "duration": 1},
@@ -2878,16 +2879,13 @@ fn a_join_into_or_out_of_a_part_shorter_than_its_transition_crossfades_or_is_ref
     };
     incoming_ramps_in_over(&compile(&held_out("crossfade")), SECOND);
     incoming_ramps_in_over(&compile(&short_in("crossfade")), SECOND);
-    let error = compile_error(&held_out("wipe-left"));
-    assert!(
-        error.starts_with("spec.body.children[0]: its last held part lasts 0.5 s"),
-        "{error}"
-    );
-    let error = compile_error(&short_in("wipe-left"));
-    assert!(
-        error.starts_with("spec.body.children[1]: its first part plays 0.5 s"),
-        "{error}"
-    );
+    for spec in [held_out("wipe-left"), short_in("wipe-left")] {
+        let compiled = compile(&spec);
+        assert_eq!(
+            tracks(&compiled)[0]["transitions"][0]["effect"]["id"],
+            "alpha2.transition.wipe-left"
+        );
+    }
     // Parts as long as the transition keep the engine transition.
     let covered = compile(&json!({"body": {"type": "sequence",
     "transition": {"type": "wipe-left", "duration": 1}, "children": [

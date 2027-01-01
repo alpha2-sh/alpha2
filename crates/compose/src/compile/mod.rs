@@ -6,6 +6,7 @@
 
 mod assemble;
 mod group;
+mod join;
 mod layout;
 mod motion;
 mod table;
