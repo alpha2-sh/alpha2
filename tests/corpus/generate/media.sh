@@ -616,6 +616,26 @@ PATCH
   printf "file h264-bt709-transcode.mp4\nfile h264-bt709-crop-left.mp4\n" > .res-change.txt
   "${FFMPEG[@]}" -f concat -safe 0 -i .res-change.txt -map 0:v -c copy -f mpegts h264-bt709-res-change.ts
   rm -f .res-change.txt
+  stripes="geq=lum='40+12*N+60*mod(X+Y,16)/16':cb='96+X':cr='160-Y'"
+  for size in 16x16 32x32 48x48 48x64 64x64; do
+    "${ENCODE[@]}" -f lavfi -i "nullsrc=s=$size:r=30,format=yuv420p,$stripes" -frames:v 12 -an \
+      -c:v libx264 -preset medium -g 5 -bf 2 -x264-params threads=1:sliced-threads=0 \
+      -fflags +bitexact -flags:v +bitexact "h264-$size.mp4"
+  done
+  for size in 16x16 32x32; do
+    "${ENCODE[@]}" -f lavfi -i "nullsrc=s=$size:r=30,format=yuv420p,$stripes" -frames:v 12 -an \
+      -c:v libx265 -g 5 -bf 2 -tag:v hvc1 \
+      -x265-params log-level=none:pools=none:frame-threads=1:ctu=16:min-cu-size=8 \
+      -fflags +bitexact -flags:v +bitexact "hevc-$size.mp4"
+  done
+  for size in 128x96 40x32; do
+    "${ENCODE[@]}" -f lavfi -i "nullsrc=s=$size:r=30,format=yuv420p,$stripes" -frames:v 15 -an \
+      -c:v libx264 -g 15 -bf 2 -x264-params threads=1:sliced-threads=0 \
+      -fflags +bitexact -flags:v +bitexact ".shrinks-$size.mp4"
+  done
+  printf "file .shrinks-128x96.mp4\nfile .shrinks-40x32.mp4\n" > .shrinks.txt
+  "${FFMPEG[@]}" -f concat -safe 0 -i .shrinks.txt -map 0:v -c copy h264-shrinks-to-40x32.ts
+  rm -f .shrinks.txt .shrinks-128x96.mp4 .shrinks-40x32.mp4
   # A height no codec block size divides, so every decoder surface is padded.
   for spec in h264-padded:libx264:yuv420p hevc-padded:libx265:yuv420p hevc-main10-padded:libx265:yuv420p10le \
     av1-padded:libaom-av1:yuv420p av1-10bit-padded:libaom-av1:yuv420p10le; do

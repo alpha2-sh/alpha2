@@ -140,7 +140,7 @@ pub struct NativeDecoder {
     pub(crate) video_index: usize,
     pub(crate) time_base: AVRational,
     pub(crate) decoder: AVCodecContext,
-    recipe: OpenRecipe,
+    pub(crate) recipe: OpenRecipe,
     /// `FFmpeg`'s MP4 demuxer announces a record only with a packet whose sample description is not
     /// the previous packet's.
     next_record: Option<Vec<u8>>,
@@ -164,7 +164,7 @@ pub struct NativeDecoder {
     first_video_pts: Option<MediaTime>,
     last_returned: Option<MediaTime>,
     resume_after: Option<MediaTime>,
-    recovery: Recovery,
+    pub(crate) recovery: Recovery,
     clock: PictureClock,
     times: PictureTimes,
     expected: ExpectedPictures,
@@ -1597,7 +1597,6 @@ impl NativeDecoder {
                 has_later_entry: false,
                 hardware: Some(HardwareRecipe {
                     device,
-                    pixel_format: spec.pixel_format,
                     backend: spec.backend,
                     keeps_leading_crop: spec.keeps_leading_crop,
                     get_format: spec.get_format,
@@ -2131,17 +2130,22 @@ impl NativeDecoder {
         stage: &'static str,
         pts: Option<i64>,
     ) -> Result<(), DecodeError> {
-        #[cfg(all(target_os = "windows", feature = "hwdecode"))]
-        if let Some(refused) = alpha2_ffmpeg_bridge::d3d12_refused_size(&self.decoder) {
+        #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "hwdecode"))]
+        if let Some(refused) = alpha2_ffmpeg_bridge::refused_size(&self.decoder) {
             self.entry_refusal = Some(HardwareDecodeFallback::UnsupportedSize);
             return Err(refused_size(&self.decoder, refused));
         }
-        if self
-            .recipe
-            .later_entry_awaits_hardware_format(&self.decoder)
+        if self.recipe.awaits_hardware_format(&self.decoder)
+            || self.recovery.awaits_first_hardware_picture()
         {
             self.entry_refusal = Some(HardwareDecodeFallback::DecoderOpenFailed);
-            return Err(refused_entry(&error));
+            return Err(if self.recipe.has_later_entry {
+                refused_entry(&error)
+            } else {
+                DecodeError::Unsupported(format!(
+                    "the hardware decoder failed before its first frame: {error}"
+                ))
+            });
         }
         self.recovery
             .video_decoder_error(self.decoder.codec_id, error, stage, pts)?;
@@ -2552,14 +2556,19 @@ const fn hardware_codec_name(codec_id: ffi::AVCodecID) -> Option<&'static str> {
     }
 }
 
-#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "hwdecode"))]
 fn refused_size(
     decoder: &AVCodecContext,
-    refused: alpha2_ffmpeg_bridge::D3D12RefusedSize,
+    refused: alpha2_ffmpeg_bridge::RefusedSize,
 ) -> DecodeError {
+    const BACKEND: &str = if cfg!(target_os = "windows") {
+        "D3D12VA"
+    } else {
+        "Vulkan"
+    };
     let codec = hardware_codec_name(decoder.codec_id).unwrap_or("this codec");
     DecodeError::Unsupported(format!(
-        "D3D12VA decodes {codec} from {}x{} on this GPU; the picture is {}x{}",
+        "{BACKEND} decodes {codec} from {}x{} on this GPU; the picture is {}x{}",
         refused.minimum.width, refused.minimum.height, refused.width, refused.height
     ))
 }

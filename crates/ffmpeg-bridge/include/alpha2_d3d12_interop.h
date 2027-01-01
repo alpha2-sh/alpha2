@@ -21,23 +21,4 @@ typedef struct Alpha2D3D12FrameInfo {
     uint32_t surface_height;
 } Alpha2D3D12FrameInfo;
 
-/* The smallest coded picture a device decodes. Zero sets no limit. */
-typedef struct Alpha2D3D12DecodeMinimum {
-    uint32_t width;
-    uint32_t height;
-} Alpha2D3D12DecodeMinimum;
-
-typedef struct Alpha2D3D12DecodeMinimums {
-    Alpha2D3D12DecodeMinimum h264;
-    Alpha2D3D12DecodeMinimum hevc;
-    Alpha2D3D12DecodeMinimum vp9;
-    Alpha2D3D12DecodeMinimum av1;
-} Alpha2D3D12DecodeMinimums;
-
-typedef struct Alpha2D3D12RefusedSize {
-    uint32_t width;
-    uint32_t height;
-    Alpha2D3D12DecodeMinimum minimum;
-} Alpha2D3D12RefusedSize;
-
 #endif
