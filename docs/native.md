@@ -219,6 +219,7 @@ Sources open only supported containers and decode only through a fixed FFmpeg de
 | Video decoders | H.264, HEVC, VP8, VP9, AV1, MPEG-4 Part 2, MPEG-1/2, ProRes, DNxHD/DNxHR, FFV1, v210, Motion JPEG, QuickTime Animation, uncompressed video, PNG, WebP, GIF |
 | Audio decoders | AAC, MP3, MP2, Opus, Vorbis, FLAC, ALAC, AC-3, E-AC-3, DTS, uncompressed PCM |
 
+- AVI stores no presentation times: its pictures are shown in display order at the times, and so at the rate, that the file stores for its packets.
 - Stream probing uses the same allow-list. Disallowed video codecs conform as `unsupported` (naming the decoder); disallowed audio tracks are omitted.
 - `--allow-every-decoder` (`serve`, `export`, `conform`) lifts the allow-list for the process (`capabilities.decode.everyDecoder: true`) for trusted inputs; no request can enable it.
 - The allow-list bounds decoders only, not FFmpeg demuxer parsers. See [Security: Media decoders](security.md#media-decoders).

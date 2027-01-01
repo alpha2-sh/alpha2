@@ -156,6 +156,27 @@ fn makes_proxies(host: &Host) -> bool {
 }
 
 #[test]
+fn a_proxy_of_an_avi_with_b_frames_holds_every_picture() {
+    let Some(mut host) = small_picture_host() else {
+        return;
+    };
+    let directory = scratch_directory("proxy-avi");
+    let proxy = directory.join("proxy.mp4");
+    let original = corpus("mpeg4-b-frames.avi");
+    make_proxy(
+        &mut host,
+        &original,
+        &proxy,
+        &json!({"longEdge": 64}),
+        &mut |_| Ok(()),
+    )
+    .expect("a proxy");
+    let every_frame = (0..15).map(|index| index * 4_000).collect::<Vec<_>>();
+    assert_eq!(picture_times(&original), every_frame);
+    assert_eq!(picture_times(&proxy), every_frame);
+}
+
+#[test]
 fn a_large_proxy_stands_in_for_its_original() {
     let _gpu = gpu_test_lock();
     let mut host = create_host(VideoDecodePolicy::Auto).expect("host");

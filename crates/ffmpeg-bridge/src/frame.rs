@@ -1,6 +1,6 @@
 use std::{fmt, ptr, slice};
 
-use rsmpeg::{avcodec::AVCodecContext, avutil::AVFrame, error::RsmpegError, ffi};
+use rsmpeg::{UnsafeDerefMut, avcodec::AVCodecContext, avutil::AVFrame, error::RsmpegError, ffi};
 
 use crate::BridgeError;
 use crate::buffer::in_frame_buffer;
@@ -184,6 +184,12 @@ impl DecodedFrame {
     /// Sets the frame's presentation timestamp.
     pub fn set_pts(&mut self, pts: i64) {
         self.frame.set_pts(pts);
+    }
+
+    /// Sets when the frame is shown, in the stream's time base.
+    pub fn set_best_effort_timestamp(&mut self, timestamp: i64) {
+        // SAFETY: the frame is exclusively borrowed and the field is a plain integer.
+        unsafe { self.frame.deref_mut() }.best_effort_timestamp = timestamp;
     }
 
     /// Takes ownership of the frame.

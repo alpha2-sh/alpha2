@@ -470,21 +470,17 @@ impl NativeVideoFrame {
                 alpha,
             } => (metadata, surface, alpha),
         };
-        let mut software = download_surface(surface.as_ref())?;
-        // In tick units so the timestamp cannot overflow; the metadata replaces it below.
-        software.set_pts(metadata.pts.ticks());
+        let software = download_surface(surface.as_ref())?;
         let mut scaler = crate::convert::FrameScaler::default();
         // The surface's own siting replaces the conversion's below.
         let mut frame = crate::convert::convert_video_frame(
             &software,
             alpha.as_ref().map(crate::alpha::FrameAlpha::AtLumaLayout),
             rsmpeg::ffi::AV_CODEC_ID_NONE,
-            crate::convert::tick_base(),
+            (metadata.pts, metadata.duration),
             metadata.color.unwrap_or_default(),
             &mut scaler,
         )?;
-        frame.pts = metadata.pts;
-        frame.duration = metadata.duration;
         frame.orientation = metadata.orientation;
         frame.sample_aspect_ratio = metadata.sample_aspect_ratio;
         frame.chroma_location = metadata.chroma_location;
@@ -1153,12 +1149,7 @@ fn d3d12_frame(
         )));
     };
     let alpha = surface_alpha_plane(alpha.as_ref(), &frame, plane_layout)?;
-    let raw_pts = if frame.best_effort_timestamp == ffi::AV_NOPTS_VALUE {
-        frame.pts
-    } else {
-        frame.best_effort_timestamp
-    };
-    let pts = timestamp(raw_pts, decoder.time_base).ok_or(DecodeError::OutOfRange)?;
+    let pts = decoder.raw_frame_pts(&frame)?;
     let metadata = NativeVideoFrameMetadata {
         pts,
         dts: None,
@@ -1239,12 +1230,7 @@ fn videotoolbox_frame(
     let width = u32::try_from(info.width).map_err(|_| DecodeError::OutOfRange)?;
     let height = u32::try_from(info.height).map_err(|_| DecodeError::OutOfRange)?;
     let alpha = surface_alpha_plane(alpha.as_ref(), &frame, plane_layout)?;
-    let raw_pts = if frame.best_effort_timestamp == ffi::AV_NOPTS_VALUE {
-        frame.pts
-    } else {
-        frame.best_effort_timestamp
-    };
-    let pts = timestamp(raw_pts, decoder.time_base).ok_or(DecodeError::OutOfRange)?;
+    let pts = decoder.raw_frame_pts(&frame)?;
     let metadata = NativeVideoFrameMetadata {
         pts,
         dts: None,
@@ -1306,12 +1292,7 @@ fn hardware_frame(
         ));
     }
     let alpha = surface_alpha_plane(alpha.as_ref(), &frame, plane_layout)?;
-    let raw_pts = if frame.best_effort_timestamp == ffi::AV_NOPTS_VALUE {
-        frame.pts
-    } else {
-        frame.best_effort_timestamp
-    };
-    let pts = timestamp(raw_pts, decoder.time_base).ok_or(DecodeError::OutOfRange)?;
+    let pts = decoder.raw_frame_pts(&frame)?;
     let metadata = NativeVideoFrameMetadata {
         pts,
         dts: None,
