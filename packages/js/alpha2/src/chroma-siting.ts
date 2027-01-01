@@ -101,24 +101,30 @@ export interface PictureSize {
   readonly height: number;
 }
 
+/** The part of a stream's coded pictures that its own crop leaves. */
+export interface VisiblePart extends PictureSize {
+  /** The columns hidden at the left. */
+  readonly left: number;
+}
+
 /**
  * The coded picture of an H.264 or HEVC stream less the crop its SPS declares, read from
  * `description` or else the first packet. `undefined` for other codecs, or when the SPS does not
  * parse or crops everything.
  */
-export function visibleSizeForStream(
+export function visiblePartForStream(
   binding: VideoHeaderBinding,
   codec: string | null | undefined,
   description?: AllowSharedBufferSource | null,
   firstPacket?: AllowSharedBufferSource | null,
-): PictureSize | undefined {
-  return streamFacts(binding, codec, description, firstPacket).visibleSize;
+): VisiblePart | undefined {
+  return streamFacts(binding, codec, description, firstPacket).visible;
 }
 
 interface StreamFacts {
   readonly chromaSiting?: ChromaSiting;
   readonly sampleAspect?: SampleAspect;
-  readonly visibleSize?: PictureSize;
+  readonly visible?: VisiblePart;
   readonly needsPacket?: boolean;
 }
 

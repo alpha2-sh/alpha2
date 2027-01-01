@@ -23,8 +23,8 @@ pub struct StreamFacts {
     pub chroma_location: Option<ChromaLocation>,
     /// The pixel aspect ratio of an H.264 or HEVC stream, when declared.
     pub sample_aspect_ratio: Option<SampleAspectRatio>,
-    /// The width and height an H.264 or HEVC stream's crop leaves of its coded pictures.
-    pub visible: Option<(u32, u32)>,
+    /// What an H.264 or HEVC stream's crop leaves of its coded pictures.
+    pub visible: Option<alpha2_media::Rect>,
     /// Whether the stream's first packet, which was not given, tells the sequence header: the record
     /// has none, or lists several H.264 or HEVC ones.
     pub needs_packet: bool,
@@ -66,7 +66,7 @@ pub fn stream_facts(codec: HeaderCodec, record: &[u8], packet: &[u8]) -> StreamF
             facts.vui.chroma_location.unwrap_or(ChromaLocation::Left)
         }),
         sample_aspect_ratio: facts.vui.sample_aspect_ratio,
-        visible: facts.crop.visible().map(|area| (area.width, area.height)),
+        visible: facts.crop.visible(),
         needs_packet: packet.is_empty() && lists_several_sequences(codec, record),
     }
 }
@@ -1708,7 +1708,16 @@ mod tests {
         hvcc_units, is_sps, leading_crop, length_prefixed_units, lists_several_sequences,
         packet_leading_crop, sequence_facts, sequence_facts_in_use, stream_facts, vp9_format,
     };
-    use alpha2_media::{ChromaLocation, ColorMetadata, SampleAspectRatio};
+    use alpha2_media::{ChromaLocation, ColorMetadata, Rect, SampleAspectRatio};
+
+    fn picture(x: u32, width: u32, height: u32) -> Rect {
+        Rect {
+            x,
+            y: 0,
+            width,
+            height,
+        }
+    }
 
     /// The VPS of `tests/corpus/hevc-alpha.mov` (`hevc_videotoolbox` with `-alpha_quality`): two
     /// layers, the second auxiliary.
@@ -2365,7 +2374,7 @@ mod tests {
                 Some(expected),
                 "chroma format {chroma_format}, type {location}"
             );
-            assert_eq!(facts.visible, Some((128, 96)));
+            assert_eq!(facts.visible, Some(picture(0, 128, 96)));
             assert_eq!(
                 sequence_facts(ParameterSetCodec::H264, &record)
                     .unwrap()
@@ -2606,14 +2615,19 @@ mod tests {
             assert_eq!(other.codec_private, next, "{name}");
 
             let facts = stream_facts(header, &listed, &packet);
-            assert_eq!((facts.visible, facts.needs_packet), (used, false), "{name}");
+            let whole = |height| Some(picture(0, 128, height));
+            assert_eq!(
+                (facts.visible, facts.needs_packet),
+                (whole(90), false),
+                "{name}"
+            );
             assert_eq!(facts.chroma_location, Some(ChromaLocation::TopLeft));
             let four_thirds = SampleAspectRatio { num: 4, den: 3 };
             assert_eq!(facts.sample_aspect_ratio, Some(four_thirds), "{name}");
             let undecided = stream_facts(header, &listed, &[]);
             assert_eq!(
                 (undecided.visible, undecided.needs_packet),
-                (Some((128, 96)), true),
+                (whole(96), true),
                 "{name}"
             );
 
@@ -2626,7 +2640,11 @@ mod tests {
                 ]
                 .concat(),
             );
-            assert_eq!(stream_facts(header, &[], &annex_b).visible, used, "{name}");
+            assert_eq!(
+                stream_facts(header, &[], &annex_b).visible,
+                whole(90),
+                "{name}"
+            );
 
             for unread in [&packet[..3], &[0, 0, 0, 2, 0x65, 0x88], &[]] {
                 assert_eq!(super::record_in_use(codec, &listed, unread), None);
