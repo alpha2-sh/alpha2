@@ -555,6 +555,77 @@ fn an_invalid_emit_ends_the_request() {
 }
 
 #[test]
+fn an_acknowledgement_is_exact() {
+    let _gpu = gpu_test_lock();
+    let mut serving = ServeChild::start(SERVE_CHILD, &[]);
+    let ack = |fields: &Value| {
+        let mut ack = json!({ "protocolVersion": 2, "operation": "extract.ack", "requestId": "x" });
+        ack.as_object_mut()
+            .expect("an object")
+            .extend(fields.as_object().expect("an object").clone());
+        Some(ack.to_string())
+    };
+    let mut answered = |fields: &dyn Fn(u64) -> Value| {
+        serving.write(&extract("x", 10_000));
+        run_client(&mut serving, "x", |seq, message| {
+            (message["step"] == "end").then(|| ack(&fields(seq)))
+        })
+        .0
+    };
+    let wrong = [
+        answered(&|seq| json!({ "seq": seq, "emit": [] })),
+        answered(&|seq| json!({ "seq": seq, "eror": { "message": "broken" } })),
+        answered(&|seq| json!({ "seq": seq, "emits": [], "x": 1 })),
+        answered(&|seq| json!({ "seq": seq, "error": { "message": "broken", "code": "X" } })),
+        answered(&|seq| json!({ "seq": seq })),
+        answered(&|seq| json!({ "seq": seq, "emits": [], "error": { "message": "broken" } })),
+    ];
+    let named = [
+        "`emit`",
+        "`eror`",
+        "`x`",
+        "`code`",
+        "exactly one",
+        "exactly one",
+    ];
+    let told: Vec<(&Value, bool)> = wrong
+        .iter()
+        .zip(named)
+        .map(|(answer, name)| {
+            let message = answer["error"]["message"].as_str().unwrap_or_default();
+            let refused = answer["error"]["code"] == "INVALID_REQUEST" && message.contains(name);
+            (answer, refused)
+        })
+        .collect();
+    assert!(told.iter().all(|(_, refused)| *refused), "{told:#?}");
+    let emits = answered(&|seq| json!({ "seq": seq, "emits": [] }));
+    assert_eq!(emits["ok"], true, "{emits}");
+    let failed = answered(&|seq| json!({ "seq": seq, "error": { "message": "broken" } }));
+    assert_eq!(failed["error"]["code"], "EXTRACTOR_FAILED", "{failed}");
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
+fn an_acknowledgement_of_another_step_is_ignored_whatever_it_holds() {
+    let _gpu = gpu_test_lock();
+    let mut serving = ServeChild::start(SERVE_CHILD, &[]);
+    serving.write(&extract("x", 10_000));
+    let begin = loop {
+        let message = serving.message(Duration::from_secs(120));
+        if message["type"] == "extract.step" {
+            break message;
+        }
+    };
+    serving.write(
+        r#"{"protocolVersion":2,"operation":"extract.ack","requestId":"x","seq":99,"emit":[]}"#,
+    );
+    answer_step(&mut serving, "x", &begin, &[]);
+    let (answer, _) = run_client(&mut serving, "x", |_, _| None);
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
 fn a_silent_client_times_out_and_frees_its_slot() {
     let _gpu = gpu_test_lock();
     let mut serving = ServeChild::start(

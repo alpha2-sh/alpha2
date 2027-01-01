@@ -493,7 +493,7 @@ The host sends one `extract.step` at a time and waits for `extract.ack`:
 | `audio` | `start`, `startSample`, `frames`, `rate`, `channels`; 1 attachment | Planar little-endian `f32` samples, channel after channel. |
 | `end` | none | Once, last. Whole-range work emits here. |
 
-- `extract.ack` carries `requestId`, `seq`, and either `emits` or `"error": { "message" }` (gets no response; stale/wrong `seq` is ignored).
+- `extract.ack` carries `requestId`, `seq`, and exactly one of `emits` and `"error": { "message" }` (gets no response; stale/wrong `seq` is ignored). One with an unknown field, or with both or neither, ends the extraction with `INVALID_REQUEST`.
 - Emit shapes (all times integer ticks inside range; in-pass emits cannot exceed delivered time; `end` may emit anywhere in range):
   - Sampled (`points`, `scalars`, `similarity`): `{ "output", "time", "values": [...] }` (finite numbers or `null` for lost channels).
   - `words`: `{ "output", "start", "end", "text", "speaker"? }`.
