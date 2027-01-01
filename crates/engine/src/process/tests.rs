@@ -177,6 +177,43 @@ fn a_block_with_the_source_channels_feeds_the_speakers_delivered_first() {
 }
 
 #[test]
+fn damaged_samples_reach_a_processor_as_silence() {
+    let request: ProcessRequest = serde_json::from_value(json!({
+        "processor": "com.example.gain",
+        "version": 1,
+        "input": { "from": "timeline", "range": { "start": 0, "end": 10 } },
+        "outputs": ["audio"]
+    }))
+    .expect("request");
+    let mut session =
+        ProcessSession::new(&project(), &audio_descriptor(), request).expect("session");
+    assert!(matches!(session.next(), Step::PassBoundary { pass: 0, .. }));
+    assert!(matches!(
+        session.next(),
+        Step::Need(Need::TimelineAudio { frames: 4, .. })
+    ));
+    session
+        .supply_audio(SuppliedAudio {
+            speakers: SpeakerLayout::STEREO,
+            samples: vec![
+                0.5,
+                f32::NAN,
+                f32::INFINITY,
+                0.5,
+                0.25,
+                0.25,
+                f32::NEG_INFINITY,
+                0.25,
+            ],
+        })
+        .expect("supply");
+    let Step::Deliver(Delivery::Audio(block)) = session.next() else {
+        panic!("a block")
+    };
+    assert_eq!(block.samples, [0.5, 0.0, 0.0, 0.5, 0.25, 0.25, 0.0, 0.25]);
+}
+
+#[test]
 fn validates_audio_monotonicity_finiteness_and_riff_cap() {
     let request: ProcessRequest = serde_json::from_value(json!({
         "processor": "com.example.gain",

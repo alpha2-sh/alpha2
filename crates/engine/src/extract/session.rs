@@ -1493,7 +1493,7 @@ impl InputStepper {
         }
     }
 
-    pub(crate) fn supply_audio(&mut self, block: SuppliedAudio) -> Result<(), SessionError> {
+    pub(crate) fn supply_audio(&mut self, mut block: SuppliedAudio) -> Result<(), SessionError> {
         let Phase::Waiting(cursor, need) = &self.phase else {
             return Err(SessionError::UnexpectedSupply(
                 "no audio is asked for".to_owned(),
@@ -1529,10 +1529,8 @@ impl InputStepper {
                 "the block is not channels * frames samples".to_owned(),
             ));
         }
-        if block.samples.iter().any(|sample| !sample.is_finite()) {
-            return Err(SessionError::UnexpectedSupply(
-                "the block holds a sample that is not finite".to_owned(),
-            ));
+        for sample in &mut block.samples {
+            *sample = alpha2_audio::sound_sample(*sample);
         }
         let end_sample = start_sample + i64::from(frames);
         let direction = self.passes[cursor.pass].direction;

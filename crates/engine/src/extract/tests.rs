@@ -1139,6 +1139,65 @@ fn samples_read(
     }
 }
 
+const DAMAGED: [f32; 6] = [
+    0.5,
+    f32::NAN,
+    f32::INFINITY,
+    f32::NEG_INFINITY,
+    -1_001.0,
+    0.5,
+];
+const SILENCED: [f32; 6] = [0.5, 0.0, 0.0, 0.0, 0.0, 0.5];
+
+#[test]
+fn damaged_samples_reach_an_extractor_as_silence() {
+    for (layout, samples, expected) in [
+        (SpeakerLayout::MONO, DAMAGED.to_vec(), SILENCED.to_vec()),
+        (
+            SpeakerLayout::STEREO,
+            [DAMAGED, [0.25; 6]].concat(),
+            [SILENCED, [0.25; 6]].concat(),
+        ),
+    ] {
+        let digest = Digest::new(audio_input(64));
+        let descriptor = digest.describe().clone();
+        let mut request = request(&descriptor, InputFrom::Source, range(0, 14), vec![]);
+        request.input.channels = Some(if layout == SpeakerLayout::MONO {
+            AudioChannels::Mono
+        } else {
+            AudioChannels::Source
+        });
+        let mut session = ExtractSession::new(&project(), &descriptor, request).expect("session");
+        assert!(matches!(session.next(), Step::PassBoundary { .. }));
+        assert!(matches!(
+            session.next(),
+            Step::Need(Need::SourceAudio { frames: 6, .. })
+        ));
+        session
+            .supply_audio(SuppliedAudio {
+                speakers: layout,
+                samples,
+            })
+            .expect("supply");
+        let Step::Deliver(Delivery::Audio(block)) = session.next() else {
+            panic!("a block")
+        };
+        assert_eq!(block.samples, expected);
+    }
+}
+
+#[test]
+fn a_damaged_sample_leaves_the_other_channels_in_a_mono_mix() {
+    let mixed = |planes: [[f32; 6]; 2]| {
+        mono_downmix(
+            SpeakerLayout::STEREO.speakers(),
+            &planes.map(|plane| plane.to_vec()),
+        )
+        .expect("a mix")
+    };
+    assert_eq!(mixed([DAMAGED, [0.25; 6]]), mixed([SILENCED, [0.25; 6]]));
+}
+
 #[test]
 fn a_read_to_the_end_of_a_source_ends_with_its_last_sample() {
     for (rate, samples) in [
