@@ -23,7 +23,7 @@ version = "0.17.0"
 
 [[package]]
 name = "alpha2-plugin-beats"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-denoise"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-faces"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-gpu-test-support",
@@ -122,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-matte"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-gpu-test-support",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-object"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-gpu-test-support",
@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-scenes"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-silence"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-track"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-transcribe"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
