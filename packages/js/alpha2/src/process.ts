@@ -179,25 +179,28 @@ export type BrowserProcessOutput =
   | ({ readonly kind: "audio" } & AudioWavResult)
   | ({ readonly kind: "video_matte" } & MatteVideoResult);
 
-/** Provenance recorded for a browser processor run. */
+/** Provenance of a processor run, as `madeBy` of a {@link runProcessor} or host result. */
 export interface BrowserProcessMadeBy {
   readonly processor: string;
   readonly version: number;
   readonly params: Readonly<Record<string, unknown>>;
+  /** The request's input. */
   readonly input: ProcessRun["input"];
+  /** The fingerprint of the source that was read; `null` for timeline input. */
+  readonly input_fingerprint: MediaFingerprint | null;
   readonly plugin?: MadeByPlugin;
 }
 
 /**
- * `madeBy` as the project records it on the source made from output `output`: a media source's
- * `made_by`. `inputFingerprint` is the fingerprint of the source that was read, when one was.
+ * `madeBy` of any host's result as the project records it on the source made from output
+ * `output`: a media source's `made_by`.
  */
 export function sourceMadeBy(
   madeBy: BrowserProcessMadeBy,
   output: string,
-  inputFingerprint?: MediaFingerprint | null,
 ): SourceMadeBy {
   const { from, source_id, range } = madeBy.input;
+  const { input_fingerprint } = madeBy;
   return {
     processor: madeBy.processor,
     version: madeBy.version,
@@ -205,9 +208,7 @@ export function sourceMadeBy(
     params: madeBy.params,
     ...(from === "source" && source_id !== undefined ? { source_id } : {}),
     range: { start: range.start, end: range.end },
-    ...(inputFingerprint == null
-      ? {}
-      : { input_fingerprint: inputFingerprint }),
+    ...(input_fingerprint == null ? {} : { input_fingerprint }),
     ...(madeBy.plugin === undefined ? {} : { plugin: madeBy.plugin }),
   };
 }
@@ -829,11 +830,17 @@ async function processing(
       outputs[name] = { kind: "video_matte", ...(await writer.finish()) };
     completed = true;
     const plugin = processor.madeByPlugin?.();
+    const { input } = request.request;
     const madeBy: BrowserProcessMadeBy = {
       processor: descriptor.id,
       version: descriptor.version,
       params,
-      input: request.request.input,
+      input,
+      input_fingerprint:
+        input.from === "source"
+          ? (request.project.sources.find(({ id }) => id === input.source_id)
+              ?.fingerprint ?? null)
+          : null,
       ...(plugin === undefined ? {} : { plugin }),
     };
     return {

@@ -5074,6 +5074,7 @@ export function createBrowserBridge(
         onProgress,
       });
       const { sourceMadeBy } = await import("alpha2/process");
+      const madeBy = { ...result.madeBy, input_fingerprint: madeFrom ?? null };
       return {
         read,
         outputs: Object.fromEntries(
@@ -5086,7 +5087,7 @@ export function createBrowserBridge(
                 `${stem}-${name}.${facts.kind === "audio" ? "wav" : "mp4"}`,
                 { type: blob.type },
               ),
-              madeBy: sourceMadeBy(result.madeBy, name, madeFrom),
+              madeBy: sourceMadeBy(madeBy, name),
             },
           ]),
         ),

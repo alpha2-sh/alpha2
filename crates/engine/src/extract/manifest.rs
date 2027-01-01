@@ -1201,26 +1201,44 @@ fn scheme(url: &str) -> Option<&str> {
     valid.then_some(scheme)
 }
 
+/// Whether the WHATWG URL parser reads `segment` as `.` or `..`.
+fn is_encoded_dot_segment(segment: &str) -> bool {
+    matches!(
+        segment.to_ascii_lowercase().replace("%2e", ".").as_str(),
+        "." | ".."
+    )
+}
+
 /// Reads a manifest's `url` as a path under the manifest's directory or an `https:` URL.
 ///
 /// # Errors
-/// For any other scheme, an absolute or drive-prefixed path, a backslash, NUL, `?` or `#`, and a
-/// path whose `..` segments climb above the manifest's directory.
+/// For any other scheme, a control character, a space at either end, an absolute or drive-prefixed
+/// path, a backslash, `?` or `#`, a `.` or `..` segment written with `%2e`, and a path whose `..`
+/// segments climb above the manifest's directory.
 pub fn reference(url: &str) -> Result<Reference<'_>, String> {
     let refused = |why: &str| Err(format!("{}: {why}", shown_url(url)));
     if url.is_empty() {
         return Err("a URL is empty".to_owned());
     }
+    if url.contains(|c: char| c.is_ascii_control()) || url.starts_with(' ') || url.ends_with(' ') {
+        return Err(format!(
+            "{:?}: a URL takes no control characters and no space at either end",
+            shown_url(url)
+        ));
+    }
     match scheme(url) {
-        Some("https") => return Ok(Reference::Https(url)),
+        Some("https") if url["https:".len()..].starts_with("//") => {
+            return Ok(Reference::Https(url));
+        }
+        Some("https") => return refused("an https: URL names its host after //"),
         Some(scheme) if scheme.len() == 1 => {
             return refused("a drive-prefixed path is not under the manifest");
         }
         Some(_) => return refused("only https: URLs and paths under the manifest are allowed"),
         None => {}
     }
-    if url.contains(['\\', '\0', '?', '#']) {
-        return refused("a path takes neither backslashes, NUL, ? nor #");
+    if url.contains(['\\', '?', '#']) {
+        return refused("a path takes neither backslashes, ? nor #");
     }
     if url.starts_with('/') {
         return refused("an absolute path is not under the manifest");
@@ -1233,6 +1251,9 @@ pub fn reference(url: &str) -> Result<Reference<'_>, String> {
                 depth = depth.checked_sub(1).ok_or_else(|| {
                     format!("{}: the path climbs above the manifest", shown_url(url))
                 })?;
+            }
+            _ if is_encoded_dot_segment(segment) => {
+                return refused("a path writes its . and .. segments without %2e");
             }
             _ => depth += 1,
         }

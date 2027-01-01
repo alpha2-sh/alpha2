@@ -190,3 +190,45 @@ fn every_extract_case_hashes_as_pinned_on_every_path() {
         "stale extract cases {stale:?}; rerun with ALPHA2_UPDATE_GOLDENS=1"
     );
 }
+
+#[test]
+fn a_backward_pass_over_a_part_of_a_source_reads_the_frames_of_a_forward_one() {
+    let _gpu = gpu_test_lock();
+    let table: Value =
+        serde_json::from_slice(&std::fs::read(table_path()).expect("the table")).expect("json");
+    let case = table["extract"]
+        .as_array()
+        .expect("extract cases")
+        .iter()
+        .find(|case| case["name"] == "digest-source-h264-bt709-copy")
+        .expect("the case");
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_RENDERER", "cpu")]);
+    let mut samples = |id: &str, passes: Value| {
+        let mut request = case["request"].clone();
+        request["input"]["range"] = json!({ "start": 0, "end": 20_000 });
+        request["input"]["passes"] = passes;
+        serving.write(
+            &json!({ "protocolVersion": 2, "requestId": id, "operation": "extract",
+                     "project": table["projects"][case["project"].as_str().expect("project")],
+                     "assets": assets(case), "descriptor": case["extractor"]["client"],
+                     "request": request })
+            .to_string(),
+        );
+        let answer = digest_client(&mut serving, id);
+        assert_eq!(answer["ok"], true, "{id}: {answer}");
+        let sets: Vec<alpha2_model::DataSet> =
+            serde_json::from_value(answer["result"]["dataSets"].clone()).expect("data sets");
+        let alpha2_model::DataValues::Scalars(found) = sets[0].values.clone() else {
+            panic!("scalars: {answer}")
+        };
+        found
+    };
+    let forward = samples("forward", json!([{ "start": 0, "direction": "forward" }]));
+    let backward = samples(
+        "backward",
+        json!([{ "start": 19_999, "direction": "backward" }]),
+    );
+    assert_eq!(forward.times.len(), 5);
+    assert_eq!(backward, forward);
+    assert_eq!(serving.finish(), Some(0));
+}
