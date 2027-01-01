@@ -1,12 +1,6 @@
 use alpha2_model::{LoopMode, TimeMap};
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 
-/// Frame grid that reverse playback and ping-pong backward passes mirror by: frame `k` starts
-/// at `floor(k * ticks / per)`, like project frames.
-///
-/// Pictures mirror by project frame, so a reversed clip shows the forward clip's frames in
-/// reverse order at any rate and clip bounds. Sound mirrors by tick, the closest ticks get to the
-/// mixer's per-sample mirror.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Mirror {
     ticks: i128,
@@ -14,10 +8,8 @@ pub(crate) struct Mirror {
 }
 
 impl Mirror {
-    /// One tick.
     pub(crate) const TICK: Self = Self { ticks: 1, per: 1 };
 
-    /// One frame at `rate`.
     pub(crate) fn frame(rate: FrameRate) -> Self {
         Self {
             ticks: i128::from(TICKS_PER_SECOND) * i128::from(rate.denominator()),
@@ -38,29 +30,21 @@ impl Mirror {
         )
     }
 
-    /// The forward offset in ticks shown by the mirror of `elapsed` in a window of `length` ticks
-    /// from `start`.
-    ///
-    /// With `k0`/`k1` the first/last frames starting in the window and `k` the frame containing
-    /// `start + elapsed` (clamped to `k0`), it is `start_of(k0 + k1 - k)` minus the time into `k`,
-    /// relative to the window start: below 0 in the window's last frame. A window with no frame
-    /// start gives 0.
     fn offset(self, start: i128, length: i128, elapsed: i128) -> Option<i128> {
-        let first = self.frame_of(start.checked_sub(1)?)?.checked_add(1)?;
-        let last = self.frame_of(start.checked_add(length)?.checked_sub(1)?)?;
-        if first > last {
-            return Some(0);
-        }
-        let tick = start.checked_add(elapsed)?;
+        let end = start.checked_add(length)?;
+        let tick = start.checked_add(elapsed.max(0))?;
         let frame = self.frame_of(tick)?;
-        let (frame, into) = if frame < first {
-            (first, 0)
+        let into = tick.checked_sub(self.start_of(frame)?)?;
+        let (first, after_last) = (self.frame_of(start)?, self.frame_of(end)?);
+        let whole_frames = self.start_of(first)? == start && self.start_of(after_last)? == end;
+        let frame_start = if whole_frames {
+            let mirrored = first.checked_add(after_last)?.checked_sub(frame)?;
+            self.start_of(mirrored.checked_sub(1)?)?
+                .checked_sub(start)?
         } else {
-            (frame, tick.checked_sub(self.start_of(frame)?)?)
+            end.checked_sub(self.start_of(frame.checked_add(1)?)?)?
         };
-        self.start_of(first.checked_add(last)?.checked_sub(frame)?)?
-            .checked_sub(into)?
-            .checked_sub(start)
+        frame_start.checked_sub(into)
     }
 }
 
@@ -100,8 +84,9 @@ impl<'a> Placement<'a> {
     /// source duration, and `mirror` the frames reversing mirrors by:
     ///
     /// - forward: `source.start + floor(e * S / T)`;
-    /// - reverse: the forward instant at the mirrored frame less the time into the frame
-    ///   ([`Mirror`]), not below [`Self::reads_down_to`];
+    /// - reverse: the forward instant as long after the start as the next frame starts before the
+    ///   end, less the time into the frame, not below [`Self::reads_down_to`]. In a clip of whole
+    ///   frames that is the start of the mirrored frame, to the tick;
     /// - freeze: its instant;
     /// - a repeating loop: `source.start + (e mod S)`;
     /// - a ping-pong loop: the same on even passes, mirrored on odd ones;
