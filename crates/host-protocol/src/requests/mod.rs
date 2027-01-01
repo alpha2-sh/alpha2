@@ -36,8 +36,8 @@ pub use media::{
 pub use process::ProcessPluginHostRequest;
 pub use proxy::{
     DEFAULT_PROXY_LONG_EDGE, GenerateProxyRequest, GenerateProxyResult,
-    MAX_PROXY_KEYFRAME_INTERVAL_SECONDS, PROXY_RECIPE, ProxyAudio, ProxyHdr, ProxyVideoCodec,
-    proxy_size,
+    MAX_PROXY_KEYFRAME_INTERVAL_SECONDS, PROXY_RECIPE, ProxyAlpha, ProxyAudio, ProxyHdr,
+    ProxyVideoCodec, proxy_size,
 };
 pub use settings::{
     AudioQualityRequest, Backlog, DEFAULT_RENDER_CACHE_QUOTA_BYTES, ExportStrategy,

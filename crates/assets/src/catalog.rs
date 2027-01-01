@@ -100,6 +100,9 @@ pub struct AssetEntry {
     /// Proxies made from the original, in the host's order of preference.
     #[serde(default)]
     pub proxies: Vec<ProxyVariant>,
+    /// Whether the original's pictures have alpha that the host shows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alpha: bool,
     /// Why the host decodes the original's video without the alpha it carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha_dropped: Option<String>,
@@ -158,6 +161,7 @@ impl AssetEntry {
             revision,
             original,
             proxies: Vec::new(),
+            alpha: false,
             alpha_dropped: None,
             audio_streams: None,
         }
@@ -210,6 +214,9 @@ pub struct ProxyVariant {
     /// Its audio sample rate, when it carries audio.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_sample_rate: Option<u32>,
+    /// Whether its pictures have alpha that the host shows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alpha: bool,
     /// Every audio stream of the proxy in container order, which a clip's `audio.stream` counts
     /// over as in the original. Absent when it holds only the original's default one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -332,6 +339,8 @@ pub enum ProxyMismatch {
     Aspect,
     /// It has no audio where the original has.
     AudioMissing,
+    /// Its pictures are opaque, and the original's are not.
+    Alpha,
     /// Its audio sample rate differs.
     AudioSampleRate,
     /// It does not have as many audio streams, and a clip names one by its number.
@@ -383,6 +392,9 @@ pub fn proxy_problem(
     let mut reasons = reference
         .map(|reference| mismatches(proxy, reference))
         .unwrap_or_default();
+    if entry.alpha && !proxy.alpha {
+        reasons.push(ProxyMismatch::Alpha);
+    }
     if !named_streams.is_empty()
         && let Some(streams) = &entry.audio_streams
         && streams.len() != proxy.audio_stream_count()

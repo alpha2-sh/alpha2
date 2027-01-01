@@ -99,6 +99,12 @@ export async function convertProxy(
         `${file.name} is HDR; the browser cannot make a proxy that keeps its color`,
         "proxy",
       );
+    if (await video.canBeTransparent())
+      throw new EditorError(
+        "unsupported_media",
+        `${file.name} has transparency; a proxy is opaque and would hide the layers below it`,
+        "proxy",
+      );
     // Proxies have square pixels, so use the original's displayed size.
     const target = proxyTargetSize(
       await displaySize(video, await engine()),

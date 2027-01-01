@@ -100,6 +100,11 @@ impl Host {
                 "the input is HDR, and a proxy is SDR: its colors would not be the original's",
             ));
         }
+        if resolved.catalog.entry(&id).is_some_and(|entry| entry.alpha) {
+            return Err(HostError::invalid_input(
+                "the input has transparency, and a proxy is opaque: it would hide the layers below",
+            ));
+        }
         self.write_proxy(
             &ProxyJob {
                 source: &resolved.paths[ORIGINAL],

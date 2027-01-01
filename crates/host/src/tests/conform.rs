@@ -953,7 +953,7 @@ fn a_clip_that_names_an_audio_stream_is_given_a_proxy_that_has_it_or_the_origina
     use alpha2_assets::{MediaPurpose, Selection};
     let directory = scratch_directory("named-audio-stream");
     let one = directory.join("one.wav");
-    write_float_wav(&one, 12_000, &[0.0; 12_000]);
+    write_float_wav(&one, 12_000, &vec![0.0; 12_000]);
     let two = corpus("audio-default-second.mov");
     let read = |audio: Value, online: bool, proxy: &Path| {
         let project = json!({

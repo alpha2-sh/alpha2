@@ -54,6 +54,9 @@ pub struct GenerateProxyRequest {
     /// What happens to an HDR original.
     #[serde(default)]
     pub hdr: ProxyHdr,
+    /// What happens to an original with transparency.
+    #[serde(default)]
+    pub alpha: ProxyAlpha,
 }
 
 /// The video codec of a proxy.
@@ -82,6 +85,15 @@ pub enum ProxyAudio {
 #[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyHdr {
+    /// It is refused.
+    #[default]
+    Reject,
+}
+
+/// How a proxy treats an original with transparency.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyAlpha {
     /// It is refused.
     #[default]
     Reject,

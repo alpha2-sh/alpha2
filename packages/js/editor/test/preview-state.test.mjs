@@ -91,6 +91,7 @@ async function session({
   resourceLimit,
   workerFactory,
   audioStreams,
+  alpha,
 } = {}) {
   const reported = [];
   const engine = await engineWasm();
@@ -127,6 +128,7 @@ async function session({
             width: 64,
             height: 36,
             ...(audioStreams ? { audioStreams } : {}),
+            ...(alpha ? { alpha } : {}),
           },
           description: {},
           fingerprint: file.fingerprint,
@@ -964,6 +966,25 @@ for (const [kind, recipe] of [
       editor.dispose();
     },
   );
+
+test(
+  "a video with transparency is not shown through the opaque proxy kept of it",
+  { skip },
+  async () => {
+    const { editor, bridge } = await session({
+      kept: { [hash("a")]: keptProxy(hash("a")) },
+      alpha: true,
+    });
+    await importClip(bridge, "clip", "a");
+    place(editor, "clip");
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    bridge.setPreviewMedia("proxies");
+    assert.equal(await bridge.seek(0), true);
+    assert.equal(bridge.proxyStatus("clip").reading, "original");
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
 
 test(
   "a clip that names an audio stream is not shown through a proxy that lacks it",

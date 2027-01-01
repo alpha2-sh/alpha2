@@ -37,6 +37,18 @@ pub struct MediaProbe {
     pub audio_streams: Vec<AudioStreamFacts>,
 }
 
+impl MediaProbe {
+    /// The video track a source reads: the first one flagged as a default, else the first.
+    #[must_use]
+    pub fn default_video(&self) -> Option<&TrackFacts> {
+        let mut pictures = self.tracks.iter().filter(|track| track.video.is_some());
+        pictures
+            .clone()
+            .find(|track| track.default)
+            .or_else(|| pictures.next())
+    }
+}
+
 /// What a probed file holds, by the project's media kinds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

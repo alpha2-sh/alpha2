@@ -201,6 +201,8 @@ export interface RuntimeAsset {
    * clip choosing a stream or channel not listed here.
    */
   readonly audioStreams?: readonly AudioStreamFacts[];
+  /** Whether a video has transparency, which a proxy would lose: it gets none. */
+  readonly alpha?: boolean;
   /**
    * For a video, `unavailable` when this browser decodes it only to frames the engine cannot read
    * (HDR, see `BrowserBridgeOptions.hdrWithoutPlanes`). It then previews degraded and cannot export

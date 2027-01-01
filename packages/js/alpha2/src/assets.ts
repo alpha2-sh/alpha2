@@ -45,6 +45,8 @@ export interface ProxyVariant {
   readonly frame_rate?: { readonly num: number; readonly den: number };
   readonly duration_ticks?: number;
   readonly audio_sample_rate?: number;
+  /** Whether its pictures have alpha that the host shows. */
+  readonly alpha?: boolean;
   /**
    * Every audio stream of the proxy in container order, which a clip's `audio.stream` counts over
    * as in the original. Without it, the proxy holds only the original's default one.
@@ -63,6 +65,8 @@ export interface AssetEntry {
   readonly original: OriginalState;
   /** In the host's order of preference. */
   readonly proxies?: readonly ProxyVariant[];
+  /** Whether the original's pictures have alpha that the host shows. */
+  readonly alpha?: boolean;
   /** Why the host drops the original's alpha when it cannot decode it, as for HEVC auxiliary alpha. */
   readonly alpha_dropped?: string;
   /**
@@ -119,6 +123,8 @@ export type ProxyMismatch =
   | "duration"
   | "aspect"
   | "audio_missing"
+  /** Its pictures are opaque, and the original's are not. */
+  | "alpha"
   | "audio_sample_rate"
   /** It does not have as many audio streams, and a clip names one by its number. */
   | "audio_streams";
@@ -158,7 +164,7 @@ export type ConformIssue = { readonly blocking: boolean } & (
   | { readonly kind: "undeclared_color" }
   /** The host cannot decode the original's alpha, so it draws opaque. Never blocking. */
   | { readonly kind: "alpha_dropped"; readonly reason: string }
-  /** A clip plays an audio stream or channel the original lacks. Always blocking. */
+  /** A clip plays an audio stream or channel the media read lacks. Always blocking. */
   | {
       readonly kind: "audio_selection";
       readonly clip: string;

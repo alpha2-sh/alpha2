@@ -143,6 +143,11 @@ pub(crate) fn catalog(
         match probe_file(&path, hash, cancel) {
             Ok(probe) => match platform.open_check(&path) {
                 Ok(alpha_dropped) => {
+                    entry.alpha = alpha_dropped.is_none()
+                        && probe
+                            .default_video()
+                            .and_then(|track| track.video.as_ref())
+                            .is_some_and(|video| video.alpha);
                     entry.original = OriginalState::Online {
                         fingerprint: probe.fingerprint,
                     };

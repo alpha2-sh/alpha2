@@ -321,6 +321,7 @@ pub fn resolve_sources(
         };
         let mut entry = AssetEntry::new(source.id.clone(), 0, state);
         if let Some(media) = probed {
+            entry.alpha = media.alpha;
             entry.alpha_dropped = media.alpha_dropped.map(str::to_owned);
             entry.audio_streams = Some(media.audio_streams);
         }
@@ -750,15 +751,18 @@ fn proxy_variant(
         })
         .ok_or_else(|| "the proxy file is missing".to_owned())
         .and_then(|result| result);
-    let (state, shape, frames, audio_streams) = match found {
-        Ok(media) => (
-            ProxyState::Ready,
+    let (state, media) = match found {
+        Ok(media) => (ProxyState::Ready, Some(media)),
+        Err(reason) => (ProxyState::Failed { reason }, None),
+    };
+    let alpha = media.as_ref().is_some_and(|media| media.alpha);
+    let (shape, frames, audio_streams) = media.map_or((None, None, None), |media| {
+        (
             Some(media.fingerprint),
             media.frames,
             Some(media.audio_streams),
-        ),
-        Err(reason) => (ProxyState::Failed { reason }, None, None, None),
-    };
+        )
+    });
     let streams = shape.as_ref().and_then(|shape| shape.streams.as_ref());
     let video = streams.and_then(|streams| streams.video.as_ref());
     let variant = ProxyVariant {
@@ -775,6 +779,7 @@ fn proxy_variant(
         audio_sample_rate: streams
             .and_then(|streams| streams.audio.as_ref())
             .map(|audio| audio.sample_rate),
+        alpha,
         audio_streams,
         color_pipeline: proxy.color_pipeline.clone(),
         state,
@@ -810,6 +815,7 @@ pub fn fingerprint(
 struct ProbedMedia {
     fingerprint: MediaFingerprint,
     frames: Option<StoredVideo>,
+    alpha: bool,
     alpha_dropped: Option<&'static str>,
     audio_streams: Vec<AudioStreamFacts>,
 }
@@ -881,10 +887,13 @@ fn probe_media(
         duration_ticks: facts.end,
         color: video.and_then(|video| video.color),
     };
+    let alpha_dropped = video.and_then(alpha2_native::alpha_dropped_reason);
     Ok(ProbedMedia {
         fingerprint,
         frames: stored_frames,
-        alpha_dropped: video.and_then(alpha2_native::alpha_dropped_reason),
+        alpha: alpha_dropped.is_none()
+            && video.is_some_and(|video| video.alpha.carried().is_some()),
+        alpha_dropped,
         audio_streams: audio_streams(probe),
     })
 }

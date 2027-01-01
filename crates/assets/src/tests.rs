@@ -56,6 +56,7 @@ fn proxy(id: &str) -> ProxyVariant {
         frame_rate: Some(rate(30_000, 1_001)),
         duration_ticks: Some(1_200_000),
         audio_sample_rate: Some(48_000),
+        alpha: false,
         audio_streams: None,
         color_pipeline: None,
         state: ProxyState::Ready,
@@ -1367,6 +1368,49 @@ fn a_clip_that_names_an_audio_stream_reads_a_proxy_that_has_them_all() {
                 (true, half(), Vec::new())
             );
         }
+    }
+}
+
+#[test]
+fn an_opaque_proxy_does_not_stand_in_for_a_transparent_original() {
+    let pipeline = ColorPipeline::default();
+    let transparent = ProxyVariant {
+        alpha: true,
+        ..proxy("half")
+    };
+    for (original, made, problem) in [
+        (true, proxy("half"), Some(ProxyMismatch::Alpha)),
+        (true, transparent.clone(), None),
+        (false, proxy("half"), None),
+        (false, transparent, None),
+    ] {
+        let mut entry = entry(online(), vec![made]);
+        entry.alpha = original;
+        let expected = problem.map(|reason| ProxyProblem::Invalid {
+            reasons: vec![reason],
+        });
+        assert_eq!(
+            crate::proxy_problem(
+                &entry,
+                &entry.proxies[0],
+                Some(&fingerprint()),
+                &pipeline,
+                &[]
+            ),
+            expected
+        );
+        let selection = select(
+            &entry,
+            MediaPurpose::ExportProxy,
+            Some(&fingerprint()),
+            &pipeline,
+            &[],
+        );
+        assert_eq!(
+            selection == Selection::Original,
+            expected.is_some(),
+            "{selection:?}"
+        );
     }
 }
 

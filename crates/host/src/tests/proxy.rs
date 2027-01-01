@@ -181,6 +181,18 @@ fn a_proxy_of_an_avi_with_b_frames_holds_every_picture() {
 }
 
 #[test]
+fn a_vp9_original_without_transparency_gets_a_proxy() {
+    let Some(mut host) = small_picture_host() else {
+        return;
+    };
+    let directory = scratch_directory("proxy-vp9");
+    let proxy = directory.join("proxy.mp4");
+    let original = corpus("vp9.webm");
+    make_proxy(&mut host, &original, &proxy, &json!({}), &mut |_| Ok(())).expect("a proxy");
+    assert_eq!(picture_times(&proxy), picture_times(&original));
+}
+
+#[test]
 fn a_large_proxy_stands_in_for_its_original() {
     let _gpu = gpu_test_lock();
     let mut host = create_host(VideoDecodePolicy::Auto).expect("host");
@@ -258,6 +270,7 @@ fn a_small_proxy_stands_in_for_its_original() {
         ("edit-list.mp4", (64, 48), Some(("aac", true))),
         ("h264-pcm-index-first.mov", (64, 48), Some(("aac", false))),
         ("video-ima4.mov", (128, 96), None),
+        ("hevc-alpha.mov", (128, 96), None),
     ] {
         stands_in(&mut host, &directory, name, 960, size, audio);
     }
@@ -347,6 +360,12 @@ fn a_proxy_that_cannot_be_made_is_refused_and_leaves_no_file() {
     for (name, code, said) in [
         ("h264-bars-hlg.mp4", "INVALID_INPUT", "HDR"),
         ("hdr-pq.mp4", "INVALID_INPUT", "HDR"),
+        ("vp9-alpha.webm", "INVALID_INPUT", "transparency"),
+        (
+            "prores4444-frame-count.mov",
+            "INVALID_INPUT",
+            "transparency",
+        ),
         ("audio-opus.mp4", "INVALID_INPUT", "no video"),
         ("no-such-file.mp4", "CONFORM_FAILED", ""),
     ] {
@@ -371,6 +390,30 @@ fn a_proxy_that_cannot_be_made_is_refused_and_leaves_no_file() {
     assert_eq!(error.code, "IO_ERROR", "{}", error.message);
     assert_eq!(std::fs::read(&output).expect("read"), b"kept");
     assert_eq!(files_in(&directory), ["refused.mp4"]);
+}
+
+#[test]
+fn an_opaque_proxy_does_not_stand_in_for_a_transparent_original() {
+    let opaque_here = "hevc-alpha.mov";
+    for (original, proxy, refused) in [
+        ("vp9-alpha.webm", opaque_here, true),
+        ("vp9-alpha.webm", "qtrle-alpha.mov", false),
+        (opaque_here, opaque_here, false),
+    ] {
+        let report = conformed(&corpus(original), &corpus(proxy));
+        let source = &report["report"]["sources"][0];
+        let named = source["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .filter_map(|issue| issue["problem"]["reasons"].as_array())
+            .any(|reasons| reasons.contains(&json!("alpha")));
+        assert_eq!(named, refused, "{original} {proxy}: {source}");
+        if refused {
+            assert_eq!(source["selection"], json!({"media": "original"}));
+            assert_eq!(source.get("usable_proxy"), None, "{source}");
+        }
+    }
 }
 
 #[test]

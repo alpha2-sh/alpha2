@@ -268,6 +268,7 @@ interface BridgeRuntime {
   audioDecodeFacts?: TrackDecodeFacts;
   decodedAudio?: SoundShape;
   audioStreams?: readonly AudioStreamFacts[];
+  alpha?: boolean;
   planarDecode?: "available" | "unavailable";
   peaks?: Float32Array | null;
   fit?: "native" | "contain";
@@ -1019,6 +1020,7 @@ export function createBrowserBridge(
                 fingerprint: held ?? {},
               }
             : { state: "offline" as const },
+          ...(original?.alpha ? { alpha: true } : {}),
           ...(original?.audioStreams
             ? { audio_streams: original.audioStreams }
             : {}),

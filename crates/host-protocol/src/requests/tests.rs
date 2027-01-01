@@ -175,6 +175,7 @@ fn a_proxy_request_takes_the_editors_defaults() {
     assert_eq!(proxy.video_codec, ProxyVideoCodec::H264);
     assert_eq!(proxy.audio, ProxyAudio::CopyOrAac);
     assert_eq!(proxy.hdr, ProxyHdr::Reject);
+    assert_eq!(proxy.alpha, ProxyAlpha::Reject);
     assert!(!proxy.overwrite);
 }
 
@@ -183,7 +184,7 @@ fn a_proxy_request_takes_every_field() {
     let line = proxy_line(serde_json::json!({
         "input": "https://media.example/clip.mov", "outputPath": "/proxies/clip.MP4",
         "overwrite": true, "longEdge": 1280, "keyframeIntervalSeconds": 0.5,
-        "videoCodec": "h264", "audio": "discard", "hdr": "reject"
+        "videoCodec": "h264", "audio": "discard", "hdr": "reject", "alpha": "reject"
     }));
     let Ok(Request::Proxy(proxy)) = parse_request(&line) else {
         panic!("a proxy line parses as a proxy");
@@ -292,6 +293,7 @@ fn a_proxy_is_never_larger_than_its_original_and_has_even_edges() {
 fn a_proxy_result_names_every_field_and_writes_absent_ones_as_null() {
     let result = GenerateProxyResult {
         output: "/proxies/clip.mp4".to_owned(),
+        recipe: PROXY_RECIPE,
         width: 960,
         height: 540,
         frame_rate: alpha2_time::FrameRate::new(30_000, 1_001).ok(),
@@ -309,7 +311,7 @@ fn a_proxy_result_names_every_field_and_writes_absent_ones_as_null() {
     assert_eq!(
         serde_json::to_value(result).expect("JSON"),
         serde_json::json!({
-            "output": "/proxies/clip.mp4", "width": 960, "height": 540,
+            "output": "/proxies/clip.mp4", "recipe": PROXY_RECIPE, "width": 960, "height": 540,
             "frameRate": {"num": 30_000, "den": 1_001}, "durationTicks": 120_000,
             "audioSampleRate": null, "audioCodec": null, "audioCopied": false,
             "videoEncoder": "h264_nvenc", "videoPipeline": "readback", "hardwareDecode": true,

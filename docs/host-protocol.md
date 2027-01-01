@@ -579,11 +579,12 @@ Makes a proxy: a lighter H.264 MP4 copy of one media file's default video and au
 | `videoCodec` | `h264` | `h264` | Video codec. |
 | `audio` | `copy_or_aac`, `aac`, `discard` | `copy_or_aac` | `copy_or_aac` copies the original's AAC packets where the MP4 plays them at the same times, and encodes otherwise. `aac` always encodes. `discard` writes no sound. |
 | `hdr` | `reject` | `reject` | A PQ or HLG original is refused with `INVALID_INPUT`. |
+| `alpha` | `reject` | `reject` | An original with transparency is refused with `INVALID_INPUT`, since an H.264 proxy is opaque and would hide the layers below. One whose alpha the host drops (`alpha_dropped` in the conform report) is opaque already and gets a proxy. |
 
 - **Picture**: square pixels, upright (the original's rotation, mirroring and sample aspect ratio are applied), each edge rounded to an even number. Every picture keeps the original's time, so the proxy passes `conform` for its original.
 - **Sound**: the original's sample rate and channels. A sample rate that AAC does not have is written as `pcm-s16`.
 - **Progress**: `frames` while pictures are encoded, then `finalizing`.
-- **Errors**: `INVALID_INPUT` (an input without video, an HDR input, a value out of range, a proxy smaller than any H.264 encoder of the host takes), `CONFORM_FAILED` (the input cannot be read), `IO_ERROR`, `OUTPUT_IN_USE`, `MEDIA_*` and the decode and encode codes of `export`. A failed or canceled request leaves no file. Responses carry no `failure` report.
+- **Errors**: `INVALID_INPUT` (an input without video, an HDR input, one with transparency, a value out of range, a proxy smaller than any H.264 encoder of the host takes), `CONFORM_FAILED` (the input cannot be read), `IO_ERROR`, `OUTPUT_IN_USE`, `MEDIA_*` and the decode and encode codes of `export`. A failed or canceled request leaves no file. Responses carry no `failure` report.
 
 | Result field | Description |
 | --- | --- |

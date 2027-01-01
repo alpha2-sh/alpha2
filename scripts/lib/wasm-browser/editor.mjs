@@ -2141,6 +2141,55 @@ report({
 `;
 }
 
+export function editorProxyTransparency() {
+  return `${prelude}
+if (!(await VideoDecoder.isConfigSupported({ codec: "vp09.00.10.08" })).supported)
+  skip("webcodecs-video", "this browser does not decode VP9");
+const editor = createEditor({ document: createDocument({
+  schema_version: 1, id: "p", name: "P",
+  settings: { width: 64, height: 48, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "red", kind: "generated", generator: { type: "fill",
+    paint: { type: "solid", color: { red: 1, green: 0, blue: 0, alpha: 1 } } } }],
+  timeline: { tracks: [
+    { id: "below", name: "B", kind: "video", clips: [{ id: "r", source_id: "red",
+      timeline_range: { start: 0, end: 40000 }, source_range: { start: 0, end: 40000 } }] },
+    { id: "v", name: "V", kind: "video", clips: [] },
+  ] },
+}) });
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false, renderer: "cpu", previewScale: 1 });
+const canvas = document.createElement("canvas");
+document.body.append(canvas);
+await bridge.bindPreview(canvas);
+const media = await (await fetch("/tests/corpus/vp9-alpha.webm")).blob();
+const id = await importVideo(bridge, media, new File([media], "over.webm", { type: "video/webm" }));
+const span = { start: 0, end: 40000 };
+const placed = editor.dispatch({ type: "clip.insert", trackId: "v",
+  clip: { id: "c", source_id: id, timeline_range: span, source_range: span } });
+if (placed.ok === false) throw placed.error;
+const picture = async () => {
+  await bridge.seek(4000);
+  const copy = new OffscreenCanvas(canvas.width, canvas.height);
+  const context = /** @type {OffscreenCanvasRenderingContext2D} */ (copy.getContext("2d"));
+  context.drawImage(canvas, 0, 0);
+  return [...context.getImageData(0, 0, copy.width, copy.height).data];
+};
+const before = await picture();
+const red = before.filter((value, at) => at % 4 === 0 && value > 200).length;
+const refused = await bridge.generateProxy(id).then(
+  () => "made", (error) => error.code + ": " + error.message);
+bridge.setPreviewMedia("proxies");
+const after = await picture();
+const status = bridge.proxyStatus(id);
+await bridge.dispose();
+report({
+  ok: refused.startsWith("unsupported_media: ") && refused.includes("transparency")
+    && red > 0 && before.every((value, at) => value === after[at])
+    && status.available === false && status.reading === "original",
+  refused, status, red, of: before.length / 4,
+});
+`;
+}
+
 export function editorProxyTimes() {
   return `${prelude}
 const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
