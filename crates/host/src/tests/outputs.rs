@@ -5,9 +5,12 @@ fn export_request(output: &Path, overwrite: bool) -> Request {
 }
 
 fn export_request_from(input: &Path, output: &Path, overwrite: bool) -> Request {
+    parse_request(&export_json(input, output, overwrite).to_string()).expect("request")
+}
+
+fn export_json(input: &Path, output: &Path, overwrite: bool) -> Value {
     let second = alpha2_time::TICKS_PER_SECOND;
-    parse_request(
-        &json!({
+    json!({
             "protocolVersion": 2, "operation": "export", "requestId": "overwrite",
             "project": {
                 "schema_version": 1, "id": "out", "name": "Out",
@@ -26,10 +29,7 @@ fn export_request_from(input: &Path, output: &Path, overwrite: bool) -> Request 
             "videoCodec": "mpeg4-part2",
             "output": output,
             "overwrite": overwrite
-        })
-        .to_string(),
-    )
-    .expect("request")
+    })
 }
 
 #[test]
@@ -244,6 +244,121 @@ fn an_output_that_is_an_input_is_refused_with_or_without_overwrite() {
     request.assets = HashMap::from([("video".to_owned(), source.clone().into())]);
     host.handle(Request::Export(request), &mut |_| Ok(()))
         .expect("a copy of an input may be replaced");
+}
+
+const RESERVED_TAGS: [&str; 3] = ["a2partial", "a2probe1", "a2probe2"];
+
+#[test]
+fn an_input_at_a_name_the_output_uses_for_itself_is_refused_and_kept() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let directory = scratch_directory("output-deletes-input");
+    let output = directory.join("out.mp4");
+    let fixture = corpus("h264-bt709-copy.mp4");
+    let mut refused_and_kept = |label: &str, input: &Path, edit: &dyn Fn(&mut Value)| {
+        let mut request = export_json(&fixture, &output, true);
+        edit(&mut request);
+        let before = sha256_hex(input);
+        let error = host
+            .handle(
+                parse_request(&request.to_string()).expect("request"),
+                &mut |_| Ok(()),
+            )
+            .expect_err(label);
+        assert_eq!(error.code, "INVALID_REQUEST", "{label}: {error:?}");
+        assert!(error.message.contains(label), "{label}: {error:?}");
+        assert!(input.exists(), "{label} was deleted");
+        assert_eq!(sha256_hex(input), before, "{label}");
+        assert!(!output.exists(), "{label}");
+    };
+    for tag in RESERVED_TAGS {
+        let reserved = directory.join(format!("out.{tag}.mp4"));
+        std::fs::copy(&fixture, &reserved).expect("input");
+        let asset = |path: &Path| {
+            let path = path.to_owned();
+            move |request: &mut Value| request["assets"]["video"] = json!(path)
+        };
+        refused_and_kept(r#"the asset "video""#, &reserved, &asset(&reserved));
+        let hard = directory.join(format!("hard-{tag}.mp4"));
+        std::fs::hard_link(&reserved, &hard).expect("hard link");
+        refused_and_kept(r#"the asset "video""#, &reserved, &asset(&hard));
+        #[cfg(unix)]
+        {
+            let linked = directory.join(format!("linked-{tag}.mp4"));
+            std::os::unix::fs::symlink(&reserved, &linked).expect("symbolic link");
+            refused_and_kept(r#"the asset "video""#, &reserved, &asset(&linked));
+        }
+        refused_and_kept("the font ", &reserved, &|request| {
+            request["fonts"] = json!([reserved]);
+        });
+        refused_and_kept(r#"the effect asset "lut""#, &reserved, &|request| {
+            request["effectAssets"] = json!({ "lut": reserved });
+        });
+        refused_and_kept(r#"a frame of "sequence""#, &reserved, &|request| {
+            request["frames"] = json!({ "sequence": [null, reserved] });
+        });
+        let stem = directory.join(format!("stem.{tag}.wav"));
+        std::fs::copy(&fixture, &stem).expect("input");
+        refused_and_kept(r#"the asset "video""#, &stem, &|request| {
+            request["assets"]["video"] = json!(stem);
+            request["includeAudio"] = json!(true);
+            request["stems"] = json!([
+                {"node": {"track": "v"}, "output": directory.join("stem.wav")}
+            ]);
+        });
+        refused_and_kept(r#"the asset "video""#, &reserved, &|request| {
+            request["assets"]["video"] = json!(reserved);
+            request["includeAudio"] = json!(true);
+            request["includeVideo"] = json!(false);
+            request
+                .as_object_mut()
+                .expect("fields")
+                .remove("videoCodec");
+        });
+    }
+}
+
+#[test]
+fn an_input_at_a_kept_name_is_read_and_a_stale_partial_is_replaced() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let directory = scratch_directory("output-beside-kept");
+    let kept = directory.join("out.a2kept.mp4");
+    std::fs::copy(corpus("h264-bt709-copy.mp4"), &kept).expect("input");
+    let stale = directory.join("out.a2partial.mp4");
+    std::fs::write(&stale, b"left by a killed export").expect("stale partial");
+    let before = sha256_hex(&kept);
+    let output = directory.join("out.mp4");
+    host.handle(export_request_from(&kept, &output, false), &mut |_| Ok(()))
+        .expect("export");
+    assert_eq!(decoded_luma(&output).len(), 30);
+    assert_eq!(sha256_hex(&kept), before);
+    assert!(!stale.exists());
+}
+
+#[test]
+fn an_input_named_as_a_staging_file_of_the_temporary_folder_is_refused() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let directory = scratch_directory("staging-input");
+    let name = format!("alpha2-stage-input-{}.mp4", std::process::id());
+    let staged = std::env::temp_dir().join(&name);
+    std::fs::copy(corpus("h264-bt709-copy.mp4"), &staged).expect("input");
+    let refused = host.handle(
+        export_request_from(&staged, &directory.join("out.mp4"), false),
+        &mut |_| Ok(()),
+    );
+    std::fs::remove_file(&staged).expect("the input is still there");
+    let error = refused.expect_err("the next staged export would delete the input");
+    assert_eq!(error.code, "INVALID_REQUEST", "{error:?}");
+    assert!(error.message.contains("rename the input"), "{error:?}");
+    let elsewhere = directory.join(&name);
+    std::fs::copy(corpus("h264-bt709-copy.mp4"), &elsewhere).expect("input");
+    host.handle(
+        export_request_from(&elsewhere, &directory.join("out.mp4"), false),
+        &mut |_| Ok(()),
+    )
+    .expect("only the temporary folder is cleaned up");
 }
 
 #[test]

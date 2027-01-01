@@ -13,6 +13,7 @@ use alpha2_engine::process::{
     MediaSink, OutputSummary, ProcessDriveError, ProcessEmitError, ProcessEmitter, ProcessRequest,
     ProcessSession, Processor, range_start_sample,
 };
+use alpha2_host_media::partial::claimed_names;
 use alpha2_host_protocol::requests::ProcessPluginHostRequest;
 use alpha2_media::{AudioBlock, AudioBlockSink, CancelToken, EncodeError, SpeakerLayout};
 use alpha2_native::{
@@ -590,9 +591,11 @@ fn process(
         .iter()
         .map(|(slot, path)| (format!("the supplied resource {slot:?}"), path.as_path()))
         .collect();
-    for path in outputs.values() {
-        inputs.refuse_output_with(path, &supplied_inputs)?;
-    }
+    let claims = outputs
+        .values()
+        .map(|path| claimed_names(path))
+        .collect::<Vec<_>>();
+    inputs.refuse_outputs(&claims, &supplied_inputs)?;
     let claimed = claim_outputs(&outputs, existing_output(overwrite))?;
 
     let cancel = crate::termination::export_cancel();

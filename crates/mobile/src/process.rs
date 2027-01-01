@@ -1,6 +1,6 @@
 //! Runs processor plugins over source or timeline media, writing derived WAV and matte MP4 files.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
@@ -25,7 +25,7 @@ use alpha2_host_media::encode::{
     EncodePoll, EncodedPacket, PlaneBuffer, VideoEncodeBackend, VideoEncodeConfig, VideoEncoders,
 };
 use alpha2_host_media::partial::{
-    ExistingOutput, OutputTarget, PartialOutput, SeekNeed, output_key,
+    ExistingOutput, OutputTarget, PartialOutput, SeekNeed, TakenNames, claimed_names,
 };
 use alpha2_host_media::probe::{ProbeError, sha256};
 use alpha2_host_media::video_stream::Submit;
@@ -1322,7 +1322,7 @@ fn validate_outputs(
         ));
     }
     let mut resolved = BTreeMap::new();
-    let mut seen = HashSet::new();
+    let mut taken = TakenNames::default();
     for (name, raw_path) in outputs {
         if name.is_empty() {
             return Err(Alpha2Error::invalid("outputs names must not be empty"));
@@ -1333,11 +1333,11 @@ fn validate_outputs(
                 "outputs.{name} must be a non-empty absolute path"
             )));
         }
-        if !seen.insert(output_key(&path)) {
-            return Err(Alpha2Error::invalid(format!(
-                "outputs.{name} targets the same path as another output"
-            )));
-        }
+        taken.take(&claimed_names(&path)).map_err(|shared| {
+            Alpha2Error::invalid(format!(
+                "outputs.{name} targets the same path as another output: {shared}"
+            ))
+        })?;
         resolved.insert(name.clone(), path);
     }
     Ok(resolved)
@@ -2738,6 +2738,22 @@ pub(crate) mod tests {
             assert_eq!(err.code(), "INVALID_INPUT", "{err:?}");
             assert!(err.to_string().contains(named), "{err}");
         }
+
+        let reserved = dir.join("derived.a2partial.wav");
+        std::fs::write(&reserved, b"input").expect("input");
+        let err = request
+            .inputs()
+            .refuse_outputs_with(
+                [dir.join("derived.wav")],
+                &BTreeMap::from([("weights".to_owned(), reserved.clone())]),
+            )
+            .expect_err("writing the output would delete the input");
+        assert!(
+            err.to_string()
+                .contains("the supplied resource \"weights\""),
+            "{err}"
+        );
+        std::fs::remove_file(&reserved).expect("the next case");
 
         let clean_out = dir.join("derived.wav");
         request

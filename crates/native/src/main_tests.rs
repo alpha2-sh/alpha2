@@ -509,6 +509,88 @@ fn thumbnail_times_spread_over_the_video_itself() {
     );
 }
 
+fn write_with(command: &str, input: &str, output: &str) -> Result<(), String> {
+    let args = [command, input, output].map(str::to_owned).to_vec();
+    run(args, &mut Decoding::default())
+}
+
+#[test]
+fn no_command_replaces_or_deletes_its_input() {
+    for (command, extension) in [
+        ("render", "png"),
+        ("thumbnail", "png"),
+        ("transcode", "mp4"),
+        ("export-audio", "wav"),
+    ] {
+        let fixture = std::fs::read(corpus("h264-bt709-copy.mp4")).expect("fixture");
+        let output = scratch(&format!("own-{command}"), extension);
+        let stem = output
+            .strip_suffix(&format!(".{extension}"))
+            .expect("the extension");
+        let refused = |input: &str, output: &str| {
+            std::fs::write(input, &fixture).expect("input");
+            let error = write_with(command, input, output).expect_err("the input is in danger");
+            assert!(error.contains("the input"), "{command}: {error}");
+            assert_eq!(std::fs::read(input).expect("input"), fixture, "{command}");
+        };
+        refused(&output, &output);
+        let hard = format!("{stem}-hard.{extension}");
+        let _ = std::fs::remove_file(&hard);
+        std::fs::hard_link(&output, &hard).expect("hard link");
+        refused(&output, &hard);
+        std::fs::remove_file(&hard).expect("cleanup");
+        #[cfg(unix)]
+        {
+            let linked = format!("{stem}-linked.{extension}");
+            let _ = std::fs::remove_file(&linked);
+            std::os::unix::fs::symlink(&output, &linked).expect("symbolic link");
+            refused(&output, &linked);
+            std::fs::remove_file(&linked).expect("cleanup");
+        }
+        std::fs::remove_file(&output).expect("cleanup");
+        for tag in ["a2partial", "a2probe1", "a2probe2"] {
+            let reserved = format!("{stem}.{tag}.{extension}");
+            refused(&reserved, &output);
+            assert!(!std::path::Path::new(&output).exists(), "{command}");
+            std::fs::remove_file(&reserved).expect("cleanup");
+        }
+    }
+}
+
+#[test]
+fn pictures_are_written_to_png_files_alone() {
+    let input = corpus("h264-bt709-copy.mp4");
+    for command in ["render", "thumbnail"] {
+        let other = scratch(&format!("other-{command}"), "jpg");
+        std::fs::write(&other, b"kept").expect("file");
+        let error = write_with(command, &input, &other).expect_err("not a PNG name");
+        assert!(error.contains(".png"), "{error}");
+        assert_eq!(std::fs::read(&other).expect("file"), b"kept");
+        std::fs::remove_file(&other).expect("cleanup");
+        let shouted = scratch(&format!("old-{command}"), "PNG");
+        std::fs::write(&shouted, b"old").expect("old file");
+        write_with(command, &input, &shouted).expect("an existing PNG is replaced");
+        assert!(
+            std::fs::read(&shouted)
+                .expect("png")
+                .starts_with(b"\x89PNG")
+        );
+        std::fs::remove_file(&shouted).expect("cleanup");
+    }
+}
+
+#[test]
+fn a_media_output_that_exists_is_refused() {
+    let input = corpus("h264-bt709-copy.mp4");
+    for (command, extension) in [("transcode", "mp4"), ("export-audio", "wav")] {
+        let output = scratch(&format!("existing-{command}"), extension);
+        std::fs::write(&output, b"kept").expect("file");
+        write_with(command, &input, &output).expect_err("an existing output");
+        assert_eq!(std::fs::read(&output).expect("file"), b"kept");
+        std::fs::remove_file(&output).expect("cleanup");
+    }
+}
+
 /// A failed PNG write (full disk) fails the command and leaves nothing half written. The path sits
 /// under a regular file so it fails for root too.
 #[test]
