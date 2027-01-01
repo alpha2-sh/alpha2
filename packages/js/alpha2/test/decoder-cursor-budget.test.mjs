@@ -19,6 +19,7 @@ import {
   DEFAULT_MAX_DECODER_CURSORS,
   DecoderRefillCoordinator,
 } from "../dist/media.js";
+import { noHeaders } from "./support/no-headers.mjs";
 
 const FPS = 25;
 const FRAMES = 90;
@@ -162,7 +163,11 @@ function countingCoordinator(options = {}) {
   const delivered = [];
   const coordinator = new DecoderRefillCoordinator(
     async (sourceId) => {
-      const video = await MediabunnyVideoDecoder.open(sourceId, blob);
+      const video = await MediabunnyVideoDecoder.open(
+        sourceId,
+        blob,
+        noHeaders,
+      );
       const entry = { sourceId, closed: false, video };
       const close = video.close.bind(video);
       video.close = () => {

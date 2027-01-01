@@ -126,6 +126,26 @@ const { dataSets } = await client.extract(
 - **Remote media**: `https:` URLs in `assets` or `resources` are read by range when permitted via `remoteMedia: { origins: ["https://media.example"] }` (passes `--media-origins`; `"none"` by default) and optional `privateAddresses: "allow"`. Remote failures return `MEDIA_*` codes; see [Remote media](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md#remote-media).
 - **Readers**: The host reads documents (SVG, PDF, Lottie, LaTeX) and font files in processes of their own, so a file that crashes, hangs or takes memory without end fails its request, with `error.details.reader`, and not the host. The client `readers` option sets the policy: `isolation` (`process` default or `in-process`), `memoryLimitBytes` (one reader's memory, from 64 MiB; 2 GiB by default) and `callTimeoutMs` (one call's time; 30000 by default); see [Readers](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md#readers).
 
+## Make proxies
+
+`client.generateProxy({ input, outputPath, longEdge, keyframeIntervalSeconds, audio, overwrite, videoDecode, signal, onProgress })` writes a light H.264 MP4 of one media file for previews, without a project, where `capabilities.features.proxyGeneration.available` is `true`:
+
+```js
+const proxy = await client.generateProxy({
+  input: "interview.mov",
+  outputPath: "proxies/interview.mp4",
+  longEdge: 960,
+});
+const { report } = await client.conform({
+  project,
+  assets: { interview: "interview.mov" },
+  proxies: { interview: [{ path: proxy.output }] },
+  purpose: "preview_proxy",
+});
+```
+
+The proxy is upright with square pixels, has a key frame at least every `keyframeIntervalSeconds` (1 by default), and shows every picture at the original's time. AAC sound is copied where possible (`audio: "aac"` always encodes, `"discard"` leaves it out). An HDR original, a file without video, and a proxy smaller than the host's H.264 encoders take reject with `INVALID_INPUT`; a failed or aborted proxy leaves no file. See [`proxy`](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md#proxy) for the result.
+
 ## Apply data with edit operations
 
 `client.edit(project, edit)` runs one of the engine's edit operations in the host, without a GPU, and resolves with `{ project, projectJson, report }`. `remove_ranges` drops ranges (silences from an extractor, or a list on a source or the timeline) and closes the gaps, `split_at` cuts at times, and `bake` turns data bindings into keyframes and words into cues:

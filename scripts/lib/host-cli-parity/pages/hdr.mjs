@@ -4,13 +4,13 @@ export function hdrPage() {
 <html><head><title>pending</title>
 <script type="importmap">{"imports":{"mediabunny":"/node_modules/mediabunny/dist/bundles/mediabunny.mjs"}}</script>
 </head><body><script type="module">
-import init, { WebEffectRegistry } from "/packages/js/alpha2/wasm/alpha2_wasm.js";
+import * as wasm from "/packages/js/alpha2/wasm/alpha2_wasm.js";
 import { chromaSitingForStream, copyPlanarYuvFrame, uploadPlanarYuvFrame } from "/packages/js/alpha2/dist/hdr-frames.js";
 import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input, VideoSampleSink } from "mediabunny";
 const done = (value) => { document.title = encodeURIComponent(JSON.stringify(value)); };
 const PROJECT_TICKS_PER_FRAME = 4_000n; // 30 fps
 try {
-  await init();
+  await wasm.default();
   const project = await fetch("/tests/cases/host-parity-hdr-project.json").then((response) => response.json());
   const { width, height } = project.settings;
   const native = parseY4m(new Uint8Array(await (await fetch("/native.y4m")).arrayBuffer()), width, height);
@@ -18,7 +18,7 @@ try {
   surface.width = width;
   surface.height = height;
   document.body.append(surface);
-  const engine = await WebEffectRegistry.createForHtmlCanvas(surface);
+  const engine = await wasm.WebEffectRegistry.createForHtmlCanvas(surface);
   engine.loadProject(JSON.stringify(project));
   const planar = {};
   const transfers = [];
@@ -32,7 +32,7 @@ try {
     const config = await track.getDecoderConfig();
     const description = config.description ?? undefined;
     const first = description === undefined ? await new EncodedPacketSink(track).getFirstPacket() : null;
-    const chromaSiting = chromaSitingForStream(config.codec, description, first?.data);
+    const chromaSiting = chromaSitingForStream(wasm, config.codec, description, first?.data);
     sitings.push(chromaSiting);
     const sample = await new VideoSampleSink(track).getSample(0);
     const frame = sample.toVideoFrame();

@@ -38,6 +38,7 @@ import {
   extractStepTimeoutFlags,
   framesPayload,
   invalidShape,
+  mediaLocation,
   mediaRecord,
   nonEmptyString,
   pluginFlags,
@@ -62,6 +63,8 @@ import type {
   ExportProjectRequest,
   ExtractPlugin,
   ExtractRequest,
+  GenerateProxyRequest,
+  GenerateProxyResult,
   HostCapabilities,
   NativeAudioExportResult,
   NativeExportResult,
@@ -401,28 +404,14 @@ export class Alpha2NodeClient {
         project,
         onProgress,
       );
-    let result: NativeExportResult | NativeAudioExportResult;
-    try {
-      result = (await run(videoDecode, request.onProgress)).result as
-        NativeExportResult | NativeAudioExportResult;
-    } catch (error) {
-      // A decoder stuck in the driver cannot be recovered in-process, so rerun on a software
-      // decode host. Software stalls would recur and `hardware-required` forbids the fallback.
-      if (
-        !(error instanceof Alpha2HostError) ||
-        error.code !== "DECODE_STALLED" ||
-        error.failure?.resource !== "gpu" ||
-        (videoDecode ?? this.#pool.environment.ALPHA2_VIDEO_DECODE) ===
-          "hardware-required"
-      )
-        throw error;
-      try {
-        result = (await run("software", markingRestart(request.onProgress)))
-          .result as NativeExportResult | NativeAudioExportResult;
-      } catch (retryError) {
-        throw recordDecodeStall(retryError, error);
-      }
-    }
+    const answer = await this.#retryingStall(
+      run,
+      videoDecode,
+      request.onProgress,
+      (error) => error.failure?.resource === "gpu",
+    );
+    const result = answer.result as
+      NativeExportResult | NativeAudioExportResult;
     await (
       request.onResult as
         | ((
@@ -626,6 +615,84 @@ export class Alpha2NodeClient {
     return answer.result as ProcessPluginResult;
   }
 
+  /**
+   * Writes a proxy of the media file `request.input`: a lighter H.264 MP4 of its default video and
+   * audio, upright and with every picture at the original's time, which `conform` accepts in the
+   * original's place. Needs no project. `capabilities.features.proxyGeneration` tells whether the
+   * host can.
+   *
+   * Rejects with `INVALID_INPUT` for an invalid request and for a file without video or in HDR,
+   * {@link Alpha2ConformError} when the file cannot be read, {@link Alpha2AbortError} on abort,
+   * and {@link Alpha2HostError} otherwise. A hardware decoder stall retries once in software, as
+   * in {@link exportProject}.
+   */
+  async generateProxy(
+    request: GenerateProxyRequest,
+  ): Promise<GenerateProxyResult> {
+    if (!nonEmptyString(request.input))
+      invalidShape("request.input must be a file path or an https URL");
+    if (!nonEmptyString(request.outputPath))
+      invalidShape("request.outputPath must be a file path");
+    checkOverwrite(request.overwrite);
+    checkVideoDecode("videoDecode", request.videoDecode);
+    const payload = {
+      input: mediaLocation(request.input),
+      outputPath: absolutePath(request.outputPath),
+      overwrite: request.overwrite ?? false,
+      longEdge: request.longEdge,
+      keyframeIntervalSeconds: request.keyframeIntervalSeconds,
+      audio: request.audio,
+    };
+    const videoDecode = request.videoDecode ?? this.#videoDecode;
+    const answer = await this.#retryingStall(
+      (mode, onProgress) =>
+        this.#request(
+          "proxy",
+          payload,
+          { videoDecode: mode, renderer: this.#renderer },
+          request.signal,
+          undefined,
+          onProgress,
+        ),
+      videoDecode,
+      request.onProgress,
+      () =>
+        (videoDecode ?? this.#pool.environment.ALPHA2_VIDEO_DECODE) !==
+        "software",
+    );
+    return answer.result as GenerateProxyResult;
+  }
+
+  // A decoder stuck in the driver cannot be recovered in-process, so rerun on a software decode
+  // host. Software stalls would recur and `hardware-required` forbids the fallback.
+  async #retryingStall(
+    run: (
+      mode: VideoDecodeMode | undefined,
+      onProgress: ExportProgressCallback | undefined,
+    ) => Promise<HostAnswer>,
+    videoDecode: VideoDecodeMode | undefined,
+    onProgress: ExportProgressCallback | undefined,
+    inHardware: (error: Alpha2HostError) => boolean,
+  ): Promise<HostAnswer> {
+    try {
+      return await run(videoDecode, onProgress);
+    } catch (error) {
+      if (
+        !(error instanceof Alpha2HostError) ||
+        error.code !== "DECODE_STALLED" ||
+        !inHardware(error) ||
+        (videoDecode ?? this.#pool.environment.ALPHA2_VIDEO_DECODE) ===
+          "hardware-required"
+      )
+        throw error;
+      try {
+        return await run("software", markingRestart(onProgress));
+      } catch (retryError) {
+        throw recordDecodeStall(retryError, error);
+      }
+    }
+  }
+
   async #request(
     operation:
       | "capabilities"
@@ -636,7 +703,8 @@ export class Alpha2NodeClient {
       | "edit"
       | "diagnose"
       | "extract"
-      | "processPlugin",
+      | "processPlugin"
+      | "proxy",
     payload: Readonly<Record<string, unknown>>,
     modes: HostModes,
     signal?: AbortSignal,

@@ -22,6 +22,7 @@ if (unsupported.length > 0)
 const { WorkerRenderBackend, WorkerExportBackend } = await import("/packages/js/alpha2/dist/worker.js");
 const { Alpha2Exporter, exportToSink } = await import("/packages/js/alpha2/dist/exporter.js");
 const { canEncodeVideoTrack, MediabunnySink, MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const headers = await loadHeaderReader();
 const { decoderConsumerId } = await import("/packages/js/alpha2/dist/media.js");
 const origin = location.origin;
 const worker = new Worker(URL.createObjectURL(new Blob([\`
@@ -44,7 +45,7 @@ await backend.initialize(canvas);
 const renderer = backend.rendererChoice;
 const decoders = new Map();
 for (const entry of project.sources.filter((entry) => entry.kind === "video"))
-  decoders.set(entry.id, await MediabunnyVideoDecoder.open(entry.id, source));
+  decoders.set(entry.id, await MediabunnyVideoDecoder.open(entry.id, source, headers));
 // Mirrors a player's refill: one decode per source and time.
 const refill = async (waiting) => {
   const asked = new Set();

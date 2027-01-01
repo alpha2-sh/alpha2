@@ -154,6 +154,15 @@ impl Host {
         let gpu_output_path = self.gpu_output_path();
         encode["h264"] = crate::protocol::h264_status_json(&encode["video"], &gpu_output_path);
         encode["gpuOutputPath"] = gpu_output_path;
+        let proxy_generation = if encode["h264"]["status"] == "unavailable" {
+            alpha2_engine::Feature::unavailable(
+                encode["h264"]["reason"]
+                    .as_str()
+                    .unwrap_or("this host has no H.264 encoder"),
+            )
+        } else {
+            alpha2_engine::Feature::available()
+        };
         let mut report = match &self.renderer {
             RendererBackend::Gpu(renderer) => {
                 alpha2_engine::CapabilityReport::new(alpha2_engine::Runtime::Native, renderer)
@@ -227,12 +236,7 @@ impl Host {
         report
             .with_feature("conform", alpha2_engine::Feature::available())
             .with_feature("frames.following", alpha2_engine::Feature::available())
-            .with_feature(
-                "proxyGeneration",
-                alpha2_engine::Feature::unavailable(
-                    "native hosts read proxies they are given; they do not make them",
-                ),
-            )
+            .with_feature("proxyGeneration", proxy_generation)
     }
 
     /// The report covers class, position (the error's mark, else the main loop's), device

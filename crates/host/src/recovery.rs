@@ -41,6 +41,10 @@ impl ExportDecoding {
         }
     }
 
+    pub const fn policy(&self) -> DecodePolicy {
+        self.policy
+    }
+
     pub fn note_dropped_layer(&self, source: &SourceId, dropped: &alpha2_native::DroppedLayer) {
         self.report
             .note_dropped_layer(source, dropped.code, &dropped.reason);

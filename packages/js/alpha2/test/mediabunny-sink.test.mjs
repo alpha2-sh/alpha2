@@ -43,6 +43,7 @@ const encoders = {
   stall: null,
   delayMs: 0,
   flush: null,
+  colorSpace: null,
   configs: [],
 };
 const STALL_MS = 500;
@@ -83,6 +84,9 @@ class StampEncoder extends CustomVideoEncoder {
             codec: this.config.codec,
             codedWidth: 2,
             codedHeight: 2,
+            ...(encoders.colorSpace === null
+              ? {}
+              : { colorSpace: { ...encoders.colorSpace } }),
             // Without an AVCDecoderConfigurationRecord the muxer assumes Annex B.
             ...(this.codec === "avc" ? { description: AVC_CONFIG } : {}),
           },
@@ -540,9 +544,61 @@ async function withEncoders(settings, run) {
       stall: null,
       delayMs: 0,
       flush: null,
+      colorSpace: null,
     });
   }
 }
+
+test("a file's color tag is that of the YUV frames given, whatever the encoder answers", async () => {
+  const bt709 = {
+    primaries: "bt709",
+    transfer: "bt709",
+    matrix: "bt709",
+    fullRange: false,
+  };
+  const answered = { ...bt709, transfer: "iec61966-2-1", fullRange: true };
+  const bt601 = { ...bt709, matrix: "smpte170m" };
+  const incomplete = { ...bt709, fullRange: null };
+  for (const [format, colorSpace, expected] of [
+    ["I420", bt709, bt709],
+    ["NV12", bt601, bt601],
+    ["I420", incomplete, answered],
+    ["RGBX", bt709, answered],
+  ])
+    for (const container of ["mp4", "mkv"]) {
+      const sink = new MediabunnySink({
+        container,
+        durationSeconds: 1,
+        videoCodec: "avc",
+        videoRateControl: { bitrate: 1_000_000, bitrateMode: "variable" },
+        frameRate: { num: 30, den: 1 },
+        destination: { kind: "memory", maxBytes: 1 << 20 },
+      });
+      await withEncoders({ colorSpace: answered }, async () => {
+        for (let index = 0; index < 2; index += 1)
+          await sink.writeVideo({
+            index: BigInt(index),
+            timeTicks: BigInt(index * 4_000),
+            frame: Object.assign(new TestVideoFrame(), { format, colorSpace }),
+          });
+        await sink.finish();
+      });
+      const input = new Input({
+        source: new BufferSource(sink.output.buffer),
+        formats: ALL_FORMATS,
+      });
+      try {
+        const track = await input.getPrimaryVideoTrack();
+        assert.deepEqual(
+          { ...(await track.getColorSpace()) },
+          expected,
+          `${format} ${JSON.stringify(colorSpace)} in ${container}`,
+        );
+      } finally {
+        input.dispose();
+      }
+    }
+});
 
 test("an encoder that holds its frames without putting one out fails the write, not the export forever", async () => {
   const file = swapFile();

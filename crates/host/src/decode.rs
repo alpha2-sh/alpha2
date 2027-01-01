@@ -102,7 +102,7 @@ pub struct HardwareFallbackCounts {
 }
 
 impl HardwareFallbackCounts {
-    const REASONS: [HardwareDecodeFallback; 12] = [
+    const REASONS: [HardwareDecodeFallback; 13] = [
         HardwareDecodeFallback::ContextUnavailable,
         HardwareDecodeFallback::NoHardwareConfig,
         HardwareDecodeFallback::UnsupportedColor,
@@ -115,6 +115,7 @@ impl HardwareFallbackCounts {
         HardwareDecodeFallback::ImportFailed,
         HardwareDecodeFallback::AlphaChannel,
         HardwareDecodeFallback::SurfaceBudget,
+        HardwareDecodeFallback::UnsupportedSize,
     ];
 
     fn slot(reason: HardwareDecodeFallback) -> usize {

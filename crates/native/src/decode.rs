@@ -28,12 +28,12 @@ use crate::convert::{
 ))]
 use crate::open_recipe::HardwareRecipe;
 use crate::open_recipe::{OpenRecipe, refused_entry};
-use crate::video_frame::HardwareDecodeFallback;
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
     feature = "hwdecode"
 ))]
-use crate::video_frame::{HardwareDecoderSpec, HardwareOpenError};
+use crate::video_frame::HardwareDecoderSpec;
+use crate::video_frame::{HardwareDecodeFallback, HardwareOpenError};
 use alpha2_container::{AudioCodec, FourCc};
 use alpha2_ffmpeg_bridge::{
     CustomInput, DecodedFrame, DemuxInput, InputLocation, InputReader, OpenInputError,
@@ -142,6 +142,7 @@ pub struct NativeDecoder {
     /// `FFmpeg`'s MP4 demuxer announces a record only with a packet whose sample description is not
     /// the previous packet's.
     next_record: Option<Vec<u8>>,
+    next_packet_refusal: Option<HardwareOpenError>,
     draining: bool,
     pub(crate) entry_refusal: Option<HardwareDecodeFallback>,
     pub(crate) orientation: Orientation,
@@ -1399,6 +1400,7 @@ impl NativeDecoder {
             decoder,
             recipe,
             next_record: None,
+            next_packet_refusal: None,
             draining: false,
             entry_refusal: None,
             orientation,
@@ -1577,6 +1579,7 @@ impl NativeDecoder {
             decoder,
             recipe,
             next_record: None,
+            next_packet_refusal: None,
             draining: false,
             entry_refusal: None,
             orientation,
@@ -1736,6 +1739,7 @@ impl NativeDecoder {
         self.stages.seek = self.stages.seek.saturating_add(started.elapsed());
         self.pending.clear();
         self.draining = false;
+        self.next_packet_refusal = None;
         for packet in std::mem::take(&mut self.prefetched) {
             if let Ok(Some(packet)) = packet {
                 self.note_record(&packet);
@@ -2007,7 +2011,7 @@ impl NativeDecoder {
         }
     }
 
-    fn drain_before_reopening(&mut self) -> Result<(), DecodeError> {
+    fn drain_before_change(&mut self) -> Result<(), DecodeError> {
         match self.decoder.send_packet(None) {
             Ok(()) | Err(RsmpegError::DecoderFlushedError) => {}
             Err(RsmpegError::DecoderFullError) => return Ok(()),
@@ -2017,8 +2021,12 @@ impl NativeDecoder {
         Ok(())
     }
 
-    fn reopen(&mut self) -> Result<(), DecodeError> {
+    fn change_after_draining(&mut self) -> Result<(), DecodeError> {
         self.draining = false;
+        if let Some(refused) = self.next_packet_refusal.take() {
+            self.entry_refusal = Some(refused.reason);
+            return Err(refused.source);
+        }
         let Some(record) = &self.next_record else {
             return Ok(());
         };
@@ -2041,6 +2049,11 @@ impl NativeDecoder {
         stage: &'static str,
         pts: Option<i64>,
     ) -> Result<(), DecodeError> {
+        #[cfg(all(target_os = "windows", feature = "hwdecode"))]
+        if let Some(refused) = alpha2_ffmpeg_bridge::d3d12_refused_size(&self.decoder) {
+            self.entry_refusal = Some(HardwareDecodeFallback::UnsupportedSize);
+            return Err(refused_size(&self.decoder, refused));
+        }
         if self
             .recipe
             .later_entry_awaits_hardware_format(&self.decoder)
@@ -2102,7 +2115,7 @@ impl NativeDecoder {
                 return Ok(Some(frame));
             }
             if self.draining {
-                self.reopen()?;
+                self.change_after_draining()?;
                 continue;
             }
             if self.demux_eof {
@@ -2144,9 +2157,12 @@ impl NativeDecoder {
                     .corrupt("video packet", crate::recovery::pts(packet.pts))?;
                 continue;
             }
-            if self.next_record.is_some() {
+            if self.next_record.is_none() {
+                self.next_packet_refusal = self.recipe.packet_refusal(&packet);
+            }
+            if self.next_record.is_some() || self.next_packet_refusal.is_some() {
                 self.prefetched.push_front(Ok(Some(packet)));
-                self.drain_before_reopening()?;
+                self.drain_before_change()?;
                 continue;
             }
             submit_packet(
@@ -2344,9 +2360,9 @@ fn session_dropped_layer(
     match alpha {
         Some(SourceAlpha::HevcAuxiliaryLayer) => dropped("alpha-dropped", HEVC_ALPHA_NOT_DECODED),
         None if parameters.codec_id == ffi::AV_CODEC_ID_HEVC
-            && alpha2_host_media::parameter_sets::hevc_layers(
+            && alpha2_container::parameter_sets::hevc_layers(
                 &alpha2_ffmpeg_bridge::codec_parameters_extradata(parameters),
-            ) == Some(alpha2_host_media::parameter_sets::HevcLayers::Extra) =>
+            ) == Some(alpha2_container::parameter_sets::HevcLayers::Extra) =>
         {
             dropped(
                 "extra-layers-dropped",
@@ -2375,9 +2391,9 @@ fn source_alpha(
     match parameters.codec_id {
         ffi::AV_CODEC_ID_VP9 if tagged() => return Some(SourceAlpha::Vp9SideData),
         ffi::AV_CODEC_ID_HEVC
-            if alpha2_host_media::parameter_sets::hevc_layers(
+            if alpha2_container::parameter_sets::hevc_layers(
                 &alpha2_ffmpeg_bridge::codec_parameters_extradata(parameters),
-            ) == Some(alpha2_host_media::parameter_sets::HevcLayers::AuxiliaryAlpha) =>
+            ) == Some(alpha2_container::parameter_sets::HevcLayers::AuxiliaryAlpha) =>
         {
             return Some(SourceAlpha::HevcAuxiliaryLayer);
         }
@@ -2437,6 +2453,18 @@ const fn hardware_codec_name(codec_id: ffi::AVCodecID) -> Option<&'static str> {
         ffi::AV_CODEC_ID_AV1 => Some("av1"),
         _ => None,
     }
+}
+
+#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+fn refused_size(
+    decoder: &AVCodecContext,
+    refused: alpha2_ffmpeg_bridge::D3D12RefusedSize,
+) -> DecodeError {
+    let codec = hardware_codec_name(decoder.codec_id).unwrap_or("this codec");
+    DecodeError::Unsupported(format!(
+        "D3D12VA decodes {codec} from {}x{} on this GPU; the picture is {}x{}",
+        refused.minimum.width, refused.minimum.height, refused.width, refused.height
+    ))
 }
 
 /// Rejects sample formats with no resident presentation path.

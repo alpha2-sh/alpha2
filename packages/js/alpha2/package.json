@@ -1,6 +1,6 @@
 {
   "name": "alpha2",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "license": "MIT",
   "description": "JavaScript bindings for the standalone alpha2 media engine.",
   "repository": {
@@ -259,6 +259,6 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "optionalDependencies": {
-    "mediabunny": "1.56.2"
+    "mediabunny": "1.66.8"
   }
 }

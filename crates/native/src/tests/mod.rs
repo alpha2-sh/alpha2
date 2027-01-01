@@ -77,6 +77,7 @@ pub(crate) fn encoder_capability(name: &str) -> Option<alpha2_test_support::Capa
 mod alpha;
 mod audio_files;
 mod audio_io;
+mod audio_positions;
 mod conformance;
 mod containers;
 mod copies;
@@ -91,6 +92,7 @@ mod openh264;
 mod outputs;
 mod pixel_outputs;
 mod project_audio;
+mod proxies;
 mod remote;
 mod seeking;
 mod stills;
@@ -327,27 +329,41 @@ fn hardware_decode_context() -> Option<alpha2_native_gpu::SharedD3D12Context> {
 }
 
 #[cfg(all(target_os = "linux", feature = "hwdecode"))]
-fn open_hardware_decoder(
+fn open_hardware_with_threads(
     path: PathBuf,
+    threads: i64,
     context: &alpha2_native_gpu::SharedVulkanContext,
 ) -> Result<NativeExportDecoder, HardwareOpenError> {
-    NativeExportDecoder::open_vulkan(path, 1, context, 1)
+    NativeExportDecoder::open_vulkan(path, threads, context, 1)
 }
 
 #[cfg(all(target_os = "macos", feature = "hwdecode"))]
-fn open_hardware_decoder(
+fn open_hardware_with_threads(
     path: PathBuf,
+    threads: i64,
     context: &alpha2_native_gpu::SharedMetalContext,
 ) -> Result<NativeExportDecoder, HardwareOpenError> {
-    NativeExportDecoder::open_videotoolbox(path, 1, context, 1)
+    NativeExportDecoder::open_videotoolbox(path, threads, context, 1)
 }
 
 #[cfg(all(target_os = "windows", feature = "hwdecode"))]
-fn open_hardware_decoder(
+fn open_hardware_with_threads(
     path: PathBuf,
+    threads: i64,
     context: &alpha2_native_gpu::SharedD3D12Context,
 ) -> Result<NativeExportDecoder, HardwareOpenError> {
-    NativeExportDecoder::open_d3d12(path, 1, context, 1)
+    NativeExportDecoder::open_d3d12(path, threads, context, 1)
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn open_hardware_decoder(
+    path: PathBuf,
+    context: &hardware_decode::HardwareDecodeContext,
+) -> Result<NativeExportDecoder, HardwareOpenError> {
+    open_hardware_with_threads(path, 1, context)
 }
 
 fn partial_beside(path: &Path) -> PathBuf {
@@ -366,6 +382,7 @@ fn av_config(audio_sample_rate: u32) -> AvEncodeConfig {
             display: crate::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
+            keyframe_interval: None,
         },
         audio_sample_rate,
         audio_speakers: alpha2_media::SpeakerLayout::STEREO,

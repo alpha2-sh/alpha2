@@ -19,6 +19,7 @@ mod audio;
 mod error;
 mod matroska;
 mod mp4;
+pub mod parameter_sets;
 
 pub use audio::adts::adts_sample_rate;
 pub use audio::eac3::eac3_packet_frames;

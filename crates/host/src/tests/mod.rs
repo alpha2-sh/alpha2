@@ -79,6 +79,7 @@ mod outputs;
 mod paths;
 mod plugins;
 mod providers;
+mod proxy;
 mod readback_failure;
 mod reader_child;
 #[cfg(feature = "extensions")]

@@ -1,4 +1,5 @@
 import type { AudioDecoderBinding, MediabunnyInput } from "./audio-binding.js";
+import type { VideoHeaderBinding } from "./chroma-siting.js";
 import { coded } from "./coded-error.js";
 import type { AudioTap } from "./effects.js";
 import type {
@@ -29,6 +30,7 @@ export interface SessionNeed {
 }
 
 export interface SessionMediaProviders {
+  readonly binding: VideoHeaderBinding;
   readonly media?: Readonly<Record<string, MediabunnyInput>>;
   readonly audioBinding?: AudioDecoderBinding;
   readonly timelineFrame?: (
@@ -63,6 +65,7 @@ export async function supplySessionNeed(
         resource(id),
         id,
         declared === undefined ? null : (JSON.parse(declared) as ColorMetadata),
+        providers.binding,
       );
       sources.set(id, frames);
     }

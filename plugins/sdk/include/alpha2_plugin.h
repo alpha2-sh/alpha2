@@ -97,7 +97,8 @@ typedef struct Alpha2PluginV1 {
     void *(*create)(const Alpha2HostV1 *host);
     void (*destroy)(void *instance);
     /* The run's context, UTF-8 JSON. May include an optional "gpu" object with "allowed",
-     * "preference", "adapter_class", and "backend". */
+     * "preference", "adapter_class", and "backend", and an optional boolean "isolated": true in
+     * a worker process, false when missing. */
     int32_t (*begin)(void *instance, const uint8_t *context, size_t len);
     int32_t (*pass)(void *instance, uint32_t pass, uint32_t direction);
     /* Rows top first, tightly packed. */

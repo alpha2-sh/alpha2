@@ -889,6 +889,7 @@ fn dropping_an_encode_worker_stuck_in_a_call_returns_when_no_stall_was_reported(
             display: alpha2_native::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
+            keyframe_interval: None,
         },
     )
     .expect("sink");

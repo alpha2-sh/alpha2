@@ -6,8 +6,6 @@ export const SIMULATIONS = Object.freeze([
   "quality-silent",
   // An AAC encoder configured above 48 kHz reports half the rate in its decoder configuration.
   "aac-rate",
-  // An AAC encoder drops the first frame (1024 samples) of its input.
-  "aac-first-frame-drop",
   // An AAC encoder puts 2112 frames of priming before the audio.
   "aac-priming-2112",
   // The VideoFrame buffer constructor ignores `layout` and reads the planes packed from 0.
@@ -28,7 +26,6 @@ export const SIMULATIONS = Object.freeze([
   "element-seeks-lost",
 ]);
 
-const AAC_FRAME = 1024;
 const AAC_PRIMING = 2112;
 
 export function installSimulations(names) {
@@ -39,14 +36,9 @@ export function installSimulations(names) {
       );
   const on = new Set(names);
   if (on.has("quality-silent")) qualitySilent();
-  if (
-    on.has("aac-rate") ||
-    on.has("aac-first-frame-drop") ||
-    on.has("aac-priming-2112")
-  )
+  if (on.has("aac-rate") || on.has("aac-priming-2112"))
     aacEncoder({
       rate: on.has("aac-rate"),
-      dropFirst: on.has("aac-first-frame-drop"),
       priming: on.has("aac-priming-2112"),
     });
   if (on.has("frame-layout-ignored")) frameLayoutIgnored();
@@ -93,7 +85,7 @@ function qualitySilent() {
   });
 }
 
-function aacEncoder({ rate, dropFirst, priming }) {
+function aacEncoder({ rate, priming }) {
   wrapConstructor("AudioEncoder", (Encoder, [init]) => {
     let config = null;
     let first = true;
@@ -121,25 +113,21 @@ function aacEncoder({ rate, dropFirst, priming }) {
     };
     const encode = encoder.encode.bind(encoder);
     encoder.encode = (data) => {
-      if (!isAac() || !first || !(dropFirst || priming)) return encode(data);
+      if (!isAac() || !first || !priming) return encode(data);
       first = false;
       const channels = data.numberOfChannels;
       const frames = data.numberOfFrames;
-      const kept = dropFirst ? Math.max(0, frames - AAC_FRAME) : frames;
-      const lead = priming ? AAC_PRIMING : 0;
-      const planar = new Float32Array((lead + kept) * channels);
+      const padded = AAC_PRIMING + frames;
+      const planar = new Float32Array(padded * channels);
       const plane = new Float32Array(frames);
       for (let channel = 0; channel < channels; channel += 1) {
         data.copyTo(plane, { planeIndex: channel, format: "f32-planar" });
-        planar.set(
-          plane.subarray(frames - kept),
-          channel * (lead + kept) + lead,
-        );
+        planar.set(plane, channel * padded + AAC_PRIMING);
       }
       const changed = new AudioData({
         format: "f32-planar",
         sampleRate: data.sampleRate,
-        numberOfFrames: lead + kept,
+        numberOfFrames: padded,
         numberOfChannels: channels,
         timestamp: data.timestamp,
         data: planar,

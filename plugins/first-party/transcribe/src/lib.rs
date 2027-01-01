@@ -6,15 +6,26 @@
 mod model;
 mod pieces;
 mod seam;
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
+mod vulkan;
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
+mod vulkan_loader;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::io::Write;
+use std::path::PathBuf;
 
 use alpha2_plugin_sdk::{
     Audio, Context, Direction, Emitter, Error, Extractor, Host, MAX_DATA_WORDS, SlotShape,
-    TICKS_PER_SECOND,
+    TICKS_PER_SECOND, log_level,
 };
 use pieces::{Token, pieces};
 use seam::Word;
@@ -47,7 +58,6 @@ const MODEL: &str = "model";
 const OUTPUT: &str = "words";
 const AUTO: &str = "auto";
 const DEVICE_CPU: &str = "cpu";
-const GPU_BUILT: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
 /// The ISO 639-1 codes whisper transcribes, sorted.
 const LANGUAGES: [&str; 98] = [
@@ -233,6 +243,7 @@ impl Received {
 /// The extractor.
 pub struct Transcribe {
     state: WhisperState,
+    cpu_fallback: Option<Model>,
     end_of_text: i32,
     threads: i32,
     language: Option<&'static str>,
@@ -311,12 +322,17 @@ unsafe extern "C" fn before_encoder(
     true
 }
 
-fn load(
-    context: &Context,
-    host: &Host,
-    language: Option<&str>,
-    gpu: bool,
-) -> Result<WhisperContext, Error> {
+struct Model {
+    path: PathBuf,
+    header: model::Header,
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ))]
+    gpu_bytes: u64,
+}
+
+fn supplied_model(context: &Context, host: &Host, language: Option<&str>) -> Result<Model, Error> {
     let slot = context
         .supplied
         .get(MODEL)
@@ -337,19 +353,113 @@ fn load(
             "params.language is {code}, but the model in the slot transcribes English only"
         )));
     }
+    Ok(Model {
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "linux", target_os = "windows")
+        ))]
+        gpu_bytes: std::fs::metadata(&path)
+            .map_or(0, |file| file.len())
+            .saturating_add(header.working_bytes()),
+        path,
+        header,
+    })
+}
+
+fn load(model: &Model, gpu: Option<i32>) -> Result<(WhisperContext, WhisperState), Error> {
     // SAFETY: `errors_only` neither unwinds nor keeps what it is given.
     unsafe { whisper_rs::set_log_callback(Some(errors_only), std::ptr::null_mut()) };
     let mut parameters = WhisperContextParameters::default();
     parameters
-        .use_gpu(GPU_BUILT && gpu)
+        .use_gpu(gpu.is_some())
+        .gpu_device(gpu.unwrap_or(0))
         // whisper.cpp turns DTW token timestamps off under flash attention.
         .flash_attn(false)
         .dtw_parameters(DtwParameters {
-            mode: header.alignment(),
+            mode: model.header.alignment(),
             ..DtwParameters::default()
         });
-    WhisperContext::new_with_params(&path, parameters)
-        .map_err(|error| Error(format!("whisper.cpp could not load the model: {error}")))
+    let whisper = WhisperContext::new_with_params(&model.path, parameters)
+        .map_err(|error| Error(format!("whisper.cpp could not load the model: {error}")))?;
+    let state = whisper
+        .create_state()
+        .map_err(|error| Error(format!("whisper.cpp has no state: {error}")))?;
+    Ok((whisper, state))
+}
+
+struct Loaded {
+    whisper: WhisperContext,
+    state: WhisperState,
+    cpu_fallback: Option<Model>,
+}
+
+fn load_for_cpu(model: &Model) -> Result<Loaded, Error> {
+    let (whisper, state) = load(model, None)?;
+    Ok(Loaded {
+        whisper,
+        state,
+        cpu_fallback: None,
+    })
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn load_for_gpu(model: Model, _: &Context, _: &Host) -> Result<Loaded, Error> {
+    let (whisper, state) = load(&model, Some(0))?;
+    Ok(Loaded {
+        whisper,
+        state,
+        cpu_fallback: None,
+    })
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
+fn load_for_gpu(model: Model, context: &Context, host: &Host) -> Result<Loaded, Error> {
+    if !context.isolated {
+        // A driver's crash and ggml's `exit` end the process, which here is the host.
+        host.log(
+            log_level::INFO,
+            "running on the CPU: the GPU is used only in a plugin worker process",
+        );
+        return load_for_cpu(&model);
+    }
+    let gpu = match vulkan::choose(model.gpu_bytes, errors_only) {
+        Ok(gpu) => gpu,
+        Err(reason) => {
+            host.log(log_level::INFO, &format!("running on the CPU: {reason}"));
+            return load_for_cpu(&model);
+        }
+    };
+    match load(&model, Some(gpu.index)) {
+        Ok((whisper, state)) => {
+            host.log(log_level::INFO, &format!("running on {}", gpu.name));
+            Ok(Loaded {
+                whisper,
+                state,
+                cpu_fallback: Some(model),
+            })
+        }
+        Err(Error(reason)) => {
+            host.log(
+                log_level::WARN,
+                &format!("running on the CPU: {} failed: {reason}", gpu.name),
+            );
+            load_for_cpu(&model)
+        }
+    }
+}
+
+#[cfg(not(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    )
+)))]
+fn load_for_gpu(model: Model, _: &Context, _: &Host) -> Result<Loaded, Error> {
+    load_for_cpu(&model)
 }
 
 fn loudness(samples: &[f32]) -> Vec<f32> {
@@ -401,18 +511,7 @@ fn near_sound(start: i64, end: i64, window_start: i64, loudness: &[f32]) -> bool
 }
 
 impl Transcribe {
-    fn transcribe(&mut self, index: usize) -> Result<(), Error> {
-        let (start, end) = self.grid.bounds(index);
-        let window = &mut self.windows[index];
-        window.done = true;
-        let mut samples = std::mem::take(&mut window.samples);
-        samples.resize(usize::try_from(end - start).unwrap_or(0), 0.0);
-        let loudness = loudness(&samples);
-        let voiced = voiced(&loudness);
-        if !voiced.contains(&true) {
-            self.unjoined.insert(index, Vec::new());
-            return Ok(());
-        }
+    fn run(&mut self, samples: &[f32], next_window_hears: bool) -> Result<EncoderRuns, Error> {
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 5 });
         params.set_n_threads(self.threads);
         params.set_language(Some(self.language.unwrap_or(AUTO)));
@@ -427,10 +526,7 @@ impl Transcribe {
         params.set_print_timestamps(false);
         let mut runs = EncoderRuns {
             any: false,
-            next_window_hears: index + 1 < self.windows.len() && {
-                let (next_start, next_end) = self.grid.bounds(index + 1);
-                self.received.overlaps(next_start, next_end)
-            },
+            next_window_hears,
             left_from: None,
         };
         // SAFETY: `before_encoder` does not unwind, and `runs` outlives the call to `full`.
@@ -438,9 +534,51 @@ impl Transcribe {
             params.set_start_encoder_callback(Some(before_encoder));
             params.set_start_encoder_callback_user_data((&raw mut runs).cast());
         }
-        let run = self.state.full(params, &samples);
+        let run = self.state.full(params, samples);
         STOPPED_BY_US.set(false);
         run.map_err(|error| Error(format!("whisper.cpp failed: {error}")))?;
+        Ok(runs)
+    }
+
+    fn run_or_fall_back(
+        &mut self,
+        samples: &[f32],
+        next_window_hears: bool,
+        out: &mut Emitter,
+    ) -> Result<EncoderRuns, Error> {
+        let fallback = self.cpu_fallback.take();
+        match (self.run(samples, next_window_hears), fallback) {
+            (Err(Error(reason)), Some(model)) => {
+                out.log(
+                    log_level::WARN,
+                    &format!("running on the CPU: the first window failed on the GPU: {reason}"),
+                );
+                let (_, state) = load(&model, None)?;
+                // ggml waits for the GPU while it frees a state, which a failed driver may not end.
+                std::mem::forget(std::mem::replace(&mut self.state, state));
+                self.run(samples, next_window_hears)
+            }
+            (run, _) => run,
+        }
+    }
+
+    fn transcribe(&mut self, index: usize, out: &mut Emitter) -> Result<(), Error> {
+        let (start, end) = self.grid.bounds(index);
+        let window = &mut self.windows[index];
+        window.done = true;
+        let mut samples = std::mem::take(&mut window.samples);
+        samples.resize(usize::try_from(end - start).unwrap_or(0), 0.0);
+        let loudness = loudness(&samples);
+        let voiced = voiced(&loudness);
+        if !voiced.contains(&true) {
+            self.unjoined.insert(index, Vec::new());
+            return Ok(());
+        }
+        let next_window_hears = index + 1 < self.windows.len() && {
+            let (next_start, next_end) = self.grid.bounds(index + 1);
+            self.received.overlaps(next_start, next_end)
+        };
+        let runs = self.run_or_fall_back(&samples, next_window_hears, out)?;
         let at = |timestamp: i64| {
             (start + timestamp.saturating_mul(SAMPLES_PER_TIMESTAMP)).clamp(start, end)
         };
@@ -540,12 +678,19 @@ impl Extractor for Transcribe {
         check_cpu(&ggml_instructions())?;
         known_params(context)?;
         let language = language(context)?;
-        let whisper = load(context, host, language, gpu_allowed(context)?)?;
+        let gpu_allowed = gpu_allowed(context)?;
+        let model = supplied_model(context, host, language)?;
+        let Loaded {
+            whisper,
+            state,
+            cpu_fallback,
+        } = if gpu_allowed {
+            load_for_gpu(model, context, host)?
+        } else {
+            load_for_cpu(&model)?
+        };
         let detect = language.is_none() && whisper.is_multilingual();
         let language = language.or_else(|| (!detect).then_some("en"));
-        let state = whisper
-            .create_state()
-            .map_err(|error| Error(format!("whisper.cpp has no state: {error}")))?;
         let threads = std::thread::available_parallelism()
             .map_or(1, std::num::NonZero::get)
             .min(MAX_THREADS);
@@ -556,6 +701,7 @@ impl Extractor for Transcribe {
         Ok(Self {
             end_of_text: whisper.token_eot(),
             state,
+            cpu_fallback,
             threads: i32::try_from(threads).unwrap_or(1),
             language,
             detect_language: detect,
@@ -608,7 +754,7 @@ impl Extractor for Transcribe {
             window.samples[at(from - window_start)..at(to - window_start)]
                 .copy_from_slice(&samples[at(from - start)..at(to - start)]);
             if index != last && self.received.covers(window_start, window_end) {
-                self.transcribe(index)?;
+                self.transcribe(index, out)?;
             }
         }
         self.join();
@@ -625,7 +771,7 @@ impl Extractor for Transcribe {
             }
             let (start, end) = self.grid.bounds(index);
             if self.received.overlaps(start, end) {
-                self.transcribe(index)?;
+                self.transcribe(index, out)?;
             } else {
                 self.windows[index].done = true;
                 self.unjoined.insert(index, Vec::new());

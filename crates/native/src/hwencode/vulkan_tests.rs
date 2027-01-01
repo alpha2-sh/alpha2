@@ -86,6 +86,7 @@ fn open(
             output: &OutputTarget::from(output),
             container: alpha2_media::Container::Mp4,
             audio: None,
+            keyframe_interval: None,
         })
         .unwrap_or_else(|error| panic!("the session opens: {error}"))
 }

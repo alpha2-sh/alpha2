@@ -14,10 +14,30 @@ export function decoderStalled(message: string, stage: string): Error {
   });
 }
 
+/** A read that an abort left waiting for its sample. */
+export interface SamplePlace<T> {
+  pending?: Promise<IteratorResult<T>>;
+}
+
+/** Closes the sample of a read that is not taken up again. */
+export function dropPending<T extends { close(): void }>(
+  place: SamplePlace<T>,
+): void {
+  const { pending } = place;
+  place.pending = undefined;
+  void pending?.then(
+    (late) => {
+      if (!late.done) late.value.close();
+    },
+    () => {},
+  );
+}
+
 /**
  * The iterator's next sample, raced against `stallMs` of active time (a frozen page does not
  * count) and `signal`. On a stall (`DECODE_STALLED`) or an abort (the signal's reason) the
- * iterator is ended and a sample that arrives late is closed.
+ * iterator is ended and a sample that arrives late is closed. With a `place`, an abort leaves the
+ * iterator open and the read in `place`, where the next call takes it up.
  */
 export async function nextSampleOrStall<T extends { close(): void }>(
   iterator: AsyncIterator<T>,
@@ -26,16 +46,20 @@ export async function nextSampleOrStall<T extends { close(): void }>(
     signal,
     sourceId,
     kind,
+    place,
   }: {
     readonly stallMs: number;
     readonly signal?: AbortSignal | undefined;
     readonly sourceId: string;
     readonly kind: "video" | "audio";
+    readonly place?: SamplePlace<T> | undefined;
   },
 ): Promise<IteratorResult<T>> {
-  const pending = iterator.next();
+  const read = place ?? {};
+  const pending = (read.pending ??= iterator.next());
   const settled = new AbortController();
   let abort: (() => void) | undefined;
+  let left = false;
   const interrupted = new Promise<never>((_, reject) => {
     void activeTimeout(stallMs, settled.signal).then(() =>
       reject(
@@ -46,24 +70,24 @@ export async function nextSampleOrStall<T extends { close(): void }>(
       ),
     );
     if (signal === undefined) return;
-    abort = () =>
+    abort = () => {
+      left = place !== undefined;
       reject(
         signal.reason instanceof Error
           ? signal.reason
           : new DOMException("Aborted", "AbortError"),
       );
+    };
     if (signal.aborted) abort();
     else signal.addEventListener("abort", abort, { once: true });
   });
   try {
-    return await Promise.race([pending, interrupted]);
+    const next = await Promise.race([pending, interrupted]);
+    read.pending = undefined;
+    return next;
   } catch (error) {
-    void pending.then(
-      (late) => {
-        if (!late.done) late.value.close();
-      },
-      () => {},
-    );
+    if (left) throw error;
+    dropPending(read);
     void iterator.return?.()?.catch(() => {});
     throw error;
   } finally {

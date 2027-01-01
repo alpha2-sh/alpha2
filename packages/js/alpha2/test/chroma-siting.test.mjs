@@ -1,4 +1,3 @@
-import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -14,22 +13,44 @@ import {
 } from "mediabunny";
 
 import {
-  av1SequenceHeaderSiting,
   chromaSitingForCodec,
   chromaSitingForStream,
-  h264SpsSiting,
-  hevcSpsSiting,
   sampleAspectForStream,
   visibleSizeForStream,
 } from "../dist/chroma-siting.js";
 import { WebCodecsVideoDecoder } from "../dist/media.js";
 import { MediabunnyVideoDecoder } from "../dist/mediabunny.js";
+import { wasm, wasmTestOf } from "./support/wasm.mjs";
+
+const test = wasmTestOf(import.meta.url);
 
 const corpus = join(
   resolve(import.meta.dirname, "..", "..", "..", ".."),
   "tests",
   "corpus",
 );
+
+const annexB = (nal) => Uint8Array.from([0, 0, 0, 1, ...nal]);
+const h264Siting = (type) =>
+  chromaSitingForStream(wasm, "avc1.64001e", null, annexB(h264Sps(type)));
+const av1Siting = (payload) =>
+  chromaSitingForStream(
+    wasm,
+    "av01.0.04M.08",
+    null,
+    Uint8Array.from([0x0a, payload.length, ...payload]),
+  );
+
+const hevcSiting = (sps) =>
+  chromaSitingForStream(wasm, "hvc1.1.6.L90.B0", null, annexB(sps));
+const av1Declared = (payload) =>
+  JSON.parse(
+    wasm.videoStreamFacts(
+      "av01.1.08M.08",
+      new Uint8Array(),
+      Uint8Array.from([0x0a, payload.length, ...payload]),
+    ),
+  ).chromaSiting;
 
 async function streamOf(name) {
   const input = new Input({
@@ -68,7 +89,7 @@ test("a stream's parameter sets say where its chroma sits, as FFmpeg reports it 
   ]) {
     const { codec, description, packet } = await streamOf(name);
     assert.equal(
-      chromaSitingForStream(codec, description, packet),
+      chromaSitingForStream(wasm, codec, description, packet),
       siting,
       name,
     );
@@ -76,11 +97,14 @@ test("a stream's parameter sets say where its chroma sits, as FFmpeg reports it 
 });
 
 test("without parameter sets, or with ones that end early, a codec's default answers", () => {
-  assert.equal(chromaSitingForStream("avc1.64000a"), "left");
-  assert.equal(chromaSitingForStream("hvc1.1.6.L93.B0", null, null), "left");
-  assert.equal(chromaSitingForStream("av01.0.04M.08"), "unspecified");
+  assert.equal(chromaSitingForStream(wasm, "avc1.64000a"), "left");
+  assert.equal(
+    chromaSitingForStream(wasm, "hvc1.1.6.L93.B0", null, null),
+    "left",
+  );
+  assert.equal(chromaSitingForStream(wasm, "av01.0.04M.08"), "unspecified");
   const truncated = Uint8Array.from([1, 0x64, 0, 10, 0xff, 0xe1, 0, 9, 0x67]);
-  assert.equal(chromaSitingForStream("avc1.64000a", truncated), "left");
+  assert.equal(chromaSitingForStream(wasm, "avc1.64000a", truncated), "left");
   assert.equal(chromaSitingForCodec("mp4v.20.9"), "left");
 });
 
@@ -94,14 +118,10 @@ test("an H.264 SPS is read through its scaling lists and frame fields to the VUI
     [5, "unspecified"],
     [6, "left"],
   ]) {
-    assert.equal(h264SpsSiting(h264Sps(type)), siting, `type ${type}`);
+    assert.equal(h264Siting(type), siting, `type ${type}`);
   }
-  assert.equal(h264SpsSiting(h264Sps(undefined)), "left", "no VUI");
-  assert.equal(
-    h264SpsSiting(h264Sps(null)),
-    "left",
-    "VUI without a chroma location",
-  );
+  assert.equal(h264Siting(undefined), "left", "no VUI");
+  assert.equal(h264Siting(null), "left", "VUI without a chroma location");
   const packet = Uint8Array.from([
     0,
     0,
@@ -115,7 +135,7 @@ test("an H.264 SPS is read through its scaling lists and frame fields to the VUI
     0x88,
   ]);
   assert.equal(
-    chromaSitingForStream("avc1.64001e", undefined, packet),
+    chromaSitingForStream(wasm, "avc1.64001e", undefined, packet),
     "top-left",
   );
 });
@@ -129,7 +149,12 @@ test("an HEVC SPS is read through sub-layers, scaling lists, predicted reference
       [4, "unspecified"],
     ]) {
       assert.equal(
-        hevcSpsSiting(hevcSps(type, subLayers)),
+        chromaSitingForStream(
+          wasm,
+          "hvc1.1.6.L90.B0",
+          null,
+          annexB(hevcSps(type, subLayers)),
+        ),
         siting,
         `type ${type}, ${subLayers + 1} sub-layers`,
       );
@@ -149,23 +174,23 @@ test("a stream's parameter sets say the shape of its samples, as FFmpeg's decode
   ]) {
     const { codec, description, packet } = await streamOf(name);
     assert.deepEqual(
-      sampleAspectForStream(codec, description, packet),
+      sampleAspectForStream(wasm, codec, description, packet),
       aspect,
       name,
     );
   }
   // H.264 table index 2 (12:11) and HEVC Extended_SAR (4:3); a truncated set says nothing.
-  const annexB = (nal) => Uint8Array.from([0, 0, 0, 1, ...nal]);
   assert.deepEqual(
-    sampleAspectForStream("avc1.64001e", null, annexB(h264Sps(1))),
+    sampleAspectForStream(wasm, "avc1.64001e", null, annexB(h264Sps(1))),
     { num: 12, den: 11 },
   );
   assert.deepEqual(
-    sampleAspectForStream("hvc1.1.6.L90.B0", null, annexB(hevcSps(1, 1))),
+    sampleAspectForStream(wasm, "hvc1.1.6.L90.B0", null, annexB(hevcSps(1, 1))),
     { num: 4, den: 3 },
   );
   assert.equal(
     sampleAspectForStream(
+      wasm,
       "avc1.64000a",
       Uint8Array.from([1, 0x64, 0, 10, 0xff, 0xe1, 0, 9, 0x67]),
     ),
@@ -183,7 +208,7 @@ test("a stream's visible size is its coded picture less the crop", async () => {
   ]) {
     const { codec, description, packet } = await streamOf(name);
     assert.deepEqual(
-      visibleSizeForStream(codec, description, packet),
+      visibleSizeForStream(wasm, codec, description, packet),
       size,
       name,
     );
@@ -198,13 +223,13 @@ test("an hvcC record of configuration version 0 reads like version 1", async () 
     const zero = Uint8Array.from(first);
     zero[0] = 0;
     assert.equal(
-      chromaSitingForStream(codec, zero),
-      chromaSitingForStream(codec, first),
+      chromaSitingForStream(wasm, codec, zero),
+      chromaSitingForStream(wasm, codec, first),
       name,
     );
     assert.deepEqual(
-      sampleAspectForStream(codec, zero),
-      sampleAspectForStream(codec, first),
+      sampleAspectForStream(wasm, codec, zero),
+      sampleAspectForStream(wasm, codec, first),
       name,
     );
   }
@@ -216,13 +241,19 @@ test("an HEVC description in Annex B is not read as an hvcC record", () => {
     [0, 0, 1],
     [0, 0, 0, 1],
   ]) {
-    const annexB = Uint8Array.from([...start, ...sps]);
-    assert.ok(annexB.length >= 23);
-    assert.equal(sampleAspectForStream("hvc1.1.6.L90.B0", annexB), undefined);
-    assert.deepEqual(sampleAspectForStream("hvc1.1.6.L90.B0", annexB, annexB), {
-      num: 4,
-      den: 3,
-    });
+    const description = Uint8Array.from([...start, ...sps]);
+    assert.ok(description.length >= 23);
+    assert.equal(
+      sampleAspectForStream(wasm, "hvc1.1.6.L90.B0", description),
+      undefined,
+    );
+    assert.deepEqual(
+      sampleAspectForStream(wasm, "hvc1.1.6.L90.B0", description, description),
+      {
+        num: 4,
+        den: 3,
+      },
+    );
   }
 });
 
@@ -237,10 +268,10 @@ test("an AV1 sequence header names a position only for 4:2:0", () => {
     bits.flag(0).flag(0).flag(0).flag(0).u(2, position);
     return bits.bytes();
   };
-  assert.equal(av1SequenceHeaderSiting(header(0)), "unspecified");
-  assert.equal(av1SequenceHeaderSiting(header(1)), "left");
-  assert.equal(av1SequenceHeaderSiting(header(2)), "top-left");
-  assert.equal(av1SequenceHeaderSiting(header(3)), "unspecified");
+  assert.equal(av1Siting(header(0)), "unspecified");
+  assert.equal(av1Siting(header(1)), "left");
+  assert.equal(av1Siting(header(2)), "top-left");
+  assert.equal(av1Siting(header(3)), "unspecified");
 });
 
 class TestVideoFrame {
@@ -309,6 +340,7 @@ test("the mediabunny adapter tells the engine where the stream's chroma sits", a
     const decoder = await MediabunnyVideoDecoder.open(
       "clip",
       new Blob([readFileSync(join(corpus, name))]),
+      wasm,
     );
     try {
       const decoded = await decoder.refill({
@@ -363,14 +395,18 @@ test("the WebCodecs adapter reads the siting from the first key chunk of a strea
       destination.set(data);
     },
   });
-  const decoder = new WebCodecsVideoDecoder("source", {
-    config: { codec: "avc3.64001e" },
-    chunksFrom: () =>
-      (async function* chunks() {
-        yield chunk(0, "key");
-        yield chunk(33_333, "delta");
-      })(),
-  });
+  const decoder = new WebCodecsVideoDecoder(
+    "source",
+    {
+      config: { codec: "avc3.64001e" },
+      chunksFrom: () =>
+        (async function* chunks() {
+          yield chunk(0, "key");
+          yield chunk(33_333, "delta");
+        })(),
+    },
+    wasm,
+  );
   try {
     const decoded = await decoder.refill({
       sourceId: "source",
@@ -524,7 +560,7 @@ function hevcSps(type, subLayers) {
   return bits.nal([0x42, 0x01]);
 }
 
-test("an HEVC SPS whose long-term picture order bits run past its end is refused", () => {
+test("an HEVC SPS whose long-term picture order bits run past its end is read as one that declares no siting", () => {
   const bits = new BitWriter();
   bits.u(4, 0).u(3, 0).u(1, 1);
   bits.u(2, 0).u(1, 0).u(5, 1).u(32, 0x60000000).u(4, 0b1001).u(43, 0);
@@ -540,7 +576,7 @@ test("an HEVC SPS whose long-term picture order bits run past its end is refused
   bits.flag(1).flag(0).flag(0).flag(0).flag(1).ue(2).ue(2);
   bits.flag(0).flag(0).flag(0).flag(0).flag(0).flag(0);
   const sps = bits.nal([0x42, 0x01]);
-  assert.throws(() => hevcSpsSiting(sps), /parameter set ends early/);
+  assert.equal(hevcSiting(sps), "left");
 });
 
 function hevcSpsWithLongTermPictures(pocLsbMinus4) {
@@ -560,16 +596,14 @@ function hevcSpsWithLongTermPictures(pocLsbMinus4) {
     .u(pocLsbMinus4 + 4, 1)
     .flag(1);
   bits.flag(1).flag(1);
-  bits.flag(0);
+  bits.flag(1).flag(0).flag(0).flag(0).flag(1).ue(2).ue(2);
+  bits.flag(0).flag(0).flag(0).flag(0).flag(0).flag(0);
   return bits.nal([0x42, 0x01]);
 }
 
 test("an HEVC SPS takes picture order bits up to the largest the spec allows", () => {
-  assert.equal(hevcSpsSiting(hevcSpsWithLongTermPictures(12)), "left");
-  assert.throws(
-    () => hevcSpsSiting(hevcSpsWithLongTermPictures(13)),
-    /parameter set ends early/,
-  );
+  assert.equal(hevcSiting(hevcSpsWithLongTermPictures(12)), "top-left");
+  assert.equal(hevcSiting(hevcSpsWithLongTermPictures(13)), "left");
 });
 
 function av1ProfileOneHeader(widthBits, heightBits) {
@@ -583,12 +617,6 @@ function av1ProfileOneHeader(widthBits, heightBits) {
 }
 
 test("an AV1 header whose last field ends at its last bit reads, one bit more is refused", () => {
-  assert.equal(
-    av1SequenceHeaderSiting(av1ProfileOneHeader(2, 3)),
-    "unspecified",
-  );
-  assert.throws(
-    () => av1SequenceHeaderSiting(av1ProfileOneHeader(3, 3)),
-    /parameter set ends early/,
-  );
+  assert.equal(av1Declared(av1ProfileOneHeader(2, 3)), "unspecified");
+  assert.equal(av1Declared(av1ProfileOneHeader(3, 3)), undefined);
 });

@@ -1,8 +1,99 @@
-//! What H.264 and HEVC sequence parameter sets declare (coded size, cropping, the VUI's aspect
-//! ratio, color and chroma siting) and HEVC VPS layer declarations, read from a stream's sample
-//! description, and the format a VP9 frame header declares.
+//! What the headers of a video stream declare: H.264 and HEVC sequence parameter sets (coded size,
+//! cropping, the VUI's aspect ratio, color and chroma siting), HEVC VPS layers, AV1 sequence
+//! headers and VP9 frame headers.
 
 use alpha2_media::{ChromaLocation, ColorMetadata, SampleAspectRatio};
+
+/// The codecs whose headers [`stream_facts`] reads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HeaderCodec {
+    /// H.264.
+    H264,
+    /// HEVC.
+    Hevc,
+    /// AV1.
+    Av1,
+}
+
+/// What a stream's own headers declare about its pictures, each as `FFmpeg`'s decoder reports it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StreamFacts {
+    /// The chroma siting. H.264 without a declared one infers left; another chroma format than
+    /// 4:2:0 is `Unspecified` in HEVC and AV1. `None` when no header was found or read.
+    pub chroma_location: Option<ChromaLocation>,
+    /// The pixel aspect ratio of an H.264 or HEVC stream, when declared.
+    pub sample_aspect_ratio: Option<SampleAspectRatio>,
+    /// The width and height an H.264 or HEVC stream's crop leaves of its coded pictures.
+    pub visible: Option<(u32, u32)>,
+}
+
+/// Reads the first sequence header of `record` (`avcC`, `hvcC` or `av1C`; empty when there is none),
+/// or else of `packet`, the stream's first: Annex B, NAL units with the lengths `record` states, or
+/// AV1 OBUs.
+#[must_use]
+pub fn stream_facts(codec: HeaderCodec, record: &[u8], packet: &[u8]) -> StreamFacts {
+    let codec = match codec {
+        HeaderCodec::H264 => ParameterSetCodec::H264,
+        HeaderCodec::Hevc => ParameterSetCodec::Hevc,
+        HeaderCodec::Av1 => return av1_stream_facts(record, packet),
+    };
+    let hevc = codec == ParameterSetCodec::Hevc;
+    let in_record = configuration_units(hevc, record)
+        .and_then(|units| units.into_iter().find(|unit| is_sps(hevc, unit)));
+    let nal = in_record.or_else(|| {
+        packet_units(hevc, record, packet)
+            .into_iter()
+            .find(|unit| is_sps(hevc, unit))
+    });
+    let Some(facts) = nal.and_then(|nal| sequence_parameter_set(codec, nal)) else {
+        return StreamFacts::default();
+    };
+    StreamFacts {
+        chroma_location: Some(if hevc {
+            facts
+                .chroma_location()
+                .unwrap_or(ChromaLocation::Unspecified)
+        } else {
+            facts.vui.chroma_location.unwrap_or(ChromaLocation::Left)
+        }),
+        sample_aspect_ratio: facts.vui.sample_aspect_ratio,
+        visible: facts.crop.visible().map(|area| (area.width, area.height)),
+    }
+}
+
+fn av1_stream_facts(record: &[u8], packet: &[u8]) -> StreamFacts {
+    // `av1C` (AV1-ISOBMFF 2.3): a marker bit and version 1, three bytes of fields, then OBUs.
+    let configured = record
+        .first()
+        .filter(|first| *first & 0x7f == 1)
+        .and_then(|_| av1_sequence_header(record.get(4..)?));
+    let sequence = configured
+        .or_else(|| av1_sequence_header(packet))
+        .and_then(|(_, payload)| Av1Sequence::parse(payload));
+    StreamFacts {
+        chroma_location: sequence.map(|sequence| sequence.chroma_location()),
+        ..StreamFacts::default()
+    }
+}
+
+fn configuration_units(hevc: bool, record: &[u8]) -> Option<Vec<&[u8]>> {
+    match (hevc, record) {
+        (false, [1, ..]) => Some(avcc_units(record)),
+        (true, _) if is_hvcc_record(record) => Some(hvcc_units(record)),
+        _ => None,
+    }
+}
+
+fn packet_units<'a>(hevc: bool, record: &[u8], packet: &'a [u8]) -> Vec<&'a [u8]> {
+    let length_size = match (nal_length_size(hevc, record), packet) {
+        (Some(size), _) => size,
+        (None, [0, 0, 1, ..] | [0, 0, 0, 1, ..]) => {
+            return annex_b_units(annex_b_before_slices(hevc, packet));
+        }
+        (None, _) => 4,
+    };
+    length_prefixed_units_before_slices(hevc, length_size, packet)
+}
 
 /// The codecs whose parameter sets this module reads.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,7 +151,8 @@ pub struct Vui {
     pub color: Option<ColorMetadata>,
     /// The video signal type as coded.
     pub signal: Option<VideoSignal>,
-    /// The chroma siting of a 4:2:0 stream, when declared.
+    /// The chroma siting, when declared; `Unspecified` for the bottom positions, which nothing
+    /// here samples from.
     pub chroma_location: Option<ChromaLocation>,
 }
 
@@ -90,13 +182,11 @@ pub struct SequenceFacts {
 }
 
 impl SequenceFacts {
-    /// The chroma siting frames have: the VUI's, else the 4:2:0 default both codecs infer
-    /// (type 0, left).
+    /// The chroma siting 4:2:0 frames have: the VUI's, else the default both codecs infer (type 0,
+    /// left). `None` for another chroma format.
     #[must_use]
     pub fn chroma_location(&self) -> Option<ChromaLocation> {
-        self.vui
-            .chroma_location
-            .or((self.chroma_format == 1).then_some(ChromaLocation::Left))
+        (self.chroma_format == 1).then(|| self.vui.chroma_location.unwrap_or(ChromaLocation::Left))
     }
 }
 
@@ -105,8 +195,14 @@ impl SequenceFacts {
 #[must_use]
 pub fn sequence_facts(codec: ParameterSetCodec, extradata: &[u8]) -> Option<SequenceFacts> {
     let hevc = codec == ParameterSetCodec::Hevc;
-    let nal = *sequence_parameter_sets(hevc, extradata).first()?;
-    if hevc { hevc_sps(nal) } else { h264_sps(nal) }
+    sequence_parameter_set(codec, sequence_parameter_sets(hevc, extradata).first()?)
+}
+
+fn sequence_parameter_set(codec: ParameterSetCodec, nal: &[u8]) -> Option<SequenceFacts> {
+    match codec {
+        ParameterSetCodec::H264 => h264_sps(nal),
+        ParameterSetCodec::Hevc => hevc_sps(nal),
+    }
 }
 
 /// `annex_b`'s NAL units with 4-byte big-endian lengths in place of start codes, as MP4 stores
@@ -264,12 +360,8 @@ pub fn hevc_picture_class(packet: &[u8], length_size: usize) -> Option<HevcPictu
     None
 }
 
-/// The crop windows of every SPS in `extradata` (`avcC`, `hvcC` or Annex B); `None` when one does
-/// not parse.
-fn crop_windows(codec: ParameterSetCodec, extradata: &[u8]) -> Option<Vec<CropWindow>> {
-    let hevc = codec == ParameterSetCodec::Hevc;
-    sequence_parameter_sets(hevc, extradata)
-        .into_iter()
+fn crop_windows(hevc: bool, sets: Vec<&[u8]>) -> Option<Vec<CropWindow>> {
+    sets.into_iter()
         .map(|nal| if hevc { hevc_sps(nal) } else { h264_sps(nal) }.map(|facts| facts.crop))
         .collect()
 }
@@ -278,7 +370,10 @@ fn crop_windows(codec: ParameterSetCodec, extradata: &[u8]) -> Option<Vec<CropWi
 /// parse.
 #[must_use]
 pub fn crop_window(codec: ParameterSetCodec, extradata: &[u8]) -> Option<CropWindow> {
-    crop_windows(codec, extradata)?.first().copied()
+    let hevc = codec == ParameterSetCodec::Hevc;
+    crop_windows(hevc, sequence_parameter_sets(hevc, extradata))?
+        .first()
+        .copied()
 }
 
 /// Luma columns and rows the first SPS that crops a leading edge takes off the left and top.
@@ -287,13 +382,82 @@ pub fn crop_window(codec: ParameterSetCodec, extradata: &[u8]) -> Option<CropWin
 /// Annex B) holds no readable parameter set.
 #[must_use]
 pub fn leading_crop(codec: ParameterSetCodec, extradata: &[u8]) -> Option<(u32, u32)> {
-    let crops = crop_windows(codec, extradata)?;
+    let hevc = codec == ParameterSetCodec::Hevc;
+    leading_crop_of(hevc, sequence_parameter_sets(hevc, extradata))
+}
+
+/// [`leading_crop`] of the parameter sets ahead of the slices in `packet`, an access unit of the
+/// stream `extradata` describes.
+#[must_use]
+pub fn packet_leading_crop(
+    codec: ParameterSetCodec,
+    extradata: &[u8],
+    packet: &[u8],
+) -> Option<(u32, u32)> {
+    let hevc = codec == ParameterSetCodec::Hevc;
+    let mut units = match nal_length_size(hevc, extradata) {
+        Some(length_size) => length_prefixed_units_before_slices(hevc, length_size, packet),
+        None => annex_b_units(annex_b_before_slices(hevc, packet)),
+    };
+    units.retain(|unit| is_sps(hevc, unit));
+    leading_crop_of(hevc, units)
+}
+
+fn leading_crop_of(hevc: bool, sets: Vec<&[u8]>) -> Option<(u32, u32)> {
+    let crops = crop_windows(hevc, sets)?;
     let first = *crops.first()?;
     let leading = crops
         .into_iter()
         .find(|crop| crop.left > 0 || crop.top > 0)
         .unwrap_or(first);
     Some((leading.left, leading.top))
+}
+
+fn nal_length_size(hevc: bool, extradata: &[u8]) -> Option<usize> {
+    match extradata {
+        _ if hevc => hevc_nal_length_size(extradata),
+        [1, _, _, _, lengths, ..] => Some(usize::from(lengths & 3) + 1),
+        _ => None,
+    }
+}
+
+/// ITU-T H.264 Table 7-1 and ITU-T H.265 Table 7-1.
+const fn is_slice(hevc: bool, header: u8) -> bool {
+    if hevc {
+        (header >> 1) & 0x3f < 32
+    } else {
+        matches!(header & 0x1f, 1..=5)
+    }
+}
+
+fn annex_b_before_slices(hevc: bool, packet: &[u8]) -> &[u8] {
+    let slice = packet
+        .windows(4)
+        .position(|bytes| bytes[..3] == [0, 0, 1] && is_slice(hevc, bytes[3]));
+    &packet[..slice.unwrap_or(packet.len())]
+}
+
+fn length_prefixed_units_before_slices(
+    hevc: bool,
+    length_size: usize,
+    packet: &[u8],
+) -> Vec<&[u8]> {
+    let mut units = Vec::new();
+    let mut rest = packet;
+    while let Some((length, after)) = rest.split_at_checked(length_size) {
+        let length = length
+            .iter()
+            .fold(0_usize, |length, byte| length << 8 | usize::from(*byte));
+        let Some((unit, next)) = after.split_at_checked(length) else {
+            break;
+        };
+        if unit.first().is_some_and(|header| is_slice(hevc, *header)) {
+            break;
+        }
+        units.push(unit);
+        rest = next;
+    }
+    units
 }
 
 /// The layers besides the base one that an HEVC VPS declares.
@@ -311,12 +475,22 @@ pub enum HevcLayers {
 /// The layers the first HEVC VPS in `extradata` declares, or `None` when there is none.
 #[must_use]
 pub fn hevc_layers(extradata: &[u8]) -> Option<HevcLayers> {
-    let units = if is_hvcc_record(extradata) {
-        hvcc_units(extradata)
-    } else {
-        annex_b_units(extradata)
-    };
-    let vps = units
+    Some(readable_hevc_layers(extradata)?.unwrap_or(HevcLayers::Extra))
+}
+
+/// Whether the first VPS in `extradata` declares an auxiliary picture layer; `None` when there is
+/// no VPS or its extension cannot be reached.
+pub(crate) fn hevc_alpha_layer(extradata: &[u8]) -> Option<bool> {
+    readable_hevc_layers(extradata)?.map(|layers| layers == HevcLayers::AuxiliaryAlpha)
+}
+
+#[expect(
+    clippy::option_option,
+    reason = "a missing VPS and an unread one differ"
+)]
+fn readable_hevc_layers(extradata: &[u8]) -> Option<Option<HevcLayers>> {
+    let vps = configuration_units(true, extradata)
+        .unwrap_or_else(|| annex_b_units(extradata))
         .into_iter()
         .find(|nal| matches!(nal, [first, ..] if (first >> 1) & 0x3f == 32))?;
     let payload = unescape(vps.get(2..)?);
@@ -326,9 +500,9 @@ pub fn hevc_layers(extradata: &[u8]) -> Option<HevcLayers> {
     bits.skip(1)?; // vps_base_layer_available_flag
     let max_layers = bits.read(6)?; // vps_max_layers_minus1
     if max_layers == 0 {
-        return Some(HevcLayers::Single);
+        return Some(Some(HevcLayers::Single));
     }
-    Some(vps_auxiliary_layer(&mut bits, base_internal).unwrap_or(HevcLayers::Extra))
+    Some(vps_auxiliary_layer(&mut bits, base_internal))
 }
 
 /// Reads the rest of a multi-layer VPS up to its extension's scalability mask (ITU-T H.265 7.3.2.1,
@@ -374,7 +548,7 @@ fn vps_auxiliary_layer(bits: &mut Bits<'_>, base_internal: bool) -> Option<HevcL
 }
 
 /// Skips `profile_tier_level(profile_present, max_sub_layers_minus1)` (ITU-T H.265 7.3.3).
-fn skip_profile_tier_level(
+pub(crate) fn skip_profile_tier_level(
     bits: &mut Bits<'_>,
     profile_present: bool,
     sub_layers: u32,
@@ -396,20 +570,22 @@ fn skip_profile_tier_level(
 
 /// The SPS NAL units (header included, still escaped) of a sample description.
 fn sequence_parameter_sets(hevc: bool, extradata: &[u8]) -> Vec<&[u8]> {
-    let is_sps = |nal: &[u8]| match (hevc, nal) {
+    configuration_units(hevc, extradata)
+        .unwrap_or_else(|| annex_b_units(extradata))
+        .into_iter()
+        .filter(|nal| is_sps(hevc, nal))
+        .collect()
+}
+
+fn is_sps(hevc: bool, nal: &[u8]) -> bool {
+    match (hevc, nal) {
         (false, [header, ..]) => header & 0x1f == 7,
         // Type 33 at the base layer only: a higher layer's SPS is laid out differently.
         (true, [first, second, ..]) => {
             (first >> 1) & 0x3f == 33 && (first & 1) == 0 && second >> 3 == 0
         }
         _ => false,
-    };
-    let units = match (hevc, extradata) {
-        (false, [1, ..]) => avcc_units(extradata),
-        (true, _) if is_hvcc_record(extradata) => hvcc_units(extradata),
-        _ => annex_b_units(extradata),
-    };
-    units.into_iter().filter(|nal| is_sps(nal)).collect()
+    }
 }
 
 /// The parameter sets of an `avcC` box body: its SPS list, then its PPS list.
@@ -440,7 +616,7 @@ fn avcc_units(data: &[u8]) -> Vec<&[u8]> {
     units
 }
 
-fn hvcc_units(data: &[u8]) -> Vec<&[u8]> {
+pub(crate) fn hvcc_units(data: &[u8]) -> Vec<&[u8]> {
     let mut units = Vec::new();
     let Some(&arrays) = data.get(22) else {
         return units;
@@ -499,10 +675,7 @@ fn h264_sps(nal: &[u8]) -> Option<SequenceFacts> {
     bits.skip(16)?; // constraint flags and level_idc
     bits.ue()?; // seq_parameter_set_id
     let (mut chroma_format, mut bit_depth_luma, mut bit_depth_chroma) = (1, 8, 8);
-    if matches!(
-        profile,
-        100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
-    ) {
+    if h264_profile_states_chroma(profile) {
         chroma_format = bits.ue()?;
         if chroma_format == 3 {
             bits.skip(1)?; // separate_colour_plane_flag
@@ -565,7 +738,7 @@ fn h264_sps(nal: &[u8]) -> Option<SequenceFacts> {
     let vui = bits
         .flag()
         .filter(|present| *present)
-        .and_then(|_| vui(&mut bits, chroma_format))
+        .and_then(|_| vui(&mut bits, None))
         .unwrap_or_default();
     Some(SequenceFacts {
         crop,
@@ -574,6 +747,15 @@ fn h264_sps(nal: &[u8]) -> Option<SequenceFacts> {
         bit_depth_chroma,
         vui,
     })
+}
+
+/// Whether an SPS of `profile` carries `chroma_format_idc` and what follows it (ITU-T H.264
+/// 7.3.2.1.1); 144 is the High 4:4:4 profile of the 2005 edition, which `FFmpeg` reads as well.
+pub(crate) const fn h264_profile_states_chroma(profile: u32) -> bool {
+    matches!(
+        profile,
+        100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135 | 144
+    )
 }
 
 /// `SubWidthC` and `SubHeightC` (H.264 Table 6-1, H.265 Table 6-1).
@@ -586,8 +768,9 @@ const fn crop_units(chroma_format: u32) -> (u32, u32) {
 }
 
 /// The leading fields of `vui_parameters()`, which H.264 (E.1.1) and HEVC (E.2.1) share: aspect
-/// ratio, overscan, video signal type and chroma location.
-fn vui(bits: &mut Bits<'_>, chroma_format: u32) -> Option<Vui> {
+/// ratio, overscan, video signal type and chroma location. `reserved` is what `FFmpeg` takes a
+/// chroma location type above 5 for.
+fn vui(bits: &mut Bits<'_>, reserved: Option<ChromaLocation>) -> Option<Vui> {
     /// Table E-1: `aspect_ratio_idc` 1 to 16.
     const RATIOS: [(u32, u32); 16] = [
         (1, 1),
@@ -644,20 +827,19 @@ fn vui(bits: &mut Bits<'_>, chroma_format: u32) -> Option<Vui> {
     if bits.flag()? {
         let top = bits.ue()?;
         bits.ue()?; // chroma_sample_loc_type_bottom_field
-        if chroma_format == 1 {
-            vui.chroma_location = Some(match top {
-                0 => ChromaLocation::Left,
-                1 => ChromaLocation::Center,
-                2 => ChromaLocation::TopLeft,
-                _ => ChromaLocation::Unspecified,
-            });
-        }
+        vui.chroma_location = match top {
+            0 => Some(ChromaLocation::Left),
+            1 => Some(ChromaLocation::Center),
+            2 => Some(ChromaLocation::TopLeft),
+            3..=5 => Some(ChromaLocation::Unspecified),
+            _ => reserved,
+        };
     }
     Some(vui)
 }
 
 /// Skips one `scaling_list()` of `size` coefficients.
-fn skip_scaling_list(bits: &mut Bits<'_>, size: usize) -> Option<()> {
+pub(crate) fn skip_scaling_list(bits: &mut Bits<'_>, size: usize) -> Option<()> {
     let (mut last, mut next) = (8_i64, 8_i64);
     for _ in 0..size {
         if next != 0 {
@@ -712,7 +894,7 @@ fn hevc_sps(nal: &[u8]) -> Option<SequenceFacts> {
     }
     let bit_depth_luma = bits.ue()?.saturating_add(8);
     let bit_depth_chroma = bits.ue()?.saturating_add(8);
-    let vui = hevc_vui(&mut bits, sub_layers, chroma_format).unwrap_or_default();
+    let vui = hevc_vui(&mut bits, sub_layers).unwrap_or_default();
     Some(SequenceFacts {
         crop,
         chroma_format,
@@ -723,8 +905,9 @@ fn hevc_sps(nal: &[u8]) -> Option<SequenceFacts> {
 }
 
 /// The HEVC SPS fields from `log2_max_pic_order_cnt_lsb_minus4` to the VUI, then the VUI.
-fn hevc_vui(bits: &mut Bits<'_>, sub_layers: u32, chroma_format: u32) -> Option<Vui> {
-    let poc_lsb_bits = bits.ue()?.checked_add(4)?;
+fn hevc_vui(bits: &mut Bits<'_>, sub_layers: u32) -> Option<Vui> {
+    // 0 to 12 (H.265 7.4.3.2.1).
+    let poc_lsb_bits = bits.ue().filter(|value| *value <= 12)? + 4;
     let first = if bits.flag()? { 0 } else { sub_layers };
     for _ in first..=sub_layers {
         bits.ue()?; // sps_max_dec_pic_buffering_minus1
@@ -756,7 +939,7 @@ fn hevc_vui(bits: &mut Bits<'_>, sub_layers: u32, chroma_format: u32) -> Option<
     if !bits.flag()? {
         return Some(Vui::default());
     }
-    vui(bits, chroma_format)
+    vui(bits, Some(ChromaLocation::Unspecified))
 }
 
 /// Skips `scaling_list_data()` (H.265 7.3.4).
@@ -786,34 +969,38 @@ fn skip_short_term_ref_pic_sets(bits: &mut Bits<'_>) -> Option<()> {
     if count > 64 {
         return None;
     }
-    let mut delta_pocs: Vec<u32> = Vec::with_capacity(count as usize);
+    let mut set: Vec<i64> = Vec::new();
     for index in 0..count {
         let predicted = index != 0 && bits.flag()?;
-        let pictures = if predicted {
-            bits.skip(1)?; // delta_rps_sign
-            bits.ue()?; // abs_delta_rps_minus1
-            let reference = *delta_pocs.last()?;
-            let mut pictures = 0;
-            for _ in 0..=reference {
+        if predicted {
+            let sign = if bits.flag()? { -1 } else { 1 };
+            let delta_rps = sign * (i64::from(bits.ue()?) + 1);
+            let mut predicted_set = Vec::with_capacity(set.len() + 1);
+            for delta in set.into_iter().chain([0]) {
                 let used = bits.flag()?;
-                if used || bits.flag()? {
-                    pictures += 1;
+                let kept = used || bits.flag()?;
+                if kept && delta + delta_rps != 0 {
+                    predicted_set.push(delta + delta_rps);
                 }
             }
-            pictures
+            predicted_set.sort_by_key(|delta| (*delta > 0, delta.abs()));
+            set = predicted_set;
         } else {
             let negative = bits.ue()?;
             let positive = bits.ue()?;
-            let pictures = negative
+            negative
                 .checked_add(positive)
                 .filter(|total| *total <= 32)?;
-            for _ in 0..pictures {
-                bits.ue()?; // delta_poc_s0/s1_minus1
-                bits.skip(1)?; // used_by_curr_pic_s0/s1_flag
+            set = Vec::new();
+            for (pictures, sign) in [(negative, -1), (positive, 1)] {
+                let mut delta = 0;
+                for _ in 0..pictures {
+                    delta += sign * (i64::from(bits.ue()?) + 1);
+                    bits.skip(1)?;
+                    set.push(delta);
+                }
             }
-            pictures
-        };
-        delta_pocs.push(pictures);
+        }
     }
     Some(())
 }
@@ -992,7 +1179,195 @@ pub fn vp9_format(frame: &[u8]) -> Option<Vp9Format> {
     Some(format)
 }
 
-fn unescape(escaped: &[u8]) -> Vec<u8> {
+/// The first `OBU_SEQUENCE_HEADER` in `data`, whole and its payload.
+#[must_use]
+pub fn av1_sequence_header(mut data: &[u8]) -> Option<(&[u8], &[u8])> {
+    const OBU_SEQUENCE_HEADER: u8 = 1;
+    while let Some(&header) = data.first() {
+        let mut at = 1 + usize::from(header & 4 != 0);
+        let size = if header & 2 != 0 {
+            let (size, length) = leb128(data.get(at..)?)?;
+            at += length;
+            size
+        } else {
+            data.len().checked_sub(at)?
+        };
+        let obu = data.get(..at.checked_add(size)?)?;
+        if (header >> 3) & 0xf == OBU_SEQUENCE_HEADER {
+            return Some((obu, &obu[at..]));
+        }
+        data = &data[obu.len()..];
+    }
+    None
+}
+
+/// A `leb128()` value (AV1 4.10.5) and the bytes it took.
+fn leb128(data: &[u8]) -> Option<(usize, usize)> {
+    let mut value = 0_u64;
+    for (index, &byte) in data.iter().take(8).enumerate() {
+        value |= u64::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            return Some((usize::try_from(value).ok()?, index + 1));
+        }
+    }
+    None
+}
+
+/// What a sequence header declares that `av1C` repeats: `seq_profile`, `seq_level_idx[0]`,
+/// `seq_tier[0]` and the color config.
+#[expect(clippy::struct_excessive_bools, reason = "the header's one-bit fields")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Av1Sequence {
+    /// `seq_profile`.
+    pub profile: u8,
+    /// `seq_level_idx[0]`.
+    pub level: u8,
+    /// `seq_tier[0]`.
+    pub tier: bool,
+    /// `high_bitdepth`: 10 or 12 bits per sample.
+    pub high_bitdepth: bool,
+    /// `twelve_bit`.
+    pub twelve_bit: bool,
+    /// `mono_chrome`.
+    pub monochrome: bool,
+    /// `subsampling_x`.
+    pub subsampling_x: bool,
+    /// `subsampling_y`.
+    pub subsampling_y: bool,
+    /// `chroma_sample_position`; 0 when unknown or not 4:2:0.
+    pub chroma_sample_position: u8,
+}
+
+impl Av1Sequence {
+    /// The siting `chroma_sample_position` names (AV1 6.4.2).
+    #[must_use]
+    pub const fn chroma_location(&self) -> ChromaLocation {
+        match self.chroma_sample_position {
+            1 => ChromaLocation::Left,
+            2 => ChromaLocation::TopLeft,
+            _ => ChromaLocation::Unspecified,
+        }
+    }
+
+    /// The fields of a `sequence_header_obu()` payload (AV1 5.5).
+    #[must_use]
+    pub fn parse(payload: &[u8]) -> Option<Self> {
+        let mut bits = Bits::new(payload);
+        let mut sequence = Self {
+            profile: u8::try_from(bits.read(3)?).ok()?,
+            ..Self::default()
+        };
+        bits.read(1)?; // still_picture
+        let reduced = bits.flag()?;
+        let mut frame_id_numbers = false;
+        if reduced {
+            sequence.level = u8::try_from(bits.read(5)?).ok()?;
+        } else {
+            let mut buffer_delay_length = 0;
+            let mut decoder_model = false;
+            if bits.flag()? {
+                // timing_info()
+                bits.read(32)?;
+                bits.read(32)?;
+                if bits.flag()? {
+                    bits.uvlc()?;
+                }
+                decoder_model = bits.flag()?;
+                if decoder_model {
+                    buffer_delay_length = bits.read(5)? + 1;
+                    bits.read(32)?;
+                    bits.read(10)?;
+                }
+            }
+            let display_delay = bits.flag()?;
+            let operating_points = bits.read(5)? + 1;
+            for point in 0..operating_points {
+                bits.read(12)?; // operating_point_idc
+                let level = u8::try_from(bits.read(5)?).ok()?;
+                let tier = level > 7 && bits.flag()?;
+                if point == 0 {
+                    sequence.level = level;
+                    sequence.tier = tier;
+                }
+                if decoder_model && bits.flag()? {
+                    bits.read(buffer_delay_length)?;
+                    bits.read(buffer_delay_length)?;
+                    bits.read(1)?;
+                }
+                if display_delay && bits.flag()? {
+                    bits.read(4)?;
+                }
+            }
+        }
+        let width_bits = bits.read(4)? + 1;
+        let height_bits = bits.read(4)? + 1;
+        bits.read(width_bits)?;
+        bits.read(height_bits)?;
+        if !reduced {
+            frame_id_numbers = bits.flag()?;
+        }
+        if frame_id_numbers {
+            bits.read(7)?;
+        }
+        bits.read(3)?; // 128x128 superblocks, filter intra, intra edge filter
+        if !reduced {
+            bits.read(4)?; // interintra and masked compound, warped motion, dual filter
+            let order_hint = bits.flag()?;
+            if order_hint {
+                bits.read(2)?;
+            }
+            // seq_force_screen_content_tools is SELECT_SCREEN_CONTENT_TOOLS when chosen.
+            let screen_content = bits.flag()? || bits.flag()?;
+            if screen_content && !bits.flag()? {
+                bits.read(1)?;
+            }
+            if order_hint {
+                bits.read(3)?;
+            }
+        }
+        bits.read(3)?; // superres, CDEF, loop restoration
+        sequence.color_config(&mut bits)?;
+        Some(sequence)
+    }
+
+    /// `color_config()` (AV1 5.5.2).
+    fn color_config(&mut self, bits: &mut Bits<'_>) -> Option<()> {
+        self.high_bitdepth = bits.flag()?;
+        self.twelve_bit = self.profile == 2 && self.high_bitdepth && bits.flag()?;
+        self.monochrome = self.profile != 1 && bits.flag()?;
+        let (mut primaries, mut transfer, mut matrix) = (2, 2, 2);
+        if bits.flag()? {
+            primaries = bits.read(8)?;
+            transfer = bits.read(8)?;
+            matrix = bits.read(8)?;
+        }
+        if self.monochrome {
+            self.subsampling_x = true;
+            self.subsampling_y = true;
+            return Some(());
+        }
+        // BT.709 primaries, sRGB transfer and the identity matrix: 4:4:4, full range.
+        if (primaries, transfer, matrix) == (1, 13, 0) {
+            return Some(());
+        }
+        bits.read(1)?; // color_range
+        (self.subsampling_x, self.subsampling_y) = match self.profile {
+            0 => (true, true),
+            1 => (false, false),
+            _ if self.twelve_bit => {
+                let x = bits.flag()?;
+                (x, x && bits.flag()?)
+            }
+            _ => (true, false),
+        };
+        if self.subsampling_x && self.subsampling_y {
+            self.chroma_sample_position = u8::try_from(bits.read(2)?).ok()?;
+        }
+        Some(())
+    }
+}
+
+pub(crate) fn unescape(escaped: &[u8]) -> Vec<u8> {
     let mut payload = Vec::with_capacity(escaped.len());
     let mut zeros = 0;
     for &byte in escaped {
@@ -1007,34 +1382,34 @@ fn unescape(escaped: &[u8]) -> Vec<u8> {
 }
 
 /// A most-significant-bit-first reader over an unescaped payload.
-struct Bits<'a> {
+pub(crate) struct Bits<'a> {
     data: &'a [u8],
     at: usize,
 }
 
 impl<'a> Bits<'a> {
-    const fn new(data: &'a [u8]) -> Self {
+    pub const fn new(data: &'a [u8]) -> Self {
         Self { data, at: 0 }
     }
 
-    fn flag(&mut self) -> Option<bool> {
+    pub fn flag(&mut self) -> Option<bool> {
         let byte = *self.data.get(self.at / 8)?;
         let bit = (byte >> (7 - self.at % 8)) & 1;
         self.at += 1;
         Some(bit == 1)
     }
 
-    fn read(&mut self, count: u32) -> Option<u32> {
+    pub fn read(&mut self, count: u32) -> Option<u32> {
         (0..count).try_fold(0, |value, _| Some((value << 1) | u32::from(self.flag()?)))
     }
 
-    fn skip(&mut self, count: usize) -> Option<()> {
+    pub fn skip(&mut self, count: usize) -> Option<()> {
         let end = self.at.checked_add(count)?;
         (end <= self.data.len() * 8).then(|| self.at = end)
     }
 
     /// An unsigned Exp-Golomb value (9.1).
-    fn ue(&mut self) -> Option<u32> {
+    pub fn ue(&mut self) -> Option<u32> {
         let mut zeros = 0;
         while !self.flag()? {
             zeros += 1;
@@ -1046,7 +1421,7 @@ impl<'a> Bits<'a> {
     }
 
     /// A signed Exp-Golomb value (9.1.1).
-    fn se(&mut self) -> Option<i64> {
+    pub fn se(&mut self) -> Option<i64> {
         let code = i64::from(self.ue()?);
         Some(if code % 2 == 1 {
             (code + 1) / 2
@@ -1054,16 +1429,29 @@ impl<'a> Bits<'a> {
             -(code / 2)
         })
     }
+
+    /// A `uvlc()` value (AV1 4.10.3).
+    fn uvlc(&mut self) -> Option<u32> {
+        let mut zeros = 0;
+        while !self.flag()? {
+            zeros += 1;
+            if zeros >= 32 {
+                return Some(u32::MAX);
+            }
+        }
+        Some(self.read(zeros)? + ((1_u32 << zeros) - 1))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        HevcLayers, HevcPictureClass, ParameterSetCodec, Vp9Format, avc_decoder_config,
-        crop_window, hevc_decoder_config, hevc_layers, hevc_nal_length_size, hevc_picture_class,
-        hvcc_units, leading_crop, length_prefixed_units, sequence_facts, vp9_format,
+        HeaderCodec, HevcLayers, HevcPictureClass, ParameterSetCodec, StreamFacts, Vp9Format,
+        avc_decoder_config, crop_window, hevc_decoder_config, hevc_layers, hevc_nal_length_size,
+        hevc_picture_class, hvcc_units, leading_crop, length_prefixed_units, packet_leading_crop,
+        sequence_facts, stream_facts, vp9_format,
     };
-    use alpha2_media::ColorMetadata;
+    use alpha2_media::{ChromaLocation, ColorMetadata};
 
     /// The VPS of `tests/corpus/hevc-alpha.mov` (`hevc_videotoolbox` with `-alpha_quality`): two
     /// layers, the second auxiliary.
@@ -1118,7 +1506,7 @@ mod tests {
 
     #[test]
     fn every_sync_sample_of_the_corpus_hevc_files_is_a_random_access_point() {
-        use alpha2_container::{TrackKind, default_track};
+        use crate::{TrackKind, default_track};
         let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
         for name in [
             "hevc-open-gop.mp4",
@@ -1127,7 +1515,7 @@ mod tests {
             "hevc-topleft.mp4",
             "hevc-main10-hlg.mp4",
         ] {
-            let mut reader = alpha2_container::open(&corpus.join(name)).expect(name);
+            let mut reader = crate::open(&corpus.join(name)).expect(name);
             let index = default_track(reader.tracks(), TrackKind::Video).expect(name);
             let track = reader.tracks()[index].clone();
             let video = track.video.expect(name);
@@ -1288,6 +1676,85 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn with_length(size: usize, unit: &[u8]) -> Vec<u8> {
+        let mut data = unit.len().to_be_bytes()[8 - size..].to_vec();
+        data.extend_from_slice(unit);
+        data
+    }
+
+    #[test]
+    fn a_packets_leading_crop_is_read_from_the_parameter_sets_ahead_of_its_slices() {
+        let (cropped, plain) = (h264_sps(&[0xcb, 0xf0]), h264_sps(&[0xb0]));
+        let (hevc_cropped, hevc_plain) = (hevc_sps(&[0x19, 0x7e]), hevc_sps(&[0x16]));
+        for (codec, record, delimiter, cropped, plain, slice) in [
+            (
+                ParameterSetCodec::H264,
+                avcc(&plain),
+                [0x09, 0xf0],
+                &cropped,
+                &plain,
+                [0x65, 0x88],
+            ),
+            (
+                ParameterSetCodec::Hevc,
+                hvcc(&hevc_plain),
+                [0x46, 0x01],
+                &hevc_cropped,
+                &hevc_plain,
+                [0x26, 0x01],
+            ),
+        ] {
+            for length_size in [None, Some(1), Some(2), Some(4)] {
+                let mut extradata = record.clone();
+                if let Some(size) = length_size {
+                    let at = if codec == ParameterSetCodec::H264 {
+                        4
+                    } else {
+                        21
+                    };
+                    extradata[at] = 0xfc | u8::try_from(size - 1).unwrap();
+                } else {
+                    extradata = annex_b(plain);
+                }
+                let packet = |units: &[&[u8]]| {
+                    units
+                        .iter()
+                        .flat_map(|unit| {
+                            length_size
+                                .map_or_else(|| start_coded(unit), |size| with_length(size, unit))
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let crop = |units: &[&[u8]]| packet_leading_crop(codec, &extradata, &packet(units));
+                let name = format!("{codec:?}, {length_size:?}");
+                assert_eq!(crop(&[&delimiter, cropped, &slice]), Some((8, 0)), "{name}");
+                assert_eq!(crop(&[&delimiter, plain, &slice]), Some((0, 0)), "{name}");
+                assert_eq!(crop(&[plain, cropped, &slice]), Some((8, 0)), "{name}");
+                assert_eq!(crop(&[&delimiter, &slice]), None, "{name}");
+                assert_eq!(crop(&[&slice, cropped]), None, "{name}");
+                assert_eq!(crop(&[&cropped[..9], &slice]), None, "{name}");
+                assert_eq!(crop(&[]), None, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_length_past_the_packet_ends_the_search_for_parameter_sets() {
+        let sps = h264_sps(&[0xcb, 0xf0]);
+        let mut packet = with_length(4, &sps);
+        packet.truncate(packet.len() - 1);
+        let record = avcc(&h264_sps(&[0xb0]));
+        assert_eq!(
+            packet_leading_crop(ParameterSetCodec::H264, &record, &packet),
+            None
+        );
+        let huge = [0xff; 6];
+        assert_eq!(
+            packet_leading_crop(ParameterSetCodec::H264, &record, &huge),
+            None
+        );
     }
 
     #[test]
@@ -1659,5 +2126,148 @@ mod tests {
         }
         let short = [0x40, 0x01, 0x0c, 0x01, 0xff, 0xff];
         assert_eq!(hevc_nal_length_size(&short), None);
+    }
+
+    fn ue(value: u32) -> String {
+        let code = format!("{:b}", value + 1);
+        "0".repeat(code.len() - 1) + &code
+    }
+
+    #[test]
+    fn a_predicted_reference_set_leaves_out_a_picture_that_lands_on_the_current_one() {
+        let sets = packed(
+            &[
+                &ue(3),
+                &[ue(2), ue(1)].concat(),
+                &[&ue(0), "1", &ue(1), "1", &ue(0), "0"].concat(),
+                &["1", "0", &ue(0), "1", "01", "1", "01"].concat(),
+                &["1", "1", &ue(0), "1", "1", "1", "1"].concat(),
+                "101",
+            ]
+            .concat(),
+        );
+        let mut bits = super::Bits::new(&sets);
+        assert_eq!(super::skip_short_term_ref_pic_sets(&mut bits), Some(()));
+        assert_eq!(bits.read(3), Some(0b101));
+    }
+
+    fn h264_located(chroma_format: u32, location: u32) -> Vec<u8> {
+        let separate_planes = if chroma_format == 3 { "0" } else { "" };
+        let mut sps = vec![0x67];
+        sps.extend_from_slice(&packed(
+            &[
+                "01100100 00000000 00011110",
+                &ue(0),
+                &ue(chroma_format),
+                separate_planes,
+                &[ue(0), ue(0)].concat(),
+                "0 0",
+                &[ue(0), ue(2), ue(1)].concat(),
+                "0",
+                &[ue(7), ue(5)].concat(),
+                "1 1 0 1 0 0 0 1",
+                &[ue(location), ue(location)].concat(),
+                "0 0 0 0 0 1",
+            ]
+            .concat(),
+        ));
+        sps
+    }
+
+    #[test]
+    fn a_stream_s_siting_is_the_one_ffmpeg_reports_for_its_chroma_format_and_location_type() {
+        use ChromaLocation::{Center, Left, TopLeft, Unspecified};
+        for (chroma_format, location, expected) in [
+            (1, 0, Left),
+            (1, 1, Center),
+            (1, 2, TopLeft),
+            (1, 3, Unspecified),
+            (1, 5, Unspecified),
+            (1, 6, Left),
+            (2, 2, TopLeft),
+            (3, 1, Center),
+        ] {
+            let record = avcc(&h264_located(chroma_format, location));
+            let facts = stream_facts(HeaderCodec::H264, &record, &[]);
+            assert_eq!(
+                facts.chroma_location,
+                Some(expected),
+                "chroma format {chroma_format}, type {location}"
+            );
+            assert_eq!(facts.visible, Some((128, 96)));
+            assert_eq!(
+                sequence_facts(ParameterSetCodec::H264, &record)
+                    .unwrap()
+                    .chroma_location()
+                    .is_some(),
+                chroma_format == 1
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_without_parameter_sets_in_its_record_is_read_from_its_first_packet() {
+        let sps = h264_located(1, 2);
+        let expected = stream_facts(HeaderCodec::H264, &avcc(&sps), &[]);
+        assert_eq!(expected.chroma_location, Some(ChromaLocation::TopLeft));
+        let prefixed = |length_size: usize| {
+            let mut packet = Vec::new();
+            for unit in [&[0x09, 0xf0][..], &sps, &[0x65, 0x88]] {
+                packet.extend_from_slice(&unit.len().to_be_bytes()[8 - length_size..]);
+                packet.extend_from_slice(unit);
+            }
+            packet
+        };
+        for packet in [annex_b(&sps), prefixed(4)] {
+            assert_eq!(stream_facts(HeaderCodec::H264, &[], &packet), expected);
+        }
+        for length_size in [1, 2, 4] {
+            let flags = 0xfc | u8::try_from(length_size - 1).unwrap();
+            let record = [1, 0x64, 0, 0x1e, flags, 0xe0, 0];
+            assert_eq!(
+                stream_facts(HeaderCodec::H264, &record, &prefixed(length_size)),
+                expected,
+                "{length_size}-byte lengths"
+            );
+        }
+        let mut cut = prefixed(4);
+        cut.truncate(12);
+        assert_eq!(
+            stream_facts(HeaderCodec::H264, &[], &cut),
+            StreamFacts::default()
+        );
+    }
+
+    #[test]
+    fn an_av1_sequence_header_is_read_from_the_record_and_else_from_the_first_packet() {
+        for (position, expected) in [
+            ("00", ChromaLocation::Unspecified),
+            ("01", ChromaLocation::Left),
+            ("10", ChromaLocation::TopLeft),
+            ("11", ChromaLocation::Unspecified),
+        ] {
+            let payload = packed(
+                &[
+                    "000 1 1 00000 0110 0101 0111111 101111",
+                    "0 0 0 0 0 0 0 0 0 0",
+                    position,
+                    "0 0 1",
+                ]
+                .concat(),
+            );
+            let mut obus = vec![0x12, 0, 0x0a, u8::try_from(payload.len()).unwrap()];
+            obus.extend_from_slice(&payload);
+            let mut record = vec![0x81, 0, 0, 0];
+            record.extend_from_slice(&obus);
+            for (record, packet) in [(&record[..], &[][..]), (&record[..4], &obus), (&[], &obus)] {
+                assert_eq!(
+                    stream_facts(HeaderCodec::Av1, record, packet),
+                    StreamFacts {
+                        chroma_location: Some(expected),
+                        ..StreamFacts::default()
+                    }
+                );
+            }
+        }
     }
 }

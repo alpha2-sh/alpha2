@@ -6,29 +6,44 @@
 #include <libavutil/hwcontext_d3d12va.h>
 #include "alpha2_d3d12_interop.h"
 
+typedef struct Alpha2D3D12DecodeState {
+    Alpha2D3D12DecodeMinimums minimums;
+    /* FFmpeg calls get_format on its frame threads. */
+    volatile LONG64 refused_size;
+} Alpha2D3D12DecodeState;
+
 /*
  * FFmpeg releases `device` only in the free callback `d3d12va_device_create` installs, so a context
  * over a caller's device needs its own.
  */
 static void alpha2_d3d12_device_free(AVHWDeviceContext *context) {
-    AVD3D12VADeviceContext *d3d12 = context != NULL ? context->hwctx : NULL;
+    if (context == NULL) return;
+    av_freep(&context->user_opaque);
+    AVD3D12VADeviceContext *d3d12 = context->hwctx;
     if (d3d12 == NULL || d3d12->device == NULL) return;
     ID3D12Device_Release(d3d12->device);
     d3d12->device = NULL;
 }
 
 /*
- * Points a D3D12VA device context at the renderer's `ID3D12Device`, taking a COM reference.
- * Returns AVERROR(EINVAL) for null arguments and AVERROR_EXTERNAL when d3d12.dll cannot be pinned.
+ * Points a D3D12VA device context at the renderer's `ID3D12Device`, taking a COM reference, and
+ * copies the sizes its decoders refuse below. Returns AVERROR(EINVAL) for null arguments,
+ * AVERROR(ENOMEM), and AVERROR_EXTERNAL when d3d12.dll cannot be pinned.
  */
-int alpha2_d3d12_device_init(AVHWDeviceContext *context, void *device) {
-    if (context == NULL || context->hwctx == NULL || device == NULL)
+int alpha2_d3d12_device_init(
+    AVHWDeviceContext *context, void *device, const Alpha2D3D12DecodeMinimums *minimums
+) {
+    if (context == NULL || context->hwctx == NULL || device == NULL || minimums == NULL)
         return AVERROR(EINVAL);
     /* wgpu unloads d3d12.dll after its last device, but this context releases its references
        through that DLL later, so pin it for the life of the process. */
     HMODULE runtime = NULL;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"d3d12.dll", &runtime))
         return AVERROR_EXTERNAL;
+    Alpha2D3D12DecodeState *state = av_mallocz(sizeof(*state));
+    if (state == NULL) return AVERROR(ENOMEM);
+    state->minimums = *minimums;
+    context->user_opaque = state;
     AVD3D12VADeviceContext *d3d12 = context->hwctx;
     d3d12->device = (ID3D12Device *)device;
     ID3D12Device_AddRef(d3d12->device);
@@ -36,9 +51,57 @@ int alpha2_d3d12_device_init(AVHWDeviceContext *context, void *device) {
     return 0;
 }
 
+/* Checks `free` too because other device types keep private data in `user_opaque`. */
+static Alpha2D3D12DecodeState *alpha2_d3d12_decode_state(const AVCodecContext *context) {
+    if (context == NULL || context->hw_device_ctx == NULL) return NULL;
+    AVHWDeviceContext *device = (AVHWDeviceContext *)context->hw_device_ctx->data;
+    return device->free == alpha2_d3d12_device_free ? device->user_opaque : NULL;
+}
+
+static Alpha2D3D12DecodeMinimum alpha2_d3d12_decode_minimum(
+    const Alpha2D3D12DecodeState *state, enum AVCodecID codec
+) {
+    switch (codec) {
+    case AV_CODEC_ID_H264: return state->minimums.h264;
+    case AV_CODEC_ID_HEVC: return state->minimums.hevc;
+    case AV_CODEC_ID_VP9: return state->minimums.vp9;
+    case AV_CODEC_ID_AV1: return state->minimums.av1;
+    default: return (Alpha2D3D12DecodeMinimum){0};
+    }
+}
+
+/* Records the size, because FFmpeg's VP9 decoder restores the earlier one after a refusal. */
+static int alpha2_d3d12_refuse_size(const AVCodecContext *context) {
+    Alpha2D3D12DecodeState *state = alpha2_d3d12_decode_state(context);
+    if (state == NULL) return 0;
+    Alpha2D3D12DecodeMinimum minimum = alpha2_d3d12_decode_minimum(state, context->codec_id);
+    uint32_t width = (uint32_t)context->coded_width;
+    uint32_t height = (uint32_t)context->coded_height;
+    if (width >= minimum.width && height >= minimum.height) return 0;
+    InterlockedExchange64(&state->refused_size, (LONG64)((uint64_t)width << 32 | height));
+    return 1;
+}
+
+/* Returns 1 and fills `output` when a decoder on this device context was refused for its size. */
+int alpha2_d3d12_refused_size(const AVCodecContext *context, Alpha2D3D12RefusedSize *output) {
+    Alpha2D3D12DecodeState *state = alpha2_d3d12_decode_state(context);
+    if (state == NULL || output == NULL) return 0;
+    uint64_t size = (uint64_t)InterlockedCompareExchange64(&state->refused_size, 0, 0);
+    if (size == 0) return 0;
+    *output = (Alpha2D3D12RefusedSize){
+        .width = (uint32_t)(size >> 32),
+        .height = (uint32_t)size,
+        .minimum = alpha2_d3d12_decode_minimum(state, context->codec_id),
+    };
+    return 1;
+}
+
 /*
  * Picks AV_PIX_FMT_D3D12 when offered, otherwise AV_PIX_FMT_NONE so the open fails and the caller
  * can fall back.
+ *
+ * Some drivers lose the whole D3D12 device over a picture smaller than they decode, so a size
+ * below the device's minimum is refused before FFmpeg creates a decoder for it.
  *
  * FFmpeg 8.1 sizes surfaces at the visible size, so a cropped stream (1080p H.264 is coded at 1088
  * rows) decodes into undersized surfaces, which hangs some integrated GPU drivers. The frames
@@ -52,6 +115,7 @@ enum AVPixelFormat alpha2_d3d12_get_format(
          *format != AV_PIX_FMT_NONE; ++format) {
         if (*format != AV_PIX_FMT_D3D12) continue;
         if (context == NULL || context->hw_device_ctx == NULL) return *format;
+        if (alpha2_d3d12_refuse_size(context)) return AV_PIX_FMT_NONE;
         AVBufferRef *frames = NULL;
         if (avcodec_get_hw_frames_parameters(
                 context, context->hw_device_ctx, AV_PIX_FMT_D3D12, &frames) < 0)

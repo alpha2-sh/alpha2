@@ -49,6 +49,13 @@ export interface RuntimeAssets {
    * the page.
    */
   readonly extractWorkerFactory?: () => Worker;
+  /**
+   * Creates a worker running the `@alpha2-sh/editor/proxy-worker` entry, in which `generateProxy`
+   * converts a video (one worker per proxy, terminated when it settles or is cancelled). Without
+   * one, or if it cannot start, proxies are converted on the page's thread. Used by the built-in
+   * proxy store.
+   */
+  readonly proxyWorkerFactory?: () => Worker;
   /** The engine's wasm binary (`alpha2/wasm`). */
   readonly wasmUrl?: string | URL;
   /**
@@ -288,6 +295,8 @@ export interface BrowserBridgeOptions {
   readonly runtimeAssets?: RuntimeAssets;
   /** Defaults to `createMediaAdapter(runtimeAssets)`. */
   readonly mediaAdapter?: BrowserMediaAdapter;
+  /** Defaults to `createProxyStore(runtimeAssets)`, which keeps proxies in origin storage. */
+  readonly proxyStore?: ProxyStoreLike;
   /**
    * The most imported media files (videos, images, audio, fonts, LUTs) this session holds at
    * once, default 128. Media removed from the document still counts while undo or redo can bring
@@ -333,8 +342,9 @@ export interface BrowserBridgeOptions {
    */
   readonly previewShutterSamples?: number | null;
   /**
-   * SDR video pixel conversion path for preview and export (defaults to `engine`; HDR and
-   * declared-color sources always use `engine`).
+   * SDR video pixel conversion path of the preview (defaults to `engine`; HDR and declared-color
+   * sources always use `engine`). Exports take {@link BrowserExportOptions.videoConversion}
+   * instead, and timeline frames an extractor reads are always converted by `engine`.
    * - `engine`: copies planes and converts via engine shader (matches native export).
    * - `browser`: skips the copy (faster) but ignores stream chroma siting.
    * - Invalid values throw `EditorError` `invalid_video_conversion`.
@@ -513,7 +523,8 @@ export interface BrowserExportOptions {
    */
   readonly videoDecode?: "auto" | "software";
   /**
-   * Overrides `BrowserBridgeOptions.videoConversion` for this export; the result's
+   * SDR video pixel conversion path of this export: `engine` (the default, whatever the preview
+   * uses) or `browser`, as `BrowserBridgeOptions.videoConversion` describes them. The result's
    * `report.videoConversion` says which ran. Another value is refused when the export starts, with
    * an `EditorError` `invalid_video_conversion`.
    */
@@ -549,6 +560,76 @@ export interface KeptProxy {
 export interface ProxyRemoval {
   readonly removed: readonly string[];
   readonly inUse: readonly string[];
+}
+/**
+ * What a kept proxy holds. The engine reads a proxy in place of its original only when `made_from`
+ * is the original's fingerprint, the shape and duration agree, and the audio sample rate is the
+ * original's.
+ */
+export interface ProxyRecord {
+  readonly made_from: MediaFingerprint;
+  readonly width: number;
+  readonly height: number;
+  readonly frame_rate?: { readonly num: number; readonly den: number };
+  readonly duration_ticks?: number;
+  /** Left out for a proxy without audio. */
+  readonly audio_sample_rate?: number;
+}
+/** A proxy as a {@link ProxyStoreLike} gives it: its record and an MP4 file to read. */
+export interface StoredProxy {
+  readonly record: ProxyRecord;
+  /**
+   * The file, or a reference to where it is kept. With a `path`, `nativeAssets` sends the path
+   * instead of the bytes.
+   */
+  readonly file: File | RangeFile | MediaReference;
+}
+/** Keeps a stored proxy in use until released. */
+export interface ProxyHold {
+  release(): Promise<void> | void;
+}
+/** Options of {@link ProxyStoreLike.generate}. */
+export interface ProxyGenerateOptions {
+  /** Aborts when the proxy is no longer wanted, or when an export takes its place. */
+  readonly signal?: AbortSignal;
+  /** Takes the fraction done, from 0 to 1. */
+  readonly onProgress?: (fraction: number) => void;
+  /** The proxy's longer displayed edge in pixels; default 960. */
+  readonly longEdge?: number;
+  /** `true` asks for the answer's `hold`. */
+  readonly hold?: boolean;
+}
+/**
+ * Where a bridge finds, makes and keeps proxies, by the lowercase hex SHA-256 of their originals.
+ * `createProxyStore` makes the built-in one; an application gives its own as
+ * {@link BrowserBridgeOptions.proxyStore}, for example to keep proxies on disk.
+ */
+export interface ProxyStoreLike {
+  /** The proxy kept for `hash`, or `null`. */
+  find(hash: string): Promise<StoredProxy | null>;
+  /**
+   * Keeps the proxy of `hash` in use until released, whether one is kept yet or not. The bridge
+   * holds a proxy as long as it reads it.
+   */
+  hold(hash: string): Promise<ProxyHold>;
+  /**
+   * Makes and keeps the proxy of `file`, or gives the kept one of that size. Its record is
+   * `made_from` the `fingerprint` given, and its size is the original's displayed size scaled to
+   * `longEdge`, never enlarged, each edge rounded to an even number. A kept proxy of another size
+   * is replaced, or refused with `EditorError` `proxy_in_use` while held.
+   *
+   * The bridge asks for one proxy at a time. Reject with `signal.reason` once `signal` aborts, and
+   * keep nothing; the bridge asks again after an export that took its place. With `hold` left out
+   * of the answer the bridge calls {@link ProxyStoreLike.hold}.
+   */
+  generate(
+    file: File | RangeFile,
+    fingerprint: MediaFingerprint,
+    options?: ProxyGenerateOptions,
+  ): Promise<StoredProxy & { readonly hold?: ProxyHold }>;
+  list(): Promise<KeptProxy[]>;
+  /** Removes the proxies of `hashes` except those in use; a hash with none kept counts as removed. */
+  remove(hashes: readonly string[]): Promise<ProxyRemoval>;
 }
 /** A rectangle in fractions of the canvas, y down, as a text style's `position` is. */
 export interface CanvasRect {

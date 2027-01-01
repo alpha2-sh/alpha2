@@ -10,6 +10,7 @@ mod extract;
 mod location;
 mod media;
 mod process;
+mod proxy;
 mod settings;
 mod still;
 
@@ -33,6 +34,10 @@ pub use media::{
     ComposeRequest, ConformRequest, EditRequest, ExportMedia, ProjectJson, ProxyRequest, output_key,
 };
 pub use process::ProcessPluginHostRequest;
+pub use proxy::{
+    DEFAULT_PROXY_LONG_EDGE, GenerateProxyRequest, GenerateProxyResult,
+    MAX_PROXY_KEYFRAME_INTERVAL_SECONDS, ProxyAudio, ProxyHdr, ProxyVideoCodec, proxy_size,
+};
 pub use settings::{
     AudioQualityRequest, Backlog, DEFAULT_RENDER_CACHE_QUOTA_BYTES, ExportStrategy,
     LoudnessRequest, MAX_QUANTIZER, MemoryRequest, RateRequest, RemoteContentHash,
@@ -116,6 +121,8 @@ pub enum Request {
     Extract(Box<ExtractHostRequest>),
     /// `processPlugin`.
     ProcessPlugin(Box<ProcessPluginHostRequest>),
+    /// `proxy`.
+    Proxy(Box<GenerateProxyRequest>),
 }
 
 impl Request {
@@ -132,6 +139,7 @@ impl Request {
             Self::Diagnose(diagnose) => &diagnose.request_id,
             Self::Extract(extract) => &extract.request_id,
             Self::ProcessPlugin(process) => &process.request_id,
+            Self::Proxy(proxy) => &proxy.request_id,
         }
     }
 
@@ -150,6 +158,7 @@ impl Request {
             Self::Diagnose(diagnose) => diagnose.protocol_version,
             Self::Extract(extract) => extract.protocol_version,
             Self::ProcessPlugin(process) => process.protocol_version,
+            Self::Proxy(proxy) => proxy.protocol_version,
         }
     }
 }
@@ -350,6 +359,11 @@ pub fn parse_request(line: &str) -> Result<Request, RequestError> {
             process.check()?;
             Request::ProcessPlugin(Box::new(process))
         }
+        Some("proxy") => {
+            let proxy: GenerateProxyRequest = serde_json::from_str(line).map_err(invalid)?;
+            proxy.check()?;
+            Request::Proxy(Box::new(proxy))
+        }
         // The reader answers every cancel and status it takes; one reaches here only when too long.
         Some(operation @ ("cancel" | "status")) => {
             return Err(RequestError::invalid_request(format!(
@@ -358,7 +372,7 @@ pub fn parse_request(line: &str) -> Result<Request, RequestError> {
         }
         Some(other) => {
             return Err(RequestError::invalid_request(format!(
-                "invalid request: unknown operation `{other}`, expected one of `capabilities`, `export`, `conform`, `still`, `compose`, `edit`, `diagnose`, `extract`, `processPlugin`, `cancel`, `status`"
+                "invalid request: unknown operation `{other}`, expected one of `capabilities`, `export`, `conform`, `still`, `compose`, `edit`, `diagnose`, `extract`, `processPlugin`, `proxy`, `cancel`, `status`"
             )));
         }
         None => {

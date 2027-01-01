@@ -1,4 +1,5 @@
 import { TICKS_PER_SECOND } from "alpha2/project";
+import { removedEncoderDelay } from "alpha2/mediabunny";
 import { ADTS, EncodedPacketSink, MP3, OGG } from "mediabunny";
 import { isRangeFile } from "./range-file.js";
 import { isReadFailure, orUnstated } from "./read-failure.js";
@@ -45,7 +46,7 @@ export async function mediaEndTicks(input, file, engine) {
         if (format === MP3) return mp3End(track, file, readable, engine);
         if (format === ADTS && !readable) return null;
         if (format === OGG) return oggEnd(track, file);
-        return lastPacketEnd(track, engine);
+        return lastPacketEnd(track, file, engine);
       }),
     );
     if (ends.some((end) => end === null)) return null;
@@ -69,15 +70,16 @@ function lastPacket(track) {
 
 /**
  * @param {import("mediabunny").InputTrack} track
+ * @param {MediaFile} file
  * @param {() => Promise<EngineWasm>} engine
  */
-async function lastPacketEnd(track, engine) {
+async function lastPacketEnd(track, file, engine) {
   const last = await lastPacket(track);
   if (last === null) return 0;
+  if (!track.isAudioTrack()) return last.timestamp + last.duration;
+  const start = last.timestamp + (await removedEncoderDelay(file, track));
+  if (last.duration > 0) return start + last.duration;
   const packet = await new EncodedPacketSink(track).getPacket(Infinity);
-  if (packet === null) return cutTrackEnd(track);
-  if (last.duration > 0 || !track.isAudioTrack())
-    return last.timestamp + last.duration;
   const config = await orUnstated(track.getDecoderConfig());
   const { audioPacketSeconds } = await engine();
   const seconds = audioPacketSeconds(
@@ -85,31 +87,9 @@ async function lastPacketEnd(track, engine) {
     bytesOf(config?.description),
     track.sampleRate,
     track.numberOfChannels,
-    packet.data,
+    packet?.data ?? new Uint8Array(),
   );
-  return last.timestamp + (seconds ?? 0);
-}
-
-/** @param {import("mediabunny").InputTrack} track */
-async function cutTrackEnd(track) {
-  const sink = new EncodedPacketSink(track);
-  const listed = [];
-  let packet = await sink.getFirstPacket({ metadataOnly: true });
-  while (packet !== null) {
-    listed.push(packet);
-    packet = await sink.getNextPacket(packet, { metadataOnly: true });
-  }
-  let held = 0;
-  let missing = listed.length;
-  while (held < missing) {
-    const middle = Math.floor((held + missing) / 2);
-    if ((await sink.getPacket(listed[middle].timestamp)) === null)
-      missing = middle;
-    else held = middle + 1;
-  }
-  return listed
-    .slice(0, held)
-    .reduce((end, each) => Math.max(end, each.timestamp + each.duration), 0);
+  return start + (seconds ?? 0);
 }
 
 /**
@@ -128,7 +108,9 @@ async function mp3End(track, file, readable, engine) {
   const counted = end();
   if (counted !== null || !readable) return counted;
   const last = await lastPacket(track);
-  return last && end(last.timestamp, last.timestamp + last.duration);
+  if (last === null || !track.isAudioTrack()) return null;
+  const from = last.timestamp + (await removedEncoderDelay(file, track));
+  return end(from, from + last.duration);
 }
 
 /** @param {MediaFile} file */
@@ -156,10 +138,11 @@ async function oggEnd(track, file) {
     Math.max(0, file.size - 2 * MAX_OGG_PAGE_BYTES),
   );
   const view = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+  const serial = await oggSerial(track, file);
   let granule = null;
   for (let at = 0; at + 27 <= tail.length; at += 1) {
     if (view.getUint32(at) !== 0x4f676753 || tail[at + 4] !== 0) continue;
-    if (view.getUint32(at + 14, true) !== track.id) continue;
+    if (view.getUint32(at + 14, true) !== serial) continue;
     const position = view.getBigInt64(at + 6, true);
     if (position > 0n) granule = Number(position);
   }
@@ -171,6 +154,29 @@ async function oggEnd(track, file) {
   const preSkip = track.codec === "opus" ? head[10] | (head[11] << 8) : 0;
   const rate = track.codec === "opus" ? 48_000 : track.sampleRate;
   return (granule - preSkip) / rate;
+}
+
+/**
+ * The serial number of the stream mediabunny gives `track` for: it counts the Opus and Vorbis
+ * streams, whose first pages all come before any other page (RFC 3533 section 4).
+ * @param {import("mediabunny").InputTrack} track
+ * @param {MediaFile} file
+ */
+async function oggSerial(track, file) {
+  const FIRST_PAGE = 2;
+  let left = track.number;
+  for (let at = 0; ;) {
+    const page = await bytesAt(file, at, at + 27 + 255 + 8);
+    if (page.length < 27 || String.fromCharCode(...page.slice(0, 4)) !== "OggS")
+      return null;
+    if ((page[5] & FIRST_PAGE) === 0) return null;
+    const body = 27 + page[26];
+    const name = String.fromCharCode(...page.slice(body, body + 8));
+    if (name === "OpusHead" || name.startsWith("\x01vorbis")) left -= 1;
+    if (left === 0)
+      return new DataView(page.buffer, page.byteOffset).getUint32(14, true);
+    at += body + page.slice(27, body).reduce((sum, size) => sum + size, 0);
+  }
 }
 
 /**

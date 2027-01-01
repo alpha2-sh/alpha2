@@ -446,6 +446,9 @@ if [[ -n "${FFMPEG_ENCODERS:-}" ]]; then
   "${ENCODE[@]}" -f lavfi -i testsrc2=size=192x128:rate=30:duration=1 \
     -an -c:v libvpx-vp9 -b:v 300k -pix_fmt yuv420p -threads 1 \
     -fflags +bitexact -flags:v +bitexact vp9-128.webm
+  printf "file vp9-128.webm\nfile vp9.webm\n" > .vp9-res-change.txt
+  "${FFMPEG[@]}" -f concat -safe 0 -i .vp9-res-change.txt -map 0:v -c copy -fflags +bitexact vp9-res-change.webm
+  rm -f .vp9-res-change.txt
   # Lossless VP9 with alpha bands 0, 128 and 255.
   "${ENCODE[@]}" -f lavfi -i "color=c=0x00ff00:s=64x48:r=30:d=0.4,format=yuva420p,\
 geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if(lt(X,16),0,if(lt(X,32),128,255))'" \
@@ -555,6 +558,9 @@ PATCH
   "${FFMPEG[@]}" -i h264-bt709-transcode.mp4 -map 0:v -c copy \
     -bsf:v h264_metadata=colour_primaries=6:transfer_characteristics=6:matrix_coefficients=6 \
     h264-bt709-transcode-vui-bt601.mp4
+  "${FFMPEG[@]}" -itsoffset 1 -i h264-bt709-transcode.mp4 \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1.5" -map 0:v -map 1:a \
+    -c:v copy -c:a aac -b:a 32k -fflags +bitexact -flags:a +bitexact late-video-transcode.mp4
   # Size and crop change mid-stream with the second SPS in band. A decoder whose surface is the
   # visible size (D3D12VA) cannot hold the second.
   printf "file h264-bt709-transcode.mp4\nfile h264-bt709-crop-left.mp4\n" > .res-change.txt
@@ -737,13 +743,18 @@ drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
   printf "file '%s'\n" h264-two-parts-first.mp4 h264-two-parts-second.mp4 >.two-parts.txt
   "${FFMPEG[@]}" -f concat -i .two-parts.txt -c copy -fflags +bitexact -video_track_timescale 15360 \
     h264-two-parts-in-band.mp4
+  "${FFMPEG[@]}" -i hevc-two-parts-first.mp4 -c copy -f mpegts .first.ts
+  "${FFMPEG[@]}" -i hevc-two-parts-second.mp4 -c copy -bsf:v hevc_metadata=crop_left=8 -f mpegts .second.ts
+  printf "file '%s'\n" .first.ts .second.ts >.two-parts.txt
+  "${FFMPEG[@]}" -f concat -safe 0 -i .two-parts.txt -c copy -tag:v hev1 -fflags +bitexact \
+    -video_track_timescale 15360 hevc-two-parts-crop-in-band.mp4
   part .ten-bit.mp4 testsrc=size=320x192:rate=30:duration=1 yuv420p10le -c:v libx264 \
     -profile:v high10 -crf 24 -bf 0 -threads 1 -x264-params "keyint=30:scenecut=0:ref=1"
   python3 "$here/join-mp4.py" h264-two-parts-first.mp4 .ten-bit.mp4 h264-two-parts-ten-bit.mp4
   part .tiny-first.mp4 testsrc2=size=64x48:rate=30:duration=3.32 yuv420p "${HIGH[@]}"
   part .tiny-second.mp4 testsrc=size=64x48:rate=30:duration=3.32 yuv420p "${BASELINE[@]}"
   python3 "$here/join-mp4.py" .tiny-first.mp4 .tiny-second.mp4 h264-two-parts-tiny.mp4
-  rm -f .two-parts.txt .ten-bit.mp4 .tiny-first.mp4 .tiny-second.mp4
+  rm -f .two-parts.txt .first.ts .second.ts .ten-bit.mp4 .tiny-first.mp4 .tiny-second.mp4
 
   BANDS=(-f rawvideo -pix_fmt rgba -s 256x144 -r 30 -i -)
   BT709=setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709

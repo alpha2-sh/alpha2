@@ -997,8 +997,8 @@ fn hevc_depth_and_color(path: &std::path::Path) -> (u32, Option<alpha2_media::Co
         .find_map(|track| track.video.clone())
         .expect("video");
     assert_eq!(video.codec, alpha2_container::VideoCodec::Hevc);
-    let facts = alpha2_host_media::parameter_sets::sequence_facts(
-        alpha2_host_media::parameter_sets::ParameterSetCodec::Hevc,
+    let facts = alpha2_container::parameter_sets::sequence_facts(
+        alpha2_container::parameter_sets::ParameterSetCodec::Hevc,
         &video.codec_private,
     )
     .expect("an HEVC sequence parameter set");

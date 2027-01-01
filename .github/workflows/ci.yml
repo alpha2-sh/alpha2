@@ -674,7 +674,7 @@ jobs:
         id: host
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: >-
-          cargo test --release -p alpha2-host openh264 --no-fail-fast 2>&1
+          cargo test --release -p alpha2-host --no-fail-fast -- openh264 tests::proxy 2>&1
           | tee target/test-logs/host.log
       - name: Test Node client OpenH264 archive decompression
         id: node-bzip2

@@ -191,6 +191,7 @@ const EDITOR_FAILURE_CODES: Readonly<Record<string, ExportFailureCode>> =
     proxy_in_use: "UNKNOWN",
     proxy_stalled: "UNKNOWN",
     proxy_unavailable: "UNKNOWN",
+    proxy_worker_failed: "UNKNOWN",
     relink_conflict: "INVALID_INPUT",
     resource_budget: "RESOURCE_LIMIT",
     resource_limit: "RESOURCE_LIMIT",

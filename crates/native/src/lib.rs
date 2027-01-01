@@ -30,7 +30,7 @@ mod open_recipe;
 mod partial;
 pub use alpha2_host_media::partial::{
     ExistingOutput, OutputTarget, PARTIAL_OUTPUT_IN_USE, PartialOutput, PublishReport, SeekNeed,
-    remove_stale_partial_output, write_png, write_whole,
+    picture_output_path, remove_stale_partial_output, write_png, write_whole,
 };
 pub use alpha2_os::PublishMethod;
 mod passthrough;
@@ -48,6 +48,8 @@ pub use openh264::{
     OPENH264_ENCODER_NAME, OPENH264_INSTALL_COMMAND, OPENH264_NOTICE, OPENH264_VERSION,
     OpenH264Library, OpenH264Provider, OpenH264Status, openh264_status,
 };
+mod proxy;
+pub use proxy::{ProxyMux, ProxyMuxReport, ProxyOriginal, ProxySound, mux_proxy};
 mod rate_control;
 pub use alpha2_host_media::rate_control::{AppliedRateControl, RateControlMechanism};
 #[cfg(test)]
@@ -215,7 +217,7 @@ pub fn require_pinned_ffmpeg_for_tests() {
 }
 
 /// `source_tag` of `release/ffmpeg-lgpl/manifest.toml`, as `av_version_info` reports it.
-const PINNED_SDK_SOURCE_TAG: &str = "n8.1.3";
+const PINNED_SDK_SOURCE_TAG: &str = "n8.1.4";
 
 /// The `--enable-lib*` flags in `required_configure` of `release/ffmpeg-lgpl/manifest.toml`.
 const PINNED_SDK_EXTERNAL_LIBRARIES: &[&str] = &[
@@ -231,7 +233,7 @@ pub fn ffmpeg_runtime_identity() -> FfmpegRuntimeIdentity {
     FfmpegRuntimeIdentity {
         version: alpha2_ffmpeg_bridge::runtime_version(),
         configuration: alpha2_ffmpeg_bridge::runtime_configuration(),
-        pinned_sdk_release: "ffmpeg-8.1.3-shared-build6",
+        pinned_sdk_release: "ffmpeg-8.1.4-shared-build7",
         interop_refusal: alpha2_ffmpeg_bridge::hardware_interop_refusal(),
     }
 }

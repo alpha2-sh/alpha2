@@ -1,12 +1,17 @@
 // The decoders are stand-ins for alpha2's mediabunny adapter, which Node cannot run.
-import test from "node:test";
 import assert from "node:assert/strict";
 import {
   MediabunnyVideoDecoder,
   MediabunnyVideoInput,
 } from "alpha2/mediabunny";
 import { decoderCursorKey } from "alpha2/frame-supply";
-import { SourcePixels } from "../dist/browser/runtime/sources.js";
+import { testUnless, wasmSkip } from "./support/wasm.mjs";
+
+const skip = wasmSkip(import.meta.url);
+const test = testUnless(skip);
+const { SourcePixels } = skip
+  ? {}
+  : await import("../dist/browser/runtime/sources.js");
 
 const stoppedClock = { now: () => 0, every: () => () => {} };
 
@@ -38,7 +43,7 @@ function handClock() {
 function fakeDecoders(t, answer = () => ({})) {
   const opened = [];
   const open = MediabunnyVideoDecoder.open;
-  MediabunnyVideoDecoder.open = async (id, file, options = {}) => {
+  MediabunnyVideoDecoder.open = async (id, file, _headers, options = {}) => {
     const decoder = {
       id,
       file,
@@ -452,7 +457,7 @@ test("a software decode that fails rejects, without an element seek, and opens a
 test("videoDecode software opens every source for software, and one the browser cannot decode so opens as auto, reported once", async (t) => {
   const open = MediabunnyVideoDecoder.open;
   const opens = [];
-  MediabunnyVideoDecoder.open = async (id, file, options = {}) => {
+  MediabunnyVideoDecoder.open = async (id, file, _headers, options = {}) => {
     opens.push({ id, options });
     if (id === "hevc" && options.hardwareAcceleration === "prefer-software")
       throw Object.assign(

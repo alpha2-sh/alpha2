@@ -85,6 +85,7 @@ async function session({
   previewScale,
   previewShutterSamples,
   workerRequestTimeoutMs,
+  videoConversion,
 } = {}) {
   resetPageGpuLosses();
   const reported = [];
@@ -100,6 +101,7 @@ async function session({
     ...(previewScale === undefined ? {} : { previewScale }),
     ...(previewShutterSamples === undefined ? {} : { previewShutterSamples }),
     ...(workerRequestTimeoutMs === undefined ? {} : { workerRequestTimeoutMs }),
+    ...(videoConversion === undefined ? {} : { videoConversion }),
   });
   return { editor, bridge, reported };
 }
@@ -1752,6 +1754,61 @@ test(
 );
 
 test(
+  "only the preview takes the bridge's video conversion; exports and timeline reads convert with the engine",
+  { skip },
+  async () => {
+    const { editor, bridge } = await session({ videoConversion: "browser" });
+    addColor(editor);
+    const conversionsDuring = async (work) => {
+      const before = globalThis.stubEngine.engines.length;
+      await work();
+      const made = globalThis.stubEngine.engines.slice(before);
+      assert.ok(made.length >= 1);
+      return [...new Set(made.map((engine) => engine.options.videoConversion))];
+    };
+    const exportWith = (options) => () =>
+      bridge
+        .startExport({ output: { kind: "memory" }, ...options })
+        .result.catch(() => {});
+    assert.deepEqual(
+      await conversionsDuring(() => bridge.bindPreview(new FakeCanvas(64, 36))),
+      ["browser"],
+    );
+    await bridge.conform("export_original");
+    assert.deepEqual(await conversionsDuring(exportWith({})), ["engine"]);
+    assert.deepEqual(
+      await conversionsDuring(exportWith({ videoConversion: "browser" })),
+      ["browser"],
+    );
+    const descriptor = {
+      id: "alpha2.test.frames",
+      version: 1,
+      input: { media: "video", from: ["timeline"], format: "rgba8" },
+      params_schema: { type: "object" },
+      outputs: [{ name: "frames", kind: "scalars", channels: ["frame"] }],
+    };
+    assert.deepEqual(
+      await conversionsDuring(() =>
+        bridge
+          .extract(
+            {
+              extractor: descriptor.id,
+              version: 1,
+              input: { from: "timeline", range: { start: 0, end: 12000 } },
+              outputs: { frames: "frames" },
+            },
+            { extractor: { describe: () => descriptor, video() {} } },
+          )
+          .catch(() => {}),
+      ),
+      ["engine"],
+    );
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
   "the preview worker starts while the main renderer does",
   { skip },
   async () => {
@@ -1949,6 +2006,79 @@ test(
     assert.deepEqual(reported, []);
     await bridge.dispose();
     editor.dispose();
+  },
+);
+
+async function scrubSession(t) {
+  let worker;
+  const { editor, bridge, reported } = await session({
+    workerFactory: () => (worker = scrubbedWorker()),
+  });
+  addColor(editor);
+  const canvas = new FakeCanvas(64, 36);
+  canvas.getContext = () => ({ transferFromImageBitmap() {} });
+  await bridge.bindPreview(canvas);
+  worker.holds = true;
+  const cancelled = [];
+  const send = worker.postMessage;
+  worker.postMessage = (message) => {
+    if (message.type === "cancel") cancelled.push(performance.now());
+    return send(message);
+  };
+  t.after(async () => {
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  });
+  const until = async (done) => {
+    for (let i = 0; i < 2_000 && !done(); i += 1) await settle(1);
+    assert.ok(done());
+  };
+  return { bridge, worker, cancelled, until };
+}
+
+test(
+  "superseded seeks that show nothing are stopped, each later than the one before, until one shows its picture",
+  { skip },
+  async (t) => {
+    const { bridge, worker, cancelled, until } = await scrubSession(t);
+    const sought = [bridge.seek(4000)];
+    const ran = [];
+    for (let count = 1; count <= 4; count += 1) {
+      await until(() => worker.seeks.length === count);
+      const reached = performance.now();
+      if (count === 3) worker.seeks.at(-1).nearest();
+      sought.push(bridge.seek(4000 * (count + 1)));
+      await until(() => cancelled.length === count);
+      ran.push(cancelled.at(-1) - reached);
+      assert.equal(await sought[count - 1], false);
+    }
+    assert.ok(ran[0] >= 90, `${ran}`);
+    assert.ok(ran[1] >= 190, `${ran}`);
+    assert.ok(ran[3] >= 90, `${ran}`);
+    await until(() => worker.seeks.length === 5);
+    worker.seeks.at(-1).end();
+    assert.equal(await sought.at(-1), true);
+  },
+);
+
+test(
+  "a seek is not stopped when the drag comes back to its time",
+  { skip },
+  async (t) => {
+    const { bridge, worker, cancelled, until } = await scrubSession(t);
+    const first = bridge.seek(4000);
+    await until(() => worker.seeks.length === 1);
+    const passed = bridge.seek(8000);
+    const back = bridge.seek(4000);
+    await settle(150);
+    assert.deepEqual(cancelled, []);
+    worker.seeks[0].end();
+    assert.equal(await first, true);
+    assert.equal(await passed, false);
+    await until(() => worker.seeks.length === 2);
+    worker.seeks[1].end({ unchanged: true });
+    assert.equal(await back, true);
   },
 );
 
@@ -2222,6 +2352,186 @@ test(
     assert.deepEqual(wrong, { 2: 0, 10: 0, 20: 0, 45: 0 });
   },
 );
+
+async function pausedWhileStarting(t, before) {
+  const { editor, bridge, reported } = await session();
+  addColor(editor);
+  await bridge.bindPreview(new FakeCanvas(64, 36));
+  await bridge.seek(0);
+  globalThis.stubEngine.clock = frameStepClock;
+  t.after(async () => {
+    globalThis.stubEngine.clock = null;
+    globalThis.stubEngine.render = null;
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  });
+  await before({ editor, bridge });
+  bridge.pause();
+  await settle(60);
+  const { seconds, project } = latestEngine().renders.at(-1);
+  return { bridge, editor, seconds, project };
+}
+
+test(
+  "an edit made while Play starts is on screen after a pause",
+  { skip },
+  async (t) => {
+    const { editor, project } = await pausedWhileStarting(
+      t,
+      async ({ editor, bridge }) => {
+        const clip = editor.document.project.timeline.tracks[0].clips[0];
+        ok(
+          editor.dispatch({
+            type: "clip.update",
+            id: clip.id,
+            patch: { visual: { opacity: { mode: "constant", value: 0.5 } } },
+          }),
+        );
+        await bridge.play();
+      },
+    );
+    assert.deepEqual(
+      project.timeline.tracks[0].clips[0].visual?.opacity,
+      editor.document.project.timeline.tracks[0].clips[0].visual.opacity,
+    );
+  },
+);
+
+test(
+  "a pause while a second Play starts draws the frame the first one had reached",
+  { skip },
+  async (t) => {
+    const { bridge, seconds } = await pausedWhileStarting(
+      t,
+      async ({ bridge }) => {
+        const reached = heldRenders(t);
+        await bridge.play();
+        const first = await reached(1);
+        await until(() => bridge.tick >= 12000);
+        globalThis.stubEngine.render = null;
+        first.end();
+        for (let turn = 0; turn < 50; turn += 1) await null;
+        void bridge.play();
+      },
+    );
+    assert.ok(bridge.tick >= 12000);
+    assert.equal(Math.round(seconds * 120000), bridge.tick);
+  },
+);
+
+for (const surface of ["main renderer", "copy of the main renderer", "worker"])
+  test(
+    `a pause at any moment among plays, seeks and edits leaves the frame at the playhead on screen, drawn by the ${surface}`,
+    { skip },
+    async (t) => {
+      let state = 20_260;
+      const random = (below) => {
+        state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fffffff;
+        return (state >>> 8) % below;
+      };
+      const pictures = new WeakMap();
+      const { createImageBitmap: copy } = globalThis;
+      globalThis.createImageBitmap = async (canvas) => {
+        const picture = pictures.get(canvas);
+        await settle(random(4));
+        return { picture, close() {} };
+      };
+      const { transferToImageBitmap } = FakeCanvas.prototype;
+      FakeCanvas.prototype.transferToImageBitmap = function () {
+        return { picture: pictures.get(this), close() {} };
+      };
+      globalThis.stubEngine.clock = frameStepClock;
+      let unchanged = false;
+      globalThis.stubEngine.unchanged = () => unchanged;
+      globalThis.stubEngine.render = async (engine, seconds, options) => {
+        const stopped = () => options.generation !== engine.generation;
+        for (let turns = random(12); turns > 0; turns -= 1) {
+          await settle(random(2));
+          if (stopped()) return { rendered: false, unchanged: false };
+        }
+        const { value = 1 } =
+          engine.project.timeline.tracks[0].clips[0].visual?.opacity ?? {};
+        const picture = `${Math.round(seconds * 120000)} at ${value}`;
+        const same = pictures.get(engine.canvas) === picture;
+        pictures.set(engine.canvas, picture);
+        await settle(random(4));
+        unchanged = same;
+      };
+      t.after(() => {
+        globalThis.createImageBitmap = copy;
+        FakeCanvas.prototype.transferToImageBitmap = transferToImageBitmap;
+        Object.assign(globalThis.stubEngine, {
+          clock: null,
+          render: null,
+          unchanged: null,
+        });
+      });
+      const worker = surface === "worker" ? await workerOnStub() : null;
+      const { editor, bridge, reported } = await session(
+        worker
+          ? { workerFactory: () => worker }
+          : surface === "main renderer"
+            ? {}
+            : { workerFactory: () => failingWorker("init") },
+      );
+      addColor(editor);
+      const canvas = new FakeCanvas(64, 36);
+      canvas.getContext = (kind) =>
+        kind === "bitmaprenderer"
+          ? {
+              transferFromImageBitmap: ({ picture }) =>
+                pictures.set(canvas, picture),
+            }
+          : null;
+      await bridge.bindPreview(canvas);
+      const clip = editor.document.project.timeline.tracks[0].clips[0].id;
+      let opacity = 1;
+      const actions = {
+        play: () => void bridge.play(),
+        pause: () => bridge.pause(),
+        seek: () => void bridge.seek(4000 * random(20)),
+        edit: () => {
+          opacity = (1 + random(9)) / 10;
+          ok(
+            editor.dispatch({
+              type: "clip.update",
+              id: clip,
+              patch: {
+                visual: { opacity: { mode: "constant", value: opacity } },
+              },
+            }),
+          );
+        },
+        nothing: () => {},
+      };
+      const names = Object.keys(actions);
+      for (let round = 0; round < 60; round += 1) {
+        const done = [];
+        for (let step = 0; step < 8; step += 1) {
+          const name = names[random(names.length)];
+          actions[name]();
+          done.push(name);
+          const wait = random(3) * random(8);
+          if (wait > 0) await settle(wait);
+        }
+        bridge.pause();
+        const wanted = () => `${bridge.tick} at ${opacity}`;
+        await until(() => pictures.get(canvas) === wanted());
+        assert.equal(
+          pictures.get(canvas),
+          wanted(),
+          `round ${round}: ${done.join(", ")}`,
+        );
+      }
+      assert.deepEqual(
+        reported.filter(({ code }) => code !== "preview_worker_failed"),
+        [],
+      );
+      await bridge.dispose();
+      editor.dispose();
+    },
+  );
 
 function pageOf(t) {
   const page = Object.assign(new EventTarget(), { hidden: false });

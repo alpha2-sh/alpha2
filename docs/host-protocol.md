@@ -17,7 +17,7 @@ Every message in both directions is a binary-framed record:
 - Before its first frame, the host writes the 8-byte magic header `89 41 32 48 4F 53 54 0A` (`\x89A2HOST\n`) and redirects any subsequent library stdout writes to stderr. Clients scan past those 8 bytes and retain earlier output as diagnostics. Standard error carries human-readable diagnostics, never protocol frames.
 - The first frame sent by the host (before reading stdin) is its `ready` state: `{"protocolVersion":2,"type":"state","state":"ready","reason":"started","details":{...}}`. `@alpha2-sh/node` and the Python client abort startup after 30 seconds with `HOST_START_TIMEOUT` (including `stderr`) if nothing arrives (for example, due to macOS Gatekeeper, antivirus scanning, Windows App Control, or a stopped process). If a host exits with `SIGKILL` while its Linux cgroup v2 `memory.events` `oom_kill` count increases, both clients report `HOST_OOM_KILLED`.
 
-A request requires a non-empty string `requestId` and an `operation` (`capabilities`, `conform`, `export`, `still`, `compose`, `edit`, `diagnose`, `extract`, `processPlugin`, `cancel`, or `status`). Clients running an extractor also send `extract.ack` (see [`extract`](#extract)).
+A request requires a non-empty string `requestId` and an `operation` (`capabilities`, `conform`, `export`, `still`, `compose`, `edit`, `diagnose`, `extract`, `processPlugin`, `proxy`, `cancel`, or `status`). Clients running an extractor also send `extract.ack` (see [`extract`](#extract)).
 
 ```json
 {"protocolVersion":2,"requestId":"1","operation":"capabilities"}
@@ -42,7 +42,7 @@ The host answers each request with one response carrying its `requestId` and `ho
 
 ### Progress, stalls, fatal errors, and exit codes
 
-- **Progress frames**: during `export`, the host emits `{"protocolVersion":2,"type":"progress","requestId":"...","phase":"frames","completed":12,"total":30}`. `phase` is `frames` while encoding video, `finalizing` during drain/mux/publish, or `samples` (samples per channel) when `includeVideo: false`. A video export with `stems` reports `samples` while the stems are mixed, then `frames` from 0. An export with a `loudness` target reports `loudness` (samples per channel) while it measures the mix, before the phases that write. A frame with `"restarted": true` and `completed: 0` indicates fallback from GPU-resident encode to readback (`gpuOutputPathFallback` in the result). An export finishes only when its response arrives.
+- **Progress frames**: during `export` and [`proxy`](#proxy), the host emits `{"protocolVersion":2,"type":"progress","requestId":"...","phase":"frames","completed":12,"total":30}`. `phase` is `frames` while encoding video, `finalizing` during drain/mux/publish, or `samples` (samples per channel) when `includeVideo: false`. A video export with `stems` reports `samples` while the stems are mixed, then `frames` from 0. An export with a `loudness` target reports `loudness` (samples per channel) while it measures the mix, before the phases that write. A frame with `"restarted": true` and `completed: 0` indicates fallback from GPU-resident encode to readback (`gpuOutputPathFallback` in the result). An export finishes only when its response arrives.
 - **Fatal startup errors**: if the host cannot initialize its GPU device (or hardware decode device under `hardware-required`) on the first request needing it, or receives an invalid setting (`ALPHA2_VIDEO_DECODE` after `ready`, `ALPHA2_RENDERER`, or an unmatched `ALPHA2_GPU_ADAPTER` at first GPU request), it emits `{"protocolVersion":2,"type":"fatal","error":{...}}` and exits without answering pending requests. Making the device is bounded by the single-step stall limit: a device not made within it is `fatal` `GPU_INIT_FAILED`. `conform`, `compose`, `edit`, `diagnose`, and audio-only `export` (`includeVideo: false`) do not need a GPU, and neither does refusing a request the host cannot read (`INVALID_REQUEST`).
 - **Device loss and stuck threads**: on `device-lost` or `threads-abandoned`, the host enters `draining`, answers queued unstarted requests with `HOST_RETIRING`, stops running requests (`details.hostRetiring`, see [Stopped requests](#stopped-requests)), and exits once every request is answered, at the latest after the stall limit + 5 seconds.
 - **Single-step stalls**: if a request thread stays in one step for 3x the stall limit, `3 * (10 s + ALPHA2_GPU_TIMEOUT_MS)` (120 seconds by default), the host answers with the step's code (`DECODE_STALLED` for media/conform/audio/loudness reads, `GPU_TIMEOUT` for render/readback, `ENCODE_STALLED` for encoder probe/open/encode/publish, `PLUGIN_LIMIT` for in-process native plugins, `INTERNAL` otherwise), includes a `failure` report for exports, and retires as `threads-abandoned`. Client waits (`extract`, or a client that does not read), bounded plugin calls (wasm or worker-isolated native) and calls into a [reader](#readers), which has its own limit, do not count; the files the host reads for a reader do.
@@ -156,7 +156,7 @@ Takes no extra fields. Returns `HostCapabilities` (typed in `@alpha2-sh/node`) d
 | `capabilities.gpu` | GPU adapter info, tier, and `gpu.memory.budgetBytes` (DXGI local segment budget, Vulkan `VK_EXT_memory_budget` device-local heaps, or Metal recommended working set; `null` if unavailable). The host caps idle texture pools and default `inFlightBytes` at a quarter of this budget. |
 | `capabilities.decode` | Active decode mode, hardware decoders, codecs whose alpha the host keeps (`alpha`: those of `ffv1`, `gif`, `png`, `prores`, `qtrle`, `rawvideo` and `vp9` its FFmpeg decodes, color and alpha at the bit depth of the source), allowed source decoders (`sourceDecoders`), and `everyDecoder` (`true` under `--allow-every-decoder`; see [`native.md`](native.md#which-decoders-a-source-may-use)). |
 | `capabilities.encode` | Supported containers (`containers`), video/audio encoders (`video`, `audio`), alpha/10-bit output support (`output`), H.264/OpenH264 status, and GPU-resident encode path info. |
-| `capabilities.features` | Feature flags (including `renderer.gpu`, `renderer.cpu`, `effects.runtime`, `output.tenBit`). |
+| `capabilities.features` | Feature flags (including `renderer.gpu`, `renderer.cpu`, `effects.runtime`, `output.tenBit`, and `proxyGeneration`: whether the host makes proxies with [`proxy`](#proxy)). |
 | `capabilities.adapters` | Selected GPU adapter, `ALPHA2_GPU_ADAPTER` policy (default `auto`), selection reason, and all evaluated candidates (`null` on CPU renderer; see [`native.md`](native.md#which-gpu-adapter)). |
 | `effectCatalog` | Built-in effects, transitions, and generators. |
 | `plugins` | Operator plugin policy: `mode` (`off`, `wasm`, `native` from `--plugins`), `slots` (boolean, whether `--plugin-resource-root` is not `none` with plugins enabled), `isolation` (`process` or `in-process` from `--plugin-isolation`), and `gpu` (`{ "allowed", "adapterClass", "backend" }`: `{ "allowed": false, "adapterClass": "none", "backend": "none" }` without probing unless `mode` is `native` and `--plugin-gpu` is not `off`, otherwise reflecting the probed hardware adapter with `adapterClass` one of `discrete`, `apple_unified`, `integrated`, `mobile`, `none` and `backend` one of `vulkan`, `metal`, `dx12`, `none`). |
@@ -184,7 +184,7 @@ Inspects which media each project source would read and reports blocking issues,
 
 ## Remote media
 
-Values in `assets` (`conform`, `export`, `still`, `extract`, `processPlugin`) or `resources` (`export`, `still`, `extract`, `processPlugin`) starting with `https://` (case-insensitive) are read via HTTP byte ranges when allowed by `--media-origins` (default `none`, refusing all URLs with `MEDIA_REFUSED`). `http://` values and URLs in any other path field (`proxies`, `frames`, `effectAssets`, `fonts`, outputs, `renderCache.directory`) fail with `INVALID_REQUEST`.
+Values in `assets` (`conform`, `export`, `still`, `extract`, `processPlugin`), `resources` (`export`, `still`, `extract`, `processPlugin`) or `input` (`proxy`) starting with `https://` (case-insensitive) are read via HTTP byte ranges when allowed by `--media-origins` (default `none`, refusing all URLs with `MEDIA_REFUSED`). `http://` values and URLs in any other path field (`proxies`, `frames`, `effectAssets`, `fonts`, outputs, `outputPath`, `renderCache.directory`) fail with `INVALID_REQUEST`.
 
 - **URL format**: absolute, <= 8192 bytes, ASCII host, optional port `1`-`65535`, no user info. Fragments are dropped; query strings (such as signed URL signatures) are sent. Two sources sharing a URL read one object.
 - **Initial probe**: sends `GET` with `Range: bytes=0-262143` and `Accept-Encoding: identity` (never `HEAD`). Requires `206` with a numeric `Content-Range` total, no content encoding, a single part, and a strong `ETag` or `Last-Modified` (otherwise `MEDIA_RANGE_UNSUPPORTED`; `200` is refused without reading the body). `404`/`410` yields `offline`; `416` with `bytes */0` yields empty/`unsupported`.
@@ -560,6 +560,41 @@ Runs a `kind: "processor"` [plugin](plugin-abi.md) over a source or the timeline
   - `madeBy.plugin` uses the project model's `MadeByPlugin` shape (`manifest_sha256`, `artifact_sha256`, optional `supplied` omitted when empty), matching `extract` so callers can store it directly on a source's `made_by`. Hosts storing a derived output in a project document can record its provenance on the source's `made_by` (`SourceMadeBy`: `processor`, `version`, `output`, `params`, `source_id`, `range`, `input_fingerprint`, and `plugin`). The engine validates `made_by` on host-supplied sources and never reads it during rendering.
 - **Errors**: `INVALID_REQUEST` (empty `outputs`, empty/relative/URL/duplicate output paths, output matching a request input or `plugin.supplied` path, undeclared or non-media output name, invalid `input` or range), `INVALID_INPUT` (`params` that break the plugin's `params_schema`, before anything is fetched), `MISSING_INPUT`/`CONFORM_FAILED`, a source that fails while it is read as in `export`, `PLUGIN_*` (same load, policy, hash, ABI, artifact, slot, trap, and limit codes as `extract`), `INVALID_EMIT` (refused `audio_block`/`mask_frame` record), `EXTRACTOR_FAILED` (plugin returned status `1`, or emitted no blocks for an `audio` output or no frames for a `video_matte` output), `ENCODE_ERROR`, `IO_ERROR` (including an existing destination without `overwrite: true`), and `CANCELLED`.
 
+## `proxy`
+
+Makes a proxy: a lighter H.264 MP4 copy of one media file's default video and audio tracks, in the size and with the timing an editor needs to preview it in place of the original. It takes no project. Hosts offer it when `capabilities.features.proxyGeneration.available` is `true`.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `input` | `"<path>"` or `"<https URL>"` | required | The original, a local file or a [remote](#remote-media) URL. |
+| `outputPath` | path | required | Destination file, ending in `.mp4`. Refused if it exists unless `overwrite: true`; refused if it is the `input` file. |
+| `overwrite` | boolean | `false` | Atomically replaces an existing regular file once the proxy is whole. |
+| `longEdge` | integer | `960` | The proxy's longer displayed edge in pixels, from 2 to the largest canvas edge. An original is never enlarged. |
+| `keyframeIntervalSeconds` | number | `1` | The longest time between two key frames, above 0 and at most 60. |
+| `videoCodec` | `h264` | `h264` | Video codec. |
+| `audio` | `copy_or_aac`, `aac`, `discard` | `copy_or_aac` | `copy_or_aac` copies the original's AAC packets where the MP4 plays them at the same times, and encodes otherwise. `aac` always encodes. `discard` writes no sound. |
+| `hdr` | `reject` | `reject` | A PQ or HLG original is refused with `INVALID_INPUT`. |
+
+- **Picture**: square pixels, upright (the original's rotation, mirroring and sample aspect ratio are applied), each edge rounded to an even number. Every picture keeps the original's time, so the proxy passes `conform` for its original.
+- **Sound**: the original's sample rate and channels. A sample rate that AAC does not have is written as `pcm-s16`.
+- **Progress**: `frames` while pictures are encoded, then `finalizing`.
+- **Errors**: `INVALID_INPUT` (an input without video, an HDR input, a value out of range, a proxy smaller than any H.264 encoder of the host takes), `CONFORM_FAILED` (the input cannot be read), `IO_ERROR`, `OUTPUT_IN_USE`, `MEDIA_*` and the decode and encode codes of `export`. A failed or canceled request leaves no file. Responses carry no `failure` report.
+
+| Result field | Description |
+| --- | --- |
+| `output` | Absolute path of the proxy. |
+| `width`, `height` | Size in pixels. |
+| `frameRate` | `{ "num", "den" }` as measured in the proxy ([Media facts](media-facts.md)), or `null`. |
+| `durationTicks` | Duration in ticks as measured in the proxy, or `null`. |
+| `audioSampleRate`, `audioCodec` | Sample rate and codec (`aac` or `pcm-s16`), or `null` without sound. |
+| `audioCopied` | Whether the sound is the original's packets. |
+| `videoEncoder` | FFmpeg name of the encoder. |
+| `videoPipeline` | `gpu-resident` or `readback`, as for `export`. |
+| `hardwareDecode` | Whether every picture was decoded in hardware. |
+| `hardwareFallbackReason` | Why pictures were decoded in software, or `null` when none was, or when the host decodes in software only. |
+| `bytes` | File size. |
+| `elapsedMs` | Time the request ran. |
+
 ## Canceling
 
 Send a `cancel` request naming the target `requestId` in `target`:
@@ -570,7 +605,7 @@ Send a `cancel` request naming the target `requestId` in `target`:
 
 Answered immediately upon receipt (without waiting for running requests) with `{"protocolVersion":2,"requestId":"1:cancel","ok":true,"result":{"target":"1","state":"running"},"hostState":"ready"}`:
 
-- `running`: stops the active export, still, extraction, processor run, or `conform`, also while it reads or hashes its media, decodes an animated image or waits for a reader, deletes partial files, and answers `CANCELLED` while keeping the host running. A cancel stops an export until its file is moved into place; after that the export answers as finished. `capabilities` finishes normally.
+- `running`: stops the active export, still, proxy, extraction, processor run, or `conform`, also while it reads or hashes its media, decodes an animated image or waits for a reader, deletes partial files, and answers `CANCELLED` while keeping the host running. A cancel stops an export until its file is moved into place; after that the export answers as finished. `capabilities` finishes normally.
 - `pending`: records the cancel (retaining the latest 1,024 entries); if a matching request arrives or starts later, it is answered `CANCELLED` without running.
 
 Additional control and signal rules:

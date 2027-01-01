@@ -341,11 +341,19 @@ test("on Windows the PSNR-Y luma of each sampled frame comes from the shared ser
   );
   assert.match(
     started.run.stdout,
+    /^ok the readback path runs h264_mf for comparison \(\d+\.\d{2}s\)$/m,
+  );
+  assert.match(
+    started.run.stdout,
     /^ok each output holds \d+ dB PSNR-Y against the planes its encoder was given \(\d+\.\d{2}s\)$/m,
   );
   assert.match(
     started.run.stdout,
     /^ {2}gpu-resident: 0 Infinity dB, 33 Infinity dB, 66 Infinity dB, 99 Infinity dB$/m,
+  );
+  assert.match(
+    started.run.stdout,
+    /^ {2}h264_mf: 0 Infinity dB, 33 Infinity dB, 66 Infinity dB, 99 Infinity dB$/m,
   );
   assert.deepEqual(
     {

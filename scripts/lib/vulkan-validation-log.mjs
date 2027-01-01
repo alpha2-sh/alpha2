@@ -102,7 +102,7 @@ export function checkValidationLog(text, known) {
   return { problems, counts };
 }
 
-// Known messages for FFmpeg 8.1.3 on NVIDIA driver 580; any other ID fails the run.
+// Known messages for FFmpeg 8.1.4 on NVIDIA driver 580; any other ID fails the run.
 const NAGA_LAYOUT = "VUID-StandaloneSpirv-None-10684";
 /** @type {KnownMessage} */
 const NAGA_LAYOUT_KNOWN = { source: "naga" };
@@ -116,12 +116,6 @@ export const KNOWN = new Map([
     { source: "FFmpeg" },
   ],
   ["VUID-vkCmdDecodeVideoKHR-pDecodeInfo-07142", { source: "FFmpeg" }],
-  // FFmpeg 8.1 binds a VIDEO_DECODE_DST-only view as a reference slot in coincident-DPB mode
-  // (fixed upstream in 25e187f84949, after 8.1.3).
-  [
-    "VUID-VkVideoBeginCodingInfoKHR-slotIndex-07245",
-    { source: "FFmpeg (coincident DPB view usage)" },
-  ],
   ["VUID-vkCmdEncodeVideoKHR-pEncodeInfo-08206", { source: "FFmpeg" }],
   ["VUID-VkImageCreateInfo-pNext-06811", { source: "FFmpeg (encode DPB)" }],
   // A view of a multi-planar NV12 image with STORAGE usage inherited from the image, which the

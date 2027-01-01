@@ -66,6 +66,7 @@ pub fn probe_videotoolbox_encode(
         },
         frame_rate,
         ColorMetadata::EXPORT,
+        crate::capabilities::gop_size(frame_rate, None),
     )?;
     let mut frame = AVFrame::new();
     frames
@@ -153,7 +154,14 @@ fn probe_rate_control_modes(metal: &SharedMetalContext) -> Result<Vec<&'static s
         quantizer: None,
     };
     Ok(
-        match open_encoder(256, 256, constant, rate, ColorMetadata::EXPORT) {
+        match open_encoder(
+            256,
+            256,
+            constant,
+            rate,
+            ColorMetadata::EXPORT,
+            crate::capabilities::gop_size(rate, None),
+        ) {
             Ok(_) => vec!["cbr", "vbr"],
             Err(error) => {
                 alpha2_os::diagnostic!("alpha2 native: {ENCODER} reports no cbr: {error}");
@@ -207,6 +215,7 @@ pub(super) fn open(
         request.rate_control,
         request.frame_rate,
         request.color,
+        crate::capabilities::gop_size(request.frame_rate, request.keyframe_interval),
     )
     .map_err(|error| super::open_refusal(ENCODER, mark, &error))?;
     let time_base = frame_time_base(request.frame_rate).map_err(refused)?;
@@ -256,6 +265,7 @@ fn open_encoder(
     rate_control: alpha2_media::VideoRateControl,
     rate: alpha2_time::FrameRate,
     color: ColorMetadata,
+    gop_size: i32,
 ) -> Result<
     (
         AVHWFramesContext,
@@ -285,7 +295,7 @@ fn open_encoder(
             || i64::try_from(rate_control.bitrate).unwrap_or(i64::MAX),
             |quantized| quantized.bit_rate,
         ));
-        context.set_gop_size(crate::capabilities::keyframe_interval(rate));
+        context.set_gop_size(gop_size);
         // Same as the readback path: no frame reordering.
         context.set_max_b_frames(crate::capabilities::encoder_max_b_frames(ENCODER));
         context.set_hw_frames_ctx(frames.clone());

@@ -1,6 +1,6 @@
 {
   "name": "@alpha2-sh/editor",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Headless Project-based editing sessions and browser adapters for alpha2.",
   "type": "module",
   "license": "MIT",
@@ -20,7 +20,8 @@
     "./dist/browser/worker-entry.js",
     "./dist/browser/hash-worker-entry.js",
     "./dist/browser/extensions-worker-entry.js",
-    "./dist/browser/extract-worker-entry.js"
+    "./dist/browser/extract-worker-entry.js",
+    "./dist/browser/proxy-worker-entry.js"
   ],
   "files": [
     "dist",
@@ -52,6 +53,10 @@
       "types": "./dist/browser/extract-worker-entry.d.ts",
       "import": "./dist/browser/extract-worker-entry.js"
     },
+    "./proxy-worker": {
+      "types": "./dist/browser/proxy-worker-entry.d.ts",
+      "import": "./dist/browser/proxy-worker-entry.js"
+    },
     "./react": {
       "types": "./dist/react/index.d.ts",
       "import": "./dist/react/index.js"
@@ -61,16 +66,16 @@
     "build": "node -e \"const fs=require('node:fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('../../../target/tsbuildinfo/editor.tsbuildinfo',{force:true})\" && tsc -b tsconfig.json"
   },
   "peerDependencies": {
-    "alpha2": "0.15.0",
+    "alpha2": "0.16.0",
     "react": "^19.3.0"
   },
   "devDependencies": {
-    "alpha2": "0.15.0",
+    "alpha2": "0.16.0",
     "react": "19.3.0",
     "@types/react": "19.3.0"
   },
   "dependencies": {
-    "mediabunny": "1.56.2"
+    "mediabunny": "1.66.8"
   },
   "peerDependenciesMeta": {
     "react": {

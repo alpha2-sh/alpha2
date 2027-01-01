@@ -2,6 +2,7 @@ use alpha2_eval::FrameNeed;
 use alpha2_media::{PixelLayout, SourceId, VideoCodec, YuvEncoding};
 use alpha2_render::{FrameSubmitTimings, Renderer, Yuv420pReadback, Yuv420pTargets};
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
+use std::sync::Arc;
 use std::time::Duration;
 use web_time::Instant;
 
@@ -156,10 +157,12 @@ pub struct Exporter {
     background: bool,
     frame_rate: FrameRate,
     effective_range: TimeRange,
+    drawn_range: TimeRange,
     next_frame: i64,
     end_frame: i64,
     completed: u64,
     total: u64,
+    drawn_at: Option<Arc<[MediaTime]>>,
 }
 
 impl Exporter {
@@ -278,11 +281,55 @@ impl Exporter {
             background: true,
             frame_rate,
             effective_range,
+            drawn_range: effective_range,
             next_frame,
             end_frame,
             completed: 0,
             total,
+            drawn_at: None,
         })
+    }
+
+    /// This exporter drawing its frame `n` at `times[n]`, for an output that shows every picture
+    /// of a source without a constant frame rate. [`Self::output_time`] stays on the frame grid.
+    ///
+    /// # Errors
+    /// Returns [`EngineError::OutOfRange`] unless `times` has one time per frame, each later than
+    /// the one before.
+    pub fn with_frame_times(mut self, times: Arc<[MediaTime]>) -> Result<Self, EngineError> {
+        if u64::try_from(times.len()) != Ok(self.total)
+            || times.windows(2).any(|pair| pair[1] <= pair[0])
+        {
+            return Err(EngineError::OutOfRange);
+        }
+        let (Some(first), Some(last)) = (times.first(), times.last()) else {
+            return Err(EngineError::OutOfRange);
+        };
+        let end = last
+            .checked_add(MediaTime::from_ticks(1))
+            .ok_or(EngineError::OutOfRange)?;
+        self.drawn_range = TimeRange::new(*first, end).map_err(|_| EngineError::OutOfRange)?;
+        self.drawn_at = Some(times);
+        Ok(self)
+    }
+
+    /// Where frame `index` of this export starts in the output, whose first frame starts at zero.
+    ///
+    /// # Errors
+    /// Returns [`EngineError::OutOfRange`] on timeline overflow.
+    pub fn output_time(&self, index: u64) -> Result<MediaTime, EngineError> {
+        let index = i64::try_from(index).map_err(|_| EngineError::OutOfRange)?;
+        let first = self
+            .frame_rate
+            .frame_at_or_before(self.effective_range.start())
+            .ok_or(EngineError::OutOfRange)?;
+        let start = first
+            .checked_add(index)
+            .and_then(|frame| self.frame_rate.frame_start(frame))
+            .ok_or(EngineError::OutOfRange)?;
+        Ok(MediaTime::from_ticks(
+            start.ticks() - self.effective_range.start().ticks(),
+        ))
     }
 
     /// How this export's frames are packed into 4:2:0 YUV.
@@ -335,6 +382,13 @@ impl Exporter {
     #[must_use]
     pub const fn effective_range(&self) -> TimeRange {
         self.effective_range
+    }
+
+    /// The timeline range this export reads: [`Self::effective_range`], or from the first to the
+    /// last time of [`Self::with_frame_times`].
+    #[must_use]
+    pub const fn drawn_range(&self) -> TimeRange {
+        self.drawn_range
     }
 
     /// The [`export_audio_window`] of [`Self::effective_range`] at `sample_rate`.
@@ -415,9 +469,13 @@ impl Exporter {
     /// Returns the pending frame timestamp, or `None` after completion.
     #[must_use]
     pub fn pending_time(&self) -> Option<MediaTime> {
-        (self.next_frame < self.end_frame)
-            .then(|| self.frame_rate.frame_start(self.next_frame))
-            .flatten()
+        if self.next_frame >= self.end_frame {
+            return None;
+        }
+        match &self.drawn_at {
+            Some(times) => times.get(usize::try_from(self.completed).ok()?).copied(),
+            None => self.frame_rate.frame_start(self.next_frame),
+        }
     }
 
     /// Skips rendering the pending frame (supplied elsewhere, such as an earlier bake) and
@@ -450,10 +508,21 @@ impl Exporter {
     /// # Errors
     /// Returns [`EngineError::OutOfRange`] if a time overflows.
     pub fn upcoming_times(&self, frames: u32) -> Result<Vec<MediaTime>, EngineError> {
+        let frames = frames.min(MAX_PREFETCH_FRAMES);
+        if let Some(times) = &self.drawn_at {
+            return Ok(usize::try_from(self.completed)
+                .ok()
+                .and_then(|next| times.get(next..))
+                .unwrap_or_default()
+                .iter()
+                .take(usize::try_from(frames).unwrap_or(usize::MAX))
+                .copied()
+                .collect());
+        }
         Ok(frame_times(
             self.frame_rate,
             self.next_frame,
-            frames.min(MAX_PREFETCH_FRAMES),
+            frames,
             Some(self.end_frame),
         )?
         .into_iter()
@@ -474,17 +543,10 @@ impl Exporter {
         frames: u32,
     ) -> Result<Vec<ExportFrameNeeds>, EngineError> {
         self.check(project)?;
-        let count = frames.min(MAX_PREFETCH_FRAMES);
-        let times = frame_times(
-            self.frame_rate,
-            self.next_frame,
-            count,
-            Some(self.end_frame),
-        )?;
-        times
+        self.upcoming_times(frames)?
             .into_iter()
             .enumerate()
-            .map(|(offset, (_, time))| {
+            .map(|(offset, time)| {
                 let offset = u64::try_from(offset).map_err(|_| EngineError::OutOfRange)?;
                 let index = self
                     .completed
@@ -1041,6 +1103,57 @@ mod tests {
             MissingFramePolicy::HoldPrevious
         );
         assert_eq!(exporter.missing_frame_policy(), MissingFramePolicy::Wait);
+    }
+
+    #[test]
+    fn frame_times_move_what_is_drawn_and_leave_the_output_on_its_grid() {
+        let second = TICKS_PER_SECOND;
+        let exporter = Exporter::new(
+            &snapshot(16, 16),
+            TimeRange::new(
+                MediaTime::from_ticks(second),
+                MediaTime::from_ticks(2 * second),
+            )
+            .expect("valid range"),
+            FrameRate::new(4, 1).expect("valid rate"),
+            QualityProfile::export(),
+            VideoCodec::H264,
+        )
+        .expect("valid exporter");
+        let times = |ticks: &[i64]| {
+            ticks
+                .iter()
+                .copied()
+                .map(MediaTime::from_ticks)
+                .collect::<Arc<[_]>>()
+        };
+        for refused in [&[0, 10, 20][..], &[0, 10, 10, 20], &[0, 20, 10, 30]] {
+            assert_eq!(
+                exporter.clone().with_frame_times(times(refused)).err(),
+                Some(EngineError::OutOfRange),
+                "{refused:?}"
+            );
+        }
+        let drawn = times(&[0, 10, 500, 90_000]);
+        assert_eq!(exporter.drawn_range(), exporter.effective_range());
+        let mut paced = exporter
+            .with_frame_times(Arc::clone(&drawn))
+            .expect("one time per frame");
+        assert_eq!(
+            paced.drawn_range(),
+            TimeRange::new(MediaTime::ZERO, MediaTime::from_ticks(90_001)).expect("valid range")
+        );
+        assert_eq!(paced.upcoming_times(3).expect("times"), drawn[..3]);
+        for (index, time) in (0..).zip(drawn.iter().copied()) {
+            assert_eq!(paced.pending_time(), Some(time));
+            assert_eq!(paced.take_next().expect("frame"), Some((index, time)));
+            assert_eq!(
+                paced.output_time(index).expect("output time").ticks(),
+                i64::try_from(index).expect("index") * second / 4
+            );
+        }
+        assert_eq!(paced.pending_time(), None);
+        assert_eq!(paced.upcoming_times(3), Ok(Vec::new()));
     }
 
     #[test]

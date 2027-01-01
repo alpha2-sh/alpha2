@@ -34,6 +34,7 @@ export async function compareWithMediaFoundation(
         `${id}=${path}`,
       ]),
       output,
+      extra: ["--video-encoder", encoder],
       env: { ALPHA2_GPU_ENCODE: "0", ALPHA2_VIDEO_ENCODER_HYBRID: "hardware" },
     });
     if (exported.status !== 0) {

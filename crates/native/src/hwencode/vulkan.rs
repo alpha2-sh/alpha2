@@ -357,6 +357,7 @@ pub(super) fn open(
         request.rate_control,
         frame_rate,
         request.color,
+        crate::capabilities::gop_size(request.frame_rate, request.keyframe_interval),
     )
     .map_err(|error| super::open_refusal(encoder, mark, &error))?;
     let time_base = ra(frame_rate.1, frame_rate.0);
@@ -466,6 +467,7 @@ fn plane_texture(
 }
 
 /// Opens `encoder` (`h264_vulkan` or `hevc_vulkan`) on `device` with an NV12 encoder-input pool.
+#[expect(clippy::too_many_arguments, reason = "one per setting of the encoder")]
 fn open_encoder(
     device: &AVHWDeviceContext,
     encoder_name: &'static str,
@@ -474,6 +476,7 @@ fn open_encoder(
     rate_control: alpha2_media::VideoRateControl,
     frame_rate: (i32, i32),
     color: ColorMetadata,
+    gop_size: i32,
 ) -> Result<
     (
         AVHWFramesContext,
@@ -493,11 +496,6 @@ fn open_encoder(
     let coded_height =
         i32::try_from(height).map_err(|_| EncodeError::Adapter("height is out of range".into()))?;
     let frames = vulkan_encode_frames(device, coded_width, coded_height)?;
-    let rate = u32::try_from(frame_rate.0)
-        .ok()
-        .zip(u32::try_from(frame_rate.1).ok())
-        .and_then(|(num, den)| alpha2_time::FrameRate::new(num, den).ok())
-        .ok_or_else(|| EncodeError::Adapter("frame rate is out of range".into()))?;
     let open = |quantized: Option<&crate::rate_control::MechanismRequest>| {
         let mut context = AVCodecContext::new(&encoder);
         context.set_width(coded_width);
@@ -511,7 +509,7 @@ fn open_encoder(
             || i64::try_from(rate_control.bitrate).unwrap_or(i64::MAX),
             |quantized| quantized.bit_rate,
         ));
-        context.set_gop_size(crate::capabilities::keyframe_interval(rate));
+        context.set_gop_size(gop_size);
         // No B pictures: at a fixed rate two B frames cost up to about 0.6 dB PSNR-Y against none.
         context.set_max_b_frames(0);
         context.set_hw_frames_ctx(frames.clone());

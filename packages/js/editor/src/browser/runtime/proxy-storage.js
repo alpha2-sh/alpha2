@@ -79,6 +79,26 @@ export async function removeUnfinishedProxies(directory, hash) {
   for (const name of names) await directory.removeEntry(name).catch(() => {});
 }
 
+const WRITER_RELEASE_WAITS_MS = [20, 50, 100, 250, 500];
+
+/**
+ * Removes the unfinished proxy `name` if it is there. A worker that was terminated while it wrote
+ * keeps the file locked until the browser has cleaned it up (File System specification: removing a
+ * locked entry throws `NoModificationAllowedError`).
+ * @param {string} name
+ */
+export async function removeUnfinishedProxy(name) {
+  const directory = await proxyDirectory({ create: false });
+  for (const wait of [...WRITER_RELEASE_WAITS_MS, null])
+    try {
+      await directory?.removeEntry(name);
+      return;
+    } catch (error) {
+      if (error?.name !== "NoModificationAllowedError" || wait === null) return;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+}
+
 /**
  * Each proxy kept in this origin's storage: the original's hash and the proxy's size in bytes.
  * @returns {Promise<import("../types.js").KeptProxy[]>}

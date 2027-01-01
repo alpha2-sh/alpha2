@@ -1,17 +1,16 @@
 //! What a video decoder's codec context is opened from.
 
 use crate::convert::{adapter_error, reject_unused_decode_options, video_decoder_options};
-use crate::video_frame::HardwareDecodeFallback;
+use crate::video_frame::{HardwareDecodeFallback, HardwareOpenError};
 use alpha2_media::DecodeError;
-use rsmpeg::avcodec::{AVCodecContext, AVCodecParameters, AVCodecRef};
+use rsmpeg::avcodec::{AVCodecContext, AVCodecParameters, AVCodecRef, AVPacket};
 use rsmpeg::avutil::AVRational;
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
     feature = "hwdecode"
 ))]
 use {
-    crate::video_frame::HardwareOpenError,
-    alpha2_host_media::parameter_sets::{ParameterSetCodec, leading_crop},
+    alpha2_container::parameter_sets::{ParameterSetCodec, leading_crop, packet_leading_crop},
     rsmpeg::{avutil::AVHWDeviceContext, ffi},
 };
 
@@ -109,6 +108,48 @@ impl OpenRecipe {
         feature = "hwdecode"
     ))]
     pub(crate) fn check_leading_crop(&self) -> Result<(), HardwareOpenError> {
+        self.check_crop(|codec| leading_crop(codec, &self.record()))
+    }
+
+    #[cfg_attr(
+        not(all(
+            any(target_os = "linux", target_os = "macos", target_os = "windows"),
+            feature = "hwdecode"
+        )),
+        expect(
+            clippy::unused_self,
+            reason = "only hardware builds have a hardware recipe"
+        )
+    )]
+    pub(crate) fn packet_refusal(&self, packet: &AVPacket) -> Option<HardwareOpenError> {
+        #[cfg(all(
+            any(target_os = "linux", target_os = "macos", target_os = "windows"),
+            feature = "hwdecode"
+        ))]
+        return self
+            .check_crop(|codec| {
+                let data = alpha2_ffmpeg_bridge::packet_bytes(packet);
+                packet_leading_crop(codec, &self.record(), &data)
+            })
+            .err();
+        #[cfg(not(all(
+            any(target_os = "linux", target_os = "macos", target_os = "windows"),
+            feature = "hwdecode"
+        )))]
+        {
+            let _ = packet;
+            None
+        }
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos", target_os = "windows"),
+        feature = "hwdecode"
+    ))]
+    fn check_crop(
+        &self,
+        leading_crop: impl FnOnce(ParameterSetCodec) -> Option<(u32, u32)>,
+    ) -> Result<(), HardwareOpenError> {
         let Some(hardware) = &self.hardware else {
             return Ok(());
         };
@@ -120,7 +161,7 @@ impl OpenRecipe {
         if hardware.keeps_leading_crop {
             return Ok(());
         }
-        match leading_crop(codec, &self.record()) {
+        match leading_crop(codec) {
             Some((left, top)) if left > 0 || top > 0 => Err(HardwareOpenError::new(
                 HardwareDecodeFallback::UnsupportedCrop,
                 DecodeError::Unsupported(format!(

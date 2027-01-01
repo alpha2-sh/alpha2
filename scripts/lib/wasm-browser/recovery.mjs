@@ -125,11 +125,12 @@ const recoverAfter = async (recoveries) => {
 // Live page decoders through the resets: which errors they report, and whether a device-recovery
 // request decodes again. Recorded, not required.
 const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const headers = await loadHeaderReader();
 const liveDecoders = [];
 for (const file of ["h264-bt709-copy.mp4", "hevc-hvc1.mp4"]) {
   try {
     const blob = await (await fetch("/tests/corpus/" + file)).blob();
-    liveDecoders.push({ file, decoder: await MediabunnyVideoDecoder.open(file, blob), at: 0 });
+    liveDecoders.push({ file, decoder: await MediabunnyVideoDecoder.open(file, blob, headers), at: 0 });
   } catch (error) {
     liveDecoders.push({ file, opened: String(error?.name ?? error) });
   }

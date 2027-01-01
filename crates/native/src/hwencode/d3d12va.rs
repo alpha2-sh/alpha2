@@ -61,7 +61,7 @@ impl Encoder {
                 ));
             }
         };
-        // H.264 opens at Main, not High: `FFmpeg` 8.1.3's `h264_d3d12va` writes a High PPS with
+        // H.264 opens at Main, not High: `FFmpeg` 8.1's `h264_d3d12va` writes a High PPS with
         // `transform_8x8_mode_flag` but never enables the driver's 8x8 transform, so no decoder
         // reads past the first macroblock.
         let profile = c"main";
@@ -161,6 +161,8 @@ impl D3D12EncodeProbe {
     }
 }
 
+const PROBE_GOP_SIZE: i32 = 60;
+
 /// Opens `codec`'s D3D12VA encoder on `shared` as an export does and encodes one untouched pool
 /// frame, with a constant quantizer where the device lists one.
 ///
@@ -188,6 +190,7 @@ pub fn probe_d3d12va_encode(
         rate_control,
         (30, 1),
         ColorMetadata::EXPORT,
+        PROBE_GOP_SIZE,
         &device,
     )?;
     let extradata_size = usize::try_from(context.extradata_size).unwrap_or(0);
@@ -751,6 +754,7 @@ pub(super) fn open(
         request.rate_control,
         frame_rate,
         request.color,
+        crate::capabilities::gop_size(request.frame_rate, request.keyframe_interval),
         &device,
     )
     .map_err(refused)?;
@@ -862,6 +866,7 @@ fn open_encoder(
     rate_control: VideoRateControl,
     frame_rate: (i32, i32),
     color: ColorMetadata,
+    gop_size: i32,
     modes: &DeviceModes,
 ) -> Result<
     (
@@ -877,11 +882,6 @@ fn open_encoder(
         i32::try_from(width).map_err(|_| EncodeError::Adapter("width is out of range".into()))?;
     let coded_height =
         i32::try_from(height).map_err(|_| EncodeError::Adapter("height is out of range".into()))?;
-    let rate = u32::try_from(frame_rate.0)
-        .ok()
-        .zip(u32::try_from(frame_rate.1).ok())
-        .and_then(|(num, den)| alpha2_time::FrameRate::new(num, den).ok())
-        .ok_or_else(|| EncodeError::Adapter("frame rate is out of range".into()))?;
     // Refuse an unsupported bitrate mode here; `FFmpeg` would only fail at
     // open with a generic error.
     let bitrate_mode = if rate_control.mode == BitrateMode::Constant {
@@ -915,7 +915,7 @@ fn open_encoder(
         .ok_or_else(|| EncodeError::Adapter(format!("{name} has no known bitrate option")))?;
         let request = quantized.unwrap_or(&bitrate);
         context.set_bit_rate(request.bit_rate);
-        context.set_gop_size(crate::capabilities::keyframe_interval(rate));
+        context.set_gop_size(gop_size);
         // No B pictures, matching Vulkan where they cost PSNR at a fixed rate; `FFmpeg`'s
         // D3D12VA default is `bf=2`.
         context.set_max_b_frames(0);

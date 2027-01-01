@@ -30,13 +30,38 @@ const LARGE_V3_VOCABULARY: i32 = 51_866;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
     pub vocabulary: i32,
+    pub audio_state: i32,
     pub audio_layers: i32,
+    pub text_state: i32,
     pub text_layers: i32,
 }
 
 impl Header {
     pub fn multilingual(self) -> bool {
         self.vocabulary >= MULTILINGUAL_VOCABULARY
+    }
+
+    /// About what whisper.cpp 1.8.3 allocates beside the weights: its key and value caches, the
+    /// decoder's for seven sequences, and the buffers its graphs compute in, rounded up.
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ))]
+    pub fn working_bytes(self) -> u64 {
+        const HALF_FLOAT_PAIR: u64 = 4;
+        const SEQUENCES: u64 = 7;
+        const TEXT_CONTEXT: u64 = 512;
+        const PADDED_AUDIO_CONTEXT: u64 = 1_536;
+        const GRAPHS: u64 = 128 << 20;
+        const GRAPHS_PER_AUDIO_STATE: u64 = 256 << 10;
+        const GRAPHS_PER_TEXT_LAYER_STATE: u64 = 16 << 10;
+        let size = |value: i32| u64::try_from(value).unwrap_or(0);
+        let audio_state = size(self.audio_state);
+        let text = size(self.text_state) * size(self.text_layers);
+        let caches = HALF_FLOAT_PAIR
+            * (text * (SEQUENCES * TEXT_CONTEXT + PADDED_AUDIO_CONTEXT)
+                + audio_state * PADDED_AUDIO_CONTEXT);
+        caches + GRAPHS + audio_state * GRAPHS_PER_AUDIO_STATE + text * GRAPHS_PER_TEXT_LAYER_STATE
     }
 
     /// The cross-attention heads whisper.cpp aligns tokens with: the preset of the published model
@@ -155,7 +180,9 @@ fn whisper_header<R: Read + Seek>(file: &mut Reader<R>) -> Result<Header, String
     }
     Ok(Header {
         vocabulary,
+        audio_state,
         audio_layers,
+        text_state,
         text_layers,
     })
 }
@@ -253,4 +280,46 @@ pub fn check(path: &Path) -> Result<Header, String> {
     filters_and_vocabulary(&mut reader)?;
     tensors(&mut reader)?;
     Ok(header)
+}
+
+#[cfg(all(
+    test,
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_is_given_the_memory_whisper_logs_for_it_and_not_twice_as_much() {
+        let logged_megabytes = [
+            ([51_864, 384, 4, 384, 4], 261),
+            ([51_864, 768, 12, 768, 12], 576),
+            ([51_866, 1_280, 32, 1_280, 4], 537),
+        ];
+        for (
+            [
+                vocabulary,
+                audio_state,
+                audio_layers,
+                text_state,
+                text_layers,
+            ],
+            logged,
+        ) in logged_megabytes
+        {
+            let header = Header {
+                vocabulary,
+                audio_state,
+                audio_layers,
+                text_state,
+                text_layers,
+            };
+            let given = header.working_bytes() / 1_000_000;
+            assert!(
+                (logged..2 * logged).contains(&given),
+                "{given} MB for {audio_state}, logged {logged} MB"
+            );
+        }
+    }
 }

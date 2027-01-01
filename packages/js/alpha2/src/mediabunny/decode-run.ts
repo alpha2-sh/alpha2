@@ -13,7 +13,7 @@ export interface DecodeTrack {
   readonly sourceRate: number;
   readonly grid: AudioFrameGrid | undefined;
   readonly preroll: number;
-  readonly delay: number;
+  readonly removedDelay: number;
   readonly stallTimeoutMs: number;
   decodedAny: boolean;
 }
@@ -47,8 +47,10 @@ export class DecodeRun {
     this.#decodeFrom = start / track.sourceRate - track.preroll;
     this.#samples = track.sink
       .samples(
-        this.#decodeFrom + track.delay,
-        end === undefined ? undefined : end / track.sourceRate + track.delay,
+        this.#decodeFrom - track.removedDelay,
+        end === undefined
+          ? undefined
+          : end / track.sourceRate - track.removedDelay,
       )
       [Symbol.asyncIterator]();
   }
@@ -142,7 +144,7 @@ export class DecodeRun {
       sourceRate: rate,
       planeOrder: order,
       grid,
-      delay,
+      removedDelay,
     } = this.#track;
     if (sample.numberOfChannels !== channelCount)
       throw new RangeError(
@@ -154,7 +156,7 @@ export class DecodeRun {
       );
     this.#track.decodedAny = true;
     const length = sample.numberOfFrames;
-    const timestamp = sample.timestamp - delay;
+    const timestamp = sample.timestamp + removedDelay;
     let at = Math.round(timestamp * rate);
     let skip = 0;
     if (this.#expected === undefined) {

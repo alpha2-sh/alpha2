@@ -664,7 +664,7 @@ function flacSpeakers(file, description = null, channels = 4) {
     wasm,
     reader(file),
     file.length,
-    { id: 1, codec: "flac", numberOfChannels: channels },
+    { number: 1, codec: "flac", numberOfChannels: channels },
     description,
   );
 }
@@ -783,7 +783,7 @@ test(
     wav.set(new TextEncoder().encode("RIFF\0\0\0\0WAVEfmt "));
     new DataView(wav.buffer).setUint32(16, 40, true);
     wav.set(fmt(4, 0x107), 20);
-    const track = (codec) => ({ id: 1, codec, numberOfChannels: 4 });
+    const track = (codec) => ({ number: 1, codec, numberOfChannels: 4 });
     assert.deepEqual(
       await readAudioSpeakers(
         wasm,
@@ -857,7 +857,7 @@ test(
   "a moov ending in a truncated sample description or track header resolves without throwing",
   { skip },
   async () => {
-    const pcm = { id: 1, codec: "pcm-s16", numberOfChannels: 3 };
+    const pcm = { number: 1, codec: "pcm-s16", numberOfChannels: 3 };
     const tkhd = box("tkhd", new Uint8Array(84));
     new DataView(tkhd.buffer).setUint32(8 + 12, 1);
     // Full-box header and one entry, then an 8-byte entry with no sound description.
@@ -925,7 +925,7 @@ test(
         "moov"
       )
         moovAt += view.getUint32(moovAt);
-      const track = { id: 1, codec: "pcm-s16", numberOfChannels: channels };
+      const track = { number: 1, codec: "pcm-s16", numberOfChannels: channels };
       for (
         let length = 0;
         length <= bytes.length;
@@ -963,7 +963,7 @@ test("an MP4 top-level walk for moov stops after a bounded number of boxes", asy
     wasm,
     counted,
     bytes.length,
-    { id: 1, codec: "pcm-s16", numberOfChannels: 2 },
+    { number: 1, codec: "pcm-s16", numberOfChannels: 2 },
     null,
   );
   assert.ok(reads < 10_000, `${reads} reads`);
@@ -975,28 +975,32 @@ test(
   async () => {
     const mpeg51D = (124 << 16) | 6;
     const filmOrder = chan(mpeg51D);
-    const trak = (id, ...layout) => {
-      const tkhd = box("tkhd", new Uint8Array(84));
-      new DataView(tkhd.buffer).setUint32(8 + 12, id);
+    const hdlr = Buffer.concat([Buffer.alloc(8), Buffer.from("soun")]);
+    const trak = (...layout) => {
       const entry = box("sowt", new Uint8Array(28), ...layout);
       const stsdHeader = Uint8Array.from([0, 0, 0, 0, 0, 0, 0, 1]);
       return box(
         "trak",
-        tkhd,
-        box("mdia", box("minf", box("stbl", box("stsd", stsdHeader, entry)))),
+        box("tkhd", new Uint8Array(84)),
+        box(
+          "mdia",
+          box("mdhd", new Uint8Array(24)),
+          box("hdlr", hdlr),
+          box("minf", box("stbl", box("stsd", stsdHeader, entry))),
+        ),
       );
     };
     const file = box(
       "moov",
-      trak(1, box("chan", new Uint8Array(4), filmOrder)),
-      trak(2),
+      trak(box("chan", new Uint8Array(4), filmOrder)),
+      trak(),
     );
-    const speakers = (id) =>
+    const speakers = (number) =>
       readAudioSpeakers(
         wasm,
         blobReader(file),
         file.length,
-        { id, codec: "pcm-s16", numberOfChannels: 6 },
+        { number, codec: "pcm-s16", numberOfChannels: 6 },
         null,
       );
     assert.deepEqual(

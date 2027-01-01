@@ -16,6 +16,7 @@ import {
 import { FrameSupply } from "../dist/frame-supply.js";
 import { MediabunnyVideoDecoder } from "../dist/mediabunny.js";
 import * as wasm from "../wasm/alpha2_wasm.js";
+import { noHeaders } from "./support/no-headers.mjs";
 
 wasm.initSync({
   module: readFileSync(new URL("../wasm/alpha2_wasm_bg.wasm", import.meta.url)),
@@ -166,6 +167,7 @@ async function preview(fps, gop, frames) {
   const video = await MediabunnyVideoDecoder.open(
     "s",
     await file(fps, gop, frames),
+    noHeaders,
   );
   const supply = new FrameSupply(engine);
   const at = (frame) => BigInt((frame * 120_000) / fps);

@@ -30,7 +30,7 @@ export interface AudioLayoutBinding {
   chnlAudioSpeakers(chnl: Uint8Array, channels: number): string[] | undefined;
   mp4MoovAudioSpeakers(
     moov: Uint8Array,
-    trackId: number,
+    trackNumber: number,
     channels: number,
   ): string[] | undefined;
   flacCommentAudioSpeakers(
@@ -355,7 +355,8 @@ export async function readAudioSpeakers(
   read: ByteReader,
   size: number,
   track: {
-    readonly id: number;
+    /** The track's place among the file's audio tracks, counted from 1. */
+    readonly number: number;
     readonly codec: string | null;
     readonly numberOfChannels: number;
   },
@@ -370,7 +371,7 @@ export async function readAudioSpeakers(
   if (codec === "flac") {
     const speakers =
       (await flacContainerSpeakers(binding, read, description, channels)) ??
-      (await movSpeakers(binding, read, size, track.id, channels));
+      (await movSpeakers(binding, read, size, track.number, channels));
     if (speakers !== null) return speakers;
   }
   if (!pcm) {
@@ -397,5 +398,5 @@ export async function readAudioSpeakers(
   }
   const fmt = await wavFmt(read);
   if (fmt !== null) return asSpeakers(binding.wavAudioSpeakers(fmt, channels));
-  return movSpeakers(binding, read, size, track.id, channels);
+  return movSpeakers(binding, read, size, track.number, channels);
 }

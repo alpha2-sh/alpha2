@@ -133,3 +133,172 @@ fn a_control_request_of_another_version_is_refused_before_its_fields_are_read() 
         ("c", "r")
     );
 }
+
+fn proxy_line(fields: serde_json::Value) -> String {
+    let mut request = serde_json::json!({
+        "protocolVersion": 2, "requestId": "proxy-1", "operation": "proxy",
+        "input": "/media/clip.mov", "outputPath": "/proxies/clip.mp4"
+    });
+    let request_fields = request.as_object_mut().expect("an object");
+    if let serde_json::Value::Object(fields) = fields {
+        request_fields.extend(fields);
+    }
+    request.to_string()
+}
+
+#[test]
+fn a_proxy_request_takes_the_editors_defaults() {
+    let request = parse_request(&proxy_line(serde_json::json!({}))).expect("a proxy request");
+    assert_eq!(request.request_id(), "proxy-1");
+    let Request::Proxy(proxy) = request else {
+        panic!("a proxy line parses as a proxy");
+    };
+    assert_eq!(proxy.input, MediaLocation::Path("/media/clip.mov".into()));
+    assert_eq!(proxy.output_path, std::path::Path::new("/proxies/clip.mp4"));
+    assert_eq!(proxy.long_edge, 960);
+    assert_eq!(proxy.keyframe_interval_seconds.to_bits(), 1.0_f64.to_bits());
+    assert_eq!(proxy.video_codec, ProxyVideoCodec::H264);
+    assert_eq!(proxy.audio, ProxyAudio::CopyOrAac);
+    assert_eq!(proxy.hdr, ProxyHdr::Reject);
+    assert!(!proxy.overwrite);
+}
+
+#[test]
+fn a_proxy_request_takes_every_field() {
+    let line = proxy_line(serde_json::json!({
+        "input": "https://media.example/clip.mov", "outputPath": "/proxies/clip.MP4",
+        "overwrite": true, "longEdge": 1280, "keyframeIntervalSeconds": 0.5,
+        "videoCodec": "h264", "audio": "discard", "hdr": "reject"
+    }));
+    let Ok(Request::Proxy(proxy)) = parse_request(&line) else {
+        panic!("a proxy line parses as a proxy");
+    };
+    assert_eq!(proxy.input.url(), Some("https://media.example/clip.mov"));
+    assert!(proxy.overwrite);
+    assert_eq!(proxy.long_edge, 1280);
+    assert_eq!(proxy.keyframe_interval_seconds.to_bits(), 0.5_f64.to_bits());
+    assert_eq!(proxy.audio, ProxyAudio::Discard);
+}
+
+#[test]
+fn a_proxy_request_refuses_what_it_cannot_make() {
+    for (fields, code, named) in [
+        (
+            serde_json::json!({"longEdge": 1}),
+            "INVALID_INPUT",
+            "longEdge",
+        ),
+        (
+            serde_json::json!({"longEdge": alpha2_model::MAX_CANVAS_DIMENSION + 1}),
+            "INVALID_INPUT",
+            "longEdge",
+        ),
+        (
+            serde_json::json!({"longEdge": 960.5}),
+            "INVALID_REQUEST",
+            "960.5",
+        ),
+        (
+            serde_json::json!({"keyframeIntervalSeconds": 0}),
+            "INVALID_INPUT",
+            "keyframeIntervalSeconds",
+        ),
+        (
+            serde_json::json!({"keyframeIntervalSeconds": 61}),
+            "INVALID_INPUT",
+            "keyframeIntervalSeconds",
+        ),
+        (
+            serde_json::json!({"outputPath": "/proxies/clip.mov"}),
+            "INVALID_INPUT",
+            "outputPath",
+        ),
+        (
+            serde_json::json!({"outputPath": ""}),
+            "INVALID_INPUT",
+            "outputPath",
+        ),
+        (
+            serde_json::json!({"outputPath": "https://media.example/clip.mp4"}),
+            "INVALID_REQUEST",
+            "outputPath",
+        ),
+        (
+            serde_json::json!({"input": "http://media.example/clip.mov"}),
+            "INVALID_REQUEST",
+            "https:",
+        ),
+        (
+            serde_json::json!({"videoCodec": "hevc"}),
+            "INVALID_REQUEST",
+            "hevc",
+        ),
+        (
+            serde_json::json!({"audio": "copy"}),
+            "INVALID_REQUEST",
+            "copy_or_aac",
+        ),
+        (
+            serde_json::json!({"hdr": "tonemap_sdr"}),
+            "INVALID_REQUEST",
+            "tonemap_sdr",
+        ),
+        (
+            serde_json::json!({"output": "/proxies/clip.mp4"}),
+            "INVALID_REQUEST",
+            "output",
+        ),
+    ] {
+        let error = parse_request(&proxy_line(fields.clone()))
+            .err()
+            .unwrap_or_else(|| panic!("{fields} parses"));
+        assert_eq!(error.code, code, "{fields}: {error}");
+        assert!(error.message.contains(named), "{fields}: {error}");
+    }
+}
+
+#[test]
+fn a_proxy_is_never_larger_than_its_original_and_has_even_edges() {
+    for (shown, long_edge, size) in [
+        ((3840, 2160), 960, (960, 540)),
+        ((2160, 3840), 960, (540, 960)),
+        ((640, 360), 960, (640, 360)),
+        ((641, 361), 960, (642, 362)),
+        ((4096, 2160), 960, (960, 506)),
+        ((1920, 1080), 1280, (1280, 720)),
+        ((4000, 2), 960, (960, 2)),
+        ((1, 1), 2, (2, 2)),
+    ] {
+        assert_eq!(proxy_size(shown, long_edge), size, "{shown:?}");
+    }
+}
+
+#[test]
+fn a_proxy_result_names_every_field_and_writes_absent_ones_as_null() {
+    let result = GenerateProxyResult {
+        output: "/proxies/clip.mp4".to_owned(),
+        width: 960,
+        height: 540,
+        frame_rate: alpha2_time::FrameRate::new(30_000, 1_001).ok(),
+        duration_ticks: Some(120_000),
+        audio_sample_rate: None,
+        audio_codec: None,
+        audio_copied: false,
+        video_encoder: "h264_nvenc".to_owned(),
+        video_pipeline: "readback".to_owned(),
+        hardware_decode: true,
+        hardware_fallback_reason: None,
+        bytes: 5,
+        elapsed_ms: 1.5,
+    };
+    assert_eq!(
+        serde_json::to_value(result).expect("JSON"),
+        serde_json::json!({
+            "output": "/proxies/clip.mp4", "width": 960, "height": 540,
+            "frameRate": {"num": 30_000, "den": 1_001}, "durationTicks": 120_000,
+            "audioSampleRate": null, "audioCodec": null, "audioCopied": false,
+            "videoEncoder": "h264_nvenc", "videoPipeline": "readback", "hardwareDecode": true,
+            "hardwareFallbackReason": null, "bytes": 5, "elapsedMs": 1.5
+        })
+    );
+}

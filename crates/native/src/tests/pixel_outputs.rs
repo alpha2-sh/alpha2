@@ -36,6 +36,7 @@ fn config(
         display: crate::VideoDisplay::default(),
         container,
         pixels,
+        keyframe_interval: None,
     }
 }
 

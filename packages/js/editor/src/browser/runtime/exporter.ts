@@ -73,11 +73,7 @@ import { secondsToTicks } from "alpha2/project";
 import type { AudioNodeRef, Project } from "alpha2/project";
 import { raceAbort } from "alpha2/abort";
 import { ExportMetrics } from "alpha2/export-metrics";
-import type {
-  AacEncoderProbe,
-  EncodeLatency,
-  VideoLatencyProbe,
-} from "alpha2/export-metrics";
+import type { EncodeLatency, VideoLatencyProbe } from "alpha2/export-metrics";
 import type {
   BrowserExportOptions,
   BrowserExportStem,
@@ -169,7 +165,6 @@ export interface ExportSinkLike {
   readonly appliedVideoRateControl?: AppliedVideoRateControl | null;
   readonly videoLatencyMode?: VideoEncoderLatencyMode | null;
   readonly videoLatencyProbe?: VideoLatencyProbe | null;
-  readonly aacPrimingProbe?: AacEncoderProbe | null;
   readonly videoEncoderAcceleration?: string | null;
   readonly videoCodecString?: string | null;
   readonly videoEncodeLatencyMs?: EncodeLatency;
@@ -943,10 +938,9 @@ export async function exportTimeline({
       // `quantizer` when the encoder accepted constant-quantizer encoding, else the bitrate path.
       appliedVideoRateControl: sink.appliedVideoRateControl ?? null,
       videoLatencyMode: sink.videoLatencyMode ?? null,
-      // How latency mode and AAC priming were measured, and which video encoder was requested. A
-      // timed-out probe is reported, not kept.
+      // How latency mode was measured, and which video encoder was requested. A timed-out probe is
+      // reported, not kept.
       videoLatencyProbe: sink.videoLatencyProbe ?? null,
-      aacPrimingProbe: sink.aacPrimingProbe ?? null,
       videoEncoderAcceleration: sink.videoEncoderAcceleration ?? null,
       // The codec string the encoder opened (H.264 profile and level), and H.264 profiles this
       // browser refused first (a lower profile of the same codec, not a codec switch).

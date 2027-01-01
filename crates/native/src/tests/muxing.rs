@@ -435,7 +435,7 @@ fn assert_in_band_stream_is_repaired(name: &str, color: ColorMetadata) {
 
 #[test]
 fn the_colour_filter_rewrites_a_global_header_streams_sample_description() {
-    use alpha2_host_media::parameter_sets::{ParameterSetCodec, VideoSignal, sequence_facts};
+    use alpha2_container::parameter_sets::{ParameterSetCodec, VideoSignal, sequence_facts};
     let mut input = crate::decode::open_input(&alpha2_host_media::remote::SourceLocation::from(
         &corpus("h264-bt709-copy.mp4"),
     ))

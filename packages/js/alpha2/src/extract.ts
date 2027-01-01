@@ -1,6 +1,7 @@
 // `runExtractor` drives the engine's session in wasm over media the page or a worker decodes.
 // Re-exports the shared contract from `alpha2/extractor`.
 
+import type { VideoHeaderBinding } from "./chroma-siting.js";
 import { coded } from "./coded-error.js";
 import type { AudioTap, WasmCanvasRenderer } from "./effects.js";
 import { type SessionNeed, supplySessionNeed } from "./extract-io.js";
@@ -93,7 +94,7 @@ export interface WasmExtractSession extends WasmStepSession {
 }
 
 /** The part of the `alpha2/wasm` module {@link runExtractor} uses. */
-export interface ExtractBinding {
+export interface ExtractBinding extends VideoHeaderBinding {
   readonly ExtractSession: new (
     project: string,
     descriptor: string,

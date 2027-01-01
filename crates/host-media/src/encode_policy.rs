@@ -15,6 +15,16 @@ pub fn keyframe_interval(frame_rate: alpha2_time::FrameRate) -> i32 {
     i32::try_from(frames).unwrap_or(i32::MAX)
 }
 
+/// The key frame interval an encoder opens with: `asked`, at least one frame, or
+/// [`keyframe_interval`] of `frame_rate`.
+#[must_use]
+pub fn gop_size(frame_rate: alpha2_time::FrameRate, asked: Option<u32>) -> i32 {
+    asked.map_or_else(
+        || keyframe_interval(frame_rate),
+        |frames| i32::try_from(frames.max(1)).unwrap_or(i32::MAX),
+    )
+}
+
 /// The time base for frames at `rate`: the frame length (1001/30000 for 29.97 fps) when its
 /// denominator is within `limit`, else 1/D for the D within `limit` with the smallest worst-case
 /// rounding of frame times. 119.88 fps becomes 1/64000, off by at most 7/960000 s.

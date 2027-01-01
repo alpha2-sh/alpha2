@@ -1,0 +1,391 @@
+import {
+  ALL_FORMATS,
+  BufferTarget,
+  Conversion,
+  Input,
+  MP4,
+  Mp4OutputFormat,
+  Output,
+  QTFF,
+  Quality,
+  StreamTarget,
+  canEncodeAudio,
+  canEncodeVideo,
+} from "mediabunny";
+import {
+  MEMORY_OUTPUT_COPIES,
+  WritableFileDestination,
+} from "alpha2/export-destination";
+import { defaultAudioTrack, defaultVideoTrack } from "alpha2/mediabunny";
+import { EditorError } from "../../core/document.js";
+import { displaySize, probeEvidence } from "./fingerprint.js";
+import { proxyDirectory } from "./proxy-storage.js";
+import { mediaSource } from "./range-file.js";
+
+/** A proxy's longer displayed edge, in pixels, unless its maker asks for another. */
+export const PROXY_LONG_EDGE = 960;
+
+/**
+ * The size of a proxy whose original is displayed at `shown`: its longer edge at most `longEdge`,
+ * never enlarged, each edge rounded to an even number.
+ * @param {{ readonly width: number, readonly height: number }} shown
+ * @param {number} [longEdge]
+ * @returns {{ width: number, height: number }}
+ */
+export function proxyTargetSize(shown, longEdge = PROXY_LONG_EDGE) {
+  const scale = Math.min(1, longEdge / Math.max(shown.width, shown.height));
+  const even = (value) => Math.max(2, 2 * Math.round((value * scale) / 2));
+  return { width: even(shown.width), height: even(shown.height) };
+}
+
+/** @typedef {import("../types.js").ProxyRecord} ProxyRecord */
+
+/**
+ * The memory proxies may take, for a browser without files to write: `limit` for all of them, of
+ * which other proxies take `others`.
+ * @typedef {{ readonly limit: number, readonly others: number }} ProxyMemory
+ */
+
+/**
+ * What to convert and where to: `unfinished` is the file's name in the proxy directory while it is
+ * written.
+ * @typedef {{
+ *   readonly file: File | import("../types.js").RangeFile,
+ *   readonly fingerprint: import("alpha2/project").MediaFingerprint,
+ *   readonly unfinished: string,
+ *   readonly longEdge: number,
+ *   readonly memory: ProxyMemory,
+ *   readonly stallMs: number,
+ * }} ProxyRequest
+ */
+
+/**
+ * Converts as `request` asks. Resolves to the proxy's record and, where no file can be written, the
+ * proxy in memory; else `file` is `null` and the proxy is finished under `request.unfinished`,
+ * which the caller also removes after a rejection. Rejects with `signal.reason` once `signal`
+ * aborts, and with `proxy_stalled` after `request.stallMs` without progress.
+ * @param {ProxyRequest} request
+ * @param {{ signal?: AbortSignal, onProgress?: (fraction: number) => void, engine: () => Promise<import("./media-end.js").EngineWasm> }} options
+ * @returns {Promise<{ record: ProxyRecord, file: File | null }>}
+ */
+export async function convertProxy(
+  { file, fingerprint, unfinished, longEdge, memory, stallMs },
+  { signal, onProgress, engine },
+) {
+  signal?.throwIfAborted();
+  const input = new Input({
+    source: mediaSource(file, { cache: false }),
+    formats: ALL_FORMATS,
+  });
+  // Installed before setup awaits, so an earlier abort cancels the conversion once it exists.
+  let cancel = () => {};
+  const onAbort = () => cancel();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const video = await defaultVideoTrack(input);
+    if (!video) throw proxyWithoutVideo(file);
+    const space = await video.getColorSpace().catch(() => null);
+    // The browser's scaler tone-maps HDR its own way, so the proxy would not match the original.
+    if (space?.transfer === "pq" || space?.transfer === "hlg")
+      throw new EditorError(
+        "unsupported_media",
+        `${file.name} is HDR; the browser cannot make a proxy that keeps its color`,
+        "proxy",
+      );
+    // Proxies have square pixels, so use the original's displayed size.
+    const target = proxyTargetSize(
+      await displaySize(video, await engine()),
+      longEdge,
+    );
+    const audio = await defaultAudioTrack(input);
+    // AAC keeps any sample rate, else PCM; Opus would resample and the engine would refuse the
+    // proxy.
+    const audioCodec =
+      audio &&
+      ((await copiesAac(input, audio)) ||
+        (await canEncodeAudio("aac", {
+          numberOfChannels: audio.numberOfChannels,
+          sampleRate: audio.sampleRate,
+        }).catch(() => false)))
+        ? "aac"
+        : "pcm-s16";
+    signal?.throwIfAborted();
+    const convert = async (encoder) => {
+      cancel = () => {};
+      const sink = await openOutput(unfinished, memory);
+      let stallTimer = 0;
+      try {
+        const output = new Output({
+          // No fast start: samples stream out as muxed and nothing rewrites the payload.
+          format: new Mp4OutputFormat({ fastStart: false }),
+          target: sink.target,
+        });
+        // Raced against the conversion, since a stalled encoder may not settle even when cancelled.
+        let stalled = null;
+        /** @type {Conversion | null} */
+        let conversion = null;
+        let failStalled = () => {};
+        const stall = new Promise((_, reject) => {
+          failStalled = reject;
+        });
+        const armStall = () => {
+          clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => {
+            stalled = new EditorError(
+              "proxy_stalled",
+              `The proxy of ${file.name} made no progress for ${Math.round(stallMs / 1000)} s; the browser's video decoder or encoder stopped`,
+              "proxy",
+            );
+            failStalled(stalled);
+            cancel();
+          }, stallMs);
+        };
+        // Discard before the output closes it so a cancelled proxy is never committed.
+        cancel = () => {
+          void sink.discard();
+          if (conversion) void conversion.cancel();
+          else failStalled(signal?.reason);
+        };
+        sink.onOverflow = cancel;
+        signal?.throwIfAborted();
+        armStall();
+        const initialized = Conversion.init({
+          input,
+          output,
+          tracks: "all",
+          // Without it a conversion starts at the first frame, shifting an original with a late
+          // one.
+          trim: { start: 0 },
+          video: (track) =>
+            track === video
+              ? {
+                  width: target.width,
+                  height: target.height,
+                  fit: "fill",
+                  ...encoder,
+                  keyFrameInterval: 1,
+                  quality: new Quality({
+                    quality: "high",
+                    preferBitrate: true,
+                  }),
+                }
+              : { discard: true },
+          audio: (track) =>
+            track === audio ? { codec: audioCodec } : { discard: true },
+          showWarnings: false,
+        });
+        initialized.catch(() => {});
+        conversion = await Promise.race([initialized, stall]);
+        if (!conversion.isValid)
+          throw new EditorError(
+            "unsupported_media",
+            `Cannot make a proxy of ${file.name}: ${conversion.discardedTracks
+              .map((track) => track.reason)
+              .join(", ")}`,
+            "proxy",
+          );
+        // The engine reads a proxy only with every stream its original's fingerprint records.
+        const left = conversion.discardedTracks.find(
+          ({ track }) =>
+            track === video || (track === audio && fingerprint.streams?.audio),
+        );
+        if (left)
+          throw new EditorError(
+            "unsupported_media",
+            `Cannot make a proxy of ${file.name}: this browser cannot convert its ${left.track === video ? "video" : "audio"} (${left.reason})`,
+            "proxy",
+          );
+        conversion.onProgress = (fraction) => {
+          armStall();
+          onProgress?.(fraction);
+        };
+        armStall();
+        const executed = conversion.execute();
+        executed.catch(() => {});
+        try {
+          await Promise.race([executed, stall]);
+        } catch (error) {
+          signal?.throwIfAborted();
+          throw stalled ?? sink.failure ?? error;
+        } finally {
+          clearTimeout(stallTimer);
+        }
+        signal?.throwIfAborted();
+        if (stalled) throw stalled;
+        if (sink.failure) throw sink.failure;
+        cancel = () => {};
+        const proxy = await sink.file();
+        const evidence = await probeEvidence(proxy, {
+          engine,
+        });
+        const shape = evidence.streams?.video;
+        /** @type {ProxyRecord} */
+        const record = {
+          made_from: fingerprint,
+          width: shape?.width ?? 0,
+          height: shape?.height ?? 0,
+          ...(shape?.frame_rate ? { frame_rate: shape.frame_rate } : {}),
+          ...(evidence.duration_ticks === undefined
+            ? {}
+            : { duration_ticks: evidence.duration_ticks }),
+          ...(evidence.streams?.audio
+            ? { audio_sample_rate: evidence.streams.audio.sample_rate }
+            : {}),
+        };
+        if (
+          !record.width ||
+          !record.height ||
+          (fingerprint.streams?.audio && record.audio_sample_rate === undefined)
+        )
+          throw new EditorError(
+            "unsupported_media",
+            `Cannot make a proxy of ${file.name}: the converted file lacks its ${record.width && record.height ? "audio" : "video"}`,
+            "proxy",
+          );
+        return { record, file: sink.onDisk ? null : proxy };
+      } catch (error) {
+        clearTimeout(stallTimer);
+        await sink.discard().catch(() => {});
+        throw error;
+      }
+    };
+    const refused = (error) =>
+      signal?.aborted ||
+      (error instanceof EditorError && error.code !== "unsupported_media");
+    const hardware = await hardwareEncoding(video, target);
+    if (hardware)
+      try {
+        return await convert(hardware);
+      } catch (error) {
+        if (refused(error)) throw error;
+      }
+    try {
+      return await convert({});
+    } catch (error) {
+      if (error instanceof EditorError || refused(error)) throw error;
+      // The browser may have chosen a hardware decoder or encoder that fails.
+      return await convert({ hardwareAcceleration: "prefer-software" }).catch(
+        (again) => {
+          throw refused(again) ? again : error;
+        },
+      );
+    }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    input.dispose();
+  }
+}
+
+/**
+ * The options for H.264 in hardware, or `null` where this browser does not both decode `video` and
+ * encode `size` in hardware: mediabunny's hint covers both.
+ */
+async function hardwareEncoding(video, { width, height }) {
+  const hardwareAcceleration = "prefer-hardware";
+  try {
+    const config = await video.getDecoderConfig();
+    const [decodes, encodes] = await Promise.all([
+      VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration }),
+      canEncodeVideo("avc", { width, height, hardwareAcceleration }),
+    ]);
+    return decodes.supported && encodes
+      ? { codec: "avc", hardwareAcceleration }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function copiesAac(input, audio) {
+  const format = await input.getFormat();
+  return audio.codec === "aac" && (format === MP4 || format === QTFF);
+}
+
+/**
+ * Where a proxy is written: the file `unfinished` in the proxy directory, or memory within
+ * `memory`. `target` takes the muxer's writes, `file()` reads what they made, and `discard()` stops
+ * writing.
+ */
+async function openOutput(unfinished, memory) {
+  const directory = await proxyDirectory();
+  /** @type {FileSystemFileHandle | null} */
+  let handle = null;
+  let writable = null;
+  if (directory)
+    try {
+      handle = await directory.getFileHandle(unfinished, { create: true });
+      if (typeof handle.createWritable === "function")
+        writable = await handle.createWritable();
+    } catch {
+      writable = null;
+    }
+  if (writable && handle) {
+    const written = handle;
+    const destination = new WritableFileDestination(writable);
+    /** @type {Promise<void> | null} */
+    let discarding = null;
+    return {
+      onDisk: true,
+      target: new StreamTarget(destination.writable, { chunked: false }),
+      get failure() {
+        const failure = destination.failure;
+        return failure
+          ? proxyNotKept(failure.code === "STORAGE_QUOTA_EXCEEDED", failure)
+          : null;
+      },
+      onOverflow: () => {},
+      file: () => written.getFile(),
+      discard: () => (discarding ??= destination.abort().catch(() => {})),
+    };
+  }
+  // An empty file a browser without `createWritable` could not fill.
+  if (handle) await directory?.removeEntry(unfinished).catch(() => {});
+  const target = new BufferTarget();
+  const sink = {
+    onDisk: false,
+    target,
+    /** @type {EditorError | null} */
+    failure: null,
+    onOverflow: () => {},
+    file: async () =>
+      new File([target.buffer], "proxy.mp4", { type: "video/mp4" }),
+    discard: async () => {},
+  };
+  target.onwrite = (_start, end) => {
+    if (sink.failure) return;
+    sink.failure = memoryRefusal(end, memory);
+    if (sink.failure) sink.onOverflow();
+  };
+  return sink;
+}
+
+/**
+ * Why a proxy of `bytes` cannot be kept in memory, or `null`.
+ * @param {number} bytes
+ * @param {ProxyMemory} memory
+ */
+export function memoryRefusal(bytes, { limit, others }) {
+  if (bytes <= (limit - others) / MEMORY_OUTPUT_COPIES) return null;
+  const megabytes = (count) => `${Math.round(count / 1e6)} MB`;
+  return new EditorError(
+    "resource_limit",
+    `This browser cannot keep proxies on disk, and the proxies kept in memory may take at most ${megabytes(limit)} together, the copies made while one is written included. ${others ? `The others take ${megabytes(others)}: remove some, or preview` : "Preview"} from the original instead.`,
+    "proxy",
+  );
+}
+
+export function proxyWithoutVideo(file) {
+  return new EditorError(
+    "unsupported_media",
+    `${file.name} has no video to proxy`,
+    "proxy",
+  );
+}
+
+export function proxyNotKept(outOfSpace, cause) {
+  return new EditorError(
+    outOfSpace ? "storage_quota_exceeded" : "proxy_write_failed",
+    `The proxy could not be kept: ${cause.message}`,
+    "proxy",
+  );
+}

@@ -237,6 +237,7 @@ const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js
 const { Alpha2Player } = await import("/packages/js/alpha2/dist/player.js");
 const { DecoderRefillCoordinator } = await import("/packages/js/alpha2/dist/media.js");
 const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const headers = await loadHeaderReader();
 const { BufferTarget, canEncodeVideo, Mp4OutputFormat, Output, VideoSample, VideoSampleSource } = await import("mediabunny");
 const query = new URL(location.href).searchParams;
 const FRAME = 4000;
@@ -297,7 +298,7 @@ self.postMessage({ type: "test-ready" });
     worker.addEventListener("error", (event) => reject(new Error(event.message)), { once: true });
   });
   const asked = [];
-  const coordinator = new DecoderRefillCoordinator((id) => MediabunnyVideoDecoder.open(id, files[id]), (frame) => player.uploadVideoFrame(frame));
+  const coordinator = new DecoderRefillCoordinator((id) => MediabunnyVideoDecoder.open(id, files[id], headers), (frame) => player.uploadVideoFrame(frame));
   const player = new Alpha2Player(new WorkerRenderBackend(worker), {
     lookAheadTicks,
     onRefill: async (requests) => {

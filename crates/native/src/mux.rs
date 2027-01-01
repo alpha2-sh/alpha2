@@ -120,7 +120,21 @@ impl Muxer {
         video: VideoStream,
         audio: Option<AudioStream>,
     ) -> Result<Self, EncodeError> {
-        let mut unwritten = Unwritten::open(path, container, video, audio)?;
+        let partial = PartialOutput::claim(&path.into(), SeekNeed::Required)?;
+        Self::open_claimed(partial, container, video, audio)
+    }
+
+    /// [`Self::open_streams`] on an output the caller has claimed.
+    ///
+    /// # Errors
+    /// As [`Self::open_streams`], short of the claim.
+    pub(crate) fn open_claimed(
+        partial: PartialOutput,
+        container: Container,
+        video: VideoStream,
+        audio: Option<AudioStream>,
+    ) -> Result<Self, EncodeError> {
+        let mut unwritten = Unwritten::open(partial, container, video, audio)?;
         unwritten
             .format
             .write_header(&mut crate::convert::muxer_header_options(container))
@@ -156,7 +170,7 @@ impl Muxer {
         audio: Option<AudioStreamConfig>,
     ) -> Result<Self, EncodeError> {
         let unwritten = Unwritten::open(
-            path,
+            PartialOutput::claim(&path.into(), SeekNeed::Required)?,
             container,
             VideoStream {
                 parameters: video.extract_codecpar(),
@@ -500,18 +514,16 @@ struct Unwritten {
 }
 
 impl Unwritten {
-    /// Claims the partial beside `path`, opens the muxer on it, and adds the streams.
+    /// Opens the muxer on `partial` and adds the streams.
     ///
     /// # Errors
     /// As [`Muxer::open_streams`], short of the header.
     fn open(
-        path: impl Into<OutputTarget>,
+        partial: PartialOutput,
         container: Container,
         video: VideoStream,
         audio: Option<AudioStream>,
     ) -> Result<Self, EncodeError> {
-        let target = path.into();
-        let partial = PartialOutput::claim(&target, SeekNeed::Required)?;
         let mut format = crate::partial::open_muxer(&partial, container)?;
         let global_header =
             format.oformat().flags & i32::try_from(ffi::AVFMT_GLOBALHEADER).unwrap_or(0) != 0;

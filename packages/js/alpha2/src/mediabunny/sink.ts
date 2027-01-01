@@ -28,16 +28,12 @@ import {
 } from "../containers.js";
 import type { PositionedWrite } from "../export-destination.js";
 import { ExportFailureError } from "../export-failure.js";
-import type { AacEncoderProbe, VideoLatencyProbe } from "../export-metrics.js";
+import type { VideoLatencyProbe } from "../export-metrics.js";
 import type { BrowserEncodeSink, ExportedFrame } from "../exporter.js";
 import { type BrowserAudioBlock, validateStallTimeout } from "../media.js";
 import { interleavePcm } from "../pcm.js";
 import type { VideoRateControl } from "../rate-control.js";
-import {
-  AAC_CODEC_STRING,
-  AAC_FRAME_FRAMES,
-  aacEncoderPrimingProbe,
-} from "./audio-encoder-probe.js";
+import { AAC_CODEC_STRING, AAC_FRAME_FRAMES } from "./audio-encoder-probe.js";
 import type { AudioResampler, AudioResamplerBinding } from "./shared.js";
 import {
   tenBitCodecString,
@@ -252,6 +248,15 @@ function reservedIndex(
   };
 }
 
+function encodedColor(frame: VideoFrame): VideoColorSpaceInit | undefined {
+  if (frame.format === null || /^(RGB|BGR)/.test(frame.format))
+    return undefined;
+  const { primaries, transfer, matrix, fullRange } = frame.colorSpace;
+  if (!primaries || !transfer || !matrix || fullRange === null)
+    return undefined;
+  return { primaries, transfer, matrix, fullRange };
+}
+
 function pastLength(what: string, index: ReservedIndex): ExportFailureError {
   return new ExportFailureError({
     code: "INVALID_INPUT",
@@ -330,8 +335,8 @@ export class MediabunnySink
   #latencyProbe?: VideoLatencyProbe;
   #acceleration?: "no-preference" | "prefer-software";
   readonly #addedAt = new Map<number, number>();
+  #frameColor?: VideoColorSpaceInit;
   #encodeLatency = { totalMs: 0, maxMs: 0, count: 0 };
-  #aacProbe?: AacEncoderProbe;
   readonly #stallTimeoutMs: number;
   #framesIn = 0;
   #framesOut = 0;
@@ -344,9 +349,7 @@ export class MediabunnySink
   readonly #audioCodec?: ExportAudioCodec;
   #pcmFrames = 0;
   #pcmRate?: number;
-  readonly #audioBitrate?: number;
-  #audioDelay?: Promise<number>;
-  #audioLeadWritten = false;
+  #audioEncoder: "unasked" | "opening" | "open" = "unasked";
   readonly #audioRate?: number;
   readonly #audioResampler?: AudioResamplerBinding;
   #audioConverter?: EncoderRateConverter;
@@ -426,7 +429,6 @@ export class MediabunnySink
         throw new RangeError("audioSampleRate must be a positive integer");
       this.#audioRate = rate;
       this.#audioCodec = options.audioCodec;
-      this.#audioBitrate = options.audioBitrate;
       this.#audioResampler = options.audioResampler;
       this.#audio = new AudioSampleSource({
         codec: options.audioCodec,
@@ -434,6 +436,9 @@ export class MediabunnySink
         ...(options.audioCodec === "aac"
           ? { fullCodecString: AAC_CODEC_STRING }
           : {}),
+        onEncodedPacket: () => {
+          this.#audioEncoder = "open";
+        },
       });
     }
     if (!this.#hasVideo && this.#audio === undefined)
@@ -525,7 +530,11 @@ export class MediabunnySink
               : { bitrate: config.bitrate }),
           };
         },
-        onEncodedPacket: (packet) => {
+        onEncodedPacket: (packet, metadata) => {
+          // Safari 27.2 names one constant color, full range among it, for every H.264 and HEVC track:
+          // https://github.com/WebKit/WebKit/blob/safari-7625.2.8.11-branch/Source/WebKit/GPUProcess/webrtc/LibWebRTCCodecsProxy.mm#L370
+          if (metadata?.decoderConfig && this.#frameColor)
+            metadata.decoderConfig.colorSpace = this.#frameColor;
           this.#framesOut += 1;
           this.#madeProgress();
           const key = Math.round(packet.timestamp * 1_000_000);
@@ -619,11 +628,6 @@ export class MediabunnySink
     return { mean: count === 0 ? 0 : totalMs / count, max: maxMs, count };
   }
 
-  /** Undefined before the first AAC block. */
-  get aacPrimingProbe(): AacEncoderProbe | undefined {
-    return this.#aacProbe;
-  }
-
   /**
    * The video track as its own sink, for runners sharing the file. Throws `RangeError` if absent.
    */
@@ -711,6 +715,7 @@ export class MediabunnySink
       timestamp: seconds,
       duration: this.#frameDuration,
     });
+    if (this.#framesIn === 0) this.#frameColor = encodedColor(output.frame);
     if (this.#framesOut >= this.#framesIn) this.#madeProgress();
     this.#framesIn += 1;
     this.#addedAt.set(
@@ -840,31 +845,15 @@ export class MediabunnySink
     startSample: number,
     sampleRate: number,
   ): Promise<void> {
-    if (!(this.#audio instanceof AudioSampleSource))
-      throw new Error("audio track is not configured");
-    // The muxer trims AAC priming placed before zero (edit list, negative Matroska block times);
-    // Opus states its own in its header.
-    let delay = 0;
-    if (this.#audioCodec === "aac" && this.#audioBitrate !== undefined) {
-      delay = await (this.#audioDelay ??= aacEncoderPrimingProbe({
+    // ISO/IEC 14496-3 4.6.11: a decoder adds each AAC frame to the half of the one before it, so sound
+    // in the first frame is damaged, and Chrome's encoder on Windows puts no frame of its own first.
+    if (this.#audioCodec === "aac" && this.#audioEncoder === "unasked")
+      await this.#addAudio(
+        channels.map(() => new Float32Array(AAC_FRAME_FRAMES)),
+        startSample - AAC_FRAME_FRAMES,
         sampleRate,
-        numberOfChannels: channels.length,
-        bitrate: this.#audioBitrate,
-      }).then((probe) => {
-        this.#aacProbe = probe;
-        return probe.delay;
-      }));
-      // Safari's encoder drops its first input frame, so lead with a frame of silence.
-      if (!this.#audioLeadWritten) {
-        this.#audioLeadWritten = true;
-        await this.#addAudio(
-          channels.map(() => new Float32Array(AAC_FRAME_FRAMES)),
-          startSample - AAC_FRAME_FRAMES - delay,
-          sampleRate,
-        );
-      }
-    }
-    await this.#addAudio(channels, startSample - delay, sampleRate);
+      );
+    await this.#addAudio(channels, startSample, sampleRate);
   }
 
   async #addAudio(
@@ -885,10 +874,46 @@ export class MediabunnySink
       timestamp: startSample / sampleRate,
     });
     try {
-      await this.#audio.add(sample);
+      const added = this.#audio.add(sample);
+      await (this.#audioEncoder === "open"
+        ? added
+        : this.#untilEncoderOpens(added));
     } finally {
       sample.close();
     }
+  }
+
+  // mediabunny measures the encoder's delay before the first sample, without a time limit.
+  #untilEncoderOpens(added: Promise<void>): Promise<void> {
+    this.#audioEncoder = "opening";
+    const waiting = new ActiveStopwatch();
+    return new Promise<void>((resolve, reject) => {
+      const stop = waiting.onTick(() => {
+        if (this.#audioEncoder === "open") return stop();
+        const waited = waiting.elapsed();
+        if (waited < this.#stallTimeoutMs) return;
+        reject(
+          Object.assign(
+            coded(
+              "ENCODE_STALLED",
+              `audio encoder stalled: not open after ${Math.round(waited)} ms`,
+            ),
+            {
+              failure: {
+                code: "GPU_TIMEOUT",
+                phase: "encode",
+                stage: "encoder-stalled",
+                resource: "unknown",
+              },
+            },
+          ),
+        );
+      });
+      added.then(() => {
+        this.#audioEncoder = "open";
+        resolve();
+      }, reject);
+    }).finally(() => waiting.dispose());
   }
 
   /**
@@ -980,9 +1005,16 @@ export class MediabunnySink
       this.#audioConverter.free();
     }
     try {
-      // mediabunny ignores a cancel while finalizing; `finish` then refuses to commit.
-      if (this.#output.state === "started" || this.#output.state === "pending")
-        await this.#output.cancel();
+      // mediabunny's cancel waits for a finalize under way and for an audio encoder that is opening,
+      // and neither has a time limit. `finish` refuses to commit after an abort.
+      if (
+        this.#output.state === "started" ||
+        this.#output.state === "pending"
+      ) {
+        const cancelled = this.#output.cancel();
+        if (this.#audioEncoder === "opening") void cancelled.catch(() => {});
+        else await cancelled;
+      }
     } finally {
       await this.#discard(reason);
     }

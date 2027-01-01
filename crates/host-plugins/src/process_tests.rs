@@ -1711,6 +1711,7 @@ fn isolated_worker_receives_resolved_gpu_hints_in_begin_context() {
         let received: GpuHints =
             serde_json::from_value(begin_json["gpu"].clone()).expect("gpu hints");
         assert_eq!(received, env.hints(gpu_policy), "{name}");
+        assert_eq!(begin_json["isolated"], json!(true), "{name}");
     }
 }
 

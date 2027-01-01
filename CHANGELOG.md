@@ -2,6 +2,101 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.16.0] - 2027-01-01
+
+### Breaking
+
+- `@alpha2-sh/editor`: `videoConversion` of a bridge applies to its preview only. `startExport`
+  converts with the engine unless its own option says otherwise, and timeline frames read for an
+  extractor always do.
+- npm package `alpha2`: what reads a video stream's headers takes the loaded `alpha2/wasm` module.
+  `MediabunnyVideoDecoder.open(id, resource, wasm, options)`,
+  `new WebCodecsVideoDecoder(id, source, wasm, options)`, `MediabunnyVideoInput.open(wasm)`;
+  `chromaSitingForStream`, `sampleAspectForStream` and `visibleSizeForStream` as the first argument;
+  `streamChromaSiting`, `streamSampleAspect` and `streamVisibleSize` after the packets. The engine
+  binding of `MediabunnyAdapterFactory`, `ExtractBinding` and `ProcessBinding` must have
+  `videoStreamFacts`.
+- `alpha2/mediabunny`: `readVideoOrientation` takes a track instead of a track ID,
+  `videoSettingsChange` the track's number among its kind, and `mp4MoovAudioSpeakers` an audio track
+  number instead of a `track_ID`, as does `alpha2_container::mp4_moov_speakers`.
+- Removed `readMatroskaCodecDelay`, `aacEncoderDelay`, `aacEncoderPrimingProbe`, `AacEncoderProbe`,
+  `AacProbeOutcome` and the `aacPrimingProbe` field of export reports. mediabunny measures the
+  encoder's priming.
+- Rust: `alpha2_host_media::parameter_sets` is `alpha2_container::parameter_sets`.
+
+### Added
+
+- `generateProxy` in `@alpha2-sh/node` and the host protocol operation `proxy` make an H.264 MP4
+  proxy of one media file on the export path, with the original's picture times and sound.
+  `capabilities.features.proxyGeneration` says whether the host can.
+- `BrowserBridgeOptions.proxyStore` (`ProxyStoreLike`) and `createProxyStore` in
+  `@alpha2-sh/editor/browser`: an application keeps and makes proxies itself. A stored proxy may be a
+  `File`, a `RangeFile` or `{ url, name, path? }`.
+- `runtimeAssets.proxyWorkerFactory` with the `@alpha2-sh/editor/proxy-worker` entry converts proxies
+  in a worker.
+- `videoStreamFacts` in `alpha2/wasm`, and `stream_facts` and an AV1 sequence header reader in
+  `alpha2_container::parameter_sets`.
+- `removedEncoderDelay` and `AudioTrackSink` in `alpha2/mediabunny`.
+- Plugins receive an optional `isolated` boolean in the `begin` context (`Context::isolated` in the
+  SDK): `true` when a native plugin runs in a worker process, where a crash fails only the run.
+
+### Changed
+
+- The bundled FFmpeg is 8.1.4 (was 8.1.3), with the same formats, encoders and library versions.
+- mediabunny is 1.66.8 (was 1.56.2). An application that also uses it should move to the same
+  version, or its bundle holds both.
+- A seek in an H.264 MP4 or MOV file in the browser leaves out pictures that no other picture needs,
+  and a scrub goes on from where the last one stopped. A file without such pictures decodes as many
+  as before.
+- In the editor, a new seek stops one that has shown no picture for 100 ms (longer after each stop
+  that showed nothing), so a drag over widely spaced keyframes keeps showing pictures. Up to five
+  frames before a scrub's answer are kept for steps back.
+- A browser proxy of an MP4 or MOV file copies its AAC, asks for the hardware H.264 coders where
+  there are any, and is encoded to a bitrate.
+- A browser reads the chroma siting, pixel aspect and cropping of H.264, HEVC and AV1 with the reader
+  a native host uses.
+- A WAV export of float samples has a `fact` chunk, and one of 24-bit samples is
+  `WAVE_FORMAT_EXTENSIBLE`, as FFmpeg writes them.
+
+### First-party plugins
+
+- `alpha2.transcribe` 1.4.0 runs on a Vulkan GPU on Windows and Linux x86-64, in a plugin worker
+  process of engine 0.16.0 or later. It continues on the CPU where there is no Vulkan, no GPU with
+  enough free memory, or a GPU that fails to load the model or the first window.
+
+### Fixed
+
+- On Windows with an NVIDIA GPU, a video smaller than the GPU decodes (VP9 and AV1 below 128x128,
+  HEVC below 144x144, H.264 below 48x64) is decoded in software. Its export failed with
+  `GPU_DEVICE_LOST` before.
+- On Linux, a video that changes midway to a size the GPU does not decode goes on in software. Its
+  export failed before.
+- macOS: an export of an H.264 or HEVC video whose left or top crop begins partway, such as a joined
+  or transport stream recording, showed the pictures from there on shifted.
+- macOS: an export that cut back into an MPEG-TS video, to a time between two keyframes, stopped with
+  "hardware accelerator failed to decode picture".
+- The chroma siting and pixel aspect of an HEVC stream whose predicted reference picture sets leave a
+  picture out, on native hosts.
+- In the browser, Opus in MP4, WebM and Ogg no longer plays early, and HE-AAC with an `iTunSMPB` tag
+  starts at its first sample.
+- Safari: MP3 and HE-AAC no longer play 12 to 66 ms early.
+- Safari: exported H.264 and HEVC files name their real color, BT.709 in limited range. They were
+  tagged as sRGB, and in MP4 and MKV as full range, so some players showed them washed out.
+- A browser export whose audio encoder never opens ends with `ENCODE_STALLED` instead of waiting.
+- In the editor, a pause left an old picture on screen after an edit made while Play was starting,
+  and when a second Play stopped the first before its frame was drawn.
+- A browser proxy whose encoder stopped before the first picture waited forever. It now fails as
+  `proxy_stalled`, and a cancel ends it.
+- A browser proxy is made with the software coders when the browser's hardware decoder fails on the
+  original, as Chrome's can on Linux. It failed with "Decoding error" before.
+
+### Known issues
+
+- On a busy Windows laptop the editor's preview can still show a picture 1 to 8 frames behind the
+  playhead after a pause, until the next seek or edit. The cause is not known.
+- In Firefox a browser proxy shows the preview in slightly wrong colors, greens a little darker for
+  example. Exports read the originals unless asked for the proxies.
+
 ## [0.15.0] - 2026-12-30
 
 ### Breaking

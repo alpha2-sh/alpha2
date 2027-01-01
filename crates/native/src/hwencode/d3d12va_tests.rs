@@ -140,6 +140,7 @@ fn request<'a>(
         output,
         container: alpha2_media::Container::Mp4,
         audio: None,
+        keyframe_interval: None,
     }
 }
 

@@ -27,6 +27,7 @@ import type { MediabunnyVideoDecoderOptions } from "alpha2/mediabunny";
 import type { BrowserDecodedFrame } from "alpha2/media";
 import type { ProviderSource } from "alpha2/project";
 import type { BrowserTextTexture } from "alpha2/text";
+import * as engineBinding from "alpha2/wasm";
 import { EditorError } from "../../core/document.js";
 import {
   containRect,
@@ -1322,6 +1323,7 @@ export class SourcePixels {
       video = await MediabunnyVideoDecoder.open(
         decoder.asset.id,
         shared.input,
+        engineBinding,
         options,
       );
     } catch (error) {
@@ -1410,7 +1412,7 @@ export class SourcePixels {
       this.#warmed.delete(oldest);
       shared.dispose();
     }
-    warmed.input.open().catch(() => {
+    warmed.input.open(engineBinding).catch(() => {
       if (this.#warmed.get(key) !== warmed) return;
       this.#warmed.delete(key);
       warmed.dispose();
