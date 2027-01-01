@@ -32,6 +32,8 @@ const DEPTH_STEP: u64 = 3;
 /// the stack.
 const MAX_SELECTOR_HOPS: u32 = 512;
 
+const TIMES_RULES_ARE_READ: u64 = 3;
+
 /// Most elements in the converted tree with `<use>` copies and markers in place. Matches usvg's
 /// own limit, which markers bypass.
 pub(super) const MAX_ELEMENTS: u64 = 1_000_000;
@@ -578,7 +580,9 @@ impl<'a> Count<'a> {
                 self.declared.insert(node.id(), declared);
             }
         }
-        self.matching = self.matching.saturating_add(read.saturating_mul(3));
+        self.matching = self
+            .matching
+            .saturating_add(read.saturating_mul(TIMES_RULES_ARE_READ));
         for &(property, value) in self.declared.values().chain(&self.rules).flatten() {
             self.inherits_wrapping |= wraps(property) && value == "inherit";
             self.names_outer_paint |= property.paints() && outer_paint(value).is_some();
@@ -626,9 +630,7 @@ impl<'a> Count<'a> {
     /// spent.
     fn match_styles(&mut self, doc: &'a Document<'_>) -> Result<(), ExtensionError> {
         let (sheet, read, mut bytes) = self.sheet(doc)?;
-        // usvg reads and matches the rules again, so this pass may spend half the budget and counts
-        // too, as does the scan for what neither reads.
-        self.matching = read.saturating_mul(3);
+        self.matching = read.saturating_mul(TIMES_RULES_ARE_READ);
         if sheet.rules.is_empty() {
             return Ok(());
         }

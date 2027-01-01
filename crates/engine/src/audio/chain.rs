@@ -62,14 +62,13 @@ pub(super) fn clip_slots(
                 id: clip.id.clone(),
                 chain_at,
                 chain: (!effects.is_empty() && chain_at == at).then(|| {
-                    // Built once to measure latency and history, then dropped.
-                    let (chain, _) = clip_processors(effects, layout, sample_rate, max_block);
+                    let (measured, _) = clip_processors(effects, layout, sample_rate, max_block);
                     ClipChain {
                         effects: effects.to_vec(),
                         chain: None,
                         ran_in: 0,
-                        latency: i64::from(chain.latency_samples()),
-                        histories: Histories::of(&chain),
+                        latency: i64::from(measured.latency_samples()),
+                        histories: Histories::of(&measured),
                         next_input: None,
                         lead: 0,
                     }
