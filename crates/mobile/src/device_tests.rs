@@ -662,7 +662,7 @@ fn left_edge_is_blue(
         .iter()
         .map(|frame| {
             let bytes = std::fs::read(output(*frame)).expect("png");
-            let still = alpha2_host_media::stills::decode_still(&bytes).expect("still");
+            let still = alpha2_media::stills::decode_still(&bytes).expect("still");
             let _ = std::fs::remove_file(output(*frame));
             let middle = (still.info.width * (still.info.height / 2) * 4) as usize;
             let [red, green, blue, _] = still.rgba[middle + 8..middle + 12] else {

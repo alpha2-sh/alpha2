@@ -92,6 +92,14 @@ pub(crate) fn typed_error<E: EngineTyped>(error: &E) -> JsValue {
     BindingError::typed(error).into()
 }
 
+/// The `Orientation` (1 to 8) in a picture's Exif metadata, 1 when it names none
+/// ([`alpha2_media::exif_orientation`]).
+#[wasm_bindgen(js_name = exifOrientation)]
+#[must_use]
+pub fn exif_orientation(exif: &[u8]) -> u16 {
+    alpha2_media::exif_orientation(exif).unwrap_or(1)
+}
+
 /// How many ticks after a source time a decoded frame's timestamp may fall and still be the
 /// frame shown there ([`alpha2_time::presentation_slack`]). The stream's timestamps are whole
 /// multiples of `num / den` seconds rounded to `quantum` units (0 for no rounding); an unknown

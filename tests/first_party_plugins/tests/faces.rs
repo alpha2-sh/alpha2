@@ -9,10 +9,10 @@ use alpha2_engine::extract::{
 };
 use alpha2_engine::{EngineProject, FrameProvider, FrameRenderer};
 use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, native_allowed, packed, probed_gpu};
-use alpha2_host_media::decode_still;
 use alpha2_host_plugins::{
     Fetch, Fetched, GpuPolicy, LoadRequest, PluginError, Policy, load, parse_manifest,
 };
+use alpha2_media::stills::decode_still;
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{DataSet, DataValues, Project};
 use alpha2_render::{CpuImage, CpuRenderer, CpuSource, RenderSize, SourceView};

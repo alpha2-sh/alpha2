@@ -5,7 +5,7 @@ use alpha2_ffmpeg_bridge::DemuxInput;
 use alpha2_host_media::ends::{MAX_COUNTED_REMOTE_BYTES, media_ends};
 use alpha2_host_media::remote::SourceLocation;
 use alpha2_host_media::request_watch::beat_request;
-use alpha2_host_media::{StillFormat, StillInfo};
+use alpha2_media::stills::{StillFormat, StillInfo};
 use alpha2_media::{CancelToken, DecodeError, SampleAspectRatio, StreamInfo, StreamKind};
 use alpha2_time::{FrameRate, MediaTime};
 use rsmpeg::avcodec::AVPacket;

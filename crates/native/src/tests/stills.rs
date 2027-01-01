@@ -1,6 +1,6 @@
 //! The pure-Rust still decoder against the `FFmpeg` host on every still fixture.
 
-use alpha2_host_media::stills::{StillFormat, decode_still};
+use alpha2_media::stills::{StillFormat, decode_still};
 
 use super::*;
 
@@ -450,37 +450,40 @@ fn a_turn_stored_after_the_picture_is_read() {
     ];
     let filler = vec![0; 1 << 21];
     let read = |name: &str| std::fs::read(corpus(name)).expect("fixture");
+    let prefixed = [&b"Exif\0\0"[..], &TURN_RIGHT].concat();
 
-    let mut png = read("parity-image.png");
-    let end = png.len() - 12;
-    let tail = png.split_off(end);
-    for (kind, data) in [(b"fiLl", &filler[..]), (b"eXIf", &TURN_RIGHT[..])] {
-        png.extend_from_slice(&u32::try_from(data.len()).expect("length").to_be_bytes());
-        png.extend_from_slice(kind);
-        png.extend_from_slice(data);
-        png.extend_from_slice(&[0; 4]);
-    }
-    png.extend_from_slice(&tail);
+    for exif in [&TURN_RIGHT[..], &prefixed] {
+        let mut png = read("parity-image.png");
+        let end = png.len() - 12;
+        let tail = png.split_off(end);
+        for (kind, data) in [(b"fiLl", &filler[..]), (b"eXIf", exif)] {
+            png.extend_from_slice(&u32::try_from(data.len()).expect("length").to_be_bytes());
+            png.extend_from_slice(kind);
+            png.extend_from_slice(data);
+            png.extend_from_slice(&[0; 4]);
+        }
+        png.extend_from_slice(&tail);
 
-    let mut webp = read("webp-lossy-alpha-250x100.webp");
-    for (kind, data) in [(b"FILL", &filler[..]), (b"EXIF", &TURN_RIGHT[..])] {
-        webp.extend_from_slice(kind);
-        webp.extend_from_slice(&u32::try_from(data.len()).expect("length").to_le_bytes());
-        webp.extend_from_slice(data);
-    }
-    let riff = u32::try_from(webp.len() - 8).expect("length");
-    webp[4..8].copy_from_slice(&riff.to_le_bytes());
+        let mut webp = read("webp-lossy-alpha-250x100.webp");
+        for (kind, data) in [(b"FILL", &filler[..]), (b"EXIF", exif)] {
+            webp.extend_from_slice(kind);
+            webp.extend_from_slice(&u32::try_from(data.len()).expect("length").to_le_bytes());
+            webp.extend_from_slice(data);
+        }
+        let riff = u32::try_from(webp.len() - 8).expect("length");
+        webp[4..8].copy_from_slice(&riff.to_le_bytes());
 
-    for (extension, bytes) in [("png", png), ("webp", webp)] {
-        let path = output_path("late-turn").with_extension(extension);
-        std::fs::write(&path, bytes).expect("write");
-        let facts = file_facts(&path, true, &CancelToken::default()).expect("facts");
-        std::fs::remove_file(&path).ok();
-        assert_eq!(
-            facts.probe.streams[0].orientation.rotation,
-            Rotation::Deg90,
-            "{extension}"
-        );
+        for (extension, bytes) in [("png", png), ("webp", webp)] {
+            let path = output_path("late-turn").with_extension(extension);
+            std::fs::write(&path, bytes).expect("write");
+            let facts = file_facts(&path, true, &CancelToken::default()).expect("facts");
+            std::fs::remove_file(&path).ok();
+            assert_eq!(
+                facts.probe.streams[0].orientation.rotation,
+                Rotation::Deg90,
+                "{extension}"
+            );
+        }
     }
 }
 
@@ -541,8 +544,8 @@ fn a_still_has_square_pixels_whatever_print_resolution_it_states() {
             SampleAspectRatio::default(),
             "{name}"
         );
-        let facts = alpha2_host_media::stills::probe_still(&fs::read(&path).expect("read"))
-            .expect("a still");
+        let facts =
+            alpha2_media::stills::probe_still(&fs::read(&path).expect("read")).expect("a still");
         assert_eq!(
             stream.dimensions,
             Some((facts.width, facts.height)),

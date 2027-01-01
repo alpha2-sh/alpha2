@@ -16,7 +16,7 @@ use crate::recovery::{
 use alpha2_host_media::audio_timeline::{SourceTimeline, continues};
 use alpha2_host_media::stills::probe_still_file;
 use alpha2_host_media::watched::Watched;
-use alpha2_host_media::{StillInfo, still_format};
+use alpha2_media::stills::{StillInfo, still_format};
 
 use crate::convert::{
     adapter_error, check_frame_size, codec_thread_budget, color_metadata, convert_video_frame,

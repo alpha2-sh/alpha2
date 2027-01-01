@@ -376,7 +376,8 @@ fn sparse_png(name: &str, length: u64) -> std::path::PathBuf {
 
 #[test]
 fn a_still_at_the_cap_passes_the_length_check() {
-    use crate::stills::{MAX_STILL_FILE_BYTES, StillFormat, probe_still_file};
+    use crate::stills::probe_still_file;
+    use alpha2_media::stills::{MAX_STILL_FILE_BYTES, StillFormat};
     let path = sparse_png("at", MAX_STILL_FILE_BYTES);
     let probed = probe_file(&path, false, &CancelToken::default());
     let direct = probe_still_file(&mut File::open(&path).expect("open"));
@@ -388,7 +389,8 @@ fn a_still_at_the_cap_passes_the_length_check() {
 
 #[test]
 fn a_still_one_byte_over_the_cap_is_refused_as_unsupported() {
-    use crate::stills::{MAX_STILL_FILE_BYTES, StillStream, probe_still_file};
+    use crate::stills::{StillStream, probe_still_file};
+    use alpha2_media::stills::MAX_STILL_FILE_BYTES;
     let path = sparse_png("over", MAX_STILL_FILE_BYTES + 1);
     let probed = probe_file(&path, false, &CancelToken::default());
     let direct = probe_still_file(&mut File::open(&path).expect("open"));

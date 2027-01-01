@@ -48,6 +48,7 @@ import {
   readUntil,
 } from "./range-file.js";
 import { decodeStill, stillRaster } from "./still.js";
+import { engineLoader } from "./media-end.js";
 import type { MediaFile } from "./assets.js";
 
 const TICKS_PER_SECOND = 120_000;
@@ -902,6 +903,7 @@ export class SourcePixels {
     if (!asset.file) throw new Error(`${asset.id} has no file to decode`);
     const bitmap = await decodeStill(
       readUntil(asset.file, this.#disposed.signal),
+      engineLoader(),
     );
     try {
       return stillRaster(bitmap) as StillRasterFrame;
