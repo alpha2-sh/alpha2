@@ -2651,6 +2651,7 @@ const input = new Input({
   source: new BlobSource(await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob()), formats: ALL_FORMATS,
 });
 const video = await input.getPrimaryVideoTrack();
+if (!(await video.canDecode())) skip("webcodecs-video", "this browser does not decode " + video.codec);
 const output = new Output({ format: new MovOutputFormat(), target: new BufferTarget() });
 const pictures = new EncodedVideoPacketSource("avc");
 const sound = new EncodedAudioPacketSource("pcm-s16");

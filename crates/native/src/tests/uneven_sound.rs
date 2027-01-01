@@ -96,6 +96,7 @@ fn sound_that_runs_slower_than_its_times_keeps_to_them_without_holes() {
     let (path, _) = matroska_pcm_of_packets(&[960], SECONDS, slow);
     let mut decoder = NativeAudioDecoder::open(&path, RATE).expect("open");
     let sound = sound_from(&mut decoder, None, usize::MAX);
+    drop(decoder);
     fs::remove_file(&path).expect("remove");
     let end = sound.start + i64::try_from(sound.planes[0].len()).expect("small");
     let stated = slow(SECONDS * i64::from(RATE));

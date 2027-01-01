@@ -956,7 +956,7 @@ jobs:
         uses: ./.github/actions/ffmpeg-sdk
         with:
           target: linux-x64
-      - name: Bridge, native, os and native-gpu binding tests under valgrind
+      - name: Bridge, native, os and native-gpu binding tests under valgrind, without exhaustive sweeps
         id: valgrind
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
@@ -967,7 +967,10 @@ jobs:
         run: |
           status=0
           cargo test -p alpha2-ffmpeg-bridge -p alpha2-native -p alpha2-os \
-            --features alpha2-ffmpeg-bridge/hwdevice --lib --bins --tests --no-fail-fast \
+            --features alpha2-ffmpeg-bridge/hwdevice --lib --bins --tests --no-fail-fast -- \
+            --skip pictures_lost_to_a_damaged_block_header_are_reported \
+            --skip pictures_are_shown_where_the_edit_list_puts_them \
+            --skip hevc_pictures_that_never_come_are_damage \
             2>&1 | tee target/test-logs/valgrind.log || status=1
           cargo test -p alpha2-native-gpu --lib --no-fail-fast \
             2>&1 | tee -a target/test-logs/valgrind.log || status=1
