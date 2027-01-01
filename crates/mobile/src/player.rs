@@ -2594,18 +2594,13 @@ impl State {
                 .store(self.position.ticks(), Ordering::Release);
             return Ok(());
         }
-        let (Some(output), Some(cache)) = (self.output.as_ref(), self.cache.as_mut()) else {
-            return Ok(());
-        };
-        if cancel.is_cancelled() {
+        if self.output.is_none() || self.cache.is_none() || cancel.is_cancelled() {
             return Ok(());
         }
         let time = self.position;
-        let showing = &self.showing;
-        let snapshot = &showing.snapshot;
         let size = self
             .quality
-            .render_size(&showing.project().settings)
+            .render_size(&self.showing.project().settings)
             .map_err(|error| error.to_string())?;
         #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
         {
@@ -2614,46 +2609,12 @@ impl State {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some((size.width, size.height));
         }
-        let color = alpha2_engine::color_policy(&showing.project().settings.color);
-        let needs = snapshot
-            .frame_needs(time)
-            .map_err(|error| error.to_string())?;
-        let reads = decode_reads(&needs);
-        if let Some(back) = went_back(&self.reads, &reads) {
-            self.sought_back = back;
-        }
-        self.reads = reads;
-        if self.run.as_ref().is_some_and(|run| run.options.forward()) {
-            self.sources.park_finished(time);
-        }
-        self.index += 1;
-        cache.follow(
-            &session.budget,
-            alpha2_host_pipeline::export::SourceFrames::held_bytes(&self.sources),
-        );
-        ExportRenderer::Gpu(&output.renderer).keep_pictures(&session.budget, size);
-        cache.keep_passed(passed_share(
-            self.run.as_ref().map(|run| run.options),
-            self.sought_back,
-            session.budget.bytes(),
-        ));
-        if let Err(error) = cache.fill(
-            ExportRenderer::Gpu(&output.renderer),
-            size,
-            color,
-            (self.index, &needs),
-            &mut self.sources,
-            cancel,
-        ) {
-            self.sources_lost_device = matches!(
-                error,
-                ExportError::Render {
-                    code: alpha2_engine::ErrorCode::GpuDeviceLost,
-                    ..
-                }
-            );
-            return Err(error.to_string());
-        }
+        self.fill(session, size, time, cancel)?;
+        let (Some(output), Some(cache)) = (self.output.as_ref(), self.cache.as_mut()) else {
+            return Ok(());
+        };
+        let showing = &self.showing;
+        let snapshot = &showing.snapshot;
         self.texts
             .prepare_at(&output.renderer, snapshot, time, size)
             .map_err(|error| error.to_string())?;
@@ -2686,6 +2647,77 @@ impl State {
                 revision: showing.revision,
                 exact: !frame.repeated && frame.missing_sources.is_empty(),
             });
+        }
+        Ok(())
+    }
+
+    fn fill(
+        &mut self,
+        session: &Session,
+        size: alpha2_render::RenderSize,
+        time: MediaTime,
+        cancel: &CancelToken,
+    ) -> Result<(), String> {
+        let (Some(output), Some(cache)) = (self.output.as_ref(), self.cache.as_mut()) else {
+            return Ok(());
+        };
+        let color = alpha2_engine::color_policy(&self.showing.project().settings.color);
+        let mut needs = self
+            .showing
+            .snapshot
+            .frame_needs(time)
+            .map_err(|error| error.to_string())?;
+        let reads = decode_reads(&needs);
+        if let Some(back) = went_back(&self.reads, &reads) {
+            self.sought_back = back;
+        }
+        self.reads = reads;
+        if self.run.as_ref().is_some_and(|run| run.options.forward()) {
+            self.sources.park_finished(time);
+        }
+        self.index += 1;
+        cache.follow(
+            &session.budget,
+            alpha2_host_pipeline::export::SourceFrames::held_bytes(&self.sources),
+        );
+        ExportRenderer::Gpu(&output.renderer).keep_pictures(&session.budget, size);
+        cache.keep_passed(passed_share(
+            self.run.as_ref().map(|run| run.options),
+            self.sought_back,
+            session.budget.bytes(),
+        ));
+        loop {
+            if let Err(error) = cache.fill(
+                ExportRenderer::Gpu(&output.renderer),
+                size,
+                color,
+                (self.index, &needs),
+                &mut self.sources,
+                cancel,
+            ) {
+                self.sources_lost_device = matches!(
+                    error,
+                    ExportError::Render {
+                        code: alpha2_engine::ErrorCode::GpuDeviceLost,
+                        ..
+                    }
+                );
+                return Err(error.to_string());
+            }
+            let Some(source) = cache.refuted_cover(&self.showing.snapshot, &needs) else {
+                break;
+            };
+            self.opaque.withdraw(
+                &source,
+                Arc::make_mut(&mut self.showing.snapshot),
+                &asset_paths(&self.showing.request),
+            );
+            needs = self
+                .showing
+                .snapshot
+                .frame_needs(time)
+                .map_err(|error| error.to_string())?;
+            self.reads = decode_reads(&needs);
         }
         Ok(())
     }
@@ -3071,6 +3103,9 @@ fn record(shared: &Shared, error: String) {
     shared.events.post(PlayerEvent::Failed { message: error });
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "player_cover_tests.rs"]
+mod cover_tests;
 #[cfg(test)]
 #[path = "player_cut_tests.rs"]
 mod cut_tests;

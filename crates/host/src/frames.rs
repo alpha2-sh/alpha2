@@ -813,7 +813,7 @@ pub struct NativeFrames {
 }
 
 fn decoded_shape(frame: &DecodedVideoFrame) -> OpaqueSource {
-    crate::cover_check::shown_shape(
+    alpha2_host_pipeline::export::shown_shape(
         (frame.visible_rect.width, frame.visible_rect.height),
         frame.orientation,
         frame.sample_aspect_ratio,

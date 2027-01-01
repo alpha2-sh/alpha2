@@ -1,6 +1,7 @@
 //! The export loop: frame needs in, decoded and prepared frames into the store, rendered planes
 //! out to the encoder.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Weak};
@@ -10,19 +11,21 @@ use alpha2_engine::{
     EngineError, EngineProject, ErrorCode, ExportPlaneStep, ExportStep, ExportStepTimings,
     Exporter, FrameProvider, FramesWithText, TextTextures,
 };
-use alpha2_eval::FrameNeed;
+use alpha2_eval::{FrameNeed, OpaqueSource};
 use alpha2_media::{
     CancelToken, DecodeError, DecodedVideoFrame, EncodeError, PixelLayout, SourceId,
 };
 use alpha2_render::{
-    ColorPolicy, CpuRenderer, CpuSource, Nv12PlaneTargets, PlaneTarget, RenderSize, Renderer,
-    SourceFit, Yuv420pReadback,
+    ColorPolicy, CpuRenderer, CpuSource, Nv12PlaneTargets, PendingSourceWork, PlaneTarget,
+    RenderSize, Renderer, SourceFit, SourceView, Yuv420pReadback,
 };
 use alpha2_time::MediaTime;
 
 use super::ahead::{Opening, SharedOpener, Spare};
 use super::budget::FrameBudget;
-use super::prepare::{GpuSource, SurfaceImport, SurfaceImportError, prepare_cpu, prepare_gpu};
+use super::prepare::{
+    GpuSource, SurfaceImport, SurfaceImportError, prepare_cpu, prepare_gpu, shown_shape,
+};
 use crate::cursor::{CursorReads, DecodeCursorKey, Route, decode_cursor_key, route};
 use alpha2_engine::frame_store::{FramePair, FrameStore, StoredFrame, WorkingSetOverBudget};
 use alpha2_host_media::encode::{LentBuffer, PlaneBuffer, VideoSink};
@@ -76,6 +79,22 @@ impl SourceFrame {
             Self::Cpu(frame) | Self::Still(frame) => frame.pts,
             Self::Surface(surface) => surface.facts.pts,
         }
+    }
+
+    fn shown_shape(&self) -> OpaqueSource {
+        let (visible, orientation, pixels) = match self {
+            Self::Cpu(frame) | Self::Still(frame) => (
+                frame.visible_rect,
+                frame.orientation,
+                frame.sample_aspect_ratio,
+            ),
+            Self::Surface(SurfaceFrame { facts, .. }) => (
+                facts.visible_rect,
+                facts.orientation,
+                facts.sample_aspect_ratio,
+            ),
+        };
+        shown_shape((visible.width, visible.height), orientation, pixels)
     }
 }
 
@@ -391,8 +410,35 @@ struct CursorRead {
 }
 
 enum Store {
-    Gpu(FrameStore<GpuSource>),
-    Cpu(FrameStore<CpuSource>),
+    Gpu(FrameStore<Shown<GpuSource>>),
+    Cpu(FrameStore<Shown<CpuSource>>),
+}
+
+struct Shown<T> {
+    picture: T,
+    shape: OpaqueSource,
+}
+
+impl Shown<GpuSource> {
+    fn retained_bytes(&self) -> u64 {
+        self.picture.retained_bytes()
+    }
+}
+
+impl Shown<CpuSource> {
+    fn retained_bytes(&self) -> u64 {
+        self.picture.retained_bytes()
+    }
+}
+
+impl<T: StoredFrame> StoredFrame for Shown<T> {
+    fn view(&self) -> SourceView<'_> {
+        self.picture.view()
+    }
+
+    fn pending_work(&self) -> Option<&PendingSourceWork> {
+        self.picture.pending_work()
+    }
 }
 
 #[derive(Default)]
@@ -423,12 +469,12 @@ impl SourceFrameCache {
     pub fn for_renderer(renderer: ExportRenderer<'_>, bytes: u64) -> Self {
         let store = match renderer {
             ExportRenderer::Gpu(_) => {
-                let mut store = FrameStore::sized(GpuSource::retained_bytes, bytes);
+                let mut store = FrameStore::sized(Shown::<GpuSource>::retained_bytes, bytes);
                 store.set_working_set_limit(u64::MAX);
                 Store::Gpu(store)
             }
             ExportRenderer::Cpu(_) => {
-                let mut store = FrameStore::sized(CpuSource::retained_bytes, bytes);
+                let mut store = FrameStore::sized(Shown::<CpuSource>::retained_bytes, bytes);
                 store.set_working_set_limit(u64::MAX);
                 Store::Cpu(store)
             }
@@ -536,6 +582,22 @@ impl SourceFrameCache {
         cancel: &CancelToken,
     ) -> Result<(), ExportError> {
         fill(self, renderer, size, color, (index, needs), sources, cancel)
+    }
+
+    /// The source of `needs` that [`FrameNeed::covers`] names while the picture [`Self::fill`] kept
+    /// for it does not fill the canvas of `snapshot`, so what lies under it shows. The host
+    /// withdraws the source ([`EngineProject::withdraw_opaque_source`]) and asks for the needs
+    /// again.
+    #[must_use]
+    pub fn refuted_cover(&self, snapshot: &EngineProject, needs: &[FrameNeed]) -> Option<SourceId> {
+        let cover = needs.iter().find(|need| need.covers)?;
+        let (source, time) = (cover.source_id.as_str(), cover.media_time.ticks());
+        let shape = match &self.store {
+            Store::Gpu(store) => store.get(source, time)?.shape,
+            Store::Cpu(store) => store.get(source, time)?.shape,
+        };
+        let settings = &snapshot.project().settings;
+        (!shape.fills((settings.width, settings.height))).then(|| cover.source_id.clone())
     }
 
     /// Lets the frames the last [`Self::fill`] kept go when the budget needs room.
@@ -810,8 +872,8 @@ impl SourceFrameCache {
     reason = "moved once into the store, which keeps the value itself"
 )]
 enum Prepared {
-    Gpu(GpuSource),
-    Cpu(CpuSource),
+    Gpu(Shown<GpuSource>),
+    Cpu(Shown<CpuSource>),
 }
 
 fn prepare(
@@ -824,19 +886,20 @@ fn prepare(
         fault: None,
         message,
     };
+    let shape = frame.shown_shape();
     match (renderer, frame) {
         (ExportRenderer::Gpu(renderer), SourceFrame::Cpu(frame) | SourceFrame::Still(frame)) => {
             prepare_gpu(renderer, fit, color, &frame)
-                .map(Prepared::Gpu)
+                .map(|picture| Prepared::Gpu(Shown { picture, shape }))
                 .map_err(failed)
         }
         (ExportRenderer::Gpu(renderer), SourceFrame::Surface(surface)) => surface
             .import
             .prepare(renderer, fit, color, &surface.facts, &surface.lease)
-            .map(Prepared::Gpu),
+            .map(|picture| Prepared::Gpu(Shown { picture, shape })),
         (ExportRenderer::Cpu(renderer), SourceFrame::Cpu(frame) | SourceFrame::Still(frame)) => {
             prepare_cpu(renderer, fit, color, frame)
-                .map(Prepared::Cpu)
+                .map(|picture| Prepared::Cpu(Shown { picture, shape }))
                 .map_err(failed)
         }
         (ExportRenderer::Cpu(_), SourceFrame::Surface(_)) => Err(failed(
@@ -964,6 +1027,7 @@ pub fn export_video(
         overlapped: 0,
         total: exporter.progress().total,
     };
+    let mut snapshot = Cow::Borrowed(snapshot);
     let mut refills = 0;
     loop {
         if host.held() {
@@ -984,7 +1048,7 @@ pub fn export_video(
             continue;
         }
         let needs = exporter
-            .prefetch_needs(snapshot, 1)
+            .prefetch_needs(&snapshot, 1)
             .map_err(ExportError::Engine)?;
         let Some(frame) = needs.first() else {
             return output.end(host);
@@ -1010,17 +1074,21 @@ pub fn export_video(
             sources,
             cancel,
         )?;
+        if let Some(source) = store.refuted_cover(&snapshot, &frame.needs) {
+            snapshot.to_mut().withdraw_opaque_source(&source);
+            continue;
+        }
         if let Some(time) = exporter.pending_time() {
             let upload: &dyn alpha2_engine::TextUpload = match renderer {
                 ExportRenderer::Gpu(renderer) => renderer,
                 ExportRenderer::Cpu(renderer) => renderer,
             };
             texts
-                .prepare_at_until(upload, snapshot, time, size, cancel)
+                .prepare_at_until(upload, &snapshot, time, size, cancel)
                 .map_err(engine_failure)?;
         }
         let provider = FramesWithText::new(store.provider(), texts).with_stop(cancel);
-        match output.draw(snapshot, exporter, &provider)? {
+        match output.draw(&snapshot, exporter, &provider)? {
             DrawStep::Drawn(drawn) => {
                 refills = 0;
                 store.unpin();

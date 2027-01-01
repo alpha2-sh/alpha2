@@ -201,7 +201,7 @@ impl StoredVideo {
 fn opaque_source(video: &alpha2_media::StreamInfo) -> Option<alpha2_eval::OpaqueSource> {
     let opaque = video.alpha == alpha2_media::StreamAlpha::Opaque
         || alpha2_native::alpha_dropped_reason(video).is_some();
-    Some(crate::cover_check::shown_shape(
+    Some(alpha2_host_pipeline::export::shown_shape(
         video.dimensions.filter(|_| opaque)?,
         video.orientation,
         video.sample_aspect_ratio,

@@ -562,6 +562,14 @@ PATCH
     -flags:v +bitexact -video_track_timescale 15360 .baseline.mp4
   python3 "$here/join-mp4.py" .high.mp4 .baseline.mp4 h264-joined-profiles.mp4
   rm -f .high.mp4 .baseline.mp4
+  for size in 320x180 180x320; do
+    "${ENCODE[@]}" -f lavfi -i color=red:size="$size":rate=30 -frames:v 15 -an -c:v libx264 -profile:v high \
+      -pix_fmt yuv420p -crf 26 -g 30 -x264-params threads=1:sliced-threads=0 \
+      -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv \
+      -flags:v +bitexact -video_track_timescale 15360 ".$size.mp4"
+  done
+  python3 "$here/join-mp4.py" .320x180.mp4 .180x320.mp4 h264-joined-turned.mp4
+  rm -f .320x180.mp4 .180x320.mp4
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy .no-vui.mp4
   python3 "$here/no-vui.py" .no-vui.mp4 h264-bt709-no-vui.mp4
   rm -f .no-vui.mp4

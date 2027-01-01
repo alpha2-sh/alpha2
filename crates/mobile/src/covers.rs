@@ -58,6 +58,21 @@ impl OpaqueFiles {
         }
     }
 
+    pub(crate) fn withdraw(
+        &mut self,
+        source: &SourceId,
+        snapshot: &mut EngineProject,
+        assets: &HashMap<String, PathBuf>,
+    ) {
+        snapshot.withdraw_opaque_source(source);
+        if let Some((_, shape)) = assets
+            .get(source.as_str())
+            .and_then(|path| self.read.get_mut(path))
+        {
+            *shape = None;
+        }
+    }
+
     fn shape(&mut self, path: &PathBuf, cancel: &CancelToken) -> Option<OpaqueSource> {
         let stamp = alpha2_os::file_stamp_at(path).ok();
         if let Some((read, shape)) = self.read.get(path)

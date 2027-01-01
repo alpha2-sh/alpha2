@@ -57,7 +57,7 @@ pub struct DecodedSourceFrame {
 impl DecodedSourceFrame {
     fn shape(&self) -> OpaqueSource {
         let shown = self.frame.metadata();
-        crate::cover_check::shown_shape(
+        alpha2_host_pipeline::export::shown_shape(
             (shown.visible_rect.width, shown.visible_rect.height),
             shown.orientation,
             shown.sample_aspect_ratio,

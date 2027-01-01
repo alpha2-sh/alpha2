@@ -605,6 +605,118 @@ fn latex_and_pdf_sources_export_to_mp4() {
     let _ = std::fs::remove_file(output);
 }
 
+fn over_blue(
+    video: &str,
+    (width, height): (u32, u32),
+    frames: i64,
+) -> (String, HashMap<String, String>) {
+    let range = serde_json::json!({"start": 0, "end": frames * 4_000});
+    let clip = |id: &str| {
+        serde_json::json!([{"id": id, "source_id": id, "timeline_range": range,
+            "source_range": range}])
+    };
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "over", "name": "over",
+        "settings": {"width": width, "height": height, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48_000},
+        "sources": [
+            {"id": "blue", "kind": "generated", "generator": {"type": "fill", "paint": {
+                "type": "solid",
+                "color": {"red": 0.0, "green": 0.0, "blue": 1.0, "alpha": 1.0}}}},
+            {"id": "video", "locator": "fixture://video", "kind": "video"}
+        ],
+        "timeline": {"tracks": [
+            {"id": "low", "name": "low", "kind": "video", "clips": clip("blue")},
+            {"id": "high", "name": "high", "kind": "video", "clips": clip("video")}
+        ]}
+    });
+    let assets = HashMap::from([("video".to_owned(), video.to_owned())]);
+    (project.to_string(), assets)
+}
+
+fn left_edge_is_blue(
+    engine: &Alpha2,
+    (project_json, assets): (String, HashMap<String, String>),
+    frames: &[i64],
+) -> Vec<bool> {
+    let output = |frame: i64| {
+        std::env::temp_dir()
+            .join(format!("left-edge-{frame}.png"))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let stills = frames.iter().map(|frame| crate::StillEntry {
+        time_ticks: frame * 4_000,
+        output_path: output(*frame),
+    });
+    engine
+        .stills(crate::StillsRequest {
+            project_json,
+            assets,
+            stills: stills.collect(),
+            overwrite: true,
+            ..crate::StillsRequest::default()
+        })
+        .expect("stills");
+    frames
+        .iter()
+        .map(|frame| {
+            let bytes = std::fs::read(output(*frame)).expect("png");
+            let still = alpha2_host_media::stills::decode_still(&bytes).expect("still");
+            let _ = std::fs::remove_file(output(*frame));
+            let middle = (still.width * (still.height / 2) * 4) as usize;
+            let [red, green, blue, _] = still.rgba[middle + 8..middle + 12] else {
+                unreachable!("four channels");
+            };
+            blue > 200 && red < 60 && green < 60
+        })
+        .collect()
+}
+
+#[test]
+fn what_a_smaller_picture_uncovers_is_drawn_in_stills_and_exports() {
+    let engine = Alpha2::new(EngineConfig::default());
+    let mut videos = vec![("h264-joined-turned.mp4", (320, 180), 15)];
+    if cfg!(target_os = "android") {
+        videos.push(("vp9-res-change.webm", (192, 128), 30));
+    }
+    for (name, canvas, changes_at) in videos {
+        let corpus = |name: &str| tests_dir().join("corpus").join(name);
+        let project = over_blue(&corpus(name).to_string_lossy(), canvas, changes_at + 14);
+        let frames = [0, changes_at - 1, changes_at, changes_at + 13];
+        let wanted = [false, false, true, true];
+        assert_eq!(
+            left_edge_is_blue(&engine, project.clone(), &frames),
+            wanted,
+            "{name}, stills"
+        );
+        let output = std::env::temp_dir().join(format!("{name}-over-blue.mp4"));
+        let report = pollster::block_on(
+            engine
+                .export(
+                    ExportRequest {
+                        project_json: project.0.clone(),
+                        assets: project.1.clone(),
+                        output_path: output.to_string_lossy().into_owned(),
+                        overwrite: true,
+                        ..ExportRequest::default()
+                    },
+                    Arc::new(Quiet),
+                )
+                .expect("starts")
+                .outcome(),
+        );
+        report.expect("exports");
+        let exported = over_blue(&output.to_string_lossy(), canvas, changes_at + 14);
+        assert_eq!(
+            left_edge_is_blue(&engine, exported, &frames),
+            wanted,
+            "{name}, export"
+        );
+        let _ = std::fs::remove_file(output);
+    }
+}
+
 #[test]
 fn a_source_with_alpha_is_reported_as_drawn_opaque() {
     let (path, report) = try_export(
