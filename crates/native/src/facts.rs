@@ -12,8 +12,11 @@ use rsmpeg::avcodec::AVPacket;
 use rsmpeg::avutil::av_rescale_q;
 use rsmpeg::ffi;
 
-use crate::convert::tick_base;
-use crate::decode::{ProbeResult, interrupt_on_cancel, open_input, read_failure, still_info};
+use crate::convert::{tick_base, timestamp};
+use crate::decode::{
+    Prefetched, ProbeResult, interrupt_on_cancel, open_input, read_failure, read_picture_clock,
+    still_info,
+};
 use crate::sound_parts::probe_with_joined_sound;
 
 /// `FFmpeg`'s `DURATION_MAX_READ_SIZE`, the first tail read; doubled up to five times while it
@@ -171,12 +174,16 @@ fn container_position(input: &DemuxInput, index: usize, tracks: usize) -> Option
 
 fn visit_presented_packets(
     input: &mut DemuxInput,
+    mut prefetched: Prefetched,
     cancel: &CancelToken,
     mut visit: impl FnMut(&AVPacket) -> bool,
 ) -> Result<(), DecodeError> {
     loop {
         beat_request();
-        let Ok(Some(packet)) = input.read_packet() else {
+        let packet = prefetched
+            .pop_front()
+            .unwrap_or_else(|| input.read_packet());
+        let Ok(Some(packet)) = packet else {
             return every_read_succeeded(input, cancel);
         };
         let outside_edits = packet.flags & ffi::AV_PKT_FLAG_DISCARD.cast_signed() != 0;
@@ -195,8 +202,9 @@ fn measured_rate(
         return Ok(None);
     };
     input.discard_all_but(stream);
+    let (prefetched, clock) = read_picture_clock(input, stream, time_base);
     let mut evidence = FrameRateEvidence::new();
-    visit_presented_packets(input, cancel, |packet| {
+    visit_presented_packets(input, prefetched, cancel, |packet| {
         if usize::try_from(packet.stream_index) != Ok(stream) {
             return true;
         }
@@ -204,11 +212,16 @@ fn measured_rate(
             .into_iter()
             .find(|time| *time != ffi::AV_NOPTS_VALUE);
         time.is_none_or(|time| {
+            let placed = clock
+                .grid()
+                .and_then(|grid| Some(grid.place(timestamp(time, time_base)?)));
+            let (time, base) =
+                placed.map_or((time, time_base), |shown| (shown.ticks(), tick_base()));
             #[expect(
                 clippy::cast_precision_loss,
                 reason = "a packet time is far below 2^52 units"
             )]
-            let seconds = time as f64 * f64::from(time_base.num) / f64::from(time_base.den);
+            let seconds = time as f64 * f64::from(base.num) / f64::from(base.den);
             evidence.push(seconds)
         })
     })?;
@@ -287,7 +300,7 @@ fn packet_ends(
         })
         .collect::<Vec<_>>();
     let mut ends = Ends::default();
-    visit_presented_packets(input, cancel, |packet| {
+    visit_presented_packets(input, Prefetched::new(), cancel, |packet| {
         let stream = usize::try_from(packet.stream_index).unwrap_or(usize::MAX);
         if let Some(Some(time_base)) = time_bases.get(stream)
             && packet.pts != ffi::AV_NOPTS_VALUE

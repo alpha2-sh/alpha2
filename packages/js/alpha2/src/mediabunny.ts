@@ -19,7 +19,7 @@ export {
   defaultVideoTrack,
   removedEncoderDelay,
 } from "./mediabunny/shared.js";
-export { shownPictureTimes } from "./mediabunny/picture-sink.js";
+export { shownPictureTimes, shownTimes } from "./mediabunny/picture-sink.js";
 export {
   MediabunnyVideoDecoder,
   type MediabunnyVideoDecoderOptions,
@@ -43,7 +43,15 @@ export {
 } from "./mediabunny/probe.js";
 export { MediabunnyAudioDecoder } from "./mediabunny/audio-decoder.js";
 export { AudioTrackSink } from "./mediabunny/audio-track-sink.js";
-export { readSoundEdits, type SoundEdit } from "./mediabunny/sound-edits.js";
+export {
+  type PictureEdit,
+  readPictureEdits,
+} from "./mediabunny/picture-edits.js";
+export {
+  everySoundEdit,
+  readSoundEdits,
+  type SoundEdit,
+} from "./mediabunny/sound-edits.js";
 export {
   type AvcProfile,
   canEncodeInSoftware,

@@ -2216,8 +2216,7 @@ const listened = async (media, seconds, /** @type {(number | undefined)[]} */ st
     await bridge.play();
     await new Promise((resolve) => setTimeout(resolve, 300));
     bridge.pause();
-    await bridge.removeProxies((await bridge.listProxies()).map(({ hash }) => hash));
-    await bridge.dispose();
+      await bridge.dispose();
     canvas.remove();
     results.push({ stream, reading, original, proxy });
   }
@@ -2376,6 +2375,51 @@ report({
 `;
 }
 
+export function editorProxyEdits() {
+  return `${prelude}
+const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
+if (!(await VideoEncoder.isConfigSupported({ codec: "avc1.640028", width: 128, height: 96 })).supported)
+  skip("webcodecs-video", "this browser has no H.264 encoder");
+const made = async (name) => {
+  const media = await decodableVideo(name);
+  const editor = createEditor({ document: createDocument({
+    schema_version: 1, id: "p", name: "P",
+    settings: { width: 128, height: 96, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+    sources: [], timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [] }] },
+  }) });
+  const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false, renderer: "cpu", previewScale: 1 });
+  const canvas = document.createElement("canvas");
+  document.body.append(canvas);
+  await bridge.bindPreview(canvas);
+  const { assetIds: [id] } = await bridge.importFiles([new File([media], name)]);
+  const span = { start: 0, end: 60000 };
+  const placed = editor.dispatch({ type: "clip.insert", trackId: "v",
+    clip: { id: "c", source_id: id, timeline_range: span, source_range: span } });
+  if (placed.ok === false) throw placed.error;
+  const error = await bridge.generateProxy(id).then(() => null, ({ code, message, details }) => ({ code, message, details }));
+  bridge.setPreviewMedia("proxies");
+  await bridge.seek(4000);
+  const { available, reading } = bridge.proxyStatus(id);
+  const kept = (await bridge.listProxies()).length;
+  await bridge.removeProxies((await bridge.listProxies()).map(({ hash }) => hash));
+  await bridge.dispose();
+  await createProxyStore({ wasmUrl: runtimeAssets.wasmUrl }).remove([await sha256(await media.arrayBuffer())]);
+  canvas.remove();
+  return { name, error, available, reading, kept };
+};
+const read = [];
+for (const name of ["h264-edit-mid-picture.mp4", "h264-edit-first-offset.mp4", "frame-rounding-30-gop32.mkv"])
+  read.push(await made(name));
+const refused = await made("h264-edit-gap.mp4");
+report({
+  ok: read.every(({ error, available, reading, kept }) => !error && available && reading === "proxy" && kept === 1)
+    && refused.error?.code === "unsupported_media" && refused.error.message.includes("edit list")
+    && refused.kept === 0 && refused.reading === "original",
+  read, refused,
+});
+`;
+}
+
 export function editorProxyEncoder() {
   return `${prelude}
 const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
@@ -2471,7 +2515,8 @@ const make = async (longEdge) => {
     const { record } = await store.generate(media, { content_sha256, byte_length: media.size }, { longEdge });
     return { width: record.width, asked };
   } catch (error) {
-    return { message: String(error?.message ?? error), asked, files: await proxyFiles() };
+    return { message: String(error?.message ?? error), asked,
+      files: (await proxyFiles()).filter((name) => name.startsWith(content_sha256)) };
   }
 };
 const falls = await make(96);

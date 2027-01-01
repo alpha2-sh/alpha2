@@ -390,7 +390,7 @@ pub fn proxy_problem(
         return Some(ProxyProblem::StaleColorPipeline);
     }
     let mut reasons = reference
-        .map(|reference| mismatches(proxy, reference))
+        .map(|reference| proxy_mismatches(proxy, reference))
         .unwrap_or_default();
     if entry.alpha && !proxy.alpha {
         reasons.push(ProxyMismatch::Alpha);
@@ -407,7 +407,10 @@ pub fn proxy_problem(
     (proxy.state == ProxyState::Outdated).then_some(ProxyProblem::Outdated)
 }
 
-fn mismatches(proxy: &ProxyVariant, reference: &MediaFingerprint) -> Vec<ProxyMismatch> {
+/// How `proxy` differs from `reference`, the evidence of its original: the part of
+/// [`proxy_problem`] that needs no catalog.
+#[must_use]
+pub fn proxy_mismatches(proxy: &ProxyVariant, reference: &MediaFingerprint) -> Vec<ProxyMismatch> {
     let mut reasons = Vec::new();
     if !compare(reference, &proxy.made_from).is_acceptable() {
         reasons.push(ProxyMismatch::MadeFrom);

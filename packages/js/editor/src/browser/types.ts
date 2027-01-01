@@ -1169,6 +1169,10 @@ export interface BrowserBridge {
    *   and is not read meanwhile.
    * - A browser that refuses to store files (Firefox in a private window) keeps proxies in the
    *   page's memory until the page closes, at most 512 MiB together.
+   * - The engine reads a proxy only when its frame rate, length, shape and sound match the original.
+   *   One that does not is refused with `unsupported_media`, its `ProxyMismatch`es (`alpha2/assets`)
+   *   in the error's `details.mismatches`, and is not kept. So is, before it is made, one of a file
+   *   whose edit list plays several parts of its video.
    * - Rejects with `resource_limit` (that memory is full), `unsupported_media`, `missing_asset`,
    *   `invalid_proxy_long_edge`, `proxy_busy`, `proxy_in_use` (the proxy to replace is held by
    *   another page, an export, a running `nativeAssets` call or playback, or stands in for an

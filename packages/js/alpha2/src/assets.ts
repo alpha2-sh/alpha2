@@ -229,6 +229,7 @@ export interface AssetBinding {
   compareFingerprints(recorded: string, found: string): string;
   conformProject(project: string, catalog: string, purpose: string): string;
   colorPipelineFingerprint(pipeline: string): string;
+  proxyMismatches(proxy: string, original: string): string;
 }
 
 /**
@@ -248,6 +249,20 @@ export function compareFingerprints(
       JSON.stringify(found),
     ),
   ) as FingerprintMatch;
+}
+
+/**
+ * Asks the engine how `proxy` differs from the media `original` describes. It reads the proxy in
+ * the original's place only when the answer is empty.
+ */
+export function proxyMismatches(
+  binding: AssetBinding,
+  proxy: ProxyVariant,
+  original: MediaFingerprint,
+): readonly ProxyMismatch[] {
+  return JSON.parse(
+    binding.proxyMismatches(JSON.stringify(proxy), JSON.stringify(original)),
+  ) as readonly ProxyMismatch[];
 }
 
 /**

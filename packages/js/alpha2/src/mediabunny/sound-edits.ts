@@ -19,8 +19,17 @@ export async function readSoundEdits(
   resource: MediabunnyInput,
   track: InputAudioTrack,
 ): Promise<readonly SoundEdit[]> {
+  const edits = await everySoundEdit(resource, track);
+  return edits.length < 2 ? [] : edits;
+}
+
+/** The edits of `track`, also when it has only one; none without an edit list. */
+export async function everySoundEdit(
+  resource: MediabunnyInput,
+  track: InputAudioTrack,
+): Promise<readonly SoundEdit[]> {
   const list = await editList(resource, "soun", track.number);
-  if (list === undefined || list.edits.length < 2) return [];
+  if (list === undefined) return [];
   const { timescale, edits } = list;
   const removed = await removedEncoderDelay(resource, track);
   const firstOffset = edits[0].start - edits[0].mediaTime;

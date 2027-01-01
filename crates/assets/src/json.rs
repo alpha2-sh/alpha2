@@ -2,7 +2,10 @@
 
 use alpha2_model::{ColorPipeline, MediaFingerprint, Project};
 
-use crate::{AssetCatalog, MediaPurpose, color_pipeline_fingerprint, compare, conform};
+use crate::{
+    AssetCatalog, MediaPurpose, ProxyVariant, color_pipeline_fingerprint, compare, conform,
+    proxy_mismatches,
+};
 
 fn to_text(value: &impl serde::Serialize) -> Result<String, String> {
     serde_json::to_string(value).map_err(|error| error.to_string())
@@ -23,6 +26,18 @@ pub fn compare_fingerprints_json(recorded: &str, found: &str) -> Result<String, 
         }
     }
     to_text(&compare(&recorded, &found))
+}
+
+/// How a JSON `ProxyVariant` differs from the JSON `MediaFingerprint` of its original, as a JSON
+/// array of `ProxyMismatch`; an engine reads the proxy in its place only when that is empty.
+///
+/// # Errors
+/// Refuses JSON that is not a proxy or a fingerprint.
+pub fn proxy_mismatches_json(proxy: &str, original: &str) -> Result<String, String> {
+    let proxy: ProxyVariant = serde_json::from_str(proxy).map_err(|error| error.to_string())?;
+    let original: MediaFingerprint =
+        serde_json::from_str(original).map_err(|error| error.to_string())?;
+    to_text(&proxy_mismatches(&proxy, &original))
 }
 
 /// Whether `project`'s media, as `catalog_json` (a JSON `AssetCatalog`) describes it, is ready

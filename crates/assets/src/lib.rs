@@ -23,12 +23,14 @@ extern crate self as alpha2_assets;
 pub use catalog::{
     AssetCatalog, AssetEntry, AudioStreamFacts, CatalogError, MediaPurpose, OriginalState,
     ProxyMismatch, ProxyProblem, ProxyState, ProxyVariant, Selection, color_pipeline_fingerprint,
-    proxy_problem, select,
+    proxy_mismatches, proxy_problem, select,
 };
 pub use conform::{
     ConformEntry, ConformIssue, ConformReport, MissingStreamKind, SourceConform, StaleData,
     conform, conform_sources,
 };
 pub use evidence::{FingerprintField, FingerprintMatch, compare, duration_tolerance, rates_agree};
-pub use json::{color_pipeline_fingerprint_json, compare_fingerprints_json, conform_json};
+pub use json::{
+    color_pipeline_fingerprint_json, compare_fingerprints_json, conform_json, proxy_mismatches_json,
+};
 pub use rate::{FrameRateEvidence, rational_rate};

@@ -18,6 +18,7 @@ import {
   defaultAudioTrack,
   defaultVideoTrack,
   probeAudioStreams,
+  readPictureEdits,
   shownPictureTimes,
   streamCrop,
   streamVisibleSize,
@@ -120,18 +121,31 @@ export async function convertProxy(
     );
     const crop = await shownRegion(file, video, await engine());
     const shownTime = await shownPictureTimes(file, video, await engine());
+    const end = await picturesEnd(file, video);
+    const decoded = end !== null;
     const heard = await defaultAudioTrack(input);
     const soundOfDefault = async () => {
-      const sound = await proxySound(input, file, heard ? [heard] : []);
+      const sound = await proxySound(
+        input,
+        file,
+        heard ? [heard] : [],
+        decoded,
+      );
       if (await canConvert(sound)) return sound;
-      if (!fingerprint.streams?.audio) return proxySound(input, file, []);
+      if (!fingerprint.streams?.audio)
+        return proxySound(input, file, [], decoded);
       throw new EditorError(
         "unsupported_media",
         `Cannot make a proxy of ${file.name}: this browser cannot convert its audio (undecodable_source_codec)`,
         "proxy",
       );
     };
-    const every = await proxySound(input, file, await input.getAudioTracks());
+    const every = await proxySound(
+      input,
+      file,
+      await input.getAudioTracks(),
+      decoded,
+    );
     signal?.throwIfAborted();
     const convert = async (sound, encoder) => {
       cancel = () => {};
@@ -179,7 +193,7 @@ export async function convertProxy(
           tracks: "all",
           // Without it a conversion starts at the first frame, shifting an original with a late
           // one.
-          trim: { start: 0 },
+          trim: { start: 0, ...(end === null ? {} : { end }) },
           video: (track) =>
             track === video
               ? {
@@ -342,6 +356,29 @@ export async function convertProxy(
     signal?.removeEventListener("abort", onAbort);
     input.dispose();
   }
+}
+
+/**
+ * When the edit list of `video` ends before its pictures do, in seconds; `null` for a video shown to
+ * its last picture. Refuses one of several parts, of which mediabunny converts only the first.
+ * @param {import("./media-end.js").MediaFile} file
+ * @param {import("mediabunny").InputVideoTrack} video
+ * @returns {Promise<number | null>}
+ */
+async function picturesEnd(file, video) {
+  const [edit, ...others] = await readPictureEdits(file, video);
+  if (others.length > 0 || edit.laterUnits !== 0)
+    throw new EditorError(
+      "unsupported_media",
+      `${file.name} plays several parts of its video one after another (its edit list); the browser cannot make a proxy of it`,
+      "proxy",
+    );
+  const last = await new EncodedPacketSink(video).getPacket(Infinity, {
+    metadataOnly: true,
+  });
+  return last !== null && last.timestamp >= edit.endSeconds
+    ? edit.endSeconds
+    : null;
 }
 
 /**

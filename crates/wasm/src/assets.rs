@@ -30,6 +30,16 @@ pub fn conform_project(project: &str, catalog: &str, purpose: &str) -> Result<St
     alpha2_assets::conform_json(&project, catalog, purpose).map_err(invalid_input)
 }
 
+/// How a proxy (JSON `ProxyVariant`) differs from its original (JSON `MediaFingerprint`), as a JSON
+/// array of `ProxyMismatch`. The engine reads it in the original's place only when that is empty.
+///
+/// # Errors
+/// Rejects JSON that is not a proxy or a fingerprint.
+#[wasm_bindgen(js_name = proxyMismatches)]
+pub fn proxy_mismatches(proxy: &str, original: &str) -> Result<String, JsValue> {
+    alpha2_assets::proxy_mismatches_json(proxy, original).map_err(invalid_input)
+}
+
 /// Returns a color pipeline's identity (JSON `ColorPipeline`) as a proxy that bakes it in
 /// records it.
 ///

@@ -327,6 +327,7 @@ fn a_small_proxy_stands_in_for_its_original() {
         ("sar-16-15.mp4", (64, 48), None),
         ("frame-rounding-vfr-90000.mp4", (64, 48), None),
         ("frame-rounding-vfr-ms.mkv", (64, 48), None),
+        ("vp9.webm", (128, 96), None),
         ("h264-bt709-copy.mp4", (128, 96), Some(("aac", true))),
         (
             "h264-bt709-audio-longer.mp4",

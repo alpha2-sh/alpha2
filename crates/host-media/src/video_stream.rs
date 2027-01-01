@@ -1478,10 +1478,10 @@ fn reorder_depth(backend: &dyn VideoDecodeBackend, track: &TrackInfo) -> Option<
     track.video.as_ref().and_then(|video| video.reorder_depth)
 }
 
-fn scan_clock(
+pub(crate) fn scan_clock(
     reader: &mut dyn ContainerReader,
     track: &TrackInfo,
-) -> Result<PictureClock, DecodeError> {
+) -> Result<PictureClock, DemuxError> {
     let timestamps = first_timestamps(reader, track)?;
     reader.seek(track.id, i64::MIN)?;
     Ok(PictureClock::of(
@@ -1506,7 +1506,7 @@ pub(crate) fn packet_or_end(
 pub(crate) fn first_timestamps(
     reader: &mut dyn ContainerReader,
     track: &TrackInfo,
-) -> Result<Vec<i64>, DecodeError> {
+) -> Result<Vec<i64>, DemuxError> {
     let mut timestamps = Vec::with_capacity(alpha2_time::ROUNDING_SCAN_FRAMES);
     let mut bytes = 0_u64;
     while timestamps.len() < alpha2_time::ROUNDING_SCAN_FRAMES

@@ -8,6 +8,7 @@ import {
 import {
   defaultAudioTrack,
   defaultVideoTrack,
+  shownTimes,
   streamCrop,
   streamSampleAspect,
   streamSound,
@@ -77,7 +78,7 @@ export async function probeEvidence(
     let color;
     if (video) {
       const binding = await engine();
-      const rate = await orUnstated(measuredRate(video, binding));
+      const rate = await orUnstated(measuredRate(file, video, binding));
       const shown = await displaySize(file, video, binding);
       streams.video = {
         width: shown.width,
@@ -161,21 +162,18 @@ export async function displaySize(file, track, binding) {
 }
 
 /**
- * The rate `track` presents its first frames at, as the engine's `FrameRateMeter` measures it from
- * packet times; declared rates differ between demuxers. `null` when the times give none.
+ * The rate `track` of `file` shows its first pictures at, as the engine's `FrameRateMeter` measures
+ * it; declared rates differ between demuxers. `null` when their times give none.
+ * @param {import("./media-end.js").MediaFile} file
  * @param {import("mediabunny").InputVideoTrack} track
  * @param {import("./media-end.js").EngineWasm} binding
  * @returns {Promise<import("alpha2/project").FrameRate | null>}
  */
-async function measuredRate(track, binding) {
+async function measuredRate(file, track, binding) {
   const meter = new binding.FrameRateMeter();
   try {
-    for await (const packet of new EncodedPacketSink(track).packets(
-      undefined,
-      undefined,
-      { metadataOnly: true },
-    ))
-      if (!meter.push(packet.timestamp)) break;
+    for await (const seconds of shownTimes(file, track, binding))
+      if (!meter.push(seconds)) break;
     return JSON.parse(meter.rate() ?? "null");
   } finally {
     meter.free();

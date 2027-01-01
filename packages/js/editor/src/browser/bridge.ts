@@ -5191,6 +5191,9 @@ export function createBrowserBridge(
           id,
         );
       const recorded = descriptor.fingerprint.streams?.video;
+      const held = ownerOf(editor.document, descriptor)?.fingerprint;
+      const measured =
+        held && held.content_sha256 === hash ? held : descriptor.fingerprint;
       const target = proxyTargetSize(
         {
           width: runtime.width ?? recorded?.width ?? Number.NaN,
@@ -5243,22 +5246,18 @@ export function createBrowserBridge(
             if (replaced) await letGoOfProxy(hash, replaced, during);
             // Notify listeners once per whole percent.
             let percent = 0;
-            const found = await proxyStore.generate(
-              runtime.file,
-              descriptor.fingerprint,
-              {
-                signal: during,
-                longEdge: edge,
-                hold: true,
-                onProgress: (fraction: number) => {
-                  proxyJobs.set(hash, fraction);
-                  const next = Math.floor(fraction * 100);
-                  if (next === percent) return;
-                  percent = next;
-                  notifyAssets();
-                },
+            const found = await proxyStore.generate(runtime.file, measured, {
+              signal: during,
+              longEdge: edge,
+              hold: true,
+              onProgress: (fraction: number) => {
+                proxyJobs.set(hash, fraction);
+                const next = Math.floor(fraction * 100);
+                if (next === percent) return;
+                percent = next;
+                notifyAssets();
               },
-            );
+            });
             hold = found.hold ?? (await proxyStore.hold(hash));
             if (disposed)
               throw new EditorError(

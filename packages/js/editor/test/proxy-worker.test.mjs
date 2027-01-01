@@ -289,6 +289,34 @@ test("a refusal in the worker keeps its code and comes once its file is removed"
   assert.deepEqual(opfs.files(), []);
 });
 
+test("a proxy the engine would not read in place of its original is refused and not kept", async (t) => {
+  const opfs = origin();
+  t.after(opfs.close);
+  const { factory } = fakeWorkers();
+  const store = new ProxyStore({ workerFactory: factory });
+  const unlike = {
+    ...made_from(hashA),
+    duration_ticks: 360_000,
+    streams: {
+      video: {
+        width: WIDTH * 2,
+        height: HEIGHT,
+        frame_rate: { num: 25, den: 1 },
+      },
+    },
+  };
+  await assert.rejects(store.generate(await original(30), unlike), (error) => {
+    assert.equal(error.code, "unsupported_media");
+    assert.match(error.message, /frame rate, duration, aspect/);
+    assert.deepEqual(error.details, {
+      mismatches: ["frame_rate", "duration", "aspect"],
+    });
+    return true;
+  });
+  assert.deepEqual(opfs.files(), []);
+  assert.equal(await store.find(hashA), null);
+});
+
 test("disposing the bridge ends the worker its proxy is made in and leaves nothing behind", async (t) => {
   const opfs = origin();
   t.after(opfs.close);
