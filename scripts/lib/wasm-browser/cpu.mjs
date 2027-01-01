@@ -531,6 +531,49 @@ report({
 `;
 }
 
+export function cpuRefusedPresentDrawsAgain() {
+  return `
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const canvas = new OffscreenCanvas(16, 16);
+const engine = WebEffectRegistry.createCpu(canvas);
+const span = { start: 0, end: 120000 };
+engine.loadProject(JSON.stringify({
+  schema_version: 1, id: "red", name: "Red",
+  settings: { width: 16, height: 16, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "s", kind: "generated", generator: { type: "fill", paint: { type: "solid", color: { red: 1, green: 0, blue: 0, alpha: 1 } } } }],
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [{ id: "c", source_id: "s", timeline_range: span, source_range: span }] }] },
+}));
+const { putImageData } = OffscreenCanvasRenderingContext2D.prototype;
+let refusals = 1;
+OffscreenCanvasRenderingContext2D.prototype.putImageData = /** @type {any} */ (function (/** @type {any[]} */ ...args) {
+  /** @type {any} */
+  const self = this;
+  if (refusals-- > 0) throw new DOMException("out of memory", "InvalidStateError");
+  return putImageData.apply(self, /** @type {any} */ (args));
+});
+const shown = () => {
+  const copy = /** @type {OffscreenCanvasRenderingContext2D} */ (new OffscreenCanvas(16, 16).getContext("2d"));
+  copy.drawImage(canvas, 0, 0);
+  return [...copy.getImageData(8, 8, 1, 1).data];
+};
+let refused = null;
+try {
+  engine.renderAt(0n);
+} catch (error) {
+  refused = String(/** @type {any} */ (error)?.message ?? error);
+}
+const again = JSON.parse(engine.renderAt(0n));
+const pixel = shown();
+const third = JSON.parse(engine.renderAt(4000n));
+engine.free();
+report({
+  ok: refused !== null && again.unchanged === false && pixel.join() === "255,0,0,255" && third.unchanged === true,
+  refused, again: again.unchanged, pixel, third: third.unchanged,
+});
+`;
+}
+
 export function cpuImageUploadsShareACanvas() {
   return `
 const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");

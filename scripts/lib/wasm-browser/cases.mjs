@@ -140,6 +140,7 @@ import {
 import {
   crashGpuOnSignal,
   gpuResetLadder,
+  lostCanvasSurface,
   transparentFramesAfterGpuLoss,
   gpuResetTwoHosts,
 } from "./recovery.mjs";
@@ -147,6 +148,7 @@ import {
   cpuGrid,
   cpuHdrFrameRefused,
   cpuImageUploadsShareACanvas,
+  cpuRefusedPresentDrawsAgain,
   cpuRuntimeEffectRefusedWhenDrawn,
   cpuWorkerHost,
   rendererFallbackAdapter,
@@ -453,6 +455,7 @@ export const cases = {
   "renderer-auto-worker": () => rendererWorker("auto"),
   "renderer-auto-fallback-adapter": rendererFallbackAdapter,
   "gpu-reset-ladder": gpuResetLadder,
+  "webgpu-lost-canvas-surface": lostCanvasSurface,
   "transparent-frames-after-gpu-loss": transparentFramesAfterGpuLoss,
   "gpu-reset-two-hosts": gpuResetTwoHosts,
   "cpu-worker": () => rendererWorker("cpu"),
@@ -460,6 +463,7 @@ export const cases = {
   "cpu-runtime-effect-refused-when-drawn": cpuRuntimeEffectRefusedWhenDrawn,
   "cpu-hdr-frame-refused": cpuHdrFrameRefused,
   "cpu-image-uploads-share-a-canvas": cpuImageUploadsShareACanvas,
+  "cpu-refused-present-draws-again": cpuRefusedPresentDrawsAgain,
   "cpu-fixed-audio-mix": () => fixedAudioMix(true),
   "cpu-fixed-audio-bus-mix": () => fixedAudioMix(true, "audio_bus_mix"),
   "webcodecs-decode-order": webcodecsDecodeOrder,

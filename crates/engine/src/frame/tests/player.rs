@@ -131,6 +131,9 @@ fn a_frame_equal_to_the_one_shown_is_neither_rendered_nor_submitted() {
     assert_eq!(at(&mut player, &renderer, &project, 8_000), (false, 1));
     assert_eq!(at(&mut player, &renderer, &wide, 8_000), (false, 1));
     assert_eq!(at(&mut player, &renderer, &wide, 8_000), (true, 0));
+    player.forget_shown();
+    assert_eq!(at(&mut player, &renderer, &wide, 8_000), (false, 1));
+    assert_eq!(at(&mut player, &renderer, &wide, 8_000), (true, 0));
     player.reset();
     assert_eq!(at(&mut player, &renderer, &wide, 8_000), (false, 1));
 }
