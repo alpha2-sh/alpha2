@@ -1,12 +1,12 @@
 //! Pictures of a project's timeline or one source at listed times.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use alpha2_engine::extract::delivered_size;
-use alpha2_host_media::partial::{ExistingOutput, OutputTarget};
+use alpha2_host_media::partial::{ExistingOutput, OutputTarget, TakenNames, claimed_names};
 use alpha2_host_media::probe::ProbeError;
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{MediaKind, Project};
@@ -245,6 +245,7 @@ fn check(request: &FramesRequest) -> Result<Pictured, Alpha2Error> {
         )));
     }
     let mut paths = HashSet::new();
+    let mut taken = TakenNames::default();
     for entry in &request.entries {
         if entry.time_ticks < 0 {
             return Err(Alpha2Error::invalid(format!(
@@ -259,7 +260,12 @@ fn check(request: &FramesRequest) -> Result<Pictured, Alpha2Error> {
                     "two pictures write one file: {path}"
                 )));
             }
-            _ => {}
+            Some(path) => taken
+                .take(&claimed_names(Path::new(path)))
+                .map_err(|shared| {
+                    Alpha2Error::invalid(format!("two pictures write one file: {shared}"))
+                })?,
+            None => {}
         }
     }
     request.inputs().refuse_outputs(paths)?;

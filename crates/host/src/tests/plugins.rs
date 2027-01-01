@@ -2398,6 +2398,53 @@ fn process_plugin_refuses_input_collision_and_honors_overwrite() {
 }
 
 #[test]
+fn process_plugin_refuses_an_output_whose_working_files_are_an_input() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-deletes-input");
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+    let mut host = test_cpu_host();
+    for reserved in ["a2partial", "a2probe1", "a2probe2"] {
+        let supplied = dir.join(format!("derived.{reserved}.wav"));
+        std::fs::write(&supplied, b"supplied-sentinel").expect("supplied file");
+        let request = parse_process_request(
+            &json!({
+                "protocolVersion": 2,
+                "requestId": "proc-deletes-input",
+                "operation": "processPlugin",
+                "project": audio_only_project_json(),
+                "assets": { "a": input_wav },
+                "plugin": {
+                    "manifest": dir.join("never-read.json"),
+                    "sha256": "00",
+                    "supplied": { "model": supplied }
+                },
+                "input": { "from": "source", "source_id": "a", "range": { "start": 0, "end": 12_000 } },
+                "params": {},
+                "outputs": { "audio": dir.join("derived.wav") }
+            })
+            .to_string(),
+        );
+        let error = crate::process_request::handle(
+            &mut host,
+            request,
+            &crate::serve_io::Responder::new(Box::new(std::io::sink())),
+            leaked_native_options(false),
+        )
+        .expect_err("writing the output would delete the supplied file");
+        assert_eq!(error.code, "INVALID_REQUEST", "{error:?}");
+        assert!(
+            error.message.contains(r#"the supplied resource "model""#),
+            "{error:?}"
+        );
+        assert_eq!(
+            std::fs::read(&supplied).expect("supplied"),
+            b"supplied-sentinel"
+        );
+    }
+}
+
+#[test]
 fn process_plugin_fails_empty_audio_output_and_pads_leading_silence_from_range_start() {
     use crate::serve_io::Responder;
     use alpha2_media::{CancelToken, DecodeEvent, Decoder};

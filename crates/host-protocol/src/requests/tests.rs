@@ -83,6 +83,21 @@ fn process_plugin_request_checks_outputs_and_paths() {
             .map(|error| error.code),
         Some("INVALID_REQUEST")
     );
+
+    let mut partial = valid.clone();
+    partial["outputs"] =
+        serde_json::json!({ "a": abs, "b": abs.with_file_name("out.a2partial.wav") });
+    let refused = parse_request(&partial.to_string())
+        .err()
+        .expect("one output is the other's partial file");
+    assert_eq!(refused.code, "INVALID_REQUEST");
+    assert!(
+        refused
+            .message
+            .contains("is a name an output uses for itself"),
+        "{}",
+        refused.message
+    );
 }
 
 #[test]
