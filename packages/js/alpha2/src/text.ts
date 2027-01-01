@@ -233,6 +233,16 @@ export interface WasmTextRequest {
    * from its left and top (default `[0.5, 0.5]`).
    */
   readonly animatorPivot?: readonly [number, number];
+  /**
+   * Turns the font's optional ligatures off, as the engine does for a text whose animators count
+   * characters.
+   */
+  readonly separateCharacters?: boolean;
+  /**
+   * Pixels of the picture the text is drawn on. Past 1920x1080 a text may take more work, up to
+   * four times as much from 3840x2160 on.
+   */
+  readonly picturePixels?: number;
   /** One animation state applied to every cluster. Tracking never re-wraps lines. */
   readonly clusterState?: WasmClusterState;
   /** One animation state per cluster, in logical order. */
@@ -750,6 +760,8 @@ function hangs(character: string): boolean {
   return /^\s$/u.test(character) && !NON_HANGING.has(character);
 }
 
+const SOFT_HYPHEN = "\u00ad";
+
 function withoutHanging(text: string): string {
   let end = text.length;
   while (end > 0 && hangs(text[end - 1] ?? "")) end -= 1;
@@ -769,6 +781,7 @@ function wrapLines(
   const output: string[] = [];
   const width = (piece: string) =>
     piece === "" ? 0 : context.measureText(piece).width;
+  const hyphen = width("-");
   for (const { text, breaks } of paragraphs) {
     if (!(maxWidth > 0)) {
       output.push(text);
@@ -776,40 +789,49 @@ function wrapLines(
     }
     let line = "";
     let lineWidth = 0;
+    let fitting = "";
+    let fittingWidth = 0;
+    const end = () => {
+      output.push(
+        fitting.endsWith(SOFT_HYPHEN) ? `${fitting}-` : withoutHanging(fitting),
+      );
+      line = line.slice(fitting.length);
+      lineWidth -= fittingWidth;
+      fitting = "";
+      fittingWidth = 0;
+    };
+    const cut = () => {
+      output.push(withoutHanging(line));
+      line = "";
+      lineWidth = 0;
+    };
     const bounds = [0, ...breaks, text.length];
     for (let index = 0; index + 1 < bounds.length; index += 1) {
       const piece = text.slice(bounds[index], bounds[index + 1]);
       const ink = withoutHanging(piece);
-      if (ink === "") {
-        line += piece;
-        lineWidth += width(piece);
-        continue;
-      }
       const inkWidth = width(ink);
-      const pieceWidth = ink === piece ? inkWidth : width(piece);
-      if (line !== "" && lineWidth + inkWidth > maxWidth) {
-        output.push(withoutHanging(line));
-        line = "";
-        lineWidth = 0;
-      }
-      if (inkWidth <= maxWidth) {
+      const fits = () => ink === "" || lineWidth + inkWidth <= maxWidth;
+      if (fitting !== "" && !fits()) end();
+      if (line !== "" && !fits()) cut();
+      if (fits()) {
         line += piece;
-        lineWidth += pieceWidth;
-        continue;
-      }
-      for (const grapheme of graphemes(piece)) {
-        const graphemeWidth = width(grapheme);
-        if (
-          line !== "" &&
-          withoutHanging(grapheme) !== "" &&
-          lineWidth + graphemeWidth > maxWidth
-        ) {
-          output.push(withoutHanging(line));
-          line = "";
-          lineWidth = 0;
+        lineWidth += ink === piece ? inkWidth : width(piece);
+      } else {
+        for (const grapheme of graphemes(piece)) {
+          const graphemeWidth = width(grapheme);
+          if (
+            line !== "" &&
+            withoutHanging(grapheme) !== "" &&
+            lineWidth + graphemeWidth > maxWidth
+          )
+            cut();
+          line += grapheme;
+          lineWidth += graphemeWidth;
         }
-        line += grapheme;
-        lineWidth += graphemeWidth;
+      }
+      if (!piece.endsWith(SOFT_HYPHEN) || lineWidth + hyphen <= maxWidth) {
+        fitting = line;
+        fittingWidth = lineWidth;
       }
     }
     output.push(withoutHanging(line));

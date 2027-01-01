@@ -119,7 +119,9 @@ export function captionsProblem(
   });
   if (!cuesValid) return invalid;
   const crowded = timeOfTooManyAtOnce(
-    cues.map((cue) => cue.timeline_range as { start: number; end: number }),
+    (cues as { timeline_range: { start: number; end: number } }[]).map(
+      (cue) => cue.timeline_range,
+    ),
   );
   if (crowded !== undefined) {
     return `track ${trackId} shows more than ${MAX_CUES_AT_ONCE} caption cues at tick ${crowded}`;
@@ -165,7 +167,7 @@ function timeOfTooManyAtOnce(
   const ends = ranges.map((range) => range.end).sort((a, b) => a - b);
   let ended = 0;
   for (const [index, { start }] of ranges.entries()) {
-    while (ends[ended]! <= start) ended += 1;
+    while (ends[ended] <= start) ended += 1;
     if (index + 1 - ended > MAX_CUES_AT_ONCE) return start;
   }
   return undefined;

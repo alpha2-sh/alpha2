@@ -90,7 +90,7 @@ pub(crate) use types::{
 };
 
 use coverage::Window;
-use work::Work;
+use work::{Budget, Work};
 
 /// Default result cache budget in bytes: a few full-frame 4K titles.
 pub const DEFAULT_TEXT_CACHE_BYTES: usize = 64 << 20;
@@ -540,7 +540,9 @@ impl TextRasterizer {
                     .collect::<Result<_, _>>()?,
             );
         }
-        Ok((faces, runs::Shaping::new(looks, orders, at)))
+        let mut shaping = runs::Shaping::new(looks, orders, at);
+        shaping.separate_characters = request.separate_characters;
+        Ok((faces, shaping))
     }
 
     #[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
@@ -649,7 +651,7 @@ impl TextRasterizer {
                     None => shaped.place(range.clone(), at_line, &mut clusters),
                 };
                 line.size = size;
-                if line.has_glyphs {
+                if line.has_glyphs || cut {
                     kept = lines.len() + 1;
                 }
                 lines.push(line);
@@ -771,11 +773,12 @@ impl TextRasterizer {
         {
             return Err(TextRasterError::TooLarge);
         }
-        let mut work = Work::default();
+        let mut work = Work::within(&Budget::of_picture(request.picture_pixels));
         work.charge_bands(pixel_count as u64, request.strokes.len())?;
         for (key, origin, scale, pixels) in &placed {
             drawings[key].charge(&mut work, *origin, *scale, *pixels)?;
         }
+        work.check()?;
         let mut coverage = vec![0_u8; pixel_count];
         // Allocated only once a color glyph is placed.
         let mut colors: Option<Vec<u8>> = None;
@@ -879,16 +882,22 @@ impl TextRasterizer {
                 .as_ref()
                 .is_some_and(|wanted| self.fonts[index].aliases.contains(wanted))
         };
-        if let Some(at) = groups
+        let asked = groups
             .iter()
-            .position(|(_, faces)| faces.iter().any(|&index| is_named_so(index)))
-        {
+            .position(|(_, faces)| faces.iter().any(|&index| is_named_so(index)));
+        if let Some(at) = asked {
             let preferred = groups.remove(at);
             groups.insert(0, preferred);
         }
         groups
             .into_iter()
-            .flat_map(|(_, faces)| {
+            .enumerate()
+            .flat_map(|(place, (_, faces))| {
+                let width = if asked.is_some() && place == 0 {
+                    rustybuzz::ttf_parser::Width::Normal.to_number()
+                } else {
+                    self.fonts[faces[0]].width
+                };
                 let weights = faces
                     .iter()
                     .map(|&index| self.fonts[index].weights())
@@ -898,7 +907,7 @@ impl TextRasterizer {
                     let font = &self.fonts[faces[at]];
                     (
                         !is_named_so(faces[at]),
-                        font.distance_from_normal_width_then_narrower(),
+                        (font.width.abs_diff(width), font.width),
                         font.style_rank(style),
                     )
                 });
@@ -918,6 +927,10 @@ mod clamp_tests;
 #[cfg(test)]
 #[path = "runs_tests.rs"]
 mod runs_tests;
+
+#[cfg(test)]
+#[path = "soft_hyphen_tests.rs"]
+mod soft_hyphen_tests;
 
 #[cfg(test)]
 #[path = "box_tests.rs"]
