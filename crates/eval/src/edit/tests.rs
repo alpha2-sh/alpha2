@@ -1616,6 +1616,75 @@ fn a_split_keeps_what_the_first_motion_blurred_frame_of_a_part_samples() {
 }
 
 #[test]
+fn parts_of_an_oriented_clip_keep_its_angle() {
+    let linear = json!({ "type": "linear" });
+    let hold = json!({ "type": "hold" });
+    let key = |time: i64, x: f64, y: f64, interpolation: &Value| json!({ "time": time * FRAME, "value": { "x": x, "y": y }, "interpolation": interpolation });
+    let mut swung = key(30, 0.8, 0.2, &linear);
+    swung["out_tangent"] = json!({ "x": 0.0, "y": -0.3 });
+    let stops = [
+        key(0, 0.2, 0.2, &linear),
+        key(20, 0.8, 0.2, &hold),
+        key(30, 0.8, 0.2, &linear),
+        key(40, 0.8, 0.8, &linear),
+    ];
+    let standing_between_curves = [
+        key(0, 0.2, 0.2, &linear),
+        key(10, 0.8, 0.2, &linear),
+        key(20, 0.8, 0.2, &hold),
+        swung,
+        key(40, 0.8, 0.2, &linear),
+        key(45, 0.8, 0.2, &linear),
+    ];
+    for keys in [json!(stops), json!(standing_between_curves)] {
+        let mut clip = clip("c", "v", (0, 60), (0, 60), &json!({ "type": "forward" }));
+        clip["visual"] =
+            json!({ "orient": "path", "position": { "mode": "keyframes", "keyframes": keys } });
+        let project = load(&json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 320, "height": 180, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [ { "id": "v", "kind": "video", "locator": "v.mp4" } ],
+            "timeline": { "tracks": [ { "id": "t", "name": "T", "kind": "video", "clips": [clip] } ] }
+        }));
+        for cuts in [
+            vec![10],
+            vec![15],
+            vec![22, 28],
+            vec![25],
+            vec![35],
+            vec![42],
+            vec![50],
+            vec![50, 55],
+        ] {
+            let (edited, _) = apply(
+                &project,
+                &EditRequest::SplitAt {
+                    times: Times::List(TimeList {
+                        list: cuts.iter().map(|cut| MediaTime(cut * FRAME)).collect(),
+                        anchor: Some(alpha2_model::DataAnchor::Timeline),
+                    }),
+                    target: Target::Clips(vec![alpha2_model::ClipId::new("c").expect("id")]),
+                },
+            )
+            .expect("split");
+            assert_eq!(
+                edited.timeline.tracks[0].clips.len(),
+                cuts.len() + 1,
+                "{cuts:?}"
+            );
+            for frame in 0..60 {
+                let time = frame * FRAME;
+                assert_eq!(
+                    state(&project, time),
+                    state(&edited, time),
+                    "cut at {cuts:?}, frame {frame}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_split_without_motion_blur_keeps_only_the_keys_of_its_window() {
     let key = |time: i64, x: f64| json!({ "time": time, "value": { "x": x, "y": 0.5 }, "interpolation": { "type": "linear" } });
     let split_keys = |motion_blur: bool| {
