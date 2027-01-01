@@ -32,7 +32,8 @@ impl std::fmt::Display for AddressRefused {
 
 impl std::error::Error for AddressRefused {}
 
-/// Checks global unicast reachability against RFC 6890 and RFC 8215 special-purpose blocks.
+/// Whether an address is reached over the public internet: for IPv4 every one outside the IANA
+/// special-purpose blocks, for IPv6 only global unicast (`2000::/3`) outside them.
 pub fn is_global(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => is_global_v4(address),
@@ -51,6 +52,7 @@ fn is_global_v4(address: Ipv4Addr) -> bool {
         || (a == 100 && (64..128).contains(&b))
         || address.is_link_local()
         || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 88 && c == 99)
         || address.is_documentation()
         || (a == 198 && (b == 18 || b == 19))
         || address.is_multicast()
@@ -58,18 +60,11 @@ fn is_global_v4(address: Ipv4Addr) -> bool {
 }
 
 fn is_global_v6(address: Ipv6Addr) -> bool {
-    let segments = address.segments();
-    let first = segments[0];
-    !(address.is_unspecified()
-        || address.is_loopback()
-        || (first & 0xffc0) == 0xfe80
-        || (first & 0xffc0) == 0xfec0
-        || (first & 0xfe00) == 0xfc00
-        || address.is_multicast()
-        || (first == 0x2001 && segments[1] == 0x0db8)
-        || (segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2..6] == [0, 0, 0, 0])
-        || (segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 0x0001)
-        || (segments[0] == 0x0100 && segments[1..4] == [0, 0, 0]))
+    let [first, second, ..] = address.segments();
+    (first & 0xe000) == 0x2000
+        && !(first == 0x2001 && (second < 0x0200 || second == 0x0db8))
+        && first != 0x2002
+        && !(first == 0x3fff && second < 0x1000)
 }
 
 #[derive(Debug)]
@@ -344,6 +339,15 @@ mod tests {
             "64:ff9b::8.8.8.8",
             "64:ff9b:1::1",
             "100::1",
+            "2002:7f00:1::",
+            "2001:0:7f00:1::",
+            "2001:20::1",
+            "3fff::1",
+            "4000::1",
+            "::7f00:1",
+            "192.88.99.1",
+            "64:ff9b::7f00:1",
+            "::ffff:10.0.0.1",
         ] {
             assert!(!is_global(local.parse().unwrap()), "{local}");
         }
@@ -351,6 +355,8 @@ mod tests {
             "93.184.216.34",
             "8.8.8.8",
             "2606:4700::1111",
+            "2a00:1450:4001::1",
+            "2001:4860:4860::8888",
             "::ffff:8.8.8.8",
         ] {
             assert!(is_global(global.parse().unwrap()), "{global}");
@@ -449,6 +455,7 @@ mod tests {
             "169.254.169.254",
             "[::1]",
             "[::ffff:10.0.0.1]",
+            "[2002:7f00:1::]",
             "localhost",
             "LOCALHOST.",
             "a.localhost",

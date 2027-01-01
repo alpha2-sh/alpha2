@@ -46,11 +46,10 @@ Additional containment rules:
 
 ### SSRF and private-address rules
 
-Under `--plugin-private-addresses refuse` and `--media-private-addresses refuse`, HTTPS fetches apply `AddressRule` to the resolved IP addresses used by each connection, refusing any address that is not global unicast:
+Under `--plugin-private-addresses refuse` and `--media-private-addresses refuse`, HTTPS fetches apply `AddressRule` to the resolved IP addresses used by each connection, refusing any address the public internet does not reach. Let through are only:
 
-- Loopback, private, shared, link-local (including cloud metadata endpoints), unique-local, multicast, broadcast, and documentation ranges.
-- RFC 6890/8215 NAT64 blocks (`64:ff9b::/96` and `64:ff9b:1::/48`) and RFC 6890 discard (`100::/64`).
-- IPv4-mapped IPv6 forms of any of the above.
+- **IPv4** outside the special-purpose blocks: not loopback, private, shared, link-local (including cloud metadata endpoints), 6to4 relay (`192.88.99.0/24`), benchmarking, documentation, multicast, or reserved. An IPv4-mapped IPv6 address counts as its IPv4 address.
+- **IPv6** global unicast (`2000::/3`), without the protocol blocks in `2001::/23` (Teredo among them), 6to4 (`2002::/16`), and documentation (`2001:db8::/32`, `3fff::/20`). Everything else is refused, such as loopback, link-local, unique-local, multicast, and NAT64.
 
 Additional network rules:
 
