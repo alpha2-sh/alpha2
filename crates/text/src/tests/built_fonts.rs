@@ -10,7 +10,25 @@ pub(super) fn long(value: usize) -> [u8; 4] {
     u32::try_from(value).expect("fits").to_be_bytes()
 }
 
-fn face(magic: [u8; 4], glyphs: usize, advance: u16, outlines: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
+fn cmap(characters: &[char]) -> Vec<u8> {
+    let mut table = words(&[0, 1, 3, 10, 0, 12, 12, 0]);
+    table.extend(long(16 + 12 * characters.len()));
+    table.extend(long(0));
+    table.extend(long(characters.len()));
+    for (index, &character) in characters.iter().enumerate() {
+        let code = u32::from(character).to_be_bytes();
+        table.extend([code, code, long(index + 1)].concat());
+    }
+    table
+}
+
+fn face(
+    magic: [u8; 4],
+    glyphs: usize,
+    advance: u16,
+    characters: &[char],
+    outlines: Vec<([u8; 4], Vec<u8>)>,
+) -> Vec<u8> {
     let count = u16::try_from(glyphs).expect("few glyphs");
     let mut head = vec![0; 54];
     head[1] = 1;
@@ -25,12 +43,7 @@ fn face(magic: [u8; 4], glyphs: usize, advance: u16, outlines: Vec<([u8; 4], Vec
     maxp.extend(count.to_be_bytes());
     maxp.resize(32, 0);
     let mut tables = vec![
-        (
-            *b"cmap",
-            words(&[
-                0, 1, 3, 10, 0, 12, 12, 0, 0, 28, 0, 0, 0, 1, 0, 0x41, 0, 0x41, 0, 1,
-            ]),
-        ),
+        (*b"cmap", cmap(characters)),
         (*b"head", head),
         (*b"hhea", hhea),
         (*b"hmtx", words(&[advance, 0]).repeat(glyphs)),
@@ -60,7 +73,22 @@ fn face(magic: [u8; 4], glyphs: usize, advance: u16, outlines: Vec<([u8; 4], Vec
     font
 }
 
+pub(super) fn squares_for(characters: &[char]) -> Vec<u8> {
+    let square = contour(&[(0, 0), (500, 0), (0, 500), (-500, 0)]);
+    let glyphs = vec![square; characters.len() + 1];
+    glyf_font_for(characters, &glyphs, 600, Vec::new())
+}
+
 pub(super) fn glyf_font(
+    glyphs: &[Vec<u8>],
+    advance: u16,
+    extra: Vec<([u8; 4], Vec<u8>)>,
+) -> Vec<u8> {
+    glyf_font_for(&['A'], glyphs, advance, extra)
+}
+
+fn glyf_font_for(
+    characters: &[char],
     glyphs: &[Vec<u8>],
     advance: u16,
     extra: Vec<([u8; 4], Vec<u8>)>,
@@ -73,7 +101,7 @@ pub(super) fn glyf_font(
     }
     let mut outlines = vec![(*b"glyf", glyphs.concat()), (*b"loca", loca)];
     outlines.extend(extra);
-    face([0, 1, 0, 0], glyphs.len(), advance, outlines)
+    face([0, 1, 0, 0], glyphs.len(), advance, characters, outlines)
 }
 
 pub(super) fn contour(steps: &[(i16, i16)]) -> Vec<u8> {
@@ -144,6 +172,7 @@ impl Charstrings {
             *b"OTTO",
             self.glyphs.len(),
             800,
+            &['A'],
             vec![(tag, self.table(format))],
         )
     }

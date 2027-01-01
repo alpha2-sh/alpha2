@@ -375,6 +375,17 @@ fn fixture_requests_match_the_pinned_rasters() {
             (None, None) => rasterizer.rasterize(&pinned),
         }
         .expect("fixture rasterizes");
+        if let Ok(dir) = std::env::var("DUMPTMP") {
+            std::fs::create_dir_all(&dir).unwrap();
+            let t = &result.descriptor.texture;
+            let mut out = format!(
+                "P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",
+                t.width, t.height
+            )
+            .into_bytes();
+            out.extend(result.pixels.rgba8.iter());
+            std::fs::write(format!("{dir}/{}.pam", case["name"].as_str().unwrap()), out).unwrap();
+        }
         let descriptor = &result.descriptor;
         let mut actual = serde_json::json!({
             "width": descriptor.texture.width,
@@ -2109,6 +2120,74 @@ fn an_emoji_tries_the_color_fonts_first_and_a_text_request_the_others() {
     assert_eq!(
         under(emoji, &[2, 0, 1, 3], EmojiPolicy::Color),
         [(2, emoji.into())]
+    );
+}
+
+#[test]
+fn digits_and_spaces_around_an_emoji_come_from_the_first_font() {
+    let rasterizer = color_stack();
+    let order = [0, 1, 2, 3];
+    let under = |text: &str| runs_under(&rasterizer, text, &order, EmojiPolicy::Color);
+    let (thumb, keycap) = ("\u{1f44d}", "1\u{fe0f}\u{20e3}");
+    assert_eq!(
+        under(&format!("{thumb} 11% OFF")),
+        [(1, thumb.into()), (0, " 11% OFF".into())]
+    );
+    assert_eq!(
+        under(&format!("11% {thumb} 11 {keycap} 1")),
+        [
+            (0, "11% ".into()),
+            (1, thumb.into()),
+            (0, " 11 ".into()),
+            (1, keycap.into()),
+            (0, " 1".into()),
+        ]
+    );
+    for joiner in ["\u{ad}", "\u{2060}", "\u{200e}"] {
+        let joined = format!("{thumb}{joiner}{thumb}");
+        assert_eq!(under(&joined), [(1, joined)]);
+    }
+}
+
+#[test]
+fn digits_between_letters_of_a_fallback_font_come_from_the_first_font() {
+    let korean = || TextFont {
+        family: "Korean".into(),
+        bytes: built_fonts::squares_for(&[' ', '(', '1', '2', '\u{2605}', '년', '월']).into(),
+        face_index: 0,
+    };
+    let rasterizer = TextRasterizer::new(vec![
+        TextFont {
+            family: "Latin".into(),
+            bytes: built_fonts::squares_for(&[' ', '(', '1', '2', 'A']).into(),
+            face_index: 0,
+        },
+        korean(),
+    ])
+    .expect("fonts");
+    assert_eq!(
+        runs(&rasterizer, "12년 1월 (2월", &[0, 1]),
+        [
+            (0, "12".into()),
+            (1, "년".into()),
+            (0, " 1".into()),
+            (1, "월".into()),
+            (0, " (2".into()),
+            (1, "월".into()),
+        ]
+    );
+    assert_eq!(
+        runs(&rasterizer, "A\u{2605}A", &[0, 1]),
+        [(0, "A".into()), (1, "\u{2605}".into()), (0, "A".into())],
+        "a character the first font lacks"
+    );
+    assert_eq!(
+        runs(&rasterizer, "년\u{ad}월\u{200d}년", &[0, 1]),
+        [(1, "년\u{ad}월\u{200d}년".into())]
+    );
+    assert_eq!(
+        runs(&rasterizer, "12년 1월", &[1, 0]),
+        [(1, "12년 1월".into())]
     );
 }
 
