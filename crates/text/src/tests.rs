@@ -2016,7 +2016,7 @@ fn the_background_is_every_line_box_byte_for_byte() {
                 width,
                 [margin, margin],
                 &line_boxes,
-                (&[], &[], &[]),
+                (&[], &[], None),
                 &[],
                 &[],
                 Vec::new(),

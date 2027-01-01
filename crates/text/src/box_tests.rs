@@ -828,6 +828,62 @@ fn a_box_that_follows_units_moves_fades_and_turns_with_them() {
 }
 
 #[test]
+fn a_box_that_follows_units_is_not_drawn_while_every_unit_is_hidden() {
+    let mut rasterizer = fixture();
+    let reveal = |progress| {
+        Some(RevealEdge {
+            direction: [1.0, 0.0],
+            progress,
+            feather: 0.0,
+        })
+    };
+    for split_background in [false, true] {
+        let request = TextRasterRequest {
+            split_background,
+            ..boxed("II\nI I", following(BoxExtent::Line))
+        };
+        let largest_alpha = |drawn: &TextRasterResult| {
+            let planes = [Some(&drawn.pixels.rgba8), drawn.background.as_ref()];
+            planes
+                .into_iter()
+                .flatten()
+                .flat_map(|plane| plane.as_chunks::<4>().0)
+                .map(|pixel| pixel[3])
+                .max()
+        };
+        let mut shown = |change: &dyn Fn(&mut ClusterState)| {
+            let drawn = animated(&mut rasterizer, &request, |states| {
+                states.iter_mut().for_each(change);
+            });
+            largest_alpha(&drawn)
+        };
+        assert_eq!(shown(&|state| state.opacity = 0.0), Some(0));
+        assert_eq!(shown(&|state| state.reveals[0] = reveal(0.0)), Some(0));
+        assert_eq!(shown(&|state| state.scale = [0.0; 2]), Some(0));
+        assert_eq!(shown(&|state| state.opacity = 0.02), Some(5));
+        assert_eq!(
+            shown(&|state| {
+                state.fill = Some(ColorMix {
+                    keep: 0.5,
+                    add: [0.0; 4],
+                });
+            }),
+            Some(255),
+            "nothing moves the boxes"
+        );
+    }
+    let mut stays = following(BoxExtent::Line);
+    stays.follow = BoxFollow::Layout;
+    let drawn = animated(&mut rasterizer, &boxed("II", stays), |states| {
+        for state in states {
+            state.opacity = 0.0;
+        }
+    });
+    let [left, .., right, _] = painted(&drawn);
+    assert!(right > left, "boxes of the layout stay");
+}
+
+#[test]
 fn a_block_box_follows_units_only_as_one_group() {
     let mut rasterizer = fixture();
     let request = boxed("II\nII", following(BoxExtent::Block));
