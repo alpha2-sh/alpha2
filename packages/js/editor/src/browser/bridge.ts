@@ -5297,7 +5297,7 @@ export function createBrowserBridge(
       if (JSON.stringify(next) === JSON.stringify(previewOutput)) return;
       previewOutput = next;
       renderKey = null;
-      if (engine) void seek(tick).catch(onError);
+      if (engine) refreshPreview();
     },
     get previewOutput() {
       return previewOutput;
@@ -5308,7 +5308,7 @@ export function createBrowserBridge(
       if (media === preferredPreviewMedia) return;
       preferredPreviewMedia = media;
       renderKey = null;
-      if (engine) void seek(tick).catch(onError);
+      if (engine) refreshPreview();
     },
     get previewMedia() {
       return preferredPreviewMedia;
@@ -5347,6 +5347,7 @@ export function createBrowserBridge(
             await adopting.get(hash);
           }),
         );
+        const read = [...wanted].some(previewReadsProxy);
         const unlocked: Promise<void>[] = [];
         for (const hash of wanted) {
           failedProxies.delete(hash);
@@ -5358,8 +5359,13 @@ export function createBrowserBridge(
         }
         await Promise.all(unlocked);
         notifyAssets();
-        renderKey = null;
-        if (engine) await seek(tick).catch(onError);
+        if (read) {
+          renderKey = null;
+          if (engine) {
+            refreshPreview();
+            await queue;
+          }
+        }
         return await proxyStore.remove([...wanted]);
       } finally {
         for (const hash of wanted) {

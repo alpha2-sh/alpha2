@@ -150,6 +150,10 @@ async function session({
         counts.find += 1;
         return kept[hash] ?? null;
       },
+      async remove(hashes) {
+        for (const hash of hashes) delete kept[hash];
+        return { inUse: [] };
+      },
       generate(file, made_from, { signal, longEdge }) {
         return new Promise((resolve, reject) => {
           const conversion = {
@@ -800,6 +804,59 @@ test(
     assert.equal(conversions.length, 0);
     assert.equal(bridge.proxyStatus("clip").available, true);
     bridge.pause();
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "what the preview reads changes while it plays, and playback goes on",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await watchingProxy();
+    const proxy = drawnFile();
+    await bridge.play();
+    for (const unused of [[], [hash("f")]]) {
+      await bridge.removeProxies(unused);
+      assert.equal(bridge.playing, true);
+      assert.equal(drawnFile(), proxy);
+    }
+    bridge.setPreviewMedia("original");
+    await until(() => drawnFile() === "clip", "the original plays");
+    assert.equal(bridge.playing, true);
+    bridge.setPreviewMedia("proxies");
+    await until(() => drawnFile() === proxy, "the proxy plays");
+    bridge.setPreviewOutput({ compositionId: "none", nodeId: "none" });
+    bridge.setPreviewOutput(null);
+    assert.equal(bridge.playing, true);
+    await bridge.removeProxies([hash("a")]);
+    assert.equal(drawnFile(), "clip");
+    assert.equal(bridge.proxyStatus("clip").reading, "original");
+    assert.equal(bridge.playing, true);
+    await bridge.seek(0);
+    assert.equal(bridge.playing, false);
+
+    const starting = bridge.play();
+    bridge.setPreviewMedia("original");
+    await starting;
+    assert.equal(bridge.playing, true);
+    bridge.pause();
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a paused preview shows the original once a proxy it read is removed",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await watchingProxy();
+    await bridge.removeProxies([hash("a")]);
+    assert.equal(drawnFile(), "clip");
+    assert.equal(bridge.proxyStatus("clip").reading, "original");
+    assert.equal(bridge.playing, false);
     assert.deepEqual(reported, []);
     await bridge.dispose();
     editor.dispose();
