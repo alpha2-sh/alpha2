@@ -8,7 +8,7 @@ An editing SDK for alpha2: editing sessions over the engine's project document, 
 npm install @alpha2-sh/editor alpha2
 ```
 
-`alpha2` is a peer dependency at the same version as this package. React is an optional peer, needed only for `@alpha2-sh/editor/react` (React 19.3 or a later 19; `peerDependencies.react: "^19.3.0"`). The browser requirements are `alpha2`'s.
+`alpha2` is a peer dependency at the same version as this package. React is an optional peer, needed only for `@alpha2-sh/editor/react` (React 19.3 or a later 19; `peerDependencies.react: "^19.3.0"`). The browser requirements are `alpha2`'s. The package has ES modules only, which `require()` loads too on Node.js 22.21 or a later 22, and 24.5 or later.
 
 ## Documents and commands
 

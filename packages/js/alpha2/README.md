@@ -10,6 +10,7 @@ For an editor with documents, undo, and a ready preview and export bridge, see [
 npm install alpha2
 ```
 
+- The package has ES modules only, which `require()` loads too on Node.js 22.21 or a later 22, and 24.5 or later.
 - The WebAssembly modules need Chrome 96, Firefox 89 or Safari 26, or later.
 - Serve `.wasm` files as `application/wasm`; otherwise the loader falls back to a slower way of compiling them and warns.
 - Audio preview needs a cross-origin isolated page (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`).
