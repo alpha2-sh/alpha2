@@ -1027,6 +1027,11 @@ impl FfmpegAudioDecoder {
         }
     }
 
+    fn put_last_stretch(&mut self) -> Result<bool, DecodeError> {
+        let last = self.stretches.as_mut().and_then(Stretches::finish);
+        last.map_or(Ok(false), |sound| self.put(sound).map(|()| true))
+    }
+
     fn place_apart(
         &mut self,
         rate: u32,
@@ -1144,8 +1149,7 @@ impl FfmpegAudioDecoder {
                     self.recovery.damaged_tail("audio")?;
                     self.repair_audio = AudioContinuity::Continuous;
                 }
-                if let Some(last) = self.stretches.as_mut().and_then(Stretches::finish) {
-                    self.put(last)?;
+                if self.put_last_stretch()? {
                     continue;
                 }
                 if !self.timeline.finished() {
