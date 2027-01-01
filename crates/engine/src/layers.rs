@@ -27,7 +27,7 @@ pub struct EvaluatedLayer<'a> {
     /// Whether the clip has a part in the frame ([`alpha2_eval::ActiveClip::shown`]), covered or
     /// not.
     pub draws: bool,
-    /// Whether an opaque fill over the canvas hides the clip ([`alpha2_eval::ActiveClip::covered`]).
+    /// Whether an opaque fill over the canvas hides it ([`alpha2_eval::ActiveClip::covered`]).
     pub covered: bool,
     /// The clip's transform and opacity at the frame's time.
     pub visual: EvaluatedVisual,

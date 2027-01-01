@@ -115,9 +115,7 @@ impl WorkletProcessor {
     /// A configuration edits the running master rather than restarting it. The chain is rebuilt
     /// only when its nodes change, and each node of the same kind at the same place keeps its
     /// predecessor's history, as the limiter does. Only a compressor whose lookahead changed
-    /// starts empty. The gain and the parameters [`Processor::control`] takes move to their new
-    /// values over [`motion::SAMPLES`]; the first configuration, and one before any audio since a
-    /// reset, applies at once.
+    /// starts empty.
     ///
     /// Runs on the worklet rendering thread between two `process` calls and allocates there,
     /// so hosts send a configuration only when the master bus is edited.

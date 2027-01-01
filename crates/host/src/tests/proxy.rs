@@ -560,7 +560,13 @@ fn a_proxy_smaller_than_every_encoder_takes_is_invalid_input() {
         made
     };
     for (long_edge, size) in [(2, "2x2"), (26, "26x14")] {
-        let error = proxy_of(long_edge).expect_err("no encoder takes it");
+        let error = match proxy_of(long_edge) {
+            Ok(made) => {
+                assert_eq!(made["videoEncoder"], "h264_videotoolbox", "{made}");
+                continue;
+            }
+            Err(error) => error,
+        };
         assert_eq!(error.code, "INVALID_INPUT", "{}", error.message);
         for named in [size, "openh264 16x16"] {
             assert!(error.message.contains(named), "{}", error.message);

@@ -69,7 +69,6 @@ enum MuxedAudioTrack {
     },
 }
 
-/// A transactional output with one video stream and its audio streams.
 pub(crate) struct Muxer {
     format: Option<OutputFile>,
     /// The partial file `format` writes. Declared after `format`, which closes first.
@@ -145,10 +144,6 @@ impl Muxer {
         Self::open_claimed(partial, container, video, audio)
     }
 
-    /// [`Self::open_streams`] on an output the caller has claimed, with any number of audio streams.
-    ///
-    /// # Errors
-    /// As [`Self::open_streams`], short of the claim.
     pub(crate) fn open_claimed(
         partial: PartialOutput,
         container: Container,
@@ -249,11 +244,6 @@ impl Muxer {
         Ok(())
     }
 
-    /// Writes one packet of the audio stream `track`, a copied one, in its opening time base.
-    ///
-    /// # Errors
-    /// Returns an adapter failure when that stream is not a copied one, the muxer is closed, or
-    /// the write fails.
     pub(crate) fn write_copied_audio(
         &mut self,
         track: usize,
@@ -341,12 +331,6 @@ impl Muxer {
         self.partial.wrote(bytes)
     }
 
-    /// Buffers one block of the audio stream `track` and hands every whole encoder frame to its
-    /// thread.
-    ///
-    /// # Errors
-    /// Returns an adapter failure for a format change, a non-monotonic block, or a codec failure
-    /// the thread already reported.
     pub(crate) fn write_audio(
         &mut self,
         track: usize,
@@ -367,11 +351,6 @@ impl Muxer {
         self.write_ready_audio(false, stages)
     }
 
-    /// Hands over the tail of every encoded audio stream, lets the threads flush, and waits, so
-    /// every audio packet exists before the final interleave.
-    ///
-    /// # Errors
-    /// Returns an audio thread's failure.
     pub(crate) fn finish_audio(&mut self) -> Result<(), EncodeError> {
         for state in encoded(&mut self.audio) {
             let covered = state.input.received_ticks();
@@ -387,13 +366,7 @@ impl Muxer {
         Ok(())
     }
 
-    /// Collects what the audio threads have produced and writes it.
-    ///
-    /// `av_interleaved_write_frame` already orders the streams by DTS. `flushing` only reports
-    /// the thread's failure sooner.
-    ///
-    /// # Errors
-    /// Returns the audio thread's failure or a failed write.
+    /// `av_interleaved_write_frame` orders the streams by DTS.
     pub(crate) fn write_ready_audio(
         &mut self,
         flushing: bool,
@@ -445,8 +418,6 @@ impl Muxer {
         Ok(())
     }
 
-    /// The codec timings of the audio thread of a hardware encode, which has one audio stream at
-    /// most, merged into `stages`.
     // Used by the hardware-encode backends.
     #[cfg_attr(
         not(all(
@@ -502,7 +473,6 @@ impl Muxer {
 
     /// Discards a partial output without writing a trailer, removing the partial file.
     pub(crate) fn abort(&mut self) {
-        // Stop the audio threads first so nothing is queued against a closed output.
         for state in encoded(&mut self.audio) {
             state.thread.shutdown();
         }
@@ -603,7 +573,6 @@ impl Unwritten {
     }
 
     fn start(self, pending_header: Option<PendingHeader>) -> Result<Muxer, EncodeError> {
-        // Bound after `partial`, so `format` drops first if a thread cannot start.
         let Self {
             partial,
             format,
@@ -623,7 +592,14 @@ impl Unwritten {
         let audio = audio
             .into_iter()
             .map(|track| track.start(&time_base))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, _>>();
+        let audio = match audio {
+            Ok(audio) => audio,
+            Err(error) => {
+                drop(format);
+                return Err(error);
+            }
+        };
         Ok(Muxer {
             format: Some(format),
             partial,

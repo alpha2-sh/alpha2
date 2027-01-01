@@ -141,8 +141,8 @@ All notable changes to this project are documented in this file.
 - A plugin manifest, artifact or resource that is a pipe or a device is refused. It hung the
   request.
 - Refusing private addresses covers 6to4, Teredo and every other IPv6 range that is not ordinary
-  global unicast. Behind a proxy server, the host refuses URLs that name such an address or
-  `localhost`.
+  global unicast. Behind a proxy server, the host refuses URLs that name such an address, also with
+  a zone, or `localhost`.
 - SVG and PDF files with dense dashes, many noise filters or extreme numbers are refused at once.
   They could take minutes, or stop the browser module.
 - An export, still, proxy or plugin run no longer deletes an input that has the name of one of the
@@ -277,6 +277,8 @@ All notable changes to this project are documented in this file.
   states, the same on every host.
 - Small H.264 videos are no longer reported as damaged on NVIDIA GPUs under Linux, or black or
   broken on AMD GPUs. They decode in software.
+- On Windows with an Intel GPU, an HEVC video under 64 pixels wide or high no longer ends the GPU
+  device and with it every later render of the process. It decodes in software.
 - A joined H.264 or HEVC file whose header lists several parameter sets has the size, shape and
   color range of its pictures.
 - A transport stream that starts shortly before its clock wraps keeps its beginning.
@@ -288,8 +290,9 @@ All notable changes to this project are documented in this file.
   an SVG or a Lottie draw as they do as stills.
 - 16-bit PCM in an MP4 or MOV file was read up to 10 ms late, and Opus in an MP4 of a project at 24
   kHz or less played 3 to 5 ms late.
-- A cut or seek plays the samples that playing through does, for FLAC and Vorbis in Ogg on desktop,
-  PCM with packets of changing length in Matroska, and recordings with uneven packet times.
+- A cut or seek plays the samples that playing through does, for FLAC and Vorbis in Ogg on desktop
+  and recordings with uneven packet times. PCM with packets of changing length in Matroska is at
+  most 0.5 ms off after a cut, where it was up to 2 ms.
 - An Ogg FLAC file written by FFmpeg was measured up to 96 ms too long, and FLAC files with very
   long blocks could not be read from every place.
 - Sound of files joined without encoding keeps its pitch, level and channels past the join.
@@ -324,6 +327,9 @@ All notable changes to this project are documented in this file.
 - Pictures up to the documented canvas size work on GPUs whose buffers allow it. Elsewhere the
   request fails with `RESOURCE_LIMIT` and names both sizes.
 - A cancelled `processPlugin` run of `alpha2-host` leaves no output behind.
+- A browser proxy cancelled just before it is kept is not kept.
+- `generateProxy` of `@alpha2-sh/node` no longer holds a long pause in the sound in memory, 1.4 GB
+  for an hour, and can be cancelled while it writes one.
 - `alpha2 transcode --video-codec prores` works, and `diagnose --fix --output` never leaves a
   half-written document.
 - `validateProject` refuses a text style with an empty keyframe list, as the engine does.
@@ -405,8 +411,6 @@ All notable changes to this project are documented in this file.
 
 ### Known issues
 
-- On a busy Windows laptop the editor's preview can still show a picture 1 to 8 frames behind the
-  playhead after a pause, until the next seek or edit. The cause is not known.
 - In Firefox and Safari, an H.264 video whose stream crops columns at the left lacks its last
   columns.
 - A file with several video edits gets no proxy in the browser. `generateProxy` of `@alpha2-sh/node`

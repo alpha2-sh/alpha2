@@ -524,8 +524,6 @@ impl AudioRenderer {
         })
     }
 
-    /// The part of a block of chain input that a clip covers, plus the samples that flush its
-    /// chain's delay line: the sound of the clips its effects go on into, then silence.
     fn clip_window(
         &self,
         clip: &ActiveAudioClip,

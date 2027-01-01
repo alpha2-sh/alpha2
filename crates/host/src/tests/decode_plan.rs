@@ -496,8 +496,6 @@ fn a_source_at_the_project_rate_shows_each_of_its_frames_once() {
     }
 }
 
-/// Rounded timestamps of one frame rate are put back on its grid, which leaves 2 ticks. Else the
-/// slack is the rounding they show, or half the time base unit (at most 61 ticks).
 #[test]
 fn a_source_is_given_the_slack_its_timestamps_show() {
     for (name, slack) in [

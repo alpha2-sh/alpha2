@@ -448,7 +448,7 @@
       "profile": "debug",
       "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.pixelate": {
       "adapter": "Apple M4",

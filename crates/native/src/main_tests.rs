@@ -569,9 +569,10 @@ fn export_audio_starts_at_the_source_zero_within_what_a_wav_holds() {
     let output = scratch("ts", "wav");
     export_audio(&Decoding::default(), &corpus("audio-mpegts.ts"), &output).expect("export");
     let bytes = std::fs::read(&output).expect("wav");
-    // Mono f32: 1.4 s of silence (67 200 frames) after the 80-byte header, then the tone.
-    assert!(bytes[80..80 + 67_200 * 4].iter().all(|byte| *byte == 0));
-    assert!(bytes[80 + 67_200 * 4..].iter().any(|byte| *byte != 0));
+    let (silent_frames, header) = (67_200, 80);
+    let (silence, tone) = bytes[header..].split_at(silent_frames * size_of::<f32>());
+    assert!(silence.iter().all(|byte| *byte == 0));
+    assert!(tone.iter().any(|byte| *byte != 0));
     std::fs::remove_file(output).expect("cleanup");
 }
 

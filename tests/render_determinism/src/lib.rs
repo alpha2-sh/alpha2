@@ -35,7 +35,7 @@ pub const PINNED_GRAPH_HASH: u64 = 6_100_261_425_302_856_951;
 pub const PINNED_BLUR_AND_STROKE_HASH: u64 = 6_345_417_245_681_448_087;
 
 /// [`project_hash`] on linux-x64.
-pub const PINNED_PROJECT_HASH: u64 = 13_843_114_425_496_064_382;
+pub const PINNED_PROJECT_HASH: u64 = 730_578_997_913_875_459;
 
 /// [`text_fit_hash`] on linux-x64.
 pub const PINNED_TEXT_FIT_HASH: u64 = 224_928_557_328_798_477;
@@ -85,7 +85,7 @@ pub const TEXT_SELECTORS_TIMES: [i64; 4] = [0, 30_000, 55_000, 100_000];
 pub const PINNED_SOURCES_HASH: u64 = 10_147_225_645_580_287_122;
 
 /// [`generators_hash`] on linux-x64.
-pub const PINNED_GENERATORS_HASH: u64 = 11_367_061_629_621_956_686;
+pub const PINNED_GENERATORS_HASH: u64 = 18_271_990_559_009_450_889;
 
 /// Captions, text generators and a layout with fitted font sizes and clamped lines.
 pub const TEXT_FIT_PROJECT_JSON: &str = include_str!("../../cases/text-fit-project.json");

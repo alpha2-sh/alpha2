@@ -189,14 +189,14 @@
       "unrecorded": true
     },
     "alpha2.effect.outline": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple Paravirtual device",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.pixelate": {
       "unrecorded": true

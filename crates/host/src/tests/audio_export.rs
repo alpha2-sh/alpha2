@@ -884,6 +884,11 @@ fn stems_and_audio_only_requests_are_checked_before_anything_opens() {
         Ok(_) => panic!("accepted"),
     };
     let stem = |output: &str| json!({ "node": { "track": "a" }, "output": output });
+    let probe = Path::new("/tmp/alpha2-a.wav").with_file_name("alpha2-a.a2probe2.wav");
+    let own_name = format!(
+        "stems[1].output: two outputs of the export write one file: /tmp/alpha2-a.a2probe2.wav and /tmp/alpha2-a.wav ({} is a name an output uses for itself)",
+        probe.display()
+    );
     for (fields, code, message) in [
         (
             json!({ "includeVideo": false, "includeAudio": false }),
@@ -958,7 +963,7 @@ fn stems_and_audio_only_requests_are_checked_before_anything_opens() {
         (
             json!({ "stems": [stem("/tmp/alpha2-a.a2probe2.wav"), stem("/tmp/alpha2-a.wav")] }),
             "INVALID_INPUT",
-            "stems[1].output: two outputs of the export write one file: /tmp/alpha2-a.a2probe2.wav and /tmp/alpha2-a.wav (/tmp/alpha2-a.a2probe2.wav is a name an output uses for itself)",
+            &own_name,
         ),
         (
             json!({ "stems": [stem("/tmp/alpha2-out.mp4")] }),

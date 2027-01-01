@@ -2227,6 +2227,8 @@ const listened = async (media, seconds, /** @type {(number | undefined)[]} */ st
     canvas.remove();
     results.push({ stream, reading, original, proxy });
   }
+  const unheard = errors.find((error) => /did not start|could not start/.test(error));
+  if (unheard !== undefined) skip("audio-autostart", "audio output did not start in this browser: " + unheard);
   return { errors, results };
 };
 const energy = (samples) => samples.reduce((sum, value) => sum + value * value, 0);

@@ -64,8 +64,8 @@ pub(crate) fn place_color_glyph(
 
 impl TextRasterRequest {
     /// Whole pixels the strokes, background or highlight reach past the layout box, horizontally
-    /// and vertically. The texture margin ([`alpha2_media::TextTexture::layout_x`]) adds room for ink
-    /// overflow to this.
+    /// and vertically. The texture margin ([`alpha2_media::TextTexture::layout_x`]) adds room for
+    /// ink overflow to this.
     #[must_use]
     pub fn decoration_margin(&self) -> [u32; 2] {
         let (outline, padding) = decoration_extents(self);

@@ -3,13 +3,14 @@
 use alpha2_ffmpeg_bridge::{DecodeMinimum, DecodeMinimums};
 
 const AMD_PCI_VENDOR: u32 = 0x1002;
+const INTEL_PCI_VENDOR: u32 = 0x8086;
 const NVIDIA_PCI_VENDOR: u32 = 0x10DE;
 
 /// The decode minimums of the adapters of PCI vendor `vendor`; none for a vendor not listed.
 ///
 /// D3D12 does not report them, and drivers take smaller pictures than they decode. NVIDIA's are
 /// the largest of each codec in the decoder capability table of its "NVDEC Video Decoder API
-/// Programming Guide".
+/// Programming Guide". Intel's Windows driver removes the device over a smaller HEVC picture.
 pub(crate) const fn decode_minimums(vendor: u32) -> DecodeMinimums {
     const fn from(width: u32, height: u32) -> DecodeMinimum {
         DecodeMinimum { width, height }
@@ -18,6 +19,12 @@ pub(crate) const fn decode_minimums(vendor: u32) -> DecodeMinimums {
         AMD_PCI_VENDOR => DecodeMinimums {
             h264: from(64, 64),
             hevc: from(32, 32),
+            vp9: from(0, 0),
+            av1: from(0, 0),
+        },
+        INTEL_PCI_VENDOR => DecodeMinimums {
+            h264: from(0, 0),
+            hevc: from(64, 64),
             vp9: from(0, 0),
             av1: from(0, 0),
         },
@@ -55,7 +62,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn amd_and_nvidia_adapters_have_decode_minimums() {
+    fn listed_vendors_have_decode_minimums() {
         let sizes = |of: DecodeMinimums| {
             [of.h264, of.hevc, of.vp9, of.av1].map(|size| (size.width, size.height))
         };
@@ -67,7 +74,11 @@ mod tests {
             sizes(decode_minimums(0x1002)),
             [(64, 64), (32, 32), (0, 0), (0, 0)]
         );
-        for vendor in [0x8086, 0x1414, 0x5143, 0] {
+        assert_eq!(
+            sizes(decode_minimums(0x8086)),
+            [(0, 0), (64, 64), (0, 0), (0, 0)]
+        );
+        for vendor in [0x1414, 0x5143, 0] {
             assert_eq!(
                 decode_minimums(vendor),
                 DecodeMinimums::default(),

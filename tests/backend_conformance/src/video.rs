@@ -494,8 +494,8 @@ pub fn video_seek_into_a_joined_part_shows_its_picture(backend: &dyn Backend) ->
     failures.outcome()
 }
 
-/// The pictures of a file whose record lists the parameter sets of another video first have the size
-/// and shape of their own.
+/// The pictures of a file whose record lists the parameter sets of another video first have the
+/// size and shape of their own.
 ///
 /// # Errors
 /// What differed.

@@ -230,8 +230,8 @@ impl<I> Player<I> {
         })
     }
 
-    /// Draws the next frame even when it is the one drawn last, for a host that could not present it.
-    /// The held frame is kept.
+    /// Draws the next frame even when it is the one drawn last, for a host that could not present
+    /// it. The held frame is kept.
     pub fn forget_shown(&mut self) {
         self.shown = None;
     }

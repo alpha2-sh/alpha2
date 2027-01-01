@@ -6,9 +6,6 @@ use alpha2_model::{
 use alpha2_time::{MAX_SERIALIZED_TICKS, MediaTime};
 use libfuzzer_sys::fuzz_target;
 
-// Any text reads as SRT or WebVTT cues or is refused, never panics, and runs in time linear in its
-// size. Cues come out as a caption track holds them, and no two cues of one row are shown at once.
-// The first byte picks the format: odd for WebVTT.
 fuzz_target!(|data: &[u8]| {
     let Some((&format, text)) = data.split_first() else {
         return;

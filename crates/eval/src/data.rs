@@ -685,7 +685,6 @@ pub fn correction_at(
     clip_correction(&clip.visual, scope.index.placement(clip), time, context)
 }
 
-/// The correction `visual` names at timeline `time`, for a clip at `placement`.
 pub(crate) fn clip_correction(
     visual: &alpha2_model::VisualProperties,
     placement: crate::Placement<'_>,

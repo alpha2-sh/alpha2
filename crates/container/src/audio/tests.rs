@@ -563,7 +563,6 @@ fn wave(bits: u16, valid: u16, mask: u32, channels: u16, data: &[u8]) -> Vec<u8>
     file
 }
 
-/// `riff` as an RF64 or BW64 file whose `data` size is in `ds64`, with `behind` after its chunks.
 fn long_wave(tag: [u8; 4], riff: &[u8], data: u64, behind: &[u8]) -> Vec<u8> {
     let mut file = tag.to_vec();
     file.extend(u32::MAX.to_le_bytes());

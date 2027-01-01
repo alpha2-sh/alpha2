@@ -1681,7 +1681,7 @@ fn open_context_with(
 }
 
 fn named_key_frames_option(name: &str) -> Option<&'static CStr> {
-    // Without it these FFmpeg encoders may write a requested I frame that is no random access point.
+    // Without it these FFmpeg encoders may make a requested I frame no random access point.
     match name.rsplit_once('_') {
         Some((_, "nvenc")) => Some(c"forced-idr"),
         Some((_, "qsv" | "amf")) => Some(c"forced_idr"),
