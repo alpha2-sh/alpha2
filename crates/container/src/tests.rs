@@ -185,6 +185,11 @@ fn a_presented_end_is_where_the_last_packet_ends() {
             "audio-eac3-5.0.mp4",
             "audio-eac3-mono-stereo-entry.mp4",
             "audio-eac3-three-blocks.mp4",
+            "h264-edit-gap.mp4",
+            "h264-edit-mid-picture.mp4",
+            "h264-edit-mid-picture.mp4",
+            "h264-edits-off-grid.mp4",
+            "h264-edits-off-grid.mp4",
             "h264-frame-count-2398.mp4"
         ]
     );
@@ -200,7 +205,7 @@ fn presented_ends_of_known_files() {
         ("audio-mp3-lame.mp3", 63_007),
         ("h264-bt709-copy.mp4", 240_000),
         ("cfr-bt709-limited.mp4", 48_048),
-        ("h264-two-edits.mp4", 124_000),
+        ("h264-two-edits.mp4", 120_000),
         ("audio-ac3-5.1.mp4", 59_280),
     ] {
         let mut reader = open(&corpus.join(name)).expect(name);

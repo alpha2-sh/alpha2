@@ -560,6 +560,14 @@ PATCH
   python3 "$here/two-stsd.py" .first.mp4 h264-bt709-level.mp4 h264-bt709-two-stsd.mp4
   python3 "$here/two-edits.py" .first.mp4 h264-two-edits.mp4 2048:500 17920:500
   rm -f .first.mp4
+  "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0 -c copy .whole.mp4
+  python3 "$here/edits.py" .whole.mp4 h264-edit-gap.mp4 1024:700,-1:300,16384:900 1024:700,-1:300,49024:900
+  python3 "$here/edits.py" .whole.mp4 h264-edit-mid-picture.mp4 9165:1000 26464:1000
+  python3 "$here/edits.py" .whole.mp4 h264-edit-first-offset.mp4 0:2067 1024:2000
+  python3 "$here/edits.py" .whole.mp4 h264-edits-off-grid.mp4 9165:410,20000:605 26464:410,60325:605
+  rm -f .whole.mp4
+  "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0 -c copy \
+    -movflags +frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets h264-fragmented-negative-offsets.mp4
   "${ENCODE[@]}" -f lavfi -i testsrc2=size=160x96:rate=30 -frames:v 15 -an -c:v libx264 -profile:v high \
     -pix_fmt yuv420p -crf 26 -bf 0 -g 30 -x264-params threads=1:sliced-threads=0:ref=3 \
     -flags:v +bitexact -video_track_timescale 15360 .high.mp4

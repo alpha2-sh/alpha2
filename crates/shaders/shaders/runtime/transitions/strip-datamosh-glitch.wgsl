@@ -78,8 +78,9 @@ fn gl_transition(uv: vec2f) -> vec4f {
     let h = strip_horizontal_mask(uv, frame);
     let v = strip_vertical_mask(uv, frame);
     let glitch = clamp(max(h, v * 0.75), 0.0, 1.0);
-    let row = floor(uv.y * params.horizontal_bars);
-    let column = floor(uv.x * params.vertical_slits);
+    let strip = builtin_grid_cell(uv, vec2f(params.vertical_slits, params.horizontal_bars));
+    let row = strip.y;
+    let column = strip.x;
     let row_random = strip_hash(row, frame, 17u);
     let band_delay = (row_random - 0.5) * 0.30 * h;
     let reveal = builtin_smoothstep(0.18, 0.84, progress() + band_delay);
@@ -105,11 +106,11 @@ fn gl_transition(uv: vec2f) -> vec4f {
     );
     color = mix(color, slice_color, h * b * params.residue);
     // Thin scan sparks and broken bright lines.
-    let hair_line = strip_y(uv, 190.0, frame + 55.0, 0.002, 0.012) * step(0.70, strip_hash(floor(uv.y * 190.0), frame, 22u));
+    let hair_line = strip_y(uv, 190.0, frame + 55.0, 0.002, 0.012) * step(0.70, strip_hash(builtin_grid_cell(uv, vec2f(190.0)).y, frame, 22u));
     var rgb = color.rgb + vec3f(0.72, 0.90, 1.0) * (hair_line * b * 0.28 * color.a);
     let scan = 0.5 + 0.5 * sin(uv.y * 980.0 + progress() * 130.0);
     rgb *= 1.0 - params.scan_amount * b * scan;
-    let cell = floor(uv * vec2f(360.0 * ratio(), 210.0));
+    let cell = builtin_grid_cell(uv, vec2f(360.0 * ratio(), 210.0));
     let n = strip_hash(cell.x + frame * 7.0, cell.y + frame * 13.0, 23u);
     rgb += vec3f((n - 0.5) * params.noise_amount * b * (0.55 + glitch) * color.a);
     // Slight desaturation at the damage peak, like broadcast signal corruption.

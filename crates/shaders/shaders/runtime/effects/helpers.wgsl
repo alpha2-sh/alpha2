@@ -68,6 +68,17 @@ fn builtin_hash3(a: u32, b: u32, c: u32) -> u32 {
 // The top 24 bits of a hash as a float in [0, 1), converted exactly.
 fn builtin_unit(hash: u32) -> f32 { return f32(hash >> 8u) / 16777216.0; }
 
+// The cell, in a grid of `count` across the picture, of the pixel at `uv`. An edge on a pixel
+// center belongs to the next cell: GPUs round `uv` differently, so the cell is counted in whole
+// numbers, with `count`, at most 65535, in steps of 1/256.
+fn builtin_grid_cell(uv: vec2f, count: vec2f) -> vec2f {
+    let doubled = 2u * vec2u(max(floor(uv * resolution()), vec2f(0.0))) + 1u;
+    let steps = vec2u(round(clamp(count, vec2f(0.0), vec2f(65535.0)) * 256.0));
+    let whole = doubled * (steps >> vec2u(8u));
+    let part = (doubled * (steps & vec2u(255u))) >> vec2u(8u);
+    return vec2f((whole + part) / (2u * vec2u(resolution())));
+}
+
 fn builtin_seed(seed: f32) -> u32 { return u32(clamp(round(seed), 0.0, 16777215.0)); }
 
 // C1 value noise in [0, 1]. The cell is clamped to the `i32` range explicitly because GL's

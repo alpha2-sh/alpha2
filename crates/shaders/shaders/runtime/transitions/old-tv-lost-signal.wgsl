@@ -10,7 +10,7 @@ fn gl_transition(uv: vec2f) -> vec4f {
     let strength = sin(p * 3.14159265);
     var color = mix(gl_from_color(uv), gl_to_color(uv), p);
     // Horizontal tracking lines.
-    let line_y = floor(uv.y * 120.0);
+    let line_y = builtin_grid_cell(uv, vec2f(120.0)).y;
     let noise = builtin_unit(builtin_hash3(builtin_cell(line_y), bitcast<u32>(p), 0u));
     let line = step(0.92, noise);
     // The lines drift during the transition.

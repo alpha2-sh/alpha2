@@ -189,7 +189,14 @@
       "unrecorded": true
     },
     "alpha2.effect.outline": {
-      "unrecorded": true
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
     },
     "alpha2.effect.pixelate": {
       "unrecorded": true

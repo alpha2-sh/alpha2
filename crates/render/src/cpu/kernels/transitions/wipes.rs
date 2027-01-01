@@ -7,7 +7,7 @@ use super::{
     sinf, smoothstep, step, sub, transition_row,
 };
 use crate::cpu::kernels::{
-    builtin_cell, builtin_hash, builtin_hash3, builtin_unit, builtin_value_noise,
+    builtin_cell, builtin_grid_cell, builtin_hash, builtin_hash3, builtin_unit, builtin_value_noise,
 };
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
@@ -234,7 +234,7 @@ fn screen_melt(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     transition_row(context, y, x0, out, |x, uv| {
         let width = fwidth_fine(context.size, x, y, |uv| gl_uv(uv)[1]).max(0.000_000_1);
         let uv = gl_uv(uv);
-        let bar = (uv[0] * bars).floor();
+        let [bar, _] = builtin_grid_cell(context.size, uv, [bars; 2]);
         let wave = {
             let x = bar * frequency * 0.1 * bars;
             cosf(x * 0.5) * cosf(x * 0.13) * sinf((x + 10.0) * 0.3) / 2.0 + 0.5

@@ -2749,14 +2749,16 @@ pub(crate) fn open_input(source: &SourceLocation) -> Result<DemuxInput, DecodeEr
             )
         }
     };
-    opened.map_err(|error| match error {
+    let mut input = opened.map_err(|error| match error {
         OpenInputError::Path(error) => DecodeError::Unsupported(format!("media path {error}")),
         OpenInputError::Refused(format) => DecodeError::Unsupported(format!(
             "the file is {format} input, which is not a container alpha2 reads"
         )),
         OpenInputError::Read(error) => read_failure(&error),
         OpenInputError::Ffmpeg(error) => adapter_error(error),
-    })
+    })?;
+    crate::picture_edits::place_pictures(&mut input, source)?;
+    Ok(input)
 }
 
 /// A source reader's failure as the decode error it is.

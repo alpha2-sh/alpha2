@@ -15,7 +15,7 @@ mod blur;
 mod color;
 mod distort;
 mod keying;
-mod stylize;
+pub(super) mod stylize;
 
 /// The kernel for the built-in `id` (version 1), if this module has it.
 pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {

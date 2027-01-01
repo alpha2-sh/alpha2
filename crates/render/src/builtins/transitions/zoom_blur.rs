@@ -91,7 +91,7 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                 ),
                 float("switch_start", 0.3, 0.0, 1.0).describe(
                     "Progress at which the crossfade from the outgoing to the incoming picture \
-                     begins.",
+                     begins. When `switch_end` is lower, the lower of the two starts it.",
                 ),
                 float("switch_end", 0.5, 0.0, 1.0).describe(
                     "Progress at which the crossfade to the incoming picture is complete; equal \
@@ -141,10 +141,12 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
             ],
         )
         .describe(
-            "Zooms out onto a wall of tiles, each a copy of the outgoing or incoming picture \
-             chosen at random and turned by a random quarter turn, pans across it (three tiles \
-             wide at the midpoint) and zooms in on the end tile, which shows the incoming picture \
-             upright.",
+            "Zooms out from the upright outgoing picture onto a wall of tiles, each a copy of the \
+             outgoing or incoming picture chosen at random and turned by a random quarter turn, \
+             pans across it (three tiles wide at the midpoint) and zooms in on the end tile, which \
+             shows the incoming picture upright. When the start tile is also the end tile, it \
+             fades from the outgoing to the incoming picture over the middle fifth of the \
+             transition.",
         ),
         transition(
             "rotate-scale-fade",

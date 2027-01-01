@@ -2,7 +2,10 @@
 
 use std::f32::consts::TAU;
 
-use super::Pattern;
+use super::{Pattern, cell_from};
+use crate::builtins::{
+    FRACTAL_LAYERS, PLACED_CELLULAR_NOISE_ID, PLACED_FRACTAL_NOISE_ID, fractal_origin_name,
+};
 use crate::cpu::kernels::effects::{saturate, seed};
 use crate::cpu::kernels::{
     CpuKernel, KernelContext, KernelScratch, builtin_cell, builtin_hash, builtin_hash3,
@@ -11,17 +14,14 @@ use crate::cpu::kernels::{
 
 pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
     Some(match id {
-        "alpha2.generator.fractal-noise" => &FractalNoise,
-        "alpha2.generator.cellular-noise" => &CellularNoise,
+        PLACED_FRACTAL_NOISE_ID => &FractalNoise,
+        PLACED_CELLULAR_NOISE_ID => &CellularNoise,
         _ => return None,
     })
 }
 
 /// Mirrors `fractal-noise.wgsl`.
 struct FractalNoise;
-
-const FRACTAL_LAYERS: usize = 8;
-const FRACTAL_LAYER_SHIFT: [f32; 2] = [19.37, 7.71];
 
 /// Mirrors `fractal_plane`.
 #[inline]
@@ -43,13 +43,13 @@ fn fractal_plane(cell: [u32; 2], plane: u32, w: [f32; 2]) -> f32 {
 
 /// Mirrors `fractal_value_noise`; `mix(below, above, 0.0)` is `below`.
 #[inline]
-fn fractal_value_noise(p: [f32; 3], layer: u32) -> f32 {
+fn fractal_value_noise(p: [f32; 3], origin: [f32; 2], layer: u32) -> f32 {
     let cell = p.map(f32::floor);
     let w = [0, 1, 2].map(|axis| {
         let f = p[axis] - cell[axis];
         f * f * (3.0 - 2.0 * f)
     });
-    let xy = [builtin_cell(cell[0]), builtin_cell(cell[1])];
+    let xy = [0, 1].map(|axis| cell_from(cell[axis], origin[axis]));
     let z = builtin_cell(cell[2]);
     let below = fractal_plane(xy, builtin_hash(z ^ layer), [w[0], w[1]]);
     if w[2] <= 0.0 {
@@ -69,7 +69,7 @@ impl CpuKernel for FractalNoise {
         out: &mut [[f32; 4]],
     ) {
         let seed = seed(context.float("seed"));
-        let pattern = Pattern::new(context, context.vec2("offset"), context.float("rotation"));
+        let pattern = Pattern::new(context);
         let stretch = context.vec2("stretch");
         let depth = context.float("evolution") * (1.0 / 360.0);
         let scale = context.float("scale");
@@ -79,10 +79,11 @@ impl CpuKernel for FractalNoise {
         let turbulent = context.choice("kind") == 1;
         let contrast = context.float("contrast");
         let brightness = context.float("brightness");
-        let mut layers = [(0.0_f32, 0_u32); FRACTAL_LAYERS];
-        for (octave, layer) in (0_u16..).zip(&mut layers) {
+        let mut layers = [(0.0_f32, [0.0_f32; 4], 0_u32); FRACTAL_LAYERS as usize];
+        for (octave, layer) in (0..FRACTAL_LAYERS).zip(&mut layers) {
             *layer = (
                 f32::from(octave),
+                context.vec4(fractal_origin_name(octave)),
                 builtin_hash(seed.wrapping_add(u32::from(octave))),
             );
         }
@@ -93,17 +94,17 @@ impl CpuKernel for FractalNoise {
             let mut amplitude = 1.0;
             let mut total = 0.0;
             let mut weight = 0.0;
-            for (octave, layer) in layers {
+            for (octave, origin, layer) in layers {
                 let share = saturate(complexity - octave);
                 if share <= 0.0 {
                     break;
                 }
                 let lattice = [
-                    base[0] * frequency + FRACTAL_LAYER_SHIFT[0] * octave,
-                    base[1] * frequency + FRACTAL_LAYER_SHIFT[1] * octave,
+                    base[0] * frequency + origin[2],
+                    base[1] * frequency + origin[3],
                     depth,
                 ];
-                let noise = fractal_value_noise(lattice, layer);
+                let noise = fractal_value_noise(lattice, [origin[0], origin[1]], layer);
                 let shaped = if turbulent {
                     (noise * 2.0 - 1.0).abs()
                 } else {
@@ -133,7 +134,7 @@ struct Neighbourhood {
 }
 
 impl Neighbourhood {
-    fn of(lattice: [u32; 2], cell: [f32; 2], seed: u32, turn: f32, jitter: f32) -> Self {
+    fn of(lattice: [u32; 2], seed: u32, turn: f32, jitter: f32) -> Self {
         let mut anchors = [[0.0; 2]; NEIGHBOURS];
         let mut greys = [0.0; NEIGHBOURS];
         for (index, (anchor, grey)) in (0_u8..).zip(anchors.iter_mut().zip(&mut greys)) {
@@ -142,8 +143,8 @@ impl Neighbourhood {
                 f32::from(index / NEIGHBOURS_ACROSS) - 2.0,
             ];
             let first = builtin_hash3(
-                builtin_cell(cell[0] + neighbour[0]),
-                builtin_cell(cell[1] + neighbour[1]),
+                lattice[0].wrapping_add(builtin_cell(neighbour[0])),
+                lattice[1].wrapping_add(builtin_cell(neighbour[1])),
                 seed,
             );
             let other = builtin_hash(first);
@@ -178,13 +179,14 @@ impl CpuKernel for CellularNoise {
         out: &mut [[f32; 4]],
     ) {
         let seed = seed(context.float("seed"));
-        let pattern = Pattern::new(context, context.vec2("offset"), context.float("rotation"));
+        let pattern = Pattern::new(context);
         let scale = context.float("scale");
         let jitter = context.float("jitter");
         let turn = fract(context.float("evolution") * (1.0 / 360.0));
         let kind = context.choice("kind");
         let invert = context.boolean("invert");
         let pixel = pattern.pixel() * scale;
+        let origin = context.vec4("origin");
         let far = Site {
             offset: [0.0; 2],
             squared: 64.0,
@@ -193,13 +195,13 @@ impl CpuKernel for CellularNoise {
         let mut held: Option<Neighbourhood> = None;
         for (x, out) in (x0..).zip(out.iter_mut()) {
             let point = pattern.point(pixel_uv(context.size, x, y));
-            let p = [point[0] * scale, point[1] * scale];
+            let p = [point[0] * scale + origin[2], point[1] * scale + origin[3]];
             let cell = p.map(f32::floor);
             let within = [p[0] - cell[0], p[1] - cell[1]];
-            let lattice = cell.map(builtin_cell);
+            let lattice = [0, 1].map(|axis| cell_from(cell[axis], origin[axis]));
             let around = match &mut held {
                 Some(around) if around.lattice == lattice => around,
-                slot => slot.insert(Neighbourhood::of(lattice, cell, seed, turn, jitter)),
+                slot => slot.insert(Neighbourhood::of(lattice, seed, turn, jitter)),
             };
             let (mut nearest, mut second) = (far, far);
             for (anchor, grey) in around.anchors.iter().zip(around.greys) {
