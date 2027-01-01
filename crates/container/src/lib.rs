@@ -37,7 +37,9 @@ pub use audio::{
     float_wave_header, vorbis_order, wave_channel_layout,
 };
 pub use error::{DemuxError, MuxError};
-pub use matroska::{MatroskaFlavor, MatroskaReader, MatroskaWriter, audio_packet_seconds};
+pub use matroska::{
+    MatroskaFlavor, MatroskaReader, MatroskaWriter, audio_packet_seconds, blocks_lost_between,
+};
 pub use mp4::describe::{iso_chnl_speakers, mov_chan_speakers, mp4_moov_speakers};
 pub use mp4::{EditedPicture, Mp4Flavor, Mp4Reader, Mp4Writer, PictureEdits, picture_edits};
 

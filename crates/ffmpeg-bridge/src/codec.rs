@@ -336,6 +336,12 @@ pub fn packet_block_addition(packet: &rsmpeg::avcodec::AVPacket, id: u64) -> Opt
         .map(|data| &data[8..])
 }
 
+/// Whether `data`, a VP8 frame, is a key frame (RFC 6386, 9.1).
+#[must_use]
+pub fn vp8_frame_is_keyframe(data: &[u8]) -> bool {
+    data.first().is_some_and(|header| header & 1 == 0)
+}
+
 /// Whether `data`, a VP9 frame or superframe, starts with a key frame, from which a decoder can
 /// start (VP9 6.2: `frame_marker`, the profile bits, `show_existing_frame`, `frame_type`).
 #[must_use]
