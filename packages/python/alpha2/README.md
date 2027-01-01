@@ -476,7 +476,7 @@ if not report["valid"]:
 ```
 
 - `validate_project` returns errors as `path: message` lines; `ProjectBuilder.build()` raises `ValueError` with the text rendering.
-- CLI: `python -m alpha2 diagnose FILE` (`--fix --output FIXED`, `--json`, `--kind project|spec|template|plugin_manifest`). Switch on `code`, `severity`, and `path`; messages may change between releases.
+- CLI: `python -m alpha2 diagnose FILE` (`--fix --output FIXED`, where FIXED may be FILE itself and replaces another file only with `--overwrite`; `--json`, `--kind project|spec|template|plugin_manifest`). Switch on `code`, `severity`, and `path`; messages may change between releases.
 
 ## MCP server
 
