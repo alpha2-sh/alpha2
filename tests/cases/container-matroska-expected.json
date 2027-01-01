@@ -6142,6 +6142,442 @@
     }
    ]
   },
+  "vp8-alpha-gop.webm": {
+   "remux": {
+    "tracks": [
+     {
+      "codec": "vp8",
+      "codec_id": "V_VP8",
+      "color": null,
+      "default": true,
+      "duration": null,
+      "first_packets": [
+       [
+        0,
+        0,
+        33,
+        1,
+        72,
+        "812c8f73bc4ccbf50e6f6061fd4a183a4585f9aa3e02c6ee382fd6f087d977e5",
+        0,
+        0
+       ],
+       [
+        33,
+        33,
+        33,
+        0,
+        44,
+        "5d6331895e16e1666f46583a16754066e03bb1505dee0aaf861294df4cdfde82",
+        0,
+        0
+       ],
+       [
+        67,
+        67,
+        33,
+        0,
+        44,
+        "9b0b7bb7b48b06908b86efb1dc6aa1ab01370ed3dce8bc8b7de25dff7ef3f82a",
+        0,
+        0
+       ],
+       [
+        100,
+        100,
+        33,
+        0,
+        44,
+        "49cae56250e6e463fda15af650163667cbee8b95c78efcb9a9080a28e55747dd",
+        0,
+        0
+       ],
+       [
+        133,
+        133,
+        33,
+        0,
+        44,
+        "e5ed876da0ab10e87ec65e3196fb5ab7f6b5c284f8e1ff3666feb46919851055",
+        0,
+        0
+       ],
+       [
+        167,
+        167,
+        33,
+        0,
+        44,
+        "ac2d4ec47a0b9d1fd4436c2030089cc6509a9ca2c5d44375c1776ac61b0d089c",
+        0,
+        0
+       ],
+       [
+        200,
+        200,
+        33,
+        0,
+        44,
+        "5116883dc0f4913375b08237333ed1befc695efe65ec3afcbc10a2e788233c9c",
+        0,
+        0
+       ],
+       [
+        233,
+        233,
+        33,
+        0,
+        44,
+        "8b77bd4f4ed94c665f61eeaf262112e1c94c25f14679b1182a50fb5104598dfc",
+        0,
+        0
+       ]
+      ],
+      "height": 128,
+      "id": 1,
+      "index": 0,
+      "kind": "video",
+      "language": null,
+      "orientation": {
+       "mirror": false,
+       "rotation": 0
+      },
+      "packet_count": 30,
+      "packets_sha256": "c1a70bd3efa400e35fe854552778896c212ba8078656195c042edb4da46e2c70",
+      "sar": "1:1",
+      "time_base": "1/1000",
+      "timescale": 1000,
+      "title": null,
+      "width": 192
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "codec": "vp8",
+     "codec_id": "V_VP8",
+     "color": null,
+     "default": true,
+     "duration": null,
+     "first_packets": [
+      [
+       0,
+       0,
+       33,
+       1,
+       72,
+       "812c8f73bc4ccbf50e6f6061fd4a183a4585f9aa3e02c6ee382fd6f087d977e5",
+       0,
+       0
+      ],
+      [
+       33,
+       33,
+       33,
+       0,
+       44,
+       "5d6331895e16e1666f46583a16754066e03bb1505dee0aaf861294df4cdfde82",
+       0,
+       0
+      ],
+      [
+       67,
+       67,
+       33,
+       0,
+       44,
+       "9b0b7bb7b48b06908b86efb1dc6aa1ab01370ed3dce8bc8b7de25dff7ef3f82a",
+       0,
+       0
+      ],
+      [
+       100,
+       100,
+       33,
+       0,
+       44,
+       "49cae56250e6e463fda15af650163667cbee8b95c78efcb9a9080a28e55747dd",
+       0,
+       0
+      ],
+      [
+       133,
+       133,
+       33,
+       0,
+       44,
+       "e5ed876da0ab10e87ec65e3196fb5ab7f6b5c284f8e1ff3666feb46919851055",
+       0,
+       0
+      ],
+      [
+       167,
+       167,
+       33,
+       0,
+       44,
+       "ac2d4ec47a0b9d1fd4436c2030089cc6509a9ca2c5d44375c1776ac61b0d089c",
+       0,
+       0
+      ],
+      [
+       200,
+       200,
+       33,
+       0,
+       44,
+       "5116883dc0f4913375b08237333ed1befc695efe65ec3afcbc10a2e788233c9c",
+       0,
+       0
+      ],
+      [
+       233,
+       233,
+       33,
+       0,
+       44,
+       "8b77bd4f4ed94c665f61eeaf262112e1c94c25f14679b1182a50fb5104598dfc",
+       0,
+       0
+      ]
+     ],
+     "height": 128,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": null,
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 30,
+     "packets_sha256": "c1a70bd3efa400e35fe854552778896c212ba8078656195c042edb4da46e2c70",
+     "sar": "1:1",
+     "time_base": "1/1000",
+     "timescale": 1000,
+     "title": null,
+     "width": 192
+    }
+   ]
+  },
+  "vp8-alpha.webm": {
+   "remux": {
+    "tracks": [
+     {
+      "codec": "vp8",
+      "codec_id": "V_VP8",
+      "color": null,
+      "default": true,
+      "duration": null,
+      "first_packets": [
+       [
+        0,
+        0,
+        33,
+        1,
+        62,
+        "fce5ffa3a7072ae7e96c42d558aae0cfa2c9ddda855daccef1481108c6c81d53",
+        0,
+        0
+       ],
+       [
+        33,
+        33,
+        33,
+        0,
+        18,
+        "32643815df16f0ce5342e5c163a85640b79171f3c5148aa26b773a543fb9fa77",
+        0,
+        0
+       ],
+       [
+        67,
+        67,
+        33,
+        0,
+        18,
+        "32643815df16f0ce5342e5c163a85640b79171f3c5148aa26b773a543fb9fa77",
+        0,
+        0
+       ],
+       [
+        100,
+        100,
+        33,
+        0,
+        18,
+        "32643815df16f0ce5342e5c163a85640b79171f3c5148aa26b773a543fb9fa77",
+        0,
+        0
+       ],
+       [
+        133,
+        133,
+        33,
+        0,
+        18,
+        "32643815df16f0ce5342e5c163a85640b79171f3c5148aa26b773a543fb9fa77",
+        0,
+        0
+       ],
+       [
+        167,
+        167,
+        33,
+        0,
+        18,
+        "32643815df16f0ce5342e5c163a85640b79171f3c5148aa26b773a543fb9fa77",
+        0,
+        0
+       ],
+       [
+        200,
+        200,
+        33,
+        0,
+        18,
+        "32643815df16f0ce5342e5c163a85640b79171f3c5148aa26b773a543fb9fa77",
+        0,
+        0
+       ],
+       [
+        233,
+        233,
+        33,
+        0,
+        17,
+        "96434fcb4d93c0d97e9fd957a7b900433c7448d26904693a189c1d03db0862cb",
+        0,
+        0
+       ]
+      ],
+      "height": 48,
+      "id": 1,
+      "index": 0,
+      "kind": "video",
+      "language": null,
+      "orientation": {
+       "mirror": false,
+       "rotation": 0
+      },
+      "packet_count": 12,
+      "packets_sha256": "c33c95384d3078ab440c020dad002c5ef1191e00ce607a87facd3f70a01b4ce5",
+      "sar": "1:1",
+      "time_base": "1/1000",
+      "timescale": 1000,
+      "title": null,
+      "width": 64
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "codec": "vp8",
+     "codec_id": "V_VP8",
+     "color": null,
+     "default": true,
+     "duration": null,
+     "first_packets": [
+      [
+       0,
+       0,
+       33,
+       1,
+       62,
+       "fce5ffa3a7072ae7e96c42d558aae0cfa2c9ddda855daccef1481108c6c81d53",
+       0,
+       0
+      ],
+      [
+       33,
+       33,
+       33,
+       0,
+       18,
+       "32643815df16f0ce5342e5c163a85640b79171f3c5148aa26b773a543fb9fa77",
+       0,
+       0
+      ],
+      [
+       67,
+       67,
+       33,
+       0,
+       18,
+       "32643815df16f0ce5342e5c163a85640b79171f3c5148aa26b773a543fb9fa77",
+       0,
+       0
+      ],
+      [
+       100,
+       100,
+       33,
+       0,
+       18,
+       "32643815df16f0ce5342e5c163a85640b79171f3c5148aa26b773a543fb9fa77",
+       0,
+       0
+      ],
+      [
+       133,
+       133,
+       33,
+       0,
+       18,
+       "32643815df16f0ce5342e5c163a85640b79171f3c5148aa26b773a543fb9fa77",
+       0,
+       0
+      ],
+      [
+       167,
+       167,
+       33,
+       0,
+       18,
+       "32643815df16f0ce5342e5c163a85640b79171f3c5148aa26b773a543fb9fa77",
+       0,
+       0
+      ],
+      [
+       200,
+       200,
+       33,
+       0,
+       18,
+       "32643815df16f0ce5342e5c163a85640b79171f3c5148aa26b773a543fb9fa77",
+       0,
+       0
+      ],
+      [
+       233,
+       233,
+       33,
+       0,
+       17,
+       "96434fcb4d93c0d97e9fd957a7b900433c7448d26904693a189c1d03db0862cb",
+       0,
+       0
+      ]
+     ],
+     "height": 48,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": null,
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 12,
+     "packets_sha256": "c33c95384d3078ab440c020dad002c5ef1191e00ce607a87facd3f70a01b4ce5",
+     "sar": "1:1",
+     "time_base": "1/1000",
+     "timescale": 1000,
+     "title": null,
+     "width": 64
+    }
+   ]
+  },
   "vp8-turned.webm": {
    "remux": {
     "tracks": [

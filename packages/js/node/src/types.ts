@@ -769,7 +769,7 @@ export interface DecoderSessionsShortDiagnostic {
 
 /**
  * Part of a source's stream was not decoded: `alpha-dropped` for alpha this host cannot read (HEVC
- * auxiliary alpha, or a VP9 stream tagged with alpha whose blocks carry none),
+ * auxiliary alpha, or a VP8 or VP9 stream tagged with alpha whose blocks carry none),
  * `extra-layers-dropped` for non-base HEVC layers.
  */
 export interface LayerDroppedDiagnostic {
@@ -1277,7 +1277,7 @@ export interface HostDecodeCapabilities {
   readonly codecs: readonly DecodeCodecCapability[];
   /**
    * Codecs whose alpha the host keeps, those of `ffv1`, `gif`, `png`, `prores` (4444), `qtrle`,
-   * `rawvideo` and `vp9` this runtime decodes; HEVC auxiliary alpha decodes without it.
+   * `rawvideo`, `vp8` and `vp9` this runtime decodes; HEVC auxiliary alpha decodes without it.
    */
   readonly alpha: readonly string[];
   /**
