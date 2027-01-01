@@ -748,6 +748,63 @@ report({
 `;
 }
 
+export function roundedPictureTimes() {
+  return `
+if (globalThis.VideoDecoder === undefined) skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");
+if (!(await VideoDecoder.isConfigSupported({ codec: "vp09.00.10.08" })).supported) skip("webcodecs-video", "this browser does not decode VP9");
+const wasm = await loadHeaderReader();
+const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { runExtractor } = await import("alpha2/extract");
+const FRAME_TICKS = 2000;
+const JUST_BEFORE_A_FRAME = 1970;
+const clip = await (await fetch("/tests/corpus/frame-rounding-60.webm")).blob();
+const pictureOf = (luma) => Math.round((luma - 16) / 3);
+const decoder = await MediabunnyVideoDecoder.open("v", clip, wasm);
+const shown = [];
+const luma = [];
+for (let frame = 0; frame < 50; frame += 1) {
+  const mediaTimeTicks = BigInt(JUST_BEFORE_A_FRAME + frame * FRAME_TICKS);
+  const answer = await decoder.refill({ sourceId: "v", mediaTimeTicks, reason: "prefetch", generation: 0 });
+  shown.push(Number(answer.decodedTimeTicks) / FRAME_TICKS);
+  const planar = ["I420", "NV12"].includes(answer.frame.format ?? "");
+  const bytes = new Uint8Array(planar ? answer.frame.allocationSize() : 1);
+  if (planar) await answer.frame.copyTo(bytes);
+  luma.push(planar ? pictureOf(bytes[0] ?? 0) : frame);
+  answer.frame.close();
+}
+decoder.close();
+const extracted = [];
+await runExtractor({
+  binding: wasm, media: { v: clip },
+  project: /** @type {any} */ ({
+    schema_version: 1, id: "p", name: "P",
+    settings: { width: 64, height: 48, frame_rate: { num: 60, den: 1 }, sample_rate: 48000 },
+    sources: [{ id: "v", kind: "video", locator: "v.webm" }],
+    timeline: { tracks: [] },
+  }),
+  request: { extractor: "alpha2.test.times", version: 1, input: { from: "source", source_id: "v", range: { start: 0, end: 50 * FRAME_TICKS } }, outputs: { n: "n" } },
+}, {
+  describe: () => ({
+    id: "alpha2.test.times", version: 1,
+    input: { media: "video", from: ["source"], format: "luma8", max_size: 960 },
+    params_schema: { type: "object" },
+    outputs: [{ name: "n", kind: "scalars", channels: ["n"], interpolation: "hold" }],
+  }),
+  video(frame, out) {
+    extracted.push(frame.time);
+    out.sample("n", frame.time, [extracted.length]);
+  },
+});
+const frames = [...shown.keys()];
+report({
+  ok: JSON.stringify([shown, luma]) === JSON.stringify([frames, frames])
+    && extracted.length === 50
+    && extracted.every((time, index) => Math.abs(Number(time) - index * FRAME_TICKS) <= 2),
+  shown, luma, extracted,
+});
+`;
+}
+
 export function decoderDamagedPacket() {
   return `
 if (globalThis.VideoDecoder === undefined) skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");

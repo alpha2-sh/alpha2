@@ -26,6 +26,7 @@ import {
 import {
   PLACED_SLACK_TICKS,
   pictureGrid,
+  storedUntilOnPictureGrid,
   placeOnPictureGrid,
 } from "../dist/picture-grid.js";
 import {
@@ -179,6 +180,21 @@ test("a picture is placed on the frame grid where the engine places it", () => {
         BigInt(placed),
         `${label} at ${at}`,
       );
+    for (
+      let shown = ticks.phase - 50n;
+      shown < ticks.phase + 9_000n;
+      shown += 7n
+    ) {
+      const until = storedUntilOnPictureGrid(ticks, shown);
+      assert.ok(
+        placeOnPictureGrid(ticks, until) <= shown,
+        `${label}: ${shown}`,
+      );
+      assert.ok(
+        placeOnPictureGrid(ticks, until + 1n) > shown,
+        `${label}: ${shown}`,
+      );
+    }
   }
 });
 
