@@ -25,7 +25,11 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(Some(mut edits)) = picture_edits(Cursor::new(data.to_vec())) {
         for track in edits.tracks().to_vec() {
             for picture in edits.pictures(track) {
-                assert!(edits.picture_at(track, picture.position).is_ok_and(|at| at.is_some()));
+                assert!(
+                    edits
+                        .picture_at(track, picture.position)
+                        .is_ok_and(|at| at.is_some())
+                );
             }
             let _ = edits.picture_at(track, data.len() as u64);
         }

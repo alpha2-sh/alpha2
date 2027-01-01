@@ -6,8 +6,8 @@
 use alpha2_container::hevc_pictures::HevcPictures;
 use alpha2_container::parameter_sets::{
     HeaderCodec, ParameterSetCodec, avc_decoder_config, crop_window, hevc_decoder_config,
-    hevc_layers, hevc_nal_length_size, leading_crop, length_prefixed_units,
-    sequence_facts, sequence_facts_in_use, stream_facts, vp9_format,
+    hevc_layers, hevc_nal_length_size, leading_crop, length_prefixed_units, sequence_facts,
+    sequence_facts_in_use, stream_facts, vp9_format,
 };
 use libfuzzer_sys::fuzz_target;
 
