@@ -8,19 +8,23 @@ import {
   Output,
   Quality,
   StreamTarget,
+  VideoSampleSink,
   canEncodeVideo,
 } from "mediabunny";
+import { shownHiddenColumns } from "alpha2";
 import {
   MEMORY_OUTPUT_COPIES,
   WritableFileDestination,
 } from "alpha2/export-destination";
 import {
+  accelerationFor,
   defaultAudioTrack,
   defaultVideoTrack,
   probeAudioStreams,
   readPictureEdits,
   shownPictureTimes,
   streamCrop,
+  streamVisiblePart,
   streamVisibleSize,
 } from "alpha2/mediabunny";
 import { EditorError } from "../../core/document.js";
@@ -119,7 +123,7 @@ export async function convertProxy(
       await displaySize(file, video, await engine()),
       longEdge,
     );
-    const crop = await shownRegion(file, video, await engine());
+    const fromMemory = target.width % 4 !== 0;
     const shownTime = await shownPictureTimes(file, video, await engine());
     const end = await picturesEnd(file, video);
     const decoded = end !== null;
@@ -186,6 +190,9 @@ export async function convertProxy(
         sink.onOverflow = cancel;
         signal?.throwIfAborted();
         armStall();
+        const shown = shownRegion(file, video, await engine(), encoder);
+        shown.catch(() => {});
+        const crop = await Promise.race([shown, stall]);
         const initialized = Conversion.init({
           input,
           output,
@@ -202,13 +209,14 @@ export async function convertProxy(
                   fit: "fill",
                   ...(crop ? { crop } : {}),
                   ...encoder,
-                  ...(shownTime
+                  ...(shownTime || fromMemory
                     ? {
                         process: (sample) => {
-                          sample.setTimestamp(
-                            Math.max(0, shownTime(sample.timestamp)),
-                          );
-                          return sample;
+                          if (shownTime)
+                            sample.setTimestamp(
+                              Math.max(0, shownTime(sample.timestamp)),
+                            );
+                          return fromMemory ? inMemory(sample) : sample;
                         },
                       }
                     : {}),
@@ -325,11 +333,11 @@ export async function convertProxy(
       signal?.aborted ||
       error instanceof LostSoundError ||
       (error instanceof EditorError && error.code !== "unsupported_media");
-    const hardware = await hardwareEncoding(video, target);
+    const preferred = await preferredEncoding(video, await engine(), target);
     const convertWith = async (sound) => {
-      if (hardware)
+      if (preferred)
         try {
-          return await convert(sound, hardware);
+          return await convert(sound, preferred);
         } catch (error) {
           if (refused(error)) throw error;
         }
@@ -382,28 +390,37 @@ async function picturesEnd(file, video) {
 }
 
 /**
- * The region of `video` to convert, since mediabunny does not apply a container's crop; `null` for
- * the whole picture.
+ * The region of `video` to convert, since mediabunny does not apply a container's crop, nor does
+ * every decoder apply the stream's at the left; `null` for the whole picture. Where the stream has
+ * one, a picture decoded as the conversion does tells.
  * @param {import("./media-end.js").MediaFile} file
  * @param {import("mediabunny").InputVideoTrack} video
  * @param {import("./media-end.js").EngineWasm} engine
+ * @param {{ hardwareAcceleration?: HardwareAcceleration }} decoding
  * @returns {Promise<import("mediabunny").CropRectangle | null>}
  */
-async function shownRegion(file, video, engine) {
+async function shownRegion(file, video, engine, { hardwareAcceleration }) {
   const crop = await streamCrop(file, video, engine, orUnstated);
-  if (!crop) return null;
-  const { width, height } = await streamVisibleSize(
-    video,
-    new EncodedPacketSink(video),
-    engine,
-    undefined,
-    orUnstated,
-  );
+  const packets = new EncodedPacketSink(video);
+  const stated = await streamVisiblePart(video, packets, engine, orUnstated);
+  const first = stated?.left
+    ? await new VideoSampleSink(video, { hardwareAcceleration })
+        .getSample(await video.getFirstTimestamp())
+        .catch(() => null)
+    : null;
+  first?.close();
+  const hidden = first
+    ? shownHiddenColumns(first.visibleRect.width, stated)
+    : 0;
+  if (!crop && hidden === 0) return null;
+  const { width, height } =
+    first?.visibleRect ??
+    (await streamVisibleSize(video, packets, engine, undefined, orUnstated));
   const stored = [
-    { hidden: crop.top, of: height },
-    { hidden: crop.right, of: width },
-    { hidden: crop.bottom, of: height },
-    { hidden: crop.left, of: width },
+    { hidden: crop?.top ?? 0, of: height },
+    { hidden: crop?.right ?? 0, of: width },
+    { hidden: crop?.bottom ?? 0, of: height },
+    { hidden: (crop?.left ?? 0) + hidden, of: width },
   ];
   const turns = (await video.getRotation()) / 90;
   const turned = stored.map((_, side) => stored[(side + 4 - turns) % 4]);
@@ -411,8 +428,8 @@ async function shownRegion(file, video, engine) {
     ? [turned[0], turned[3], turned[2], turned[1]]
     : turned;
   const shown = {
-    width: await video.getDisplayWidth(),
-    height: await video.getDisplayHeight(),
+    width: first?.displayWidth ?? (await video.getDisplayWidth()),
+    height: first?.displayHeight ?? (await video.getDisplayHeight()),
   };
   const cut = (side, length) => Math.ceil((side.hidden * length) / side.of);
   const region = {
@@ -425,12 +442,35 @@ async function shownRegion(file, video, engine) {
 }
 
 /**
- * The options for H.264 in hardware, or `null` where this browser does not both decode `video` and
- * encode `size` in hardware: mediabunny's hint covers both.
+ * `sample` on a canvas in memory, unless it is a picture as decoded. Chrome's encoders read a canvas
+ * on the GPU whose width is no multiple of 4 without its last two columns, and stretch the others
+ * over its width.
+ * @param {import("mediabunny").VideoSample} sample
  */
-async function hardwareEncoding(video, { width, height }) {
-  const hardwareAcceleration = "prefer-hardware";
+function inMemory(sample) {
+  if (/^(I4|NV)/.test(sample.format ?? "")) return sample;
+  const { displayWidth: width, displayHeight: height } = sample;
+  const context = new OffscreenCanvas(width, height).getContext("2d", {
+    willReadFrequently: true,
+  });
+  if (!context) return sample;
+  sample.draw(context, 0, 0);
+  return context.canvas;
+}
+
+/**
+ * The options for H.264 in hardware, or in software where {@link accelerationFor} has `video`
+ * decoded there, or `null` where this browser does not both decode `video` and encode the size that
+ * way: mediabunny's hint covers both.
+ */
+async function preferredEncoding(video, engine, { width, height }) {
   try {
+    const packets = new EncodedPacketSink(video);
+    const hardwareAcceleration = await accelerationFor(
+      video,
+      await streamVisiblePart(video, packets, engine),
+      "prefer-hardware",
+    );
     const config = await video.getDecoderConfig();
     const [decodes, encodes] = await Promise.all([
       VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration }),
