@@ -8,6 +8,8 @@ use std::f64::consts::TAU;
 
 use svgtypes::{PathParser, PathSegment};
 
+use super::strokes::WIDE;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct PathData {
     /// One per segment, plus each arc's cubics.
@@ -17,6 +19,18 @@ pub(super) struct PathData {
     pub(super) points: u64,
     /// Conversion cost beyond parsing: arc cubics made and moved.
     pub(super) steps: u64,
+    /// Curves drawn, each arc's cubics included, and those larger than [`WIDE`].
+    pub(super) curves: u64,
+    pub(super) wide_curves: u64,
+}
+
+impl PathData {
+    fn add_curves(&mut self, curves: u64, size: f64) {
+        self.curves = self.curves.saturating_add(curves);
+        if size > WIDE {
+            self.wide_curves = self.wide_curves.saturating_add(curves);
+        }
+    }
 }
 
 /// Counts segments up to the first error, where usvg stops reading.
@@ -42,6 +56,9 @@ pub(super) fn path_data(d: &str) -> PathData {
                 (x + to_x, y + to_y)
             }
         };
+        if let Some(size) = curve_size(&segment, (x, y)) {
+            data.add_curves(1, size);
+        }
         match segment {
             PathSegment::MoveTo {
                 abs,
@@ -107,11 +124,37 @@ pub(super) fn path_data(d: &str) -> PathData {
                     .points
                     .saturating_add(cubics.saturating_mul(3).saturating_sub(1));
                 data.steps = data.steps.saturating_add(arc_steps(cubics));
+                let across = (end.0 - x).abs().max((end.1 - y).abs());
+                data.add_curves(cubics, rx.abs().max(ry.abs()).max(across));
                 (x, y) = end;
             }
         }
     }
     data
+}
+
+fn curve_size(segment: &PathSegment, pen: (f64, f64)) -> Option<f64> {
+    let (abs, points) = match *segment {
+        PathSegment::Quadratic { abs, x1, y1, x, y } => (abs, [(x1, y1), (x, y), (x, y)]),
+        PathSegment::SmoothQuadratic { abs, x, y } => (abs, [(x, y); 3]),
+        PathSegment::CurveTo {
+            abs,
+            x1,
+            y1,
+            x2,
+            y2,
+            x,
+            y,
+        } => (abs, [(x1, y1), (x2, y2), (x, y)]),
+        PathSegment::SmoothCurveTo { abs, x2, y2, x, y } => (abs, [(x2, y2), (x, y), (x, y)]),
+        _ => return None,
+    };
+    let from = if abs { pen } else { (0.0, 0.0) };
+    let size = points
+        .iter()
+        .map(|(x, y)| (x - from.0).abs().max((y - from.1).abs()))
+        .fold(0.0, f64::max);
+    Some(size)
 }
 
 /// Cubics kurbo 0.13 splits `arc` into at svgtypes' tolerance (`Arc::append_iter`).
@@ -148,7 +191,9 @@ mod tests {
             PathData {
                 vertices: 9,
                 points: 1 + 1 + 1 + 1 + 2 + 2 + 3 + 3 + 1,
-                steps: 0
+                steps: 0,
+                curves: 4,
+                wide_curves: 0,
             }
         );
         // A half circle of radius 10: two cubics (kurbo makes at least four a circle).

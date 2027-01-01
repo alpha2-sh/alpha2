@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 
 use resvg::usvg::roxmltree::{Document, Node, NodeId};
+use svgtypes::LengthListParser;
 
 use super::names::{
     Element, Property, attributes, copied, dashes, declaration, decorates, families,
@@ -18,6 +19,7 @@ use super::names::{
     uses_inside, values, variations,
 };
 use super::path_data::{PathData, path_data, points};
+use super::strokes::{Strokes, WIDE, pixels};
 use super::styles::{reading_steps, rule_bytes};
 use crate::api::ExtensionError;
 
@@ -210,6 +212,24 @@ pub(super) fn conversion(
     })
 }
 
+fn corner_curves(shape: Node<'_, '_>) -> (u64, u64) {
+    let size = |names: &[&str]| {
+        names
+            .iter()
+            .flat_map(|name| values(shape, name))
+            .flat_map(|value| LengthListParser::from(value).flatten())
+            .map(pixels)
+            .fold(0.0, f64::max)
+    };
+    let radius = if shape.tag_name().name() == "rect" {
+        size(&["rx", "ry"]).min(size(&["width", "height"]))
+    } else {
+        size(&["r", "rx", "ry"])
+    };
+    let curves = if radius > 0.0 { 4 } else { 0 };
+    (curves, if radius > WIDE { curves } else { 0 })
+}
+
 fn too_many() -> ExtensionError {
     ExtensionError::Budget(format!(
         "the SVG converts to more than {MAX_ELEMENTS} elements with its `use` copies, markers, \
@@ -220,8 +240,8 @@ fn too_many() -> ExtensionError {
 fn too_costly(budget: u64) -> ExtensionError {
     ExtensionError::Budget(format!(
         "reading the SVG takes more than {budget} steps (its elements, each as deep as it nests, \
-         its `use` copies, markers, and references, its paths' arcs, and its styles read and matched \
-         against each element)"
+         its `use` copies, markers, and references, its paths' arcs, its widest strokes on curves, \
+         and its styles read and matched against each element)"
     ))
 }
 
@@ -448,6 +468,7 @@ struct Count<'a> {
     nodes: u64,
     stops: HashMap<NodeId, Stops>,
     shareable: HashMap<NodeId, bool>,
+    strokes: Strokes,
 }
 
 impl<'a> Count<'a> {
@@ -487,6 +508,7 @@ impl<'a> Count<'a> {
             nodes: 0,
             stops: HashMap::new(),
             shareable: HashMap::new(),
+            strokes: Strokes::default(),
         }
     }
 
@@ -507,6 +529,7 @@ impl<'a> Count<'a> {
                 declared.extend(Property::named(name).map(|property| (property, value)));
                 hidden |= may_hide(name, value);
                 self.text_may_vanish |= may_shrink_to_nothing(name, value);
+                self.strokes.take(name, value);
             }
             if let Some(style) = node.attribute("style") {
                 let steps = reading_steps(style);
@@ -522,6 +545,7 @@ impl<'a> Count<'a> {
                     declared.extend(declaration(name, value));
                     hidden |= may_hide(name, value);
                     self.text_may_vanish |= may_shrink_to_nothing(name, value);
+                    self.strokes.take(name, value);
                 }
             }
             if hidden {
@@ -550,9 +574,10 @@ impl<'a> Count<'a> {
         Ok(())
     }
 
-    /// Matches every style rule against every element as usvg will, stopping once the budget is
-    /// spent.
-    fn match_styles(&mut self, doc: &'a Document<'_>) -> Result<(), ExtensionError> {
+    fn sheet(
+        &self,
+        doc: &'a Document<'_>,
+    ) -> Result<(simplecss::StyleSheet<'a>, u64, u64), ExtensionError> {
         let mut sheet = simplecss::StyleSheet::new();
         let (mut read, mut bytes) = (0_u64, 0_u64);
         for node in doc.descendants().filter(|node| node.has_tag_name("style")) {
@@ -571,6 +596,13 @@ impl<'a> Count<'a> {
                 sheet.parse_more(text);
             }
         }
+        Ok((sheet, read, bytes))
+    }
+
+    /// Matches every style rule against every element as usvg will, stopping once the budget is
+    /// spent.
+    fn match_styles(&mut self, doc: &'a Document<'_>) -> Result<(), ExtensionError> {
+        let (sheet, read, mut bytes) = self.sheet(doc)?;
         // usvg reads and matches the rules again, so this pass may spend half the budget and counts
         // too.
         self.matching = read.saturating_mul(2);
@@ -587,6 +619,9 @@ impl<'a> Count<'a> {
                     .collect()
             })
             .collect();
+        for declared in sheet.rules.iter().flat_map(|rule| &rule.declarations) {
+            self.strokes.take(declared.name, declared.value);
+        }
         let declares = |rule: &simplecss::Rule<'_>, tells: fn(&str, &str) -> bool| {
             rule.declarations
                 .iter()
@@ -976,7 +1011,11 @@ impl<'a> Count<'a> {
 
     fn charge_own(&mut self, node: Node<'a, '_>, element: Element, subtree: &mut Subtree) {
         match element {
-            Element::Path | Element::Polyline => subtree.charge_path(self.path(node)),
+            Element::Path | Element::Polyline => {
+                let path = self.path(node);
+                subtree.charge_path(path);
+                subtree.charge_work(self.strokes.curve_steps(path.wide_curves, path.curves));
+            }
             Element::TextPath => {
                 // A text path reads the path it follows again.
                 for link in self.linked(node) {
@@ -1009,7 +1048,8 @@ impl<'a> Count<'a> {
                 let pairs = chars.saturating_mul(chars) / 2;
                 subtree.elements = subtree.elements.saturating_add(chars);
                 subtree.hold(chars, TEXT_CHAR_BYTES);
-                subtree.charge_work(chars.saturating_mul(TEXT_CHAR_STEPS));
+                let steps = TEXT_CHAR_STEPS.saturating_add(self.strokes.glyph_curve_steps());
+                subtree.charge_work(chars.saturating_mul(steps));
                 subtree.charge_work(pairs / TEXT_PAIRS_PER_STEP);
                 let mut chunks = Chunks::default();
                 self.chunks(node, true, &mut chunks);
@@ -1026,8 +1066,11 @@ impl<'a> Count<'a> {
                 let primitives = node.children().filter(Node::is_element).count() as u64;
                 subtree.charge_work(inputs.saturating_mul(primitives) / INPUT_PAIRS_PER_STEP);
             }
-            Element::BasicShape
-            | Element::ClipPath
+            Element::BasicShape => {
+                let (curves, wide) = corner_curves(node);
+                subtree.charge_work(self.strokes.curve_steps(wide, curves));
+            }
+            Element::ClipPath
             | Element::FilterPrimitive
             | Element::Group
             | Element::Line
@@ -1307,7 +1350,7 @@ impl<'a> Count<'a> {
                 PathData {
                     vertices: points,
                     points,
-                    steps: 0,
+                    ..PathData::default()
                 }
             }
             _ => PathData::default(),

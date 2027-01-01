@@ -49,6 +49,9 @@ fn svg_seeds() -> Seeds {
         ),
         ("doubling-masks.svg", svg_doubling_masks(22).into()),
         ("dashed-copies.svg", svg_dashed_copies(100, 100).into()),
+        ("dashed-line.svg", svg_dashed_line(1080, "0.5").into()),
+        ("dashed-dust.svg", svg_dashed_line(10, "0.001").into()),
+        ("small-noises.svg", svg_small_noises(1000, 3900).into()),
         ("dense-zigzag.svg", svg_dense_zigzag(70_000).into()),
         ("outline.svg", svg_outline(50_000).into()),
         (
@@ -371,6 +374,27 @@ pub(crate) fn svg_dashed_copies(inner: usize, outer: usize) -> String {
         ),
         r##"<use href="#l"/>"##.repeat(inner),
         r##"<use href="#g"/>"##.repeat(outer)
+    )
+}
+
+#[cfg(feature = "svg")]
+pub(crate) fn svg_dashed_line(width: u32, dashes: &str) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><path d="M 0 540 H 1920" stroke="#f00" stroke-width="{width}" stroke-dasharray="{dashes}"/></svg>"##
+    )
+}
+
+#[cfg(feature = "svg")]
+pub(crate) fn svg_small_noises(primitives: usize, shapes: usize) -> String {
+    format!(
+        concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080">"#,
+            r#"<filter id="n" filterUnits="userSpaceOnUse" x="4" y="4" width="2" height="2">{}</filter>"#,
+            r#"<defs><g id="g">{}</g></defs>{}</svg>"#
+        ),
+        r#"<feTurbulence baseFrequency=".05"/>"#.repeat(primitives),
+        r#"<rect x="5" y="5" width="1" height="1" filter="url(#n)"/>"#.repeat(100),
+        r##"<use href="#g"/>"##.repeat(shapes / 100)
     )
 }
 

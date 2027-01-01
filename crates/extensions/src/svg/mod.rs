@@ -12,9 +12,11 @@
 mod document;
 mod markup;
 mod names;
+mod numbers;
 mod path_data;
 mod rasters;
 mod render_cost;
+mod strokes;
 mod styles;
 
 #[cfg(test)]
@@ -345,6 +347,7 @@ fn read_document(
             held_bytes,
         },
     )?;
+    numbers::check(&xml)?;
     reading
         .steps
         .store(steps - conversion.steps, Ordering::Relaxed);

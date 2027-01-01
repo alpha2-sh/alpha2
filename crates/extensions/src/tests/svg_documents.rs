@@ -956,6 +956,241 @@ fn an_svg_is_charged_for_the_dashes_and_edges_it_draws() {
 
 #[cfg(feature = "svg")]
 #[test]
+fn dashes_cost_what_the_same_bars_cost_as_a_filled_path() {
+    use super::hostile::{svg_dashed_copies, svg_dashed_line};
+    let too_costly = "drawing the SVG at 1920x1080 costs more than 256 times its canvas";
+    let bars = "h.5v1080h-.5zm1 0".repeat(1920);
+    refused_as(
+        svg_drawn(
+            &svg_document(1920, 1080, &format!(r#"<path fill="red" d="M0 0{bars}"/>"#)),
+            (0, 0),
+        ),
+        too_costly,
+    );
+    let thousand = vec!["0.001"; 1000].join(" ");
+    for (width, dashes) in [
+        (1080, "0.5 0.5"),
+        (1080, "0.001 0.001"),
+        (100, "0.01 0.01"),
+        (10, "0.001 0.001"),
+        (1080, thousand.as_str()),
+    ] {
+        refused_as(
+            svg_drawn(&svg_dashed_line(width, dashes), (0, 0)),
+            too_costly,
+        );
+    }
+    let lines = |count: usize, style: &str| {
+        let lines = (0..count)
+            .map(|line| format!(r#"<path d="M 0 {} H 1920"/>"#, 5 * line + 2))
+            .collect::<Vec<_>>()
+            .concat();
+        svg_document(
+            1920,
+            1080,
+            &format!(r#"<g stroke="red" {style}>{lines}</g>"#),
+        )
+    };
+    refused_as(
+        svg_drawn(
+            &lines(50, &format!(r#"stroke-dasharray="{thousand}""#)),
+            (0, 0),
+        ),
+        too_costly,
+    );
+    let circles = r#"<circle cx="960" cy="540" r="400" fill="none" stroke="red" stroke-width="40" stroke-dasharray="2"/>"#;
+    for accepted in [
+        svg_dashed_line(4, "2 2"),
+        svg_dashed_line(1080, "4 4"),
+        svg_dashed_copies(10, 1),
+        lines(
+            200,
+            r#"stroke-width="2" stroke-linecap="round" stroke-dasharray="0 4""#,
+        ),
+        lines(200, r#"stroke-dasharray="1""#),
+        svg_document(
+            1920,
+            1080,
+            r#"<path d="M 960 0 V 1080" stroke="red" stroke-width="1900" stroke-dasharray="1"/>"#,
+        ),
+        svg_document(1920, 1080, &circles.repeat(8)),
+    ] {
+        assert_eq!(svg_drawn(&accepted, (0, 0)).expect("drawn"), (1920, 1080));
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_filter_primitive_costs_more_than_its_pixels() {
+    use super::hostile::svg_small_noises;
+    let too_costly = "drawing the SVG at 1920x1080 costs more than 256 times its canvas";
+    for shapes in [100, 3900] {
+        refused_as(
+            svg_drawn(&svg_small_noises(1000, shapes), (0, 0)),
+            too_costly,
+        );
+    }
+    let floods = svg_small_noises(1000, 3900)
+        .replace(r#"<feTurbulence baseFrequency=".05"/>"#, "<feFlood/>");
+    refused_as(svg_drawn(&floods, (0, 0)), too_costly);
+    for accepted in [
+        svg_small_noises(10, 100),
+        svg_document(
+            1920,
+            1080,
+            r#"<filter id="n" x="0" y="0" width="1" height="1"><feTurbulence baseFrequency=".05" numOctaves="4"/></filter><rect width="1920" height="1080" filter="url(#n)"/>"#,
+        ),
+    ] {
+        assert_eq!(svg_drawn(&accepted, (0, 0)).expect("drawn"), (1920, 1080));
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_filter_length_past_what_resvg_holds_is_refused() {
+    let filtered = |primitive: &str| {
+        svg_document(
+            4000,
+            100,
+            &format!(
+                r#"<filter id="f" x="0" y="0" width="1" height="1">{primitive}</filter><rect width="4000" height="100" filter="url(#f)"/>"#
+            ),
+        )
+    };
+    for (primitive, says) in [
+        (
+            r#"<feGaussianBlur stdDeviation="2e6"/>"#,
+            r#"feGaussianBlur in filter "f" more than 16384 pixels"#,
+        ),
+        (
+            r#"<feGaussianBlur stdDeviation="0 16385"/>"#,
+            "feGaussianBlur",
+        ),
+        (r#"<feDropShadow stdDeviation="1e9"/>"#, "feDropShadow"),
+        (r#"<feMorphology radius="1e9"/>"#, "feMorphology"),
+        (r#"<feMorphology radius="1e30 1"/>"#, "feMorphology"),
+        (
+            r#"<feTurbulence baseFrequency="1e7" numOctaves="3"/>"#,
+            "feTurbulence in filter",
+        ),
+        (
+            r#"<feTurbulence baseFrequency="1e9" stitchTiles="stitch"/>"#,
+            "feTurbulence in filter",
+        ),
+    ] {
+        refused_as(svg_drawn(&filtered(primitive), (0, 0)), says);
+    }
+    refused_as(
+        svg_drawn(
+            &svg_document(
+                64,
+                64,
+                r#"<rect width="9" height="9" style="filter:blur(1e9px)"/>"#,
+            ),
+            (0, 0),
+        ),
+        "more than 16384 pixels",
+    );
+    for primitive in [
+        r#"<feGaussianBlur stdDeviation="16384"/>"#,
+        r#"<feTurbulence baseFrequency="0.9" numOctaves="10"/>"#,
+    ] {
+        assert_eq!(
+            svg_drawn(&filtered(primitive), (0, 0)).expect("drawn"),
+            (4000, 100)
+        );
+    }
+    let small = svg_document(
+        40,
+        40,
+        r#"<filter id="f"><feGaussianBlur stdDeviation="9000"/></filter><rect width="9" height="9" filter="url(#f)"/>"#,
+    );
+    assert_eq!(svg_drawn(&small, (0, 0)).expect("drawn"), (40, 40));
+    refused_as(svg_drawn(&small, (80, 80)), "more than 16384 pixels");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_region_too_large_to_multiply_is_refused_before_usvg_reads_it() {
+    for (what, body) in [
+        (
+            "a mask",
+            r#"<mask id="m" width="1e38" height="1e38"><path d="M0 0h9v9z"/></mask><rect width="64" height="64" mask="url(#m)"/>"#,
+        ),
+        (
+            "a pattern",
+            r#"<pattern id="m" width="1e38" height="1e38"><path d="M0 0h9v9z"/></pattern><rect width="64" height="64" fill="url(#m)"/>"#,
+        ),
+        (
+            "a filter",
+            r#"<filter id="m" width="1e38" height="1e38"><feFlood/></filter><rect width="64" height="64" filter="url(#m)"/>"#,
+        ),
+        (
+            "a masked rectangle",
+            r#"<mask id="m"><path d="M0 0h9v9z"/></mask><rect width="3.4e38" height="9" mask="url(#m)"/>"#,
+        ),
+    ] {
+        let drawn = svg_drawn(&svg_document(64, 64, body), (0, 0));
+        assert!(
+            matches!(&drawn, Err(ExtensionError::Budget(says)) if says.contains("1e15")),
+            "{what}: {drawn:?}"
+        );
+    }
+    let large = svg_document(64, 64, r#"<rect y="70" width="1e15" height="9"/>"#);
+    refused_as(svg_drawn(&large, (0, 0)), "places");
+    let noise = svg_document(
+        64,
+        64,
+        r#"<linearGradient id="g" gradientTransform="matrix(2,-1.6e-32,0,2,0,0)"><stop/><stop offset="1"/></linearGradient><rect width="9" height="9" fill="url(#g)"/>"#,
+    );
+    svg_drawn(&noise, (0, 0)).expect("a matrix with rounding noise opens");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_region_that_rounds_to_nothing_far_from_the_start_is_refused() {
+    let patterned = |x: &str| {
+        svg_document(
+            64,
+            64,
+            &format!(
+                r#"<pattern id="p" width=".25" height=".25"><circle r="2"/></pattern><rect x="{x}" width="200" height="9" fill="url(#p)"/>"#
+            ),
+        )
+    };
+    refused_as(
+        svg_drawn(&patterned("2147483648"), (0, 0)),
+        "`rect` more than 16777216 from 0",
+    );
+    svg_drawn(&patterned("200000"), (0, 0)).expect("drawn");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_stroke_too_wide_or_a_curve_too_large_to_be_stroked_is_refused_before_usvg_reads_it() {
+    let too_slow = "its widest strokes on curves";
+    for body in [
+        r#"<circle r="1e9" stroke="red" stroke-width="2147483648"/>"#.to_owned(),
+        r#"<path d="M1 2C3 4 5 6 7 1e9" stroke="red" style="stroke-width:1e8"/>"#.to_owned(),
+        r#"<style>path { stroke: red; stroke-width: 20000in }</style><path d="M1 2a3 4 5 0 0 7 8"/>"#
+            .to_owned(),
+        r#"<ellipse rx="1e7" ry="9" stroke="red" stroke-width="1e6"/>"#.repeat(99),
+        r#"<path d="M1 2q9 9 1e7 9t9 9" stroke="red" stroke-width="1e6"/>"#.repeat(199),
+    ] {
+        refused_as(svg_drawn(&svg_document(64, 64, &body), (0, 0)), too_slow);
+    }
+    let dots = r#"<circle cx="9000000" cy="9000000" r="2000" stroke="red" stroke-width="1000"/>"#;
+    for body in [
+        r#"<line x2="9" stroke="red" stroke-width="1e5"/>"#.to_owned(),
+        r#"<circle cy="9" r="9" stroke="red" stroke-width="1e5"/>"#.to_owned(),
+        format!(r#"<g transform="scale(.000006)">{}</g>"#, dots.repeat(1000)),
+    ] {
+        svg_drawn(&svg_document(64, 64, &body), (0, 0)).expect("drawn");
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
 fn an_svg_whose_style_rules_cost_more_than_half_the_reading_budget_to_match_is_refused() {
     // usvg matches the rules again after the metered pass, so each pass gets half the budget.
     let document = svg_document(
