@@ -467,10 +467,6 @@ impl YuvConverter {
         }
     }
 
-    /// `frame` in the encoder's pixel format and range, `None` for a frame that is not YUV.
-    ///
-    /// # Errors
-    /// For a cropped frame, a size other than the encoder's, or a layout `FFmpeg` cannot represent.
     pub(crate) fn convert(
         &mut self,
         frame: &DecodedVideoFrame,

@@ -218,8 +218,7 @@ impl PictureEdits {
             .collect()
     }
 
-    /// How much later than the file `FFmpeg` shows the pictures of `track`, by the fragments read so
-    /// far.
+    /// How much later than the file `FFmpeg` shows `track`'s pictures, by the fragments read.
     #[must_use]
     pub fn delay(&self, track: TrackId) -> i64 {
         self.reader

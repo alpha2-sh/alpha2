@@ -170,7 +170,6 @@ pub struct NativeDecoder {
     clock: PictureClock,
     times: PictureTimes,
     expected: ExpectedPictures,
-    /// Packets read ahead for [`Self::clock`], consumed before the demuxer until a seek drops them.
     prefetched: Prefetched,
     /// What this decoder does not decode of its stream (an alpha channel, extra layers).
     dropped_layer: Option<DroppedLayer>,
@@ -212,9 +211,6 @@ fn take_read_delay() {
 /// Packets read ahead from the demuxer, consumed before it until a seek drops them.
 pub(crate) type Prefetched = VecDeque<Result<Option<AVPacket>, RsmpegError>>;
 
-/// The times of a stream's first packets, up to [`alpha2_time::ROUNDING_SCAN_FRAMES`] or
-/// [`alpha2_time::ROUNDING_SCAN_BYTES`]: presentation timestamps, or the decode timestamps of a
-/// stream that stores no others.
 #[derive(Default)]
 pub(crate) struct FirstTimes {
     times: Vec<i64>,
@@ -251,10 +247,6 @@ impl FirstTimes {
     }
 }
 
-/// Reads the packets of stream `index` whose times [`FirstTimes`] takes.
-///
-/// The decode replays these packets first, so the input never seeks back and a read failure
-/// surfaces where the decode meets it.
 fn read_first_packets(input: &mut DemuxInput, index: usize) -> (Prefetched, FirstTimes) {
     let mut read = VecDeque::new();
     let mut first = FirstTimes::default();
@@ -391,12 +383,6 @@ enum AudioContinuity {
     Damaged,
 }
 
-/// Streaming `FFmpeg` audio decoder normalized to project-rate planar `f32`.
-///
-/// Blocks keep the stream's channel order ([`Self::speakers`]). `swresample` converts
-/// each frame to `f32` at its own rate, rematrixing only a frame whose layout differs from the
-/// stream's; the source timeline places it by timestamp and `alpha2_audio::Resampler` (shared with
-/// the browser host) brings it to the project rate.
 pub(crate) struct FfmpegAudioDecoder {
     pub(crate) source: SourceLocation,
     continuity: Continuity,
@@ -2251,8 +2237,8 @@ impl NativeDecoder {
         self.peek_raw_pts(cancel)
     }
 
-    /// Whether the frame the next [`Decoder::decode_next`] returns is shown at `time` rather than the
-    /// one before it. The frame is decoded now and kept.
+    /// Whether the frame the next [`Decoder::decode_next`] returns is shown at `time` rather than
+    /// the one before it. The frame is decoded now and kept.
     ///
     /// # Errors
     /// Returns cancellation and decode failures, also for a time past the end of a file that is cut

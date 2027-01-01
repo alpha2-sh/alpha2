@@ -411,10 +411,6 @@ static void alpha2_free_vulkan_decode_session(void *opaque, uint8_t *data) {
     av_free(session);
 }
 
-/*
- * A reference to the device context `device` refers to, for one decoder that refuses sizes below
- * `minimums`. Returns NULL for null arguments or without memory.
- */
 AVBufferRef *alpha2_vulkan_decode_session(
     const AVBufferRef *device, const Alpha2DecodeMinimums *minimums
 ) {
@@ -445,7 +441,6 @@ static int alpha2_vulkan_refuse_size(const AVCodecContext *context) {
     return 1;
 }
 
-/* Returns 1 and fills `output` when the decoder was refused for its size. */
 int alpha2_vulkan_refused_size(const AVCodecContext *context, Alpha2RefusedSize *output) {
     Alpha2VulkanDecodeSession *session = alpha2_vulkan_session(context);
     if (session == NULL) return 0;

@@ -86,7 +86,8 @@ fn a_staggered_child_whose_turn_comes_after_the_end_never_shows() {
     }}));
     let project = project(&compiled);
     let opacity = |track: usize, second: f64| {
-        #[expect(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        #[expect(clippy::cast_possible_truncation, reason = "a few seconds")]
+        #[expect(clippy::cast_precision_loss, reason = "a few seconds")]
         let time = alpha2_time::MediaTime::from_ticks((second * SECOND as f64) as i64);
         alpha2_eval::sample_scalar(
             &project.timeline.tracks[track].clips[0].visual.opacity,

@@ -129,8 +129,6 @@ fn custom<'a>(
 
 type ReadPacket = (i32, i64, i64, i32, Vec<u8>);
 
-/// Each packet's stream, timestamps, flags and bytes, then the first packet after seeks to a
-/// quarter and to the middle of the input's duration; with them the error that ended the packets.
 fn packets_and_landings(input: &mut DemuxInput) -> (Vec<ReadPacket>, Option<String>) {
     let mut seen = Vec::new();
     let mut record = |packet: &AVPacket| {

@@ -62,7 +62,8 @@ impl ResourceResolver for Resources {
 
 /// The providers this module was built with, and the sources a page opened.
 ///
-/// Failures are thrown as `Error` objects with a `kind`: that of the [`ExtensionError`], or `invalid_call` for a source that is not open or a provider source that does not parse.
+/// Failures are thrown as `Error` objects with a `kind`: that of the [`ExtensionError`], or
+/// `invalid_call` for a source that is not open or a provider source that does not parse.
 #[wasm_bindgen]
 pub struct ExtensionRegistry {
     registry: Registry,

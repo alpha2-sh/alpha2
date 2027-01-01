@@ -55,7 +55,6 @@ const MAX_EXIF_BYTES: u64 = 64 * 1024;
 
 const MAX_METADATA_STEPS: usize = 1 << 16;
 
-/// The decode error of a reader's own failure; `None` for any other I/O error.
 type ReadFailure = fn(&std::io::Error) -> Option<DecodeError>;
 
 fn read_failed(failure: ReadFailure, error: &std::io::Error) -> DecodeError {
@@ -385,7 +384,6 @@ fn webp_exif<R: Read + Seek>(walk: &mut Walk<R>) -> Result<Option<Vec<u8>>, Deco
     Ok(None)
 }
 
-/// Gives `visit` the marker, place and length of each segment before the first scan.
 fn jpeg_segments<R: Read + Seek>(
     walk: &mut Walk<R>,
     mut visit: impl FnMut(&mut Walk<R>, u8, u64, u64) -> Result<(), DecodeError>,
@@ -550,16 +548,10 @@ fn check_size(format: StillFormat, width: u32, height: u32) -> Result<(), Decode
     }
 }
 
-/// A zeroed RGBA buffer for a size [`check_size`] accepted.
 fn rgba_buffer(width: u32, height: u32) -> Vec<u8> {
-    // Within the frame limits, so at most 2^28 bytes.
     vec![0; width as usize * height as usize * 4]
 }
 
-/// Rewrites `pixels` packed pixels of `source_size` bytes at the front of `buffer` as RGBA.
-///
-/// Walks forward when pixels shrink and backward when they grow, so no pixel is overwritten
-/// before it is read.
 fn expand_in_place(
     buffer: &mut [u8],
     pixels: usize,
@@ -685,7 +677,6 @@ fn round_16_to_8(value: u16) -> u8 {
 }
 
 fn jpeg_decoder(bytes: &[u8]) -> zune_jpeg::JpegDecoder<zune_core::bytestream::ZCursor<&[u8]>> {
-    // Any 16-bit side parses, so `check_size` gives the refusal.
     let options = zune_core::options::DecoderOptions::default()
         .set_max_width(usize::from(u16::MAX))
         .set_max_height(usize::from(u16::MAX))
@@ -737,7 +728,6 @@ fn webp_error(failure: ReadFailure, error: &image_webp::DecodingError) -> Decode
     .unwrap_or_else(|| DecodeError::Adapter(format!("WebP: {error}")))
 }
 
-/// A WebP decoder past the headers of a picture that is not animated.
 fn webp_decoder<R: BufRead + Seek>(
     reader: R,
     failure: ReadFailure,

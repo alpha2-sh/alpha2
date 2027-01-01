@@ -462,8 +462,8 @@ pub trait ContainerReader: Send {
     /// ends before the track's samples do; every further call answers the same until a seek.
     fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError>;
 
-    /// Whether the file ends before the media it declares, so that reading some track to its end gives
-    /// [`DemuxError::Truncated`]. Moves the read positions.
+    /// Whether the file ends before the media it declares, so that reading some track to its end
+    /// gives [`DemuxError::Truncated`]. Moves the read positions.
     ///
     /// # Errors
     /// Damaged data, or a read failure.

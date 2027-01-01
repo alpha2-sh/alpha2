@@ -137,8 +137,8 @@ pub(super) fn check(
     Ok(())
 }
 
-/// What scan converting a path costs at one transform: its edges that are not horizontal, the sum
-/// over device rows of the square of the edges active in each row, and the dashes it is cut into.
+/// tiny-skia scan converts a path in time for its edges that are not horizontal, the square of the
+/// edges active in each device row, and its dashes.
 struct Geometry {
     segments: f64,
     row_pairs: f64,
@@ -390,7 +390,6 @@ struct Walk<'a> {
     /// The costliest and largest single items, for the error message.
     heaviest: (f64, String),
     largest: (f64, String),
-    /// What the first item past [`MAX_REACH`], [`MAX_EXTENT`] or [`MAX_FILTER_LENGTH`] does.
     far: Option<String>,
     /// Set once any budget is spent; the walk stops counting.
     over: bool,
@@ -423,8 +422,6 @@ impl Walk<'_> {
         self.held -= pixels;
     }
 
-    /// Flags `bounds` if it reaches more than `limit` device pixels past `target`, or is not
-    /// finite.
     fn reach(
         &mut self,
         bounds: Option<Bounds>,

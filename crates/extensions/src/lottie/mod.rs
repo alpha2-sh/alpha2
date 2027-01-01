@@ -719,7 +719,6 @@ fn short(name: &str) -> String {
     }
 }
 
-/// An open Lottie animation; image assets are decoded once at open.
 struct LottieSource {
     composition: Composition,
     composition_bytes: usize,

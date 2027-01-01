@@ -25,7 +25,6 @@ fn fixture_texts() -> crate::TextTextures {
     texts
 }
 
-/// Cues of `(start, end, text)` in steps on track `id`, each in a color of its own.
 fn track(id: &str, style: &str, cues: &[(i64, i64, &str)]) -> String {
     let styles = COLORS
         .iter()
@@ -75,7 +74,6 @@ fn cpu_frame(
         .read_rgba8()
 }
 
-/// The first and last row with pixels of each cue's color.
 fn rows_of_cues(pixels: &[u8]) -> [Option<(usize, usize)>; 4] {
     COLORS.map(|(_, lit)| {
         let rows = pixels

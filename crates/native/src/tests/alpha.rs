@@ -227,8 +227,6 @@ fn rewritten_gop(
     )
 }
 
-/// The first `frames` colour packets of `source`, each with the alpha payload `payload` picks from
-/// the fixture's (`None` leaves the block without one), in a file still tagged `alpha_mode` 1.
 fn rewritten(
     source: &str,
     file_name: &str,

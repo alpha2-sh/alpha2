@@ -1169,7 +1169,6 @@ struct Unproven {
     bytes: u64,
 }
 
-/// The step of storing a frame that failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StoreStep {
     Create,

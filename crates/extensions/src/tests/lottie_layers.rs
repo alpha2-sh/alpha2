@@ -372,10 +372,10 @@ fn a_lottie_opacity_is_read_at_the_layers_own_time() {
     let fading = || faded(layer(framed(), transform()), rising.clone());
     let scene = composed(vec![stretched.clone()], vec![fading()]);
     let plain = animation(vec![layer(framed(), transform())]);
-    // Outer frame 30 is (30 - 10) / 2 = 10 inside.
-    assert_eq!(pixel(&drawn(&scene, 30), 22, 30), [0, 0, 128, 128]);
-    assert!(is_clear(&drawn(&scene, 10)));
-    assert!(same(&drawn(&scene, 50), &drawn(&plain, 50)));
+    let outer = |inner: i64| 10 + 2 * inner;
+    assert_eq!(pixel(&drawn(&scene, outer(10)), 22, 30), [0, 0, 128, 128]);
+    assert!(is_clear(&drawn(&scene, outer(0))));
+    assert!(same(&drawn(&scene, outer(20)), &drawn(&plain, outer(20))));
     let whole = || {
         layer(
             vec![rectangle(0.0, 0.0, 80.0, 60.0), fill(RED)],

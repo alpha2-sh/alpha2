@@ -96,8 +96,8 @@ impl PartialFile {
         Ok(())
     }
 
-    /// Removes the partial files of a plugin cache's `directory` ([`own_name`]) last written `age` or
-    /// longer before `now`.
+    /// Removes the partial files of a plugin cache's `directory` ([`own_name`]) last written `age`
+    /// or longer before `now`.
     pub fn sweep(directory: &Path, age: Duration, now: SystemTime) {
         let Ok(entries) = std::fs::read_dir(directory) else {
             return;

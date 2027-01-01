@@ -19,8 +19,8 @@ const MASK_POSITIONS: u32 = 18;
 const WRITE_BUFFER_BYTES: usize = 1 << 20;
 
 /// The channel mask of `speakers` and the order of the planes in a frame, which a mask fixes to its
-/// bit order. A default layout that reaches past the 18 positions of a mask gets mask 0, which names
-/// none, and its own order.
+/// bit order. A default layout that reaches past the 18 positions of a mask gets mask 0, which
+/// names none, and its own order.
 ///
 /// # Errors
 /// [`MuxError::Unsupported`] for other speakers a mask cannot name: unnamed, repeated, or past its

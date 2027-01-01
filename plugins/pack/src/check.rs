@@ -78,7 +78,7 @@ pub fn wasm_module(module: &[u8]) -> Result<(), String> {
 
 fn is_visual_cpp_runtime(library: &str) -> bool {
     let library = library.to_ascii_lowercase();
-    // `msvcrt.dll` and `msvcp_win.dll` are part of Windows; the redistributed names carry a version.
+    // `msvcrt.dll` and `msvcp_win.dll` are part of Windows; redistributed names carry a version.
     library == "ucrtbased.dll"
         || ["vcruntime", "msvcp", "msvcr", "concrt", "vcomp", "vccorlib"]
             .iter()

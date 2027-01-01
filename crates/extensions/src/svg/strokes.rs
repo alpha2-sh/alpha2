@@ -6,7 +6,7 @@ use svgtypes::{FontShorthand, Length, LengthListParser, LengthUnit};
 
 const WIDE_CURVE_STEPS: u64 = 800_000;
 
-/// tiny-skia 0.12 halves a stroked curve to within a quarter of a unit, too fine for `f32` past this.
+/// tiny-skia 0.12 halves a stroked curve to within a quarter unit, too fine for `f32` past this.
 pub(super) const WIDE: f64 = 2_097_152.0;
 
 /// tiny-skia strokes wide curves as fast as others below this width.

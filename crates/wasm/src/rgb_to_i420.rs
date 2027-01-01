@@ -13,8 +13,8 @@ const LUMA_BITS: usize = 15;
 const CHROMA_BITS: usize = 16;
 
 /// The limited-range BT.709 I420 picture of `pixels`, four bytes each: red, green, blue and one
-/// unused, or blue first with `blue_first`. Chroma is the mean of its four pixels, as browsers place
-/// it; the blue difference is multiplied by `blue_gain`, the red one by `red_gain`.
+/// unused, or blue first with `blue_first`. Chroma is the mean of its four pixels, as browsers
+/// place it; the blue difference is multiplied by `blue_gain`, the red one by `red_gain`.
 ///
 /// # Errors
 /// Rejects an odd or empty size, and a number of bytes that is not that of the size.

@@ -851,8 +851,8 @@ impl AudioStream {
         self.recovery.reporter = Some(Box::new(reporter));
     }
 
-    /// The next block at the project rate, of up to [`Self::set_block_frames`] samples; `None` at the
-    /// end.
+    /// The next block at the project rate, of up to [`Self::set_block_frames`] samples, or
+    /// `None` at the end.
     ///
     /// # Errors
     /// Cancellation, a spent work budget, or a decoder failure.

@@ -330,7 +330,6 @@ fn constant_lut(level: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// An export of half a second whose picture depends on `file`, given as the input `kind` names.
 #[cfg(feature = "extensions")]
 fn request_reading(kind: &str, file: &Path) -> Value {
     let span = json!({"start": 0, "end": 60_000});

@@ -1099,8 +1099,9 @@ impl Binder<'_> {
                 let Some(value) = scope.lookup(name) else {
                     return Ok(Some(Eval::Absent));
                 };
-                // The directive object itself was counted as one value.
-                let copied = cost(value, self.budget.room()).saturating_sub(1);
+                let counted_for_the_directive = 1;
+                let copied =
+                    cost(value, self.budget.room()).saturating_sub(counted_for_the_directive);
                 self.budget.make(copied, trail.render())?;
                 let around_the_directive = self.open_levels - 1;
                 if around_the_directive + nested_levels(value) > MAX_LEVELS {

@@ -1,10 +1,10 @@
 //! Audio encoder input: project audio at a rate the codec carries, cut into whole frames plus an
 //! exact last frame, in the encoder's sample format.
 //!
-//! `aac` takes only MPEG-4 rates, while projects run at 8 to 96 kHz. Unsupported rates export at the
-//! next one up, and Opus always at the 48 kHz its decoders put out, resampled by
-//! `alpha2_audio::Resampler`. The last frame is exactly what is left (`aac` accepts a short
-//! frame, `libopus` pads it), so the track ends where the export's audio does.
+//! `aac` takes only MPEG-4 rates, while projects run at 8 to 96 kHz. Unsupported rates export at
+//! the next one up, and Opus always at the 48 kHz its decoders put out, resampled by
+//! `alpha2_audio::Resampler`. The last frame is exactly what is left (`aac` accepts a short frame,
+//! `libopus` pads it), so the track ends where the export's audio does.
 
 use alpha2_media::{EncodeError, SpeakerLayout};
 use rsmpeg::avcodec::{AVCodecContext, AVCodecRef};

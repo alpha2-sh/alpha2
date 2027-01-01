@@ -952,8 +952,8 @@ impl VideoStream {
         Ok(self.lookahead.as_ref().map(|frame| frame.facts.pts))
     }
 
-    /// Whether the frame [`Self::next`] returns is shown at `time` rather than the one before it. The
-    /// frame is decoded now and kept.
+    /// Whether the frame [`Self::next`] returns is shown at `time` rather than the one before it.
+    /// The frame is decoded now and kept.
     ///
     /// # Errors
     /// As [`Self::next`], also for a time past the end of a file that is cut short.
