@@ -29,6 +29,7 @@ import {
 } from "alpha2/mediabunny";
 import { EditorError } from "../../core/document.js";
 import { displaySize, probeEvidence } from "./fingerprint.js";
+import { colorConversion } from "./proxy-frames.js";
 import {
   LostSoundError,
   canConvert,
@@ -57,6 +58,9 @@ export function proxyTargetSize(shown, longEdge = PROXY_LONG_EDGE) {
   const even = (value) => Math.max(2, 2 * Math.round((value * scale) / 2));
   return { width: even(shown.width), height: even(shown.height) };
 }
+
+/** @type {ReturnType<typeof colorConversion> | undefined} */
+let probedColors;
 
 /** @typedef {import("../types.js").ProxyRecord} ProxyRecord */
 
@@ -118,6 +122,7 @@ export async function convertProxy(
         `${file.name} has transparency; a proxy is opaque and would hide the layers below it`,
         "proxy",
       );
+    probedColors ??= colorConversion(engine);
     // Proxies have square pixels, so use the original's displayed size.
     const target = proxyTargetSize(
       await displaySize(file, video, await engine()),
@@ -125,6 +130,16 @@ export async function convertProxy(
     );
     const fromMemory = target.width % 4 !== 0;
     const shownTime = await shownPictureTimes(file, video, await engine());
+    const convertsPicture =
+      (await probedColors) ?? (fromMemory ? inMemory : null);
+    const process =
+      shownTime || convertsPicture
+        ? (sample) => {
+            if (shownTime)
+              sample.setTimestamp(Math.max(0, shownTime(sample.timestamp)));
+            return convertsPicture ? convertsPicture(sample) : sample;
+          }
+        : null;
     const end = await picturesEnd(file, video);
     const decoded = end !== null;
     const heard = await defaultAudioTrack(input);
@@ -209,17 +224,7 @@ export async function convertProxy(
                   fit: "fill",
                   ...(crop ? { crop } : {}),
                   ...encoder,
-                  ...(shownTime || fromMemory
-                    ? {
-                        process: (sample) => {
-                          if (shownTime)
-                            sample.setTimestamp(
-                              Math.max(0, shownTime(sample.timestamp)),
-                            );
-                          return fromMemory ? inMemory(sample) : sample;
-                        },
-                      }
-                    : {}),
+                  ...(process ? { process } : {}),
                   keyFrameInterval: 1,
                   quality: new Quality({
                     quality: "high",

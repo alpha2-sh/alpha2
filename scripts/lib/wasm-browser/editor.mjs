@@ -2146,8 +2146,11 @@ for (const [name, longEdge, time, limit, crop, size, rotate] of /** @type {[stri
     mean: Number((total / proxy.pixels.length).toFixed(2)) });
   await store.remove([content_sha256]);
 }
+const { colorConversion } = await import("/packages/js/editor/dist/browser/runtime/proxy-frames.js");
+const { loadEngineWasm } = await import("/packages/js/editor/dist/browser/runtime/wasm.js");
 report({
   ok: rows.every(({ sized, mean, limit }) => sized && mean <= limit),
+  convertsColors: (await colorConversion(() => loadEngineWasm(runtimeAssets.wasmUrl))) !== null,
   rows,
 });
 `;

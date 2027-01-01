@@ -71,6 +71,8 @@ mod project_update;
 mod readback_wait;
 #[cfg(target_arch = "wasm32")]
 mod resample;
+#[cfg(any(target_arch = "wasm32", test))]
+mod rgb_to_i420;
 #[cfg(target_arch = "wasm32")]
 mod sound_stretches;
 #[cfg(target_arch = "wasm32")]
