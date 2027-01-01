@@ -3,6 +3,11 @@ export type {
   VideoLatencyProbe,
 } from "./export-metrics.js";
 export type { VideoHeaderBinding } from "./chroma-siting.js";
+export type {
+  PlacedStretch,
+  SoundDrift,
+  SoundStretches,
+} from "./audio-binding.js";
 export type { RangeReader } from "./media.js";
 export type {
   AudioDecoderBinding,

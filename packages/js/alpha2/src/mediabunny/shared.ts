@@ -53,6 +53,9 @@ export type {
   MediabunnyInput,
 };
 
+// mediabunny decodes these itself and gives each packet's samples at the packet's time.
+export const PCM = /^(?:pcm-|ulaw$|alaw$)/;
+
 const SOUND_WITHOUT_BROWSER_CODEC =
   /^(?:alac|A_ALAC|\.mp2|A_MPEG\/L2|dts[cehl]|A_DTS)/;
 
@@ -92,13 +95,20 @@ export async function defaultAudioTrack(
   return firstFlaggedDefault(tracks.filter((_, index) => sound[index]));
 }
 
+interface FirstPacketTimes {
+  readonly resolution: number;
+  readonly timestamps: number[];
+  readonly byteLengths: number[];
+}
+
 export async function firstPacketTimes(
   track: InputTrack,
   packets: EncodedPacketSink,
-): Promise<{ resolution: number; timestamps: number[] } | undefined> {
+): Promise<FirstPacketTimes | undefined> {
   const resolution = await track.getTimeResolution().catch(() => undefined);
   if (resolution === undefined) return undefined;
   const timestamps: number[] = [];
+  const byteLengths: number[] = [];
   let bytes = 0;
   let packet = await packets.getFirstPacket({ metadataOnly: true });
   while (
@@ -107,10 +117,11 @@ export async function firstPacketTimes(
     bytes < ROUNDING_SCAN_BYTES
   ) {
     timestamps.push(Math.round(packet.timestamp * resolution));
+    byteLengths.push(packet.byteLength);
     bytes += packet.byteLength;
     packet = await packets.getNextPacket(packet, { metadataOnly: true });
   }
-  return { resolution, timestamps };
+  return { resolution, timestamps, byteLengths };
 }
 
 /**

@@ -23,13 +23,35 @@ export interface AudioPlacesBinding {
       channels: number,
       timeResolution: number,
     ): AudioPlaces;
-    /** Whether a track with these first packet times needs its places; else the times are exact. */
+    /**
+     * Whether a track with these first packet times needs its places; else the times are exact.
+     * `packetFrames` is how many samples each of them holds, empty when unknown.
+     */
     mayRound(
       times: Float64Array,
+      packetFrames: Uint32Array,
       timeResolution: number,
       sampleRate: number,
     ): boolean;
   };
+  readonly SoundStretches: new (
+    sampleRate: number,
+    channels: number,
+  ) => SoundStretches;
+  readonly SoundDrift: new (
+    sampleRate: number,
+    timeResolution: number,
+  ) => SoundDrift;
+  /**
+   * `samples`, one plane after another, moved by `by` samples in a short crossfade at their start:
+   * later, and longer by as many, or earlier and shorter.
+   */
+  shiftSound(
+    samples: Float32Array,
+    channels: number,
+    by: number,
+    sampleRate: number,
+  ): Float32Array;
 }
 
 /** The part of `alpha2/wasm` that times encoded packets. */
@@ -65,9 +87,40 @@ export interface AudioPlaces {
   scans(): boolean;
   open(): void;
   restart(): void;
-  /** Seconds of packets before its target that a seek reads to find its place. */
-  seekReach(): number;
+  /** Seconds of packets before `target`, in seconds, that a seek to it reads to find its place. */
+  seekReach(target: number): number;
+  /** Whether {@link SoundStretches} places the track's sound, not {@link AudioPlaces.place}. */
+  isUneven(): boolean;
   place(at: number, frames: number, time: number): number;
+  free?(): void;
+}
+
+/** Sound at its place in the source, in samples. */
+export interface PlacedStretch {
+  readonly at: number;
+  /** One plane after another. */
+  samples(): Float32Array;
+  free?(): void;
+}
+
+/**
+ * One `alpha2/wasm` `SoundStretches`: places sound whose packet times run away from its sample
+ * count. Times are whole samples, and planes follow one another.
+ */
+export interface SoundStretches {
+  push(time: number, samples: Float32Array): PlacedStretch | undefined;
+  finish(): PlacedStretch | undefined;
+  free?(): void;
+}
+
+/**
+ * One `alpha2/wasm` `SoundDrift`: how far a track's packet times have moved from its sample count.
+ * Times are whole units of `1 / timeResolution` seconds, `ahead` whole samples.
+ */
+export interface SoundDrift {
+  /** By how many samples the packet's `frames` samples move now, often 0. */
+  due(time: number, ahead: number, frames: number): number;
+  restart(): void;
   free?(): void;
 }
 

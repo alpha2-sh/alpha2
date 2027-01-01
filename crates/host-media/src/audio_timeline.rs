@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 
 use alpha2_audio::Resampler;
+pub use alpha2_audio::continues;
 use alpha2_media::DecodeError;
 
 /// The most project-rate samples resampled in one step, bounding the scratch copy they read.
@@ -119,21 +120,6 @@ impl Segment {
             }
         }
     }
-}
-
-/// Whether a `frames`-sample chunk whose timestamp says `at` continues the samples ending at
-/// `expected` instead of leaving a gap or repeating samples.
-///
-/// It continues within a chunk length, 2 ms, or two time-base units (`unit`, in source samples
-/// rounded up) of `expected`, since containers round timestamps (Matroska to the millisecond) and
-/// the browser demuxer ignores sub-frame jumps.
-#[must_use]
-pub fn continues(at: i64, expected: i64, frames: i64, rate: u32, unit: i64) -> bool {
-    let tolerance = u64::try_from(frames.max(0))
-        .unwrap_or(0)
-        .max(u64::from(rate).div_ceil(500))
-        .max(u64::try_from(unit.max(0).saturating_mul(2)).unwrap_or(0));
-    at.abs_diff(expected) < tolerance
 }
 
 /// Places one source's decoded audio by timestamp, leaving gaps silent, and resamples it to the
