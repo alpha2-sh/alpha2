@@ -13,6 +13,9 @@ import {
 } from "mediabunny";
 
 import { PictureSink } from "../dist/mediabunny/picture-sink.js";
+import { readPictureClock } from "../dist/mediabunny/shared.js";
+import { withEdits } from "./support/edit-list.mjs";
+import { noHeaders } from "./support/no-headers.mjs";
 
 const FPS = 30;
 const fed = [];
@@ -69,18 +72,27 @@ async function decodedFrom(frame) {
 
 async function fedTo(
   target,
-  { file = "h264-open-gop.mp4", change = (data) => data, read = () => {} } = {},
+  {
+    file = "h264-open-gop.mp4",
+    edits,
+    change = (data) => data,
+    read = () => {},
+  } = {},
 ) {
+  const whole = await readFile(
+    new URL(`../../../../tests/corpus/${file}`, import.meta.url),
+  );
+  const bytes = edits === undefined ? whole : withEdits(whole, 0, edits);
   const input = new Input({
-    source: new BufferSource(
-      await readFile(
-        new URL(`../../../../tests/corpus/${file}`, import.meta.url),
-      ),
-    ),
+    source: new BufferSource(bytes),
     formats: ALL_FORMATS,
   });
   fed.length = 0;
-  const sink = new PictureSink(await input.getPrimaryVideoTrack());
+  const track = await input.getPrimaryVideoTrack();
+  const sink = new PictureSink(
+    track,
+    await readPictureClock(bytes, track, noHeaders),
+  );
   const { packets } = EncodedPacketSink.prototype;
   EncodedPacketSink.prototype.packets = async function* (...range) {
     for await (const packet of packets.apply(this, range)) {
@@ -127,6 +139,37 @@ test("an earlier picture asked while packets are read is fed with all after it",
       `${first}, then ${then}`,
     );
     assert.ok(given.length < 60);
+  }
+});
+
+test("an earlier picture asked near the end of an edit is fed with all the edit plays after it", async () => {
+  const [begins, ends] = [10, 55];
+  const edit = {
+    mediaTime: 512 * (begins + 1),
+    duration: ((ends - begins) * 1_000) / FPS,
+  };
+  for (const [first, then] of [
+    [47, 38],
+    [53, 47],
+    [58, 50],
+  ]) {
+    const waiting = first - (first % 9);
+    const given = await fedTo(first - begins - 0.5, {
+      file: "h264-long-b-runs.mp4",
+      edits: [edit],
+      read: (sink, picture) => {
+        if (picture + begins === waiting)
+          sink.skipTo((then - begins - 0.5) / FPS);
+      },
+    });
+    assert.deepEqual(
+      given
+        .map((picture) => picture + begins)
+        .filter((picture) => picture >= then && picture < ends)
+        .sort((a, b) => a - b),
+      Array.from({ length: ends - then }, (_, index) => then + index),
+      `${first}, then ${then}`,
+    );
   }
 });
 
