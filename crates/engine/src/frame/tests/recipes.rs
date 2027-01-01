@@ -230,7 +230,7 @@ fn rising_lines_show_no_box_before_they_rise() {
     let size = RenderSize::new(model.settings.width, model.settings.height).expect("size");
     let project = crate::EngineProject::new(model).expect("a valid project");
     let cpu = CpuRenderer::new(2);
-    let mut colors_at = |time: MediaTime| {
+    let colors_at = |time: MediaTime| {
         let mut texts = fixture_texts();
         texts
             .prepare_at(&cpu, &project, time, size)

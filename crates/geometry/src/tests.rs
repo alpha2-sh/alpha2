@@ -1137,11 +1137,16 @@ fn every_dash_of_no_length_draws_its_dot() {
                 Affine::IDENTITY,
             );
             let first = if step == 0 { 0.0 } else { 36.0 - offset };
-            let count = ((575.0 - first) / 36.0).floor() as usize + 1;
-            assert_eq!(dots.len(), count, "{cap:?}, offset {offset}");
-            for (index, dot) in dots.iter().enumerate() {
-                let wanted = 32.0 + first + 36.0 * index as f64;
-                assert!((dot.x - wanted).abs() < 0.01, "{cap:?}, {offset}: {dots:?}");
+            let wanted = (0..16)
+                .map(|index| first + 36.0 * f64::from(index))
+                .filter(|place| *place <= 575.0)
+                .collect::<Vec<_>>();
+            assert_eq!(dots.len(), wanted.len(), "{cap:?}, offset {offset}");
+            for (dot, wanted) in dots.iter().zip(wanted) {
+                assert!(
+                    (dot.x - 32.0 - wanted).abs() < 0.01,
+                    "{cap:?}, {offset}: {dots:?}"
+                );
             }
         }
         let uneven = dotted(cap, vec![0.0, 20.0, 10.0, 20.0], 0.0);
@@ -1167,7 +1172,7 @@ fn a_dotted_circle_keeps_every_dot_at_any_scale() {
         assert_eq!(dots.len(), 21, "radius {radius}");
         for (index, dot) in dots.iter().enumerate() {
             assert!(
-                (dot.to_vec2().length() - 100.0).abs() < 0.05,
+                (crate::affine::length(dot.to_vec2()) - 100.0).abs() < 0.05,
                 "{index}: {dot:?}"
             );
         }
