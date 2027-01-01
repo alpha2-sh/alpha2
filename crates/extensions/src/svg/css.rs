@@ -187,8 +187,22 @@ mod tests {
     #[test]
     fn broken_css_ends_with_its_text() {
         for text in [
-            "", "@", "{", "}", "a", "a{", "a{b", "a{b:", "a{b:'", "/*", "a{b:\\", "'", "a{b:/*",
-            "é{é:é", "a{b:(}", "\\",
+            "",
+            "@",
+            "{",
+            "}",
+            "a",
+            "a{",
+            "a{b",
+            "a{b:",
+            "a{b:'",
+            "/*",
+            "a{b:\\",
+            "'",
+            "a{b:/*",
+            "\u{e9}{\u{e9}:\u{e9}",
+            "a{b:(}",
+            "\\",
         ] {
             for statement in statements(text) {
                 if let Statement::Rule { block, .. } = statement {
