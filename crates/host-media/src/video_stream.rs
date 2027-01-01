@@ -18,7 +18,7 @@ use alpha2_container::{
 use alpha2_media::{
     CancelToken, ChromaLocation, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest,
     DecodeResult, DecodedVideoFrame, Decoder, Orientation, PixelFormat, Plane, Rect,
-    SampleAspectRatio, SourceAlpha, StreamInfo, StreamKind, YuvFormat,
+    SampleAspectRatio, SourceAlpha, StreamAlpha, StreamInfo, StreamKind, YuvFormat,
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 
@@ -459,30 +459,35 @@ pub struct DroppedLayer {
     pub reason: String,
 }
 
-/// The alpha a track declares, which the platform sessions decode opaque.
-fn dropped_alpha(video: &alpha2_container::VideoTrack) -> Option<(SourceAlpha, DroppedLayer)> {
-    if !video.alpha {
-        return None;
+pub(crate) fn declared_alpha(video: &alpha2_container::VideoTrack) -> StreamAlpha {
+    match (video.alpha, video.codec) {
+        (true, VideoCodec::Vp9) => StreamAlpha::Carried(SourceAlpha::Vp9SideData),
+        (true, VideoCodec::Hevc) => StreamAlpha::Carried(SourceAlpha::HevcAuxiliaryLayer),
+        (true, _) => StreamAlpha::Carried(SourceAlpha::Planar),
+        (
+            false,
+            VideoCodec::H264
+            | VideoCodec::Hevc
+            | VideoCodec::Vp8
+            | VideoCodec::Vp9
+            | VideoCodec::Av1
+            | VideoCodec::Mpeg4Part2,
+        ) => StreamAlpha::Opaque,
+        (false, _) => StreamAlpha::Unknown,
     }
-    let (alpha, reason) = match video.codec {
-        VideoCodec::Vp9 => (
-            SourceAlpha::Vp9SideData,
-            "VP9 alpha in block additions is not decoded on this platform",
-        ),
-        VideoCodec::Hevc => (
-            SourceAlpha::HevcAuxiliaryLayer,
-            "alpha in an HEVC auxiliary layer is not decoded",
-        ),
-        _ => (
-            SourceAlpha::Planar,
-            "the alpha plane is not decoded on this platform",
-        ),
+}
+
+/// The alpha a track declares, which the platform sessions decode opaque.
+fn dropped_alpha(video: &alpha2_container::VideoTrack) -> Option<DroppedLayer> {
+    let reason = match declared_alpha(video).carried()? {
+        SourceAlpha::Vp9SideData => "VP9 alpha in block additions is not decoded on this platform",
+        SourceAlpha::HevcAuxiliaryLayer => "alpha in an HEVC auxiliary layer is not decoded",
+        SourceAlpha::Planar => "the alpha plane is not decoded on this platform",
     };
-    let dropped = DroppedLayer {
+    Some(DroppedLayer {
         code: "alpha-dropped",
         reason: reason.into(),
-    };
-    Some((alpha, dropped))
+    })
 }
 
 struct Coding {
@@ -748,7 +753,7 @@ impl VideoStream {
                 (rect.width, rect.height)
             });
         let reorder = ReorderBuffer::new(reorder_depth(backend.as_ref(), &track));
-        let (alpha, dropped) = dropped_alpha(&video).unzip();
+        let dropped = dropped_alpha(&video);
         let info = vec![StreamInfo {
             index,
             kind: StreamKind::Video,
@@ -770,7 +775,7 @@ impl VideoStream {
                 .or(video.color)
                 .or(bitstream.vui.color),
             frame_bytes: None,
-            alpha,
+            alpha: declared_alpha(&video),
             language: track.language.clone(),
             title: track.title.clone(),
         }];

@@ -698,3 +698,152 @@ fn truncated_stills_probe_from_a_file_without_panicking() {
         }
     }
 }
+
+fn webp_chunks(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let mut body = b"WEBP".to_vec();
+    for (kind, data) in chunks {
+        body.extend_from_slice(*kind);
+        body.extend_from_slice(&u32::try_from(data.len()).expect("small").to_le_bytes());
+        body.extend_from_slice(data);
+        body.resize(body.len().next_multiple_of(2), 0);
+    }
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&u32::try_from(body.len()).expect("small").to_le_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+const CARRIED: StreamAlpha = StreamAlpha::Carried(SourceAlpha::Planar);
+
+fn assert_alpha(cases: &[(&str, Vec<u8>, StreamAlpha)]) {
+    for (name, bytes, expected) in cases {
+        let info = probe_still(bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(info.alpha, *expected, "{name}");
+        same_probe(name, bytes);
+    }
+}
+
+#[test]
+fn a_png_or_jpeg_states_its_transparency_from_its_headers() {
+    use png::{BitDepth::Eight, BitDepth::Sixteen, ColorType};
+    let plain = |color, depth, data: &[u8]| encoded_png(1, 1, color, depth, |_| {}, data);
+    let keyed = |color, trns: &'static [u8], data: &[u8]| {
+        let setup = |encoder: &mut png::Encoder<'_, &mut Vec<u8>>| {
+            if color == ColorType::Indexed {
+                encoder.set_palette(vec![0, 0, 0, 255, 0, 0]);
+            }
+            if !trns.is_empty() {
+                encoder.set_trns(trns);
+            }
+        };
+        encoded_png(1, 1, color, Eight, setup, data)
+    };
+    let opaque = StreamAlpha::Opaque;
+    assert_alpha(&[
+        ("gray", plain(ColorType::Grayscale, Eight, &[9]), opaque),
+        (
+            "gray 16",
+            plain(ColorType::Grayscale, Sixteen, &[9; 2]),
+            opaque,
+        ),
+        ("RGB", plain(ColorType::Rgb, Eight, &[9; 3]), opaque),
+        ("RGB 16", plain(ColorType::Rgb, Sixteen, &[9; 6]), opaque),
+        ("palette", keyed(ColorType::Indexed, &[], &[1]), opaque),
+        (
+            "gray alpha",
+            plain(ColorType::GrayscaleAlpha, Eight, &[9; 2]),
+            CARRIED,
+        ),
+        ("RGBA", plain(ColorType::Rgba, Eight, &[9; 4]), CARRIED),
+        ("RGBA 16", plain(ColorType::Rgba, Sixteen, &[9; 8]), CARRIED),
+        (
+            "gray tRNS",
+            keyed(ColorType::Grayscale, &[0, 9], &[9]),
+            CARRIED,
+        ),
+        (
+            "RGB tRNS",
+            keyed(ColorType::Rgb, &[0, 9, 0, 9, 0, 9], &[9; 3]),
+            CARRIED,
+        ),
+        (
+            "palette tRNS",
+            keyed(ColorType::Indexed, &[0], &[0]),
+            CARRIED,
+        ),
+        ("JPEG", corpus("exif-orientation-1.jpg"), opaque),
+    ]);
+}
+
+#[test]
+fn a_webp_states_its_transparency_from_its_headers() {
+    const SIDE_MINUS_ONE: u8 = 3;
+    let vp8_key_frame: &[u8] = &[0x10, 0, 0, 0x9d, 0x01, 0x2a, 4, 0, 4, 0];
+    let lossless_bitstream = |alpha_is_used: bool| {
+        [
+            0x2f,
+            SIDE_MINUS_ONE,
+            0xc0,
+            0,
+            if alpha_is_used { 0x10 } else { 0 },
+        ]
+    };
+    let extended_header = |flags: u8| [flags, 0, 0, 0, SIDE_MINUS_ONE, 0, 0, SIDE_MINUS_ONE, 0, 0];
+    let alph: &[u8] = &[0; 17];
+    let with_alpha = extended_header(0x10);
+    let without_flag = extended_header(0);
+    let webp = webp_chunks;
+    assert_alpha(&[
+        (
+            "lossy",
+            webp(&[(b"VP8 ", vp8_key_frame)]),
+            StreamAlpha::Opaque,
+        ),
+        (
+            "extended lossy",
+            webp(&[(b"VP8X", &without_flag), (b"VP8 ", vp8_key_frame)]),
+            StreamAlpha::Opaque,
+        ),
+        (
+            "lossy with alpha",
+            webp(&[
+                (b"VP8X", &with_alpha),
+                (b"ALPH", alph),
+                (b"VP8 ", vp8_key_frame),
+            ]),
+            CARRIED,
+        ),
+        (
+            "lossy with alpha and no flag",
+            webp(&[
+                (b"VP8X", &without_flag),
+                (b"ALPH", alph),
+                (b"VP8 ", vp8_key_frame),
+            ]),
+            CARRIED,
+        ),
+        (
+            "lossy of the corpus",
+            corpus("webp-lossy-alpha-37x20.webp"),
+            CARRIED,
+        ),
+        (
+            "lossless with the hint",
+            webp(&[(b"VP8L", &lossless_bitstream(true))]),
+            CARRIED,
+        ),
+        (
+            "lossless",
+            webp(&[(b"VP8L", &lossless_bitstream(false))]),
+            StreamAlpha::Unknown,
+        ),
+        (
+            "extended lossless",
+            webp(&[
+                (b"VP8X", &without_flag),
+                (b"VP8L", &lossless_bitstream(false)),
+            ]),
+            StreamAlpha::Unknown,
+        ),
+    ]);
+}
