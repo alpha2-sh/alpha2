@@ -40,7 +40,11 @@ fn plays(file: &str, second: f64, sides: [f64; 2]) {
     let from = (second * f64::from(RATE)) as usize;
     for (side, (plane, frequency)) in sound.planes.iter().zip(sides).enumerate() {
         for tone in [440.0, 660.0, 880.0, 1_100.0] {
-            let expected = if tone == frequency { LEVEL } else { 0.0 };
+            let expected = if (tone - frequency).abs() < 1.0 {
+                LEVEL
+            } else {
+                0.0
+            };
             let given = level(&plane[from..from + 9_600], tone);
             assert!(
                 (given - expected).abs() < 0.01,

@@ -35,7 +35,7 @@ pub use audio::places::{AudioPlaces, CountedTrack};
 pub use audio::preroll::{SeekPreroll, audio_seek_preroll};
 pub use audio::{
     MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges, WavShape, WavTooLong, WavWriter, derived_wave_layout,
-    float_wave_header, vorbis_order, wave_channel_layout,
+    float_wave_header, ogg_is_chained, vorbis_order, wave_channel_layout,
 };
 pub use error::{DemuxError, MuxError};
 pub use matroska::{
@@ -319,6 +319,13 @@ pub trait ContainerReader: Send {
     /// order.
     fn descriptions(&self, _track: TrackId) -> Vec<u32> {
         vec![0]
+    }
+
+    /// Whether each sample description of `track` starts a stream of its own, as the links of a
+    /// chained Ogg file do: its packets follow none of the part before, and its first sample plays
+    /// where that part ends.
+    fn parts_stand_alone(&self, _track: TrackId) -> bool {
+        false
     }
 
     /// Positions `track` so its next packet is the latest keyframe whose presentation time is at

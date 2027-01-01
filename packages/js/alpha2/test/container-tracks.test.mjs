@@ -188,6 +188,8 @@ test(
       ["aac-joined-first.m4a", false],
       ["h264-bt709-copy.mp4", false],
       ["audio-flac.ogg", false],
+      ["audio-opus-pages.ogg", false],
+      ["audio-chained.oga", true],
     ])
       assert.equal(
         await audioSettingsChange(corpus(name), 1, wasm),

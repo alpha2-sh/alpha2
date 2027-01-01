@@ -69,6 +69,7 @@ test("a measured rate rounds as the engine rounds it", () => {
 const UNLIKE_THE_ENGINE = {
   "audio-adts-rate-change.aac":
     "mediabunny ends an ADTS stream where its sample rate changes",
+  "audio-chained.oga": "mediabunny reads the first stream of an Ogg file",
   "audio-flac-pages.ogg": "mediabunny does not read FLAC in Ogg",
   "audio-flac-sweep-loud.ogg": "mediabunny does not read FLAC in Ogg",
   "audio-flac-sweep-quiet.ogg": "mediabunny does not read FLAC in Ogg",

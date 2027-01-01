@@ -788,6 +788,8 @@ drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
   python3 "$here/ogg-continued.py" audio-opus-5.1.ogg audio-opus-5.1-continued.ogg
   "${FFMPEG[@]}" -i audio-vorbis-5.1.ogg -c copy -fflags +bitexact -oggpagesize 200 \
     audio-vorbis-5.1-pages.ogg
+  python3 "$here/chain-ogg.py" audio-chained.oga audio-opus-pages.ogg audio-vorbis-bursts.ogg \
+    audio-flac-pages.ogg audio-opus.ogg
   # MP3 through LAME: VBR with Xing and LAME headers after an ID3v2 tag, MPEG-2 CBR without a
   # Xing header but with an ID3v1 tag, and MPEG-2.5 CBR with an Info header.
   "${ENCODE[@]}" -f lavfi -i sine=frequency=440:sample_rate=44100:duration=0.5 -c:a libmp3lame \

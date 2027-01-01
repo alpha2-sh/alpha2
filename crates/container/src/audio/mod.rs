@@ -26,6 +26,7 @@ mod wav;
 mod wav_write;
 
 pub use mpeg::{MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges};
+pub use ogg::ogg_is_chained;
 pub use wav_write::{
     WavShape, WavTooLong, WavWriter, derived_wave_layout, float_wave_header, wave_channel_layout,
 };
@@ -77,7 +78,7 @@ pub(crate) struct Input<'a> {
 }
 
 /// Bytes read around a request.
-const WINDOW: usize = 1 << 18;
+pub(crate) const WINDOW: usize = 1 << 18;
 const HEADER_WINDOW: usize = 1 << 12;
 /// Bytes kept before a request.
 const BEHIND: u64 = 1 << 14;
@@ -340,6 +341,14 @@ pub(crate) trait Framer: Send + 'static {
         Ok(None)
     }
 
+    fn description(&self) -> u32 {
+        0
+    }
+
+    fn part_start(&self) -> i64 {
+        i64::MIN
+    }
+
     fn checked_header_end(&self) -> Option<i64> {
         None
     }
@@ -368,6 +377,7 @@ const INDEX_STRIDE: u32 = 32;
 pub(crate) struct ScanReader<F: Framer> {
     input: Input<'static>,
     tracks: [TrackInfo; 1],
+    parts: Vec<TrackInfo>,
     framer: F,
     start: F::State,
     index: Vec<(i64, F::State)>,
@@ -376,10 +386,20 @@ pub(crate) struct ScanReader<F: Framer> {
 
 impl<F: Framer> ScanReader<F> {
     pub(crate) fn new(input: Input<'static>, facts: Facts, framer: F) -> Self {
+        Self::of(input, facts.track(), Vec::new(), framer)
+    }
+
+    pub(crate) fn of_parts(input: Input<'static>, parts: Vec<Facts>, framer: F) -> Self {
+        let parts = parts.into_iter().map(Facts::track).collect::<Vec<_>>();
+        Self::of(input, parts[0].clone(), parts, framer)
+    }
+
+    fn of(input: Input<'static>, track: TrackInfo, parts: Vec<TrackInfo>, framer: F) -> Self {
         let start = framer.state();
         Self {
             input,
-            tracks: [facts.track()],
+            tracks: [track],
+            parts,
             framer,
             start,
             index: Vec::new(),
@@ -392,9 +412,10 @@ impl<F: Framer> ScanReader<F> {
         let frame = self.framer.next(&mut self.input, data)?;
         if let Some(frame) = &frame {
             self.since_index += 1;
-            let later = self.index.last().is_none_or(|(pts, _)| frame.pts > *pts);
+            let plays_from = frame.pts.max(self.framer.part_start());
+            let later = self.index.last().is_none_or(|(pts, _)| plays_from > *pts);
             if self.since_index >= INDEX_STRIDE && later {
-                self.index.push((frame.pts, before));
+                self.index.push((plays_from, before));
                 self.since_index = 0;
             }
         }
@@ -468,7 +489,7 @@ impl<F: Framer> ContainerReader for ScanReader<F> {
             let Some(frame) = self.next_frame(false)? else {
                 break;
             };
-            if frame.pts > pts && best.is_some() {
+            if frame.pts.max(self.framer.part_start()) > pts && best.is_some() {
                 break;
             }
             best = Some((frame.pts, before));
@@ -495,8 +516,29 @@ impl<F: Framer> ContainerReader for ScanReader<F> {
             data: frame.data,
             discard: frame.discard,
             hidden: false,
-            description: 0,
+            description: self.framer.description(),
         }))
+    }
+
+    fn description(&self, track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
+        if track != TRACK {
+            return Err(DemuxError::NoSuchTrack(track.0));
+        }
+        let described = match self.parts.as_slice() {
+            [] if index == 0 => Some(&self.tracks[0]),
+            parts => usize::try_from(index).ok().and_then(|at| parts.get(at)),
+        };
+        described
+            .cloned()
+            .ok_or_else(|| DemuxError::Invalid(format!("no sample description {index}")))
+    }
+
+    fn descriptions(&self, _track: TrackId) -> Vec<u32> {
+        (0..u32::try_from(self.parts.len().max(1)).unwrap_or(u32::MAX)).collect()
+    }
+
+    fn parts_stand_alone(&self, _track: TrackId) -> bool {
+        !self.parts.is_empty()
     }
 
     fn end_needs_every_frame(&self) -> bool {

@@ -337,6 +337,7 @@ pub struct AudioStream {
     discards: HashMap<i64, (u32, u32)>,
     submitted: HashMap<i64, VecDeque<Submitted>>,
     several_parts: bool,
+    parts_stand_alone: bool,
     placed_part: Option<u32>,
     /// Skip-samples a packet left over for the decoded audio after it.
     carried_skip: usize,
@@ -725,6 +726,7 @@ impl AudioStream {
         let speakers = widest_speakers(reader.as_ref(), &coding, project_rate);
         let channels = speakers.channels();
         let several_parts = reader.descriptions(track.id).len() > 1;
+        let parts_stand_alone = reader.parts_stand_alone(track.id);
         let mut recovery = Recovery::new((1, i32::try_from(track.timescale).unwrap_or(i32::MAX)));
         recovery.policy = policy;
         // Every audio stream of the file, as the desktop decoder lists them.
@@ -762,6 +764,7 @@ impl AudioStream {
             discards: HashMap::new(),
             submitted: HashMap::new(),
             several_parts,
+            parts_stand_alone,
             placed_part: None,
             carried_skip: 0,
             places,
@@ -939,7 +942,7 @@ impl AudioStream {
             return Ok(None);
         }
         let track = self.reader.description(self.track.id, index)?;
-        if track.audio.as_ref() == Some(&self.coding.described) {
+        if track.audio.as_ref() == Some(&self.coding.described) && !self.parts_stand_alone {
             self.coding.description = index;
             return Ok(None);
         }
@@ -1218,16 +1221,20 @@ impl AudioStream {
                 );
             }
         }
-        if let Some(next) = self.following_packet()
-            && next.description != part
-            && let Some(end) = self.nearest_sample(next.pts, rate)
-        {
+        if let Some(end) = self.end_of_part(part, rate) {
             let kept = usize::try_from(end.saturating_sub(at)).unwrap_or(0);
             for plane in &mut chunk.planes {
                 plane.truncate(kept);
             }
         }
         self.timeline.place(rate, at, chunk.planes)
+    }
+
+    fn end_of_part(&self, part: u32, rate: u32) -> Option<i64> {
+        let next = self.following_packet()?;
+        (next.description != part && !self.parts_stand_alone)
+            .then(|| self.nearest_sample(next.pts, rate))
+            .flatten()
     }
 
     fn nearest_sample(&self, pts: i64, rate: u32) -> Option<i64> {

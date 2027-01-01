@@ -2,6 +2,7 @@ use alpha2_host_media::remote::SourceLocation;
 
 use super::*;
 use crate::decode::{FfmpegAudioDecoder, ProbedSound};
+use crate::facts::file_facts;
 
 pub(super) const RATE: u32 = 48_000;
 
@@ -120,6 +121,48 @@ fn a_cut_in_ogg_plays_the_samples_of_the_whole_file() {
     ] {
         assert_eq!(wrong_cuts(&corpus(file), cuts, 1e-4), [], "{file}");
     }
+}
+
+#[test]
+fn every_link_of_a_chained_ogg_file_plays_at_its_place() {
+    let chained = corpus("audio-chained.oga");
+    let joins = [0_i64, 28_800, 412_800, 508_800];
+    let end = 537_600;
+    let seconds = |samples: i64| {
+        MediaTime::from_ticks(samples * alpha2_time::TICKS_PER_SECOND / i64::from(RATE))
+    };
+    let facts = file_facts(chained.as_path(), false, &CancelToken::default()).expect("facts");
+    assert_eq!(facts.end, Some(seconds(end)));
+    assert_eq!(facts.probe.duration, facts.end);
+    assert_eq!(facts.probe.streams[0].duration, facts.end);
+
+    let mut decoder = NativeAudioDecoder::open(chained.as_path(), RATE).expect("open");
+    assert_eq!(decoder.stated_end(), Some(seconds(end)));
+    let whole = sound_from(&mut decoder, None, usize::MAX);
+    assert_eq!(whole.start, 0);
+    assert_eq!(i64::try_from(whole.planes[0].len()), Ok(end));
+    assert_eq!(decoder.decode_diagnostics().audio_gaps, []);
+    for (index, file) in [
+        (0, "audio-opus-pages.ogg"),
+        (2, "audio-flac-pages.ogg"),
+        (3, "audio-opus.ogg"),
+    ] {
+        let mut decoder = NativeAudioDecoder::open(corpus(file), RATE).expect("open");
+        let alone = &sound_from(&mut decoder, None, usize::MAX).planes[0];
+        let from = usize::try_from(joins[index]).expect("small");
+        let played = &whole.planes[0][from..from + alone.len()];
+        assert!(played == alone, "{file}");
+    }
+    let vorbis = &whole.planes[0][28_800..412_800];
+    let level = vorbis.iter().map(|sample| sample * sample).sum::<f32>() / 384_000.0;
+    assert!((0.005..0.02).contains(&level), "{level}");
+
+    let cuts = joins
+        .into_iter()
+        .flat_map(|join| [join - 4_800, join - 32, join, join + 32, join + 9_600])
+        .filter(|cut| *cut >= 0)
+        .collect::<Vec<_>>();
+    assert_eq!(wrong_cuts(&chained, &cuts, 1e-4), []);
 }
 
 #[test]

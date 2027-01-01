@@ -76,7 +76,11 @@ impl ContainerAudio {
             reads,
             streams: sound.probe.streams.clone(),
             speakers_assumed,
-            stated_end: sound.stated_end(),
+            stated_end: sound
+                .joined
+                .as_ref()
+                .and_then(|joined| joined.end)
+                .or_else(|| sound.stated_end()),
         })
     }
 

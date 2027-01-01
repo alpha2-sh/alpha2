@@ -76,6 +76,13 @@ pub fn mp4_moov_audio_speakers(moov: &[u8], number: u32, channels: u32) -> Optio
     layout_names(alpha2_container::mp4_moov_speakers(moov, number, channels))
 }
 
+/// Whether an Ogg file holds several streams one after another, by its first and last 64 KiB.
+#[wasm_bindgen(js_name = oggIsChained)]
+#[must_use]
+pub fn ogg_is_chained(head: &[u8], tail: &[u8]) -> bool {
+    alpha2_container::ogg_is_chained(head, tail)
+}
+
 /// Whether the sample descriptions in the `stsd` box of an MP4 or `QuickTime` sound track need
 /// decoders of different settings. `ftyp` is the payload of the file's `ftyp` box.
 #[wasm_bindgen(js_name = audioSettingsChange)]

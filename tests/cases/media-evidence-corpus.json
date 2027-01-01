@@ -82,6 +82,7 @@
     { "file": "joined-aac-alac.m4a", "streams": { "audio": { "channels": 2, "sample_rate": 48000 } }, "duration_ticks": 120000 },
     { "file": "joined-aac-mono-stereo.m4a", "streams": { "audio": { "channels": 2, "sample_rate": 48000 } }, "duration_ticks": 122560 },
     { "file": "joined-aac-equal.m4a", "streams": { "audio": { "channels": 2, "sample_rate": 48000 } }, "duration_ticks": 122560 },
+    { "file": "audio-chained.oga", "streams": { "audio": { "channels": 1, "sample_rate": 48000 } }, "duration_ticks": 1344000 },
     { "file": "audio-vorbis-bursts.ogg", "streams": { "audio": { "channels": 1, "sample_rate": 44100 } }, "duration_ticks": 960000 },
     { "file": "av1-10bit-padded.mp4", "streams": { "video": { "width": 320, "height": 180, "frame_rate": { "num": 30, "den": 1 } } }, "duration_ticks": 60000, "color": { "primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "range": "limited", "dynamic_range": "sdr" } },
     { "file": "av1-colocated.mp4", "streams": { "video": { "width": 64, "height": 48, "frame_rate": { "num": 30, "den": 1 } } }, "duration_ticks": 24000, "color": { "primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "range": "limited", "dynamic_range": "sdr" } },

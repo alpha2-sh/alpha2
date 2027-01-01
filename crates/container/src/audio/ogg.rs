@@ -1,8 +1,9 @@
 //! Ogg files of Opus, Vorbis or FLAC. Pages, packets and granule positions become timestamps
 //! the way `FFmpeg`'s ogg demuxer and its `oggparseopus`/`oggparsevorbis` hooks make them.
 //!
-//! The first logical stream of a supported codec is read; other multiplexed streams are skipped
-//! and a chained stream ends the track.
+//! The first logical stream of a supported codec is read; other multiplexed streams are skipped.
+//! The links of a chained file (RFC 3533, 4) play one after another: each is a sample description
+//! of the track and starts where the one before ends.
 
 use bytes::Bytes;
 
@@ -11,7 +12,9 @@ use super::flac::{
     codec_private as flac_private, comment_channel_mask, frame_header, stream_info, vorbis_comments,
 };
 use super::layout::FLAC_FFMPEG_MASKS;
-use super::{Bits, Facts, Frame, Framer, Input, ScanReader, speakers_from_mask, vorbis_order};
+use super::{
+    Bits, Facts, Frame, Framer, Input, ScanReader, WINDOW, speakers_from_mask, vorbis_order,
+};
 use crate::{AudioCodec, AudioTrack, ContainerReader, DemuxError};
 
 const FLAG_CONTINUED: u8 = 1;
@@ -23,6 +26,7 @@ const MAX_PAGE: u64 = 65_307;
 const MAX_PACKET: usize = 1 << 25;
 /// The largest `codec_private` this reader assembles from header packets.
 const MAX_HEADERS: usize = 1 << 24;
+const MAX_LINKS: usize = 10_000;
 /// The most header packets read before the first data packet.
 const MAX_HEADER_PACKETS: usize = 65_536;
 
@@ -212,6 +216,7 @@ enum Codec {
 /// fields of `FFmpeg`'s `ogg_stream` and codec hooks that time packets.
 #[derive(Clone)]
 struct OggState {
+    link: usize,
     page: u64,
     segment: usize,
     flags: u8,
@@ -233,11 +238,27 @@ struct RawPacket {
     data: Vec<u8>,
 }
 
-struct OggFramer {
+struct Link {
     serial: u32,
     codec: Codec,
     /// Where the first data packet's page starts.
     data_page: u64,
+    byte_end: u64,
+    first_state: OggState,
+    scale: i64,
+    shift: i64,
+    first_packet: i64,
+    plays_from: i64,
+}
+
+struct Span {
+    first_packet: i64,
+    plays_from: i64,
+    end: i64,
+}
+
+struct OggFramer {
+    links: Vec<Link>,
     loaded: Option<Page>,
     state: OggState,
 }
@@ -246,6 +267,10 @@ struct OggFramer {
 const BISECT_SPAN: u64 = 1 << 12;
 
 impl OggFramer {
+    fn link(&self) -> &Link {
+        &self.links[self.state.link]
+    }
+
     fn page(&mut self, input: &mut Input) -> Result<Option<Page>, DemuxError> {
         if self
             .loaded
@@ -261,12 +286,18 @@ impl OggFramer {
     fn next_page(&mut self, input: &mut Input, after: u64) -> Result<Option<Page>, DemuxError> {
         let mut pos = after;
         loop {
-            let Some(page) = read_page(input, pos)? else {
+            let Some(page) = read_page(input, pos)?.filter(|page| page.pos < self.link().byte_end)
+            else {
                 return Ok(None);
             };
-            if page.serial == self.serial {
-                // A second BOS page of the serial starts a chained stream.
-                return Ok((page.flags & FLAG_BOS == 0).then_some(page));
+            if page.serial == self.link().serial {
+                if page.flags & FLAG_BOS != 0 {
+                    return Err(DemuxError::Invalid(format!(
+                        "two Ogg streams have the serial number {}",
+                        page.serial
+                    )));
+                }
+                return Ok(Some(page));
             }
             pos = page.next;
         }
@@ -491,7 +522,7 @@ impl OggFramer {
 impl OggFramer {
     /// The time `granule` ends at: the timestamp of the packet after the one it closes.
     fn granule_time(&self, granule: i64) -> i64 {
-        match self.codec {
+        match self.link().codec {
             Codec::Opus { pre_skip } => granule.saturating_sub(pre_skip),
             _ => granule,
         }
@@ -509,7 +540,7 @@ impl OggFramer {
             if page.pos >= limit {
                 break;
             }
-            if page.serial == self.serial && page.granule != -1 {
+            if page.serial == self.link().serial && page.granule != -1 {
                 return Ok(Some(page));
             }
             pos = page.next;
@@ -553,7 +584,7 @@ impl OggFramer {
             .to_vec();
         let mut vorbis_previous = 0;
         let mut flac_duration = 0;
-        match &self.codec {
+        match &self.link().codec {
             Codec::Vorbis(modes) => {
                 let Some(first) = packet.first() else {
                     return Ok(None);
@@ -569,6 +600,7 @@ impl OggFramer {
             Codec::Opus { .. } => {}
         }
         Ok(Some(OggState {
+            link: self.state.link,
             page: next.pos,
             segment: 0,
             flags: next.flags,
@@ -587,22 +619,14 @@ impl OggFramer {
     }
 }
 
-impl Framer for OggFramer {
-    type State = OggState;
-
-    const TRIMMED_DURATIONS: bool = true;
-
-    fn state(&self) -> OggState {
-        self.state.clone()
-    }
-
-    fn restore(&mut self, state: OggState) {
-        self.state = state;
-    }
-
-    fn hint(&mut self, input: &mut Input, pts: i64) -> Result<Option<(i64, OggState)>, DemuxError> {
-        let mut low = self.data_page;
-        let mut high = input.len();
+impl OggFramer {
+    fn state_before(
+        &mut self,
+        input: &mut Input,
+        pts: i64,
+    ) -> Result<Option<(i64, OggState)>, DemuxError> {
+        let mut low = self.link().data_page;
+        let mut high = self.link().byte_end;
         let mut best = None;
         while high.saturating_sub(low) > BISECT_SPAN {
             let middle = low + (high - low) / 2;
@@ -627,13 +651,10 @@ impl Framer for OggFramer {
         Ok(self.state_after(input, &last)?.map(|state| (time, state)))
     }
 
-    fn resume_near(
-        &mut self,
-        input: &mut Input,
-        from: u64,
-    ) -> Result<Option<OggState>, DemuxError> {
-        let mut from = from.max(self.data_page);
-        while let Some(page) = self.granule_page(input, from, input.len())? {
+    fn state_near(&mut self, input: &mut Input, from: u64) -> Result<Option<OggState>, DemuxError> {
+        let mut from = from.max(self.link().data_page);
+        let end = self.link().byte_end;
+        while let Some(page) = self.granule_page(input, from, end)? {
             let closed = page.segments.last().is_some_and(|segment| *segment < 255);
             if closed
                 && page.flags & FLAG_EOS == 0
@@ -646,14 +667,14 @@ impl Framer for OggFramer {
         Ok(None)
     }
 
-    fn next(&mut self, input: &mut Input, _data: bool) -> Result<Option<Frame>, DemuxError> {
+    fn next_in_link(&mut self, input: &mut Input) -> Result<Option<Frame>, DemuxError> {
         loop {
             let Some((raw, page)) = self.read_raw(input)? else {
                 return Ok(None);
             };
             // FFmpeg ends FLAC in Ogg with an empty packet, and its parser drops it on reading.
-            let dropped = matches!(self.codec, Codec::Flac) && raw.data.is_empty();
-            let (duration, end_trimming) = match self.codec.clone() {
+            let dropped = matches!(self.link().codec, Codec::Flac) && raw.data.is_empty();
+            let (duration, end_trimming) = match self.link().codec.clone() {
                 Codec::Vorbis(modes) => self.vorbis(&modes, input, &page, &raw.data)?,
                 Codec::Opus { pre_skip } => self.opus(pre_skip, input, &page, &raw.data)?,
                 Codec::Flac if dropped => (0, 0),
@@ -687,6 +708,114 @@ impl Framer for OggFramer {
                 data: Bytes::from(raw.data),
                 discard,
             }));
+        }
+    }
+    fn link_span(&mut self, input: &mut Input) -> Result<Span, DemuxError> {
+        let start = self.link().first_state.clone();
+        let first = self.next_in_link(input)?;
+        let (first_packet, plays_from) = first.map_or((0, 0), |frame| {
+            let plays_from = frame.pts.saturating_add(i64::from(frame.discard.0));
+            (frame.pts, plays_from.max(0))
+        });
+        let link = self.link().data_page..self.link().byte_end;
+        let mut span = MAX_PAGE;
+        loop {
+            let whole = span >= link.end - link.start;
+            let state = if whole {
+                Some(start.clone())
+            } else {
+                self.state_near(input, link.end - span)?
+            };
+            if let Some(state) = state {
+                self.state = state;
+                let mut end = None;
+                while let Some(frame) = self.next_in_link(input)? {
+                    end = end.max(Some(frame.pts.saturating_add(frame.duration)));
+                }
+                self.state = start.clone();
+                if end.is_some() || whole {
+                    return Ok(Span {
+                        first_packet,
+                        plays_from,
+                        end: end.unwrap_or(plays_from),
+                    });
+                }
+            }
+            span = span.saturating_mul(4);
+        }
+    }
+}
+
+impl Framer for OggFramer {
+    type State = OggState;
+
+    const TRIMMED_DURATIONS: bool = true;
+
+    fn state(&self) -> OggState {
+        self.state.clone()
+    }
+
+    fn restore(&mut self, state: OggState) {
+        self.state = state;
+    }
+
+    fn hint(&mut self, input: &mut Input, pts: i64) -> Result<Option<(i64, OggState)>, DemuxError> {
+        let index = self
+            .links
+            .partition_point(|link| link.plays_from <= pts)
+            .saturating_sub(1);
+        self.state = self.links[index].first_state.clone();
+        let Link {
+            scale,
+            shift,
+            first_packet,
+            ..
+        } = self.links[index];
+        let own_time = pts.saturating_sub(shift).div_euclid(scale);
+        let found = self
+            .state_before(input, own_time)?
+            .map(|(time, state)| (time.saturating_mul(scale).saturating_add(shift), state));
+        Ok(found
+            .or_else(|| (index > 0).then(|| (first_packet, self.links[index].first_state.clone()))))
+    }
+
+    fn resume_near(
+        &mut self,
+        input: &mut Input,
+        from: u64,
+    ) -> Result<Option<OggState>, DemuxError> {
+        let last = self.links.len() - 1;
+        self.state = self.links[last].first_state.clone();
+        let found = self.state_near(input, from)?;
+        Ok(found.or_else(|| (last > 0).then(|| self.links[last].first_state.clone())))
+    }
+
+    fn next(&mut self, input: &mut Input, _data: bool) -> Result<Option<Frame>, DemuxError> {
+        loop {
+            if let Some(frame) = self.next_in_link(input)? {
+                let Link { scale, shift, .. } = *self.link();
+                return Ok(Some(Frame {
+                    pts: frame.pts.saturating_mul(scale).saturating_add(shift),
+                    duration: frame.duration.saturating_mul(scale),
+                    ..frame
+                }));
+            }
+            let Some(next) = self.links.get(self.state.link + 1) else {
+                return Ok(None);
+            };
+            self.state = next.first_state.clone();
+        }
+    }
+
+    fn description(&self) -> u32 {
+        u32::try_from(self.state.link).unwrap_or(u32::MAX)
+    }
+
+    fn part_start(&self) -> i64 {
+        if self.state.link == 0 {
+            i64::MIN
+        } else {
+            self.link().plays_from
         }
     }
 }
@@ -759,70 +888,292 @@ struct Headers {
 
 pub(super) fn open(mut input: Input<'static>) -> Result<Box<dyn ContainerReader>, DemuxError> {
     let first = first_stream(&mut input)?;
+    let chain = chained_streams(&mut input, &first)?;
+    let end = chain.first().map_or(input.len(), |next| next.pos);
     let mut framer = OggFramer {
-        serial: first.serial,
-        codec: Codec::Flac,
-        data_page: 0,
         loaded: None,
-        state: OggState {
-            page: first.pos,
-            segment: 0,
-            flags: first.flags,
-            granule: first.granule,
-            last_pts: Some(0),
-            last_dts: Some(0),
-            start_trimming: 0,
-            next_pts: 0,
-            ended: false,
-            vorbis_previous: 0,
-            final_pts: None,
-            final_duration: 0,
-            opus_dts: 0,
-            flac_duration: 0,
-        },
+        state: first_state(&first, 0),
+        links: Vec::new(),
     };
-    let packets = header_packets(&mut framer, &mut input)?;
-    let data_start = framer.state.clone();
-    framer.data_page = data_start.page;
-    let headers = parse_headers(&packets)?;
-    framer.codec = headers.codec.clone();
-    if let Codec::Opus { pre_skip } = headers.codec {
-        framer.state.start_trimming = u32::try_from(pre_skip).unwrap_or(0);
+    let (headers, start) = framer.open_link(&mut input, &first, end)?;
+    if chain.is_empty() {
+        let duration = last_granule(&mut input, first.serial)?.map(|granule| match headers.codec {
+            Codec::Vorbis(_) => granule.saturating_sub(start),
+            _ => granule,
+        });
+        let facts = Facts {
+            timescale: headers.timescale,
+            duration,
+            language: headers.language,
+            title: headers.title,
+            audio: headers.audio,
+        };
+        return Ok(Box::new(ScanReader::new(input, facts, framer)));
     }
-    if let Codec::Vorbis(modes) = &headers.codec {
-        framer.state.vorbis_previous = modes.blocksizes[usize::from(modes.long[0])];
+    let mut spans = vec![framer.link_span(&mut input)?];
+    let mut streams = vec![headers];
+    for (index, page) in chain.iter().enumerate() {
+        let end = chain.get(index + 1).map_or(input.len(), |next| next.pos);
+        streams.push(framer.open_link(&mut input, page, end)?.0);
+        spans.push(framer.link_span(&mut input)?);
     }
-    // FFmpeg reads the first data packet once more while measuring the stream; codec state that
-    // pass leaves behind shapes the first real packet.
-    let real = framer.state.clone();
-    let start = rehearse(&mut framer, &mut input, &data_start)?;
-    let OggState {
-        vorbis_previous,
-        final_pts,
-        final_duration,
-        opus_dts,
-        ..
-    } = framer.state.clone();
-    framer.state = OggState {
-        vorbis_previous,
-        final_pts,
-        final_duration,
-        opus_dts,
-        ..real
-    };
+    let timescale = common_rate(streams.iter().map(|headers| headers.timescale))
+        .ok_or_else(|| DemuxError::Invalid("the sample rates of a chained Ogg file".into()))?;
+    let mut now = 0_i64;
+    for (index, (headers, span)) in streams.iter().zip(spans).enumerate() {
+        let scale = i64::from(timescale / headers.timescale);
+        let on_track = |time: i64, shift: i64| time.saturating_mul(scale).saturating_add(shift);
+        let shift = if index == 0 {
+            0
+        } else {
+            now.saturating_sub(on_track(span.plays_from, 0))
+        };
+        let link = &mut framer.links[index];
+        link.scale = scale;
+        link.shift = shift;
+        link.first_packet = on_track(span.first_packet, shift);
+        link.plays_from = on_track(span.plays_from, shift);
+        now = on_track(span.end, shift).max(now);
+    }
+    framer.state = framer.links[0].first_state.clone();
     framer.loaded = None;
-    let duration = last_granule(&mut input, framer.serial)?.map(|granule| match headers.codec {
-        Codec::Vorbis(_) => granule.saturating_sub(start),
-        _ => granule,
-    });
-    let facts = Facts {
-        timescale: headers.timescale,
-        duration,
-        language: headers.language,
-        title: headers.title,
-        audio: headers.audio,
+    let Headers {
+        title, language, ..
+    } = &streams[0];
+    let facts = |audio: AudioTrack| Facts {
+        timescale,
+        duration: Some(now),
+        language: language.clone(),
+        title: title.clone(),
+        audio,
     };
-    Ok(Box::new(ScanReader::new(input, facts, framer)))
+    let parts = streams
+        .iter()
+        .map(|headers| facts(headers.audio.clone()))
+        .collect();
+    Ok(Box::new(ScanReader::of_parts(input, parts, framer)))
+}
+
+fn common_rate(rates: impl Iterator<Item = u32>) -> Option<u32> {
+    fn greatest_divisor(mut a: u64, mut b: u64) -> u64 {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    }
+    let common = rates.map(u64::from).try_fold(1_u64, |common, rate| {
+        let multiple = common / greatest_divisor(common, rate) * rate;
+        i32::try_from(multiple).is_ok().then_some(multiple)
+    })?;
+    u32::try_from(common).ok()
+}
+
+fn first_state(page: &Page, link: usize) -> OggState {
+    OggState {
+        link,
+        page: page.pos,
+        segment: 0,
+        flags: page.flags,
+        granule: page.granule,
+        last_pts: Some(0),
+        last_dts: Some(0),
+        start_trimming: 0,
+        next_pts: 0,
+        ended: false,
+        vorbis_previous: 0,
+        final_pts: None,
+        final_duration: 0,
+        opus_dts: 0,
+        flac_duration: 0,
+    }
+}
+
+impl OggFramer {
+    fn open_link(
+        &mut self,
+        input: &mut Input,
+        first: &Page,
+        byte_end: u64,
+    ) -> Result<(Headers, i64), DemuxError> {
+        self.state = first_state(first, self.links.len());
+        self.loaded = None;
+        self.links.push(Link {
+            serial: first.serial,
+            codec: Codec::Flac,
+            data_page: 0,
+            byte_end,
+            first_state: self.state.clone(),
+            scale: 1,
+            shift: 0,
+            first_packet: 0,
+            plays_from: 0,
+        });
+        let packets = header_packets(self, input)?;
+        let data_start = self.state.clone();
+        let headers = parse_headers(&packets)?;
+        let index = self.state.link;
+        self.links[index].data_page = data_start.page;
+        self.links[index].codec = headers.codec.clone();
+        if let Codec::Opus { pre_skip } = headers.codec {
+            self.state.start_trimming = u32::try_from(pre_skip).unwrap_or(0);
+        }
+        if let Codec::Vorbis(modes) = &headers.codec {
+            self.state.vorbis_previous = modes.blocksizes[usize::from(modes.long[0])];
+        }
+        // FFmpeg reads the first data packet once more while measuring the stream; codec state
+        // that pass leaves behind shapes the first real packet.
+        let real = self.state.clone();
+        let start = rehearse(self, input, &data_start)?;
+        let OggState {
+            vorbis_previous,
+            final_pts,
+            final_duration,
+            opus_dts,
+            ..
+        } = self.state.clone();
+        self.state = OggState {
+            vorbis_previous,
+            final_pts,
+            final_duration,
+            opus_dts,
+            ..real
+        };
+        self.loaded = None;
+        self.links[index].first_state = self.state.clone();
+        Ok((headers, start))
+    }
+}
+
+fn last_page(input: &mut Input) -> Result<Option<Page>, DemuxError> {
+    let mut pos = input.len().saturating_sub(MAX_PAGE);
+    let mut last = None;
+    while let Some(page) = read_page(input, pos)? {
+        pos = page.next;
+        last = Some(page);
+    }
+    Ok(last)
+}
+
+fn chained_streams(input: &mut Input, first: &Page) -> Result<Vec<Page>, DemuxError> {
+    let Some(last) = last_page(input)?.filter(|last| last.serial != first.serial) else {
+        return Ok(Vec::new());
+    };
+    let (mut serials, mut pos) = streams_together(input, 0)?;
+    let mut seen = vec![(last.pos, last.serial)];
+    let mut chain = Vec::new();
+    while !serials.contains(&last.serial) {
+        if chain.len() + 2 > MAX_LINKS {
+            return Err(DemuxError::Invalid(format!(
+                "a chained Ogg file of more than {MAX_LINKS} streams"
+            )));
+        }
+        let Some(next) = first_page_of_others(input, &serials, pos, &mut seen)? else {
+            break;
+        };
+        if next.flags & FLAG_BOS == 0 {
+            return Err(DemuxError::Invalid(format!(
+                "the Ogg stream at byte {} has no first page",
+                next.pos
+            )));
+        }
+        let (group, after) = streams_together(input, next.pos)?;
+        chain.push(sound_among(input, next)?);
+        (serials, pos) = (group, after);
+    }
+    Ok(chain)
+}
+
+/// Whether an Ogg file holds several streams one after another (RFC 3533, 4), by its first and its
+/// last 64 KiB: its last page then belongs to none of the streams it starts with.
+#[must_use]
+pub fn ogg_is_chained(head: &[u8], tail: &[u8]) -> bool {
+    let input = |bytes: &[u8]| Input::new(Box::new(std::io::Cursor::new(bytes.to_vec())));
+    let first = input(head).and_then(|mut head| streams_together(&mut head, 0));
+    let last = input(tail).and_then(|mut tail| last_page(&mut tail));
+    match (first, last) {
+        (Ok((serials, _)), Ok(Some(last))) => {
+            !serials.is_empty() && !serials.contains(&last.serial)
+        }
+        _ => false,
+    }
+}
+
+fn streams_together(input: &mut Input, mut pos: u64) -> Result<(Vec<u32>, u64), DemuxError> {
+    let mut serials = Vec::new();
+    while let Some(page) = read_page(input, pos)?.filter(|page| page.flags & FLAG_BOS != 0) {
+        if !serials.contains(&page.serial) {
+            serials.push(page.serial);
+        }
+        pos = page.next;
+    }
+    Ok((serials, pos))
+}
+
+fn first_page_of_others(
+    input: &mut Input,
+    serials: &[u32],
+    from: u64,
+    seen: &mut Vec<(u64, u32)>,
+) -> Result<Option<Page>, DemuxError> {
+    let mut low = from;
+    while low < from + WINDOW as u64 {
+        let Some(page) = read_page(input, low)? else {
+            return Ok(None);
+        };
+        if !serials.contains(&page.serial) {
+            return Ok(Some(page));
+        }
+        low = page.next;
+    }
+    let mut high = seen
+        .iter()
+        .filter(|(pos, serial)| *pos >= low && !serials.contains(serial))
+        .map(|(pos, _)| *pos)
+        .min()
+        .unwrap_or(input.len());
+    while high.saturating_sub(low) > WINDOW as u64 {
+        let middle = low + (high - low) / 2;
+        match read_page(input, middle)?.filter(|page| page.pos < high) {
+            Some(page) if serials.contains(&page.serial) => low = page.next,
+            Some(page) => {
+                seen.push((page.pos, page.serial));
+                high = page.pos;
+            }
+            None => high = middle,
+        }
+    }
+    seen.retain(|(pos, _)| *pos >= high);
+    while let Some(page) = read_page(input, low)? {
+        if !serials.contains(&page.serial) {
+            return Ok(Some(page));
+        }
+        low = page.next;
+    }
+    Ok(None)
+}
+
+fn sound_among(input: &mut Input, first: Page) -> Result<Page, DemuxError> {
+    let mut page = first;
+    loop {
+        if names_a_codec(input.peek(page.body, 8)?) {
+            return Ok(page);
+        }
+        match read_page(input, page.next)?.filter(|next| next.flags & FLAG_BOS != 0) {
+            Some(next) => page = next,
+            None => {
+                return Err(DemuxError::Invalid(format!(
+                    "the Ogg stream at byte {} is not Opus, Vorbis or FLAC, and sound plays before it",
+                    page.pos
+                )));
+            }
+        }
+    }
+}
+
+fn names_a_codec(head: &[u8]) -> bool {
+    head.starts_with(b"\x01vorbis")
+        || head.starts_with(b"OpusHead")
+        || head.starts_with(b"\x7fFLAC")
 }
 
 /// The BOS page of the first stream whose first packet names a supported codec.
@@ -839,11 +1190,7 @@ fn first_stream(input: &mut Input) -> Result<Page, DemuxError> {
                 "no Ogg Opus, Vorbis or FLAC stream".into(),
             ));
         }
-        let head = input.peek(page.body, 8)?;
-        if head.starts_with(b"\x01vorbis")
-            || head.starts_with(b"OpusHead")
-            || head.starts_with(b"\x7fFLAC")
-        {
+        if names_a_codec(input.peek(page.body, 8)?) {
             return Ok(page);
         }
         pos = page.next;
@@ -906,6 +1253,7 @@ fn rehearse(framer: &mut OggFramer, input: &mut Input, at: &OggState) -> Result<
         }
     }
     framer.state = OggState {
+        link: at.link,
         page: page.pos,
         segment,
         flags: page.flags,
@@ -917,8 +1265,8 @@ fn rehearse(framer: &mut OggFramer, input: &mut Input, at: &OggState) -> Result<
         ..framer.state.clone()
     };
     framer.loaded = None;
-    let frame = framer.next(input, false)?;
-    Ok(match &framer.codec {
+    let frame = framer.next_in_link(input)?;
+    Ok(match &framer.link().codec {
         Codec::Vorbis(_) if page.flags & FLAG_EOS == 0 => frame.map_or(0, |frame| frame.pts.max(0)),
         _ => 0,
     })

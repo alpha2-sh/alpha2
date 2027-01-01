@@ -1148,3 +1148,148 @@ fn a_wav_holds_every_frame_its_riff_size_can_count() {
          3.11 hours at 48000 Hz and 32 bits"
     );
 }
+
+fn link(name: &str, serial: u32) -> Vec<u8> {
+    let mut data = std::fs::read(corpus().join(name)).expect("read");
+    for (at, len) in ogg_pages(&data) {
+        data[at + 14..at + 18].copy_from_slice(&serial.to_le_bytes());
+        data[at + 22..at + 26].fill(0);
+        let crc = crc::crc32(0, &data[at..at + len]);
+        data[at + 22..at + 26].copy_from_slice(&crc.to_le_bytes());
+    }
+    data
+}
+
+#[test]
+fn the_links_of_a_chained_ogg_file_play_one_after_another() {
+    let files = [
+        "audio-opus-pages.ogg",
+        "audio-vorbis-bursts.ogg",
+        "audio-flac-pages.ogg",
+        "audio-opus.ogg",
+        "audio-vorbis-5.1-pages.ogg",
+        "audio-flac-sweep-quiet.ogg",
+    ];
+    let timescale = 7_056_000;
+    let mut chain = Vec::new();
+    let mut expected = Vec::new();
+    let mut joins = vec![0];
+    for (index, file) in files.iter().enumerate() {
+        let serial = u32::try_from(index).expect("small");
+        chain.extend(link(file, 70 - serial));
+        let mut alone = open_bytes(link(file, 9)).expect("open");
+        let scale = i64::from(timescale / alone.tracks()[0].timescale);
+        let shift = joins[index];
+        expected.extend(read_all(alone.as_mut()).into_iter().map(|packet| Packet {
+            pts: packet.pts * scale + shift,
+            dts: packet.dts * scale + shift,
+            duration: packet.duration * scale,
+            description: serial,
+            ..packet
+        }));
+        let end = alone.presented_end(TRACK).expect("end").expect("sound");
+        joins.push(shift + end * scale);
+    }
+    let end = *joins.last().expect("links");
+
+    let mut reader = open_bytes(chain).expect("open");
+    let track = reader.tracks()[0].clone();
+    assert_eq!((track.timescale, track.duration), (timescale, Some(end)));
+    assert_eq!(reader.descriptions(TRACK), [0, 1, 2, 3, 4, 5]);
+    for (index, file) in files.iter().enumerate() {
+        let alone = open_bytes(link(file, 9)).expect("open");
+        let index = u32::try_from(index).expect("small");
+        let part = reader.description(TRACK, index).expect("part");
+        assert_eq!(part.audio, alone.tracks()[0].audio, "{file}");
+    }
+    assert_eq!(read_all(reader.as_mut()), expected);
+    assert_eq!(reader.presented_end(TRACK).expect("end"), Some(end));
+
+    let plays_from = |packet: &Packet| {
+        packet
+            .pts
+            .max(joins[usize::try_from(packet.description).expect("small")])
+    };
+    for (index, packet) in expected.iter().enumerate().rev().step_by(3) {
+        let mut fresh = open_bytes(
+            files
+                .iter()
+                .zip(0..)
+                .flat_map(|(file, serial)| link(file, 70 - serial))
+                .collect(),
+        )
+        .expect("open");
+        for reader in [&mut reader, &mut fresh] {
+            let from = plays_from(packet);
+            let until = expected.get(index + 1).map_or(end, plays_from);
+            for at in [from, until - 1] {
+                let found = reader.seek(TRACK, at).expect("seek");
+                let next = reader.next_packet(TRACK).expect("read").expect("packet");
+                assert_eq!(found, Some(next.pts));
+                assert_eq!(
+                    (next.pts, next.description),
+                    (packet.pts, packet.description),
+                    "the packet that plays {at}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hundred_links_are_found_without_reading_the_file_many_times() {
+    for (name, samples) in [
+        ("audio-flac.ogg", 4_800),
+        ("audio-flac-sweep-loud.ogg", 48_000),
+    ] {
+        let chain = (0..100)
+            .flat_map(|serial| link(name, serial))
+            .collect::<Vec<_>>();
+        let bytes = chain.len() as u64;
+        let (source, read) = CountedReads::of(chain);
+        let mut reader = crate::open_source(Box::new(source)).expect("open");
+        assert_eq!(reader.tracks()[0].duration, Some(100 * samples));
+        let opened = read.load(Ordering::Relaxed);
+        assert!(opened < 3 * bytes, "{name}: {opened} bytes of {bytes}");
+        let last = read_all(reader.as_mut()).pop().expect("sound");
+        assert_eq!(last.pts + last.duration, 100 * samples);
+    }
+}
+
+#[test]
+fn a_chained_ogg_file_that_cannot_play_to_its_end_says_so() {
+    let sound = link("audio-opus.ogg", 1);
+    let mut speex = link("audio-flac.ogg", 2);
+    let (at, len) = ogg_pages(&speex)[0];
+    speex[at + 28..at + 33].copy_from_slice(b"Speex");
+    speex[at + 22..at + 26].fill(0);
+    let crc = crc::crc32(0, &speex[at..at + len]);
+    speex[at + 22..at + 26].copy_from_slice(&crc.to_le_bytes());
+    let headless = link("audio-flac.ogg", 2)[len..].to_vec();
+    for (second, reason) in [
+        (speex, "is not Opus, Vorbis or FLAC"),
+        (headless, "has no first page"),
+    ] {
+        let Err(error) = open_bytes([sound.clone(), second].concat()) else {
+            panic!("opened");
+        };
+        assert!(matches!(&error, DemuxError::Invalid(_)), "{error}");
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+
+    let twice = [sound.clone(), sound].concat();
+    let mut reader = open_bytes(twice).expect("open");
+    let error = loop {
+        match reader.next_packet(TRACK) {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the second stream is dropped"),
+            Err(error) => break error,
+        }
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("two Ogg streams have the serial number 1"),
+        "{error}"
+    );
+}

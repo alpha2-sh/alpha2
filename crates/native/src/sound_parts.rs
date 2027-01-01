@@ -6,7 +6,9 @@ use alpha2_container::{
 use alpha2_ffmpeg_bridge::DemuxInput;
 use alpha2_host_media::audio_stream::widest_sound;
 use alpha2_host_media::remote::SourceLocation;
+use alpha2_host_media::video_stream::to_media_time;
 use alpha2_media::DecodeError;
+use alpha2_time::MediaTime;
 
 use crate::ProbeResult;
 use crate::decode::{probe_context, read_failure};
@@ -15,6 +17,7 @@ pub(crate) struct JoinedSound {
     pub(crate) stream: usize,
     pub(crate) track: TrackId,
     pub(crate) widest: AudioTrack,
+    pub(crate) end: Option<MediaTime>,
 }
 
 pub(crate) fn probe_with_joined_sound(
@@ -36,6 +39,8 @@ pub(crate) fn probe_with_joined_sound(
             .find(|stream| stream.index == sound.stream)
         {
             stream.channels = Some(sound.widest.channels);
+            stream.duration = sound.end.or(stream.duration);
+            probe.duration = probe.duration.max(sound.end);
         }
     }
     Ok((probe, joined))
@@ -52,8 +57,10 @@ fn joined_sound(
     input: &DemuxInput,
     source: &SourceLocation,
 ) -> Result<Vec<JoinedSound>, DemuxError> {
-    if !input.iformat().name().to_bytes().starts_with(b"mov,") {
-        return Ok(Vec::new());
+    match input.iformat().name().to_bytes() {
+        b"ogg" => return chained_sound(input, source),
+        name if name.starts_with(b"mov,") => {}
+        _ => return Ok(Vec::new()),
     }
     let parted = sound_tracks(bytes(source)?)?
         .into_iter()
@@ -78,8 +85,38 @@ fn joined_sound(
                 stream,
                 track: track.id,
                 widest: widest_sound(reader.as_ref(), info)?,
+                end: None,
             })
         })
+        .collect())
+}
+
+fn chained_sound(
+    input: &DemuxInput,
+    source: &SourceLocation,
+) -> Result<Vec<JoinedSound>, DemuxError> {
+    let mut sounds = input
+        .streams()
+        .iter()
+        .enumerate()
+        .filter(|(_, stream)| stream.codecpar().codec_type().is_audio());
+    let (Some((stream, _)), None) = (sounds.next(), sounds.next()) else {
+        return Ok(Vec::new());
+    };
+    let mut reader = alpha2_container::open_source(bytes(source)?)?;
+    let track = reader.tracks()[0].clone();
+    if reader.descriptions(track.id).len() < 2 {
+        return Ok(Vec::new());
+    }
+    let end = reader.presented_end(track.id)?;
+    Ok(widest_sound(reader.as_ref(), &track)
+        .map(|widest| JoinedSound {
+            stream,
+            track: track.id,
+            widest,
+            end: end.map(|end| to_media_time(end, track.timescale)),
+        })
+        .into_iter()
         .collect())
 }
 

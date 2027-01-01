@@ -292,16 +292,27 @@ export interface TrackEdits {
 }
 
 /**
- * Whether audio track `number` of an MP4 or QuickTime file has sample entries that need differently
- * configured decoders, as sound joined without encoding has. mediabunny keeps one entry of a track.
+ * Whether audio track `number` needs several decoders one after another. An MP4 or QuickTime file
+ * does when its sample entries need differently configured ones, as sound joined without encoding
+ * has, and an Ogg file when it is chained (RFC 3533, 4). mediabunny reads one entry, and one link.
  */
 export async function audioSettingsChange(
   container: ContainerBytes,
   number: number,
-  binding: Pick<AudioLayoutBinding, "audioSettingsChange">,
+  binding: Pick<AudioLayoutBinding, "audioSettingsChange" | "oggIsChained">,
 ): Promise<boolean> {
   const BOX_HEADER = 8;
+  const OGG_END_BYTES = 64 * 1024;
   const reader = new ByteReader(container);
+  const capture = await reader.read(0, 4);
+  if (ascii(capture, 0, 4) === "OggS")
+    return binding.oggIsChained(
+      await reader.read(0, OGG_END_BYTES),
+      await reader.read(
+        Math.max(0, reader.size - OGG_END_BYTES),
+        OGG_END_BYTES,
+      ),
+    );
   const table = (await isobmffTrack(reader, "soun", number))?.sampleEntries;
   if (table === undefined) return false;
   const count = await reader.read(table.start + 4, 4);

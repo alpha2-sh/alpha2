@@ -19,7 +19,7 @@ A file is as long as its last presented packet: `fingerprint.duration_ticks` is 
 | MP4, MOV | Sample tables and movie fragments |
 | WAV | Bytes of sound the file holds |
 | FLAC | The last frame |
-| Ogg | The last page of each stream |
+| Ogg | The last page of each stream; the end of the last stream when several follow one another |
 | Matroska, WebM | The last clusters |
 | MPEG-TS | The last packets |
 | MP3 | The frame count of a `Xing`, `Info` or `VBRI` header whose byte count agrees with the file; else every frame |
@@ -66,7 +66,7 @@ A file has sound when it has a track of one of these codecs: AAC, MP2, MP3, Opus
 
 Channels and sample rate are those of the decoded sound. Raw AAC does not say in its header whether spectral band replication or parametric stereo follows. A surface that did not decode records the header, and a comparison accepts twice the rate, with equal channels or mono against stereo.
 
-Sound joined without encoding may change its channels, rate or codec partway. Its channels are those of the part with the most, and its sample rate that of the first part. Browsers refuse such sound.
+Sound joined without encoding may change its channels, rate or codec partway, and so may an Ogg file of several streams one after another. Its channels are those of the part with the most, and its sample rate that of the first part. Browsers refuse such sound.
 
 ## Default track
 

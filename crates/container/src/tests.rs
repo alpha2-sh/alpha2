@@ -137,7 +137,7 @@ pub(crate) fn end_of_packets(
         }
         let discard = if std::path::Path::new(name)
             .extension()
-            .is_some_and(|ext| ext == "ogg")
+            .is_some_and(|ext| ext == "ogg" || ext == "oga")
         {
             0
         } else {

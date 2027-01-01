@@ -358,7 +358,7 @@ const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediab
 const load = async (name) => new Uint8Array(await (await fetch("/tests/corpus/" + name)).arrayBuffer());
 const wrong = {};
 for (const name of ["aac-joined.m4a", "joined-aac-alac.m4a", "joined-aac-mono-stereo.m4a", "joined-alac-depths.m4a",
-  "joined-alac-rates.m4a", "joined-alac-stereo-mono.m4a", "joined-flac-depths.mp4"]) {
+  "joined-alac-rates.m4a", "joined-alac-stereo-mono.m4a", "joined-flac-depths.mp4", "audio-chained.oga"]) {
   const refused = await MediabunnyAudioDecoder.open(name, await load(name), wasm).then((decoder) => {
     decoder.close();
     return null;
