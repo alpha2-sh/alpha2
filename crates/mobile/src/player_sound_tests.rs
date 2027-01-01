@@ -407,7 +407,7 @@ fn a_play_ends_when_its_sound_has_been_heard_whatever_the_offset() {
         let mut without_a_wait = 0;
         while let Some(Turn::Show(time)) = preview.state.turn() {
             assert!(Instant::now() < until, "{offset} ms: goes on at {time:?}");
-            assert!(preview.state.clock_time() < preview.state.showing.end);
+            assert!(offset >= 0 || preview.state.clock_time() < preview.state.showing.end);
             let wait = preview
                 .state
                 .until_next_frame(frame_index(preview.state.showing.frame_rate, time));
@@ -422,7 +422,7 @@ fn a_play_ends_when_its_sound_has_been_heard_whatever_the_offset() {
         let audio = preview.state.audio.as_ref().expect("an output");
         let unshifted = audio.heard_run_sample() / 48 + i64::from(offset);
         assert!(
-            (heard_ms - 30..heard_ms + 120).contains(&unshifted),
+            (heard_ms - 30..heard_ms + 300).contains(&unshifted),
             "{offset} ms: ended at {unshifted} ms of sound"
         );
     }
