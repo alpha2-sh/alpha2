@@ -12,11 +12,13 @@ use std::time::{Duration, SystemTime};
 #[cfg(test)]
 use crate::heartbeat::InjectedStall;
 use crate::heartbeat::{CommandProgress, Joined, STALL_POLL, WorkerHeartbeat, join_or_leave};
+use alpha2_host_media::remote::RemoteObject;
 use alpha2_media::{
     CancelToken, ChromaLocation, ColorMatrix, ColorPrimaries, ColorRange, DynamicRange,
     TransferFunction, YuvEncoding,
 };
 
+use alpha2_os::FileStamp;
 use alpha2_time::{FrameRate, MediaTime};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -92,35 +94,25 @@ impl SnapshotIdentity {
         self.0.update(bytes);
     }
 
-    /// By length and modification time; a missing file is an identity too.
-    pub fn add_file(&mut self, label: &str, path: &Path) {
+    /// A file without a stamp, such as a missing one, is an identity too.
+    pub fn add_file(&mut self, label: &str, path: &Path, stamp: Option<&FileStamp>) {
         let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         self.add(label, canonical.to_string_lossy().as_bytes());
-        match fs::metadata(&canonical) {
-            Ok(metadata) => {
-                let modified = metadata
-                    .modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
-                    .map_or(0, |since| since.as_nanos());
-                self.add("length", &metadata.len().to_le_bytes());
-                self.add("modified", &modified.to_le_bytes());
-            }
-            Err(_) => self.add("missing", &[]),
+        match stamp {
+            Some(stamp) => self.add("stamp", &stamp.key_bytes()),
+            None => self.add("missing", &[]),
         }
     }
 
-    /// A file by [`Self::add_file`]; a remote object by origin and path (not the query, so a new
-    /// signature of the same object hits), validator and length, as this request's probe found it.
-    pub fn add_source(&mut self, label: &str, source: &alpha2_host_media::remote::SourceLocation) {
-        match source {
-            alpha2_host_media::remote::SourceLocation::File(path) => self.add_file(label, path),
-            alpha2_host_media::remote::SourceLocation::Remote(object) => {
-                self.add(label, object.shown_url().as_bytes());
-                self.add("validator", object.validator().as_bytes());
-                self.add("length", &object.len().to_le_bytes());
-            }
-        }
+    pub fn add_object(&mut self, label: &str, object: &RemoteObject) {
+        let identity = object.identity();
+        self.add(label, identity.url.as_bytes());
+        self.add("etag", identity.etag.unwrap_or_default().as_bytes());
+        self.add(
+            "last-modified",
+            identity.last_modified.unwrap_or_default().as_bytes(),
+        );
+        self.add("length", &identity.length.to_le_bytes());
     }
 
     #[must_use]

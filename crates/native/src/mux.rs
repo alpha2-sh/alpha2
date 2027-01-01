@@ -7,14 +7,15 @@ use std::collections::VecDeque;
 
 use alpha2_ffmpeg_bridge::OutputFile;
 use alpha2_media::{CancelToken, Container, EncodeError};
+use alpha2_time::MediaTime;
 use rsmpeg::avcodec::{AVCodecContext, AVCodecParameters, AVPacket};
-use rsmpeg::avutil::AVRational;
+use rsmpeg::avutil::{AVRational, av_rescale_q, ra};
 use rsmpeg::ffi;
 
 use crate::audio_input::{
     AudioStreamConfig, EncoderAudioInput, OpenedAudioEncoder, open_audio_encoder,
 };
-use crate::convert::{encode_adapter_error, encode_adapter_error_at};
+use crate::convert::{encode_adapter_error, encode_adapter_error_at, tick_base};
 use crate::encode::{
     AudioCommand, AudioEncodeThread, AudioEncoderConfig, EncodeStageTimings, QueuedPacket,
     spawn_audio_encoder, timed,
@@ -36,6 +37,7 @@ pub(crate) enum AudioStream {
     Copy {
         parameters: AVCodecParameters,
         time_base: AVRational,
+        codec_delay: MediaTime,
     },
 }
 
@@ -569,15 +571,25 @@ impl Unwritten {
             Some(AudioStream::Copy {
                 parameters,
                 time_base,
+                codec_delay,
             }) => {
                 let mut stream = format.new_stream();
                 stream.set_time_base(time_base);
                 let (codec_id, tag) = (parameters.codec_id, parameters.codec_tag);
+                let sample_rate = parameters.sample_rate.max(1);
                 stream.set_codecpar(parameters);
                 alpha2_ffmpeg_bridge::set_stream_codec_tag(
                     &mut stream,
                     crate::convert::container_codec_tag(container, codec_id, tag, true),
                 );
+                if codec_delay > MediaTime::ZERO {
+                    let samples =
+                        av_rescale_q(codec_delay.ticks(), tick_base(), ra(1, sample_rate));
+                    alpha2_ffmpeg_bridge::set_stream_initial_padding(
+                        &mut stream,
+                        i32::try_from(samples).unwrap_or(i32::MAX),
+                    );
+                }
                 audio_stream_index = stream.index;
                 copied_audio = Some(time_base);
             }

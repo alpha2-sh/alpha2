@@ -300,7 +300,10 @@ pub(super) fn codec_private(blocks: &[(u8, Vec<u8>)]) -> Bytes {
     Bytes::from(private)
 }
 
-pub(super) fn open(mut input: Input, start: u64) -> Result<Box<dyn ContainerReader>, DemuxError> {
+pub(super) fn open(
+    mut input: Input<'static>,
+    start: u64,
+) -> Result<Box<dyn ContainerReader>, DemuxError> {
     if input.exact(start, 4)? != b"fLaC" {
         return Err(DemuxError::Invalid("not a FLAC file".into()));
     }

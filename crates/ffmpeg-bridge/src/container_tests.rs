@@ -280,3 +280,45 @@ fn the_default_stream_is_one_the_caller_can_use() {
     let second = "audio-default-second.mov";
     assert_eq!(default_audio(second, |index| index != 1), Some(0));
 }
+
+#[test]
+fn reading_an_open_inputs_bytes_leaves_its_demuxer_where_it_was() {
+    for name in [
+        "h264-pcm-index-first.mov",
+        "h264-pcm-index-first.mkv",
+        "h264-bt709-copy.ts",
+        "odd-dimensions.avi",
+    ] {
+        let path = corpus(name);
+        let whole = std::fs::read(&path).expect("the file");
+        let opened =
+            || -> io::Result<Box<dyn InputReader>> { Ok(Box::new(io::Cursor::new(whole.clone()))) };
+        let source = custom(&path, name, &opened);
+        for location in [InputLocation::File(&path), InputLocation::Custom(&source)] {
+            let open = || open_input(location, CONTAINERS, None).expect("opens");
+            let (mut plain, mut watched) = (open(), open());
+            let mut packets = 0;
+            while let Some(expected) = plain.read_packet().expect("a packet or the end") {
+                let packet = watched
+                    .read_packet()
+                    .expect("a packet")
+                    .expect("as many packets");
+                assert_eq!(
+                    (packet.stream_index, packet.pos, packet.size),
+                    (expected.stream_index, expected.pos, expected.size),
+                    "{name}"
+                );
+                if packets % 25 == 0 {
+                    let mut bytes = watched.bytes().expect("its bytes");
+                    assert_eq!(bytes.length().expect("length"), whole.len() as u64);
+                    bytes.rewind().expect("rewind");
+                    let mut read = Vec::new();
+                    bytes.read_to_end(&mut read).expect("read");
+                    assert!(read == whole, "{name}");
+                }
+                packets += 1;
+            }
+            assert!(watched.read_packet().expect("the end").is_none(), "{name}");
+        }
+    }
+}

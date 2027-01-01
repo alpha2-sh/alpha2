@@ -472,6 +472,11 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
   addFont(family: string, bytes: Uint8Array, faceIndex: number): void;
   /** Appends every face of an OpenType file (including `.ttc` collections) in file order. */
   addFontFile(family: string, bytes: Uint8Array): void;
+  /**
+   * Families that drawn texts asked for and no registered font had, sorted, as spelled, since the
+   * last `clearFonts`.
+   */
+  readonly unmatchedFontFamilies: string[];
   clearFonts(): void;
   /** JSON source ids the last `renderAudio` call could not mix. */
   audioMissingSources(): string;

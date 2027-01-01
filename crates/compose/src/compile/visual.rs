@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use alpha2_model::{
-    Animated, AnimatedPoint, Captions, Clip, ClipComposition, ClipEffect, Dash, FillRule,
+    Animated, AnimatedPoint, Captions, Clip, ClipComposition, ClipEffect, ClipId, Dash, FillRule,
     FontSizeFit, Generator, Interpolation, Keyframe, LayoutNode, LineClamp, LoopMode,
     MAX_KEYFRAMES, MediaKind as ModelKind, MediaSource, Paint, RangeShape, RangeUnits,
     RectangleGeometry, Rgba, ShapeGeometry, ShapeItem, ShapeMask, StrokeItem, TextAlign,
@@ -44,28 +44,45 @@ impl Context<'_> {
         let mut lane = Lane::new(TrackKind::Video, &slot.owners, self.here());
         match &visual.content {
             Content::Video(video) => {
-                let plan = video_plan(video, &visual.head.path, slot.hold, slot.len)?;
+                let plan = video_plan(video, &visual.head.path, slot.hold, slot.own, slot.len)?;
                 let source = self.media_source(&video.file, ModelKind::Video, video.has_audio);
                 let mut clips = Vec::new();
+                let frozen = |id: ClipId, from: i64, held: i64| {
+                    let mut clip = Clip::new(
+                        id,
+                        source.clone(),
+                        range(from, end),
+                        range(held, (held + video.frame_ticks).min(video.trim_end)),
+                    );
+                    clip.time_map = TimeMap::Freeze {
+                        source_time: MediaTime::from_ticks(held),
+                    };
+                    clip
+                };
                 match plan {
-                    VideoPlan::Stretch => {
+                    VideoPlan::Stretch { to, freeze } => {
                         let mut clip = Clip::new(
                             self.clip_id(),
                             source.clone(),
-                            range(start, end),
+                            range(start, start + to),
                             range(video.trim_start, video.trim_end),
                         );
+                        let mut held = (video.trim_end - video.frame_ticks).max(video.trim_start);
                         if video.reverse {
                             clip.time_map = TimeMap::Reverse;
+                            held = video.trim_start;
                         }
                         clips.push(clip);
+                        if freeze {
+                            clips.push(frozen(self.clip_id(), start + to, held));
+                        }
                     }
-                    VideoPlan::Loop => {
+                    VideoPlan::Loop { source_end } => {
                         let mut clip = Clip::new(
                             self.clip_id(),
                             source,
                             range(start, end),
-                            range(video.trim_start, video.trim_end),
+                            range(video.trim_start, source_end),
                         );
                         clip.time_map = TimeMap::Loop {
                             mode: LoopMode::Repeat,
@@ -84,23 +101,13 @@ impl Context<'_> {
                         clip.time_map = time_map;
                         clips.push(clip);
                         if freeze {
-                            let mut frozen = Clip::new(
-                                self.clip_id(),
-                                source,
-                                range(start + play, end),
-                                range(held, (held + video.frame_ticks).min(video.trim_end)),
-                            );
-                            frozen.time_map = TimeMap::Freeze {
-                                source_time: MediaTime::from_ticks(held),
-                            };
-                            clips.push(frozen);
+                            clips.push(frozen(self.clip_id(), start + play, held));
                         }
                     }
                 }
                 let composition = video.blur.map(|radius| self.blur_composition(radius));
-                // Every clip of the node carries its zoom keys over the node's own span.
                 let span = range(start, end);
-                let zoom = Self::zoom_over(visual, span)?;
+                let zoom = Self::zoom_over(visual, span, slot)?;
                 let masks = self.picture_masks(video.size, rect, visual, &zoom, span)?;
                 let zoom = Self::zoom_under_motions(visual, zoom, &slot.motions, span)?;
                 for clip in &mut clips {
@@ -141,7 +148,7 @@ impl Context<'_> {
                     range(0, slot.len),
                 );
                 let span = clip.timeline_range;
-                let zoom = Self::zoom_over(visual, span)?;
+                let zoom = Self::zoom_over(visual, span, slot)?;
                 clip.masks = self.picture_masks(*size, rect, visual, &zoom, span)?;
                 let zoom = Self::zoom_under_motions(visual, zoom, &slot.motions, span)?;
                 clip.visual = self.picture_visual(*size, rect, visual, &zoom, &opacity, span);
@@ -150,7 +157,7 @@ impl Context<'_> {
                 lane.clips.push(clip);
             }
             Content::Shape(shape) => {
-                let items = self.shape_items(shape, rect, slot.len);
+                let items = self.shape_items(shape, rect, slot.own);
                 let source = self.generated_source(Generator::Shapes { items });
                 let mut clip = Clip::new(
                     self.clip_id(),
@@ -178,7 +185,7 @@ impl Context<'_> {
                     .push(self.area_clip(fill, rect, (start, end), &opacity));
             }
             Content::Generator(generator) => {
-                let whole = range(0, slot.len);
+                let whole = range(0, slot.own);
                 let effect = ClipEffect {
                     id: generator.id.clone(),
                     version: generator.version,
@@ -289,7 +296,7 @@ impl Context<'_> {
                 lane.clips.push(clip);
             }
             Content::Counter(counter) => {
-                let root = self.counter_root(counter, rect, visual, start, slot.len)?;
+                let root = self.counter_root(counter, rect, visual, start, slot.own)?;
                 let source = self.generated_source(Generator::Layout {
                     root: Box::new(root),
                 });
@@ -330,15 +337,25 @@ impl Context<'_> {
         Ok(())
     }
 
-    /// Refuses zoom keys placed on the node's `span` past the latest time a project holds.
-    fn zoom_over(visual: &Visual, span: TimeRange) -> Result<Animated<f32>, ComposeError> {
+    /// The zoom over the length the node is given, else over the whole `span` it shows. Refuses
+    /// keys past the latest time a project holds.
+    fn zoom_over(
+        visual: &Visual,
+        span: TimeRange,
+        slot: &Slot,
+    ) -> Result<Animated<f32>, ComposeError> {
         let Some(zoom) = &visual.zoom else {
             return Ok(constant(1.0));
         };
         let path = format!("{}.zoom", visual.head.path);
-        let length = span.end().ticks() - span.start().ticks();
-        keys_fit([last_key(zoom, length)], span, &path)?;
-        let zoom = animated(zoom, span);
+        let length = if visual.head.duration.is_some() {
+            slot.own
+        } else {
+            slot.len
+        };
+        let keyed = range(slot.start, slot.start + length);
+        keys_fit([last_key(zoom, length)], keyed, &path)?;
+        let zoom = animated(zoom, keyed);
         let [least, _] = alpha2_eval::curves::range(&zoom, span);
         if least <= 0.0 {
             return Err(ComposeError::new(
@@ -410,8 +427,10 @@ impl Context<'_> {
         start: i64,
         len: i64,
     ) -> Result<LayoutNode, ComposeError> {
-        let frame = self.rate.frame_start(1).map_or(1, MediaTime::ticks).max(1);
-        let count = counter.count.unwrap_or(len - frame).clamp(1, len.max(1));
+        let count = counter
+            .count
+            .unwrap_or_else(|| self.last_frame_start(start, len))
+            .clamp(1, len.max(1));
         let ease = |progress: f64| counter.easing.apply(progress);
         let value_at = |picture: i64| {
             #[allow(clippy::cast_precision_loss)]
@@ -583,13 +602,16 @@ impl Context<'_> {
         out: &mut Lanes,
     ) -> Result<(), ComposeError> {
         let end = slot.start + slot.len;
+        let own_end = slot.start + slot.own;
         let cues = captions
             .cues
             .iter()
             .filter_map(|cue| {
                 let start = slot.start + cue.timeline_range.start().ticks();
-                let stop = (slot.start + cue.timeline_range.end().ticks()).min(end);
-                (start < stop).then(|| {
+                let stop = slot.start + cue.timeline_range.end().ticks();
+                let held_past_the_node = stop > own_end;
+                let stop = if held_past_the_node { end } else { stop };
+                (start < own_end).then(|| {
                     // The cue as given, moved to its place and cut at the slot's end.
                     let mut placed = cue.clone();
                     placed.timeline_range = range(start, stop);
@@ -659,11 +681,11 @@ impl Context<'_> {
     pub(super) fn emit_audio(&mut self, audio: &AudioPrim, slot: &Slot, out: &mut Lanes) {
         let source = self.media_source(&audio.file, ModelKind::Audio, true);
         let natural = audio.trim_end - audio.trim_start;
-        let looped = audio.looped && slot.len > natural;
+        let looped = audio.looped && slot.own > natural;
         let play = if looped {
-            slot.len
+            slot.own
         } else {
-            slot.len.min(natural)
+            slot.own.min(natural)
         };
         let source_range = if looped {
             range(audio.trim_start, audio.trim_end)

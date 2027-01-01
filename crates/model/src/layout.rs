@@ -1502,6 +1502,25 @@ impl LayoutNode {
         go(self, "root", &mut visit);
     }
 
+    pub(crate) fn for_each_font_family(
+        &self,
+        inherited: Option<&str>,
+        found: &mut impl FnMut(&str),
+    ) {
+        let family = self.font_family.as_deref().or(inherited);
+        match &self.text {
+            Some(Animated::Constant { value }) => value.font_families(family).for_each(&mut *found),
+            Some(Animated::Keyframes { keyframes, .. }) => keyframes
+                .iter()
+                .flat_map(|key| key.value.font_families(family))
+                .for_each(&mut *found),
+            Some(Animated::Split { .. } | Animated::Data(_)) | None => {}
+        }
+        for child in &self.children {
+            child.for_each_font_family(family, found);
+        }
+    }
+
     /// Every node of the tree in preorder, with its path from the root.
     pub fn walk(&self, mut visit: impl FnMut(&str, &Self)) {
         fn go(node: &LayoutNode, at: &str, visit: &mut impl FnMut(&str, &LayoutNode)) {

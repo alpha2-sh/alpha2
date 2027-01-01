@@ -291,6 +291,13 @@ impl TextRasterizer {
             .collect()
     }
 
+    /// Whether a registered font has the family `name`, matched as a request's family is.
+    #[must_use]
+    pub fn has_family(&self, name: &str) -> bool {
+        let wanted = fold_family(name);
+        self.fonts.iter().any(|font| font.aliases.contains(&wanted))
+    }
+
     /// Shapes, lays out and rasterizes one request, or returns the cached result for its version.
     ///
     /// # Errors
@@ -800,7 +807,7 @@ impl TextRasterizer {
             width,
             [margin_x, margin_y],
             &line_boxes,
-            (&[], &[], &[]),
+            (&[], &[], None),
             &highlight,
             &bands,
             ink,

@@ -623,6 +623,14 @@ pub fn set_stream_codec_tag(stream: &mut rsmpeg::avformat::AVStreamMut<'_>, tag:
     unsafe { (*parameters.as_mut_ptr()).codec_tag = tag };
 }
 
+/// Sets how many samples at a stream's start a player drops, which Matroska stores as the codec
+/// delay and by which its muxer moves the stream back.
+pub fn set_stream_initial_padding(stream: &mut rsmpeg::avformat::AVStreamMut<'_>, samples: i32) {
+    let mut parameters = stream.codecpar_mut();
+    // SAFETY: the mutably borrowed stream owns its codec parameters; the field is a plain integer.
+    unsafe { (*parameters.as_mut_ptr()).initial_padding = samples };
+}
+
 /// Replaces a stream's display matrix (MP4's `tkhd` matrix) with `display`'s rotation and flip, as
 /// [`crate::display_rotation`] reads it back.
 ///

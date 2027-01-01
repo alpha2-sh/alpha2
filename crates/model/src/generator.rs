@@ -339,6 +339,16 @@ impl Generator {
         names
     }
 
+    pub(crate) fn for_each_font_family(&self, found: &mut impl FnMut(&str)) {
+        match self {
+            Self::Text { text, style } => text
+                .font_families(style.font_family.as_deref())
+                .for_each(found),
+            Self::Layout { root } => root.for_each_font_family(None, found),
+            Self::Fill { .. } | Self::Shapes { .. } | Self::Effect { .. } => {}
+        }
+    }
+
     pub(crate) fn check_image_inputs(
         &self,
         inputs: Option<&std::collections::BTreeMap<String, Option<crate::NodeId>>>,

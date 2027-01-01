@@ -30,8 +30,8 @@ pub use codec::{
     packet_bytes, packet_from_bytes, packet_has_side_data, packet_side_data, pixel_format_name,
     runtime_configuration, runtime_version, sample_profile, set_codec_parameters_extradata,
     set_frame_color, set_output_stream_extradata, set_packet_side_data, set_stream_codec_tag,
-    set_stream_display_matrix, shrink_packet_to, take_packet_side_data, video_codec_parameters,
-    vp9_frame_is_keyframe,
+    set_stream_display_matrix, set_stream_initial_padding, shrink_packet_to, take_packet_side_data,
+    video_codec_parameters, vp9_frame_is_keyframe,
 };
 pub use container::{
     CreateOutputError, CustomInput, DemuxInput, IndexEntry, InputLocation, InputReader,

@@ -9,7 +9,7 @@ use alpha2_assets::{AudioStreamFacts, FrameRateEvidence};
 use alpha2_container::{
     AudioCodec, ContainerReader, DemuxError, Source, TrackInfo, TrackKind, VideoCodec, VideoTrack,
 };
-use alpha2_media::{CancelToken, ColorMetadata, DecodeError, SampleAspectRatio};
+use alpha2_media::{CancelToken, ColorMetadata, DecodeError, SampleAspectRatio, StreamAlpha};
 use alpha2_model::{AudioStreamShape, MediaFingerprint, StreamTopology, VideoStreamShape};
 use alpha2_time::{FrameRate, MediaTime};
 use serde::Serialize;
@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::ends::reader_ends;
 use crate::stills::{probe_still_file, still_format};
-use crate::video_stream::{packet_or_end, to_media_time};
+use crate::video_stream::{declared_alpha, packet_or_end, to_media_time};
 use crate::watched::Watched;
 use alpha2_container::parameter_sets::{ParameterSetCodec, SequenceFacts, sequence_facts};
 
@@ -115,7 +115,7 @@ pub struct VideoFacts {
     /// The frame rate the container states, absent for variable-rate media.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nominal_frame_rate: Option<FrameRate>,
-    /// Whether the track carries alpha.
+    /// Whether the track is known to carry alpha.
     pub alpha: bool,
 }
 
@@ -231,12 +231,9 @@ pub fn opaque_picture(path: &Path, cancel: &CancelToken) -> Option<OpaquePicture
     let mut file = File::open(path).ok()?;
     let mut head = Vec::new();
     (&mut file).take(SNIFF_BYTES).read_to_end(&mut head).ok()?;
-    if let Some(format) = still_format(&head) {
-        if format != crate::stills::StillFormat::Jpeg {
-            return None;
-        }
+    if still_format(&head).is_some() {
         let info = probe_still_file(&mut file).ok()?;
-        return Some(OpaquePicture {
+        return (info.alpha == StreamAlpha::Opaque).then(|| OpaquePicture {
             size: info.orientation.displayed_size(info.width, info.height),
             pixel_aspect: (1, 1),
         });
@@ -248,16 +245,7 @@ pub fn opaque_picture(path: &Path, cancel: &CancelToken) -> Option<OpaquePicture
         return None;
     }
     let video = reader.tracks()[reader.default_video()?].video.as_ref()?;
-    let without_alpha = matches!(
-        video.codec,
-        VideoCodec::H264
-            | VideoCodec::Hevc
-            | VideoCodec::Vp8
-            | VideoCodec::Vp9
-            | VideoCodec::Av1
-            | VideoCodec::Mpeg4Part2
-    );
-    if video.alpha || !without_alpha {
+    if declared_alpha(video) != StreamAlpha::Opaque {
         return None;
     }
     let sequence = sequence_of(video);
@@ -361,7 +349,7 @@ fn probe_image(file: &mut (impl Read + Seek)) -> Result<MediaProbe, ProbeError> 
                 bit_depth: None,
                 color: None,
                 nominal_frame_rate: None,
-                alpha: false,
+                alpha: info.alpha.carried().is_some(),
             }),
             audio: None,
         }],

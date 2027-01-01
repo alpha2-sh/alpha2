@@ -458,6 +458,11 @@ export class Engine {
     return refused;
   }
 
+  /** Families that drawn texts asked for and no caption font had, sorted, as spelled. */
+  get unmatchedFontFamilies() {
+    return this.#registry?.unmatchedFontFamilies ?? [];
+  }
+
   resize(width, height) {
     if (!this.#registry || this.#crashed) return;
     // Assigning `canvas.width` resets the drawing buffer and surface, so skip an unchanged size.

@@ -128,3 +128,55 @@ test("a disabled track's change counts, as the projection the extraction read ch
     "stale_extraction",
   );
 });
+
+test("new names of the project, a track and a bus leave a running extraction's result current", () => {
+  const before = {
+    ...project(),
+    audio: { buses: [{ id: "music", name: "Music" }] },
+  };
+  for (const [what, command] of Object.entries({
+    project: { type: "project.update", patch: { name: "Final" } },
+    track: { type: "track.update", id: "v", patch: { name: "Main" } },
+    bus: {
+      type: "project.update",
+      patch: { audio: { buses: [{ id: "music", name: "Score" }] } },
+    },
+    marker: {
+      type: "marker.add",
+      marker: { id: "m", time: 0, name: "Here" },
+    },
+  })) {
+    const editor = createEditor({ document: createDocument(before) });
+    const { read } = editor.extractionProject();
+    const named = editor.dispatch(command);
+    assert.ok(named.ok, named.error?.message);
+    const applied = editor.applyExtraction(fromTimeline(), { read });
+    assert.ok(applied.ok, `${what}: ${applied.error?.message}`);
+  }
+  const editor = createEditor({ document: createDocument(before) });
+  const { read } = editor.extractionProject();
+  assert.ok(
+    editor.dispatch({
+      type: "project.update",
+      patch: {
+        audio: { buses: [{ id: "music", name: "Music", muted: true }] },
+      },
+    }).ok,
+  );
+  assert.equal(
+    editor.applyExtraction(fromTimeline(), { read }).error?.code,
+    "stale_extraction",
+  );
+});
+
+test("a result read from the document before is refused, though the next one has the same timeline", () => {
+  const editor = createEditor({ document: createDocument(project()) });
+  const { read } = editor.extractionProject();
+  editor.open(createDocument(project()));
+  for (const result of [fromTimeline(), fromSource()])
+    assert.equal(
+      editor.applyExtraction(result, { read }).error?.code,
+      "stale_extraction",
+    );
+  assert.ok(editor.applyExtraction(fromSource()).ok);
+});

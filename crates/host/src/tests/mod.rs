@@ -48,9 +48,11 @@ fn parse_request(line: &str) -> Result<Request, HostError> {
 mod alpha_sources;
 mod audio;
 mod audio_export;
+mod compose_pictures;
 mod conform;
 mod conformance;
 mod copy;
+mod covers;
 mod cpu_renderer;
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 mod d3d12va_encode;
@@ -77,6 +79,7 @@ mod media_time_map;
 mod openh264;
 mod outputs;
 mod paths;
+mod picture_times;
 mod plugins;
 mod providers;
 mod proxy;

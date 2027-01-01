@@ -2,7 +2,8 @@
 
 use super::Removal;
 use alpha2_model::{
-    Clip, ClipId, DataInterpolation, DataSamples, DataSet, DataValues, LoopMode, Project, TimeMap,
+    Clip, ClipId, DataInterpolation, DataSamples, DataSet, DataValues, LoopMode, Project,
+    ProjectSettings, TimeMap,
 };
 use alpha2_time::{MediaTime, TimeRange};
 use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry};
@@ -240,6 +241,40 @@ pub(super) fn parts(
         }
     }
     out
+}
+
+/// The parts of `clip` that show `window` of its timeline range, as [`super::EditRequest::SplitAt`]
+/// cuts them. The first keeps the clip's id, and each further part of a loop takes one of
+/// `next_id`. `settings` are those of the clip's project.
+pub fn clip_window(
+    clip: &Clip,
+    window: TimeRange,
+    settings: &ProjectSettings,
+    mut next_id: impl FnMut() -> ClipId,
+) -> Vec<Clip> {
+    let start = window.start().max(clip.timeline_range.start()).ticks();
+    let end = window.end().min(clip.timeline_range.end()).ticks();
+    if start >= end {
+        return Vec::new();
+    }
+    let reach = settings.shutter_reach(clip.motion_blur);
+    let mut ids = IdPool {
+        taken: HashSet::from([clip.id.as_str().to_owned()]),
+        next_by_stem_and_digits: HashMap::new(),
+    };
+    let mut cut = parts(clip, &[(start, end)], reach, &mut ids, &mut Vec::new());
+    for part in cut.iter_mut().skip(1) {
+        let (made, given) = (part.id.clone(), next_id());
+        part.for_each_timeline_value_mut(&mut |_, value| {
+            value.via_clips_mut(&mut |via| {
+                if *via == made {
+                    via.clone_from(&given);
+                }
+            });
+        });
+        part.id = given;
+    }
+    cut
 }
 
 /// Keeps fades where they were, so a part keeps a fade only where the fade lies inside it.

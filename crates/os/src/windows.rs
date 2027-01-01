@@ -161,14 +161,25 @@ pub(crate) fn change_time(file: &File, _: &std::fs::Metadata) -> io::Result<Opti
         .and_then(|epoch| epoch.checked_add(since_1601)))
 }
 
-pub(crate) fn path_identity(path: &Path) -> io::Result<Option<FileIdentity>> {
+pub(crate) const fn file_number(identity: &FileIdentity) -> [u8; 16] {
+    identity.1
+}
+
+pub(crate) fn file_stamp_at(path: &Path) -> io::Result<crate::FileStamp> {
+    crate::file_stamp(&open_for_attributes(path)?)
+}
+
+fn open_for_attributes(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     // Backup semantics also opens directories; asking for no access opens files held unshared.
-    match std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
-    {
+}
+
+pub(crate) fn path_identity(path: &Path) -> io::Result<Option<FileIdentity>> {
+    match open_for_attributes(path) {
         Ok(file) => Ok(Some(identity(&file)?)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),

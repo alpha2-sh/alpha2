@@ -6,7 +6,7 @@ use alpha2_media::{BitDepth, Chroma, Container, PixelLayout, PlaneLayout};
 
 use super::*;
 
-fn layout(chroma: Chroma, bit_depth: BitDepth, alpha: bool) -> PixelLayout {
+pub(super) fn layout(chroma: Chroma, bit_depth: BitDepth, alpha: bool) -> PixelLayout {
     PixelLayout {
         chroma,
         bit_depth,
@@ -15,7 +15,7 @@ fn layout(chroma: Chroma, bit_depth: BitDepth, alpha: bool) -> PixelLayout {
     }
 }
 
-fn config(
+pub(super) fn config(
     codec: NativeVideoCodec,
     container: Container,
     pixels: PixelLayout,
@@ -42,7 +42,7 @@ fn config(
 
 /// Writes code `value(plane, x, y)` into every sample of `frame` (a byte at 8 bits, a word
 /// at 10, shifted for `P010`).
-fn fill(
+pub(super) fn fill(
     frame: &mut alpha2_ffmpeg_bridge::Yuv420pFrameBuffer,
     pixels: PixelLayout,
     width: u32,

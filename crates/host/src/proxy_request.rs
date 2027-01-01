@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use alpha2_engine::Exporter;
+use alpha2_host_media::partial::proxy_names;
 use alpha2_host_media::request_watch::beat_request;
 use alpha2_host_protocol::requests::{
     GenerateProxyRequest, GenerateProxyResult, ProxyAudio, proxy_size,
@@ -81,7 +82,7 @@ impl Host {
                 remote_content_hash: alpha2_host_protocol::requests::RemoteContentHash::default(),
             },
             crate::protocol::ExportMedia::Original,
-            &[&request.output_path],
+            &[proxy_names(&request.output_path)],
         )?;
         let id =
             SourceId::new(ORIGINAL).map_err(|error| HostError::invalid_input(error.to_string()))?;

@@ -14,22 +14,21 @@ use rsmpeg::avcodec::AVCodec;
 use rsmpeg::avutil::{AVDictionary, AVFrame, AVRational, av_rescale_q, ra};
 use rsmpeg::ffi;
 
+pub(crate) fn shown_timestamp(frame: &AVFrame) -> Option<i64> {
+    crate::recovery::pts(frame.best_effort_timestamp).or_else(|| crate::recovery::pts(frame.pts))
+}
+
 #[allow(clippy::too_many_lines)]
 pub(crate) fn convert_video_frame(
     frame: &DecodedFrame,
     alpha: Option<crate::alpha::FrameAlpha<'_>>,
     codec: ffi::AVCodecID,
-    time_base: AVRational,
+    (pts, duration): (MediaTime, Option<MediaTime>),
     color: ColorMetadata,
     scaler: &mut FrameScaler,
 ) -> Result<DecodedVideoFrame, DecodeError> {
     let width = u32::try_from(frame.width).map_err(|_| DecodeError::OutOfRange)?;
     let height = u32::try_from(frame.height).map_err(|_| DecodeError::OutOfRange)?;
-    let pts = if frame.best_effort_timestamp == ffi::AV_NOPTS_VALUE {
-        frame.pts
-    } else {
-        frame.best_effort_timestamp
-    };
     let visible_rect = Rect {
         x: u32::try_from(frame.crop_left).unwrap_or(0),
         y: u32::try_from(frame.crop_top).unwrap_or(0),
@@ -59,9 +58,9 @@ pub(crate) fn convert_video_frame(
             })
             .transpose()?;
         return Ok(DecodedVideoFrame {
-            pts: timestamp(pts, time_base).ok_or(DecodeError::OutOfRange)?,
+            pts,
             dts: None,
-            duration: timestamp(frame.duration, time_base),
+            duration,
             visible_rect,
             sample_aspect_ratio: declared_sar(frame.sample_aspect_ratio).unwrap_or_default(),
             orientation: Orientation::UPRIGHT,
@@ -107,9 +106,9 @@ pub(crate) fn convert_video_frame(
         full_resolution_planes(frame, color, scaler)?
     };
     Ok(DecodedVideoFrame {
-        pts: timestamp(pts, time_base).ok_or(DecodeError::OutOfRange)?,
+        pts,
         dts: None,
-        duration: timestamp(frame.duration, time_base),
+        duration,
         visible_rect,
         sample_aspect_ratio: declared_sar(frame.sample_aspect_ratio).unwrap_or_default(),
         orientation: Orientation::UPRIGHT,

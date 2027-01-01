@@ -1608,7 +1608,8 @@ class Dash(TypedDict):
     pattern: list[Animated[float]]
     """Alternating dash and gap lengths, as fractions of the shorter side: one to
     `MAX_DASH_ENTRIES` non-negative entries, not all zero. An odd count repeats once more to
-    pair up.
+    pair up. A dash of length 0 draws a dot with a `round` or `square` cap and nothing with
+    `butt`.
     """
 
 

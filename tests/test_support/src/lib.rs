@@ -10,6 +10,7 @@
 pub mod extract;
 mod files;
 pub mod media;
+pub mod mp4;
 mod own_process;
 pub mod plugins;
 

@@ -1401,7 +1401,10 @@ fn a_track_that_declares_alpha_is_reported_as_dropped_once_per_source() {
         .map_err(SourceError::from)
     };
     let stream = open(&SourceId::new("v").expect("id")).expect("stream");
-    assert_eq!(stream.streams()[0].alpha, Some(SourceAlpha::Vp9SideData));
+    assert_eq!(
+        stream.streams()[0].alpha.carried(),
+        Some(SourceAlpha::Vp9SideData)
+    );
     assert_eq!(
         stream.dropped_layer().map(|dropped| dropped.code),
         Some("alpha-dropped")

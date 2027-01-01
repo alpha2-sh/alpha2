@@ -75,6 +75,7 @@ pub fn resolve(
                             let Some(text) = text else {
                                 return Size::ZERO;
                             };
+                            let known = content_known(known, available);
                             let (min, max) = (
                                 text.min_content_width() * headroom,
                                 text.max_content_width() * headroom,
@@ -100,16 +101,13 @@ pub fn resolve(
                     inputs,
                     style,
                     |_, _| 0.0,
-                    |known, _| replaced_size(known, *natural),
+                    |known, available| replaced_size(content_known(known, available), *natural),
                 ),
                 _ => taffy::compute_leaf_layout(
                     inputs,
                     style,
                     |_, _| 0.0,
-                    |known, _| Size {
-                        width: known.width.unwrap_or(0.0),
-                        height: known.height.unwrap_or(0.0),
-                    },
+                    |known, available| content_known(known, available).unwrap_or(Size::ZERO),
                 ),
             },
         )
@@ -172,6 +170,18 @@ fn build(
     .expect("taffy adds nodes without failing");
     ids[slot] = id;
     id
+}
+
+/// The known sides of the content box. taffy passes a measure function the border box as
+/// `known`, and the content box as `available` wherever a side is known.
+fn content_known(known: Size<Option<f32>>, available: Size<AvailableSpace>) -> Size<Option<f32>> {
+    let content = |known: Option<f32>, available: AvailableSpace| {
+        known.and(available.into_option()).map(|side| side.max(0.0))
+    };
+    Size {
+        width: content(known.width, available.width),
+        height: content(known.height, available.height),
+    }
 }
 
 fn replaced_size(known: Size<Option<f32>>, natural: Size<f32>) -> Size<f32> {

@@ -179,6 +179,7 @@ impl RangeTransport for MediaTransport {
                 etag: header(&response, "etag"),
                 last_modified: header(&response, "last-modified"),
                 retry_after: header(&response, "retry-after"),
+                date: header(&response, "date"),
             };
             return Ok(RangeResponse {
                 status,

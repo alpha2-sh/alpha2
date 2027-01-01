@@ -203,8 +203,6 @@ struct SegmentOrders<'o> {
     order: &'o [usize],
     color_first: Vec<usize>,
     text_first: Vec<usize>,
-    color: bool,
-    text: bool,
 }
 
 impl<'o> SegmentOrders<'o> {
@@ -215,19 +213,17 @@ impl<'o> SegmentOrders<'o> {
             order,
             color_first: color.iter().chain(&text).copied().collect(),
             text_first: text.iter().chain(&color).copied().collect(),
-            color: !color.is_empty(),
-            text: !text.is_empty(),
         }
     }
 }
 
 /// Splits a paragraph into runs.
 ///
-/// Each grapheme takes the first font in its segment's order that covers it. Common-only
-/// graphemes (spaces, digits, punctuation) stay in the previous font of their segment when it
-/// covers them and take the neighbouring script. Uncovered graphemes take their base character's
-/// font, else the previous font. Emoji prefer color fonts under [`EmojiPolicy::Color`] and text
-/// fonts otherwise (as does U+FE0E).
+/// Each grapheme takes the first font in its segment's order that covers it, as CSS font matching
+/// does, and one that draws nothing (a joiner, a soft hyphen) the previous font of its segment.
+/// Uncovered graphemes take their base character's font, else the previous font. Emoji prefer
+/// color fonts under [`EmojiPolicy::Color`] and text fonts otherwise (as does U+FE0E). Common-only
+/// graphemes (spaces, digits, punctuation) take the neighbouring script.
 pub(crate) fn itemize(
     faces: &Faces<'_>,
     paragraph: &str,
@@ -250,14 +246,6 @@ pub(crate) fn itemize(
         }
         let orders = &prepared[segment];
         let first = orders.order.first().copied().unwrap_or(0);
-        let fits = |font: usize, color_wanted: bool| {
-            faces.color[font] == color_wanted
-                || if color_wanted {
-                    !orders.color
-                } else {
-                    !orders.text
-                }
-        };
         let script = grapheme
             .chars()
             .map(|character| character.script())
@@ -274,11 +262,7 @@ pub(crate) fn itemize(
             Some(false) => orders.text_first.as_slice(),
             None => orders.order,
         };
-        let stays = current.filter(|&font| {
-            script.is_none()
-                && wants_color.is_none_or(|wanted| fits(font, wanted))
-                && faces.covers(font, grapheme)
-        });
+        let stays = current.filter(|_| grapheme.chars().all(is_default_ignorable));
         let font = stays
             .or_else(|| {
                 order

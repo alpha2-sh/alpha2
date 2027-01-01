@@ -82,7 +82,7 @@ fn frame(track: TrackId, pts: i64, dts: i64, keyframe: bool) -> Packet {
     }
 }
 
-fn read_back(buffer: &Shared) -> MatroskaReader {
+fn read_back(buffer: &Shared) -> MatroskaReader<'static> {
     MatroskaReader::new(Cursor::new(buffer.contents())).expect("read back")
 }
 

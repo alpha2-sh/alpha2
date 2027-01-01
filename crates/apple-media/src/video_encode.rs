@@ -163,7 +163,7 @@ struct Shared {
     timescale: i32,
     /// The configuration record's atom name: `avcC` or `hvcC`.
     record: &'static str,
-    strip_sei: bool,
+    codec: VideoCodec,
     /// Output callbacks that ran.
     #[cfg(test)]
     callbacks: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -233,9 +233,7 @@ fn packet(sample: &CMSampleBuffer, shared: &Shared) -> Result<EncodedPacket, Str
     if status != 0 {
         return Err(format!("reading a packet failed ({})", sys::status(status)));
     }
-    if shared.strip_sei
-        && let Some(stripped) = alpha2_host_media::vt_sei::strip_bytes(&data)
-    {
+    if let Some(stripped) = alpha2_host_media::vt_sei::strip_bytes(shared.codec, &data) {
         data = stripped;
     }
     // SAFETY: the sample is live.
@@ -738,7 +736,7 @@ impl VideoToolboxEncoder {
             } else {
                 "hvcC"
             },
-            strip_sei: config.codec == VideoCodec::H264,
+            codec: config.codec,
             #[cfg(test)]
             callbacks: std::sync::Arc::default(),
             #[cfg(test)]
