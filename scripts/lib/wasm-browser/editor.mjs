@@ -3522,7 +3522,9 @@ export function editorPauseShowsPlayhead(
   return `${prelude}${workerPreview}
 const FRAME = 4000;
 const PAUSES = 12;
-const SEARCHED = 8;
+const SEARCHED = 20;
+const REST_MS = 1000;
+const FIRST_REST_MS = 5000;
 const editor = createEditor();
 /** @type {string[]} */
 const reported = [];
@@ -3540,9 +3542,9 @@ let keeping = false;
 const makeBitmap = /** @type {any} */ (globalThis.createImageBitmap.bind(globalThis));
 globalThis.createImageBitmap = /** @type {any} */ (async (/** @type {any[]} */ ...args) => {
   const madeAt = performance.now();
+  if (args[0] instanceof OffscreenCanvas) engineCanvas = args[0];
   const bitmap = await makeBitmap(...args);
-  if (!keeping) return bitmap;
-  engineCanvas = args[0];
+  if (!keeping || args[0] !== engineCanvas) return bitmap;
   copies.push({ madeAt, tick: bridge.tick, picture: makeBitmap(bitmap) });
   for (const { picture } of copies.splice(0, copies.length - KEPT)) void picture.then((kept) => kept.close());
   return bitmap;
@@ -3573,6 +3575,8 @@ let issues = 0;
 let playedMs = 0;
 let drawn = 0;
 let moved = 0;
+/** @type {number | null} */
+let lateFirstPictureMs = null;
 for (let turn = 0; turn < PAUSES; turn += 1) {
   await bridge.seek(0);
   keeping = true;
@@ -3585,10 +3589,16 @@ for (let turn = 0; turn < PAUSES; turn += 1) {
   const pausedAt = performance.now();
   playedMs += performance.now() - started;
   drawn += transfers() - before;
-  await sleep(1000);
+  await sleep(REST_MS);
   const tick = bridge.tick;
   if (tick >= FRAME) moved += 1;
-  const left = await pictureOf(canvas);
+  let left = await pictureOf(canvas);
+  while (turn === 0 && performance.now() - pausedAt < FIRST_REST_MS) {
+    await sleep(100);
+    const now = await pictureOf(canvas);
+    if (now !== left) lateFirstPictureMs = Math.round(performance.now() - pausedAt);
+    left = now;
+  }
   keeping = false;
   const kept = copies;
   copies = [];
@@ -3632,7 +3642,7 @@ const backend = bridge.previewBackend;
 await bridge.dispose();
 report({
   ok: moved > 0 && framesBehind[0] === PAUSES && reported.length === 0,
-  backend, pauses: PAUSES, moved, framesBehind, picturesPerSecond: Math.round((1000 * drawn) / playedMs), issues, reported,
+  backend, pauses: PAUSES, moved, framesBehind, picturesPerSecond: Math.round((1000 * drawn) / playedMs), issues, reported, lateFirstPictureMs,
   ...(wrong.length === 0 ? {} : { wrong }),
 });
 `;
