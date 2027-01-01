@@ -2,7 +2,7 @@ fn effect(uv: vec2f, _src: vec4f) -> vec4f {
     let aspect = resolution().x / resolution().y;
     if params.shape == 0u {
         let cells = vec2f(max(params.blocks, 2.0), max(params.blocks / aspect, 2.0));
-        return sample_src((floor(uv * cells) + vec2f(0.5)) / cells);
+        return sample_src((builtin_grid_cell(uv, cells) + vec2f(0.5)) / cells);
     }
     // Pointy-top hexagons `1 / blocks` of the output wide, rounded to the nearest center in cube
     // coordinates; positions in output heights.

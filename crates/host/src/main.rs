@@ -44,6 +44,8 @@ mod gpu_encode_probe;
 #[cfg(feature = "hwencode")]
 mod gpu_export;
 mod gpu_output;
+#[cfg(all(target_os = "linux", feature = "hwencode"))]
+mod gpu_standing;
 mod heartbeat;
 mod host;
 mod lifecycle;
@@ -1028,6 +1030,8 @@ fn create_gpu_host_with_adapter(
     } else {
         gpu
     };
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    let adapter = gpu.adapter().get_info();
     let mut renderer = Renderer::new(gpu);
     let pools_lowered = renderer.set_gpu_memory_budget(gpu_memory_budget);
     if let Some(budget) = gpu_memory_budget {
@@ -1116,6 +1120,10 @@ fn create_gpu_host_with_adapter(
     report_dx12_encode(&host, encode_on_gpu, tested_codecs);
     report_adapter_choice(&host);
     host.device_mut().gpu_log = gpu_log;
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    {
+        host.device_mut().standing = gpu_standing::GpuStanding::of(&host, adapter);
+    }
     if let Err(reason) = crate::host::hold_host_binary() {
         alpha2_os::diagnostic!("alpha2-host render cache unavailable: {reason}");
     }
@@ -1643,6 +1651,8 @@ struct Serving {
     /// The NVIDIA driver (580.105.08) can deadlock between `vkDestroyDevice` and the creation of
     /// another device or its image views.
     replaced: Option<Arc<HostDevice>>,
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    left_standing: Option<gpu_standing::GpuStanding>,
     plugins: Option<crate::host::PluginState>,
     create: fn(VideoDecodePolicy) -> Result<Host, HostError>,
     lifecycle: Arc<Lifecycle>,
@@ -1673,6 +1683,8 @@ impl Serving {
             policy,
             device: None,
             replaced: None,
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            left_standing: None,
             plugins: None,
             create: create_host,
             lifecycle,
@@ -1746,7 +1758,9 @@ impl Serving {
             size.0,
             size.1
         );
+        alpha2_gpu::keep_driver_loaded();
         self.plugins = self.device.as_ref().map(|device| device.plugins());
+        self.left_standing = self.device.as_ref().map(|device| device.standing.clone());
         self.replaced = self.device.take();
         !slots.alone() || self.release_replaced()
     }
@@ -1798,6 +1812,14 @@ impl Serving {
         match heartbeat::join_or_leave(made, &[], limit, Some(limit)) {
             heartbeat::Joined::Finished(Ok((device, facts))) => {
                 self.lifecycle.set_renderer(facts);
+                #[cfg(all(target_os = "linux", feature = "hwencode"))]
+                if let Some(lost) = self
+                    .left_standing
+                    .take()
+                    .and_then(|left| left.lost_on(&device))
+                {
+                    self.lifecycle.note_first_loss_of_gpu(lost);
+                }
                 self.plugins = None;
                 self.device = Some(Arc::clone(&device));
                 Ok(device)

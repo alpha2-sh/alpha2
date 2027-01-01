@@ -7,7 +7,7 @@ use alpha2_media::{EmojiPolicy, HostTexturePixels, TextAlign, TextTexture};
 use crate::animated::{ClusterGrouping, MAX_CLUSTER_SCALE};
 use crate::distance::DISTANCE_BYTES;
 use crate::gradient::TextGradient;
-use crate::layout::{LineBoxes, break_lines, line_size, mixed_line_limit};
+use crate::layout::{LineBoxes, break_lines, line_size, line_width, mixed_line_limit};
 use crate::runs;
 use crate::shaping::Cluster;
 
@@ -171,6 +171,13 @@ pub struct TextRasterRequest {
     /// Where in each group's box (its clusters' advances by their em boxes) the pivot lies,
     /// fractions from its left and top in `[0, 1]`; `[0.5, 0.5]` is its centre.
     pub animator_pivot: [f32; 2],
+    /// Turns the optional ligatures (`liga`, `clig`, `dlig`, `hlig`) off, so an animation counts
+    /// every letter. Cursive joins and the other required forms stay.
+    pub separate_characters: bool,
+    /// Pixels of the picture the text is drawn on. Past 1920x1080 a text may take more work in
+    /// proportion, up to four times as much from 3840x2160 on, and twice the memory for the
+    /// letters of an animated one. 0 allows what 1920x1080 does.
+    pub picture_pixels: u64,
 }
 
 impl TextRasterRequest {
@@ -590,7 +597,7 @@ impl ShapedText {
             let mut start = 0;
             for index in 1..=clusters.len() {
                 if index == clusters.len() || clusters[index].break_before {
-                    widest = widest.max(advance(&clusters[start..index]));
+                    widest = widest.max(line_width(clusters, &(start..index)));
                     start = index;
                 }
             }
@@ -660,7 +667,7 @@ impl ShapedText {
                 if !range.is_empty() {
                     kept = count;
                 }
-                widest = widest.max(advance(&clusters[range.clone()]));
+                widest = widest.max(line_width(clusters, range));
                 emergency |= !range.is_empty()
                     && range.end < clusters.len()
                     && !clusters[range.end].break_before;
@@ -669,6 +676,9 @@ impl ShapedText {
                         || self.paragraphs[index + 1..]
                             .iter()
                             .any(|clusters| !clusters.is_empty());
+                    if truncated {
+                        kept = count;
+                    }
                     break 'paragraphs;
                 }
             }
@@ -742,6 +752,22 @@ pub enum TextRasterError {
     InvalidRequest,
     /// Computed dimensions cannot be represented safely.
     TooLarge,
+    /// The text takes more drawing steps than a picture of its size allows
+    /// ([`TextRasterRequest::picture_pixels`]).
+    TooManySteps {
+        /// The steps the text takes, or as many as were counted before the count ended.
+        needed: u64,
+        /// The most steps a text on this picture may take.
+        allowed: u64,
+    },
+    /// The letters of an animated text take more memory than a picture of its size allows
+    /// ([`TextRasterRequest::picture_pixels`]).
+    LettersTooLarge {
+        /// Bytes the letters take.
+        needed: u64,
+        /// The most bytes the letters of a text on this picture may take.
+        allowed: u64,
+    },
 }
 
 impl fmt::Display for TextRasterError {
@@ -751,6 +777,16 @@ impl fmt::Display for TextRasterError {
             Self::InvalidFont(error) => write!(formatter, "invalid text font: {error}"),
             Self::InvalidRequest => formatter.write_str("invalid text raster request"),
             Self::TooLarge => formatter.write_str("text raster result is too large"),
+            Self::TooManySteps { needed, allowed } => write!(
+                formatter,
+                "the text needs at least {needed} drawing steps and a picture of this size \
+                 allows {allowed}; use fewer strokes, a smaller scale or a smaller font"
+            ),
+            Self::LettersTooLarge { needed, allowed } => write!(
+                formatter,
+                "the letters of the text need {needed} bytes and a picture of this size allows \
+                 {allowed}; use fewer strokes, a smaller scale or a smaller font"
+            ),
         }
     }
 }

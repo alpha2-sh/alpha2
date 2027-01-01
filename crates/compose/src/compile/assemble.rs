@@ -267,7 +267,8 @@ fn assemble(
             &lane.path,
             format!(
                 "the video needs {} tracks, and a project holds at most {}; each stacked child, \
-                 grid cell and overlay takes its own",
+                 grid cell and overlay takes its own, and so does each layer of a crossfade with \
+                 an adjustment or a blend mode in it",
                 ordered.len(),
                 alpha2_model::MAX_TRACKS
             ),

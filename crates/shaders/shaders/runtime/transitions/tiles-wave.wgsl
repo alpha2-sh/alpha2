@@ -11,8 +11,8 @@ fn tiles_wave_squeeze(x: f32, sin_time: f32, divisor: f32) -> f32 {
 fn gl_transition(uv: vec2f) -> vec4f {
     let count = max(floor(params.tile_count), vec2f(1.0));
     let tile_size = 1.0 / count;
-    let in_tile = fract(uv * count);
-    let tile = floor(uv * count);
+    let tile = builtin_grid_cell(uv, count);
+    let in_tile = clamp(uv * count - tile, vec2f(0.0), vec2f(1.0));
     let tiles = count.x * count.y;
     // Diagonal wave from bottom-left to top-right.
     let offset = (tile.y + tile.x * count.y) / tiles;

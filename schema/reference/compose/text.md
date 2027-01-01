@@ -83,7 +83,8 @@ Timed text from cues, a SubRip or WebVTT file, or word timestamps.
 
 ## CaptionsNode
 
-Timed text.
+Timed text. Cues take the entrances, exits and transitions of the nodes they are in. Without
+fonts, cues that overlap in time keep still, as their rows cannot be measured.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
@@ -120,11 +121,11 @@ How captions look.
 
 | Value | Text |
 |---|---|
-| `"outline"` | Text with a dark band around the glyphs, near the bottom. |
+| `"outline"` | Text with a band around the glyphs, near the bottom: black, or white around dark text. |
 | `"boxed"` | Text on a panel behind each line, near the bottom. |
-| `"bar-bottom"` | Text centered on a translucent bar across the canvas near the bottom, shown as long as the captions. |
+| `"bar-bottom"` | Text centered on a translucent bar across the canvas near the bottom, shown as long as the captions. It is as high as the cues at its place need, measured with the fonts given. A speaker with a `position` has a bar there, shown with their cues. |
 | `"bold-center"` | Larger outlined text a little below the middle, as short-form video draws it. |
-| `"bold"` | White text with a black stroke and a soft shadow, near the bottom. |
+| `"bold"` | White text, or `color`, with a stroke and a soft shadow, near the bottom. The stroke is black, or white around dark text. |
 | `"karaoke"` | `bold`, each word turning the highlight color as it is said. Needs word times (`words` or WebVTT inline timestamps), else draws as `bold`. |
 | `"pop"` | `bold`, the word being said growing a little in the highlight color. Needs word times. |
 

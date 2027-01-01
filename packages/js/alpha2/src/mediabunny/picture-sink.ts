@@ -22,6 +22,7 @@ import {
 
 interface PacketSkip {
   toSeconds: number;
+  reachedSeconds: number;
   completeFromSeconds: number;
 }
 
@@ -214,19 +215,19 @@ class PacketsToDecode extends EditPackets {
     // and mediabunny, which hands packet times to samples in order, then stamps every later one too
     // early.
     let shownFrom = start?.timestamp ?? -Infinity;
-    let reached = -Infinity;
+    this.#skip.reachedSeconds = -Infinity;
     for await (const packet of super.packets(start, end, options)) {
       if (packet.type === "key" && packet.timestamp > shownFrom)
         shownFrom = -Infinity;
       if (packet.timestamp < shownFrom) continue;
       if (
-        packet.timestamp < reached &&
+        packet.timestamp < this.#skip.reachedSeconds &&
         lengthSize !== null &&
         isDisposable(packet.data, lengthSize)
       ) {
         this.#skip.completeFromSeconds = Math.max(
           this.#skip.completeFromSeconds,
-          reached,
+          this.#skip.reachedSeconds,
         );
         continue;
       }
@@ -234,7 +235,10 @@ class PacketsToDecode extends EditPackets {
         packet.timestamp <= this.#skip.toSeconds &&
         packet.timestamp < this.#endSeconds
       )
-        reached = Math.max(reached, packet.timestamp);
+        this.#skip.reachedSeconds = Math.max(
+          this.#skip.reachedSeconds,
+          packet.timestamp,
+        );
       yield packet;
     }
   }
@@ -278,6 +282,7 @@ export class PictureSink {
   readonly #hidden = new WeakSet<VideoSample>();
   readonly #skip: PacketSkip = {
     toSeconds: -Infinity,
+    reachedSeconds: -Infinity,
     completeFromSeconds: -Infinity,
   };
 
@@ -354,10 +359,12 @@ export class PictureSink {
 
   /**
    * Leaves out pictures before `seconds` that no other picture needs. The one shown at `seconds`,
-   * and all after it, are still decoded.
+   * and all after it, are still decoded, from the next packet on when the sink already runs.
    */
   skipTo(seconds: number): void {
-    this.#skip.toSeconds = storedSecondsUntil(this.#clock.grid, seconds);
+    const stored = storedSecondsUntil(this.#clock.grid, seconds);
+    if (stored < this.#skip.toSeconds) this.#skip.reachedSeconds = -Infinity;
+    this.#skip.toSeconds = stored;
   }
 
   /** The time in seconds from which on no picture was left out. */

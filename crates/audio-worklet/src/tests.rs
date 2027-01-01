@@ -473,11 +473,149 @@ fn a_gain_change_keeps_the_running_compressor() {
     assert_eq!(worklet.configure(&config(0.5, None, &[&chain])), OK);
     for index in 0..8 {
         let output = worklet.mono(&block);
+        let reached = if index < 2 {
+            0.25..=0.501
+        } else {
+            0.249..=0.251
+        };
         assert!(
-            output.iter().all(|sample| (sample - 0.25).abs() < 1.0e-3),
+            output.iter().all(|sample| reached.contains(sample)),
             "block {index} after a gain change: {output:?}"
         );
     }
+}
+
+fn largest_bend(samples: &[f32]) -> f32 {
+    samples.windows(3).fold(0.0, |largest, window| {
+        largest.max((window[0] - 2.0 * window[1] + window[2]).abs())
+    })
+}
+
+fn tone_through_edits(before: &[u8], edits: &[Vec<u8>], blocks_between: usize) -> Vec<f32> {
+    let mut worklet = Worklet::new(48_000, 128, 2);
+    assert_eq!(worklet.configure(before), OK);
+    let mut heard = Vec::new();
+    let mut block = 0;
+    let mut play = |worklet: &mut Worklet, count: usize| {
+        for _ in 0..count {
+            let tone = sine(440.0, 0.3, block * 128, 128);
+            heard.extend(worklet.run(&[&tone, &tone]).remove(0));
+            block += 1;
+        }
+    };
+    play(&mut worklet, 20);
+    for edit in edits {
+        assert_eq!(worklet.configure(edit), OK);
+        play(&mut worklet, blocks_between);
+    }
+    play(&mut worklet, 10);
+    heard.split_off(10 * 128)
+}
+
+#[test]
+fn an_edit_of_a_playing_master_moves_to_its_new_sound() {
+    let effect = |effect: Vec<u8>| config(1.0, None, &[&effect]);
+    let matrix = |gain: f32| effect(floats(5, &[gain, 0.0, 0.0, gain]));
+    let filter = |gain_db: f32| effect(eq_band(0, 3_000.0, 1.0, gain_db));
+    let delay = |mix: f32| effect(floats(4, &[5.0, 0.0, mix]));
+    for (name, before, after) in [
+        ("gain", config(1.0, None, &[]), config(0.5, None, &[])),
+        ("matrix", matrix(1.0), matrix(0.5)),
+        ("eq", filter(0.0), filter(12.0)),
+        ("delay", delay(0.0), delay(0.8)),
+    ] {
+        let heard = tone_through_edits(&before, &[after], 0);
+        let largest = largest_bend(&heard);
+        assert!(largest < 0.003, "{name}: {largest}");
+    }
+}
+
+#[test]
+fn an_edit_during_a_move_goes_on_from_where_it_is() {
+    for blocks in [1, 0] {
+        let steps = |edit: &dyn Fn(f32) -> Vec<u8>| {
+            (1_u8..=10)
+                .map(|step| edit(1.0 - 0.05 * f32::from(step)))
+                .collect::<Vec<_>>()
+        };
+        let gain = |gain: f32| config(gain, None, &[]);
+        let matrix = |gain: f32| config(1.0, None, &[&floats(5, &[gain, 0.0, 0.0, gain])]);
+        for edit in [&gain as &dyn Fn(f32) -> Vec<u8>, &matrix] {
+            let heard = tone_through_edits(&edit(1.0), &steps(edit), blocks);
+            let largest = largest_bend(&heard);
+            assert!(largest < 0.003, "{largest}");
+            let end = heard.len() - 128;
+            let exact: Vec<f32> = sine(440.0, 0.3, (20 + 10 * blocks + 9) * 128, 128)
+                .iter()
+                .map(|sample| sample * 0.5)
+                .collect();
+            for (heard, exact) in heard[end..].iter().zip(&exact) {
+                assert!((heard - exact).abs() < 1.0e-6, "{heard} {exact}");
+            }
+        }
+    }
+}
+
+#[test]
+fn nothing_moves_before_audio_played_and_after_a_move_nothing_is_left() {
+    let tone = sine(440.0, 0.3, 0, 128);
+    let chain = [
+        floats(5, &[0.25, 0.5, 0.5, 0.25]),
+        eq_band(0, 900.0, 1.0, 6.0),
+        floats(4, &[2.0, 0.3, 0.4]),
+    ];
+    let record = config(0.5, None, &[&chain[0], &chain[1], &chain[2]]);
+    let other = config(
+        0.9,
+        None,
+        &[
+            &floats(5, &[1.0, 0.0, 0.0, 1.0]),
+            &eq_band(0, 1_200.0, 2.0, -6.0),
+            &floats(4, &[2.0, 0.1, 0.9]),
+        ],
+    );
+    let mut fresh = Worklet::new(48_000, 128, 2);
+    assert_eq!(fresh.configure(&record), OK);
+    let expected = fresh.run(&[&tone, &tone]);
+
+    let mut reset = Worklet::new(48_000, 128, 2);
+    assert_eq!(reset.configure(&other), OK);
+    reset.run(&[&tone, &tone]);
+    assert_eq!(alpha2_worklet_reset(reset.handle), OK);
+    assert_eq!(reset.configure(&record), OK);
+    let after_reset = reset.run(&[&tone, &tone]);
+
+    let mut moving = Worklet::new(48_000, 128, 2);
+    assert_eq!(moving.configure(&other), OK);
+    moving.run(&[&tone, &tone]);
+    assert_eq!(moving.configure(&record), OK);
+    moving.run(&[&tone, &tone]);
+    assert_eq!(alpha2_worklet_reset(moving.handle), OK);
+    let reset_while_moving = moving.run(&[&tone, &tone]);
+    for channel in 0..2 {
+        assert_eq!(bits(&after_reset[channel]), bits(&expected[channel]));
+        assert_eq!(bits(&reset_while_moving[channel]), bits(&expected[channel]));
+    }
+
+    let mut transparent = Worklet::new(48_000, 128, 2);
+    assert_eq!(transparent.configure(&config(0.5, None, &[])), OK);
+    transparent.run(&[&tone, &tone]);
+    assert_eq!(transparent.configure(&config(1.0, None, &[])), OK);
+    assert_eq!(alpha2_worklet_transparent(transparent.handle), 0);
+    for _ in 0..2 {
+        transparent.run(&[&tone, &tone]);
+    }
+    assert_eq!(alpha2_worklet_transparent(transparent.handle), 1);
+    assert_eq!(
+        bits(&transparent.run(&[&tone, &tone])[1]),
+        bits(&tone),
+        "a transparent master copies its input"
+    );
+    assert_eq!(transparent.configure(&config(0.0, None, &[])), OK);
+    assert!(
+        transparent.run(&[&tone, &tone])[0][1] > 0.0,
+        "audio a transparent master let through counts as played"
+    );
 }
 
 #[test]

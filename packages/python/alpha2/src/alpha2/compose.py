@@ -135,8 +135,8 @@ def Sequence(
     duration: float | None = None,
 ) -> Node:
     """Children one after another. ``transition`` (:func:`Crossfade`, :func:`Transition`, a name,
-    ``"theme"`` or ``"none"``) overlaps neighbours by its duration; only single pictures (media,
-    text, color, layout) take transitions other than a crossfade."""
+    ``"theme"`` or ``"none"``) overlaps neighbours by its duration. Any two nodes join; one with
+    an adjustment or a blend mode at the join takes only a crossfade."""
     return _node(
         "sequence",
         children=list(children),
@@ -1398,8 +1398,8 @@ def bind(
 ) -> dict[str, Any]:
     """Binds ``template`` to ``data``, replacing its parameters and expanding its ``owner/name``
     template nodes, those in the data too (from ``templates`` and :data:`TEMPLATES`), into a
-    plain spec (or node). ``theme`` replaces a video template's theme. A spec without a ``template`` header only has
-    its template nodes expanded.
+    plain spec (or node). ``theme`` replaces a video template's theme. A spec without a ``template``
+    header only has its template nodes expanded.
 
     Raises :class:`~alpha2.Alpha2ComposeError` naming where the template or data does not bind.
     """

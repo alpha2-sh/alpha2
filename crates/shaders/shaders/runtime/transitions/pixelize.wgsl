@@ -9,8 +9,8 @@ fn gl_transition(uv: vec2f) -> vec4f {
     }
     var sample_uv = uv;
     if (distance_step > 0.0) {
-        let square_size = 2.0 * distance_step / max(params.squares_min, vec2f(1.0));
-        sample_uv = (floor(uv / square_size) + vec2f(0.5)) * square_size;
+        let square_size = max(2.0 * distance_step / max(params.squares_min, vec2f(1.0)), vec2f(1.0 / 65535.0));
+        sample_uv = (builtin_grid_cell(uv, 1.0 / square_size) + vec2f(0.5)) * square_size;
     }
     return mix(gl_from_color(sample_uv), gl_to_color(sample_uv), progress());
 }

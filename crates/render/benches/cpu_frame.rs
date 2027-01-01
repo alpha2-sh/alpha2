@@ -389,6 +389,11 @@ fn timed(
         .expect("effect")
 }
 
+fn outline(graph: &mut RenderGraph<'_>, source: RenderNodeId, width: f32) -> RenderNodeId {
+    let params = EffectParams::new().with("width", ParamValue::Float(width));
+    timed(graph, source, "alpha2.effect.outline", params)
+}
+
 fn crossing(
     graph: &mut RenderGraph<'_>,
     sources: &[RenderNodeId],
@@ -764,6 +769,19 @@ const CASES: &[NamedCase] = &[
     ("lens-blur", full!("lens-blur")),
     ("surface-blur", full!("surface-blur")),
     ("outline", full!("outline")),
+    ("outline-label", label!("outline")),
+    ("outline-16px", || {
+        one_clip().with_graph(|graph, sources, _| outline(graph, sources[0], 0.015))
+    }),
+    ("outline-widest", || {
+        one_clip().with_graph(|graph, sources, _| outline(graph, sources[0], 0.03))
+    }),
+    ("outline-widest-label", || {
+        label_case(400, 120).with_graph(|graph, sources, _| {
+            let title = placed(graph, sources[0], [400.0, 120.0], [0.5, 0.5]);
+            outline(graph, title, 0.03)
+        })
+    }),
     ("oil-paint", full!("oil-paint")),
     ("matte-choker", full!("matte-choker")),
     ("swirl", full!("swirl")),

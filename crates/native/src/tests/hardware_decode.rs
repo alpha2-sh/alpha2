@@ -560,6 +560,46 @@ fn joined_parts_decode_in_hardware_as_in_software() {
     feature = "hwdecode"
 ))]
 #[test]
+#[ignore = "needs a GPU that decodes H.264"]
+fn sixty_hardware_decoders_opened_in_a_row_keep_the_device() {
+    const NAME: &str = "h264-two-parts.mp4";
+    let Some(context) = hardware_decode_context() else {
+        panic!("no device decodes H.264 in hardware");
+    };
+    let cancel = CancelToken::default();
+    let open = || open_hardware_decoder(corpus(NAME), &context).expect("a hardware decoder");
+    for turn in 1..=60 {
+        let frame = open()
+            .decode_video_next(&cancel)
+            .unwrap_or_else(|error| panic!("decoder {turn}: {error}"))
+            .expect("a frame");
+        assert!(frame.is_hardware(), "decoder {turn}");
+        assert!(!context.gpu().is_lost(), "decoder {turn}");
+    }
+    let mut hardware = open();
+    let mut software =
+        NativeExportDecoder::open_with_threads(corpus(NAME), 1).expect("software decoder");
+    let mut pictures = 0;
+    while let Some(expected) = software.decode_video_next(&cancel).expect(NAME) {
+        let frame = hardware
+            .decode_video_next(&cancel)
+            .expect("decodes")
+            .expect("a frame");
+        assert!(frame.is_hardware(), "frame {pictures}");
+        assert_eq!(frame.pts(), expected.pts());
+        assert!(luma(&frame) == luma(&expected), "frame {pictures}");
+        pictures += 1;
+    }
+    assert_eq!(pictures, 60);
+    assert!(hardware.decode_video_next(&cancel).expect("ends").is_none());
+    assert!(!context.gpu().is_lost());
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
 fn a_later_part_the_device_does_not_decode_is_reported_as_unsupported() {
     let Some(context) = hardware_decode_context() else {
         return;

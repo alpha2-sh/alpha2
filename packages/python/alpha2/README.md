@@ -57,7 +57,8 @@ print(result["output"], result["videoPipeline"], result["frames"])
   time, so later requests skip the start. A host serves until it decides a new process would do
   better (memory, request count, idle time) and drains; the client then starts another. A host
   takes only requests with the decode and renderer modes it started with. `client.close()`, or a
-  `with` block, ends them; an idle host never keeps Python from exiting.
+  `with` block, ends them; an idle host never keeps Python from exiting. A client that is dropped
+  without either ends its hosts when it is collected, with a `ResourceWarning`.
 - A client copies `os.environ` when it is made and starts every host with that copy, so changing a
   variable later has no effect on it. The module-level functions (`alpha2.export`, `alpha2.still`
   and the others) share a client that copies it at their first call. To use a changed environment,
@@ -74,7 +75,8 @@ print(result["output"], result["videoPipeline"], result["frames"])
   request that had finished some of its files, such as `stills`, raises `Alpha2AbortError` with
   their absolute paths in `details["outputsInPlace"]`; so does the `PROGRESS_CALLBACK_FAILED` error
   of an `on_progress` that raised after the file was finished. A host that does not answer within
-  5 s is ended; a second Ctrl-C ends it at once. The host also exits when the process that started
+  5 s is ended; a second Ctrl-C ends it at once. On macOS and Linux a terminal's Ctrl-C reaches your
+  program only, so with a `SIGINT` handler of your own a running export goes on. The host also exits when the process that started
   it dies.
 - Every failure is an `alpha2.Alpha2HostError` with a machine-readable `code` and a classified
   `failure` dict for retry policies. A host that is not ready within `host_start_timeout`
@@ -291,11 +293,14 @@ with alpha2.HostClient() as client:
 
 - `begin(context)`, `pass_(index, direction)`, `audio(block, out)` and `end(out)` are the other
   steps (`alpha2.extract` has the types). `request["params"]` is checked against the
-  descriptor's `params_schema` first.
+  descriptor's `params_schema` first. Every step is a plain function that returns `None`: one that
+  is `async` or returns a value fails the extraction, naming the method.
 - Output the project would refuse fails with `INVALID_EMIT`, a step that raises with
   `EXTRACTOR_FAILED`, and a step slower than the host's `--extract-step-timeout`
   (`HostClient(extract_step_timeout=...)` in seconds, `math.inf` for no limit) with
-  `EXTRACTOR_TIMEOUT`. `cancel=` and `on_progress=` work as for `export`. An extraction's
+  `EXTRACTOR_TIMEOUT`. A step that calls the client that runs it needs `concurrency` 2 or more, or
+  another client: a call that no host could ever take is refused with `INVALID_INPUT`. So is such a
+  call from an `on_progress`. `cancel=` and `on_progress=` work as for `export`. An extraction's
   progress (`alpha2.extract.ExtractProgress`) has `stage` (`begin`, `pass` or `end`),
   `pass_index`, `completed`, `total` (`None` for source frames) and `covered` of `span` ticks.
 - A [plugin](https://github.com/alpha2-sh/alpha2/blob/main/docs/plugin-abi.md) runs inside the host instead: pass `plugin={"manifest": ..., "sha256": ...}` without an extractor. By default the host reads no manifest: a local one needs `HostClient(plugins={"root": "plugins"})`, one on the network `HostClient(plugins={"origins": ["https://plugins.example"]})`. The host verifies every file against its pinned SHA-256 and runs the wasm artifact sandboxed; failures return `PLUGIN_*` codes with `error.details`.

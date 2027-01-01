@@ -67,23 +67,28 @@ async function decodedFrom(frame) {
   return { fed: [...fed], shown };
 }
 
-async function fedTo(target, change = (data) => data) {
+async function fedTo(
+  target,
+  { file = "h264-open-gop.mp4", change = (data) => data, read = () => {} } = {},
+) {
   const input = new Input({
     source: new BufferSource(
       await readFile(
-        new URL("../../../../tests/corpus/h264-open-gop.mp4", import.meta.url),
+        new URL(`../../../../tests/corpus/${file}`, import.meta.url),
       ),
     ),
     formats: ALL_FORMATS,
   });
+  fed.length = 0;
+  const sink = new PictureSink(await input.getPrimaryVideoTrack());
   const { packets } = EncodedPacketSink.prototype;
   EncodedPacketSink.prototype.packets = async function* (...range) {
-    for await (const packet of packets.apply(this, range))
+    for await (const packet of packets.apply(this, range)) {
       yield packet.clone({ data: change(packet.data.slice()) });
+      read(sink, Math.round(packet.timestamp * FPS));
+    }
   };
-  fed.length = 0;
   try {
-    const sink = new PictureSink(await input.getPrimaryVideoTrack());
     sink.skipTo(target / FPS);
     for await (const sample of sink.samples(0)) sample.close();
   } finally {
@@ -103,12 +108,34 @@ test("a decode to a later picture is fed none before it that no other picture ne
   );
 });
 
+test("an earlier picture asked while packets are read is fed with all after it", async () => {
+  for (const [first, then] of [
+    [20, 17],
+    [47, 38],
+    [47, 44],
+  ]) {
+    const waiting = first - (first % 9);
+    const given = await fedTo(first - 0.5, {
+      file: "h264-long-b-runs.mp4",
+      read: (sink, picture) => {
+        if (picture === waiting) sink.skipTo((then - 0.5) / FPS);
+      },
+    });
+    assert.deepEqual(
+      given.filter((picture) => picture >= then).sort((a, b) => a - b),
+      Array.from({ length: 60 - then }, (_, index) => then + index),
+      `${first}, then ${then}`,
+    );
+    assert.ok(given.length < 60);
+  }
+});
+
 test("a packet whose H.264 units do not fit in it is still decoded", async () => {
   const pastItsEnd = (data) => {
     data.set([0x7f, 0xff, 0xff, 0xff]);
     return data;
   };
-  assert.deepEqual(await fedTo(50, pastItsEnd), await fedTo(0));
+  assert.deepEqual(await fedTo(50, { change: pastItsEnd }), await fedTo(0));
 });
 
 const upTo60 = (first) =>

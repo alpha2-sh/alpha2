@@ -50,6 +50,16 @@ A still has the size and the turn its header gives, and square pixels: a print r
 | WebP, lossy | The alpha flag, or an `ALPH` chunk | Without both | - |
 | WebP, lossless | The alpha flag or the `alpha_is_used` bit | - | Without both, since the format calls that bit a hint |
 
+## Edit lists
+
+An MP4 or MOV track can play pieces of its media, each a range that an edit names.
+
+- A picture plays at the edit's start plus its composition time minus the media time of the edit.
+- A picture already on screen where an edit begins is shown from the edit's start until the next picture.
+- The last picture of a piece ends where its edit ends. Pictures wholly outside every edit are decoded where others need them, and not shown.
+- An edit without media is a gap: nothing plays in it.
+- Movie fragments keep the times their composition offsets state, negative ones included.
+
 ## Sound
 
 A file has sound when it has a track of one of these codecs: AAC, MP2, MP3, Opus, Vorbis, FLAC, ALAC, AC-3, E-AC-3, DTS or PCM, A-law and mu-law included. A track of another codec is listed with the streams, and `audio.stream` counts it, but it gives the fingerprint no audio.

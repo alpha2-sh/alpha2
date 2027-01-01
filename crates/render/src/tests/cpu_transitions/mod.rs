@@ -10,7 +10,7 @@ mod wipes;
 mod zoom_blur;
 
 use super::cpu_bounds::{Random, drawn, layer, renderer};
-use super::cpu_parity::{Parity, Side, Tolerance, test_card};
+use super::cpu_parity::{Parity, Side, TestPicture, Tolerance, test_card};
 use crate::{EffectId, EffectParams, EffectRuntime, ParamValue, RenderSize};
 
 fn size() -> RenderSize {
@@ -19,7 +19,7 @@ fn size() -> RenderSize {
 
 /// A premultiplied picture unlike `test_card`: diagonal bands over a vertical ramp, a
 /// translucent corner and a transparent patch.
-fn band_card(size: RenderSize) -> Vec<u8> {
+pub(super) fn band_card(size: RenderSize) -> Vec<u8> {
     let palette = [
         [220_u32, 40, 60],
         [30, 190, 90],
@@ -112,6 +112,69 @@ fn check_progress(
                 );
             }
         }
+    }
+}
+
+type Params = [(&'static str, ParamValue)];
+
+struct Pair {
+    parity: Parity,
+    size: RenderSize,
+    from: TestPicture,
+    to: TestPicture,
+}
+
+impl Pair {
+    fn of(size: RenderSize, from: &[u8], to: &[u8]) -> Self {
+        let parity = Parity::new();
+        Self {
+            from: parity.picture(size, from),
+            to: parity.picture(size, to),
+            parity,
+            size,
+        }
+    }
+
+    fn white_to_black(size: RenderSize) -> Self {
+        let pixels = size.width as usize * size.height as usize;
+        Self::of(
+            size,
+            &[255].repeat(pixels * 4),
+            &[0, 0, 0, 255].repeat(pixels),
+        )
+    }
+
+    fn drawn(&self, side: Side, name: &str, values: &Params, progress: f32) -> Vec<u8> {
+        self.parity.pixels(side, self.size, |graph, side| {
+            let from = graph.add_source(self.from.view(side));
+            let to = graph.add_source(self.to.view(side));
+            let mut params = EffectParams::new();
+            for (param, value) in values {
+                params.insert(*param, value.clone());
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let ratio = self.size.width as f32 / self.size.height as f32;
+            graph.add_transition(
+                EffectId::new(format!("alpha2.transition.{name}"), 1),
+                from,
+                to,
+                params,
+                EffectRuntime {
+                    progress,
+                    ratio,
+                    ..Default::default()
+                },
+            )
+        })
+    }
+
+    fn blackness(&self, side: Side, name: &str, values: &Params, progress: f32) -> f64 {
+        let pixels = self.drawn(side, name, values, progress);
+        let (pixels, _) = pixels.as_chunks::<4>();
+        let red: u64 = pixels.iter().map(|pixel| u64::from(pixel[0])).sum();
+        #[allow(clippy::cast_precision_loss)]
+        let white = red as f64 / (255 * pixels.len()) as f64;
+        1.0 - white
     }
 }
 
