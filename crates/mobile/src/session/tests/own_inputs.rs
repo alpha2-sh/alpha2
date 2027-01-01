@@ -265,3 +265,61 @@ fn a_still_over_the_next_ones_source_is_refused() {
     refused(answer.map(drop), "the asset \"two\"");
     assert_eq!(std::fs::read(&second).expect("read"), before);
 }
+
+const RESERVED_TAGS: [&str; 3] = ["a2partial", "a2probe1", "a2probe2"];
+
+#[test]
+fn an_input_at_a_name_an_output_uses_for_itself_is_refused_and_kept() {
+    for tag in RESERVED_TAGS {
+        let dir = scratch_dir(&format!("reserved-{tag}"));
+        let image = dir.join(format!("out.{tag}.png"));
+        picture(&image);
+        let before = std::fs::read(&image).expect("read");
+        let out = dir.join("out.png");
+        refused(still(&image, &[&out]), "the asset \"pic\"");
+        refused(source_picture(&image, &out), "the asset \"pic\"");
+        let film = dir.join(format!("film.{tag}.mkv"));
+        picture(&film);
+        refused(
+            export(ExportRequest {
+                assets: assets(&[("pic", &film)]),
+                output_path: text(&dir.join("film.mkv")),
+                ..ExportRequest::default()
+            }),
+            "the asset \"pic\"",
+        );
+        assert_eq!(std::fs::read(&image).expect("the still's input"), before);
+        assert_eq!(std::fs::read(&film).expect("the film's input"), before);
+        assert!(!out.exists() && !dir.join("film.mkv").exists());
+    }
+}
+
+#[test]
+fn outputs_that_use_each_others_names_are_refused() {
+    let dir = scratch_dir("reserved-outputs");
+    let logo = dir.join("logo.png");
+    picture(&logo);
+    let outputs = [dir.join("a.png"), dir.join("a.a2partial.png")];
+    refused(
+        still(&logo, &[&outputs[0], &outputs[1]]),
+        "two stills write one file",
+    );
+    let stem = |name: &str| crate::export_audio::StemRequest {
+        node: crate::export_audio::AudioNode::Track { id: "t".into() },
+        tap: None,
+        output_path: text(&dir.join(name)),
+        audio_codec: None,
+        audio_quality: None,
+    };
+    refused(
+        export(ExportRequest {
+            assets: assets(&[("pic", &logo)]),
+            output_path: text(&dir.join("out.mkv")),
+            include_audio: true,
+            stems: vec![stem("x.wav"), stem("x.a2partial.wav")],
+            ..ExportRequest::default()
+        }),
+        "two outputs of the export write one file",
+    );
+    assert!(outputs.iter().all(|output| !output.exists()));
+}

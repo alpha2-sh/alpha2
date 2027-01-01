@@ -8247,12 +8247,12 @@
         },
         {
           "const": "longest_freeze",
-          "description": "As long as its longest; shorter clips hold their last frame.",
+          "description": "As long as its longest. A cell plays its own length first, then holds its last frame.",
           "type": "string"
         },
         {
           "const": "longest_loop",
-          "description": "As long as its longest; shorter clips play again from their start.",
+          "description": "As long as its longest. A cell plays its own length first, then again from its start.",
           "type": "string"
         }
       ]

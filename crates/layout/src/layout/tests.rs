@@ -1045,6 +1045,115 @@ fn an_image_box_is_sized_as_a_replaced_element_from_its_natural_size() {
     assert_eq!((right - left, bottom - top), (200.0, 200.0));
 }
 
+fn padded(node: &serde_json::Value, padding: u32) -> serde_json::Value {
+    let mut node = node.clone();
+    node["padding"] = constant(json!(format!("{padding}px")));
+    node
+}
+
+#[test]
+fn a_padded_text_is_as_high_as_its_lines_in_every_container() {
+    let rasterizer = fixture();
+    let content =
+        "Shipping starts on Monday and every order placed before noon leaves the same day";
+    let text = json!({ "text": constant(json!(content)), "font_size": constant(json!("40px")) });
+    let pixels = |value: u32| constant(json!(format!("{value}px")));
+    let with = |key: &str, value: serde_json::Value, padding: u32| {
+        let mut text = padded(&text, padding);
+        text[key] = value;
+        text
+    };
+    let wrapped = |direction: &str, width: u32, child: serde_json::Value| {
+        let align = if direction == "row" {
+            "start"
+        } else {
+            "stretch"
+        };
+        json!({ "align_items": "start", "children": [{
+            "width": pixels(width), "flex_direction": direction, "align_items": align,
+            "children": [child],
+        }] })
+    };
+    let container = |name: &str, width: u32, padding: u32| match name {
+        "maximum width" => {
+            json!({ "align_items": "start",
+                "children": [with("max_width", pixels(width), padding)] })
+        }
+        "width" => {
+            json!({ "align_items": "start",
+                "children": [with("width", pixels(width), padding)] })
+        }
+        "shrinking in a row" => wrapped("row", width, padded(&text, padding)),
+        "growing in a row" => wrapped("row", width, with("flex_grow", constant(json!(1)), padding)),
+        "stretched in a column" => wrapped("column", width, padded(&text, padding)),
+        "centered in a column" => {
+            json!({ "flex_direction": "column", "align_items": "center",
+                "children": [with("max_width", pixels(width), padding)] })
+        }
+        _ => {
+            json!({ "display": "grid", "grid_template_columns": format!("{width}px"),
+                "align_items": "start", "children": [padded(&text, padding)] })
+        }
+    };
+    let height = |root: serde_json::Value| {
+        let layout = resolved(&rasterizer, &node(root), size(1280, 720));
+        let text = layout
+            .nodes
+            .iter()
+            .find(|node| node.line_count.is_some())
+            .expect("a text node");
+        text.border[3] - text.border[1]
+    };
+    let mut wrong = Vec::new();
+    for name in [
+        "maximum width",
+        "width",
+        "shrinking in a row",
+        "growing in a row",
+        "stretched in a column",
+        "centered in a column",
+        "grid cell",
+    ] {
+        for width in (300..=700).step_by(25) {
+            let boxed = height(container(name, width, 40));
+            let bare = height(container(name, width - 80, 0)) + 80.0;
+            if boxed.to_bits() != bare.to_bits() {
+                wrong.push((name, width, boxed, bare));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+}
+
+#[test]
+fn a_padded_image_keeps_the_ratio_of_its_content_box() {
+    let image = |width: u32, padding: u32| {
+        padded(
+            &json!({ "width": constant(json!(format!("{width}px"))), "image": { "input": "photo" } }),
+            padding,
+        )
+    };
+    let root = node(json!({
+        "flex_direction": "column", "align_items": "start",
+        "children": [image(320, 40), image(480, 40), image(480, 80), image(320, 0), image(480, 0)],
+    }));
+    let pictures = std::collections::BTreeMap::from([(
+        "photo".to_owned(),
+        alpha2_eval::ImagePicture {
+            size: (1920, 1080),
+            share: alpha2_model::Vec2::new(1.0, 1.0),
+        },
+    )]);
+    let evaluated =
+        LayoutPlan::with_images(&root, (2000, 2000), &pictures).evaluate(MediaTime::ZERO);
+    let layout = resolve(&evaluated, size(2000, 2000), &[]);
+    let heights = layout.nodes[1..]
+        .iter()
+        .map(|node| node.border[3] - node.border[1])
+        .collect::<Vec<_>>();
+    assert_eq!(heights, [215.0, 305.0, 340.0, 180.0, 270.0]);
+}
+
 fn moving_bar_with_texts(texts: usize) -> LayoutNode {
     let bar = json!({ "width": { "mode": "keyframes", "keyframes": [
         { "time": 0, "value": 0.0, "interpolation": { "type": "linear" } },

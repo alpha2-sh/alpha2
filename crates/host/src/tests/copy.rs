@@ -671,3 +671,105 @@ fn an_hevc_source_with_an_alpha_layer_is_not_copied() {
     assert_eq!(error.code, "COPY_INELIGIBLE", "{error:?}");
     assert!(error.message.contains("alpha"), "{error:?}");
 }
+
+#[test]
+fn sound_a_copy_would_play_otherwise_is_the_renders_beside_copied_pictures() {
+    use crate::config::ExportStrategy;
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let directory = scratch_directory("packet-copy-edited-sound");
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let project = json!({
+        "schema_version": 1, "id": "copy", "name": "Copy",
+        "settings": {"width": 128, "height": 96, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+        "sources": [{"id": "video", "locator": "fixture://video", "kind": "video", "has_audio": true}],
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [{
+            "id": "clip", "source_id": "video",
+            "timeline_range": {"start": 0, "end": 2 * second},
+            "source_range": {"start": 0, "end": 2 * second}
+        }]}]},
+        "audio": {"limiter": null}
+    });
+    let heard = |path: &Path| {
+        let mut decoder = alpha2_native::NativeAudioDecoder::open(path, 48_000).expect("open");
+        let mut samples = Vec::new();
+        while let alpha2_media::DecodeEvent::Audio(block) =
+            decoder.decode_next(&CancelToken::default()).expect("sound")
+        {
+            samples.extend_from_slice(&block.channels[0]);
+        }
+        samples
+    };
+    let fixture = std::fs::read(corpus("h264-bt709-copy.mp4")).expect("fixture");
+    for (name, edits, container, copied) in [
+        (
+            "two-parts",
+            &[(500, 1_024), (1_000, 49_024)][..],
+            "mp4",
+            false,
+        ),
+        (
+            "two-parts",
+            &[(500, 1_024), (1_000, 49_024)][..],
+            "mkv",
+            false,
+        ),
+        ("hidden-start", &[(1_100, 44_032)][..], "mkv", false),
+        ("hidden-start", &[(1_100, 44_032)][..], "mp4", true),
+        ("whole", &[(2_000, 1_024)][..], "mkv", true),
+    ] {
+        let label = format!("{name}.{container}");
+        let source = directory.join(format!("{name}-source.mp4"));
+        std::fs::write(
+            &source,
+            alpha2_test_support::mp4::with_sound_edits(&fixture, edits),
+        )
+        .expect("source");
+        let mut export = |strategy: ExportStrategy| {
+            let output = directory.join(format!("{name}-{strategy:?}.{container}"));
+            host.strategy = strategy;
+            let result = host.export(
+                crate::tests::request_project(&project),
+                &crate::tests::sources([("video".to_owned(), source.clone())]),
+                &HashMap::new(),
+                Vec::new(),
+                0,
+                2 * second,
+                RateRequest { num: 30, den: 1 },
+                true,
+                crate::protocol::ResolvedFormat {
+                    container: alpha2_media::Container::from_extension(container)
+                        .expect("container"),
+                    video: if strategy == ExportStrategy::Render {
+                        NativeVideoCodec::Mpeg4Part2
+                    } else {
+                        NativeVideoCodec::H264
+                    },
+                    audio: NativeAudioCodec::Aac,
+                    pixels: alpha2_media::PixelLayout::YUV420P,
+                },
+                None,
+                VideoQualityRequest::Level(QualityLevel::High),
+                AudioQualityRequest::Level(QualityLevel::High),
+                None,
+                output.clone(),
+                &mut |_| Ok(()),
+            );
+            host.strategy = ExportStrategy::Render;
+            (result.expect(&label), output)
+        };
+        let (result, output) = export(ExportStrategy::PreferCopy);
+        assert_eq!(result["videoPipeline"], json!("packet-copy"), "{result}");
+        let because = result["audioCopyIneligible"].as_str();
+        assert_eq!(because.is_none(), copied, "{label}: {because:?}");
+        let mut pictures = alpha2_native::NativeDecoder::open(&output).expect("open");
+        let first = pictures
+            .peek_video_pts(&CancelToken::default())
+            .expect("peek");
+        assert_eq!(first, Some(MediaTime::ZERO), "{label}");
+        if !copied {
+            let (_, rendered) = export(ExportStrategy::Render);
+            assert!(heard(&output) == heard(&rendered), "{label}: the sound");
+        }
+    }
+}

@@ -747,6 +747,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`lint.hdr_source`](diagnostics/codes.md#linthdr_source): A high-dynamic-range source in a project whose color pipeline refuses HDR, so rendering it fails.
 - [`lint.hidden_clip`](diagnostics/codes.md#linthidden_clip): A clip wholly covered for its whole time by an opaque full-frame clip on a later track.
 - [`lint.highlight_without_timed_runs`](diagnostics/codes.md#linthighlight_without_timed_runs): A highlight over a text with no timed run, which draws nothing.
+- [`lint.lasts_past_end`](diagnostics/codes.md#lintlasts_past_end): A raw fragment lasts past the video's end, so the video is longer than its length.
 - [`lint.many_shifted_reads`](diagnostics/codes.md#lintmany_shifted_reads): A clip whose composition reads one host-supplied video at more than four other times.
 - [`lint.motion_blur_without_motion`](diagnostics/codes.md#lintmotion_blur_without_motion): A clip or transform node marked for motion blur that does not move.
 - [`lint.off_frame_boundary`](diagnostics/codes.md#lintoff_frame_boundary): A boundary of a picture, a caption or a transition that is not where a project frame starts, so the change shows at the next frame.

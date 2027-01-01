@@ -212,6 +212,33 @@ test("ripple edits reach sync-locked tracks, and a locked or cut one refuses", (
   assert.equal(conflict.error.code, "sync_conflict");
 });
 
+test("a ripple trim and a ripple retime refuse content of a sync track in the time that closes", () => {
+  const e = createEditor({ document: document() });
+  e.dispatch({ type: "track.metadata", id: "A1", patch: { syncLock: true } });
+  e.dispatch({
+    type: "clip.trim",
+    id: "music",
+    edge: "end",
+    at: 4.5 * S,
+  });
+  const shorter = [
+    { type: "clip.trim", id: "two", edge: "end", at: 3 * S, ripple: true },
+    { type: "clip.retime", id: "two", duration: S, ripple: true },
+  ];
+  for (const command of shorter) {
+    assert.equal(e.dispatch(command).ok, true, command.type);
+    e.undo();
+  }
+  e.dispatch({ type: "clip.move", id: "music", at: 3.25 * S });
+  const before = e.document;
+  for (const command of shorter) {
+    const refused = e.dispatch(command);
+    assert.equal(refused.ok, false, command.type);
+    assert.equal(refused.error.code, "sync_conflict", command.type);
+    assert.equal(e.document, before);
+  }
+});
+
 test("slip, slide, and retime are single undoable commands that respect locks", () => {
   const e = createEditor({ document: document() });
   const source = (id) => e.query().clips.get(id).clip.source_range;

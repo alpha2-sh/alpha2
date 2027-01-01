@@ -31,7 +31,7 @@ pub use extract::{ExtractHostRequest, PluginRequest};
 pub use location::{MAX_MEDIA_URL_BYTES, MediaLocation};
 use location::{refuse_url, refuse_urls};
 pub use media::{
-    ComposeRequest, ConformRequest, EditRequest, ExportMedia, ProjectJson, ProxyRequest, output_key,
+    ComposeRequest, ConformRequest, EditRequest, ExportMedia, ProjectJson, ProxyRequest,
 };
 pub use process::ProcessPluginHostRequest;
 pub use proxy::{

@@ -141,8 +141,8 @@ How long a grid of clips of different lengths lasts.
 | Value | Text |
 |---|---|
 | `"shortest"` | As long as its shortest cell. |
-| `"longest_freeze"` | As long as its longest; shorter clips hold their last frame. |
-| `"longest_loop"` | As long as its longest; shorter clips play again from their start. |
+| `"longest_freeze"` | As long as its longest. A cell plays its own length first, then holds its last frame. |
+| `"longest_loop"` | As long as its longest. A cell plays its own length first, then again from its start. |
 
 ## GroupTransform
 

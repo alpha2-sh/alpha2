@@ -2,6 +2,9 @@ use serde_json::{Value, json};
 
 use crate::{Facts, bind_json, compile_json, requirements_json};
 
+mod holds;
+mod lengths;
+
 const SECOND: i64 = 120_000;
 
 fn facts() -> Value {
@@ -53,6 +56,10 @@ fn compile(spec: &Value) -> Value {
     let text = compile_json(&spec.to_string(), &facts().to_string(), &[])
         .unwrap_or_else(|error| panic!("{error}"));
     serde_json::from_str(&text).expect("JSON")
+}
+
+fn project(compiled: &Value) -> alpha2_model::Project {
+    serde_json::from_value(compiled["project"].clone()).expect("a project")
 }
 
 fn compile_error(spec: &Value) -> String {
@@ -2200,8 +2207,13 @@ fn a_video_shorter_or_longer_than_its_node_does_what_it_says() {
     assert_eq!(span(&slowed[0], "timeline_range"), 40 * SECOND);
     assert_eq!(span(&slowed[0], "source_range"), 31 * SECOND);
     let blank = video_clips(&json!({"duration": 40, "when_short": "blank"})).expect("compiles");
-    assert_eq!(blank.len(), 1);
-    assert_eq!(span(&blank[0], "timeline_range"), 31 * SECOND);
+    assert_eq!(blank.len(), 2);
+    assert_eq!(
+        blank[0]["timeline_range"],
+        json!({"start": 31 * SECOND, "end": 40 * SECOND}),
+        "nothing is drawn to the end"
+    );
+    assert_eq!(span(&blank[1], "timeline_range"), 31 * SECOND);
     assert!(video_clips(&json!({"duration": 40, "when_short": "error"})).is_err());
 
     let trimmed = video_clips(&json!({"duration": 10})).expect("compiles");

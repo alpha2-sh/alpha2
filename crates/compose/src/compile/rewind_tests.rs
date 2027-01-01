@@ -50,17 +50,7 @@ fn a_rewound_context_holds_what_it_held() {
         serde_json::from_value(json!({"body": {"type": "color", "color": "#000000"}}))
             .expect("a spec");
     let mut context = Context::new(&spec, &facts, &[]).expect("a context");
-    let slot = Slot {
-        start: 0,
-        len: 600_000,
-        rect: context.canvas_rect(),
-        hold: Hold::None,
-        ramp: None,
-        owners: BTreeSet::new(),
-        motions: Vec::new(),
-        pending: Vec::new(),
-        delay: 0,
-    };
+    let slot = Slot::whole(600_000, context.canvas_rect(), BTreeSet::new());
     let kept = context.lower(&kept, "kept").expect("lowers");
     let dropped = context.lower(&dropped, "dropped").expect("lowers");
     context

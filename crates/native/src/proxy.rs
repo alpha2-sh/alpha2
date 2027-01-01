@@ -23,6 +23,7 @@ use crate::encode::EncodeStageTimings;
 use crate::mux::{AudioStream, Muxer, VideoStream};
 use crate::partial::{PartialOutput, PublishReport};
 use crate::passthrough::CopyError;
+use crate::sound_scan::{SoundScan, is_outside_edits};
 use crate::{DecodePolicy, FileFacts, NativeAudioDecoder};
 
 const AAC_BIT_RATE_PER_CHANNEL: u32 = 64_000;
@@ -106,7 +107,7 @@ impl ProxyOriginal {
             sound: audio.map(|(stream, sample_rate, aac)| OriginalSound {
                 stream,
                 sample_rate,
-                copyable: aac && in_mp4 && sound.is_whole(),
+                copyable: aac && in_mp4 && sound.refusal().is_none(),
             }),
         })
     }
@@ -218,28 +219,6 @@ impl PictureScan {
         self.starts.dedup();
         (!self.starts.is_empty()).then_some((self.starts, self.end))
     }
-}
-
-#[derive(Default)]
-struct SoundScan {
-    heard: bool,
-    refused: bool,
-}
-
-impl SoundScan {
-    fn push(&mut self, packet: &AVPacket) {
-        let outside = is_outside_edits(packet);
-        self.refused |= packet.pts == ffi::AV_NOPTS_VALUE || (self.heard && outside);
-        self.heard |= !outside;
-    }
-
-    const fn is_whole(&self) -> bool {
-        self.heard && !self.refused
-    }
-}
-
-fn is_outside_edits(packet: &AVPacket) -> bool {
-    packet.flags & ffi::AV_PKT_FLAG_DISCARD.cast_signed() != 0
 }
 
 /// What becomes of the original's sound in a proxy.
@@ -481,6 +460,7 @@ impl SoundTrack {
                 Ok(AudioStream::Copy {
                     parameters: stream.codecpar().clone(),
                     time_base: stream.time_base,
+                    codec_delay: MediaTime::ZERO,
                 })
             }
             Self::Decoded(sound) => match sound.aac {
@@ -488,6 +468,7 @@ impl SoundTrack {
                 None => Ok(AudioStream::Copy {
                     parameters: pcm_parameters(sound.sample_rate, &sound.speakers)?,
                     time_base: sample_base(sound.sample_rate)?,
+                    codec_delay: MediaTime::ZERO,
                 }),
             },
         }

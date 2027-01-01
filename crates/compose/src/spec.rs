@@ -611,9 +611,9 @@ pub enum GridLength {
     /// As long as its shortest cell.
     #[default]
     Shortest,
-    /// As long as its longest; shorter clips hold their last frame.
+    /// As long as its longest. A cell plays its own length first, then holds its last frame.
     LongestFreeze,
-    /// As long as its longest; shorter clips play again from their start.
+    /// As long as its longest. A cell plays its own length first, then again from its start.
     LongestLoop,
 }
 

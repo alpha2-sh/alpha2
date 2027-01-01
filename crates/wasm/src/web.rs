@@ -111,6 +111,23 @@ pub fn rounding_quantum(timestamps: &[i64]) -> i64 {
     alpha2_time::rounding_quantum(timestamps)
 }
 
+/// The frame grid a video stream's first timestamps (in time base units of `num / den` seconds)
+/// show ([`alpha2_time::picture_grid`]), or `undefined` for none: the rate's numerator and
+/// denominator, then in ticks the phase, half a rounding unit, the lead and the reach.
+#[wasm_bindgen(js_name = pictureGrid)]
+#[must_use]
+pub fn picture_grid(timestamps: &[i64], num: i64, den: i64) -> Option<Vec<i64>> {
+    let grid = alpha2_time::picture_grid(timestamps, num, den)?;
+    Some(vec![
+        i64::from(grid.rate().numerator()),
+        i64::from(grid.rate().denominator()),
+        grid.phase().ticks(),
+        grid.half_unit().ticks(),
+        grid.lead().ticks(),
+        grid.reach().ticks(),
+    ])
+}
+
 /// Resolves a quality level into the rate control every sink encodes with, as JSON
 /// `{ "bitrate", "mode", "quantizer" }`. The native host calls the same engine function.
 #[wasm_bindgen(js_name = resolveRateControl)]

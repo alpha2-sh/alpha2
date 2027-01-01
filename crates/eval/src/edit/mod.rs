@@ -26,6 +26,8 @@ mod surface_corpus_tests;
 #[cfg(test)]
 mod tests;
 
+pub use split::clip_window;
+
 pub use json::{EditFailure, EditedJson, apply_json, baked_values_json};
 pub use request::{
     BakeTarget, Created, CuesRemoved, DataRef, EditError, EditReport, EditRequest, Moved,
