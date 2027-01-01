@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use alpha2_media::CancelToken;
+use alpha2_model::MediaKind;
 use serde_json::{Value, json};
 
 use crate::error::Alpha2Error;
@@ -42,7 +43,8 @@ pub(crate) trait Platform: Send + Sync {
     /// The codecs and containers discovered here, as the capabilities' `media` member.
     fn media_capabilities(&self) -> Value;
 
-    fn open_check(&self, path: &std::path::Path) -> Result<Option<String>, String>;
+    fn open_check(&self, path: &std::path::Path, kind: MediaKind)
+    -> Result<Option<String>, String>;
 
     /// Runs `job` to its end on the calling thread.
     fn export(&self, job: ExportJob) -> Result<ExportOutcome, Alpha2Error>;
@@ -142,8 +144,12 @@ impl Platform for MediaPlatform {
         })
     }
 
-    fn open_check(&self, path: &std::path::Path) -> Result<Option<String>, String> {
-        crate::export::probe_source(path, &self.media)
+    fn open_check(
+        &self,
+        path: &std::path::Path,
+        kind: MediaKind,
+    ) -> Result<Option<String>, String> {
+        crate::export::probe_source(path, kind, &self.media)
     }
 
     fn export(&self, job: ExportJob) -> Result<ExportOutcome, Alpha2Error> {
@@ -174,7 +180,11 @@ impl Platform for NoMedia {
         json!({ "containers": [], "videoDecoders": [], "videoEncoders": [], "audioEncoders": [] })
     }
 
-    fn open_check(&self, path: &std::path::Path) -> Result<Option<String>, String> {
+    fn open_check(
+        &self,
+        path: &std::path::Path,
+        _kind: MediaKind,
+    ) -> Result<Option<String>, String> {
         match crate::export::open_still(path).map_err(|error| error.to_string())? {
             Some(_) => Ok(None),
             None => Err(unsupported().to_string()),

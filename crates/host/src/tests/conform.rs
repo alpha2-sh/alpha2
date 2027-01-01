@@ -978,3 +978,100 @@ fn conform_reports_data_made_from_other_media_as_stale() {
     assert_eq!(stale[0].data.as_str(), "track");
     assert!(relinked.report.ready, "stale data never blocks");
 }
+
+/// A RIFF WAVE file of two blocks of IMA ADPCM (format tag 0x11), which FFmpeg reads and the
+/// decoder list leaves out.
+fn write_adpcm_wav(path: &Path) {
+    const BLOCK: u16 = 256;
+    const SAMPLES_PER_BLOCK: u16 = (BLOCK - 4) * 2 + 1;
+    let data = vec![0_u8; usize::from(BLOCK) * 2];
+    let mut fmt = Vec::new();
+    for word in [0x11_u16, 1] {
+        fmt.extend(word.to_le_bytes());
+    }
+    for long in [8_000_u32, 4_055] {
+        fmt.extend(long.to_le_bytes());
+    }
+    for word in [BLOCK, 4, 2, SAMPLES_PER_BLOCK] {
+        fmt.extend(word.to_le_bytes());
+    }
+    let mut body = b"WAVE".to_vec();
+    for (name, chunk) in [(b"fmt ", &fmt), (b"data", &data)] {
+        body.extend(name);
+        body.extend(u32::try_from(chunk.len()).expect("size").to_le_bytes());
+        body.extend(chunk);
+    }
+    let mut file = b"RIFF".to_vec();
+    file.extend(u32::try_from(body.len()).expect("size").to_le_bytes());
+    file.extend(body);
+    std::fs::write(path, file).expect("fixture");
+}
+
+#[test]
+fn conform_blocks_a_source_whose_file_lacks_its_stream() {
+    use alpha2_assets::MediaPurpose;
+    let directory = scratch_directory("missing-stream");
+    let adpcm = directory.join("adpcm.wav");
+    write_adpcm_wav(&adpcm);
+    let with = |kind: &str| {
+        let track = if kind == "audio" { "audio" } else { "video" };
+        json!({
+            "schema_version": 1, "id": "kinds", "name": "Kinds",
+            "settings": {"width": 96, "height": 64, "frame_rate": {"num": 12, "den": 1}, "sample_rate": 48_000},
+            "sources": [{"id": "s", "locator": "asset://s", "kind": kind}],
+            "timeline": {"tracks": [{"id": "t", "name": "T", "kind": track, "clips": [{
+                "id": "clip", "source_id": "s",
+                "timeline_range": {"start": 0, "end": 12_000},
+                "source_range": {"start": 0, "end": 12_000}
+            }]}]}
+        })
+    };
+    for (kind, path, expected) in [
+        (
+            "video",
+            corpus("audio-only-aac-priming.m4a"),
+            Some("the file has no picture alpha2 reads"),
+        ),
+        (
+            "image",
+            corpus("audio-only-aac-priming.m4a"),
+            Some("the file has no picture alpha2 reads"),
+        ),
+        (
+            "audio",
+            corpus("video-only.mp4"),
+            Some("the file has no sound alpha2 reads"),
+        ),
+        (
+            "audio",
+            adpcm,
+            Some("the file has no sound alpha2 reads (its codec is adpcm_ima_wav)"),
+        ),
+        ("video", corpus("parity-image.png"), None),
+        ("image", corpus("video-only.mp4"), None),
+        ("audio", corpus("audio-two-streams.mov"), None),
+        ("audio", corpus("audio-disallowed-first.mov"), None),
+        ("video", corpus("audio-undecodable.mp4"), None),
+    ] {
+        let resolved = resolve(
+            &with(kind),
+            &[("s", path.clone())],
+            &[],
+            MediaPurpose::ExportOriginal,
+        );
+        let name = path.display();
+        assert_eq!(
+            resolved.report.ready,
+            expected.is_none(),
+            "{kind} {name}: {:?}",
+            resolved.report
+        );
+        if let Some(expected) = expected {
+            assert_eq!(
+                crate::assets::blocking_summary(&resolved.report),
+                format!("the project's media is not ready: s: {expected}"),
+                "{kind} {name}"
+            );
+        }
+    }
+}

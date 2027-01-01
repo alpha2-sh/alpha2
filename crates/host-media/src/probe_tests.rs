@@ -382,3 +382,29 @@ fn a_still_is_an_opaque_picture_only_when_its_headers_say_so() {
     assert_eq!(shape("parity-image.png"), Some((96, 64)));
     assert_eq!(shape("webp-lossy-alpha-37x20.webp"), None);
 }
+
+#[test]
+fn a_file_without_pictures_or_sound_is_evidence_and_no_media() {
+    let mut bytes = std::fs::read(corpus("video-only.mp4")).expect("corpus");
+    for at in 0..bytes.len() - 4 {
+        if &bytes[at..at + 4] == b"vide" {
+            bytes[at..at + 4].copy_from_slice(b"meta");
+        }
+    }
+    let path = std::env::temp_dir().join(format!("alpha2-no-media-{}.mp4", std::process::id()));
+    std::fs::write(&path, bytes).expect("fixture");
+    let cancel = CancelToken::default();
+    let found = file_evidence(&path, false, &cancel);
+    let refused = probe_file(&path, false, &cancel);
+    std::fs::remove_file(&path).expect("removed");
+    assert_eq!(
+        found.expect("evidence").fingerprint.streams,
+        Some(StreamTopology::default())
+    );
+    assert_eq!(
+        refused,
+        Err(ProbeError::Unsupported(
+            "the file has no video or audio track".into()
+        ))
+    );
+}

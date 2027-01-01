@@ -101,7 +101,7 @@ export async function probeEvidence(
     }
     const duration_ticks = await mediaEndTicks(input, file, engine);
     return {
-      ...(video || audio ? { streams } : {}),
+      streams,
       ...(duration_ticks === null ? {} : { duration_ticks }),
       ...(color ? { color } : {}),
     };

@@ -2786,7 +2786,9 @@ class MediaFingerprint(TypedDict):
     modified_ms: NotRequired[int | None]
     """The file's modification time, in milliseconds since the Unix epoch."""
     streams: NotRequired[StreamTopology | None]
-    """The streams the file carries."""
+    """The streams the file carries: empty for a measured file without pictures or sound that
+    alpha2 reads, absent when they were not measured.
+    """
 
 
 MediaKind: TypeAlias = Literal["video", "audio", "image", "generated", "composition", "adjustment"]

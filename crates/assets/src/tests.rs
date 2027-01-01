@@ -1,7 +1,7 @@
 use alpha2_media::{ColorMetadata, SourceId};
 use alpha2_model::{
     AudioStreamShape, ChannelMap, ChannelTerm, ColorPipeline, HdrSources, MediaFingerprint,
-    Project, StreamTopology, VideoStreamShape,
+    MediaKind, Project, StreamTopology, VideoStreamShape,
 };
 use alpha2_time::{FrameRate, MediaTime};
 use serde_json::json;
@@ -1229,5 +1229,124 @@ fn data_made_from_other_media_is_reported_stale() {
     assert_eq!(
         conform(&project, &offline, MediaPurpose::Preview).stale_data,
         Vec::new()
+    );
+}
+
+#[test]
+fn a_source_whose_file_has_no_stream_of_its_kind_blocks_every_purpose() {
+    let picture = || Some(alpha2_model::VideoStreamShape::new(1920, 1080, None));
+    let sound = || Some(alpha2_model::AudioStreamShape::new(2, 48_000));
+    let original = |streams: Option<StreamTopology>, listed: Vec<AudioStreamFacts>| AssetEntry {
+        audio_streams: Some(listed),
+        ..entry(
+            OriginalState::Online {
+                fingerprint: MediaFingerprint {
+                    streams,
+                    ..MediaFingerprint::default()
+                },
+            },
+            Vec::new(),
+        )
+    };
+    let adpcm = || {
+        let mut facts = AudioStreamFacts::new(1, false);
+        facts.codec = Some("adpcm_ima_wav".into());
+        facts
+    };
+    let missing = |stream, codec: Option<&str>| {
+        Some(ConformIssue::MissingStream {
+            stream,
+            codec: codec.map(str::to_owned),
+        })
+    };
+    let topology = |video, audio| Some(StreamTopology { video, audio });
+    let (video, audio) = (
+        crate::MissingStreamKind::Video,
+        crate::MissingStreamKind::Audio,
+    );
+    for (kind, streams, listed, expected) in [
+        (
+            MediaKind::Video,
+            topology(None, sound()),
+            vec![],
+            missing(video, None),
+        ),
+        (
+            MediaKind::Image,
+            topology(None, sound()),
+            vec![],
+            missing(video, None),
+        ),
+        (
+            MediaKind::Video,
+            topology(None, None),
+            vec![],
+            missing(video, None),
+        ),
+        (
+            MediaKind::Audio,
+            topology(picture(), None),
+            vec![],
+            missing(audio, None),
+        ),
+        (
+            MediaKind::Audio,
+            topology(None, None),
+            vec![adpcm()],
+            missing(audio, Some("adpcm_ima_wav")),
+        ),
+        (MediaKind::Video, topology(picture(), None), vec![], None),
+        (MediaKind::Image, topology(picture(), sound()), vec![], None),
+        (MediaKind::Audio, topology(picture(), sound()), vec![], None),
+        (MediaKind::Audio, None, vec![], None),
+        (MediaKind::Video, None, vec![], None),
+        (
+            MediaKind::Audio,
+            topology(picture(), None),
+            vec![AudioStreamFacts::new(0, true)],
+            None,
+        ),
+    ] {
+        let mut project = project();
+        project
+            .sources
+            .iter_mut()
+            .filter(|source| source.is_host_supplied())
+            .for_each(|source| {
+                source.kind = kind;
+                source.fingerprint = None;
+            });
+        let catalog = catalog(original(streams.clone(), listed));
+        for purpose in [MediaPurpose::Preview, MediaPurpose::ExportOriginal] {
+            let report = conform(&project, &catalog, purpose);
+            assert_eq!(
+                report.blocking().map(|(_, issue)| issue.clone()).next(),
+                expected,
+                "{kind:?} {streams:?}"
+            );
+            assert_eq!(report.ready, expected.is_none(), "{kind:?} {streams:?}");
+        }
+    }
+
+    let proxied = AssetEntry {
+        proxies: vec![ProxyVariant {
+            made_from: MediaFingerprint::default(),
+            ..proxy("half")
+        }],
+        ..original(topology(None, sound()), vec![])
+    };
+    let json = serde_json::to_value(conform(
+        &project(),
+        &catalog(proxied),
+        MediaPurpose::Preview,
+    ))
+    .expect("report");
+    assert_eq!(
+        json["sources"][0]["issues"]
+            .as_array()
+            .and_then(|issues| issues.last()),
+        Some(&serde_json::json!(
+            {"kind": "missing_stream", "stream": "video", "blocking": true}
+        ))
     );
 }

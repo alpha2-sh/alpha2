@@ -1040,36 +1040,33 @@ pub(crate) fn source_opener(
     }
 }
 
-pub(crate) fn probe_source(path: &Path, media: &MediaBackends) -> Result<Option<String>, String> {
-    let video = open_source(
+pub(crate) fn probe_source(
+    path: &Path,
+    kind: MediaKind,
+    media: &MediaBackends,
+) -> Result<Option<String>, String> {
+    if kind == MediaKind::Audio {
+        return AudioStream::open_file(
+            path,
+            Arc::clone(&media.audio_decoders),
+            48_000,
+            None,
+            DecodePolicy::default(),
+        )
+        .map(|_| None)
+        .map_err(|error| error.to_string());
+    }
+    match open_source(
         path,
         Arc::clone(&media.video_decoders),
         StreamOptions::default(),
-    );
-    match &video {
+    ) {
         Ok(SourceStream::Video(stream)) => {
-            return Ok(stream.dropped_layer().map(|dropped| dropped.reason.clone()));
+            Ok(stream.dropped_layer().map(|dropped| dropped.reason.clone()))
         }
-        Ok(_) => return Ok(None),
-        Err(_) => {}
+        Ok(_) => Ok(None),
+        Err(error) => Err(error.to_string()),
     }
-    AudioStream::open_file(
-        path,
-        Arc::clone(&media.audio_decoders),
-        48_000,
-        None,
-        DecodePolicy::default(),
-    )
-    .map(|_| None)
-    .map_err(|audio| {
-        format!(
-            "no video ({}) and no audio ({audio})",
-            video
-                .err()
-                .map(|error| error.to_string())
-                .unwrap_or_default()
-        )
-    })
 }
 
 pub(crate) const AUDIO_WINDOW_BYTES: u64 = 256 << 20;

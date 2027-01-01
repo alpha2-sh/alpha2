@@ -37,6 +37,43 @@ pub struct MediaProbe {
     pub audio_streams: Vec<AudioStreamFacts>,
 }
 
+/// What a file is checked by: a file without pictures or sound has empty `streams`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileEvidence {
+    /// The evidence a project records of the file.
+    pub fingerprint: MediaFingerprint,
+    /// The audio tracks in container order, as an asset catalog lists them.
+    pub audio_streams: Vec<AudioStreamFacts>,
+}
+
+#[derive(Debug)]
+struct Measured {
+    kind: Option<ProbedKind>,
+    tracks: Vec<TrackFacts>,
+    evidence: FileEvidence,
+}
+
+impl Measured {
+    fn media(self) -> Result<MediaProbe, ProbeError> {
+        let FileEvidence {
+            fingerprint,
+            audio_streams,
+        } = self.evidence;
+        Ok(MediaProbe {
+            kind: self.kind.ok_or_else(|| {
+                ProbeError::Unsupported("the file has no video or audio track".into())
+            })?,
+            has_audio: fingerprint
+                .streams
+                .as_ref()
+                .is_some_and(|streams| streams.audio.is_some()),
+            fingerprint,
+            tracks: self.tracks,
+            audio_streams,
+        })
+    }
+}
+
 /// What a probed file holds, by the project's media kinds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -186,6 +223,23 @@ const SNIFF_BYTES: u64 = 4096;
 /// this layer does not read, [`ProbeError::Unreadable`] for read failures and damaged data, and
 /// [`ProbeError::Cancelled`] once `cancel` is set.
 pub fn probe_file(path: &Path, hash: bool, cancel: &CancelToken) -> Result<MediaProbe, ProbeError> {
+    measure_file(path, hash, cancel).and_then(Measured::media)
+}
+
+/// The evidence of the file at `path`, as [`probe_file`] finds it, also of a file without pictures
+/// or sound that alpha2 reads.
+///
+/// # Errors
+/// As [`probe_file`].
+pub fn file_evidence(
+    path: &Path,
+    hash: bool,
+    cancel: &CancelToken,
+) -> Result<FileEvidence, ProbeError> {
+    measure_file(path, hash, cancel).map(|measured| measured.evidence)
+}
+
+fn measure_file(path: &Path, hash: bool, cancel: &CancelToken) -> Result<Measured, ProbeError> {
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) if metadata.is_file() => metadata,
         Ok(_) => return Err(ProbeError::Unreadable("the path is not a file".into())),
@@ -203,14 +257,15 @@ pub fn probe_file(path: &Path, hash: bool, cancel: &CancelToken) -> Result<Media
     file.seek(SeekFrom::Start(0))
         .map_err(|error| unreadable(&error))?;
     let mut probe = probe_source(file, still_format(&head).is_some(), cancel)?;
-    probe.fingerprint.byte_length = Some(metadata.len());
-    probe.fingerprint.modified_ms = metadata
+    let fingerprint = &mut probe.evidence.fingerprint;
+    fingerprint.byte_length = Some(metadata.len());
+    fingerprint.modified_ms = metadata
         .modified()
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .and_then(|since| i64::try_from(since.as_millis()).ok());
     if hash {
-        probe.fingerprint.content_sha256 = Some(sha256(path, cancel)?);
+        fingerprint.content_sha256 = Some(sha256(path, cancel)?);
     }
     Ok(probe)
 }
@@ -261,7 +316,7 @@ fn probe_source(
     source: impl Source + 'static,
     still: bool,
     cancel: &CancelToken,
-) -> Result<MediaProbe, ProbeError> {
+) -> Result<Measured, ProbeError> {
     let (mut source, failure) = Watched::new(source, cancel);
     let probed = if still {
         probe_image(&mut source)
@@ -316,22 +371,14 @@ fn unreadable(error: &std::io::Error) -> ProbeError {
     ProbeError::Unreadable(format!("cannot read the file: {error}"))
 }
 
-fn probe_image(file: &mut (impl Read + Seek)) -> Result<MediaProbe, ProbeError> {
+fn probe_image(file: &mut (impl Read + Seek)) -> Result<Measured, ProbeError> {
     let info = probe_still_file(file).map_err(|error| match error {
         DecodeError::Unsupported(reason) => ProbeError::Unsupported(reason),
         error => ProbeError::Unreadable(error.to_string()),
     })?;
     let (width, height) = info.orientation.displayed_size(info.width, info.height);
-    Ok(MediaProbe {
-        fingerprint: MediaFingerprint {
-            streams: Some(StreamTopology {
-                video: Some(VideoStreamShape::new(width, height, None)),
-                audio: None,
-            }),
-            ..MediaFingerprint::default()
-        },
-        kind: ProbedKind::Image,
-        has_audio: false,
+    Ok(Measured {
+        kind: Some(ProbedKind::Image),
         tracks: vec![TrackFacts {
             kind: TrackFactsKind::Video,
             codec: info.format.as_str().to_ascii_lowercase(),
@@ -353,14 +400,23 @@ fn probe_image(file: &mut (impl Read + Seek)) -> Result<MediaProbe, ProbeError> 
             }),
             audio: None,
         }],
-        audio_streams: Vec::new(),
+        evidence: FileEvidence {
+            fingerprint: MediaFingerprint {
+                streams: Some(StreamTopology {
+                    video: Some(VideoStreamShape::new(width, height, None)),
+                    audio: None,
+                }),
+                ..MediaFingerprint::default()
+            },
+            audio_streams: Vec::new(),
+        },
     })
 }
 
 fn probe_container(
     reader: &mut dyn ContainerReader,
     cancel: &CancelToken,
-) -> Result<MediaProbe, ProbeError> {
+) -> Result<Measured, ProbeError> {
     let tracks = reader.tracks().to_vec();
     let video_index = reader.default_video();
     let audio_index = reader.default_audio();
@@ -382,16 +438,10 @@ fn probe_container(
         .and_then(|index| tracks[index].audio.as_ref())
         .filter(|audio| audio.channels > 0 && audio.sample_rate > 0)
         .map(|audio| AudioStreamShape::new(audio.channels, audio.sample_rate));
-    let has_audio = audio_shape.is_some();
-    let kind = if video_shape.is_some() {
-        ProbedKind::Video
-    } else if has_audio {
-        ProbedKind::Audio
-    } else {
-        return Err(ProbeError::Unsupported(
-            "the file has no video or audio track".into(),
-        ));
-    };
+    let kind = video_shape
+        .as_ref()
+        .map(|_| ProbedKind::Video)
+        .or_else(|| audio_shape.as_ref().map(|_| ProbedKind::Audio));
     let ends = reader_ends(reader, true)?;
     let fingerprint = MediaFingerprint {
         streams: Some(StreamTopology {
@@ -423,16 +473,17 @@ fn probe_container(
             facts
         })
         .collect();
-    Ok(MediaProbe {
-        fingerprint,
+    Ok(Measured {
         kind,
-        has_audio,
         tracks: tracks
             .iter()
             .zip(&ends.tracks)
             .map(|(track, end)| track_facts(track, *end))
             .collect(),
-        audio_streams,
+        evidence: FileEvidence {
+            fingerprint,
+            audio_streams,
+        },
     })
 }
 
