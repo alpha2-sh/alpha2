@@ -266,3 +266,44 @@ fn a_loop_of_passes_too_short_to_hold_is_refused() {
         "{error}"
     );
 }
+
+#[test]
+fn a_cell_that_lasts_no_time_is_left_out_of_a_repeating_grid() {
+    let red = json!({"type": "color", "color": "#ff0000", "duration": 1});
+    let none = json!({"type": "sequence", "transition": {"type": "crossfade", "duration": 0.2},
+        "children": [{"type": "color", "duration": 0.1}, {"type": "color", "duration": 0.03}]});
+    for length in ["longest_loop", "longest_freeze"] {
+        let compiled = compile(&json!({"body": {"type": "grid", "length": length,
+            "children": [none, red]}}));
+        assert_eq!(super::visual_clips(&compiled).len(), 1, "{length}");
+    }
+}
+
+#[test]
+fn a_repeat_cut_before_its_matte_starts_keeps_what_the_matte_leaves() {
+    let cut = |invert: bool| {
+        compile(
+            &json!({"body": {"type": "grid", "length": "longest_loop", "children": [
+                {"type": "matte", "duration": 2, "invert": invert,
+                    "content": {"type": "media", "path": "talk.mp4"},
+                    "by": {"type": "color", "color": "#ffffff", "at": 1}},
+                {"type": "color", "color": "#ff0000", "duration": 2.5},
+            ]}}),
+        )
+    };
+    for invert in [false, true] {
+        let project = project(&cut(invert));
+        let clips = |kind| {
+            let tracks = project.timeline.tracks.iter();
+            tracks
+                .filter(move |track| track.kind == kind)
+                .flat_map(|track| &track.clips)
+                .filter(|clip| clip.timeline_range.start().ticks() == 2 * SECOND)
+                .collect::<Vec<_>>()
+        };
+        let shown = clips(TrackKind::Video);
+        assert_eq!(shown.len(), usize::from(invert));
+        assert!(shown.iter().all(|clip| clip.matte.is_none()));
+        assert_eq!(clips(TrackKind::Audio).len(), usize::from(!invert));
+    }
+}
