@@ -1,6 +1,7 @@
 //! The MP4/MOV/M4A demuxer.
 
 use std::io::{Read, Seek, SeekFrom};
+use std::ops::Range;
 
 use alpha2_time::FrameRate;
 use bytes::Bytes;
@@ -737,6 +738,25 @@ impl ContainerReader for Mp4Reader {
             hidden,
             description: entry.description,
         }))
+    }
+
+    fn is_cut_short(&mut self) -> Result<bool, DemuxError> {
+        let file_len = self.file_len;
+        let lacks_samples =
+            |state: &TrackState| state.stored(file_len).len() < state.index.entries.len();
+        Ok(self.cut_fragment || self.states.iter().any(lacks_samples))
+    }
+
+    fn last_presented(&mut self, track: TrackId) -> Result<Option<Range<i64>>, DemuxError> {
+        let state = &self.states[self.state(track)?];
+        if state.kind != TrackKind::Video {
+            return crate::walked_last(self, track);
+        }
+        let shown = state.stored(self.file_len).iter();
+        Ok(shown
+            .filter(|entry| !state.hidden(entry))
+            .map(|entry| entry.playback.pts..entry.playback.end)
+            .max_by_key(|shown| shown.end))
     }
 
     fn presented_end(&mut self, track: TrackId) -> Result<Option<i64>, DemuxError> {

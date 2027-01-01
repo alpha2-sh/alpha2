@@ -3682,6 +3682,11 @@ export interface MediaFingerprint {
    */
   readonly modified_ms?: number | null;
   /**
+   * Where the first picture or sound is on that timeline, in ticks, before `duration_ticks`.
+   * Absent when that is 0 or earlier, or was not measured. Never compared.
+   */
+  readonly start_ticks?: MediaTime | null;
+  /**
    * The streams the file carries: empty for a measured file without pictures or sound that
    * alpha2 reads, absent when they were not measured.
    */

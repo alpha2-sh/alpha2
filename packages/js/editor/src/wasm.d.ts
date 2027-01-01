@@ -6,6 +6,7 @@ declare module "alpha2/wasm" {
     rate(): string | undefined;
   }
   export function checkFont(bytes: Uint8Array, face_index: number): void;
+  export function exifOrientation(exif: Uint8Array): number;
   export function checkLut3d(cube: string): void;
   export function fontFamily(
     bytes: Uint8Array,

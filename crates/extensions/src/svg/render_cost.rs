@@ -9,13 +9,13 @@
 
 use std::collections::HashMap;
 
-use resvg::tiny_skia::{PathSegment, Rect, Transform};
+use resvg::tiny_skia::{PathSegment, Point, Rect, Transform};
 use resvg::usvg::{self, Group, Node, Paint, filter};
 
 use super::rasters::Rasters;
 use crate::api::ExtensionError;
 use crate::budget::{
-    FLOOR_CANVAS, MAX_DASHES, MAX_DRAWING, MAX_HELD_PIXELS, dash_geometry, fill_geometry,
+    FLOOR_CANVAS, MAX_CANVAS_SIDE, MAX_DRAWING, MAX_HELD_PIXELS, dash_geometry, fill_geometry,
     gradient_weight,
 };
 
@@ -39,6 +39,18 @@ const BESIDE: f64 = 16.0;
 /// How far a layer's bounds or filter region may reach; resvg rounds them to `i32` rectangles
 /// before clamping and panics past this.
 pub(super) const MAX_EXTENT: f64 = 1_073_741_824.0;
+
+/// resvg computes the boxes and windows of far longer blurs and morphologies in 32 bits and panics.
+const MAX_FILTER_LENGTH: f64 = MAX_CANVAS_SIDE as f64;
+
+/// resvg's noise adds this to each coordinate before it takes the lattice cell as an `i32`.
+const NOISE_ORIGIN: f64 = 4096.0;
+
+/// Blended-fill pixels resvg takes to make a layer, clip, mask, tile or filter result of any size.
+const SURFACE: f64 = 350.0;
+
+/// Blended-fill pixels resvg takes to make the tables of one feTurbulence.
+const NOISE_TABLES: f64 = 10_000.0;
 
 /// Per-pixel cost relative to one blended fill, measured natively at 1080p (a canvas of blended
 /// fill is 4 to 8 ms) and rounded up. Times below are per 1080p canvas.
@@ -100,9 +112,9 @@ pub(super) fn check(
         over: false,
     };
     walk.nodes(tree.root(), ts, Bounds::new(0.0, 0.0, w, h));
-    if let Some((far, limit)) = walk.far {
+    if let Some(far) = walk.far {
         return Err(ExtensionError::Budget(format!(
-            "drawing the SVG at {width}x{height} places {far} more than {limit} pixels past what it is drawn on"
+            "drawing the SVG at {width}x{height} {far}"
         )));
     }
     if walk.drawn > MAX_DRAWN {
@@ -126,37 +138,111 @@ pub(super) fn check(
 }
 
 /// What scan converting a path costs at one transform: its edges that are not horizontal, the sum
-/// over device rows of the square of the edges active in each row, and its length in pixels.
+/// over device rows of the square of the edges active in each row, and the dashes it is cut into.
 struct Geometry {
     segments: f64,
     row_pairs: f64,
-    length: f64,
+    dashes: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Dashes {
+    per_unit: f64,
+    length_with_caps: f64,
+    width: f64,
+    /// tiny-skia draws these as lines one pixel wide, without an outline.
+    hairline: bool,
+}
+
+impl Dashes {
+    /// tiny-skia draws a stroke whose dashes add up to nothing without them.
+    fn of(stroke: &usvg::Stroke, ts: Transform) -> Option<Self> {
+        let list = stroke.dasharray()?;
+        let period: f64 = list.iter().copied().map(f64::from).sum();
+        if period <= 0.0 {
+            return None;
+        }
+        let width = f64::from(stroke.width().get());
+        let caps = match stroke.linecap() {
+            usvg::LineCap::Butt => 0.0,
+            usvg::LineCap::Round | usvg::LineCap::Square => width,
+        };
+        #[expect(clippy::cast_precision_loss, reason = "a cost estimate")]
+        let drawn = list.len() as f64 / 2.0;
+        // tiny-skia's `treat_as_hairline`.
+        let shown = |x: f32, y: f32| {
+            let (x, y) = (f64::from(x.abs()) * width, f64::from(y.abs()) * width);
+            x.max(y) + x.min(y) / 2.0
+        };
+        Some(Self {
+            per_unit: drawn / period,
+            length_with_caps: f64::from(list.iter().copied().step_by(2).fold(0.0, f32::max)) + caps,
+            width,
+            hairline: shown(ts.sx, ts.ky) <= 1.0 && shown(ts.kx, ts.sy) <= 1.0,
+        })
+    }
+
+    fn rows(self, points: &[Point], ts: Transform) -> f64 {
+        let (kx, ky) = (f64::from(ts.ky), f64::from(ts.sy));
+        let [from, to] = points else {
+            return kx.hypot(ky) * self.length_with_caps.hypot(self.width);
+        };
+        let (dx, dy) = (f64::from(to.x - from.x), f64::from(to.y - from.y));
+        let length = dx.hypot(dy);
+        if length == 0.0 {
+            return 0.0;
+        }
+        let (along, across) = (kx * dx + ky * dy, ky * dx - kx * dy);
+        (along.abs() * self.length_with_caps + across.abs() * self.width) / length
+    }
 }
 
 impl Geometry {
     /// Counts `path` through `ts`, its edges widened by `grow` rows, over the rows of `target`;
     /// a fill (`closes`) adds the edge that closes each subpath. A curve counts as the y-monotonic
     /// edges it can split into, over its control points.
-    fn of(path: &usvg::Path, ts: Transform, target: Bounds, grow: f64, closes: bool) -> Self {
-        let device = |p: resvg::tiny_skia::Point| {
-            let mut p = p;
-            ts.map_point(&mut p);
-            (f64::from(p.x), f64::from(p.y))
-        };
+    fn of(
+        path: &usvg::Path,
+        ts: Transform,
+        target: Bounds,
+        grow: f64,
+        closes: bool,
+        dashes: Option<Dashes>,
+    ) -> Self {
         let (top, bottom) = (target.top.floor(), target.bottom.ceil());
         // Rows where edges start (+) and end (-), each with its weight.
         let mut events: Vec<(f64, f64)> = Vec::new();
         let mut segments = 0.0;
-        let mut length = 0.0;
-        let mut edge = |points: &[(f64, f64)], edges: f64, events: &mut Vec<(f64, f64)>| {
+        let mut made = 0.0;
+        let mut edge = |points: &[Point], edges: f64| {
             let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-            for window in points.windows(2) {
-                let ((x0, y0), (x1, y1)) = (window[0], window[1]);
-                length += ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
+            for point in points {
+                let mut shown = *point;
+                ts.map_point(&mut shown);
+                low = low.min(f64::from(shown.y));
+                high = high.max(f64::from(shown.y));
             }
-            for (_, y) in points {
-                low = low.min(*y);
-                high = high.max(*y);
+            let mut active = |low: f64, high: f64, edges: f64| {
+                let start = low.floor().max(top);
+                let end = high.ceil().max(start + 1.0).min(bottom);
+                if start < end && start.is_finite() && end.is_finite() {
+                    events.push((start, edges));
+                    events.push((end, -edges));
+                }
+            };
+            if let Some(dashes) = dashes {
+                let length: f64 = points
+                    .windows(2)
+                    .map(|pair| f64::from((pair[1] - pair[0]).length()))
+                    .sum();
+                let count = length * dashes.per_unit;
+                made += count;
+                let rows = dashes.rows(points, ts);
+                let covered = high - low + rows;
+                if !dashes.hairline && covered > 0.0 {
+                    let edges = count * rows / covered;
+                    active(low - rows / 2.0, high + rows / 2.0, edges);
+                }
             }
             // tiny-skia drops horizontal edges.
             #[allow(clippy::float_cmp)]
@@ -164,48 +250,40 @@ impl Geometry {
                 return;
             }
             segments += edges;
-            let start = (low - grow).floor().max(top);
-            let end = ((high + grow).ceil()).max(start + 1.0).min(bottom);
-            if start < end && start.is_finite() && end.is_finite() {
-                events.push((start, edges));
-                events.push((end, -edges));
-            }
+            active(low - grow, high + grow, edges);
         };
-        let (mut at, mut start) = ((0.0, 0.0), (0.0, 0.0));
+        let (mut at, mut start) = (Point::zero(), Point::zero());
         for segment in path.data().segments() {
             match segment {
                 PathSegment::MoveTo(p) => {
                     if closes && at != start {
-                        edge(&[at, start], 1.0, &mut events);
+                        edge(&[at, start], 1.0);
                     }
-                    at = device(p);
+                    at = p;
                     start = at;
                 }
                 PathSegment::LineTo(p) => {
-                    let p = device(p);
-                    edge(&[at, p], 1.0, &mut events);
+                    edge(&[at, p], 1.0);
                     at = p;
                 }
                 PathSegment::QuadTo(p1, p) => {
-                    let (p1, p) = (device(p1), device(p));
-                    edge(&[at, p1, p], 2.0, &mut events);
+                    edge(&[at, p1, p], 2.0);
                     at = p;
                 }
                 PathSegment::CubicTo(p1, p2, p) => {
-                    let (p1, p2, p) = (device(p1), device(p2), device(p));
-                    edge(&[at, p1, p2, p], 3.0, &mut events);
+                    edge(&[at, p1, p2, p], 3.0);
                     at = p;
                 }
                 PathSegment::Close => {
                     if at != start {
-                        edge(&[at, start], 1.0, &mut events);
+                        edge(&[at, start], 1.0);
                     }
                     at = start;
                 }
             }
         }
         if closes && at != start {
-            edge(&[at, start], 1.0, &mut events);
+            edge(&[at, start], 1.0);
         }
         events.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         let (mut row_pairs, mut active, mut row) = (0.0, 0.0, top);
@@ -217,7 +295,7 @@ impl Geometry {
         Self {
             segments,
             row_pairs,
-            length,
+            dashes: made,
         }
     }
 }
@@ -312,8 +390,8 @@ struct Walk<'a> {
     /// The costliest and largest single items, for the error message.
     heaviest: (f64, String),
     largest: (f64, String),
-    /// The first item past [`MAX_REACH`] or [`MAX_EXTENT`], and that limit.
-    far: Option<(String, f64)>,
+    /// What the first item past [`MAX_REACH`], [`MAX_EXTENT`] or [`MAX_FILTER_LENGTH`] does.
+    far: Option<String>,
     /// Set once any budget is spent; the walk stops counting.
     over: bool,
 }
@@ -326,6 +404,10 @@ impl Walk<'_> {
             self.heaviest = (cost, what());
         }
         self.check();
+    }
+
+    fn spend_surface(&mut self, pixels: f64, weight: f64, what: impl FnOnce() -> String) {
+        self.spend(pixels * weight + SURFACE, 1.0, what);
     }
 
     fn hold(&mut self, pixels: f64, what: impl FnOnce() -> String) {
@@ -341,7 +423,8 @@ impl Walk<'_> {
         self.held -= pixels;
     }
 
-    /// Flags `bounds` if it reaches more than `limit` device pixels past `target`.
+    /// Flags `bounds` if it reaches more than `limit` device pixels past `target`, or is not
+    /// finite.
     fn reach(
         &mut self,
         bounds: Option<Bounds>,
@@ -349,15 +432,14 @@ impl Walk<'_> {
         limit: f64,
         what: impl FnOnce() -> String,
     ) {
-        let Some(bounds) = bounds else {
-            return;
-        };
-        let within = bounds.left >= target.left - limit
-            && bounds.top >= target.top - limit
-            && bounds.right <= target.right + limit
-            && bounds.bottom <= target.bottom + limit;
+        let within = bounds.is_some_and(|bounds| {
+            bounds.left >= target.left - limit
+                && bounds.top >= target.top - limit
+                && bounds.right <= target.right + limit
+                && bounds.bottom <= target.bottom + limit
+        });
         if !within && self.far.is_none() {
-            self.far = Some((what(), limit));
+            self.far = Some(placed(&what(), limit));
             self.over = true;
         }
     }
@@ -422,7 +504,7 @@ impl Walk<'_> {
         let pixels = layer.area();
         let name = || named("group", group.id());
         self.hold(pixels, name);
-        self.spend(pixels, weights::LAYER, name);
+        self.spend_surface(pixels, weights::LAYER, name);
         let parent = std::mem::replace(&mut self.origin, (layer.left, layer.top));
         self.nodes(group, ts, layer);
         for filter in group.filters() {
@@ -452,7 +534,7 @@ impl Walk<'_> {
                 weights::DRAW * paint_weight(fill.paint()),
                 || named("path", path.id()),
             );
-            let geometry = Geometry::of(path, ts, target, 0.0, true);
+            let geometry = Geometry::of(path, ts, target, 0.0, true, None);
             self.spend(
                 fill_geometry(geometry.row_pairs, geometry.segments),
                 1.0,
@@ -473,18 +555,10 @@ impl Walk<'_> {
                 || named("path", path.id()),
             );
             // The outline has an edge on each side of every segment; dashes follow the path.
-            let geometry = Geometry::of(path, ts, target, reach, false);
-            let mut cost = fill_geometry(4.0 * geometry.row_pairs, 2.0 * geometry.segments);
-            if let Some(dashes) = stroke.dasharray() {
-                let period: f64 = dashes.iter().map(|dash| f64::from(*dash)).sum();
-                let scale = f64::from(sx.abs().max(sy.abs()));
-                let count = if period * scale > 0.0 {
-                    (geometry.length / (period * scale)).min(MAX_DASHES)
-                } else {
-                    MAX_DASHES
-                };
-                cost += dash_geometry(count);
-            }
+            let dashes = Dashes::of(stroke, ts);
+            let geometry = Geometry::of(path, ts, target, reach, false, dashes);
+            let cost = fill_geometry(4.0 * geometry.row_pairs, 2.0 * geometry.segments)
+                + dash_geometry(geometry.dashes);
             self.spend(cost, 1.0, || named("path", path.id()));
         }
     }
@@ -583,7 +657,7 @@ impl Walk<'_> {
         }
         reached |= crosses(&[at, start]);
         if reached {
-            self.far = Some((named("path", path.id()), MAX_REACH));
+            self.far = Some(placed(&named("path", path.id()), MAX_REACH));
             self.over = true;
         }
     }
@@ -604,7 +678,7 @@ impl Walk<'_> {
         let pixels = tile.area();
         let name = || named("pattern", pattern.id());
         self.hold(pixels, name);
-        self.spend(pixels, weights::CANVAS, name);
+        self.spend_surface(pixels, weights::CANVAS, name);
         let parent = std::mem::replace(&mut self.origin, (0.0, 0.0));
         self.nodes(pattern.root(), Transform::from_scale(sx, sy), tile);
         self.origin = parent;
@@ -620,7 +694,7 @@ impl Walk<'_> {
             // Drawn as a document of its own onto a canvas the size of its target.
             let pixels = target.area();
             self.hold(pixels, name);
-            self.spend(pixels, weights::CANVAS, name);
+            self.spend_surface(pixels, weights::CANVAS, name);
             let (w, h) = (target.width(), target.height());
             let parent = (
                 std::mem::replace(
@@ -653,7 +727,7 @@ impl Walk<'_> {
         let pixels = layer.area();
         let name = || named("clip path", clip.id());
         self.hold(pixels, name);
-        self.spend(pixels, weights::CLIP, name);
+        self.spend_surface(pixels, weights::CLIP, name);
         self.clip_children(clip.root(), ts.pre_concat(clip.transform()), layer);
         if let Some(inner) = clip.clip_path() {
             self.clip(inner, ts, layer);
@@ -673,7 +747,7 @@ impl Walk<'_> {
                         let bounds = Bounds::through(path.bounding_box(), ts);
                         self.segments(path, bounds, ts, target, 0.0);
                         let pixels = bounds.map_or(0.0, |b| b.whole(1.0).within(target).area());
-                        let geometry = Geometry::of(path, ts, target, 0.0, true);
+                        let geometry = Geometry::of(path, ts, target, 0.0, true, None);
                         let pixels = pixels + fill_geometry(geometry.row_pairs, geometry.segments);
                         self.spend(pixels, weights::DRAW, || named("path", path.id()));
                     }
@@ -686,7 +760,7 @@ impl Walk<'_> {
                         let pixels = target.area();
                         let name = || named("group", group.id());
                         self.hold(pixels, name);
-                        self.spend(pixels, weights::CLIP, name);
+                        self.spend_surface(pixels, weights::CLIP, name);
                         self.clip_children(group, ts, target);
                         self.clip(clip, ts, target);
                         self.release(pixels);
@@ -710,7 +784,7 @@ impl Walk<'_> {
         let pixels = layer.area();
         let name = || named("mask", mask.id());
         self.hold(pixels, name);
-        self.spend(pixels, weights::MASK, name);
+        self.spend_surface(pixels, weights::MASK, name);
         self.nodes(mask.root(), ts, layer);
         if let Some(inner) = mask.mask() {
             self.mask(inner, ts, layer);
@@ -774,12 +848,25 @@ impl Walk<'_> {
                 let subregion = Bounds::through(primitive.rect().to_rect(), ts);
                 self.filter_image(fe, scale, region, subregion);
             }
+            let what = || format!("{} in {}", kind_name(kind), named("filter", filter.id()));
+            if self.far.is_none() {
+                let inputs = whole_region_inputs(kind)
+                    .into_iter()
+                    .flatten()
+                    .map(|input| size_of(&results, input));
+                self.far = extreme(kind, ts, region)
+                    .or_else(|| clipped(inputs, region_size))
+                    .map(|why| why.replace("{}", &what()));
+            }
             let weight = weights::PRIMITIVE + self.primitive(kind, scale, size, region);
             let pixels = size.0 * size.1;
-            let what = || format!("{} in {}", kind_name(kind), named("filter", filter.id()));
             self.hold(pixels, what);
             held += pixels;
-            self.spend(pixels, weight, what);
+            let fixed = match kind {
+                Kind::Turbulence(_) => NOISE_TABLES,
+                _ => SURFACE,
+            };
+            self.spend(pixels * weight + fixed, 1.0, what);
             results.insert(primitive.result(), size);
         }
         self.release(held);
@@ -880,6 +967,76 @@ impl Walk<'_> {
         self.nodes(fe.root(), ts, canvas);
         (self.bounds, self.origin) = parent;
     }
+}
+
+fn placed(what: &str, limit: f64) -> String {
+    format!("places {what} more than {limit} pixels past what it is drawn on")
+}
+
+/// The inputs resvg 0.47 reads pixel by pixel beside its result, and asserts to be of its size.
+fn whole_region_inputs(kind: &filter::Kind) -> [Option<&filter::Input>; 2] {
+    use filter::{CompositeOperator, Kind};
+    match kind {
+        Kind::Composite(fe) if matches!(fe.operator(), CompositeOperator::Arithmetic { .. }) => {
+            [Some(fe.input1()), Some(fe.input2())]
+        }
+        Kind::DisplacementMap(fe) => [Some(fe.input1()), Some(fe.input2())],
+        Kind::DiffuseLighting(fe) => [Some(fe.input()), None],
+        Kind::SpecularLighting(fe) => [Some(fe.input()), None],
+        _ => [None, None],
+    }
+}
+
+/// resvg clips the layer that a filter reads, and not the filter's region.
+fn clipped(mut inputs: impl Iterator<Item = (f64, f64)>, size: (f64, f64)) -> Option<String> {
+    inputs
+        .any(|input| (input.0 - size.0).abs() > 1.0 || (input.1 - size.1).abs() > 1.0)
+        .then(|| "reaches more than two canvases past its edge with {}".to_owned())
+}
+
+fn extreme(kind: &filter::Kind, ts: Transform, region: Bounds) -> Option<String> {
+    use filter::Kind;
+    let (sx, sy) = ts.get_scale();
+    let (sx, sy) = (f64::from(sx), f64::from(sy));
+    let lengths = match kind {
+        Kind::DropShadow(fe) => (fe.std_dev_x().get(), fe.std_dev_y().get()),
+        Kind::GaussianBlur(fe) => (fe.std_dev_x().get(), fe.std_dev_y().get()),
+        Kind::Morphology(fe) => (fe.radius_x().get(), fe.radius_y().get()),
+        Kind::Turbulence(fe) => {
+            let tile = region.width().max(region.height());
+            let cells = |near: f64, far: f64, origin: f32, scale: f64, frequency: f32| {
+                let origin = f64::from(origin);
+                let reach = (near - origin).abs().max((far - origin).abs()) / scale;
+                // resvg's stitching rounds a tile up to whole cells and wraps a tile further.
+                (reach + 2.0 * tile) * (f64::from(frequency) + 1.0 / tile.max(1.0))
+            };
+            let (x, y) = (fe.base_frequency_x().get(), fe.base_frequency_y().get());
+            let most = cells(region.left, region.right, ts.tx, sx, x).max(cells(
+                region.top,
+                region.bottom,
+                ts.ty,
+                sy,
+                y,
+            ));
+            let octaves = i32::try_from(fe.num_octaves()).unwrap_or(i32::MAX);
+            let fits = sx == 0.0
+                || sy == 0.0
+                || most * 2.0_f64.powi(octaves) + NOISE_ORIGIN < f64::from(i32::MAX);
+            if fe.seed() == i32::MIN {
+                return Some(format!("starts the noise of {{}} below {}", -i32::MAX));
+            }
+            return (!fits).then(|| {
+                format!(
+                    "takes the noise of {{}} more than {} cells from its start",
+                    i32::MAX
+                )
+            });
+        }
+        _ => return None,
+    };
+    let longest = (f64::from(lengths.0) * sx).max(f64::from(lengths.1) * sy);
+    (longest > MAX_FILTER_LENGTH)
+        .then(|| format!("spreads {{}} more than {MAX_FILTER_LENGTH} pixels"))
 }
 
 fn paint_weight(paint: &Paint) -> f64 {

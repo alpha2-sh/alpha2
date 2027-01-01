@@ -2,7 +2,7 @@ import { PlaybackClock, WebEffectRegistry } from "alpha2/wasm";
 import { loadEngineWasm } from "./wasm.js";
 import { raceAbort } from "alpha2/abort";
 import { FrameSupply } from "alpha2/frame-supply";
-import { lossReportFromJson } from "alpha2/gpu-recovery";
+import { lossReportFromJson, restored2dCanvas } from "alpha2/gpu-recovery";
 import { createRenderer } from "alpha2/renderer-choice";
 import { secondsToTicks } from "alpha2/project";
 import { wasmTrapCode } from "alpha2/worker-error";
@@ -571,11 +571,18 @@ export class Engine {
    * frames. Resolves `{ rendered, unchanged }`: `rendered` is false when superseded, and
    * `unchanged` means the frame equals the one shown, so nothing was drawn or presented. With
    * `capture`, the GPU has finished the picture when this resolves and when `onProvisional` is
-   * called, and nothing else is drawn until the promise `onProvisional` returns settled.
+   * called, and nothing else is drawn until the promise `onProvisional` returns settled. With
+   * `redraw`, the frame is drawn even when it equals the one shown.
    */
   render(
     seconds,
-    { generation = null, context, onProvisional, capture = false } = {},
+    {
+      generation = null,
+      context,
+      onProvisional,
+      capture = false,
+      redraw = false,
+    } = {},
   ) {
     if (!this.#registry)
       return Promise.reject(new Error("the renderer is not initialized"));
@@ -586,6 +593,7 @@ export class Engine {
         this.#pending.context = context;
         this.#pending.onProvisional = onProvisional;
         this.#pending.capture ||= capture;
+        this.#pending.redraw ||= redraw;
         this.#pending.waiters.push({ resolve, reject });
       } else {
         this.#pending = {
@@ -594,6 +602,7 @@ export class Engine {
           context,
           onProvisional,
           capture,
+          redraw,
           waiters: [{ resolve, reject }],
         };
       }
@@ -637,13 +646,25 @@ export class Engine {
     );
   };
 
-  async #renderOnce({ seconds, generation, context, onProvisional, capture }) {
+  async #renderOnce({
+    seconds,
+    generation,
+    context,
+    onProvisional,
+    capture,
+    redraw,
+  }) {
     const revision = this.#revision;
     const isCurrent = () =>
       !this.#stopped.signal.aborted &&
       revision === this.#revision &&
       (generation === null || generation === this.#generation);
     if (!isCurrent()) return NOT_RENDERED;
+    if (this.rendererChoice.renderer === "cpu") {
+      await restored2dCanvas(this.canvas);
+      if (!isCurrent()) return NOT_RENDERED;
+    }
+    if (redraw) this.#registry.resetPlayer();
     await this.sources.release(context.liveSourceIds);
     const started = performance.now();
     const superseded = onProvisional ? new AbortController() : null;

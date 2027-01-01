@@ -823,3 +823,15 @@ fn a_stream_declares_what_the_sequence_its_pictures_use_declares() {
         assert_eq!(video.sample_aspect_ratio, four_thirds, "{name}");
     }
 }
+
+#[test]
+fn a_copy_into_matroska_states_the_rate_of_even_pictures() {
+    let even = corpus("h264-bt709-copy.mp4");
+    let plan = whole_copy_plan(&even, 48_000, alpha2_media::Container::Mkv);
+    let output = output_path("even-copy").with_extension("mkv");
+    write_copy(plan, &output, crate::CopyAudio::Source);
+    assert_eq!(
+        super::muxing::stated_picture_length(&output),
+        Some(33_333_333)
+    );
+}

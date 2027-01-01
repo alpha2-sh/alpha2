@@ -3,9 +3,9 @@ use std::sync::atomic::Ordering;
 
 use bytes::BytesMut;
 
-use crate::blocks_lost_between;
 use crate::matroska::ebml::{id, put_master};
 use crate::tests::CountedReads;
+use crate::{blocks_lost_between, whole_blocks_lost_after};
 
 const PICTURES: u8 = 1;
 const SOUND: u8 = 2;
@@ -125,6 +125,27 @@ fn what_follows_the_last_block_is_looked_through_to_the_end_of_the_segment() {
     let too_long = [&[0xa3, 0x90, 0x80 | SOUND, 0, 0, 0x80][..], &[0; 3]].concat();
     assert!(lost_after(&element(id::CLUSTER, &too_long), &[]));
     assert!(!lost_after(&[0x1c, 0x53, 0xbb, 0x6b, 0x90, 0, 0], &[]));
+}
+
+#[test]
+fn a_block_that_the_end_of_the_file_cuts_is_not_lost_to_damage() {
+    let more = element(
+        id::CLUSTER,
+        &block(PICTURES, b"a picture after the last one"),
+    );
+    let whole = file(&[], &[], &more);
+    let cut_to = |length: usize| {
+        let data = Cursor::new(whole.data[..length].to_vec());
+        whole_blocks_lost_after(data, whole.last).expect("read")
+    };
+    let length = whole.data.len();
+    assert!(cut_to(length));
+    for length in length - more.len()..length {
+        assert!(!cut_to(length), "{length}");
+    }
+    let damaged = file(&[], &[], &[&[0x5c; 40][..], &more].concat());
+    let cut = Cursor::new(damaged.data[..damaged.data.len() - 1].to_vec());
+    assert!(whole_blocks_lost_after(cut, damaged.last).expect("read"));
 }
 
 #[test]

@@ -1862,7 +1862,9 @@ class NodeMedia(TypedDict):
     Default: its end.
     """
     trim_start: NotRequired[float | None]
-    """Where in the file a video starts, in seconds."""
+    """Where in the file a video starts, in seconds. Default: the file's first moment, which is
+    not 0 in every file.
+    """
     type: Literal["media"]
     volume: NotRequired[float | None]
     """Linear gain of a video's sound. Default 1."""
@@ -2091,7 +2093,9 @@ class NodeAudio(TypedDict):
     its end.
     """
     trim_start: NotRequired[float | None]
-    """Where in the file it starts, in seconds."""
+    """Where in the file it starts, in seconds. Default: the file's first moment, which is not 0
+    in every file.
+    """
     type: Literal["audio"]
     volume: NotRequired[float | None]
     """Linear gain. Default 1."""

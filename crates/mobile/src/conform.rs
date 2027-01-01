@@ -157,6 +157,7 @@ pub(crate) fn catalog(
                         };
                         entry.alpha_dropped = alpha_dropped;
                         entry.audio_streams = Some(found.audio_streams);
+                        entry.cut_short = found.cut_short;
                     }
                     Err(reason) => entry.original = OriginalState::Unsupported { reason },
                 }
@@ -263,7 +264,7 @@ fn provider_original(
                         audio: None,
                     }),
                     duration_ticks: report.timing.duration(),
-                    color: None,
+                    ..MediaFingerprint::default()
                 },
             }
         }

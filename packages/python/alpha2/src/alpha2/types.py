@@ -2790,6 +2790,10 @@ class MediaFingerprint(TypedDict):
     """
     modified_ms: NotRequired[int | None]
     """The file's modification time, in milliseconds since the Unix epoch."""
+    start_ticks: NotRequired[MediaTime | None]
+    """Where the first picture or sound is on that timeline, in ticks, before `duration_ticks`.
+    Absent when that is 0 or earlier, or was not measured. Never compared.
+    """
     streams: NotRequired[StreamTopology | None]
     """The streams the file carries: empty for a measured file without pictures or sound that
     alpha2 reads, absent when they were not measured.

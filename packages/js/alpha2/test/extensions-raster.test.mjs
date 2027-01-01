@@ -102,8 +102,8 @@ function declaredPng(width, height) {
   return Uint8Array.from(parts.flat());
 }
 
-const refused = (prefix) => (error) =>
-  typeof error === "string" && error.startsWith(prefix);
+const refused = (kind, prefix) => (error) =>
+  error.kind === kind && error.message.startsWith(prefix);
 
 test(
   "raster sizes are checked from their headers, and the module keeps working",
@@ -115,10 +115,13 @@ test(
       gif(23_171, 23_171),
       webpCanvas(),
     ]) {
-      assert.throws(() => extensions.probe(file), refused("too large:"));
+      assert.throws(
+        () => extensions.probe(file),
+        refused("budget", "too large:"),
+      );
       assert.throws(
         () => extensions.open(provider("animated_image"), file),
-        refused("too large:"),
+        refused("budget", "too large:"),
       );
     }
     const mismatched = new Uint8Array(
@@ -127,7 +130,7 @@ test(
     mismatched[118 + 6] = 28;
     assert.throws(
       () => extensions.open(provider("animated_image"), mismatched),
-      refused("malformed:"),
+      refused("malformed", "malformed:"),
     );
     const svg = new TextEncoder().encode(
       `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><image width="16" height="16" href="data:image/png;base64,${Buffer.from(declaredPng(23_000, 23_000)).toString("base64")}"/></svg>`,
@@ -171,7 +174,7 @@ test(
       assert.equal(extensions.probe(file), undefined, `length ${length}`);
       assert.throws(
         () => extensions.open(provider("animated_image"), file),
-        (error) => typeof error === "string" && !error.includes("unreachable"),
+        (error) => error.kind === "mismatch",
         `length ${length}`,
       );
     }

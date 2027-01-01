@@ -95,6 +95,75 @@ export const pageGpuLosses: PageGpuLosses = Object.freeze({
   },
 });
 
+type EmptiedListener = (since: number) => void;
+const emptiedListeners = new Set<{ readonly listener: EmptiedListener }>();
+let emptiedWatch: HTMLCanvasElement | undefined;
+
+/**
+ * Calls `listener` each time the browser has dropped what the page's canvases show and gives them
+ * back to draw on, as it does when its GPU process restarts. Until its host draws again, a canvas
+ * may be blank, also one a CPU renderer drew. A GPU renderer that was made again after a loss at
+ * `since` (milliseconds since the epoch) or later has drawn on a live canvas and need not draw again.
+ * Returns what ends the calls. Without a `document`, as in a worker, nothing is reported.
+ */
+export function onCanvasesEmptied(
+  listener: (since: number) => void,
+): () => void {
+  const entry = { listener };
+  emptiedListeners.add(entry);
+  emptiedWatch ??= watchCanvases();
+  return () => {
+    emptiedListeners.delete(entry);
+    if (emptiedListeners.size === 0) emptiedWatch = undefined;
+  };
+}
+
+// HTML: a "bitmaprenderer" canvas goes blank without an event, and a 2D one reports the loss.
+function watchCanvases(): HTMLCanvasElement | undefined {
+  const canvas = globalThis.document?.createElement?.("canvas");
+  const context = canvas?.getContext?.("2d");
+  if (!canvas || !context) return undefined;
+  canvas.width = 1;
+  canvas.height = 1;
+  // Chrome reports the loss only to a context that was drawn on.
+  const draw = (): void => context.fillRect(0, 0, 1, 1);
+  draw();
+  let since = 0;
+  canvas.addEventListener("contextlost", () => {
+    since = Date.now() - ONE_RESET_MS;
+  });
+  canvas.addEventListener("contextrestored", () => {
+    if (canvas !== emptiedWatch) return;
+    draw();
+    for (const { listener } of [...emptiedListeners]) listener(since);
+  });
+  return canvas;
+}
+
+const RESTORE_WAIT_MS = 2000;
+
+/**
+ * Resolves once the 2D context of `canvas` can be drawn on: at once, or when the browser restores
+ * a lost one, at most two seconds later. What is drawn on a lost context is dropped without an
+ * error, and a canvas made while the GPU process restarts begins lost. `canvas` must hold a 2D
+ * context.
+ */
+export async function restored2dCanvas(
+  canvas: HTMLCanvasElement | OffscreenCanvas,
+): Promise<void> {
+  const context = canvas.getContext("2d");
+  if (context?.isContextLost?.() !== true) return;
+  await new Promise<void>((resolve) => {
+    const restored = (): void => {
+      clearTimeout(timer);
+      canvas.removeEventListener("contextrestored", restored);
+      resolve();
+    };
+    const timer = setTimeout(restored, RESTORE_WAIT_MS);
+    canvas.addEventListener("contextrestored", restored);
+  });
+}
+
 /** Recovery rungs in order; recovery never moves back up. */
 const RUNGS: readonly RecoveryStep["renderer"][] = ["gpu", "gpu", "cpu"];
 const RUNG_SURFACES: readonly RecoveryStep["surface"][] = [
@@ -173,7 +242,7 @@ export class GpuRecoveryLadder {
       1,
       surface.kind === "webgpu"
         ? "a first GPU loss, and the browser gives no WebGPU adapter now: a fresh canvas takes WebGL2"
-        : "a first GPU loss: a WebGL2 canvas keeps its lost context, so a fresh canvas takes the GPU",
+        : "a first GPU loss: a fresh canvas takes the GPU",
     );
   }
 

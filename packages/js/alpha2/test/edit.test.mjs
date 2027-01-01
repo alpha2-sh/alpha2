@@ -377,6 +377,59 @@ test("the head of a source with its own time stays inside the source", () => {
   }
 });
 
+test("edits stop at the first picture of a file that starts late", () => {
+  const placed = (start, end) => {
+    const project = besideAGap(stills["an image"]);
+    const source = project.sources.find(({ id }) => id === "v");
+    source.fingerprint = { start_ticks: 500, duration_ticks: 5000 };
+    const middle = project.timeline.tracks[0].clips.find(
+      ({ id }) => id === "middle",
+    );
+    middle.source_range = { start, end };
+    assert.deepEqual(validateProject(project), []);
+    return project;
+  };
+  const code = (result) => result.error?.code;
+
+  const inside = placed(700, 1700);
+  assert.deepEqual(slipLimits(inside, "middle"), {
+    ok: true,
+    min: -200,
+    max: 3300,
+  });
+  assert.equal(code(slip(inside, "middle", -200)), undefined);
+  assert.equal(code(slip(inside, "middle", -201)), "outside_source");
+
+  const before = placed(0, 1000);
+  assert.deepEqual(slipLimits(before, "middle"), {
+    ok: true,
+    min: 0,
+    max: 4000,
+  });
+  assert.equal(code(slip(before, "middle", 100)), undefined);
+  assert.equal(code(slip(placed(300, 1300), "middle", -1)), "outside_source");
+
+  const alone = (project) => ({
+    ...project,
+    timeline: {
+      tracks: [
+        {
+          ...project.timeline.tracks[0],
+          clips: project.timeline.tracks[0].clips.filter(
+            ({ id }) => id === "middle",
+          ),
+        },
+      ],
+    },
+  });
+  const head = (project, to) => trim(alone(project), "middle", "start", to);
+  assert.equal(code(head(inside, 1800)), undefined);
+  assert.equal(code(head(inside, 1799)), "outside_source");
+  assert.equal(code(head(placed(300, 1300), 2100)), undefined);
+  assert.equal(code(head(placed(300, 1300), 1999)), "outside_source");
+  assert.equal(slideLimits(inside, "first").min, -200);
+});
+
 test("removing a matte is left to the caller of deferValidation", () => {
   const range = { start: 0, end: 1000 };
   const clip = (id, extra = {}) => ({

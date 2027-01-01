@@ -54,6 +54,7 @@ mod conformance;
 mod copy;
 mod covers;
 mod cpu_renderer;
+mod cut_files;
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 mod d3d12va_encode;
 mod decode_handover;

@@ -31,6 +31,8 @@ pub(super) const MAX_NESTING: u64 = 64;
 /// Canvases of blended fill the clip velato pushes for every image layer costs (a canvas-sized
 /// mask, about 18 us at 1080p).
 const IMAGE_CLIP: f64 = 1.0 / 64.0;
+const FADE_SCAN_CANVASES: f64 = 1.0 / 16.0;
+const FADE_SHARE_OF_FILL: f64 = 0.5;
 
 /// Most bytes of path elements and color stops velato writes for a frame.
 pub(super) const MAX_COPIED_BYTES: f64 = 268_435_456.0;
@@ -52,9 +54,12 @@ pub(super) struct Normalized {
     pub(super) diagnostics: Vec<Diagnostic>,
     /// Most offscreen layers one frame holds at once, each the size of the output.
     pub(super) depth: u64,
+    pub(super) faded: LayersBySet,
     /// Bytes velato's composition takes, about.
     pub(super) held: usize,
 }
+
+pub(super) type LayersBySet = Vec<(Option<String>, Vec<usize>)>;
 
 /// Rewrites the animation in place for velato and returns what it leaves out. In place because a
 /// parsed document is many times its file size.
@@ -79,7 +84,7 @@ pub(super) fn normalize(mut json: Value) -> Result<(Normalized, Value), Extensio
              each color stop against each alpha stop of every value"
         )));
     }
-    let depth = check_drawing(&sets)?;
+    let (depth, faded) = check_drawing(&sets)?;
     let diagnostics = scan
         .found
         .into_iter()
@@ -94,6 +99,7 @@ pub(super) fn normalize(mut json: Value) -> Result<(Normalized, Value), Extensio
         Normalized {
             diagnostics,
             depth,
+            faded,
             held,
         },
         json,
@@ -216,6 +222,7 @@ impl Scan {
                     self.path.pop();
                 }
             }
+            Value::Object(object) if is_hidden_shape(object) => {}
             Value::Object(object) => {
                 self.object(object);
                 for (key, child) in object.iter_mut() {
@@ -266,6 +273,13 @@ impl Scan {
             {
                 self.found_here("layer blend modes");
             }
+            if object
+                .get("sy")
+                .and_then(Value::as_array)
+                .is_some_and(|styles| styles.iter().any(|style| !is_hidden(style)))
+            {
+                self.found_here("layer styles");
+            }
             // velato mattes by alpha whatever the mode says.
             if let Some(3 | 4) = object.get("tt").and_then(Value::as_i64) {
                 self.found_here("luma mattes");
@@ -273,6 +287,15 @@ impl Scan {
             if let Some(masks) = object.get("masksProperties").and_then(Value::as_array) {
                 self.masks(masks);
             }
+        }
+        if !is_layer
+            && matches!(kind.as_deref(), Some("gr" | "fl" | "st" | "gf" | "gs"))
+            && object
+                .get("bm")
+                .and_then(Value::as_i64)
+                .is_some_and(|mode| mode != 0)
+        {
+            self.found_here("blend modes of shapes");
         }
         match kind.as_deref() {
             Some("mm") => self.found_here("merge paths"),
@@ -338,6 +361,7 @@ struct LayerSet {
 struct Cost {
     /// Layers, masks, shapes, and styles drawn.
     drawn: u64,
+    paints: u64,
     transforms: u64,
     offscreen: u64,
     /// Most offscreen layers (recursion levels) held at once.
@@ -350,6 +374,7 @@ impl Cost {
     fn then(self, other: Self) -> Self {
         Self {
             drawn: self.drawn.saturating_add(other.drawn),
+            paints: self.paints.saturating_add(other.paints),
             transforms: self.transforms.saturating_add(other.transforms),
             offscreen: self.offscreen.saturating_add(other.offscreen),
             depth: self.depth.max(other.depth),
@@ -361,11 +386,23 @@ impl Cost {
     fn most(self, other: Self) -> Self {
         Self {
             drawn: self.drawn.max(other.drawn),
+            paints: self.paints.max(other.paints),
             transforms: self.transforms.max(other.transforms),
             offscreen: self.offscreen.max(other.offscreen),
             depth: self.depth.max(other.depth),
             elements: self.elements.max(other.elements),
             paint: self.paint.most(other.paint),
+        }
+    }
+
+    fn faded_as_one(self) -> Self {
+        let painted = self.paint.large.area + self.paint.small.area;
+        Self {
+            depth: self.depth.saturating_add(1),
+            paint: (self.paint)
+                .then(Paint::draw(painted).times(FADE_SHARE_OF_FILL))
+                .then(Paint::geometry(FADE_SCAN_CANVASES)),
+            ..self
         }
     }
 }
@@ -521,6 +558,8 @@ struct Outline {
     length: f64,
     elements: f64,
     untransformed_extent: f64,
+    /// velato 0.12 paints the copies of a fading repeater one by one.
+    fading_copies: u64,
 }
 
 impl Outline {
@@ -533,6 +572,7 @@ impl Outline {
             length: 2.0 * (width + height),
             elements: 4.0 + UNCOUNTED_ELEMENTS,
             untransformed_extent: width + height,
+            fading_copies: 0,
         }
     }
 
@@ -560,6 +600,7 @@ impl Outline {
             length: self.length + other.length,
             elements: self.elements + other.elements,
             untransformed_extent: self.untransformed_extent.max(other.untransformed_extent),
+            fading_copies: self.fading_copies.saturating_add(other.fading_copies),
         }
     }
 
@@ -582,6 +623,7 @@ impl Outline {
             length: grown(each.length, copies),
             elements: grown(each.elements, copies),
             untransformed_extent: each.untransformed_extent,
+            fading_copies: each.fading_copies,
         }
     }
 
@@ -642,6 +684,7 @@ struct LayerInfo {
     /// The precomposition asset (`refId`).
     instance: Option<String>,
     scale: Scale,
+    fades: bool,
     /// Area growth of its transform with its parents'.
     growth: f64,
 }
@@ -804,6 +847,7 @@ impl Structure<'_> {
         if let Some(transform) = layer.get_mut("ks").and_then(Value::as_object_mut) {
             self.transform(transform, &format!("{path}/ks"), true);
             info.scale = Scale::of(transform);
+            info.fades = fades(transform.get("o"));
         }
         if let Some(masks) = layer
             .get_mut("masksProperties")
@@ -855,12 +899,14 @@ impl Structure<'_> {
                     .copied()
                     .unwrap_or((f64::INFINITY, f64::INFINITY));
                 // velato pushes a canvas-sized clip for every image layer.
+                content.paints = 1;
                 content.paint = Paint::draw(grown(width, height) / self.canvas)
                     .then(Paint::geometry(IMAGE_CLIP));
             }
             Some(4) => {
                 if let Some(shapes) = layer.get_mut("shapes") {
-                    let (shapes, _) = self.shapes(shapes, &format!("{path}/shapes"), false, 0.0);
+                    let path = format!("{path}/shapes");
+                    let (shapes, _) = self.shapes(shapes, &path, List::default());
                     if !hidden {
                         content = shapes;
                     }
@@ -879,13 +925,7 @@ impl Structure<'_> {
 
     /// Cost of a shape list (a layer's or group's) with repeats multiplied, and the bounds of its
     /// shapes, which a later style in an enclosing list also paints. Group bounds are transformed.
-    fn shapes(
-        &mut self,
-        shapes: &mut Value,
-        path: &str,
-        in_group: bool,
-        earlier_elements: f64,
-    ) -> (Cost, Outline) {
+    fn shapes(&mut self, shapes: &mut Value, path: &str, list: List) -> (Cost, Outline) {
         let Some(items) = shapes.as_array_mut() else {
             return (Cost::default(), Outline::default());
         };
@@ -899,16 +939,17 @@ impl Structure<'_> {
             )));
             return (Cost::default(), Outline::default());
         }
-        // velato refuses zig-zag and no-style items; removing them changes nothing else drawn.
+        // velato refuses zig-zag and no-style items, and draws hidden ones.
         // Paths keep pointing into the original file.
         let mut kept = Vec::with_capacity(items.len());
         let mut position = 0;
         items.retain(|item| {
             let kind = item.get("ty").and_then(Value::as_str);
-            if kind == Some("zz") {
+            if kind == Some("zz") && !is_hidden(item) {
                 self.scan.found("zig zag", &format!("{path}/{position}"));
             }
-            let keep = !matches!(kind, Some("zz" | "no"));
+            let keep = !matches!(kind, Some("zz" | "no"))
+                && !item.as_object().is_some_and(is_hidden_shape);
             if keep {
                 kept.push(position);
             }
@@ -919,7 +960,9 @@ impl Structure<'_> {
         // Bounds of the shapes so far, which a style paints.
         let mut outline = Outline::default();
         let mut transform = None;
-        for (item, position) in items.iter_mut().zip(kept) {
+        let mut opacity = None;
+        let last_style = items.iter().rposition(is_style);
+        for (at, (item, position)) in items.iter_mut().zip(kept).enumerate() {
             let path = format!("{path}/{position}");
             let Some(item) = item.as_object_mut() else {
                 continue;
@@ -928,18 +971,22 @@ impl Structure<'_> {
             match kind.as_deref() {
                 Some("gr") => {
                     if let Some(group) = item.get_mut("it") {
-                        let earlier = earlier_elements + outline.elements;
-                        let (group, shapes) =
-                            self.shapes(group, &format!("{path}/it"), true, earlier);
+                        let inner = List {
+                            in_group: true,
+                            earlier_elements: list.earlier_elements + outline.elements,
+                            styled_later: list.styled_later || Some(at) < last_style,
+                        };
+                        let (group, shapes) = self.shapes(group, &format!("{path}/it"), inner);
                         cost = cost.then(group);
                         outline = outline.then(shapes);
                     }
                 }
                 // velato reads a group's transform; one in a layer's own list it skips.
-                Some("tr") if in_group => {
+                Some("tr") if list.in_group => {
                     self.transform(item, &path, false);
                     // velato keeps a group's last.
                     transform = Some(Scale::of(item));
+                    opacity = Some((at, path));
                 }
                 Some("rp") => (cost, outline) = self.repeater(item, &path, cost, outline),
                 Some(kind @ ("sr" | "sh" | "rc" | "el")) => {
@@ -952,13 +999,31 @@ impl Structure<'_> {
                     let stroke = matches!(style, "st" | "gs");
                     let paint = self.style(item, &path, stroke, outline);
                     cost.paint = cost.paint.then(paint);
+                    cost.paints = cost.paints.saturating_add(outline.fading_copies.max(1));
                     cost.drawn = cost.drawn.saturating_add(1);
                 }
-                Some("tm") => cost.elements += self.trim(item, &path, outline, earlier_elements),
+                Some("tm") => {
+                    cost.elements += self.trim(item, &path, outline, list.earlier_elements);
+                }
                 Some("rd") => self.scalars(item, &["r"], &path),
                 Some("pb" | "tw") => self.scalars(item, &["a"], &path),
                 Some("op") => self.scalars(item, &["a", "ml"], &path),
                 _ => {}
+            }
+        }
+        if let Some((at, path)) = opacity
+            && cost.paints > 1
+            && fades(items[at].get("o"))
+        {
+            if list.styled_later {
+                // velato 0.12 gives a later style the opacity of the copies it paints.
+                self.scan.found(
+                    "the opacity of a group whose shapes a later style paints",
+                    &path,
+                );
+            } else {
+                fade_as_one(items, at);
+                cost = cost.faded_as_one();
             }
         }
         let scale = transform.unwrap_or(Scale::NONE);
@@ -1089,6 +1154,10 @@ impl Structure<'_> {
                 _ => self.scalars(transform, &["r"], &path),
             }
             self.scalars(transform, &["o", "sk", "sa", "so", "eo"], &path);
+            let skew = transform.get("sk").and_then(|skew| span(skew, 0));
+            if skew.is_some_and(|skew| skew != (0.0, 0.0)) {
+                self.scan.found("the skew of a repeater", &path);
+            }
             self.split_position(transform, &path);
         }
         let copies = item.get("c").map_or(0.0, reach);
@@ -1100,23 +1169,34 @@ impl Structure<'_> {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let copies = copies.round().clamp(1.0, MAX_REPEATER_COPIES) as u64;
         cost.drawn = cost.drawn.saturating_mul(copies);
+        cost.paints = cost.paints.saturating_mul(copies);
         // A translucent copy draws through its own layer, in the worst case per shape.
         let opaque = |key: &str| {
             item.get("tr")
                 .and_then(|transform| transform.get(key))
                 .is_none_or(|opacity| opacity.get("k").and_then(Value::as_f64) == Some(100.0))
         };
-        cost.offscreen = if opaque("so") && opaque("eo") {
+        let opaque = opaque("so") && opaque("eo");
+        cost.offscreen = if opaque {
             cost.offscreen.saturating_mul(copies)
         } else {
             cost.drawn
         };
         cost.depth += 1;
         let scale = copy_scale(item, copies);
+        let fading_copies = if opaque {
+            outline.fading_copies.saturating_mul(copies)
+        } else {
+            outline.fading_copies.max(1).saturating_mul(copies)
+        };
         #[allow(clippy::cast_precision_loss)]
         let copies = copies as f64;
         cost.paint = cost.paint.grown(scale.area).times(copies);
-        (cost, outline.repeated(scale, copies))
+        let outline = Outline {
+            fading_copies,
+            ..outline.repeated(scale, copies)
+        };
+        (cost, outline)
     }
 
     /// A position with separate x and y; velato reads each as a scalar.
@@ -1162,6 +1242,9 @@ impl Structure<'_> {
         }
         self.split_position(transform, path);
         self.scalars(transform, &["r", "o", "sk", "sa"], path);
+        if let Some(skew) = transform.get_mut("sk").and_then(|skew| skew.get_mut("k")) {
+            negate(skew);
+        }
     }
 
     /// Scalar properties by key; velato reads each keyframe's first value and one easing value.
@@ -1220,6 +1303,65 @@ impl Structure<'_> {
                         values.truncate(1);
                     }
                 }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct List {
+    in_group: bool,
+    earlier_elements: f64,
+    styled_later: bool,
+}
+
+fn fades(opacity: Option<&Value>) -> bool {
+    opacity.is_some_and(|opacity| opacity.get("k").and_then(Value::as_f64) != Some(100.0))
+}
+
+/// Moves the opacity of a group's transform to a repeater of one copy in place, which velato 0.12
+/// draws on a layer of the copy's opacity.
+fn fade_as_one(items: &mut Vec<Value>, transform: usize) {
+    let fixed = |value: Value| serde_json::json!({ "a": 0, "k": value });
+    let opacity = std::mem::replace(&mut items[transform]["o"], fixed(100.into()));
+    items.push(serde_json::json!({
+        "ty": "rp", "c": fixed(1.into()), "o": fixed(0.into()), "m": 1,
+        "tr": {
+            "ty": "tr", "p": fixed(vec![0, 0].into()), "a": fixed(vec![0, 0].into()),
+            "s": fixed(vec![100, 100].into()), "r": fixed(0.into()),
+            "so": opacity, "eo": opacity
+        }
+    }));
+}
+
+fn is_style(item: &Value) -> bool {
+    let kind = item.get("ty").and_then(Value::as_str);
+    matches!(kind, Some("fl" | "st" | "gf" | "gs"))
+}
+
+fn is_hidden(item: &Value) -> bool {
+    item.get("hd").and_then(Value::as_bool) == Some(true)
+}
+
+fn is_hidden_shape(item: &Map<String, Value>) -> bool {
+    let kind = item.get("ty").and_then(Value::as_str);
+    kind.is_some_and(|kind| kind != "tr") && item.get("hd").and_then(Value::as_bool) == Some(true)
+}
+
+// Lottie leans by tan(-sk) (lottie-spec, Helpers, Transform), velato 0.12 by tan(sk).
+fn negate(values: &mut Value) {
+    match values {
+        Value::Array(items) => items.iter_mut().for_each(negate),
+        Value::Object(keyframe) => {
+            for key in ["s", "e"] {
+                if let Some(value) = keyframe.get_mut(key) {
+                    negate(value);
+                }
+            }
+        }
+        value => {
+            if let Some(number) = value.as_f64() {
+                *value = Value::from(-number);
             }
         }
     }
@@ -1794,6 +1936,9 @@ impl<'a> Drawing<'a> {
                     paint: inner.paint.grown(info.growth),
                     ..inner
                 }));
+                if self.fades_as_one(set, layer) {
+                    cost = cost.faded_as_one();
+                }
                 cost.depth = (held + info.masks).saturating_add(cost.depth);
                 if let Some(matte) = matte {
                     cost = cost.then(Cost {
@@ -1804,6 +1949,27 @@ impl<'a> Drawing<'a> {
                 cost
             }
         }
+    }
+
+    fn fades_as_one(&self, set: usize, layer: usize) -> bool {
+        let info = self.layer(set, layer);
+        let inner =
+            (self.instance(set, layer)).map_or(0, |inner| self.done(Node::Set(inner)).paints);
+        info.fades && info.own.paints.saturating_add(inner) > 1
+    }
+
+    fn faded(&self) -> LayersBySet {
+        let sets = self.sets.iter().enumerate().map(|(set, (id, _))| {
+            let marks = self.layer_marks[set].iter().enumerate();
+            let faded = marks
+                .filter(|(layer, mark)| {
+                    matches!(mark, Mark::Done(..)) && self.fades_as_one(set, *layer)
+                })
+                .map(|(layer, _)| layer)
+                .collect::<Vec<_>>();
+            (id.clone(), faded)
+        });
+        sets.filter(|(_, faded)| !faded.is_empty()).collect()
     }
 
     fn drawn(&self, set: usize) -> impl Iterator<Item = (&'a LayerInfo, Cost)> {
@@ -1886,11 +2052,13 @@ impl Sums {
 }
 
 /// Refuses self-drawing layers and documents over the drawing or nesting budget, and answers
-/// the most offscreen layers a frame holds. The walk uses an explicit stack because
-/// precomposition and matte chains can be arbitrarily long.
-fn check_drawing(sets: &[(Option<String>, LayerSet)]) -> Result<u64, ExtensionError> {
+/// the most offscreen layers a frame holds and the layers that fade as one. The walk uses an
+/// explicit stack because precomposition and matte chains can be arbitrarily long.
+fn check_drawing(
+    sets: &[(Option<String>, LayerSet)],
+) -> Result<(u64, LayersBySet), ExtensionError> {
     if sets.first().is_none_or(|(id, _)| id.is_some()) {
-        return Ok(0);
+        return Ok((0, LayersBySet::new()));
     }
     let mut drawing = Drawing::new(sets);
     let mut stack = vec![(Node::Set(0), 0_usize)];
@@ -1916,6 +2084,7 @@ fn check_drawing(sets: &[(Option<String>, LayerSet)]) -> Result<u64, ExtensionEr
     }
     let Cost {
         drawn,
+        paints: _,
         transforms,
         offscreen,
         depth,
@@ -1955,7 +2124,7 @@ fn check_drawing(sets: &[(Option<String>, LayerSet)]) -> Result<u64, ExtensionEr
             "a frame of the Lottie animation paints more than {MAX_DRAWING} times its canvas (the most at {most})"
         )));
     }
-    Ok(depth)
+    Ok((depth, drawing.faded()))
 }
 
 /// The most each layer's transform chain grows an area, and the parents velato evaluates with it.

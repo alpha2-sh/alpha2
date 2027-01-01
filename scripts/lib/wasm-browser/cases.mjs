@@ -51,6 +51,7 @@ import {
   editorLoopSound,
   editorPlayAfterHistory,
   editorRangeCacheAndCancel,
+  editorStillsStandUpright,
   editorSvgWithItsImage,
   effectsPreparedWhileIdle,
   rendererOversizedProject,
@@ -153,6 +154,7 @@ import {
   lostCanvasSurface,
   transparentFramesAfterGpuLoss,
   gpuResetTwoHosts,
+  pausedPicturesAfterGpuReset,
 } from "./recovery.mjs";
 import {
   cpuGrid,
@@ -305,6 +307,7 @@ export const cases = {
   "editor-title-picture-size": editorTitlePictureSize,
   "editor-title-thumbnail-per-step": editorTitleThumbnailPerStep,
   "native-raster-placement": nativeRasterPlacement,
+  "editor-stills-stand-upright": editorStillsStandUpright,
   "editor-svg-with-its-image": editorSvgWithItsImage,
   "effects-prepared-while-idle": effectsPreparedWhileIdle,
   "renderer-oversized-project": () =>
@@ -487,6 +490,7 @@ export const cases = {
   "webgpu-lost-canvas-surface": lostCanvasSurface,
   "transparent-frames-after-gpu-loss": transparentFramesAfterGpuLoss,
   "gpu-reset-two-hosts": gpuResetTwoHosts,
+  "paused-pictures-after-gpu-reset": pausedPicturesAfterGpuReset,
   "cpu-worker": () => rendererWorker("cpu"),
   "cpu-grid-1080p": cpuGrid,
   "cpu-runtime-effect-refused-when-drawn": cpuRuntimeEffectRefusedWhenDrawn,
@@ -563,6 +567,7 @@ export const pageDrivers = {
   "gpu-reset-ladder": crashGpuOnSignal,
   "transparent-frames-after-gpu-loss": crashGpuOnSignal,
   "gpu-reset-two-hosts": crashGpuOnSignal,
+  "paused-pictures-after-gpu-reset": crashGpuOnSignal,
 };
 
 // `domainBlocking3d` keeps Chrome's GPU-reset policy; `gpuProcessExits` is how many GPU process
@@ -581,6 +586,10 @@ export const caseLaunch = {
     domainBlocking3d: true,
     gpuProcessExits: 1,
     timeoutMs: 120_000,
+  },
+  "paused-pictures-after-gpu-reset": {
+    timeoutMs: 90_000,
+    gpuProcessExits: 2,
   },
   // A 1080p export on the CPU renderer takes about a minute on a two-core machine.
   "cpu-worker-host-1080p": { timeoutMs: 180_000 },
@@ -629,6 +638,7 @@ export const isolatedCases = new Set([
   "gpu-reset-ladder",
   "transparent-frames-after-gpu-loss",
   "gpu-reset-two-hosts",
+  "paused-pictures-after-gpu-reset",
   "export-survives-frozen-page",
   "webgl-context-loss",
   "webgl-worker-recovery",

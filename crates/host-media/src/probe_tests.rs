@@ -58,13 +58,12 @@ fn the_probe_records_what_the_evidence_corpus_pins() {
                 .expect("rate")
             });
         assert_eq!(measured_rate(&probed), pinned, "{name}: frame rate");
+        let fingerprint = &probed.fingerprint;
         assert_eq!(
-            probed
-                .fingerprint
-                .duration_ticks
-                .map(alpha2_time::MediaTime::ticks),
-            case["duration_ticks"].as_i64(),
-            "{name}: duration"
+            [fingerprint.start_ticks, fingerprint.duration_ticks]
+                .map(|at| at.map(alpha2_time::MediaTime::ticks)),
+            [&case["start_ticks"], &case["duration_ticks"]].map(Value::as_i64),
+            "{name}: start and duration"
         );
         let size = case["streams"]["video"].as_object().map(|size| {
             (
@@ -376,7 +375,8 @@ fn sparse_png(name: &str, length: u64) -> std::path::PathBuf {
 
 #[test]
 fn a_still_at_the_cap_passes_the_length_check() {
-    use crate::stills::{MAX_STILL_FILE_BYTES, StillFormat, probe_still_file};
+    use crate::stills::probe_still_file;
+    use alpha2_media::stills::{MAX_STILL_FILE_BYTES, StillFormat};
     let path = sparse_png("at", MAX_STILL_FILE_BYTES);
     let probed = probe_file(&path, false, &CancelToken::default());
     let direct = probe_still_file(&mut File::open(&path).expect("open"));
@@ -388,7 +388,8 @@ fn a_still_at_the_cap_passes_the_length_check() {
 
 #[test]
 fn a_still_one_byte_over_the_cap_is_refused_as_unsupported() {
-    use crate::stills::{MAX_STILL_FILE_BYTES, StillStream, probe_still_file};
+    use crate::stills::{StillStream, probe_still_file};
+    use alpha2_media::stills::MAX_STILL_FILE_BYTES;
     let path = sparse_png("over", MAX_STILL_FILE_BYTES + 1);
     let probed = probe_file(&path, false, &CancelToken::default());
     let direct = probe_still_file(&mut File::open(&path).expect("open"));

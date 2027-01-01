@@ -454,6 +454,16 @@ test("a word speaker and a recorded duration are bounded as the engine bounds th
   assert.deepEqual(withDuration(Number.MAX_SAFE_INTEGER), []);
   assert.notDeepEqual(withDuration(Number.MAX_SAFE_INTEGER + 2), []);
   assert.notDeepEqual(withDuration(-1), []);
+
+  const startingAt = (start_ticks, duration_ticks) => {
+    const document = project();
+    document.sources[0].fingerprint = { start_ticks, duration_ticks };
+    return validateProject(document);
+  };
+  assert.deepEqual(startingAt(5, 6), []);
+  assert.deepEqual(startingAt(5), []);
+  for (const [start, end] of [[-1], [6, 6], [7, 6], [0.5, 6]])
+    assert.notDeepEqual(startingAt(start, end), [], `${start} ${end}`);
 });
 
 test("audio gain and pan are range checked like the engine checks them", () => {

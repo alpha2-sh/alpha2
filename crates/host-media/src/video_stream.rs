@@ -22,6 +22,7 @@ use alpha2_media::{
 };
 use alpha2_time::{MediaTime, PictureClock, TICKS_PER_SECOND};
 
+use crate::ends::cut_end;
 use crate::recovery::{
     BudgetSpent, DECODE_WORK_LIMIT, DecodeFailure, DecodePolicy, Recovery, WorkBudget,
 };
@@ -931,8 +932,9 @@ impl VideoStream {
             Some(frame) => Some(frame),
             None => self.decode_next(cancel)?,
         };
-        if let Some(frame) = &frame {
-            self.last_returned = Some(frame.facts.pts);
+        match &frame {
+            Some(frame) => self.last_returned = Some(frame.facts.pts),
+            None => self.recovery.past_cut()?,
         }
         Ok(frame)
     }
@@ -948,6 +950,23 @@ impl VideoStream {
             self.lookahead = self.decode_next(cancel)?;
         }
         Ok(self.lookahead.as_ref().map(|frame| frame.facts.pts))
+    }
+
+    /// Whether the frame [`Self::next`] returns is shown at `time` rather than the one before it. The
+    /// frame is decoded now and kept.
+    ///
+    /// # Errors
+    /// As [`Self::next`], also for a time past the end of a file that is cut short.
+    pub fn next_is_shown_at(
+        &mut self,
+        time: MediaTime,
+        cancel: &CancelToken,
+    ) -> Result<bool, DecodeError> {
+        let Some(pts) = self.peek_pts(cancel)? else {
+            self.recovery.past_cut_at(time)?;
+            return Ok(false);
+        };
+        Ok(pts <= time.presentation_deadline(self.clock.slack()))
     }
 
     /// The frame shown at `time`: the last at or before `time` plus the slack, the first for an
@@ -1000,6 +1019,7 @@ impl VideoStream {
         let first = loop {
             self.reset(None)?;
             let Some(first) = self.decode_raw(cancel)? else {
+                self.recovery.past_cut()?;
                 return Err(DecodeError::OutOfRange.into());
             };
             let at_start = keyframe.is_none() || keyframe <= self.first_keyframe;
@@ -1032,7 +1052,10 @@ impl VideoStream {
                     self.lookahead = Some(frame);
                     break;
                 }
-                None => break,
+                None => {
+                    self.recovery.past_cut_at(time)?;
+                    break;
+                }
             }
         }
         self.passed
@@ -1206,7 +1229,10 @@ impl VideoStream {
 
     fn next_packet(&mut self) -> Result<Option<Packet>, DecodeError> {
         match self.reader.next_packet(self.track.id) {
-            Err(DemuxError::Truncated { at, .. }) => self.recovery.cut_off(at).map(|()| None),
+            Err(DemuxError::Truncated { at, .. }) => {
+                let end = cut_end(self.reader.as_mut());
+                self.recovery.cut_off(at, end).map(|()| None)
+            }
             other => Ok(other?),
         }
     }
@@ -1606,6 +1632,10 @@ impl Decoder for VideoStream {
             Some(frame) => DecodeEvent::Video(cpu_frame(&frame)?),
             None => DecodeEvent::EndOfStream,
         })
+    }
+
+    fn cut_end(&self) -> Option<MediaTime> {
+        self.recovery.cut_end()
     }
 }
 

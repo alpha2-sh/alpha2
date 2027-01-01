@@ -41,6 +41,30 @@ impl PictureGrid {
             .min_by_key(|line| line.abs_diff(center))
     }
 
+    /// When the last picture of the stream, stored from `start` to `end`, stops being shown: one
+    /// frame after [`Self::place`] puts it. An `end` that rounding does not explain stays, so a
+    /// picture that is held longer, or cut, keeps its length; one not after `start` states none.
+    #[must_use]
+    pub fn last_end(&self, start: MediaTime, end: MediaTime) -> MediaTime {
+        let shown = self.place(start);
+        let Some(period_end) = self.next_start(shown) else {
+            return end;
+        };
+        let explained = 3 * self.half_unit.0 + PLACED_SLACK.0;
+        if end > start && end.0.abs_diff(period_end.0) > explained.unsigned_abs() {
+            return end;
+        }
+        period_end
+    }
+
+    fn next_start(&self, shown: MediaTime) -> Option<MediaTime> {
+        let from_phase = MediaTime(shown.0.checked_sub(self.phase.0)?);
+        let frame = self.rate.frame_at_or_before(from_phase)?;
+        let length = (self.rate.frame_start(frame.checked_add(1)?)?.0)
+            .checked_sub(self.rate.frame_start(frame)?.0)?;
+        shown.0.checked_add(length).map(MediaTime)
+    }
+
     /// The frame rate the timestamps show.
     #[must_use]
     pub const fn rate(&self) -> FrameRate {
@@ -112,6 +136,13 @@ impl PictureClock {
     #[must_use]
     pub fn place(&self, time: MediaTime) -> MediaTime {
         self.grid.map_or(time, |grid| grid.place(time))
+    }
+
+    /// When the last picture of the stream, stored from `start` to `end`, stops being shown
+    /// ([`PictureGrid::last_end`]).
+    #[must_use]
+    pub fn last_end(&self, start: MediaTime, end: MediaTime) -> MediaTime {
+        self.grid.map_or(end, |grid| grid.last_end(start, end))
     }
 
     /// How much later than a source time [`Self::place`] may put a picture and it still be the one

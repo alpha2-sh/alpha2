@@ -1,11 +1,11 @@
 import {
-  ALL_FORMATS,
   EncodedPacketSink,
   Input,
   type InputVideoTrack,
   type Source,
   type VideoSample,
 } from "mediabunny";
+import { INPUT_FORMATS } from "./input-formats.js";
 import { throwIfAborted } from "../abort.js";
 import type {
   ChromaSiting,
@@ -209,7 +209,7 @@ async function openVideoTrack(
   binding: VideoHeaderBinding,
 ): Promise<OpenedVideoTrack> {
   const source: Source = mediaSource(resource);
-  const input = new Input({ source, formats: ALL_FORMATS });
+  const input = new Input({ source, formats: INPUT_FORMATS });
   try {
     const track = await defaultVideoTrack(input);
     if (track === null) throw new Error("mediabunny input has no video track");

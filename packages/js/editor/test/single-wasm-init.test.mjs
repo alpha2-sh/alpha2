@@ -15,6 +15,7 @@ class Stub2dContext {
   }
   putImageData() {}
   clearRect() {}
+  fillRect() {}
 }
 
 class StubCanvas {

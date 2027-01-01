@@ -1221,9 +1221,8 @@ impl NativeFrames {
         }
         while position.following.is_none()
             && decoder
-                .peek_video_pts(&self.cancel)
+                .next_is_shown_at(requested, &self.cancel)
                 .map_err(HostPipelineError::from_error)?
-                .is_some_and(|pts| pts <= deadline)
         {
             match decoder
                 .decode_next(&self.cancel)

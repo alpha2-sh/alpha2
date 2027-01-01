@@ -9,13 +9,18 @@
 //! ([`MAX_CONVERTED_BYTES`]), total SVG text including nested images
 //! ([`MAX_SVG_DOCUMENT_BYTES`]), and drawing cost at each render size ([`render_cost`]).
 
+mod css;
 mod document;
 mod markup;
+mod modern;
 mod names;
+mod numbers;
 mod path_data;
 mod rasters;
 mod render_cost;
+mod strokes;
 mod styles;
+mod unread;
 
 #[cfg(test)]
 pub(crate) use document::REFERENCE_LEVELS;
@@ -224,6 +229,7 @@ struct Reading {
     image_bytes: AtomicU64,
     /// Declared raster image pixels left, counted per image element.
     image_pixels: AtomicU64,
+    unread: Mutex<unread::Unread>,
     /// A nested document's budget error, which refuses the outer document.
     refused: Mutex<Option<ExtensionError>>,
 }
@@ -239,6 +245,7 @@ impl Reading {
             image_limit: images,
             image_bytes: AtomicU64::new(images),
             image_pixels: AtomicU64::new(MAX_SOURCE_IMAGE_PIXELS),
+            unread: Mutex::default(),
             refused: Mutex::new(None),
         }
     }
@@ -298,6 +305,57 @@ impl Reading {
         self.text.store(left, Ordering::Relaxed);
         Ok(())
     }
+
+    fn take_steps(&self, steps: u64) {
+        self.steps.fetch_sub(steps, Ordering::Relaxed);
+    }
+
+    fn conversion<'a>(
+        &self,
+        xml: &'a roxmltree::Document<'_>,
+        depth: usize,
+    ) -> Result<(document::Conversion, document::Styles<'a>), ExtensionError> {
+        let allowance = document::Allowance {
+            steps: self.steps.load(Ordering::Relaxed),
+            depth,
+            held_bytes: self.held_bytes.load(Ordering::Relaxed),
+        };
+        document::conversion(xml, allowance)
+    }
+
+    fn parsed_again<'a>(
+        &self,
+        xml: roxmltree::Document<'a>,
+        rewritten: Option<&'a str>,
+    ) -> Result<roxmltree::Document<'a>, ExtensionError> {
+        let Some(rewritten) = rewritten else {
+            return Ok(xml);
+        };
+        self.take_text(rewritten.len().saturating_sub(xml.input_text().len()))?;
+        drop(xml);
+        parse_xml(rewritten)
+    }
+}
+
+fn malformed(error: &usvg::Error) -> ExtensionError {
+    ExtensionError::Malformed(error.to_string())
+}
+
+fn parse_xml(text: &str) -> Result<roxmltree::Document<'_>, ExtensionError> {
+    roxmltree::Document::parse_with_options(
+        text,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            nodes_limit: MAX_NODES,
+            ..roxmltree::ParsingOptions::default()
+        },
+    )
+    .map_err(|error| match error {
+        roxmltree::Error::NodesLimitReached => {
+            ExtensionError::Budget(format!("the SVG parses to more than {MAX_NODES} nodes"))
+        }
+        error => malformed(&usvg::Error::ParsingFailed(error)),
+    })
 }
 
 fn too_much_text(limit: usize) -> ExtensionError {
@@ -314,49 +372,41 @@ fn read_document(
     options: &Options,
     reading: &Reading,
 ) -> Result<Tree, ExtensionError> {
-    let malformed = |error: usvg::Error| ExtensionError::Malformed(error.to_string());
     reading.take_text(text.len())?;
-    let text = std::str::from_utf8(text).map_err(|_| malformed(usvg::Error::NotAnUtf8Str))?;
+    let text = std::str::from_utf8(text).map_err(|_| malformed(&usvg::Error::NotAnUtf8Str))?;
     let base = reading.nesting.load(Ordering::Relaxed);
     let limit = MAX_NESTING.saturating_sub(base);
     // The parser copies or reads every byte an entity reference expands to.
     reading.take_text(markup::entity_expansion(text, limit)?)?;
-    let xml = roxmltree::Document::parse_with_options(
-        text,
-        roxmltree::ParsingOptions {
-            allow_dtd: true,
-            nodes_limit: MAX_NODES,
-            ..roxmltree::ParsingOptions::default()
-        },
-    )
-    .map_err(|error| match error {
-        roxmltree::Error::NodesLimitReached => {
-            ExtensionError::Budget(format!("the SVG parses to more than {MAX_NODES} nodes"))
-        }
-        error => malformed(usvg::Error::ParsingFailed(error)),
-    })?;
-    let steps = reading.steps.load(Ordering::Relaxed);
-    let held_bytes = reading.held_bytes.load(Ordering::Relaxed);
-    let conversion = document::conversion(
-        &xml,
-        document::Allowance {
-            steps,
-            depth: limit,
-            held_bytes,
-        },
-    )?;
+    let xml = parse_xml(text)?;
+    let spelled_out = modern::spelled_out(&xml, reading.text.load(Ordering::Relaxed))
+        .map_err(|modern::TooLong| too_much_text(reading.limit))?;
+    let xml = reading.parsed_again(xml, spelled_out.as_deref())?;
+    let sized = if modern::sizes_shapes(&xml) {
+        let (conversion, styles) = reading.conversion(&xml, limit)?;
+        reading.take_steps(conversion.steps);
+        modern::sized(&xml, &styles)
+    } else {
+        None
+    };
+    let xml = reading.parsed_again(xml, sized.as_deref())?;
+    let (conversion, styles) = reading.conversion(&xml, limit)?;
+    numbers::check(&xml)?;
     reading
-        .steps
-        .store(steps - conversion.steps, Ordering::Relaxed);
+        .unread
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .scan(&xml, &styles);
+    reading.take_steps(conversion.steps);
     reading
         .held_bytes
-        .store(held_bytes - conversion.held_bytes, Ordering::Relaxed);
+        .fetch_sub(conversion.held_bytes, Ordering::Relaxed);
     reading
         .nesting
         .store(base + conversion.depth, Ordering::Relaxed);
     let tree = Tree::from_xmltree(&xml, options);
     reading.nesting.store(base, Ordering::Relaxed);
-    tree.map_err(malformed)
+    tree.map_err(|error| malformed(&error))
 }
 
 /// Parses a document with only `resolver`'s resources, at most `text` bytes of SVG text and
@@ -412,6 +462,14 @@ fn parse(
             diagnostics.push(diagnostic);
         }
     }
+    let held = MAX_CONVERTED_BYTES - reading.held_bytes.load(Ordering::Relaxed);
+    diagnostics.extend(
+        reading
+            .unread
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .into_diagnostics(),
+    );
     let report = ProbeReport {
         format: Format::Svg,
         width: size.width(),
@@ -423,7 +481,6 @@ fn parse(
         color: None,
         diagnostics,
     };
-    let held = MAX_CONVERTED_BYTES - reading.held_bytes.load(Ordering::Relaxed);
     Ok((
         tree,
         rasters,
@@ -478,7 +535,7 @@ fn image_resolver<'a>(
 ) -> ImageHrefResolver<'a> {
     let default_data = ImageHrefResolver::default_data_resolver();
     let by_locator = Mutex::new(HashMap::<String, Option<Arc<Vec<u8>>>>::new());
-    let sized = Mutex::new(HashMap::<String, Option<Raster>>::new());
+    let drawn = Mutex::new(HashMap::<String, Option<(ImageKind, Raster)>>::new());
     let report = move |diagnostic| {
         reports
             .lock()
@@ -501,12 +558,14 @@ fn image_resolver<'a>(
             let Some(data) = rasters::encoded(&kind) else {
                 return Some(kind);
             };
-            let raster = within_image(&kind, || format!("data:{mime}"), reports)?;
+            let href = || format!("data:{mime}");
+            let raster = within_image(&kind, href, reports)?;
             // usvg decodes a `data:` URL again for every element that draws it, into a buffer
             // that can be up to twice its length.
-            reading
-                .take_image(data.capacity(), raster.pixels())
-                .then_some(kind)
+            if !reading.take_image(data.capacity(), raster.pixels()) {
+                return None;
+            }
+            as_a_still(kind, href, reports, reading)
         }),
         resolve_string: Box::new(move |href, options| {
             if reading.is_refused() {
@@ -551,13 +610,20 @@ fn image_resolver<'a>(
                 }
                 None => return unreadable("not a PNG, JPEG, GIF, WebP, or SVG image"),
             };
-            let size = *sized
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(href.to_owned())
-                .or_insert_with(|| within_image(&raster, || href.to_owned(), reports));
-            let held = if fresh { bytes.capacity() } else { 0 };
-            reading.take_image(held, size?.pixels()).then_some(raster)
+            let mut drawn = drawn.lock().unwrap_or_else(PoisonError::into_inner);
+            if !fresh && let Some(known) = drawn.get(href) {
+                let (kind, raster) = known.clone()?;
+                return reading.take_image(0, raster.pixels()).then_some(kind);
+            }
+            let named = || href.to_owned();
+            let kind = within_image(&raster, named, reports).and_then(|size| {
+                if !reading.take_image(bytes.capacity(), size.pixels()) {
+                    return None;
+                }
+                Some((as_a_still(raster, named, reports, reading)?, size))
+            });
+            drawn.insert(href.to_owned(), kind.clone());
+            Some(kind?.0)
         }),
     }
 }
@@ -623,12 +689,44 @@ fn nested_svg(data: &[u8], options: &Options, reading: &Reading) -> Option<Image
 }
 
 /// resvg decodes a raster image at its own size on every render.
+fn as_a_still(
+    kind: ImageKind,
+    href: impl FnOnce() -> String,
+    reports: &Mutex<Vec<Diagnostic>>,
+    reading: &Reading,
+) -> Option<ImageKind> {
+    let png = match rasters::redrawn(&kind) {
+        None => return Some(kind),
+        Some(Ok(png)) => png,
+        Some(Err(reason)) => {
+            reports.lock().unwrap_or_else(PoisonError::into_inner).push(
+                Diagnostic::UnreadableImage {
+                    href: href(),
+                    reason,
+                },
+            );
+            return None;
+        }
+    };
+    let held = rasters::encoded(&png).map_or(0, |data| data.capacity());
+    reading.take_image(held, 0).then_some(png)
+}
+
 fn within_image(
     kind: &ImageKind,
     href: impl FnOnce() -> String,
     reports: &Mutex<Vec<Diagnostic>>,
 ) -> Option<Raster> {
-    let raster = Raster::of(kind)?;
+    let Some(raster) = Raster::of(kind) else {
+        reports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Diagnostic::UnreadableImage {
+                href: href(),
+                reason: "its header cannot be read".into(),
+            });
+        return None;
+    };
     if raster.width.max(raster.height) > MAX_CANVAS_SIDE || raster.pixels() > MAX_IMAGE_PIXELS {
         reports
             .lock()

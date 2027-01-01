@@ -128,6 +128,7 @@ a difference. `modified_ms` narrows a search and never decides identity.
 | `content_sha256` | `string \| null` | optional |  | SHA-256 of the whole file, as 64 lowercase hexadecimal digits. |
 | `duration_ticks` | [`MediaTime`](timeline.md#mediatime)` \| null` | optional |  | Where the media ends on its own timeline, in ticks: first presentation plus length (a stream starting at 1.4 s and lasting 2 s ends at 3.4 s). Non-negative. |
 | `modified_ms` | `integer \| null` | optional | format int64 | The file's modification time, in milliseconds since the Unix epoch. |
+| `start_ticks` | [`MediaTime`](timeline.md#mediatime)` \| null` | optional |  | Where the first picture or sound is on that timeline, in ticks, before `duration_ticks`. Absent when that is 0 or earlier, or was not measured. Never compared. |
 | `streams` | [`StreamTopology`](#streamtopology)` \| null` | optional |  | The streams the file carries: empty for a measured file without pictures or sound that alpha2 reads, absent when they were not measured. |
 
 ## StreamTopology

@@ -93,6 +93,7 @@ pub(crate) mod id {
     pub const SIMPLE_BLOCK: u32 = 0xA3;
     pub const BLOCK_GROUP: u32 = 0xA0;
     pub const BLOCK: u32 = 0xA1;
+    pub const BLOCK_ADDITIONS: u32 = 0x75A1;
     pub const BLOCK_DURATION: u32 = 0x9B;
     pub const REFERENCE_BLOCK: u32 = 0xFB;
     pub const DISCARD_PADDING: u32 = 0x75A2;

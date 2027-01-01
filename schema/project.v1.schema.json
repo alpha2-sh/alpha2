@@ -6127,6 +6127,17 @@
             "null"
           ]
         },
+        "start_ticks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaTime"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the first picture or sound is on that timeline, in ticks, before `duration_ticks`.\nAbsent when that is 0 or earlier, or was not measured. Never compared."
+        },
         "streams": {
           "anyOf": [
             {

@@ -34,7 +34,7 @@ A video or still file.
 | `speed` | `number \| null` | optional |  | Playback speed of a video: 2 plays it twice as fast. Default 1. A video that loops takes only speed 1. |
 | `speed_points` | [`SpeedPoint`](#speedpoint)`[]` | optional |  | Speeds of a video over the node's time, for a speed that changes: linear between points, the first point's before it and the last point's after it. A speed of 0 holds the frame. The video's own length is the time its speeds take to play the trimmed range, or the last point's time when they end at 0 before that. Not with a `speed` other than 1, `reverse`, a loop, or `stretch` in `when_short` or `when_long`. |
 | `trim_end` | `number \| null` | optional |  | Where in the file a video ends, in seconds; past the end of the file it ends there. Default: its end. |
-| `trim_start` | `number \| null` | optional |  | Where in the file a video starts, in seconds. |
+| `trim_start` | `number \| null` | optional |  | Where in the file a video starts, in seconds. Default: the file's first moment, which is not 0 in every file. |
 | `volume` | `number \| null` | optional |  | Linear gain of a video's sound. Default 1. |
 | `when_long` | [`WhenLong`](#whenlong)` \| null` | optional |  | What a video does when it outlasts the node. Default `trim`. |
 | `when_short` | [`WhenShort`](#whenshort)` \| null` | optional |  | What a video does when the node outlasts it. Default: what its parent asks (a grid's length rule), else `freeze`. |
@@ -56,7 +56,7 @@ A sound file.
 | `loop` | `boolean` | optional |  | Plays the file again from its start while the node lasts. |
 | `path` | `string` | required |  | The file. |
 | `trim_end` | `number \| null` | optional |  | Where in the file it ends, in seconds; past the end of the file it ends there. Default: its end. |
-| `trim_start` | `number \| null` | optional |  | Where in the file it starts, in seconds. |
+| `trim_start` | `number \| null` | optional |  | Where in the file it starts, in seconds. Default: the file's first moment, which is not 0 in every file. |
 | `volume` | `number \| null` | optional |  | Linear gain. Default 1. |
 
 ## music_bed

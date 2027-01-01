@@ -325,6 +325,7 @@ pub fn resolve_sources(
             entry.alpha = media.alpha;
             entry.alpha_dropped = media.alpha_dropped.map(str::to_owned);
             entry.audio_streams = Some(media.audio_streams);
+            entry.cut_short = media.cut_short;
         }
         add_proxies(&mut entry, proxies, hardware, &mut frames, &mut proxy_paths);
         assets.push(entry);
@@ -498,15 +499,11 @@ fn provider_original(
         let _watched = crate::termination::watch_provider_calls();
         let opened = opened_report(&*crate::reader_policy::opener(), provider, None);
         return described(source, opened, |report| MediaFingerprint {
-            content_sha256: None,
-            byte_length: None,
-            modified_ms: None,
             streams: Some(StreamTopology {
                 video: Some(VideoStreamShape::new(report.width, report.height, None)),
                 audio: None,
             }),
-            duration_ticks: None,
-            color: None,
+            ..MediaFingerprint::default()
         })
         .map(Some);
     }
@@ -575,7 +572,7 @@ fn provider_original(
             audio: None,
         }),
         duration_ticks: report.timing.duration(),
-        color: None,
+        ..MediaFingerprint::default()
     })
     .map(Some)
 }
@@ -830,6 +827,7 @@ struct ProbedMedia {
     alpha: bool,
     alpha_dropped: Option<&'static str>,
     audio_streams: Vec<AudioStreamFacts>,
+    cut_short: bool,
 }
 
 type ContentHashes = HashMap<SourceLocation, String>;
@@ -898,6 +896,7 @@ fn probe_media(
             audio: audio_shape,
         }),
         duration_ticks: facts.end,
+        start_ticks: facts.start,
         color: video.and_then(|video| video.color),
     };
     let alpha_dropped = video.and_then(alpha2_native::alpha_dropped_reason);
@@ -908,6 +907,7 @@ fn probe_media(
             && video.is_some_and(|video| video.alpha.carried().is_some()),
         alpha_dropped,
         audio_streams: audio_streams(probe),
+        cut_short: facts.cut_short,
     })
 }
 

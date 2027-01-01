@@ -855,7 +855,11 @@ impl Context<'_> {
         frame_ticks: i64,
         instead: &str,
     ) -> Result<std::ops::Range<i64>, ComposeError> {
-        let start = Self::optional_time(path, "trim_start", start)?.unwrap_or(0);
+        let first = self.facts_start(file, &format!("{path}.path"))?;
+        let (start, start_name) = match Self::optional_time(path, "trim_start", start)? {
+            Some(start) => (start, "trim_start"),
+            None => (first, "its first picture or sound"),
+        };
         let written = Self::optional_time(path, "trim_end", end)?;
         let measured = self
             .facts
@@ -874,7 +878,7 @@ impl Context<'_> {
             return Err(Self::error(
                 path,
                 format!(
-                    "it plays nothing: it ends at {} s of the file, not after trim_start ({} s)",
+                    "it plays nothing: it ends at {} s of the file, not after {start_name} ({} s)",
                     crate::compile::seconds(end),
                     crate::compile::seconds(start)
                 ),
@@ -974,7 +978,9 @@ impl Context<'_> {
         let seconds = match (slideshow.seconds, &slideshow.fit_to) {
             (Some(seconds), _) => seconds,
             (None, Some(file)) => {
-                let length = self.facts_duration(file, &format!("{path}.fit_to"), "seconds")?;
+                let field = format!("{path}.fit_to");
+                let length = self.facts_duration(file, &field, "seconds")?
+                    - self.facts_start(file, &field)?;
                 (crate::compile::seconds(length) - overlap) / slides as f64 + overlap
             }
             (None, None) => self.theme.still_seconds,

@@ -354,6 +354,7 @@ pub fn mux_proxy(
             parameters,
             time_base: tick_base(),
             copied: true,
+            frame_rate: None,
         },
         tracks,
     )?;
@@ -683,7 +684,11 @@ impl DecodedSound {
     /// The next block from file time zero on, with silence where the original has no sound.
     fn next_block(&mut self, cancel: &CancelToken) -> Result<Option<AudioBlock>, CopyError> {
         while self.waiting.is_empty() && !self.ended {
-            match self.decoder.decode_next(cancel)? {
+            let event = match self.decoder.decode_next(cancel) {
+                Err(_) if self.decoder.cut_end().is_some() => DecodeEvent::EndOfStream,
+                event => event?,
+            };
+            match event {
                 DecodeEvent::Audio(block) => self.queue(block),
                 DecodeEvent::EndOfStream => self.ended = true,
                 _ => {}
