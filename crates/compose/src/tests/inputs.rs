@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{compile, compile_error, tracks, visual_clips};
+use super::{compile, compile_error, compile_with_font, tracks, visual_clips};
 
 fn warnings(compiled: &Value) -> Vec<String> {
     let warnings = compiled["warnings"].as_array().expect("warnings");
@@ -114,4 +114,80 @@ fn a_sound_node_of_a_silent_file_is_refused() {
         );
         compiled("unknown.mp4").expect("compiles");
     }
+}
+
+#[test]
+fn a_boxed_picture_with_one_side_takes_the_other_from_its_shape() {
+    let drawn = |body: &Value| {
+        let spec = json!({"canvas": {"width": 1600, "height": 1200}, "duration": 1, "body": body});
+        let compiled = compile_with_font(&spec).expect("compiles");
+        let sources = compiled["project"]["sources"].as_array().expect("sources");
+        let video = sources
+            .iter()
+            .find(|source| source["locator"] == "wide.mp4");
+        let clips = visual_clips(&compiled);
+        let clip = clips
+            .iter()
+            .find(|clip| video.is_some_and(|video| clip["source_id"] == video["id"]));
+        let scale = |clip: &Value, axis: &str| clip["visual"]["scale"]["value"][axis].as_f64();
+        let size = clip.map(|clip| {
+            [("x", 1600.0), ("y", 900.0)]
+                .map(|(axis, fitted)| (scale(clip, axis).expect("a side") * fitted).round())
+        });
+        (size, warnings(&compiled).len())
+    };
+    let picture = |item: &Value| json!({"box": item, "node": {"type": "media", "path": "wide.mp4", "fit": "fill"}});
+    let boxed = |fields: &Value, children: &[Value]| {
+        let mut body = json!({"type": "box", "children": children});
+        for (name, value) in fields.as_object().expect("fields") {
+            body[name] = value.clone();
+        }
+        body
+    };
+    let in_a_column = |body: Value| boxed(&json!({"flex_direction": "column"}), &[body]);
+    let (wide, high) = (json!({"width": "320px"}), json!({"height": "180px"}));
+    let (none, start) = (json!({}), json!({"align_items": "start"}));
+    let column = json!({"flex_direction": "column"});
+    let grid = json!({"display": "grid", "align_items": "start", "justify_items": "start"});
+    let text = json!({"type": "text", "text": "AB", "font_size": 30});
+    for body in [
+        boxed(&column, &[picture(&wide)]),
+        boxed(&start, &[picture(&wide)]),
+        boxed(&start, &[picture(&high)]),
+        boxed(&none, &[picture(&high)]),
+        boxed(&grid, &[picture(&wide)]),
+        boxed(&grid, &[picture(&high)]),
+        in_a_column(boxed(&none, &[picture(&wide), text.clone()])),
+        boxed(&column, &[picture(&json!({"width": "20%"}))]),
+        boxed(
+            &column,
+            &[picture(&json!({"width": "320px", "height": null}))],
+        ),
+    ] {
+        assert_eq!(drawn(&body), (Some([320.0, 180.0]), 0), "{body}");
+    }
+    let third = json!({"flex_grow": 1, "height": "1000px"});
+    for (body, size) in [
+        (boxed(&none, &[picture(&wide)]), [320.0, 1200.0]),
+        (
+            boxed(&none, &[picture(&json!({"width": "20%"}))]),
+            [320.0, 1200.0],
+        ),
+        (boxed(&column, &[picture(&high)]), [1600.0, 180.0]),
+        (
+            boxed(&none, &[picture(&third), picture(&third)]),
+            [800.0, 1000.0],
+        ),
+        (
+            boxed(
+                &column,
+                &[picture(&json!({"width": "320px", "height": "100px"}))],
+            ),
+            [320.0, 100.0],
+        ),
+    ] {
+        assert_eq!(drawn(&body), (Some(size), 0), "{body}");
+    }
+    let percent = in_a_column(boxed(&none, &[picture(&json!({"width": "20%"}))]));
+    assert_eq!(drawn(&percent), (None, 1));
 }

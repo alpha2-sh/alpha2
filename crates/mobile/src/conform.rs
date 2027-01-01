@@ -7,11 +7,13 @@ use std::time::UNIX_EPOCH;
 
 use alpha2_assets::{AssetCatalog, AssetEntry, MediaPurpose, OriginalState};
 use alpha2_extensions::{MAX_RESOURCE_BYTES, NoResources, Registry, Timing};
-use alpha2_host_media::probe::{ProbeError, probe_file, sha256};
+use alpha2_host_media::probe::{ProbeError, file_evidence, probe_file, sha256};
 use alpha2_host_media::remote::SourceLocation;
 use alpha2_host_pipeline::providers::{frame_files, read_resource, read_source};
 use alpha2_media::CancelToken;
-use alpha2_model::{MediaFingerprint, Project, ProviderSource, StreamTopology, VideoStreamShape};
+use alpha2_model::{
+    MediaFingerprint, MediaKind, Project, ProviderSource, StreamTopology, VideoStreamShape,
+};
 use serde_json::json;
 
 use crate::error::Alpha2Error;
@@ -140,17 +142,24 @@ pub(crate) fn catalog(
                 path: Some(path.display().to_string()),
             },
         );
-        match probe_file(&path, hash, cancel) {
-            Ok(probe) => match platform.open_check(&path) {
-                Ok(alpha_dropped) => {
-                    entry.original = OriginalState::Online {
-                        fingerprint: probe.fingerprint,
-                    };
-                    entry.alpha_dropped = alpha_dropped;
-                    entry.audio_streams = Some(probe.audio_streams);
+        match file_evidence(&path, hash, cancel) {
+            Ok(found) => {
+                let opened = if has_stream_of(source.kind, &found.fingerprint) {
+                    platform.open_check(&path, source.kind)
+                } else {
+                    Ok(None)
+                };
+                match opened {
+                    Ok(alpha_dropped) => {
+                        entry.original = OriginalState::Online {
+                            fingerprint: found.fingerprint,
+                        };
+                        entry.alpha_dropped = alpha_dropped;
+                        entry.audio_streams = Some(found.audio_streams);
+                    }
+                    Err(reason) => entry.original = OriginalState::Unsupported { reason },
                 }
-                Err(reason) => entry.original = OriginalState::Unsupported { reason },
-            },
+            }
             Err(ProbeError::Missing) => {}
             Err(ProbeError::Cancelled) => return Err(Alpha2Error::Aborted),
             Err(error) => {
@@ -162,6 +171,16 @@ pub(crate) fn catalog(
         assets.push(entry);
     }
     Ok(AssetCatalog::new(assets))
+}
+
+fn has_stream_of(kind: MediaKind, fingerprint: &MediaFingerprint) -> bool {
+    fingerprint.streams.as_ref().is_some_and(|streams| {
+        if kind == MediaKind::Audio {
+            streams.audio.is_some()
+        } else {
+            streams.video.is_some()
+        }
+    })
 }
 
 fn provider_original(

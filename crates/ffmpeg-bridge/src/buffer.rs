@@ -1,5 +1,6 @@
 use std::{fmt, ptr, slice};
 
+use alpha2_media::ContainerCrop;
 use rsmpeg::{avcodec::AVCodecParameters, avutil::AVFrame, ffi};
 
 use crate::BridgeError;
@@ -22,29 +23,16 @@ fn coded_side_data(parameters: &AVCodecParameters) -> &[ffi::AVPacketSideData] {
     unsafe { slice::from_raw_parts(parameters.coded_side_data, count) }
 }
 
-/// The columns and rows a container hides at each side of a stream's pictures.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct StreamCrop {
-    /// Hidden rows at the top.
-    pub top: u32,
-    /// Hidden rows at the bottom.
-    pub bottom: u32,
-    /// Hidden columns at the left.
-    pub left: u32,
-    /// Hidden columns at the right.
-    pub right: u32,
-}
-
 /// Reads the crop a container declares beside the codec's own (MP4's `clap`, Matroska's
 /// `PixelCrop` elements), all zero without one.
 #[must_use]
-pub fn stream_crop(parameters: &AVCodecParameters) -> StreamCrop {
+pub fn stream_crop(parameters: &AVCodecParameters) -> ContainerCrop {
     let Some(entry) = coded_side_data(parameters).iter().find(|entry| {
         entry.type_ == ffi::AV_PKT_DATA_FRAME_CROPPING
             && entry.size >= 4 * size_of::<u32>()
             && !entry.data.is_null()
     }) else {
-        return StreamCrop::default();
+        return ContainerCrop::default();
     };
     // SAFETY: the matching side-data entry was validated to hold four 32-bit counts.
     let bytes = unsafe { slice::from_raw_parts(entry.data, 4 * size_of::<u32>()) };
@@ -52,7 +40,7 @@ pub fn stream_crop(parameters: &AVCodecParameters) -> StreamCrop {
         let at = index * size_of::<u32>();
         u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
     };
-    StreamCrop {
+    ContainerCrop {
         top: side(0),
         bottom: side(1),
         left: side(2),

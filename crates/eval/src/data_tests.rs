@@ -852,6 +852,103 @@ fn reversed_and_frozen_clips_give_no_cues_and_loops_repeat() {
     assert!(cues.iter().all(|cue| cue.2 == "w0 w1 w2"));
 }
 
+fn two_takes(overlap: i64) -> Project {
+    let second = 120_000;
+    let said = |text: &str, at: i64| {
+        text.split(' ')
+            .zip(0..)
+            .map(|(text, index)| {
+                let start = at + index * 36_000;
+                json!({ "start": start, "end": start + 33_600, "text": text })
+            })
+            .collect::<Vec<_>>()
+    };
+    let words = [
+        said("that was the first take.", 984_000),
+        said("Sorry again please", 1_230_000),
+        said(
+            "so we are here to talk about captions today my friends",
+            2_412_000,
+        ),
+    ]
+    .concat();
+    let data = json!([{ "id": "speech", "anchor": { "type": "source", "source_id": "v1" },
+                        "kind": "words", "words": words }]);
+    project((30, 1), &data, |document| {
+        let cut = 10 * second;
+        let clip = |id: &str, from: i64, to: i64, source: i64| {
+            json!({ "id": id, "source_id": "v1", "timeline_range": { "start": from, "end": to },
+                    "source_range": { "start": source, "end": source + to - from } })
+        };
+        let tracks = &mut document["timeline"]["tracks"];
+        tracks[0]["clips"] = json!([
+            clip("a", 0, cut + overlap, 0),
+            clip("b", cut, 18 * second, 20 * second)
+        ]);
+        if overlap > 0 {
+            tracks[0]["transitions"] = json!([{
+                "from_clip": "a", "to_clip": "b",
+                "timeline_range": { "start": cut, "end": cut + overlap },
+                "easing": { "type": "linear" },
+                "effect": { "id": "alpha2.transition.fade", "version": 1, "params": {} } }]);
+        }
+        tracks.as_array_mut().expect("tracks").push(json!({
+            "id": "subs", "name": "Subs", "kind": "caption",
+            "captions": { "from_words": { "data": "speech", "track": "t1", "max_chars": 40 } } }));
+    })
+}
+
+#[test]
+fn a_crossfade_shows_the_lines_of_both_clips_together() {
+    let faded = two_takes(60_000);
+    let line = |from: i64, to: i64, text: &str| (from, to, text.to_owned(), None);
+    let shown = [
+        line(984_000, 1_161_600, "that was the first take."),
+        line(
+            1_212_000,
+            1_497_600,
+            "so we are here to talk about captions",
+        ),
+        line(1_230_000, 1_260_000, "Sorry"),
+        line(1_500_000, 1_605_600, "today my friends"),
+    ];
+    assert_eq!(cue_texts(&faded), shown);
+    assert_eq!(cue_texts(&baked(&faded)), shown);
+    assert_eq!(
+        cue_texts(&two_takes(0)),
+        [0, 1, 3].map(|index| shown[index].clone())
+    );
+}
+
+#[test]
+fn words_of_too_many_speakers_at_once_are_refused_with_the_time() {
+    let talking = |speakers: usize| {
+        let words = (0..speakers)
+            .map(|speaker| {
+                json!({ "start": 4_000, "end": 90_000, "text": "Yes",
+                        "speaker": format!("s{speaker}") })
+            })
+            .collect::<Vec<_>>();
+        let data = json!([{ "id": "speech", "anchor": { "type": "timeline" }, "kind": "words",
+                            "words": words }]);
+        project((30, 1), &data, |document| {
+            document["timeline"]["tracks"]
+                .as_array_mut()
+                .expect("tracks")
+                .push(json!({ "id": "subs", "name": "Subs", "kind": "caption",
+                    "captions": { "from_words": { "data": "speech", "max_chars": 42 } } }));
+        })
+    };
+    assert_eq!(cue_texts(&talking(256)).len(), 256);
+    let refused = ActiveIndex::build(&talking(257)).map(drop);
+    assert!(
+        refused.as_ref().is_err_and(|error| error
+            .to_string()
+            .contains("track subs shows more than 256 caption cues at tick 4000")),
+        "{refused:?}"
+    );
+}
+
 #[test]
 fn timeline_words_group_as_they_are() {
     let words = json!([{ "id": "speech", "anchor": { "type": "timeline" }, "kind": "words", "words": [

@@ -7,6 +7,7 @@ export type { RangeReader } from "./media.js";
 export type {
   AudioDecoderBinding,
   AudioLayoutBinding,
+  AudioPacketBinding,
   AudioResampler,
   AudioResamplerBinding,
   MediabunnyInput,
@@ -31,12 +32,14 @@ export {
   probePlanarDecode,
   streamChromaSiting,
   streamSampleAspect,
+  streamSound,
   streamVisibleSize,
   videoDecodeRefusal,
   videoTrackFacts,
 } from "./mediabunny/probe.js";
 export { MediabunnyAudioDecoder } from "./mediabunny/audio-decoder.js";
 export { AudioTrackSink } from "./mediabunny/audio-track-sink.js";
+export { readSoundEdits, type SoundEdit } from "./mediabunny/sound-edits.js";
 export {
   type AvcProfile,
   canEncodeInSoftware,

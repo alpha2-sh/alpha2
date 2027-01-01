@@ -4,7 +4,7 @@ use crate::joined_span::joined_spans;
 use alpha2_model::{
     CaptionCue, Captions, CaptionsFromWords, DataAnchor, DataValues, DataWord, MAX_DATA_WORDS,
     MAX_DERIVED_CUES, MAX_PROJECT_DERIVED_WORDS, ModelError, Project, SpeakerLabel, TimeMap,
-    TrackId, end_cues_where_the_next_starts, group_words,
+    TrackId, end_cues_where_the_next_starts, group_words, time_of_too_many_at_once, words_in_cues,
 };
 use alpha2_time::{MediaTime, TimeRange};
 use std::collections::BTreeMap;
@@ -90,8 +90,8 @@ fn middle(word: &DataWord) -> MediaTime {
     MediaTime(word.start.ticks() + (word.end.ticks() - word.start.ticks()) / 2)
 }
 
-/// Returns the ordered, disjoint cues for a caption track (explicit cues or words grouped from
-/// `from_words` in timeline time).
+/// Returns the cues of a caption track by start: its own, or words grouped from `from_words` in
+/// timeline time. Cues may overlap.
 ///
 /// Source-anchored words map through each forward, loop, or curve clip on the target track,
 /// clipped per clip and monotonic time stretch so cues never span cuts. Clips that continue each
@@ -99,7 +99,9 @@ fn middle(word: &DataWord) -> MediaTime {
 ///
 /// # Errors
 /// Returns [`ModelError::TooManyDerivedCues`] if mapped words exceed
-/// [`alpha2_model::MAX_DATA_WORDS`] or grouped cues exceed [`MAX_DERIVED_CUES`].
+/// [`alpha2_model::MAX_DATA_WORDS`] or grouped cues exceed [`MAX_DERIVED_CUES`], and
+/// [`ModelError::TooManyCuesAtOnce`] if more than [`alpha2_model::MAX_CUES_AT_ONCE`] of them are
+/// shown together.
 pub fn caption_cues(
     project: &Project,
     track: &TrackId,
@@ -128,11 +130,10 @@ fn derived_cues(
     let source = match &set.anchor {
         DataAnchor::Timeline => {
             let cues = group_words(words, from.max_chars);
-            return if cues.len() > MAX_DERIVED_CUES {
-                Err(too_many())
-            } else {
-                Ok((cues, words.len()))
-            };
+            if cues.len() > MAX_DERIVED_CUES {
+                return Err(too_many());
+            }
+            return Ok((shown_together(track, cues)?, words.len()));
         }
         DataAnchor::Source { source_id } => source_id,
     };
@@ -189,7 +190,7 @@ fn derived_cues(
         }
         for mut held in passes.into_values() {
             held.sort_by_key(|word| (word.start, word.end));
-            cues.extend(group_words(&held, from.max_chars));
+            cues.extend(words_in_cues(&held, from.max_chars));
             if cues.len() > MAX_DERIVED_CUES {
                 return Err(too_many());
             }
@@ -197,5 +198,15 @@ fn derived_cues(
     }
     cues.sort_by_key(|cue| cue.timeline_range.start());
     end_cues_where_the_next_starts(&mut cues);
-    Ok((cues, mapped_words))
+    Ok((shown_together(track, cues)?, mapped_words))
+}
+
+fn shown_together(track: &TrackId, cues: Vec<CaptionCue>) -> Result<Vec<CaptionCue>, ModelError> {
+    match time_of_too_many_at_once(&cues) {
+        Some(at) => Err(ModelError::TooManyCuesAtOnce {
+            track: track.clone(),
+            at_ticks: at.ticks(),
+        }),
+        None => Ok(cues),
+    }
 }

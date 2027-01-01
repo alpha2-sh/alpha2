@@ -3194,3 +3194,184 @@ test("a refused statement of opaque sources is made again", async () => {
   await frame(known);
   assert.deepEqual(stated, [known]);
 });
+
+function coveredScene({ direct = true } = {}) {
+  const COVER = { width: 320, height: 180 };
+  const stated = [];
+  const uploads = [];
+  const decoded = [];
+  const frames = [];
+  const scene = {
+    shape: { width: 320, height: 180 },
+    content: 1,
+    covers: true,
+    isCurrent: true,
+    afterDecode: () => {},
+  };
+  let known = {};
+  let time = 0;
+  const upload = (sourceId) => {
+    uploads.push(sourceId);
+    return {
+      generation: BigInt(uploads.length),
+      physicalId: String(uploads.length),
+      retainedBytes: 4,
+    };
+  };
+  const supply = new FrameSupply({
+    deviceLost: false,
+    supportsExternalVideoFrame: direct,
+    setOpaqueSources(json) {
+      known = JSON.parse(json);
+      stated.push(Object.keys(known));
+    },
+    get opaqueSourceCount() {
+      return Object.keys(known).length;
+    },
+    holdFrame: () =>
+      JSON.stringify([
+        ...("cover" in known && scene.covers
+          ? []
+          : [{ clipId: "u", sourceId: "under", mediaTimeTicks: String(time) }]),
+        {
+          clipId: "c",
+          sourceId: "cover",
+          mediaTimeTicks: String(time),
+          ...("cover" in known && scene.covers ? { covers: true } : {}),
+        },
+      ]),
+    releaseSourceFrames() {},
+    releaseFrameGeneration() {},
+    aliasVideoFrame: () => true,
+    uploadPresentedVideoFrame: upload,
+    uploadRgbaFrame: upload,
+  });
+  const frame = async () => {
+    time += 4_000;
+    for (const list of [stated, uploads, decoded]) list.length = 0;
+    const result = await supply.supply(BigInt(time), {
+      width: 320,
+      height: 180,
+      liveSourceIds: new Set(["cover", "under"]),
+      contentOf: (id) => (id === "cover" ? scene.content : "fixed"),
+      opaqueOf: (id) => (id === "cover" ? { ...COVER, ...scene.stated } : null),
+      getLayer: (id) => ({ id, kind: "video" }),
+      pixelsFor: async ({ id }, seconds) => {
+        decoded.push(id);
+        const { rotation, ...size } = id === "cover" ? scene.shape : COVER;
+        const at = Math.round(seconds * 1e6);
+        scene.afterDecode(id);
+        if (!direct)
+          return {
+            kind: "rgba-frame",
+            pixels: new Uint8Array(320 * 180 * 4),
+            physicalTimeMicroseconds: at,
+            sourceWidth: size.width,
+            sourceHeight: size.height,
+            ...(rotation === undefined ? {} : { rotation }),
+          };
+        const picture = {
+          displayWidth: size.width,
+          displayHeight: size.height,
+          codedWidth: size.width,
+          codedHeight: size.height,
+          timestamp: at,
+          duration: null,
+          closed: false,
+          close() {
+            this.closed = true;
+          },
+        };
+        frames.push(picture);
+        return { kind: "video-frame", frame: picture, rotation };
+      },
+      isCurrent: () => scene.isCurrent,
+    });
+    return {
+      needed: result?.needs.map(({ sourceId }) => sourceId),
+      receipts: result?.uploaded.length,
+      decoded: [...decoded],
+      uploads: [...uploads],
+      stated: [...stated],
+    };
+  };
+  return { scene, frame, frames };
+}
+
+const COVERED = {
+  needed: ["cover"],
+  receipts: 1,
+  decoded: ["cover"],
+  uploads: ["cover"],
+  stated: [],
+};
+const BOTH = {
+  needed: ["under", "cover"],
+  receipts: 2,
+  decoded: ["under", "cover"],
+  uploads: ["under", "cover"],
+  stated: [],
+};
+
+for (const [name, direct] of [
+  ["video frames", true],
+  ["pixels read back", false],
+])
+  test(`a picture of another shape than stated shows what it was said to cover, with ${name}`, async () => {
+    const { scene, frame } = coveredScene({ direct });
+    assert.deepEqual(await frame(), { ...COVERED, stated: [["cover"]] });
+    scene.shape = { width: 180, height: 320 };
+    assert.deepEqual(await frame(), {
+      ...BOTH,
+      decoded: ["cover", "under"],
+      uploads: ["cover", "under"],
+      stated: [[]],
+    });
+    assert.deepEqual(await frame(), BOTH);
+    scene.shape = { width: 320, height: 180 };
+    assert.deepEqual(await frame(), BOTH, "the source is not trusted again");
+    scene.content = 2;
+    assert.deepEqual(await frame(), { ...COVERED, stated: [["cover"]] });
+  });
+
+test("pictures of the stated shape are never stated again", async () => {
+  const { scene, frame } = coveredScene();
+  await frame();
+  for (let index = 0; index < 100; index += 1)
+    assert.deepEqual(await frame(), COVERED);
+  scene.shape = { width: 180, height: 320, rotation: 90 };
+  assert.deepEqual(await frame(), COVERED, "turned to the stated shape");
+  scene.shape = { width: 640, height: 360 };
+  assert.deepEqual(await frame(), COVERED, "another size of the same shape");
+  scene.content = 2;
+  scene.stated = { width: 720, height: 480, pixelAspect: [40, 33] };
+  scene.shape = { width: 873, height: 480 };
+  assert.deepEqual(await frame(), { ...COVERED, stated: [["cover"]] });
+  scene.shape = { width: 720, height: 396 };
+  assert.deepEqual(await frame(), COVERED, "rounded to whole square pixels");
+});
+
+test("a picture that covers nothing yet is found out before it does", async () => {
+  const { scene, frame } = coveredScene();
+  scene.covers = false;
+  scene.shape = { width: 180, height: 320 };
+  assert.deepEqual(await frame(), { ...BOTH, stated: [["cover"]] });
+  scene.covers = true;
+  assert.deepEqual(await frame(), { ...BOTH, stated: [[]] });
+});
+
+test("a frame given up while what a picture uncovers is read keeps nothing open", async () => {
+  const { scene, frame, frames } = coveredScene();
+  await frame();
+  scene.shape = { width: 180, height: 320 };
+  scene.afterDecode = (id) => {
+    if (id === "under") scene.isCurrent = false;
+  };
+  const { needed, uploads } = await frame();
+  assert.equal(needed, undefined);
+  assert.deepEqual(uploads, ["cover"]);
+  assert.ok(frames.at(-1).closed, "the picture under it is closed");
+  scene.isCurrent = true;
+  scene.afterDecode = () => {};
+  assert.deepEqual((await frame()).needed, ["under", "cover"]);
+});

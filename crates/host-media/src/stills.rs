@@ -904,6 +904,7 @@ impl StillStream {
             codec: still.info.format.as_str().to_lowercase(),
             duration: None,
             dimensions: Some((still.info.width, still.info.height)),
+            container_crop: alpha2_media::ContainerCrop::default(),
             frame_rate: None,
             sample_rate: None,
             channels: None,

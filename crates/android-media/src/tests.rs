@@ -2,12 +2,14 @@
 //! copied to `ALPHA2_TESTS_DIR`.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use alpha2_backend_conformance::{ContainerBackend, conformance_tests};
-use alpha2_container::TrackInfo;
+use alpha2_container::{Packet, TrackInfo};
 use alpha2_host_media::audio_stream::WithPcm;
 use alpha2_host_media::video_stream::{
-    BackendError, BackendKind, VideoBackends, VideoDecodeBackend,
+    BackendError, BackendImage, BackendKind, DecodePreference, Poll, Submit, VideoBackends,
+    VideoDecodeBackend,
 };
 
 use crate::codec::Codec;
@@ -29,9 +31,11 @@ fn refuses(name: &str) -> Option<&'static str> {
     // What a device decodes depends on it: the API 29 emulator has no AV1 or AC-3 decoder and
     // only the software MPEG-4 decoder, which reads Simple Profile.
     let (mime, hardware) = match name {
-        "av1.mp4" | "av1-colocated.mp4" => ("video/av01", false),
-        "audio-ac3-5.1.mp4" => ("audio/ac3", false),
-        "audio-eac3-5.0.mp4" => ("audio/eac3", false),
+        "av1.mp4" | "av1-colocated.mp4" | "av1-bt601-full-untagged.mp4" | "av1-pq-untagged.mp4" => {
+            ("video/av01", false)
+        }
+        "audio-ac3-5.1.mp4" | "audio-ac3-5.1-stereo-entry.mp4" => ("audio/ac3", false),
+        "audio-eac3-5.0.mp4" | "audio-eac3-mono-stereo-entry.mp4" => ("audio/eac3", false),
         "cfr-bt709-limited.mp4" | "long-gop.mp4" => ("video/mp4v-es", true),
         _ => return None,
     };
@@ -137,11 +141,16 @@ conformance_tests!(mediacodec());
 alpha2_reader_conformance::reader_conformance_tests!(mediacodec());
 
 #[test]
-#[ignore = "pictures after the crop changes keep the window of the sample description"]
 fn a_crop_that_begins_midway_starts_with_its_picture_on_each_kind_of_decoder() {
     let video: Arc<dyn VideoBackends> = Arc::new(SuiteVideo);
+    // `MediaCodec` may hand over a copy that starts at the first coded sample of a picture cropped
+    // at its left or top and is only as large as the visible part, so its end is missing. The
+    // session refuses it, and software takes over.
     if let Err(failures) =
-        alpha2_backend_conformance::a_crop_that_begins_midway_on_each_kind_of_decoder(&video)
+        alpha2_backend_conformance::a_crop_that_begins_midway_on_each_kind_of_decoder(
+            &video,
+            &[DecodePreference::Auto, DecodePreference::Software],
+        )
     {
         panic!("{failures}");
     }
@@ -175,6 +184,86 @@ fn input_buffers(name: &str, kind: BackendKind) -> InputBuffers {
         largest_packet,
         capacity,
         raw_picture: video.width as usize * video.height as usize * 3 / 2,
+    }
+}
+
+fn times_and_hashes_around_damaged_packets(
+    name: &str,
+    kind: BackendKind,
+    damaged: usize,
+) -> Option<Vec<(i64, u64)>> {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
+    let mut reader = alpha2_container::open(&alpha2_backend_conformance::corpus(name)).expect(name);
+    let track = reader.tracks()[0].clone();
+    let mut session = match MediaCodecVideo::open(&track, kind, VideoOutput::ByteBuffers) {
+        Ok(session) => session,
+        Err(BackendError::Unsupported(_)) if kind == BackendKind::Hardware => return None,
+        Err(error) => panic!("{name}: {error}"),
+    };
+    let mut pictures = Vec::new();
+    let take = |session: &mut MediaCodecVideo, pictures: &mut Vec<(i64, u64)>| loop {
+        match session.receive(true).expect(name) {
+            Poll::Frame(frame) => {
+                let BackendImage::Cpu { planes, .. } = frame.image else {
+                    panic!("byte buffers");
+                };
+                let mut hasher = DefaultHasher::new();
+                if kind == BackendKind::Software {
+                    for plane in &planes {
+                        plane.bytes.hash(&mut hasher);
+                    }
+                }
+                pictures.push((frame.pts, hasher.finish()));
+            }
+            Poll::Pending => return false,
+            Poll::Drained => return true,
+        }
+    };
+    let mut left = damaged;
+    let until = Instant::now() + Duration::from_secs(20);
+    while let Some(packet) = reader.next_packet(track.id).expect(name) {
+        while left > 0 && !pictures.is_empty() {
+            let mut data = packet.data.to_vec();
+            data[..4].copy_from_slice(&0x00ff_ffff_u32.to_be_bytes());
+            let broken = Packet {
+                data: data.into(),
+                ..packet.clone()
+            };
+            let answer = session.submit(&broken);
+            assert!(
+                matches!(answer, Err(BackendError::Corrupt(_))),
+                "{name} {kind:?}, damaged packet {} of {damaged}: {answer:?}",
+                damaged - left + 1
+            );
+            left -= 1;
+        }
+        while session.submit(&packet).expect(name) == Submit::Busy {
+            take(&mut session, &mut pictures);
+            assert!(Instant::now() < until, "{name} {kind:?} takes no input");
+        }
+        take(&mut session, &mut pictures);
+    }
+    session.finish_input().expect(name);
+    while !take(&mut session, &mut pictures) {
+        assert!(Instant::now() < until, "{name} {kind:?} does not end");
+    }
+    Some(pictures)
+}
+
+#[test]
+fn damaged_packets_hold_no_input_buffer() {
+    let name = "h264-bt709-copy.mp4";
+    for kind in [BackendKind::Hardware, BackendKind::Software] {
+        let Some(clean) = times_and_hashes_around_damaged_packets(name, kind, 0) else {
+            continue;
+        };
+        assert_eq!(clean.len(), 60, "{kind:?}");
+        assert_eq!(
+            times_and_hashes_around_damaged_packets(name, kind, 64),
+            Some(clean),
+            "{kind:?}"
+        );
     }
 }
 
@@ -656,7 +745,6 @@ fn mp3_tones_keep_their_timing() {
 }
 
 #[test]
-#[ignore = "pictures after the crop changes keep the window of the sample description"]
 fn a_crop_that_begins_midway_reaches_hardware_surfaces() {
     use alpha2_host_media::video_stream::{DecodePreference, StreamOptions, VideoStream};
     use alpha2_media::CancelToken;

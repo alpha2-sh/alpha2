@@ -6,18 +6,18 @@
 //! sequential reads keep one frame of lookahead; frames a session emits in decode order are put
 //! back in presentation order; a failing session is replaced by one of the next kind its
 //! [`DecodePreference`] names, and a session the system takes away is reopened where the stream
-//! was. Where the packets change to another sample description, the session is drained and one for
-//! that description goes on.
+//! was. Where the packets change to another sample description or to other parameter sets, the
+//! session is drained and one for those goes on.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use alpha2_container::{
-    ContainerReader, DemuxError, Packet, TrackId, TrackInfo, TrackKind, VideoCodec,
+    ContainerReader, DemuxError, Packet, TrackId, TrackInfo, TrackKind, VideoCodec, VideoTrack,
 };
 use alpha2_media::{
-    CancelToken, ChromaLocation, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest,
-    DecodeResult, DecodedVideoFrame, Decoder, Orientation, PixelFormat, Plane, Rect,
+    CancelToken, ChromaLocation, ColorMetadata, ContainerCrop, DecodeError, DecodeEvent,
+    DecodeRequest, DecodeResult, DecodedVideoFrame, Decoder, Orientation, PixelFormat, Plane, Rect,
     SampleAspectRatio, SourceAlpha, StreamAlpha, StreamInfo, StreamKind, YuvFormat,
 };
 use alpha2_time::{MediaTime, PictureClock, TICKS_PER_SECOND};
@@ -461,7 +461,9 @@ pub struct DroppedLayer {
 
 pub(crate) fn declared_alpha(video: &alpha2_container::VideoTrack) -> StreamAlpha {
     match (video.alpha, video.codec) {
-        (true, VideoCodec::Vp9) => StreamAlpha::Carried(SourceAlpha::Vp9SideData),
+        (true, VideoCodec::Vp8 | VideoCodec::Vp9) => {
+            StreamAlpha::Carried(SourceAlpha::BlockAddition)
+        }
         (true, VideoCodec::Hevc) => StreamAlpha::Carried(SourceAlpha::HevcAuxiliaryLayer),
         (true, _) => StreamAlpha::Carried(SourceAlpha::Planar),
         (
@@ -480,7 +482,9 @@ pub(crate) fn declared_alpha(video: &alpha2_container::VideoTrack) -> StreamAlph
 /// The alpha a track declares, which the platform sessions decode opaque.
 fn dropped_alpha(video: &alpha2_container::VideoTrack) -> Option<DroppedLayer> {
     let reason = match declared_alpha(video).carried()? {
-        SourceAlpha::Vp9SideData => "VP9 alpha in block additions is not decoded on this platform",
+        SourceAlpha::BlockAddition => {
+            "VP8 or VP9 alpha in block additions is not decoded on this platform"
+        }
         SourceAlpha::HevcAuxiliaryLayer => "alpha in an HEVC auxiliary layer is not decoded",
         SourceAlpha::Planar => "the alpha plane is not decoded on this platform",
     };
@@ -492,6 +496,7 @@ fn dropped_alpha(video: &alpha2_container::VideoTrack) -> Option<DroppedLayer> {
 
 struct Coding {
     description: u32,
+    described: Option<VideoTrack>,
     track: TrackInfo,
     crop: Option<CropWindow>,
     bitstream: Bitstream,
@@ -513,6 +518,7 @@ impl Coding {
         };
         Ok(Self {
             description,
+            described: track.video.clone(),
             crop: sequence.map(|facts| facts.crop),
             bitstream: Bitstream {
                 vui: sequence.map(|facts| facts.vui).unwrap_or_default(),
@@ -524,6 +530,32 @@ impl Coding {
             leading: LeadingPictures::of(video),
             track,
         })
+    }
+
+    fn changed_by(&self, packet: &Packet, follows: bool) -> Result<Option<Self>, DecodeError> {
+        if !packet.keyframe {
+            return Ok(None);
+        }
+        let before = if follows {
+            &self.track.video
+        } else {
+            &self.described
+        };
+        let changed = before
+            .as_ref()
+            .and_then(|video| video.with_sets_of(&packet.data));
+        let after = changed.or_else(|| before.clone());
+        if after == self.track.video {
+            return Ok(None);
+        }
+        let track = TrackInfo {
+            video: after,
+            ..self.track.clone()
+        };
+        Ok(Some(Self {
+            described: self.described.clone(),
+            ..Self::of(track, self.description)?
+        }))
     }
 }
 
@@ -737,11 +769,8 @@ impl VideoStream {
         let mut recovery = Recovery::new((1, i32::try_from(timescale).unwrap_or(i32::MAX)));
         recovery.policy = options.policy;
         recovery.set_hardware(backend.kind() == BackendKind::Hardware);
-        let dimensions = crop
-            .and_then(|crop| crop.visible())
-            .map_or((video.width, video.height), |rect| {
-                (rect.width, rect.height)
-            });
+        let uncropped = codec_size(&video, crop.and_then(|crop| crop.visible()));
+        let dimensions = video.crop.size_of(uncropped);
         let reorder = ReorderBuffer::new(reorder_depth(backend.as_ref(), &track));
         let dropped = dropped_alpha(&video);
         let info = vec![StreamInfo {
@@ -752,6 +781,11 @@ impl VideoStream {
                 .duration
                 .map(|duration| to_media_time(duration, track.timescale)),
             dimensions: Some(dimensions),
+            container_crop: if dimensions == uncropped {
+                ContainerCrop::default()
+            } else {
+                video.crop
+            },
             frame_rate: video.frame_rate,
             sample_rate: None,
             channels: None,
@@ -760,10 +794,7 @@ impl VideoStream {
                 .sample_aspect_ratio
                 .or(bitstream.vui.sample_aspect_ratio)
                 .unwrap_or(SampleAspectRatio { num: 1, den: 1 }),
-            color: options
-                .declared_color
-                .or(video.color)
-                .or(bitstream.vui.color),
+            color: options.declared_color.or(video.declared_color()),
             frame_bytes: None,
             alpha: declared_alpha(&video),
             language: track.language.clone(),
@@ -1123,7 +1154,7 @@ impl VideoStream {
         let mut advanced = false;
         if self.pending.is_none() {
             if let Some(packet) = self.next_packet()? {
-                self.next_coding = self.other_coding(packet.description).transpose();
+                self.next_coding = self.other_coding(&packet).transpose();
                 if self.next_coding.is_some() {
                     self.pending = Some(packet);
                     if self.fed {
@@ -1180,16 +1211,20 @@ impl VideoStream {
         }
     }
 
-    fn other_coding(&mut self, index: u32) -> Result<Option<Coding>, DecodeError> {
+    fn other_coding(&mut self, packet: &Packet) -> Result<Option<Coding>, DecodeError> {
+        let index = packet.description;
         if index == self.coding.description {
-            return Ok(None);
+            return self.coding.changed_by(packet, self.fed);
         }
         let track = self.reader.description(self.track.id, index)?;
-        if track.video == self.coding.track.video {
+        let described = Coding::of(track, index)?;
+        let next = described.changed_by(packet, false)?.unwrap_or(described);
+        if next.track.video == self.coding.track.video {
             self.coding.description = index;
+            self.coding.described = next.described;
             return Ok(None);
         }
-        Coding::of(track, index).map(Some)
+        Ok(Some(next))
     }
 
     fn join(&mut self) -> Result<(), Interrupt> {
@@ -1344,6 +1379,7 @@ impl VideoStream {
             }
         });
         let visible = window.or(picture.visible).unwrap_or(whole);
+        let visible = video.map_or(visible, |video| video.crop.of(visible));
         let chroma_location = picture
             .chroma_location
             .or(self.coding.bitstream.chroma_location)
@@ -1362,8 +1398,7 @@ impl VideoStream {
                 color: self
                     .options
                     .declared_color
-                    .or_else(|| video.and_then(|video| video.color))
-                    .or(self.coding.bitstream.vui.color)
+                    .or_else(|| video.and_then(VideoTrack::declared_color))
                     .or(picture.color),
             },
             image: picture.image,
@@ -1514,6 +1549,12 @@ fn rescale(value: i64, numerator: i64, denominator: i64, floor: bool) -> i64 {
         }
     };
     i64::try_from(scaled).unwrap_or(if scaled < 0 { i64::MIN } else { i64::MAX })
+}
+
+pub(crate) fn codec_size(video: &VideoTrack, window: Option<Rect>) -> (u32, u32) {
+    window.map_or((video.width, video.height), |rect| {
+        (rect.width, rect.height)
+    })
 }
 
 pub(crate) fn codec_name(codec: VideoCodec) -> String {

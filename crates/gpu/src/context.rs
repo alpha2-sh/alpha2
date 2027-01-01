@@ -1113,6 +1113,16 @@ fn fallback_rank(device_type: wgpu::DeviceType, preference: wgpu::PowerPreferenc
         .unwrap_or(u8::MAX)
 }
 
+/// The limits a device is opened with on an adapter that offers `adapter`: the browser's least,
+/// with the adapter's picture and buffer sizes.
+#[must_use]
+pub fn required_limits(adapter: wgpu::Limits) -> wgpu::Limits {
+    wgpu::Limits {
+        max_buffer_size: adapter.max_buffer_size,
+        ..wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter)
+    }
+}
+
 pub(crate) fn device_descriptor(
     adapter: &wgpu::Adapter,
     withheld: wgpu::Features,
@@ -1128,8 +1138,7 @@ pub(crate) fn device_descriptor(
         };
     wgpu::DeviceDescriptor {
         required_features: adapter.features() & optional_features & !withheld,
-        required_limits: wgpu::Limits::downlevel_webgl2_defaults()
-            .using_resolution(adapter.limits()),
+        required_limits: required_limits(adapter.limits()),
         ..wgpu::DeviceDescriptor::default()
     }
 }

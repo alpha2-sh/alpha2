@@ -563,6 +563,65 @@ fn wave(bits: u16, valid: u16, mask: u32, channels: u16, data: &[u8]) -> Vec<u8>
     file
 }
 
+/// `riff` as an RF64 or BW64 file whose `data` size is in `ds64`, with `behind` after its chunks.
+fn long_wave(tag: [u8; 4], riff: &[u8], data: u64, behind: &[u8]) -> Vec<u8> {
+    let mut file = tag.to_vec();
+    file.extend(u32::MAX.to_le_bytes());
+    file.extend(b"WAVEds64");
+    file.extend(40_u32.to_le_bytes());
+    file.extend((riff.len() as u64 + 48).to_le_bytes());
+    file.extend(data.to_le_bytes());
+    file.extend(0_u64.to_le_bytes());
+    file.extend(1_u32.to_le_bytes());
+    file.extend(b"junk");
+    file.extend(3_u64.to_le_bytes());
+    let mut chunks = riff[12..].to_vec();
+    for tag in [b"junk", b"data"] {
+        let at = chunks
+            .windows(4)
+            .position(|window| window == tag)
+            .expect("a chunk");
+        chunks[at + 4..at + 8].fill(0xff);
+    }
+    file.extend(chunks);
+    file.extend(behind);
+    file
+}
+
+#[test]
+fn a_wave_file_with_64_bit_sizes_reads_as_the_plain_one() {
+    let samples = (0..=255_u8).cycle().take(4 * 48_000).collect::<Vec<_>>();
+    let plain = wave(16, 16, 3, 2, &samples);
+    let mut reader = open_bytes(plain.clone()).expect("open");
+    let (track, packets) = (reader.tracks()[0].clone(), read_all(reader.as_mut()));
+    let list = b"LIST\x04\0\0\0INFO";
+    for (tag, behind) in [(*b"RF64", &[][..]), (*b"RF64", list), (*b"BW64", list)] {
+        let long = long_wave(tag, &plain, samples.len() as u64, behind);
+        let mut reader = open_bytes(long).expect("open");
+        assert_eq!(reader.tracks(), std::slice::from_ref(&track));
+        assert_eq!(read_all(reader.as_mut()), packets);
+    }
+    let long = long_wave(*b"RF64", &plain, u64::MAX, &[]);
+    let mut reader = open_bytes(long).expect("open");
+    assert_eq!(read_all(reader.as_mut()), packets);
+}
+
+#[test]
+fn a_riff_file_of_unknown_size_reads_to_its_end() {
+    let samples = vec![7; 4 * 1_000];
+    for size in [0, u32::MAX] {
+        let mut file = wave(16, 16, 3, 2, &samples);
+        let at = file.len() - samples.len() - 4;
+        file[at..at + 4].copy_from_slice(&size.to_le_bytes());
+        let mut reader = open_bytes(file).expect("open");
+        let read = read_all(reader.as_mut());
+        assert_eq!(
+            read.iter().map(|packet| packet.data.len()).sum::<usize>(),
+            samples.len()
+        );
+    }
+}
+
 #[test]
 fn a_long_file_ends_where_its_last_packet_does_without_being_read() {
     let mut data = wave(16, 16, 3, 2, &vec![0; 32 << 20]);

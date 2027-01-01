@@ -863,6 +863,10 @@ pub struct CorrectionRef {
 /// clip shows it. A cue never runs over a cut, except one between joined clips: where the next
 /// clip starts at the end of the one before and reads the same source on from there at the same
 /// speed, cues and words are those of one uncut clip.
+///
+/// A cue ends where the next one starts. Two are shown together, stacked, where that would hide
+/// a word of the first for more than half its time: when people talk at once, or when a
+/// transition blends two clips.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

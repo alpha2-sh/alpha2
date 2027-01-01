@@ -87,7 +87,10 @@ fn place_of(captions: &Captions, cue: &CaptionCue) -> [u32; 4] {
     [x, y, across, down]
 }
 
-pub(crate) fn time_of_too_many_at_once(cues: &[CaptionCue]) -> Option<MediaTime> {
+/// The earliest start at which more than [`MAX_CUES_AT_ONCE`] of `cues`, sorted by start, are
+/// shown.
+#[must_use]
+pub fn time_of_too_many_at_once(cues: &[CaptionCue]) -> Option<MediaTime> {
     let mut ends = cues
         .iter()
         .map(|cue| cue.timeline_range.end())

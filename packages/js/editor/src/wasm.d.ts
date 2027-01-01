@@ -1,4 +1,10 @@
 declare module "alpha2/wasm" {
+  export class FrameRateMeter {
+    constructor();
+    free(): void;
+    push(seconds: number): boolean;
+    rate(): string | undefined;
+  }
   export function checkFont(bytes: Uint8Array, face_index: number): void;
   export function checkLut3d(cube: string): void;
   export function fontFamily(
@@ -72,12 +78,23 @@ declare module "alpha2/wasm" {
   ): string | undefined;
   export function aacAudioSpeakers(config: Uint8Array): string | undefined;
   export function aacParametricStereo(config?: Uint8Array): string;
+  export function audioPacketSeconds(
+    codec: string,
+    config: Uint8Array,
+    sampleRate: number,
+    channels: number,
+    packet: Uint8Array,
+  ): number | undefined;
   export function audioSeekPreroll(
     codec: string | undefined,
     config: Uint8Array | undefined,
     rate: number,
   ): number;
   export function ac3AudioSpeakers(packet: Uint8Array): string[] | undefined;
+  export function packetSound(
+    codec: string,
+    packet: Uint8Array,
+  ): string | undefined;
   export function dtsAudioSpeakers(packet: Uint8Array): string[] | undefined;
   export function opusMappingFamily(description?: Uint8Array): number;
   export function codecAudioSpeakers(

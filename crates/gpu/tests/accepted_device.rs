@@ -37,6 +37,20 @@ fn offered(
 }
 
 #[test]
+fn the_device_allows_the_largest_picture_and_buffer_of_its_adapter() {
+    let (found, _) = offered(|_| true);
+    let (adapter, device) = (
+        found.context.adapter().limits(),
+        found.context.device().limits(),
+    );
+    assert_eq!(device.max_buffer_size, adapter.max_buffer_size);
+    assert_eq!(
+        device.max_texture_dimension_2d,
+        adapter.max_texture_dimension_2d
+    );
+}
+
+#[test]
 fn a_taken_preferred_device_is_the_one_a_product_request_opens() {
     let preferred = pollster::block_on(GpuContext::request_product()).expect("a GPU device");
     let (found, names) = offered(|_| true);
