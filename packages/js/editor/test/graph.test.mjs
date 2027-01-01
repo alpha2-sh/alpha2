@@ -2203,3 +2203,153 @@ test("a group control that reads through a node of the parent keeps reading thro
   assert.equal(op("g-take").start, 60000);
   assert.equal(op("g-soft").effect.params.radius.via.node, "take");
 });
+
+const groupNode = (composition) => ({
+  id: "g",
+  op: { type: "group", composition, inputs: [] },
+});
+const shownAndSpare = (spare) => {
+  const base = document().project;
+  const clip = base.timeline.tracks[0].clips[0];
+  return createDocument({
+    ...base,
+    compositions: [
+      {
+        id: "A",
+        nodes: [{ id: "clip", op: { type: "clip" } }, groupNode("G")],
+        output: "g",
+      },
+      ...(spare ? [{ id: "B", nodes: [groupNode("G")], output: "g" }] : []),
+      {
+        id: "G",
+        nodes: [
+          {
+            id: "fill",
+            op: {
+              type: "generator",
+              generator: {
+                type: "fill",
+                paint: {
+                  type: "solid",
+                  color: { red: 1, green: 0, blue: 0, alpha: 1 },
+                },
+              },
+            },
+          },
+        ],
+        output: "fill",
+      },
+    ],
+    timeline: {
+      tracks: [
+        {
+          ...base.timeline.tracks[0],
+          clips: [{ ...clip, composition: { id: "A" } }],
+        },
+      ],
+    },
+  });
+};
+
+test("a group an unplaced composition uses too stays when its last shown user goes", () => {
+  const clip = document().project.timeline.tracks[0].clips[0];
+  const commands = {
+    "clip.delete": { type: "clip.delete", id: "c" },
+    "clips.delete": { type: "clips.delete", ids: ["c"], ripple: true },
+    "track.remove": { type: "track.remove", id: "t" },
+    "clip.replace": { type: "clip.replace", clip },
+    "graph.node.remove": {
+      type: "graph.node.remove",
+      compositionId: "A",
+      ids: ["g"],
+    },
+    "graph.ungroup": {
+      type: "graph.ungroup",
+      compositionId: "A",
+      nodeId: "g",
+    },
+  };
+  for (const [name, command] of Object.entries(commands)) {
+    const shown = name.startsWith("graph.") ? ["A"] : [];
+    for (const spare of [true, false]) {
+      const e = createEditor({ document: shownAndSpare(spare) });
+      const result = e.dispatch(command);
+      assert.ok(result.ok, `${name}: ${result.error?.message}`);
+      assert.deepEqual(
+        (e.document.project.compositions ?? []).map(({ id }) => id),
+        [...shown, ...(spare ? ["B", "G"] : [])],
+        `${name}, ${spare ? "used by" : "without"} B`,
+      );
+    }
+  }
+});
+
+test("effect commands keep the controls and inputs of the composition they edit", () => {
+  const base = document().project;
+  const clip = base.timeline.tracks[0].clips[0];
+  const exposure = {
+    mode: "constant",
+    value: { type: "float", value: 0.5 },
+  };
+  const controls = { id: "alpha2.effect.color-controls", version: 1 };
+  const graded = {
+    id: "K",
+    nodes: [
+      { id: "clip", op: { type: "clip" } },
+      {
+        id: "fx",
+        op: {
+          type: "effect",
+          input: "clip",
+          effect: { ...controls, params: { exposure } },
+        },
+      },
+      { id: "soft", op: { type: "effect", input: "fx", effect: blur } },
+    ],
+    output: "soft",
+    inputs: ["backdrop"],
+    controls: [
+      { name: "Exposure", node: "fx", param: "exposure" },
+      { name: "Contrast", node: "fx", param: "contrast" },
+    ],
+  };
+  const project = {
+    ...base,
+    compositions: [graded],
+    timeline: {
+      tracks: [
+        {
+          ...base.timeline.tracks[0],
+          clips: [{ ...clip, composition: { id: "K" } }],
+        },
+      ],
+    },
+  };
+  const after = (command) => {
+    const e = createEditor({ document: createDocument(project) });
+    const result = e.dispatch({ id: "c", ...command });
+    assert.ok(result.ok, `${command.type}: ${result.error?.message}`);
+    const [composition] = e.document.project.compositions;
+    assert.deepEqual(composition.inputs, graded.inputs, command.type);
+    return composition.controls.map(({ name }) => name);
+  };
+  const both = ["Exposure", "Contrast"];
+  const update = (effect) =>
+    after({ type: "effect.update", instanceId: "fx", effect });
+  assert.deepEqual(
+    after({ type: "effect.add", instanceId: "more", effect: blur }),
+    both,
+  );
+  assert.deepEqual(
+    after({ type: "effect.reorder", ids: ["soft", "fx"] }),
+    both,
+  );
+  assert.deepEqual(after({ type: "effect.remove", instanceId: "soft" }), both);
+  assert.deepEqual(update(controls), both);
+  assert.deepEqual(after({ type: "effect.remove", instanceId: "fx" }), []);
+  assert.deepEqual(update(blur), []);
+  assert.deepEqual(
+    update({ id: "com.example.exposure", version: 1, params: { exposure } }),
+    ["Exposure"],
+  );
+});

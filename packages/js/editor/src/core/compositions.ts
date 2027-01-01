@@ -140,7 +140,18 @@ export function withEffectStack<P extends Project>(
     });
     input = entry.id;
   }
-  const composition: Composition = { id: reference.id, nodes, output: input };
+  const controls = previous?.controls?.filter((control) =>
+    keepsParam(previous, stack, control),
+  );
+  const composition: Composition = {
+    ...previous,
+    id: reference.id,
+    nodes,
+    output: input,
+    ...(controls && controls.length !== previous?.controls?.length
+      ? { controls }
+      : {}),
+  };
   const compositions = project.compositions ?? [];
   return setClipComposition(
     {
@@ -152,6 +163,21 @@ export function withEffectStack<P extends Project>(
     clipId,
     reference,
   ) as P;
+}
+
+function keepsParam(
+  previous: Composition,
+  stack: readonly StackEntry[],
+  { node, param }: { readonly node: string; readonly param: string },
+): boolean {
+  const now = stack.find((entry) => entry.id === node)?.effect;
+  if (!now) return false;
+  const op = previous.nodes?.find((n) => n.id === node)?.op;
+  const before = op?.type === "effect" ? op.effect : undefined;
+  return (
+    (before?.id === now.id && before.version === now.version) ||
+    Object.hasOwn(now.params ?? {}, param)
+  );
 }
 
 function setClipComposition(
@@ -206,18 +232,26 @@ export function compositionTree<P extends Project>(
  * show, and transitively those they use through group nodes and composition sources.
  */
 export function drawnCompositions(project: Project): Set<string> {
-  const sources = new Map(project.sources.map((s) => [s.id, s]));
-  const pending: string[] = project.sources.flatMap((s) =>
+  const roots: string[] = project.sources.flatMap((s) =>
     s.composition ? [s.composition] : [],
   );
   for (const track of project.timeline.tracks)
     for (const clip of track.clips ?? [])
-      if (clip.composition != null) pending.push(clip.composition.id);
-  const drawn = new Set<string>();
+      if (clip.composition != null) roots.push(clip.composition.id);
+  return reachedCompositions(project, roots);
+}
+
+function reachedCompositions(
+  project: Project,
+  roots: readonly string[],
+): Set<string> {
+  const sources = new Map(project.sources.map((s) => [s.id, s]));
+  const pending = [...roots];
+  const reached = new Set<string>();
   while (pending.length) {
     const id = pending.pop()!;
-    if (drawn.has(id)) continue;
-    drawn.add(id);
+    if (reached.has(id)) continue;
+    reached.add(id);
     for (const node of findComposition(project, id)?.nodes ?? []) {
       if (node.op.type === "group") pending.push(node.op.composition);
       if (node.op.type === "media") {
@@ -226,14 +260,14 @@ export function drawnCompositions(project: Project): Set<string> {
       }
     }
   }
-  return drawn;
+  return reached;
 }
 
 /**
  * `after` without the compositions `before` drew and `after` no longer does, plus group definitions
  * only they drew. A clip owns the composition it shows, so the edit that stops its last use removes
- * it. Compositions `before` did not draw stay, so one added for a later edit (a macro's definition)
- * survives. Returns the removed ids.
+ * it. Compositions `before` did not draw stay, with those they use, so one added for a later edit (a
+ * macro's definition) survives. Returns the removed ids.
  */
 export function withoutUndrawn<P extends Project>(
   before: Project,
@@ -246,6 +280,13 @@ export function withoutUndrawn<P extends Project>(
   const removed = new Set(
     compositions.filter((c) => was.has(c.id) && !is.has(c.id)).map((c) => c.id),
   );
+  if (!removed.size) return { project: after, removed };
+  const unplaced = compositions.filter((c) => !was.has(c.id));
+  for (const id of reachedCompositions(
+    after,
+    unplaced.map((c) => c.id),
+  ))
+    removed.delete(id);
   if (!removed.size) return { project: after, removed };
   const kept = compositions.filter((c) => !removed.has(c.id));
   if (kept.length)
