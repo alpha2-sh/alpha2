@@ -1434,6 +1434,15 @@ mod tests {
         let used = fetcher
             .prepare_native(Path::new("a.so"), bytes, &pinned)
             .expect("prepared");
+        let used_bytes: u64 = std::fs::read_dir(&native)
+            .expect("native copies")
+            .map(|entry| {
+                entry
+                    .and_then(|entry| entry.metadata())
+                    .expect("a file")
+                    .len()
+            })
+            .sum();
         let plain = made("a", ".so");
         let signed = made("b", ".dylib");
         let signed_digest = made("b", ".dylib.signed-sha256");
@@ -1451,9 +1460,9 @@ mod tests {
         let download = made("d", ".wasm");
         write_aged(&cache.0.join(&download), 100, 3 * HOUR, now);
         let has = |path: &str| native.join(path).exists();
-        evict(&cache.0, 550, now);
+        evict(&cache.0, 500 + used_bytes, now);
         assert!(!has(&plain) && has(&signed) && has(&signed_digest));
-        evict(&cache.0, 450, now);
+        evict(&cache.0, 400 + used_bytes, now);
         assert!(!has(&signed) && !has(&signed_digest));
         assert!(cache.0.join(&download).exists());
         evict(&cache.0, 0, now);
