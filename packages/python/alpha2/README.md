@@ -293,7 +293,8 @@ with alpha2.HostClient() as client:
 
 - `begin(context)`, `pass_(index, direction)`, `audio(block, out)` and `end(out)` are the other
   steps (`alpha2.extract` has the types). `request["params"]` is checked against the
-  descriptor's `params_schema` first.
+  descriptor's `params_schema` first. Every step is a plain function that returns `None`: one that
+  is `async` or returns a value fails the extraction, naming the method.
 - Output the project would refuse fails with `INVALID_EMIT`, a step that raises with
   `EXTRACTOR_FAILED`, and a step slower than the host's `--extract-step-timeout`
   (`HostClient(extract_step_timeout=...)` in seconds, `math.inf` for no limit) with

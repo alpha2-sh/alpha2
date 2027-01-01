@@ -6,6 +6,7 @@ back in acknowledgements and the host validates them as the session does.
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import operator
@@ -168,12 +169,26 @@ class Extractor(Protocol):
     ``video(frame, out)``, ``audio(block, out)`` and ``end(out)``. ``context["params"]`` holds the
     request's params. Whole-range work (speech
     recognition) belongs in ``end``, which may emit anywhere in the range. A step that calls the
-    client that runs it needs ``concurrency`` 2 or more, or another client.
+    client that runs it needs ``concurrency`` 2 or more, or another client. Every step is a plain
+    function that returns ``None``; one that is ``async`` or returns a value fails the extraction.
     """
 
     def describe(self) -> dict[str, Any]:
         """The descriptor: id, version, input, ``params_schema`` and outputs."""
         ...
+
+
+def _call(extractor: Any, method: str, *arguments: object) -> None:
+    returned = getattr(extractor, method)(*arguments)
+    if inspect.iscoroutine(returned):
+        returned.close()
+    if inspect.isawaitable(returned) or inspect.isasyncgen(returned):
+        raise TypeError(f"{method} is async; an extractor's methods are plain functions")
+    if returned is not None:
+        raise TypeError(
+            f"{method} returned a value of type {type(returned).__name__}; "
+            "a method returns None, and `video`, `audio` and `end` emit through `out`"
+        )
 
 
 def take_step(
@@ -185,11 +200,13 @@ def take_step(
     data: bytes = attachments[0]["data"] if attachments else b""
     try:
         if step == "begin" and hasattr(extractor, "begin"):
-            extractor.begin(message.get("context", {}))
+            _call(extractor, "begin", message.get("context", {}))
         elif step == "pass" and hasattr(extractor, "pass_"):
-            extractor.pass_(int(message["pass"]), message.get("direction", "forward"))
+            _call(extractor, "pass_", int(message["pass"]), message.get("direction", "forward"))
         elif step == "video" and hasattr(extractor, "video"):
-            extractor.video(
+            _call(
+                extractor,
+                "video",
                 ExtractFrame(
                     int(message["time"]),
                     int(message["width"]),
@@ -200,7 +217,9 @@ def take_step(
                 out,
             )
         elif step == "audio" and hasattr(extractor, "audio"):
-            extractor.audio(
+            _call(
+                extractor,
+                "audio",
                 ExtractAudio(
                     int(message["start"]),
                     int(message["startSample"]),
@@ -212,7 +231,7 @@ def take_step(
                 out,
             )
         elif step == "end" and hasattr(extractor, "end"):
-            extractor.end(out)
+            _call(extractor, "end", out)
     except Exception as cause:  # noqa: BLE001 - reported to the host as the extractor's failure
         return {"error": {"message": str(cause) or type(cause).__name__}}
     return {"emits": out.emits}
