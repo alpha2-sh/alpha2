@@ -29,7 +29,7 @@ mod container;
 mod video;
 
 pub use audio::*;
-pub use container::ContainerBackend;
+pub use container::{ContainerBackend, a_crop_that_begins_midway_on_each_kind_of_decoder};
 pub use video::*;
 
 /// A video decoder under test.

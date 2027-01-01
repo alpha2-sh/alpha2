@@ -7,11 +7,13 @@ use std::sync::Arc;
 use alpha2_host_media::DecodePolicy;
 use alpha2_host_media::audio_stream::{AudioBackends, AudioStream};
 use alpha2_host_media::stills::{StillStream, still_format};
-use alpha2_host_media::video_stream::{StreamOptions, VideoBackends, VideoStream};
-use alpha2_media::{DecodeError, Decoder};
+use alpha2_host_media::video_stream::{
+    DecodePreference, StreamOptions, VideoBackends, VideoStream,
+};
+use alpha2_media::{CancelToken, DecodeError, Decoder};
 use alpha2_time::MediaTime;
 
-use crate::{Backend, VideoDecoder};
+use crate::{Backend, Outcome, VideoDecoder, corpus};
 
 impl VideoDecoder for VideoStream {
     fn presentation_slack(&self) -> MediaTime {
@@ -103,5 +105,92 @@ impl Backend for ContainerBackend {
 
     fn resumed_audio_tolerance(&self) -> f32 {
         self.resumed_audio_tolerance
+    }
+}
+
+struct OneKind {
+    name: &'static str,
+    preference: DecodePreference,
+    video: Arc<dyn VideoBackends>,
+}
+
+impl OneKind {
+    fn open(&self, path: &Path) -> Result<VideoStream, DecodeError> {
+        VideoStream::open_file(
+            path,
+            Arc::clone(&self.video),
+            StreamOptions {
+                preference: self.preference,
+                ..StreamOptions::default()
+            },
+        )
+    }
+}
+
+impl Backend for OneKind {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn open_video(&self, path: &Path) -> Result<Box<dyn VideoDecoder>, DecodeError> {
+        Ok(Box::new(self.open(path)?))
+    }
+
+    fn open_audio(
+        &self,
+        _path: &Path,
+        _sample_rate: u32,
+        _stream: Option<u32>,
+    ) -> Result<Box<dyn Decoder>, DecodeError> {
+        Err(DecodeError::Unsupported("video sessions only".into()))
+    }
+
+    fn refuses(&self, name: &str) -> Option<&'static str> {
+        let first = self
+            .open(&corpus(name))
+            .and_then(|mut stream| stream.decode_next(&CancelToken::default()).map(|_| stream));
+        match first {
+            Ok(stream) => {
+                let component = stream.decoder_report().component;
+                println!("{name}: {} decoder {component:?}", self.name);
+                None
+            }
+            Err(DecodeError::Unsupported(reason)) => {
+                println!("{name}: no {} decoder: {reason}", self.name);
+                Some("no decoder of this kind takes it")
+            }
+            Err(_) => None,
+        }
+    }
+}
+
+/// [`crate::video_a_crop_that_begins_midway_starts_with_its_picture`] on the hardware sessions of
+/// `video` alone, then on its software sessions alone.
+///
+/// # Errors
+/// What differed.
+pub fn a_crop_that_begins_midway_on_each_kind_of_decoder(
+    video: &Arc<dyn VideoBackends>,
+) -> Outcome {
+    let failures = [
+        ("hardware", DecodePreference::Hardware),
+        ("software", DecodePreference::Software),
+    ]
+    .into_iter()
+    .filter_map(|(name, preference)| {
+        let sessions = OneKind {
+            name,
+            preference,
+            video: Arc::clone(video),
+        };
+        crate::video_a_crop_that_begins_midway_starts_with_its_picture(&sessions)
+            .err()
+            .map(|failures| format!("{name} decoder: {failures}"))
+    })
+    .collect::<Vec<_>>();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
     }
 }
