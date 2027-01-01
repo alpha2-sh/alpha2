@@ -153,6 +153,7 @@ pub struct VideoTrack {
     /// The codec.
     pub codec: VideoCodec,
     /// The decoder configuration record (see [`VideoCodec`]); empty when the codec has none.
+    /// Parameter sets an `avcC` or `hvcC` leaves to the packets are added from the first packet.
     pub codec_private: Bytes,
     /// Whether parameter sets also travel in the packets (`hev1`, `avc3`).
     pub in_band_parameter_sets: bool,
@@ -185,6 +186,32 @@ pub struct VideoTrack {
     /// Bytes of the track's largest packet, over every sample description, when the container's
     /// index states them.
     pub largest_packet: Option<u32>,
+}
+
+impl VideoTrack {
+    fn parameter_set_codec(&self) -> Option<parameter_sets::ParameterSetCodec> {
+        match self.codec {
+            VideoCodec::H264 => Some(parameter_sets::ParameterSetCodec::H264),
+            VideoCodec::Hevc => Some(parameter_sets::ParameterSetCodec::Hevc),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn needs_sets_of_packets(&self) -> bool {
+        self.parameter_set_codec()
+            .is_some_and(|codec| parameter_sets::lacks_parameter_sets(codec, &self.codec_private))
+    }
+
+    pub(crate) fn take_sets_of_packet(&mut self, packet: &[u8]) {
+        let Some(record) = self
+            .parameter_set_codec()
+            .and_then(|codec| parameter_sets::completed_record(codec, &self.codec_private, packet))
+        else {
+            return;
+        };
+        self.reorder_depth = mp4::nal::declared_reorder_depth(self.codec, &record);
+        self.codec_private = record.into();
+    }
 }
 
 /// An audio track's sound facts.

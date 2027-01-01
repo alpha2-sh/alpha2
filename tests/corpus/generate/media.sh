@@ -590,6 +590,18 @@ PATCH
       -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv \
       -flags:v +bitexact "$name.mp4"
   done
+  for spec in h264:libx264:yuv420p hevc:libx265:yuv420p10le; do
+    IFS=: read -r name codec format <<<"$spec"
+    case "$codec" in
+      libx264) options=(-profile:v high -x264-params threads=1:sliced-threads=0:repeat-headers=1) ;;
+      libx265) options=(-tag:v hvc1 -x265-params log-level=0:pools=1:frame-threads=1:repeat-headers=1) ;;
+    esac
+    "${ENCODE[@]}" -f lavfi -i testsrc2=size=320x180:rate=30 -frames:v 30 \
+      -vf "scale=out_color_matrix=bt709:out_range=pc,format=$format,setsar=4/3,setparams=range=pc:color_primaries=bt709:color_trc=bt709:colorspace=bt709" \
+      -an -c:v "$codec" -pix_fmt "$format" -crf 20 -g 15 -bf 2 "${options[@]}" -flags:v +bitexact \
+      -color_range pc -color_primaries bt709 -color_trc bt709 -colorspace bt709 "$name-full-range.mp4"
+    python3 "$here/strip-sets.py" "$name-full-range.mp4" "$name-full-range-sets-in-band.mp4"
+  done
   # Phone-style HEVC Main 10 HLG.
   "${ENCODE[@]}" -f lavfi -i testsrc2=size=320x180:rate=30 -frames:v 12 \
     -an -c:v libx265 -x265-params log-level=0:pools=1:frame-threads=1 -pix_fmt yuv420p10le \

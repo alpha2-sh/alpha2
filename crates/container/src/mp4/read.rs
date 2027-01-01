@@ -12,9 +12,10 @@ use super::index::{self, Index, KEY};
 use super::movie::{self, Brands};
 use crate::audio::eac3::eac3_packet_frames;
 use crate::audio::layout::{PACKET_SOUND_BYTES, packet_sound, states_its_own_sound};
+use crate::parameter_sets::hevc_alpha_layer;
 use crate::{
     AudioTrack, ContainerReader, DemuxError, FourCc, Packet, Source, TrackId, TrackInfo, TrackKind,
-    VideoTrack,
+    VideoCodec, VideoTrack,
 };
 
 /// The largest `moov` or `moof` box read into memory.
@@ -290,9 +291,9 @@ impl Mp4Reader {
             let skip = u32::try_from(state.index.skip_samples.max(0)).unwrap_or(u32::MAX);
             state.pending_skip = skip;
             track.duration = (state.index.duration > 0).then_some(state.index.duration);
+            state.first_samples_by_description = state.first_sample_of_each_description();
+            state.take_headers(source.as_mut(), file_len, 0, track);
             if let Some(audio) = &mut track.audio {
-                state.first_samples_by_description = state.first_sample_of_each_description();
-                state.take_sound(source.as_mut(), file_len, 0, audio);
                 audio.priming = skip;
                 state.sample_rate = audio.sample_rate;
             }
@@ -346,35 +347,48 @@ fn frame_rate(index: &Index, timescale: u32) -> Option<FrameRate> {
 const MAX_EAC3_PACKET: u64 = 1 << 20;
 
 impl TrackState {
-    fn take_sound(
+    fn take_headers(
         &self,
         source: &mut dyn Source,
         file_len: u64,
         description: usize,
-        audio: &mut AudioTrack,
+        info: &mut TrackInfo,
     ) {
-        if !states_its_own_sound(audio.codec) {
-            return;
-        }
-        let Some(first) = self
-            .first_samples_by_description
-            .get(description)
-            .copied()
-            .flatten()
-        else {
-            return;
-        };
-        let length =
-            u64::from(first.size.min(PACKET_SOUND_BYTES)).min(file_len.saturating_sub(first.pos));
-        let mut head = Vec::new();
-        let read = source
-            .seek(SeekFrom::Start(first.pos))
-            .and_then(|_| source.take(length).read_to_end(&mut head));
-        if read.is_ok()
-            && let Some(sound) = packet_sound(audio.codec, &head)
+        let mut head = |most| self.first_sample(source, file_len, description, most);
+        if let Some(audio) = &mut info.audio
+            && states_its_own_sound(audio.codec)
+            && let Some(sound) =
+                head(PACKET_SOUND_BYTES).and_then(|head| packet_sound(audio.codec, &head))
         {
             sound.correct(audio);
         }
+        if let Some(video) = &mut info.video
+            && video.needs_sets_of_packets()
+            && let Some(packet) = head(u32::MAX)
+        {
+            video.take_sets_of_packet(&packet);
+            video.alpha = video.codec == VideoCodec::Hevc
+                && hevc_alpha_layer(&video.codec_private).unwrap_or(false);
+        }
+    }
+
+    fn first_sample(
+        &self,
+        source: &mut dyn Source,
+        file_len: u64,
+        description: usize,
+        most: u32,
+    ) -> Option<Vec<u8>> {
+        let first = self
+            .first_samples_by_description
+            .get(description)
+            .copied()
+            .flatten()?;
+        let length = u64::from(first.size.min(most)).min(file_len.saturating_sub(first.pos));
+        let mut read = Vec::new();
+        source.seek(SeekFrom::Start(first.pos)).ok()?;
+        source.take(length).read_to_end(&mut read).ok()?;
+        Some(read)
     }
 
     fn first_sample_of_each_description(&self) -> Vec<Option<index::Entry>> {
@@ -510,22 +524,20 @@ impl ContainerReader for Mp4Reader {
                 track.0
             )));
         }
-        let sound = described.audio.map(|mut audio| {
-            state.take_sound(self.source.as_mut(), self.file_len, entry, &mut audio);
-            audio
-        });
-        Ok(TrackInfo {
+        let mut described = TrackInfo {
             video: described.video.map(|video| VideoTrack {
                 frame_rate: info.video.as_ref().and_then(|video| video.frame_rate),
                 largest_packet: info.video.as_ref().and_then(|video| video.largest_packet),
                 ..video
             }),
-            audio: sound.map(|audio| AudioTrack {
+            audio: described.audio.map(|audio| AudioTrack {
                 priming: info.audio.as_ref().map_or(0, |audio| audio.priming),
                 ..audio
             }),
             ..info.clone()
-        })
+        };
+        state.take_headers(self.source.as_mut(), self.file_len, entry, &mut described);
+        Ok(described)
     }
 
     fn seek(&mut self, track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {

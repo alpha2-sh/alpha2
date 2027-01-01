@@ -207,6 +207,29 @@ fn the_facts_list_bit_depth_color_and_the_nominal_rate() {
 }
 
 #[test]
+fn facts_left_to_the_packets_are_those_of_a_file_that_lists_them() {
+    for codec in ["h264", "hevc"] {
+        let complete = probe(&format!("{codec}-full-range.mp4"));
+        let stripped = probe(&format!("{codec}-full-range-sets-in-band.mp4"));
+        assert_eq!(stripped.tracks, complete.tracks, "{codec}");
+        let evidence = |probe: &MediaProbe| MediaFingerprint {
+            byte_length: None,
+            modified_ms: None,
+            ..probe.fingerprint.clone()
+        };
+        assert_eq!(evidence(&stripped), evidence(&complete), "{codec}");
+        let video = complete.tracks[0].video.clone().expect("pictures");
+        assert_eq!(video.bit_depth, Some(if codec == "h264" { 8 } else { 10 }));
+        assert_eq!(video.sample_aspect_ratio, Some(Ratio { num: 4, den: 3 }));
+        let color = video.color.expect("a color");
+        assert_eq!(color.range, alpha2_media::ColorRange::Full, "{codec}");
+        let path = corpus(&format!("{codec}-full-range-sets-in-band.mp4"));
+        let shape = opaque_picture(&path, &CancelToken::default()).expect("opaque");
+        assert_eq!((shape.size, shape.pixel_aspect), ((320, 180), (4, 3)));
+    }
+}
+
+#[test]
 fn audio_streams_are_listed_with_the_default_and_the_kind_follows_the_tracks() {
     let two = probe("audio-two-streams.mov");
     assert_eq!(two.kind, ProbedKind::Audio);

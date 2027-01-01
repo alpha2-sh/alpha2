@@ -10,9 +10,10 @@ use super::describe::{self, Described, Encoding, Entry, Parser, Timing, rescale}
 use super::ebml::{self, Children, Header, Span, Step, header_at, id, is_level1};
 use super::timing::{Clock, Raw};
 use crate::audio::Input;
-use crate::audio::layout::{PacketSound, packet_sound, states_its_own_sound};
+use crate::audio::layout::{packet_sound, states_its_own_sound};
 use crate::{
     ContainerReader, DemuxError, MAX_TRACKS, Packet, Source, TrackId, TrackInfo, VideoCodec,
+    VideoTrack,
 };
 
 /// The largest level-1 element other than a Cluster read into memory.
@@ -208,12 +209,31 @@ impl TrackState {
         }
     }
 
-    fn take_sound(&mut self, sound: PacketSound) {
-        if let Some(audio) = &mut self.described.info.audio {
+    fn needs_first_packet(&self) -> bool {
+        let info = &self.described.info;
+        let sound = info.audio.as_ref();
+        let pictures = info.video.as_ref();
+        sound.is_some_and(|audio| states_its_own_sound(audio.codec))
+            || pictures.is_some_and(VideoTrack::needs_sets_of_packets)
+    }
+
+    fn take_headers(&mut self, packet: &[u8]) {
+        let (info, timing) = (&mut self.described.info, &mut self.described.timing);
+        if let Some(audio) = &mut info.audio
+            && let Some(sound) = packet_sound(audio.codec, packet)
+        {
             sound.correct(audio);
+            if let Timing::Parsed { rate, .. } = timing {
+                *rate = sound.sample_rate;
+            }
         }
-        if let Timing::Parsed { rate, .. } = &mut self.described.timing {
-            *rate = sound.sample_rate;
+        if let Some(video) = &mut info.video
+            && video.needs_sets_of_packets()
+        {
+            video.take_sets_of_packet(packet);
+            if let Timing::Video { depth, .. } = timing {
+                *depth = describe::timed_depth(video.codec, &video.codec_private);
+            }
         }
         self.clock_start = clock_of(&self.described);
         self.clock = self.clock_start.clone();
@@ -641,7 +661,7 @@ impl<'a> MatroskaReader<'a> {
             cues,
             ends: None,
         };
-        reader.probe_sound()?;
+        reader.probe_headers()?;
         reader.probe()?;
         Ok(reader)
     }
@@ -1350,13 +1370,9 @@ impl<'a> MatroskaReader<'a> {
         self.states[index].first_block == Some(at)
     }
 
-    fn probe_sound(&mut self) -> Result<(), DemuxError> {
-        let codec = |state: &TrackState| {
-            let audio = state.described.info.audio.as_ref()?;
-            states_its_own_sound(audio.codec).then_some(audio.codec)
-        };
+    fn probe_headers(&mut self) -> Result<(), DemuxError> {
         let mut missing = (0..self.states.len())
-            .filter(|index| codec(&self.states[*index]).is_some())
+            .filter(|index| self.states[*index].needs_first_packet())
             .collect::<Vec<_>>();
         let start = self.segment.first_cluster.unwrap_or(self.segment.end);
         let mut scan = Scan::new(start, None);
@@ -1381,13 +1397,9 @@ impl<'a> MatroskaReader<'a> {
                 continue;
             };
             let state = &mut self.states[index];
-            let Some(sound) = codec(state)
-                .zip(block.frames.first())
-                .and_then(|(codec, frame)| packet_sound(codec, &state.whole_packet(frame)))
-            else {
-                continue;
-            };
-            state.take_sound(sound);
+            if let Some(frame) = block.frames.first() {
+                state.take_headers(&state.whole_packet(frame));
+            }
             self.tracks[index] = state.described.info.clone();
         }
         Ok(())

@@ -561,12 +561,7 @@ fn video_track(entry: &Entry) -> Result<VideoParts, DemuxError> {
             "{width}x{height} pictures are larger than alpha2 decodes"
         )));
     }
-    let depth = match codec {
-        VideoCodec::H264 => crate::mp4::nal::avc_reorder_depth(&private).unwrap_or(0),
-        VideoCodec::Hevc => crate::mp4::nal::hevc_reorder_depth(&private).unwrap_or(0),
-        VideoCodec::Mpeg4Part2 => usize::from(crate::mp4::nal::mpeg4_has_b_frames(&private)),
-        _ => 0,
-    };
+    let depth = timed_depth(codec, &private);
     let frame = (entry.default_duration > 0 || fields.frame_rate > 0.0)
         .then(|| frame_rate(entry))
         .flatten();
@@ -595,6 +590,15 @@ fn video_track(entry: &Entry) -> Result<VideoParts, DemuxError> {
         intra,
         decode_times,
     ))
+}
+
+pub(super) fn timed_depth(codec: VideoCodec, private: &[u8]) -> usize {
+    match codec {
+        VideoCodec::H264 => crate::mp4::nal::avc_reorder_depth(private).unwrap_or(0),
+        VideoCodec::Hevc => crate::mp4::nal::hevc_reorder_depth(private).unwrap_or(0),
+        VideoCodec::Mpeg4Part2 => usize::from(crate::mp4::nal::mpeg4_has_b_frames(private)),
+        _ => 0,
+    }
 }
 
 /// The average frame rate `FFmpeg` takes from `DefaultDuration` (or the old `FrameRate`).

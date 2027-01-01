@@ -176,3 +176,29 @@ fn written_files_open_through_the_sniffer() {
     assert_eq!(reader.tracks().len(), tracks.len());
     assert_eq!(packets(reader.as_mut(), TrackId(2)), read[1]);
 }
+
+#[test]
+fn a_record_without_parameter_sets_is_completed_from_the_first_block() {
+    for (name, listed) in [
+        ("h264-full-range-sets-in-band.mp4", 5),
+        ("hevc-full-range-sets-in-band.mp4", 22),
+    ] {
+        let mut reader = crate::open(&corpus_dir().join(name)).expect(name);
+        let complete = reader.tracks().to_vec();
+        let read = packets(reader.as_mut(), complete[0].id);
+        let mut stripped = complete.clone();
+        let video = stripped[0].video.as_mut().expect("pictures");
+        let mut record = video.codec_private[..listed].to_vec();
+        record.extend_from_slice(if listed == 5 { &[0xe0, 0] } else { &[0] });
+        video.codec_private = record.into();
+        let written = mux(&stripped, &[read], MatroskaFlavor::Matroska);
+        let mut reader = MatroskaReader::new(Cursor::new(written)).expect("read back");
+        let facts = |tracks: &[TrackInfo]| {
+            let video = tracks[0].video.clone().expect("pictures");
+            (video.codec_private, video.reorder_depth)
+        };
+        assert_eq!(facts(reader.tracks()), facts(&complete), "{name}");
+        assert_eq!(facts(&complete).1, Some(2), "{name}");
+        assert_eq!(packets(&mut reader, TrackId(1)).len(), 30, "{name}");
+    }
+}

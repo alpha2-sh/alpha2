@@ -847,6 +847,80 @@ pub fn video_crop_shows_exactly_the_cropped_columns(backend: &dyn Backend) -> Ou
     failures.outcome()
 }
 
+/// A file whose record lists no parameter sets decodes, from those its packets repeat, to the
+/// pictures of the file whose record has them: size, crop, pixel shape, color and samples.
+///
+/// # Errors
+/// What differed.
+pub fn video_parameter_sets_in_the_packets_decode_as_those_in_the_record(
+    backend: &dyn Backend,
+) -> Outcome {
+    let mut failures = Failures::default();
+    for codec in ["h264", "hevc"] {
+        let complete = format!("{codec}-full-range.mp4");
+        let stripped = format!("{codec}-full-range-sets-in-band.mp4");
+        let expected = match pictures(backend, &complete) {
+            Err(DecodeError::Unsupported(_)) => continue,
+            expected => expected.map_err(|error| format!("{complete}: {error}"))?,
+        };
+        failures.check(expected.len() == 30, || {
+            format!("{complete}: {} pictures", expected.len())
+        });
+        let first = expected.first();
+        failures.check(
+            first.is_some_and(|first| {
+                (first.visible.width, first.visible.height) == (320, 180)
+                    && first.sample_aspect_ratio == sar(4, 3)
+                    && first
+                        .color
+                        .is_some_and(|color| color.range == ColorRange::Full)
+            }),
+            || format!("{complete}: {first:?}"),
+        );
+        match pictures(backend, &stripped) {
+            Ok(found) => failures.check(found == expected, || {
+                let differ = expected
+                    .iter()
+                    .zip(&found)
+                    .find(|(expected, found)| expected != found);
+                format!("{stripped}: {} pictures, {differ:?}", found.len())
+            }),
+            Err(error) => failures.check(false, || format!("{stripped}: {error}")),
+        }
+    }
+    failures.outcome()
+}
+
+#[derive(Debug, PartialEq)]
+struct Picture {
+    pts: MediaTime,
+    visible: Rect,
+    sample_aspect_ratio: SampleAspectRatio,
+    chroma_location: ChromaLocation,
+    color: Option<ColorMetadata>,
+    samples: Option<u64>,
+}
+
+fn pictures(backend: &dyn Backend, name: &str) -> Result<Vec<Picture>, DecodeError> {
+    let cancel = CancelToken::default();
+    let mut decoder = backend.open_video(&corpus(name))?;
+    let mut pictures = Vec::new();
+    loop {
+        match decoder.decode_next(&cancel)? {
+            DecodeEvent::Video(frame) => pictures.push(Picture {
+                pts: frame.pts,
+                visible: frame.visible_rect,
+                sample_aspect_ratio: frame.sample_aspect_ratio,
+                chroma_location: frame.chroma_location,
+                color: frame.color,
+                samples: visible_samples_hash(&frame, FNV_OFFSET),
+            }),
+            DecodeEvent::EndOfStream => return Ok(pictures),
+            _ => {}
+        }
+    }
+}
+
 /// VP9 in `WebM`, which carries no `vpcC` record, decodes every frame exactly: VP9 decoding is
 /// bit-exact, so the visible samples hash to what the reference decoder gives.
 ///
