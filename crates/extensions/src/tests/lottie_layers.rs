@@ -74,6 +74,11 @@ fn same(one: &crate::VisualFrame, other: &crate::VisualFrame) -> bool {
     one.pixels.rgba8() == other.pixels.rgba8()
 }
 
+fn assert_near(seen: [u8; 4], expected: [u8; 4], place: &str) {
+    let near = (seen.iter().zip(expected)).all(|(seen, expected)| seen.abs_diff(expected) <= 1);
+    assert!(near, "{place}: {seen:?}, not {expected:?}");
+}
+
 fn is_clear(frame: &crate::VisualFrame) -> bool {
     let pixels = frame.pixels.rgba8().expect("rgba8");
     pixels.iter().all(|&byte| byte == 0)
@@ -228,4 +233,232 @@ fn a_lottie_layer_style_shape_blend_mode_and_repeater_skew_are_reported() {
             ("the skew of a repeater", "/layers/0/shapes/3/tr", 1),
         ]
     );
+}
+
+fn faded(mut item: Value, opacity: impl Into<Value>) -> Value {
+    let transform = match item["ty"].as_str() {
+        Some(_) => item["it"]
+            .as_array_mut()
+            .and_then(|items| items.last_mut())
+            .expect("a group's transform"),
+        None => &mut item["ks"],
+    };
+    transform["o"] = opacity.into();
+    item
+}
+
+fn framed() -> Vec<Value> {
+    let edge = stroke(BLUE, 8.0);
+    vec![rectangle(20.0, 10.0, 40.0, 40.0), edge, fill(RED)]
+}
+
+fn overlapping() -> Vec<Value> {
+    let box_at = |x| group(vec![rectangle(x, 10.0, 30.0, 40.0), fill(RED)], transform());
+    vec![box_at(15.0), box_at(35.0)]
+}
+
+fn instance(id: &str, transform: Value) -> Value {
+    let layer = json!({ "ty": 0, "refId": id, "ip": 0, "op": 60, "st": 0, "sr": 1 });
+    with(with(with(layer, "w", 80), "h", 60), "ks", transform)
+}
+
+fn composed(layers: Vec<Value>, inner: Vec<Value>) -> Value {
+    let asset = with(json!({ "id": "inner" }), "layers", inner);
+    with(animation(layers), "assets", vec![asset])
+}
+
+#[test]
+fn a_fading_lottie_layer_or_group_fades_as_one_picture() {
+    let plain = |shapes| layer(shapes, transform());
+    let whole = || {
+        layer(
+            vec![rectangle(0.0, 0.0, 80.0, 60.0), fill(RED)],
+            transform(),
+        )
+    };
+    let matte = |item| with(item, "td", 1);
+    let matted = |item| with(item, "tt", 1);
+    let half = || fixed(50);
+    let inner = || faded(instance("inner", transform()), half());
+    let scenes = |shapes: fn() -> Vec<Value>| {
+        vec![
+            ("layer", animation(vec![faded(plain(shapes()), half())])),
+            (
+                "group",
+                animation(vec![plain(vec![faded(
+                    group(shapes(), transform()),
+                    half(),
+                )])]),
+            ),
+            (
+                "nested group",
+                animation(vec![plain(vec![faded(
+                    group(vec![group(shapes(), transform())], transform()),
+                    half(),
+                )])]),
+            ),
+            (
+                "half of a layer's half",
+                animation(vec![faded(
+                    plain(vec![faded(group(shapes(), transform()), fixed(62.5))]),
+                    fixed(80),
+                )]),
+            ),
+            (
+                "precomposition",
+                composed(vec![inner()], vec![plain(shapes())]),
+            ),
+            (
+                "precomposition of a matted layer",
+                composed(vec![inner()], vec![matte(whole()), matted(plain(shapes()))]),
+            ),
+            (
+                "matted layer",
+                animation(vec![matte(whole()), matted(faded(plain(shapes()), half()))]),
+            ),
+        ]
+    };
+    for (name, scene) in scenes(framed) {
+        let frame = drawn(&scene, 0);
+        assert_near(
+            pixel(&frame, 22, 30),
+            [0, 0, 128, 128],
+            &format!("{name}, inside the edge"),
+        );
+        assert_near(
+            pixel(&frame, 18, 30),
+            [0, 0, 128, 128],
+            &format!("{name}, outside the edge"),
+        );
+        assert_near(
+            pixel(&frame, 40, 30),
+            [128, 0, 0, 128],
+            &format!("{name}, middle"),
+        );
+        assert_near(pixel(&frame, 5, 30), [0; 4], &format!("{name}, beside"));
+        assert_eq!(opened(&scene).report().diagnostics, [], "{name}");
+    }
+    for (name, scene) in scenes(overlapping) {
+        let frame = drawn(&scene, 0);
+        for x in [20, 40, 60] {
+            assert_near(
+                pixel(&frame, x, 30),
+                [128, 0, 0, 128],
+                &format!("{name} at {x}"),
+            );
+        }
+    }
+    let fading_matte = matte(faded(plain(overlapping()), half()));
+    let frame = drawn(&animation(vec![fading_matte, matted(whole())]), 0);
+    for x in [20, 40, 60] {
+        assert_near(
+            pixel(&frame, x, 30),
+            [128, 0, 0, 128],
+            &format!("matte at {x}"),
+        );
+    }
+    let one_matted = composed(vec![inner()], vec![matte(whole()), matted(whole())]);
+    assert_eq!(pixel(&drawn(&one_matted, 0), 40, 30), [128, 0, 0, 128]);
+}
+
+#[test]
+fn a_lottie_opacity_is_read_at_the_layers_own_time() {
+    let ease = json!({ "x": [1], "y": [1] });
+    let rising = json!({ "a": 1, "k": [
+        { "t": 0, "s": [0], "i": ease, "o": { "x": [0], "y": [0] } },
+        { "t": 20, "s": [100] }
+    ] });
+    let stretched = with(with(instance("inner", transform()), "st", 10), "sr", 2);
+    let fading = || faded(layer(framed(), transform()), rising.clone());
+    let scene = composed(vec![stretched.clone()], vec![fading()]);
+    let plain = animation(vec![layer(framed(), transform())]);
+    // Outer frame 30 is (30 - 10) / 2 = 10 inside.
+    assert_eq!(pixel(&drawn(&scene, 30), 22, 30), [0, 0, 128, 128]);
+    assert!(is_clear(&drawn(&scene, 10)));
+    assert!(same(&drawn(&scene, 50), &drawn(&plain, 50)));
+    let whole = || {
+        layer(
+            vec![rectangle(0.0, 0.0, 80.0, 60.0), fill(RED)],
+            transform(),
+        )
+    };
+    let matte = with(
+        faded(layer(overlapping(), transform()), rising.clone()),
+        "td",
+        1,
+    );
+    let scene = composed(vec![stretched], vec![matte, with(whole(), "tt", 1)]);
+    assert_eq!(pixel(&drawn(&scene, 30), 40, 30), [128, 0, 0, 128]);
+    assert!(is_clear(&drawn(&scene, 10)));
+}
+
+#[test]
+fn an_opaque_or_single_lottie_paint_draws_as_it_did() {
+    let plain = |opacity: Option<f64>| {
+        let mut layer = layer(framed(), transform());
+        match opacity {
+            Some(opacity) => layer["ks"]["o"] = fixed(opacity),
+            None => drop(layer["ks"].as_object_mut().expect("object").remove("o")),
+        }
+        drawn(&animation(vec![layer]), 0)
+    };
+    assert!(same(&plain(Some(100.0)), &plain(None)));
+    let square = || rectangle(20.3, 10.7, 40.0, 40.0);
+    let by_color = with(fill([0.9, 0.5, 0.2, 1.0]), "o", fixed(37));
+    let by_color = drawn(
+        &animation(vec![layer(vec![square(), by_color], transform())]),
+        0,
+    );
+    let one = || vec![square(), fill([0.9, 0.5, 0.2, 1.0])];
+    let by_layer = faded(layer(one(), transform()), fixed(37));
+    let by_group = layer(
+        vec![faded(group(one(), transform()), fixed(37))],
+        transform(),
+    );
+    for scene in [by_layer, by_group] {
+        assert!(same(&drawn(&animation(vec![scene]), 0), &by_color));
+    }
+}
+
+#[test]
+fn a_lottie_group_a_later_style_paints_says_that_its_opacity_is_by_shape() {
+    let items = vec![
+        faded(group(framed(), transform()), fixed(50)),
+        stroke(BLUE, 2.0),
+    ];
+    let source = opened(&animation(vec![layer(items, transform())]));
+    assert!(
+        matches!(
+            source.report().diagnostics.as_slice(),
+            [Diagnostic::UnsupportedFeature { feature, path, count: 1 }]
+                if feature == "the opacity of a group whose shapes a later style paints"
+                    && path == "/layers/0/shapes/0/it/3"
+        ),
+        "{:?}",
+        source.report().diagnostics
+    );
+}
+
+#[test]
+fn thousands_of_fading_lottie_layers_open_within_the_budget() {
+    let fading = |count: usize| {
+        let small = |at: usize| {
+            #[expect(clippy::cast_precision_loss, reason = "a small number")]
+            let x = (at % 70) as f64;
+            let shapes = vec![rectangle(x, 10.0, 8.0, 8.0), stroke(BLUE, 1.0), fill(RED)];
+            faded(layer(shapes, transform()), fixed(50))
+        };
+        let scene = animation((0..count).map(small).collect());
+        Registry::with_defaults()
+            .open(
+                &ProviderSource::Lottie { animation: None },
+                Some(serde_json::to_vec(&scene).expect("json").into()),
+                Arc::new(NoResources),
+            )
+            .map(|mut source| source.render(ms(0), (0, 0)).expect("draws"))
+    };
+    for count in [600, 1_500] {
+        assert!(!is_clear(&fading(count).expect("opens")));
+    }
+    assert!(matches!(fading(6_000), Err(ExtensionError::Budget(_))));
 }

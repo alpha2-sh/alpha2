@@ -25,12 +25,13 @@ An SVG is read as SVG 1.1 with the styles and selectors of CSS 2, `mix-blend-mod
 
 ## Lottie
 
-An animation is drawn at whole frames. A hidden layer or shape (`hd`) draws nothing. What is left out is reported as `UnsupportedFeature`, with a JSON pointer to the first place and the number of places:
+An animation is drawn at whole frames. A hidden layer or shape (`hd`) draws nothing. A layer, group or precomposition with an opacity below 100 fades as one finished picture, so what overlaps inside it does not show through. What is left out is reported as `UnsupportedFeature`, with a JSON pointer to the first place and the number of places:
 
 | Left out | Examples |
 | --- | --- |
 | layers | text, audio, video, camera, light and adjustment layers, guides; 3D layers |
 | on a layer | effects, layer styles, blend modes, luma mattes, time remapping, motion blur, curved position paths; masks with a mode other than add, inverted, expanded or fading, and a second mask |
+| groups | the opacity of a group whose shapes a later fill or stroke paints too: each of its own fills and strokes fades alone |
 | shapes | merge and offset paths, rounded corners, zig zag, twist, pucker and bloat, dashes, even-odd fills, the blend mode of a shape, the skew of a repeater |
 | values | expressions |
 
@@ -61,7 +62,7 @@ Every provider refuses a source past a limit with a typed error before it does t
 | SVG | a blur deviation or morphology radius of 16,384 px at the size drawn; `feTurbulence` coordinates below 2^31 in the last octave; lighting, displacement and arithmetic composition of a layer more than two canvases wide past an edge | `Budget` |
 | SVG | numbers that place or size something at most 10^15; a width, a height or a view box side, unless 0, at least 10^-30, and at least 10^-6 for a filter, mask, pattern or marker; an `feConvolveMatrix` of 65,535 cells a side; coordinates within 16,777,216 in a file with a filter, mask or pattern sized by the bounding box it is used on | `Budget` |
 | Lottie | 16 MiB animation; a dotLottie package of 256 MiB, 1,024 files, 1,024 listed animations and a 1 MiB directory | `Budget` |
-| Lottie | 100,000 draws, 512 offscreen layers, 64 levels, 1,000 repeater copies and polystar points; nested layers holding at most 2^28 pixels at the size drawn; one frame counts the layers shown at it, a precomposition its own worst frame | `Budget` |
+| Lottie | 100,000 draws, 512 offscreen layers of masks, mattes and fading repeater copies, 64 levels, a fading layer or group being one, 1,000 repeater copies and polystar points; nested layers holding at most 2^28 pixels at the size drawn; one frame counts the layers shown at it, a precomposition its own worst frame | `Budget` |
 | Lottie | 2,000,000 layer transform evaluations per frame (each layer counts its parent chain again) | `Budget` |
 | Lottie | 256 MiB of paths and color stops copied per frame: each path as it is evaluated, each trim's paths four times with those of the layer before it, each gradient's stops for every draw and repeater copy; a trimmed path 10^9 units large | `Budget` |
 | Lottie | gradients whose import takes more than 2^24 steps (each color stop against each alpha stop, per value and keyframe) | `Budget` |
