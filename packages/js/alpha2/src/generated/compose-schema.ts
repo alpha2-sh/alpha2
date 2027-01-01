@@ -1854,6 +1854,21 @@ export type Geometry =
        */
       readonly center?: Anim2 | null;
       /**
+       * Radius as a fraction of half the area's diagonal: 1 reaches the corners from the
+       * middle. Default 0.5.
+       */
+      readonly radius?: Anim | null;
+      /**
+       * A circle, in pixels as round on a wide area as on a square one.
+       */
+      readonly shape: "circle";
+    }
+  | {
+      /**
+       * Center. Default `[0.5, 0.5]`.
+       */
+      readonly center?: Anim2 | null;
+      /**
        * Corners, 3 or more.
        */
       readonly points: number;
@@ -2160,6 +2175,33 @@ export type MaskShape =
        * Width and height. Default `[1, 1]`.
        */
       readonly size?: Anim2 | null;
+    }
+  | {
+      /**
+       * Center. Default `[0.5, 0.5]`.
+       */
+      readonly center?: Anim2 | null;
+      /**
+       * Edge softness, as a fraction of the area's shorter side. Default 0.
+       */
+      readonly feather?: Anim | null;
+      /**
+       * Keeps the outside of the outline instead.
+       */
+      readonly invert?: boolean;
+      /**
+       * `add` (default; the first adds to nothing), `subtract` or `intersect`.
+       */
+      readonly mode?: MaskMode | null;
+      /**
+       * Radius as a fraction of half the area's diagonal: 1 reaches the corners from the
+       * middle. Default 0.5.
+       */
+      readonly radius?: Anim | null;
+      /**
+       * A circle, in pixels as round on a wide area as on a square one.
+       */
+      readonly shape: "circle";
     }
   | {
       /**

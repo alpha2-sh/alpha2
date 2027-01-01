@@ -23,10 +23,8 @@
     "content": { "$param": "content" },
     "shapes": [
       {
-        "shape": "polygon",
-        "points": 48,
-        "roundness": 1,
-        "radius": { "from": 0, "to": 1.1, "duration": { "$param": "seconds" }, "ease": { "$param": "ease" } }
+        "shape": "circle",
+        "radius": { "from": 0, "to": 1.08, "duration": { "$param": "seconds" }, "ease": { "$param": "ease" } }
       }
     ]
   }

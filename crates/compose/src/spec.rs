@@ -1185,6 +1185,16 @@ pub enum Geometry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rotation: Option<Anim<f32>>,
     },
+    /// A circle, in pixels as round on a wide area as on a square one.
+    Circle {
+        /// Center. Default `[0.5, 0.5]`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<Anim<[f32; 2]>>,
+        /// Radius as a fraction of half the area's diagonal: 1 reaches the corners from the
+        /// middle. Default 0.5.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<Anim<f32>>,
+    },
     /// A regular polygon.
     Polygon {
         /// Center. Default `[0.5, 0.5]`.
