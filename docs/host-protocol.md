@@ -154,7 +154,7 @@ Takes no extra fields. Returns `HostCapabilities` (typed in `@alpha2-sh/node`) d
 | `capabilities.release` | Host release version ([Releases](#releases)) |
 | `capabilities.projectSchemaVersion` | Supported project `schema_version` |
 | `capabilities.gpu` | GPU adapter info, tier, and `gpu.memory.budgetBytes` (DXGI local segment budget, Vulkan `VK_EXT_memory_budget` device-local heaps, or Metal recommended working set; `null` if unavailable). The host caps idle texture pools and default `inFlightBytes` at a quarter of this budget. |
-| `capabilities.decode` | Active decode mode, hardware decoders, codecs whose alpha the host keeps (`alpha`: those of `ffv1`, `gif`, `png`, `prores`, `qtrle`, `rawvideo` and `vp9` its FFmpeg decodes, color and alpha at the bit depth of the source), allowed source decoders (`sourceDecoders`), and `everyDecoder` (`true` under `--allow-every-decoder`; see [`native.md`](native.md#which-decoders-a-source-may-use)). |
+| `capabilities.decode` | Active decode mode, hardware decoders, codecs whose alpha the host keeps (`alpha`: those of `ffv1`, `gif`, `png`, `prores`, `qtrle`, `rawvideo`, `vp8` and `vp9` its FFmpeg decodes, color and alpha at the bit depth of the source), allowed source decoders (`sourceDecoders`), and `everyDecoder` (`true` under `--allow-every-decoder`; see [`native.md`](native.md#which-decoders-a-source-may-use)). |
 | `capabilities.encode` | Supported containers (`containers`), video/audio encoders (`video`, `audio`), alpha/10-bit output support (`output`), H.264/OpenH264 status, and GPU-resident encode path info. |
 | `capabilities.features` | Feature flags (including `renderer.gpu`, `renderer.cpu`, `effects.runtime`, `output.tenBit`, and `proxyGeneration`: whether the host makes proxies with [`proxy`](#proxy)). |
 | `capabilities.adapters` | Selected GPU adapter, `ALPHA2_GPU_ADAPTER` policy (default `auto`), selection reason, and all evaluated candidates (`null` on CPU renderer; see [`native.md`](native.md#which-gpu-adapter)). |
@@ -649,7 +649,7 @@ Additional control and signal rules:
 | `OUTPUT_IN_USE` | Another running export is writing the same `output`. |
 | `OUTPUT_PUBLISH_FAILED` | Render completed but move into place failed; `details.keptPath` is the kept file's absolute path. |
 | `CANCELLED` | Request canceled via `cancel` or a termination signal. |
-| `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory, `decoder-surfaces` for hardware decode surfaces), or the system let the host start no thread for the request. The host keeps serving, so the request may be sent again. With `details.reader`, a file passed a limit of its [reader](#readers), and will again. |
+| `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory, `decoder-surfaces` for hardware decode surfaces), the system let the host start no thread for the request, or the GPU device allows no buffer large enough to read one frame back (the message names both sizes; a smaller canvas fits). The host keeps serving, so the request may be sent again. With `details.reader`, a file passed a limit of its [reader](#readers), and will again. |
 | `INVALID_EMIT` | Extractor or processor emitted a value or media record refused by the session (`details`: `{ "index", "reason" }`). |
 | `EXTRACTOR_FAILED` | Extractor or processor returned `error`/status `1`, emitted no blocks for a requested `audio` output or no frames for a `video_matte` output, or failed client-side emit checks. |
 | `EXTRACTOR_TIMEOUT` | Client did not acknowledge a step within `--extract-step-timeout`. |
@@ -678,7 +678,7 @@ Additional control and signal rules:
 | `INTERNAL` | Host or engine defect; a request panic drains the host with `defect`. |
 | `ALPHA2_ERROR` | Uncategorized failure. |
 
-- Core engine codes (`INVALID_INPUT`, `MISSING_INPUT`, `INCOMPLETE_COMPOSITION`, `EFFECT_ERROR`, `ENCODE_ERROR`, `MEDIA_DAMAGED`, `GPU_DEVICE_LOST`, `GPU_DEVICE_HUNG`, `GPU_TIMEOUT`, `INTERNAL`, `ALPHA2_ERROR`) are shared with the browser engine.
+- Core engine codes (`INVALID_INPUT`, `MISSING_INPUT`, `INCOMPLETE_COMPOSITION`, `EFFECT_ERROR`, `ENCODE_ERROR`, `MEDIA_DAMAGED`, `GPU_DEVICE_LOST`, `GPU_DEVICE_HUNG`, `GPU_TIMEOUT`, `RESOURCE_LIMIT`, `INTERNAL`, `ALPHA2_ERROR`) are shared with the browser engine.
 - Failed `export` responses also carry `error.failure` (`ExportFailure` in `alpha2/export-failure`, consumed by `alpha2/export-retry`): failure class `code` (`OUT_OF_MEMORY`, `DEVICE_LOST`, `INVALID_INPUT`, `CANCELLED`, `RESOURCE_BUSY`, `DEFECT`, etc.), `phase`, `stage`, `frameIndex`, `hostCode`, and `diagnostics` for the first failure. `RESOURCE_BUSY` (`ENCODER_BUSY`, `MEDIA_BUSY`) includes `retryAfterMs`; `DEFECT` (`INTERNAL`) retries once immediately on a fresh host.
 
 ## Security

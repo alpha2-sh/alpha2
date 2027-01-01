@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use alpha2_backend_conformance::{ContainerBackend, conformance_tests, corpus};
 use alpha2_container::parameter_sets::vp9_format;
-use alpha2_container::{AudioCodec, TrackKind, VideoCodec};
-use alpha2_host_media::audio_stream::WithPcm;
-use alpha2_host_media::video_stream::VideoBackends;
+use alpha2_container::{AudioCodec, Packet, TrackInfo, TrackKind, VideoCodec};
+use alpha2_host_media::audio_stream::{AudioDecodeBackend as _, AudioPoll, WithPcm};
+use alpha2_host_media::video_stream::{BackendError, DecodePreference, VideoBackends};
 use alpha2_media::ColorMetadata;
 use objc2_audio_toolbox::{
     kAudioFormatProperty_AvailableDecodeNumberChannels, kAudioFormatProperty_DecodeFormatIDs,
@@ -27,7 +27,7 @@ use objc2_video_toolbox::{
     VTDecompressionSession, kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder,
 };
 
-use crate::audio::format_property;
+use crate::audio::{AudioToolboxAudio, format_property};
 use crate::config::es_descriptor;
 use crate::sys::{self, code, dictionary};
 use crate::{AppleAudio, AppleVideo};
@@ -197,15 +197,21 @@ fn probe(name: &str) -> Option<Probe> {
     Some(match name {
         "av1.mp4"
         | "av1-colocated.mp4"
+        | "av1-bt601-full-untagged.mp4"
+        | "av1-pq-untagged.mp4"
         | "cfr-bt709-limited.mp4"
         | "long-gop.mp4"
         | "vp9-128.webm"
         | "vp9.webm"
+        | "vp9-bt601-full-untagged.webm"
         | "vp9-color.webm"
+        | "vp9-pq-vpcc.mp4"
         | "vp9-alpha.webm" => Probe::Video,
         "hdr-pq.mp4" | "hdr-pq-topleft.mp4" => Probe::HardwareVideo,
         "audio-ac3-5.1.mp4"
+        | "audio-ac3-5.1-stereo-entry.mp4"
         | "audio-eac3-5.0.mp4"
+        | "audio-eac3-mono-stereo-entry.mp4"
         | "audio-aac-3.0.mp4"
         | "audio-adts-3.0.aac"
         | "audio-aac-quad.mp4"
@@ -251,11 +257,13 @@ conformance_tests!(apple());
 alpha2_reader_conformance::reader_conformance_tests!(apple());
 
 #[test]
-#[ignore = "pictures after the crop changes keep the window of the sample description"]
 fn a_crop_that_begins_midway_starts_with_its_picture_on_each_kind_of_decoder() {
     let video: Arc<dyn VideoBackends> = Arc::new(AppleVideo::default());
     if let Err(failures) =
-        alpha2_backend_conformance::a_crop_that_begins_midway_on_each_kind_of_decoder(&video)
+        alpha2_backend_conformance::a_crop_that_begins_midway_on_each_kind_of_decoder(
+            &video,
+            &[DecodePreference::Hardware, DecodePreference::Software],
+        )
     {
         panic!("{failures}");
     }
@@ -315,16 +323,22 @@ fn every_probed_fixture_the_system_decodes_opens() {
     let names = [
         "av1.mp4",
         "av1-colocated.mp4",
+        "av1-bt601-full-untagged.mp4",
+        "av1-pq-untagged.mp4",
         "cfr-bt709-limited.mp4",
         "long-gop.mp4",
         "vp9-128.webm",
         "vp9.webm",
+        "vp9-bt601-full-untagged.webm",
         "vp9-color.webm",
+        "vp9-pq-vpcc.mp4",
         "vp9-alpha.webm",
         "hdr-pq.mp4",
         "hdr-pq-topleft.mp4",
         "audio-ac3-5.1.mp4",
+        "audio-ac3-5.1-stereo-entry.mp4",
         "audio-eac3-5.0.mp4",
+        "audio-eac3-mono-stereo-entry.mp4",
         "audio-aac-3.0.mp4",
         "audio-adts-3.0.aac",
         "audio-aac-quad.mp4",
@@ -563,7 +577,7 @@ fn left_samples(path: &Path) -> (usize, Vec<f32>) {
 
 #[cfg(target_os = "macos")]
 fn decoded_rate(path: &Path) -> u32 {
-    use alpha2_host_media::audio_stream::{AudioBackends, AudioPoll};
+    use alpha2_host_media::audio_stream::AudioBackends;
     let track = track(path, TrackKind::Audio).expect("a sound track");
     let mut reader = alpha2_container::open(path).expect("reads");
     let mut session = AppleAudio.open(&track).expect("opens");
@@ -710,4 +724,97 @@ fn eac3_packets_of_several_frames_keep_their_timing() {
             "{name}: the tone is {offset:.2} samples late"
         );
     }
+}
+
+fn errors_and_times(
+    track: &TrackInfo,
+    packets: &[Packet],
+) -> (Vec<(usize, BackendError)>, Vec<i64>) {
+    let mut session = AudioToolboxAudio::open(track).expect("a session");
+    let (mut errors, mut times) = (Vec::new(), Vec::new());
+    for (index, packet) in packets.iter().enumerate() {
+        if let Err(error) = session.submit(packet) {
+            errors.push((index, error));
+        }
+        while let Ok(AudioPoll::Chunk(chunk)) = session.receive(false) {
+            times.push(chunk.pts);
+        }
+    }
+    if let Err(error) = session.finish_input() {
+        errors.push((packets.len(), error));
+    }
+    while let Ok(AudioPoll::Chunk(chunk)) = session.receive(false) {
+        times.push(chunk.pts);
+    }
+    (errors, times)
+}
+
+fn damaged_forms(data: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+    let noise = |kept: usize| {
+        let mut state = 0x1234_5678_u32;
+        data.iter()
+            .enumerate()
+            .map(|(at, byte)| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if at < kept {
+                    *byte
+                } else {
+                    state.to_be_bytes()[0]
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    vec![
+        ("zeros", vec![0; data.len()]),
+        ("ones", vec![0xff; data.len()]),
+        ("noise", noise(0)),
+        ("noise after its header", noise(4)),
+        ("noise in its second half", noise(data.len() / 2)),
+        ("cut in half", data[..data.len() / 2].to_vec()),
+        ("one byte", data[..1].to_vec()),
+    ]
+}
+
+#[test]
+fn sound_keeps_its_times_around_a_damaged_packet_and_flac_reports_it() {
+    const DAMAGED: usize = 2;
+    let mut failures = Vec::new();
+    for name in [
+        "recovery-aac.m4a",
+        "audio-mp3-mono-stereo-entry.mp4",
+        "audio-alac.m4a",
+        "audio-flac-4.0.flac",
+    ] {
+        let mut reader = alpha2_container::open(&corpus(name)).expect(name);
+        let track = reader.tracks()[0].clone();
+        let mut packets = Vec::new();
+        while let Some(packet) = reader.next_packet(track.id).expect(name) {
+            packets.push(packet);
+        }
+        let (errors, clean) = errors_and_times(&track, &packets);
+        assert!(errors.is_empty(), "{name}: {errors:?}");
+        for (damage, data) in damaged_forms(&packets[DAMAGED].data) {
+            let mut sent = packets.clone();
+            sent[DAMAGED].data = data.into();
+            let (errors, times) = errors_and_times(&track, &sent);
+            eprintln!("{name}, packet {DAMAGED} {damage}: {errors:?}");
+            // `AudioToolbox` gives sound for the other codecs' damaged packets and for a FLAC
+            // packet of one byte.
+            let reported = match &errors[..] {
+                [] => name != "audio-flac-4.0.flac" || damage == "one byte",
+                [(DAMAGED, BackendError::Corrupt(_))] => name == "audio-flac-4.0.flac",
+                _ => false,
+            };
+            let kept = clean
+                .iter()
+                .filter(|pts| **pts != packets[DAMAGED].pts)
+                .all(|pts| times.contains(pts));
+            if !reported || !kept {
+                failures.push(format!(
+                    "{name} {damage}: {errors:?}, {times:?} of {clean:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

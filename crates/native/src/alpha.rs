@@ -1,4 +1,4 @@
-//! VP9 alpha: the alpha stream in each block's addition decoded beside the colour stream.
+//! VP8 and VP9 alpha: the alpha stream in each block's addition decoded beside the colour stream.
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -12,7 +12,7 @@ use rsmpeg::ffi;
 use crate::convert::{adapter_error, reject_unused_decode_options, video_decoder_options};
 use crate::recovery::{FfmpegRecovery, Recovery};
 
-/// The Matroska `BlockAddID` of VP9's alpha stream (`WebM`'s `alpha_mode` 1).
+/// The Matroska `BlockAddID` of a VP8 or VP9 alpha stream (`WebM`'s `alpha_mode` 1).
 const ALPHA_BLOCK_ADDITION: u64 = 1;
 
 #[derive(Debug)]
@@ -99,6 +99,7 @@ enum StreamEnd {
 
 pub(crate) struct AlphaCompanion {
     decoder: AVCodecContext,
+    is_keyframe: fn(&[u8]) -> bool,
     pictures: VecDeque<DecodedFrame>,
     alphas: VecDeque<DecodedFrame>,
     pictures_dropped_unreported: BTreeSet<i64>,
@@ -110,9 +111,21 @@ pub(crate) struct AlphaCompanion {
 }
 
 impl AlphaCompanion {
-    pub(crate) fn open(threads: i64, time_base: AVRational) -> Result<Self, DecodeError> {
-        let codec = AVCodec::find_decoder_by_name(c"vp9").ok_or_else(|| {
-            DecodeError::Unsupported("this FFmpeg runtime has no vp9 decoder".into())
+    pub(crate) fn open(
+        codec_id: ffi::AVCodecID,
+        threads: i64,
+        time_base: AVRational,
+    ) -> Result<Self, DecodeError> {
+        let (name, is_keyframe): (_, fn(&[u8]) -> bool) = if codec_id == ffi::AV_CODEC_ID_VP8 {
+            (c"vp8", alpha2_ffmpeg_bridge::vp8_frame_is_keyframe)
+        } else {
+            (c"vp9", alpha2_ffmpeg_bridge::vp9_frame_is_keyframe)
+        };
+        let codec = AVCodec::find_decoder_by_name(name).ok_or_else(|| {
+            DecodeError::Unsupported(format!(
+                "this FFmpeg runtime has no {} decoder",
+                name.to_string_lossy()
+            ))
         })?;
         crate::decode::allowed_decoder(&codec)?;
         let mut decoder = AVCodecContext::new(&codec);
@@ -123,6 +136,7 @@ impl AlphaCompanion {
         reject_unused_decode_options(unused)?;
         Ok(Self {
             decoder,
+            is_keyframe,
             pictures: VecDeque::new(),
             alphas: VecDeque::new(),
             pictures_dropped_unreported: BTreeSet::new(),
@@ -169,7 +183,7 @@ impl AlphaCompanion {
             return self.damaged(pts, "the block carries no alpha data", recovery);
         };
         if self.awaiting_keyframe {
-            if !alpha2_ffmpeg_bridge::vp9_frame_is_keyframe(payload) {
+            if !(self.is_keyframe)(payload) {
                 if self.from_stream_start {
                     return self.damaged(
                         pts,

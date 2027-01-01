@@ -393,6 +393,42 @@ fn an_audio_offset_moves_the_heard_position() {
 }
 
 #[test]
+fn a_play_ends_when_its_sound_has_been_heard_whatever_the_offset() {
+    let wav = Wav::new("offset-end");
+    if !an_output_opens(&wav) {
+        return;
+    }
+    for (offset, heard_ms) in [(0, 1000), (-400, 1000), (-1500, 1000), (1500, 2500)] {
+        let mut preview = Preview::new(sound_showing(&[&wav.0], 30, 0));
+        preview.apply(Command::AudioOffset(offset));
+        preview.play();
+        let until = Instant::now() + Duration::from_secs(20);
+        let last = last_frame(preview.state.showing.frame_rate, preview.state.showing.end);
+        let mut without_a_wait = 0;
+        while let Some(Turn::Show(time)) = preview.state.turn() {
+            assert!(Instant::now() < until, "{offset} ms: goes on at {time:?}");
+            assert!(offset >= 0 || preview.state.clock_time() < preview.state.showing.end);
+            let wait = preview
+                .state
+                .until_next_frame(frame_index(preview.state.showing.frame_rate, time));
+            if time < last || wait > Duration::ZERO || offset >= 0 {
+                without_a_wait = 0;
+            } else {
+                without_a_wait += 1;
+            }
+            assert!(without_a_wait < 50, "{offset} ms: the last picture spins");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let audio = preview.state.audio.as_ref().expect("an output");
+        let unshifted = audio.heard_run_sample() / 48 + i64::from(offset);
+        assert!(
+            (heard_ms - 30..heard_ms + 300).contains(&unshifted),
+            "{offset} ms: ended at {unshifted} ms of sound"
+        );
+    }
+}
+
+#[test]
 fn an_audio_offset_beyond_two_seconds_is_refused() {
     let engine = Alpha2::new(crate::EngineConfig::default());
     let request = PlayerRequest {

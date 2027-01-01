@@ -158,7 +158,7 @@ impl ProjectAudio {
             )),
             // Not fatal: the store keeps what it held, and a smaller upload fits.
             UploadRefusal::TooLarge => coded_error(
-                Code::ResourceLimit,
+                Code::RESOURCE_LIMIT,
                 format!(
                     "audio upload of {length} samples for source {source_id} is more than one \
                      window holds: at most 600 s, and at most the {} MiB every source shares",

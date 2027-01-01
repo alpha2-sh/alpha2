@@ -1,6 +1,6 @@
 //! Extension-backed media providers (SVG, animated images, Lottie, `OpenEXR`, image sequences).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -16,6 +16,7 @@ use alpha2_media::{
     SampleAspectRatio, SourceId,
 };
 use alpha2_model::{ClipId, NodeId, ProviderSource};
+use alpha2_os::FileStamp;
 use alpha2_time::MediaTime;
 
 use crate::cursor::DecodeCursorKey;
@@ -103,7 +104,10 @@ pub struct ProviderMedia {
     open: Mutex<OpenSources>,
     notes: Arc<ProviderNotes>,
     remote_failure: RemoteFailure,
+    frames_read: FramesRead,
 }
+
+type FramesRead = Arc<Mutex<HashMap<PathBuf, Option<FileStamp>>>>;
 
 /// Whether [`ProviderMedia`] rasterizes a source of `provider` at the size its pictures are stored
 /// at, so that a change of that size draws it anew. Only Lottie is: the others are drawn once.
@@ -249,6 +253,7 @@ impl ProviderMedia {
             open: Mutex::new(OpenSources::default()),
             notes: Arc::default(),
             remote_failure: RemoteFailure::default(),
+            frames_read: FramesRead::default(),
         }
     }
 
@@ -266,7 +271,23 @@ impl ProviderMedia {
             open: Mutex::new(OpenSources::default()),
             notes: Arc::default(),
             remote_failure: RemoteFailure::default(),
+            frames_read: FramesRead::default(),
         })
+    }
+
+    /// The image sequence frames read so far that changed since: those whose file has another stamp
+    /// now than before its last read, or is gone.
+    #[must_use]
+    pub fn changed_frames(&self) -> HashSet<PathBuf> {
+        let read = self
+            .frames_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        read.into_iter()
+            .filter(|(path, stamp)| alpha2_os::file_stamp_at(path).ok() != *stamp)
+            .map(|(path, _)| path)
+            .collect()
     }
 
     /// Lets each image sequence and animated image, open ones included, keep an equal share of the
@@ -561,6 +582,7 @@ impl ProviderMedia {
             self.files.resources.get(source.as_str()),
             &self.files.fonts,
             Arc::clone(&self.remote_failure),
+            Arc::clone(&self.frames_read),
         )?);
         self.opener.open(SourceToOpen {
             source: spec,
@@ -852,6 +874,7 @@ struct FileResolver {
     files: HashMap<String, SourceLocation>,
     fonts: Vec<Arc<[u8]>>,
     remote_failure: RemoteFailure,
+    frames_read: Option<FramesRead>,
 }
 
 impl FileResolver {
@@ -861,6 +884,7 @@ impl FileResolver {
         resources: Option<&HashMap<String, SourceLocation>>,
         fonts: &[Arc<[u8]>],
         remote_failure: RemoteFailure,
+        frames_read: FramesRead,
     ) -> Result<Self, ExtensionError> {
         let mut files = resources.cloned().unwrap_or_default();
         if let ProviderSource::ImageSequence {
@@ -884,6 +908,8 @@ impl FileResolver {
                 Vec::new()
             },
             remote_failure,
+            frames_read: matches!(spec, ProviderSource::ImageSequence { .. })
+                .then_some(frames_read),
         })
     }
 }
@@ -894,6 +920,12 @@ impl ResourceResolver for FileResolver {
             .files
             .get(locator)
             .ok_or_else(|| ExtensionError::MissingResource(locator.to_owned()))?;
+        if let (Some(read), SourceLocation::File(path)) = (&self.frames_read, path) {
+            let stamp = alpha2_os::file_stamp_at(path).ok();
+            read.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(path.clone(), stamp);
+        }
         read_resource(path, MAX_RESOURCE_BYTES).map_err(|error| error.kept_in(&self.remote_failure))
     }
 

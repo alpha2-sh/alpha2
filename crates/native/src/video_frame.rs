@@ -5,8 +5,9 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use alpha2_media::{
-    CancelToken, ChromaLocation, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest,
-    DecodedVideoFrame, Decoder, Orientation, PixelFormat, Rect, SampleAspectRatio, StreamInfo,
+    CancelToken, ChromaLocation, ColorMetadata, ContainerCrop, DecodeError, DecodeEvent,
+    DecodeRequest, DecodedVideoFrame, Decoder, Orientation, PixelFormat, Rect, SampleAspectRatio,
+    StreamInfo,
 };
 use alpha2_time::MediaTime;
 
@@ -280,8 +281,11 @@ pub struct NativeVideoFrameMetadata {
     pub dts: Option<MediaTime>,
     /// Nominal duration when available.
     pub duration: Option<MediaTime>,
-    /// Visible crop.
+    /// The part of the picture that is shown.
     pub visible_rect: Rect,
+    /// The container's crop within `visible_rect`, for an importer that reads the codec's from the
+    /// surface; none for a CPU frame.
+    pub container_crop: ContainerCrop,
     /// How the picture is shown upright.
     pub orientation: Orientation,
     /// Pixel aspect ratio.
@@ -481,6 +485,7 @@ impl NativeVideoFrame {
             metadata.color.unwrap_or_default(),
             &mut scaler,
         )?;
+        frame.visible_rect = metadata.container_crop.of(frame.visible_rect);
         frame.orientation = metadata.orientation;
         frame.sample_aspect_ratio = metadata.sample_aspect_ratio;
         frame.chroma_location = metadata.chroma_location;
@@ -802,7 +807,7 @@ impl NativeExportDecoder {
         self.decoder().dropped_layer()
     }
 
-    /// Whether the session decodes an alpha stream on the CPU beside its pictures (VP9 alpha).
+    /// Whether the session decodes an alpha stream on the CPU beside its pictures (VP8 and VP9 alpha).
     #[must_use]
     pub const fn decodes_alpha_stream(&self) -> bool {
         self.decoder().decodes_alpha_stream()
@@ -1169,7 +1174,8 @@ fn d3d12_frame(
         pts,
         dts: None,
         duration: timestamp(frame.duration, decoder.time_base),
-        visible_rect,
+        visible_rect: decoder.container_crop.of(visible_rect),
+        container_crop: decoder.container_crop,
         orientation: decoder.orientation,
         sample_aspect_ratio: decoder.picture_sample_aspect_ratio(&frame),
         color: decoder.picture_color(&frame),
@@ -1250,16 +1256,10 @@ fn videotoolbox_frame(
         pts,
         dts: None,
         duration: timestamp(frame.duration, decoder.time_base),
-        visible_rect: Rect {
-            x: u32::try_from(frame.crop_left).unwrap_or(0),
-            y: u32::try_from(frame.crop_top).unwrap_or(0),
-            width: width.saturating_sub(
-                u32::try_from(frame.crop_left.saturating_add(frame.crop_right)).unwrap_or(0),
-            ),
-            height: height.saturating_sub(
-                u32::try_from(frame.crop_top.saturating_add(frame.crop_bottom)).unwrap_or(0),
-            ),
-        },
+        visible_rect: decoder
+            .container_crop
+            .of(crate::convert::codec_visible_rect(&frame, (width, height))),
+        container_crop: decoder.container_crop,
         orientation: decoder.orientation,
         sample_aspect_ratio: decoder.picture_sample_aspect_ratio(&frame),
         color: decoder.picture_color(&frame),
@@ -1312,16 +1312,10 @@ fn hardware_frame(
         pts,
         dts: None,
         duration: timestamp(frame.duration, decoder.time_base),
-        visible_rect: Rect {
-            x: u32::try_from(frame.crop_left).unwrap_or(0),
-            y: u32::try_from(frame.crop_top).unwrap_or(0),
-            width: width.saturating_sub(
-                u32::try_from(frame.crop_left.saturating_add(frame.crop_right)).unwrap_or(0),
-            ),
-            height: height.saturating_sub(
-                u32::try_from(frame.crop_top.saturating_add(frame.crop_bottom)).unwrap_or(0),
-            ),
-        },
+        visible_rect: decoder
+            .container_crop
+            .of(crate::convert::codec_visible_rect(&frame, (width, height))),
+        container_crop: decoder.container_crop,
         orientation: decoder.orientation,
         sample_aspect_ratio: decoder.picture_sample_aspect_ratio(&frame),
         color: decoder.picture_color(&frame),
@@ -1376,6 +1370,7 @@ fn metadata_from_cpu(frame: &DecodedVideoFrame) -> NativeVideoFrameMetadata {
         dts: frame.dts,
         duration: frame.duration,
         visible_rect: frame.visible_rect,
+        container_crop: ContainerCrop::default(),
         orientation: frame.orientation,
         sample_aspect_ratio: frame.sample_aspect_ratio,
         color: frame.color,

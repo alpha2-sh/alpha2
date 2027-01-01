@@ -1,6 +1,6 @@
 import { Listeners } from "../core/notify.js";
 import { loopedSample } from "alpha2/audio-timeline";
-import { frameAt, frameStart } from "../core/time.js";
+import { frameAt, frameStart, TICKS_PER_SECOND } from "../core/time.js";
 import {
   compileEditorDocument,
   EditorError,
@@ -2924,7 +2924,12 @@ export function createBrowserBridge(
           : wanted.tick;
       const waits = wanted.waitForFrame;
       wanted.free();
-      const ended = rate > 0 ? tick >= range.end : tick <= range.start;
+      const aheadOfSound =
+        heard === undefined || loop
+          ? 0
+          : (Math.max(0, -audioOffsetMs) * TICKS_PER_SECOND) / 1000;
+      const ended =
+        rate > 0 ? tick >= range.end + aheadOfSound : tick <= range.start;
       if (ended && !loop) {
         pause();
         tick = rate > 0 ? frameOf(range.end - 1) : range.start;
@@ -2935,7 +2940,8 @@ export function createBrowserBridge(
       else if (ended) {
         tick = range.start;
         if (firstFrameShown(now, waits)) wrapTo(frameOf(range.end - 1), now);
-      }
+      } else if (aheadOfSound > 0)
+        tick = Math.min(tick, frameOf(range.end - 1));
       // The clock requests frame starts, so each frame is asked for once at any refresh rate. A
       // waiting policy moves on only after the frame is shown; the others drop late frames.
       const due = playbackRequestedTick !== tick;

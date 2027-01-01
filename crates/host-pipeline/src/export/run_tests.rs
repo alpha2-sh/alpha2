@@ -226,7 +226,9 @@ fn frames(timescale: u32, first: i64, end: i64) -> Frames {
                 orientation: Orientation::default(),
                 sample_aspect_ratio: None,
                 color: None,
-                clean_aperture: None,
+                coded_color: None,
+                bit_depth: None,
+                crop: alpha2_media::ContainerCrop::default(),
                 frame_rate: None,
                 alpha: false,
                 reorder_depth: None,
@@ -1407,7 +1409,7 @@ fn a_track_that_declares_alpha_is_reported_as_dropped_once_per_source() {
     let stream = open(&SourceId::new("v").expect("id")).expect("stream");
     assert_eq!(
         stream.streams()[0].alpha.carried(),
-        Some(SourceAlpha::Vp9SideData)
+        Some(SourceAlpha::BlockAddition)
     );
     assert_eq!(
         stream.dropped_layer().map(|dropped| dropped.code),
@@ -4440,4 +4442,145 @@ fn a_frame_due_while_its_stream_is_opened_waits_for_it() {
     sources.frame(&need(20), 1, &cancel).expect("a frame");
     released.join().expect("released");
     assert_eq!(files.opened_here(), ["v"]);
+}
+
+struct ReshapedCover<S> {
+    under: S,
+    changes_at: i64,
+    under_read_at: Vec<u64>,
+}
+
+impl<S: SourceFrames> SourceFrames for ReshapedCover<S> {
+    fn frame(
+        &mut self,
+        need: &FrameNeed,
+        index: u64,
+        cancel: &CancelToken,
+    ) -> Result<Option<SourceFrame>, SourceError> {
+        if need.source_id.as_str() == "v" {
+            self.under_read_at.push(index);
+            return self.under.frame(need, index, cancel);
+        }
+        let height = if need.media_time < frame_time(self.changes_at) {
+            SIZE
+        } else {
+            SIZE / 2
+        };
+        let mut frame = (*rgba_still(SIZE, height)).clone();
+        frame.pts = need.media_time;
+        let length = frame.planes[0].bytes.len();
+        frame.planes[0].bytes = Bytes::from(vec![255; length]);
+        Ok(Some(SourceFrame::Cpu(Arc::new(frame))))
+    }
+
+    fn release_finished(&mut self, time: MediaTime) {
+        self.under.release_finished(time);
+    }
+}
+
+#[derive(Default)]
+struct WholeLuma(Vec<Vec<u8>>);
+
+impl VideoSink for WholeLuma {
+    fn write_video(
+        &mut self,
+        _index: u64,
+        _time: MediaTime,
+        _layout: PixelLayout,
+        planes: &[PlaneBuffer],
+    ) -> Result<(), EncodeError> {
+        self.0.push(planes[0].bytes.clone());
+        Ok(())
+    }
+}
+
+fn covered_from(start: i64) -> EngineProject {
+    let under = clips_project(&[(0, 60, 0)]);
+    let mut project = under.project().clone();
+    let source = SourceId::new("over").expect("id");
+    let shown = TimeRange::new(frame_time(start), frame_time(60)).expect("range");
+    project.timeline.tracks[1].clips.push(Clip::new(
+        ClipId::new("over").expect("id"),
+        source.clone(),
+        shown,
+        shown,
+    ));
+    project
+        .sources
+        .push(MediaSource::new(source, "asset://over", MediaKind::Video));
+    EngineProject::new(project).expect("project")
+}
+
+fn export_reshaped(snapshot: &EngineProject, changes_at: i64) -> (Vec<Vec<u8>>, Vec<u64>, usize) {
+    let sessions = Counted::default();
+    let backends = sessions.clone();
+    let mut exporter = Exporter::for_project(
+        snapshot,
+        QualityProfile::export(),
+        alpha2_media::VideoCodec::H264,
+    )
+    .expect("exporter");
+    let reads = crate::cursor::visual_decode_reads(snapshot, exporter.drawn_range());
+    let under = StreamSources::new(move |_: &SourceId| {
+        VideoStream::open(
+            late_reader(30, 0, 60),
+            0,
+            Arc::new(backends.clone()),
+            StreamOptions::default(),
+        )
+        .map(|stream| SourceStream::Video(Box::new(stream)))
+        .map_err(SourceError::from)
+    })
+    .with_reads(reads.reads)
+    .with_session_limit(reads.decoder_peak);
+    let mut sources = ReshapedCover {
+        under,
+        changes_at,
+        under_read_at: Vec::new(),
+    };
+    let mut sink = WholeLuma::default();
+    export_video(
+        snapshot,
+        &mut exporter,
+        (ExportRenderer::Cpu(&CpuRenderer::new(1)), None),
+        &mut TextTextures::new(),
+        &mut sources,
+        &mut sink,
+        (&FrameBudget::new(1 << 30), &CancelToken::default()),
+        &mut (),
+    )
+    .expect("export");
+    (sink.0, sources.under_read_at, opened(&sessions))
+}
+
+#[test]
+fn what_a_picture_stops_covering_is_read_and_drawn_from_that_frame_on() {
+    let unstated = covered_from(20);
+    let mut stated = unstated.clone();
+    stated.set_opaque_sources(HashMap::from([(
+        SourceId::new("over").expect("id"),
+        OpaqueSource {
+            size: (SIZE, SIZE),
+            pixel_aspect: (1, 1),
+        },
+    )]));
+    for changes_at in [20, 30, 59] {
+        let (wanted, every_frame, _) = export_reshaped(&unstated, changes_at);
+        assert_eq!(every_frame, (0..60).collect::<Vec<_>>());
+        let (drawn, under_read_at, opened) = export_reshaped(&stated, changes_at);
+        let edges = |frames: &[Vec<u8>]| {
+            let edge = |frame: &Vec<u8>| (frame[0], frame[frame.len() / 2]);
+            frames.iter().map(edge).collect::<Vec<_>>()
+        };
+        assert_eq!(edges(&drawn), edges(&wanted), "changed at {changes_at}");
+        let changes_at = u64::try_from(changes_at).expect("frame");
+        assert_eq!(
+            under_read_at,
+            (0..20).chain(changes_at..60).collect::<Vec<_>>(),
+            "the picture changes at {changes_at}"
+        );
+        assert!(opened <= 2, "{opened} sessions");
+    }
+    let (_, under_read_at, _) = export_reshaped(&stated, 60);
+    assert_eq!(under_read_at, (0..20).collect::<Vec<_>>());
 }

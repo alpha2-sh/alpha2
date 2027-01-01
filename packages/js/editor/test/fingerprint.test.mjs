@@ -37,7 +37,9 @@ const UNLIKE_THE_ENGINE = {
   "audio-adts-rate-change.aac":
     "mediabunny ends an ADTS stream where its sample rate changes",
   "audio-flac.ogg": "mediabunny does not read FLAC in Ogg",
-  "h264-two-edits.mp4": "mediabunny applies the first edit alone",
+  "h264-clap-turned.mp4": "mediabunny does not read the container's crop",
+  "h264-clap.mp4": "mediabunny does not read the container's crop",
+  "h264-pixel-crop.mkv": "mediabunny does not read the container's crop",
 };
 
 test("an import records what every host measures", { skip }, async () => {
@@ -53,6 +55,23 @@ test("an import records what every host measures", { skip }, async () => {
   }
   assert.deepEqual(differing.sort(), Object.keys(UNLIKE_THE_ENGINE));
 });
+
+test(
+  "a file whose first edit shows nothing starts with its second",
+  { skip },
+  async () => {
+    const data = readFileSync(corpusPath("h264-edit-gap.mp4"));
+    const firstMediaTime = 16;
+    for (
+      let at = data.indexOf("elst");
+      at > 0;
+      at = data.indexOf("elst", at + 1)
+    )
+      data.writeInt32BE(-1, at + firstMediaTime);
+    const found = await probeEvidence(new File([data], "late.mp4"), { engine });
+    assert.equal(found.start_ticks, 120_000);
+  },
+);
 
 test(
   "a file without a stated end is as long as its packets",

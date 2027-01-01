@@ -72,6 +72,32 @@ fn the_probe_records_what_the_evidence_corpus_pins() {
             )
         });
         assert_eq!(shown(&probed), size, "{name}: size");
+        let color: Option<ColorMetadata> =
+            serde_json::from_value(case["color"].clone()).expect("color");
+        let is_png = |track: &TrackFacts| track.codec == "png ";
+        if !probed.tracks.iter().any(is_png) {
+            assert_eq!(probed.fingerprint.color, color, "{name}: color");
+        }
+        let sound = |audio: Option<AudioStreamShape>| MediaFingerprint {
+            streams: Some(StreamTopology { video: None, audio }),
+            ..MediaFingerprint::default()
+        };
+        let pinned = case["streams"]["audio"].as_object().map(|audio| {
+            let number = |key: &str| u32::try_from(audio[key].as_u64().expect(key)).expect("u32");
+            AudioStreamShape::new(number("channels"), number("sample_rate"))
+        });
+        let streams = probed.fingerprint.streams.as_ref();
+        let found = streams.and_then(|streams| streams.audio.clone());
+        let is_aac = |track: &TrackFacts| track.codec == "aac";
+        if found != pinned && probed.tracks.iter().any(is_aac) {
+            assert_eq!(
+                alpha2_assets::compare(&sound(pinned), &sound(found)),
+                alpha2_assets::FingerprintMatch::Consistent,
+                "{name}: sound"
+            );
+        } else {
+            assert_eq!(found, pinned, "{name}: sound");
+        }
     }
 }
 
@@ -183,6 +209,42 @@ fn the_facts_list_bit_depth_color_and_the_nominal_rate() {
         None
     );
     assert_eq!(measured_rate(&variable), FrameRate::new(12, 1).ok());
+}
+
+#[test]
+fn facts_left_to_the_packets_are_those_of_a_file_that_lists_them() {
+    for codec in ["h264", "hevc"] {
+        let complete = probe(&format!("{codec}-full-range.mp4"));
+        let stripped = probe(&format!("{codec}-full-range-sets-in-band.mp4"));
+        assert_eq!(stripped.tracks, complete.tracks, "{codec}");
+        let evidence = |probe: &MediaProbe| MediaFingerprint {
+            byte_length: None,
+            modified_ms: None,
+            ..probe.fingerprint.clone()
+        };
+        assert_eq!(evidence(&stripped), evidence(&complete), "{codec}");
+        let video = complete.tracks[0].video.clone().expect("pictures");
+        assert_eq!(video.bit_depth, Some(if codec == "h264" { 8 } else { 10 }));
+        assert_eq!(video.sample_aspect_ratio, Some(Ratio { num: 4, den: 3 }));
+        let color = video.color.expect("a color");
+        assert_eq!(color.range, alpha2_media::ColorRange::Full, "{codec}");
+        let path = corpus(&format!("{codec}-full-range-sets-in-band.mp4"));
+        let shape = opaque_picture(&path, &CancelToken::default()).expect("opaque");
+        assert_eq!((shape.size, shape.pixel_aspect), ((320, 180), (4, 3)));
+    }
+}
+
+#[test]
+fn facts_are_those_of_the_sequence_the_pictures_use() {
+    for name in ["h264-two-sps.mp4", "hevc-two-sps.mp4"] {
+        let video = probe(name).tracks[0].video.clone().expect("pictures");
+        assert_eq!((video.coded_width, video.coded_height), (128, 90), "{name}");
+        assert_eq!(video.sample_aspect_ratio, Some(Ratio { num: 4, den: 3 }));
+        let color = video.color.expect("a color");
+        assert_eq!(color.range, alpha2_media::ColorRange::Full, "{name}");
+        let shape = opaque_picture(&corpus(name), &CancelToken::default()).expect("opaque");
+        assert_eq!((shape.size, shape.pixel_aspect), ((128, 90), (4, 3)));
+    }
 }
 
 #[test]

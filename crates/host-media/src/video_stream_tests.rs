@@ -79,7 +79,9 @@ fn track() -> TrackInfo {
             orientation: Orientation::default(),
             sample_aspect_ratio: None,
             color: None,
-            clean_aperture: None,
+            coded_color: None,
+            bit_depth: None,
+            crop: alpha2_media::ContainerCrop::default(),
             frame_rate: None,
             alpha: false,
             reorder_depth: None,
@@ -162,7 +164,7 @@ impl ContainerReader for FakeReader {
         &self.tracks
     }
 
-    fn description(&self, _track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
+    fn description(&mut self, _track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
         let part = (index as usize).checked_sub(1);
         Ok(part
             .map_or(&self.tracks[0], |part| &self.parts[part].1)
@@ -1906,5 +1908,78 @@ fn a_video_decode_goes_on_after_the_app_was_frozen_for_eleven_seconds() {
                 );
             }
         }
+    }
+}
+
+fn open_corpus(name: &str, behavior: Behavior) -> (VideoStream, Arc<FakeBackends>) {
+    let reader = alpha2_container::open(&alpha2_test_support::corpus(name)).expect(name);
+    open_reader(reader, behavior)
+}
+
+fn every_picture(stream: &mut VideoStream) -> Vec<(i64, u32)> {
+    let frame = stream.track().timescale / 30;
+    sizes(stream)
+        .into_iter()
+        .map(|(pts, width)| (pts / i64::from(frame), width))
+        .collect()
+}
+
+#[test]
+fn a_key_picture_with_other_parameter_sets_drains_and_opens_a_session_for_them() {
+    for name in [
+        "h264-two-parts-crop-in-band.mp4",
+        "hevc-two-parts-crop-in-band.mp4",
+    ] {
+        let (mut stream, backends) = open_corpus(
+            name,
+            Behavior {
+                most_sessions: Some(1),
+                ..Behavior::default()
+            },
+        );
+        let expected = (0..60).map(|at| (at, if at < 30 { 320 } else { 312 }));
+        assert_eq!(
+            every_picture(&mut stream),
+            expected.collect::<Vec<_>>(),
+            "{name}"
+        );
+        assert_eq!(backends.opened.lock().expect("lock").len(), 2, "{name}");
+
+        let mut shown = |at: i64, sessions: usize| {
+            let time = to_media_time(at, 30);
+            let frame = stream.seek(time, &CancelToken::default()).expect("seek");
+            assert_eq!(frame.facts.pts, time, "{name}");
+            let opened = backends.opened.lock().expect("lock").len();
+            assert_eq!(opened, sessions, "{name} at {at}");
+            frame.facts.visible_rect.width
+        };
+        assert_eq!(shown(35, 2), 312, "{name}");
+        assert_eq!(shown(5, 3), 320, "{name}");
+        assert_eq!(shown(59, 4), 312, "{name}");
+        assert_eq!(shown(20, 5), 320, "{name}");
+        assert_eq!(shown(29, 6), 320, "{name}");
+    }
+}
+
+#[test]
+fn a_sequence_the_pictures_do_not_use_opens_no_session() {
+    for name in ["h264-two-sps.mp4", "hevc-two-sps.mp4"] {
+        let (mut stream, backends) = open_corpus(name, Behavior::default());
+        assert_eq!(every_picture(&mut stream).len(), 15, "{name}");
+        assert_eq!(backends.opened.lock().expect("lock").len(), 1, "{name}");
+    }
+}
+
+#[test]
+fn parameter_sets_repeated_in_the_packets_open_no_session() {
+    for name in [
+        "h264-full-range.mp4",
+        "h264-full-range-sets-in-band.mp4",
+        "hevc-full-range.mp4",
+        "hevc-full-range-sets-in-band.mp4",
+    ] {
+        let (mut stream, backends) = open_corpus(name, Behavior::default());
+        assert_eq!(every_picture(&mut stream).len(), 30, "{name}");
+        assert_eq!(backends.opened.lock().expect("lock").len(), 1, "{name}");
     }
 }

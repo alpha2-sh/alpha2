@@ -435,7 +435,7 @@ fn probe_container(
             let (width, height) = aspect.square_pixel_size(width, height);
             let (width, height) = video.orientation.displayed_size(width, height);
             video_shape = Some(VideoStreamShape::new(width, height, rate));
-            color = declared_color(video, sequence.as_ref());
+            color = video.declared_color();
         }
     }
     let audio_shape = audio_index
@@ -529,11 +529,10 @@ fn sequence_of(video: &VideoTrack) -> Option<SequenceFacts> {
 }
 
 fn visible_size(video: &VideoTrack, sequence: Option<&SequenceFacts>) -> (u32, u32) {
-    sequence
-        .and_then(|facts| facts.crop.visible())
-        .map_or((video.width, video.height), |rect| {
-            (rect.width, rect.height)
-        })
+    video.crop.size_of(crate::video_stream::codec_size(
+        video,
+        sequence.and_then(|facts| facts.crop.visible()),
+    ))
 }
 
 fn sample_aspect_ratio(
@@ -543,35 +542,6 @@ fn sample_aspect_ratio(
     video
         .sample_aspect_ratio
         .or_else(|| sequence.and_then(|facts| facts.vui.sample_aspect_ratio))
-}
-
-fn declared_color(video: &VideoTrack, sequence: Option<&SequenceFacts>) -> Option<ColorMetadata> {
-    video
-        .color
-        .or_else(|| sequence.and_then(|facts| facts.vui.color))
-}
-
-/// `vpcC` keeps the bit depth in its seventh byte's high nibble, `av1C` in its third byte.
-fn bit_depth(video: &VideoTrack, sequence: Option<&SequenceFacts>) -> Option<u32> {
-    match video.codec {
-        VideoCodec::H264 | VideoCodec::Hevc => sequence.map(|facts| facts.bit_depth_luma),
-        VideoCodec::Vp9 => video
-            .codec_private
-            .get(6)
-            .map(|byte| u32::from(byte >> 4))
-            .filter(|depth| *depth > 0),
-        VideoCodec::Av1 => {
-            video
-                .codec_private
-                .get(2)
-                .map(|byte| match (byte & 0x40 != 0, byte & 0x20 != 0) {
-                    (false, _) => 8,
-                    (true, false) => 10,
-                    (true, true) => 12,
-                })
-        }
-        _ => None,
-    }
 }
 
 fn track_facts(track: &TrackInfo, end: Option<MediaTime>) -> TrackFacts {
@@ -586,8 +556,8 @@ fn track_facts(track: &TrackInfo, end: Option<MediaTime>) -> TrackFacts {
                 num: ratio.num,
                 den: ratio.den,
             }),
-            bit_depth: bit_depth(video, sequence.as_ref()),
-            color: declared_color(video, sequence.as_ref()),
+            bit_depth: video.bit_depth.map(u32::from),
+            color: video.declared_color(),
             nominal_frame_rate: video.frame_rate,
             alpha: video.alpha,
         }

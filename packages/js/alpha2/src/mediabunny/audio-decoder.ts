@@ -16,8 +16,9 @@ import {
 } from "../media.js";
 import { mediaSource } from "../media-source.js";
 import { AudioTrackSink } from "./audio-track-sink.js";
+import { readSoundEdits } from "./sound-edits.js";
 import { DecodeRun, type DecodedSpan, type DecodeTrack } from "./decode-run.js";
-import { probeAudioDecode } from "./probe.js";
+import { probeAudioDecode, streamSound } from "./probe.js";
 import {
   type AudioResampler,
   type AudioDecoderBinding,
@@ -134,12 +135,11 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
           : `mediabunny input has no audio stream ${stream}`,
       );
     }
-    if (
-      track.numberOfChannels < 1 ||
-      track.numberOfChannels > MAX_AUDIO_CHANNELS
-    ) {
+    const packets = new EncodedPacketSink(track);
+    const { channels } = await streamSound(track, packets, binding);
+    if (channels < 1 || channels > MAX_AUDIO_CHANNELS) {
       throw new RangeError(
-        `audio with ${track.numberOfChannels} channels is unsupported: the engine takes 1 to ${MAX_AUDIO_CHANNELS}`,
+        `audio with ${channels} channels is unsupported: the engine takes 1 to ${MAX_AUDIO_CHANNELS}`,
       );
     }
     const config = await track.getDecoderConfig();
@@ -147,14 +147,14 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     // An AC-3, E-AC-3 or DTS stream declares its layout in its frames.
     let firstPacket: Promise<Uint8Array | null> | undefined;
     const readFirstPacket = () =>
-      (firstPacket ??= new EncodedPacketSink(track)
+      (firstPacket ??= packets
         .getFirstPacket()
         .then((packet) => packet?.data ?? null));
     const declared = await readAudioSpeakers(
       binding,
       byteReader(resource),
       byteLength(resource),
-      track,
+      { number: track.number, codec: track.codec, numberOfChannels: channels },
       description,
       readFirstPacket,
     );
@@ -174,7 +174,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
             binding,
             track.codec,
             description,
-            track.numberOfChannels,
+            channels,
             track.codec === "ac3" || track.codec === "eac3"
               ? await readFirstPacket()
               : null,
@@ -198,9 +198,10 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
       );
     }
     const removedDelay = await removedEncoderDelay(resource, track);
+    const edits = await readSoundEdits(resource, track);
     const first = await firstPacketTimes(track, new EncodedPacketSink(track));
     const grid =
-      first === undefined
+      first === undefined || edits.length > 0
         ? undefined
         : audioFrameGrid(
             first.timestamps.map(
@@ -213,7 +214,8 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     return new MediabunnyAudioDecoder(
       {
         sourceId,
-        sink: new AudioTrackSink(track),
+        sink: new AudioTrackSink(track, binding, edits),
+        edited: edits.length > 0,
         channelCount,
         planeOrder:
           planeOrder === null ||
@@ -238,7 +240,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
       {
         kind: "audio",
         codec: track.codec ?? null,
-        channels: track.numberOfChannels,
+        channels,
         ...(speakers === null ? {} : { layout: speakers }),
       },
     );

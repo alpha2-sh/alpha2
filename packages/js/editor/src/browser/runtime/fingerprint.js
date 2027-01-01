@@ -9,6 +9,7 @@ import {
   defaultAudioTrack,
   defaultVideoTrack,
   streamSampleAspect,
+  streamSound,
   streamVisibleSize,
 } from "alpha2/mediabunny";
 import { ALL_FORMATS, EncodedPacketSink, Input } from "mediabunny";
@@ -90,9 +91,15 @@ export async function probeEvidence(
         color = colorMetadataFromVideoColorSpace(space);
     }
     if (audio) {
+      const sound = await streamSound(
+        audio,
+        new EncodedPacketSink(audio),
+        await engine(),
+        orUnstated,
+      );
       const header = {
-        channels: audio.numberOfChannels,
-        sample_rate: audio.sampleRate,
+        channels: sound.channels,
+        sample_rate: sound.sampleRate,
       };
       streams.audio =
         decoded && decodesTo(header, decoded)

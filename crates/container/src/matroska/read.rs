@@ -10,8 +10,10 @@ use super::describe::{self, Described, Encoding, Entry, Parser, Timing, rescale}
 use super::ebml::{self, Children, Header, Span, Step, header_at, id, is_level1};
 use super::timing::{Clock, Raw};
 use crate::audio::Input;
+use crate::audio::layout::{packet_sound, states_its_own_sound};
 use crate::{
     ContainerReader, DemuxError, MAX_TRACKS, Packet, Source, TrackId, TrackInfo, VideoCodec,
+    VideoTrack,
 };
 
 /// The largest level-1 element other than a Cluster read into memory.
@@ -178,14 +180,7 @@ struct TrackState {
 
 impl TrackState {
     fn new(entry: &Entry, described: Described, segment: &Segment) -> Self {
-        let reordered = is_reordered(&described);
-        let clock = Clock::new(
-            described.timing.clone(),
-            described.intra,
-            described.decode_times,
-            reordered,
-            described.time_base,
-        );
+        let clock = clock_of(&described);
         Self {
             number: entry.number,
             described,
@@ -212,6 +207,45 @@ impl TrackState {
             ended: false,
             reached: None,
         }
+    }
+
+    fn needs_first_packet(&self) -> bool {
+        let info = &self.described.info;
+        let sound = info.audio.as_ref();
+        let pictures = info.video.as_ref();
+        sound.is_some_and(|audio| states_its_own_sound(audio.codec))
+            || pictures.is_some_and(VideoTrack::needs_first_packet)
+    }
+
+    fn take_headers(&mut self, packet: &[u8]) {
+        let (info, timing) = (&mut self.described.info, &mut self.described.timing);
+        if let Some(audio) = &mut info.audio
+            && let Some(sound) = packet_sound(audio.codec, packet)
+        {
+            sound.correct(audio);
+            if let Timing::Parsed { rate, .. } = timing {
+                *rate = sound.sample_rate;
+            }
+        }
+        if let Some(video) = &mut info.video {
+            video.take_sets_of_packet(packet);
+            video.take_stream_facts(packet);
+            if let Timing::Video { depth, .. } = timing {
+                *depth = describe::timed_depth(video.codec, &video.codec_private);
+            }
+        }
+        self.clock_start = clock_of(&self.described);
+        self.clock = self.clock_start.clone();
+    }
+
+    fn whole_packet(&self, frame: &Bytes) -> Bytes {
+        if self.stripped.is_empty() {
+            return frame.clone();
+        }
+        let mut joined = BytesMut::with_capacity(self.stripped.len() + frame.len());
+        joined.extend_from_slice(&self.stripped);
+        joined.extend_from_slice(frame);
+        joined.freeze()
     }
 
     fn end_window(&self) -> usize {
@@ -263,6 +297,16 @@ fn start_at(starts: &[(u64, i64)], target: i64) -> usize {
         .iter()
         .rposition(|(_, time)| *time <= target)
         .unwrap_or(0)
+}
+
+fn clock_of(described: &Described) -> Clock {
+    Clock::new(
+        described.timing.clone(),
+        described.intra,
+        described.decode_times,
+        is_reordered(described),
+        described.time_base,
+    )
 }
 
 fn is_reordered(described: &Described) -> bool {
@@ -616,6 +660,7 @@ impl<'a> MatroskaReader<'a> {
             cues,
             ends: None,
         };
+        reader.probe_headers()?;
         reader.probe()?;
         Ok(reader)
     }
@@ -922,14 +967,7 @@ impl<'a> MatroskaReader<'a> {
             let lace_duration = (u128::from(duration) * u128::from(lace_u + 1) / u128::from(laces))
                 .saturating_sub(u128::from(duration) * u128::from(lace_u) / u128::from(laces));
             let lace_duration = i64::try_from(lace_duration).unwrap_or(i64::MAX);
-            let data = if state.stripped.is_empty() {
-                frame.clone()
-            } else {
-                let mut joined = BytesMut::with_capacity(state.stripped.len() + frame.len());
-                joined.extend_from_slice(&state.stripped);
-                joined.extend_from_slice(frame);
-                joined.freeze()
-            };
+            let data = state.whole_packet(frame);
             let this_timecode = timecode;
             timecode = timecode
                 .and_then(|time| (lace_duration != 0).then(|| time.wrapping_add(lace_duration)));
@@ -1329,6 +1367,47 @@ impl<'a> MatroskaReader<'a> {
     /// frame length (see [`Self::probe`]).
     fn is_first_block(&self, index: usize, at: u64) -> bool {
         self.states[index].first_block == Some(at)
+    }
+
+    fn probe_headers(&mut self) -> Result<(), DemuxError> {
+        for (state, track) in self.states.iter_mut().zip(&mut self.tracks) {
+            if let Some(video) = &mut state.described.info.video {
+                video.take_stream_facts(&[]);
+                track.video = Some(video.clone());
+            }
+        }
+        let mut missing = (0..self.states.len())
+            .filter(|index| self.states[*index].needs_first_packet())
+            .collect::<Vec<_>>();
+        let start = self.segment.first_cluster.unwrap_or(self.segment.end);
+        let mut scan = Scan::new(start, None);
+        while !missing.is_empty() {
+            let Some(found) = self.next_block(&mut scan)? else {
+                break;
+            };
+            if found.at.saturating_sub(start) > PROBE_BYTES {
+                break;
+            }
+            let Some(head) = self.block_head(&found)? else {
+                continue;
+            };
+            let Some(at) = missing
+                .iter()
+                .position(|index| self.states[*index].number == head.track)
+            else {
+                continue;
+            };
+            let index = missing.swap_remove(at);
+            let Ok(Some(block)) = self.read_block(index, &found) else {
+                continue;
+            };
+            let state = &mut self.states[index];
+            if let Some(frame) = block.frames.first() {
+                state.take_headers(&state.whole_packet(frame));
+            }
+            self.tracks[index] = state.described.info.clone();
+        }
+        Ok(())
     }
 
     /// Reads blocks in file order, as `FFmpeg`'s stream probing does, until every track has had

@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use alpha2_media::{ColorMetadata, Orientation, Rect, SampleAspectRatio, SpeakerLayout};
+use alpha2_media::{ColorMetadata, ContainerCrop, Orientation, SampleAspectRatio, SpeakerLayout};
 use alpha2_time::FrameRate;
 use bytes::Bytes;
 
@@ -25,11 +25,11 @@ pub mod parameter_sets;
 pub use audio::adts::adts_sample_rate;
 pub use audio::eac3::eac3_packet_frames;
 pub use audio::layout::{
-    AacLayout, CodecLayout, ParametricStereo, SpectralBandReplication, aac_channel_configuration,
-    aac_parametric_stereo, aac_program_config_elements, aac_speakers,
+    AacLayout, CodecLayout, PacketSound, ParametricStereo, SpectralBandReplication,
+    aac_channel_configuration, aac_parametric_stereo, aac_program_config_elements, aac_speakers,
     aac_spectral_band_replication, ac3_speakers, codec_layout, codec_speakers, decoder_order_key,
     dts_speakers, flac_comment_speakers, flac_description_speakers, opus_mapping_family,
-    speakers_of_mask, speakers_with_lfe, wav_fmt_speakers,
+    packet_sound, speakers_of_mask, speakers_with_lfe, wav_fmt_speakers,
 };
 pub use audio::preroll::{SeekPreroll, audio_seek_preroll};
 pub use audio::{
@@ -37,7 +37,10 @@ pub use audio::{
     float_wave_header, vorbis_order, wave_channel_layout,
 };
 pub use error::{DemuxError, MuxError};
-pub use matroska::{MatroskaFlavor, MatroskaReader, MatroskaWriter, audio_packet_seconds};
+pub use matroska::{
+    MatroskaFlavor, MatroskaReader, MatroskaWriter, audio_packet_seconds, blocks_lost_between,
+    whole_blocks_lost_after,
+};
 pub use mp4::describe::{iso_chnl_speakers, mov_chan_speakers, mp4_moov_speakers};
 pub use mp4::{EditedPicture, Mp4Flavor, Mp4Reader, Mp4Writer, PictureEdits, picture_edits};
 
@@ -154,6 +157,7 @@ pub struct VideoTrack {
     /// The codec.
     pub codec: VideoCodec,
     /// The decoder configuration record (see [`VideoCodec`]); empty when the codec has none.
+    /// Parameter sets an `avcC` or `hvcC` leaves to the packets are added from the first packet.
     pub codec_private: Bytes,
     /// Whether parameter sets also travel in the packets (`hev1`, `avc3`).
     pub in_band_parameter_sets: bool,
@@ -168,8 +172,14 @@ pub struct VideoTrack {
     pub sample_aspect_ratio: Option<SampleAspectRatio>,
     /// The color the container declares (`colr` `nclx`, Matroska `Colour`).
     pub color: Option<ColorMetadata>,
-    /// The clean aperture (`clap`), when declared.
-    pub clean_aperture: Option<Rect>,
+    /// The color the stream declares: the VUI of H.264 and HEVC, the sequence header of AV1, the
+    /// frame header of VP9, which names a matrix and a range. VP9 is not asked when the container
+    /// declares a color.
+    pub coded_color: Option<ColorMetadata>,
+    /// Bits per luma sample, as the configuration record or the stream's headers state them.
+    pub bit_depth: Option<u8>,
+    /// What the container crops of the pictures the codec shows.
+    pub crop: ContainerCrop,
     /// The nominal frame rate, when the container states one.
     pub frame_rate: Option<FrameRate>,
     /// Whether the track carries alpha the way alpha2 reads it (HEVC alpha layer, VP9 block
@@ -186,6 +196,110 @@ pub struct VideoTrack {
     /// Bytes of the track's largest packet, over every sample description, when the container's
     /// index states them.
     pub largest_packet: Option<u32>,
+}
+
+impl VideoTrack {
+    fn parameter_set_codec(&self) -> Option<parameter_sets::ParameterSetCodec> {
+        match self.codec {
+            VideoCodec::H264 => Some(parameter_sets::ParameterSetCodec::H264),
+            VideoCodec::Hevc => Some(parameter_sets::ParameterSetCodec::Hevc),
+            _ => None,
+        }
+    }
+
+    /// The track from the key picture in `packet` on, whose parameter sets replace those of the
+    /// record: the record, with the SPS the picture uses first, the size and the reorder depth they
+    /// state. `None` when they change nothing, and for codecs without parameter sets.
+    #[must_use]
+    pub fn with_sets_of(&self, packet: &[u8]) -> Option<Self> {
+        let codec = self.parameter_set_codec()?;
+        let after = parameter_sets::record_after(codec, &self.codec_private, packet);
+        let before = after.as_deref().unwrap_or(&self.codec_private);
+        let record = parameter_sets::record_in_use(codec, before, packet).or(after)?;
+        let visible = parameter_sets::crop_window(codec, &record)?.visible()?;
+        let mut next = Self {
+            width: visible.width,
+            height: visible.height,
+            reorder_depth: mp4::nal::declared_reorder_depth(self.codec, &record),
+            codec_private: record.into(),
+            ..self.clone()
+        };
+        next.take_stream_facts(packet);
+        Some(next)
+    }
+
+    /// The color pictures are shown in: the container's, else the stream's.
+    #[must_use]
+    pub fn declared_color(&self) -> Option<ColorMetadata> {
+        self.color.or(self.coded_color)
+    }
+
+    pub(crate) fn needs_first_packet(&self) -> bool {
+        match self.codec {
+            VideoCodec::Av1 => parameter_sets::av1c_sequence(&self.codec_private).is_none(),
+            VideoCodec::Vp9 => self.color.is_none() || self.vpcc_bit_depth().is_none(),
+            _ => self.needs_sets_of_packets(),
+        }
+    }
+
+    fn vpcc_bit_depth(&self) -> Option<u8> {
+        let depth = self.codec_private.get(6)? >> 4;
+        (depth > 0).then_some(depth)
+    }
+
+    pub(crate) fn take_stream_facts(&mut self, packet: &[u8]) {
+        (self.coded_color, self.bit_depth) = match self.codec {
+            VideoCodec::Av1 => {
+                let record = &self.codec_private;
+                let sequence = parameter_sets::av1_sequence(record, packet);
+                (
+                    sequence.and_then(|sequence| sequence.color),
+                    sequence
+                        .map(|sequence| sequence.bit_depth())
+                        .or_else(|| parameter_sets::av1c_bit_depth(record)),
+                )
+            }
+            VideoCodec::Vp9 => {
+                let format = parameter_sets::vp9_format(packet);
+                (
+                    format.and_then(|format| format.color()),
+                    self.vpcc_bit_depth()
+                        .or_else(|| format.map(|format| format.bit_depth)),
+                )
+            }
+            _ => {
+                let facts = self
+                    .parameter_set_codec()
+                    .and_then(|codec| parameter_sets::sequence_facts(codec, &self.codec_private));
+                (
+                    facts.and_then(|facts| facts.vui.color),
+                    facts.and_then(|facts| u8::try_from(facts.bit_depth_luma).ok()),
+                )
+            }
+        };
+    }
+
+    fn needs_sets_of_packets(&self) -> bool {
+        self.parameter_set_codec().is_some_and(|codec| {
+            parameter_sets::lacks_parameter_sets(codec, &self.codec_private)
+                || parameter_sets::lists_several_sequences(codec, &self.codec_private)
+        })
+    }
+
+    pub(crate) fn take_sets_of_packet(&mut self, packet: &[u8]) {
+        let Some(codec) = self.parameter_set_codec() else {
+            return;
+        };
+        for next in [
+            parameter_sets::completed_record,
+            parameter_sets::record_in_use,
+        ] {
+            if let Some(record) = next(codec, &self.codec_private, packet) {
+                self.reorder_depth = mp4::nal::declared_reorder_depth(self.codec, &record);
+                self.codec_private = record.into();
+            }
+        }
+    }
 }
 
 /// An audio track's sound facts.
@@ -293,7 +407,7 @@ pub trait ContainerReader: Send {
     ///
     /// # Errors
     /// An unknown track or index, or a description this layer cannot read.
-    fn description(&self, track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
+    fn description(&mut self, track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
         let info = self
             .tracks()
             .iter()
@@ -442,7 +556,7 @@ pub enum ContainerFormat {
     Mp4,
     /// Matroska and `WebM`.
     Matroska,
-    /// RIFF WAVE.
+    /// RIFF WAVE, and its 64-bit forms RF64 and BW64.
     Wav,
     /// MPEG audio (MP3), with or without an `ID3v2` tag.
     Mp3,
@@ -466,7 +580,7 @@ pub fn sniff(head: &[u8]) -> Result<ContainerFormat, DemuxError> {
     if at(0, &[0x1a, 0x45, 0xdf, 0xa3]) {
         return Ok(ContainerFormat::Matroska);
     }
-    if at(0, b"RIFF") && at(8, b"WAVE") {
+    if (at(0, b"RIFF") || at(0, b"RF64") || at(0, b"BW64")) && at(8, b"WAVE") {
         return Ok(ContainerFormat::Wav);
     }
     if at(0, b"RIFF") && at(8, b"AVI ") {

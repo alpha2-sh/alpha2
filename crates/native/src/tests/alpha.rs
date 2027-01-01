@@ -1,4 +1,4 @@
-//! Sources with alpha: VP9's alpha stream, HEVC's auxiliary layer, alpha in a format's planes.
+//! Sources with alpha: in block additions, in HEVC's auxiliary layer, in a format's planes.
 
 use super::*;
 
@@ -32,30 +32,35 @@ fn first_software_frame(name: &str) -> (DecodedVideoFrame, Option<crate::Dropped
 }
 
 #[test]
-fn vp9_alpha_decodes_its_alpha_plane() {
+fn block_addition_alpha_decodes_its_alpha_plane() {
     crate::require_pinned_ffmpeg_for_tests();
-    let probed = crate::probe(corpus("vp9-alpha.webm")).expect("probe");
-    assert_eq!(
-        probed
-            .selected_video_stream()
-            .and_then(|stream| stream.alpha.carried()),
-        Some(alpha2_media::SourceAlpha::Vp9SideData)
-    );
-    let (frame, dropped) = first_software_frame("vp9-alpha.webm");
-    assert_eq!(dropped, None);
-    assert_eq!(
-        frame.pixel_format,
-        PixelFormat::Yuv(alpha2_media::YuvFormat::I420.with_alpha())
-    );
-    assert_eq!(frame.planes.len(), 4);
-    let alpha = &frame.planes[3];
-    assert_eq!((alpha.width, alpha.height), (64, 48));
-    for (x, expected) in [(4, 0), (20, 128), (40, 255)] {
-        assert_eq!(alpha_at(&frame, x), expected, "alpha at {x}");
+    for name in ["vp8-alpha.webm", "vp9-alpha.webm"] {
+        let probed = crate::probe(corpus(name)).expect("probe");
+        assert_eq!(
+            probed
+                .selected_video_stream()
+                .and_then(|stream| stream.alpha.carried()),
+            Some(alpha2_media::SourceAlpha::BlockAddition),
+            "{name}"
+        );
+        let (frame, dropped) = first_software_frame(name);
+        assert_eq!(dropped, None, "{name}");
+        assert_eq!(
+            frame.pixel_format,
+            PixelFormat::Yuv(alpha2_media::YuvFormat::I420.with_alpha()),
+            "{name}"
+        );
+        assert_eq!(frame.planes.len(), 4, "{name}");
+        let alpha = &frame.planes[3];
+        assert_eq!((alpha.width, alpha.height), (64, 48), "{name}");
+        for (x, expected) in [(4, 0), (20, 128), (40, 255)] {
+            assert_eq!(alpha_at(&frame, x), expected, "{name}: alpha at {x}");
+        }
     }
 }
 
 const GOP_FRAMES: usize = 30;
+const GOP_SOURCES: [&str; 2] = ["vp8-alpha-gop.webm", "vp9-alpha-gop.webm"];
 
 fn gop_samples(index: usize) -> (u8, u8) {
     let index = u8::try_from(index).expect("a frame index");
@@ -114,25 +119,39 @@ fn seek_video_frame(decoder: &mut NativeDecoder, index: usize) -> DecodedVideoFr
 }
 
 #[test]
-fn every_frame_of_a_vp9_alpha_source_has_its_own_alpha() {
-    for threads in [1, 4] {
-        let mut decoder =
-            NativeDecoder::open_with_threads(corpus("vp9-alpha-gop.webm"), threads).expect("open");
-        assert_eq!(decoder.dropped_layer(), None);
-        for index in 0..GOP_FRAMES {
-            let frame = next_video(&mut decoder)
-                .expect("decodes")
-                .unwrap_or_else(|| panic!("{threads} threads: frame {index} is missing"));
-            assert_gop_frame(&frame, index);
+fn every_frame_of_a_block_addition_source_has_its_own_alpha() {
+    let matroska = rewritten(
+        "vp8-alpha-gop.webm",
+        "alpha-gop-matroska.mkv",
+        GOP_FRAMES,
+        |index, payloads| Some(payloads[index].clone()),
+    );
+    for path in GOP_SOURCES.map(corpus).into_iter().chain([matroska]) {
+        for threads in [1, 4] {
+            let mut decoder = NativeDecoder::open_with_threads(&path, threads).expect("open");
+            assert_eq!(decoder.dropped_layer(), None);
+            for index in 0..GOP_FRAMES {
+                let frame = next_video(&mut decoder)
+                    .expect("decodes")
+                    .unwrap_or_else(|| {
+                        panic!("{}, {threads} threads: no frame {index}", path.display())
+                    });
+                assert_gop_frame(&frame, index);
+            }
+            assert!(next_video(&mut decoder).expect("decodes").is_none());
         }
-        assert!(next_video(&mut decoder).expect("decodes").is_none());
     }
 }
 
 #[test]
-fn a_seek_into_a_vp9_alpha_source_pairs_each_frame_with_its_alpha() {
-    let mut decoder =
-        NativeDecoder::open_with_threads(corpus("vp9-alpha-gop.webm"), 4).expect("open");
+fn a_seek_into_a_block_addition_source_pairs_each_frame_with_its_alpha() {
+    for name in GOP_SOURCES {
+        seeks_pair_each_frame_with_its_alpha(name);
+    }
+}
+
+fn seeks_pair_each_frame_with_its_alpha(name: &str) {
+    let mut decoder = NativeDecoder::open_with_threads(corpus(name), 4).expect("open");
     for index in (0..GOP_FRAMES).rev().chain([12, 3, 27, 10, 9]) {
         assert_gop_frame(&seek_video_frame(&mut decoder, index), index);
     }
@@ -195,19 +214,32 @@ fn a_flush_after_a_peek_still_returns_the_first_frame() {
     );
 }
 
-/// `vp9-alpha-gop.webm`'s first `frames` colour packets, each with the alpha payload `payload`
-/// picks from the fixture's (`None` leaves the block without one), in a `WebM` still tagged
-/// `alpha_mode` 1.
 fn rewritten_gop(
     label: &str,
     frames: usize,
     payload: impl Fn(usize, &[Vec<u8>]) -> Option<Vec<u8>>,
 ) -> PathBuf {
-    let path = output_path(label).with_extension("webm");
+    rewritten(
+        "vp9-alpha-gop.webm",
+        &format!("{label}.webm"),
+        frames,
+        payload,
+    )
+}
+
+/// The first `frames` colour packets of `source`, each with the alpha payload `payload` picks from
+/// the fixture's (`None` leaves the block without one), in a file still tagged `alpha_mode` 1.
+fn rewritten(
+    source: &str,
+    file_name: &str,
+    frames: usize,
+    payload: impl Fn(usize, &[Vec<u8>]) -> Option<Vec<u8>>,
+) -> PathBuf {
+    let (label, extension) = file_name.rsplit_once('.').expect("an extension");
+    let path = output_path(label).with_extension(extension);
     let name = |path: &Path| std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL");
     let mut input =
-        rsmpeg::avformat::AVFormatContextInput::open(&name(&corpus("vp9-alpha-gop.webm")))
-            .expect("source");
+        rsmpeg::avformat::AVFormatContextInput::open(&name(&corpus(source))).expect("source");
     let mut output = rsmpeg::avformat::AVFormatContextOutput::create(&name(&path)).expect("output");
     let from = input.streams()[0].time_base;
     {
@@ -374,14 +406,20 @@ fn pictures_dropped_for_their_alpha_are_one_gap_between_healthy_frames() {
 }
 
 #[test]
-fn a_vp9_source_tagged_with_alpha_whose_blocks_carry_none_decodes_opaque() {
-    let path = rewritten_gop("alpha-gop-none", 5, |_, _| None);
+fn a_source_tagged_with_alpha_whose_blocks_carry_none_decodes_opaque() {
+    for name in GOP_SOURCES {
+        decodes_opaque_without_alpha_data(name);
+    }
+}
+
+fn decodes_opaque_without_alpha_data(name: &str) {
+    let path = rewritten(name, "alpha-gop-none.webm", 5, |_, _| None);
     let probed = crate::probe(&path).expect("probe");
     assert_eq!(
         probed
             .selected_video_stream()
             .and_then(|stream| stream.alpha.carried()),
-        Some(alpha2_media::SourceAlpha::Vp9SideData)
+        Some(alpha2_media::SourceAlpha::BlockAddition)
     );
     let mut decoder = NativeDecoder::open_with_threads(&path, 1).expect("open");
     assert_eq!(

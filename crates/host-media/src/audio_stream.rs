@@ -283,6 +283,12 @@ impl Coding {
         })
     }
 
+    /// Dolby's decoders on phones give mono AC-3 and E-AC-3 as two equal channels.
+    fn is_dolby_mono(&self) -> bool {
+        self.speakers.channels() == 1
+            && matches!(self.described.codec, AudioCodec::Ac3 | AudioCodec::Eac3)
+    }
+
     fn arrange(
         &self,
         planes: Vec<Vec<f32>>,
@@ -291,6 +297,11 @@ impl Coding {
         if self.may_pair && planes.len() == 2 {
             return Ok((planes, SpeakerLayout::STEREO));
         }
+        let (planes, order) = if self.is_dolby_mono() && planes.len() == 2 {
+            (vec![mean(&planes)], None)
+        } else {
+            (planes, order)
+        };
         let planes = match order.filter(|order| *order != self.speakers) {
             Some(order) => select(planes, order, self.speakers),
             None => planes,
@@ -305,6 +316,14 @@ impl Coding {
             )))
         }
     }
+}
+
+fn mean(planes: &[Vec<f32>]) -> Vec<f32> {
+    planes[0]
+        .iter()
+        .zip(&planes[1])
+        .map(|(left, right)| f32::midpoint(*left, *right))
+        .collect()
 }
 
 /// An audio track decoded at the project rate.
@@ -335,6 +354,7 @@ pub struct AudioStream {
     /// or seek where a straight decode puts it; `None` where timestamps are exact.
     grid: Option<AudioFrameGrid>,
     recovery: Recovery,
+    damaged: bool,
     info: Vec<StreamInfo>,
 }
 
@@ -499,6 +519,7 @@ fn audio_stream_info(index: usize, track: &TrackInfo) -> Option<StreamInfo> {
             .duration
             .map(|duration| crate::video_stream::to_media_time(duration, track.timescale)),
         dimensions: None,
+        container_crop: alpha2_media::ContainerCrop::default(),
         frame_rate: None,
         sample_rate: Some(audio.sample_rate),
         channels: Some(audio.channels),
@@ -688,6 +709,7 @@ impl AudioStream {
             carried_skip: 0,
             grid,
             recovery,
+            damaged: false,
             info,
             track,
             backends,
@@ -867,6 +889,7 @@ impl AudioStream {
         self.discards.clear();
         self.submitted.clear();
         self.carried_skip = 0;
+        self.damaged = false;
         self.recovery.reset_progress();
         Ok(())
     }
@@ -888,6 +911,9 @@ impl AudioStream {
                 continue;
             }
             if self.input == Input::Drained {
+                if std::mem::take(&mut self.damaged) {
+                    self.recovery.damaged_tail("audio")?;
+                }
                 if self.timeline.finished() {
                     return match self.refused.clone() {
                         Some(error) if held == 0 => Err(error),
@@ -959,8 +985,8 @@ impl AudioStream {
         let Some(packet) = self.pending_packet.as_ref() else {
             return Ok(advanced);
         };
-        match self.backend.submit(packet)? {
-            Submit::Accepted => {
+        match self.backend.submit(packet) {
+            Ok(Submit::Accepted) => {
                 if packet.discard != (0, 0) {
                     self.discards.insert(packet.pts, packet.discard);
                 }
@@ -973,7 +999,16 @@ impl AudioStream {
                 self.input = Input::Open;
                 advanced = true;
             }
-            Submit::Busy => self.input = Input::Full,
+            Ok(Submit::Busy) => self.input = Input::Full,
+            Err(BackendError::Corrupt(reason)) => {
+                let pts = packet.pts;
+                self.pending_packet = None;
+                advanced = true;
+                self.damaged = true;
+                self.recovery
+                    .corrupt_with_detail("audio send", Some(pts), Some(reason))?;
+            }
+            Err(error) => return Err(error.into()),
         }
         Ok(advanced)
     }
@@ -1006,8 +1041,10 @@ impl AudioStream {
             .ok()
             .filter(|_| audio_timestamp_in_range(chunk.pts, 1, timescale))
         else {
+            self.damaged = true;
             return self.recovery.corrupt("audio timestamp", Some(chunk.pts));
         };
+        self.recovery.progress(Some(chunk.pts))?;
         let before_zero = if front == 0 {
             let start = self.source_start(scaled, length, rate);
             usize::try_from(start.saturating_neg().max(0)).unwrap_or(usize::MAX)
@@ -1057,10 +1094,14 @@ impl AudioStream {
                 if chunk.planes[0].is_empty() {
                     return Ok(());
                 }
+            } else if at > expected && self.damaged {
+                self.recovery
+                    .audio_gap(expected, at, rate, "corrupt input")?;
             } else if at > expected {
                 self.recovery.timestamp_gap(expected, at, rate);
             }
         }
+        self.damaged = false;
         self.timeline.place(rate, at, chunk.planes)
     }
 

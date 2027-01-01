@@ -45,7 +45,7 @@ pub(crate) struct Header {
     lsf: bool,
     layer: u32,
     pub(crate) sample_rate: u32,
-    channels: u32,
+    pub(crate) channels: u32,
     /// Frame size in bytes.
     size: u64,
     /// Samples per frame.

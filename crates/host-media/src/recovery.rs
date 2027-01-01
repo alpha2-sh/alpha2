@@ -1,6 +1,6 @@
 //! Bounded recovery shared by software and hardware-backed native decoders.
 use alpha2_media::{CancelToken, DecodeError, SourceId};
-use alpha2_time::{MediaTime, TICKS_PER_SECOND};
+use alpha2_time::MediaTime;
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -302,7 +302,7 @@ pub struct Recovery {
 
 struct Cut {
     at: Option<i64>,
-    end: MediaTime,
+    end: Option<MediaTime>,
     recorded: bool,
     refused: bool,
 }
@@ -415,9 +415,9 @@ impl Recovery {
         Ok(())
     }
     /// The file ends before the samples it declares, whose first lies at `at`, and the media it
-    /// holds ends at `end` (`None`: at the last frame decoded). The stream ends there. Tolerant
-    /// records what is missing once, however often the end is reached; Strict leaves it to
-    /// [`Self::past_cut`].
+    /// holds ends at `end`. The stream ends there. Tolerant records what is missing once, however
+    /// often the end is reached. Strict leaves it to [`Self::past_cut`], and fails here without an
+    /// `end`, since media may be missing before the cut.
     ///
     /// # Errors
     /// As [`Self::corrupt`].
@@ -426,23 +426,17 @@ impl Recovery {
             return Ok(());
         }
         let at = at.or(self.last_pts);
-        let tolerant = self.policy == DecodePolicy::Tolerant;
-        if tolerant {
+        let recorded = end.is_none() || self.policy == DecodePolicy::Tolerant;
+        if recorded {
             self.corrupt(END_OF_FILE, at)?;
         }
         self.cut = Some(Cut {
             at,
-            end: end.unwrap_or_else(|| self.time_of(self.last_pts)),
-            recorded: tolerant,
+            end,
+            recorded,
             refused: false,
         });
         Ok(())
-    }
-    fn time_of(&self, pts: Option<i64>) -> MediaTime {
-        let (num, den) = self.time_base;
-        let ticks = i128::from(pts.unwrap_or(0)) * i128::from(TICKS_PER_SECOND) * i128::from(num)
-            / i128::from(den.max(1));
-        MediaTime::from_ticks(i64::try_from(ticks).unwrap_or(i64::MAX))
     }
     /// What follows the last whole frame is asked for.
     ///
@@ -465,7 +459,11 @@ impl Recovery {
     /// # Errors
     /// As [`Self::past_cut`], for a time the file's media does not reach.
     pub fn past_cut_at(&mut self, time: MediaTime) -> Result<(), DecodeError> {
-        if self.cut.as_ref().is_some_and(|cut| time >= cut.end) {
+        if self
+            .cut
+            .as_ref()
+            .is_some_and(|cut| cut.end.is_some_and(|end| time >= end))
+        {
             self.past_cut()?;
         }
         Ok(())
@@ -474,7 +472,7 @@ impl Recovery {
     #[must_use]
     pub fn cut_end(&self) -> Option<MediaTime> {
         let refused = self.cut.as_ref().filter(|cut| cut.refused);
-        refused.map(|cut| cut.end)
+        refused.and_then(|cut| cut.end)
     }
     /// The video stream ended.
     ///

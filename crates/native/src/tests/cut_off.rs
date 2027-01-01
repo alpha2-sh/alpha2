@@ -3,13 +3,13 @@ use alpha2_host_media::remote::SourceLocation;
 
 use super::*;
 
-struct Ending {
-    given: usize,
-    failed: bool,
-    records: usize,
+pub(super) struct Ending {
+    pub(super) given: usize,
+    pub(super) failed: bool,
+    pub(super) records: usize,
 }
 
-fn drained(decoder: &mut dyn Decoder) -> (usize, bool) {
+pub(super) fn drained(decoder: &mut dyn Decoder) -> (usize, bool) {
     let mut given = 0;
     loop {
         match decoder.decode_next(&CancelToken::default()) {
@@ -20,7 +20,7 @@ fn drained(decoder: &mut dyn Decoder) -> (usize, bool) {
     }
 }
 
-fn pictures(source: impl Into<SourceLocation>, policy: DecodePolicy) -> Ending {
+pub(super) fn pictures(source: impl Into<SourceLocation>, policy: DecodePolicy) -> Ending {
     let mut decoder = NativeDecoder::open(source).expect("pictures");
     decoder.set_decode_policy(policy);
     let (given, failed) = drained(&mut decoder);
@@ -32,7 +32,7 @@ fn pictures(source: impl Into<SourceLocation>, policy: DecodePolicy) -> Ending {
     }
 }
 
-fn sound(source: impl Into<SourceLocation>, policy: DecodePolicy) -> Ending {
+pub(super) fn sound(source: impl Into<SourceLocation>, policy: DecodePolicy) -> Ending {
     let mut decoder = NativeAudioDecoder::open(source, 48_000).expect("sound");
     decoder.set_decode_policy(policy);
     let (given, failed) = drained(&mut decoder);
@@ -44,7 +44,7 @@ fn sound(source: impl Into<SourceLocation>, policy: DecodePolicy) -> Ending {
     }
 }
 
-fn cut_to(directory: &Path, name: &str, data: &[u8]) -> PathBuf {
+pub(super) fn cut_to(directory: &Path, name: &str, data: &[u8]) -> PathBuf {
     let path = directory.join(name);
     std::fs::write(&path, data).expect("write");
     path

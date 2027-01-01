@@ -1,6 +1,8 @@
 //! Codec configuration records read and written for the frameworks.
 
-/// The parameter sets of an `avcC` record (SPS then PPS) and its NAL length size.
+/// The first SPS and the PPS of an `avcC` record, and its NAL length size.
+/// `CMVideoFormatDescriptionCreateFromH264ParameterSets` refuses several different SPS with -12710
+/// (macOS 27.2).
 pub(crate) fn avc_parameter_sets(record: &[u8]) -> Option<(Vec<&[u8]>, usize)> {
     let length_size = usize::from(record.get(4)? & 3) + 1;
     let mut sets = Vec::new();
@@ -8,28 +10,42 @@ pub(crate) fn avc_parameter_sets(record: &[u8]) -> Option<(Vec<&[u8]>, usize)> {
     for mask in [0x1f, 0xff] {
         let count = record.get(at)? & mask;
         at += 1;
-        for _ in 0..count {
+        for index in 0..count {
             let (unit, next) = length_prefixed(record, at)?;
-            sets.push(unit);
+            if mask == 0xff || index == 0 {
+                sets.push(unit);
+            }
             at = next;
         }
     }
     Some((sets, length_size))
 }
 
-/// The VPS, SPS and PPS of an `hvcC` record and its NAL length size. Other arrays (SEI) are
-/// skipped: a description built from them fails.
+/// The VPS, the first SPS of each layer and the PPS of an `hvcC` record, and its NAL length size.
+/// `CMVideoFormatDescriptionCreateFromHEVCParameterSets` refuses several different SPS with -12712
+/// (macOS 27.2), and SEI.
 pub(crate) fn hevc_parameter_sets(record: &[u8]) -> Option<(Vec<&[u8]>, usize)> {
     let length_size = alpha2_container::parameter_sets::hevc_nal_length_size(record)?;
     let arrays = *record.get(22)?;
     let mut sets = Vec::new();
+    let mut layers = Vec::new();
     let mut at = 23;
     for _ in 0..arrays {
         let count = u16::from_be_bytes([*record.get(at + 1)?, *record.get(at + 2)?]);
         at += 3;
         for _ in 0..count {
             let (unit, next) = length_prefixed(record, at)?;
-            if (32..=34).contains(&((unit.first()? >> 1) & 0x3f)) {
+            let header = u16::from_be_bytes([*unit.first()?, *unit.get(1)?]);
+            let layer = (header >> 3) & 0x3f;
+            let wanted = match (header >> 9) & 0x3f {
+                33 if layers.contains(&layer) => false,
+                33 => {
+                    layers.push(layer);
+                    true
+                }
+                kind => kind == 32 || kind == 34,
+            };
+            if wanted {
                 sets.push(unit);
             }
             at = next;
