@@ -26,7 +26,7 @@ mod embedded_schema {
 }
 
 pyo3::create_exception!(
-    _native,
+    alpha2._native,
     InternalError,
     PyRuntimeError,
     "An engine defect (a Rust panic) inside a native call, with the panic message. Code `INTERNAL`."
