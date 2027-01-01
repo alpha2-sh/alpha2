@@ -41,6 +41,9 @@ pub struct MediaFacts {
     /// Where it ends on its own timeline, in ticks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ticks: Option<i64>,
+    /// Where its first picture or sound is on that timeline, in ticks. Absent at 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_ticks: Option<i64>,
     /// Whether it has an audio stream. Required for a video that plays unmuted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_audio: Option<bool>,
@@ -59,6 +62,7 @@ impl MediaFacts {
             duration_ticks: fingerprint
                 .duration_ticks
                 .map(alpha2_time::MediaTime::ticks),
+            start_ticks: fingerprint.start_ticks.map(alpha2_time::MediaTime::ticks),
             has_audio: Some(streams.is_some_and(|streams| streams.audio.is_some())),
         }
     }

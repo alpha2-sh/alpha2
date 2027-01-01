@@ -387,7 +387,7 @@ Compiles compose specs and binds templates without a GPU or media reads (same AP
 | `requirements` | `spec` | `{media, texts}` (files needing `facts` via `conform`) |
 | `templates` | none | `{templates}` (built-in `alpha2/` templates) |
 
-`facts` has shape `{"media": {path: {width, height, frame_rate, duration_ticks, has_audio}}, "texts": {path: text}}` (unmuted videos require `has_audio`). `duration_ticks` is absent for a file whose [length](media-facts.md#length) cannot be measured; a `media` or `audio` node of such a file needs `trim_end`, `music_bed` refuses it, and a slideshow gives `seconds` instead of `fit_to`. Compile/bind failures return `INVALID_INPUT` with `details: {path, problem}` (e.g., `spec.body.children[2].path`, `data.title`).
+`facts` has shape `{"media": {path: {width, height, frame_rate, duration_ticks, start_ticks, has_audio}}, "texts": {path: text}}` (unmuted videos require `has_audio`). `duration_ticks` is absent for a file whose [length](media-facts.md#length) cannot be measured; a `media` or `audio` node of such a file needs `trim_end`, `music_bed` refuses it, and a slideshow gives `seconds` instead of `fit_to`. `start_ticks` is present for a file that [starts late](media-facts.md#start): without `trim_start` it plays from there. Compile/bind failures return `INVALID_INPUT` with `details: {path, problem}` (e.g., `spec.body.children[2].path`, `data.title`).
 
 ## `edit`
 

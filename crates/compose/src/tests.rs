@@ -10,6 +10,7 @@ mod inputs;
 mod joins;
 mod lengths;
 mod scales;
+mod starts;
 
 const SECOND: i64 = 120_000;
 
@@ -3226,7 +3227,7 @@ fn a_video_needs_facts_that_say_whether_it_has_sound() {
     );
     run(json!({"type": "media", "path": "wide.mp4", "muted": true})).expect("a muted video");
 
-    let fingerprint = json!({"byte_length": 10, "duration_ticks": 5,
+    let fingerprint = json!({"byte_length": 10, "duration_ticks": 5, "start_ticks": 2,
         "streams": {"video": {"width": 640, "height": 360}, "audio": {"channels": 2, "sample_rate": 48000}}});
     let made: Value = serde_json::from_str(
         &crate::media_facts_json(&fingerprint.to_string()).expect("a fingerprint"),
@@ -3234,7 +3235,7 @@ fn a_video_needs_facts_that_say_whether_it_has_sound() {
     .expect("JSON");
     assert_eq!(
         made,
-        json!({"width": 640, "height": 360, "duration_ticks": 5, "has_audio": true})
+        json!({"width": 640, "height": 360, "duration_ticks": 5, "start_ticks": 2, "has_audio": true})
     );
 }
 

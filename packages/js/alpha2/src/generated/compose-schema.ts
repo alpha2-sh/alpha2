@@ -2606,7 +2606,8 @@ export type Node =
        */
       readonly trim_end?: number | null;
       /**
-       * Where in the file a video starts, in seconds.
+       * Where in the file a video starts, in seconds. Default: the file's first moment, which is
+       * not 0 in every file.
        */
       readonly trim_start?: number | null;
       /**
@@ -2966,7 +2967,8 @@ export type Node =
        */
       readonly trim_end?: number | null;
       /**
-       * Where in the file it starts, in seconds.
+       * Where in the file it starts, in seconds. Default: the file's first moment, which is not 0
+       * in every file.
        */
       readonly trim_start?: number | null;
       /**

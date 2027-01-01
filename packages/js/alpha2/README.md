@@ -153,7 +153,7 @@ const fonts = [new Uint8Array(await (await fetch("/fonts/Inter.ttf")).arrayBuffe
 const { project, assets, loudness, warnings } = compileCompose(compose, spec, { facts, fonts });
 ```
 
-- `facts` describes the files the spec names: `{ media: { [path]: { width, height, frame_rate, duration_ticks, has_audio } }, texts: { [path]: text } }`. A video the spec plays unmuted needs `has_audio`.
+- `facts` describes the files the spec names: `{ media: { [path]: { width, height, frame_rate, duration_ticks, start_ticks, has_audio } }, texts: { [path]: text } }`. A video the spec plays unmuted needs `has_audio`.
 - Fonts are font file bytes; text needs at least one font.
 - `compileCompose` takes no templates: bind a spec's own templates with `bindTemplate` first (its `templates` option names node templates, which the template and the nodes in its data may use; `theme` replaces a video template's theme). Built-in `alpha2/` template nodes expand at compile time; `builtinTemplates` lists them.
 - The result's `project` is a project document; `assets` maps each source id to the path it reads, `loudness` is `null` or the spec's target (`{ target_lufs, true_peak_ceiling_dbtp }`), and `warnings` are notes for the author.
