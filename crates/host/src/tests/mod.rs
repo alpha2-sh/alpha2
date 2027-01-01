@@ -48,6 +48,7 @@ fn parse_request(line: &str) -> Result<Request, HostError> {
 mod alpha_sources;
 mod audio;
 mod audio_export;
+mod compose_pictures;
 mod conform;
 mod conformance;
 mod copy;

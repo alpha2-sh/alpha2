@@ -19,7 +19,7 @@ use crate::lower::{
 
 use super::assemble::issue_text;
 use super::group::Graph;
-use super::motion::{Opacity, Placement, Ramp, interpolation, resolve_keys, windowed};
+use super::motion::{Opacity, Placement, interpolation, resolve_keys, windowed};
 use super::visual::{reveal_animator, shape_items_placed};
 use super::written;
 use super::{Context, Lane, Lanes, Rect, Slot, constant, range, track_extent};
@@ -139,12 +139,6 @@ impl Context<'_> {
         if build.places.is_empty() {
             self.box_clip(root, rect, slot, out);
             return Ok(());
-        }
-        if slot.motions.iter().any(Ramp::scales) {
-            return Err(ComposeError::new(
-                &path,
-                "a box with pictures in it scales as one in a group",
-            ));
         }
         let bounds = self.measure_box(&root, slot, &build, &path)?;
         let nodes = preorder(&root);
@@ -276,11 +270,7 @@ impl Context<'_> {
         };
         clip.visual.opacity = opacity.animation(clip.timeline_range);
         if !slot.motions.is_empty() {
-            let (width, height) = self.canvas_px();
-            let center = Vec2::new(
-                (rect.x + rect.width / 2.0) / width,
-                (rect.y + rect.height / 2.0) / height,
-            );
+            let center = rect.center(self.canvas_px());
             clip.visual.position = AnimatedPoint::Constant { value: center };
             clip.visual.anchor = center;
             let whole = clip.timeline_range;
@@ -675,7 +665,7 @@ impl Context<'_> {
             start,
             ..Slot::whole(end - start, self.canvas_rect(), BTreeSet::new())
         };
-        self.resolve_motion(&visual.head, &mut timing);
+        self.resolve_motion(&visual.head, None, &mut timing);
         let opacity = Opacity {
             base: visual.opacity,
             start,

@@ -9578,7 +9578,7 @@
         },
         {
           "const": "scale",
-          "description": "A change of size about the node's own anchor.",
+          "description": "A change of size about the middle of the node's area, or a picture's own anchor.",
           "type": "string"
         }
       ]

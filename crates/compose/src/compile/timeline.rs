@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use alpha2_model::{Clip, ClipEffect, ClipId, ClipTransition, TimeMap};
+use alpha2_model::{Clip, ClipEffect, ClipId, ClipTransition, TimeMap, Vec2};
 use alpha2_time::{MediaTime, TimeRange};
 
 use crate::ComposeError;
@@ -195,7 +195,8 @@ impl Context<'_> {
         add_ticks(slot.start, slot.len, &prim.head().path)?;
         let mut slot = slot.clone();
         slot.owners.extend(prim.head().id.clone());
-        self.resolve_motion(prim.head(), &mut slot);
+        let pivot = self.shared_pivot(prim, slot.rect)?;
+        self.resolve_motion(prim.head(), pivot, &mut slot);
         self.here.push(prim.head().path.clone());
         let emitted = if slot.own < slot.len && repeats_whole(prim, &slot) {
             self.emit_passes(prim, &slot, out)
@@ -204,6 +205,22 @@ impl Context<'_> {
         };
         self.here.pop();
         emitted
+    }
+
+    fn shared_pivot(&self, prim: &Prim, rect: Rect) -> Result<Option<Vec2>, ComposeError> {
+        let inset = match prim {
+            Prim::Sequence(_) | Prim::Captions(_) => [0.0; 4],
+            Prim::Stack(stack) => stack.inset,
+            Prim::Coverage(coverage) => coverage.inset,
+            Prim::Box(node) => node.inset,
+            Prim::Visual(_)
+            | Prim::Group(_)
+            | Prim::Adjustment(_)
+            | Prim::Audio(_)
+            | Prim::Raw(..) => return Ok(None),
+        };
+        let area = rect.inset(inset, &prim.head().path)?;
+        Ok(Some(area.center(self.canvas_px())))
     }
 
     fn emit_passes(
@@ -300,8 +317,8 @@ impl Context<'_> {
     }
 
     /// Adds the node's entrance and exit (and a staggered parent's) to `slot.motions`, timed
-    /// over the slot.
-    pub(super) fn resolve_motion(&mut self, head: &Head, slot: &mut Slot) {
+    /// over the slot, their scales about `pivot`.
+    pub(super) fn resolve_motion(&mut self, head: &Head, pivot: Option<Vec2>, slot: &mut Slot) {
         let mut motions = std::mem::take(&mut slot.pending);
         if head.stagger == 0 {
             motions.extend(head.motion.as_deref().cloned());
@@ -316,12 +333,13 @@ impl Context<'_> {
                 entered = (from + preset.duration).min(end);
                 trimmed |= from + preset.duration > end;
                 never_enters |= from == end;
-                slot.motions.push(Ramp::enter(&preset, from, entered));
+                slot.motions
+                    .push(Ramp::enter(&preset, from, entered, pivot));
             }
             if let Some(preset) = motion.exit {
                 let from = (end - preset.duration).max(start);
                 trimmed |= from < entered || end - preset.duration < start;
-                slot.motions.push(Ramp::exit(&preset, from, end));
+                slot.motions.push(Ramp::exit(&preset, from, end, pivot));
             }
         }
         let turn = start.saturating_add(std::mem::take(&mut slot.delay));
