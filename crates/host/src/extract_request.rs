@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use crate::HostError;
 use crate::PROTOCOL_VERSION;
 use crate::error::HostPipelineError;
-use crate::host::Host;
+use crate::host::{Host, SourceRead};
 use crate::request_project::RequestProject;
 use crate::serve_io::Responder;
 use crate::still_session::{StillInputs, StillSession, StillTimes};
@@ -633,7 +633,10 @@ fn extract(
         &effect_assets,
         &font_files,
         media,
-        request.input.source_id.as_ref(),
+        request.input.source_id.as_ref().map(|source| SourceRead {
+            source,
+            stream: request.input.stream,
+        }),
         remote_content_hash,
     )?;
     let renderer = alpha2_render::CpuRenderer::new(crate::config::configured_render_threads());

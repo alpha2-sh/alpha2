@@ -90,6 +90,7 @@ async function session({
   stageProxy,
   resourceLimit,
   workerFactory,
+  audioStreams,
 } = {}) {
   const reported = [];
   const engine = await engineWasm();
@@ -125,6 +126,7 @@ async function session({
             file,
             width: 64,
             height: 36,
+            ...(audioStreams ? { audioStreams } : {}),
           },
           description: {},
           fingerprint: file.fingerprint,
@@ -962,6 +964,36 @@ for (const [kind, recipe] of [
       editor.dispose();
     },
   );
+
+test(
+  "a clip that names an audio stream is not shown through a proxy that lacks it",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await watchingProxy({
+      audioStreams: [
+        { channels: 2, default: false },
+        { channels: 2, default: true },
+      ],
+    });
+    const clip = editor.document.project.timeline.tracks[0].clips[0];
+    const play = async (audio) => {
+      ok(
+        editor.dispatch({
+          type: "clip.update",
+          id: clip.id,
+          patch: { audio: { ...clip.audio, ...audio } },
+        }),
+      );
+      assert.equal(await bridge.seek(0), true);
+      return bridge.proxyStatus("clip").reading;
+    };
+    assert.equal(await play({ stream: 0 }), "original");
+    assert.equal(await play({}), "proxy");
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
 
 test(
   "an outdated proxy an offline source is shown through is not replaced",

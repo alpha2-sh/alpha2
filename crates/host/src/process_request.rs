@@ -30,7 +30,7 @@ use crate::extract_request::{
     ExtractOptions, HostSupplier, TimelineAudio, TimelineFrames, extract_media_step, invalid_emit,
     load_plugin_with, request_refused,
 };
-use crate::host::Host;
+use crate::host::{Host, SourceRead};
 use crate::request_inputs::RequestInputs;
 use crate::request_project::RequestProject;
 use crate::serve_io::Responder;
@@ -628,7 +628,10 @@ fn process(
         &effect_assets,
         &font_files,
         media,
-        input.source_id.as_ref(),
+        input.source_id.as_ref().map(|source| SourceRead {
+            source,
+            stream: input.stream,
+        }),
         remote_content_hash,
     )?;
     let renderer = alpha2_render::CpuRenderer::new(crate::config::configured_render_threads());

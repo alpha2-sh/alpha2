@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::{
     AssetCatalog, AssetEntry, AudioStreamFacts, ConformIssue, FingerprintField, FingerprintMatch,
     MediaPurpose, OriginalState, ProxyMismatch, ProxyProblem, ProxyState, ProxyVariant, Selection,
-    color_pipeline_fingerprint, compare, conform, select,
+    color_pipeline_fingerprint, compare, conform, conform_sources, select,
 };
 
 fn rate(num: u32, den: u32) -> FrameRate {
@@ -56,6 +56,7 @@ fn proxy(id: &str) -> ProxyVariant {
         frame_rate: Some(rate(30_000, 1_001)),
         duration_ticks: Some(1_200_000),
         audio_sample_rate: Some(48_000),
+        audio_streams: None,
         color_pipeline: None,
         state: ProxyState::Ready,
     }
@@ -223,7 +224,7 @@ fn each_purpose_reads_its_media() {
     ];
     for (purpose, expected) in cases {
         let got = [&both, &original_only, &proxy_only]
-            .map(|entry| select(entry, purpose, Some(&fingerprint()), &pipeline));
+            .map(|entry| select(entry, purpose, Some(&fingerprint()), &pipeline, &[]));
         assert_eq!(got, expected, "{purpose:?}");
     }
 }
@@ -269,7 +270,7 @@ fn an_outdated_proxy_is_read_only_when_nothing_else_can_be() {
     ];
     for (entry, [preview, proxied]) in cases {
         let found = entry.original != offline();
-        let read = |purpose| select(&entry, purpose, Some(&fingerprint()), &pipeline);
+        let read = |purpose| select(&entry, purpose, Some(&fingerprint()), &pipeline, &[]);
         assert_eq!(read(MediaPurpose::Preview), preview);
         for purpose in [
             MediaPurpose::PreviewProxy,
@@ -321,7 +322,7 @@ fn an_outdated_proxy_is_read_only_when_nothing_else_can_be() {
 }
 
 #[test]
-fn a_sources_selection_does_not_depend_on_the_clips_that_read_it() {
+fn a_sources_selection_does_not_depend_on_where_its_clips_read_it() {
     let shown = project();
     let mut edited = serde_json::to_value(&shown).expect("JSON");
     let clips = edited["timeline"]["tracks"][0]["clips"]
@@ -372,6 +373,7 @@ fn a_proxy_stands_in_only_for_the_media_it_was_made_from() {
             &proxy,
             Some(&reference),
             &pipeline,
+            &[],
         )
     };
     assert_eq!(check(proxy("fine")), None);
@@ -882,6 +884,7 @@ fn a_rate_only_one_side_declares_sets_the_duration_tolerance_either_way() {
             &longer,
             Some(&reference),
             &ColorPipeline::default(),
+            &[],
         ),
         None
     );
@@ -1017,6 +1020,7 @@ fn the_tolerances_between_hosts_hold_at_their_limits() {
             &thirty,
             Some(&fingerprint()),
             &pipeline,
+            &[],
         ),
         Some(ProxyProblem::Invalid {
             reasons: vec![ProxyMismatch::FrameRate]
@@ -1119,7 +1123,7 @@ fn a_failed_proxy_is_reported_and_never_read() {
     });
     for reference in [None, Some(MediaFingerprint::default())] {
         assert_eq!(
-            crate::proxy_problem(&offline, &failed, reference.as_ref(), &pipeline),
+            crate::proxy_problem(&offline, &failed, reference.as_ref(), &pipeline, &[]),
             problem
         );
         assert_eq!(
@@ -1127,7 +1131,8 @@ fn a_failed_proxy_is_reported_and_never_read() {
                 &offline,
                 MediaPurpose::ExportProxy,
                 reference.as_ref(),
-                &pipeline
+                &pipeline,
+                &[]
             ),
             Selection::Unavailable
         );
@@ -1281,6 +1286,113 @@ fn conform_refuses_a_map_over_a_channel_the_file_does_not_list() {
         wire["audio_streams"][1],
         json!({ "channels": 4, "default": true })
     );
+}
+
+#[test]
+fn a_clip_that_names_an_audio_stream_reads_a_proxy_that_has_them_all() {
+    let named = |stream: Option<u32>| {
+        let mut project = project();
+        project.timeline.tracks[0].clips[0].audio.stream = stream;
+        project
+    };
+    let two = || {
+        vec![
+            AudioStreamFacts::new(2, false),
+            AudioStreamFacts::new(2, true),
+        ]
+    };
+    let listing = |streams: Option<Vec<AudioStreamFacts>>| ProxyVariant {
+        audio_streams: streams,
+        ..proxy("half")
+    };
+    let made_before = || listing(None);
+    let one = || listing(Some(vec![AudioStreamFacts::new(2, true)]));
+    let every = || listing(Some(two()));
+    let check = |stream, original, listed: bool, proxy: ProxyVariant| {
+        let mut entry = entry(original, vec![proxy]);
+        entry.audio_streams = listed.then(two);
+        let mut report = conform(&named(stream), &catalog(entry), MediaPurpose::ExportProxy);
+        let source = report.sources.remove(0);
+        let problems = source
+            .issues
+            .into_iter()
+            .filter_map(|entry| match entry.issue {
+                ConformIssue::Proxy { problem, .. } => Some(problem),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (report.ready, source.selection, problems)
+    };
+    let half = || Selection::Proxy { id: "half".into() };
+    let too_few = || {
+        vec![ProxyProblem::Invalid {
+            reasons: vec![ProxyMismatch::AudioStreams],
+        }]
+    };
+    let offline = || OriginalState::Offline { path: None };
+    for stream in [Some(0), Some(1)] {
+        for proxy in [made_before(), one()] {
+            assert_eq!(
+                check(stream, online(), true, proxy.clone()),
+                (true, Selection::Original, too_few()),
+                "{stream:?}"
+            );
+            assert_eq!(
+                check(stream, offline(), true, proxy),
+                (false, Selection::Unavailable, too_few()),
+                "{stream:?}"
+            );
+        }
+        assert_eq!(
+            check(stream, online(), true, every()),
+            (true, half(), Vec::new())
+        );
+        assert_eq!(
+            check(stream, offline(), false, every()),
+            (true, half(), Vec::new())
+        );
+        assert_eq!(
+            check(stream, offline(), false, made_before()),
+            (false, half(), Vec::new())
+        );
+    }
+    assert_eq!(
+        check(Some(1), offline(), false, one()),
+        (false, half(), Vec::new())
+    );
+    for proxy in [made_before(), one(), every()] {
+        for (original, listed) in [(online(), true), (offline(), true), (offline(), false)] {
+            assert_eq!(
+                check(None, original, listed, proxy.clone()),
+                (true, half(), Vec::new())
+            );
+        }
+    }
+}
+
+#[test]
+fn an_extraction_that_names_an_audio_stream_reads_a_proxy_that_has_them_all() {
+    let project = project();
+    let mut two = entry(online(), vec![proxy("half")]);
+    two.audio_streams = Some(vec![
+        AudioStreamFacts::new(2, true),
+        AudioStreamFacts::new(2, false),
+    ]);
+    let catalog = catalog(two);
+    let read = |streams: &[u32]| {
+        conform_sources(
+            &project,
+            vec![&project.sources[0]],
+            streams,
+            &catalog,
+            MediaPurpose::ExportProxy,
+        )
+        .sources
+        .remove(0)
+        .selection
+    };
+    assert_eq!(read(&[1]), Selection::Original);
+    assert_eq!(read(&[]), Selection::Proxy { id: "half".into() });
 }
 
 #[test]

@@ -45,6 +45,11 @@ export interface ProxyVariant {
   readonly frame_rate?: { readonly num: number; readonly den: number };
   readonly duration_ticks?: number;
   readonly audio_sample_rate?: number;
+  /**
+   * Every audio stream of the proxy in container order, which a clip's `audio.stream` counts over
+   * as in the original. Without it, the proxy holds only the original's default one.
+   */
+  readonly audio_streams?: readonly AudioStreamFacts[];
   /** Color pipeline baked in when it was tone-mapped. */
   readonly color_pipeline?: string;
   readonly state: ProxyState;
@@ -67,7 +72,7 @@ export interface AssetEntry {
   readonly audio_streams?: readonly AudioStreamFacts[];
 }
 
-/** One audio stream of an original, as the host probed it. */
+/** One audio stream of an original or a proxy, as the host probed it. */
 export interface AudioStreamFacts {
   /** Channels the stream decodes to. */
   readonly channels: number;
@@ -114,7 +119,9 @@ export type ProxyMismatch =
   | "duration"
   | "aspect"
   | "audio_missing"
-  | "audio_sample_rate";
+  | "audio_sample_rate"
+  /** It does not have as many audio streams, and a clip names one by its number. */
+  | "audio_streams";
 
 /** Why a proxy cannot stand in for its source. */
 export type ProxyProblem =

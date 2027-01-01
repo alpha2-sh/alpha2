@@ -1944,6 +1944,7 @@ export function createBrowserBridge(
         compiled.project.settings.color,
         preferredPreviewMedia,
         catalog,
+        namedAudioStreams(compiled.project),
       ]),
     };
     const before = JSON.stringify([...previewSelection]);
@@ -5599,6 +5600,16 @@ export function createBrowserBridge(
         sourceView(editor.draft, id, originalOf(editor.draft, id))) ||
       previewMedia(editor.draft, id),
   };
+}
+
+function namedAudioStreams(project: Project): (readonly [string, number])[] {
+  return project.timeline.tracks
+    .flatMap(({ clips = [] }) => clips)
+    .flatMap(({ source_id, audio }) =>
+      typeof audio?.stream === "number"
+        ? [[source_id, audio.stream] as const]
+        : [],
+    );
 }
 
 function providerOfSource(

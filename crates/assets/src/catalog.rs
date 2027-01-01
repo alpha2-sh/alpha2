@@ -110,7 +110,7 @@ pub struct AssetEntry {
     pub audio_streams: Option<Vec<AudioStreamFacts>>,
 }
 
-/// One audio stream of an original, as the host probed it.
+/// One audio stream of an original or a proxy, as the host probed it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -210,12 +210,24 @@ pub struct ProxyVariant {
     /// Its audio sample rate, when it carries audio.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_sample_rate: Option<u32>,
+    /// Every audio stream of the proxy in container order, which a clip's `audio.stream` counts
+    /// over as in the original. Absent when it holds only the original's default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_streams: Option<Vec<AudioStreamFacts>>,
     /// The color pipeline baked in by tone mapping ([`color_pipeline_fingerprint`]); absent when
     /// the proxy carries the original signal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_pipeline: Option<String>,
     /// Whether it is ready.
     pub state: ProxyState,
+}
+
+impl ProxyVariant {
+    fn audio_stream_count(&self) -> usize {
+        self.audio_streams
+            .as_ref()
+            .map_or(usize::from(self.audio_sample_rate.is_some()), Vec::len)
+    }
 }
 
 /// A proxy's generation state.
@@ -322,6 +334,8 @@ pub enum ProxyMismatch {
     AudioMissing,
     /// Its audio sample rate differs.
     AudioSampleRate,
+    /// It does not have as many audio streams, and a clip names one by its number.
+    AudioStreams,
 }
 
 /// A color pipeline's identity, as a proxy that bakes it in records it.
@@ -337,13 +351,15 @@ pub fn color_pipeline_fingerprint(pipeline: &ColorPipeline) -> String {
 /// Why `proxy` cannot stand in for the source of `entry`, or `None` when it can.
 ///
 /// `reference` is the best evidence of the recorded media: the found media unless it mismatches
-/// the recording, otherwise the recording itself.
+/// the recording, otherwise the recording itself. `named_streams` are the audio streams of the
+/// source that are read by their number (`audio.stream`).
 #[must_use]
 pub fn proxy_problem(
     entry: &AssetEntry,
     proxy: &ProxyVariant,
     reference: Option<&MediaFingerprint>,
     pipeline: &ColorPipeline,
+    named_streams: &[u32],
 ) -> Option<ProxyProblem> {
     match &proxy.state {
         ProxyState::Generating => return Some(ProxyProblem::Pending),
@@ -364,9 +380,15 @@ pub fn proxy_problem(
     {
         return Some(ProxyProblem::StaleColorPipeline);
     }
-    let reasons = reference
+    let mut reasons = reference
         .map(|reference| mismatches(proxy, reference))
         .unwrap_or_default();
+    if !named_streams.is_empty()
+        && let Some(streams) = &entry.audio_streams
+        && streams.len() != proxy.audio_stream_count()
+    {
+        reasons.push(ProxyMismatch::AudioStreams);
+    }
     if !reasons.is_empty() {
         return Some(ProxyProblem::Invalid { reasons });
     }
@@ -425,7 +447,8 @@ fn aspects_agree(original: (u32, u32), proxy: (u32, u32)) -> bool {
     (a - b).abs() <= a.max(b) * 0.02
 }
 
-/// The media `purpose` reads for `entry`, with `reference` as in [`proxy_problem`].
+/// The media `purpose` reads for `entry`, with `reference` and `named_streams` as in
+/// [`proxy_problem`].
 ///
 /// Preview prefers the original and an original export requires it; other purposes prefer a
 /// proxy. Stale or invalid proxies are never selected, and an outdated one only where a proxy is
@@ -436,13 +459,16 @@ pub fn select(
     purpose: MediaPurpose,
     reference: Option<&MediaFingerprint>,
     pipeline: &ColorPipeline,
+    named_streams: &[u32],
 ) -> Selection {
     let original = matches!(entry.original, OriginalState::Online { .. });
     let proxy = |wanted: Option<&ProxyProblem>| {
         entry
             .proxies
             .iter()
-            .find(|proxy| proxy_problem(entry, proxy, reference, pipeline).as_ref() == wanted)
+            .find(|proxy| {
+                proxy_problem(entry, proxy, reference, pipeline, named_streams).as_ref() == wanted
+            })
             .map(|proxy| Selection::Proxy {
                 id: proxy.id.clone(),
             })
