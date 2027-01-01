@@ -119,27 +119,26 @@ impl RemoteInputs {
     }
 }
 
-/// `error` naming in `details.source` the source whose URL a remote failure names, when it named
+/// `error` naming in `details.source` the source whose URL a remote read failed at, when it named
 /// none.
 pub fn name_source(error: HostError, assets: &HashMap<String, MediaLocation>) -> HostError {
-    let Some(url) = error
-        .details
-        .as_ref()
-        .and_then(|details| details.get("url")?.as_str())
-    else {
+    fn without_fragment(url: &str) -> &str {
+        url.split_once('#').map_or(url, |(url, _)| url)
+    }
+    let Some(failed) = &error.source_url else {
         return error;
     };
-    let mut named = assets
+    let failed = without_fragment(failed.whole());
+    let named = assets
         .iter()
         .filter(|(_, location)| {
             location
                 .url()
-                .is_some_and(|own| alpha2_host_media::remote::shown_url(own) == url)
+                .is_some_and(|own| without_fragment(own) == failed)
         })
         .map(|(id, _)| id.as_str())
-        .collect::<Vec<_>>();
-    named.sort_unstable();
-    match named.first() {
+        .min();
+    match named {
         Some(first) => with_source(error, first),
         None => error,
     }

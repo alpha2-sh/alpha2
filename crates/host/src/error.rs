@@ -43,6 +43,7 @@ pub struct HostPipelineError {
     pub encoder_rejected_frame: Option<u64>,
     pub details: Map<String, Value>,
     pub cancelled: bool,
+    pub source_url: Option<Box<alpha2_media::SourceUrl>>,
 }
 
 const fn code_precedence(code: &str) -> u8 {
@@ -79,6 +80,7 @@ impl HostPipelineError {
             encoder_rejected_frame: None,
             details: Map::new(),
             cancelled: false,
+            source_url: None,
         }
     }
 
@@ -149,9 +151,11 @@ impl HostPipelineError {
     #[must_use]
     pub fn from_source_failure(failure: &alpha2_media::SourceFailure) -> Self {
         let mut error = Self::coded(failure.code, failure.message.clone());
-        if let Some(Value::Object(map)) = crate::media_policy::source_error(failure).details {
+        let answered = crate::media_policy::source_error(failure);
+        if let Some(Value::Object(map)) = answered.details {
             error = error.with_details(map);
         }
+        error.source_url = answered.source_url;
         error
     }
 
@@ -479,7 +483,8 @@ impl From<HostPipelineError> for HostError {
             message: error.message,
             details: (!error.details.is_empty()).then_some(Value::Object(error.details)),
             failure: None,
-            evidence: error.evidence.map(Evidence::as_str),
+            evidence: error.evidence,
+            source_url: error.source_url,
         }
     }
 }
@@ -493,7 +498,10 @@ mod tests {
         let failure = alpha2_media::SourceFailure {
             code: "MEDIA_UNREACHABLE",
             message: "remote read timed out".to_owned(),
-            url: Some("https://media.example/clip.mp4".to_owned()),
+            url: Some(alpha2_media::SourceUrl::new(
+                "https://media.example/clip.mp4?signature=secret",
+                "https://media.example/clip.mp4",
+            )),
             status: Some(503),
             policy: None,
             retry_after_ms: Some(1_500),
@@ -613,7 +621,7 @@ mod tests {
         );
         let converted = HostError::from(with_phase_and_evidence);
         assert_eq!(converted.code, "GPU_DEVICE_HUNG");
-        assert_eq!(converted.evidence, Some("OUT_OF_MEMORY"));
+        assert_eq!(converted.evidence, Some(Evidence::OutOfMemory));
         assert_eq!(converted.message, "hung");
 
         let untagged = HostError::from(HostPipelineError::new(

@@ -1489,3 +1489,83 @@ fn a_file_four_sources_name_is_hashed_once() {
         "{read} bytes were served of a file of {total}"
     );
 }
+
+pub(super) fn a_minute_refusing_the_middle_of_the_second_id() -> HttpsServer {
+    let bytes = wav(60);
+    let refused = 2 << 20..bytes.len() - (2 << 20);
+    let answer = ranges(Arc::new(bytes), Arc::new(Mutex::new("\"v1\"".to_owned())));
+    let server = HttpsServer::start(move |request: &TestRequest| {
+        let middle = asked_bytes(request)
+            .is_some_and(|asked| *asked.end() >= refused.start && *asked.start() < refused.end);
+        if middle && request.path.ends_with("id=2") {
+            TestResponse::status(403)
+        } else {
+            answer(request)
+        }
+    });
+    crate::media_fetch::trust_test_root(server.root());
+    server
+}
+
+pub(super) fn assert_refusal_names(error: &HostError, source: &str, operation: &str) {
+    assert_eq!(error.code, "MEDIA_REJECTED", "{operation}: {error:?}");
+    let details = error.details.as_ref().expect("details");
+    assert_eq!(details["source"], source, "{operation}: {details}");
+    assert_eq!(details["status"], 403, "{operation}");
+    let answered = serde_json::to_string(error).expect("json");
+    assert!(!answered.contains("id=2"), "{operation}: {answered}");
+    assert!(!format!("{error:?}").contains("id=2"), "{operation}");
+}
+
+#[test]
+fn of_two_urls_that_differ_in_the_query_the_one_that_failed_is_named() {
+    let _gpu = gpu_test_lock();
+    let server = a_minute_refusing_the_middle_of_the_second_id();
+    let _policy = listing(&[&server], PrivateAddresses::Allow);
+    let directory = scratch_directory("remote-two-queries");
+    let end = 60 * alpha2_time::TICKS_PER_SECOND;
+    let mut project = tone_project(60);
+    let ids = ["alpha", "beta"];
+    project["sources"] =
+        json!(ids.map(|id| json!({"id": id, "locator": "fixture://tone", "kind": "audio"})));
+    project["timeline"]["tracks"] = json!(ids.map(|id| json!({
+        "id": format!("track-{id}"), "name": id, "kind": "audio", "clips": [{
+            "id": format!("clip-{id}"), "source_id": id,
+            "timeline_range": {"start": 0, "end": end}, "source_range": {"start": 0, "end": end}}]})));
+    let export = |assets: &Value, with_video: bool, output: &str| {
+        json!({
+            "protocolVersion": 2, "operation": "export", "requestId": "export",
+            "project": project, "assets": assets, "remoteContentHash": "skip",
+            "startTicks": 0, "endTicks": end, "frameRate": {"num": 5, "den": 1},
+            "includeVideo": with_video, "output": directory.join(output),
+        })
+    };
+    let sound_alone = |assets: &Value| {
+        let line = export(assets, false, "sound.wav").to_string();
+        let Request::Export(request) = parse_request(&line).expect("export") else {
+            unreachable!("an export line parses as an export");
+        };
+        crate::audio_export::handle(&request, VideoDecodePolicy::Software, &mut |_| Ok(()))
+            .expect_err("a refused source")
+    };
+    let (first, second) = (server.url("/tone.wav?id=1"), server.url("/tone.wav?id=2"));
+    let apart = json!({"alpha": first, "beta": second});
+    conform(&project, &apart, "skip").expect("the parts a conform reads are served");
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let mut video = export(&apart, true, "video.mp4");
+    video["videoCodec"] = json!("mpeg4-part2");
+    assert_refusal_names(&failed(&mut host, &video), "beta", "export");
+    assert_refusal_names(&sound_alone(&apart), "beta", "audio export");
+
+    let mut extract = tone_extract("two-queries", "");
+    extract["project"] = project.clone();
+    extract["assets"] = apart;
+    extract["request"]["input"]["source_id"] = json!("beta");
+    extract["request"]["input"]["range"]["end"] = json!(end);
+    let error = super::extract::extract_through_ack_routes(&mut host, &extract, |_, _| ())
+        .expect_err("a refused source");
+    assert_refusal_names(&error, "beta", "extract");
+
+    let together = json!({"alpha": second, "beta": second});
+    assert_refusal_names(&sound_alone(&together), "alpha", "one URL");
+}

@@ -97,7 +97,9 @@ pub struct HostError {
     pub failure: Option<Value>,
     /// Typed evidence no protocol code names, from [`crate::error::Evidence`]. Not serialized.
     #[serde(skip)]
-    pub evidence: Option<&'static str>,
+    pub evidence: Option<crate::error::Evidence>,
+    #[serde(skip)]
+    pub source_url: Option<Box<alpha2_media::SourceUrl>>,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -219,6 +221,7 @@ impl HostError {
             details: None,
             failure: None,
             evidence: None,
+            source_url: None,
         }
     }
 

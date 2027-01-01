@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use alpha2_media::CancelToken;
+use alpha2_media::{CancelToken, SourceUrl};
 
 pub use location::{SourceLocation, decode_error};
 pub use reader::{RemoteReader, RemoteStream};
@@ -250,8 +250,8 @@ pub struct RemoteError {
     pub message: String,
     /// The status the server answered, when it answered.
     pub status: Option<u16>,
-    /// The URL read, as [`shown_url`] shows it, when a reader failed.
-    pub url: Option<String>,
+    /// The URL read, when a reader failed.
+    pub url: Option<SourceUrl>,
 }
 
 impl RemoteError {
@@ -265,10 +265,10 @@ impl RemoteError {
         }
     }
 
-    /// The failure naming the shown URL a reader read.
+    /// The failure naming the URL a reader read.
     #[must_use]
-    pub fn with_url(mut self, shown: &str) -> Self {
-        self.url = Some(shown.to_owned());
+    pub fn with_url(mut self, url: SourceUrl) -> Self {
+        self.url = Some(url);
         self
     }
 
@@ -556,6 +556,10 @@ impl RemoteObject {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.facts.total == 0
+    }
+
+    fn source_url(&self) -> SourceUrl {
+        SourceUrl::new(&self.url, &self.shown)
     }
 
     /// The URL as messages show it.

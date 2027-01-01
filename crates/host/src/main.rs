@@ -844,7 +844,7 @@ pub(crate) fn no_hardware_adapter(
         "cause": NO_HARDWARE_ADAPTER_CAUSE,
         "adapterChoice": crate::adapter_choice::adapter_choice_json(&report),
     }));
-    error.evidence = Some(crate::failure::NO_HARDWARE_ADAPTER);
+    error.evidence = Some(crate::error::Evidence::NoHardwareAdapter);
     error
 }
 
@@ -1626,7 +1626,11 @@ fn write_fatal(error: HostError, out: &Responder) -> Result<HostError, HostError
 
 /// A client classifies a start failure as it would the same code from a running host.
 fn fatal_error(error: HostError) -> HostError {
-    let failure = crate::failure::startup_failure_json(error.code, &error.message, error.evidence);
+    let failure = crate::failure::startup_failure_json(
+        error.code,
+        &error.message,
+        error.evidence.map(crate::error::Evidence::as_str),
+    );
     error.with_failure(failure)
 }
 
