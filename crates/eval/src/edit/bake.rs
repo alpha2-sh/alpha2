@@ -655,6 +655,49 @@ fn line_breaks(
     Ok(breaks)
 }
 
+struct Line {
+    anchor: Option<MediaTime>,
+    moves: bool,
+    holds: bool,
+}
+
+fn line_at(bindings: &[DataBinding], time: MediaTime, context: &SampleContext<'_>) -> Line {
+    let mut line = Line {
+        anchor: None,
+        moves: false,
+        holds: false,
+    };
+    for binding in bindings {
+        let read = crate::data::read_at(binding, time, context);
+        let moves = read.as_ref().is_none_or(|read| read.between_known_samples);
+        line.anchor = line.anchor.or(read.map(|read| read.anchor));
+        line.moves |= moves;
+        line.holds |= !moves;
+    }
+    line
+}
+
+fn with_ends_of_lines(
+    times: &[i64],
+    at: &str,
+    line: impl Fn(i64) -> Line,
+) -> Result<Vec<i64>, EditError> {
+    let mut out: Vec<i64> = times.first().copied().into_iter().collect();
+    for pair in times.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        let (this, next) = (line(from), line(to));
+        let jumps = this.holds || (next.holds && next.anchor < this.anchor);
+        if this.moves && jumps && from < to - 1 {
+            out.push(to - 1);
+        }
+        out.push(to);
+        if out.len() > alpha2_model::MAX_KEYFRAMES {
+            return Err(too_many_keyframes(at));
+        }
+    }
+    Ok(out)
+}
+
 #[allow(clippy::too_many_lines)]
 fn bake_slot<'a>(
     shared: &BakeContext<'a>,
@@ -691,14 +734,29 @@ fn bake_slot<'a>(
         .and_then(DataValues::samples)
         .is_some_and(|samples| samples.interpolation == DataInterpolation::Linear)
         && binding.space != Some(DataSpace::Canvas);
-    let interpolation = if linear {
-        Interpolation::Linear
-    } else {
-        Interpolation::Hold
+    let bindings = match &slot {
+        Slot::Path(geometry) => geometry.data.as_ref().map_or_else(Vec::new, |path| {
+            path.channels
+                .iter()
+                .map(|channel| path.vertex(channel))
+                .collect()
+        }),
+        _ => vec![binding.clone()],
+    };
+    let line = |at: i64| line_at(&bindings, MediaTime(at), &context_at(at));
+    let interpolation = |at: i64| {
+        if linear && line(at).moves {
+            Interpolation::Linear
+        } else {
+            Interpolation::Hold
+        }
     };
     let mut times = key_times(shared, &binding, &context, window, place, linear, at)?;
     if times.is_empty() {
         times.push(window.start().ticks());
+    }
+    if linear {
+        times = with_ends_of_lines(&times, at, line)?;
     }
     let points = matches!(values, Some(DataValues::Points(_)));
     let scalar =
@@ -708,7 +766,13 @@ fn bake_slot<'a>(
     match slot {
         Slot::Scalar(value, domain) => {
             if linear {
-                times = with_crossings(&times, domain, at, |at| vec![scalar(at)])?;
+                times = with_crossings(
+                    &times,
+                    domain,
+                    at,
+                    |at| line(at).moves,
+                    |at| vec![scalar(at)],
+                )?;
             }
             *value = Animated::keyed(
                 times
@@ -716,17 +780,23 @@ fn bake_slot<'a>(
                     .map(|time| Keyframe {
                         time: MediaTime(*time),
                         value: domain.clamp(scalar(*time)),
-                        interpolation: interpolation.clone(),
+                        interpolation: interpolation(*time),
                     })
                     .collect(),
             );
         }
         Slot::Vec2(value, domain) => {
             if linear {
-                times = with_crossings(&times, domain, at, |at| {
-                    let value = pair(at);
-                    vec![value.x, value.y]
-                })?;
+                times = with_crossings(
+                    &times,
+                    domain,
+                    at,
+                    |at| line(at).moves,
+                    |at| {
+                        let value = pair(at);
+                        vec![value.x, value.y]
+                    },
+                )?;
             }
             *value = Animated::keyed(
                 times
@@ -736,7 +806,7 @@ fn bake_slot<'a>(
                         Keyframe {
                             time: MediaTime(*time),
                             value: Vec2::new(domain.clamp(value.x), domain.clamp(value.y)),
-                            interpolation: interpolation.clone(),
+                            interpolation: interpolation(*time),
                         }
                     })
                     .collect(),
@@ -749,7 +819,7 @@ fn bake_slot<'a>(
                     .map(|time| PointKeyframe {
                         time: MediaTime(*time),
                         value: pair(*time),
-                        interpolation: interpolation.clone(),
+                        interpolation: interpolation(*time),
                         out_tangent: Vec2::default(),
                         in_tangent: Vec2::default(),
                     })
@@ -769,7 +839,7 @@ fn bake_slot<'a>(
                 }
             };
             if linear {
-                times = with_crossings(&times, domain, at, sample)?;
+                times = with_crossings(&times, domain, at, |at| line(at).moves, sample)?;
             }
             *value = Animated::keyed(
                 times
@@ -787,7 +857,7 @@ fn bake_slot<'a>(
                         Keyframe {
                             time: MediaTime(*time),
                             value,
-                            interpolation: interpolation.clone(),
+                            interpolation: interpolation(*time),
                         }
                     })
                     .collect(),
@@ -820,7 +890,7 @@ fn bake_slot<'a>(
                     .map(|time| Keyframe {
                         time: MediaTime(*time),
                         value: shape(*time),
-                        interpolation: interpolation.clone(),
+                        interpolation: interpolation(*time),
                     })
                     .collect(),
             );
@@ -833,11 +903,16 @@ fn with_crossings(
     times: &[i64],
     domain: Domain,
     at: &str,
+    moves: impl Fn(i64) -> bool,
     sample: impl Fn(i64) -> Vec<f32>,
 ) -> Result<Vec<i64>, EditError> {
     let mut out: Vec<i64> = times.first().copied().into_iter().collect();
     for pair in times.windows(2) {
         let (from, to) = (pair[0], pair[1]);
+        if !moves(from) {
+            out.push(to);
+            continue;
+        }
         let mut crossings = Vec::new();
         for (component, (start, end)) in sample(from).into_iter().zip(sample(to)).enumerate() {
             for bound in [domain.min, domain.max] {
