@@ -3,6 +3,7 @@ host's ``conform``, and exporting a compiled spec."""
 
 from __future__ import annotations
 
+import inspect
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -486,3 +487,54 @@ def test_control_the_compiler_takes_the_fields_that_place_a_component(name: str)
         for clip in track["clips"]
     ]
     assert max(ends) == 6 * SECOND
+
+
+def nones_in(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(map(nones_in, value.values()))
+    return any(map(nones_in, value)) if isinstance(value, list) else value is None
+
+
+def test_a_constructor_leaves_out_every_option_that_is_not_given() -> None:
+    constructors = [
+        function
+        for name in c.__all__
+        if name[0].isupper() and inspect.isfunction(function := getattr(c, name))
+    ]
+    assert len(constructors) > 25
+    for constructor in constructors:
+        required, options = [], {}
+        for name, parameter in inspect.signature(constructor).parameters.items():
+            if parameter.default is None:
+                options[name] = None
+            elif parameter.default is inspect.Parameter.empty and parameter.kind in (
+                parameter.POSITIONAL_ONLY,
+                parameter.POSITIONAL_OR_KEYWORD,
+            ):
+                annotation = str(parameter.annotation)
+                node = c.Captions("talk.srt") if name == "captions" else {"type": "box"}
+                required.append(
+                    [node]
+                    if "Iterable" in annotation
+                    else node
+                    if annotation in ("Node", "Mapping[str, Any]")
+                    else "x"
+                )
+        assert not nones_in(constructor(*required, **options)), constructor.__name__
+
+
+def test_a_none_the_caller_wrote_reaches_the_engine() -> None:
+    template = {
+        "template": {"id": "acme/card", "version": 1, "kind": "video"},
+        "params": [{"name": "text", "type": "text"}],
+        "duration": 1,
+        "body": {"type": "text", "text": {"$param": "text"}},
+    }
+    with pytest.raises(Alpha2ComposeError, match="zzz is not a parameter") as caught:
+        c.bind(template, {"text": "x", "zzz": None})
+    assert caught.value.path == "data.zzz"
+    with pytest.raises(Alpha2ComposeError, match="text"):
+        c.bind(template, {"text": None})
+    with pytest.raises(Alpha2ComposeError) as caught:
+        c.compile({"duration": 1, "body": {"type": "box", "nope": None}})
+    assert "nope" in str(caught.value)

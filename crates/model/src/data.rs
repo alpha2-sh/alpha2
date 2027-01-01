@@ -276,7 +276,11 @@ pub struct MadeBy {
     /// The extractor's output-contract version.
     pub version: u32,
     /// The parameters it ran with.
-    #[serde(default)]
+    #[serde(
+        default,
+        serialize_with = "crate::free_json::serialize",
+        deserialize_with = "crate::free_json::deserialize"
+    )]
     pub params: serde_json::Map<String, serde_json::Value>,
     /// The plugin that ran, when the extractor was one.
     #[serde(default, skip_serializing_if = "Option::is_none")]

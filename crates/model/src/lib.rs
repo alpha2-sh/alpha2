@@ -25,6 +25,7 @@ mod effect;
 mod effect_spec;
 mod error;
 mod fingerprint;
+mod free_json;
 mod generator;
 mod ids;
 mod layout;
