@@ -81,8 +81,9 @@ impl Joins {
     pub(crate) fn of(project: &Project) -> Self {
         let mut joins = Self::default();
         for track in &project.timeline.tracks {
-            for run in joined_runs(&track.clips) {
-                let clips: Vec<&Clip> = run.iter().map(|at| &track.clips[*at]).collect();
+            let clips: Vec<&Clip> = track.clips.iter().collect();
+            for run in runs_of_joined(&clips).filter(|run| run.len() > 1) {
+                let clips: Vec<&Clip> = run.iter().map(|at| clips[*at]).collect();
                 let parts = parts_of(&clips);
                 joins
                     .by_joined_clip
@@ -136,7 +137,7 @@ fn parts_of(clips: &[&Clip]) -> Arc<[Part]> {
     parts.into()
 }
 
-fn joined_runs(clips: &[Clip]) -> Vec<Vec<usize>> {
+pub(crate) fn runs_of_joined(clips: &[&Clip]) -> impl Iterator<Item = Vec<usize>> {
     let sorted_by = |edge: fn(&TimeRange) -> MediaTime| {
         let mut positions: Vec<usize> = (0..clips.len()).collect();
         positions.sort_by_key(|at| edge(&clips[*at].timeline_range));
@@ -154,16 +155,15 @@ fn joined_runs(clips: &[Clip]) -> Vec<Vec<usize>> {
             .iter()
             .take(MAX_CLIPS_ENDING_TOGETHER)
             .take_while(|at| end_of(at) == cut)
-            .find(|at| next[**at].is_none() && continues(&clips[**at], &clips[later]));
+            .find(|at| next[**at].is_none() && continues(clips[**at], clips[later]));
         if let Some(earlier) = earlier {
             next[*earlier] = Some(later);
             continued[later] = true;
         }
     }
     (0..clips.len())
-        .filter(|at| !continued[*at] && next[*at].is_some())
-        .map(|first| std::iter::successors(Some(first), |at| next[*at]).collect())
-        .collect()
+        .filter(move |at| !continued[*at])
+        .map(move |first| std::iter::successors(Some(first), |at| next[*at]).collect())
 }
 
 fn ticks(range: TimeRange) -> (i64, i64) {

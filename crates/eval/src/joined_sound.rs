@@ -1,14 +1,13 @@
 use crate::ActiveAudioClip;
+use crate::joined_span::{JoinedSpan, OpenSpan};
 use crate::joins::KeyedSpan;
 use alpha2_model::{Animated, AudioEffect, AudioProperties, Clip, ClipId, Keyframe, TimeMap};
 use alpha2_time::{MediaTime, TimeRange};
 
-const ROUNDED_CUTS_TICKS: i128 = 32;
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SoundRun {
     parts: Vec<SoundPart>,
-    reads: Vec<SoundRead>,
+    reads: Vec<JoinedSpan>,
     chains: Vec<SoundChain>,
 }
 
@@ -18,14 +17,6 @@ struct SoundPart {
     timeline_range: TimeRange,
     read: usize,
     chain: usize,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct SoundRead {
-    first_clip: ClipId,
-    timeline_range: TimeRange,
-    source_range: TimeRange,
-    time_map: TimeMap,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,12 +112,12 @@ impl SoundRun {
     }
 
     fn new(clips: &[&Clip]) -> Self {
-        let mut reads: Vec<OpenRead> = Vec::new();
+        let mut reads: Vec<OpenSpan> = Vec::new();
         let mut chains: Vec<SoundChain> = Vec::new();
         let mut parts = Vec::with_capacity(clips.len());
         for (at, clip) in clips.iter().enumerate() {
             if !reads.last_mut().is_some_and(|read| read.take(clip)) {
-                reads.push(OpenRead::of(clip));
+                reads.push(OpenSpan::of(clip));
             }
             let chain = chains.last_mut();
             let joined = chain.and_then(|chain| {
@@ -153,7 +144,7 @@ impl SoundRun {
         }
         Self {
             parts,
-            reads: reads.into_iter().map(|open| open.read).collect(),
+            reads: reads.into_iter().map(OpenSpan::close).collect(),
             chains,
         }
     }
@@ -168,124 +159,6 @@ fn reads_alike(earlier: &AudioProperties, later: &AudioProperties) -> bool {
 
 fn from_start_to_end(first: &Clip, last: &Clip) -> Option<TimeRange> {
     TimeRange::new(first.timeline_range.start(), last.timeline_range.end()).ok()
-}
-
-struct OpenRead {
-    read: SoundRead,
-    slopes: Slopes,
-}
-
-impl OpenRead {
-    fn of(clip: &Clip) -> Self {
-        let read = SoundRead {
-            first_clip: clip.id.clone(),
-            timeline_range: clip.timeline_range,
-            source_range: clip.source_range,
-            time_map: clip.time_map.clone(),
-        };
-        let mut slopes = Slopes::any();
-        slopes.pass_by(run_over(read.timeline_range), run_over(read.source_range));
-        Self { read, slopes }
-    }
-
-    fn take(&mut self, clip: &Clip) -> bool {
-        self.joined_with(clip)
-            .map(|(read, slopes)| *self = Self { read, slopes })
-            .is_some()
-    }
-
-    fn joined_with(&self, clip: &Clip) -> Option<(SoundRead, Slopes)> {
-        let (first, next) = (self.read.source_range, clip.source_range);
-        let timeline_range =
-            TimeRange::new(self.read.timeline_range.start(), clip.timeline_range.end()).ok()?;
-        let mut slopes = self.slopes;
-        let (source_range, time_map) = match (&self.read.time_map, &clip.time_map) {
-            (TimeMap::Forward, TimeMap::Forward) => (
-                TimeRange::new(first.start(), next.end()).ok()?,
-                TimeMap::Forward,
-            ),
-            (TimeMap::Reverse, TimeMap::Reverse) => (
-                TimeRange::new(next.start(), first.end()).ok()?,
-                TimeMap::Reverse,
-            ),
-            (TimeMap::Curve { .. }, TimeMap::Curve { .. }) => (
-                first,
-                joined_curve((&self.read.time_map, self.read.timeline_range), clip)?,
-            ),
-            (earlier, later) if earlier == later => (first, earlier.clone()),
-            _ => return None,
-        };
-        if matches!(time_map, TimeMap::Forward | TimeMap::Reverse) {
-            let (time, source) = (run_over(timeline_range), run_over(source_range));
-            if !slopes.allow(time, source) {
-                return None;
-            }
-            slopes.pass_by(time, source);
-        }
-        let read = SoundRead {
-            first_clip: self.read.first_clip.clone(),
-            timeline_range,
-            source_range,
-            time_map,
-        };
-        Some((read, slopes))
-    }
-}
-
-fn run_over(range: TimeRange) -> i128 {
-    i128::from(range.end().ticks()) - i128::from(range.start().ticks())
-}
-
-#[derive(Clone, Copy)]
-struct Slopes {
-    least: Option<(i128, i128)>,
-    most: Option<(i128, i128)>,
-}
-
-impl Slopes {
-    const fn any() -> Self {
-        Self {
-            least: None,
-            most: None,
-        }
-    }
-
-    fn allow(self, time: i128, source: i128) -> bool {
-        self.least
-            .is_none_or(|(rise, over)| rise * time <= source * over)
-            && self
-                .most
-                .is_none_or(|(rise, over)| source * over <= rise * time)
-    }
-
-    fn pass_by(&mut self, time: i128, source: i128) {
-        let (least, most) = (
-            (source - ROUNDED_CUTS_TICKS, time),
-            (source + ROUNDED_CUTS_TICKS, time),
-        );
-        if self
-            .least
-            .is_none_or(|(rise, over)| rise * least.1 < least.0 * over)
-        {
-            self.least = Some(least);
-        }
-        if self
-            .most
-            .is_none_or(|(rise, over)| most.0 * over < rise * most.1)
-        {
-            self.most = Some(most);
-        }
-    }
-}
-
-fn joined_curve((earlier, shown): (&TimeMap, TimeRange), later: &Clip) -> Option<TimeMap> {
-    let earlier = KeyedSpan::of_curve(earlier, shown)?;
-    let later = KeyedSpan::of_curve(&later.time_map, later.timeline_range)?;
-    Some(TimeMap::Curve {
-        keyframes: earlier.joined_keys(&later)?,
-        before: earlier.ends.0,
-        after: earlier.ends.1,
-    })
 }
 
 fn effects_going_on(

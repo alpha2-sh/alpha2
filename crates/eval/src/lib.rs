@@ -16,6 +16,7 @@ mod held_bytes;
 mod index;
 mod interval_tree;
 mod joined_sound;
+mod joined_span;
 mod joins;
 mod keyed;
 mod knots;

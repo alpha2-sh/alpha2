@@ -685,6 +685,73 @@ fn cues_from_a_source_cut_into_three_clips_never_span_a_cut() {
     assert_eq!(frame.captions.len(), 1);
 }
 
+fn cut_at(project: &Project, at: i64) -> Project {
+    let request = serde_json::from_value(json!({
+        "op": "split_at", "times": { "list": [at], "anchor": { "type": "timeline" } },
+        "target": { "track": "t3" } }))
+    .expect("request");
+    let (edited, report) = crate::edit::apply(project, &request).expect("a cut");
+    assert_eq!(report.skipped.len(), 0);
+    edited.into_project()
+}
+
+fn baked(project: &Project) -> Project {
+    let request = serde_json::from_value(json!({
+        "op": "bake", "targets": [{ "track": "subs", "property": "captions" }] }))
+    .expect("request");
+    crate::edit::apply(project, &request)
+        .expect("a bake")
+        .0
+        .into_project()
+}
+
+fn whole_talk(source_end: i64) -> Project {
+    project((30, 1), &words_on_a1(), |document| {
+        let forward = json!({ "type": "forward" });
+        with_subtitles(
+            document,
+            json!([audio_clip("x", (0, 240_000), (0, source_end), &forward)]),
+        );
+    })
+}
+
+#[test]
+fn a_cut_that_removes_nothing_leaves_the_cues_as_they_were() {
+    for source_end in [240_000, 200_001] {
+        let whole = whole_talk(source_end);
+        let cues = cue_texts(&whole);
+        let inside_a_word = 32_000;
+        let between_words = cues[0].0 + 28_000;
+        let between_cues = cues[1].0;
+        for at in [between_words, inside_a_word, between_cues, 120_000] {
+            let at = at / 4_000 * 4_000;
+            let parts = cut_at(&whole, at);
+            assert_eq!(cue_texts(&parts), cues, "cut at {at} of {source_end}");
+            assert_eq!(cue_texts(&baked(&parts)), cues, "baked, cut at {at}");
+            assert_eq!(cue_texts(&cut_at(&baked(&whole), at)), cues, "cut, baked");
+        }
+    }
+}
+
+#[test]
+fn a_cut_that_removes_or_moves_something_ends_the_cue() {
+    let parts = cut_at(&whole_talk(240_000), 32_000);
+    let mut slipped = parts.clone();
+    let source = &mut slipped.timeline.tracks[2].clips[1].source_range;
+    *source = TimeRange::new(MediaTime(36_000), MediaTime(244_000)).expect("range");
+    let mut apart = parts;
+    let shown = &mut apart.timeline.tracks[2].clips[1].timeline_range;
+    *shown = TimeRange::new(MediaTime(32_001), MediaTime(240_001)).expect("range");
+    for (case, project) in [("slipped", slipped), ("apart", apart)] {
+        for (from, to, text, _) in cue_texts(&project) {
+            assert!(
+                to <= 32_000 || from >= 32_000,
+                "{case}: {text} {from}..{to}"
+            );
+        }
+    }
+}
+
 #[test]
 fn derived_cues_draw_their_speaker_label_but_never_hold_it() {
     let project = project((30, 1), &words_on_a1(), |document| {

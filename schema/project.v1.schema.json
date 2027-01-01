@@ -1598,7 +1598,7 @@
     },
     "CaptionsFromWords": {
       "additionalProperties": false,
-      "description": "Caption cues built from a `words` data set.",
+      "description": "Caption cues built from a `words` data set.\n\nA word of a source-anchored set shows where a clip plays its middle, and only as far as the\nclip shows it. A cue never runs over a cut, except one between joined clips: where the next\nclip starts at the end of the one before and reads the same source on from there at the same\nspeed, cues and words are those of one uncut clip.",
       "properties": {
         "data": {
           "$ref": "#/$defs/DataSetId",
