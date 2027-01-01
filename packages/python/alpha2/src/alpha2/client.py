@@ -2016,19 +2016,21 @@ class _Host:
     def _read_stdout(self) -> None:
         assert self.process.stdout is not None
         try:
-            for kind, value in _wire.read(self.process.stdout):
-                if isinstance(value, bytes):
-                    self.keep_stderr(value)
-                else:
-                    self.pool.received(self, kind, value)
+            with self.process.stdout as stdout:
+                for kind, value in _wire.read(stdout):
+                    if isinstance(value, bytes):
+                        self.keep_stderr(value)
+                    else:
+                        self.pool.received(self, kind, value)
         except (OSError, ValueError):
             pass
 
     def _read_stderr(self) -> None:
         assert self.process.stderr is not None
         try:
-            while chunk := self.process.stderr.read1(65_536):  # type: ignore[attr-defined]
-                self.keep_stderr(chunk)
+            with self.process.stderr as stderr:
+                while chunk := stderr.read1(65_536):  # type: ignore[attr-defined]
+                    self.keep_stderr(chunk)
         except (OSError, ValueError):
             pass
 
@@ -2058,16 +2060,10 @@ class _Host:
 
     def _wait(self) -> None:
         self.process.wait()
-        # A grandchild may hold the pipes open, so wait only until the timeout, and leave open any
-        # stream whose reader is still blocked (closing it would wait for that reader).
+        # A grandchild may hold the pipes open, so wait only until the timeout.
         deadline = time.monotonic() + _HOST_SHUTDOWN_TIMEOUT
         for thread in self._readers:
             thread.join(max(0.0, deadline - time.monotonic()))
-        for thread, stream in zip(
-            self._readers, (self.process.stdout, self.process.stderr), strict=True
-        ):
-            if stream is not None and not thread.is_alive():
-                stream.close()
         self.exit_status = _ended(self.process.returncode)
         self.pool.exited(self)
         self.exited.set()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import math
 import os
@@ -12,6 +13,7 @@ import sys
 import textwrap
 import threading
 import time
+import warnings
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
@@ -2642,6 +2644,7 @@ def test_a_silent_grandchild_holding_the_pipes_does_not_block_cancel(
     )
     cancel = threading.Event()
     started = time.monotonic()
+    before = set(threading.enumerate())
     try:
         with pytest.raises(Alpha2AbortError):
             HostClient(host_path=host_path).export(
@@ -2655,6 +2658,13 @@ def test_a_silent_grandchild_holding_the_pipes_does_not_block_cancel(
                 subprocess.run(["taskkill", "/F", "/PID", str(grandchild)], capture_output=True)
             else:
                 os.kill(grandchild, 9)
+    readers = [thread for thread in threading.enumerate() if thread not in before]
+    for thread in readers:
+        thread.join(5)
+    with warnings.catch_warnings(record=True) as unclosed:
+        warnings.simplefilter("always")
+        gc.collect()
+    assert unclosed == []
 
 
 def test_a_host_windows_blocks_by_policy_is_host_blocked(
