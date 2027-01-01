@@ -26,7 +26,8 @@ pub use catalog::{
     proxy_problem, select,
 };
 pub use conform::{
-    ConformEntry, ConformIssue, ConformReport, SourceConform, StaleData, conform, conform_sources,
+    ConformEntry, ConformIssue, ConformReport, MissingStreamKind, SourceConform, StaleData,
+    conform, conform_sources,
 };
 pub use evidence::{FingerprintField, FingerprintMatch, compare, duration_tolerance, rates_agree};
 pub use json::{color_pipeline_fingerprint_json, compare_fingerprints_json, conform_json};
