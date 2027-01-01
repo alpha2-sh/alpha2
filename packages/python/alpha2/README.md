@@ -340,7 +340,10 @@ with alpha2.HostClient() as client:
 `alpha2.edit.apply(project, request)` runs one of the engine's edit operations in this process, no
 host needed, and returns `Edited(project, project_json, report)`. `remove_ranges` drops ranges
 (silences from an extractor, or a list on a source or the timeline) and closes the gaps,
-`split_at` cuts at times, and `bake` turns data bindings into keyframes and words into cues:
+`split_at` cuts at times, and `bake` turns data bindings into keyframes and words into cues.
+`split_at` alone changes nothing the project shows or sounds, and `remove_ranges` changes only what
+reached into the removed time
+([exact terms](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md#edit-semantics)):
 
 ```python
 edited = alpha2.edit.apply(

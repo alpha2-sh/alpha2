@@ -17,6 +17,8 @@ mod json;
 mod plan;
 #[cfg(test)]
 mod plan_tests;
+#[cfg(test)]
+mod promise_tests;
 mod read_window;
 mod removal;
 mod request;
