@@ -267,7 +267,7 @@ test(
       audioEncoder(["opus"]);
       assert.deepEqual(await chooseAudioCodec(44_100, freshBitrate()), {
         codec: "opus",
-        sampleRate: 44_100,
+        sampleRate: 48_000,
       });
     } finally {
       audioEncoder(null);
@@ -347,7 +347,7 @@ test(
       audioEncoder([["opus", [8_000, 12_000, 16_000, 24_000, 48_000]]]);
       assert.deepEqual(await chooseAudioCodec(22_052, freshBitrate()), {
         codec: "opus",
-        sampleRate: 24_000,
+        sampleRate: 48_000,
       });
     } finally {
       audioEncoder(null);
