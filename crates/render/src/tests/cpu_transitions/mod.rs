@@ -19,7 +19,7 @@ fn size() -> RenderSize {
 
 /// A premultiplied picture unlike `test_card`: diagonal bands over a vertical ramp, a
 /// translucent corner and a transparent patch.
-fn band_card(size: RenderSize) -> Vec<u8> {
+pub(super) fn band_card(size: RenderSize) -> Vec<u8> {
     let palette = [
         [220_u32, 40, 60],
         [30, 190, 90],

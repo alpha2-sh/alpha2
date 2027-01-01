@@ -11,7 +11,7 @@ use crate::cpu::image::PixelBox;
 use crate::cpu::instructions::Loop;
 use crate::cpu::kernels::rows::FixedTaps;
 use crate::cpu::kernels::{
-    builtin_hash, builtin_hash3, builtin_interval_coverage, builtin_premultiply,
+    builtin_grid_cell, builtin_hash, builtin_hash3, builtin_interval_coverage, builtin_premultiply,
     builtin_smoothstep, builtin_unit, builtin_value_noise, fract, fwidth_fine, mix, mix4, pcg,
     quad, smoothstep,
 };
@@ -259,7 +259,7 @@ impl CpuKernel for Glitch {
         let seed = seed(context.float("seed"));
         let width = aspect(context)[0];
         effect_row(context, y, x0, out, |_, uv, _| {
-            let row = whole(uv[1] / block_size);
+            let row = whole(builtin_grid_cell(context.size, uv, [1.0 / block_size; 2])[1]);
             let h = builtin_hash3(row, frame, seed);
             let jumping = if builtin_unit(h) < amount * 0.5 {
                 1.0

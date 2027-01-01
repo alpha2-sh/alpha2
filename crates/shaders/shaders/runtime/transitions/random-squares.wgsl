@@ -4,8 +4,8 @@
 // alpha2: a PCG hash of the cell index replaces upstream's `fract(sin(...))`.
 fn gl_transition(uv: vec2f) -> vec4f {
     // Upstream's size is an ivec2.
-    let cells = max(floor(params.size), vec2f(1.0)) * uv;
-    let threshold = builtin_unit(builtin_hash3(builtin_cell(cells.x), builtin_cell(cells.y), 0u));
+    let cell = builtin_grid_cell(uv, max(floor(params.size), vec2f(1.0)));
+    let threshold = builtin_unit(builtin_hash3(builtin_cell(cell.x), builtin_cell(cell.y), 0u));
     let mask = 1.0 - builtin_smoothstep(
         -params.smoothness,
         0.0,

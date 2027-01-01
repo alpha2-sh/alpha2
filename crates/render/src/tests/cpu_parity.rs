@@ -196,10 +196,10 @@ impl Parity {
     pub(crate) fn pixels<'a>(
         &self,
         side: Side,
-        size: RenderSize,
+        canvas: RenderSize,
         build: impl Fn(&mut RenderGraph<'a>, Side) -> Result<RenderNodeId, GraphError>,
     ) -> Vec<u8> {
-        let mut graph = RenderGraph::new(size);
+        let mut graph = RenderGraph::new(canvas);
         let output = build(&mut graph, side).expect("graph builds");
         graph.set_output(output).expect("output");
         match side {
