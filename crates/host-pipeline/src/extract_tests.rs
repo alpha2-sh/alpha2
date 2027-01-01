@@ -423,9 +423,17 @@ struct StereoDecoder {
     sound: Range<i64>,
     next: i64,
     seeks: Rc<Cell<u32>>,
+    cut: bool,
+    refused: bool,
 }
 
 impl StereoDecoder {
+    fn refusal(&mut self) -> Option<DecodeError> {
+        self.refused = self.cut;
+        self.cut
+            .then(|| DecodeError::Damaged("the file ends here".into()))
+    }
+
     fn block(&mut self) -> DecodeEvent {
         let start = self.next;
         self.next = (start - start.rem_euclid(480) + 480).min(self.sound.end);
@@ -456,7 +464,7 @@ impl Decoder for StereoDecoder {
         self.seeks.set(self.seeks.get() + 1);
         let sample = request.time.ticks() * i64::from(RATE) / SECOND;
         if sample >= self.sound.end {
-            return Err(DecodeError::OutOfRange);
+            return Err(self.refusal().unwrap_or(DecodeError::OutOfRange));
         }
         self.next = sample.max(self.sound.start);
         let event = self.block();
@@ -465,9 +473,14 @@ impl Decoder for StereoDecoder {
 
     fn decode_next(&mut self, _cancel: &CancelToken) -> Result<DecodeEvent, DecodeError> {
         if self.next >= self.sound.end {
-            return Ok(DecodeEvent::EndOfStream);
+            return self.refusal().map_or(Ok(DecodeEvent::EndOfStream), Err);
         }
         Ok(self.block())
+    }
+
+    fn cut_end(&self) -> Option<MediaTime> {
+        let end = MediaTime::from_ticks(self.sound.end * SECOND / i64::from(RATE));
+        self.refused.then_some(end)
     }
 }
 
@@ -477,6 +490,8 @@ fn seeks_of_checked_reads(sound: Range<i64>, blocks: Range<i64>) -> u32 {
         sound: sound.clone(),
         next: 0,
         seeks: Rc::clone(&seeks),
+        cut: false,
+        refused: false,
     };
     let source = SourceId::new("s").unwrap();
     let mut reader = AudioReader::new(decoder, source, RATE, CancelToken::default());
@@ -510,4 +525,33 @@ fn a_read_wholly_past_the_sound_has_the_channels_of_the_source() {
 #[test]
 fn blocks_before_a_late_sound_seek_once() {
     assert_eq!(seeks_of_checked_reads(24_100..48_000, 0..100), 1);
+}
+
+#[test]
+fn sound_of_a_cut_file_is_read_to_where_it_ends_and_refused_from_there() {
+    let decoder = StereoDecoder {
+        sound: 0..24_100,
+        next: 0,
+        seeks: Rc::default(),
+        cut: true,
+        refused: false,
+    };
+    let source = SourceId::new("s").unwrap();
+    let mut reader = AudioReader::new(decoder, source, RATE, CancelToken::default());
+    for block in 0..=50 {
+        let given = reader
+            .block(block * 480, 480, AudioChannels::Source)
+            .unwrap_or_else(|error| panic!("block {block}: {error}"));
+        let heard = usize::try_from((24_100 - block * 480).clamp(0, 480)).unwrap();
+        assert_eq!(given.samples[..heard], vec![0.5; heard], "block {block}");
+    }
+    for block in [51, 52, 90] {
+        assert!(
+            matches!(
+                reader.block(block * 480, 480, AudioChannels::Source),
+                Err(DecodeError::Damaged(_))
+            ),
+            "block {block}"
+        );
+    }
 }

@@ -562,7 +562,7 @@ impl NativeAudioDecoder {
         let channel_count = speakers.channels();
         let output_layout = ffmpeg_layout(&speakers)?;
         Ok(Self {
-            file_end: FileEnd::default(),
+            file_end: FileEnd::new(source.clone()),
             source,
             input,
             input_position: InputPosition::Opened,
@@ -925,8 +925,26 @@ impl NativeAudioDecoder {
             .file_end
             .is_cut_off(&mut self.input, self.audio_index, cancel)?
         {
-            self.recovery.cut_off(None)?;
+            let end = self.file_end.measured(cancel)?;
+            self.recovery.cut_off(None, end)?;
         }
+        Ok(())
+    }
+
+    fn corrupt_packet(
+        &mut self,
+        packet: &AVPacket,
+        cancel: &CancelToken,
+    ) -> Result<(), DecodeError> {
+        let pts = crate::recovery::pts(packet.pts);
+        if self.recovery.policy == DecodePolicy::Strict
+            && self.file_end.cuts_packet(&mut self.input, packet, cancel)?
+        {
+            let end = self.file_end.measured(cancel)?;
+            return self.recovery.cut_off(pts, end);
+        }
+        self.recovery.corrupt("audio packet", pts)?;
+        self.repair_audio = AudioContinuity::Damaged;
         Ok(())
     }
 
@@ -1017,9 +1035,7 @@ impl NativeAudioDecoder {
             }
             budget.advanced();
             if packet.flags & i32::try_from(ffi::AV_PKT_FLAG_CORRUPT).expect("flag fits i32") != 0 {
-                self.recovery
-                    .corrupt("audio packet", crate::recovery::pts(packet.pts))?;
-                self.repair_audio = AudioContinuity::Damaged;
+                self.corrupt_packet(&packet, cancel)?;
                 continue;
             }
             submit_packet(
@@ -1055,7 +1071,10 @@ impl Decoder for NativeAudioDecoder {
         let ticks =
             i128::from(end) * i128::from(TICKS_PER_SECOND) / i128::from(self.sample_rate.max(1));
         let time = MediaTime::from_ticks(i64::try_from(ticks).unwrap_or(i64::MAX));
-        let event = self.position(end, time, &CancelToken::default())?;
+        let event = match self.position(end, time, &CancelToken::default()) {
+            Err(_) if self.recovery.cut_end().is_some() => DecodeEvent::EndOfStream,
+            event => event?,
+        };
         self.last_end = Some(end);
         if let DecodeEvent::Audio(block) = event {
             self.next_sample = Some(block.start_sample);
@@ -1097,6 +1116,7 @@ impl Decoder for NativeAudioDecoder {
             .map_or(0, VecDeque::len)
             .min(self.block_frames);
         if frames == 0 {
+            self.recovery.past_cut()?;
             return Ok(DecodeEvent::EndOfStream);
         }
         let start_sample = self.next_sample.unwrap_or(0);
@@ -1114,6 +1134,9 @@ impl Decoder for NativeAudioDecoder {
         self.next_sample = Some(end);
         self.last_end = Some(end);
         Ok(DecodeEvent::Audio(block))
+    }
+    fn cut_end(&self) -> Option<MediaTime> {
+        self.recovery.cut_end()
     }
 }
 
@@ -1421,7 +1444,7 @@ impl NativeDecoder {
         let expected = ExpectedPictures::of(decoder.codec_id, &recipe.record());
         Ok(Self {
             time_base,
-            file_end: FileEnd::default(),
+            file_end: FileEnd::new(source.clone()),
             input,
             streams: probed.streams,
             video_index,
@@ -1604,7 +1627,7 @@ impl NativeDecoder {
         let expected = ExpectedPictures::of(decoder.codec_id, &recipe.record());
         Ok(Self {
             time_base,
-            file_end: FileEnd::default(),
+            file_end: FileEnd::new(source.clone()),
             input,
             streams: probed.streams,
             video_index,
@@ -1856,7 +1879,10 @@ impl NativeDecoder {
                 Landing::Late(frame) if from_start || first == self.first_video_pts => {
                     return Ok(frame);
                 }
-                Landing::Empty if from_start => return Err(DecodeError::OutOfRange),
+                Landing::Empty if from_start => {
+                    self.recovery.past_cut()?;
+                    return Err(DecodeError::OutOfRange);
+                }
                 Landing::Late(_) | Landing::Empty => {}
             }
             back_off = if back_off == 0 {
@@ -1912,7 +1938,11 @@ impl NativeDecoder {
         loop {
             budget.step(cancel)?;
             let Some(raw) = self.decode_raw_step(cancel)? else {
-                return Ok(presented.map_or(Landing::Empty, Landing::Presented));
+                let Some(presented) = presented else {
+                    return Ok(Landing::Empty);
+                };
+                self.recovery.past_cut_at(target)?;
+                return Ok(Landing::Presented(presented));
             };
             // A keyframe far before the target takes long to decode from, and is still progress.
             budget.progressed();
@@ -2016,6 +2046,24 @@ impl NativeDecoder {
         self.peek_raw_pts(cancel)
     }
 
+    /// Whether the frame the next [`Decoder::decode_next`] returns is shown at `time` rather than the
+    /// one before it. The frame is decoded now and kept.
+    ///
+    /// # Errors
+    /// Returns cancellation and decode failures, also for a time past the end of a file that is cut
+    /// short.
+    pub fn next_is_shown_at(
+        &mut self,
+        time: MediaTime,
+        cancel: &CancelToken,
+    ) -> Result<bool, DecodeError> {
+        let Some(pts) = self.peek_raw_pts(cancel)? else {
+            self.recovery.past_cut_at(time)?;
+            return Ok(false);
+        };
+        Ok(pts <= self.presentation_deadline(time))
+    }
+
     /// The presentation time of the frame `decode_raw_next` returns next (decoded now and
     /// kept); `None` at the end.
     ///
@@ -2038,8 +2086,9 @@ impl NativeDecoder {
         cancel: &CancelToken,
     ) -> Result<Option<RawFrame>, DecodeError> {
         let frame = self.decode_resumed(cancel)?;
-        if let Some(frame) = &frame {
-            self.last_returned = self.raw_frame_pts(frame).ok();
+        match &frame {
+            Some(frame) => self.last_returned = self.raw_frame_pts(frame).ok(),
+            None => self.recovery.past_cut()?,
         }
         Ok(frame)
     }
@@ -2156,9 +2205,25 @@ impl NativeDecoder {
             .file_end
             .is_cut_off(&mut self.input, self.video_index, cancel)?
         {
-            self.recovery.cut_off(None)?;
+            let end = self.file_end.measured(cancel)?;
+            self.recovery.cut_off(None, end)?;
         }
         Ok(())
+    }
+
+    fn corrupt_packet(
+        &mut self,
+        packet: &AVPacket,
+        cancel: &CancelToken,
+    ) -> Result<(), DecodeError> {
+        let pts = crate::recovery::pts(packet.pts);
+        if self.recovery.policy == DecodePolicy::Strict
+            && self.file_end.cuts_packet(&mut self.input, packet, cancel)?
+        {
+            let end = self.file_end.measured(cancel)?;
+            return self.recovery.cut_off(pts, end);
+        }
+        self.recovery.corrupt("video packet", pts)
     }
 
     fn decode_raw_step(&mut self, cancel: &CancelToken) -> Result<Option<RawFrame>, DecodeError> {
@@ -2229,8 +2294,7 @@ impl NativeDecoder {
             budget.advanced();
             self.note_record(&packet);
             if packet.flags & i32::try_from(ffi::AV_PKT_FLAG_CORRUPT).expect("flag fits i32") != 0 {
-                self.recovery
-                    .corrupt("video packet", crate::recovery::pts(packet.pts))?;
+                self.corrupt_packet(&packet, cancel)?;
                 continue;
             }
             if self.next_record.is_none() {
@@ -2335,6 +2399,10 @@ impl Decoder for NativeDecoder {
             Some(frame) => Ok(DecodeEvent::Video(self.convert_received(&frame)?)),
             None => Ok(DecodeEvent::EndOfStream),
         }
+    }
+
+    fn cut_end(&self) -> Option<MediaTime> {
+        self.recovery.cut_end()
     }
 }
 

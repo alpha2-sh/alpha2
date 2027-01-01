@@ -1,5 +1,6 @@
 //! Bounded recovery shared by software and hardware-backed native decoders.
 use alpha2_media::{CancelToken, DecodeError, SourceId};
+use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -272,6 +273,12 @@ pub fn audio_timestamp_in_range(pts: i64, num: i64, den: i64) -> bool {
     num > 0 && den > 0 && (i128::from(pts) * num).abs() <= AUDIO_TIMESTAMP_LIMIT_SECONDS * den
 }
 
+const END_OF_FILE: &str = "end of file";
+
+fn strict_damage(stage: &str) -> DecodeError {
+    DecodeError::Damaged(format!("corrupt input at {stage} (strict decode policy)"))
+}
+
 /// Corruption, timestamp and progress budgets for one decoder, with the diagnostics it collected.
 #[derive(Default)]
 pub struct Recovery {
@@ -285,13 +292,21 @@ pub struct Recovery {
     last_pts: Option<i64>,
     stalled: usize,
     video_damage: bool,
-    cut_off: bool,
+    cut: Option<Cut>,
     time_base: (i32, i32),
     healthy_frames: usize,
     concealed_audio_gaps: usize,
     /// The decoder is a hardware session (see [`Self::error`]).
     hardware: bool,
 }
+
+struct Cut {
+    at: Option<i64>,
+    end: MediaTime,
+    recorded: bool,
+    refused: bool,
+}
+
 impl Recovery {
     /// Recovery for a software decoder whose timestamps count `time_base` = `(num, den)` seconds.
     #[must_use]
@@ -382,12 +397,15 @@ impl Recovery {
                 self.diagnostics.corrupt_packets.last().unwrap().clone(),
             ));
         }
+        if stage != END_OF_FILE
+            && let Some(cut) = &mut self.cut
+        {
+            cut.refused = false;
+        }
         self.video_damage |= stage.starts_with("video");
         self.consecutive += 1;
         if self.policy == DecodePolicy::Strict {
-            return Err(DecodeError::Damaged(format!(
-                "corrupt input at {stage} (strict decode policy)"
-            )));
+            return Err(strict_damage(stage));
         }
         if self.consecutive > 32 {
             return Err(DecodeError::Damaged(
@@ -396,18 +414,67 @@ impl Recovery {
         }
         Ok(())
     }
-    /// The file ends before the samples it declares, whose first lies at `at`. The stream ends
-    /// there; what is missing is recorded once, however often the end is reached.
+    /// The file ends before the samples it declares, whose first lies at `at`, and the media it
+    /// holds ends at `end` (`None`: at the last frame decoded). The stream ends there. Tolerant
+    /// records what is missing once, however often the end is reached; Strict leaves it to
+    /// [`Self::past_cut`].
     ///
     /// # Errors
     /// As [`Self::corrupt`].
-    pub fn cut_off(&mut self, at: Option<i64>) -> Result<(), DecodeError> {
-        if self.cut_off {
+    pub fn cut_off(&mut self, at: Option<i64>, end: Option<MediaTime>) -> Result<(), DecodeError> {
+        if self.cut.is_some() {
             return Ok(());
         }
-        self.corrupt("end of file", at.or(self.last_pts))?;
-        self.cut_off = true;
+        let at = at.or(self.last_pts);
+        let tolerant = self.policy == DecodePolicy::Tolerant;
+        if tolerant {
+            self.corrupt(END_OF_FILE, at)?;
+        }
+        self.cut = Some(Cut {
+            at,
+            end: end.unwrap_or_else(|| self.time_of(self.last_pts)),
+            recorded: tolerant,
+            refused: false,
+        });
         Ok(())
+    }
+    fn time_of(&self, pts: Option<i64>) -> MediaTime {
+        let (num, den) = self.time_base;
+        let ticks = i128::from(pts.unwrap_or(0)) * i128::from(TICKS_PER_SECOND) * i128::from(num)
+            / i128::from(den.max(1));
+        MediaTime::from_ticks(i64::try_from(ticks).unwrap_or(i64::MAX))
+    }
+    /// What follows the last whole frame is asked for.
+    ///
+    /// # Errors
+    /// [`Self::cut_off`] was met and the policy is Strict.
+    pub fn past_cut(&mut self) -> Result<(), DecodeError> {
+        let strict = self.policy == DecodePolicy::Strict;
+        let Some(cut) = self.cut.as_mut().filter(|_| strict) else {
+            return Ok(());
+        };
+        cut.refused = true;
+        if std::mem::replace(&mut cut.recorded, true) {
+            return Err(strict_damage(END_OF_FILE));
+        }
+        let at = cut.at;
+        self.corrupt(END_OF_FILE, at)
+    }
+    /// What is shown or heard at `time` is asked for, and the stream ended before it.
+    ///
+    /// # Errors
+    /// As [`Self::past_cut`], for a time the file's media does not reach.
+    pub fn past_cut_at(&mut self, time: MediaTime) -> Result<(), DecodeError> {
+        if self.cut.as_ref().is_some_and(|cut| time >= cut.end) {
+            self.past_cut()?;
+        }
+        Ok(())
+    }
+    /// [`alpha2_media::Decoder::cut_end`] of this decoder.
+    #[must_use]
+    pub fn cut_end(&self) -> Option<MediaTime> {
+        let refused = self.cut.as_ref().filter(|cut| cut.refused);
+        refused.map(|cut| cut.end)
     }
     /// The video stream ended.
     ///
@@ -458,6 +525,9 @@ impl Recovery {
     }
     /// Forgets progress after a seek or reopen.
     pub fn reset_progress(&mut self) {
+        if let Some(cut) = &mut self.cut {
+            cut.refused = false;
+        }
         self.finish_video_gap(None);
         self.last_pts = None;
         self.healthy_frames = 0;

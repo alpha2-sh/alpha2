@@ -29,6 +29,8 @@ pub struct FileFacts {
     /// The selected video stream's rate, measured from its packet times. `None` for a still, for
     /// a file without video, and when the times give none.
     pub frame_rate: Option<FrameRate>,
+    /// The file ends before the media it declares, as a download or a recording that stopped does.
+    pub cut_short: bool,
     /// Where the file's first picture or sound is on its own timeline. `None` when that is not after
     /// zero, for a still, and when [`Self::end`] is `None`.
     pub start: Option<MediaTime>,
@@ -65,6 +67,7 @@ pub fn file_facts(
         return Ok(FileFacts {
             probe: still_probe(&info),
             frame_rate: None,
+            cut_short: false,
             start: None,
             end: None,
             video_end: None,
@@ -88,6 +91,7 @@ pub(crate) fn input_facts(
     let mut facts = FileFacts {
         probe,
         frame_rate: None,
+        cut_short: false,
         start: None,
         end: None,
         video_end: None,
@@ -100,6 +104,7 @@ pub(crate) fn input_facts(
         facts.frame_rate = measured_rate(&mut input, video, cancel)?;
     }
     let ends = if let Some(ends) = media_ends(source, cancel)? {
+        facts.cut_short = ends.cut_short;
         Ends {
             start: ends.start,
             file: ends.file,

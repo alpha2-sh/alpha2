@@ -31,6 +31,8 @@ pub struct MediaEnds {
     /// Each track's end in container order. `None` for other kinds, for a track that shows no
     /// packet, and for one that could not be measured.
     pub tracks: Vec<Option<MediaTime>>,
+    /// The file ends before the media it declares, as a download or a recording that stopped does.
+    pub cut_short: bool,
 }
 
 /// Measures where `source` starts and ends. `None` for a file this layer does not read.
@@ -109,11 +111,23 @@ pub(crate) fn reader_ends(
         .max()
         .copied()
         .filter(|end| measured && (1..=MAX_STORED_TICKS).contains(&end.ticks()));
+    if may_read_every_frame || !reader.end_needs_every_frame() {
+        ends.cut_short = match reader.is_cut_short() {
+            Err(DemuxError::Io(error)) if error.kind() != std::io::ErrorKind::UnexpectedEof => {
+                return Err(DemuxError::Io(error));
+            }
+            cut_short => cut_short.unwrap_or(false),
+        };
+    }
     if let Some(end) = ends.file {
         ends.start =
             first_presented(reader)?.filter(|start| (1..end.ticks()).contains(&start.ticks()));
     }
     Ok(ends)
+}
+
+pub(crate) fn cut_end(reader: &mut dyn ContainerReader) -> Option<MediaTime> {
+    reader_ends(reader, true).ok()?.file
 }
 
 fn first_presented(reader: &mut dyn ContainerReader) -> Result<Option<MediaTime>, DemuxError> {

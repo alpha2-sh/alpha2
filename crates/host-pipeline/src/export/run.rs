@@ -2226,8 +2226,8 @@ fn decode_forward(
         pass(before, shown.as_ref());
     }
     while following.is_none() {
-        let due = match stream.peek_pts(cancel) {
-            Ok(pts) => pts.is_some_and(|pts| pts <= deadline),
+        let due = match stream.next_is_shown_at(time, cancel) {
+            Ok(due) => due,
             Err(error) => {
                 return Err(Stopped {
                     error: Box::new(error),

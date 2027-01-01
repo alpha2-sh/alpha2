@@ -1580,14 +1580,23 @@ fn a_cut_off_file_fails_a_strict_decode_and_ends_a_tolerant_one() {
     };
     let cancel = CancelToken::default();
     let mut strict = open(DecodePolicy::Strict);
+    let mut held = 0;
     let error = loop {
         match strict.next(&cancel) {
-            Ok(Some(_)) => {}
+            Ok(Some(_)) => held += 1,
             Ok(None) => panic!("ended as if it were whole"),
             Err(error) => break error.to_string(),
         }
     };
+    assert_eq!(held, 20);
     assert!(error.contains("end of file"), "{error}");
+    for index in (0..20).rev() {
+        let frame = strict.seek(ticks(index), &cancel).expect("a held picture");
+        assert_eq!(frame.facts.pts, ticks(index));
+    }
+    strict
+        .seek(ticks(21), &cancel)
+        .expect_err("past the last picture");
 
     let mut tolerant = open(DecodePolicy::Tolerant);
     assert_eq!(frames(&mut tolerant), (0..20).collect::<Vec<_>>());

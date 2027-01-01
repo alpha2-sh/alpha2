@@ -121,7 +121,7 @@ fn in_process(end: i64) -> Vec<alpha2_model::DataSet> {
     )
 }
 
-fn in_process_of(video: &str, input: &Value) -> Vec<alpha2_model::DataSet> {
+pub(super) fn in_process_of(video: &str, input: &Value) -> Vec<alpha2_model::DataSet> {
     let project = alpha2_model::Project::from_json(&project().to_string()).expect("project");
     let request: alpha2_engine::extract::ExtractRequest = serde_json::from_value(json!({
         "extractor": "alpha2.test.digest", "version": 1,

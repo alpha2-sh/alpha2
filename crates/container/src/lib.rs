@@ -330,6 +330,15 @@ pub trait ContainerReader: Send {
     /// ends before the track's samples do; every further call answers the same until a seek.
     fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError>;
 
+    /// Whether the file ends before the media it declares, so that reading some track to its end gives
+    /// [`DemuxError::Truncated`]. Moves the read positions.
+    ///
+    /// # Errors
+    /// Damaged data, or a read failure.
+    fn is_cut_short(&mut self) -> Result<bool, DemuxError> {
+        Ok(false)
+    }
+
     /// Where the last shown packet of `track` ends, in its timescale: the latest presentation time
     /// plus duration less end discard, cut where the container's last edit ends. `None` for a
     /// track that shows no packet.

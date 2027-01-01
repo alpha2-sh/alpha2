@@ -867,6 +867,21 @@ impl NativeExportDecoder {
         self.observe(result, |_| false)
     }
 
+    /// Whether the frame [`Self::decode_video_next`] returns next is shown at `time` rather than the
+    /// one before it. The frame is decoded now and kept.
+    ///
+    /// # Errors
+    /// Returns a native decode error for cancellation or codec failures, also for a time past the
+    /// end of a file that is cut short.
+    pub fn next_is_shown_at(
+        &mut self,
+        time: MediaTime,
+        cancel: &CancelToken,
+    ) -> Result<bool, DecodeError> {
+        let result = self.native_decoder().next_is_shown_at(time, cancel);
+        self.observe(result, |_| false)
+    }
+
     /// Configures corruption handling on the selected native backend.
     pub fn set_decode_policy(&mut self, policy: crate::DecodePolicy) {
         self.native_decoder().set_decode_policy(policy);

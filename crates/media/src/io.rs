@@ -1340,6 +1340,12 @@ pub trait Decoder {
     /// # Errors
     /// Returns cancellation, unsupported-media, or adapter failures.
     fn decode_next(&mut self, cancel: &CancelToken) -> Result<DecodeEvent, DecodeError>;
+    /// Where the media of a file that is cut short ends, when the last call failed because it asked
+    /// for more: a [`Self::decode_next`] there, or a [`Self::seek`] past it. `None` after every
+    /// other failure. A caller that needs nothing from there on takes the failure for the end.
+    fn cut_end(&self) -> Option<MediaTime> {
+        None
+    }
 }
 
 /// A provider's answer to one request: source samples and whether the source extends past them.

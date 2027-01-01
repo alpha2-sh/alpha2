@@ -320,6 +320,7 @@ pub fn resolve_sources(
         if let Some(media) = probed {
             entry.alpha_dropped = media.alpha_dropped.map(str::to_owned);
             entry.audio_streams = Some(media.audio_streams);
+            entry.cut_short = media.cut_short;
         }
         add_proxies(&mut entry, proxies, hardware, &mut frames, &mut proxy_paths);
         assets.push(entry);
@@ -809,6 +810,7 @@ struct ProbedMedia {
     frames: Option<StoredVideo>,
     alpha_dropped: Option<&'static str>,
     audio_streams: Vec<AudioStreamFacts>,
+    cut_short: bool,
 }
 
 type ContentHashes = HashMap<SourceLocation, String>;
@@ -886,6 +888,7 @@ fn probe_media(
         frames: stored_frames,
         alpha_dropped: video.and_then(alpha2_native::alpha_dropped_reason),
         audio_streams: audio_streams(probe),
+        cut_short: facts.cut_short,
     })
 }
 

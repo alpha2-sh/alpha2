@@ -618,6 +618,13 @@ impl ContainerReader for Mp4Reader {
         }))
     }
 
+    fn is_cut_short(&mut self) -> Result<bool, DemuxError> {
+        let file_len = self.file_len;
+        let lacks_samples =
+            |state: &TrackState| state.stored(file_len).len() < state.index.entries.len();
+        Ok(self.cut_fragment || self.states.iter().any(lacks_samples))
+    }
+
     fn presented_end(&mut self, track: TrackId) -> Result<Option<i64>, DemuxError> {
         let position = self.state(track)?;
         let state = &self.states[position];

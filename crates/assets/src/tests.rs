@@ -1441,3 +1441,18 @@ fn a_ready_proxy_does_not_hide_that_the_original_has_no_video() {
         ))
     );
 }
+
+#[test]
+fn a_cut_original_is_reported_where_it_is_read_and_blocks_nothing() {
+    let cut = || AssetEntry {
+        cut_short: true,
+        ..entry(online(), Vec::new())
+    };
+    let written = serde_json::to_value(cut()).expect("json");
+    assert_eq!(written["cut_short"], true);
+    let whole = serde_json::to_value(entry(online(), Vec::new())).expect("json");
+    assert_eq!(whole.get("cut_short"), None);
+    let report = conform(&project(), &catalog(cut()), MediaPurpose::ExportOriginal);
+    assert!(report.ready);
+    assert_eq!(kinds(&report), [("cut_short".to_owned(), false)]);
+}

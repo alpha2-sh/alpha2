@@ -1,16 +1,49 @@
 use alpha2_container::MatroskaReader;
 use alpha2_ffmpeg_bridge::DemuxInput;
+use alpha2_host_media::ends::media_ends;
+use alpha2_host_media::remote::SourceLocation;
 use alpha2_host_media::watched::Watched;
 use alpha2_media::{CancelToken, DecodeError};
+use alpha2_time::MediaTime;
+use rsmpeg::avcodec::AVPacket;
 
 use crate::decode::read_failure;
 
-#[derive(Default)]
 pub(crate) struct FileEnd {
+    source: SourceLocation,
     cut_off: Option<bool>,
 }
 
 impl FileEnd {
+    pub(crate) const fn new(source: SourceLocation) -> Self {
+        Self {
+            source,
+            cut_off: None,
+        }
+    }
+
+    pub(crate) fn measured(&self, cancel: &CancelToken) -> Result<Option<MediaTime>, DecodeError> {
+        match media_ends(&self.source, cancel) {
+            Ok(ends) => Ok(ends.and_then(|ends| ends.file)),
+            Err(DecodeError::Cancelled) => Err(DecodeError::Cancelled),
+            Err(_) => Ok(None),
+        }
+    }
+
+    pub(crate) fn cuts_packet(
+        &mut self,
+        input: &mut DemuxInput,
+        packet: &AVPacket,
+        cancel: &CancelToken,
+    ) -> Result<bool, DecodeError> {
+        let Ok(position) = u64::try_from(packet.pos) else {
+            return Ok(false);
+        };
+        let end = position.saturating_add(u64::try_from(packet.size).unwrap_or(0));
+        let stream = usize::try_from(packet.stream_index).map_err(|_| DecodeError::OutOfRange)?;
+        Ok(end >= length(input)? && self.is_cut_off(input, stream, cancel)?)
+    }
+
     pub(crate) fn is_cut_off(
         &mut self,
         input: &mut DemuxInput,

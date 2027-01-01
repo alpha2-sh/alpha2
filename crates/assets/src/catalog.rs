@@ -108,6 +108,10 @@ pub struct AssetEntry {
     /// are then not checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_streams: Option<Vec<AudioStreamFacts>>,
+    /// The original ends before the media it declares, as a download or a recording that stopped
+    /// does. Its fingerprint's duration is that of the media it holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_short: bool,
 }
 
 /// One audio stream of an original, as the host probed it.
@@ -160,6 +164,7 @@ impl AssetEntry {
             proxies: Vec::new(),
             alpha_dropped: None,
             audio_streams: None,
+            cut_short: false,
         }
     }
 }

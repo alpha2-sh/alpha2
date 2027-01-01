@@ -63,6 +63,11 @@ export interface AssetEntry {
    * over. Without it, clips' stream and channel choices are not checked.
    */
   readonly audio_streams?: readonly AudioStreamFacts[];
+  /**
+   * The original ends before the media it declares, as a download or a recording that stopped does.
+   * Its fingerprint's `duration_ticks` is that of the media it holds.
+   */
+  readonly cut_short?: boolean;
 }
 
 /** One audio stream of an original, as the host probed it. */
@@ -147,6 +152,11 @@ export type ConformIssue = { readonly blocking: boolean } & (
   | { readonly kind: "undeclared_color" }
   /** The host cannot decode the original's alpha, so it draws opaque. Never blocking. */
   | { readonly kind: "alpha_dropped"; readonly reason: string }
+  /**
+   * The original ends before the media it declares. What it holds reads; a clip that goes past its
+   * `duration_ticks` does not. Never blocking.
+   */
+  | { readonly kind: "cut_short" }
   /** A clip plays an audio stream or channel the original lacks. Always blocking. */
   | {
       readonly kind: "audio_selection";

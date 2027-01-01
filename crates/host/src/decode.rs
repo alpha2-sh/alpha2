@@ -1976,9 +1976,8 @@ impl ExportDecodeState {
         while position.following.is_none() && {
             self.heartbeat.beat();
             decoder
-                .peek_video_pts(cancel)
+                .next_is_shown_at(requested, cancel)
                 .map_err(|error| DecodeVideoFailure::classify(&error, decoder))?
-                .is_some_and(|pts| pts <= deadline)
         } {
             self.heartbeat.beat();
             let frame = decoder
@@ -2264,14 +2263,11 @@ impl ExportDecodeState {
         let mut unfollowed = Vec::new();
         let mut followed = Vec::new();
         for target in ordered {
-            // As on the forward path, each target keeps the last frame at or before its deadline.
-            let deadline = decoder.presentation_deadline(target);
             while {
                 self.heartbeat.beat();
                 decoder
-                    .peek_video_pts(cancel)
+                    .next_is_shown_at(target, cancel)
                     .map_err(|error| DecodeVideoFailure::classify(&error, decoder))?
-                    .is_some_and(|pts| pts <= deadline)
             } {
                 #[cfg(test)]
                 if let Some(remaining) = self.reverse_window_unsupported_after.as_mut() {

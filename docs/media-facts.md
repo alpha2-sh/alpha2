@@ -9,7 +9,7 @@ A file is as long as its last presented packet: `fingerprint.duration_ticks` is 
 - It is the latest `presentation time + duration - end discard` over all video and audio tracks, whatever their codec. Attached pictures, other tracks and packets outside every edit do not count. A packet that an edit cuts ends at the cut.
 - A file whose first packet starts late is as long as its last packet's end, not that end minus the late start.
 - A packet without a stated duration lasts what its codec says.
-- A file cut short, such as a download that stopped, ends where the last packet it holds whole ends. A packet its index lists beyond that does not count.
+- A file cut short, such as a download that stopped, ends where the last packet it holds whole ends. A packet its index lists beyond that does not count. What it holds plays and exports like any other file, and [`conform`](host-protocol.md#conform) reports it with the issue `cut_short`.
 - A read that fails, or is stopped, is an error of the whole measurement and never the end of the file. Nothing of it is kept, so the next request measures again.
 - The length a header states is never used on its own, and a length is never estimated from a bit rate.
 - A length that cannot be measured is absent, and so is one at or below zero.

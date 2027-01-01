@@ -1444,6 +1444,16 @@ impl ContainerReader for MatroskaReader<'_> {
         Ok(next)
     }
 
+    fn is_cut_short(&mut self) -> Result<bool, DemuxError> {
+        if self.ends.is_none()
+            && let Some(played) = self.states.iter().position(TrackState::is_played)
+        {
+            self.tail_end(played)?;
+        }
+        let near_the_end = self.ends.as_ref().map(|ends| ends.scanned_from);
+        self.is_cut_off(near_the_end)
+    }
+
     fn presented_end(&mut self, track: TrackId) -> Result<Option<i64>, DemuxError> {
         let index = self.state(track)?;
         if !self.states[index].is_played() {
