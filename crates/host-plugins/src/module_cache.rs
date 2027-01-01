@@ -111,9 +111,9 @@ impl ModuleFile {
 }
 
 fn read(path: &Path) -> std::io::Result<Vec<u8>> {
-    let file = File::open(path)?;
+    let file = alpha2_os::open_regular(path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
+    if metadata.len() > MAX_FILE_BYTES {
         return Err(std::io::Error::other("not a compiled module"));
     }
     let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));

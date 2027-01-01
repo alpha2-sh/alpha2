@@ -723,7 +723,7 @@ fn read_verified(
     let failed = |error: std::io::Error| {
         PluginError::new(codes::FETCH_FAILED, format!("{}: {error}", path.display()))
     };
-    let file = std::fs::File::open(&path).map_err(failed)?;
+    let file = alpha2_os::open_regular(&path).map_err(failed)?;
     let length = file.metadata().map_err(failed)?.len();
     let mut bytes = Vec::with_capacity(usize::try_from(length.min(size)).unwrap_or(0));
     file.take(size.saturating_add(1))

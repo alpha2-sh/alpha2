@@ -3,7 +3,6 @@
 //! `https:` URLs.
 
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +13,7 @@ use alpha2_host_plugins::{
     Fetch, Fetched, HashStamp, PartialFile, PluginError, VerifiedFiles, codes, sha256_hex,
 };
 use alpha2_media::{CancelToken, shown_url};
+use alpha2_os::open_regular;
 use sha2::{Digest, Sha256};
 use ureq::unversioned::transport::DefaultConnector;
 
@@ -352,13 +352,7 @@ pub fn manifest(
             let canonical = policy.check_manifest_path(&path)?;
             let failed =
                 |error: std::io::Error| fetch_failed(format!("{}: {error}", path.display()));
-            let file = File::open(&canonical).map_err(failed)?;
-            if !file.metadata().map_err(failed)?.is_file() {
-                return Err(fetch_failed(format!(
-                    "{}: not a regular file",
-                    path.display()
-                )));
-            }
+            let file = open_regular(&canonical).map_err(failed)?;
             let bytes = transfer
                 .read_bounded(file, limit)?
                 .map_err(failed)?
@@ -419,7 +413,7 @@ fn holds(
         return Ok(true);
     }
     let stamp = HashStamp::of(path);
-    let Ok(file) = File::open(path) else {
+    let Ok(file) = open_regular(path) else {
         return Ok(false);
     };
     if file
@@ -791,7 +785,7 @@ fn verify_signed_digest(file: &Path, transfer: &Transfer<'_>) -> Result<bool, Pl
     if !is_regular_file(file) || !is_regular_file(&sidecar) {
         return Ok(false);
     }
-    let (Ok(expected), Ok(file)) = (std::fs::read_to_string(&sidecar), File::open(file)) else {
+    let (Ok(expected), Ok(file)) = (std::fs::read_to_string(&sidecar), open_regular(file)) else {
         return Ok(false);
     };
     let expected = expected.trim();
@@ -810,7 +804,7 @@ fn write_signed_digest(
 ) -> Result<(), PluginError> {
     let unread = |error: std::io::Error| load_failed(signed, &error);
     let digest = transfer
-        .sha256(File::open(signed).map_err(unread)?)?
+        .sha256(open_regular(signed).map_err(unread)?)?
         .map_err(unread)?;
     let sidecar = signed_digest_path(file);
     let mut partial = partial_beside(&sidecar)?;
@@ -892,6 +886,7 @@ fn write_native_copy(
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::fs::File;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// A directory removed when the test ends.
@@ -1284,15 +1279,22 @@ mod tests {
     #[test]
     fn a_manifest_that_is_not_a_regular_file_is_refused_at_once() {
         let any_root = policy(&[("--plugin-root", "any")]);
-        let error = manifest(
-            "/dev/zero",
-            &"0".repeat(64),
-            &*https(PrivateAddresses::Refuse),
-            any_root,
-        )
-        .expect_err("refused");
-        assert_eq!(error.code, codes::FETCH_FAILED);
-        assert!(error.message.contains("not a regular file"), "{error}");
+        let scratch = Scratch::new("manifest-pipe");
+        std::fs::create_dir_all(&scratch.0).expect("dir");
+        let pipe = scratch.0.join("manifest.json");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.is_ok_and(|status| status.success()));
+        for path in [Path::new("/dev/zero"), &pipe] {
+            let error = manifest(
+                path.to_str().expect("utf-8"),
+                &"0".repeat(64),
+                &*https(PrivateAddresses::Refuse),
+                any_root,
+            )
+            .expect_err("refused");
+            assert_eq!(error.code, codes::FETCH_FAILED);
+            assert!(error.message.contains("not a regular file"), "{error}");
+        }
     }
 
     #[test]

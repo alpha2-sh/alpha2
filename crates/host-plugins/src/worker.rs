@@ -3,8 +3,10 @@
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use alpha2_engine::extract::MAX_PLUGIN_ARTIFACT_BYTES;
 use alpha2_host_worker::{BROKEN_WIRE_EXIT, Input, descriptors_pending, enter, take_region};
 use alpha2_media::CancelToken;
 use alpha2_os::MappedRegion;
@@ -216,8 +218,10 @@ fn load(payload: &[u8], writer: &Writer) -> Result<NativeInstance, PluginError> 
     let load: Load = serde_json::from_slice(payload)
         .map_err(|error| failed(format!("the worker's load request: {error}")))?;
     if load.check && !super::native::is_loaded(&load.sha256) {
-        let bytes = std::fs::read(&load.library)
-            .map_err(|error| failed(format!("{}: {error}", load.library.display())))?;
+        let bytes = alpha2_os::read_regular(&load.library, MAX_PLUGIN_ARTIFACT_BYTES, || {
+            ControlFlow::Continue(())
+        })
+        .map_err(|error| failed(format!("{}: {error}", load.library.display())))?;
         if sha256_hex(&bytes) != load.sha256 {
             return Err(PluginError::new(
                 codes::HASH_MISMATCH,

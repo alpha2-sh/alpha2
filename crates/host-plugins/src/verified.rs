@@ -1,12 +1,11 @@
 //! Which files hold the bytes of a SHA-256, as far as this process has hashed them.
 
 use std::collections::HashMap;
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use alpha2_os::{FileStamp, file_stamp};
+use alpha2_os::{FileStamp, file_stamp, open_regular};
 
 const MAX_FILES: usize = 1024;
 
@@ -19,14 +18,14 @@ pub struct HashStamp {
 
 impl HashStamp {
     /// The stamp of the file at `path`, to be taken before its bytes are read; `None` when it
-    /// cannot be opened.
+    /// cannot be opened or is not a regular file.
     #[must_use]
     pub fn of(path: &Path) -> Option<Self> {
         Self::at(path, SystemTime::now())
     }
 
     fn at(path: &Path, now: SystemTime) -> Option<Self> {
-        let stamp = file_stamp(&File::open(path).ok()?).ok()?;
+        let stamp = file_stamp(&open_regular(path).ok()?).ok()?;
         Some(Self {
             settled: stamp.settled_at(now),
             stamp,
