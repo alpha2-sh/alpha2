@@ -62,7 +62,7 @@ impl Pictures {
                 sample_aspect_ratio: SampleAspectRatio::default(),
                 color: None,
                 frame_bytes: None,
-                alpha: None,
+                alpha: alpha2_media::StreamAlpha::Opaque,
                 language: None,
                 title: None,
             }],

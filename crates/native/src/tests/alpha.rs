@@ -38,7 +38,7 @@ fn vp9_alpha_decodes_its_alpha_plane() {
     assert_eq!(
         probed
             .selected_video_stream()
-            .and_then(|stream| stream.alpha),
+            .and_then(|stream| stream.alpha.carried()),
         Some(alpha2_media::SourceAlpha::Vp9SideData)
     );
     let (frame, dropped) = first_software_frame("vp9-alpha.webm");
@@ -380,7 +380,7 @@ fn a_vp9_source_tagged_with_alpha_whose_blocks_carry_none_decodes_opaque() {
     assert_eq!(
         probed
             .selected_video_stream()
-            .and_then(|stream| stream.alpha),
+            .and_then(|stream| stream.alpha.carried()),
         Some(alpha2_media::SourceAlpha::Vp9SideData)
     );
     let mut decoder = NativeDecoder::open_with_threads(&path, 1).expect("open");
@@ -520,7 +520,7 @@ fn an_hevc_alpha_source_decodes_its_base_layer_and_reports_alpha_dropped() {
     assert_eq!(
         probed
             .selected_video_stream()
-            .and_then(|stream| stream.alpha),
+            .and_then(|stream| stream.alpha.carried()),
         Some(alpha2_media::SourceAlpha::HevcAuxiliaryLayer)
     );
     let (frame, dropped) = first_software_frame("hevc-alpha.mov");
