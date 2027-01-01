@@ -1958,7 +1958,7 @@ pub enum MotionKind {
     Rise,
     /// A slide toward `direction`.
     Slide,
-    /// A change of size about the node's own anchor.
+    /// A change of size about the middle of the node's area, or a picture's own anchor.
     Scale,
 }
 

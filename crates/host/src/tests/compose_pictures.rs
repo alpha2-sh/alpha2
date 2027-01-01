@@ -71,6 +71,21 @@ impl Picture {
         pairs.map(|(a, b)| a.abs_diff(*b)).max().expect("pixels")
     }
 
+    fn red_ends_of_the_middle_row(&self) -> Vec<usize> {
+        let row = self.pixels.chunks(160 * 4).nth(45).expect("a middle row");
+        let red = row
+            .chunks(4)
+            .map(|pixel| pixel[0] > pixel[2].saturating_add(60));
+        let found = red.enumerate().filter_map(|(at, red)| red.then_some(at));
+        let found = found.collect::<Vec<_>>();
+        found
+            .first()
+            .into_iter()
+            .chain(found.last())
+            .copied()
+            .collect()
+    }
+
     fn lit(&self) -> usize {
         let pixels = self.pixels.chunks(4);
         pixels
@@ -112,4 +127,33 @@ fn a_moving_text_is_blurred_in_a_group_as_in_a_stack() {
     }
     assert!(sharp[2].apart(&grouped[2]) > 30);
     assert!(stacked[3].lit() > 20);
+}
+
+#[test]
+fn a_stack_scales_as_a_group_of_the_same_children_does() {
+    let mut stills = Stills::new("scale");
+    let spec = |kind: &str| {
+        json!({"canvas": canvas(), "body": {"type": kind, "duration": 3,
+            "enter": {"type": "scale", "size": 0.3, "duration": 2, "fade": false, "easing": "linear"},
+            "children": [
+                {"type": "color", "color": "#203a5a", "inset": [12, 25, 12, 25]},
+                {"type": "color", "color": "#ffb020", "inset": [12, 115, 12, 25]},
+                {"type": "text", "text": "Still", "font_size": 20, "inset": [0, 25, 0, 50]}]}})
+    };
+    let times = [SECOND / 2, SECOND, SECOND * 5 / 2];
+    let stacked = stills.of(&spec("stack"), &times);
+    let grouped = stills.of(&spec("group"), &times);
+    for (index, time) in times.iter().enumerate() {
+        let (stacked, grouped) = (
+            stacked[index].red_ends_of_the_middle_row(),
+            grouped[index].red_ends_of_the_middle_row(),
+        );
+        assert_eq!(stacked.len(), 2, "at {time}: {stacked:?}");
+        for (left, right) in stacked.iter().zip(&grouped) {
+            assert!(
+                left.abs_diff(*right) <= 1,
+                "at {time}: {stacked:?}, not {grouped:?}"
+            );
+        }
+    }
 }

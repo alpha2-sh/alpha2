@@ -5,6 +5,7 @@ use crate::{Facts, bind_json, compile_json, requirements_json};
 mod groups;
 mod holds;
 mod lengths;
+mod scales;
 
 const SECOND: i64 = 120_000;
 
