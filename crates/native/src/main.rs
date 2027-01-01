@@ -185,6 +185,10 @@ fn run(mut args: Vec<String>, decoding: &mut Decoding) -> Result<(), String> {
                 "duration_ticks: {}",
                 result.duration.map_or(-1, alpha2_time::MediaTime::ticks)
             )?;
+            out!(
+                "start_ticks: {}",
+                result.start.map_or(-1, alpha2_time::MediaTime::ticks)
+            )?;
             out!("selected_video: {:?}", result.selected_video)?;
             out!("selected_audio: {:?}", result.selected_audio)?;
             for stream in result.streams {

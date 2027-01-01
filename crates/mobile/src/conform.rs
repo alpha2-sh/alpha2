@@ -262,7 +262,7 @@ fn provider_original(
                         audio: None,
                     }),
                     duration_ticks: report.timing.duration(),
-                    color: None,
+                    ..MediaFingerprint::default()
                 },
             }
         }

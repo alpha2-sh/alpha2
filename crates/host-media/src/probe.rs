@@ -449,6 +449,7 @@ fn probe_container(
             audio: audio_shape,
         }),
         duration_ticks: ends.file,
+        start_ticks: ends.start,
         color,
         ..MediaFingerprint::default()
     };

@@ -8,6 +8,8 @@ const MAX_COUNTED_REMOTE_BYTES = 64 * 1024 * 1024;
 const MP3_HEAD_BYTES = 128 * 1024;
 const MP3_TAIL_BYTES = 160;
 const MAX_OGG_PAGE_BYTES = 65_307;
+// H.264 A.3.1 and HEVC A.4.2 allow 16 reordered frames.
+const MAX_REORDERED_PACKETS = 17;
 
 /**
  * @typedef {typeof import("alpha2/wasm")} EngineWasm
@@ -35,9 +37,7 @@ export function engineLoader(wasmUrl) {
  */
 export async function mediaEndTicks(input, file, engine) {
   try {
-    const tracks = (await input.getTracks()).filter(
-      (track) => track.isVideoTrack() || track.isAudioTrack(),
-    );
+    const tracks = await mediaTracks(input);
     const readable =
       !isRangeFile(file) || file.size <= MAX_COUNTED_REMOTE_BYTES;
     const format = await input.getFormat();
@@ -56,6 +56,61 @@ export async function mediaEndTicks(input, file, engine) {
     if (isReadFailure(error)) throw error;
     return null;
   }
+}
+
+/**
+ * Where the first picture or sound of `file` is, in ticks, before `end` ({@link mediaEndTicks});
+ * null when that is 0 or earlier, or cannot be measured. Rejects when the file could not be read.
+ * @param {import("mediabunny").Input} input
+ * @param {MediaFile} file
+ * @param {number | null} end
+ * @returns {Promise<number | null>}
+ */
+export async function mediaStartTicks(input, file, end) {
+  if (end === null) return null;
+  try {
+    const tracks = await mediaTracks(input);
+    const starts = await Promise.all(
+      tracks.map((track) => firstPresented(track, file)),
+    );
+    const ticks = Math.round(Math.min(...starts) * TICKS_PER_SECOND);
+    return ticks > 0 && ticks < end ? ticks : null;
+  } catch (error) {
+    if (isReadFailure(error)) throw error;
+    return null;
+  }
+}
+
+/** @param {import("mediabunny").Input} input */
+async function mediaTracks(input) {
+  return (await input.getTracks()).filter(
+    (track) => track.isVideoTrack() || track.isAudioTrack(),
+  );
+}
+
+/**
+ * @param {import("mediabunny").InputTrack} track
+ * @param {MediaFile} file
+ */
+async function firstPresented(track, file) {
+  const sink = new EncodedPacketSink(track);
+  const options = { metadataOnly: true };
+  let packet = await sink.getFirstPacket(options);
+  if (packet === null) return Infinity;
+  if (track.isAudioTrack()) {
+    // mediabunny counts the packets of a first page that ends the stream back from the end of the
+    // page, which can trim its last packet (RFC 7845, 4.4).
+    const trimmed = (await track.input.getFormat()) === OGG;
+    if (trimmed && packet.timestamp < packet.duration) return 0;
+    return packet.timestamp + (await removedEncoderDelay(file, track));
+  }
+  let first = packet.timestamp;
+  for (let read = 1; read < MAX_REORDERED_PACKETS; read += 1) {
+    packet = await sink.getNextPacket(packet, options);
+    if (packet === null) break;
+    first = Math.min(first, packet.timestamp);
+  }
+  return first;
 }
 
 /**

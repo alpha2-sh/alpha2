@@ -179,6 +179,7 @@ Inspects which media each project source would read and reports blocking issues,
 
 - Returns `{ "catalog": ..., "report": ... }` (`AssetCatalog` and `ConformReport` in `alpha2/assets`). `report.ready` is `false` if any issue blocks.
 - An original that is read must have what its source's `kind` stands for: a picture for `video` and `image`, sound alpha2 reads for `audio`. Otherwise the blocking issue `missing_stream` names the `stream` (`video` or `audio`) and, for a sound track of another codec, the `codec`.
+- A file need not begin at 0: `fingerprint.start_ticks`, when present, is [where its first picture or sound is](media-facts.md#start). A clip of the whole file reads from there to `duration_ticks`.
 - An `offline` original and its `offline` issue include `path` when provided. `CONFORM_FAILED` messages format as `<source>: offline (<path> not found)` and note sibling files matching under different Unicode normalization when present.
 - What a host measured of a local file, and its SHA-256, are reused by later requests of the same host while the file's identity, length, modification time and change time are unchanged and its last change was at least 3 seconds before it was read. What a failed or stopped read left is not reused. A write that leaves all four unchanged (through a memory map on some network file systems) is not seen. `--max-requests 1` reads every file fresh.
 - Local paths are passed to FFmpeg as absolute `file:` URLs, so filenames like `take:1.mov` are never parsed as protocols.

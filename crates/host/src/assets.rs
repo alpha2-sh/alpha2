@@ -499,15 +499,11 @@ fn provider_original(
         let _watched = crate::termination::watch_provider_calls();
         let opened = opened_report(&*crate::reader_policy::opener(), provider, None);
         return described(source, opened, |report| MediaFingerprint {
-            content_sha256: None,
-            byte_length: None,
-            modified_ms: None,
             streams: Some(StreamTopology {
                 video: Some(VideoStreamShape::new(report.width, report.height, None)),
                 audio: None,
             }),
-            duration_ticks: None,
-            color: None,
+            ..MediaFingerprint::default()
         })
         .map(Some);
     }
@@ -575,7 +571,7 @@ fn provider_original(
             audio: None,
         }),
         duration_ticks: report.timing.duration(),
-        color: None,
+        ..MediaFingerprint::default()
     })
     .map(Some)
 }
@@ -882,6 +878,7 @@ fn probe_media(
             audio: audio_shape,
         }),
         duration_ticks: facts.end,
+        start_ticks: facts.start,
         color: video.and_then(|video| video.color),
     };
     Ok(ProbedMedia {

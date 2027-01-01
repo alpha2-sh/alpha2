@@ -47,7 +47,8 @@ test("an import records what every host measures", { skip }, async () => {
     const match = compareFingerprints(wasm, recorded, found);
     const measured =
       (found.duration_ticks === undefined) ===
-      (recorded.duration_ticks === undefined);
+        (recorded.duration_ticks === undefined) &&
+      Math.abs((found.start_ticks ?? 0) - (recorded.start_ticks ?? 0)) <= 1;
     if (match.kind !== "consistent" || !measured) differing.push(file);
   }
   assert.deepEqual(differing.sort(), Object.keys(UNLIKE_THE_ENGINE));

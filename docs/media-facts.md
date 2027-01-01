@@ -27,6 +27,14 @@ A file is as long as its last presented packet: `fingerprint.duration_ticks` is 
 
 What reads a length needs one: fitting media to it, or trimming to an open end. A file without a length plays, and composes when `trim_end` is given.
 
+### Start
+
+`fingerprint.start_ticks` is where the first picture or sound is, on the same timeline. Most files begin at 0 and have none. A transport stream counts from any time, and a recording or an edit can begin late.
+
+- It is the earliest presentation time over all video and audio tracks, in the order they are shown. An encoder's delay at the start of a sound counts as sound.
+- It is absent at 0 and below, and without a length. A comparison never reads it.
+- Before it the file has nothing to show. To play a whole file, start its clip's `source_range` at `start_ticks` and end it at `duration_ticks`.
+
 ### Remote files
 
 A remote file is measured by range requests. Raw AAC, and MP3 without a usable frame count, can only be counted from the first frame to the last: up to 64 MiB they are read whole, and above that the length is absent. The limit depends only on the format and the byte length.
@@ -50,6 +58,14 @@ A still has the size and the turn its header gives, and square pixels: a print r
 | WebP, lossy | The alpha flag, or an `ALPH` chunk | Without both | - |
 | WebP, lossless | The alpha flag or the `alpha_is_used` bit | - | Without both, since the format calls that bit a hint |
 
+### Frame rate
+
+The rate a container declares is never used: it is a guess for variable rates, and a browser does not give it.
+
+- Evenly spaced pictures give the rate of the straight line through their times. A picture that is missing, and a first picture shown at another time than the rest, do not change it.
+- That rate becomes the nearest whole or NTSC rate (such as 30000/1001) when the difference is under 0.026 %, or under what rounded times, such as the milliseconds of Matroska, leave open. Any other rate is kept to a thousandth.
+- When more than a quarter of the intervals differ from the middle one by over a quarter, the rate is variable: it is the number of pictures over the time they span.
+
 ## Edit lists
 
 An MP4 or MOV track can play pieces of its media, each a range that an edit names.
@@ -59,14 +75,6 @@ An MP4 or MOV track can play pieces of its media, each a range that an edit name
 - The last picture of a piece ends where its edit ends. Pictures wholly outside every edit are decoded where others need them, and not shown.
 - An edit without media is a gap: nothing plays in it.
 - Movie fragments keep the times their composition offsets state, negative ones included.
-
-### Frame rate
-
-The rate a container declares is never used: it is a guess for variable rates, and a browser does not give it.
-
-- Evenly spaced pictures give the rate of the straight line through their times. A picture that is missing, and a first picture shown at another time than the rest, do not change it.
-- That rate becomes the nearest whole or NTSC rate (such as 30000/1001) when the difference is under 0.026 %, or under what rounded times, such as the milliseconds of Matroska, leave open. Any other rate is kept to a thousandth.
-- When more than a quarter of the intervals differ from the middle one by over a quarter, the rate is variable: it is the number of pictures over the time they span.
 
 ## Sound
 

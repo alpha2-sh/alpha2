@@ -262,6 +262,7 @@ interface BridgeRuntime {
   thumbnail?: RuntimeAsset["thumbnail"];
   width?: number;
   height?: number;
+  start?: number;
   duration?: number;
   hasAudio?: boolean;
   audioDecodable?: boolean;
@@ -2074,6 +2075,7 @@ export function createBrowserBridge(
               "raster",
               "width",
               "height",
+              "start",
               "duration",
               "hasAudio",
               "audioDecodable",

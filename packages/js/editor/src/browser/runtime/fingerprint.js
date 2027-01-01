@@ -12,7 +12,7 @@ import {
   streamVisibleSize,
 } from "alpha2/mediabunny";
 import { ALL_FORMATS, EncodedPacketSink, Input } from "mediabunny";
-import { engineLoader, mediaEndTicks } from "./media-end.js";
+import { engineLoader, mediaEndTicks, mediaStartTicks } from "./media-end.js";
 import { mediaSource } from "./range-file.js";
 import { orUnstated } from "./read-failure.js";
 
@@ -54,7 +54,7 @@ export async function fingerprintFile(file, kind, options = {}) {
 /** @typedef {import("./sound-shape.js").SoundShape} SoundShape */
 
 /**
- * What the demuxer sees: the shapes of the default tracks, duration and declared color. `audio` is
+ * What the demuxer sees: the shapes of the default tracks, start, duration and declared color. `audio` is
  * recorded in place of a header that leaves out its spectral band replication or parametric stereo.
  * Rejects when the file could not be read.
  * @param {import("./media-end.js").MediaFile} file
@@ -100,9 +100,11 @@ export async function probeEvidence(
           : header;
     }
     const duration_ticks = await mediaEndTicks(input, file, engine);
+    const start_ticks = await mediaStartTicks(input, file, duration_ticks);
     return {
       streams,
       ...(duration_ticks === null ? {} : { duration_ticks }),
+      ...(start_ticks === null ? {} : { start_ticks }),
       ...(color ? { color } : {}),
     };
   } finally {

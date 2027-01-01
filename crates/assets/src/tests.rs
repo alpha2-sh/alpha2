@@ -35,6 +35,7 @@ fn fingerprint() -> MediaFingerprint {
             audio: Some(AudioStreamShape::new(2, 48_000)),
         }),
         duration_ticks: Some(MediaTime(1_200_000)),
+        start_ticks: None,
         color: Some(ColorMetadata::default()),
     }
 }
@@ -1177,6 +1178,26 @@ fn a_catalog_with_malformed_evidence_is_refused_where_it_is_malformed() {
     );
     assert_eq!(upper.malformed_part(), Some("content_sha256"));
     assert_eq!(fingerprint().malformed_part(), None);
+    let starting = |start: i64, end: Option<i64>| MediaFingerprint {
+        start_ticks: Some(MediaTime::from_ticks(start)),
+        duration_ticks: end.map(MediaTime::from_ticks),
+        ..fingerprint()
+    };
+    for (start, end) in [(0, Some(1)), (5, Some(6)), (5, None)] {
+        assert_eq!(
+            starting(start, end).malformed_part(),
+            None,
+            "{start} {end:?}"
+        );
+    }
+    for (start, end) in [(-1, None), (-1, Some(6)), (6, Some(6)), (7, Some(6))] {
+        let malformed = starting(start, end).malformed_part();
+        assert_eq!(malformed, Some("start_ticks"), "{start} {end:?}");
+    }
+    assert_eq!(
+        compare(&starting(5, Some(600_000)), &starting(7, Some(600_000))),
+        compare(&starting(5, Some(600_000)), &starting(5, Some(600_000))),
+    );
 }
 
 #[test]
