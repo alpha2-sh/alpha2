@@ -5862,6 +5862,444 @@
     }
    ]
   },
+  "sound-past-pictures.webm": {
+   "remux": {
+    "tracks": [
+     {
+      "codec": "vp9",
+      "codec_id": "V_VP9",
+      "color": {
+       "primaries": "unknown",
+       "range": "tv",
+       "space": "unknown",
+       "transfer": "unknown"
+      },
+      "default": true,
+      "duration": null,
+      "first_packets": [
+       [
+        0,
+        0,
+        33,
+        1,
+        34,
+        "1d4e43353fc07512707eb9631d15ff230440c5ff13a189ad0cc1f84f84521b4e",
+        0,
+        0
+       ],
+       [
+        33,
+        33,
+        33,
+        0,
+        27,
+        "21513156a2f64c7335e4ab63385b6bbc2265dbda862ddf837606f94e23d3d892",
+        0,
+        0
+       ],
+       [
+        67,
+        67,
+        33,
+        0,
+        27,
+        "ebd141cf4dad6fd36d2da9319623291fdf72642cefa7d4d99fb1623dc951ba7f",
+        0,
+        0
+       ],
+       [
+        100,
+        100,
+        33,
+        0,
+        27,
+        "d3b87afb7b5175b2743f53a588567147ea6153962c15eef684804c7a78881b28",
+        0,
+        0
+       ],
+       [
+        133,
+        133,
+        33,
+        0,
+        28,
+        "f0d882269999c55e9a4accb528e931706646650a8ba926330153fed536074f1a",
+        0,
+        0
+       ],
+       [
+        167,
+        167,
+        33,
+        0,
+        28,
+        "38a58c49723d6f2f661850efb1d8a592b03c8b326c484cd79192032fc968bf38",
+        0,
+        0
+       ],
+       [
+        200,
+        200,
+        33,
+        0,
+        28,
+        "24f13d43c85cce991774cc8d4ea2119441fe553fd3507bdc7f42d326dae43e0c",
+        0,
+        0
+       ],
+       [
+        233,
+        233,
+        33,
+        0,
+        28,
+        "ba8c6055c625832acd4c1cce5322ccf53858419d136434fa186f5f9b87c4030a",
+        0,
+        0
+       ]
+      ],
+      "height": 48,
+      "id": 1,
+      "index": 0,
+      "kind": "video",
+      "language": null,
+      "orientation": {
+       "mirror": false,
+       "rotation": 0
+      },
+      "packet_count": 37,
+      "packets_sha256": "e4126feaf73268d7b03bff4d7a830ddde856d5a7268af5539cff0fd0b3af2683",
+      "sar": "1:1",
+      "time_base": "1/1000",
+      "timescale": 1000,
+      "title": null,
+      "width": 64
+     },
+     {
+      "bits_per_sample": null,
+      "channel_layout": "mono",
+      "channels": 1,
+      "codec": "opus",
+      "codec_id": "A_OPUS",
+      "default": true,
+      "duration": null,
+      "first_packets": [
+       [
+        -7,
+        -7,
+        20,
+        1,
+        115,
+        "a827015aa2d677cad1194f621fe85215d8ae4c375c0a29e76c5e76023b418991",
+        312,
+        0
+       ],
+       [
+        14,
+        14,
+        20,
+        1,
+        73,
+        "5e4639e7334eb75795cbb6ab6aa8d26b9d51c94ff73c8ecdaefd8ef4e0b119ba",
+        0,
+        0
+       ],
+       [
+        34,
+        34,
+        20,
+        1,
+        77,
+        "c9f79ed6ae9ad2c4c52c1dfa33639552311473482c3444cdaaa63689ad9384b3",
+        0,
+        0
+       ],
+       [
+        54,
+        54,
+        20,
+        1,
+        79,
+        "adf58e7233b1f1a0f7dcfe80cb7e71cdab07a11ffaf9e10000dacf27d9a55ad6",
+        0,
+        0
+       ],
+       [
+        74,
+        74,
+        20,
+        1,
+        81,
+        "62bb7e91b63226bf81006f27ba23c9583cdaa0194a9c2f0eef6dde33190ce983",
+        0,
+        0
+       ],
+       [
+        94,
+        94,
+        20,
+        1,
+        79,
+        "ff5ef616c521c43b9581dbc26e2600f6df3e2158d25cbc6e57e59378674de857",
+        0,
+        0
+       ],
+       [
+        114,
+        114,
+        20,
+        1,
+        81,
+        "58cc940dc9e9ec411068485da6da6e0d4c429173051ec6ddc6056c0e6307c19f",
+        0,
+        0
+       ],
+       [
+        134,
+        134,
+        20,
+        1,
+        76,
+        "a1f8806a756fa158fba7b7f6e8bb20bead985d13b4c7607423fb5b72cb389c09",
+        0,
+        0
+       ]
+      ],
+      "id": 2,
+      "index": 1,
+      "initial_padding": 312,
+      "kind": "audio",
+      "language": null,
+      "packet_count": 62,
+      "packets_sha256": "052802463754fa77eb23ba4e75482c2e4b05debdbf5443fb17c1d9db245293be",
+      "sample_rate": 48000,
+      "speakers": [
+       "FC"
+      ],
+      "time_base": "1/1000",
+      "timescale": 1000,
+      "title": null
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "codec": "vp9",
+     "codec_id": "V_VP9",
+     "color": {
+      "primaries": "unknown",
+      "range": "tv",
+      "space": "unknown",
+      "transfer": "unknown"
+     },
+     "default": true,
+     "duration": null,
+     "first_packets": [
+      [
+       0,
+       0,
+       33,
+       1,
+       34,
+       "1d4e43353fc07512707eb9631d15ff230440c5ff13a189ad0cc1f84f84521b4e",
+       0,
+       0
+      ],
+      [
+       33,
+       33,
+       33,
+       0,
+       27,
+       "21513156a2f64c7335e4ab63385b6bbc2265dbda862ddf837606f94e23d3d892",
+       0,
+       0
+      ],
+      [
+       67,
+       67,
+       33,
+       0,
+       27,
+       "ebd141cf4dad6fd36d2da9319623291fdf72642cefa7d4d99fb1623dc951ba7f",
+       0,
+       0
+      ],
+      [
+       100,
+       100,
+       33,
+       0,
+       27,
+       "d3b87afb7b5175b2743f53a588567147ea6153962c15eef684804c7a78881b28",
+       0,
+       0
+      ],
+      [
+       133,
+       133,
+       33,
+       0,
+       28,
+       "f0d882269999c55e9a4accb528e931706646650a8ba926330153fed536074f1a",
+       0,
+       0
+      ],
+      [
+       167,
+       167,
+       33,
+       0,
+       28,
+       "38a58c49723d6f2f661850efb1d8a592b03c8b326c484cd79192032fc968bf38",
+       0,
+       0
+      ],
+      [
+       200,
+       200,
+       33,
+       0,
+       28,
+       "24f13d43c85cce991774cc8d4ea2119441fe553fd3507bdc7f42d326dae43e0c",
+       0,
+       0
+      ],
+      [
+       233,
+       233,
+       33,
+       0,
+       28,
+       "ba8c6055c625832acd4c1cce5322ccf53858419d136434fa186f5f9b87c4030a",
+       0,
+       0
+      ]
+     ],
+     "height": 48,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": null,
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 37,
+     "packets_sha256": "e4126feaf73268d7b03bff4d7a830ddde856d5a7268af5539cff0fd0b3af2683",
+     "sar": "1:1",
+     "time_base": "1/1000",
+     "timescale": 1000,
+     "title": null,
+     "width": 64
+    },
+    {
+     "bits_per_sample": null,
+     "channel_layout": "mono",
+     "channels": 1,
+     "codec": "opus",
+     "codec_id": "A_OPUS",
+     "default": true,
+     "duration": null,
+     "first_packets": [
+      [
+       -7,
+       -7,
+       20,
+       1,
+       115,
+       "a827015aa2d677cad1194f621fe85215d8ae4c375c0a29e76c5e76023b418991",
+       312,
+       0
+      ],
+      [
+       14,
+       14,
+       20,
+       1,
+       73,
+       "5e4639e7334eb75795cbb6ab6aa8d26b9d51c94ff73c8ecdaefd8ef4e0b119ba",
+       0,
+       0
+      ],
+      [
+       34,
+       34,
+       20,
+       1,
+       77,
+       "c9f79ed6ae9ad2c4c52c1dfa33639552311473482c3444cdaaa63689ad9384b3",
+       0,
+       0
+      ],
+      [
+       54,
+       54,
+       20,
+       1,
+       79,
+       "adf58e7233b1f1a0f7dcfe80cb7e71cdab07a11ffaf9e10000dacf27d9a55ad6",
+       0,
+       0
+      ],
+      [
+       74,
+       74,
+       20,
+       1,
+       81,
+       "62bb7e91b63226bf81006f27ba23c9583cdaa0194a9c2f0eef6dde33190ce983",
+       0,
+       0
+      ],
+      [
+       94,
+       94,
+       20,
+       1,
+       79,
+       "ff5ef616c521c43b9581dbc26e2600f6df3e2158d25cbc6e57e59378674de857",
+       0,
+       0
+      ],
+      [
+       114,
+       114,
+       20,
+       1,
+       81,
+       "58cc940dc9e9ec411068485da6da6e0d4c429173051ec6ddc6056c0e6307c19f",
+       0,
+       0
+      ],
+      [
+       134,
+       134,
+       20,
+       1,
+       76,
+       "a1f8806a756fa158fba7b7f6e8bb20bead985d13b4c7607423fb5b72cb389c09",
+       0,
+       0
+      ]
+     ],
+     "id": 2,
+     "index": 1,
+     "initial_padding": 312,
+     "kind": "audio",
+     "language": null,
+     "packet_count": 62,
+     "packets_sha256": "052802463754fa77eb23ba4e75482c2e4b05debdbf5443fb17c1d9db245293be",
+     "sample_rate": 48000,
+     "speakers": [
+      "FC"
+     ],
+     "time_base": "1/1000",
+     "timescale": 1000,
+     "title": null
+    }
+   ]
+  },
   "subtitle-first.mkv": {
    "tracks": [
     {

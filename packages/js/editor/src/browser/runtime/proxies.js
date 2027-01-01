@@ -2,8 +2,8 @@
 // reopened project previews before its files are relinked. The engine decides whether a proxy may
 // stand in for its source. Proxies stream to their file while encoding; only a browser without
 // writable OPFS keeps them in memory, for this page and within a size limit.
-import { ALL_FORMATS, Input } from "mediabunny";
-import { defaultVideoTrack } from "alpha2/mediabunny";
+import { Input } from "mediabunny";
+import { INPUT_FORMATS, defaultVideoTrack } from "alpha2/mediabunny";
 import { MAX_CANVAS_DIMENSION } from "alpha2/project";
 import { EditorError } from "../../core/document.js";
 import { convertInWorker } from "../proxy-worker.js";
@@ -330,7 +330,10 @@ export class ProxyStore {
 }
 
 async function targetSizeOf(file, longEdge, engine) {
-  const input = new Input({ source: mediaSource(file), formats: ALL_FORMATS });
+  const input = new Input({
+    source: mediaSource(file),
+    formats: INPUT_FORMATS,
+  });
   try {
     const video = await defaultVideoTrack(input);
     if (!video) throw proxyWithoutVideo(file);

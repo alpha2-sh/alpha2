@@ -17,9 +17,11 @@ export type {
 export {
   defaultAudioTrack,
   defaultVideoTrack,
+  pictureSpanTicks,
   removedEncoderDelay,
 } from "./mediabunny/shared.js";
 export { shownPictureTimes } from "./mediabunny/picture-sink.js";
+export { INPUT_FORMATS } from "./mediabunny/input-formats.js";
 export {
   MediabunnyVideoDecoder,
   type MediabunnyVideoDecoderOptions,

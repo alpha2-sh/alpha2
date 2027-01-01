@@ -109,6 +109,16 @@ export function validFingerprint(fingerprint: unknown): boolean {
   const duration = fingerprint.duration_ticks;
   if (duration != null && !(safeInteger(duration) && duration >= 0))
     return false;
+  const start = fingerprint.start_ticks;
+  if (
+    start != null &&
+    !(
+      safeInteger(start) &&
+      start >= 0 &&
+      (duration == null || start < duration)
+    )
+  )
+    return false;
   if (fingerprint.color != null && !consistentColor(fingerprint.color))
     return false;
   const streams = fingerprint.streams;

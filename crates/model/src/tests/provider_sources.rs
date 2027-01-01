@@ -17,6 +17,7 @@ fn fingerprints_round_trip_and_are_checked() {
             audio: Some(crate::AudioStreamShape::new(2, 48_000)),
         }),
         duration_ticks: Some(MediaTime(120_000)),
+        start_ticks: None,
         color: Some(alpha2_media::ColorMetadata::default()),
     };
     project.sources[0].fingerprint = Some(fingerprint.clone());
@@ -262,6 +263,7 @@ fn latex_and_pdf_sources_are_checked_against_their_limits_and_locators() {
         modified_ms: None,
         streams: None,
         duration_ticks: None,
+        start_ticks: None,
         color: None,
     });
     assert!(matches!(
@@ -302,6 +304,7 @@ fn source_made_by_round_trips() {
             modified_ms: None,
             streams: None,
             duration_ticks: Some(MediaTime(120_000)),
+            start_ticks: None,
             color: None,
         }),
         plugin: Some(crate::MadeByPlugin {

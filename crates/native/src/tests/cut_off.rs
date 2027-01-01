@@ -268,3 +268,183 @@ fn a_file_replaced_or_deleted_while_it_is_read_is_read_to_its_end() {
         }
     }
 }
+
+const CUT_MESSAGE: &str = "corrupt input at end of file (strict decode policy)";
+
+fn cut_recordings(directory: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let fast_start = corpus("h264-pcm-index-first.mov");
+    let data = std::fs::read(&fast_start).expect("file");
+    let movie = cut_to(directory, "cut.mov", &data[..data.len() * 2 / 3]);
+    let sized = corpus("h264-pcm-index-first.mkv");
+    let mut live = std::fs::read(&sized).expect("file");
+    let segment = live
+        .windows(4)
+        .position(|bytes| bytes == [0x18, 0x53, 0x80, 0x67])
+        .expect("a segment");
+    live[segment + 4..segment + 12].copy_from_slice(&[1, 255, 255, 255, 255, 255, 255, 255]);
+    let matroska = cut_to(directory, "cut.mkv", &live[..109_916]);
+    vec![(movie, fast_start), (matroska, sized)]
+}
+
+fn measured_ends(path: &Path) -> alpha2_host_media::ends::MediaEnds {
+    alpha2_host_media::ends::media_ends(&path.into(), &CancelToken::default())
+        .expect("ends")
+        .expect("a file this layer reads")
+}
+
+fn picture_times(path: &Path) -> Vec<MediaTime> {
+    let mut decoder = NativeDecoder::open(path).expect("pictures");
+    std::iter::from_fn(|| match decoder.decode_next(&CancelToken::default()) {
+        Ok(DecodeEvent::Video(frame)) => Some(frame.pts),
+        Ok(DecodeEvent::EndOfStream) => None,
+        other => panic!("{other:?}"),
+    })
+    .collect()
+}
+
+fn seek_at(time: MediaTime) -> DecodeRequest {
+    DecodeRequest {
+        time,
+        ..seek_request(0)
+    }
+}
+
+#[test]
+fn a_file_cut_short_gives_every_whole_picture_and_refuses_what_follows() {
+    let directory = alpha2_test_support::scratch_dir("cut-pictures");
+    for (cut, whole) in cut_recordings(&directory) {
+        let name = cut.display().to_string();
+        let ends = measured_ends(&cut);
+        assert!(ends.cut_short && !measured_ends(&whole).cut_short, "{name}");
+        let end = ends.file.expect("an end");
+        let pictures_end = ends.tracks[0].expect("the pictures' end");
+        let whole_times = picture_times(&whole);
+        let held = whole_times
+            .iter()
+            .copied()
+            .filter(|time| *time < pictures_end)
+            .collect::<Vec<_>>();
+        assert!(held.len() > 10 && held.len() < whole_times.len(), "{name}");
+
+        let mut decoder = NativeDecoder::open(cut.as_path()).expect("pictures");
+        for time in &held {
+            let given = decoder
+                .decode_next(&CancelToken::default())
+                .unwrap_or_else(|error| panic!("{name} at {time:?}: {error}"));
+            assert!(
+                matches!(given, DecodeEvent::Video(frame) if frame.pts == *time),
+                "{name}"
+            );
+        }
+        for _ in 0..2 {
+            let refused = decoder
+                .decode_next(&CancelToken::default())
+                .expect_err("the cut");
+            assert!(refused.to_string().contains(CUT_MESSAGE), "{refused}");
+        }
+
+        let mut decoder = NativeDecoder::open(cut.as_path()).expect("pictures");
+        for time in held.iter().rev() {
+            let given = decoder
+                .seek(seek_at(*time), &CancelToken::default())
+                .unwrap_or_else(|error| panic!("{name} at {time:?}: {error}"));
+            assert!(
+                matches!(given.event, DecodeEvent::Video(frame) if frame.pts == *time),
+                "{name}"
+            );
+        }
+        let last = decoder
+            .seek(
+                seek_at(MediaTime::from_ticks(end.ticks() - 1)),
+                &CancelToken::default(),
+            )
+            .expect("the last picture is shown to the end of the file's media");
+        assert!(
+            matches!(last.event, DecodeEvent::Video(frame) if Some(&frame.pts) == held.last()),
+            "{name}"
+        );
+        let refused = decoder
+            .seek(seek_at(end), &CancelToken::default())
+            .expect_err("past the cut");
+        assert!(refused.to_string().contains(CUT_MESSAGE), "{refused}");
+        decoder
+            .seek(seek_at(held[0]), &CancelToken::default())
+            .expect("the decoder goes on after a refusal");
+    }
+}
+
+#[test]
+fn a_file_cut_short_gives_its_whole_sound_and_refuses_what_follows() {
+    let directory = alpha2_test_support::scratch_dir("cut-sound");
+    for (cut, _) in cut_recordings(&directory) {
+        let name = cut.display().to_string();
+        let mut tolerant = NativeAudioDecoder::open(cut.as_path(), 48_000).expect("sound");
+        tolerant.set_decode_policy(DecodePolicy::Tolerant);
+        let (held, _) = drained(&mut tolerant);
+        let mut strict = NativeAudioDecoder::open(cut.as_path(), 48_000).expect("sound");
+        for block in 0..held {
+            strict
+                .decode_next(&CancelToken::default())
+                .unwrap_or_else(|error| panic!("{name}, block {block} of {held}: {error}"));
+        }
+        let refused = strict
+            .decode_next(&CancelToken::default())
+            .expect_err("the cut");
+        assert!(refused.to_string().contains(CUT_MESSAGE), "{refused}");
+    }
+}
+
+#[test]
+fn damage_before_the_end_of_a_cut_file_is_refused_where_it_is() {
+    let directory = alpha2_test_support::scratch_dir("cut-and-damaged");
+    let (cut, _) = cut_recordings(&directory).remove(0);
+    let held = pictures(cut.as_path(), DecodePolicy::Strict).given;
+    let mut input = alpha2_ffmpeg_bridge::open_input(
+        alpha2_ffmpeg_bridge::InputLocation::File(&cut),
+        c"mov",
+        None,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let middle = loop {
+        let packet = input.read_packet().expect("packet").expect("a packet");
+        if packet.stream_index == 0 && packet.pts > 0 {
+            break usize::try_from(packet.pos).expect("position");
+        }
+    };
+    let mut data = std::fs::read(&cut).expect("file");
+    data[middle..middle + 4].copy_from_slice(&[0xff; 4]);
+    let damaged = cut_to(&directory, "damaged.mov", &data);
+    let ending = pictures(damaged.as_path(), DecodePolicy::Strict);
+    assert!(ending.failed && ending.given < held, "{}", ending.given);
+}
+
+#[test]
+fn pictures_lost_to_damage_before_a_cut_fail_a_strict_decode_at_the_end() {
+    let directory = alpha2_test_support::scratch_dir("cut-after-damage");
+    let (_, whole) = cut_recordings(&directory).remove(1);
+    let mut input = alpha2_ffmpeg_bridge::open_input(
+        alpha2_ffmpeg_bridge::InputLocation::File(&whole),
+        c"matroska",
+        None,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let mut blocks = Vec::new();
+    while let Some(packet) = input.read_packet().expect("packet") {
+        if packet.stream_index == 0 {
+            blocks.push(usize::try_from(packet.pos).expect("position"));
+        }
+    }
+    let mut data = std::fs::read(&whole).expect("file");
+    data.truncate(blocks[150] + 4);
+    let held = pictures(
+        cut_to(&directory, "cut-only.mkv", &data).as_path(),
+        DecodePolicy::Strict,
+    );
+    assert!(held.failed && held.given >= 149, "{}", held.given);
+    for byte in &mut data[blocks[130] - 2..blocks[130] + 8] {
+        *byte ^= 0xff;
+    }
+    let path = cut_to(&directory, "damaged.mkv", &data);
+    let strict = pictures(path.as_path(), DecodePolicy::Strict);
+    assert!(strict.failed && strict.given <= 130, "{}", strict.given);
+}

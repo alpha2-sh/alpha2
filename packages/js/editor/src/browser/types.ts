@@ -182,7 +182,9 @@ export interface RuntimeAsset {
   /** Display size in pixels, where the media has one. */
   readonly width?: number;
   readonly height?: number;
-  /** Seconds; 0 for a still. */
+  /** Seconds to the first picture or sound on the file's own timeline; 0 for most files. */
+  readonly start?: number;
+  /** Seconds to the end on the same timeline; 0 for a still. */
   readonly duration?: number;
   /** Whether the file has an audio stream, as the document records in `has_audio`. */
   readonly hasAudio?: boolean;

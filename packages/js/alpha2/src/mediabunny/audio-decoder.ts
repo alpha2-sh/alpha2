@@ -1,4 +1,5 @@
-import { ALL_FORMATS, EncodedPacketSink, Input, type Source } from "mediabunny";
+import { EncodedPacketSink, Input, type Source } from "mediabunny";
+import { INPUT_FORMATS } from "./input-formats.js";
 import { raceAbort, throwIfAborted } from "../abort.js";
 import { readAudioSpeakers } from "../audio-layout.js";
 import { coded } from "../coded-error.js";
@@ -94,7 +95,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     const source: Source = mediaSource(resource, {
       cacheBytes: SOURCE_CACHE_BYTES,
     });
-    const input = new Input({ source, formats: ALL_FORMATS });
+    const input = new Input({ source, formats: INPUT_FORMATS });
     try {
       return await raceAbort(
         MediabunnyAudioDecoder.#opened(

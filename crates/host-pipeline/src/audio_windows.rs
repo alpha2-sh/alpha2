@@ -104,7 +104,38 @@ const IDLE_DECODERS_OF_ALL_STREAMS: usize = 8;
 
 const MOST_STREAMS_DECODING_AT_ONCE: usize = 8;
 
+const FILTER_READAHEAD_SAMPLES: i64 = 4_096;
+
 const LOOK_FOR_PROGRESS: Duration = Duration::from_millis(100);
+
+struct SourceCut {
+    sample: i64,
+    error: DecodeError,
+}
+
+impl SourceCut {
+    fn met_by<D: WindowedAudioDecoder>(
+        read: &WindowRead<'_, D>,
+        decoder: &D,
+        span: (i64, i64),
+        error: DecodeError,
+    ) -> Result<Self, AudioWindowError> {
+        let Some(end) = decoder.cut_end() else {
+            return Err(AudioWindowError::Decode(error));
+        };
+        let sample = ticks_to_samples_ceil(end.ticks(), read.sample_rate);
+        let cut = Self { sample, error };
+        cut.check(span)?;
+        Ok(cut)
+    }
+
+    fn check(&self, (start, end): (i64, i64)) -> Result<(), AudioWindowError> {
+        if start >= self.sample || end > self.sample.saturating_add(FILTER_READAHEAD_SAMPLES) {
+            return Err(AudioWindowError::Decode(self.error.clone()));
+        }
+        Ok(())
+    }
+}
 
 struct SourceWindow {
     id: u64,
@@ -114,6 +145,7 @@ struct SourceWindow {
     covered_start: i64,
     /// Past the window the source is silent.
     ended: bool,
+    cut: Option<SourceCut>,
     /// A read before this moves backward, as a reversed clip reads.
     last_start: i64,
 }
@@ -296,7 +328,7 @@ impl<D: WindowedAudioDecoder> StreamAudio<D> {
     fn jump(
         &mut self,
         read: &WindowRead<'_, D>,
-        start: i64,
+        (start, end): (i64, i64),
         backward: bool,
     ) -> Result<SourceWindow, AudioWindowError> {
         let jumping = self
@@ -318,7 +350,7 @@ impl<D: WindowedAudioDecoder> StreamAudio<D> {
         } else {
             start
         };
-        let block = seek_to(&mut decoder.decoder, read, seek_start)?;
+        let (block, cut) = seek_to(&mut decoder.decoder, read, seek_start, (start, end))?;
         let ended = block.is_none();
         let samples = block.unwrap_or_else(|| AudioBlock {
             start_sample: seek_start,
@@ -331,6 +363,7 @@ impl<D: WindowedAudioDecoder> StreamAudio<D> {
             samples,
             covered_start: seek_start.min(start),
             ended,
+            cut,
             last_start: start,
         })
     }
@@ -339,16 +372,20 @@ impl<D: WindowedAudioDecoder> StreamAudio<D> {
         &mut self,
         read: &WindowRead<'_, D>,
         window: &mut SourceWindow,
+        end: i64,
     ) -> Result<(), AudioWindowError> {
         if !self.has_idle_decoder() {
             self.open(read)?;
         }
         let decoder = self.longest_unused_movable_decoder()?;
         decoder.filling = Filling::GrownByLaterReads(window.id);
-        match seek_to(&mut decoder.decoder, read, window.end())? {
+        let span = (window.last_start, end);
+        let (block, cut) = seek_to(&mut decoder.decoder, read, window.end(), span)?;
+        match block {
             Some(block) => append_audio_block(&mut window.samples, block)?,
             None => window.ended = true,
         }
+        window.cut = cut;
         Ok(())
     }
 
@@ -362,10 +399,14 @@ impl<D: WindowedAudioDecoder> StreamAudio<D> {
         continued: bool,
         limit: u64,
     ) -> Result<(), AudioWindowError> {
+        let span = (window.last_start, end);
+        if let Some(cut) = &window.cut {
+            cut.check(span)?;
+        }
         if !window.holds(end) {
             window.reserve_to(&read.source.0, end, limit)?;
             if self.filler(window.id).is_none() {
-                self.resume_with_another_decoder(read, window)?;
+                self.resume_with_another_decoder(read, window, end)?;
             }
             let decoder = self
                 .filler(window.id)
@@ -376,11 +417,14 @@ impl<D: WindowedAudioDecoder> StreamAudio<D> {
             }
             while !window.holds(end) {
                 beat_request();
-                match decoder
-                    .decoder
-                    .decode_next(read.cancel)
-                    .map_err(AudioWindowError::Decode)?
-                {
+                let event = match decoder.decoder.decode_next(read.cancel) {
+                    Ok(event) => event,
+                    Err(error) => {
+                        window.cut = Some(SourceCut::met_by(read, &decoder.decoder, span, error)?);
+                        DecodeEvent::EndOfStream
+                    }
+                };
+                match event {
                     DecodeEvent::Audio(block) => append_audio_block(&mut window.samples, block)?,
                     DecodeEvent::EndOfStream => window.ended = true,
                     DecodeEvent::Retry | DecodeEvent::Video(_) => {}
@@ -430,7 +474,7 @@ impl<D: WindowedAudioDecoder> StreamAudio<D> {
                         && start < last
                         && last - start <= backward_readahead(read.sample_rate)
                 });
-                let window = self.jump(read, start, backward)?;
+                let window = self.jump(read, (start, end), backward)?;
                 (window, backward)
             };
             window.last_start = start;
@@ -553,7 +597,8 @@ fn seek_to<D: WindowedAudioDecoder>(
     decoder: &mut D,
     read: &WindowRead<'_, D>,
     start: i64,
-) -> Result<Option<AudioBlock>, AudioWindowError> {
+    span: (i64, i64),
+) -> Result<(Option<AudioBlock>, Option<SourceCut>), AudioWindowError> {
     beat_request();
     let request = DecodeRequest {
         source: read.source.0.clone(),
@@ -563,14 +608,14 @@ fn seek_to<D: WindowedAudioDecoder>(
     };
     match decoder.seek(request, read.cancel) {
         Ok(result) => match result.event {
-            DecodeEvent::Audio(block) => Ok(Some(block)),
+            DecodeEvent::Audio(block) => Ok((Some(block), None)),
             _ => Err(AudioWindowError::Broken(format!(
                 "audio source {} did not decode a block",
                 read.source.0.as_str()
             ))),
         },
-        Err(DecodeError::OutOfRange) => Ok(None),
-        Err(error) => Err(AudioWindowError::Decode(error)),
+        Err(DecodeError::OutOfRange) => Ok((None, None)),
+        Err(error) => SourceCut::met_by(read, decoder, span, error).map(|cut| (None, Some(cut))),
     }
 }
 

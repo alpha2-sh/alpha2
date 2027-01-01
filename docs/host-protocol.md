@@ -179,6 +179,8 @@ Inspects which media each project source would read and reports blocking issues,
 
 - Returns `{ "catalog": ..., "report": ... }` (`AssetCatalog` and `ConformReport` in `alpha2/assets`). `report.ready` is `false` if any issue blocks.
 - An original that is read must have what its source's `kind` stands for: a picture for `video` and `image`, sound alpha2 reads for `audio`. Otherwise the blocking issue `missing_stream` names the `stream` (`video` or `audio`) and, for a sound track of another codec, the `codec`.
+- An original that ends before the media it declares, as a download or a recording that stopped does, has the issue `cut_short`, which never blocks. Its `duration_ticks` is that of the media it holds: a clip up to there exports, and one that goes past it fails with `MEDIA_DAMAGED`.
+- A file need not begin at 0: `fingerprint.start_ticks`, when present, is [where its first picture or sound is](media-facts.md#start). A clip of the whole file reads from there to `duration_ticks`.
 - An `offline` original and its `offline` issue include `path` when provided. `CONFORM_FAILED` messages format as `<source>: offline (<path> not found)` and note sibling files matching under different Unicode normalization when present.
 - What a host measured of a local file, and its SHA-256, are reused by later requests of the same host while the file's identity, length, modification time and change time are unchanged and its last change was at least 3 seconds before it was read. What a failed or stopped read left is not reused. A write that leaves all four unchanged (through a memory map on some network file systems) is not seen. `--max-requests 1` reads every file fresh.
 - Local paths are passed to FFmpeg as absolute `file:` URLs, so filenames like `take:1.mov` are never parsed as protocols.
@@ -249,7 +251,7 @@ Each container supports only codecs decoded by mainstream players (first listed 
 - A `wav` of 16-bit mono or stereo has the plain header of 44 bytes. Any other `wav` has a `WAVE_FORMAT_EXTENSIBLE` header with the channel mask of its layout: 68 bytes, or 80 with the `fact` chunk of `pcm-f32`. An odd number of sample bytes is followed by a zero byte that the `data` size does not count.
 - `capabilities.encode.containers` reports the same table (`id`, `extensions`, `audioOnlyExtensions`, `video`, `audio`, `defaultVideoCodec`, `defaultAudioCodec`), alongside `encode.video`, `encode.audio`, and `encode.output` (`{ "alpha", "tenBit" }`).
 - `mp4` and `mov` files have their index (`moov`) before the media data, so a player can start one from a plain link before it has the whole file. The host moves it there while `finalizing`, which writes the media data a second time in place.
-- Matroska and WebM store millisecond timestamps, so frames align to the frame grid within 0.5 ms. On reading, alpha2 puts the pictures of such a file, whichever program wrote it, back on the frame grid of a constant rate.
+- Matroska and WebM store millisecond timestamps, so frames align to the frame grid within 0.5 ms. The file states the frame rate the rounded times come from. On reading, alpha2 puts the pictures of such a file, whichever program wrote it, back on the frame grid of a constant rate.
 - Every export is SDR tagged BT.709 (primaries, transfer, matrix, limited range) in container and bitstream where supported (not MPEG-4 Part 2). Pixels are stored sRGB-encoded. Sources tagged BT.709 or sRGB produce identical codes; other matrices/ranges are converted, BT.2020 and Display P3 primaries convert to BT.709, and PQ/HLG sources are tone-mapped.
 
 ### Export result
@@ -387,7 +389,7 @@ Compiles compose specs and binds templates without a GPU or media reads (same AP
 | `requirements` | `spec` | `{media, texts}` (files needing `facts` via `conform`) |
 | `templates` | none | `{templates}` (built-in `alpha2/` templates) |
 
-`facts` has shape `{"media": {path: {width, height, frame_rate, duration_ticks, has_audio}}, "texts": {path: text}}` (unmuted videos require `has_audio`). `duration_ticks` is absent for a file whose [length](media-facts.md#length) cannot be measured; a `media` or `audio` node of such a file needs `trim_end`, `music_bed` refuses it, and a slideshow gives `seconds` instead of `fit_to`. Compile/bind failures return `INVALID_INPUT` with `details: {path, problem}` (e.g., `spec.body.children[2].path`, `data.title`).
+`facts` has shape `{"media": {path: {width, height, frame_rate, duration_ticks, start_ticks, has_audio}}, "texts": {path: text}}` (unmuted videos require `has_audio`). `duration_ticks` is absent for a file whose [length](media-facts.md#length) cannot be measured; a `media` or `audio` node of such a file needs `trim_end`, `music_bed` refuses it, and a slideshow gives `seconds` instead of `fit_to`. `start_ticks` is present for a file that [starts late](media-facts.md#start): without `trim_start` it plays from there. Compile/bind failures return `INVALID_INPUT` with `details: {path, problem}` (e.g., `spec.body.children[2].path`, `data.title`).
 
 ## `edit`
 

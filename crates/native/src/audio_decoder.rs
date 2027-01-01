@@ -264,6 +264,13 @@ impl Decoder for NativeAudioDecoder {
             Reader::Container(audio) => audio.watched(cancel, |stream| stream.decode_next(cancel)),
         }
     }
+
+    fn cut_end(&self) -> Option<MediaTime> {
+        match &self.0 {
+            Reader::Ffmpeg(audio) => audio.cut_end(),
+            Reader::Container(audio) => audio.stream.cut_end(),
+        }
+    }
 }
 
 #[cfg(feature = "timeline")]

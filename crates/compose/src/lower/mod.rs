@@ -195,6 +195,24 @@ impl Context<'_> {
         Ok(ticks)
     }
 
+    pub(crate) fn facts_start(&self, file: &str, field: &str) -> Result<i64, ComposeError> {
+        let Some(facts) = self.facts.media.get(file) else {
+            return Ok(0);
+        };
+        let start = facts.start_ticks.unwrap_or(0);
+        let end = facts.duration_ticks.unwrap_or(MAX_SERIALIZED_TICKS);
+        if start != 0 && !(0..end).contains(&start) {
+            return Err(Self::error(
+                field,
+                format!(
+                    "the facts give \"{file}\" a start of {start} ticks; a start is 0 or later, and \
+                     before the file's end"
+                ),
+            ));
+        }
+        Ok(start)
+    }
+
     fn speed_points(path: &str, media: &Media) -> Result<Vec<(i64, f64)>, ComposeError> {
         let field = format!("{path}.speed_points");
         if media.speed_points.is_empty() {

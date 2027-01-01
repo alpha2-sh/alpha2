@@ -1,6 +1,7 @@
 //! The Matroska and `WebM` demuxer.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::ops::Range;
 
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 use bytes::{Bytes, BytesMut};
@@ -130,10 +131,10 @@ struct Found {
     cluster_timestamp: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct TrackEnd {
     packets: usize,
-    latest: Option<i64>,
+    latest: Option<Range<i64>>,
 }
 
 #[derive(Debug)]
@@ -1272,13 +1273,13 @@ impl<'a> MatroskaReader<'a> {
             .map(TrackState::end_window)
             .collect::<Vec<_>>();
         let known = |index: usize| {
-            let end = self.ends.as_ref()?.tracks[index];
+            let end = self.ends.as_ref()?.tracks[index].clone();
             (end.packets >= windows[index]).then_some(end)
         };
         let known = (0..windows.len()).map(known).collect::<Vec<_>>();
         let mut ends = known
             .iter()
-            .map(|end| end.unwrap_or_default())
+            .map(|end| end.clone().unwrap_or_default())
             .collect::<Vec<_>>();
         let mut clocks = self
             .states
@@ -1312,16 +1313,14 @@ impl<'a> MatroskaReader<'a> {
             for pending in packets {
                 let end = &mut ends[index];
                 end.packets += 1;
-                end.latest = end.latest.max(Some(crate::packet_end(
-                    &self.states[index].described.info,
-                    &pending.packet,
-                )));
+                let until = crate::packet_end(&self.states[index].described.info, &pending.packet);
+                end.latest = crate::later(end.latest.take(), Some(pending.packet.pts..until));
             }
         }
         Ok(ends)
     }
 
-    fn tail_end(&mut self, index: usize) -> Result<Option<i64>, DemuxError> {
+    fn tail_end(&mut self, index: usize) -> Result<Option<Range<i64>>, DemuxError> {
         let Some(first) = self.segment.first_cluster else {
             return Ok(None);
         };
@@ -1331,7 +1330,7 @@ impl<'a> MatroskaReader<'a> {
             if let Some(ends) = &self.ends
                 && (ends.scanned_from <= first || ends.tracks[index].packets >= wanted)
             {
-                return Ok(ends.tracks[index].latest);
+                return Ok(ends.tracks[index].latest.clone());
             }
             let scanned = self.ends.as_ref().map(|ends| ends.scanned_from);
             let last_cue = self.cues.last().map(|(pos, _)| *pos);
@@ -1523,10 +1522,24 @@ impl ContainerReader for MatroskaReader<'_> {
         Ok(next)
     }
 
+    fn is_cut_short(&mut self) -> Result<bool, DemuxError> {
+        if self.ends.is_none()
+            && let Some(played) = self.states.iter().position(TrackState::is_played)
+        {
+            self.tail_end(played)?;
+        }
+        let near_the_end = self.ends.as_ref().map(|ends| ends.scanned_from);
+        self.is_cut_off(near_the_end)
+    }
+
     fn presented_end(&mut self, track: TrackId) -> Result<Option<i64>, DemuxError> {
+        Ok(self.last_presented(track)?.map(|last| last.end))
+    }
+
+    fn last_presented(&mut self, track: TrackId) -> Result<Option<Range<i64>>, DemuxError> {
         let index = self.state(track)?;
         if !self.states[index].is_played() {
-            return crate::walked_end(self, track);
+            return crate::walked_last(self, track);
         }
         self.tail_end(index)
     }

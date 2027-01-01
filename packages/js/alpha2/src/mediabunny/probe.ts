@@ -1,5 +1,4 @@
 import {
-  ALL_FORMATS,
   AudioSampleSink,
   EncodedPacketSink,
   Input,
@@ -8,6 +7,7 @@ import {
   type Source,
   VideoSampleSink,
 } from "mediabunny";
+import { INPUT_FORMATS } from "./input-formats.js";
 import { withinActiveTime } from "../active-clock.js";
 import type { AudioStreamFacts } from "../assets.js";
 import {
@@ -319,7 +319,7 @@ export async function probePlanarDecode(
       ? (resource.name ?? "the video")
       : "the video";
   const source: Source = mediaSource(resource);
-  const input = new Input({ source, formats: ALL_FORMATS });
+  const input = new Input({ source, formats: INPUT_FORMATS });
   try {
     const track = await defaultVideoTrack(input);
     if (track === null) {
@@ -597,7 +597,7 @@ export async function probeAudioStreams(
 ): Promise<AudioStreamFacts[]> {
   const input = new Input({
     source: mediaSource(resource),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   try {
     const tracks = await input.getAudioTracks();
@@ -636,7 +636,7 @@ export async function probeAudioSource(
 ): Promise<DecodableAudioTrack> {
   const input = new Input({
     source: mediaSource(resource),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   try {
     const track = await defaultAudioTrack(input);

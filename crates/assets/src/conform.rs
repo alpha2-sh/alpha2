@@ -144,6 +144,9 @@ pub enum ConformIssue {
         #[serde(skip_serializing_if = "Option::is_none")]
         codec: Option<String>,
     },
+    /// The original ends before the media it declares. What it holds reads; a clip that goes past
+    /// its duration does not.
+    CutShort,
 }
 
 /// What an original lacks ([`ConformIssue::MissingStream`]).
@@ -161,8 +164,8 @@ pub enum MissingStreamKind {
 /// A source without media blocks every purpose, and so does an original that is read and has no
 /// stream of its source's kind. An original export also blocks on an offline,
 /// undecodable or mismatched original, even when a proxy exists; a preview only warns about a
-/// mismatch. An HDR source in a project that rejects HDR always blocks. Undeclared color and
-/// dropped alpha are reported without blocking.
+/// mismatch. An HDR source in a project that rejects HDR always blocks. Undeclared color, dropped
+/// alpha and an original cut short are reported without blocking.
 #[must_use]
 pub fn conform(project: &Project, catalog: &AssetCatalog, purpose: MediaPurpose) -> ConformReport {
     conform_sources(project, project.used_sources(), &[], catalog, purpose)
@@ -325,6 +328,7 @@ fn conform_source(
     issues.extend(alpha_dropped(entry, &selection));
     if selection == Selection::Original {
         issues.extend(missing_stream(source, entry, found));
+        issues.extend(cut_short(entry));
     }
     issues.extend(audio_selection(
         audio_clips,
@@ -458,6 +462,13 @@ fn audio_selection(clips: &[&Clip], audio: &ReadAudio<'_>) -> Vec<ConformEntry> 
         }
     }
     issues
+}
+
+fn cut_short(entry: &AssetEntry) -> Option<ConformEntry> {
+    entry.cut_short.then_some(ConformEntry {
+        issue: ConformIssue::CutShort,
+        blocking: false,
+    })
 }
 
 fn missing_stream(

@@ -9,7 +9,9 @@ A file is as long as its last presented packet: `fingerprint.duration_ticks` is 
 - It is the latest `presentation time + duration - end discard` over all video and audio tracks, whatever their codec. Attached pictures, other tracks and packets outside every edit do not count. A packet that an edit cuts ends at the cut.
 - A file whose first packet starts late is as long as its last packet's end, not that end minus the late start.
 - A packet without a stated duration lasts what its codec says.
-- A file cut short, such as a download that stopped, ends where the last packet it holds whole ends. A packet its index lists beyond that does not count.
+- A picture track of a constant rate ends one frame after its last picture begins, on the same frame grid its pictures are placed on. A last picture that is held longer or cut by more than the container's rounding keeps its stored end.
+- Sound that ends less than a millisecond after the last picture does not make the file longer. A file holds whole sound samples and sometimes only whole milliseconds, so the two rarely end at the same tick.
+- A file cut short, such as a download that stopped, ends where the last packet it holds whole ends. A packet its index lists beyond that does not count. What it holds plays and exports like any other file, and [`conform`](host-protocol.md#conform) reports it with the issue `cut_short`.
 - A read that fails, or is stopped, is an error of the whole measurement and never the end of the file. Nothing of it is kept, so the next request measures again.
 - The length a header states is never used on its own, and a length is never estimated from a bit rate.
 - A length that cannot be measured is absent, and so is one at or below zero.
@@ -26,6 +28,14 @@ A file is as long as its last presented packet: `fingerprint.duration_ticks` is 
 | AAC (ADTS) | Every frame |
 
 What reads a length needs one: fitting media to it, or trimming to an open end. A file without a length plays, and composes when `trim_end` is given.
+
+### Start
+
+`fingerprint.start_ticks` is where the first picture or sound is, on the same timeline. Most files begin at 0 and have none. A transport stream counts from any time, and a recording or an edit can begin late. Its clock wraps after 26.5 hours; a stream that begins before that is counted on past it.
+
+- It is the earliest presentation time over all video and audio tracks, in the order they are shown, with pictures on their frame grid. An encoder's delay at the start of a sound counts as sound.
+- It is absent at 0 and below, and without a length. A comparison never reads it.
+- Before it the file has nothing to show. To play a whole file, start its clip's `source_range` at `start_ticks` and end it at `duration_ticks`.
 
 ### Remote files
 
@@ -52,6 +62,14 @@ A still has the size its header gives and square pixels: a print resolution chan
 | WebP, lossy | The alpha flag, or an `ALPH` chunk | Without both | - |
 | WebP, lossless | The alpha flag or the `alpha_is_used` bit | - | Without both, since the format calls that bit a hint |
 
+### Frame rate
+
+The rate a container declares is never used: it is a guess for variable rates, and a browser does not give it.
+
+- Evenly spaced pictures give the rate of the straight line through their times. A picture that is missing, and a first picture shown at another time than the rest, do not change it.
+- That rate becomes the nearest whole or NTSC rate (such as 30000/1001) when the difference is under 0.026 %, or under what rounded times, such as the milliseconds of Matroska, leave open. Any other rate is kept to a thousandth.
+- When more than a quarter of the intervals differ from the middle one by over a quarter, the rate is variable: it is the number of pictures over the time they span.
+
 ## Edit lists
 
 An MP4 or MOV track can play pieces of its media, each a range that an edit names.
@@ -62,14 +80,6 @@ An MP4 or MOV track can play pieces of its media, each a range that an edit name
 - Sound plays from the first to the last sample of every edit.
 - An edit without media is a gap: nothing plays in it.
 - Movie fragments keep the times their composition offsets state, negative ones included.
-
-### Frame rate
-
-The rate a container declares is never used: it is a guess for variable rates, and a browser does not give it.
-
-- Evenly spaced pictures give the rate of the straight line through their times. A picture that is missing, and a first picture shown at another time than the rest, do not change it.
-- That rate becomes the nearest whole or NTSC rate (such as 30000/1001) when the difference is under 0.026 %, or under what rounded times, such as the milliseconds of Matroska, leave open. Any other rate is kept to a thousandth.
-- When more than a quarter of the intervals differ from the middle one by over a quarter, the rate is variable: it is the number of pictures over the time they span.
 
 ## Sound
 

@@ -1,5 +1,4 @@
 import {
-  ALL_FORMATS,
   BufferTarget,
   Conversion,
   EncodedPacketSink,
@@ -17,6 +16,7 @@ import {
   WritableFileDestination,
 } from "alpha2/export-destination";
 import {
+  INPUT_FORMATS,
   accelerationFor,
   defaultAudioTrack,
   defaultVideoTrack,
@@ -94,7 +94,7 @@ export async function convertProxy(
   signal?.throwIfAborted();
   const input = new Input({
     source: mediaSource(file, { cache: false }),
-    formats: ALL_FORMATS,
+    formats: INPUT_FORMATS,
   });
   // Installed before setup awaits, so an earlier abort cancels the conversion once it exists.
   let cancel = () => {};

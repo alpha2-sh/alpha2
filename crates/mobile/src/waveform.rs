@@ -7,7 +7,7 @@ use alpha2_audio::{MAX_WAVEFORM_LEVELS, WaveformSummary};
 use alpha2_container::TrackKind;
 use alpha2_host_media::DecodePolicy;
 use alpha2_host_media::audio_stream::{AudioBackends, AudioStream, PcmOnly, WithPcm};
-use alpha2_media::{CancelToken, DecodeError};
+use alpha2_media::{CancelToken, DecodeError, Decoder};
 
 use crate::error::Alpha2Error;
 use crate::export::failed;
@@ -179,7 +179,11 @@ pub(crate) fn summarize(
         if cancel.is_cancelled() {
             return Err(Alpha2Error::Aborted);
         }
-        let Some(block) = stream.next_block(cancel)? else {
+        let block = match stream.next_block(cancel) {
+            Err(_) if stream.cut_end().is_some() => None,
+            block => block?,
+        };
+        let Some(block) = block else {
             break;
         };
         start_sample.get_or_insert(block.start_sample);

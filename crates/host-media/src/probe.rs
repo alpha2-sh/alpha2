@@ -60,6 +60,8 @@ pub struct FileEvidence {
     pub alpha: bool,
     /// The audio tracks in container order, as an asset catalog lists them.
     pub audio_streams: Vec<AudioStreamFacts>,
+    /// The file ends before the media it declares.
+    pub cut_short: bool,
 }
 
 #[derive(Debug)]
@@ -75,6 +77,7 @@ impl Measured {
             fingerprint,
             audio_streams,
             alpha: _,
+            cut_short: _,
         } = self.evidence;
         Ok(MediaProbe {
             kind: self.kind.ok_or_else(|| {
@@ -427,6 +430,7 @@ fn probe_image(file: &mut (impl Read + Seek)) -> Result<Measured, ProbeError> {
                 ..MediaFingerprint::default()
             },
             audio_streams: Vec::new(),
+            cut_short: false,
         },
     })
 }
@@ -473,6 +477,7 @@ fn probe_container(
             audio: audio_shape,
         }),
         duration_ticks: ends.file,
+        start_ticks: ends.start,
         color,
         ..MediaFingerprint::default()
     };
@@ -512,6 +517,7 @@ fn probe_container(
             fingerprint,
             alpha,
             audio_streams,
+            cut_short: ends.cut_short,
         },
     })
 }

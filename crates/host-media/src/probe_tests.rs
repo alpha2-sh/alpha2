@@ -58,13 +58,12 @@ fn the_probe_records_what_the_evidence_corpus_pins() {
                 .expect("rate")
             });
         assert_eq!(measured_rate(&probed), pinned, "{name}: frame rate");
+        let fingerprint = &probed.fingerprint;
         assert_eq!(
-            probed
-                .fingerprint
-                .duration_ticks
-                .map(alpha2_time::MediaTime::ticks),
-            case["duration_ticks"].as_i64(),
-            "{name}: duration"
+            [fingerprint.start_ticks, fingerprint.duration_ticks]
+                .map(|at| at.map(alpha2_time::MediaTime::ticks)),
+            [&case["start_ticks"], &case["duration_ticks"]].map(Value::as_i64),
+            "{name}: start and duration"
         );
         let size = case["streams"]["video"].as_object().map(|size| {
             (

@@ -1380,14 +1380,17 @@ fn a_cut_off_file_fails_a_strict_decode_and_ends_a_tolerant_one() {
     };
     let cancel = CancelToken::default();
     let mut strict = open(DecodePolicy::Strict);
+    let mut held = 0;
     let error = loop {
         match strict.next_block(&cancel) {
-            Ok(Some(_)) => {}
+            Ok(Some(block)) => held += block.frames(),
             Ok(None) => panic!("ended as if it were whole"),
             Err(error) => break error.to_string(),
         }
     };
+    assert_eq!(held, 2_000);
     assert!(error.contains("end of file"), "{error}");
+    assert!(strict.cut_end().is_some());
 
     let mut tolerant = open(DecodePolicy::Tolerant);
     let (start, samples) = linear(&mut tolerant);

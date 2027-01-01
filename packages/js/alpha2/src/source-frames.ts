@@ -1,10 +1,10 @@
 import {
-  ALL_FORMATS,
   EncodedPacketSink,
   Input,
   type InputVideoTrack,
   type VideoSample,
 } from "mediabunny";
+import { INPUT_FORMATS } from "./mediabunny/input-formats.js";
 
 import type {
   ChromaSiting,
@@ -135,7 +135,7 @@ export class SourceFrames {
   ): Promise<SourceFrames> {
     const input = new Input({
       source: mediaSource(resource),
-      formats: ALL_FORMATS,
+      formats: INPUT_FORMATS,
     });
     try {
       const track = await defaultVideoTrack(input);
