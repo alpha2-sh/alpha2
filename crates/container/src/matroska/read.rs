@@ -1,7 +1,6 @@
 //! The Matroska and `WebM` demuxer.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{Read, Seek};
 
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 use bytes::{Bytes, BytesMut};
@@ -34,8 +33,8 @@ const PROBE_BYTES: u64 = 5_000_000;
 /// Timestamps are in the track's time base, `TimestampScale` nanoseconds (milliseconds by
 /// default). Decode times `FFmpeg` leaves unset (the first packets of a reordered H.264, HEVC or
 /// MPEG-4 Part 2 stream) are the next packet's decode time less the packet's duration.
-pub struct MatroskaReader {
-    input: Input,
+pub struct MatroskaReader<'a> {
+    input: Input<'a>,
     segment: Segment,
     tracks: Vec<TrackInfo>,
     states: Vec<TrackState>,
@@ -45,7 +44,7 @@ pub struct MatroskaReader {
     ends: Option<Ends>,
 }
 
-impl std::fmt::Debug for MatroskaReader {
+impl std::fmt::Debug for MatroskaReader<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("MatroskaReader")
@@ -550,7 +549,7 @@ fn segment_duration(duration: f64, scale: u64) -> Option<MediaTime> {
     i64::try_from(ticks).ok().map(MediaTime::from_ticks)
 }
 
-impl MatroskaReader {
+impl<'a> MatroskaReader<'a> {
     #[cfg(test)]
     pub(super) fn clusters_seen(&self) -> usize {
         self.clusters.len()
@@ -568,8 +567,8 @@ impl MatroskaReader {
     ///
     /// # Errors
     /// A source that cannot be read, is not Matroska, or breaks this layer's limits.
-    pub fn new<R: Read + Seek + Send + 'static>(source: R) -> Result<Self, DemuxError> {
-        let source: Box<dyn Source> = Box::new(source);
+    pub fn new(source: impl Source + 'a) -> Result<Self, DemuxError> {
+        let source: Box<dyn Source + 'a> = Box::new(source);
         let mut input = Input::new(source)?;
         let (start, end, cut) = open_segment(&mut input)?;
         let (headers, first_cluster) = read_headers(&mut input, start, end)?;
@@ -1378,7 +1377,7 @@ impl MatroskaReader {
     }
 }
 
-impl ContainerReader for MatroskaReader {
+impl ContainerReader for MatroskaReader<'_> {
     fn tracks(&self) -> &[TrackInfo] {
         &self.tracks
     }

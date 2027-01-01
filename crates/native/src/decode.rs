@@ -538,7 +538,7 @@ impl NativeAudioDecoder {
         let channel_count = speakers.channels();
         let output_layout = ffmpeg_layout(&speakers)?;
         Ok(Self {
-            file_end: FileEnd::new(source.clone()),
+            file_end: FileEnd::default(),
             source,
             input,
             input_position: InputPosition::Opened,
@@ -899,7 +899,7 @@ impl NativeAudioDecoder {
         self.demux_eof = true;
         if self
             .file_end
-            .is_cut_off(&self.input, self.audio_index, cancel)?
+            .is_cut_off(&mut self.input, self.audio_index, cancel)?
         {
             self.recovery.cut_off(None)?;
         }
@@ -1396,7 +1396,7 @@ impl NativeDecoder {
             alpha_companion(alpha, &prefetched, video_index, threads, time_base)?;
         Ok(Self {
             time_base,
-            file_end: FileEnd::new(source),
+            file_end: FileEnd::default(),
             input,
             streams: probed.streams,
             video_index,
@@ -1576,7 +1576,7 @@ impl NativeDecoder {
                 .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
         Ok(Self {
             time_base,
-            file_end: FileEnd::new(source),
+            file_end: FileEnd::default(),
             input,
             streams: probed.streams,
             video_index,
@@ -2097,7 +2097,7 @@ impl NativeDecoder {
         self.demux_eof = true;
         if self
             .file_end
-            .is_cut_off(&self.input, self.video_index, cancel)?
+            .is_cut_off(&mut self.input, self.video_index, cancel)?
         {
             self.recovery.cut_off(None)?;
         }
