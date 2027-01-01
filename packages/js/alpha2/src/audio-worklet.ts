@@ -379,6 +379,8 @@ export function useAudioRing(
 /**
  * Installs a project master bus in the running worklet as an edit. Kept and changed effects keep
  * their state, so adjusting a control does not cut a reverb tail or reset compressor lookahead.
+ * While audio plays, the gain and the effect parameters that can be animated reach their new values
+ * over 256 samples, about 5 ms, without a click.
  *
  * Applied as the engine does (effects, gain, limiter), without the engine's loudness normalization
  * gain, which the master bus does not carry.
