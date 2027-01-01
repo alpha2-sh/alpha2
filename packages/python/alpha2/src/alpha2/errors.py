@@ -7,7 +7,8 @@ same way the host would.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from collections.abc import Callable
+from typing import Any, Literal, TypeAlias
 
 from ._native import InternalError as Alpha2InternalError
 
@@ -155,6 +156,23 @@ def failure_for_code(
     return failure
 
 
+def _rebuilt(cls: type[BaseException], args: tuple[Any, ...]) -> BaseException:
+    error = cls.__new__(cls)
+    error.args = args
+    return error
+
+
+_Reduced: TypeAlias = tuple[
+    Callable[[type[BaseException], tuple[Any, ...]], BaseException],
+    tuple[type[BaseException], tuple[Any, ...]],
+    dict[str, Any],
+]
+
+
+def _reduced(error: BaseException) -> _Reduced:
+    return _rebuilt, (type(error), error.args), error.__dict__
+
+
 class Alpha2HostError(Exception):
     """Every error the host client raises.
 
@@ -211,6 +229,9 @@ class Alpha2HostError(Exception):
                 has_exit=has_exit,
             )
         )
+
+    def __reduce__(self) -> _Reduced:
+        return _reduced(self)
 
     @property
     def retry_after_ms(self) -> int | None:
@@ -276,6 +297,9 @@ class Alpha2HostInstallError(Exception):
         self.code = code
         self.message = message
 
+    def __reduce__(self) -> _Reduced:
+        return _reduced(self)
+
 
 class Alpha2EditError(ValueError):
     """An edit operation that refused (``code`` ``INVALID_INPUT``), or an edited project that breaks
@@ -296,6 +320,9 @@ class Alpha2EditError(ValueError):
         self.code = code
         self.refusal = refusal
 
+    def __reduce__(self) -> _Reduced:
+        return _reduced(self)
+
 
 class Alpha2ComposeError(ValueError):
     """A compose spec that does not compile at ``path`` (``spec.body.items[3]``) for ``problem``."""
@@ -307,3 +334,6 @@ class Alpha2ComposeError(ValueError):
         super().__init__(message)
         self.path = path
         self.problem = problem
+
+    def __reduce__(self) -> _Reduced:
+        return _reduced(self)

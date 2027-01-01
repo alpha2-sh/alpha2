@@ -29,6 +29,7 @@ from alpha2 import (
     Alpha2ProjectValidationError,
     HostClient,
     _native,
+    compose,
 )
 from alpha2.client import _HOST_SHUTDOWN_TIMEOUT, resolve_host_binary
 from alpha2.errors import failure_class_of_code
@@ -523,6 +524,77 @@ def test_the_command_line_error_holds_no_terminal_command_and_no_forged_line(
     assert len(own) == 1, printed
 
 
+@pytest.mark.parametrize("command", ["export", "still"])
+def test_the_command_line_says_why_a_project_file_is_refused(
+    tmp_path: Path, fake_host: FakeHost, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    from alpha2.__main__ import main
+
+    starts = tmp_path / "starts"
+    host = fake_host(tmp_path, started_host(starts))
+    project = tmp_path / "project.json"
+    settings = json.dumps(project_document()["settings"])
+    repeated = json.dumps(project_document()).replace(
+        settings, settings.replace('"width": 16', '"width": 16, "width": 32')
+    )
+    options = ["--at", "0"] if command == "still" else ["--end-ticks", "4000"]
+    for text, reason in [
+        ("null", "INVALID_INPUT: .*object"),
+        ("[1]", "INVALID_INPUT: .*object"),
+        (repeated, 'INVALID_INPUT: project file .* gives the field "width" twice'),
+        ("{", "INVALID_INPUT: project file .* is not JSON"),
+    ]:
+        project.write_text(text, encoding="utf-8")
+        arguments = [command, str(project), str(tmp_path / "out"), "--host", host, *options]
+        assert main(arguments) == 1, text
+        assert re.search(reason, capsys.readouterr().err, re.DOTALL), text
+    assert lines_in(starts) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows sends no signals")
+@pytest.mark.parametrize(("sent", "code"), [(signal.SIGINT, 130), (signal.SIGTERM, 143)])
+def test_a_signal_ends_the_command_line_without_a_traceback(
+    tmp_path: Path, fake_host: FakeHost, sent: signal.Signals, code: int
+) -> None:
+    log = tmp_path / "log"
+    host = fake_host(
+        tmp_path,
+        f"""
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        request = read_request()[0]
+        record({str(log)!r}, "started")
+        read_request()
+        record({str(log)!r}, "cancelled")
+        send(request, ok=False, error={{"code": "CANCELLED", "message": "cancelled"}})
+        read_request()
+        """,
+    )
+    project = tmp_path / "project.json"
+    project.write_text(json.dumps(project_document()), encoding="utf-8")
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "alpha2",
+            "still",
+            str(project),
+            "a.png",
+            "--at",
+            "0",
+            "--host",
+            host,
+        ],
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    while child.poll() is None and not lines_in(log):
+        time.sleep(0.02)
+    child.send_signal(sent)
+    _, errors = child.communicate(timeout=60)
+    assert (child.returncode, errors) == (code, "")
+    assert lines_in(log) == ["started", "cancelled"]
+
+
 def test_media_resource_and_font_fields_not_shaped_as_the_host_reads_them_are_refused(
     tmp_path: Path, fake_host: FakeHost
 ) -> None:
@@ -570,6 +642,67 @@ def test_media_resource_and_font_fields_not_shaped_as_the_host_reads_them_are_re
         )
     )
     assert lines_in(starts) == ["unset"]
+
+
+def test_a_wrong_option_is_named_before_a_host_starts(tmp_path: Path, fake_host: FakeHost) -> None:
+    starts = tmp_path / "starts"
+    client = HostClient(host_path=fake_host(tmp_path, started_host(starts)))
+    project = project_document()
+
+    def export(**fields: Any) -> Callable[[], object]:
+        return lambda: client.export(**export_args(tmp_path / "never.mp4", **fields))
+
+    calls: list[tuple[Callable[[], object], str]] = [
+        (lambda: client.conform(project, purpose="zzz"), "^purpose must be one of preview, "),
+        (export(include_audio=1), "^include_audio must be true or false$"),
+        (export(start_ticks=-5), "^start_ticks must be 0 or more$"),
+        (
+            lambda: client.export_audio(project, "never.wav", start_ticks=-5, end_ticks=5),
+            "^start_ticks must be 0 or more$",
+        ),
+        (lambda: client.still(project, 1e300), "^a still's time is from 0 to "),
+        (export(output=b"x.webm"), "^output: a path is .*, not bytes$"),
+        (lambda: client.export_audio(project, b"x.wav"), "^output: a path is .*, not bytes$"),  # type: ignore[arg-type]
+        (lambda: client.still(project, 0, b"x.png"), "^a still's output: .*, not bytes$"),  # type: ignore[arg-type]
+        (export(assets={"a": b"a.png"}), r"^assets\['a'\]: .*, not bytes$"),
+        (export(fonts=[b"a.ttf"]), "^fonts: .*, not bytes$"),
+        (export(frames={"a": [b"a.png"]}), r"^frames\['a'\]: .*, not bytes$"),
+        (export(proxies={"a": [{"path": b"a.mp4"}]}), r"^proxies\['a'\]: .*, not bytes$"),
+        (export(render_cache={"directory": b"c"}), "^render_cache.directory: .*, not bytes$"),
+    ]
+    for call, message in calls:
+        with pytest.raises(Alpha2HostError) as caught:
+            call()
+        assert caught.value.code == "INVALID_INPUT"
+        assert re.search(message, caught.value.message), caught.value.message
+    assert lines_in(starts) == []
+
+
+def test_assets_given_with_a_compiled_spec_add_to_its_own(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "assets"
+    host = fake_host(
+        tmp_path,
+        f"""
+        def answer(request):
+            record({str(log)!r}, json.dumps(request["assets"]))
+            send(request, ok=True, result={{"stills": []}})
+        serve(answer)
+        """,
+    )
+    client = HostClient(host_path=host)
+    own, kept, given, added = (os.path.abspath(name) for name in ("o", "k", "g", "a"))
+    compiled = compose.Compiled(project=project_document(), assets={"s1": own, "s2": kept})
+    extra = {"s1": given, "extra": Path(added)}
+    end = {"end_ticks": 4000}
+    client.export(compiled, "out.webm", assets=extra, **end)
+    client.export_audio(compiled, "out.wav", assets=extra, **end)
+    client.stills(compiled, [(0, "a.png")], assets=extra)
+    client.stills(compiled, [(0, "b.png")])
+    merged = {"s1": given, "s2": kept, "extra": added}
+    sent = [json.loads(line) for line in lines_in(log)]
+    assert sent == [merged, merged, merged, compiled.assets]
 
 
 def test_an_invalid_quality_is_refused_before_a_host_starts_naming_the_field(

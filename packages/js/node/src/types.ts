@@ -873,6 +873,7 @@ export interface ExportProjectRequest {
    */
   readonly effects?: readonly EffectDefinition[];
   /** The timeline range to export, in ticks; widened to the frame grid (see `effectiveRange`). */
+  /** From 0. */
   readonly startTicks: number;
   readonly endTicks: number;
   /** The output frame rate. */

@@ -153,6 +153,25 @@ test("generateProxy refuses a request without its two paths before a host starts
   });
 });
 
+test("generateProxy names a wrong setting before a host starts", async () => {
+  await withClient(ANSWER, {}, async (client, host) => {
+    const paths = { input: "clip.mov", outputPath: "clip.mp4" };
+    for (const [field, values] of Object.entries({
+      longEdge: [100.5, NaN, 1, 16_385, null],
+      keyframeIntervalSeconds: [Infinity, NaN, 0, 61, "1"],
+      audio: ["copy", "toString", null],
+    }))
+      for (const value of values)
+        await assert.rejects(
+          client.generateProxy({ ...paths, [field]: value }),
+          (error) =>
+            error.code === "INVALID_INPUT" && error.message.startsWith(field),
+          `${field}: ${value}`,
+        );
+    await assert.rejects(host.requests(), { code: "ENOENT" });
+  });
+});
+
 test("an aborted proxy rejects with the abort error", async () => {
   await withClient(
     `progress(request, { phase: "frames", completed: 1, total: 60 });`,
