@@ -25,7 +25,7 @@ export {
   pictureSpanTicks,
   removedEncoderDelay,
 } from "./mediabunny/shared.js";
-export { shownPictureTimes } from "./mediabunny/picture-sink.js";
+export { shownPictureTimes, shownTimes } from "./mediabunny/picture-sink.js";
 export { INPUT_FORMATS } from "./mediabunny/input-formats.js";
 export {
   MediabunnyVideoDecoder,
@@ -52,7 +52,16 @@ export {
 } from "./mediabunny/probe.js";
 export { MediabunnyAudioDecoder } from "./mediabunny/audio-decoder.js";
 export { AudioTrackSink } from "./mediabunny/audio-track-sink.js";
-export { readSoundEdits, type SoundEdit } from "./mediabunny/sound-edits.js";
+export {
+  type PictureEdit,
+  readPictureEdits,
+} from "./mediabunny/picture-edits.js";
+export { SoundEnd } from "./mediabunny/sound-end.js";
+export {
+  everySoundEdit,
+  readSoundEdits,
+  type SoundEdit,
+} from "./mediabunny/sound-edits.js";
 export {
   type AvcProfile,
   canEncodeInSoftware,

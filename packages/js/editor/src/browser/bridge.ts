@@ -889,15 +889,9 @@ export function createBrowserBridge(
   /** The engine's asset decisions, from the wasm module, loaded on first use. */
   const decisions = async (): Promise<WasmDecisions> =>
     (decisionBinding ??= (await loadWasm()) as unknown as WasmDecisions);
-  /** Text measurer, made on first use, and its font stack. */
   let measurer: TextMeasurerHandle | null = null,
     measuredFonts: readonly CaptionFontLike[] | null = null;
   const registry = new ResourceRegistry<BridgeRuntime>(resourceLimit);
-  /**
-   * Runtimes this session holds, by {@link ownerKey}: a lease, its registry revision and the
-   * fingerprint of its file. Media is keyed by content revision and hash; text by what it draws,
-   * since an edit after an undo may reuse an undone edit's revision for other text.
-   */
   const owners = new Map<string, OwnerEntry>();
   const letGo: OwnerEntry[] = [];
   /**
@@ -912,7 +906,6 @@ export function createBrowserBridge(
   };
   /** Proxies by their original's hash: kept record, runtime lease and registry revision. */
   const proxies = new Map<string, ProxyEntry>();
-  /** Progress (0 to 1) of proxies being made, by their original's hash. */
   const proxyJobs = new Map<string, number>();
   let previewSelection = new Map<string, Selection>();
   /** The key `previewSelection` was decided from (see `loaded`). */
@@ -1450,14 +1443,12 @@ export function createBrowserBridge(
       .split(",")
       .map((name) => name.trim().replace(/^["']|["']$/g, ""));
   }
-  /** Font families a text style draws with: imported fonts by their registered family. */
   function familiesOf(document: EditorDocument, text: unknown): string[] {
     return fontNamesOf(text).map((plain) => {
       const font = fontsByName(document.assets).get(plain);
       return (font && ownerOf(document, font)?.lease.value.family) ?? plain;
     });
   }
-  /** Which runtime `asset` reads: media by {@link key}, text by authoring and fonts. */
   function ownerKey(document: EditorDocument, asset: AssetDescriptor): string {
     const text = textAuthoringOf(asset);
     return asset.kind === "text"
@@ -1769,7 +1760,6 @@ export function createBrowserBridge(
   ];
   const isHeldFont = (document: EditorDocument, asset: AssetDescriptor) =>
     !asset.missing && ownerOf(document, asset) !== null;
-  /** The document's font assets this session holds a file for. */
   function heldFonts(document: EditorDocument): AssetDescriptor[] {
     return Object.values(document.assets).filter(
       (a) => a.kind === "font" && isHeldFont(document, a),
@@ -5213,6 +5203,9 @@ export function createBrowserBridge(
           id,
         );
       const recorded = descriptor.fingerprint.streams?.video;
+      const held = ownerOf(editor.document, descriptor)?.fingerprint;
+      const measured =
+        held && held.content_sha256 === hash ? held : descriptor.fingerprint;
       const target = proxyTargetSize(
         {
           width: runtime.width ?? recorded?.width ?? Number.NaN,
@@ -5265,22 +5258,18 @@ export function createBrowserBridge(
             if (replaced) await letGoOfProxy(hash, replaced, during);
             // Notify listeners once per whole percent.
             let percent = 0;
-            const found = await proxyStore.generate(
-              runtime.file,
-              descriptor.fingerprint,
-              {
-                signal: during,
-                longEdge: edge,
-                hold: true,
-                onProgress: (fraction: number) => {
-                  proxyJobs.set(hash, fraction);
-                  const next = Math.floor(fraction * 100);
-                  if (next === percent) return;
-                  percent = next;
-                  notifyAssets();
-                },
+            const found = await proxyStore.generate(runtime.file, measured, {
+              signal: during,
+              longEdge: edge,
+              hold: true,
+              onProgress: (fraction: number) => {
+                proxyJobs.set(hash, fraction);
+                const next = Math.floor(fraction * 100);
+                if (next === percent) return;
+                percent = next;
+                notifyAssets();
               },
-            );
+            });
             hold = found.hold ?? (await proxyStore.hold(hash));
             if (disposed)
               throw new EditorError(

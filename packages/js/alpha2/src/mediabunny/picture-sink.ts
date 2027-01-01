@@ -133,6 +133,36 @@ function storedSecondsIn(
   );
 }
 
+const METADATA_ONLY = { metadataOnly: true };
+
+/**
+ * When the pictures of `track` are shown, in seconds: edit after edit, each in the order the file
+ * stores its pictures, without those decoded only for others.
+ */
+export async function* shownTimes(
+  resource: MediabunnyInput,
+  track: InputVideoTrack,
+  binding: PictureGridBinding,
+): AsyncGenerator<number, void, unknown> {
+  const { grid, edits } = await readPictureClock(resource, track, binding);
+  for (const edit of edits) {
+    const packets = new EditPackets(track, edit);
+    const key = await packets.getKeyPacket(edit.startSeconds, METADATA_ONLY);
+    let keysAfterEnd = 0;
+    for await (const { timestamp, type } of packets.packets(
+      key ?? undefined,
+      undefined,
+      METADATA_ONLY,
+    )) {
+      if (type === "key" && timestamp >= edit.endSeconds) keysAfterEnd += 1;
+      // H.265 7.4.2.2: a leading picture is shown after the key picture before its own.
+      if (keysAfterEnd > 1) break;
+      if (!isHiddenIn(edit, timestamp))
+        yield shownSecondsIn(edit, grid, timestamp);
+    }
+  }
+}
+
 function editAt(edits: readonly PictureEdit[], seconds: number): number {
   let at = 0;
   while (at + 1 < edits.length && edits[at + 1].startSeconds <= seconds)

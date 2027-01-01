@@ -210,7 +210,7 @@ fn take_read_delay() {
 }
 
 /// Packets read ahead from the demuxer, consumed before it until a seek drops them.
-type Prefetched = VecDeque<Result<Option<AVPacket>, RsmpegError>>;
+pub(crate) type Prefetched = VecDeque<Result<Option<AVPacket>, RsmpegError>>;
 
 /// The times of a stream's first packets, up to [`alpha2_time::ROUNDING_SCAN_FRAMES`] or
 /// [`alpha2_time::ROUNDING_SCAN_BYTES`]: presentation timestamps, or the decode timestamps of a
@@ -331,7 +331,7 @@ fn first_packet(prefetched: &Prefetched, index: usize) -> Option<&AVPacket> {
         .find(|packet| usize::try_from(packet.stream_index).ok() == Some(index))
 }
 
-fn read_picture_clock(
+pub(crate) fn read_picture_clock(
     input: &mut DemuxInput,
     video_index: usize,
     time_base: AVRational,
@@ -3179,7 +3179,9 @@ pub(crate) fn probe_context(
                 )
             });
             let declared_crop = alpha2_ffmpeg_bridge::stream_crop(&parameters);
-            let dimensions = uncropped.map(|size| declared_crop.size_of(size));
+            let dimensions = uncropped
+                .filter(|(width, height)| *width > 0 && *height > 0)
+                .map(|size| declared_crop.size_of(size));
             let frame_rate = guessed_frame_rate(stream);
             Some(StreamInfo {
                 index,

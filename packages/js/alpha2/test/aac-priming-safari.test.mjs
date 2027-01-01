@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { firstSoundingSample, installAacStandIn } from "./aac-stand-in.mjs";
+import { soundingSamples, installAacStandIn } from "./aac-stand-in.mjs";
 
 Object.defineProperty(globalThis, "navigator", {
   value: {
@@ -12,12 +12,13 @@ Object.defineProperty(globalThis, "navigator", {
 });
 installAacStandIn({ delay: 2_112, dropsFirstFrame: true });
 const { MediabunnySink } = await import("../dist/mediabunny.js");
+const SOUND = Math.ceil(48_000 / 1_024) * 1_024;
 
 test("an encoder that loses its first frame loses none of the sound", async () => {
   for (const container of ["mp4", "mov"])
-    assert.equal(
-      await firstSoundingSample(MediabunnySink, container),
-      0,
+    assert.deepEqual(
+      await soundingSamples(MediabunnySink, container),
+      { first: 0, end: SOUND },
       container,
     );
 });

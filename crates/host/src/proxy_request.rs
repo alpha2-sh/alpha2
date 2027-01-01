@@ -7,10 +7,11 @@ use std::time::Instant;
 
 use alpha2_engine::Exporter;
 use alpha2_host_media::partial::proxy_names;
+use alpha2_host_media::remote::SourceLocation;
 use alpha2_host_media::request_watch::beat_request;
 use alpha2_host_protocol::requests::{
-    GenerateProxyRequest, GenerateProxyResult, PROXY_RECIPE, ProxyAudio, ProxyAudioTrack,
-    proxy_size,
+    GenerateProxyRequest, GenerateProxyResult, MediaLocation, PROXY_RECIPE, ProxyAudio,
+    ProxyAudioTrack, proxy_size,
 };
 use alpha2_media::{Container, PixelLayout, SourceId};
 use alpha2_model::VideoStreamShape;
@@ -71,29 +72,26 @@ impl Host {
         let started = Instant::now();
         let assets = HashMap::from([(ORIGINAL.to_owned(), request.input)]);
         let one_tick = MediaTime::from_ticks(1);
-        let PreparedRequest { resolved, .. } = self
-            .prepare_request(
-                one_clip((2, 2), one_per_second(), one_tick, (1.0, 1.0))?.document(),
-                &RequestInputs {
-                    assets: &assets,
-                    proxies: &HashMap::new(),
-                    frames: &HashMap::new(),
-                    resources: &HashMap::new(),
-                    effect_assets: &HashMap::new(),
-                    font_files: &[],
-                    remote_content_hash: alpha2_host_protocol::requests::RemoteContentHash::default(
-                    ),
-                },
-                crate::protocol::ExportMedia::Original,
-                &[proxy_names(&request.output_path)],
-            )
-            .map_err(|error| {
-                if lacks_a_stream(&error) {
-                    no_video()
-                } else {
-                    error
-                }
-            })?;
+        let prepared = self.prepare_request(
+            one_clip((2, 2), one_per_second(), one_tick, (1.0, 1.0))?.document(),
+            &RequestInputs {
+                assets: &assets,
+                proxies: &HashMap::new(),
+                frames: &HashMap::new(),
+                resources: &HashMap::new(),
+                effect_assets: &HashMap::new(),
+                font_files: &[],
+                remote_content_hash: alpha2_host_protocol::requests::RemoteContentHash::default(),
+            },
+            crate::protocol::ExportMedia::Original,
+            &[proxy_names(&request.output_path)],
+        );
+        let PreparedRequest { resolved, .. } = match prepared {
+            Err(error) if lacks_a_stream(&error) => {
+                return Err(self.without_pictures(&assets[ORIGINAL]));
+            }
+            prepared => prepared?,
+        };
         let id =
             SourceId::new(ORIGINAL).map_err(|error| HostError::invalid_input(error.to_string()))?;
         let fingerprint = crate::extract_request::original_fingerprint(&resolved.catalog, &id)
@@ -223,6 +221,28 @@ impl Host {
             elapsed_ms: job.started.elapsed().as_secs_f64() * 1_000.0,
         };
         serde_json::to_value(result).map_err(HostPipelineError::from_error)
+    }
+
+    fn without_pictures(&self, input: &MediaLocation) -> HostError {
+        let source = match input {
+            MediaLocation::Path(path) => Some(SourceLocation::from(path)),
+            MediaLocation::Url(url) => self
+                .remote
+                .as_ref()
+                .and_then(|remote| remote.open(ORIGINAL, url).ok())
+                .map(SourceLocation::Remote),
+        };
+        source
+            .filter(|source| {
+                alpha2_native::probe(source)
+                    .is_ok_and(|probe| probe.selected_video_stream().is_some())
+            })
+            .map_or_else(no_video, |source| {
+                HostError::new(
+                    "CONFORM_FAILED",
+                    format!("{}: its picture size cannot be read", source.shown()),
+                )
+            })
     }
 
     fn export_pictures(

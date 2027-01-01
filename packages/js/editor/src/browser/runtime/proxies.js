@@ -3,6 +3,7 @@
 // stand in for its source. Proxies stream to their file while encoding; only a browser without
 // writable OPFS keeps them in memory, for this page and within a size limit.
 import { Input } from "mediabunny";
+import { proxyMismatches } from "alpha2/assets";
 import { INPUT_FORMATS, defaultVideoTrack } from "alpha2/mediabunny";
 import { MAX_CANVAS_DIMENSION } from "alpha2/project";
 import { EditorError } from "../../core/document.js";
@@ -159,7 +160,9 @@ export class ProxyStore {
    * A kept proxy of another size or recipe is replaced once the new one is made. While anyone holds it, this
    * page included, that is refused with `proxy_in_use` and the kept proxy stays.
    *
-   * Refuses before encoding when the conversion would drop a track the fingerprint records. Rejects
+   * Refuses before encoding when the conversion would drop a track the fingerprint records, and after
+   * it when the engine would not read the proxy in place of the original (`details.mismatches` says
+   * why). Rejects
    * with `signal.reason` if `signal` aborts before the proxy is kept, and with `proxy_stalled` when
    * the conversion makes no progress for {@link PROXY_STALL_MS}; neither keeps a file.
    * @param {File | import("../types.js").RangeFile} file
@@ -266,6 +269,23 @@ export class ProxyStore {
         },
         { signal, onProgress },
       );
+      const mismatches = proxyMismatches(
+        await this.#engine(),
+        proxyVariant(record),
+        fingerprint,
+      );
+      if (mismatches.length > 0)
+        throw new EditorError(
+          "unsupported_media",
+          `Cannot make a proxy of ${file.name}: the converted file differs in ${mismatches
+            .map((mismatch) => mismatch.replaceAll("_", " "))
+            .join(", ")}`,
+          "proxy",
+          undefined,
+          true,
+          { details: { mismatches } },
+        );
+      signal?.throwIfAborted();
       return {
         record,
         file: await commit(() =>
@@ -327,6 +347,19 @@ export class ProxyStore {
     this.#memory.delete(hash);
     return (await directory.getFileHandle(kept)).getFile();
   }
+}
+
+/**
+ * @param {ProxyRecord} record
+ * @returns {import("alpha2/assets").ProxyVariant}
+ */
+function proxyVariant({ recipe: _recipe, ...facts }) {
+  return {
+    id: "made",
+    source_revision: 0,
+    ...facts,
+    state: { state: "ready" },
+  };
 }
 
 async function targetSizeOf(file, longEdge, engine) {

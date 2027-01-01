@@ -115,6 +115,42 @@ fn an_output_below_every_encoder_minimum_is_invalid_input() {
 }
 
 #[test]
+fn a_size_outside_openh264s_limits_is_invalid_input_without_advice_to_install_it() {
+    let openh264 = refusal("openh264", false, OpenFailureKind::Unsuitable, "dimensions");
+    let nvenc = refusal(
+        "h264_nvenc",
+        true,
+        OpenFailureKind::Unsuitable,
+        "dimensions",
+    );
+    let message = |size, refusals: &[EncoderRefusal]| {
+        let refused = encoders_refused_error(NativeVideoCodec::H264, size, refusals, None, None)
+            .expect("every encoder refused the size");
+        let error = HostError::from(refused);
+        assert_eq!(error.code, "INVALID_INPUT", "{}", error.message);
+        error.message
+    };
+    let install = "OpenH264";
+    for size in [(16, 8), (14, 16)] {
+        let text = message(size, &[nvenc.clone(), openh264.clone()]);
+        assert!(
+            text.contains("(h264_nvenc 146x50, openh264 16x16)"),
+            "{text}"
+        );
+        assert!(!text.contains(install), "{text}");
+    }
+    let text = message((4_096, 2_306), std::slice::from_ref(&openh264));
+    assert!(text.contains("openh264 9437184 pixels"), "{text}");
+    assert!(
+        text.contains("at most") && !text.contains(install),
+        "{text}"
+    );
+    let only_nvenc = std::slice::from_ref(&nvenc);
+    assert!(!message((16, 10), only_nvenc).contains(install));
+    assert!(message((100, 40), only_nvenc).contains(install));
+}
+
+#[test]
 fn the_startup_line_names_openh264() {
     assert!(
         crate::openh264_startup_status(alpha2_native::openh264_status()).starts_with("openh264="),

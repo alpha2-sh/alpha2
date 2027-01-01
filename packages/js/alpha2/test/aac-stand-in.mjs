@@ -128,7 +128,8 @@ export function installAacStandIn({ delay, dropsFirstFrame = false }) {
   });
 }
 
-export async function firstSoundingSample(MediabunnySink, container) {
+/** The first sample above zero and where the last packet ends, of one second of sound. */
+export async function soundingSamples(MediabunnySink, container) {
   const sink = new MediabunnySink({
     container,
     durationSeconds: 2,
@@ -152,12 +153,16 @@ export async function firstSoundingSample(MediabunnySink, container) {
   });
   try {
     const track = await input.getPrimaryAudioTrack();
+    let first;
+    let end = 0;
     for await (const packet of new EncodedPacketSink(track).packets()) {
+      const start = Math.round(packet.timestamp * RATE);
       const plane = new Float32Array(packet.data.slice().buffer);
       const at = plane.findIndex((sample) => sample !== 0);
-      if (at >= 0) return Math.round(packet.timestamp * RATE) + at;
+      if (at >= 0) first ??= start + at;
+      end = Math.max(end, start + Math.round(packet.duration * RATE));
     }
-    return undefined;
+    return { first, end };
   } finally {
     input.dispose();
   }

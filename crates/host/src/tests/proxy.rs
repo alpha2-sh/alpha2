@@ -327,6 +327,7 @@ fn a_small_proxy_stands_in_for_its_original() {
         ("sar-16-15.mp4", (64, 48), None),
         ("frame-rounding-vfr-90000.mp4", (64, 48), None),
         ("frame-rounding-vfr-ms.mkv", (64, 48), None),
+        ("vp9.webm", (128, 96), None),
         ("h264-bt709-copy.mp4", (128, 96), Some(("aac", true))),
         (
             "h264-bt709-audio-longer.mp4",
@@ -536,6 +537,101 @@ fn a_proxy_of_pictures_far_apart_has_a_key_frame_in_every_interval() {
             "{seconds}: {keys:?}"
         );
     }
+}
+
+#[test]
+fn a_proxy_smaller_than_every_encoder_takes_is_invalid_input() {
+    let _gpu = gpu_test_lock();
+    let Some(mut host) = small_picture_host() else {
+        return;
+    };
+    let directory = scratch_directory("proxy-below-encoders");
+    let original = corpus("h264-1080p.mp4");
+    let mut proxy_of = |long_edge: u32| {
+        let proxy = directory.join(format!("{long_edge}.mp4"));
+        let made = make_proxy(
+            &mut host,
+            &original,
+            &proxy,
+            &json!({"longEdge": long_edge}),
+            &mut |_| Ok(()),
+        );
+        assert_eq!(made.is_ok(), proxy.exists(), "{long_edge}: {made:?}");
+        made
+    };
+    for (long_edge, size) in [(2, "2x2"), (26, "26x14")] {
+        let error = proxy_of(long_edge).expect_err("no encoder takes it");
+        assert_eq!(error.code, "INVALID_INPUT", "{}", error.message);
+        for named in [size, "openh264 16x16"] {
+            assert!(error.message.contains(named), "{}", error.message);
+        }
+        assert!(
+            !error.message.contains("install the OpenH264 encoder"),
+            "{}",
+            error.message
+        );
+    }
+    let made = proxy_of(28).expect("a proxy of 28x16");
+    assert_eq!([&made["width"], &made["height"]], [28, 16], "{made}");
+}
+
+fn without_key_frames(transport_stream: &Path, dropped: usize, output: &Path) {
+    let bytes = std::fs::read(transport_stream).expect("read");
+    let mut key_frames = 0;
+    let mut dropped_pid = None;
+    let mut kept = Vec::new();
+    for packet in bytes.as_chunks::<188>().0 {
+        let pid = u16::from_be_bytes([packet[1], packet[2]]) & 0x1fff;
+        if packet[1] & 0x40 != 0 && pid >= 0x100 {
+            let is_random_access = packet[3] & 0x20 != 0 && packet[4] > 0 && packet[5] & 0x40 != 0;
+            key_frames += usize::from(is_random_access);
+            dropped_pid = (is_random_access && key_frames <= dropped).then_some(pid);
+        }
+        if dropped_pid != Some(pid) {
+            kept.extend_from_slice(packet);
+        }
+    }
+    assert!(key_frames >= dropped, "{key_frames}");
+    std::fs::write(output, kept).expect("write");
+}
+
+#[test]
+fn a_video_whose_size_cannot_be_read_is_named_by_proxy_and_conform() {
+    let _gpu = gpu_test_lock();
+    let Some(mut host) = small_picture_host() else {
+        return;
+    };
+    let directory = scratch_directory("proxy-no-size");
+    let unreadable = directory.join("unreadable.ts");
+    let late = directory.join("late.ts");
+    let original = corpus("h264-bt709-copy.ts");
+    without_key_frames(&original, 2, &unreadable);
+    without_key_frames(&original, 1, &late);
+    let proxy = directory.join("proxy.mp4");
+    let error = make_proxy(&mut host, &unreadable, &proxy, &json!({}), &mut |_| Ok(()))
+        .expect_err("a picture without a size");
+    assert_eq!(error.code, "CONFORM_FAILED", "{}", error.message);
+    for named in [
+        unreadable.to_str().expect("UTF-8"),
+        "its picture size cannot be read",
+    ] {
+        assert!(error.message.contains(named), "{}", error.message);
+    }
+    assert!(!proxy.exists());
+    let report = conformed(&unreadable, &proxy);
+    assert_eq!(report["report"]["ready"], json!(false), "{report}");
+    let issues = &report["report"]["sources"][0]["issues"];
+    assert!(
+        issues
+            .as_array()
+            .expect("issues")
+            .iter()
+            .any(|issue| issue["kind"] == "missing_stream" && issue["stream"] == "video"),
+        "{report}"
+    );
+    let made = make_proxy(&mut host, &late, &proxy, &json!({}), &mut |_| Ok(()))
+        .expect("the size is read at the second key frame");
+    assert_eq!([&made["width"], &made["height"]], [128, 96], "{made}");
 }
 
 #[test]

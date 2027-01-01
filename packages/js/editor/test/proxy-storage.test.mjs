@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } from "mediabunny";
 import { FakeLocks } from "./support/fake-locks.mjs";
 import {
+  aacEncoder,
   gc,
   MiB,
   WIDTH,
@@ -1037,6 +1038,30 @@ test("a proxy that would lack audio its original records is refused before it is
   }
 });
 
+test("a proxy whose sound is encoded ends with its original, whatever the encoder adds", async (t) => {
+  const opfs = origin();
+  t.after(opfs.close);
+  aacEncoder.present = true;
+  t.after(() => {
+    aacEncoder.present = false;
+  });
+  const { ProxyStore } = await storeModule();
+  const { probeEvidence } =
+    await import("../dist/browser/runtime/fingerprint.js");
+  const clip = await original(60, "voice.mp4", 0, { sounds: ["pcm-s16"] });
+  const recorded = await probeEvidence(clip);
+  const { record } = await new ProxyStore().generate(clip, {
+    ...recorded,
+    ...made_from(hashA),
+  });
+  assert.deepEqual(
+    record.audio_streams.map(({ codec }) => codec),
+    ["aac"],
+  );
+  assert.equal(recorded.duration_ticks, 240_000);
+  assert.equal(record.duration_ticks, recorded.duration_ticks);
+});
+
 test("a proxy keeps every sound track, or only the default one where another cannot be converted", async () => {
   const opfs = origin();
   try {
@@ -1114,6 +1139,32 @@ test("a proxy cancelled while it is set up is never converted, and a cancel reje
     assert.deepEqual(opfs.files(), []);
   } finally {
     encoder.onEncode = () => {};
+    opfs.close();
+  }
+});
+
+test("a proxy cancelled while the finished file is read is not kept", async () => {
+  const opfs = origin();
+  try {
+    const { ProxyStore } = await storeModule();
+    const wasm = await import("alpha2/wasm");
+    const controller = new AbortController();
+    encoder.encoded = 0;
+    const store = new ProxyStore({
+      engine: async () => {
+        if (encoder.encoded >= 30) controller.abort(new Error("panel closed"));
+        return wasm;
+      },
+    });
+    await assert.rejects(
+      store.generate(await original(30), made_from(hashA), {
+        signal: controller.signal,
+      }),
+      { message: "panel closed" },
+    );
+    assert.deepEqual(opfs.files(), []);
+    assert.equal(await store.find(hashA), null);
+  } finally {
     opfs.close();
   }
 });

@@ -660,7 +660,6 @@ function syncLockedIds(document: DraftDocument): string[] {
 function syncTrackIds(document: DraftDocument, trackId: string): string[] {
   return syncLockedIds(document).filter((id) => id !== trackId);
 }
-/** `value` with `patch` applied; a field patched to `undefined` is removed. */
 function patched<T extends object>(
   value: T,
   patch: { readonly [K in keyof T]?: T[K] | undefined },

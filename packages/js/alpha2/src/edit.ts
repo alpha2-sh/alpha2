@@ -1513,13 +1513,11 @@ function finish(project: Project): EditResult {
   return { ok: true, project };
 }
 
-/** Where the source ends in ticks from its fingerprint, if recorded. */
 function sourceLength(project: Project, sourceId: string): number | undefined {
   const source = project.sources.find((candidate) => candidate.id === sourceId);
   return source?.fingerprint?.duration_ticks ?? undefined;
 }
 
-/** Where the source's first picture or sound is, in ticks: 0 unless its fingerprint says later. */
 function sourceStart(project: Project, sourceId: string): number {
   const source = project.sources.find((candidate) => candidate.id === sourceId);
   return source?.fingerprint?.start_ticks ?? 0;

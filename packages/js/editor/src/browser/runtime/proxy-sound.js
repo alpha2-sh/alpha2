@@ -1,5 +1,6 @@
 import {
   AudioSampleSource,
+  EncodedPacketSink,
   MP4,
   QTFF,
   Quality,
@@ -7,11 +8,13 @@ import {
 } from "mediabunny";
 import {
   AudioTrackSink,
-  readSoundEdits,
+  SoundEnd,
+  everySoundEdit,
   removedEncoderDelay,
 } from "alpha2/mediabunny";
 
 const MAX_AHEAD_SECONDS = 1;
+const LONGEST_AAC_PACKET = 2048;
 
 /**
  * @typedef {import("mediabunny").InputAudioTrack} AudioTrack
@@ -24,29 +27,51 @@ const MAX_AHEAD_SECONDS = 1;
 
 /**
  * How `tracks` of `input`, which reads `file`, go into a proxy: all as they are, or all decoded, so
- * that they keep their order.
+ * that they keep their order. `decoded` decodes them in any case, for a conversion that ends at
+ * another time than they do.
  * @param {import("mediabunny").Input} input
  * @param {import("./media-end.js").MediaFile} file
  * @param {readonly AudioTrack[]} tracks
+ * @param {boolean} decoded
  * @returns {Promise<ProxySound>}
  */
-export async function proxySound(input, file, tracks) {
+export async function proxySound(input, file, tracks, decoded) {
   const format = await input.getFormat();
   const sounds = await Promise.all(
     tracks.map(async (track) => ({
       track,
-      edits: await readSoundEdits(file, track),
+      edits: await editsToApply(file, track),
     })),
   );
   return {
     sounds,
     copied: sounds.every(
       ({ track, edits }) =>
+        !decoded &&
         track.codec === "aac" &&
         edits.length === 0 &&
         (format === MP4 || format === QTFF),
     ),
   };
+}
+
+/**
+ * The edits of `track` that mediabunny does not apply: all of several, and one that ends before the
+ * sound does by more than its padding.
+ * @param {import("./media-end.js").MediaFile} file
+ * @param {AudioTrack} track
+ * @returns {Promise<readonly import("alpha2/mediabunny").SoundEdit[]>}
+ */
+async function editsToApply(file, track) {
+  const edits = await everySoundEdit(file, track);
+  if (edits.length !== 1) return edits;
+  const last = await new EncodedPacketSink(track).getPacket(Infinity, {
+    metadataOnly: true,
+  });
+  const padding = LONGEST_AAC_PACKET / track.sampleRate;
+  return last !== null && last.timestamp > edits[0].endSeconds + padding
+    ? edits
+    : [];
 }
 
 /**
@@ -97,7 +122,11 @@ export async function withDecodedSound({
   const duration = Math.max(...(await Promise.all(tracks.map(durationOf))));
   /** @type {Map<object, number>} */
   const reached = new Map([conversion, ...sounds].map((part) => [part, 0]));
-  let letOn = () => {};
+  /** @type {((value?: undefined) => void)[]} */
+  const waiting = [];
+  const letOn = () => {
+    for (const resolve of waiting.splice(0)) resolve();
+  };
   /** @type {(part: object, seconds: number) => void} */
   const reach = (part, seconds) => {
     if (seconds === Infinity) reached.delete(part);
@@ -111,15 +140,15 @@ export async function withDecodedSound({
     sounds.map(async (sound) => {
       const { track, edits } = sound;
       const { numberOfChannels, sampleRate } = track;
-      // AAC keeps any sample rate, else PCM; Opus would resample and the engine would refuse the
-      // proxy.
       const encodesAac = await canEncodeAudio("aac", {
         numberOfChannels,
         sampleRate,
       }).catch(() => false);
+      const soundEnd = new SoundEnd();
       const source = new AudioSampleSource({
         codec: encodesAac ? "aac" : "pcm-s16",
         quality: new Quality("high"),
+        onEncodedPacket: (packet) => soundEnd.cut(packet),
       });
       const removed = await removedEncoderDelay(file, track);
       const pump = async () => {
@@ -133,20 +162,16 @@ export async function withDecodedSound({
               !stopped &&
               end - (reached.get(conversion) ?? Infinity) > MAX_AHEAD_SECONDS
             )
-              await new Promise((resolve) => {
-                const before = letOn;
-                letOn = () => {
-                  before();
-                  resolve(undefined);
-                };
-              });
+              await new Promise((resolve) => waiting.push(resolve));
             if (stopped) return;
+            soundEnd.written(end, sampleRate);
             await source.add(sample);
           } finally {
             sample.close();
           }
           reach(sound, end);
         }
+        soundEnd.complete();
         source.close();
         reach(sound, Infinity);
       };
