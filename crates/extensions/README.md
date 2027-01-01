@@ -11,6 +11,18 @@ Part of [alpha2](https://github.com/alpha2-sh/alpha2), a media engine that rende
 
 Hosts draw SVG, PDF and LaTeX sources once, at the size that fits the output. `alpha2-host`, the mobile engine and the browser editor draw each frame of a Lottie animation at the size its picture is stored at, so it is resampled only once. That is the size that fits the output divided by 1, 2, 4, 8 or 16, whichever is the largest divisor that leaves at least twice the pixels, per axis, of the largest scale a clip shows the source at. A Lottie source is drawn at the full size if a composition reads it, or if one of its clips has a composition, masks, a correction or mixed frames.
 
+## SVG
+
+An SVG is read as SVG 1.1 with the styles and selectors of CSS 2, `mix-blend-mode`, `isolation`, `transform-origin`, `context-fill` and CSS filter functions. What else would change the picture is left out and reported as `UnsupportedFeature`, with the path of the first element that uses it and the number of places:
+
+| Left out | Examples |
+| --- | --- |
+| colors | `oklch()`, `lab()`, `hwb()`, `color()`, `color-mix()`, `rgb(0 0 0 / 50%)`, `hsl(200deg 80% 50%)`, `rebeccapurple` |
+| values | `var()`, `calc()`, `rem`, `vw` |
+| properties | `x`, `width`, `r`, `d` and the other geometry set in CSS; `transform` with units; `rotate`, `scale`, `translate`; `vector-effect`; `animation`; CSS shapes in `clip-path`, pictures in `mask`; a `background` on the root |
+| elements | `foreignObject` without a branch of a `switch` that is read, `animate` and its kin, `textArea`, meshes and hatches; a `use` of another document |
+| style sheets | selectors past CSS 2 such as `:root`, `:nth-child()` and `:not()`; `@import`, `@media` other than for print or a dark screen, `@supports`, `@layer`; the styles after a value that CSS 2 cannot hold, such as a custom property |
+
 ## Source limits
 
 Every provider refuses a source past a limit with a typed error before it does the work: `Budget` (shown as `too large: ...`, naming the limit), `Malformed` or `Unsupported`. Native hosts and the browser module run the same code, so they refuse the same files. `alpha2-host` opens SVG, PDF, Lottie and LaTeX sources in a process of its own, which adds a limit of memory and one of time to each ([Security: Readers](https://github.com/alpha2-sh/alpha2/blob/main/docs/security.md#readers)); that refusal is `ExtensionError::Reader`. A caller of this crate applies such limits itself, through its own `SourceOpener`. The limits model the exact converter versions this crate requires.

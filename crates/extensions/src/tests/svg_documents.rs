@@ -1,7 +1,7 @@
 #[cfg(feature = "svg")]
 use super::hostile::{
     SvgLink, svg_doubling_masks, svg_filter_results, svg_links_back, svg_mask_chain,
-    svg_nested_patterns, svg_reference_chain, svg_self_referencing_pattern,
+    svg_nested_images, svg_nested_patterns, svg_reference_chain, svg_self_referencing_pattern,
 };
 use super::*;
 
@@ -1787,4 +1787,225 @@ fn an_svg_without_text_asks_for_no_fonts() {
     assert_eq!(asked(r#"<rect width="9" height="9"/>"#), 0);
     let text = r#"<text y="9" font-family="Nope">A</text>"#;
     assert_eq!(asked(&format!("{text}{text}")), 1);
+}
+
+#[cfg(feature = "svg")]
+fn svg_source(document: &str) -> Box<dyn crate::VisualSource> {
+    Registry::with_defaults()
+        .open(
+            &ProviderSource::Svg,
+            Some(document.as_bytes().into()),
+            Arc::new(NoResources),
+        )
+        .expect("opens")
+}
+
+#[cfg(feature = "svg")]
+fn svg_unread(body: &str) -> Vec<(String, String, usize)> {
+    unread_in(&svg_document(40, 40, body))
+}
+
+#[cfg(feature = "svg")]
+fn unread_in(document: &str) -> Vec<(String, String, usize)> {
+    svg_source(document)
+        .report()
+        .diagnostics
+        .iter()
+        .map(|diagnostic| match diagnostic {
+            Diagnostic::UnsupportedFeature {
+                feature,
+                path,
+                count,
+            } => (feature.clone(), path.clone(), *count),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_value_of_an_svg_that_is_passed_over_is_reported_with_its_place() {
+    for (body, feature, path, count) in [
+        (
+            r#"<style>:root{--k:#0ff} .v{fill:var(--k,#f0f)}</style><g/><g><rect class="v"/><rect class="v"/></g>"#,
+            "CSS variables",
+            "/svg/g[2]/rect[1]",
+            2,
+        ),
+        (
+            r#"<rect fill="oklch(0.7 0.2 150)"/><rect style="fill:lab(50% 0 0)"/>"#,
+            "lab, lch, oklab and oklch colors",
+            "/svg/rect[1]",
+            2,
+        ),
+        (
+            r#"<linearGradient><stop/><stop stop-color="color(display-p3 1 0 0)"/></linearGradient>"#,
+            "color() and color-mix() colors",
+            "/svg/linearGradient[1]/stop[2]",
+            1,
+        ),
+        (
+            r#"<path d="M0 0" stroke="url(other.svg#paint)"/>"#,
+            "paints of another document",
+            "/svg/path[1]",
+            1,
+        ),
+        (
+            r#"<use href="other.svg#part"/>"#,
+            "parts of another document",
+            "/svg/use[1]",
+            1,
+        ),
+        (
+            r#"<rect style="transform:rotate(calc(1turn / 8))"/>"#,
+            "CSS units and functions in transform",
+            "/svg/rect[1]",
+            1,
+        ),
+        (
+            r#"<rect style="rotate:45deg"/>"#,
+            "CSS transform properties other than transform",
+            "/svg/rect[1]",
+            1,
+        ),
+        (
+            r#"<rect style="width:calc(5px + 5px)"/>"#,
+            "geometry in CSS",
+            "/svg/rect[1]",
+            1,
+        ),
+        (
+            r#"<rect style="clip-path:circle(50px at 100px 100px)"/><rect clip-path="inset(20px)"/>"#,
+            "CSS shapes in clip-path",
+            "/svg/rect[1]",
+            2,
+        ),
+        (
+            r#"<rect style="mask:linear-gradient(red, blue)"/>"#,
+            "CSS pictures in mask",
+            "/svg/rect[1]",
+            1,
+        ),
+        (
+            r#"<rect style="stroke-width:calc(5px + 5px)"/>"#,
+            "calc() and functions like it",
+            "/svg/rect[1]",
+            1,
+        ),
+        (
+            r#"<text font-size="2rem"> </text>"#,
+            "lengths in units past CSS 2",
+            "/svg/text[1]",
+            1,
+        ),
+        (
+            r#"<rect vector-effect="non-scaling-stroke"/>"#,
+            "vector-effect",
+            "/svg/rect[1]",
+            1,
+        ),
+        (
+            r#"<rect style="animation:spin 1s"/>"#,
+            "CSS animations",
+            "/svg/rect[1]",
+            1,
+        ),
+    ] {
+        assert_eq!(
+            svg_unread(body),
+            [(feature.to_owned(), path.to_owned(), count)],
+            "{body}"
+        );
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn an_element_or_rule_of_an_svg_that_is_passed_over_is_reported_with_its_place() {
+    for (body, feature, path, count) in [
+        (
+            r"<circle><set/><animate><g/></animate></circle>",
+            "animation elements",
+            "/svg/circle[1]/set[1]",
+            2,
+        ),
+        (
+            r#"<foreignObject><p xmlns="http://www.w3.org/1999/xhtml">a</p></foreignObject>"#,
+            "foreignObject elements",
+            "/svg/foreignObject[1]",
+            1,
+        ),
+        (
+            r"<style>rect:nth-child(2), g, rect:not(.k) { stroke: red }</style>",
+            "CSS selectors past CSS 2",
+            "/svg/style[1]",
+            2,
+        ),
+        (
+            r"<style/><style>@media screen { rect { fill: red } }</style>",
+            "@media rules",
+            "/svg/style[2]",
+            1,
+        ),
+        (
+            r#"<style>@import url("a.css");</style>"#,
+            "@import rules",
+            "/svg/style[1]",
+            1,
+        ),
+        (
+            r#"<text style="font:12px/1.5 Arial;fill:red"> </text>"#,
+            "styles after one the CSS reader stops at",
+            "/svg/text[1]",
+            2,
+        ),
+        (
+            r#"<g style="--a:1;fill:red;stroke:red"/>"#,
+            "styles after one the CSS reader stops at",
+            "/svg/g[1]",
+            2,
+        ),
+    ] {
+        assert_eq!(
+            svg_unread(body),
+            [(feature.to_owned(), path.to_owned(), count)],
+            "{body}"
+        );
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn an_svg_the_reader_reads_as_written_reports_nothing() {
+    for body in [
+        r#"<title>t</title><desc>d</desc><metadata><r xmlns="urn:r"/></metadata><script>s</script><view/>"#,
+        r#"<switch><foreignObject requiredExtensions="http://ns.adobe.com/AdobeIllustrator/10.0/"/><g/></switch>"#,
+        r#"<style>@charset "utf-8"; @namespace "a"; @font-face { font-family: a } @keyframes k { to { fill: red } }</style>"#,
+        r"<style>@media (prefers-color-scheme: dark) { rect { fill: #fff } } @media print { rect { fill: #000 } }</style>",
+        r#"<style>:root { --unused: 1 } .a:hover, .a:focus-visible { fill: red } rect:first-child, g > .b + [c="d"] { fill: #0a0 !important }</style><rect class="a"/>"#,
+        r"<style>/* no */ .unused { fill: oklch(1 0 0) } svg { width: 100%; height: auto; background: none }</style><rect/>",
+        r#"<rect style="fill:#f00;stroke:none;fill-opacity:1;-inkscape-stroke:none;enable-background:new 0 0 9 9;font-family:'A B', serif;line-height:125%;"/>"#,
+        r#"<rect fill="rgb(100%,50%,0%)" stroke="hsla(120,100%,25%,.5)" style="color:currentColor;mix-blend-mode:screen;opacity:50%"/>"#,
+        r#"<rect fill="url(#none) red" stroke="context-stroke" filter="url(#none) blur(2)" clip-path="url(#c)" mask="none"/>"#,
+        r#"<rect style="transform:translate(5,5) rotate(20);transform-origin:90px 90px;transform-box:view-box"/>"#,
+        r#"<rect style="fill:oklch(1 0 0);fill:red" fill="lab(1 1 1)"/><rect fill="" transform="rotate(10deg)"/>"#,
+        r#"<text style="font:italic bold 12px Arial;letter-spacing:normal" font-size="larger"> </text>"#,
+        r#"<z:foreignObject xmlns:z="urn:z"/><rect x="1" width="2" rx="auto" stroke-dasharray="1 2%"/>"#,
+    ] {
+        assert_eq!(svg_unread(body), [], "{body}");
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn the_features_of_svg_images_are_counted_with_their_places_in_them() {
+    let inner = svg_document(9, 9, r#"<g/><g><rect fill="lch(1 1 1)"/></g>"#);
+    assert_eq!(
+        unread_in(&svg_nested_images(&inner, 3)),
+        [(
+            "lab, lch, oklab and oklch colors".to_owned(),
+            "/svg/g[2]/rect[1]".to_owned(),
+            3
+        )]
+    );
 }

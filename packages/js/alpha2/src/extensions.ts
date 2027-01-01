@@ -48,7 +48,7 @@ export type ExtensionDiagnostic =
   | {
       readonly kind: "unsupported_feature";
       readonly feature: string;
-      /** JSON pointer to the first occurrence. */
+      /** The first occurrence: a JSON pointer, `page 2` of a PDF, or `/svg/g[2]/rect[1]`. */
       readonly path: string;
       readonly count: number;
     }

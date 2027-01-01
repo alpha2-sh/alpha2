@@ -170,7 +170,7 @@ pub enum Diagnostic {
     UnsupportedFeature {
         /// What it is.
         feature: String,
-        /// Where it first appears (a JSON pointer).
+        /// Where it first appears: a JSON pointer, `page 2` of a PDF, or `/svg/g[2]/rect[1]`.
         path: String,
         /// How many places use it.
         count: usize,

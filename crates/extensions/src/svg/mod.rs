@@ -9,6 +9,7 @@
 //! ([`MAX_CONVERTED_BYTES`]), total SVG text including nested images
 //! ([`MAX_SVG_DOCUMENT_BYTES`]), and drawing cost at each render size ([`render_cost`]).
 
+mod css;
 mod document;
 mod markup;
 mod names;
@@ -18,6 +19,7 @@ mod rasters;
 mod render_cost;
 mod strokes;
 mod styles;
+mod unread;
 
 #[cfg(test)]
 pub(crate) use document::REFERENCE_LEVELS;
@@ -226,6 +228,7 @@ struct Reading {
     image_bytes: AtomicU64,
     /// Declared raster image pixels left, counted per image element.
     image_pixels: AtomicU64,
+    unread: Mutex<unread::Unread>,
     /// A nested document's budget error, which refuses the outer document.
     refused: Mutex<Option<ExtensionError>>,
 }
@@ -241,6 +244,7 @@ impl Reading {
             image_limit: images,
             image_bytes: AtomicU64::new(images),
             image_pixels: AtomicU64::new(MAX_SOURCE_IMAGE_PIXELS),
+            unread: Mutex::default(),
             refused: Mutex::new(None),
         }
     }
@@ -339,7 +343,7 @@ fn read_document(
     })?;
     let steps = reading.steps.load(Ordering::Relaxed);
     let held_bytes = reading.held_bytes.load(Ordering::Relaxed);
-    let conversion = document::conversion(
+    let (conversion, styles) = document::conversion(
         &xml,
         document::Allowance {
             steps,
@@ -348,6 +352,11 @@ fn read_document(
         },
     )?;
     numbers::check(&xml)?;
+    reading
+        .unread
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .scan(&xml, &styles);
     reading
         .steps
         .store(steps - conversion.steps, Ordering::Relaxed);
@@ -415,6 +424,14 @@ fn parse(
             diagnostics.push(diagnostic);
         }
     }
+    let held = MAX_CONVERTED_BYTES - reading.held_bytes.load(Ordering::Relaxed);
+    diagnostics.extend(
+        reading
+            .unread
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .into_diagnostics(),
+    );
     let report = ProbeReport {
         format: Format::Svg,
         width: size.width(),
@@ -426,7 +443,6 @@ fn parse(
         color: None,
         diagnostics,
     };
-    let held = MAX_CONVERTED_BYTES - reading.held_bytes.load(Ordering::Relaxed);
     Ok((
         tree,
         rasters,

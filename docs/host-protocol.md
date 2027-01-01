@@ -288,7 +288,7 @@ For audio-only exports (`includeVideo: false`), `videoPipeline`, `videoCodec`, `
 | `missing_image` | `href` | A referenced image was not given in `resources` or is too large; it is not drawn. |
 | `unreadable_image` | `href`, `reason` | A referenced image cannot be decoded; it is not drawn. |
 | `unreadable_item` | `item`, `reason` | A page or item of the file that does not open. |
-| `unsupported_feature` | `feature`, `path`, `count` | A feature that is left out, the JSON pointer of its first use, and how many places use it. |
+| `unsupported_feature` | `feature`, `path`, `count` | A feature that is left out, where it is first used, and how many places use it. `path` is a JSON pointer in a Lottie file or an OpenEXR header, a page of a PDF (`page 2`), and an element of an SVG (`/svg/g[2]/rect[1]`, counted among siblings of its name; for a style rule, its `style` element; in an SVG image, a path in that image). |
 | `normalized_delay` | `first_frame`, `frames`, `declared_ms` | Frames whose declared delay is too short to keep are shown longer. |
 | `non_finite_samples` | `count` | Samples that were NaN or infinite, drawn as `0`. |
 | `out_of_half_range` | `count` | Samples outside the half-float range, clamped to it. |
