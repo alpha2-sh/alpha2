@@ -1417,6 +1417,11 @@ fn process_plugin_audio_gain_writes_verified_float_wav() {
             "alpha2.test.audio_gain"
         );
         assert_eq!(response["result"]["madeBy"]["version"], 1);
+        assert_eq!(response["result"]["madeBy"]["input"], request["input"]);
+        assert_eq!(
+            response["result"]["madeBy"]["input_fingerprint"]["duration_ticks"],
+            12_000
+        );
         assert_eq!(
             response["result"]["madeBy"]["plugin"]["manifest_sha256"],
             sha256

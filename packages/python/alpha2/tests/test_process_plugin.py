@@ -121,6 +121,7 @@ def test_process_plugin_sends_wire_payload_routes_progress_and_parses_result(
                 "source_id": "clip-a",
                 "range": {"start": 0, "end": 120_000},
             },
+            "input_fingerprint": {"byte_length": 4, "duration_ticks": 120_000},
             "plugin": {
                 "version": "1.0.0",
                 "manifest_sha256": "c" * 64,

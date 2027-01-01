@@ -13,8 +13,8 @@ use alpha2_container::{
     VideoTrack, WavShape, derived_wave_layout, float_wave_header,
 };
 use alpha2_engine::extract::{
-    Delivery, Descriptor, ExtractorError, MaskFormat, Need, OutputSpec, PassInfo, RequestInput,
-    SessionError, Step,
+    Delivery, Descriptor, ExtractorError, InputFrom, MaskFormat, Need, OutputSpec, PassInfo,
+    RequestInput, SessionError, Step,
 };
 use alpha2_engine::process::ProcessRequest as EngineProcessRequest;
 use alpha2_engine::process::{
@@ -73,7 +73,8 @@ pub struct ProcessRequest {
     pub assets: HashMap<String, String>,
     /// Absolute output file path for each requested output name.
     pub outputs: HashMap<String, String>,
-    /// The original source's fingerprint JSON, recorded as `madeBy.input`.
+    /// The original source's fingerprint JSON, recorded as `madeBy.input_fingerprint` of a
+    /// source input.
     #[uniffi(default = None)]
     pub made_from_json: Option<String>,
     /// The runtime WGSL effects the project's clips name, as [`crate::StillsRequest::effects_json`];
@@ -1559,7 +1560,10 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
     let project = Project::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let engine_request = EngineProcessRequest {
-        processor: run.processor.unwrap_or_else(|| descriptor.id.clone()),
+        processor: run
+            .processor
+            .clone()
+            .unwrap_or_else(|| descriptor.id.clone()),
         version: run.version.unwrap_or(descriptor.version),
         params: run.params.clone(),
         input: run.input.clone(),
@@ -1616,7 +1620,7 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
     let output_entries = finish_process_run(process_session, sinks, &mut loaded)?;
     Ok(process_outcome_json(
         &descriptor,
-        &run.params,
+        &run,
         made_from.as_ref(),
         &loaded.made_by(),
         output_entries,
@@ -1625,7 +1629,7 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
 
 fn process_outcome_json(
     descriptor: &Descriptor,
-    params: &serde_json::Map<String, Value>,
+    run: &ProcessRunJson,
     made_from: Option<&MediaFingerprint>,
     plugin_made_by: &alpha2_model::MadeByPlugin,
     output_entries: serde_json::Map<String, Value>,
@@ -1633,8 +1637,9 @@ fn process_outcome_json(
     let made_by = json!({
         "processor": descriptor.id,
         "version": descriptor.version,
-        "params": params,
-        "input": made_from,
+        "params": run.params,
+        "input": run.input,
+        "input_fingerprint": made_from.filter(|_| run.input.from == InputFrom::Source),
         "plugin": plugin_made_by,
     });
     json!({
