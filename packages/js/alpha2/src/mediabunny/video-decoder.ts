@@ -203,12 +203,12 @@ async function openVideoTrack(
     const refusal = await videoDecodeRefusal(resource, track);
     if (refusal !== undefined) return { input, track, refusal };
     const orientation = await readVideoOrientation(resource, track);
-    const clock = await readPictureClock(track, binding);
+    const clock = await readPictureClock(resource, track, binding);
     const packets = new EncodedPacketSink(track);
     const sampleAspect = await streamSampleAspect(track, packets, binding);
     const decoding = {
       packets,
-      keyframes: new KeyframeIndex(new KeyPictures(packets, clock.grid)),
+      keyframes: new KeyframeIndex(new KeyPictures(track, clock)),
       chromaSiting: await streamChromaSiting(track, packets, binding),
       streamColor: await track.getColorSpace(),
       sampleAspect,
@@ -761,7 +761,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   }
 
   #newSink(): PictureSink {
-    return new PictureSink(this.#track, this.#clock.grid, {
+    return new PictureSink(this.#track, this.#clock, {
       hardwareAcceleration: this.#hardwareAcceleration,
     });
   }
@@ -783,7 +783,13 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     const iterator = this.#iterator;
     if (iterator === undefined) throw new Error("no forward decode is open");
     try {
-      return await this.#nextSample(iterator, signal, this.#place);
+      for (;;) {
+        const next = await this.#nextSample(iterator, signal, this.#place);
+        if (next.done === true || !this.#sink.isHidden(next.value)) return next;
+        this.#decodedAny = true;
+        next.value.close();
+        this.#requireOpen();
+      }
     } catch (error) {
       if (this.#place.pending !== undefined) this.#leaveCursor();
       else {
@@ -878,6 +884,10 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         }
         const sample = next.value;
         this.#decodedAny = true;
+        if (this.#sink.isHidden(sample)) {
+          sample.close();
+          continue;
+        }
         try {
           const ticks = microsecondsToTicks(sample.microsecondTimestamp);
           if (ticks > target + this.#slack) {

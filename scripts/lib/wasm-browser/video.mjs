@@ -805,6 +805,76 @@ report({
 `;
 }
 
+export function editedPictureTimes() {
+  return `
+if (globalThis.VideoDecoder === undefined) skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");
+const wasm = await loadHeaderReader();
+const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { runExtractor } = await import("alpha2/extract");
+const { withEdit } = await import("/packages/js/alpha2/test/support/edit-list.mjs");
+const whole = await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).arrayBuffer();
+const MEDIA_TIME = 9165;
+const cut = new Blob([withEdit(whole, 0, { mediaTime: MEDIA_TIME, duration: 1000 })]);
+const times = Array.from({ length: 31 }, (_, index) => index === 0 ? 0 : 398 + (index - 1) * 4000).filter((time) => time < 120000);
+const lumaOf = async (frame) => {
+  const canvas = new OffscreenCanvas(frame.displayWidth, frame.displayHeight);
+  const context = canvas.getContext("2d");
+  context.drawImage(frame, 0, 0);
+  frame.close();
+  return context.getImageData(0, 0, canvas.width, canvas.height).data;
+};
+const differs = (a, b) => a.some((value, index) => Math.abs(value - b[index]) > 1);
+const wrong = [];
+const reads = async (blob, wanted, reason) => {
+  const decoder = await MediabunnyVideoDecoder.open("v", blob, wasm);
+  const pictures = [];
+  for (const time of wanted) {
+    const nearest = [];
+    const answer = await decoder.refill(
+      { sourceId: "v", mediaTimeTicks: BigInt(time), reason, generation: 0 }, undefined,
+      ({ decodedTimeTicks, frame }) => { nearest.push(Number(decodedTimeTicks)); frame.close(); });
+    wrong.push(...nearest.filter((given) => given < 0).map((given) => ({ time, given })));
+    pictures.push({ time: Number(answer.decodedTimeTicks), data: await lumaOf(answer.frame) });
+  }
+  decoder.close();
+  return pictures;
+};
+const inWhole = await reads(new Blob([whole]), times.map((_, index) => (15 + index) * 4000), "prefetch");
+for (const [reason, order] of /** @type {["seek" | "prefetch", number[]][]} */ ([["seek", [29, 0, 12]], ["prefetch", [...times.keys()]], ["prefetch", [...times.keys()].reverse()]])) {
+  const found = await reads(cut, order.map((index) => times[index]), reason);
+  for (const [at, index] of order.entries())
+    if (Math.abs(found[at].time - times[index]) > 1 || differs(found[at].data, inWhole[index].data))
+      wrong.push({ reason, index, time: found[at].time, wanted: times[index] });
+}
+const extracted = [];
+await runExtractor({
+  binding: wasm, media: { v: cut },
+  project: /** @type {any} */ ({
+    schema_version: 1, id: "p", name: "P",
+    settings: { width: 320, height: 180, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+    sources: [{ id: "v", kind: "video", locator: "v.mp4" }],
+    timeline: { tracks: [] },
+  }),
+  request: { extractor: "alpha2.test.times", version: 1, input: { from: "source", source_id: "v", range: { start: 0, end: 120000 } }, outputs: { n: "n" } },
+}, {
+  describe: () => ({
+    id: "alpha2.test.times", version: 1,
+    input: { media: "video", from: ["source"], format: "luma8", max_size: 320 },
+    params_schema: { type: "object" },
+    outputs: [{ name: "n", kind: "scalars", channels: ["n"], interpolation: "hold" }],
+  }),
+  video(frame, out) {
+    extracted.push(frame.time);
+    out.sample("n", frame.time, [extracted.length]);
+  },
+});
+report({
+  ok: wrong.length === 0 && JSON.stringify(extracted) === JSON.stringify(times),
+  wrong: wrong.slice(0, 8), extracted,
+});
+`;
+}
+
 export function decoderDamagedPacket() {
   return `
 if (globalThis.VideoDecoder === undefined) skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");

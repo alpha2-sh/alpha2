@@ -12,7 +12,12 @@ import {
   placeOnPictureGrid,
   storedUntilOnPictureGrid,
 } from "../picture-grid.js";
-import { TICKS_PER_SECOND, ticksOfSeconds } from "./shared.js";
+import { EditPackets, type PictureEdit, WHOLE_TRACK } from "./picture-edits.js";
+import {
+  type PictureClock,
+  TICKS_PER_SECOND,
+  ticksOfSeconds,
+} from "./shared.js";
 
 interface PacketSkip {
   toSeconds: number;
@@ -83,30 +88,62 @@ function storedSecondsUntil(
   return Number(stored) / TICKS_PER_SECOND;
 }
 
+function isHiddenIn(edit: PictureEdit, storedSeconds: number): boolean {
+  return storedSeconds < edit.startSeconds || storedSeconds >= edit.endSeconds;
+}
+
+function shownSecondsIn(
+  edit: PictureEdit,
+  grid: PictureGrid | undefined,
+  storedSeconds: number,
+): number {
+  return storedSeconds === edit.startSeconds
+    ? storedSeconds
+    : Math.max(edit.startSeconds, shownSeconds(grid, storedSeconds));
+}
+
+function storedSecondsIn(
+  edit: PictureEdit,
+  grid: PictureGrid | undefined,
+  shownSeconds: number,
+): number {
+  return Math.min(
+    edit.lastSeconds,
+    Math.max(edit.startSeconds, storedSecondsUntil(grid, shownSeconds)),
+  );
+}
+
+/** A keyframe; `shownSeconds` is before the edit's start when it is decoded only for others. */
 export interface KeyPicture {
   readonly shownSeconds: number;
   readonly storedSeconds: number;
 }
 
 export class KeyPictures {
-  readonly #packets: EncodedPacketSink;
+  readonly #packets: EditPackets;
   readonly #grid: PictureGrid | undefined;
+  readonly #edit: PictureEdit;
 
-  constructor(packets: EncodedPacketSink, grid: PictureGrid | undefined) {
-    this.#packets = packets;
+  constructor(track: InputVideoTrack, { grid, edits: [edit] }: PictureClock) {
+    this.#packets = new EditPackets(track, edit);
     this.#grid = grid;
+    this.#edit = edit;
   }
 
   async first(): Promise<KeyPicture | null> {
-    return this.#pictureOf(
-      await this.#packets.getFirstKeyPacket({ verifyKeyPackets: true }),
+    return (
+      (await this.before(this.#edit.startSeconds)) ??
+      this.#pictureOf(
+        await this.#packets.getFirstKeyPacket({ verifyKeyPackets: true }),
+      )
     );
   }
 
   async before(seconds: number): Promise<KeyPicture | null> {
+    if (seconds < this.#edit.startSeconds) return null;
     return this.#pictureOf(
       await this.#packets.getKeyPacket(
-        storedSecondsUntil(this.#grid, seconds),
+        storedSecondsIn(this.#edit, this.#grid, seconds),
         { verifyKeyPackets: true },
       ),
     );
@@ -114,19 +151,22 @@ export class KeyPictures {
 
   #pictureOf(packet: EncodedPacket | null): KeyPicture | null {
     if (packet === null) return null;
+    const { timestamp } = packet;
     return {
-      shownSeconds: shownSeconds(this.#grid, packet.timestamp),
-      storedSeconds: packet.timestamp,
+      shownSeconds: isHiddenIn(this.#edit, timestamp)
+        ? timestamp
+        : shownSecondsIn(this.#edit, this.#grid, timestamp),
+      storedSeconds: timestamp,
     };
   }
 }
 
-class PacketsToDecode extends EncodedPacketSink {
+class PacketsToDecode extends EditPackets {
   readonly #track: InputVideoTrack;
   readonly #skip: PacketSkip;
 
-  constructor(track: InputVideoTrack, skip: PacketSkip) {
-    super(track);
+  constructor(track: InputVideoTrack, edit: PictureEdit, skip: PacketSkip) {
+    super(track, edit);
     this.#track = track;
     this.#skip = skip;
   }
@@ -164,10 +204,42 @@ class PacketsToDecode extends EncodedPacketSink {
   }
 }
 
-/** Decodes one run of a track's pictures; a run that starts elsewhere takes a new sink. */
-export class PictureSink extends VideoSampleSink {
+class EditSink extends VideoSampleSink {
   readonly #track: InputVideoTrack;
+  readonly #edit: PictureEdit;
+  readonly #skip: PacketSkip;
+
+  constructor(
+    track: InputVideoTrack,
+    edit: PictureEdit,
+    skip: PacketSkip,
+    options?: VideoSinkDecoderOptions,
+  ) {
+    super(track, options);
+    this.#track = track;
+    this.#edit = edit;
+    this.#skip = skip;
+  }
+
+  // mediabunny's sinks read packets through this method, which its typings leave out.
+  _createPacketSink(): EncodedPacketSink {
+    return this.#track.codec === "avc"
+      ? new PacketsToDecode(this.#track, this.#edit, this.#skip)
+      : new EditPackets(this.#track, this.#edit);
+  }
+}
+
+const WITHOUT_CLOCK: Pick<PictureClock, "grid" | "edits"> = {
+  grid: undefined,
+  edits: [WHOLE_TRACK],
+};
+
+/** Decodes one run of a track's pictures; a run that starts elsewhere takes a new sink. */
+export class PictureSink {
+  readonly #sink: EditSink;
   readonly #grid: PictureGrid | undefined;
+  readonly #edit: PictureEdit;
+  readonly #hidden = new WeakSet<VideoSample>();
   readonly #skip: PacketSkip = {
     toSeconds: -Infinity,
     completeFromSeconds: -Infinity,
@@ -175,37 +247,47 @@ export class PictureSink extends VideoSampleSink {
 
   constructor(
     track: InputVideoTrack,
-    grid: PictureGrid | undefined,
+    {
+      grid,
+      edits: [edit],
+    }: Pick<PictureClock, "grid" | "edits"> = WITHOUT_CLOCK,
     options?: VideoSinkDecoderOptions,
   ) {
-    super(track, options);
-    this.#track = track;
+    this.#sink = new EditSink(track, edit, this.#skip, options);
     this.#grid = grid;
+    this.#edit = edit;
   }
 
-  override samples(
-    startSeconds?: number,
-    endSeconds?: number,
+  /** The pictures from the one shown at `startSeconds` up to `endSeconds`. */
+  samples(
+    startSeconds = -Infinity,
+    endSeconds = Infinity,
   ): AsyncGenerator<VideoSample, void, unknown> {
     const grid = this.#grid;
-    if (grid === undefined) return super.samples(startSeconds, endSeconds);
     return this.#shown(
-      super.samples(
-        startSeconds === undefined
-          ? undefined
-          : storedSecondsUntil(grid, startSeconds),
-        endSeconds === undefined
-          ? undefined
-          : storedSecondsUntil(grid, endSeconds - 1 / TICKS_PER_SECOND) +
-              1 / TICKS_PER_SECOND,
+      this.#sink.samples(
+        storedSecondsIn(this.#edit, grid, startSeconds),
+        Math.min(
+          this.#edit.endSeconds,
+          storedSecondsUntil(grid, endSeconds - 1 / TICKS_PER_SECOND) +
+            1 / TICKS_PER_SECOND,
+        ),
       ),
     );
   }
 
+  /**
+   * The pictures from the keyframe stored at `seconds`, with those decoded only for others, which
+   * {@link isHidden} tells.
+   */
   samplesFromStored(
     seconds: number,
   ): AsyncGenerator<VideoSample, void, unknown> {
-    return this.#shown(super.samples(seconds));
+    return this.#shown(this.#sink.samples(seconds, this.#edit.endSeconds));
+  }
+
+  isHidden(sample: VideoSample): boolean {
+    return this.#hidden.has(sample);
   }
 
   // mediabunny rounds the time of every decoded sample to the track's time resolution, so a packet
@@ -213,14 +295,17 @@ export class PictureSink extends VideoSampleSink {
   #shown(
     samples: AsyncGenerator<VideoSample, void, unknown>,
   ): AsyncGenerator<VideoSample, void, unknown> {
-    const grid = this.#grid;
-    if (grid === undefined) return samples;
     const next = samples.next.bind(samples);
     return Object.assign(samples, {
       next: async () => {
         const result = await next();
-        if (result.done !== true)
-          result.value.setTimestamp(shownSeconds(grid, result.value.timestamp));
+        if (result.done === true) return result;
+        const sample = result.value;
+        if (isHiddenIn(this.#edit, sample.timestamp)) this.#hidden.add(sample);
+        else
+          sample.setTimestamp(
+            shownSecondsIn(this.#edit, this.#grid, sample.timestamp),
+          );
         return result;
       },
     });
@@ -237,12 +322,5 @@ export class PictureSink extends VideoSampleSink {
   /** The time in seconds from which on no picture was left out. */
   get completeFrom(): number {
     return shownSeconds(this.#grid, this.#skip.completeFromSeconds);
-  }
-
-  // mediabunny's sinks read packets through this method, which its typings leave out.
-  _createPacketSink(): EncodedPacketSink {
-    return this.#track.codec === "avc"
-      ? new PacketsToDecode(this.#track, this.#skip)
-      : new EncodedPacketSink(this.#track);
   }
 }
