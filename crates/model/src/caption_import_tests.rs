@@ -69,7 +69,7 @@ fn srt_reads_multiline_cues_strips_markup_and_skips_bad_blocks() {
             },
         ]
     );
-    assert_eq!(imported.skipped, 3);
+    assert_eq!(imported.skipped, 2);
 }
 
 #[test]
@@ -144,25 +144,7 @@ fn a_cue_later_than_a_project_holds_is_skipped() {
         );
         assert_eq!(imported.skipped, 2, "{format}");
         let mut project = crate::tests::project();
-        for (index, row) in caption_rows(&imported.cues)
-            .expect("rows")
-            .into_iter()
-            .enumerate()
-        {
-            let mut track = crate::Track::new(
-                crate::TrackId::new(format!("captions-{index}")).expect("an id"),
-                "Captions",
-                crate::TrackKind::Caption,
-            );
-            track.captions = Some(crate::Captions {
-                from_words: None,
-                speaker_label: None,
-                style: crate::TextStyle::default(),
-                styles: std::collections::BTreeMap::new(),
-                cues: row,
-            });
-            project.timeline.tracks.push(track);
-        }
+        project.timeline.tracks.push(track_of(imported.cues));
         let json = serde_json::to_string(&project).expect("JSON");
         assert!(
             crate::Project::from_json(&json).is_ok(),
@@ -263,87 +245,63 @@ fn srt_keeps_a_less_than_sign_that_opens_no_tag() {
     assert_eq!(text("<i>it</i> <font color=\"red\">red</font>"), ["it red"]);
 }
 
-#[test]
-fn overlapping_cues_spread_over_rows() {
-    let cue = |start, end| CaptionCue {
-        timeline_range: range(start, end),
-        text: "x".into(),
-        speaker: None,
-        style: None,
-    };
-    let rows = caption_rows(&[cue(0, 1_000), cue(500, 1_500), cue(1_000, 2_000)]);
-    assert_eq!(
-        rows,
-        Ok(vec![
-            vec![cue(0, 1_000), cue(1_000, 2_000)],
-            vec![cue(500, 1_500)]
-        ])
+fn track_of(cues: Vec<CaptionCue>) -> crate::Track {
+    let mut track = crate::Track::new(
+        crate::TrackId::new("captions").expect("an id"),
+        "Captions",
+        crate::TrackKind::Caption,
     );
+    track.captions = Some(crate::Captions {
+        cues,
+        ..crate::Captions::default()
+    });
+    track
 }
 
 #[test]
-fn a_row_holds_no_more_cues_than_a_caption_track() {
-    let cue = |index: i64| CaptionCue {
-        timeline_range: range(index * 2_000, index * 2_000 + 1_500),
-        text: format!("cue {index}").into(),
-        speaker: None,
-        style: None,
-    };
-    let count = 2 * MAX_CLIPS_PER_TRACK + 10;
-    let cues: Vec<_> = (0..i64::try_from(count).unwrap()).map(cue).collect();
-    let rows = caption_rows(&cues).unwrap();
+fn overlapping_cues_are_the_cues_of_one_track() {
+    let text =
+        "1\n00:00:00,500 --> 00:00:02,100\nWhere?\n\n2\n00:00:02,000 --> 00:00:04,000\nHome.\n";
+    let imported = parse_srt(text).expect("a file");
     assert_eq!(
-        rows.iter().map(Vec::len).collect::<Vec<_>>(),
-        [MAX_CLIPS_PER_TRACK, MAX_CLIPS_PER_TRACK, 10]
+        imported
+            .cues
+            .iter()
+            .map(|cue| cue.timeline_range)
+            .collect::<Vec<_>>(),
+        [range(500, 2_100), range(2_000, 4_000)]
     );
-    assert_eq!(rows.concat(), cues);
-    for (index, row) in rows.into_iter().enumerate() {
-        let mut project = crate::tests::project();
-        let mut track = crate::Track::new(
-            crate::TrackId::new(format!("captions-{index}")).unwrap(),
-            "Captions",
-            crate::TrackKind::Caption,
-        );
-        track.captions = Some(crate::Captions {
-            from_words: None,
-            speaker_label: None,
-            style: crate::TextStyle::default(),
-            styles: std::collections::BTreeMap::new(),
-            cues: row,
-        });
-        project.timeline.tracks.push(track);
-        assert_eq!(project.validate(), Ok(()), "row {index}");
-    }
+    let mut project = crate::tests::project();
+    project.timeline.tracks.push(track_of(imported.cues));
+    assert_eq!(project.validate(), Ok(()));
 }
 
 #[test]
-fn cues_that_need_more_tracks_than_a_project_holds_are_refused() {
-    let cue = CaptionCue {
-        timeline_range: range(0, 1_000),
-        text: "all at once".into(),
-        speaker: None,
-        style: None,
-    };
+fn a_file_that_shows_more_cues_at_once_than_a_track_is_refused() {
+    let most = srt(MAX_CUES_AT_ONCE, 1, 1_000);
     assert_eq!(
-        caption_rows(&vec![cue.clone(); MAX_TRACKS]).map(|rows| rows.len()),
-        Ok(MAX_TRACKS)
+        parse_srt(&most).map(|imported| imported.cues.len()),
+        Ok(MAX_CUES_AT_ONCE)
     );
-    let error = caption_rows(&vec![cue; MAX_TRACKS + 1]).unwrap_err();
+    let error = parse_srt(&srt(MAX_CUES_AT_ONCE + 1, 1, 1_000)).expect_err("a cue too many");
     assert_eq!(
         error,
-        CaptionImportError::TooManyRows {
-            rows: MAX_TRACKS + 1,
-            maximum: MAX_TRACKS
+        CaptionImportError::TooManyAtOnce {
+            at: MediaTime(256 * TICKS_PER_MILLISECOND)
         }
     );
     assert_eq!(
         error.to_string(),
-        "the captions need 257 caption tracks; a project holds at most 256 tracks"
+        "the subtitle file shows more than 256 cues at once, at 0.256 s"
     );
 }
 
 /// An SRT file of `count` cues, each `spacing` ms after the last and `length` ms long.
 fn srt(count: usize, spacing: i64, length: i64) -> String {
+    srt_of(count, spacing, length, |index| format!("Cue {}", index + 1))
+}
+
+fn srt_of(count: usize, spacing: i64, length: i64, text: impl Fn(usize) -> String) -> String {
     use std::fmt::Write as _;
     let stamp = |ms: i64| {
         format!(
@@ -358,7 +316,7 @@ fn srt(count: usize, spacing: i64, length: i64) -> String {
     for index in 0..count {
         let start = i64::try_from(index).expect("small") * spacing;
         let (number, from, to) = (index + 1, stamp(start), stamp(start + length));
-        writeln!(file, "{number}\n{from} --> {to}\nCue {number}\n").expect("a string takes it");
+        writeln!(file, "{number}\n{from} --> {to}\n{}\n", text(index)).expect("a string takes it");
     }
     file
 }
@@ -440,76 +398,6 @@ fn a_file_past_the_import_limits_is_refused() {
         refused.to_string(),
         "the subtitle file holds more than 65536 cues"
     );
-}
-
-#[test]
-fn cues_go_to_the_first_row_with_room_in_time_n_log_n() {
-    // Every cue at once: a row each, found without scanning the rows before it.
-    let all_at_once = vec![
-        CaptionCue {
-            timeline_range: range(0, 1_000),
-            text: "x".into(),
-            speaker: None,
-            style: None,
-        };
-        MAX_CAPTION_FILE_CUES
-    ];
-    assert_eq!(
-        caption_rows(&all_at_once),
-        Err(CaptionImportError::TooManyRows {
-            rows: MAX_CAPTION_FILE_CUES,
-            maximum: MAX_TRACKS
-        })
-    );
-    // Measured an eighth of the way up; near the limit rows outgrow a core's cache and skew the
-    // ratio.
-    alpha2_scaling_support::assert_linear(
-        "caption rows for cues all at once",
-        MAX_CAPTION_FILE_CUES / alpha2_scaling_support::GROWTH.pow(2),
-        |count| all_at_once[..count].to_vec(),
-        |cues| {
-            let _ = caption_rows(cues);
-        },
-    );
-    let first_fit = |cues: &[CaptionCue]| {
-        let mut sorted = cues.to_vec();
-        sorted.sort_by_key(|cue| cue.timeline_range.start());
-        let mut rows: Vec<Vec<CaptionCue>> = Vec::new();
-        for cue in sorted {
-            let start = cue.timeline_range.start();
-            match rows.iter_mut().find(|row| {
-                row.len() < MAX_CLIPS_PER_TRACK
-                    && row
-                        .last()
-                        .is_none_or(|last| last.timeline_range.end() <= start)
-            }) {
-                Some(row) => row.push(cue),
-                None => rows.push(vec![cue]),
-            }
-        }
-        rows
-    };
-    let mut seed = 0x9e37_79b9_u32;
-    let mut next = move |below: u32| {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        i64::from(seed % below)
-    };
-    for (count, span, longest) in [(50, 100, 30), (400, 2_000, 400), (9_000, 40_000, 9)] {
-        let cues = (0..count)
-            .map(|index| {
-                let start = next(span);
-                CaptionCue {
-                    timeline_range: range(start, start + 1 + next(longest)),
-                    text: format!("{index}").into(),
-                    speaker: None,
-                    style: None,
-                }
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(caption_rows(&cues), Ok(first_fit(&cues)), "{count} cues");
-    }
 }
 
 #[test]
@@ -622,18 +510,16 @@ type Shape<'a> = (&'a str, &'a dyn Fn(usize) -> String, bool);
 
 #[test]
 fn markup_is_read_in_time_linear_in_its_length() {
+    let blocks = |count, body: &str| srt_of(count, 1_000, 1_000, |_| format!("x{body}"));
     for (shape, body) in markup_shapes().into_iter().enumerate() {
         // One block over the block limit, and blocks under it, in both formats.
         let one_vtt = |count| format!("WEBVTT\n\n00:01.000 --> 00:02.000\nx{}\n", body(count));
         let one_srt = |count| format!("1\n00:00:01,000 --> 00:00:02,000\nx{}\n", body(count));
         let many_vtt = |count: usize| {
-            let block = format!("00:01.000 --> 00:02.000\nx{}\n\n", body(64));
-            format!("WEBVTT\n\n{}", block.repeat(count / 64))
+            let blocks = blocks(count / 64, &body(64));
+            format!("WEBVTT\n\n{}", blocks.replace(',', "."))
         };
-        let many_srt = |count: usize| {
-            let block = format!("1\n00:00:01,000 --> 00:00:02,000\nx{}\n\n", body(64));
-            block.repeat(count / 64)
-        };
+        let many_srt = |count: usize| blocks(count / 64, &body(64));
         let files: [Shape<'_>; 4] = [
             ("one WebVTT block", &one_vtt, true),
             ("one SRT block", &one_srt, false),
@@ -880,6 +766,133 @@ fn a_cue_ends_at_the_times_of_the_next_cue() {
     ];
     for (name, got, expected) in &cases {
         assert_eq!(got, expected, "{name}");
+    }
+}
+
+#[test]
+fn a_cue_keeps_its_text_after_a_blank_line() {
+    let read = |parsed: Result<ImportedCaptions, CaptionImportError>| {
+        let imported = parsed.expect("a subtitle file");
+        let texts = imported
+            .cues
+            .iter()
+            .map(|cue| cue.text.text().into_owned())
+            .collect::<Vec<_>>();
+        (texts, imported.skipped)
+    };
+    let first = "00:00:01,000 --> 00:00:02,000";
+    let next = "00:00:03,000 --> 00:00:04,000";
+    for (name, text, texts, skipped) in [
+        (
+            "a blank first line",
+            format!("1\n{first}\n\nHello\n\n2\n{next}\nBye\n"),
+            vec!["Hello", "Bye"],
+            0,
+        ),
+        (
+            "a blank line inside",
+            format!("1\n{first}\nHello\n \n\nthere\n\n2\n{next}\nBye\n"),
+            vec!["Hello\n\n\nthere", "Bye"],
+            0,
+        ),
+        (
+            "no numbers",
+            format!("{first}\nHello\n\nthere\n\n{next}\nBye"),
+            vec!["Hello\n\nthere", "Bye"],
+            0,
+        ),
+        (
+            "a first cue without a number",
+            format!("{first}\nHello\n\n2\n{next}\nBye"),
+            vec!["Hello", "Bye"],
+            0,
+        ),
+        (
+            "a text that is a number",
+            format!("1\n{first}\n42\n\n2\n{next}\n7\n"),
+            vec!["42", "7"],
+            0,
+        ),
+        (
+            "a cue without text",
+            format!("1\n{first}\n\n\n2\n{next}\nBye\n"),
+            vec!["Bye"],
+            1,
+        ),
+        (
+            "a block before the first time",
+            format!("some words\n\n1\n{first}\nHello\n"),
+            vec!["Hello"],
+            1,
+        ),
+        (
+            "many blank lines between cues",
+            format!(
+                "1\n{first}\nHello\n{}2\n{next}\nBye\n",
+                "\n".repeat(2 * MAX_CUE_BLOCK_LINES)
+            ),
+            vec!["Hello", "Bye"],
+            0,
+        ),
+        (
+            "more blank lines inside than a cue has lines",
+            format!(
+                "1\n{first}\nHello\n{}there\n\n2\n{next}\nBye\n",
+                "\n".repeat(2 * MAX_CUE_BLOCK_LINES)
+            ),
+            vec!["Bye"],
+            1,
+        ),
+    ] {
+        for (ending, text) in [
+            ("LF", text.clone()),
+            ("CR", text.replace('\n', "\r")),
+            ("CRLF", text.replace('\n', "\r\n")),
+        ] {
+            let expected = (
+                texts.iter().map(|text| (*text).to_owned()).collect(),
+                skipped,
+            );
+            assert_eq!(read(parse_srt(&text)), expected, "{name}, {ending}");
+        }
+    }
+    let note = "WEBVTT\n\nNOTE words\n \nmore words\n\n00:01.000 --> 00:02.000\nHello\n\nlost\n";
+    assert_eq!(read(parse_webvtt(note)), (vec!["Hello".to_owned()], 1));
+}
+
+#[test]
+fn a_webvtt_line_of_spaces_ends_no_cue() {
+    let text = "WEBVTT\nKind: captions\nLanguage: en\n\n\
+        00:00:00.320 --> 00:00:02.389 align:start position:0%\n \nhi<00:00:00.560><c> everyone</c><00:00:00.880><c> welcome</c>\n\n\
+        00:00:02.389 --> 00:00:02.399 align:start position:0%\nhi everyone welcome\n \n\n\
+        00:00:02.399 --> 00:00:04.150 align:start position:0%\nhi everyone welcome\nto<00:00:02.560><c> the</c><00:00:02.720><c> show</c>\n\n\
+        00:00:04.150 --> 00:00:04.160 align:start position:0%\nto the show\n \n\n\
+        00:00:09.000 --> 00:00:10.500 align:start position:0%\n \nafter<00:00:09.300><c> a</c><00:00:09.600><c> pause</c>\n";
+    let imported = parse_webvtt(text).expect("a WebVTT file");
+    let texts = imported
+        .cues
+        .iter()
+        .map(|cue| cue.text.text().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        texts,
+        [
+            "hi everyone welcome",
+            "hi everyone welcome",
+            "hi everyone welcome\nto the show",
+            "to the show",
+            "after a pause",
+        ]
+    );
+    assert_eq!(imported.skipped, 0);
+    for (cue, first, starts) in [(0, "hi", [0, 240, 560]), (4, "after", [0, 300, 600])] {
+        let runs = imported.cues[cue].text.runs();
+        assert_eq!(runs[0].text, first);
+        let times = runs
+            .iter()
+            .map(|run| run.time.expect("a word time").start.ticks() / 120)
+            .collect::<Vec<_>>();
+        assert_eq!(times, starts);
     }
 }
 

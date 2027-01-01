@@ -104,6 +104,7 @@ fn one_moves(
         content_version: 1,
         strokes: Vec::new(),
         background: None,
+        stroke_reach: 0.0,
         split_background: false,
         font_family: None,
         letter_spacing: 0.0,
@@ -169,6 +170,7 @@ fn animated(rasterizer: &mut TextRasterizer, strokes: &[f32]) {
             })
             .collect(),
         background: None,
+        stroke_reach: 0.0,
         split_background: false,
         font_family: None,
         letter_spacing: 0.0,
@@ -263,6 +265,7 @@ fn run(
             .into_iter()
             .collect(),
         background: None,
+        stroke_reach: 0.0,
         split_background: false,
         font_family: None,
         letter_spacing: 0.0,

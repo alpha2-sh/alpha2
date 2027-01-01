@@ -580,7 +580,7 @@ fn smallest(animated: &Animated<f32>, bound: f32) -> f64 {
 }
 
 /// The largest `component` from keyframe `left` to `right`, the left value alone for the last.
-fn segment_largest<T>(
+pub(crate) fn segment_largest<T>(
     left: &Keyframe<T>,
     right: Option<&Keyframe<T>>,
     component: &impl Fn(&T) -> f32,

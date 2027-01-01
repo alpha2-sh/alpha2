@@ -896,15 +896,14 @@ impl TextRasterizer {
                 color_bytes: color,
             }));
         }
-        let (_, padding) = decoration_extents(request);
+        let (kept, padding) = decoration_extents(request);
         let outline = shaping
             .looks
             .iter()
             .map(|look| look.strokes.as_slice())
             .chain(sized_strokes.iter().flatten().map(Vec::as_slice))
             .filter_map(|strokes| stroke_radius(strokes).map(disc_extent))
-            .max()
-            .unwrap_or(0);
+            .fold(kept, u32::max);
         let band_count = shaping
             .looks
             .iter()

@@ -63,8 +63,8 @@ pub(crate) fn place_color_glyph(
 }
 
 impl TextRasterRequest {
-    /// Whole pixels the strokes or background reach past the layout box, horizontally and
-    /// vertically. The texture margin ([`alpha2_media::TextTexture::layout_x`]) adds room for ink
+    /// Whole pixels the strokes, background or highlight reach past the layout box, horizontally
+    /// and vertically. The texture margin ([`alpha2_media::TextTexture::layout_x`]) adds room for ink
     /// overflow to this.
     #[must_use]
     pub fn decoration_margin(&self) -> [u32; 2] {
@@ -76,7 +76,10 @@ impl TextRasterRequest {
 /// Whole-pixel reach of the outermost stroke past the ink, and of the background past the box
 /// horizontally and vertically.
 pub(crate) fn decoration_extents(request: &TextRasterRequest) -> (u32, [u32; 2]) {
-    let outline = stroke_radius(&request.strokes).map_or(0, disc_extent);
+    let widest = stroke_radius(&request.strokes)
+        .unwrap_or(0.0)
+        .max(request.stroke_reach);
+    let outline = if widest > 0.0 { disc_extent(widest) } else { 0 };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let padding = request
         .background

@@ -326,6 +326,7 @@ pub struct TextTextures {
     /// Texts shaped for layout, by [`shaped_key`].
     shaped: Recent<ShapedText>,
     laid_out: Recent<TextLayout>,
+    caption_shifts: crate::caption_stack::CaptionShifts,
     /// Layout resolutions so far (a static layout resolves once).
     resolves: u64,
     frame: u64,
@@ -359,6 +360,7 @@ impl TextTextures {
             layouts: HashMap::new(),
             shaped: Recent::new(),
             laid_out: Recent::new(),
+            caption_shifts: crate::caption_stack::CaptionShifts::default(),
             resolves: 0,
             frame: 0,
         }
@@ -395,6 +397,7 @@ impl TextTextures {
         self.layouts.clear();
         self.shaped.held.clear();
         self.laid_out.held.clear();
+        self.caption_shifts.clear();
         self.font_set = NEXT_FONT_SET.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -458,6 +461,19 @@ impl TextTextures {
                 });
             }
             self.rasterize(renderer, key, &draw)?;
+        }
+        for caption in frame
+            .captions
+            .iter()
+            .filter(|caption| !caption.over.is_empty())
+        {
+            self.caption_shifts.prepare(
+                &self.rasterizer,
+                (caption.stack, caption.cue),
+                size,
+                self.frame,
+                stop,
+            )?;
         }
         for (plan, time) in frame_layouts(frame) {
             check_stop(stop)?;
@@ -811,6 +827,17 @@ impl TextTextures {
         crate::measure_text(&self.rasterizer, text, style, picture(size)).map_err(TextError::Raster)
     }
 
+    /// How far a caption of a higher row stands past its style's place in a prepared frame of
+    /// `size` ([`crate::FrameProvider::caption_shift`]).
+    #[must_use]
+    pub fn caption_shift(
+        &self,
+        caption: &alpha2_eval::ActiveCaption<'_>,
+        size: RenderSize,
+    ) -> Option<f32> {
+        self.caption_shifts.get(caption.stack, caption.cue, size)
+    }
+
     /// The prepared text with `key`, as [`crate::text_key`] names it.
     #[must_use]
     pub fn get(&self, key: u64) -> Option<TextTexture<'_>> {
@@ -996,12 +1023,20 @@ impl crate::FrameProvider for FramesWithText<'_> {
         self.texts.get(key)
     }
 
+    fn caption_shift(
+        &self,
+        caption: &alpha2_eval::ActiveCaption<'_>,
+        size: RenderSize,
+    ) -> Option<f32> {
+        self.texts.caption_shift(caption, size)
+    }
+
     fn layout(&self, key: u128) -> Option<Arc<PreparedLayout>> {
         self.texts.layout(key)
     }
 }
 
-fn check_stop(stop: &CancelToken) -> Result<(), TextError> {
+pub(crate) fn check_stop(stop: &CancelToken) -> Result<(), TextError> {
     if stop.is_cancelled() {
         return Err(TextError::Render(RenderError::Stopped));
     }

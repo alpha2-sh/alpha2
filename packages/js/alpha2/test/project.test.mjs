@@ -21,6 +21,7 @@ import {
   MAX_CLIPS_PER_TRACK,
   MAX_COMPOSITION_CONTROLS,
   MAX_COMPOSITIONS,
+  MAX_CUES_AT_ONCE,
   MAX_JSON_DEPTH,
   MAX_PROJECT_JSON_BYTES,
   MAX_TRANSITIONS_PER_TRACK,
@@ -1511,5 +1512,34 @@ test("processor parameters nested deeper than the text may be are reported, not 
   ];
   assert.deepEqual(validateProject(project), [
     `project JSON nests deeper than ${MAX_JSON_DEPTH} levels`,
+  ]);
+});
+
+test("a caption track shows a limited number of cues at once", () => {
+  const withCues = (cues) => ({
+    schema_version: 1,
+    id: "p",
+    name: "P",
+    settings: {
+      width: 64,
+      height: 36,
+      frame_rate: { num: 30, den: 1 },
+      sample_rate: 48_000,
+    },
+    sources: [],
+    timeline: {
+      tracks: [{ id: "s", name: "S", kind: "caption", captions: { cues } }],
+    },
+  });
+  const cue = (start, end) => ({
+    timeline_range: { start, end },
+    text: "Hi",
+  });
+  const most = Array.from({ length: MAX_CUES_AT_ONCE }, (_, at) =>
+    cue(at, 1_000),
+  );
+  assert.deepEqual(validateProject(withCues([...most, cue(1_000, 2_000)])), []);
+  assert.deepEqual(validateProject(withCues([...most, cue(999, 2_000)])), [
+    "track s shows more than 256 caption cues at tick 999",
   ]);
 });

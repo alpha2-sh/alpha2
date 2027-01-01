@@ -647,7 +647,7 @@ function assertEditorMetadata(document: EditorDocument): void {
     )
       throw new EditorError(
         "invalid_asset",
-        "Invalid captions: each row must be a list of cues",
+        "Invalid captions: authoring.captions.cues must be a list of cues",
         "validate",
         id,
       );

@@ -1000,7 +1000,7 @@ export interface BrowserBridge {
    * Import an `.srt` or WebVTT `.vtt` subtitle file into a captions bin asset (`skipped` counts
    * non-cue blocks; use `captionTrackCommands` to place on the timeline).
    * - Rejects with `EditorError` `invalid_captions` (over `MAX_CAPTION_FILE_BYTES`, missing WebVTT
-   *   header, over `MAX_CAPTION_FILE_CUES`, or too many tracks) or `invalid_text` (not UTF-8/UTF-16 BOM).
+   *   header, over `MAX_CAPTION_FILE_CUES`, or over `MAX_CUES_AT_ONCE`) or `invalid_text` (not UTF-8/UTF-16 BOM).
    */
   importCaptions(file: File): Promise<{ assetId: string; skipped: number }>;
   /**

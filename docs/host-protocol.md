@@ -438,7 +438,7 @@ Returns `{projectJson, report}` where `projectJson` is canonical project JSON an
 | `in_transition` | Loop part boundary the removal makes inside a clip transition (a removed range that crosses a transition drops it) |
 | `in_fade` | Removed range edge, or loop part boundary the removal makes, inside a clip fade |
 | `too_many_clips` | The result holds more clips than a track (4,096) or a project (100,000) holds |
-| `too_many_cues` | Caption bake exceeds limits (> 4,096 cues on a track, or > 65,536 cues / 200,000 mapped words) |
+| `too_many_cues` | Caption bake exceeds limits (> 65,536 cues or 200,000 mapped words) |
 | `result_too_large` | Output exceeds the 64 MiB project limit, ripple automation or a baked property exceeds `MAX_KEYFRAMES`, or the result passes another limit of the document, which the message names (values of a data set, audio effects or delay held at once) |
 
 ## `diagnose`

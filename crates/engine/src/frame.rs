@@ -83,6 +83,18 @@ pub trait FrameProvider {
         None
     }
 
+    /// How many pixels of a frame of `size` `caption` stands past where its style puts it, over
+    /// the cues of lower rows it is shown with. Asked only of a caption that has such cues
+    /// ([`alpha2_eval::ActiveCaption::over`]). With the default (none), a frame showing one fails
+    /// with [`RenderError::MissingText`].
+    fn caption_shift(
+        &self,
+        _caption: &alpha2_eval::ActiveCaption<'_>,
+        _size: RenderSize,
+    ) -> Option<f32> {
+        None
+    }
+
     /// Returns the prepared layout [`crate::layout_key`] names. With the default (none), a frame
     /// showing a layout fails with [`RenderError::MissingText`].
     fn layout(&self, _key: u128) -> Option<std::sync::Arc<crate::PreparedLayout>> {
@@ -1182,9 +1194,22 @@ fn caption_layers<'a>(
                     caption.local_time,
                 ))
                 .ok_or(RenderError::MissingText)?;
+            let mut visual = text_placement(texture, caption.style, size);
+            if !caption.over.is_empty() {
+                let shift = frames
+                    .caption_shift(caption, size)
+                    .ok_or(RenderError::MissingText)?;
+                #[expect(clippy::cast_precision_loss, reason = "a picture side")]
+                let height = size.height as f32;
+                visual.position[1] += if crate::caption_stack::grows_up(caption.style) {
+                    -shift / height
+                } else {
+                    shift / height
+                };
+            }
             Ok(CaptionLayer {
                 layers_below: caption.layers_below,
-                visual: text_placement(texture, caption.style, size),
+                visual,
                 texture,
             })
         })

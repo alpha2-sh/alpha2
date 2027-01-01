@@ -3137,12 +3137,11 @@ fn limits_the_compiler_can_count_are_named_where_the_node_is() {
         "{error}"
     );
 
-    // Cues one after another fill a caption track and go on in the next.
     let cues = (0..5000)
         .map(|index| json!({"text": "x", "start": index, "end": index + 1}))
         .collect::<Vec<_>>();
     let compiled = compile(&json!({"body": {"type": "captions", "cues": cues}}));
-    assert_eq!(tracks(&compiled).len(), 2);
+    assert_eq!(tracks(&compiled).len(), 1);
     let together = vec![json!({"text": "x", "start": 0, "end": 1}); 300];
     let error = compile_error(&json!({"body": {"type": "captions", "cues": together}}));
     assert!(error.starts_with("spec.body: "), "{error}");
@@ -4210,6 +4209,31 @@ fn a_grid_of_captioned_videos_is_as_short_as_its_shortest_video() {
         |end: u32| captioned_talk(&json!({"type": "media", "path": "talk.mp4", "trim_end": end}));
     let compiled = compile(&json!({"body": {"type": "grid", "children": [clip(10), clip(5)]}}));
     assert_eq!(last_tick(&compiled), 5 * SECOND);
+}
+
+#[test]
+fn a_subtitle_file_of_overlapping_cues_is_one_caption_track() {
+    let srt = "1\n00:00:00,500 --> 00:00:02,100\nWhere were you?\n\n\
+               2\n00:00:02,000 --> 00:00:04,000\nAt home.\n\n\
+               3\n00:00:04,000 --> 00:00:06,000\nOh.\n";
+    let compiled = compile(
+        &json!({"body": {"type": "color", "color": "#203040", "duration": 6},
+        "overlays": [{"type": "captions", "srt": srt, "style": "boxed"}]}),
+    );
+    let cues = tracks(&compiled)
+        .iter()
+        .filter(|track| track["kind"] == "caption")
+        .map(|track| {
+            track["captions"]["cues"]
+                .as_array()
+                .expect("cues")
+                .iter()
+                .map(|cue| cue["timeline_range"].clone())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let range = |start: i64, end: i64| json!({"start": start * 12_000, "end": end * 12_000});
+    assert_eq!(cues, [[range(5, 21), range(20, 40), range(40, 60)]]);
 }
 
 #[test]

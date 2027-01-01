@@ -12,6 +12,7 @@ mod bleed;
 #[cfg(test)]
 mod builtin_effects_tests;
 mod capabilities;
+mod caption_stack;
 mod downmix;
 pub mod effect_request;
 mod error;
