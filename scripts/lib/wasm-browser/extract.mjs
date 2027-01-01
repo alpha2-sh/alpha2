@@ -556,14 +556,18 @@ const audioResult = await runProcessor({
 const audioOut = audioResult.outputs.audio;
 if (audioOut?.kind !== "audio") throw new Error("expected audio output");
 const wavView = new DataView(await audioOut.blob.arrayBuffer());
+let samplesAt = 12;
+while (wavView.getUint32(samplesAt) !== 0x64617461)
+  samplesAt += 8 + wavView.getUint32(samplesAt + 4, true);
+samplesAt += 8;
 let leadingZero = true;
 for (let frame = 0; frame < 480; frame += 1) {
-  if (wavView.getFloat32(44 + frame * 8, true) !== 0 || wavView.getFloat32(44 + frame * 8 + 4, true) !== 0) {
+  if (wavView.getFloat32(samplesAt + frame * 8, true) !== 0 || wavView.getFloat32(samplesAt + frame * 8 + 4, true) !== 0) {
     leadingZero = false;
     break;
   }
 }
-const scaledLeft = wavView.getFloat32(44 + 480 * 8, true);
+const scaledLeft = wavView.getFloat32(samplesAt + 480 * 8, true);
 let emptyAudioCode;
 try {
   await runProcessor({
