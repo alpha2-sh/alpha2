@@ -22,9 +22,19 @@ import {
   ROUNDING_SCAN_FRAMES,
   roundingQuantum,
 } from "../media.js";
+import {
+  PLACED_SLACK_TICKS,
+  type PictureGrid,
+  pictureGrid,
+  type PictureGridBinding,
+} from "../picture-grid.js";
 
 export const DEFAULT_STALL_TIMEOUT_MS = 5_000;
 export const TICKS_PER_SECOND = 120_000;
+
+export function ticksOfSeconds(seconds: number): bigint {
+  return BigInt(Math.round(seconds * TICKS_PER_SECOND));
+}
 
 export type {
   AudioDecoderBinding,
@@ -125,16 +135,27 @@ export async function removedEncoderDelay(
   return Math.round((priming / track.sampleRate) * resolution) / resolution;
 }
 
-export async function trackPresentationSlack(
-  track: InputTrack,
-  packets: EncodedPacketSink,
-): Promise<bigint> {
-  const first = await firstPacketTimes(track, packets);
-  if (first === undefined) return presentationSlackTicks();
-  return presentationSlackTicks(
-    first.resolution,
-    roundingQuantum(first.timestamps),
-  );
+export interface PictureClock {
+  readonly grid: PictureGrid | undefined;
+  readonly slack: bigint;
+}
+
+export async function readPictureClock(
+  track: InputVideoTrack,
+  binding: PictureGridBinding,
+): Promise<PictureClock> {
+  const first = await firstPacketTimes(track, new EncodedPacketSink(track));
+  if (first === undefined)
+    return { grid: undefined, slack: presentationSlackTicks() };
+  const { resolution, timestamps } = first;
+  const grid = pictureGrid(binding, timestamps, resolution);
+  return {
+    grid,
+    slack:
+      grid === undefined
+        ? presentationSlackTicks(resolution, roundingQuantum(timestamps))
+        : PLACED_SLACK_TICKS,
+  };
 }
 
 export function byteReader(resource: MediabunnyInput): ByteReader {

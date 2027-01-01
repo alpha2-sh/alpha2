@@ -1,6 +1,9 @@
-//! Checks a wasm artifact. It must validate with the features the loaders accept, import only the
-//! `alpha2` host functions, and export every `alpha2-plugin/1` function.
+//! Checks the artifacts. A wasm module must validate with the features the loaders accept, import
+//! only the `alpha2` host functions, and export every `alpha2-plugin/1` function. A Windows library
+//! must not need the Visual C++ runtime.
 
+use object::LittleEndian as LE;
+use object::read::pe::{ImageNtHeaders, PeFile, PeFile32, PeFile64, optional_header_magic};
 use wasmparser::{Parser, Payload, TypeRef, Validator, WasmFeatures};
 
 const IMPORTS: [&str; 5] = ["emit", "resource_size", "resource_read", "fail", "log"];
@@ -73,9 +76,187 @@ pub fn wasm_module(module: &[u8]) -> Result<(), String> {
     }
 }
 
+fn is_visual_cpp_runtime(library: &str) -> bool {
+    let library = library.to_ascii_lowercase();
+    // `msvcrt.dll` and `msvcp_win.dll` are part of Windows; the redistributed names carry a version.
+    library == "ucrtbased.dll"
+        || ["vcruntime", "msvcp", "msvcr", "concrt", "vcomp", "vccorlib"]
+            .iter()
+            .any(|family| {
+                library
+                    .strip_prefix(family)
+                    .is_some_and(|rest| rest.starts_with(|next: char| next.is_ascii_digit()))
+            })
+}
+
+fn name_addresses<Pe: ImageNtHeaders>(file: &PeFile<'_, Pe>) -> object::Result<Vec<u32>> {
+    let mut names = Vec::new();
+    if let Some(table) = file.import_table()? {
+        for import in table.descriptors()? {
+            names.push(import?.name.get(LE));
+        }
+    }
+    if let Some(table) = file.delay_load_import_table()? {
+        for import in table.descriptors()? {
+            names.push(import?.dll_name_rva.get(LE));
+        }
+    }
+    Ok(names)
+}
+
+fn imported_libraries<Pe: ImageNtHeaders>(
+    library: &[u8],
+    file: &PeFile<'_, Pe>,
+) -> Result<Vec<String>, String> {
+    let sections = file.section_table();
+    name_addresses(file)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|address| {
+            let text = sections
+                .pe_data_at(library, address)
+                .and_then(|data| data.split_inclusive(|byte| *byte == 0).next())
+                .and_then(|text| text.strip_suffix(&[0]))
+                .ok_or("an imported library has no name")?;
+            Ok(String::from_utf8_lossy(text).into_owned())
+        })
+        .collect()
+}
+
+/// # Errors
+/// Why `library`, the contents of `file`, does not load on every Windows.
+pub fn windows_library(file: &str, library: &[u8]) -> Result<(), String> {
+    let imports = match optional_header_magic(library) {
+        Ok(object::pe::IMAGE_NT_OPTIONAL_HDR32_MAGIC) => PeFile32::parse(library)
+            .map_err(|error| error.to_string())
+            .and_then(|pe| imported_libraries(library, &pe)),
+        _ => PeFile64::parse(library)
+            .map_err(|error| error.to_string())
+            .and_then(|pe| imported_libraries(library, &pe)),
+    }
+    .map_err(|error| format!("{file} is not a whole Windows library: {error}"))?;
+    let runtime = imports
+        .into_iter()
+        .filter(|import| is_visual_cpp_runtime(import))
+        .collect::<Vec<_>>();
+    if runtime.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{file} imports {}, which Windows does not ship; link the Visual C++ runtime \
+             statically (/MT), also in the plugin's C and C++ parts",
+            runtime.join(", ")
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn windows_library_importing(imports: &[&str], delayed: &[&str]) -> Vec<u8> {
+        const HEADERS: usize = 0x200;
+        const SECTION: u32 = 0x1000;
+        const IMPORT_SIZE: usize = 20;
+        const DELAY_IMPORT_SIZE: usize = 32;
+        let address = |offset: usize| SECTION + u32::try_from(offset).expect("small image");
+        let delay_table = (imports.len() + 1) * IMPORT_SIZE;
+        let mut section = vec![0; delay_table + (delayed.len() + 1) * DELAY_IMPORT_SIZE];
+        let name_fields = (0..imports.len())
+            .map(|index| index * IMPORT_SIZE + 12)
+            .chain((0..delayed.len()).map(|index| delay_table + index * DELAY_IMPORT_SIZE + 4));
+        for (field, name) in name_fields.zip(imports.iter().chain(delayed)) {
+            let at = address(section.len());
+            section[field..field + 4].copy_from_slice(&at.to_le_bytes());
+            section.extend_from_slice(name.as_bytes());
+            section.push(0);
+        }
+        let size = u32::try_from(section.len()).expect("small image");
+
+        let mut image = vec![0; HEADERS];
+        let mut put = |at: usize, bytes: &[u8]| image[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0, b"MZ");
+        put(0x3c, &0x40_u32.to_le_bytes());
+        put(0x40, b"PE\0\0");
+        let coff = 0x44;
+        put(coff, &object::pe::IMAGE_FILE_MACHINE_AMD64.0.to_le_bytes());
+        put(coff + 2, &1_u16.to_le_bytes());
+        put(coff + 16, &240_u16.to_le_bytes());
+        let optional = coff + 20;
+        put(
+            optional,
+            &object::pe::IMAGE_NT_OPTIONAL_HDR64_MAGIC.to_le_bytes(),
+        );
+        put(optional + 108, &16_u32.to_le_bytes());
+        let directory = |index: usize| optional + 112 + index * 8;
+        put(directory(1), &SECTION.to_le_bytes());
+        if !delayed.is_empty() {
+            put(directory(13), &address(delay_table).to_le_bytes());
+        }
+        let header = optional + 240;
+        put(header, b".rdata");
+        put(header + 8, &size.to_le_bytes());
+        put(header + 12, &SECTION.to_le_bytes());
+        put(header + 16, &size.to_le_bytes());
+        put(header + 20, &0x200_u32.to_le_bytes());
+        image.extend_from_slice(&section);
+        image
+    }
+
+    #[test]
+    fn a_library_that_imports_the_visual_cpp_runtime_is_refused() {
+        for (imports, delayed, named) in [
+            (
+                &["KERNEL32.dll", "VCRUNTIME140.dll"][..],
+                &[][..],
+                "VCRUNTIME140.dll",
+            ),
+            (&["VcRuntime140_1.DLL"], &[], "VcRuntime140_1.DLL"),
+            (
+                &["KERNEL32.dll"],
+                &["USER32.dll", "msvcp140.dll"],
+                "msvcp140.dll",
+            ),
+            (&["VCRUNTIME140D.dll"], &[], "VCRUNTIME140D.dll"),
+            (&["ucrtbased.dll"], &[], "ucrtbased.dll"),
+        ] {
+            let error =
+                windows_library("a_plugin.dll", &windows_library_importing(imports, delayed))
+                    .expect_err(named);
+            assert!(
+                error.starts_with(&format!("a_plugin.dll imports {named}, ")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_library_that_imports_what_windows_ships_is_taken() {
+        let imports = [
+            "KERNEL32.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "msvcrt.dll",
+        ];
+        assert_eq!(
+            windows_library(
+                "a_plugin.dll",
+                &windows_library_importing(&imports, &["vulkan-1.dll"])
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_library_cut_anywhere_is_refused() {
+        let image = windows_library_importing(&["KERNEL32.dll"], &["USER32.dll"]);
+        for length in 0..image.len() {
+            let error = windows_library("a_plugin.dll", &image[..length]).expect_err("refused");
+            assert!(
+                error.starts_with("a_plugin.dll is not a whole Windows library"),
+                "{length}: {error}"
+            );
+        }
+    }
 
     const HEADER: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 

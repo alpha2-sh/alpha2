@@ -981,7 +981,8 @@ export interface BrowserBridge {
   seek(tick: number): Promise<boolean>;
   /**
    * Start playback from the playhead at `rate` (negative reverses) under `policy` (default
-   * `drop_video_keep_audio`), stopping at export/content end or looping with `loop`.
+   * `drop_video_keep_audio`), stopping at export/content end or looping with `loop`. Nothing past
+   * that end is heard, and a loop goes on without a gap, `playing` staying `true`.
    * - Audio plays only at `rate === 1` when allowed; audio startup failures (>3 s) or undecodable
    *   streams fall back to silence and report `audio_unavailable` via `onError`.
    * - An edit is shown and heard while playback goes on, its sound after what is already buffered
@@ -999,7 +1000,7 @@ export interface BrowserBridge {
    * Import an `.srt` or WebVTT `.vtt` subtitle file into a captions bin asset (`skipped` counts
    * non-cue blocks; use `captionTrackCommands` to place on the timeline).
    * - Rejects with `EditorError` `invalid_captions` (over `MAX_CAPTION_FILE_BYTES`, missing WebVTT
-   *   header, over `MAX_CAPTION_FILE_CUES`, or too many tracks) or `invalid_text` (not UTF-8/UTF-16 BOM).
+   *   header, over `MAX_CAPTION_FILE_CUES`, or over `MAX_CUES_AT_ONCE`) or `invalid_text` (not UTF-8/UTF-16 BOM).
    */
   importCaptions(file: File): Promise<{ assetId: string; skipped: number }>;
   /**

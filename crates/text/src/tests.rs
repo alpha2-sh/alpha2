@@ -260,6 +260,7 @@ fn fixture_requests_match_the_pinned_rasters() {
                     })
                     .collect()
             }),
+            stroke_reach: 0.0,
             split_background: request["splitBackground"].as_bool().unwrap_or(false),
             background: request.get("background").map(|background| {
                 let float = |value: &serde_json::Value| value.as_f64().expect("number") as f32;
@@ -517,6 +518,7 @@ fn metrics_pixels_cache_and_invalidation_are_stable() {
         emoji_policy: EmojiPolicy::Replace,
         content_version: 7,
         strokes: Vec::new(),
+        stroke_reach: 0.0,
         split_background: false,
         background: None,
         font_family: None,
@@ -771,7 +773,6 @@ fn a_family_is_found_by_its_localized_name() {
         rasterizer.font_order(Some(KOREAN_FAMILY), FontStyle::Normal, 400),
         [1, 0]
     );
-    assert_eq!(rasterizer.unmatched_families(), Vec::<String>::new());
 }
 
 #[test]
@@ -794,31 +795,32 @@ fn a_family_is_found_whatever_its_normalization_or_case() {
         [1, 0]
     );
     assert_eq!(fold_family("\u{C5}LPHA"), fold_family("A\u{30A}lpha"));
-    assert_eq!(rasterizer.unmatched_families(), Vec::<String>::new());
 }
 
 #[test]
 fn an_unmatched_family_is_reported() {
-    let (rasterizer, _) = localized_stack();
-    assert_eq!(
-        rasterizer.font_order(Some("Missing Sans"), FontStyle::Normal, 400),
-        [0, 1]
-    );
-    assert_eq!(
-        rasterizer.font_order(Some("Missing Sans"), FontStyle::Normal, 700),
-        [0, 1]
-    );
-    assert_eq!(
-        rasterizer.font_order(Some("Absent"), FontStyle::Normal, 400),
-        [0, 1]
-    );
-    rasterizer.font_order(Some(KOREAN_FAMILY), FontStyle::Normal, 400);
+    use unicode_normalization::UnicodeNormalization;
+
+    let (rasterizer, other) = localized_stack();
+    let decomposed = KOREAN_FAMILY.nfd().collect::<String>();
+    let spelled_otherwise = format!("  {}  ", other.to_uppercase());
+    for family in [KOREAN_FAMILY, &decomposed, &other, &spelled_otherwise] {
+        rasterizer.note_family(family);
+    }
+    assert_eq!(rasterizer.unmatched_families(), Vec::<String>::new());
+    for family in ["Missing Sans", "Missing Sans", "Absent"] {
+        assert_eq!(
+            rasterizer.font_order(Some(family), FontStyle::Normal, 400),
+            [0, 1]
+        );
+        rasterizer.note_family(family);
+    }
     assert_eq!(
         rasterizer.unmatched_families(),
         ["Absent".to_owned(), "Missing Sans".to_owned()]
     );
     let empty = TextRasterizer::empty();
-    empty.font_order(Some("Missing Sans"), FontStyle::Normal, 400);
+    empty.note_family("Missing Sans");
     assert_eq!(empty.unmatched_families(), Vec::<String>::new());
 }
 
@@ -899,6 +901,7 @@ fn caption(text: &str, outline: Option<TextStroke>, version: u64) -> TextRasterR
         emoji_policy: EmojiPolicy::Color,
         content_version: version,
         strokes: outline.into_iter().collect(),
+        stroke_reach: 0.0,
         split_background: false,
         background: Some(TextBackground::padded([0, 0, 0, 160], 8.0)),
         font_family: None,
@@ -1151,6 +1154,7 @@ fn plain(
             emoji_policy: EmojiPolicy::Color,
             content_version: 1,
             strokes: Vec::new(),
+            stroke_reach: 0.0,
             split_background: false,
             background: None,
             font_family: None,
@@ -1443,6 +1447,7 @@ fn request(text: &str, size: f32) -> TextRasterRequest {
         emoji_policy: EmojiPolicy::Color,
         content_version: 1,
         strokes: Vec::new(),
+        stroke_reach: 0.0,
         split_background: false,
         background: None,
         font_family: None,
@@ -2373,6 +2378,7 @@ fn a_measure_holds_the_ink_the_raster_draws_and_no_more() {
             "outlined",
             TextRasterRequest {
                 strokes: outline.into_iter().collect(),
+                stroke_reach: 0.0,
                 split_background: false,
                 ..request("Outlined Qg", 56.0)
             },

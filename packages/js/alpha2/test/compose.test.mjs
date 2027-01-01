@@ -93,6 +93,26 @@ test(
   },
 );
 
+test("template nodes in the data expand", { skip }, async () => {
+  const wasm = await binding();
+  const card = {
+    template: { id: "acme/card", version: 1, kind: "node" },
+    params: [{ name: "label", type: "text" }],
+    node: { type: "text", text: "{{label}}" },
+  };
+  const framed = {
+    template: { id: "acme/framed", version: 1 },
+    params: [{ name: "content", type: "node" }],
+    body: { type: "stack", children: [{ $param: "content" }] },
+  };
+  const content = { type: "acme/card", with: { label: "hi" } };
+  const spec = bindTemplate(wasm, framed, { content }, { templates: [card] });
+  assert.deepEqual(spec.body.children[0], {
+    type: "stack",
+    children: [{ type: "text", text: "hi" }],
+  });
+});
+
 test("compose errors name where the spec or data fails", { skip }, async () => {
   const wasm = await binding();
   const isComposeAlpha2Error = (error, path, problemPattern) =>
@@ -115,6 +135,11 @@ test("compose errors name where the spec or data fails", { skip }, async () => {
   assert.throws(
     () => composeRequirements(wasm, { body: { type: "nope" } }),
     (error) => isComposeAlpha2Error(error, "spec.body.type"),
+  );
+  const misspelt = { name: "title", type: "text", max_char: 12 };
+  assert.throws(
+    () => bindTemplate(wasm, { ...template, params: [misspelt] }, {}),
+    (error) => isComposeAlpha2Error(error, "template.params[0].max_char"),
   );
   assert.throws(
     () => templateDataSchema(wasm, { template: { id: "bad" } }),

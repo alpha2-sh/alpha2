@@ -148,7 +148,7 @@ The proxy is upright with square pixels, has a key frame at least every `keyfram
 
 ## Apply data with edit operations
 
-`client.edit(project, edit)` runs one of the engine's edit operations in the host, without a GPU, and resolves with `{ project, projectJson, report }`. `remove_ranges` drops ranges (silences from an extractor, or a list on a source or the timeline) and closes the gaps, `split_at` cuts at times, and `bake` turns data bindings into keyframes and words into cues:
+`client.edit(project, edit)` runs one of the engine's edit operations in the host, without a GPU, and resolves with `{ project, projectJson, report }`. `remove_ranges` drops ranges (silences from an extractor, or a list on a source or the timeline) and closes the gaps, `split_at` cuts at times, and `bake` turns data bindings into keyframes and words into cues. `split_at` alone changes nothing the project shows or sounds, and `remove_ranges` changes only what reached into the removed time ([exact terms](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md#edit-semantics)):
 
 ```js
 const { project: tight } = await client.edit(project, {

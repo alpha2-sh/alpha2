@@ -326,6 +326,7 @@ pub struct TextTextures {
     /// Texts shaped for layout, by [`shaped_key`].
     shaped: Recent<ShapedText>,
     laid_out: Recent<TextLayout>,
+    caption_shifts: crate::caption_stack::CaptionShifts,
     /// Layout resolutions so far (a static layout resolves once).
     resolves: u64,
     frame: u64,
@@ -359,6 +360,7 @@ impl TextTextures {
             layouts: HashMap::new(),
             shaped: Recent::new(),
             laid_out: Recent::new(),
+            caption_shifts: crate::caption_stack::CaptionShifts::default(),
             resolves: 0,
             frame: 0,
         }
@@ -395,6 +397,7 @@ impl TextTextures {
         self.layouts.clear();
         self.shaped.held.clear();
         self.laid_out.held.clear();
+        self.caption_shifts.clear();
         self.font_set = NEXT_FONT_SET.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -410,6 +413,29 @@ impl TextTextures {
     #[must_use]
     pub fn unmatched_font_families(&self) -> Vec<String> {
         self.rasterizer.unmatched_families()
+    }
+
+    /// Lists the families `frame`'s texts name that no registered font has, as [`Self::prepare`]
+    /// does, for a frame shown without preparing it.
+    pub fn note_font_families(&self, frame: &FrameDesc) {
+        for text in frame_texts(frame) {
+            self.note_text(&text);
+        }
+        for (plan, time) in frame_layouts(frame) {
+            self.note_layout(&plan.evaluate(time));
+        }
+    }
+
+    fn note_text(&self, text: &FrameText<'_>) {
+        crate::text_families::text_families(text.content, text.style, &mut |family| {
+            self.rasterizer.note_family(family);
+        });
+    }
+
+    fn note_layout(&self, layout: &alpha2_eval::EvaluatedLayout) {
+        crate::text_families::layout_families(layout, &mut |family| {
+            self.rasterizer.note_family(family);
+        });
     }
 
     /// Rasterizes and uploads every text and resolves every layout `frame` shows at `size` that is
@@ -438,6 +464,7 @@ impl TextTextures {
         let picture = picture(size);
         for text in frame_texts(frame) {
             check_stop(stop)?;
+            self.note_text(&text);
             let key = animated_text_key(text.content, text.style, picture, text.time);
             if let Some(entry) = self.entries.get_mut(&key) {
                 entry.last_used = self.frame;
@@ -458,6 +485,19 @@ impl TextTextures {
                 });
             }
             self.rasterize(renderer, key, &draw)?;
+        }
+        for caption in frame
+            .captions
+            .iter()
+            .filter(|caption| !caption.over.is_empty())
+        {
+            self.caption_shifts.prepare(
+                &self.rasterizer,
+                (caption.stack, caption.cue),
+                size,
+                self.frame,
+                stop,
+            )?;
         }
         for (plan, time) in frame_layouts(frame) {
             check_stop(stop)?;
@@ -644,6 +684,7 @@ impl TextTextures {
         stop: &CancelToken,
     ) -> Result<(), TextError> {
         let evaluated = plan.evaluate(time);
+        self.note_layout(&evaluated);
         let key = layout_key(evaluated.key, size);
         if let Some(entry) = self.layouts.get_mut(&key) {
             entry.last_used = self.frame;
@@ -809,6 +850,17 @@ impl TextTextures {
         size: RenderSize,
     ) -> Result<TextBounds, TextError> {
         crate::measure_text(&self.rasterizer, text, style, picture(size)).map_err(TextError::Raster)
+    }
+
+    /// How far a caption of a higher row stands past its style's place in a prepared frame of
+    /// `size` ([`crate::FrameProvider::caption_shift`]).
+    #[must_use]
+    pub fn caption_shift(
+        &self,
+        caption: &alpha2_eval::ActiveCaption<'_>,
+        size: RenderSize,
+    ) -> Option<f32> {
+        self.caption_shifts.get(caption.stack, caption.cue, size)
     }
 
     /// The prepared text with `key`, as [`crate::text_key`] names it.
@@ -996,12 +1048,20 @@ impl crate::FrameProvider for FramesWithText<'_> {
         self.texts.get(key)
     }
 
+    fn caption_shift(
+        &self,
+        caption: &alpha2_eval::ActiveCaption<'_>,
+        size: RenderSize,
+    ) -> Option<f32> {
+        self.texts.caption_shift(caption, size)
+    }
+
     fn layout(&self, key: u128) -> Option<Arc<PreparedLayout>> {
         self.texts.layout(key)
     }
 }
 
-fn check_stop(stop: &CancelToken) -> Result<(), TextError> {
+pub(crate) fn check_stop(stop: &CancelToken) -> Result<(), TextError> {
     if stop.is_cancelled() {
         return Err(TextError::Render(RenderError::Stopped));
     }

@@ -1527,11 +1527,11 @@
       "properties": {
         "cues": {
           "default": [],
-          "description": "Cues in timeline order, none overlapping; a track shows one cue at a time. Empty when\n`from_words` gives the cues.",
+          "description": "Cues in the order they start, at most [`crate::MAX_CUES_AT_ONCE`] shown at once. Empty\nwhen `from_words` gives the cues.\n\nCues shown together are stacked when their styles have the same `position` and `anchor`.\nEach takes the first free row when it starts and keeps it. The first row stands where the\nstyle puts it; a higher one stands past the cues of lower rows it is shown with at any\nmoment: above them, or below them when `anchor.y` is under 0.5.",
           "items": {
             "$ref": "#/$defs/CaptionCue"
           },
-          "maxItems": 4096,
+          "maxItems": 65536,
           "type": "array"
         },
         "from_words": {
@@ -9584,7 +9584,7 @@
             "x": 0.5,
             "y": 1.0
           },
-          "description": "The point of the text, background included, placed at `position`; `(0.5, 1)` is its\nbottom center. Each coordinate within [`MAX_TEXT_POSITION`]."
+          "description": "The point of the text placed at `position`, with its background, its highlight box and its\nstrokes at their widest, whether they are drawn at the time or not; `(0.5, 1)` is its\nbottom center. Each coordinate within [`MAX_TEXT_POSITION`]."
         },
         "animator_grouping": {
           "$ref": "#/$defs/AnimatorGrouping",

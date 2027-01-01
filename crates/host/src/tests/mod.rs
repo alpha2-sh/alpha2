@@ -770,7 +770,7 @@ fn stall_report(
     let class = crate::failure::classify_failure(
         error.code,
         &error.message,
-        error.evidence,
+        error.evidence.map(crate::error::Evidence::as_str),
         crate::failure::ExportPhase::Decode,
         &alpha2_gpu::GpuDiagnosticSnapshot::default(),
     );

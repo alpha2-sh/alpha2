@@ -1,4 +1,5 @@
 import { Listeners } from "../core/notify.js";
+import { loopedSample } from "alpha2/audio-timeline";
 import { frameAt, frameStart } from "../core/time.js";
 import {
   compileEditorDocument,
@@ -2824,6 +2825,15 @@ export function createBrowserBridge(
     haltPlayback();
     stopRendering();
     const generation = playGeneration;
+    const playedRange = () => {
+      const range = editor.draft.metadata.exportRange;
+      return { start: range?.start ?? 0, end: range?.end ?? loadedEnd, loop };
+    };
+    const frameOf = (at: number): number => {
+      const { frame_rate } = loadedProject.settings;
+      return frameStart(frameAt(Math.max(0, at), frame_rate), frame_rate);
+    };
+    let range = playedRange();
     let refused: typeof mixer = null;
     const soundingMixer = () =>
       engine?.audible(policy, rate) && !stalledAudio && mixer !== refused
@@ -2838,8 +2848,12 @@ export function createBrowserBridge(
       project = await loaded();
       if (!hasContent(project)) return;
       if (generation !== playGeneration) return;
+      range = playedRange();
+      if (loop && rate > 0 && tick >= range.end) tick = range.start;
+      if (loop && rate < 0 && tick <= range.start)
+        tick = frameOf(range.end - 1);
       sounding = soundingMixer();
-      if (sounding && !(await audioStarts(sounding.start(tick, rate)))) {
+      if (sounding && !(await audioStarts(sounding.start(tick, rate, range)))) {
         sounding.stop();
         sounding = null;
       }
@@ -2852,17 +2866,49 @@ export function createBrowserBridge(
     playing = true;
     tellIdle();
     playRequest = { rate, loop, policy };
-    const clock = (playClock = engine.playbackClock(
-      policy,
-      loadedProject.settings.frame_rate,
-      rate,
-      tick,
-      performance.now(),
-    ));
+    const clockFrom = (renderer: PreviewEngine, now: number) =>
+      (playClock = renderer.playbackClock(
+        policy,
+        loadedProject.settings.frame_rate,
+        rate,
+        tick,
+        now,
+      ));
+    let clock = clockFrom(engine, performance.now());
     playbackRequestedTick = null;
     let presented = false;
+    let firstFrameSince: number | null = null;
+    const firstFrameShown = (now: number, waits: boolean): boolean => {
+      const { num, den } = loadedProject.settings.frame_rate;
+      const frameMs = (1000 * den) / num / Math.abs(rate);
+      firstFrameSince ??= now;
+      if (waits && !(presented && playbackRequestedTick === tick)) return false;
+      return policy === "offline_exact" || now - firstFrameSince >= frameMs;
+    };
+    const wrapTo = (at: number, now: number): void => {
+      if (!engine) return;
+      tick = at;
+      clock.free();
+      clock = clockFrom(engine, now);
+      playbackRequestedTick = null;
+      presented = false;
+      firstFrameSince = null;
+    };
     const step = (now: number): void => {
       if (!playing || disposed || generation !== playGeneration) return;
+      const asked = playedRange();
+      if (asked.start !== range.start || asked.end !== range.end) {
+        range = asked;
+        if (
+          sounding &&
+          !sounding.setRange(range) &&
+          (loop || tick < range.end)
+        ) {
+          haltPlayback();
+          resumePlayback(playGeneration);
+          return;
+        }
+      }
       const heard = sounding?.tick ?? undefined;
       const wanted = clock.step(
         now,
@@ -2870,28 +2916,23 @@ export function createBrowserBridge(
         sounding?.waiting ?? false,
         presented,
       );
-      tick = wanted.tick;
+      tick =
+        sounding && wanted.tick >= range.end
+          ? frameOf(loopedSample(wanted.tick, range))
+          : wanted.tick;
       const waits = wanted.waitForFrame;
       wanted.free();
-      const end = editor.draft.metadata.exportRange?.end ?? loadedEnd;
-      const lower = editor.draft.metadata.exportRange?.start ?? 0;
-      if ((rate > 0 && tick >= end) || (rate < 0 && tick <= lower)) {
+      const ended = rate > 0 ? tick >= range.end : tick <= range.start;
+      if (ended && !loop) {
         pause();
-        const last = frameStart(
-          frameAt(Math.max(0, end - 1), loadedProject.settings.frame_rate),
-          loadedProject.settings.frame_rate,
-        );
-        tick = rate > 0 ? last : lower;
-        const stoppedGeneration = playGeneration;
-        void enqueue(() => renderAt(tick, loadedProject))
-          .then(() => {
-            if (loop && !disposed && playGeneration === stoppedGeneration) {
-              tick = rate > 0 ? lower : last;
-              void play(rate, { loop, policy }).catch(onError);
-            }
-          })
-          .catch(onError);
+        tick = rate > 0 ? frameOf(range.end - 1) : range.start;
+        void enqueue(() => renderAt(tick, loadedProject)).catch(onError);
         return;
+      }
+      if (ended && rate > 0) wrapTo(range.start, now);
+      else if (ended) {
+        tick = range.start;
+        if (firstFrameShown(now, waits)) wrapTo(frameOf(range.end - 1), now);
       }
       // The clock requests frame starts, so each frame is asked for once at any refresh rate. A
       // waiting policy moves on only after the frame is shown; the others drop late frames.
@@ -4964,13 +5005,13 @@ export function createBrowserBridge(
       const { parseCaptions } = await loadWasm();
       const text = await readUserText(file);
       let imported: {
-        rows: Parameters<typeof captionsAsset>[2];
+        cues: Parameters<typeof captionsAsset>[2];
         skipped: number;
       };
       try {
         imported = JSON.parse(
           parseCaptions(text, /\.vtt$/i.test(file.name) ? "webvtt" : "srt"),
-        ) as { rows: Parameters<typeof captionsAsset>[2]; skipped: number };
+        ) as typeof imported;
       } catch (error) {
         throw new EditorError(
           "invalid_captions",
@@ -4985,7 +5026,7 @@ export function createBrowserBridge(
       const assetId = crypto.randomUUID();
       const result = editor.dispatch({
         type: "asset.put",
-        asset: captionsAsset(assetId, file.name, imported.rows),
+        asset: captionsAsset(assetId, file.name, imported.cues),
       });
       if (!result.ok) throw result.error;
       return { assetId, skipped: imported.skipped };
@@ -5074,6 +5115,7 @@ export function createBrowserBridge(
         onProgress,
       });
       const { sourceMadeBy } = await import("alpha2/process");
+      const madeBy = { ...result.madeBy, input_fingerprint: madeFrom ?? null };
       return {
         read,
         outputs: Object.fromEntries(
@@ -5086,7 +5128,7 @@ export function createBrowserBridge(
                 `${stem}-${name}.${facts.kind === "audio" ? "wav" : "mp4"}`,
                 { type: blob.type },
               ),
-              madeBy: sourceMadeBy(result.madeBy, name, madeFrom),
+              madeBy: sourceMadeBy(madeBy, name),
             },
           ]),
         ),

@@ -496,14 +496,14 @@ fn a_source_at_the_project_rate_shows_each_of_its_frames_once() {
     }
 }
 
-/// The slack is the rounding the first timestamps show, else half the time base unit (at most 61
-/// ticks).
+/// Rounded timestamps of one frame rate are put back on its grid, which leaves 2 ticks. Else the
+/// slack is the rounding they show, or half the time base unit (at most 61 ticks).
 #[test]
 fn a_source_is_given_the_slack_its_timestamps_show() {
     for (name, slack) in [
-        ("frame-rounding-2997.mkv", 61),
-        ("frame-rounding-2997-remux.mp4", 61),
-        ("frame-rounding-2997-600.mp4", 101),
+        ("frame-rounding-2997.mkv", 2),
+        ("frame-rounding-2997-remux.mp4", 2),
+        ("frame-rounding-2997-600.mp4", 2),
         ("frame-rounding-2997-100.mp4", 601),
         // Exact frames keep the time base's slack, so a frame that starts later than a time is not
         // shown at it.
@@ -512,7 +512,7 @@ fn a_source_is_given_the_slack_its_timestamps_show() {
         ("frame-rounding-vfr-ms.mkv", 61),
         // Only the first 64 frames are read, and they are exact.
         ("frame-rounding-joined.mp4", 2),
-        ("frame-rounding-30-gop32.mkv", 61),
+        ("frame-rounding-30-gop32.mkv", 2),
     ] {
         let decoder = alpha2_native::NativeDecoder::open(corpus(name)).expect("decoder");
         assert_eq!(

@@ -317,12 +317,11 @@ impl ActiveIndex {
                     let cues = shared_cues
                         .of_track(project, &track.id, captions)
                         .map_err(EvalError::InvalidProject)?;
-                    Ok(IndexedCaptions::new(
-                        track.id.clone(),
+                    Ok(IndexedCaptions {
+                        track_id: track.id.clone(),
                         track_order,
-                        captions,
-                        cues,
-                    ))
+                        stack: std::sync::Arc::new(crate::CaptionStack::new(captions, cues)),
+                    })
                 })
             })
             .collect::<Result<_, EvalError>>()?;

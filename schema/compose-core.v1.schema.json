@@ -11871,11 +11871,13 @@
               "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "subtitle": {
+              "pattern": "^[^\\n]*$",
               "title": "A line under it",
               "type": "string"
             },
             "text": {
               "minLength": 1,
+              "pattern": "^[^\\n]*$",
               "title": "The title",
               "type": "string"
             },
@@ -11950,11 +11952,13 @@
                   "type": "number"
                 },
                 "subtitle": {
+                  "pattern": "^[^\\n]*$",
                   "title": "A line under it",
                   "type": "string"
                 },
                 "text": {
                   "minLength": 1,
+                  "pattern": "^[^\\n]*$",
                   "title": "The title",
                   "type": "string"
                 }
@@ -12025,11 +12029,13 @@
               "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "subtitle": {
+              "pattern": "^[^\\n]*$",
               "title": "A line under it",
               "type": "string"
             },
             "text": {
               "minLength": 1,
+              "pattern": "^[^\\n]*$",
               "title": "The title",
               "type": "string"
             },
@@ -12108,11 +12114,13 @@
                   "type": "number"
                 },
                 "subtitle": {
+                  "pattern": "^[^\\n]*$",
                   "title": "A line under it",
                   "type": "string"
                 },
                 "text": {
                   "minLength": 1,
+                  "pattern": "^[^\\n]*$",
                   "title": "The title",
                   "type": "string"
                 }
@@ -12164,11 +12172,13 @@
               "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "subtitle": {
+              "pattern": "^[^\\n]*$",
               "title": "The role",
               "type": "string"
             },
             "text": {
               "minLength": 1,
+              "pattern": "^[^\\n]*$",
               "title": "The name",
               "type": "string"
             },
@@ -12228,11 +12238,13 @@
                   "type": "number"
                 },
                 "subtitle": {
+                  "pattern": "^[^\\n]*$",
                   "title": "The role",
                   "type": "string"
                 },
                 "text": {
                   "minLength": 1,
+                  "pattern": "^[^\\n]*$",
                   "title": "The name",
                   "type": "string"
                 }
@@ -12289,6 +12301,7 @@
             },
             "logo": {
               "format": "uri-reference",
+              "minLength": 1,
               "title": "A logo above the title",
               "type": "string",
               "x-alpha2-media": {
@@ -12299,11 +12312,13 @@
               }
             },
             "subtitle": {
+              "pattern": "^[^\\n]*$",
               "title": "A line under it",
               "type": "string"
             },
             "text": {
               "minLength": 1,
+              "pattern": "^[^\\n]*$",
               "title": "The title",
               "type": "string"
             },
@@ -12368,6 +12383,7 @@
                 },
                 "logo": {
                   "format": "uri-reference",
+                  "minLength": 1,
                   "title": "A logo above the title",
                   "type": "string",
                   "x-alpha2-media": {
@@ -12378,11 +12394,13 @@
                   }
                 },
                 "subtitle": {
+                  "pattern": "^[^\\n]*$",
                   "title": "A line under it",
                   "type": "string"
                 },
                 "text": {
                   "minLength": 1,
+                  "pattern": "^[^\\n]*$",
                   "title": "The title",
                   "type": "string"
                 }
@@ -12457,6 +12475,7 @@
             },
             "path": {
               "format": "uri-reference",
+              "minLength": 1,
               "title": "The logo",
               "type": "string",
               "x-alpha2-media": {
@@ -12552,6 +12571,7 @@
                 },
                 "path": {
                   "format": "uri-reference",
+                  "minLength": 1,
                   "title": "The logo",
                   "type": "string",
                   "x-alpha2-media": {
@@ -12621,6 +12641,7 @@
             },
             "video": {
               "format": "uri-reference",
+              "minLength": 1,
               "title": "The video",
               "type": "string",
               "x-alpha2-media": {
@@ -12685,6 +12706,7 @@
                 },
                 "video": {
                   "format": "uri-reference",
+                  "minLength": 1,
                   "title": "The video",
                   "type": "string",
                   "x-alpha2-media": {
@@ -12757,11 +12779,13 @@
                     "type": "boolean"
                   },
                   "label": {
+                    "pattern": "^[^\\n]*$",
                     "title": "Its cell's label",
                     "type": "string"
                   },
                   "path": {
                     "format": "uri-reference",
+                    "minLength": 1,
                     "title": "The clip",
                     "type": "string",
                     "x-alpha2-media": {
@@ -12861,11 +12885,13 @@
                         "type": "boolean"
                       },
                       "label": {
+                        "pattern": "^[^\\n]*$",
                         "title": "Its cell's label",
                         "type": "string"
                       },
                       "path": {
                         "format": "uri-reference",
+                        "minLength": 1,
                         "title": "The clip",
                         "type": "string",
                         "x-alpha2-media": {

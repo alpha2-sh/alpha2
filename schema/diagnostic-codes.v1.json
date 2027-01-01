@@ -14,6 +14,11 @@
     "severity": "warning",
     "summary": "A caption style that highlights words was given captions without word times, so they draw as bold."
   },
+  "lint.empty_area": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A node's area is less than a pixel wide or high, so nothing of it is shown."
+  },
   "lint.empty_subpath": {
     "level": 2,
     "severity": "warning",
@@ -472,7 +477,7 @@
   "model.too_many_caption_cues": {
     "level": 1,
     "severity": "error",
-    "summary": "A caption track holds more than `MAX_CLIPS_PER_TRACK` cues."
+    "summary": "A caption track holds more than `MAX_CAPTION_FILE_CUES` cues."
   },
   "model.too_many_clips": {
     "level": 1,
@@ -493,6 +498,11 @@
     "level": 1,
     "severity": "error",
     "summary": "The project contains too many compositions."
+  },
+  "model.too_many_cues_at_once": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A caption track shows more than `MAX_CUES_AT_ONCE` cues at once."
   },
   "model.too_many_data_sets": {
     "level": 1,

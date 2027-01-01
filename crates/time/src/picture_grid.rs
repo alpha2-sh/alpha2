@@ -1,7 +1,9 @@
 //! Where a video stream's pictures start when its container rounds their timestamps.
 
 use crate::frame_rate::FrameRate;
-use crate::media_time::{MediaTime, TICKS_PER_SECOND, rounding_quantum, whole_periods};
+use crate::media_time::{
+    MediaTime, TICKS_PER_SECOND, presentation_slack, rounding_quantum, whole_periods,
+};
 
 /// Frame starts of a stream whose container rounds its picture times, inferred from its first
 /// presentation timestamps ([`picture_grid`]).
@@ -76,6 +78,55 @@ impl PictureGrid {
     #[must_use]
     pub const fn reach(&self) -> MediaTime {
         self.reach
+    }
+}
+
+/// How the picture times of a video stream are read, from its first timestamps: placed on its
+/// [`PictureGrid`] when they show one, else as stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PictureClock {
+    grid: Option<PictureGrid>,
+    slack: MediaTime,
+}
+
+impl PictureClock {
+    /// The clock of a stream whose first presentation timestamps are `times` (any order, in
+    /// `num / den` second units).
+    #[must_use]
+    pub fn of(times: &[i64], num: i64, den: i64) -> Self {
+        let grid = picture_grid(times, num, den);
+        let slack = grid.map_or_else(
+            || presentation_slack(num, den, rounding_quantum(times)),
+            |grid| grid.slack(),
+        );
+        Self { grid, slack }
+    }
+
+    /// The grid the timestamps show.
+    #[must_use]
+    pub const fn grid(&self) -> Option<&PictureGrid> {
+        self.grid.as_ref()
+    }
+
+    /// When a picture stored at `time` is shown.
+    #[must_use]
+    pub fn place(&self, time: MediaTime) -> MediaTime {
+        self.grid.map_or(time, |grid| grid.place(time))
+    }
+
+    /// How much later than a source time [`Self::place`] may put a picture and it still be the one
+    /// shown there.
+    #[must_use]
+    pub const fn slack(&self) -> MediaTime {
+        self.slack
+    }
+
+    /// The latest stored time of a picture shown at or before `time`. A picture stored at or before
+    /// it can still be shown later than `time`.
+    #[must_use]
+    pub fn stored_until(&self, time: MediaTime) -> MediaTime {
+        let reach = self.grid.map_or(0, |grid| grid.reach.0);
+        MediaTime(time.0.saturating_add(reach))
     }
 }
 
@@ -302,7 +353,7 @@ impl PhaseWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{PictureGrid, picture_grid};
+    use super::{PictureClock, PictureGrid, picture_grid};
     use crate::{FrameRate, MediaTime, TICKS_PER_SECOND};
 
     const RATES: [(u32, u32); 8] = [
@@ -402,6 +453,27 @@ mod tests {
                 assert_eq!(Some(placed), rate.frame_start(frame), "1/{base} {frame}");
             }
         }
+    }
+
+    #[test]
+    fn a_picture_shown_by_a_time_is_stored_by_the_time_the_clock_names() {
+        let ntsc = FrameRate::new(30_000, 1_001).expect("rate");
+        for rounding in [Rounding::Nearest, Rounding::Down] {
+            let times = (0..LATER)
+                .map(|frame| stored(ntsc, 0, frame, 1_000, rounding))
+                .collect::<Vec<_>>();
+            let clock = PictureClock::of(&times[..64], 1, 1_000);
+            assert!(clock.grid().is_some());
+            for &time in &times {
+                let time = MediaTime(time * 120);
+                assert!(time <= clock.stored_until(clock.place(time)), "{time:?}");
+            }
+        }
+        let exact = (0..SCANNED).map(|frame| frame * 3_000).collect::<Vec<_>>();
+        let clock = PictureClock::of(&exact, 1, 90_000);
+        assert_eq!((clock.grid(), clock.slack()), (None, MediaTime(2)));
+        assert_eq!(clock.place(MediaTime(4_001)), MediaTime(4_001));
+        assert_eq!(clock.stored_until(MediaTime(4_001)), MediaTime(4_001));
     }
 
     #[test]

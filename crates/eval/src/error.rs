@@ -165,36 +165,5 @@ pub(crate) struct IndexedTransition {
 pub(crate) struct IndexedCaptions {
     pub(crate) track_id: TrackId,
     pub(crate) track_order: usize,
-    pub(crate) cues: std::sync::Arc<[alpha2_model::CaptionCue]>,
-    style: alpha2_model::TextStyle,
-    named_styles: std::collections::BTreeMap<String, alpha2_model::TextStyle>,
-}
-
-impl IndexedCaptions {
-    pub(crate) fn new(
-        track_id: TrackId,
-        track_order: usize,
-        captions: &alpha2_model::Captions,
-        cues: std::sync::Arc<[alpha2_model::CaptionCue]>,
-    ) -> Self {
-        Self {
-            track_id,
-            track_order,
-            cues,
-            style: captions.style.clone(),
-            named_styles: captions
-                .styles
-                .iter()
-                .map(|(name, patch)| (name.clone(), patch.apply(&captions.style)))
-                .collect(),
-        }
-    }
-
-    pub(crate) fn style_of(&self, cue: &alpha2_model::CaptionCue) -> &alpha2_model::TextStyle {
-        cue.style
-            .as_deref()
-            .or(cue.speaker.as_deref())
-            .and_then(|name| self.named_styles.get(name))
-            .unwrap_or(&self.style)
-    }
+    pub(crate) stack: std::sync::Arc<crate::CaptionStack>,
 }

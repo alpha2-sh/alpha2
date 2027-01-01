@@ -806,6 +806,8 @@ export type RenderCacheReport =
       readonly quotaSkips: number;
       /** Frames not baked because the writer was full (`backlog: "skip"`). */
       readonly busySkips: number;
+      /** Frames not stored because an input file changed while the export ran. */
+      readonly discarded: number;
       readonly quotaBytes: number;
       readonly backlog: "skip" | "wait";
       /**
@@ -1555,7 +1557,10 @@ export interface ProcessMadeBy {
   readonly processor: string;
   readonly version: number;
   readonly params: Readonly<Record<string, unknown>>;
-  readonly input: Readonly<Record<string, unknown>>;
+  /** The request's input. */
+  readonly input: ProcessPluginRequest["input"];
+  /** The fingerprint of the source that was read; `null` for timeline input. */
+  readonly input_fingerprint: MediaFingerprint | null;
   readonly plugin: MadeByPlugin;
 }
 

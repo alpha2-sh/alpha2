@@ -20,8 +20,8 @@ Also written `{"type": "alpha2/title", "version": 1, "with": {...}}`, with the f
 | `fade` | `number` | optional | >= 0, <= 60 | Seconds of fade in and out; 0 for none. Default: the theme's |
 | `id` | `string` | optional |  | The node's name, for other nodes to refer to. |
 | `inset` | [`Inset`](motion.md#inset) | optional |  | Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`. |
-| `subtitle` | `string` | optional |  | A line under it |
-| `text` | `string` | required | length >= 1 | The title |
+| `subtitle` | `string` | optional | pattern `^[^\n]*$` | A line under it |
+| `text` | `string` | required | length >= 1, pattern `^[^\n]*$` | The title |
 
 ## title_card
 
@@ -40,8 +40,8 @@ Also written `{"type": "alpha2/title-card", "version": 1, "with": {...}}`, with 
 | `fade` | `number` | optional | >= 0, <= 60 | Seconds of fade in and out; 0 for none. Default: the theme's |
 | `id` | `string` | optional |  | The node's name, for other nodes to refer to. |
 | `inset` | [`Inset`](motion.md#inset) | optional |  | Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`. |
-| `subtitle` | `string` | optional |  | A line under it |
-| `text` | `string` | required | length >= 1 | The title |
+| `subtitle` | `string` | optional | pattern `^[^\n]*$` | A line under it |
+| `text` | `string` | required | length >= 1, pattern `^[^\n]*$` | The title |
 
 ## lower_third
 
@@ -58,8 +58,8 @@ Also written `{"type": "alpha2/lower-third", "version": 1, "with": {...}}`, with
 | `fade` | `number` | optional | >= 0, <= 60 | Seconds of fade in and out; 0 for none. Default: the theme's |
 | `id` | `string` | optional |  | The node's name, for other nodes to refer to. |
 | `inset` | [`Inset`](motion.md#inset) | optional |  | Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`. |
-| `subtitle` | `string` | optional |  | The role |
-| `text` | `string` | required | length >= 1 | The name |
+| `subtitle` | `string` | optional | pattern `^[^\n]*$` | The role |
+| `text` | `string` | required | length >= 1, pattern `^[^\n]*$` | The name |
 
 ## end_card
 
@@ -77,9 +77,9 @@ Also written `{"type": "alpha2/end-card", "version": 1, "with": {...}}`, with th
 | `fade` | `number` | optional | >= 0, <= 60 | Seconds of fade in and out; 0 for none. Default: the theme's |
 | `id` | `string` | optional |  | The node's name, for other nodes to refer to. |
 | `inset` | [`Inset`](motion.md#inset) | optional |  | Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`. |
-| `logo` | `string` | optional | format uri-reference, x-alpha2-media `{"accept":["image","video"]}` | A logo above the title |
-| `subtitle` | `string` | optional |  | A line under it |
-| `text` | `string` | required | length >= 1 | The title |
+| `logo` | `string` | optional | format uri-reference, length >= 1, x-alpha2-media `{"accept":["image","video"]}` | A logo above the title |
+| `subtitle` | `string` | optional | pattern `^[^\n]*$` | A line under it |
+| `text` | `string` | required | length >= 1, pattern `^[^\n]*$` | The title |
 
 ## logo
 
@@ -98,7 +98,7 @@ Also written `{"type": "alpha2/logo", "version": 1, "with": {...}}`, with the fi
 | `inset` | [`Inset`](motion.md#inset) | optional |  | Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`. |
 | `margin` | `number` | optional | >= 0, <= 0.5 | Space kept from the edges, as a fraction of the shorter side. Default: the theme's margin |
 | `opacity` | `number` | default `1` | >= 0, <= 1 | How opaque it is, from 0 (invisible) to 1 |
-| `path` | `string` | required | format uri-reference, x-alpha2-media `{"accept":["image","video"]}` | The logo |
+| `path` | `string` | required | format uri-reference, length >= 1, x-alpha2-media `{"accept":["image","video"]}` | The logo |
 | `size` | `number` | default `0.15` | >= 0.001, <= 1 | Its box's side, as a fraction of the canvas's shorter side |
 
 ## reframe
@@ -116,7 +116,7 @@ Also written `{"type": "alpha2/reframe", "version": 1, "with": {...}}`, with the
 | `exit` | [`Motion`](motion.md#motion) | optional |  | How it goes out, ending at its end. |
 | `id` | `string` | optional |  | The node's name, for other nodes to refer to. |
 | `inset` | [`Inset`](motion.md#inset) | optional |  | Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`. |
-| `video` | `string` | required | format uri-reference, x-alpha2-media `{"accept":["video","image"]}` | The video |
+| `video` | `string` | required | format uri-reference, length >= 1, x-alpha2-media `{"accept":["video","image"]}` | The video |
 
 ## comparison_grid
 
@@ -136,8 +136,8 @@ Also written `{"type": "alpha2/comparison-grid", "version": 1, "with": {...}}`, 
 | `inset` | [`Inset`](motion.md#inset) | optional |  | Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`. |
 | `items` | `object[]` | required | items >= 1 | The clips, row by row |
 | `items[].audio` | `boolean` | default `false` |  | Whether its sound plays |
-| `items[].label` | `string` | optional |  | Its cell's label |
-| `items[].path` | `string` | required | format uri-reference, x-alpha2-media `{"accept":["video","image"]}` | The clip |
+| `items[].label` | `string` | optional | pattern `^[^\n]*$` | Its cell's label |
+| `items[].path` | `string` | required | format uri-reference, length >= 1, x-alpha2-media `{"accept":["video","image"]}` | The clip |
 | `length` | `"shortest" \| "longest_freeze" \| "longest_loop"` | default `"shortest"` |  | How long the grid lasts when its clips differ |
 
 ## alpha2/circle-reveal

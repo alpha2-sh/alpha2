@@ -10,6 +10,7 @@ mod audio_routing;
 mod bounded;
 mod caption;
 mod caption_import;
+mod caption_stack;
 mod character_references;
 mod checks;
 mod composition;
@@ -83,8 +84,9 @@ pub use caption::{
 };
 pub use caption_import::{
     CaptionImportError, ImportNotes, ImportedCaptions, MAX_CAPTION_FILE_BYTES,
-    MAX_CAPTION_FILE_CUES, caption_rows, parse_captions_json, parse_srt, parse_webvtt,
+    MAX_CAPTION_FILE_CUES, parse_captions_json, parse_srt, parse_webvtt,
 };
+pub use caption_stack::{MAX_CUES_AT_ONCE, StackedCue, stack_cues};
 pub use composition::{
     ClipComposition, Composition, CompositionControl, CompositionNode, CompositionReads,
     MAX_COMPOSITION_CONTROLS, MAX_COMPOSITION_DEPTH, MAX_COMPOSITION_NODES, MAX_COMPOSITIONS,

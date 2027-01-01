@@ -63,6 +63,8 @@ fn picture_times_are_the_ones_the_decoder_gives() {
     for name in [
         "frame-rounding-vfr-90000.mp4",
         "frame-rounding-vfr-ms.mkv",
+        "frame-rounding-60.webm",
+        "frame-rounding-late.mkv",
         "late-video.mp4",
         "h264-two-edits.mp4",
         "h264-open-gop.mp4",
@@ -72,11 +74,22 @@ fn picture_times_are_the_ones_the_decoder_gives() {
         let (_, original) = original(name);
         let times = original
             .picture_times()
-            .into_iter()
-            .map(MediaTime::ticks)
+            .iter()
+            .map(|time| time.ticks())
             .collect::<Vec<_>>();
         assert_eq!(times, shown_at(&corpus(name)), "{name}");
     }
+}
+
+#[test]
+fn a_proxy_takes_rounded_picture_times_as_its_original_shows_them() {
+    let directory = alpha2_test_support::scratch_dir("proxy-rounded-times");
+    let output = directory.join("proxy.mp4");
+    let of = "frame-rounding-60.webm";
+    mux("h264-bt709-copy.mp4", of, ProxySound::CopyOrEncode, &output).expect("a proxy");
+    let every_60th = (0..60).map(|frame| frame * 2_000).collect::<Vec<_>>();
+    assert_eq!(shown_at(&corpus(of)), every_60th);
+    assert_eq!(shown_at(&output), every_60th);
 }
 
 #[test]

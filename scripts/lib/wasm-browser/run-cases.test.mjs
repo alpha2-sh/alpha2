@@ -75,9 +75,9 @@ test("a timeout after a reported page does not end the run", async () => {
   assert.deepEqual(stop, []);
 });
 
-test("default cases classify into 9 isolated, 24 serial and 197 pooled including all safari-sim cases", () => {
+test("default cases classify into 9 isolated, 25 serial and 200 pooled including all safari-sim cases", () => {
   const all = Object.keys(cases);
-  assert.equal(all.length, 230);
+  assert.equal(all.length, 234);
   for (const name of [...isolatedCases, ...serialCases, ...fastTierExcluded])
     assert.ok(Object.hasOwn(cases, name), name);
   for (const name of isolatedCases)
@@ -85,13 +85,13 @@ test("default cases classify into 9 isolated, 24 serial and 197 pooled including
 
   const buckets = classifyCases(all);
   assert.equal(buckets.isolated.length, 9);
-  assert.equal(buckets.serial.length, 24);
-  assert.equal(buckets.pooled.length, 197);
+  assert.equal(buckets.serial.length, 25);
+  assert.equal(buckets.pooled.length, 200);
   for (const name of all.filter((entry) => entry.startsWith("safari-sim-")))
     assert.ok(buckets.pooled.includes(name), name);
 });
 
-test("--shard 1/3 + 2/3 + 3/3 and 1/2 + 2/2 partition all 230 cases with zero overlap", () => {
+test("--shard 1/3 + 2/3 + 3/3 and 1/2 + 2/2 partition all 234 cases with zero overlap", () => {
   const all = Object.keys(cases);
   const buckets = classifyCases(all);
   for (const count of [2, 3]) {
@@ -103,8 +103,8 @@ test("--shard 1/3 + 2/3 + 3/3 and 1/2 + 2/2 partition all 230 cases with zero ov
       assert.ok(part.isolated.length > 0);
       seen.push(...part.pooled, ...part.serial, ...part.isolated);
     }
-    assert.equal(seen.length, 230);
-    assert.equal(new Set(seen).size, 230);
+    assert.equal(seen.length, 234);
+    assert.equal(new Set(seen).size, 234);
     assert.deepEqual([...seen].sort(), [...all].sort());
   }
 });
@@ -136,7 +136,7 @@ test("CLI parsing, tier selection, query overrides and concurrency resolution", 
   assert.equal(parsed.noReuse, true);
 
   const fast = selectCases(parseWasmBrowserArgs(["--tier", "fast"]));
-  assert.equal(fast.names.length, 230 - fastTierExcluded.size);
+  assert.equal(fast.names.length, 234 - fastTierExcluded.size);
   for (const excluded of fastTierExcluded)
     assert.equal(fast.names.includes(excluded), false, excluded);
 

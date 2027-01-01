@@ -17,6 +17,8 @@ mod json;
 mod plan;
 #[cfg(test)]
 mod plan_tests;
+#[cfg(test)]
+mod promise_tests;
 mod read_window;
 mod removal;
 mod request;
@@ -92,7 +94,7 @@ fn checked(edited: Project) -> Result<ValidProject, EditError> {
 }
 
 fn check_cue_counts(edited: &Project) -> Result<(), EditError> {
-    let maximum = alpha2_model::MAX_CLIPS_PER_TRACK;
+    let maximum = alpha2_model::MAX_CAPTION_FILE_CUES;
     for track in &edited.timeline.tracks {
         if let Some(captions) = &track.captions
             && captions.cues.len() > maximum

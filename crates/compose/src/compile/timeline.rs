@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use alpha2_model::{Clip, ClipEffect, ClipId, ClipTransition, TimeMap, Vec2};
 use alpha2_time::{MediaTime, TimeRange};
@@ -10,6 +10,7 @@ use crate::lower::{
 };
 use crate::spec::{GridLength, Transition, WhenLong, WhenShort};
 
+use super::join::{Span, is_inverted};
 use super::layout::box_prims;
 use super::motion::Ramp;
 use super::{Context, Hold, Lane, Lanes, Length, Rect, Slot, range, seconds};
@@ -189,10 +190,14 @@ impl Context<'_> {
         slot: &Slot,
         out: &mut Lanes,
     ) -> Result<(), ComposeError> {
-        if slot.len <= 0 {
+        if slot.len <= 0 || slot.own <= 0 {
             return Ok(());
         }
         add_ticks(slot.start, slot.len, &prim.head().path)?;
+        let draws_in_its_area = !matches!(prim, Prim::Audio(_) | Prim::Captions(_) | Prim::Raw(..));
+        if draws_in_its_area && (slot.rect.width < 1.0 || slot.rect.height < 1.0) {
+            return self.emit_sound_alone(prim, slot, out);
+        }
         let mut slot = slot.clone();
         slot.owners.extend(prim.head().id.clone());
         let pivot = self.shared_pivot(prim, slot.rect)?;
@@ -205,6 +210,35 @@ impl Context<'_> {
         };
         self.here.pop();
         emitted
+    }
+
+    fn emit_sound_alone(
+        &mut self,
+        prim: &Prim,
+        slot: &Slot,
+        out: &mut Lanes,
+    ) -> Result<(), ComposeError> {
+        let code = &crate::diagnose::LINT_EMPTY_AREA;
+        let path = &prim.head().path;
+        let mut warned = self.warnings.iter();
+        if !warned.any(|warning| warning.code.name == code.name && warning.path == *path) {
+            let Rect { width, height, .. } = slot.rect;
+            let message = format!("its area is {width} x {height} px, so nothing of it is shown");
+            self.warn(code, path, message);
+        }
+        let drawn_elsewhere = Slot {
+            rect: self.canvas_rect(),
+            ..slot.clone()
+        };
+        let mut lanes = Lanes::default();
+        self.emit(prim, &drawn_elsewhere, &mut lanes)?;
+        let mut heard = Lanes::default();
+        self.move_sound(&lanes, 0, &mut heard);
+        for lane in &mut heard.audio {
+            self.mark_sound_owners(lane);
+        }
+        out.audio.extend(heard.audio);
+        Ok(())
     }
 
     fn shared_pivot(&self, prim: &Prim, rect: Rect) -> Result<Option<Vec2>, ComposeError> {
@@ -285,9 +319,39 @@ impl Context<'_> {
                 });
             }
         }
+        self.settle_cut_mattes(lanes);
         for lanes in [&mut lanes.visual, &mut lanes.audio] {
             lanes.retain(|lane| lane.extent().is_some());
         }
+    }
+
+    pub(super) fn settle_cut_mattes(&mut self, lanes: &mut Lanes) {
+        let clips = || lanes.visual.iter().flat_map(|lane| &lane.clips);
+        if clips().all(|clip| clip.matte.is_none()) {
+            return;
+        }
+        let kept = clips().map(|clip| clip.id.clone()).collect::<HashSet<_>>();
+        let mut hidden = Lanes::default();
+        for lane in &mut lanes.visual {
+            let mut shown = Vec::with_capacity(lane.clips.len());
+            let mut heard = Lane::new(lane.kind, &lane.owners, &lane.path);
+            for mut clip in std::mem::take(&mut lane.clips) {
+                match &clip.matte {
+                    Some(matte) if !kept.contains(&matte.source) => {
+                        if is_inverted(matte.mode) {
+                            clip.matte = None;
+                            shown.push(clip);
+                        } else {
+                            heard.clips.push(clip);
+                        }
+                    }
+                    _ => shown.push(clip),
+                }
+            }
+            lane.clips = shown;
+            hidden.visual.push(heard);
+        }
+        self.move_sound(&hidden, 0, lanes);
     }
 
     fn clip_window(&mut self, clip: &Clip, window: TimeRange) -> Vec<Clip> {
@@ -304,7 +368,10 @@ impl Context<'_> {
             Prim::Coverage(coverage) => self.emit_coverage(coverage, slot, out),
             Prim::Box(node) => self.emit_box(node, slot, out),
             Prim::Visual(visual) => self.emit_visual(visual, slot, out),
-            Prim::Captions(captions) => self.emit_captions(captions, slot, out),
+            Prim::Captions(captions) => {
+                self.emit_captions(captions, slot, out);
+                Ok(())
+            }
             Prim::Audio(audio) => {
                 self.emit_audio(audio, slot, out);
                 Ok(())
@@ -431,36 +498,14 @@ impl Context<'_> {
             let single = matches!(child, Prim::Visual(_));
             let transition = sequence.transition.as_ref().filter(|_| joined);
             let mut engine_transition = joined && single && outgoing.is_some();
-            if engine_transition && let (Some(transition), Some(out)) = (transition, &outgoing) {
-                let first = edge_clips(child, len).map_or(len, |(first, _)| first);
-                let short_out = out.last < overlap.min(out.len);
-                let short_in = first < overlap.min(len);
-                if (short_out || short_in) && is_crossfade(transition) {
-                    engine_transition = false;
-                } else if short_out {
-                    return Err(ComposeError::new(
-                        &out.path,
-                        format!(
-                            "its last {} part lasts {} s, shorter than the {} s {} transition out \
-                             of it; a crossfade fits, or a longer node",
-                            if out.held { "held" } else { "played" },
-                            seconds(out.last),
-                            seconds(overlap),
-                            transition.kind
-                        ),
-                    ));
-                } else if short_in {
-                    return Err(ComposeError::new(
-                        &child.head().path,
-                        format!(
-                            "its first part plays {} s, shorter than the {} s {} transition into \
-                             it; a crossfade fits, or a longer video",
-                            seconds(first),
-                            seconds(overlap),
-                            transition.kind
-                        ),
-                    ));
-                }
+            if let Some(transition) = transition
+                && is_crossfade(transition)
+                && let Some(out) = &outgoing
+            {
+                let first = edge_clip_lengths(child, own, len).map_or(len, |(first, _)| first);
+                let short_out =
+                    out.reaches_its_end && out.last_clip_len < overlap.min(out.node.len);
+                engine_transition &= !short_out && first >= overlap.min(len);
             }
             if let Some(transition) = transition
                 && !engine_transition
@@ -495,22 +540,44 @@ impl Context<'_> {
             for lane in fresh.visual.iter_mut().chain(&mut fresh.audio) {
                 self.mark_sound_owners(lane);
             }
+            let mut first_clip = 0;
+            let made = fresh.visual.first().map_or(0, |lane| lane.clips.len());
             let placed = if engine_transition {
                 let from = outgoing.take().expect("a transition follows a picture");
+                let crossed = range(start, (start + overlap).min(end));
                 let mut visual = std::mem::take(&mut fresh.visual).into_iter();
                 let mut incoming = visual.next().expect("a picture makes one lane");
-                let to = incoming.clips[0].id.clone();
+                let node = Span { start, len };
+                let to = self.one_side(&mut incoming, 0, node, crossed, &mut fresh.audio);
                 let before = &mut lanes.visual[from.lane];
+                let from_clip = self.one_side(
+                    before,
+                    from.first_clip,
+                    from.node,
+                    crossed,
+                    &mut fresh.audio,
+                );
+                let (Some(from_clip), Some(to)) = (from_clip, to) else {
+                    let kind = &transition.expect("joined").kind;
+                    return Err(ComposeError::new(
+                        &child.head().path,
+                        format!(
+                            "a {kind} transition joins two pictures of their own, and this one or \
+                             the one before it changes what is under it"
+                        ),
+                    ));
+                };
                 if !before.keys_the_same_duckers(&incoming) {
                     self.take_sound_out(before, &mut fresh.audio);
                     self.take_sound_out(&mut incoming, &mut fresh.audio);
                 }
+                first_clip = lanes.visual[from.lane].clips.len();
                 lanes.visual[from.lane].absorb(incoming);
                 let transition = transition.expect("joined");
                 lanes.visual[from.lane].transitions.push(ClipTransition {
-                    from_clip: from.clip,
+                    from_clip,
                     to_clip: to,
-                    timeline_range: range(start, (start + overlap).min(end)),
+                    timeline_range: crossed,
                     easing: transition
                         .easing
                         .clone()
@@ -536,14 +603,22 @@ impl Context<'_> {
             };
             check_lanes(&lanes, &sequence.head.path, &format!("child {index}"))?;
             outgoing = match (single, placed.first()) {
-                (true, Some(&lane)) => lanes.visual[lane].clips.last().map(|clip| Outgoing {
-                    lane,
-                    clip: clip.id.clone(),
-                    len,
-                    last: clip.timeline_range.end().ticks() - clip.timeline_range.start().ticks(),
-                    held: matches!(clip.time_map, TimeMap::Freeze { .. }),
-                    path: child.head().path.clone(),
-                }),
+                (true, Some(&lane)) => {
+                    let clips = &lanes.visual[lane].clips;
+                    if !engine_transition {
+                        first_clip = clips.len() - made;
+                    }
+                    clips.last().map(|clip| {
+                        let (from, to) = (clip.timeline_range.start(), clip.timeline_range.end());
+                        Outgoing {
+                            lane,
+                            first_clip,
+                            node: Span { start, len },
+                            last_clip_len: to.ticks() - from.ticks(),
+                            reaches_its_end: to.ticks() == start + len,
+                        }
+                    })
+                }
                 _ => None,
             };
             prior = Some((start, length, &child.head().path, joined));
@@ -551,6 +626,60 @@ impl Context<'_> {
         }
         out.stack(lanes);
         Ok(())
+    }
+
+    fn one_side(
+        &mut self,
+        lane: &mut Lane,
+        first: usize,
+        node: Span,
+        window: TimeRange,
+        audio: &mut Vec<Lane>,
+    ) -> Option<ClipId> {
+        let mut own = Lane {
+            clips: lane.clips.split_off(first),
+            ..Lane::new(lane.kind, &lane.owners, &lane.path)
+        };
+        let covers = |clip: &&Clip| {
+            clip.timeline_range.start() <= window.start()
+                && clip.timeline_range.end() >= window.end()
+        };
+        if let Some(clip) = own.clips.iter().find(covers) {
+            let id = clip.id.clone();
+            lane.clips.extend(own.clips);
+            return Some(id);
+        }
+        let shown = self.join_side(std::slice::from_ref(&own), node, window)?;
+        let is_cut = |clip: &&Clip| {
+            clip.timeline_range.start() < window.end() && clip.timeline_range.end() > window.start()
+        };
+        if own
+            .clips
+            .iter()
+            .filter(is_cut)
+            .any(|clip| self.sounds(clip))
+        {
+            self.take_sound_out(&mut own, audio);
+        }
+        let id = shown.id.clone();
+        let node_range = range(node.start, node.start + node.len);
+        let before = range(node_range.start().ticks(), window.start().ticks());
+        let after = range(window.end().ticks(), node_range.end().ticks());
+        for clip in &own.clips {
+            lane.clips.extend(self.clip_window(clip, before));
+        }
+        lane.clips.push(shown);
+        for clip in &own.clips {
+            let mut rest = self.clip_window(clip, after);
+            if clip.timeline_range.start() < window.start()
+                && let Some(part) = rest.first_mut()
+            {
+                part.id = self.clip_id();
+            }
+            lane.clips.extend(rest);
+        }
+        self.mark_sound_owners(lane);
+        Some(id)
     }
 
     fn take_sound_out(&mut self, lane: &mut Lane, audio: &mut Vec<Lane>) {
@@ -678,7 +807,7 @@ fn check_lanes(lanes: &Lanes, path: &str, placed: &str) -> Result<(), ComposeErr
                 "transitions",
                 alpha2_model::MAX_TRANSITIONS_PER_TRACK,
             ),
-            (cues, "caption cues", alpha2_model::MAX_CLIPS_PER_TRACK),
+            (cues, "caption cues", alpha2_model::MAX_CAPTION_FILE_CUES),
         ] {
             if count > most {
                 return Err(ComposeError::new(
@@ -694,28 +823,25 @@ fn check_lanes(lanes: &Lanes, path: &str, placed: &str) -> Result<(), ComposeErr
     Ok(())
 }
 
-/// The last clip of a sequence child that is one picture, which a transition out of it starts on.
+/// A sequence child that is one picture, which a transition out of it starts on.
 struct Outgoing {
     lane: usize,
-    clip: ClipId,
-    len: i64,
-    /// The clip's timeline length, and whether it holds a frame.
-    last: i64,
-    held: bool,
-    path: String,
+    first_clip: usize,
+    node: Span,
+    last_clip_len: i64,
+    reaches_its_end: bool,
 }
 
-/// The timeline lengths of the first and last clip `prim` emits in a slot `len` long, when it
-/// is one picture.
-fn edge_clips(prim: &Prim, len: i64) -> Option<(i64, i64)> {
+fn edge_clip_lengths(prim: &Prim, own: i64, len: i64) -> Option<(i64, i64)> {
     let Prim::Visual(visual) = prim else {
         return None;
     };
     Some(match &visual.content {
         Content::Video(video) => {
-            match video_plan(video, &visual.head.path, Hold::None, len, len).ok()? {
+            match video_plan(video, &visual.head.path, Hold::None, own, len).ok()? {
                 VideoPlan::Play { play, freeze: true } => (play, len - play),
                 VideoPlan::Play { play, .. } => (play, play),
+                VideoPlan::Stretch { to, freeze: true } => (to, len - to),
                 VideoPlan::Stretch { .. } | VideoPlan::Loop { .. } => (len, len),
             }
         }

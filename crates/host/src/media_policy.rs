@@ -140,7 +140,12 @@ pub fn media_error(source: &str, url: &str, error: &RemoteError) -> HostError {
 /// The protocol error a source read failed with inside a decoder, by its code; `details` names
 /// the shown URL and the status as [`media_error`] does, the source when the caller adds it.
 pub fn source_error(failure: &alpha2_media::SourceFailure) -> HostError {
-    HostError::new(failure.code, failure.message.clone()).with_details(source_details(failure))
+    let error =
+        HostError::new(failure.code, failure.message.clone()).with_details(source_details(failure));
+    HostError {
+        source_url: failure.url.clone().map(Box::new),
+        ..error
+    }
 }
 
 fn source_details(failure: &alpha2_media::SourceFailure) -> Value {

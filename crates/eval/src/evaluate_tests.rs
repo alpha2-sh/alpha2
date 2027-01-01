@@ -187,3 +187,76 @@ fn a_frames_transitions_are_found_without_reading_the_ones_before_it() {
         },
     );
 }
+
+#[test]
+fn overlapping_cues_of_a_track_are_shown_in_rows() {
+    use alpha2_model::{CaptionCue, Captions, TextStylePatch, Vec2};
+
+    let mut project = faded(&[]);
+    let mut track = Track::new(
+        TrackId::new("subs").expect("id"),
+        "Subtitles",
+        TrackKind::Caption,
+    );
+    let cue = |start, end, text: &str| {
+        CaptionCue::new(range(start, end), alpha2_model::TextContent::from(text))
+    };
+    let mut captions = Captions {
+        cues: vec![
+            cue(0, 400, "a"),
+            cue(100, 200, "b"),
+            CaptionCue {
+                speaker: Some("top".into()),
+                ..cue(120, 180, "elsewhere")
+            },
+            cue(300, 500, "c"),
+            cue(450, 600, "d"),
+        ],
+        ..Captions::default()
+    };
+    captions.styles.insert(
+        "top".into(),
+        TextStylePatch {
+            position: Some(Vec2::new(0.5, 0.1)),
+            ..TextStylePatch::default()
+        },
+    );
+    track.captions = Some(captions);
+    project.timeline.tracks.push(track);
+    let index = ActiveIndex::build(&project).expect("a valid project");
+    let shown = |time| {
+        evaluate(&project, &index, MediaTime(time))
+            .expect("a frame")
+            .captions
+            .iter()
+            .map(|caption| {
+                let over = caption
+                    .over
+                    .iter()
+                    .map(|lower| {
+                        caption.stack.cues()[*lower as usize]
+                            .text
+                            .text()
+                            .into_owned()
+                    })
+                    .collect::<String>();
+                (caption.text.text().into_owned(), caption.row, over)
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = |shown: &[(&str, usize, &str)]| {
+        shown
+            .iter()
+            .map(|(text, row, over)| ((*text).to_owned(), *row, (*over).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(50), expected(&[("a", 0, "")]));
+    assert_eq!(
+        shown(150),
+        expected(&[("a", 0, ""), ("b", 1, "a"), ("elsewhere", 0, "")])
+    );
+    assert_eq!(shown(350), expected(&[("a", 0, ""), ("c", 1, "ad")]));
+    assert_eq!(shown(475), expected(&[("c", 1, "ad"), ("d", 0, "")]));
+    assert_eq!(shown(550), expected(&[("d", 0, "")]));
+    assert_eq!(shown(600), []);
+}

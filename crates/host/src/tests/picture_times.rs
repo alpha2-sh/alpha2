@@ -80,3 +80,37 @@ fn an_avi_with_b_frames_exports_to_its_end() {
         );
     }
 }
+
+fn shown_from(rate: (u32, u32), start: i64, frames: i64) -> Vec<i64> {
+    let source = alpha2_time::FrameRate::new(rate.0, rate.1).expect("rate");
+    (0..frames)
+        .map(|frame| {
+            let time = MediaTime::from_ticks(start + frame * 4_000 + 1);
+            source.frame_at_or_before(time).expect("a frame")
+        })
+        .collect()
+}
+
+const ROUNDED_LUMA: IndexLuma = IndexLuma { base: 16, step: 3 };
+
+#[test]
+fn a_clip_of_rounded_times_neither_doubles_nor_drops_a_picture() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    for (name, rate) in [
+        ("frame-rounding-30-gop32.mkv", (30, 1)),
+        ("frame-rounding-2997.mkv", (30_000, 1_001)),
+        ("frame-rounding-2997-remux.mp4", (30_000, 1_001)),
+    ] {
+        for start in [0, 1, 60, 120, 20_060, 39_960, 40_000] {
+            let shown = exported_indices(
+                &mut host,
+                &corpus(name),
+                (30, 1),
+                (start, start + 45 * 4_000),
+                ROUNDED_LUMA,
+            );
+            assert_eq!(shown, shown_from(rate, start, 45), "{name} from {start}");
+        }
+    }
+}

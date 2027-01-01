@@ -710,11 +710,12 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.overlapping_clips`](diagnostics/codes.md#modeloverlapping_clips): Two clips overlap without one transition covering their intersection.
 - [`model.too_many_audio_buses`](diagnostics/codes.md#modeltoo_many_audio_buses): The project holds more buses than `MAX_AUDIO_BUSES`.
 - [`model.too_many_audio_effects`](diagnostics/codes.md#modeltoo_many_audio_effects): More audio effects hold state at once than `MAX_AUDIO_EFFECTS`.
-- [`model.too_many_caption_cues`](diagnostics/codes.md#modeltoo_many_caption_cues): A caption track holds more than `MAX_CLIPS_PER_TRACK` cues.
+- [`model.too_many_caption_cues`](diagnostics/codes.md#modeltoo_many_caption_cues): A caption track holds more than `MAX_CAPTION_FILE_CUES` cues.
 - [`model.too_many_clips`](diagnostics/codes.md#modeltoo_many_clips): The timeline contains too many clips in total.
 - [`model.too_many_clips_on_track`](diagnostics/codes.md#modeltoo_many_clips_on_track): One track contains too many clips.
 - [`model.too_many_composition_nodes`](diagnostics/codes.md#modeltoo_many_composition_nodes): A composition has more nodes than the renderer will schedule.
 - [`model.too_many_compositions`](diagnostics/codes.md#modeltoo_many_compositions): The project contains too many compositions.
+- [`model.too_many_cues_at_once`](diagnostics/codes.md#modeltoo_many_cues_at_once): A caption track shows more than `MAX_CUES_AT_ONCE` cues at once.
 - [`model.too_many_data_sets`](diagnostics/codes.md#modeltoo_many_data_sets): The project has more than `MAX_DATA_SETS` data sets.
 - [`model.too_many_derived_cues`](diagnostics/codes.md#modeltoo_many_derived_cues): A caption track derives more than `MAX_DERIVED_CUES` cues from its words, maps more than `MAX_DATA_WORDS` words through its clips, or brings the project's caption tracks past `MAX_PROJECT_DERIVED_WORDS` mapped words.
 - [`model.too_many_effect_resources`](diagnostics/codes.md#modeltoo_many_effect_resources): The project has more than `MAX_EFFECT_RESOURCES` effect resources.
@@ -741,6 +742,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.unwritable_time`](diagnostics/codes.md#modelunwritable_time): A time lies past `MAX_SERIALIZED_TICKS` either way, which no document holds.
 - [`model.zero_canvas_dimension`](diagnostics/codes.md#modelzero_canvas_dimension): Width or height was zero.
 - [`lint.captions_without_word_times`](diagnostics/codes.md#lintcaptions_without_word_times): A caption style that highlights words was given captions without word times, so they draw as bold.
+- [`lint.empty_area`](diagnostics/codes.md#lintempty_area): A node's area is less than a pixel wide or high, so nothing of it is shown.
 - [`lint.empty_subpath`](diagnostics/codes.md#lintempty_subpath): A path's subpath without vertices, which draws nothing.
 - [`lint.empty_text_animator`](diagnostics/codes.md#lintempty_text_animator): A text animator that sets no property, which changes nothing.
 - [`lint.field_without_effect`](diagnostics/codes.md#lintfield_without_effect): A field of a video on a node that shows a still, where it changes nothing.

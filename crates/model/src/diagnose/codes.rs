@@ -230,7 +230,9 @@ variant_codes! {
     TooManyClipsOnTrack: MODEL_TOO_MANY_CLIPS_ON_TRACK = "model.too_many_clips_on_track",
         "One track contains too many clips.";
     TooManyCaptionCues: MODEL_TOO_MANY_CAPTION_CUES = "model.too_many_caption_cues",
-        "A caption track holds more than `MAX_CLIPS_PER_TRACK` cues.";
+        "A caption track holds more than `MAX_CAPTION_FILE_CUES` cues.";
+    TooManyCuesAtOnce: MODEL_TOO_MANY_CUES_AT_ONCE = "model.too_many_cues_at_once",
+        "A caption track shows more than `MAX_CUES_AT_ONCE` cues at once.";
     TooManyTransitions: MODEL_TOO_MANY_TRANSITIONS = "model.too_many_transitions",
         "One track contains too many transitions.";
     ZeroCanvasDimension: MODEL_ZERO_CANVAS_DIMENSION = "model.zero_canvas_dimension",

@@ -6,21 +6,20 @@ import type { Command } from "./commands.js";
 export const CAPTIONS_ASSET_KIND = "captions";
 
 /**
- * A subtitle file in the bin: its cues split into non-overlapping rows, as `parseCaptions` reads
- * them. The cues live in the asset's authoring data, so the asset needs no file to stay online.
- * Inserting it adds one caption track per row.
+ * A subtitle file in the bin: its cues, as `parseCaptions` reads them. The cues live in the asset's
+ * authoring data, so the asset needs no file to stay online. Inserting it adds one caption track.
  */
 export function captionsAsset(
   id: string,
   name: string,
-  rows: readonly (readonly CaptionCue[])[],
+  cues: readonly CaptionCue[],
 ): AssetDescriptor {
   return {
     id,
     kind: CAPTIONS_ASSET_KIND,
     name,
     contentRevision: 0,
-    authoring: { captions: { rows } } as unknown as Json,
+    authoring: { captions: { cues } } as unknown as Json,
   };
 }
 
@@ -58,86 +57,74 @@ function isCaptionCue(value: unknown): value is CaptionCue {
   );
 }
 
-/** A captions asset's `{ captions: { rows } }` cue rows, or `undefined` for anything else. */
-function rowsOf(
+/** A captions asset's `{ captions: { cues } }` cues, or `undefined` for anything else. */
+function cuesOf(
   authoring: Json | undefined,
-): readonly (readonly CaptionCue[])[] | undefined {
+): readonly CaptionCue[] | undefined {
   const captions =
     typeof authoring === "object" &&
     authoring !== null &&
     !Array.isArray(authoring)
       ? (authoring as { captions?: unknown }).captions
       : undefined;
-  const rows =
+  const cues =
     typeof captions === "object" && captions !== null
-      ? (captions as { rows?: unknown }).rows
+      ? (captions as { cues?: unknown }).cues
       : undefined;
-  if (
-    !Array.isArray(rows) ||
-    !rows.every((row) => Array.isArray(row) && row.every(isCaptionCue))
-  )
-    return undefined;
-  return rows;
+  return Array.isArray(cues) && cues.every(isCaptionCue) ? cues : undefined;
 }
 
 /**
- * Whether authoring data is the cue rows {@link captionsAsset} writes; `validateDocument` refuses
- * a captions asset with anything else.
+ * Whether authoring data is the cues {@link captionsAsset} writes; `validateDocument` refuses a
+ * captions asset with anything else.
  */
 export function validCaptionsAuthoring(authoring: Json | undefined): boolean {
-  return rowsOf(authoring) !== undefined;
+  return cuesOf(authoring) !== undefined;
 }
 
-/** A captions asset's cue rows; empty for any other asset or malformed authoring data. */
-export function captionRows(
+/** A captions asset's cues; empty for any other asset or malformed authoring data. */
+export function captionCues(
   asset: AssetDescriptor | undefined,
-): readonly (readonly CaptionCue[])[] {
+): readonly CaptionCue[] {
   if (asset?.kind !== CAPTIONS_ASSET_KIND) return [];
-  return rowsOf(asset.authoring) ?? [];
+  return cuesOf(asset.authoring) ?? [];
 }
 
 /** Where a captions asset's last cue ends, in ticks from its start. */
 export function captionsDuration(asset: AssetDescriptor | undefined): number {
-  let end = 0;
-  for (const row of captionRows(asset))
-    for (const cue of row) end = Math.max(end, cue.timeline_range.end);
-  return end;
+  return captionCues(asset).reduce(
+    (end, cue) => Math.max(end, cue.timeline_range.end),
+    0,
+  );
 }
 
 /**
- * The commands that put a captions asset on the timeline: one new caption track per row, every cue
- * moved `at` ticks later, in `style` when given. Track IDs come from `newId` (`crypto.randomUUID`
- * by default). Throws when the asset has no cues.
+ * The commands that put a captions asset on the timeline: one new caption track, every cue moved
+ * `at` ticks later, in `style` when given. The track ID comes from `newId` (`crypto.randomUUID` by
+ * default). Throws when the asset has no cues.
  */
 export function captionTrackCommands(
   asset: AssetDescriptor,
   at: number,
   options: { newId?: () => string; style?: TextStyle } = {},
-): { trackIds: string[]; commands: Command[] } {
-  const rows = captionRows(asset).filter((row) => row.length > 0);
-  if (!rows.length) throw Error(`${asset.name} has no captions to insert.`);
-  const newId = options.newId ?? (() => crypto.randomUUID());
-  const base = asset.name.replace(/\.(srt|vtt)$/i, "");
-  const trackIds: string[] = [];
-  const commands: Command[] = rows.map((row, i) => {
-    const track: Track = {
-      id: newId(),
-      name: rows.length > 1 ? `${base} ${i + 1}` : base,
-      kind: "caption",
-      clips: [],
-      captions: {
-        ...(options.style ? { style: options.style } : {}),
-        cues: row.map((cue) => ({
-          ...cue,
-          timeline_range: {
-            start: cue.timeline_range.start + at,
-            end: cue.timeline_range.end + at,
-          },
-        })),
-      },
-    };
-    trackIds.push(track.id);
-    return { type: "track.add", track };
-  });
-  return { trackIds, commands };
+): { trackId: string; commands: Command[] } {
+  const cues = captionCues(asset);
+  if (!cues.length) throw Error(`${asset.name} has no captions to insert.`);
+  const track: Track = {
+    id: options.newId?.() ?? crypto.randomUUID(),
+    name: asset.name.replace(/\.(srt|vtt)$/i, ""),
+    kind: "caption",
+    clips: [],
+    captions: {
+      ...(options.style ? { style: options.style } : {}),
+      cues: cues.map((cue) => ({
+        ...cue,
+        timeline_range: {
+          start: cue.timeline_range.start + at,
+          end: cue.timeline_range.end + at,
+        },
+      })),
+    },
+  };
+  return { trackId: track.id, commands: [{ type: "track.add", track }] };
 }

@@ -472,14 +472,14 @@ fn a_keyframed_style_asks_for_its_value_at_the_text_time() {
         ),
     ] {
         let at = TextAt::new(&content, MediaTime(ticks));
-        assert_eq!(text_key(&at, &keyed, size), text_key(&at, &expected, size));
+        let widest = 0.3 * font_pixels(&keyed, size);
+        let mut draw = text_draw_of(&at, &expected, size);
+        draw.request.stroke_reach = widest;
+        assert_eq!(text_draw_of(&at, &keyed, size), draw);
+        assert_eq!(text_request(&at, &keyed, size, 1), draw.request);
         assert_eq!(
-            text_request(&at, &keyed, size, 1),
-            text_request(&at, &expected, size, 1)
-        );
-        assert_eq!(
-            text_draw_of(&at, &keyed, size),
-            text_draw_of(&at, &expected, size)
+            text_key(&at, &keyed, size) == text_key(&at, &expected, size),
+            ticks == 1000
         );
     }
     let start = text_key(&TextAt::new(&content, MediaTime(0)), &keyed, size);
@@ -1276,4 +1276,95 @@ fn a_run_keeps_its_scale_at_every_render_size() {
             "{height}"
         );
     }
+}
+
+fn timed_runs() -> alpha2_model::TextContent {
+    runs(serde_json::json!([
+        { "text": "Hi ", "time": { "start": 24_000, "end": 48_000 } },
+        { "text": "Hi", "time": { "start": 72_000, "end": 96_000 } },
+    ]))
+}
+
+fn caption_style(extra: &str) -> TextStyle {
+    serde_json::from_str(&format!(
+        r#"{{ "font_size": 0.1, "position": {{ "x": 0.5, "y": 0.9 }} {extra} }}"#
+    ))
+    .expect("a style")
+}
+
+fn first_baselines(content: &alpha2_model::TextContent, style: &TextStyle) -> Vec<f32> {
+    let (fonts, size) = (
+        rich_fixture(),
+        PictureSize::new(1920, 1080).expect("a size"),
+    );
+    [0, 30_000, 60_000, 80_000, 120_000]
+        .map(|ticks| {
+            measure_text(&fonts, &TextAt::new(content, MediaTime(ticks)), style, size)
+                .expect("a measure")
+                .baselines
+                .first
+        })
+        .to_vec()
+}
+
+#[test]
+fn a_caption_stays_in_place_while_its_highlight_comes_and_goes() {
+    let content = timed_runs();
+    let padded = r##"{ "color": "#e04020", "padding": 0.2, "gap": "GAP" }"##;
+    for gap in ["hide", "hold"] {
+        let style = caption_style(&format!(r#", "highlight": {}"#, padded.replace("GAP", gap)));
+        let baselines = first_baselines(&content, &style);
+        let bare = first_baselines(&content, &caption_style(""))[0];
+        assert!(
+            baselines
+                .iter()
+                .all(|at| at.to_bits() == baselines[0].to_bits()),
+            "{gap}: {baselines:?}"
+        );
+        assert!((bare - baselines[0] - 22.0 / 1080.0).abs() < 1e-5);
+        let untimed = alpha2_model::TextContent::from("Hi Hi");
+        assert_eq!(first_baselines(&untimed, &style), [bare; 5]);
+        let size = PictureSize::new(1920, 1080).expect("a size");
+        let [timed, untimed] = [&content, &untimed]
+            .map(|content| animated_text_key(content, &style, size, MediaTime::ZERO));
+        assert_ne!(timed, untimed);
+    }
+}
+
+#[test]
+fn a_caption_stays_in_place_while_its_stroke_width_changes() {
+    let content = alpha2_model::TextContent::from("Hi");
+    let stroke = |width: &str| {
+        caption_style(&format!(
+            r##", "strokes": [{{ "color": "#000000", "width": {width} }}]"##
+        ))
+    };
+    let keyed = stroke(
+        r#"{ "mode": "keyframes", "keyframes": [
+            { "time": 0, "value": 0.02, "interpolation": { "type": "linear" } },
+            { "time": 120000, "value": 0.2, "interpolation": { "type": "hold" } }] }"#,
+    );
+    assert_eq!(
+        first_baselines(&content, &keyed),
+        first_baselines(&content, &stroke("0.2"))
+    );
+}
+
+#[test]
+fn a_text_key_changes_with_a_width_its_stroke_takes_at_another_time() {
+    let size = PictureSize::new(640, 360).expect("size");
+    let [narrow, wide] = ["0.2", "0.3"].map(|to| {
+        caption_style(&format!(
+            r##", "strokes": [{{ "color": "#000000", "width": {} }}]"##,
+            two_keys("0.1", to)
+        ))
+    });
+    let text = TextAt::from("Hi");
+    assert_ne!(text_key(&text, &narrow, size), text_key(&text, &wide, size));
+    let [narrow, wide] = [narrow, wide].map(|style| text_request(&text, &style, size, 1));
+    assert_eq!(narrow.strokes, wide.strokes);
+    assert_ne!(
+        layout_text_key(&narrow, &[], &[]),
+        layout_text_key(&wide, &[], &[])
+    );
 }

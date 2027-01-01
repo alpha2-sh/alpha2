@@ -82,11 +82,17 @@ export interface ComposeTemplateParam {
   readonly accept?: readonly string[];
   readonly min?: number;
   readonly max?: number;
-  readonly values?: readonly string[];
+  readonly values?: readonly (
+    string | { readonly value: string; readonly title?: string }
+  )[];
   readonly min_items?: number;
   readonly max_items?: number;
   readonly item?: readonly ComposeTemplateParam[];
-  readonly [key: string]: unknown;
+  readonly aspect?: number | string;
+  readonly min_width?: number;
+  readonly min_height?: number;
+  readonly min_duration?: number;
+  readonly max_duration?: number;
 }
 
 /** A compose video or node template document with a `template` header and `params`. */
@@ -185,9 +191,9 @@ export function compileCompose(
 }
 
 /**
- * Binds `template` to `data`, replacing its parameters and expanding its template nodes into a
- * plain spec (or, for a node template, a node). A spec without a `template` header only has
- * its template nodes expanded.
+ * Binds `template` to `data`, replacing its parameters and expanding its template nodes, those
+ * in the data's `node` values too, into a plain spec (or, for a node template, a node). A spec
+ * without a `template` header only has its template nodes expanded.
  *
  * @throws The binding's `INVALID_INPUT` error, naming where the template or data does not bind.
  */

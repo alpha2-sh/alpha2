@@ -117,3 +117,59 @@ fn text_boxes_draw_the_same_on_the_cpu() {
         .unwrap_or(0);
     assert!(largest <= 2, "CPU and GPU differ by up to {largest}");
 }
+
+fn first_drawn_row(pixels: &[u8], width: usize) -> Option<usize> {
+    pixels
+        .chunks_exact(width * 4)
+        .position(|row| row.as_chunks::<4>().0.iter().any(|pixel| pixel[1] > 128))
+}
+
+#[test]
+fn a_caption_is_drawn_at_one_height_whether_its_highlight_or_widest_stroke_shows() {
+    let size = RenderSize::new(1920, 1080).expect("size");
+    let renderer = alpha2_render::CpuRenderer::new(2);
+    let mut texts = fixture_texts();
+    let mut rows = |style: &str| {
+        let project = text_project(
+            "",
+            "",
+            &format!(
+                r##", {{ "id": "said", "name": "said", "kind": "caption", "captions": {{
+                    "style": {{ "font_size": 0.1, "fill": "#ffffff", "position": {{ "x": 0.5, "y": 0.9 }} {style} }},
+                    "cues": [ {{ "timeline_range": {{ "start": 0, "end": 240000 }}, "text": [
+                        {{ "text": "Hi ", "time": {{ "start": 24000, "end": 48000 }} }},
+                        {{ "text": "Hi", "time": {{ "start": 72000, "end": 96000 }} }} ] }} ] }} }}"##
+            ),
+        );
+        [0, 30_000, 60_000, 80_000, 200_000].map(|ticks| {
+            let frame = project.evaluate(MediaTime(ticks)).expect("frame");
+            texts.prepare(&renderer, &frame, size).expect("text");
+            let pixels = renderer
+                .render_frame(
+                    size,
+                    &frame,
+                    &crate::FramesWithText::new(&CaptionFrames(&texts), &texts),
+                )
+                .expect("frame renders")
+                .texture
+                .expect("complete")
+                .read_rgba8();
+            first_drawn_row(&pixels, 1920).expect("the text is drawn")
+        })
+    };
+    let bare = rows("");
+    for gap in ["hide", "hold"] {
+        let highlighted = rows(&format!(
+            r##", "highlight": {{ "color": "#800000", "padding": 0.2, "gap": "{gap}" }}"##
+        ));
+        assert_eq!(highlighted, bare.map(|row| row - 22), "{gap}");
+    }
+    let stroke =
+        |width: &str| format!(r##", "strokes": [{{ "color": "#000080", "width": {width} }}]"##);
+    let keyed = rows(&stroke(
+        r#"{ "mode": "keyframes", "keyframes": [
+            { "time": 0, "value": 0.02, "interpolation": { "type": "linear" } },
+            { "time": 120000, "value": 0.2, "interpolation": { "type": "hold" } }] }"#,
+    ));
+    assert_eq!(keyed, rows(&stroke("0.2")));
+}

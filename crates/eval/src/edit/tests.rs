@@ -144,7 +144,8 @@ pub(super) fn corpus() -> Value {
                 { "timeline_range": { "start": 2 * FRAME, "end": 22 * FRAME }, "text": [
                     { "text": "one ", "time": { "start": 0, "end": 5 * FRAME } },
                     { "text": "two", "time": { "start": 12 * FRAME, "end": 20 * FRAME } } ] },
-                { "timeline_range": { "start": 40 * FRAME, "end": 44 * FRAME }, "text": "three" } ] } },
+                { "timeline_range": { "start": 40 * FRAME, "end": 44 * FRAME }, "text": "three" },
+                { "timeline_range": { "start": 42 * FRAME, "end": 52 * FRAME }, "text": "over three" } ] } },
             { "id": "t-crv", "name": "K", "kind": "video", "clips": [held_curve, repeating_curve] }
         ] },
         "data": [
@@ -317,17 +318,20 @@ pub(super) fn kept_moments_hold(
         .iter()
         .map(|range| (range.start().ticks(), range.end().ticks()))
         .collect::<Vec<_>>();
-    // Reversed parts mirror by frame, so inside a part's last frame they clamp to its start;
-    // between frame starts only clips of other time maps are compared.
-    let reversed = |project: &Project, time: i64| {
-        project
-            .timeline
-            .tracks
-            .iter()
-            .flat_map(|track| &track.clips)
-            .any(|clip| {
-                clip.time_map == alpha2_model::TimeMap::Reverse
-                    && clip.timeline_range.contains(MediaTime(time))
+    let holds_at_the_end_of_a_reversed_part = |time: i64| {
+        time % FRAME != 0
+            && edited.timeline.tracks.iter().any(|track| {
+                track.clips.iter().any(|clip| {
+                    let end = clip.timeline_range.end();
+                    let goes_on = removed.is_empty()
+                        && track
+                            .clips
+                            .iter()
+                            .any(|next| next.timeline_range.start() == end);
+                    clip.time_map == alpha2_model::TimeMap::Reverse
+                        && (end.ticks() - FRAME..end.ticks()).contains(&time)
+                        && !goes_on
+                })
             })
     };
     for frame in 0..90 {
@@ -336,7 +340,7 @@ pub(super) fn kept_moments_hold(
                 continue;
             };
             let at = if ripple { moved } else { tick };
-            if tick % FRAME != 0 && (reversed(original, tick) || reversed(edited, at)) {
+            if holds_at_the_end_of_a_reversed_part(at) {
                 continue;
             }
             // A transition a removed range crosses is removed, so its mix is no kept moment.
