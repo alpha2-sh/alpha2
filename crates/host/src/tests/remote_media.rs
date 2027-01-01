@@ -279,6 +279,60 @@ fn a_redirect_to_an_unlisted_origin_is_refused_before_it_is_contacted() {
 }
 
 #[test]
+fn a_redirect_target_with_letters_or_a_space_is_followed_escaped() {
+    let picture =
+        Arc::new(std::fs::read(corpus("cross_topology_parity.png")).expect("the picture"));
+    for (target, asked) in [
+        (
+            "/ok/a.png?n=\u{d55c}\u{ae00}\u{be44}",
+            "/ok/a.png?n=%ED%95%9C%EA%B8%80%EB%B9%84",
+        ),
+        ("/ok/a b.png", "/ok/a%20b.png"),
+        ("/ok/a%2Fb.png?n=%20", "/ok/a%2Fb.png?n=%20"),
+        ("/ok/a.png?n=[1]&m=x:y", "/ok/a.png?n=[1]&m=x:y"),
+    ] {
+        let answer = ranges(
+            Arc::clone(&picture),
+            Arc::new(Mutex::new("\"v1\"".to_owned())),
+        );
+        let server = HttpsServer::start(move |request: &TestRequest| {
+            if request.path.starts_with("/ok") {
+                answer(request)
+            } else {
+                TestResponse::status(302).header("Location", target)
+            }
+        });
+        crate::media_fetch::trust_test_root(server.root());
+        let _policy = listing(&[&server], PrivateAddresses::Allow);
+        let (project, assets) = pictures_project(&[("picture", &server.url("/a.png"))]);
+        let conformed = conform(&project, &assets, "skip")
+            .unwrap_or_else(|error| panic!("{target}: {}", error.message));
+        assert_eq!(
+            conformed["catalog"]["assets"][0]["original"]["state"], "online",
+            "{target}"
+        );
+        assert_eq!(server.requests()[1].path, asked);
+    }
+}
+
+#[test]
+fn a_redirect_to_a_host_with_raw_letters_says_so() {
+    let server = HttpsServer::start(|_: &TestRequest| {
+        TestResponse::status(302).header(
+            "Location",
+            "https://\u{d55c}.example/a.png?signature=secret",
+        )
+    });
+    crate::media_fetch::trust_test_root(server.root());
+    let _policy = listing(&[&server], PrivateAddresses::Allow);
+    let (project, assets) = pictures_project(&[("picture", &server.url("/a.png"))]);
+    let error = conform(&project, &assets, "skip").expect_err("no such host is asked for");
+    assert_eq!(error.code, "MEDIA_REJECTED", "{}", error.message);
+    assert!(error.message.contains("host"), "{}", error.message);
+    assert!(!error.message.contains(SECRET), "{}", error.message);
+}
+
+#[test]
 fn a_loopback_address_is_refused_unless_private_addresses_are_allowed() {
     let (server, _) = serving(wav(1));
     let project = image_and_tone_project(alpha2_time::TICKS_PER_SECOND, 48_000);
