@@ -1127,6 +1127,10 @@ pub struct PlacedChild {
     /// `height`, `min_width`, `min_height`, `max_width`, `max_height`, `aspect_ratio`, `margin`,
     /// `flex_grow`, `flex_shrink`, `flex_basis`, `align_self`, `justify_self`, `grid_column`,
     /// `grid_row` and `border_radius`; any other field is refused.
+    ///
+    /// A picture or video with only a `width` or only a `height` takes the other side from its own
+    /// shape, unless it has an `aspect_ratio`, or the other side is stretched or flexed by the box
+    /// it is in. A percentage `width` in a row that stretches its children takes the row's height.
     #[serde(rename = "box")]
     pub item: BTreeMap<String, serde_json::Value>,
     /// The node.
