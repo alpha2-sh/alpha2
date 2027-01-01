@@ -15,13 +15,21 @@ export interface AudioResamplerBinding {
 
 /** The part of `alpha2/wasm` the audio adapter places decoded sound with. */
 export interface AudioPlacesBinding {
-  readonly AudioPlaces: new (
-    codec: string,
-    config: Uint8Array,
-    sampleRate: number,
-    channels: number,
-    timeResolution: number,
-  ) => AudioPlaces;
+  readonly AudioPlaces: {
+    new (
+      codec: string,
+      config: Uint8Array,
+      sampleRate: number,
+      channels: number,
+      timeResolution: number,
+    ): AudioPlaces;
+    /** Whether a track with these first packet times needs its places; else the times are exact. */
+    mayRound(
+      times: Float64Array,
+      timeResolution: number,
+      sampleRate: number,
+    ): boolean;
+  };
 }
 
 /** The part of `alpha2/wasm` the audio adapter parses layouts, places and resamples with. */

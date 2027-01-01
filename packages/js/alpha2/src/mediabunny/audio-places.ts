@@ -5,7 +5,11 @@ import {
 } from "mediabunny";
 import { throwIfAborted } from "../abort.js";
 import { ROUNDING_SCAN_BYTES } from "../media.js";
-import type { AudioPlaces, AudioPlacesBinding } from "./shared.js";
+import {
+  type AudioPlaces,
+  type AudioPlacesBinding,
+  firstPacketTimes,
+} from "./shared.js";
 
 export class SoundPlaces {
   readonly #places: AudioPlaces;
@@ -88,9 +92,19 @@ export async function soundPlaces(
   sampleRate: number,
   removedDelay: number,
 ): Promise<SoundPlaces | undefined> {
-  const resolution = await track.getTimeResolution().catch(() => undefined);
-  if (resolution === undefined || !Number.isSafeInteger(resolution))
+  const packets = new EncodedPacketSink(track);
+  const first = await firstPacketTimes(track, packets);
+  if (
+    first === undefined ||
+    !Number.isSafeInteger(first.resolution) ||
+    !binding.AudioPlaces.mayRound(
+      Float64Array.from(first.timestamps),
+      first.resolution,
+      sampleRate,
+    )
+  )
     return undefined;
+  const { resolution } = first;
   const places = new binding.AudioPlaces(
     String(track.codec ?? track.internalCodecId),
     description ?? new Uint8Array(),
@@ -98,7 +112,6 @@ export async function soundPlaces(
     track.numberOfChannels,
     resolution,
   );
-  const packets = new EncodedPacketSink(track);
   let packet = await packets.getFirstPacket();
   while (packet !== null && places.scans()) {
     places.push(

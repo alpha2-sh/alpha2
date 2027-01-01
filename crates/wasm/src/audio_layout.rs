@@ -285,6 +285,34 @@ impl AudioPlaces {
         })
     }
 
+    /// Whether `times`, of a track's first packets, are rounded so far that a track needs its
+    /// places. Otherwise its times are exact.
+    ///
+    /// # Errors
+    /// Rejects a time or time resolution that is not a whole number.
+    #[wasm_bindgen(js_name = mayRound)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen passes arrays by value."
+    )]
+    pub fn may_round(
+        times: Vec<f64>,
+        time_resolution: f64,
+        sample_rate: u32,
+    ) -> Result<bool, JsValue> {
+        let times = times
+            .iter()
+            .map(|time| index(*time, "times"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let resolution = index(time_resolution, "timeResolution")?;
+        Ok(alpha2_time::AudioTimes::may_round(
+            &times,
+            1,
+            resolution,
+            sample_rate,
+        ))
+    }
+
     /// Takes the packet at `time`, in the order of the stream.
     ///
     /// # Errors

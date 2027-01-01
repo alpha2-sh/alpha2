@@ -257,6 +257,22 @@ fn middle(first: i64, last: i64) -> i64 {
 }
 
 impl AudioTimes {
+    /// Whether the unit `times` are rounded to, in `num / den` seconds, is two samples or more.
+    /// Otherwise they are [`Self::Exact`], whatever the packets' lengths.
+    #[must_use]
+    pub fn may_round(times: &[i64], num: i64, den: i64, sample_rate: u32) -> bool {
+        Clock::new(num, den, sample_rate)
+            .and_then(|clock| {
+                let quantum = Some(rounding_quantum(times))
+                    .filter(|quantum| is_rounding_unit(*quantum, num, clock.den) == Some(true));
+                clock
+                    .samples_per_unit_times_den
+                    .checked_mul(i128::from(quantum.unwrap_or(1).max(1)))
+                    .map(|rounding| rounding >= 2 * clock.den)
+            })
+            .unwrap_or(false)
+    }
+
     /// What the first packets of a stream show: each one's time, in `num / den` second units, and
     /// its length in samples at `sample_rate`, in the order of the stream.
     #[must_use]
@@ -568,6 +584,23 @@ mod tests {
     }
 
     const FFMPEG_44100_TO_48000: [i64; 7] = [1_114, 1_115, 1_114, 1_115, 1_114, 1_115, 1_115];
+
+    #[test]
+    fn only_times_in_units_of_two_samples_or_more_round() {
+        let steps = |step: i64| (0..20).map(|index| index * step).collect::<Vec<_>>();
+        assert!(AudioTimes::may_round(&[0, 23, 46, 70], 1, 1_000, 48_000));
+        assert!(AudioTimes::may_round(
+            &[0, 23_000_000, 46_000_000, 70_000_000],
+            1,
+            1_000_000_000,
+            48_000
+        ));
+        for step in [1_024, 2_048, 1_115] {
+            assert!(!AudioTimes::may_round(&steps(step), 1, 48_000, 48_000));
+        }
+        assert!(!AudioTimes::may_round(&[], 1, 48_000, 48_000));
+        assert!(!AudioTimes::may_round(&steps(1), 0, 1_000, 48_000));
+    }
 
     #[test]
     fn a_seek_in_rounded_times_of_uneven_packets_lands_where_a_straight_decode_counts() {
