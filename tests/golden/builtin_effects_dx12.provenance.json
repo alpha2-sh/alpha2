@@ -443,12 +443,12 @@
     "alpha2.effect.outline": {
       "adapter": "Microsoft Basic Render Driver",
       "backend": "Dx12",
-      "driver": "10.0.26100.10248",
+      "driver": "10.0.26100.33648",
       "intermediate": "Rgba16Float",
       "profile": "debug",
       "renderer": "gpu",
-      "shaderCompiler": "DXC dxcompiler.dll",
-      "stale": true
+      "shaderCompiler": "DXC D:\\a\\_temp\\dxc\\dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.pixelate": {
       "adapter": "Microsoft Basic Render Driver",
