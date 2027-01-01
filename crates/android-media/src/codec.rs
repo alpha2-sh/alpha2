@@ -37,6 +37,9 @@ pub(crate) fn from_codec_us(us: i64, timescale: i64) -> i64 {
 fn status(call: &str, code: i32) -> Result<(), BackendError> {
     match sys::media_status_t(code) {
         sys::media_status_t::AMEDIA_OK => Ok(()),
+        sys::media_status_t::AMEDIA_ERROR_MALFORMED => Err(BackendError::Corrupt(format!(
+            "MediaCodec {call} calls its input malformed"
+        ))),
         // The system took the codec's resources for another app, or the codec is gone.
         sys::media_status_t::AMEDIACODEC_ERROR_RECLAIMED
         | sys::media_status_t::AMEDIACODEC_ERROR_INSUFFICIENT_RESOURCE

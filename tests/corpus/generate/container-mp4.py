@@ -243,7 +243,10 @@ def facts(path):
             track["sample_rate"] = int(stream.get("sample_rate", 0))
             track["channels"] = stream.get("channels")
             track["channel_layout"] = stream.get("channel_layout")
-            track["bits_per_sample"] = stream.get("bits_per_sample")
+            lossless = stream["codec_name"] in ("alac", "flac")
+            track["bits_per_sample"] = int(
+                stream["bits_per_raw_sample"] if lossless else stream.get("bits_per_sample", 0)
+            )
             track["speakers"] = (
                 speakers(stream.get("channel_layout"))
                 if kinds & {b"chan", b"chnl", b"dac3", b"dec3"}

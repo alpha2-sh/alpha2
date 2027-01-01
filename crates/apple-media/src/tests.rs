@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use alpha2_backend_conformance::{ContainerBackend, conformance_tests, corpus};
 use alpha2_container::parameter_sets::vp9_format;
-use alpha2_container::{AudioCodec, TrackKind, VideoCodec};
-use alpha2_host_media::audio_stream::WithPcm;
-use alpha2_host_media::video_stream::{DecodePreference, VideoBackends};
+use alpha2_container::{AudioCodec, Packet, TrackInfo, TrackKind, VideoCodec};
+use alpha2_host_media::audio_stream::{AudioDecodeBackend as _, AudioPoll, WithPcm};
+use alpha2_host_media::video_stream::{BackendError, DecodePreference, VideoBackends};
 use alpha2_media::ColorMetadata;
 use objc2_audio_toolbox::{
     kAudioFormatProperty_AvailableDecodeNumberChannels, kAudioFormatProperty_DecodeFormatIDs,
@@ -27,7 +27,7 @@ use objc2_video_toolbox::{
     VTDecompressionSession, kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder,
 };
 
-use crate::audio::format_property;
+use crate::audio::{AudioToolboxAudio, format_property};
 use crate::config::es_descriptor;
 use crate::sys::{self, code, dictionary};
 use crate::{AppleAudio, AppleVideo};
@@ -577,7 +577,7 @@ fn left_samples(path: &Path) -> (usize, Vec<f32>) {
 
 #[cfg(target_os = "macos")]
 fn decoded_rate(path: &Path) -> u32 {
-    use alpha2_host_media::audio_stream::{AudioBackends, AudioPoll};
+    use alpha2_host_media::audio_stream::AudioBackends;
     let track = track(path, TrackKind::Audio).expect("a sound track");
     let mut reader = alpha2_container::open(path).expect("reads");
     let mut session = AppleAudio.open(&track).expect("opens");
@@ -724,4 +724,97 @@ fn eac3_packets_of_several_frames_keep_their_timing() {
             "{name}: the tone is {offset:.2} samples late"
         );
     }
+}
+
+fn errors_and_times(
+    track: &TrackInfo,
+    packets: &[Packet],
+) -> (Vec<(usize, BackendError)>, Vec<i64>) {
+    let mut session = AudioToolboxAudio::open(track).expect("a session");
+    let (mut errors, mut times) = (Vec::new(), Vec::new());
+    for (index, packet) in packets.iter().enumerate() {
+        if let Err(error) = session.submit(packet) {
+            errors.push((index, error));
+        }
+        while let Ok(AudioPoll::Chunk(chunk)) = session.receive(false) {
+            times.push(chunk.pts);
+        }
+    }
+    if let Err(error) = session.finish_input() {
+        errors.push((packets.len(), error));
+    }
+    while let Ok(AudioPoll::Chunk(chunk)) = session.receive(false) {
+        times.push(chunk.pts);
+    }
+    (errors, times)
+}
+
+fn damaged_forms(data: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+    let noise = |kept: usize| {
+        let mut state = 0x1234_5678_u32;
+        data.iter()
+            .enumerate()
+            .map(|(at, byte)| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if at < kept {
+                    *byte
+                } else {
+                    state.to_be_bytes()[0]
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    vec![
+        ("zeros", vec![0; data.len()]),
+        ("ones", vec![0xff; data.len()]),
+        ("noise", noise(0)),
+        ("noise after its header", noise(4)),
+        ("noise in its second half", noise(data.len() / 2)),
+        ("cut in half", data[..data.len() / 2].to_vec()),
+        ("one byte", data[..1].to_vec()),
+    ]
+}
+
+#[test]
+fn sound_keeps_its_times_around_a_damaged_packet_and_flac_reports_it() {
+    const DAMAGED: usize = 2;
+    let mut failures = Vec::new();
+    for name in [
+        "recovery-aac.m4a",
+        "audio-mp3-mono-stereo-entry.mp4",
+        "audio-alac.m4a",
+        "audio-flac-4.0.flac",
+    ] {
+        let mut reader = alpha2_container::open(&corpus(name)).expect(name);
+        let track = reader.tracks()[0].clone();
+        let mut packets = Vec::new();
+        while let Some(packet) = reader.next_packet(track.id).expect(name) {
+            packets.push(packet);
+        }
+        let (errors, clean) = errors_and_times(&track, &packets);
+        assert!(errors.is_empty(), "{name}: {errors:?}");
+        for (damage, data) in damaged_forms(&packets[DAMAGED].data) {
+            let mut sent = packets.clone();
+            sent[DAMAGED].data = data.into();
+            let (errors, times) = errors_and_times(&track, &sent);
+            eprintln!("{name}, packet {DAMAGED} {damage}: {errors:?}");
+            // `AudioToolbox` gives sound for the other codecs' damaged packets and for a FLAC
+            // packet of one byte.
+            let reported = match &errors[..] {
+                [] => name != "audio-flac-4.0.flac" || damage == "one byte",
+                [(DAMAGED, BackendError::Corrupt(_))] => name == "audio-flac-4.0.flac",
+                _ => false,
+            };
+            let kept = clean
+                .iter()
+                .filter(|pts| **pts != packets[DAMAGED].pts)
+                .all(|pts| times.contains(pts));
+            if !reported || !kept {
+                failures.push(format!(
+                    "{name} {damage}: {errors:?}, {times:?} of {clean:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

@@ -772,6 +772,7 @@ struct TrialDecoder {
     planes: usize,
     busy: bool,
     after_finish: bool,
+    refuses_from: Option<(i64, i64)>,
 }
 
 struct TrialSession {
@@ -799,6 +800,13 @@ impl AudioDecodeBackend for TrialSession {
             if self.refused {
                 return Ok(Submit::Busy);
             }
+        }
+        if self
+            .decoder
+            .refuses_from
+            .is_some_and(|(from, to)| (from..to).contains(&packet.pts))
+        {
+            return Err(BackendError::Corrupt("bad data".into()));
         }
         self.out.push_back(PcmChunk {
             pts: packet.pts,
@@ -934,6 +942,79 @@ fn a_decoder_that_answers_only_after_the_input_ends_still_reveals_its_pair() {
         decode_trial(&[0x11, 0x88], 1, late),
         Ok((2, Some(2), Some(0), 8 * 2048))
     );
+}
+
+fn sounding_packets_and_record(
+    refuses_from: (i64, i64),
+    policy: DecodePolicy,
+) -> Result<(Vec<bool>, crate::recovery::DecodeDiagnostics), DecodeError> {
+    let decoder = TrialDecoder {
+        planes: 2,
+        refuses_from: Some(refuses_from),
+        ..TrialDecoder::default()
+    };
+    let mut stream = AudioStream::open(
+        Box::new(aac_track(&[0x11, 0x90], 2)),
+        0,
+        Arc::new(decoder),
+        48_000,
+        policy,
+    )?;
+    let cancel = CancelToken::default();
+    let mut left = Vec::new();
+    while let Some(block) = stream.next_block(&cancel)? {
+        assert_eq!(
+            block.start_sample,
+            i64::try_from(left.len()).expect("short")
+        );
+        left.extend_from_slice(&block.channels[0]);
+    }
+    let sounding = left
+        .chunks(2048)
+        .map(|packet| {
+            let sounds = packet[0] > 0.0;
+            assert!(packet.iter().all(|sample| (*sample > 0.0) == sounds));
+            sounds
+        })
+        .collect();
+    Ok((sounding, stream.recovery.diagnostics.clone()))
+}
+
+#[test]
+fn a_packet_the_decoder_calls_corrupt_is_damage_and_the_rest_keeps_its_time() {
+    let third = (2 * 2048, 3 * 2048);
+    let strict = sounding_packets_and_record(third, DecodePolicy::Strict).map(|_| ());
+    assert!(matches!(strict, Err(DecodeError::Damaged(_))), "{strict:?}");
+
+    let (sounding, recorded) =
+        sounding_packets_and_record(third, DecodePolicy::Tolerant).expect("tolerant");
+    assert_eq!(sounding, [true, true, false, true, true, true, true, true]);
+    let [packet] = &recorded.corrupt_packets[..] else {
+        panic!("{recorded:?}");
+    };
+    assert_eq!(
+        (packet.stage, packet.pts, packet.detail.as_deref()),
+        ("audio send", Some(2 * 2048), Some("bad data"))
+    );
+    let [gap] = &recorded.audio_gaps[..] else {
+        panic!("{recorded:?}");
+    };
+    assert_eq!(
+        (gap.start_sample, gap.end_sample, gap.reason),
+        (2 * 2048, 3 * 2048, "corrupt input")
+    );
+}
+
+#[test]
+fn damaged_sound_to_the_end_ends_at_the_last_sound_and_damage_alone_fails() {
+    let tail = (6 * 2048, i64::MAX);
+    let (sounding, recorded) =
+        sounding_packets_and_record(tail, DecodePolicy::Tolerant).expect("tail");
+    assert_eq!(sounding, [true; 6]);
+    assert_eq!(recorded.corrupt_packets.len(), 2);
+
+    let all = sounding_packets_and_record((0, i64::MAX), DecodePolicy::Tolerant).map(|_| ());
+    assert!(matches!(all, Err(DecodeError::Damaged(_))), "{all:?}");
 }
 
 #[test]

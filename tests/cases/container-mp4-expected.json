@@ -1871,6 +1871,122 @@
     }
    ]
   },
+  "audio-alac.m4a": {
+   "tracks": [
+    {
+     "attached_pic": false,
+     "bits_per_sample": 16,
+     "channel_layout": "mono",
+     "channels": 1,
+     "codec": "alac",
+     "codec_tag": "alac",
+     "default": true,
+     "discarded": 0,
+     "duration": 48000,
+     "first_packets": [
+      [
+       0,
+       0,
+       4096,
+       1,
+       1622,
+       "b859ecfa31a8e42644c8f2e36ecb453f0a80b8bc98e2ddc9374ce79086b56954",
+       0,
+       0,
+       0
+      ],
+      [
+       4096,
+       4096,
+       4096,
+       1,
+       1621,
+       "b8f9e732b8b3f31d4db41c921d4c2550e24b30a73efd3c5f23cb0f591e093e40",
+       0,
+       0,
+       0
+      ],
+      [
+       8192,
+       8192,
+       4096,
+       1,
+       1621,
+       "9dc54fac7d352c2f939899a4e9ff711325e66a1428987d611ae846ff3bf309d3",
+       0,
+       0,
+       0
+      ],
+      [
+       12288,
+       12288,
+       4096,
+       1,
+       1618,
+       "1afdb588f0a4bdfc9cc90f913de41ff832419586166e252b3b6c86f804afe7c7",
+       0,
+       0,
+       0
+      ],
+      [
+       16384,
+       16384,
+       4096,
+       1,
+       1619,
+       "a5680588c95002af8c491ccad3c826effc1f53985a6688157eb8217277df6ab5",
+       0,
+       0,
+       0
+      ],
+      [
+       20480,
+       20480,
+       4096,
+       1,
+       1610,
+       "1b50b6756b9d751387bc8c0b1ca5750236566995d1bd41b1cffbd1d9d0eec15f",
+       0,
+       0,
+       0
+      ],
+      [
+       24576,
+       24576,
+       4096,
+       1,
+       1617,
+       "f582a6b8658633008fc1218f9cf4ce17ae841665a9459ea7b07019532e05652c",
+       0,
+       0,
+       0
+      ],
+      [
+       28672,
+       28672,
+       4096,
+       1,
+       1620,
+       "1719d8b8a2f534092409f71b6b03baa075e3766cfd0ccc7e2efff800cb39ec36",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 1,
+     "index": 0,
+     "kind": "audio",
+     "language": "und",
+     "packet_count": 12,
+     "packets_sha256": "4d741c5c18ab0b1b4f426241e40278a05e9b218b071db62297e2a99ba7ed844d",
+     "sample_rate": 48000,
+     "speakers": null,
+     "timescale": 48000,
+     "title": null
+    }
+   ]
+  },
   "audio-ambisonic.mov": {
    "tracks": [
     {
