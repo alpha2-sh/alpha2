@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use super::protocol::{self, Checked, ObjectFacts, StatusClass};
 use super::{
-    BACKOFF, BLOCK_BYTES, MAX_ATTEMPTS, MAX_RETRY_AFTER, NO_PROGRESS_LIMIT, RangeRequest,
-    RemoteError, RemoteFailure, Shared, TransportFailure, WAIT_POLL,
+    BACKOFF, BLOCK_BYTES, BODY_IDLE_TIMEOUT, LEAST_PROGRESS, MAX_ATTEMPTS, MAX_RETRY_AFTER,
+    NO_PROGRESS_LIMIT, RangeRequest, RemoteError, RemoteFailure, Shared, TransportFailure,
+    WAIT_POLL,
 };
 
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -84,7 +85,7 @@ fn transport_failure(shown: &str, failure: TransportFailure) -> Result<String, R
 
 enum Attempt {
     Ended(Ended),
-    AnsweredShorter,
+    AnsweredPart,
     Failed(Failure),
 }
 
@@ -113,6 +114,8 @@ struct RangeFetch<'a> {
     known: &'a mut Known,
     next: u64,
     end: u64,
+    most_asked: u64,
+    unmarked: u64,
     progress: &'a Progress,
     stop: &'a dyn Fn() -> bool,
     sink: &'a mut dyn FnMut(&[u8]) -> bool,
@@ -124,7 +127,7 @@ impl RangeFetch<'_> {
         let request = RangeRequest {
             url: self.url.to_owned(),
             first: self.next,
-            last: self.end - 1,
+            last: self.end.min(self.next.saturating_add(self.most_asked)) - 1,
             precondition: match self.known {
                 Known::Nothing => None,
                 Known::Facts(facts) => facts.precondition(),
@@ -185,7 +188,7 @@ impl RangeFetch<'_> {
                     return Ok(Attempt::Ended(Ended::Whole(body)));
                 }
                 body.finish_after_handing_out_the_bytes();
-                Ok(Attempt::AnsweredShorter)
+                Ok(Attempt::AnsweredPart)
             }
             Ok(false) => Ok(Attempt::Ended(Ended::Stopped)),
             Err(why) => Ok(Attempt::unanswered(why)),
@@ -193,25 +196,49 @@ impl RangeFetch<'_> {
     }
 
     fn read_body(&mut self, body: &mut dyn Read, until: u64) -> Result<bool, String> {
+        let mut brought = 0;
+        let mut spent = Duration::ZERO;
         while self.next < until {
             if (self.stop)() {
                 return Ok(false);
             }
+            if spent >= BODY_IDLE_TIMEOUT {
+                return Err(format!(
+                    "the body brought {brought} bytes in {} s",
+                    spent.as_secs()
+                ));
+            }
             let wanted = usize::try_from(until - self.next)
                 .unwrap_or(usize::MAX)
                 .min(self.chunk.len());
-            let read = match body.read(&mut self.chunk[..wanted]) {
+            let asked = self.shared.clock.now();
+            let read = body.read(&mut self.chunk[..wanted]);
+            spent += self.shared.clock.now().saturating_sub(asked);
+            let read = match read {
                 Ok(0) => return Err(format!("the body ended at byte {}", self.next)),
                 Ok(read) => read,
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                 Err(error) => return Err(format!("the body failed: {error}")),
             };
+            let block = self.next / BLOCK_BYTES;
             self.next += read as u64;
+            brought += read as u64;
+            if brought >= LEAST_PROGRESS {
+                brought = 0;
+                spent = Duration::ZERO;
+            }
+            self.unmarked += read as u64;
             self.shared
                 .counters
                 .bytes
                 .fetch_add(read as u64, Ordering::Relaxed);
-            self.progress.mark(self.shared);
+            if self.unmarked >= LEAST_PROGRESS
+                || self.next / BLOCK_BYTES > block
+                || self.next == until
+            {
+                self.unmarked = 0;
+                self.progress.mark(self.shared);
+            }
             if !(self.sink)(&self.chunk[..read]) {
                 return Ok(false);
             }
@@ -242,6 +269,8 @@ pub(super) fn fetch_range(
         known,
         next: first,
         end,
+        most_asked: u64::MAX,
+        unmarked: 0,
         progress,
         stop,
         sink,
@@ -258,19 +287,21 @@ pub(super) fn fetch_range(
         let first = fetch.next;
         let failure = match fetch.attempt()? {
             Attempt::Ended(ended) => return Ok(ended),
-            Attempt::AnsweredShorter => {
+            Attempt::AnsweredPart => {
                 fruitless = 0;
                 failed_before = false;
+                fetch.most_asked = fetch.most_asked.saturating_mul(2);
                 continue;
             }
             Attempt::Failed(failure) => failure,
         };
         failed_before = true;
-        if fetch.next - first >= BLOCK_BYTES {
+        fetch.most_asked = BLOCK_BYTES;
+        if fetch.next - first >= LEAST_PROGRESS {
             fruitless = 0;
-        } else {
-            fruitless += 1;
+            continue;
         }
+        fruitless += 1;
         let answered = |mut error: RemoteError| {
             error.status = failure.status;
             error
@@ -288,24 +319,22 @@ pub(super) fn fetch_range(
                 ),
             )));
         }
-        let wait = match failure.retry_after {
-            Some(delay) => {
-                if delay > progress.wait_left(shared, started) {
-                    let capped = delay.min(MAX_RETRY_AFTER);
-                    return Err(answered(RemoteError::new(
-                        RemoteFailure::Busy {
-                            retry_after_ms: u64::try_from(capped.as_millis()).unwrap_or(u64::MAX),
-                        },
-                        format!(
-                            "{shown}: the server is busy; it asks to wait {} ms",
-                            capped.as_millis()
-                        ),
-                    )));
-                }
-                delay
-            }
-            None => BACKOFF[fruitless.saturating_sub(1)],
-        };
+        let backoff = BACKOFF[fruitless - 1];
+        let wait = failure
+            .retry_after
+            .map_or(backoff, |delay| delay.max(backoff));
+        if failure.retry_after.is_some() && wait > progress.wait_left(shared, started) {
+            let capped = wait.min(MAX_RETRY_AFTER);
+            return Err(answered(RemoteError::new(
+                RemoteFailure::Busy {
+                    retry_after_ms: u64::try_from(capped.as_millis()).unwrap_or(u64::MAX),
+                },
+                format!(
+                    "{shown}: the server is busy; it asks to wait {} ms",
+                    capped.as_millis()
+                ),
+            )));
+        }
         shared.clock.sleep(wait, stop);
     }
 }
@@ -329,7 +358,7 @@ pub(super) fn wait_for<T>(
             break Err(RemoteError::new(
                 RemoteFailure::Unreachable,
                 format!(
-                    "{shown}: no byte arrived for {} s",
+                    "{shown}: no byte arrived for {} s, or fewer than {LEAST_PROGRESS}",
                     NO_PROGRESS_LIMIT.as_secs()
                 ),
             ));

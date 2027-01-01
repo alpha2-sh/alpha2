@@ -61,14 +61,14 @@ fn is_strong(tag: &str) -> bool {
     !tag.starts_with("W/") && tag.len() >= 2 && tag.starts_with('"') && tag.ends_with('"')
 }
 
-/// RFC 9110 section 10.2.3: delay-seconds or an HTTP-date, from `now`.
-pub(super) fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+/// RFC 9110 section 10.2.3: delay-seconds or an HTTP-date, from `sent`.
+pub(super) fn retry_after(value: &str, sent: SystemTime) -> Option<Duration> {
     let value = value.trim();
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(Duration::from_secs(seconds));
     }
     let at = http_date(value)?;
-    Some(at.duration_since(now).unwrap_or(Duration::ZERO))
+    Some(at.duration_since(sent).unwrap_or(Duration::ZERO))
 }
 
 fn is_leap_year(year: u64) -> bool {
