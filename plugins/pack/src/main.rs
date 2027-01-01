@@ -26,6 +26,7 @@ const WASM_RUSTFLAGS: [&str; 3] = [
     "getrandom_backend=\"unsupported\"",
 ];
 const ANDROID_16KB_PAGE_RUSTFLAGS: [&str; 2] = ["-C", "link-arg=-Wl,-z,max-page-size=16384"];
+const MSVC_STATIC_RUNTIME_RUSTFLAGS: [&str; 2] = ["-C", "target-feature=+crt-static"];
 pub(crate) const EMPTY_SHA256: &str =
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
@@ -237,6 +238,8 @@ fn rustflags_for(
         rustflags.extend(WASM_RUSTFLAGS.map(str::to_owned));
     } else if target.contains("android") {
         rustflags.extend(ANDROID_16KB_PAGE_RUSTFLAGS.map(str::to_owned));
+    } else if target.ends_with("-windows-msvc") {
+        rustflags.extend(MSVC_STATIC_RUNTIME_RUSTFLAGS.map(str::to_owned));
     }
     let mut cflags = Vec::new();
     for (from, to) in prefixes {
@@ -704,6 +707,26 @@ mod tests {
 
         let (wasm, _) = rustflags_for("wasm32-unknown-unknown", true, &[]).expect("wasm rustflags");
         assert!(!wasm.iter().any(|flag| flag.contains("max-page-size")));
+    }
+
+    #[test]
+    fn windows_msvc_targets_link_the_c_runtime_statically() {
+        for target in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] {
+            let (windows, _) = rustflags_for(target, false, &[]).expect("windows rustflags");
+            assert_eq!(windows, ["-C", "target-feature=+crt-static"]);
+        }
+        for (target, wasm) in [
+            ("x86_64-pc-windows-gnu", false),
+            ("x86_64-unknown-linux-gnu", false),
+            ("aarch64-linux-android", false),
+            ("wasm32-unknown-unknown", true),
+        ] {
+            let (flags, _) = rustflags_for(target, wasm, &[]).expect("rustflags");
+            assert!(
+                !flags.iter().any(|flag| flag.contains("crt-static")),
+                "{target}: {flags:?}"
+            );
+        }
     }
 
     #[test]
