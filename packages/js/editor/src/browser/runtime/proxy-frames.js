@@ -32,7 +32,7 @@ const LIMITED_BT709 = {
  * @returns {ColorConversion}
  */
 function intoI420(engine, gain) {
-  /** @type {Uint8Array | null} */
+  /** @type {{ rgb: Uint8Array, planes: Uint8Array<ArrayBuffer> } | null} */
   let spare = null;
   return async (sample) => {
     if (!/^(RGB|BGR)/.test(sample.format ?? "")) return sample;
@@ -41,26 +41,34 @@ function intoI420(engine, gain) {
     try {
       const { format, codedWidth, codedHeight } = frame;
       const size = frame.allocationSize();
-      const rgb = spare?.length === size ? spare : new Uint8Array(size);
+      const buffers =
+        spare?.rgb.length === size
+          ? spare
+          : {
+              rgb: new Uint8Array(size),
+              planes: new Uint8Array((codedWidth * codedHeight * 3) / 2),
+            };
       spare = null;
+      const { rgb, planes } = buffers;
       await frame.copyTo(rgb);
-      const planes = engine.rgbToI420(
+      engine.rgbToI420(
         rgb,
+        planes,
         /** @type {string} */ (format).startsWith("BGR"),
         codedWidth,
         codedHeight,
         gain.blue,
         gain.red,
       );
-      spare = rgb;
-      return new VideoSample(planes, {
+      const converted = new VideoFrame(planes, {
         format: "I420",
         codedWidth,
         codedHeight,
-        timestamp,
-        duration,
+        timestamp: Math.trunc(timestamp * 1e6),
         colorSpace: LIMITED_BT709,
       });
+      spare = buffers;
+      return new VideoSample(converted, { timestamp, duration });
     } finally {
       frame.close();
     }

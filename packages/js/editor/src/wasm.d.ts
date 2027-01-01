@@ -7,12 +7,13 @@ declare module "alpha2/wasm" {
   }
   export function rgbToI420(
     pixels: Uint8Array,
+    planes: Uint8Array,
     blue_first: boolean,
     width: number,
     height: number,
     blue_gain: number,
     red_gain: number,
-  ): Uint8Array<ArrayBuffer>;
+  ): void;
   export function checkFont(bytes: Uint8Array, face_index: number): void;
   export function exifOrientation(exif: Uint8Array): number;
   export function checkLut3d(cube: string): void;

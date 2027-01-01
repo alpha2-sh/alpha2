@@ -1,7 +1,5 @@
 //! Converts the pictures of a browser whose encoder gives RGB other colors than the file says.
 
-use std::num::Wrapping;
-
 #[cfg(target_arch = "wasm32")]
 use crate::web::invalid_input;
 #[cfg(target_arch = "wasm32")]
@@ -12,91 +10,108 @@ const KB: f64 = 0.0722;
 const LUMA_BITS: usize = 15;
 const CHROMA_BITS: usize = 16;
 
-/// The limited-range BT.709 I420 picture of `pixels`, four bytes each: red, green, blue and one
-/// unused, or blue first with `blue_first`. Chroma is the mean of its four pixels, as browsers
-/// place it; the blue difference is multiplied by `blue_gain`, the red one by `red_gain`.
+/// Writes the limited-range BT.709 I420 picture of `pixels` to `planes`. A pixel has four bytes: red,
+/// green, blue and one unused, or blue first with `blue_first`. Chroma is the mean of its four
+/// pixels, as browsers place it; the blue difference is multiplied by `blue_gain`, the red one by
+/// `red_gain`.
 ///
 /// # Errors
-/// Rejects an odd or empty size, and a number of bytes that is not that of the size.
+/// Rejects an odd or empty size, and numbers of bytes that are not those of the size.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen(js_name = rgbToI420)]
 pub fn rgb_to_i420(
     pixels: &[u8],
+    planes: &mut [u8],
     blue_first: bool,
     width: usize,
     height: usize,
     blue_gain: f64,
     red_gain: f64,
-) -> Result<Vec<u8>, JsValue> {
-    convert(pixels, blue_first, [width, height], [blue_gain, red_gain])
-        .ok_or_else(|| invalid_input(format!("no {width}x{height} picture to convert")))
+) -> Result<(), JsValue> {
+    convert(
+        pixels,
+        planes,
+        blue_first,
+        [width, height],
+        [blue_gain, red_gain],
+    )
+    .ok_or_else(|| invalid_input(format!("no {width}x{height} picture to convert")))
 }
 
 fn convert(
     pixels: &[u8],
+    planes: &mut [u8],
     blue_first: bool,
     [width, height]: [usize; 2],
     [blue_gain, red_gain]: [f64; 2],
-) -> Option<Vec<u8>> {
+) -> Option<()> {
     let size = width.checked_mul(height)?;
     let even = size > 0 && width.is_multiple_of(2) && height.is_multiple_of(2);
-    if !even || size.checked_mul(4) != Some(pixels.len()) {
+    if !even || size.checked_mul(4) != Some(pixels.len()) || planes.len() != size + size / 2 {
         return None;
     }
-    let mut planes = vec![0; size + size / 2];
     let (luma, chroma) = planes.split_at_mut(size);
     let (blue, red) = chroma.split_at_mut(size / 4);
 
     let weights = luma_weights(blue_first);
-    for (pixel, code) in pixels.as_chunks::<4>().0.iter().zip(luma) {
-        *code = code_of(
-            [pixel[0], pixel[1], pixel[2]].map(|value| Wrapping(i32::from(value))),
-            weights,
-            16,
-            LUMA_BITS,
-        );
+    let pixels = pixels.as_chunks::<4>().0;
+    for (pixel, code) in pixels.iter().zip(luma) {
+        *code = code_of(outer_and_green(*pixel), weights, 16, LUMA_BITS);
     }
 
     let [blue_weights, red_weights] = chroma_weights(blue_first, blue_gain, red_gain);
     let rows = pixels
-        .chunks_exact(8 * width)
-        .map(|rows| rows.split_at(4 * width));
+        .chunks_exact(2 * width)
+        .map(|rows| rows.split_at(width));
     for (((upper, lower), blue), red) in rows
         .zip(blue.chunks_exact_mut(width / 2))
         .zip(red.chunks_exact_mut(width / 2))
     {
         let pairs = upper
-            .as_chunks::<8>()
+            .as_chunks::<2>()
             .0
             .iter()
-            .zip(lower.as_chunks::<8>().0);
+            .zip(lower.as_chunks::<2>().0);
         for (((upper, lower), blue), red) in pairs.zip(blue).zip(red) {
-            let sums = [0, 1, 2].map(|channel| {
-                Wrapping(i32::from(
-                    u16::from(upper[channel])
-                        .wrapping_add(u16::from(upper[channel + 4]))
-                        .wrapping_add(u16::from(lower[channel]))
-                        .wrapping_add(u16::from(lower[channel + 4])),
-                ))
-            });
+            let sums = sum_of_four(*upper, *lower);
             *blue = code_of(sums, blue_weights, 128, CHROMA_BITS);
             *red = code_of(sums, red_weights, 128, CHROMA_BITS);
         }
     }
-    Some(planes)
+    Some(())
 }
 
 #[inline]
-fn code_of(channels: [Wrapping<i32>; 3], weights: [i32; 3], zero: i32, bits: usize) -> u8 {
-    let [one, two, three] = weights.map(Wrapping);
-    let rounded = Wrapping(zero << bits) + Wrapping(1 << (bits - 1));
-    let sum = channels[0] * one + channels[1] * two + channels[2] * three + rounded;
+fn outer_and_green(pixel: [u8; 4]) -> [u32; 2] {
+    let pixel = u32::from_le_bytes(pixel);
+    [pixel & 0x00ff_00ff, pixel >> 8 & 0xff]
+}
+
+#[inline]
+fn sum_of_four(upper: [[u8; 4]; 2], lower: [[u8; 4]; 2]) -> [u32; 2] {
+    let [a, b, c, d] = [upper[0], upper[1], lower[0], lower[1]].map(outer_and_green);
+    [0, 1].map(|half| {
+        a[half]
+            .wrapping_add(b[half])
+            .wrapping_add(c[half])
+            .wrapping_add(d[half])
+    })
+}
+
+#[inline]
+fn code_of([outer, green]: [u32; 2], weights: [i32; 3], zero: i32, bits: usize) -> u8 {
+    let [first, second, third] = [outer & 0xffff, green, outer >> 16].map(u32::cast_signed);
+    let sum = first
+        .wrapping_mul(weights[0])
+        .wrapping_add(second.wrapping_mul(weights[1]))
+        .wrapping_add(third.wrapping_mul(weights[2]))
+        .wrapping_add((zero << bits) + (1 << (bits - 1)));
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "the gains leave every code within 8 bits"
     )]
-    let code = (sum.0 >> bits) as u8;
+    let code = (sum >> bits) as u8;
     code
 }
 
@@ -136,7 +151,15 @@ fn fixed(weight: f64) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::convert;
+    fn convert(
+        pixels: &[u8],
+        blue_first: bool,
+        size: [usize; 2],
+        gains: [f64; 2],
+    ) -> Option<Vec<u8>> {
+        let mut planes = vec![0; size[0] * size[1] * 3 / 2];
+        super::convert(pixels, &mut planes, blue_first, size, gains).map(|()| planes)
+    }
 
     fn codes([red, green, blue]: [f64; 3]) -> [f64; 3] {
         let luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
@@ -199,5 +222,10 @@ mod tests {
         assert_eq!(convert(&[0; 24], false, [2, 3], [1.0; 2]), None);
         assert_eq!(convert(&[0; 12], false, [2, 2], [1.0; 2]), None);
         assert_eq!(convert(&[], false, [0, 0], [1.0; 2]), None);
+        for planes in [5, 7] {
+            let planes = &mut vec![0; planes];
+            let converted = super::convert(&[0; 16], planes, false, [2, 2], [1.0; 2]);
+            assert_eq!(converted, None);
+        }
     }
 }
