@@ -305,6 +305,97 @@ fn ten_bit_outputs_keep_more_luma_codes_than_eight_bits_have() {
     assert!(ran.iter().any(|(label, ..)| *label == "vp9-ten"), "{ran:?}");
 }
 
+const STEP: usize = 16;
+
+fn ten_bit_steps() -> DecodedVideoFrame {
+    let words = |width: usize, height: usize, code: &dyn Fn(usize) -> u16| {
+        let row = (0..width).flat_map(|x| code(x).to_le_bytes());
+        let row = row.collect::<Vec<_>>();
+        Plane {
+            width: u32::try_from(width).expect("width"),
+            ..plane(row.repeat(height), row.len(), height)
+        }
+    };
+    DecodedVideoFrame {
+        pixel_format: PixelFormat::Yuv(YuvFormat::planar(1, 1, 10)),
+        chroma_location: ChromaLocation::Left,
+        color: Some(ColorMetadata::EXPORT),
+        planes: vec![
+            words(BAR_WIDTH, BAR_HEIGHT, &|x| {
+                501 + u16::try_from(x / STEP).expect("a code")
+            }),
+            words(BAR_WIDTH / 2, BAR_HEIGHT / 2, &|_| 512),
+            words(BAR_WIDTH / 2, BAR_HEIGHT / 2, &|_| 512),
+        ],
+        ..rgba_frame_sized(MediaTime::ZERO, [0; 4], 320, 180)
+    }
+}
+
+fn assert_ten_bit_steps(path: &Path, pixel_format: ffi::AVPixelFormat) {
+    let (frame, _) = first_frame(path, None);
+    assert_eq!(frame.format, pixel_format, "{}", path.display());
+    for step in 0..BAR_WIDTH / STEP {
+        let middle = step * STEP + STEP / 4..(step + 1) * STEP - STEP / 4;
+        let codes = (0..BAR_HEIGHT)
+            .flat_map(|y| middle.clone().map(move |x| (x, y)))
+            .map(|(x, y)| f64::from(sample(&frame, 0, x, y, 2)))
+            .collect::<Vec<_>>();
+        let count = f64::from(u32::try_from(codes.len()).expect("small"));
+        let mean = codes.iter().sum::<f64>() / count;
+        let expected = 501.0 + f64::from(u32::try_from(step).expect("small"));
+        assert!(
+            (mean - expected).abs() < 0.5,
+            "{}: {mean} for {expected}",
+            path.display()
+        );
+    }
+    fs::remove_file(path).expect("cleanup");
+}
+
+#[test]
+fn a_decoded_ten_bit_picture_keeps_its_levels_in_a_ten_bit_output() {
+    let cancel = CancelToken::default();
+    let prores = layout(Chroma::Yuv422, BitDepth::Ten, false);
+    let frame = ten_bit_steps();
+
+    let path = output_path("decoded-prores").with_extension("mov");
+    let target = config(NativeVideoCodec::ProRes, Container::Mov, prores, 320, 180);
+    let mut sink = NativeVideoEncodeSink::create(&path, target).expect("sink");
+    sink.write(EncodeEvent::Video(frame.clone()), &cancel)
+        .expect("a decoded picture");
+    sink.finish(&cancel).expect("trailer");
+    assert_ten_bit_steps(&path, ffi::AV_PIX_FMT_YUV422P10LE);
+
+    let path = output_path("decoded-prores-sound").with_extension("mov");
+    let mut with_sound = av_config(48_000);
+    with_sound.video = target;
+    let mut sink = NativeAvEncodeSink::create(&path, with_sound).expect("sink");
+    sink.write(EncodeEvent::Video(frame.clone()), &cancel)
+        .expect("a decoded picture");
+    sink.write(EncodeEvent::Audio(tone_block(0, 1_600, 48_000)), &cancel)
+        .expect("sound");
+    sink.finish(&cancel).expect("trailer");
+    assert_ten_bit_steps(&path, ffi::AV_PIX_FMT_YUV422P10LE);
+
+    let path = output_path("decoded-vp9").with_extension("webm");
+    let ten = layout(Chroma::Yuv420, BitDepth::Ten, false);
+    let target = config(NativeVideoCodec::Vp9, Container::Webm, ten, 320, 180);
+    let mut sink = NativeVideoEncodeSink::create(&path, target).expect("sink");
+    sink.write(EncodeEvent::Video(frame.clone()), &cancel)
+        .expect("a decoded picture");
+    sink.finish(&cancel).expect("trailer");
+    assert_ten_bit_steps(&path, ffi::AV_PIX_FMT_YUV420P10LE);
+
+    let path = output_path("decoded-alpha").with_extension("mov");
+    let alpha = layout(Chroma::Yuv444, BitDepth::Ten, true);
+    let target = config(NativeVideoCodec::ProRes, Container::Mov, alpha, 320, 180);
+    let mut sink = NativeVideoEncodeSink::create(&path, target).expect("sink");
+    let refused = sink
+        .write(EncodeEvent::Video(frame), &cancel)
+        .expect_err("a decoded picture has no alpha");
+    assert!(refused.to_string().contains("no alpha"), "{refused}");
+}
+
 #[test]
 fn an_encoder_without_the_pixel_format_is_passed_over() {
     crate::require_pinned_ffmpeg_for_tests();
@@ -652,12 +743,18 @@ fn encoder_chroma(frame: &DecodedVideoFrame, codec: NativeVideoCodec) -> [Vec<u8
     let output = if frame.pixel_format == PixelFormat::Rgba8 {
         let rgba = alpha2_ffmpeg_bridge::rgba_frame(&frame.planes[0].bytes, width, height)
             .expect("an RGBA frame");
-        crate::convert::rgba_to_yuv420p(width, height, ColorMetadata::EXPORT, chroma)
-            .expect("a scaler")
-            .convert_to_frame(&rgba)
-            .expect("converts")
+        crate::convert::rgba_to_yuv(
+            ffi::AV_PIX_FMT_YUV420P,
+            width,
+            height,
+            ColorMetadata::EXPORT,
+            chroma,
+        )
+        .expect("a scaler")
+        .convert_to_frame(&rgba)
+        .expect("converts")
     } else {
-        crate::convert::Yuv420pConverter::new(ColorMetadata::EXPORT, chroma)
+        crate::convert::YuvConverter::new(ffi::AV_PIX_FMT_YUV420P, ColorMetadata::EXPORT, chroma)
             .convert(frame, width, height)
             .expect("converts")
             .expect("a YUV frame")

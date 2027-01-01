@@ -275,6 +275,10 @@ pub(crate) enum GeometryPrim {
         size: AnimPrim<[f32; 2]>,
         rotation: AnimPrim<f32>,
     },
+    Circle {
+        center: AnimPrim<[f32; 2]>,
+        half_diagonals: AnimPrim<f32>,
+    },
     Polystar {
         kind: alpha2_model::PolystarKind,
         center: AnimPrim<[f32; 2]>,
@@ -312,6 +316,12 @@ impl GeometryPrim {
                 last_key(size, length),
                 last_key(rotation, length),
             ],
+            Self::Circle {
+                center,
+                half_diagonals,
+            } => {
+                vec![last_key(center, length), last_key(half_diagonals, length)]
+            }
             Self::Polystar {
                 center,
                 outer,
@@ -332,6 +342,11 @@ impl GeometryPrim {
 }
 
 impl ShapeContent {
+    pub(crate) fn has_circle(&self) -> bool {
+        let mut geometry = self.geometry.iter();
+        geometry.any(|outline| matches!(outline, GeometryPrim::Circle { .. }))
+    }
+
     pub(crate) fn is_keyed(&self) -> bool {
         let keyed = |anim: &AnimPrim<f32>| matches!(anim, AnimPrim::Keys(..));
         let trim = self

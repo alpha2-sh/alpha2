@@ -187,6 +187,68 @@ report({
 `;
 }
 
+export function lostCanvasSurface() {
+  return `
+if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const settle = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** @type {GPUDevice | undefined} */
+let device;
+const { requestDevice } = GPUAdapter.prototype;
+GPUAdapter.prototype.requestDevice = async function (/** @type {any[]} */ ...args) {
+  return (device = await requestDevice.apply(this, /** @type {any} */ (args)));
+};
+const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(16, 16));
+const span = { start: 0, end: 120000 };
+engine.loadProject(JSON.stringify({
+  schema_version: 1, id: "red", name: "Red",
+  settings: { width: 16, height: 16, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "s", kind: "generated", generator: { type: "fill", paint: { type: "solid", color: { red: 1, green: 0, blue: 0, alpha: 1 } } } }],
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [{ id: "c", source_id: "s", timeline_range: span, source_range: span }] }] },
+}));
+const { getCurrentTexture } = GPUCanvasContext.prototype;
+let refusals = 0;
+GPUCanvasContext.prototype.getCurrentTexture = function () {
+  if (refusals > 0) {
+    refusals -= 1;
+    throw new DOMException("the canvas context is lost", "InvalidStateError");
+  }
+  return getCurrentTexture.call(this);
+};
+const code = () => {
+  try {
+    engine.renderAt(0n);
+    return null;
+  } catch (error) {
+    return /** @type {any} */ (error)?.code ?? String(error);
+  }
+};
+refusals = 1;
+const once = { code: code(), lost: engine.deviceLost };
+engine.loadProject(JSON.stringify({
+  schema_version: 1, id: "empty", name: "Empty",
+  settings: { width: 16, height: 16, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [], timeline: { tracks: [] },
+}));
+refusals = 2;
+const from = Date.now();
+const twice = { code: code(), lost: engine.deviceLost };
+const { lostAt } = JSON.parse(engine.lossReport ?? "{}");
+const log = () => JSON.stringify(JSON.parse(engine.diagnostics()).gpu);
+const after = log();
+device?.destroy();
+await settle(200);
+const later = log();
+const marks = (/** @type {string} */ text) => text.split("canvas-surface-lost").length - 1;
+report({
+  ok: once.code === null && !once.lost && twice.code === "GPU_DEVICE_LOST" && twice.lost
+    && lostAt >= from && lostAt <= Date.now() && marks(after) === 1 && later === after,
+  once, twice, lostAt, after, later,
+});
+`;
+}
+
 export function transparentFramesAfterGpuLoss() {
   return `
 ${SKIP_WITHOUT_GPU_CRASH}if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");

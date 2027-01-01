@@ -23,16 +23,21 @@ pub struct DataIndex {
     picture_sizes: Vec<Option<(u32, u32)>>,
     known_samples: Vec<KnownSamples>,
     path_measures: crate::path_measures::PathMeasures,
+    joins: Arc<crate::joins::Joins>,
 }
 
 impl DataIndex {
     /// Indexes `project`'s data sets and clips. Empty when the project has no data.
     #[must_use]
     pub fn new(project: &Project) -> Self {
-        Self::after(project, None)
+        Self::after(project, &Arc::new(crate::joins::Joins::of(project)), None)
     }
 
-    pub(crate) fn after(project: &Project, previous: Option<(&Project, &Self)>) -> Self {
+    pub(crate) fn after(
+        project: &Project,
+        joins: &Arc<crate::joins::Joins>,
+        previous: Option<(&Project, &Self)>,
+    ) -> Self {
         if project.data.is_empty() {
             return Self::default();
         }
@@ -98,6 +103,7 @@ impl DataIndex {
                 })
                 .collect(),
             path_measures: crate::path_measures::PathMeasures::default(),
+            joins: Arc::clone(joins),
         }
     }
 
@@ -124,6 +130,14 @@ impl DataIndex {
     pub(crate) fn clip<'p>(&self, project: &'p Project, id: &ClipId) -> Option<&'p Clip> {
         let (track, clip) = *self.clips.get(id)?;
         project.timeline.tracks.get(track)?.clips.get(clip)
+    }
+
+    pub(crate) fn joins(&self) -> &crate::joins::Joins {
+        &self.joins
+    }
+
+    fn placement<'a>(&'a self, clip: &'a Clip) -> crate::Placement<'a> {
+        self.joins.placement(clip)
     }
 
     fn curve_cuts(&self, clip: &Clip) -> &[i64] {
@@ -497,13 +511,10 @@ fn anchor_time(
         (DataAnchor::Timeline, _) => Some(time),
         (DataAnchor::Source { .. }, Some(DataVia::Clip(clip))) => {
             let clip = scope.index.clip(scope.project, clip)?;
-            crate::picture_source_time(
-                clip.timeline_range,
-                clip.source_range,
-                &clip.time_map,
-                scope.project.settings.frame_rate,
-                time,
-            )
+            scope
+                .index
+                .placement(clip)
+                .picture_time(scope.project.settings.frame_rate, time)
         }
         (DataAnchor::Source { .. }, Some(DataVia::Node(node))) => {
             match scope.nodes?.reader(node)? {
@@ -645,23 +656,14 @@ pub fn correction_at(
     time: MediaTime,
     context: &SampleContext<'_>,
 ) -> Option<Correction> {
-    clip_correction(
-        &clip.visual,
-        (clip.timeline_range, clip.source_range, &clip.time_map),
-        time,
-        context,
-    )
+    let scope = context.scope?;
+    clip_correction(&clip.visual, scope.index.placement(clip), time, context)
 }
 
-/// The correction `visual` names at timeline `time`, for a clip placed by `placement`
-/// (timeline range, source range, time map).
+/// The correction `visual` names at timeline `time`, for a clip at `placement`.
 pub(crate) fn clip_correction(
     visual: &alpha2_model::VisualProperties,
-    placement: (
-        alpha2_time::TimeRange,
-        alpha2_time::TimeRange,
-        &alpha2_model::TimeMap,
-    ),
+    placement: crate::Placement<'_>,
     time: MediaTime,
     context: &SampleContext<'_>,
 ) -> Option<Correction> {
@@ -671,14 +673,7 @@ pub(crate) fn clip_correction(
     let DataValues::Similarity(samples) = &set.values else {
         return None;
     };
-    let (timeline_range, source_range, time_map) = placement;
-    let at = crate::picture_source_time(
-        timeline_range,
-        source_range,
-        time_map,
-        scope.project.settings.frame_rate,
-        time,
-    )?;
+    let at = placement.picture_time(scope.project.settings.frame_rate, time)?;
     let known = &scope.index.known_samples[index];
     let values = known.sample(samples, 0, DataKind::Similarity.arity().unwrap_or(4), at)?;
     let picture = scope.index.picture_sizes[index].map_or(Vec2::new(1.0, 1.0), |size| {
@@ -748,15 +743,11 @@ pub fn next_data_change(
             if after.ticks() < start {
                 return Some(clip.timeline_range.start());
             }
+            let placement = scope.index.placement(clip);
             let shown = |tick: i64| {
-                crate::picture_source_time(
-                    clip.timeline_range,
-                    clip.source_range,
-                    &clip.time_map,
-                    rate,
-                    MediaTime(tick),
-                )
-                .map_or(i64::MIN, MediaTime::ticks)
+                placement
+                    .picture_time(rate, MediaTime(tick))
+                    .map_or(i64::MIN, MediaTime::ticks)
             };
             let index_at = |tick: i64| times.partition_point(|time| time.ticks() <= shown(tick));
             let held = samples.interpolation == DataInterpolation::Hold;

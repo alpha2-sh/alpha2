@@ -340,7 +340,10 @@ with alpha2.HostClient() as client:
 `alpha2.edit.apply(project, request)` runs one of the engine's edit operations in this process, no
 host needed, and returns `Edited(project, project_json, report)`. `remove_ranges` drops ranges
 (silences from an extractor, or a list on a source or the timeline) and closes the gaps,
-`split_at` cuts at times, and `bake` turns data bindings into keyframes and words into cues:
+`split_at` cuts at times, and `bake` turns data bindings into keyframes and words into cues.
+`split_at` alone changes nothing the project shows or sounds, and `remove_ranges` changes only what
+reached into the removed time
+([exact terms](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md#edit-semantics)):
 
 ```python
 edited = alpha2.edit.apply(
@@ -439,7 +442,7 @@ A template is a spec with parameters: `{"template": {"id": "acme/promo", "versio
 and checks the data, `c.data_schema(template)` is the JSON Schema of its data (for a form, an API
 or a model), and `c.lint(template)` finds what a template should take from its data but does not.
 A `node` template is a node type of its own, `{"type": "acme/card", "with": {...}}`, in any spec
-compiled with `templates=[...]`. `c.TEMPLATES` are the built-in `alpha2/` ones, such as
+compiled and any template or data bound with `templates=[...]`. `c.TEMPLATES` are the built-in `alpha2/` ones, such as
 `alpha2/circle-reveal`.
 
 ```python
@@ -476,7 +479,7 @@ if not report["valid"]:
 ```
 
 - `validate_project` returns errors as `path: message` lines; `ProjectBuilder.build()` raises `ValueError` with the text rendering.
-- CLI: `python -m alpha2 diagnose FILE` (`--fix --output FIXED`, `--json`, `--kind project|spec|template|plugin_manifest`). Switch on `code`, `severity`, and `path`; messages may change between releases.
+- CLI: `python -m alpha2 diagnose FILE` (`--fix --output FIXED`, where FIXED may be FILE itself and replaces another file only with `--overwrite`; `--json`, `--kind project|spec|template|plugin_manifest`). Switch on `code`, `severity`, and `path`; messages may change between releases.
 
 ## MCP server
 

@@ -1,4 +1,5 @@
 import { Listeners } from "../core/notify.js";
+import { loopedSample } from "alpha2/audio-timeline";
 import { frameAt, frameStart, TICKS_PER_SECOND } from "../core/time.js";
 import {
   compileEditorDocument,
@@ -87,6 +88,7 @@ import {
 } from "./jobs.js";
 import {
   GpuRecoveryLadder,
+  cpuAfterLoss,
   lossReportFromJson,
   pageGpuLosses,
 } from "alpha2/gpu-recovery";
@@ -2381,6 +2383,7 @@ export function createBrowserBridge(
   /** The recovery rung to try next while `recoveryPending`. */
   let pendingStep: RecoveryStep | null = null;
   let previewLadder = new GpuRecoveryLadder();
+  let previewStep: RecoveryStep | null = null;
   /** All recovery rungs failed; nothing draws until the preview is bound again. */
   let previewUnavailable = false;
   let previewRecoveries = 0;
@@ -2444,6 +2447,7 @@ export function createBrowserBridge(
         kind: "none",
         webgpuAdapter: false,
       });
+      previewStep = step;
       if (!(await recoverPreview(step))) return false;
       return renderAt(at, await loaded(), recoveries + 1);
     }
@@ -2821,18 +2825,37 @@ export function createBrowserBridge(
     haltPlayback();
     stopRendering();
     const generation = playGeneration;
-    let audible =
-      (engine?.audible(policy, rate) ?? false) && stalledAudio === null;
-    if (audible && mixer) audible = await audioStarts(mixer.resume());
+    const playedRange = () => {
+      const range = editor.draft.metadata.exportRange;
+      return { start: range?.start ?? 0, end: range?.end ?? loadedEnd, loop };
+    };
+    const frameOf = (at: number): number => {
+      const { frame_rate } = loadedProject.settings;
+      return frameStart(frameAt(Math.max(0, at), frame_rate), frame_rate);
+    };
+    let range = playedRange();
+    let refused: typeof mixer = null;
+    const soundingMixer = () =>
+      engine?.audible(policy, rate) && !stalledAudio && mixer !== refused
+        ? mixer
+        : null;
+    let sounding = soundingMixer();
+    if (sounding && !(await audioStarts(sounding.resume()))) refused = sounding;
     // Play the compiled projection preview shows, never a project the renderer loaded earlier.
     let project: Project | null = null;
     await enqueue(async () => {
       if (!engine || generation !== playGeneration) return;
       project = await loaded();
       if (!hasContent(project)) return;
-      if (generation === playGeneration && audible && mixer) {
-        audible = await audioStarts(mixer.start(tick, rate));
-        if (!audible) mixer.stop();
+      if (generation !== playGeneration) return;
+      range = playedRange();
+      if (loop && rate > 0 && tick >= range.end) tick = range.start;
+      if (loop && rate < 0 && tick <= range.start)
+        tick = frameOf(range.end - 1);
+      sounding = soundingMixer();
+      if (sounding && !(await audioStarts(sounding.start(tick, rate, range)))) {
+        sounding.stop();
+        sounding = null;
       }
     });
     if (!engine || generation !== playGeneration) return;
@@ -2843,50 +2866,80 @@ export function createBrowserBridge(
     playing = true;
     tellIdle();
     playRequest = { rate, loop, policy };
-    const clock = (playClock = engine.playbackClock(
-      policy,
-      loadedProject.settings.frame_rate,
-      rate,
-      tick,
-      performance.now(),
-    ));
+    const clockFrom = (renderer: PreviewEngine, now: number) =>
+      (playClock = renderer.playbackClock(
+        policy,
+        loadedProject.settings.frame_rate,
+        rate,
+        tick,
+        now,
+      ));
+    let clock = clockFrom(engine, performance.now());
     playbackRequestedTick = null;
     let presented = false;
+    let firstFrameSince: number | null = null;
+    const firstFrameShown = (now: number, waits: boolean): boolean => {
+      const { num, den } = loadedProject.settings.frame_rate;
+      const frameMs = (1000 * den) / num / Math.abs(rate);
+      firstFrameSince ??= now;
+      if (waits && !(presented && playbackRequestedTick === tick)) return false;
+      return policy === "offline_exact" || now - firstFrameSince >= frameMs;
+    };
+    const wrapTo = (at: number, now: number): void => {
+      if (!engine) return;
+      tick = at;
+      clock.free();
+      clock = clockFrom(engine, now);
+      playbackRequestedTick = null;
+      presented = false;
+      firstFrameSince = null;
+    };
     const step = (now: number): void => {
       if (!playing || disposed || generation !== playGeneration) return;
-      const heard = audible && mixer ? (mixer.tick ?? undefined) : undefined;
-      const wanted = clock.step(now, heard, mixer?.waiting ?? false, presented);
-      tick = wanted.tick;
+      const asked = playedRange();
+      if (asked.start !== range.start || asked.end !== range.end) {
+        range = asked;
+        if (
+          sounding &&
+          !sounding.setRange(range) &&
+          (loop || tick < range.end)
+        ) {
+          haltPlayback();
+          resumePlayback(playGeneration);
+          return;
+        }
+      }
+      const heard = sounding?.tick ?? undefined;
+      const wanted = clock.step(
+        now,
+        heard,
+        sounding?.waiting ?? false,
+        presented,
+      );
+      tick =
+        sounding && wanted.tick >= range.end
+          ? frameOf(loopedSample(wanted.tick, range))
+          : wanted.tick;
       const waits = wanted.waitForFrame;
       wanted.free();
-      const end = editor.draft.metadata.exportRange?.end ?? loadedEnd;
-      const lower = editor.draft.metadata.exportRange?.start ?? 0;
-      const last = frameStart(
-        frameAt(Math.max(0, end - 1), loadedProject.settings.frame_rate),
-        loadedProject.settings.frame_rate,
-      );
-      const pictureLead =
-        heard === undefined
+      const aheadOfSound =
+        heard === undefined || loop
           ? 0
           : (Math.max(0, -audioOffsetMs) * TICKS_PER_SECOND) / 1000;
-      if (
-        (rate > 0 && tick >= end + pictureLead) ||
-        (rate < 0 && tick <= lower)
-      ) {
+      const ended =
+        rate > 0 ? tick >= range.end + aheadOfSound : tick <= range.start;
+      if (ended && !loop) {
         pause();
-        tick = rate > 0 ? last : lower;
-        const stoppedGeneration = playGeneration;
-        void enqueue(() => renderAt(tick, loadedProject))
-          .then(() => {
-            if (loop && !disposed && playGeneration === stoppedGeneration) {
-              tick = rate > 0 ? lower : last;
-              void play(rate, { loop, policy }).catch(onError);
-            }
-          })
-          .catch(onError);
+        tick = rate > 0 ? frameOf(range.end - 1) : range.start;
+        void enqueue(() => renderAt(tick, loadedProject)).catch(onError);
         return;
       }
-      if (rate > 0) tick = Math.min(tick, last);
+      if (ended && rate > 0) wrapTo(range.start, now);
+      else if (ended) {
+        tick = range.start;
+        if (firstFrameShown(now, waits)) wrapTo(frameOf(range.end - 1), now);
+      } else if (aheadOfSound > 0)
+        tick = Math.min(tick, frameOf(range.end - 1));
       // The clock requests frame starts, so each frame is asked for once at any refresh rate. A
       // waiting policy moves on only after the frame is shown; the others drop late frames.
       const due = playbackRequestedTick !== tick;
@@ -2925,7 +2978,6 @@ export function createBrowserBridge(
     canvas: HTMLCanvasElement | OffscreenCanvas,
     token: number,
   ): Promise<boolean> {
-    stopPreview();
     await mixer?.close();
     await supplier?.close();
     await engine?.dispose();
@@ -2959,6 +3011,9 @@ export function createBrowserBridge(
         videoConversion,
         opaqueEngineFrames,
         renderer,
+        ...(previewStep?.renderer === "cpu"
+          ? { cpuReason: cpuAfterLoss(previewStep.reason) }
+          : {}),
       },
     ) as unknown as PreviewEngine;
     engine = createdEngine;
@@ -3101,6 +3156,8 @@ export function createBrowserBridge(
     pendingStep = step;
     const resume = playing;
     const stalled = stalledAudio;
+    stopPreview();
+    const stopped = playGeneration;
     for (;;) {
       try {
         if (!(await buildPreview(boundCanvas, token))) {
@@ -3119,6 +3176,7 @@ export function createBrowserBridge(
         if (next !== "terminal") {
           attempt = next;
           pendingStep = next;
+          previewStep = next;
           continue;
         }
         recoveryPending = false;
@@ -3140,7 +3198,7 @@ export function createBrowserBridge(
     recoveryPending = false;
     pendingStep = null;
     previewRecoveries += 1;
-    if (resume) resumePlayback(playGeneration);
+    if (resume) resumePlayback(stopped);
     return true;
   }
   function crashedOn(error: unknown): boolean {
@@ -3158,12 +3216,13 @@ export function createBrowserBridge(
     const again = sameContent(crashedKey, key);
     crashedKey = key;
     const resumes = playing;
+    stopPreview();
+    const stopped = playGeneration;
     if (!again) {
       if (!(await buildPreview(boundCanvas, binding))) return false;
-      if (resumes) resumePlayback(playGeneration);
+      if (resumes) resumePlayback(stopped);
       return true;
     }
-    stopPreview();
     await workerPreview?.dispose();
     leaveWorker();
     await engine?.dispose();
@@ -3340,9 +3399,11 @@ export function createBrowserBridge(
     const token = binding;
     await enqueue(async () => {
       await ended;
+      if (token !== binding) return;
       recoveryPending = false;
       pendingStep = null;
       previewLadder = new GpuRecoveryLadder();
+      previewStep = null;
       previewUnavailable = false;
       crashedKey = null;
       workerGivenUp = false;
@@ -4467,6 +4528,9 @@ export function createBrowserBridge(
       cpuRenderer: boolean;
       softwareVideoEncoder?: boolean;
     } = { cpuRenderer: true };
+    let cpuReason = withVideo
+      ? undefined
+      : "the export has no video, so it draws nothing";
     const backend: ExportBackend = {
       // Each attempt builds its own engine, device, decoders and output; nothing failed is reused.
       async run(document, signal, progress, attempt) {
@@ -4484,6 +4548,8 @@ export function createBrowserBridge(
           readAhead: false,
         });
         // The retry policy picks the renderer: CPU after a self-caused loss or a second page loss.
+        if (attempt.renderer === "cpu" && attempt.previous)
+          cpuReason ??= cpuAfterLoss(attempt.previous.message);
         const renderer = new Engine(
           new OffscreenCanvas(project.settings.width, project.settings.height),
           pixels,
@@ -4493,6 +4559,7 @@ export function createBrowserBridge(
             videoConversion: exportConversion,
             renderer:
               attempt.renderer === "cpu" || !withVideo ? "cpu" : rendererMode,
+            ...(cpuReason === undefined ? {} : { cpuReason }),
           },
         ) as unknown as PreviewEngine;
         const audio = new AudioWindowSupplier(lib);
@@ -5054,6 +5121,7 @@ export function createBrowserBridge(
         onProgress,
       });
       const { sourceMadeBy } = await import("alpha2/process");
+      const madeBy = { ...result.madeBy, input_fingerprint: madeFrom ?? null };
       return {
         read,
         outputs: Object.fromEntries(
@@ -5066,7 +5134,7 @@ export function createBrowserBridge(
                 `${stem}-${name}.${facts.kind === "audio" ? "wav" : "mp4"}`,
                 { type: blob.type },
               ),
-              madeBy: sourceMadeBy(result.madeBy, name, madeFrom),
+              madeBy: sourceMadeBy(madeBy, name),
             },
           ]),
         ),

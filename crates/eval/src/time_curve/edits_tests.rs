@@ -320,3 +320,36 @@ fn a_key_cut_where_the_map_overshoots_stays_inside_the_source() {
     assert_eq!(keys(&cut).len(), 3);
     assert_eq!(cut.problem(timeline, source), None);
 }
+
+#[test]
+fn an_inserted_key_keeps_the_line_after_an_upright_end() {
+    let upright = Interpolation::CubicBezier(CubicBezier::new(0.55, 0.0, 1.0, 0.45));
+    let whole = TimeMap::Curve {
+        keyframes: vec![
+            key(0, 0, upright),
+            key(100_000, 100_000, Interpolation::Linear),
+        ],
+        before: Extrapolation::Hold,
+        after: Extrapolation::Linear,
+    };
+    let source = range(0, 1_000_000);
+    let mut cut = whole.clone();
+    insert_time_key(&mut cut, MediaTime(50_000), source).expect("a cut");
+    let shown = |map: &TimeMap, tick: i64| {
+        TimeCurve::of(map)
+            .expect("a curve")
+            .shown(tick)
+            .expect("a source time")
+    };
+    for tick in (-50_000..=300_000).step_by(777) {
+        let (was, is) = (shown(&whole, tick), shown(&cut, tick));
+        let lengths = (tick - 100_000).max(0) / 100_000 + 1;
+        assert!((was - is).abs() <= lengths, "at {tick}: {was} became {is}");
+    }
+    let mut short = whole.clone();
+    assert_eq!(
+        insert_time_key(&mut short, MediaTime(50_000), range(0, 150_000)),
+        Err(CurveError::OutsideRange)
+    );
+    assert_eq!(short, whole);
+}

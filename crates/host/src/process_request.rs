@@ -750,7 +750,8 @@ fn process(
         "processor": descriptor.id,
         "version": descriptor.version,
         "params": params,
-        "input": original,
+        "input": input,
+        "input_fingerprint": original,
         "plugin": plugin_made_by,
     });
     let total = started.elapsed();

@@ -103,12 +103,25 @@ const cancelling = bridge.extract(run, { plugin, signal: controller.signal });
 controller.abort();
 const cancelled = await codeOf(cancelling);
 
+const untouched = editor.document === before;
+await bridge.dispose();
+
+const dying = createBrowserBridge({ editor, audio: false, runtimeAssets: { ...runtimeAssets, extractWorkerFactory: () => {
+  const worker = runtimeAssets.extractWorkerFactory();
+  worker.addEventListener("message", () => worker.terminate(), { once: true });
+  return worker;
+} } });
+await dying.relink(id, new File([bytes], "clip.mp4", { type: "video/mp4" }));
+const died = await Promise.race([
+  dying.extract(run, { plugin }).then(() => "resolved", (error) => error.message),
+  new Promise((resolve) => setTimeout(() => resolve("waits"), 20000)),
+]);
+await dying.dispose();
 report({
   ok: refused === "missing_asset" && found === fixture.sha256 && madeFrom && sharedOk
-    && cancelled === "cancelled" && editor.document === before,
-  refused, found, madeFrom, shared, viaFetch, fetched, phases: [...phases], workerMessages, cancelled,
+    && cancelled === "cancelled" && untouched && /plugin worker failed/.test(died),
+  refused, found, madeFrom, shared, viaFetch, fetched, phases: [...phases], workerMessages, cancelled, died,
 });
-await bridge.dispose();
 `;
 }
 
@@ -741,6 +754,150 @@ report({
   ok: after.playing && after.latencySource !== null && errors.length === 0 && after.underruns === before.underruns
     && edited.resets === 0 && edited.loads >= 12 && edited.mixes > 48 && edited.longestReplay < 4800 && advanced > 120000,
   advanced, before, after, edited, errors: errors.map((error) => String(error?.message ?? error)),
+});
+`;
+}
+
+export function editorLoopSound() {
+  return `
+/** @type {number[]} */
+let heard = [];
+const tap = URL.createObjectURL(new Blob(['registerProcessor("tap", class extends AudioWorkletProcessor { process([input]) { if (input[0]) this.port.postMessage(input[0].slice()); return true; } });'], { type: "text/javascript" }));
+const connect = /** @type {any} */ (AudioNode.prototype.connect);
+AudioNode.prototype.connect = /** @type {any} */ (function (/** @type {any[]} */ ...args) {
+  /** @type {AudioNode} */
+  const self = this;
+  const [to] = args;
+  if (to instanceof AudioDestinationNode) void to.context.audioWorklet.addModule(tap).then(() => {
+    const node = new AudioWorkletNode(to.context, "tap", { numberOfOutputs: 0 });
+    node.port.onmessage = ({ data }) => heard.push(...data);
+    connect.call(self, node);
+  });
+  return connect.apply(self, args);
+});
+${prelude}
+const { createEmptyDocument } = await import("/packages/js/editor/dist/index.js");
+const RATE = 48000;
+const LENGTH = 2 * RATE;
+const level = (/** @type {number} */ sample) => 0.1 + (0.8 * sample) / LENGTH;
+const sampleAt = (/** @type {number} */ value) => Math.round(((value - 0.1) / 0.8) * LENGTH);
+const wav = new DataView(new ArrayBuffer(44 + 4 * LENGTH));
+[0x52494646, 0, 0x57415645, 0x666d7420].forEach((word, index) => wav.setUint32(4 * index, word));
+wav.setUint32(4, 36 + 4 * LENGTH, true);
+wav.setUint32(16, 16, true);
+wav.setUint16(20, 3, true);
+wav.setUint16(22, 1, true);
+wav.setUint32(24, RATE, true);
+wav.setUint32(28, 4 * RATE, true);
+wav.setUint16(32, 4, true);
+wav.setUint16(34, 32, true);
+wav.setUint32(36, 0x64617461);
+wav.setUint32(40, 4 * LENGTH, true);
+for (let sample = 0; sample < LENGTH; sample += 1) wav.setFloat32(44 + 4 * sample, level(sample), true);
+
+/** @type {any[]} */
+const errors = [];
+const editor = createEditor({ document: createEmptyDocument({ width: 64, height: 36 }) });
+const bridge = createBrowserBridge({ editor, runtimeAssets, renderer: "cpu", onError: (error) => errors.push(error) });
+const { assetIds } = await bridge.importFiles([new File([wav.buffer], "ramp.wav", { type: "audio/wav" })]);
+const fill = (/** @type {string} */ id, /** @type {number} */ red) => ({ type: "asset.put",
+  asset: { id, kind: "generated", name: id, contentRevision: 0 },
+  source: { id, kind: "generated", generator: { type: "fill", paint: { type: "solid", color: { red, green: 0, blue: 1 - red, alpha: 1 } } } } });
+const SPLIT = 72000;
+const END = 240000;
+const clip = (/** @type {string} */ id, /** @type {number} */ start, /** @type {number} */ end) => ({
+  id: id + "-clip", source_id: id, timeline_range: { start, end }, source_range: { start, end } });
+const dispatch = (/** @type {any} */ command) => {
+  const result = editor.dispatch(command);
+  if (result.ok === false) throw result.error;
+};
+dispatch({ type: "transaction", commands: [
+  fill("early", 1), fill("late", 0),
+  { type: "track.add", track: { id: "v", kind: "video", name: "V", clips: [clip("early", 0, SPLIT), clip("late", SPLIT, END)] } },
+  { type: "track.add", track: { id: "a", kind: "audio", name: "A", clips: [clip(assetIds[0], 0, END)] } },
+] });
+const wait = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const canvas = document.createElement("canvas");
+await bridge.bindPreview(canvas);
+const probe = /** @type {OffscreenCanvasRenderingContext2D} */ (new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true }));
+const shownEarly = () => {
+  probe.drawImage(canvas, 0, 0, 1, 1);
+  return probe.getImageData(0, 0, 1, 1).data[0] > 128;
+};
+const range = (/** @type {number} */ start, /** @type {number} */ end) =>
+  dispatch({ type: "metadata.update", patch: { exportRange: { start, end } } });
+await bridge.play();
+await wait(300);
+bridge.pause();
+if (heard.every((value) => value === 0))
+  skip("audio-autostart", "no sound was recorded in this browser: " + (errors[0]?.message ?? "the output is silent"));
+
+range(12000, 192000);
+await bridge.seek(120000);
+await wait(200);
+heard = [];
+await bridge.play(1, { loop: true });
+/** @type {number[]} */
+const refreshes = [];
+let stopped = false;
+let waiting = -1;
+let last = bridge.tick;
+const from = performance.now();
+while (performance.now() - from < 5000) {
+  await new Promise(requestAnimationFrame);
+  stopped ||= !bridge.playing;
+  if (bridge.tick < last) waiting = 0;
+  last = bridge.tick;
+  if (waiting < 0) continue;
+  if (shownEarly()) {
+    refreshes.push(waiting);
+    waiting = -1;
+  } else waiting += 1;
+}
+bridge.pause();
+await wait(200);
+const LOOP_START = 4800;
+const LOOP_END = 76800;
+/** @type {{ silent: number, to: number }[]} */
+const wraps = [];
+let outside = 0;
+let previous = -1;
+let silent = 0;
+let breaks = 0;
+for (const value of heard) {
+  if (value === 0) {
+    silent += 1;
+    continue;
+  }
+  const sample = sampleAt(value);
+  if (sample < LOOP_START || sample >= LOOP_END) outside += 1;
+  if (previous === LOOP_END - 1) wraps.push({ silent, to: sample });
+  else if (previous >= 0 && (silent > 0 || sample !== previous + 1)) breaks += 1;
+  previous = sample;
+  silent = 0;
+}
+
+range(0, 120000);
+/** @type {{ samples: number, last: number, tick: number }[]} */
+const ends = [];
+for (let round = 0; round < 3; round += 1) {
+  await bridge.seek(0);
+  await wait(200);
+  heard = [];
+  await bridge.play();
+  const started = performance.now();
+  while (bridge.playing && performance.now() - started < 5000) await wait(5);
+  await wait(250);
+  const sounding = heard.filter((value) => value !== 0);
+  ends.push({ samples: sounding.length, last: sampleAt(sounding.at(-1) ?? 0), tick: bridge.tick });
+}
+await bridge.dispose();
+report({
+  ok: errors.length === 0 && !stopped && outside === 0 && wraps.length >= 2
+    && wraps.every((wrap) => wrap.silent === 0 && wrap.to === LOOP_START)
+    && refreshes.length >= 2 && refreshes.every((count) => count <= 2)
+    && ends.every((end) => end.samples === RATE && end.last === RATE - 1 && end.tick === 116000),
+  stopped, outside, wraps, breaks, refreshes, ends, errors: errors.map((error) => String(error?.message ?? error)),
 });
 `;
 }
@@ -1870,6 +2027,64 @@ report({
     && cancelled !== "resolved" && afterCancel.files.length === 0
     && ended !== "resolved" && afterDispose.files.length === 0,
   onPage, inWorker, soughtMeanwhile, afterCancel, afterDispose,
+});
+`;
+}
+
+export function editorDeadWorkers() {
+  return `${prelude}${proxyWorker}
+const bytes = await decodableVideo("h264-1080p.mp4", "vp9-128.webm");
+const hash = await sha256(await bytes.arrayBuffer());
+const hashWorker = "/worker-modules/packages/js/editor/dist/browser/hash-worker-entry.js";
+const settled = (/** @type {Promise<any>} */ promise) => Promise.race([
+  promise.then(() => "resolved", (error) => error?.code ?? String(error)),
+  new Promise((resolve) => setTimeout(() => resolve("waits"), 20000)),
+]);
+let dying = true;
+const dyingAt = (/** @type {string} */ url, /** @type {string} */ reply) => () => {
+  const worker = new Worker(url, { type: "module" });
+  worker.addEventListener("message", ({ data }) => {
+    if (dying && data.type === reply) worker.terminate();
+  });
+  return worker;
+};
+const open = (/** @type {any} */ assets) => {
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor, audio: false, runtimeAssets: { ...runtimeAssets, ...assets } });
+  return { editor, bridge, close: async () => { await bridge.dispose(); editor.dispose(); } };
+};
+const hashing = open({ hashWorkerFactory: dyingAt(hashWorker, "started") });
+let imported = "";
+const importing = await settled(importVideo(hashing.bridge, bytes).then((id) => { imported = id; }));
+const hashed = { importing, sha256: hashing.editor.document.assets[imported]?.fingerprint?.content_sha256 === hash };
+await hashing.close();
+
+const busyUrl = URL.createObjectURL(new Blob([\`onmessage = ({ data }) => navigator.locks.request(data.lifeLock, () => {
+  postMessage({ type: "started", held: true });
+  setTimeout(() => {
+    const end = performance.now() + 2000;
+    while (performance.now() < end);
+    postMessage({ type: "hashed", sha256: "ab".repeat(32) });
+  }, 50);
+  return new Promise(() => {});
+});\`]));
+const busy = open({ hashWorkerFactory: () => new Worker(busyUrl) });
+const busyId = await importVideo(busy.bridge, bytes);
+const busyHash = busy.editor.document.assets[busyId].fingerprint?.content_sha256 === "ab".repeat(32);
+await busy.close();
+
+const proxies = open({ proxyWorkerFactory: dyingAt(proxyWorker, "progress") });
+const id = await importVideo(proxies.bridge, bytes);
+const died = await settled(proxies.bridge.generateProxy(id));
+const left = await proxyFiles();
+dying = false;
+const next = await settled(proxies.bridge.generateProxy(id));
+await proxies.bridge.removeProxies([hash]);
+await proxies.close();
+report({
+  ok: hashed.importing === "resolved" && hashed.sha256 && busyHash && died === "proxy_worker_failed"
+    && left.length === 0 && next === "resolved",
+  hashed, busyHash, died, left, next,
 });
 `;
 }

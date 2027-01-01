@@ -23,7 +23,7 @@ version = "0.17.0"
 
 [[package]]
 name = "alpha2-plugin-beats"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-denoise"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-faces"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-gpu-test-support",
@@ -122,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-matte"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-gpu-test-support",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-object"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-gpu-test-support",
@@ -155,6 +155,7 @@ dependencies = [
 name = "alpha2-plugin-pack"
 version = "0.17.0"
 dependencies = [
+ "object",
  "serde_json",
  "sha2",
  "wasmparser",
@@ -162,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-scenes"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -180,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-silence"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -190,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-track"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -200,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-transcribe"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -1295,6 +1296,15 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-metal",
+]
+
+[[package]]
+name = "object"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

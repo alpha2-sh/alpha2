@@ -7,6 +7,7 @@ use alpha2_media::{AudioBlockProvider, SourceId};
 use crate::{EngineError, EngineProject};
 
 use super::curve_read::stretched_runs;
+use super::resample::read_spans;
 use super::stretch_read::Part;
 use super::{AudioNeed, AudioRenderer, Stages};
 
@@ -224,16 +225,11 @@ impl AudioRenderer {
                 continue;
             };
             let mut complete = true;
-            stretched_runs(
-                snapshot,
-                &clip,
-                read.first,
-                read.window.content,
-                rate,
-                |run, from, length| {
-                    complete &= self.search_stretched(&clip, run, from, length, provider);
-                },
-            );
+            for span in read_spans(&clip, read.first, read.window.content, rate) {
+                stretched_runs(snapshot, &span, rate, |run, from, length| {
+                    complete &= self.search_stretched(&span.clip, run, from, length, provider);
+                });
+            }
             if !complete && !missing_sources.contains(clip.source_id) {
                 missing_sources.push(clip.source_id.clone());
             }

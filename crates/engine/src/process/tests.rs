@@ -6,8 +6,8 @@ use alpha2_time::MediaTime;
 use serde_json::json;
 
 use crate::extract::{
-    Descriptor, MaskFormat, Need, OutputSpec, RequestError, SessionError, Step, SuppliedAudio,
-    SuppliedFrame,
+    Delivery, Descriptor, MaskFormat, Need, OutputSpec, RequestError, SessionError, Step,
+    SuppliedAudio, SuppliedFrame,
 };
 
 use super::{
@@ -58,6 +58,10 @@ impl MediaSink for RecordingSink {
 }
 
 fn project() -> Project {
+    project_of(&json!([]))
+}
+
+fn project_of(sources: &serde_json::Value) -> Project {
     Project::from_json(
         &json!({
             "schema_version": 1,
@@ -69,7 +73,7 @@ fn project() -> Project {
                 "frame_rate": { "num": 30, "den": 1 },
                 "sample_rate": 48_000
             },
-            "sources": [],
+            "sources": sources,
             "timeline": { "tracks": [] }
         })
         .to_string(),
@@ -170,6 +174,43 @@ fn a_block_with_the_source_channels_feeds_the_speakers_delivered_first() {
         .emit(&[audio_block(0, 4, 2)], &mut sink)
         .expect("emit");
     assert_eq!(sink.audio[0].4, backs);
+}
+
+#[test]
+fn damaged_samples_reach_a_processor_as_silence() {
+    let request: ProcessRequest = serde_json::from_value(json!({
+        "processor": "com.example.gain",
+        "version": 1,
+        "input": { "from": "timeline", "range": { "start": 0, "end": 10 } },
+        "outputs": ["audio"]
+    }))
+    .expect("request");
+    let mut session =
+        ProcessSession::new(&project(), &audio_descriptor(), request).expect("session");
+    assert!(matches!(session.next(), Step::PassBoundary { pass: 0, .. }));
+    assert!(matches!(
+        session.next(),
+        Step::Need(Need::TimelineAudio { frames: 4, .. })
+    ));
+    session
+        .supply_audio(SuppliedAudio {
+            speakers: SpeakerLayout::STEREO,
+            samples: vec![
+                0.5,
+                f32::NAN,
+                f32::INFINITY,
+                0.5,
+                0.25,
+                0.25,
+                f32::NEG_INFINITY,
+                0.25,
+            ],
+        })
+        .expect("supply");
+    let Step::Deliver(Delivery::Audio(block)) = session.next() else {
+        panic!("a block")
+    };
+    assert_eq!(block.samples, [0.5, 0.0, 0.0, 0.5, 0.25, 0.25, 0.0, 0.25]);
 }
 
 #[test]
@@ -348,6 +389,66 @@ fn validates_matte_dimensions_max_size_and_monotonic_delivered_times() {
         })
     );
     assert_eq!(sink.masks.len(), 2);
+}
+
+#[test]
+fn a_mask_for_the_frame_at_the_range_end_is_refused_in_a_backward_pass() {
+    let mut descriptor = serde_json::to_value(matte_descriptor()).expect("json");
+    descriptor["input"]["from"] = json!(["source"]);
+    let request = ProcessRequest {
+        processor: "com.example.matte".into(),
+        version: 1,
+        params: serde_json::Map::new(),
+        input: serde_json::from_value(json!({
+            "from": "source",
+            "source_id": "v",
+            "range": { "start": 0, "end": 120_000 },
+            "passes": [{ "start": 119_999, "direction": "backward" }]
+        }))
+        .expect("input"),
+        outputs: BTreeSet::from(["matte".to_owned()]),
+    };
+    let descriptor = serde_json::from_value(descriptor).expect("descriptor");
+    let project = project_of(&json!([{ "id": "v", "kind": "video", "locator": "v.mp4" }]));
+    let mut session = ProcessSession::new(&project, &descriptor, request).expect("session");
+    assert!(matches!(session.next(), Step::PassBoundary { .. }));
+    let mut frame_at = |ticks: i64| {
+        assert!(matches!(
+            session.next(),
+            Step::Need(Need::SourceFrame { .. })
+        ));
+        session
+            .supply_video(SuppliedFrame {
+                pts: MediaTime(ticks),
+                shown_from: MediaTime(ticks),
+                width: 4,
+                height: 4,
+                rgba: vec![255; 64],
+            })
+            .expect("supply");
+    };
+    frame_at(120_000);
+    frame_at(116_000);
+    let Step::Deliver(Delivery::Video(frame)) = session.next() else {
+        panic!("a frame")
+    };
+    assert_eq!(frame.time, MediaTime(116_000));
+    let mut mask_at = |ticks: i64| {
+        let mask = ProcessEmit::MaskFrame {
+            output: "matte".into(),
+            time: MediaTime(ticks),
+            width: 4,
+            height: 4,
+            format: MaskFormat::Luma8,
+            data: vec![128; 16],
+        };
+        session.emit(&[mask], &mut RecordingSink::default())
+    };
+    assert!(matches!(
+        mask_at(120_000),
+        Err(ProcessEmitError::Session(SessionError::InvalidEmit { .. }))
+    ));
+    mask_at(116_000).expect("a delivered frame");
 }
 
 #[test]

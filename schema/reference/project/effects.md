@@ -259,9 +259,12 @@ In a composition used as a group, the image the group node gives its input `inde
 
 The input as it is `offset` later in composition time (earlier when negative): every
 node it is drawn from is sampled at the shifted time, and a clip node shows the clip at
-the matching timeline time, transparent outside the clip. Offsets nest and add. The
-input may not reach a group input, nor the clip node of a composition that an
-adjustment clip or a clip of a composition source shows.
+the matching timeline time. Outside the clip that is the picture of the clips joined to
+it, and transparent where there is none. Clips are joined where one of a track starts at
+the end of another and reads the same source on from there at the same speed and in the
+same direction, as the two parts of a cut do. Offsets nest and add. The input may not
+reach a group input, nor the clip node of a composition that an adjustment clip or a clip
+of a composition source shows.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|

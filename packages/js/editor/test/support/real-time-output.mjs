@@ -67,6 +67,14 @@ export class Output extends EventTarget {
     Output.latest = this;
     this.timer = setInterval(() => this.#play(), 10);
   }
+  createGain() {
+    return {
+      context: this,
+      gain: { value: 1, setValueAtTime() {}, setTargetAtTime() {} },
+      connect() {},
+      disconnect() {},
+    };
+  }
   #play() {
     const now = performance.now();
     const frames = Math.floor(((now - this.#at) / 1000) * this.sampleRate);

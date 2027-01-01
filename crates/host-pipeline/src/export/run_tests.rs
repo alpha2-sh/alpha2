@@ -712,6 +712,7 @@ fn cursor_picks(path: &std::path::Path, frames: &[i64], times: &[MediaTime]) -> 
         media_time,
         following: false,
         reduction: 1,
+        covers: false,
     };
     times
         .iter()
@@ -1305,6 +1306,7 @@ fn random_reads_over_more_cursors_than_the_limit_show_the_same_frames() {
             ),
             following: false,
             reduction: 1,
+            covers: false,
         };
         assert_eq!(
             shown(&mut few, &need, index),
@@ -1350,6 +1352,7 @@ fn every_clip_of_an_image_source_shares_one_decoded_still() {
             media_time: MediaTime::ZERO,
             following: false,
             reduction: 1,
+            covers: false,
         };
         sources
             .frame(&need, clip, &CancelToken::default())
@@ -1378,6 +1381,7 @@ fn the_frames_a_cursor_holds_count_against_the_budget() {
         media_time: MediaTime::ZERO,
         following: false,
         reduction: 1,
+        covers: false,
     };
     sources
         .frame(&need, 0, &CancelToken::default())
@@ -1489,6 +1493,7 @@ fn the_decoders_of_closed_streams_are_reported_once_per_source() {
             media_time: MediaTime::ZERO,
             following: false,
             reduction: 1,
+            covers: false,
         };
         let index = u64::try_from(index).expect("small");
         sources
@@ -2387,6 +2392,7 @@ fn vfr_need(ticks: i64, following: bool) -> FrameNeed {
         media_time: MediaTime::from_ticks(ticks),
         following,
         reduction: 1,
+        covers: false,
     }
 }
 
@@ -2487,6 +2493,7 @@ fn need_of(source: &str, frame: i64) -> FrameNeed {
         media_time: MediaTime::from_ticks(frame * alpha2_time::TICKS_PER_SECOND / 30),
         following: false,
         reduction: 1,
+        covers: false,
     }
 }
 
@@ -2618,6 +2625,7 @@ fn a_layer_scaled_up_by_an_edit_is_prepared_again() {
     let mut stored = |reduction| {
         let need = FrameNeed {
             reduction,
+            covers: false,
             ..need_of("a", 0)
         };
         cache
@@ -2829,6 +2837,7 @@ where
         media_time: time,
         following: false,
         reduction: 1,
+        covers: false,
     };
     match sources.frame(&need, 0, cancel)? {
         Some(SourceFrame::Cpu(frame)) => Ok(frame.pts.ticks() * 30 / alpha2_time::TICKS_PER_SECOND),
@@ -2966,6 +2975,7 @@ fn v_need(time: MediaTime) -> FrameNeed {
         media_time: time,
         following: false,
         reduction: 1,
+        covers: false,
     }
 }
 

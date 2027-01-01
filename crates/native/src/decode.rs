@@ -7,6 +7,7 @@ use std::io::{Read, Seek};
 use std::time::{Duration, Instant};
 
 use crate::alpha::{AlphaCompanion, RawFrame};
+use crate::expected_pictures::{ExpectedPictures, Missing};
 use crate::file_end::FileEnd;
 use crate::recovery::{
     DecodeDiagnostics, DecodePolicy, FfmpegRecovery, Recovery, WorkBudget,
@@ -167,6 +168,7 @@ pub struct NativeDecoder {
     /// ([`Self::presentation_deadline`]).
     slack: MediaTime,
     times: PictureTimes,
+    expected: ExpectedPictures,
     /// Packets read ahead for [`Self::slack`], consumed before the demuxer until a seek drops them.
     prefetched: Prefetched,
     /// What this decoder does not decode of its stream (an alpha channel, extra layers).
@@ -496,7 +498,7 @@ impl NativeAudioDecoder {
             .ok_or(DecodeError::OutOfRange)?;
         let time_base = stream.time_base;
         let first = first_packet(&prefetched, selected).map(packet_bytes);
-        let seek_preroll = stream_seek_preroll(&stream.codecpar(), first.as_deref());
+        let seek_preroll = stream_seek_preroll(&stream.codecpar(), first);
         // ADTS has no timestamps: the `aac` demuxer counts each packet as `frame_size` samples at
         // the starting rate, whatever rate a later header names.
         let made_up = (input.iformat().name() == c"aac")
@@ -1394,6 +1396,7 @@ impl NativeDecoder {
         let (prefetched, slack) = read_presentation_slack(&mut input, video_index, time_base);
         let (alpha, alpha_dropped) =
             alpha_companion(alpha, &prefetched, video_index, threads, time_base)?;
+        let expected = ExpectedPictures::of(decoder.codec_id, &recipe.record());
         Ok(Self {
             time_base,
             file_end: FileEnd::default(),
@@ -1421,6 +1424,7 @@ impl NativeDecoder {
             recovery: Recovery::new(crate::recovery::time_base(time_base)),
             slack,
             times: PictureTimes::new(stores_decode_order(first_packet(&prefetched, video_index))),
+            expected,
             prefetched,
             dropped_layer: alpha_dropped.or(dropped_layer),
             alpha,
@@ -1575,6 +1579,7 @@ impl NativeDecoder {
         let (alpha, alpha_dropped) =
             alpha_companion(alpha, &prefetched, video_index, threads, time_base)
                 .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
+        let expected = ExpectedPictures::of(decoder.codec_id, &recipe.record());
         Ok(Self {
             time_base,
             file_end: FileEnd::default(),
@@ -1602,6 +1607,7 @@ impl NativeDecoder {
             recovery: Recovery::hardware(crate::recovery::time_base(time_base)),
             slack,
             times: PictureTimes::new(stores_decode_order(first_packet(&prefetched, video_index))),
+            expected,
             prefetched,
             dropped_layer: alpha_dropped.or(dropped_layer),
             alpha,
@@ -1664,6 +1670,8 @@ impl NativeDecoder {
             self.stages.receive_frame = self.stages.receive_frame.saturating_add(started.elapsed());
             match received {
                 Ok(mut frame) => {
+                    let missing = self.expected.came(crate::recovery::pts(frame.pts));
+                    self.report_missing(missing)?;
                     let duration = self.packet_duration();
                     self.times
                         .place(&mut frame, self.decoder.has_b_frames, duration);
@@ -1726,7 +1734,9 @@ impl NativeDecoder {
     /// picture's own (broadcast streams may change it), else the probed one.
     pub(crate) fn picture_sample_aspect_ratio(&self, frame: &AVFrame) -> SampleAspectRatio {
         // A ratio the container declares is the probed one, and overrides the picture's.
-        if declared_sar(self.input.streams()[self.video_index].sample_aspect_ratio).is_some() {
+        if is_still(&self.input)
+            || declared_sar(self.input.streams()[self.video_index].sample_aspect_ratio).is_some()
+        {
             return self.sample_aspect_ratio;
         }
         declared_sar(frame.sample_aspect_ratio).unwrap_or(self.sample_aspect_ratio)
@@ -1743,6 +1753,7 @@ impl NativeDecoder {
         let started = Instant::now();
         self.recovery.reset_progress();
         self.times.flush();
+        self.expected.flush();
         self.decoder.flush_buffers();
         if let Some(companion) = &mut self.alpha {
             companion.flush();
@@ -2049,6 +2060,7 @@ impl NativeDecoder {
         match self.recipe.open_with(record) {
             Ok(decoder) => {
                 self.decoder = decoder;
+                self.expected = ExpectedPictures::of(self.decoder.codec_id, record);
                 self.next_record = None;
                 Ok(())
             }
@@ -2078,7 +2090,19 @@ impl NativeDecoder {
             return Err(refused_entry(&error));
         }
         self.recovery
-            .video_decoder_error(self.decoder.codec_id, error, stage, pts)
+            .video_decoder_error(self.decoder.codec_id, error, stage, pts)?;
+        self.expected
+            .damage_reported(pts.and_then(crate::recovery::pts));
+        Ok(())
+    }
+
+    fn report_missing(&mut self, missing: Option<Missing>) -> Result<(), DecodeError> {
+        let Some(Missing { first, count }) = missing else {
+            return Ok(());
+        };
+        let detail = format!("the decoder gave no picture for {count} packets");
+        self.recovery
+            .corrupt_with_detail("video missing picture", Some(first), Some(detail))
     }
 
     fn send_end(&mut self) -> Result<(), DecodeError> {
@@ -2131,6 +2155,8 @@ impl NativeDecoder {
                 return Ok(Some(frame));
             }
             if self.draining {
+                let missing = self.expected.drained();
+                self.report_missing(missing)?;
                 self.change_after_draining()?;
                 continue;
             }
@@ -2139,6 +2165,8 @@ impl NativeDecoder {
                     self.send_end()?;
                     continue;
                 }
+                let missing = self.expected.drained();
+                self.report_missing(missing)?;
                 self.recovery.video_eof()?;
                 return Ok(None);
             }
@@ -2206,6 +2234,7 @@ impl NativeDecoder {
         match sent {
             Ok(()) => {
                 self.times.sent(packet);
+                self.expected.sent(packet);
                 Ok(true)
             }
             Err(RsmpegError::DecoderFullError) => Ok(false),
@@ -2763,11 +2792,15 @@ pub(crate) fn fatal_demux_failure(
 
 const STILL_IMAGE_FORMATS: [&CStr; 3] = [c"jpeg_pipe", c"png_pipe", c"webp_pipe"];
 
+fn is_still(input: &DemuxInput) -> bool {
+    STILL_IMAGE_FORMATS.contains(&input.iformat().name())
+}
+
 fn still_image_orientation(
     input: &DemuxInput,
     source: &SourceLocation,
 ) -> Result<Option<Orientation>, DecodeError> {
-    if !STILL_IMAGE_FORMATS.contains(&input.iformat().name()) {
+    if !is_still(input) {
         return Ok(None);
     }
     Ok(still_info(source)?.map(|still| still.orientation))
@@ -2815,6 +2848,7 @@ pub(crate) fn probe_context(
     } else {
         None
     };
+    let still = is_still(input);
     let streams = input
         .streams()
         .iter()
@@ -2854,10 +2888,11 @@ pub(crate) fn probe_context(
                     .and_then(orientation_from_display)
                     .or_else(|| still_orientation.filter(|_| Some(index) == selected_video))
                     .unwrap_or_else(|| Orientation::rotated(stream_rotation(stream.metadata()))),
-                sample_aspect_ratio: guess_sar(
-                    stream.sample_aspect_ratio,
-                    parameters.sample_aspect_ratio,
-                ),
+                sample_aspect_ratio: if still {
+                    SampleAspectRatio::default()
+                } else {
+                    guess_sar(stream.sample_aspect_ratio, parameters.sample_aspect_ratio)
+                },
                 color: if kind == StreamKind::Video {
                     color_metadata(&parameters)
                 } else {

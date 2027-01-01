@@ -1,5 +1,6 @@
 //! Caption cues built from a `words` data set.
 
+use crate::joined_span::joined_spans;
 use alpha2_model::{
     CaptionCue, Captions, CaptionsFromWords, DataAnchor, DataValues, DataWord, MAX_DATA_WORDS,
     MAX_DERIVED_CUES, MAX_PROJECT_DERIVED_WORDS, ModelError, Project, SpeakerLabel, TimeMap,
@@ -93,7 +94,8 @@ fn middle(word: &DataWord) -> MediaTime {
 /// `from_words` in timeline time).
 ///
 /// Source-anchored words map through each forward, loop, or curve clip on the target track,
-/// clipped per clip and monotonic time stretch so cues never span cuts.
+/// clipped per clip and monotonic time stretch so cues never span cuts. Clips that continue each
+/// other, as the parts of a cut that removes nothing do, count as one.
 ///
 /// # Errors
 /// Returns [`ModelError::TooManyDerivedCues`] if mapped words exceed
@@ -142,7 +144,7 @@ fn derived_cues(
     else {
         return Ok((Vec::new(), 0));
     };
-    let mut clips = words_track
+    let clips = words_track
         .clips
         .iter()
         .filter(|clip| {
@@ -153,19 +155,20 @@ fn derived_cues(
                 )
         })
         .collect::<Vec<_>>();
-    clips.sort_by_key(|clip| clip.timeline_range.start());
+    let mut spans = joined_spans(&clips);
+    spans.sort_by_key(|span| span.timeline_range.start());
     let rate = project.settings.frame_rate;
     let mut cues: Vec<CaptionCue> = Vec::new();
     let mut mapped_words = 0_usize;
     let spoken = WordsByMiddle::new(words);
-    for clip in clips {
+    for span in spans {
         let Some(times) =
-            crate::ClipTimes::new(clip.timeline_range, clip.source_range, &clip.time_map, rate)
+            crate::ClipTimes::new(span.timeline_range, span.source_range, &span.time_map, rate)
         else {
             continue;
         };
         let mut passes: BTreeMap<usize, Vec<DataWord>> = BTreeMap::new();
-        for word in spoken.inside(clip.source_range) {
+        for word in spoken.inside(span.source_range) {
             let Some(ranges) = times.timeline_ranges(word.start, word.end) else {
                 continue;
             };

@@ -7,6 +7,7 @@
 //! every compose field can be a parameter. One binding makes at most [`MAX_BOUND_VALUES`] values,
 //! and with its templates expanded nests no deeper than the JSON reader reads: 127 levels.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
@@ -33,6 +34,17 @@ pub const MAX_BOUND_VALUES: usize = 100_000;
 
 /// Bytes of a string that count as one bound value.
 const STRING_BYTES_PER_VALUE: usize = 64;
+
+const LINE_BREAK: char = '\n';
+
+const PARAM_KEYS: [&str; 6] = [
+    "name",
+    "type",
+    "title",
+    "description",
+    "default",
+    "required",
+];
 
 /// Keys whose string values are names, not text, so `{{...}}` in them is left alone.
 const NAME_KEYS: [&str; 2] = ["type", "id"];
@@ -308,19 +320,15 @@ fn param(entry: &Value, trail: &mut Trail, budget: &mut Budget) -> Result<Param,
         })?
         .to_owned();
     let kind = param_kind(object, trail, budget)?;
+    let fields = Fields { object, trail };
     let default = object.get("default").cloned();
-    let required = object
-        .get("required")
-        .and_then(Value::as_bool)
-        .unwrap_or(default.is_none());
-    let text = |field: &str| object.get(field).and_then(Value::as_str).map(str::to_owned);
     let param = Param {
         name,
         kind,
-        title: text("title"),
-        description: text("description"),
+        title: fields.text("title")?,
+        description: fields.text("description")?,
+        required: fields.flag("required")?.unwrap_or(default.is_none()),
         default,
-        required,
     };
     if let Some(default) = &param.default {
         trail.under("default", |trail| {
@@ -330,97 +338,173 @@ fn param(entry: &Value, trail: &mut Trail, budget: &mut Budget) -> Result<Param,
     Ok(param)
 }
 
-/// A parameter's type and the checks it declares.
+struct Fields<'a> {
+    object: &'a Map<String, Value>,
+    trail: &'a Trail,
+}
+
+impl Fields<'_> {
+    fn read<T>(
+        &self,
+        field: &str,
+        takes: &str,
+        read: impl FnOnce(&Value) -> Option<T>,
+    ) -> Result<Option<T>, ComposeError> {
+        let given = self.object.get(field).filter(|value| !value.is_null());
+        given
+            .map(|value| {
+                read(value).ok_or_else(|| {
+                    error(
+                        &self.trail.field(field),
+                        format!("{field} takes {takes}, not {value}"),
+                    )
+                })
+            })
+            .transpose()
+    }
+
+    fn count(&self, field: &str) -> Result<Option<u64>, ComposeError> {
+        self.read(field, "a whole number, 0 or more", Value::as_u64)
+    }
+
+    fn number(&self, field: &str) -> Result<Option<f64>, ComposeError> {
+        self.read(field, "a number", Value::as_f64)
+    }
+
+    fn flag(&self, field: &str) -> Result<Option<bool>, ComposeError> {
+        self.read(field, "true or false", Value::as_bool)
+    }
+
+    fn text(&self, field: &str) -> Result<Option<String>, ComposeError> {
+        self.read(field, "text", |value| value.as_str().map(str::to_owned))
+    }
+
+    fn range<T: PartialOrd + std::fmt::Display>(
+        &self,
+        least: (&str, Option<T>),
+        most: (&str, Option<T>),
+    ) -> Result<(Option<T>, Option<T>), ComposeError> {
+        if let (Some(low), Some(high)) = (&least.1, &most.1)
+            && low > high
+        {
+            return Err(error(
+                &self.trail.field(least.0),
+                format!("{} is {low}, above {}, which is {high}", least.0, most.0),
+            ));
+        }
+        Ok((least.1, most.1))
+    }
+
+    fn counts(&self, least: &str, most: &str) -> Result<(Option<u64>, Option<u64>), ComposeError> {
+        let fewest = self.count(least)?;
+        if let Some(fewest) = fewest.filter(|fewest| *fewest > MAX_BOUND_VALUES as u64) {
+            return Err(error(
+                &self.trail.field(least),
+                format!("{fewest} is more than a binding makes ({MAX_BOUND_VALUES} values)"),
+            ));
+        }
+        self.range((least, fewest), (most, self.count(most)?))
+    }
+
+    fn numbers(&self, least: &str, most: &str) -> Result<(Option<f64>, Option<f64>), ComposeError> {
+        self.range((least, self.number(least)?), (most, self.number(most)?))
+    }
+
+    fn only(&self, kind: &str, rules: &[&str]) -> Result<(), ComposeError> {
+        let mut fields = self.object.keys().map(String::as_str);
+        match fields.find(|field| !PARAM_KEYS.contains(field) && !rules.contains(field)) {
+            None => Ok(()),
+            Some(field) => Err(error(
+                &self.trail.field(field),
+                format!(
+                    "{field} is not a field of a {kind} parameter; they are {}",
+                    [&PARAM_KEYS, rules].concat().join(", ")
+                ),
+            )),
+        }
+    }
+}
+
 fn param_kind(
     object: &Map<String, Value>,
     trail: &mut Trail,
     budget: &mut Budget,
 ) -> Result<ParamKind, ComposeError> {
-    let u64_field = |field: &str| object.get(field).and_then(Value::as_u64);
-    let f64_field = |field: &str| object.get(field).and_then(Value::as_f64);
-    // A minimum no binding can meet is refused here, before sample data is made for it.
-    let minimum = |field: &str| match u64_field(field) {
-        Some(least) if least > MAX_BOUND_VALUES as u64 => Err(error(
-            &trail.field(field),
-            format!("{least} is more than a binding makes ({MAX_BOUND_VALUES} values)"),
-        )),
-        least => Ok(least),
-    };
-    Ok(match object.get("type").and_then(Value::as_str) {
-        Some("text") => ParamKind::Text {
-            min_chars: minimum("min_chars")?,
-            max_chars: u64_field("max_chars"),
-            multiline: object
-                .get("multiline")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        },
-        Some("media") => ParamKind::Media {
-            accept: match object.get("accept") {
-                None => vec!["image".to_owned(), "video".to_owned()],
-                Some(Value::Array(kinds)) => kinds
-                    .iter()
-                    .map(|kind| match kind.as_str() {
-                        Some(kind @ ("image" | "video")) => Ok(kind.to_owned()),
-                        _ => Err(error(
-                            &trail.field("accept"),
-                            "accept lists `image` and `video`",
-                        )),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-                Some(_) => {
-                    return Err(error(&trail.field("accept"), "accept is a list"));
-                }
-            },
-            rules: rules(
-                object,
-                &[
-                    "aspect",
-                    "min_width",
-                    "min_height",
-                    "min_duration",
-                    "max_duration",
-                ],
-            ),
-        },
-        Some("audio") => ParamKind::Audio {
-            rules: rules(object, &["min_duration", "max_duration"]),
-        },
-        Some("number") => ParamKind::Number {
-            min: f64_field("min"),
-            max: f64_field("max"),
-        },
-        Some("bool") => ParamKind::Bool,
+    let kind = object.get("type").and_then(Value::as_str);
+    let fields = Fields { object, trail };
+    let only = |rules: &[&str]| fields.only(kind.unwrap_or_default(), rules);
+    Ok(match kind {
+        Some("text") => {
+            only(&["min_chars", "max_chars", "multiline"])?;
+            let (min_chars, max_chars) = fields.counts("min_chars", "max_chars")?;
+            ParamKind::Text {
+                min_chars,
+                max_chars,
+                multiline: fields.flag("multiline")?.unwrap_or(false),
+            }
+        }
+        Some("media") => {
+            let names = [
+                "aspect",
+                "min_width",
+                "min_height",
+                "min_duration",
+                "max_duration",
+            ];
+            only(&[&["accept"], &names[..]].concat())?;
+            fields.read("aspect", "a number or text", |value| {
+                (value.is_number() || value.is_string()).then_some(())
+            })?;
+            fields.count("min_width")?;
+            fields.count("min_height")?;
+            fields.numbers("min_duration", "max_duration")?;
+            ParamKind::Media {
+                accept: fields
+                    .read("accept", "a list of `image` and `video`", accepted)?
+                    .unwrap_or_else(|| vec!["image".to_owned(), "video".to_owned()]),
+                rules: rules(object, &names),
+            }
+        }
+        Some("audio") => {
+            let names = ["min_duration", "max_duration"];
+            only(&names)?;
+            fields.numbers("min_duration", "max_duration")?;
+            ParamKind::Audio {
+                rules: rules(object, &names),
+            }
+        }
+        Some("number") => {
+            only(&["min", "max"])?;
+            let (min, max) = fields.numbers("min", "max")?;
+            ParamKind::Number { min, max }
+        }
         Some("enum") => {
-            let values = object
-                .get("values")
-                .and_then(Value::as_array)
+            only(&["values"])?;
+            let takes = "a list of choices, each a string or `{value, title}`";
+            let values = fields
+                .read("values", takes, choices)?
                 .filter(|values| !values.is_empty())
-                .ok_or_else(|| error(&trail.field("values"), "an enum lists its values"))?
-                .iter()
-                .map(|value| {
-                    value
-                        .as_str()
-                        .or_else(|| value.get("value").and_then(Value::as_str))
-                        .map(str::to_owned)
-                        .ok_or_else(|| {
-                            error(
-                                &trail.field("values"),
-                                "a value is a string or `{value, title}`",
-                            )
-                        })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+                .ok_or_else(|| error(&trail.field("values"), "an enum lists its values"))?;
             ParamKind::Enum(values)
         }
-        Some("color") => ParamKind::Color,
-        Some("font") => ParamKind::Font,
-        Some("node") => ParamKind::Node,
-        Some("list") => ParamKind::List {
-            min_items: minimum("min_items")?,
-            max_items: u64_field("max_items"),
-            item: trail.under("item", |trail| params(object.get("item"), trail, budget))?,
-        },
+        Some("list") => {
+            only(&["min_items", "max_items", "item"])?;
+            let (min_items, max_items) = fields.counts("min_items", "max_items")?;
+            ParamKind::List {
+                min_items,
+                max_items,
+                item: trail.under("item", |trail| params(object.get("item"), trail, budget))?,
+            }
+        }
+        Some(plain @ ("bool" | "color" | "font" | "node")) => {
+            only(&[])?;
+            match plain {
+                "bool" => ParamKind::Bool,
+                "color" => ParamKind::Color,
+                "font" => ParamKind::Font,
+                _ => ParamKind::Node,
+            }
+        }
         other => {
             return Err(error(
                 &trail.field("type"),
@@ -432,6 +516,30 @@ fn param_kind(
             ));
         }
     })
+}
+
+fn accepted(kinds: &Value) -> Option<Vec<String>> {
+    let kinds = kinds.as_array()?.iter().map(Value::as_str);
+    kinds
+        .map(|kind| kind.filter(|kind| ["image", "video"].contains(kind)))
+        .map(|kind| kind.map(str::to_owned))
+        .collect()
+}
+
+fn choices(values: &Value) -> Option<Vec<String>> {
+    let choice = |value: &Value| match value {
+        Value::String(choice) => Some(choice.clone()),
+        Value::Object(fields)
+            if fields
+                .keys()
+                .all(|field| ["value", "title"].contains(&field.as_str()))
+                && fields.get("title").is_none_or(Value::is_string) =>
+        {
+            fields.get("value")?.as_str().map(str::to_owned)
+        }
+        _ => None,
+    };
+    values.as_array()?.iter().map(choice).collect()
 }
 
 fn rules(object: &Map<String, Value>, names: &[&str]) -> Map<String, Value> {
@@ -481,7 +589,7 @@ fn check_value(
                     ),
                 ));
             }
-            if !multiline && text.contains('\n') {
+            if !multiline && text.contains(LINE_BREAK) {
                 return Err(error(trail.render(), format!("{} is one line", param.name)));
             }
         }
@@ -656,6 +764,116 @@ fn resolve(
     Ok(resolved)
 }
 
+enum Directive<'a> {
+    Param {
+        name: &'a str,
+    },
+    If {
+        name: &'a str,
+        then: Option<&'a Value>,
+        otherwise: Option<&'a Value>,
+    },
+    Switch {
+        name: &'a str,
+        cases: Option<&'a Map<String, Value>>,
+        default: Option<&'a Value>,
+    },
+    Each {
+        name: &'a str,
+        alias: &'a str,
+        node: &'a Value,
+    },
+}
+
+impl<'a> Directive<'a> {
+    const FIELDS: [(&'static str, &'static [&'static str], &'static str); 4] = [
+        ("$param", &[], "a parameter"),
+        ("$if", &["then", "else"], "a parameter"),
+        ("$switch", &["cases", "default"], "an enum parameter"),
+        ("$each", &["as", "node"], "a list parameter"),
+    ];
+
+    fn read(object: &'a Map<String, Value>, trail: &Trail) -> Result<Option<Self>, ComposeError> {
+        let Some((directive, fields, named, name)) = Self::FIELDS
+            .into_iter()
+            .find_map(|(key, fields, named)| Some((key, fields, named, object.get(key)?)))
+        else {
+            return Ok(None);
+        };
+        let name = name
+            .as_str()
+            .ok_or_else(|| error(trail.render(), format!("`{directive}` names {named}")))?;
+        let given = object.keys().map(String::as_str);
+        for field in given.filter(|field| *field != directive) {
+            if fields.is_empty() {
+                return Err(error(
+                    trail.render(),
+                    format!("a `{directive}` object has no other fields"),
+                ));
+            }
+            if !fields.contains(&field) {
+                return Err(error(
+                    &trail.field(field),
+                    format!(
+                        "{field} is not a field of `{directive}`; they are {}",
+                        fields.join(", ")
+                    ),
+                ));
+            }
+        }
+        Ok(Some(match directive {
+            "$param" => Self::Param { name },
+            "$if" => Self::If {
+                name,
+                then: object.get("then"),
+                otherwise: object.get("else"),
+            },
+            "$switch" => Self::Switch {
+                name,
+                cases: object
+                    .get("cases")
+                    .map(|cases| {
+                        cases.as_object().ok_or_else(|| {
+                            error(&trail.field("cases"), "`cases` holds a value per choice")
+                        })
+                    })
+                    .transpose()?,
+                default: object.get("default"),
+            },
+            _ => Self::Each {
+                name,
+                alias: object
+                    .get("as")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| error(trail.render(), "`$each` names each item with `as`"))?,
+                node: object
+                    .get("node")
+                    .ok_or_else(|| error(trail.render(), "`$each` repeats a `node`"))?,
+            },
+        }))
+    }
+}
+
+fn check_directives(value: &Value, trail: &mut Trail) -> Result<(), ComposeError> {
+    match value {
+        Value::Object(object) => {
+            Directive::read(object, trail)?;
+            for (field, inner) in object {
+                trail.under(field, |trail| check_directives(inner, trail))?;
+            }
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                trail.index(index);
+                check_directives(item, trail)?;
+                trail.pop();
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// What evaluating a piece of the template gives.
 enum Eval {
     Value(Value),
@@ -783,6 +1001,15 @@ impl<'a> Known<'a> {
         let params = trail.under("params", |trail| {
             parse_params(self.document.get("params"), trail)
         })?;
+        for (field, value) in self.document.as_object().into_iter().flatten() {
+            let in_the_body = match self.header.kind {
+                Kind::Node => field == "node",
+                Kind::Video => field != "template" && field != "params",
+            };
+            if in_the_body {
+                trail.under(field, |trail| check_directives(value, trail))?;
+            }
+        }
         Ok(self.params.get_or_init(|| params))
     }
 }
@@ -863,99 +1090,82 @@ impl Binder<'_> {
         scope: &Scope<'_>,
         trail: &mut Trail,
     ) -> Result<Option<Eval>, ComposeError> {
-        if let Some(name) = object.get("$param") {
-            let name = name
-                .as_str()
-                .ok_or_else(|| error(trail.render(), "`$param` names a parameter"))?;
-            if object.len() != 1 {
-                return Err(error(
-                    trail.render(),
-                    "a `$param` object has no other fields",
-                ));
-            }
-            return match scope.lookup(name) {
-                None => Ok(Some(Eval::Absent)),
-                Some(value) => {
-                    // The directive object itself was counted as one value.
-                    let copied = cost(value, self.budget.room()).saturating_sub(1);
-                    self.budget.make(copied, trail.render())?;
-                    let around_the_directive = self.open_levels - 1;
-                    if around_the_directive + nested_levels(value) > MAX_LEVELS {
-                        return Err(nested_too_deep(trail.render()));
-                    }
-                    Ok(Some(Eval::Value(value.clone())))
-                }
-            };
-        }
-        if let Some(name) = object.get("$if") {
-            let name = name
-                .as_str()
-                .ok_or_else(|| error(trail.render(), "`$if` names a parameter"))?;
-            let branch = if is_set(scope.lookup(name)) {
-                "then"
-            } else {
-                "else"
-            };
-            return match object.get(branch) {
-                Some(node) => trail
-                    .under(branch, |trail| self.eval(node, scope, None, trail))
-                    .map(Some),
-                None => Ok(Some(Eval::Absent)),
-            };
-        }
-        if let Some(name) = object.get("$switch") {
-            let name = name
-                .as_str()
-                .ok_or_else(|| error(trail.render(), "`$switch` names an enum parameter"))?;
-            let chosen = scope.lookup(name).and_then(Value::as_str);
-            let cases = object.get("cases").and_then(Value::as_object);
-            let case = chosen
-                .and_then(|chosen| Some((chosen, cases.and_then(|cases| cases.get(chosen))?)));
-            let eval = if let Some((chosen, node)) = case {
-                trail.under("cases", |trail| {
-                    trail.under(chosen, |trail| self.eval(node, scope, None, trail))
-                })?
-            } else if let Some(node) = object.get("default") {
-                trail.under("default", |trail| self.eval(node, scope, None, trail))?
-            } else {
-                Eval::Absent
-            };
-            return Ok(Some(eval));
-        }
-        if let Some(name) = object.get("$each") {
-            let name = name
-                .as_str()
-                .ok_or_else(|| error(trail.render(), "`$each` names a list parameter"))?;
-            let alias = object
-                .get("as")
-                .and_then(Value::as_str)
-                .ok_or_else(|| error(trail.render(), "`$each` names each item with `as`"))?;
-            let node = object
-                .get("node")
-                .ok_or_else(|| error(trail.render(), "`$each` repeats a `node`"))?;
-            let items = scope
-                .lookup(name)
-                .and_then(Value::as_array)
-                .map_or(&[][..], Vec::as_slice);
-            let mut out = Vec::with_capacity(items.len());
-            trail.key("node");
-            for (index, item) in items.iter().enumerate() {
-                let inner = Scope {
-                    values: Map::new(),
-                    item: Some((alias, item, json!(index))),
-                    parent: Some(scope),
-                    template: scope.template,
+        let Some(directive) = Directive::read(object, trail)? else {
+            return Ok(None);
+        };
+        let eval = match directive {
+            Directive::Param { name } => {
+                let Some(value) = scope.lookup(name) else {
+                    return Ok(Some(Eval::Absent));
                 };
-                match self.eval(node, &inner, None, trail)? {
-                    Eval::Value(value) => out.push(value),
-                    Eval::Absent => {}
-                    Eval::Splice(values) => out.extend(values),
+                // The directive object itself was counted as one value.
+                let copied = cost(value, self.budget.room()).saturating_sub(1);
+                self.budget.make(copied, trail.render())?;
+                let around_the_directive = self.open_levels - 1;
+                if around_the_directive + nested_levels(value) > MAX_LEVELS {
+                    return Err(nested_too_deep(trail.render()));
+                }
+                Eval::Value(value.clone())
+            }
+            Directive::If {
+                name,
+                then,
+                otherwise,
+            } => {
+                let (branch, node) = if is_set(scope.lookup(name)) {
+                    ("then", then)
+                } else {
+                    ("else", otherwise)
+                };
+                match node {
+                    Some(node) => {
+                        trail.under(branch, |trail| self.eval(node, scope, None, trail))?
+                    }
+                    None => Eval::Absent,
                 }
             }
-            trail.pop();
-            return Ok(Some(Eval::Splice(out)));
-        }
-        Ok(None)
+            Directive::Switch {
+                name,
+                cases,
+                default,
+            } => {
+                let chosen = scope.lookup(name).and_then(Value::as_str);
+                let case = chosen.and_then(|chosen| Some((chosen, cases?.get(chosen)?)));
+                if let Some((chosen, node)) = case {
+                    trail.under("cases", |trail| {
+                        trail.under(chosen, |trail| self.eval(node, scope, None, trail))
+                    })?
+                } else if let Some(node) = default {
+                    trail.under("default", |trail| self.eval(node, scope, None, trail))?
+                } else {
+                    Eval::Absent
+                }
+            }
+            Directive::Each { name, alias, node } => {
+                let items = scope
+                    .lookup(name)
+                    .and_then(Value::as_array)
+                    .map_or(&[][..], Vec::as_slice);
+                let mut out = Vec::with_capacity(items.len());
+                trail.key("node");
+                for (index, item) in items.iter().enumerate() {
+                    let inner = Scope {
+                        values: Map::new(),
+                        item: Some((alias, item, json!(index))),
+                        parent: Some(scope),
+                        template: scope.template,
+                    };
+                    match self.eval(node, &inner, None, trail)? {
+                        Eval::Value(value) => out.push(value),
+                        Eval::Absent => {}
+                        Eval::Splice(values) => out.extend(values),
+                    }
+                }
+                trail.pop();
+                Eval::Splice(out)
+            }
+        };
+        Ok(Some(eval))
     }
 
     fn eval_object(
@@ -1076,10 +1286,8 @@ impl Binder<'_> {
         let params = template.params(trail)?;
         trail.pop();
         let values = match written {
-            Data::With => trail.under("with", |trail| {
-                resolve(params, &data, trail, &mut self.budget)
-            })?,
-            Data::Beside => resolve(params, &data, trail, &mut self.budget)?,
+            Data::With => trail.under("with", |trail| self.values(params, &data, trail))?,
+            Data::Beside => self.values(params, &data, trail)?,
         };
         trail.template(id);
         let node =
@@ -1098,6 +1306,62 @@ impl Binder<'_> {
             }
         }
         Ok(Value::Object(stack))
+    }
+
+    fn expand(
+        &mut self,
+        params: &[Param],
+        data: &Value,
+        trail: &mut Trail,
+    ) -> Result<Value, ComposeError> {
+        let Value::Object(given) = data else {
+            return Ok(data.clone());
+        };
+        let kinds = params
+            .iter()
+            .map(|param| (param.name.as_str(), &param.kind))
+            .collect::<BTreeMap<_, _>>();
+        let mut expanded = Map::with_capacity(given.len());
+        for (name, value) in given {
+            trail.key(name);
+            let value = match (kinds.get(name.as_str()), value) {
+                (Some(ParamKind::Node), _) => {
+                    match self.eval(value, &Scope::default(), None, trail)? {
+                        Eval::Value(value) => value,
+                        _ => Value::Null,
+                    }
+                }
+                (Some(ParamKind::List { item, .. }), Value::Array(entries)) => {
+                    let mut items = Vec::with_capacity(entries.len());
+                    for (index, entry) in entries.iter().enumerate() {
+                        trail.index(index);
+                        items.push(self.expand(item, entry, trail)?);
+                        trail.pop();
+                    }
+                    Value::Array(items)
+                }
+                _ => value.clone(),
+            };
+            trail.pop();
+            expanded.insert(name.clone(), value);
+        }
+        Ok(Value::Object(expanded))
+    }
+
+    fn values(
+        &mut self,
+        params: &[Param],
+        data: &Value,
+        trail: &mut Trail,
+    ) -> Result<Map<String, Value>, ComposeError> {
+        let values = resolve(params, data, trail, &mut self.budget)?;
+        if !takes_nodes(params) {
+            return Ok(values);
+        }
+        match self.expand(params, &Value::Object(values), trail)? {
+            Value::Object(values) => Ok(values),
+            _ => Ok(Map::new()),
+        }
     }
 
     fn body(
@@ -1136,6 +1400,14 @@ impl Binder<'_> {
             }
         }
     }
+}
+
+fn takes_nodes(params: &[Param]) -> bool {
+    params.iter().any(|param| match &param.kind {
+        ParamKind::Node => true,
+        ParamKind::List { item, .. } => takes_nodes(item),
+        _ => false,
+    })
 }
 
 fn nested_too_deep(path: &str) -> ComposeError {
@@ -1244,9 +1516,10 @@ fn index(templates: &[Value]) -> Result<BTreeMap<String, Rc<Known<'_>>>, Compose
 }
 
 /// Binds `document` to `data`: a template's parameters replaced and its template nodes
-/// expanded, giving a plain spec (or, for a node template, a plain node). A document without a
-/// header has only its template nodes expanded; directives and `{{name}}` exist only in template
-/// bodies. Without a header, template nodes or a theme, `bind` returns `document` unchanged.
+/// expanded, those in the data's `node` values too, giving a plain spec (or, for a node
+/// template, a plain node). A document without a header has only its template nodes expanded;
+/// directives and `{{name}}` exist only in template bodies. Without a header, template nodes or
+/// a theme, `bind` returns `document` unchanged.
 ///
 /// # Errors
 /// Returns where in the template or data, and why, it does not bind.
@@ -1260,10 +1533,16 @@ pub fn bind(document: &Value, data: &Value, options: &BindOptions) -> Result<Val
     let template = header(document)?.map(|header| Known::new(document, header));
     let mut bound = match &template {
         Some(template) => {
-            binder.stack.push(template.header.id.clone());
             let mut trail = Trail::new("template");
             let params = template.params(&mut trail)?;
-            let values = resolve(params, data, &mut Trail::new("data"), &mut binder.budget)?;
+            let mut data_trail = Trail::new("data");
+            let given = if takes_nodes(params) {
+                Cow::Owned(binder.expand(params, data, &mut data_trail)?)
+            } else {
+                Cow::Borrowed(data)
+            };
+            binder.stack.push(template.header.id.clone());
+            let values = binder.values(params, &given, &mut data_trail)?;
             binder.body(template, values, &mut trail)?
         }
         None => match binder.eval(document, &Scope::default(), None, &mut Trail::new("spec"))? {
@@ -1507,21 +1786,40 @@ fn param_schema(param: &Param, refs: Refs) -> Value {
         ParamKind::Text {
             min_chars,
             max_chars,
-            ..
-        } => json!({"type": "string", "minLength": min_chars, "maxLength": max_chars}),
+            multiline,
+        } => json!({
+            "type": "string",
+            "minLength": min_chars,
+            "maxLength": max_chars,
+            "pattern": (!multiline).then(|| format!("^[^{}]*$", LINE_BREAK.escape_default())),
+        }),
         ParamKind::Media { accept, rules } => {
             let mut media = rules.clone();
             media.insert("accept".to_owned(), json!(accept));
-            json!({"type": "string", "format": "uri-reference", "x-alpha2-media": media})
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "format": "uri-reference",
+                "x-alpha2-media": media,
+            })
         }
         ParamKind::Audio { rules } => {
-            json!({"type": "string", "format": "uri-reference", "x-alpha2-audio": rules})
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "format": "uri-reference",
+                "x-alpha2-audio": rules,
+            })
         }
         ParamKind::Number { min, max } => json!({"type": "number", "minimum": min, "maximum": max}),
         ParamKind::Bool => json!({"type": "boolean"}),
         ParamKind::Enum(values) => json!({"enum": values}),
         ParamKind::Color => refs.to("SolidColor"),
-        ParamKind::Font => json!({"type": "string", "description": "A font family the host has."}),
+        ParamKind::Font => json!({
+            "type": "string",
+            "minLength": 1,
+            "description": "A font family the host has.",
+        }),
         ParamKind::Node => refs.to("Node"),
         ParamKind::List {
             min_items,

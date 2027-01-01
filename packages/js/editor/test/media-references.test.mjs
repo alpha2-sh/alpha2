@@ -35,6 +35,7 @@ import {
   installExtractWorker,
 } from "../dist/browser/extract-worker.js";
 import { probeEvidence } from "../dist/browser/runtime/fingerprint.js";
+import { FakeLocks } from "./support/fake-locks.mjs";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
 const skip = wasmSkip(import.meta.url);
@@ -138,6 +139,12 @@ const VIDEO_DESCRIPTOR = {
   input: { media: "video", from: ["source"], format: "luma8" },
 };
 
+const TIMELINE_DESCRIPTOR = {
+  ...AUDIO_DESCRIPTOR,
+  id: "alpha2.test.pictures",
+  input: { media: "video", from: ["timeline"], format: "luma8" },
+};
+
 async function testPluginFiles(descriptor, resources = {}) {
   const binaryen = (await import("binaryen")).default;
   const json = JSON.stringify(descriptor);
@@ -212,6 +219,7 @@ async function testPlugin(wasm, descriptor = AUDIO_DESCRIPTOR) {
 function fakeExtractWorker() {
   const worker = {
     terminated: false,
+    lifeLock: null,
     onmessage: null,
     onerror: null,
     terminate() {
@@ -219,6 +227,7 @@ function fakeExtractWorker() {
     },
     postMessage(message) {
       const data = structuredClone(message);
+      worker.lifeLock ??= data.lifeLock;
       setTimeout(() => scope.onmessage({ data }));
     },
   };
@@ -1356,5 +1365,60 @@ test(
       { code: "INVALID_INPUT" },
     );
     assert.ok(!served.includes("model.bin"));
+  },
+);
+
+test(
+  "an extraction whose worker dies rejects with the worker's error",
+  { skip },
+  async (t) => {
+    const locks = new FakeLocks();
+    const own = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { locks },
+    });
+    t.after(() => Object.defineProperty(globalThis, "navigator", own));
+    const wasm = await import("alpha2/wasm");
+    wasm.initSync({
+      module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+    });
+    const plugin = await testPlugin(wasm, TIMELINE_DESCRIPTOR);
+    const asked = Promise.withResolvers();
+    let worker;
+    const pending = runInWorker(() => (worker = fakeExtractWorker()), {
+      kind: "extractor",
+      plugin,
+      project: {
+        schema_version: 1,
+        id: "p",
+        name: "P",
+        settings: {
+          width: 320,
+          height: 180,
+          frame_rate: { num: 30, den: 1 },
+          sample_rate: 48000,
+        },
+        sources: [],
+        timeline: { tracks: [] },
+      },
+      request: {
+        extractor: TIMELINE_DESCRIPTOR.id,
+        version: 1,
+        input: { from: "timeline", range: { start: 0, end: 24000 } },
+        outputs: { blocks: "blocks" },
+      },
+      timelineFrame: () => {
+        asked.resolve();
+        return new Promise(() => {});
+      },
+      signal: new AbortController().signal,
+    });
+    await Promise.race([asked.promise, pending]);
+    locks.endHolderOf(worker.lifeLock);
+    await assert.rejects(pending, {
+      message: "the plugin worker failed: it ended",
+    });
+    assert.equal(worker.terminated, true);
   },
 );

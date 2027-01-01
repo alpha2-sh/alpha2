@@ -353,7 +353,7 @@ impl Context<'_> {
             if !shown.contains(name.as_str()) {
                 return Err(Self::error(&at, "no image box shows this input"));
             }
-            let prim = self.lower(node, &at)?;
+            let prim = self.lower_picture(node, &at, "a layout's picture")?;
             let bare = serde_json::to_value(node).is_ok_and(|value| {
                 value.as_object().is_some_and(|fields| {
                     fields
@@ -781,7 +781,7 @@ impl Context<'_> {
             frame_ticks(self.rate),
             "trim_end",
         )?;
-        Self::audio_prim(
+        self.audio_prim(
             head,
             &audio.path,
             trim,
@@ -808,7 +808,7 @@ impl Context<'_> {
             frame_ticks(self.rate),
             "it to an audio node with trim_end",
         )?;
-        Self::audio_prim(
+        self.audio_prim(
             head,
             &music.path,
             trim,
@@ -870,6 +870,7 @@ impl Context<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn audio_prim(
+        &self,
         head: Head,
         file: &str,
         trim: std::ops::Range<i64>,
@@ -882,6 +883,12 @@ impl Context<'_> {
         fades: (f64, f64),
     ) -> Result<Prim, ComposeError> {
         let path = head.path.clone();
+        if self.facts.media.get(file).and_then(|facts| facts.has_audio) == Some(false) {
+            return Err(Self::error(
+                &format!("{path}.path"),
+                format!("\"{file}\" has no sound"),
+            ));
+        }
         if duck_depth_db.is_some() && duck_under.is_none() {
             return Err(Self::error(
                 &format!("{path}.duck_depth_db"),

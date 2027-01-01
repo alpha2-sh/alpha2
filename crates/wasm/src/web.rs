@@ -2996,8 +2996,12 @@ impl WebEffectRegistry {
             .as_ref()
             .ok_or_else(|| invalid_state("no project is loaded"))?;
         match &mut self.backend {
-            Backend::Gpu(gpu) => gpu.render_at(project, &mut self.texts, time_ticks),
-            Backend::Cpu(cpu) => cpu.render_at(project, &mut self.texts, time_ticks),
+            Backend::Gpu(gpu) => gpu
+                .render_at(project, &mut self.texts, time_ticks)
+                .inspect_err(|_| gpu.player.forget_shown()),
+            Backend::Cpu(cpu) => cpu
+                .render_at(project, &mut self.texts, time_ticks)
+                .inspect_err(|_| cpu.player.forget_shown()),
         }
     }
 }
@@ -3707,7 +3711,7 @@ impl GpuState {
             self.presenter.as_ref(),
             &self.device,
             &self.gpu,
-            &self.device_lost,
+            &self.health,
             &source.view,
         )
     }
@@ -3904,7 +3908,7 @@ impl GpuState {
             self.presenter.as_ref(),
             &self.device,
             &self.gpu,
-            &self.device_lost,
+            &self.health,
             texture.view(),
         )?;
         if self.browser_webgpu {
@@ -4099,7 +4103,7 @@ impl GpuState {
                 self.presenter.as_ref(),
                 &self.device,
                 &self.gpu,
-                &self.device_lost,
+                &self.health,
                 texture.view(),
             )?;
             if self.browser_webgpu {
@@ -4216,6 +4220,9 @@ pub(crate) fn frame_needs_json(needs: &[alpha2_eval::FrameNeed]) -> Result<Strin
             }
             if need.reduction > 1 {
                 json["reduction"] = serde_json::Value::from(need.reduction);
+            }
+            if need.covers {
+                json["covers"] = serde_json::Value::Bool(true);
             }
             json
         })

@@ -19,19 +19,8 @@ impl Stills {
     }
 
     fn of(&mut self, spec: &Value, times: &[i64]) -> Vec<Picture> {
-        let font = alpha2_text::TextFont {
-            family: "Alpha2 Fixture".to_owned(),
-            face_index: 0,
-            bytes: std::fs::read(stills::font()).expect("the font").into(),
-        };
-        let compiled = alpha2_compose::compile_json(&spec.to_string(), &facts(), &[font])
-            .unwrap_or_else(|error| panic!("{spec}: {error}"));
-        let compiled: Value = serde_json::from_str(&compiled).expect("JSON");
-        let assets = compiled["assets"].as_object().expect("assets");
-        let assets = assets
-            .iter()
-            .map(|(id, path)| (id.clone(), corpus(path.as_str().expect("a path"))));
-        self.of_project(&compiled["project"], &assets.collect(), times)
+        let (project, assets) = compiled(spec);
+        self.of_project(&project, &assets, times)
     }
 
     fn of_project(
@@ -58,6 +47,22 @@ impl Stills {
             })
             .collect()
     }
+}
+
+fn compiled(spec: &Value) -> (Value, HashMap<String, PathBuf>) {
+    let font = alpha2_text::TextFont {
+        family: "Alpha2 Fixture".to_owned(),
+        face_index: 0,
+        bytes: std::fs::read(stills::font()).expect("the font").into(),
+    };
+    let compiled = alpha2_compose::compile_json(&spec.to_string(), &facts(), &[font])
+        .unwrap_or_else(|error| panic!("{spec}: {error}"));
+    let compiled: Value = serde_json::from_str(&compiled).expect("JSON");
+    let assets = compiled["assets"].as_object().expect("assets");
+    let assets = assets
+        .iter()
+        .map(|(id, path)| (id.clone(), corpus(path.as_str().expect("a path"))));
+    (compiled["project"].clone(), assets.collect())
 }
 
 struct Picture {
@@ -154,6 +159,61 @@ fn a_stack_scales_as_a_group_of_the_same_children_does() {
                 left.abs_diff(*right) <= 1,
                 "at {time}: {stacked:?}, not {grouped:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn a_circle_reveal_uncovers_every_pixel_of_its_area() {
+    let mut stills = Stills::new("circle");
+    for (width, height) in [(160, 90), (90, 160), (90, 90), (240, 60), (60, 240)] {
+        let spec = json!({"canvas": {"width": width, "height": height},
+            "body": {"type": "alpha2/circle-reveal",
+                "with": {"content": {"type": "color", "color": "#ff8800", "duration": 2}}}});
+        let shown = stills.of(&spec, &[SECOND / 4, SECOND]);
+        let covered = |picture: &Picture| {
+            let pixels = picture.pixels.chunks(4);
+            pixels.filter(|pixel| pixel[0] < 254).count()
+        };
+        assert!(covered(&shown[0]) > 100, "{width} x {height}");
+        assert_eq!(covered(&shown[1]), 0, "{width} x {height}");
+    }
+}
+
+#[test]
+fn a_side_drawn_for_a_join_is_the_picture_its_parts_make() {
+    let mut stills = Stills::new("sides");
+    let still = json!({"type": "media", "path": "cross_topology_parity.png", "duration": 2});
+    let sequence = |children: Value| {
+        json!({"canvas": canvas(), "body": {"type": "sequence", "children": children,
+            "transition": {"type": "wipe-left", "duration": 1}}})
+    };
+    for extra in [
+        json!({"trim_end": 1.25}),
+        json!({"trim_end": 1.25, "reverse": true}),
+        json!({"trim_end": 1.25, "when_short": "blank"}),
+        json!({"trim_start": 0.5, "trim_end": 2, "speed": 1.2, "fit": "cover"}),
+        json!({"trim_end": 1.5, "zoom": {"from": 1, "to": 2}, "blur": 0.02}),
+        json!({"trim_end": 1.25, "enter": {"type": "slide", "duration": 2},
+            "motion_blur": true, "opacity": 0.5, "inset": 10}),
+    ] {
+        let mut part = json!({"type": "media", "path": "h264-bt709-copy.mp4", "duration": 2});
+        for (key, value) in extra.as_object().expect("fields") {
+            part[key] = value.clone();
+        }
+        let (mut joined, assets) = compiled(&sequence(json!([part, still])));
+        let track = &mut joined["timeline"]["tracks"][0];
+        assert_eq!(track["transitions"].as_array().map(Vec::len), Some(1));
+        track["transitions"] = json!([]);
+        let clips = track["clips"].as_array_mut().expect("clips");
+        clips.pop();
+        let composed = |clip: &&Value| clip["timeline_range"]["start"] == SECOND;
+        assert!(clips.iter().any(|clip| composed(&clip)), "{extra}");
+        let times = (4..8).map(|step| step * SECOND / 4).collect::<Vec<_>>();
+        let side = stills.of_project(&joined, &assets, &times);
+        let alone = stills.of(&sequence(json!([part])), &times);
+        for (index, time) in times.iter().enumerate() {
+            assert!(side[index].apart(&alone[index]) <= 1, "{extra} at {time}");
         }
     }
 }

@@ -796,8 +796,9 @@ export interface BrowserBridge {
   readonly monitorVolume: number;
   /**
    * Shifts the preview picture against its sound by `ms` milliseconds (positive shows it later),
-   * for output delay the browser does not report, such as a wireless headset's. When the picture
-   * is ahead, a play stays on the last frame until its sound is over. Kept across bindings. Throws for a value that is not finite or beyond 2000 ms either way.
+   * for output delay the browser does not report, such as a wireless headset's. When the picture is
+   * ahead, a play stays on the last frame until its sound is over. Kept across bindings. Throws for
+   * a value that is not finite or beyond 2000 ms either way.
    */
   setAudioOffset(ms: number): void;
   /** The offset `setAudioOffset` last set; 0 until then. */
@@ -981,7 +982,8 @@ export interface BrowserBridge {
   seek(tick: number): Promise<boolean>;
   /**
    * Start playback from the playhead at `rate` (negative reverses) under `policy` (default
-   * `drop_video_keep_audio`), stopping at export/content end or looping with `loop`.
+   * `drop_video_keep_audio`), stopping at export/content end or looping with `loop`. Nothing past
+   * that end is heard, and a loop goes on without a gap, `playing` staying `true`.
    * - Audio plays only at `rate === 1` when allowed; audio startup failures (>3 s) or undecodable
    *   streams fall back to silence and report `audio_unavailable` via `onError`.
    * - An edit is shown and heard while playback goes on, its sound after what is already buffered

@@ -153,12 +153,21 @@ fn instance() -> Instance {
     unsafe { Instance::new(alpha2_plugin_scenes::alpha2_plugin_v1(), HashMap::new()) }
 }
 
-fn context(range: (i64, i64), ways: &[Way], params: &Value) -> String {
-    let passes = ways
+fn whole_range(range: (i64, i64), ways: &[Way]) -> Vec<(i64, Way)> {
+    ways.iter()
+        .map(|&way| match way {
+            Way::Forward => (range.0, way),
+            Way::Backward => (range.1 - 1, way),
+        })
+        .collect()
+}
+
+fn context(range: (i64, i64), passes: &[(i64, Way)], params: &Value) -> String {
+    let passes = passes
         .iter()
-        .map(|way| match way {
-            Way::Forward => json!({ "start": range.0, "direction": "forward" }),
-            Way::Backward => json!({ "start": range.1 - 1, "direction": "backward" }),
+        .map(|(start, way)| match way {
+            Way::Forward => json!({ "start": start, "direction": "forward" }),
+            Way::Backward => json!({ "start": start, "direction": "backward" }),
         })
         .collect::<Vec<_>>();
     json!({
@@ -172,14 +181,27 @@ fn context(range: (i64, i64), ways: &[Way], params: &Value) -> String {
 fn begin_failure(params: &Value) -> Option<String> {
     let mut plugin = instance();
     let range = (0, 10 * TICKS_PER_FRAME);
-    (plugin.begin(&context(range, &[Way::Forward], params)) != status::OK)
+    (plugin.begin(&context(range, &[(0, Way::Forward)], params)) != status::OK)
         .then(|| plugin.take().failure.expect("a message"))
 }
 
 fn run_over(frames: &[Picture], range: (i64, i64), ways: &[Way], params: &Value) -> Found {
+    let times = (0..i64::try_from(frames.len()).expect("small"))
+        .map(|index| index * TICKS_PER_FRAME)
+        .collect::<Vec<_>>();
+    run_passes(frames, &times, range, &whole_range(range, ways), params)
+}
+
+fn run_passes(
+    frames: &[Picture],
+    times: &[i64],
+    range: (i64, i64),
+    passes: &[(i64, Way)],
+    params: &Value,
+) -> Found {
     let mut plugin = instance();
     assert_eq!(
-        plugin.begin(&context(range, ways, params)),
+        plugin.begin(&context(range, passes, params)),
         status::OK,
         "{:?}",
         plugin.take().failure
@@ -228,13 +250,8 @@ fn run_over(frames: &[Picture], range: (i64, i64), ways: &[Way], params: &Value)
             }
         }
     };
-    let last = frames.len() - 1;
-    let index_at = |time: i64| {
-        usize::try_from(time.div_euclid(TICKS_PER_FRAME))
-            .expect("inside")
-            .min(last)
-    };
-    for (pass, &way) in ways.iter().enumerate() {
+    let shown_at = |time: i64| times.partition_point(|at| *at <= time).saturating_sub(1);
+    for (pass, &(start, way)) in passes.iter().enumerate() {
         let direction = match way {
             Way::Forward => 0,
             Way::Backward => 1,
@@ -243,17 +260,16 @@ fn run_over(frames: &[Picture], range: (i64, i64), ways: &[Way], params: &Value)
             plugin.pass(u32::try_from(pass).expect("few"), direction),
             status::OK
         );
-        let (first, last) = (index_at(range.0), index_at(range.1 - 1));
         let order: Vec<usize> = match way {
-            Way::Forward => (first..=last).collect(),
-            Way::Backward => (first..=last).rev().collect(),
+            Way::Forward => (shown_at(start)..=shown_at(range.1 - 1)).collect(),
+            Way::Backward => (shown_at(range.0)..=shown_at(start)).rev().collect(),
         };
         let mut latest = match way {
             Way::Forward => [i64::MIN; 2],
             Way::Backward => [i64::MAX; 2],
         };
         for index in order {
-            let time = i64::try_from(index).expect("small") * TICKS_PER_FRAME;
+            let time = times[index];
             let frame = &frames[index];
             let result = plugin.video(time, 160, 90, LUMA8, frame);
             let received = plugin.take();
@@ -473,6 +489,98 @@ fn black_stretches_are_found_with_their_bounds_and_short_ones_ignored() {
     assert_eq!(all.black_frames(), [(30, 50), (80, 86), (136, 161)]);
 }
 
+fn assert_same(found: &Found, expected: &Found, what: &str) {
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+    assert!(
+        found.cuts.len() == expected.cuts.len()
+            && found.black.len() == expected.black.len()
+            && found
+                .cuts
+                .iter()
+                .zip(&expected.cuts)
+                .all(|(a, b)| a.0 == b.0 && close(a.1, b.1))
+            && found
+                .black
+                .iter()
+                .zip(&expected.black)
+                .all(|(a, b)| (a.0, a.1) == (b.0, b.1) && close(a.2, b.2)),
+        "{what}: {found:?}, not {expected:?}"
+    );
+}
+
+#[test]
+fn black_stretches_do_not_depend_on_where_passes_start_or_run() {
+    let mut sequence = Sequence::new(3);
+    sequence
+        .shot(1, 100)
+        .still(&flat(0), 15)
+        .still(&flat(8), 15)
+        .shot(2, 160)
+        .still(&flat(0), 10);
+    let even = (0..sequence.len())
+        .map(|index| index * TICKS_PER_FRAME)
+        .collect::<Vec<_>>();
+    let uneven = (0..sequence.len())
+        .map(|index| (index + 30 * i64::from(index > 115)) * TICKS_PER_FRAME)
+        .collect::<Vec<_>>();
+    for times in [even, uneven] {
+        let range = (0, times[times.len() - 1] + TICKS_PER_FRAME);
+        let both = |frame: usize| [(times[frame], Way::Forward), (times[frame], Way::Backward)];
+        let swapped = |frame: usize| {
+            let [forward, backward] = both(frame);
+            [backward, forward]
+        };
+        let last = times[times.len() - 1];
+        for min_black_ms in [300, 500, 700, 1_000] {
+            let params = json!({ "min_black_ms": min_black_ms });
+            let over = |passes: &[(i64, Way)]| {
+                run_passes(&sequence.frames, &times, range, passes, &params)
+            };
+            let expected = over(&[(0, Way::Forward)]);
+            assert_eq!(expected.black.len(), 1 + usize::from(min_black_ms == 300));
+            for (passes, what) in [
+                (&both(115)[..], "both ways from inside the black"),
+                (&swapped(115), "backward first from inside the black"),
+                (&both(200), "both ways from outside the black"),
+                (&swapped(295), "backward first from inside the last black"),
+                (&[(last, Way::Backward)], "backward from the last frame"),
+                (
+                    &[
+                        (0, Way::Forward),
+                        (last, Way::Backward),
+                        (times[115], Way::Backward),
+                    ],
+                    "three passes",
+                ),
+                (
+                    &[(times[116], Way::Forward), (times[116] - 1, Way::Backward)],
+                    "two passes that share no frame",
+                ),
+                (
+                    &[(times[116] - 1, Way::Backward), (times[116], Way::Forward)],
+                    "two passes that share no frame, backward first",
+                ),
+            ] {
+                let what = format!("{what}, min_black_ms {min_black_ms}");
+                assert_same(&over(passes), &expected, &what);
+            }
+        }
+    }
+}
+
+#[test]
+fn black_that_no_pass_saw_is_not_reported() {
+    let mut sequence = Sequence::new(3);
+    sequence.still(&flat(0), 100);
+    let times = (0..sequence.len())
+        .map(|index| index * TICKS_PER_FRAME)
+        .collect::<Vec<_>>();
+    let passes = [(times[29], Way::Backward), (times[70], Way::Forward)];
+    let range = (0, sequence.len() * TICKS_PER_FRAME);
+    let found = run_passes(&sequence.frames, &times, range, &passes, &json!({}));
+    assert_eq!(found.black_frames(), [(0, 30), (70, 100)]);
+}
+
 #[test]
 fn the_black_level_decides_whether_a_dark_frame_is_black() {
     let mut sequence = Sequence::new(3);
@@ -536,7 +644,7 @@ fn a_frame_that_is_not_luma8_of_its_size_fails_the_call() {
     let mut plugin = instance();
     let range = (0, 10 * TICKS_PER_FRAME);
     assert_eq!(
-        plugin.begin(&context(range, &[Way::Forward], &json!({}))),
+        plugin.begin(&context(range, &[(0, Way::Forward)], &json!({}))),
         status::OK
     );
     assert_eq!(plugin.pass(0, 0), status::OK);

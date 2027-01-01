@@ -35,10 +35,16 @@ export interface EvaluatedLayer {
   readonly track: string;
   readonly source: string;
   /**
-   * Whether the frame needs the clip's picture: false for a clip at zero opacity or scale outside
-   * a transition, and for a matte no drawn clip names.
+   * Whether the clip has a part in the frame: false for a clip at zero opacity or scale outside
+   * a transition, and for a matte of no clip that draws. A clip under another still draws.
    */
   readonly draws: boolean;
+  /**
+   * Whether an opaque generated fill that covers the canvas hides the clip or, for a matte, every
+   * clip it is the matte of. An opaque image or video hides too, but is not counted, since only
+   * its file tells that it is opaque.
+   */
+  readonly covered: boolean;
   readonly opacity: number;
   readonly transform: LayerTransform;
   /** Where the clip's canvas-shaped layer lands. */

@@ -47,6 +47,9 @@ fn the_project_blend_space_decides_how_a_frame_blends() {
         matte: None,
         is_matte: false,
         drawn: true,
+        shown: true,
+        covered: false,
+        covers: false,
         generator: None,
         plan: None,
         source_composition: None,
@@ -131,6 +134,9 @@ fn a_track_matte_keeps_its_clip_where_the_matte_says_and_is_never_drawn() {
             matte,
             is_matte,
             drawn: true,
+            shown: true,
+            covered: false,
+            covers: false,
             generator: None,
             plan: None,
             source_composition: None,
@@ -242,6 +248,9 @@ fn clip_masks_are_applied_after_its_effects_in_source_space() {
             matte: None,
             is_matte: false,
             drawn: true,
+            shown: true,
+            covered: false,
+            covers: false,
             generator: None,
             plan: None,
             source_composition: None,
@@ -331,6 +340,9 @@ fn stacked_clips_keep_their_own_source_across_repeated_frames() {
                 matte: None,
                 is_matte: false,
                 drawn: true,
+                shown: true,
+                covered: false,
+                covers: false,
                 generator: None,
                 plan: None,
                 source_composition: None,
@@ -354,12 +366,7 @@ fn stacked_clips_keep_their_own_source_across_repeated_frames() {
         // The topmost clip owns the centre; the frame edge belongs to clip 0.
         let at = |x: u32, y: u32| {
             let offset = ((y * size.width + x) * 4) as usize;
-            [
-                pixels[offset],
-                pixels[offset + 1],
-                pixels[offset + 2],
-                pixels[offset + 3],
-            ]
+            <[u8; 4]>::try_from(&pixels[offset..offset + 4]).expect("a pixel")
         };
         let centre = at(size.width / 2, size.height / 2);
         assert!(
@@ -425,6 +432,9 @@ fn a_transformed_top_layer_never_samples_another_track_across_many_frames() {
         matte: None,
         is_matte: false,
         drawn: true,
+        shown: true,
+        covered: false,
+        covers: false,
         generator: None,
         plan: None,
         source_composition: None,
@@ -546,6 +556,9 @@ fn two_effected_clips_do_not_share_an_intermediate_texture() {
         matte: None,
         is_matte: false,
         drawn: true,
+        shown: true,
+        covered: false,
+        covers: false,
         generator: None,
         plan: None,
         source_composition: None,
@@ -640,6 +653,9 @@ fn stacked_effect_frame(sources: &[SourceId]) -> FrameDesc<'static> {
         matte: None,
         is_matte: false,
         drawn: true,
+        shown: true,
+        covered: false,
+        covers: false,
         generator: None,
         plan: None,
         source_composition: None,
@@ -814,6 +830,9 @@ fn a_matte_is_drawn_once_where_it_is_named_and_mask_and_matte_keep_their_cache_k
         }),
         is_matte,
         drawn: true,
+        shown: true,
+        covered: false,
+        covers: false,
         generator: None,
         plan: None,
         source_composition: None,
@@ -877,6 +896,9 @@ fn a_matte_is_drawn_once_where_it_is_named_and_mask_and_matte_keep_their_cache_k
                 clip("a", 0, None, false),
                 ActiveClip {
                     drawn: false,
+                    shown: false,
+                    covered: false,
+                    covers: false,
                     ..clip("m", 2, None, true)
                 },
             ],
@@ -954,6 +976,9 @@ fn a_clip_filling_a_uhd_canvas_keeps_its_columns() {
             matte: None,
             is_matte: false,
             drawn: true,
+            shown: true,
+            covered: false,
+            covers: false,
             generator: None,
             plan: None,
             source_composition: None,
@@ -993,6 +1018,107 @@ fn a_clip_filling_a_uhd_canvas_keeps_its_columns() {
     }
 }
 
+const COVERED_CANVAS: (u32, u32) = (160, 90);
+
+fn said_to_fill_the_canvas(project: &crate::EngineProject) -> crate::EngineProject {
+    let mut told = project.clone();
+    told.set_opaque_sources(
+        [(
+            SourceId::new("v").expect("id"),
+            alpha2_eval::OpaqueSource {
+                size: COVERED_CANVAS,
+                pixel_aspect: (1, 1),
+            },
+        )]
+        .into(),
+    );
+    told
+}
+
+#[test]
+fn a_cover_whose_picture_is_narrower_is_withdrawn_and_the_frame_is_whole_again() {
+    let (width, height) = COVERED_CANVAS;
+    let clip = |id: &str| {
+        serde_json::json!([{ "id": id, "source_id": id,
+            "timeline_range": { "start": 0, "end": 120_000 },
+            "source_range": { "start": 0, "end": 120_000 } }])
+    };
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": width, "height": height,
+                      "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [
+            { "id": "under", "kind": "generated", "generator": { "type": "fill", "paint": {
+                "type": "solid",
+                "color": { "red": 0.0, "green": 0.0, "blue": 1.0, "alpha": 1.0 } } } },
+            { "id": "v", "kind": "video", "locator": "v.mp4" }
+        ],
+        "timeline": { "tracks": [
+            { "id": "t0", "name": "Under", "kind": "video", "clips": clip("under") },
+            { "id": "t1", "name": "Cover", "kind": "video", "clips": clip("v") }
+        ] }
+    });
+    let untold = crate::EngineProject::new(
+        alpha2_model::Project::from_json(&project.to_string()).expect("project"),
+    )
+    .expect("snapshot");
+    let mut told = said_to_fill_the_canvas(&untold);
+    let time = MediaTime(6_000);
+    let canvas = RenderSize::new(width, height).expect("size");
+    let decoded = alpha2_eval::OpaqueSource {
+        size: (height, height),
+        pixel_aspect: (1, 1),
+    };
+    let border = (width - height) / 2;
+    let fitted = (0..width * height)
+        .flat_map(|index| {
+            if (border..border + height).contains(&(index % width)) {
+                [200, 100, 50, 255]
+            } else {
+                [0; 4]
+            }
+        })
+        .collect::<Vec<_>>();
+    let picture = CpuSource::image(std::sync::Arc::new(
+        CpuImage::from_premultiplied_rgba8(canvas, &fitted).expect("picture"),
+    ));
+    let refuted = |project: &crate::EngineProject| {
+        let needs = project.frame_needs(time).expect("needs");
+        needs
+            .into_iter()
+            .find(|need| need.covers && !decoded.fills(COVERED_CANVAS))
+            .map(|need| need.source_id)
+    };
+    let draw = |project: &crate::EngineProject| {
+        let frame = project.evaluate(time).expect("frame");
+        let provider = CpuPicture(SourceView::cpu(&picture));
+        let drawn = CpuRenderer::new(2)
+            .render_frame(canvas, &frame, &provider)
+            .expect("renders");
+        drawn.texture.expect("complete").read_rgba8()
+    };
+    assert_eq!(refuted(&untold), None);
+    assert!(
+        draw(&told) != draw(&untold),
+        "the border shows what is under it"
+    );
+    let source = refuted(&told).expect("a cover to check");
+    let generation = told.generation();
+    assert!(told.withdraw_opaque_source(&source));
+    assert!(!told.withdraw_opaque_source(&source));
+    assert_eq!(told.generation(), generation);
+    assert_eq!(refuted(&told), None);
+    assert!(draw(&told) == draw(&untold), "the layer below is missing");
+}
+
+struct CpuPicture<'a>(SourceView<'a>);
+
+impl FrameProvider for CpuPicture<'_> {
+    fn texture_for(&self, _: &SourceId, _: MediaTime) -> Option<SourceView<'_>> {
+        Some(self.0)
+    }
+}
+
 #[test]
 fn the_picture_is_the_same_with_and_without_the_facts() {
     let _lock = gpu_test_lock();
@@ -1006,17 +1132,7 @@ fn the_picture_is_the_same_with_and_without_the_facts() {
             ..CaptionExtraTracks::default()
         },
     );
-    let mut told = covering.clone();
-    told.set_opaque_sources(
-        [(
-            SourceId::new("v").expect("id"),
-            alpha2_eval::OpaqueSource {
-                size: (1920, 1080),
-                pixel_aspect: (1, 1),
-            },
-        )]
-        .into(),
-    );
+    let told = said_to_fill_the_canvas(&covering);
     assert_eq!(told.generation(), covering.generation());
 
     let size = RenderSize::new(160, 90).expect("size");

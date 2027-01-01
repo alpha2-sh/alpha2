@@ -3,7 +3,7 @@
 use alpha2_container::parameter_sets::{HevcLayers, hevc_layers};
 use alpha2_host_media::remote::SourceLocation;
 
-use alpha2_ffmpeg_bridge::DemuxInput;
+use alpha2_ffmpeg_bridge::{DemuxInput, StreamCrop, stream_crop};
 use alpha2_media::{
     CancelToken, ChromaLocation, ColorMetadata, DecodeError, EncodeError, StreamKind, YuvEncoding,
 };
@@ -367,6 +367,7 @@ struct VideoParameters {
     time_base: AVRational,
     width: i32,
     height: i32,
+    crop: StreamCrop,
     tags: (
         ffi::AVColorPrimaries,
         ffi::AVColorTransferCharacteristic,
@@ -394,8 +395,18 @@ impl PacketCopyPlanner {
             return Err("the range has no frames".to_owned().into());
         }
         let probed = self.probe(request.source)?;
-        let (video_index, audio_stream) = check_metadata(&probed, request)?;
+        let video_index = copyable_video(&probed, request)?;
         let parameters = self.video(request.source, video_index)?;
+        check_picture(
+            &probed,
+            video_index,
+            parameters.crop,
+            (request.width, request.height),
+            request.color,
+        )?;
+        let audio_stream = request
+            .audio
+            .map(|audio| copyable_audio(&probed, audio, request.container));
         let (length_size, contract) = stream_framing(request, &parameters)?;
         let time_base = parameters.time_base;
         let expected = request
@@ -569,11 +580,12 @@ fn plan_run(
     })
 }
 
-/// Checks the container and stream metadata a copy keeps: video, and audio when copied.
-fn check_metadata(
+/// The video stream of a source whose container can be copied from and whose codec the output's
+/// container takes.
+fn copyable_video(
     probed: &crate::ProbeResult,
     request: &PacketCopyRequest<'_>,
-) -> Result<(usize, Option<Result<usize, String>>), String> {
+) -> Result<usize, String> {
     if !probed
         .format
         .split(',')
@@ -591,27 +603,17 @@ fn check_metadata(
             request.container
         ));
     }
-    let video_index = probed
+    probed
         .selected_video
-        .ok_or_else(|| "the source has no video stream".to_owned())?;
-    check_picture(
-        probed,
-        video_index,
-        (request.width, request.height),
-        request.color,
-    )?;
-    let audio_stream = request
-        .audio
-        .map(|audio| copyable_audio(probed, audio, request.container));
-
-    Ok((video_index, audio_stream))
+        .ok_or_else(|| "the source has no video stream".to_owned())
 }
 
-/// Whether the video's pictures, shown as they are, already are the output's: size, upright,
-/// square pixels, and color tags.
+/// Whether the video's pictures, shown as they are, already are the output's: whole, of its size,
+/// upright, with square pixels, and with its color tags.
 fn check_picture(
     probed: &crate::ProbeResult,
     video_index: usize,
+    crop: StreamCrop,
     (width, height): (u32, u32),
     color: ColorMetadata,
 ) -> Result<(), String> {
@@ -620,6 +622,12 @@ fn check_picture(
         .iter()
         .find(|stream| stream.index == video_index)
         .ok_or_else(|| "the source's video stream is missing".to_owned())?;
+    if crop != StreamCrop::default() {
+        return Err(format!(
+            "the source's container crops the picture by {} rows at the top, {} at the bottom, {} columns at the left and {} at the right",
+            crop.top, crop.bottom, crop.left, crop.right
+        ));
+    }
     if video.dimensions != Some((width, height)) {
         return Err(format!(
             "the source is {:?}, not the {width}x{height} output",
@@ -704,8 +712,14 @@ pub fn check_yuv_transcode(
     let video_index = probed
         .selected_video
         .ok_or_else(|| "the source has no video stream".to_owned())?;
-    check_picture(&probed, video_index, (width, height), encoding.color)?;
     let parameters = input.streams()[video_index].codecpar();
+    check_picture(
+        &probed,
+        video_index,
+        stream_crop(&parameters),
+        (width, height),
+        encoding.color,
+    )?;
     let extradata = alpha2_ffmpeg_bridge::codec_parameters_extradata(&parameters);
     if let Some(declared) = stream_vui(parameters.codec_id, &extradata).and_then(|vui| vui.color)
         && declared != encoding.color
@@ -775,6 +789,7 @@ fn video_parameters(source: &SourceLocation, index: usize) -> Result<VideoParame
         time_base: stream.time_base,
         width: parameters.width,
         height: parameters.height,
+        crop: stream_crop(&parameters),
         tags: (
             parameters.color_primaries,
             parameters.color_trc,
@@ -1089,7 +1104,7 @@ impl ScannedPacket {
                 && is_idr(
                     codec,
                     length_size,
-                    &alpha2_ffmpeg_bridge::packet_bytes(packet),
+                    alpha2_ffmpeg_bridge::packet_bytes(packet),
                 ),
             new_description: alpha2_ffmpeg_bridge::packet_has_side_data(
                 packet,

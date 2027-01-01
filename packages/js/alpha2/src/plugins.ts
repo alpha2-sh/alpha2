@@ -40,6 +40,7 @@ import {
   type OutputCap,
   type PluginRecord,
 } from "./plugin-emits.js";
+import { streamReader } from "./stream-reader.js";
 
 export {
   MAX_ABOUT_AUTHOR_CHARS,
@@ -281,30 +282,28 @@ async function fetchBytes(
       "PLUGIN_FETCH_FAILED",
       `${url.href}: HTTP ${response.status}`,
     );
-  const reader = response.body?.getReader();
-  if (reader === undefined) {
+  if (!response.body) {
     const whole = new Uint8Array(await response.arrayBuffer());
     if (whole.byteLength > limit) throw refuse(whole.byteLength);
     onChunk?.(whole.byteLength);
     return whole;
   }
+  const reader = streamReader(response.body, signal);
   const chunks: Uint8Array[] = [];
   let loaded = 0;
-  for (;;) {
-    let read: ReadableStreamReadResult<Uint8Array>;
-    try {
-      read = await reader.read();
-    } catch (cause) {
-      throw failed(cause);
+  try {
+    for (;;) {
+      const chunk = await reader.read().catch((cause: unknown) => {
+        throw failed(cause);
+      });
+      if (chunk === undefined) break;
+      loaded += chunk.byteLength;
+      if (loaded > limit) throw refuse(loaded);
+      chunks.push(chunk);
+      onChunk?.(loaded);
     }
-    if (read.done) break;
-    loaded += read.value.byteLength;
-    if (loaded > limit) {
-      await reader.cancel().catch(() => {});
-      throw refuse(loaded);
-    }
-    chunks.push(read.value);
-    onChunk?.(loaded);
+  } finally {
+    reader.close();
   }
   const bytes = new Uint8Array(loaded);
   let at = 0;
@@ -328,6 +327,14 @@ async function verified(
   options: LoadPluginOptions,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const url = new URL(file.url, base);
+  const allowed = URL.canParse(file.url)
+    ? url.protocol === "https:"
+    : url.href.startsWith(new URL(".", base).href);
+  if (!allowed)
+    throw new PluginError(
+      "PLUGIN_LOAD_FAILED",
+      `invalid plugin manifest: ${JSON.stringify(file.url)} is neither an https: URL nor a path under the manifest`,
+    );
   const longer = (length: number) =>
     new PluginError(
       "PLUGIN_HASH_MISMATCH",
@@ -1141,7 +1148,7 @@ function pluginOf(
     ) => void,
   ) => {
     let run: Run | undefined;
-    const reader = new SuppliedReader(parts.supplied);
+    let reader: SuppliedReader | undefined;
     const current = (): Run => {
       if (run === undefined)
         throw new PluginError("PLUGIN_LOAD_FAILED", "the run has not begun");
@@ -1154,7 +1161,7 @@ function pluginOf(
         manifest_sha256: parts.manifestSha256,
         ...(parts.supplied.files.size === 0
           ? {}
-          : { supplied: reader.supplied() }),
+          : { supplied: reader?.supplied() ?? [] }),
       }),
       async begin(
         context: ExtractContext,
@@ -1167,8 +1174,10 @@ function pluginOf(
           signal === undefined ? options : { signal, ...options },
         );
         const visibleResources = resourcesForRun(parts, matchedLazy);
-        await reader.prepare();
-        run = await Run.start(parts, visibleResources, reader);
+        const supplied = new SuppliedReader(parts.supplied);
+        reader = supplied;
+        await supplied.prepare();
+        run = await Run.start(parts, visibleResources, supplied);
         const live = run;
         const json = new TextEncoder().encode(
           abiContext(context, runParams, parts.supplied),

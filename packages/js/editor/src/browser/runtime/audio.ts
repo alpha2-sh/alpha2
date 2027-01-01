@@ -10,9 +10,11 @@ import {
   AudioPump,
   AudioRingBuffer,
   canShareAudioMemory,
+  loopedSample,
 } from "alpha2/audio-timeline";
 import type {
   AudioLatencySource,
+  AudioPumpRange,
   TimelineAudioSource,
 } from "alpha2/audio-timeline";
 import {
@@ -787,6 +789,14 @@ const PUMP_INTERVAL_MS = 40;
 const RENDER_QUANTUM_FRAMES = 128;
 /** Mixes in a row that may wait for the same missing sources before they play silent. */
 const MAX_WAITING_MIXES = 3;
+const MIX_BLOCK_FRAMES = 1024;
+const VOLUME_TIME_CONSTANT_SECONDS = 0.01;
+
+interface PlayedRange {
+  readonly start: number;
+  readonly end: number;
+  readonly loop: boolean;
+}
 
 /**
  * Preview transport for engine-mixed audio. A timer keeps the shared ring ahead of the audio
@@ -801,9 +811,11 @@ export class EngineAudioMixer {
   #offsetMs = 0;
   #context: AudioContext | null = null;
   #node: AudioWorkletNode | null = null;
+  #volume: GainNode | null = null;
   #setup: Promise<void> | null = null;
   #ring: AudioRingBuffer | null = null;
   #pump: AudioPump | null = null;
+  #range: PlayedRange | null = null;
   #timer: ReturnType<typeof setInterval> | null = null;
   #transport = new AbortController();
   #engine: AudioMixEngine | null = null;
@@ -815,7 +827,7 @@ export class EngineAudioMixer {
   #projectVersion = 0;
   #silentSources = new Set<string>();
   #onLevels: ((levels: AudioLevels) => void) | null = null;
-  #levelQueue: AudioLevels[] = [];
+  #levelQueue: { readonly run: number; readonly levels: AudioLevels }[] = [];
   #levelTimer: ReturnType<typeof setTimeout> | null = null;
   volume = 1;
 
@@ -832,8 +844,21 @@ export class EngineAudioMixer {
     this.#onInterrupted = onInterrupted ?? null;
   }
 
+  /** The tick heard; in a looped range it counts on past the end, one length of the range a pass. */
   get tick(): number | null {
-    return this.#clock ? Number(this.#clock.timelineTicks) : null;
+    if (!this.#clock) return null;
+    const run = this.#clock.runSample;
+    const samples = this.#pump?.range;
+    const sample = loopedSample(run, samples);
+    const passes =
+      samples && this.#range && sample !== run
+        ? Math.round((run - sample) / (samples.end - samples.start)) *
+          (this.#range.end - this.#range.start)
+        : 0;
+    return (
+      passes +
+      Math.trunc((sample * Number(TICKS_PER_SECOND)) / this.#sampleRate)
+    );
   }
 
   get waiting(): boolean {
@@ -931,7 +956,10 @@ export class EngineAudioMixer {
       if (data?.type === "alpha2-underrun" && !this.#priming)
         this.#onUnderrun?.();
     });
-    node.connect(context.destination);
+    const volume = context.createGain();
+    volume.gain.value = this.volume;
+    node.connect(volume);
+    volume.connect(context.destination);
     this.#ring = AudioRingBuffer.create(
       2,
       Math.ceil(this.#sampleRate * RING_SECONDS),
@@ -942,10 +970,12 @@ export class EngineAudioMixer {
       await configureEngineMixedAudio(node);
     } catch (error) {
       disposeAudioWorklet(node);
+      volume.disconnect();
       this.#ring = null;
       throw error;
     }
     this.#node = node;
+    this.#volume = volume;
   }
 
   #beginSetup(context: AudioContext): Promise<void> {
@@ -961,6 +991,15 @@ export class EngineAudioMixer {
 
   setMasterVolume(value: number): void {
     this.volume = value;
+    if (!this.#volume) return;
+    const { gain, context } = this.#volume;
+    if (this.#clock)
+      gain.setTargetAtTime(
+        value,
+        context.currentTime,
+        VOLUME_TIME_CONSTANT_SECONDS,
+      );
+    else gain.setValueAtTime(value, context.currentTime);
   }
 
   /**
@@ -974,7 +1013,7 @@ export class EngineAudioMixer {
     if (this.#onLevels === null) this.#clearLevels();
   }
 
-  #queueLevels(json: string): void {
+  #queueLevels(json: string, passed: number): void {
     const blocks = new Map<
       number,
       {
@@ -997,11 +1036,13 @@ export class EngineAudioMixer {
       block.nodes.push({ node: node ?? "master", peak, rms });
       blocks.set(startSample, block);
     }
-    for (const block of blocks.values()) {
-      const at = this.#levelQueue.findIndex(
-        (queued) => queued.timelineSample > block.timelineSample,
-      );
-      this.#levelQueue.splice(at < 0 ? this.#levelQueue.length : at, 0, block);
+    for (const levels of blocks.values()) {
+      const run = levels.timelineSample + passed;
+      const at = this.#levelQueue.findIndex((queued) => queued.run > run);
+      this.#levelQueue.splice(at < 0 ? this.#levelQueue.length : at, 0, {
+        run,
+        levels,
+      });
     }
     this.#scheduleLevels();
   }
@@ -1009,8 +1050,7 @@ export class EngineAudioMixer {
   #scheduleLevels(): void {
     const next = this.#levelQueue[0];
     if (this.#levelTimer !== null || !this.#clock || !next) return;
-    const wait =
-      ((next.timelineSample - this.#clock.sample) / this.#sampleRate) * 1000;
+    const wait = ((next.run - this.#clock.runSample) / this.#sampleRate) * 1000;
     this.#levelTimer = setTimeout(
       () => {
         this.#levelTimer = null;
@@ -1023,14 +1063,11 @@ export class EngineAudioMixer {
   #deliverLevels(): void {
     const listener = this.#onLevels;
     if (!this.#clock || !listener) return;
-    const heard = this.#clock.sample;
-    while (
-      this.#levelQueue.length > 0 &&
-      this.#levelQueue[0].timelineSample <= heard
-    ) {
-      const levels = this.#levelQueue.shift();
-      if (!levels) break;
-      callListener(listener, levels);
+    const heard = this.#clock.runSample;
+    while (this.#levelQueue.length > 0 && this.#levelQueue[0].run <= heard) {
+      const next = this.#levelQueue.shift();
+      if (!next) break;
+      callListener(listener, next.levels);
     }
     this.#scheduleLevels();
   }
@@ -1066,8 +1103,15 @@ export class EngineAudioMixer {
     await Promise.all([resumed, setup]);
   }
 
-  /** Starts pumping mixed audio from timeline tick `fromTick`, a non-negative integer. */
-  async start(fromTick: number, rate = 1): Promise<void> {
+  /**
+   * Starts pumping mixed audio from timeline tick `fromTick`, a non-negative integer. Nothing sounds
+   * past the end of `range`, or it plays on from its start without a gap; `null` has no end.
+   */
+  async start(
+    fromTick: number,
+    rate = 1,
+    range: PlayedRange | null = null,
+  ): Promise<void> {
     const startingSignal = this.#transport.signal;
     await this.resume();
     if (startingSignal.aborted) return;
@@ -1092,10 +1136,12 @@ export class EngineAudioMixer {
       this.#ring,
       startSample,
       {
-        blockFrames: 1024,
+        blockFrames: MIX_BLOCK_FRAMES,
         targetFrames: Math.floor(this.#ring.capacity * 0.75),
+        range: this.#samplesOf(range),
       },
     );
+    this.#range = range;
     this.#ring.clear();
     this.#priming = true;
     try {
@@ -1133,6 +1179,36 @@ export class EngineAudioMixer {
     }, PUMP_INTERVAL_MS);
   }
 
+  /**
+   * Plays `range` from now on, without a break. Returns `false`, changing nothing, when sound that
+   * is mixed already would be another or nothing plays: then only a new start plays it.
+   */
+  setRange(range: PlayedRange): boolean {
+    const used = this.#range;
+    const pump = this.#pump;
+    if (!used || !pump || !this.#clock) return false;
+    const [from, to] = [this.#samplesOf(used), this.#samplesOf(range)];
+    if (
+      used.loop !== range.loop ||
+      (range.loop && used.start !== range.start) ||
+      pump.position > from.end ||
+      pump.position + MIX_BLOCK_FRAMES > to.end
+    )
+      return false;
+    pump.setRange(to);
+    this.#range = range;
+    return true;
+  }
+
+  #samplesOf(range: PlayedRange): AudioPumpRange;
+  #samplesOf(range: PlayedRange | null): AudioPumpRange | null;
+  #samplesOf(range: PlayedRange | null): AudioPumpRange | null {
+    if (range === null) return null;
+    const start = playbackStartSample(range.start, this.#sampleRate);
+    const end = playbackStartSample(range.end, this.#sampleRate);
+    return { start, end: Math.max(start + 1, end), loop: range.loop };
+  }
+
   stop(): void {
     this.#clock = null;
     this.#transport.abort(
@@ -1142,6 +1218,7 @@ export class EngineAudioMixer {
     if (this.#timer !== null) clearInterval(this.#timer);
     this.#timer = null;
     this.#pump = null;
+    this.#range = null;
     this.#priming = false;
     this.#ring?.clear();
     this.#clearLevels();
@@ -1154,6 +1231,8 @@ export class EngineAudioMixer {
     this.#setup = null;
     if (this.#node) disposeAudioWorklet(this.#node);
     this.#node = null;
+    this.#volume?.disconnect();
+    this.#volume = null;
     this.#ring = null;
     await this.#context?.close();
     this.#context = null;
@@ -1166,16 +1245,20 @@ export class EngineAudioMixer {
     signal: AbortSignal,
   ): TimelineAudioSource {
     const onError = this.#onError;
-    const volume = (): number => this.volume;
     let waitingFor = "",
       waits = 0;
     let preparedTo: number | null = null;
     const prepareAhead = (from: number): void => {
       const step = this.#sampleRate * PREPARE_STEP_SECONDS;
       const end = from + this.#sampleRate * PREPARE_AHEAD_SECONDS;
+      const range = this.#pump?.range;
       for (preparedTo ??= from; preparedTo + step <= end;) {
+        const at = loopedSample(preparedTo + step, range);
+        if (range && at >= range.end) return;
+        if (range && at < loopedSample(preparedTo, range))
+          supplier.prepare(range.start, signal).catch(() => {});
         preparedTo += step;
-        supplier.prepare(preparedTo, signal).catch(() => {});
+        supplier.prepare(at, signal).catch(() => {});
       }
     };
     const silent = (this.#silentSources = new Set<string>());
@@ -1184,6 +1267,7 @@ export class EngineAudioMixer {
       channels: 2,
       mix: async (startSample, frames) => {
         const version = this.#projectVersion;
+        const run = this.#pump?.position ?? startSample;
         const supply = (): Promise<void> =>
           supplier.supply(startSample, frames, {
             signal,
@@ -1202,7 +1286,7 @@ export class EngineAudioMixer {
           planes = mixBlock(engine, startSample, frames, true);
           missing = missingAudioSources(engine);
         }
-        prepareAhead(startSample + frames);
+        prepareAhead(run + frames);
         const key = JSON.stringify([...missing].sort());
         waits = missing.length > 0 && key === waitingFor ? waits + 1 : 1;
         waitingFor = missing.length > 0 ? key : "";
@@ -1229,15 +1313,7 @@ export class EngineAudioMixer {
           waits = 0;
         }
         if (this.#onLevels && !signal.aborted)
-          this.#queueLevels(engine.audioLevels());
-        // Preview volume is a monitor control, not part of the project.
-        const level = volume();
-        if (level !== 1) {
-          for (const plane of planes) {
-            for (let index = 0; index < plane.length; index += 1)
-              plane[index] *= level;
-          }
-        }
+          this.#queueLevels(engine.audioLevels(), run - startSample);
         return { kind: "mixed", planes };
       },
     };

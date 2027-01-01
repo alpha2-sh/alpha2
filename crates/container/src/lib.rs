@@ -17,6 +17,7 @@ pub(crate) const MAX_TRACKS: usize = 256;
 
 mod audio;
 mod error;
+pub mod hevc_pictures;
 mod matroska;
 mod mp4;
 pub mod parameter_sets;

@@ -506,3 +506,60 @@ fn a_failed_read_of_a_still_is_not_a_file_that_is_no_still() {
     }
     assert!(failures > 0);
 }
+
+#[test]
+fn a_still_has_square_pixels_whatever_print_resolution_it_states() {
+    let (across, down) = (2_u16, 1_u16);
+    let png = write_png(
+        "print-resolution",
+        (png::ColorType::Grayscale, png::BitDepth::Eight),
+        &vec![9; (VARIANT_WIDTH * VARIANT_HEIGHT) as usize],
+        |encoder| {
+            encoder.set_pixel_dims(Some(png::PixelDimensions {
+                xppu: across.into(),
+                yppu: down.into(),
+                unit: png::Unit::Unspecified,
+            }));
+        },
+        &[],
+    );
+    let stored = fs::read(corpus("exif-orientation-1.jpg")).expect("JPEG");
+    let (start_of_image, segments) = stored.split_at(2);
+    let mut jfif = b"\xff\xe0\0\x10JFIF\0\x01\x01\0".to_vec();
+    jfif.extend_from_slice(&across.to_be_bytes());
+    jfif.extend_from_slice(&down.to_be_bytes());
+    jfif.extend_from_slice(&[0, 0]);
+    let jpeg = output_path("print-resolution").with_extension("jpg");
+    fs::write(&jpeg, [start_of_image, &jfif, segments].concat()).expect("write");
+
+    for path in [png, jpeg] {
+        let name = path.display();
+        let probed = probe(&path).expect("probe");
+        let stream = probed.selected_video_stream().expect("a picture");
+        assert_eq!(
+            stream.sample_aspect_ratio,
+            SampleAspectRatio::default(),
+            "{name}"
+        );
+        let facts = alpha2_host_media::stills::probe_still(&fs::read(&path).expect("read"))
+            .expect("a still");
+        assert_eq!(
+            stream.dimensions,
+            Some((facts.width, facts.height)),
+            "{name}"
+        );
+        let mut decoder = NativeDecoder::open(&path).expect("open");
+        let DecodeEvent::Video(frame) = decoder
+            .decode_next(&CancelToken::default())
+            .expect("decode")
+        else {
+            panic!("{name}: no picture");
+        };
+        assert_eq!(
+            frame.sample_aspect_ratio,
+            SampleAspectRatio::default(),
+            "{name}"
+        );
+        fs::remove_file(&path).expect("remove");
+    }
+}

@@ -756,3 +756,37 @@ test(
     },
   );
 }
+
+test(
+  "a removed range closes the export range with the timeline",
+  { skip },
+  async () => {
+    const wasm = await engine();
+    for (const [ripple, after] of [
+      ["timeline", { start: SECOND, end: 2 * SECOND }],
+      ["none", { start: 1.5 * SECOND, end: 3 * SECOND }],
+    ]) {
+      const editor = createEditor({ document: createDocument(project()) });
+      editor.dispatch({
+        type: "metadata.update",
+        patch: { exportRange: { start: 1.5 * SECOND, end: 3 * SECOND } },
+      });
+      const request = {
+        op: "remove_ranges",
+        ranges: {
+          list: [{ start: SECOND, end: 2 * SECOND }],
+          anchor: { type: "timeline" },
+        },
+        target: { track: "v" },
+        ripple,
+      };
+      const { project: edited, read } = editor.editProject();
+      const result = editor.applyEdit(applyEdit(wasm, edited, request), {
+        read,
+        request,
+      });
+      assert.ok(result.ok, result.error?.message);
+      assert.deepEqual(editor.document.metadata.exportRange, after, ripple);
+    }
+  },
+);

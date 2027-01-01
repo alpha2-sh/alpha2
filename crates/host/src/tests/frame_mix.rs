@@ -19,6 +19,7 @@ fn following_need(clip: &str, ticks: i64) -> FrameNeed {
         media_time: MediaTime::from_ticks(ticks),
         following: true,
         reduction: 1,
+        covers: false,
     }
 }
 

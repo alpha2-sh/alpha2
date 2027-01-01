@@ -1,9 +1,9 @@
 use alpha2_audio::{ProcessCtx, Processor, ProcessorChain, TransportState};
-use alpha2_eval::{ActiveAudioClip, SampleContext, next_knot, sample_scalar};
+use alpha2_eval::{ActiveAudioClip, JoinedSound, SampleContext, next_knot, sample_scalar};
 use alpha2_media::{AudioBlockProvider, SourceId};
 #[cfg(test)]
 use alpha2_model::AudioEffect;
-use alpha2_model::MAX_GAIN;
+use alpha2_model::{ClipId, MAX_GAIN};
 use alpha2_time::{MediaTime, TimeRange};
 
 use crate::{EngineError, EngineProject};
@@ -16,6 +16,13 @@ use super::envelope::{
 };
 use super::resample::{ClipRead, ClipWindow, checked_ticks_at, sample_at_or_after, ticks_at};
 use super::{AudioRenderStatus, AudioRenderer, ClipChain, Fill};
+
+#[derive(Clone, Copy)]
+struct ChainRun {
+    latency: i64,
+    goes_on_from: bool,
+    goes_on_until: Option<MediaTime>,
+}
 
 impl AudioRenderer {
     /// Mixes `frames` samples starting at an absolute project-rate sample index.
@@ -433,6 +440,16 @@ impl AudioRenderer {
         }
     }
 
+    fn chain_slot(&self, (bus, position): (usize, usize)) -> (usize, usize) {
+        (bus, self.nodes[bus].clips[position].chain_at)
+    }
+
+    fn runs_in(&self, clip: &ClipId, slot: (usize, usize)) -> bool {
+        self.slot_of_clip
+            .get(clip)
+            .is_some_and(|&own| self.chain_slot(own) == slot)
+    }
+
     fn clip_chain(&self, (bus, position): (usize, usize)) -> Option<&ClipChain> {
         self.nodes[bus].clips[position].chain.as_ref()
     }
@@ -472,7 +489,7 @@ impl AudioRenderer {
             return None;
         }
         let bus_input = start + node.ahead_of_output + node.latency;
-        let slot = self.slot_of(clip);
+        let slot = self.slot_of(clip).map(|slot| self.chain_slot(slot));
         let chain = slot.and_then(|slot| self.clip_chain(slot));
         let lead = chain.map_or(node.chain_lead, |chain| chain.lead);
         if !stages.run(lead) {
@@ -480,7 +497,24 @@ impl AudioRenderer {
         }
         let clip_latency = chain.map_or(0, |chain| chain.latency);
         let chain_input = bus_input + clip_latency;
-        let window = self.clip_window(clip, chain_input, frames, clip_latency)?;
+        let run = ChainRun {
+            latency: clip_latency,
+            goes_on_from: slot.is_some_and(|slot| {
+                clip.joined
+                    .and_then(JoinedSound::effects_go_on_from)
+                    .is_some_and(|before| self.runs_in(before, slot))
+            }),
+            goes_on_until: clip
+                .joined
+                .filter(|joined| {
+                    joined
+                        .effects_go_on_into()
+                        .zip(slot)
+                        .is_some_and(|(after, slot)| self.runs_in(after, slot))
+                })
+                .map(JoinedSound::effects_end),
+        };
+        let window = self.clip_window(clip, chain_input, frames, run)?;
         Some(ClipRead {
             bus,
             bus_input,
@@ -490,27 +524,35 @@ impl AudioRenderer {
         })
     }
 
-    /// The part of a block of chain input that a clip covers, plus `latency` samples of silence to
-    /// flush its chain's delay line.
+    /// The part of a block of chain input that a clip covers, plus the samples that flush its
+    /// chain's delay line: the sound of the clips its effects go on into, then silence.
     fn clip_window(
         &self,
         clip: &ActiveAudioClip,
         input: i64,
         frames: usize,
-        latency: i64,
+        run: ChainRun,
     ) -> Option<ClipWindow> {
         let first = sample_at_or_after(clip.timeline_range.start().ticks(), self.sample_rate);
         let last = sample_at_or_after(clip.timeline_range.end().ticks(), self.sample_rate);
         let block_end = input.checked_add(i64::try_from(frames).ok()?)?;
+        let first = if run.goes_on_from {
+            first.saturating_add(run.latency)
+        } else {
+            first
+        };
         let begin = first.max(input);
-        let end = last.saturating_add(latency).min(block_end);
+        let end = last.saturating_add(run.latency).min(block_end);
         if end <= begin {
             return None;
         }
+        let heard_until = run.goes_on_until.map_or(last, |until| {
+            sample_at_or_after(until.ticks(), self.sample_rate)
+        });
         Some(ClipWindow {
             offset: usize::try_from(begin - input).ok()?,
             count: usize::try_from(end - begin).ok()?,
-            content: usize::try_from((last.min(end) - begin).max(0)).ok()?,
+            content: usize::try_from((heard_until.min(end) - begin).max(0)).ok()?,
         })
     }
 

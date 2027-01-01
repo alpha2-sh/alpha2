@@ -25,9 +25,9 @@ use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 use crate::recovery::{
     BudgetSpent, DECODE_WORK_LIMIT, DecodeFailure, DecodePolicy, Recovery, WorkBudget,
 };
+use alpha2_container::hevc_pictures::{HevcPicture, HevcPictures};
 use alpha2_container::parameter_sets::{
-    CropWindow, HevcPictureClass, ParameterSetCodec, Vui, hevc_nal_length_size, hevc_picture_class,
-    sequence_facts,
+    CropWindow, ParameterSetCodec, Vui, hevc_nal_length_size, sequence_facts,
 };
 
 /// Whether a decoder session runs on dedicated hardware.
@@ -687,50 +687,40 @@ pub struct VideoStream {
     dropped: Option<DroppedLayer>,
 }
 
-// ITU-T H.265 8.1.3: the first IRAP picture of a bitstream has NoRaslOutputFlag 1, and the RASL
-// pictures of such a picture are not output and may reference pictures that are not present.
 struct LeadingPictures {
-    hevc_nal_length_size: Option<usize>,
-    iraps_since_flush: u32,
+    hevc: Option<HevcPictures>,
     skipped_since_flush: bool,
 }
 
 impl LeadingPictures {
     fn of(video: &alpha2_container::VideoTrack) -> Self {
         Self {
-            hevc_nal_length_size: (video.codec == VideoCodec::Hevc)
-                .then(|| hevc_nal_length_size(&video.codec_private))
-                .flatten(),
-            iraps_since_flush: 0,
+            hevc: (video.codec == VideoCodec::Hevc
+                && hevc_nal_length_size(&video.codec_private).is_some())
+            .then(|| HevcPictures::new(&video.codec_private)),
             skipped_since_flush: false,
         }
     }
 
     fn flushed(&mut self) {
-        self.iraps_since_flush = 0;
+        if let Some(pictures) = &mut self.hevc {
+            pictures.flushed();
+        }
         self.skipped_since_flush = false;
     }
 
     fn skips_next(&mut self, packet: &Packet) -> bool {
-        let Some(length_size) = self.hevc_nal_length_size else {
-            return false;
-        };
-        match hevc_picture_class(&packet.data, length_size) {
-            Some(HevcPictureClass::Irap) => {
-                self.iraps_since_flush = self.iraps_since_flush.saturating_add(1);
-                false
-            }
-            Some(HevcPictureClass::Rasl) if self.iraps_since_flush <= 1 => {
-                if !std::mem::replace(&mut self.skipped_since_flush, true) {
-                    alpha2_os::diagnostic!(
-                        "alpha2: skipping the leading pictures of the random access point a decode starts at, from {}",
-                        packet.pts
-                    );
-                }
-                true
-            }
-            _ => false,
+        let skips = self
+            .hevc
+            .as_mut()
+            .is_some_and(|pictures| pictures.next(&packet.data) == HevcPicture::SkippedLeading);
+        if skips && !std::mem::replace(&mut self.skipped_since_flush, true) {
+            alpha2_os::diagnostic!(
+                "alpha2: skipping the leading pictures of the random access point a decode starts at, from {}",
+                packet.pts
+            );
         }
+        skips
     }
 }
 

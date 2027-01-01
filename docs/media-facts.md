@@ -41,7 +41,7 @@ A remote file is measured by range requests. Raw AAC, and MP3 without a usable f
 | Frame rate | Measured from the presentation times of the first packets |
 | Transparency | Carried, opaque or not known, from the headers alone. Only an opaque picture hides what lies under it |
 
-A still has the size and the turn its header gives.
+A still has the size and the turn its header gives, and square pixels: a print resolution changes nothing.
 
 | Still | Carries transparency | Opaque | Not known |
 | --- | --- | --- | --- |

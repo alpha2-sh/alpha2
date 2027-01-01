@@ -51,28 +51,11 @@ fn ticks(project: &Project) -> Vec<i64> {
         .collect()
 }
 
-/// Whether a reversed clip shows `tick` off its frame starts, where parts mirror by frame.
-fn reversed_between_frames(project: &Project, tick: i64) -> bool {
-    tick % 4_000 != 0
-        && project
-            .timeline
-            .tracks
-            .iter()
-            .flat_map(|track| &track.clips)
-            .any(|clip| {
-                clip.time_map == alpha2_model::TimeMap::Reverse
-                    && clip.timeline_range.contains(MediaTime(tick))
-            })
-}
-
 fn assert_kept(name: &str, before: &Project, after: &Project, timeline: &Value) {
     for tick in ticks(before) {
         let Some(at) = mapped(tick, timeline) else {
             continue;
         };
-        if reversed_between_frames(before, tick) || reversed_between_frames(after, at) {
-            continue;
-        }
         let (old, new) = (state(before, tick), state(after, at));
         assert!(
             same_state(&old, &new),
@@ -135,9 +118,6 @@ fn the_engine_request_of_a_case_has_its_effect() {
                     let Some(at) = mapped(tick, timeline) else {
                         continue;
                     };
-                    if reversed_between_frames(&after, at) {
-                        continue;
-                    }
                     let (engine, typescript) = (state(&after, at), state(&expected, at));
                     assert!(
                         same_state(&engine, &typescript),

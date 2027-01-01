@@ -17,6 +17,10 @@ use super::{
     Visual, inset_sides,
 };
 
+fn is_sized_by_its_place(visual: &Visual) -> bool {
+    matches!(&visual.content, Content::Shape(shape) if shape.has_circle())
+}
+
 fn set_by_the_box(field: &str) -> bool {
     LAYOUT_CONTENT_FIELDS.contains(&field) || ["position", "inset", "type"].contains(&field)
 }
@@ -249,6 +253,24 @@ impl Context<'_> {
         })))
     }
 
+    #[allow(clippy::cast_precision_loss)]
+    fn polystar_points(points: u32, path: &str) -> Result<u32, ComposeError> {
+        if (alpha2_model::MIN_POLYSTAR_POINTS..=alpha2_model::MAX_POLYSTAR_POINTS)
+            .contains(&(points as f32))
+        {
+            Ok(points)
+        } else {
+            Err(Self::error(
+                &format!("{path}.points"),
+                format!(
+                    "from {} to {} points",
+                    alpha2_model::MIN_POLYSTAR_POINTS,
+                    alpha2_model::MAX_POLYSTAR_POINTS
+                ),
+            ))
+        }
+    }
+
     /// Lowers one outline, its omitted values defaulted.
     pub(super) fn geometry(geometry: &Geometry, path: &str) -> Result<GeometryPrim, ComposeError> {
         let point = |field: &str, anim: Option<&Anim<[f32; 2]>>, default: [f32; 2]| {
@@ -277,23 +299,6 @@ impl Context<'_> {
                 Self::anim(&format!("{path}.rotation"), anim, |value| value.is_finite())
             })
         };
-        #[allow(clippy::cast_precision_loss)]
-        let points = |points: u32| {
-            if (alpha2_model::MIN_POLYSTAR_POINTS..=alpha2_model::MAX_POLYSTAR_POINTS)
-                .contains(&(points as f32))
-            {
-                Ok(points)
-            } else {
-                Err(Self::error(
-                    &format!("{path}.points"),
-                    format!(
-                        "from {} to {} points",
-                        alpha2_model::MIN_POLYSTAR_POINTS,
-                        alpha2_model::MAX_POLYSTAR_POINTS
-                    ),
-                ))
-            }
-        };
         Ok(match geometry {
             Geometry::Rect {
                 center,
@@ -315,6 +320,10 @@ impl Context<'_> {
                 size: size(extent.as_ref())?,
                 rotation: turn(rotation.as_ref())?,
             },
+            Geometry::Circle { center, radius } => GeometryPrim::Circle {
+                center: point("center", center.as_ref(), [0.5, 0.5])?,
+                half_diagonals: length("radius", radius.as_ref(), 0.5)?,
+            },
             Geometry::Polygon {
                 center,
                 points: count,
@@ -324,7 +333,7 @@ impl Context<'_> {
             } => GeometryPrim::Polystar {
                 kind: alpha2_model::PolystarKind::Polygon,
                 center: point("center", center.as_ref(), [0.5, 0.5])?,
-                points: points(*count)?,
+                points: Self::polystar_points(*count, path)?,
                 outer: length("radius", radius.as_ref(), 0.5)?,
                 inner: AnimPrim::Value(0.0),
                 roundness: length("roundness", roundness.as_ref(), 0.0)?,
@@ -339,7 +348,7 @@ impl Context<'_> {
             } => GeometryPrim::Polystar {
                 kind: alpha2_model::PolystarKind::Star,
                 center: point("center", center.as_ref(), [0.5, 0.5])?,
-                points: points(*count)?,
+                points: Self::polystar_points(*count, path)?,
                 outer: length("outer_radius", outer_radius.as_ref(), 0.5)?,
                 inner: length("inner_radius", inner_radius.as_ref(), 0.25)?,
                 roundness: AnimPrim::Value(0.0),
@@ -524,7 +533,7 @@ impl Context<'_> {
             }
             Node::Text(_) | Node::Shape(_) | Node::Color(_) => {
                 match self.lower(child.node(), &node)? {
-                    Prim::Visual(visual) => {
+                    Prim::Visual(visual) if !is_sized_by_its_place(&visual) => {
                         if visual.inset.iter().any(|side| *side != 0.0) {
                             return Err(Self::error(
                                 &format!("{node}.inset"),
@@ -690,7 +699,8 @@ impl Context<'_> {
                 let node: Node = crate::de::from_value(value.clone()).map_err(|error| {
                     Self::error(&crate::de::join(&at, &error.path), error.message)
                 })?;
-                inputs.insert(name.clone(), self.lower(&node, &at)?);
+                let role = "an effect's picture";
+                inputs.insert(name.clone(), self.lower_picture(&node, &at, role)?);
                 continue;
             }
             params.insert(

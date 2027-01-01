@@ -398,8 +398,9 @@ async function replaceFile(directory, handle, from, to, beforeReplacing) {
   const writable = await (
     await directory.getFileHandle(to, { create: true })
   ).createWritable();
+  let reader;
   try {
-    const reader = (await handle.getFile()).stream().getReader();
+    reader = (await handle.getFile()).stream().getReader();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -408,6 +409,7 @@ async function replaceFile(directory, handle, from, to, beforeReplacing) {
     await beforeReplacing();
     await writable.close();
   } catch (error) {
+    await reader?.cancel(error).catch(() => {});
     await writable.abort().catch(() => {});
     throw error;
   }
