@@ -365,6 +365,9 @@ impl OpenH264Encoder {
         if self.flushed {
             return Err("the encoder was already flushed".into());
         }
+        if frame.pict_type == ffi::AV_PICTURE_TYPE_I {
+            self.encoder.make_next_picture_idr()?;
+        }
         let encoded = self.encoder.encode(frame, self.width, self.height)?;
         if encoded.frame_type == oh::FRAME_TYPE_SKIP || encoded.annex_b.is_empty() {
             // Frame skipping is off, so this cannot happen; a skip would leave

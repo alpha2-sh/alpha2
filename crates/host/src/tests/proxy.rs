@@ -401,6 +401,78 @@ fn a_proxy_has_a_key_frame_in_every_interval() {
     }
 }
 
+fn write_video_that_slows_from_60_pictures_a_second_to_one(path: &Path) {
+    let (width, height) = (64, 48);
+    let rate = alpha2_time::FrameRate::new(60, 1).expect("rate");
+    let mut sink = alpha2_native::NativeVideoEncodeSink::create(
+        path,
+        &alpha2_native::VideoEncodeConfig {
+            width,
+            height,
+            frame_rate: rate,
+            color: alpha2_media::ColorMetadata::EXPORT,
+            rate_control: alpha2_media::VideoRateControl::bitrate(
+                400_000,
+                alpha2_media::BitrateMode::Variable,
+            )
+            .expect("rate control"),
+            codec: alpha2_native::NativeVideoCodec::Mpeg4Part2,
+            display: alpha2_native::VideoDisplay::default(),
+            container: alpha2_media::Container::Mp4,
+            pixels: alpha2_media::PixelLayout::YUV420P,
+            key_frames: None,
+        },
+    )
+    .expect("sink");
+    let mut frame = alpha2_native::packed_frame(width, height, alpha2_media::PixelLayout::YUV420P)
+        .expect("frame");
+    for index in (0..240).chain((240..960).step_by(60)) {
+        let time = rate.frame_start(index).expect("time");
+        sink.write_prepared_video(&mut frame, time).expect("write");
+    }
+    alpha2_media::EncodeSink::finish(&mut sink, &CancelToken::default()).expect("finish");
+}
+
+#[test]
+fn a_proxy_of_pictures_far_apart_has_a_key_frame_in_every_interval() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("proxy-sparse-key-frames");
+    let original = directory.join("sparse.mp4");
+    write_video_that_slows_from_60_pictures_a_second_to_one(&original);
+    let Some(mut host) = small_picture_host() else {
+        return;
+    };
+    for (seconds, longest) in [(0.5, 1.0), (1.0, 1.0), (2.0, 2.0)] {
+        let proxy = directory.join("keys.mp4");
+        make_proxy(
+            &mut host,
+            &original,
+            &proxy,
+            &json!({"keyframeIntervalSeconds": seconds, "overwrite": true}),
+            &mut |_| Ok(()),
+        )
+        .expect("proxy");
+        let (packets, timescale) = video_packets(&proxy);
+        let seconds_of = |packet: &Packet| {
+            f64::from(i32::try_from(packet.pts).expect("pts")) / f64::from(timescale)
+        };
+        let keys = packets
+            .iter()
+            .filter(|packet| packet.keyframe)
+            .map(seconds_of)
+            .collect::<Vec<_>>();
+        let gap = keys
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .fold(0.0, f64::max);
+        assert!((gap - longest).abs() < 1e-3, "{seconds}: {gap} in {keys:?}");
+        assert!(
+            seconds_of(packets.last().expect("a packet")) - keys[keys.len() - 1] <= longest + 1e-3,
+            "{seconds}: {keys:?}"
+        );
+    }
+}
+
 #[test]
 fn a_proxy_that_cannot_be_made_is_refused_and_leaves_no_file() {
     let _gpu = gpu_test_lock();

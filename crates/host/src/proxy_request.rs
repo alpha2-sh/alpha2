@@ -15,8 +15,8 @@ use alpha2_host_protocol::requests::{
 use alpha2_media::{Container, PixelLayout, SourceId};
 use alpha2_model::VideoStreamShape;
 use alpha2_native::{
-    CopyError, NativeAudioCodec, NativeVideoCodec, OutputTarget, PartialOutput, ProxyMux,
-    ProxyOriginal, ProxySound, SeekNeed,
+    CopyError, KeyFrames, NativeAudioCodec, NativeVideoCodec, OutputTarget, PartialOutput,
+    ProxyMux, ProxyOriginal, ProxySound, SeekNeed,
 };
 use alpha2_time::{FrameRate, MediaTime};
 use serde_json::{Value, json};
@@ -34,7 +34,7 @@ const PROJECT_SAMPLE_RATE: u32 = 48_000;
 #[derive(Clone, Debug)]
 pub struct PacedPictures {
     times: Arc<[MediaTime]>,
-    pub keyframe_interval_frames: u32,
+    pub key_frames: KeyFrames,
 }
 
 impl Host {
@@ -244,8 +244,8 @@ impl Host {
             (1.0 / f64::from(share.x), 1.0 / f64::from(share.y)),
         )?;
         self.paced = Some(PacedPictures {
+            key_frames: key_frames(times, job.keyframe_interval_seconds, rate),
             times: times.into(),
-            keyframe_interval_frames: frames_within(job.keyframe_interval_seconds, rate),
         });
         #[cfg(all(target_os = "linux", feature = "hwencode"))]
         if crate::smaller_export::encodes_smaller(self, size) {
@@ -303,6 +303,11 @@ impl Drop for EncodedPictures {
     }
 }
 
+fn one_per_tick() -> FrameRate {
+    let ticks = u32::try_from(alpha2_time::TICKS_PER_SECOND).expect("120,000 ticks");
+    FrameRate::new(ticks, 1).expect("a tick is a frame long enough")
+}
+
 fn one_per_second() -> FrameRate {
     FrameRate::new(1, 1).expect("1/1 is a frame rate")
 }
@@ -341,6 +346,34 @@ fn one_clip(
         })
         .to_string(),
     )
+}
+
+fn key_frames(times: &[MediaTime], seconds: f64, rate: FrameRate) -> KeyFrames {
+    let interval = frames_within(seconds, rate);
+    let rounding = 1;
+    let longest = i64::from(frames_within(seconds, one_per_tick())) + rounding;
+    let mut last = 0;
+    let mut keys = vec![0];
+    for (next, time) in times.iter().enumerate().skip(2) {
+        if time.ticks() - times[last].ticks() > longest {
+            last = next - 1;
+            keys.push(last);
+        }
+    }
+    let is_regular = keys
+        .iter()
+        .copied()
+        .eq((0..times.len().saturating_sub(1)).step_by(interval as usize));
+    KeyFrames {
+        interval,
+        times: if is_regular {
+            [].into()
+        } else {
+            keys.iter()
+                .filter_map(|picture| rate.frame_start(i64::try_from(*picture).ok()?))
+                .collect()
+        },
+    }
 }
 
 fn frames_within(seconds: f64, rate: FrameRate) -> u32 {

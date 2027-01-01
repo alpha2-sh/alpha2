@@ -140,7 +140,7 @@ fn request<'a>(
         output,
         container: alpha2_media::Container::Mp4,
         audio: None,
-        keyframe_interval: None,
+        key_frames: None,
     }
 }
 
@@ -1200,4 +1200,39 @@ fn unstarted_test_encode_child() {
         assert_eq!(second, Ok(()), "{what}");
         assert_eq!(RUNNER_CALLS[index].load(Ordering::SeqCst), 2, "{what}");
     }
+}
+
+#[test]
+fn the_frames_a_request_names_are_key_frames() {
+    let Some((shared, device, capability)) = encoding_device() else {
+        return;
+    };
+    let directory = scratch("key-frames");
+    let output = directory.join("out.mp4");
+    let key_frames = crate::KeyFrames {
+        interval: 60,
+        times: [0, 1, 3]
+            .map(|index| MediaTime::from_ticks(index * TICKS_PER_SECOND / 30))
+            .into(),
+    };
+    let (mut session, mut input) = device
+        .open(&HardwareEncodeRequest {
+            key_frames: Some(key_frames),
+            ..request(
+                &capability,
+                &OutputTarget::from(output.as_path()),
+                (256, 256),
+                encodable(&capability),
+            )
+        })
+        .unwrap_or_else(|error| panic!("the session opens: {error}"));
+    for (index, luma) in [32, 64, 96, 128, 160].into_iter().enumerate() {
+        let surface = packed_surface(&shared, &mut input, index, luma);
+        session.encode(&surface).expect("encode");
+    }
+    session
+        .finish(&alpha2_media::CancelToken::default())
+        .expect("finish");
+    input.finish().expect("the input finishes");
+    assert_eq!(crate::tests::key_frame_indices(&output, 30), [0, 1, 3]);
 }

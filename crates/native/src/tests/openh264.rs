@@ -35,7 +35,7 @@ fn h264_config(
         display: crate::VideoDisplay::default(),
         container,
         pixels: alpha2_media::PixelLayout::YUV420P,
-        keyframe_interval: None,
+        key_frames: None,
     }
 }
 
@@ -91,7 +91,7 @@ fn luma_psnr(decoded: &DecodedVideoFrame, index: u32, width: usize, height: usiz
 /// Encodes `frames` frames of [`pattern`] with `encoder` into `path`.
 fn encode_pattern(
     path: &Path,
-    config: VideoEncodeConfig,
+    config: &VideoEncodeConfig,
     encoder: Option<&str>,
     frames: u32,
 ) -> crate::NativeVideoEncoderSelection {
@@ -127,7 +127,7 @@ fn openh264_writes_h264_every_container_decodes_frame_for_frame() {
             output_path(&format!("openh264-{container}")).with_extension(container.extensions()[0]);
         let selection = encode_pattern(
             &path,
-            h264_config(640, 360, container, quantizer(23)),
+            &h264_config(640, 360, container, quantizer(23)),
             Some(crate::OPENH264_ENCODER_NAME),
             frames,
         );
@@ -184,9 +184,9 @@ fn openh264_output_is_the_same_bytes_every_run() {
     let config = h264_config(1920, 1080, alpha2_media::Container::Mp4, quantizer(27));
     let first = output_path("openh264-determinism-a");
     let second = output_path("openh264-determinism-b");
-    let selection = encode_pattern(&first, config, Some(crate::OPENH264_ENCODER_NAME), 20);
+    let selection = encode_pattern(&first, &config, Some(crate::OPENH264_ENCODER_NAME), 20);
     assert_eq!(selection.software_threads, Some(4));
-    encode_pattern(&second, config, Some(crate::OPENH264_ENCODER_NAME), 20);
+    encode_pattern(&second, &config, Some(crate::OPENH264_ENCODER_NAME), 20);
     let (a, b) = (fs::read(&first).unwrap(), fs::read(&second).unwrap());
     assert!(a == b, "two runs of one export differ");
     fs::remove_file(first).unwrap();
@@ -201,7 +201,7 @@ fn openh264_holds_a_bitrate_without_dropping_frames() {
     let path = output_path("openh264-bitrate");
     let selection = encode_pattern(
         &path,
-        h264_config(
+        &h264_config(
             640,
             360,
             alpha2_media::Container::Mp4,
@@ -246,7 +246,7 @@ fn openh264_reports_a_constant_rate_it_does_not_hold() {
         };
         let selection = encode_pattern(
             &path,
-            h264_config(640, 360, alpha2_media::Container::Mp4, rate),
+            &h264_config(640, 360, alpha2_media::Container::Mp4, rate),
             Some(crate::OPENH264_ENCODER_NAME),
             2,
         );
@@ -278,7 +278,7 @@ fn openh264_is_listed_after_ffmpeg_s_encoders_with_its_library() {
 fn openh264_encodes_h264_only() {
     let error = NativeVideoEncodeSink::create_with_encoder(
         output_path("openh264-hevc"),
-        VideoEncodeConfig {
+        &VideoEncodeConfig {
             codec: NativeVideoCodec::Hevc,
             ..h264_config(640, 360, alpha2_media::Container::Mp4, quantizer(27))
         },

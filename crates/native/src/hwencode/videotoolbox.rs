@@ -215,7 +215,10 @@ pub(super) fn open(
         request.rate_control,
         request.frame_rate,
         request.color,
-        crate::capabilities::gop_size(request.frame_rate, request.keyframe_interval),
+        crate::capabilities::gop_size(
+            request.frame_rate,
+            request.key_frames.as_ref().map(|keys| keys.interval),
+        ),
     )
     .map_err(|error| super::open_refusal(ENCODER, mark, &error))?;
     let time_base = frame_time_base(request.frame_rate).map_err(refused)?;
@@ -437,8 +440,8 @@ pub(super) struct VideoToolboxEncoderFrame {
 }
 
 impl VideoToolboxEncoderFrame {
-    pub(super) fn set_pts(&mut self, pts: i64) {
-        self.frame.set_pts(pts);
+    pub(super) fn frame_mut(&mut self) -> &mut AVFrame {
+        &mut self.frame
     }
 }
 

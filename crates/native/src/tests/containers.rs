@@ -127,7 +127,7 @@ fn export_case(path: &Path, case: &Case) -> (u64, u64) {
     let samples = 2 * u64::from(case.audio_rate);
     let mut sink = NativeAvEncodeSink::create(
         path,
-        AvEncodeConfig {
+        &AvEncodeConfig {
             video: VideoEncodeConfig {
                 width: WIDTH,
                 height: HEIGHT,
@@ -139,7 +139,7 @@ fn export_case(path: &Path, case: &Case) -> (u64, u64) {
                 display: crate::VideoDisplay::default(),
                 container: case.container,
                 pixels: alpha2_media::PixelLayout::YUV420P,
-                keyframe_interval: None,
+                key_frames: None,
             },
             audio_sample_rate: case.audio_rate,
             audio_speakers: alpha2_media::SpeakerLayout::STEREO,
@@ -448,7 +448,7 @@ fn a_codec_the_container_does_not_offer_is_refused_before_any_file() {
     let _ = fs::remove_file(&path);
     let mut config = av_config(48_000);
     config.video.container = Container::Webm;
-    let error = NativeAvEncodeSink::create(&path, config)
+    let error = NativeAvEncodeSink::create(&path, &config)
         .err()
         .expect("mpeg4 is not offered in webm")
         .to_string();
@@ -459,7 +459,7 @@ fn a_codec_the_container_does_not_offer_is_refused_before_any_file() {
     let mut config = av_config(48_000);
     config.video.container = Container::Mov;
     config.audio_codec = NativeAudioCodec::Opus;
-    let error = NativeAvEncodeSink::create(&path, config)
+    let error = NativeAvEncodeSink::create(&path, &config)
         .err()
         .expect("opus is not offered in mov")
         .to_string();
@@ -496,7 +496,7 @@ fn matroska_writes_no_mp4_codec_tag() {
     let _ = fs::remove_file(&path);
     let mut config = av_config(48_000);
     config.video.container = Container::Mkv;
-    let mut sink = NativeAvEncodeSink::create(&path, config).expect("mkv sink");
+    let mut sink = NativeAvEncodeSink::create(&path, &config).expect("mkv sink");
     let cancel = CancelToken::default();
     sink.write(
         EncodeEvent::Video(rgba_frame(MediaTime::ZERO, [10, 200, 30, 255])),
@@ -739,7 +739,7 @@ fn a_turned_picture_reads_back_turned_from_every_container() {
         };
         let mut sink = NativeVideoEncodeSink::create(
             &path,
-            VideoEncodeConfig {
+            &VideoEncodeConfig {
                 width: 64,
                 height: 48,
                 frame_rate: FrameRate::new(30, 1).expect("rate"),
@@ -753,7 +753,7 @@ fn a_turned_picture_reads_back_turned_from_every_container() {
                 },
                 container,
                 pixels: alpha2_media::PixelLayout::YUV420P,
-                keyframe_interval: None,
+                key_frames: None,
             },
         )
         .expect("sink");

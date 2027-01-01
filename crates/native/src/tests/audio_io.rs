@@ -207,7 +207,7 @@ fn audio_video_sink_interleaves_both_streams_transactionally() {
     let _ = fs::remove_file(&path);
     let mut sink = NativeAvEncodeSink::create(
         &path,
-        AvEncodeConfig {
+        &AvEncodeConfig {
             video: VideoEncodeConfig {
                 width: 16,
                 height: 16,
@@ -218,7 +218,7 @@ fn audio_video_sink_interleaves_both_streams_transactionally() {
                 display: crate::VideoDisplay::default(),
                 container: alpha2_media::Container::Mp4,
                 pixels: alpha2_media::PixelLayout::YUV420P,
-                keyframe_interval: None,
+                key_frames: None,
             },
             audio_sample_rate: 48_000,
             audio_speakers: alpha2_media::SpeakerLayout::STEREO,
@@ -286,7 +286,7 @@ fn audio_video_sink_rejects_non_interleaved_input() {
     let _ = fs::remove_file(&path);
     let mut sink = NativeAvEncodeSink::create(
         &path,
-        AvEncodeConfig {
+        &AvEncodeConfig {
             video: VideoEncodeConfig {
                 width: 16,
                 height: 16,
@@ -297,7 +297,7 @@ fn audio_video_sink_rejects_non_interleaved_input() {
                 display: crate::VideoDisplay::default(),
                 container: alpha2_media::Container::Mp4,
                 pixels: alpha2_media::PixelLayout::YUV420P,
-                keyframe_interval: None,
+                key_frames: None,
             },
             audio_sample_rate: 48_000,
             audio_speakers: alpha2_media::SpeakerLayout::MONO,
@@ -333,7 +333,7 @@ fn audio_only_use_of_av_sink_keeps_packet_queues_bounded() {
     let _ = fs::remove_file(&path);
     let mut sink = NativeAvEncodeSink::create(
         &path,
-        AvEncodeConfig {
+        &AvEncodeConfig {
             video: VideoEncodeConfig {
                 width: 16,
                 height: 16,
@@ -344,7 +344,7 @@ fn audio_only_use_of_av_sink_keeps_packet_queues_bounded() {
                 display: crate::VideoDisplay::default(),
                 container: alpha2_media::Container::Mp4,
                 pixels: alpha2_media::PixelLayout::YUV420P,
-                keyframe_interval: None,
+                key_frames: None,
             },
             audio_sample_rate: 48_000,
             audio_speakers: alpha2_media::SpeakerLayout::MONO,
@@ -378,7 +378,7 @@ fn the_audio_thread_does_not_change_the_container_interleave() {
         let _ = fs::remove_file(&path);
         let mut sink = NativeAvEncodeSink::create(
             &path,
-            AvEncodeConfig {
+            &AvEncodeConfig {
                 video: VideoEncodeConfig {
                     width: 16,
                     height: 16,
@@ -390,7 +390,7 @@ fn the_audio_thread_does_not_change_the_container_interleave() {
                     display: crate::VideoDisplay::default(),
                     container: alpha2_media::Container::Mp4,
                     pixels: alpha2_media::PixelLayout::YUV420P,
-                    keyframe_interval: None,
+                    key_frames: None,
                 },
                 audio_sample_rate: 48_000,
                 audio_speakers: alpha2_media::SpeakerLayout::STEREO,
@@ -839,7 +839,7 @@ fn an_audio_decoder_opens_its_container_once() {
 fn export_av_audio(label: &str, rate: u32, samples: usize) -> PathBuf {
     let path = output_path(label);
     let _ = fs::remove_file(&path);
-    let mut sink = NativeAvEncodeSink::create(&path, av_config(rate)).expect("av sink");
+    let mut sink = NativeAvEncodeSink::create(&path, &av_config(rate)).expect("av sink");
     let cancel = CancelToken::default();
     sink.write(
         EncodeEvent::Video(rgba_frame(MediaTime::ZERO, [0, 0, 0, 255])),

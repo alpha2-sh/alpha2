@@ -93,7 +93,7 @@ fn codec_capabilities_report_stable_logical_ids_and_concrete_encoders() {
         let _ = fs::remove_file(&path);
         match NativeVideoEncodeSink::create(
             &path,
-            VideoEncodeConfig {
+            &VideoEncodeConfig {
                 width: 64,
                 height: 36,
                 frame_rate: FrameRate::new(30, 1).expect("rate"),
@@ -103,7 +103,7 @@ fn codec_capabilities_report_stable_logical_ids_and_concrete_encoders() {
                 display: crate::VideoDisplay::default(),
                 container: alpha2_media::Container::Mp4,
                 pixels: alpha2_media::PixelLayout::YUV420P,
-                keyframe_interval: None,
+                key_frames: None,
             },
         ) {
             Ok(sink) => {
@@ -156,7 +156,7 @@ fn a_rejected_candidate_falls_through_to_the_next_one() {
     let _ = fs::remove_file(&path);
     let sink = NativeVideoEncodeSink::create(
         &path,
-        VideoEncodeConfig {
+        &VideoEncodeConfig {
             width: 64,
             height: 48,
             frame_rate: FrameRate::new(30, 1).expect("rate"),
@@ -166,7 +166,7 @@ fn a_rejected_candidate_falls_through_to_the_next_one() {
             display: crate::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
-            keyframe_interval: None,
+            key_frames: None,
         },
     )
     .expect("a candidate behind the rejected one must open");
@@ -430,7 +430,7 @@ fn an_encode_sink_reports_each_encoder_and_muxer_call_to_its_thread_watch() {
     let _ = fs::remove_file(&path);
     let mut sink = NativeVideoEncodeSink::create(
         &path,
-        VideoEncodeConfig {
+        &VideoEncodeConfig {
             width: 16,
             height: 16,
             frame_rate: FrameRate::new(30, 1).expect("rate"),
@@ -440,7 +440,7 @@ fn an_encode_sink_reports_each_encoder_and_muxer_call_to_its_thread_watch() {
             display: crate::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
-            keyframe_interval: None,
+            key_frames: None,
         },
     )
     .expect("encoder");
@@ -474,7 +474,7 @@ fn video_encode_mux_round_trip_and_cleanup_are_transactional() {
     let _ = fs::remove_file(&path);
     let mut sink = NativeVideoEncodeSink::create(
         &path,
-        VideoEncodeConfig {
+        &VideoEncodeConfig {
             width: 16,
             height: 16,
             frame_rate: FrameRate::new(30, 1).expect("rate"),
@@ -484,7 +484,7 @@ fn video_encode_mux_round_trip_and_cleanup_are_transactional() {
             display: crate::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
-            keyframe_interval: None,
+            key_frames: None,
         },
     )
     .expect("encoder");
@@ -544,7 +544,7 @@ fn video_encode_mux_round_trip_and_cleanup_are_transactional() {
     let _ = fs::remove_file(&cancelled_path);
     let mut cancelled = NativeVideoEncodeSink::create(
         &cancelled_path,
-        VideoEncodeConfig {
+        &VideoEncodeConfig {
             width: 16,
             height: 16,
             frame_rate: FrameRate::new(30, 1).expect("rate"),
@@ -554,7 +554,7 @@ fn video_encode_mux_round_trip_and_cleanup_are_transactional() {
             display: crate::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
-            keyframe_interval: None,
+            key_frames: None,
         },
     )
     .expect("encoder");
@@ -589,7 +589,7 @@ fn encode_one_frame(
     let result = (|| {
         let mut sink = NativeVideoEncodeSink::create_with_encoder(
             &path,
-            VideoEncodeConfig {
+            &VideoEncodeConfig {
                 width: 256,
                 height: 144,
                 frame_rate: FrameRate::new(30, 1).expect("rate"),
@@ -599,7 +599,7 @@ fn encode_one_frame(
                 display: crate::VideoDisplay::default(),
                 container: alpha2_media::Container::Mp4,
                 pixels: alpha2_media::PixelLayout::YUV420P,
-                keyframe_interval: None,
+                key_frames: None,
             },
             &capability.encoder_name,
         )
@@ -745,7 +745,7 @@ fn every_encoder_writes_the_output_colour_into_its_coded_stream() {
         let encoded = (|| {
             let mut sink = NativeVideoEncodeSink::create_with_encoder(
                 &path,
-                VideoEncodeConfig {
+                &VideoEncodeConfig {
                     width: 256,
                     height: 144,
                     frame_rate: FrameRate::new(30, 1).expect("rate"),
@@ -756,7 +756,7 @@ fn every_encoder_writes_the_output_colour_into_its_coded_stream() {
                     display: crate::VideoDisplay::default(),
                     container,
                     pixels,
-                    keyframe_interval: None,
+                    key_frames: None,
                 },
                 name,
             )?;
@@ -1047,7 +1047,7 @@ fn a_quantizer_the_encoder_cannot_hold_falls_back_to_the_bitrate_and_says_so() {
     let _ = fs::remove_file(&path);
     let mut sink = NativeVideoEncodeSink::create(
         &path,
-        VideoEncodeConfig {
+        &VideoEncodeConfig {
             width: 64,
             height: 48,
             frame_rate: FrameRate::new(30, 1).expect("rate"),
@@ -1061,7 +1061,7 @@ fn a_quantizer_the_encoder_cannot_hold_falls_back_to_the_bitrate_and_says_so() {
             display: crate::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
-            keyframe_interval: None,
+            key_frames: None,
         },
     )
     .expect("encoder");
@@ -1114,7 +1114,7 @@ fn the_encoders_take_every_yuv_layout_the_decoders_give() {
         let _ = fs::remove_file(&path);
         let mut sink = NativeVideoEncodeSink::create(
             &path,
-            VideoEncodeConfig {
+            &VideoEncodeConfig {
                 width,
                 height,
                 frame_rate: FrameRate::new(30, 1).expect("rate"),
@@ -1125,7 +1125,7 @@ fn the_encoders_take_every_yuv_layout_the_decoders_give() {
                 display: crate::VideoDisplay::default(),
                 container: alpha2_media::Container::Mp4,
                 pixels: alpha2_media::PixelLayout::YUV420P,
-                keyframe_interval: None,
+                key_frames: None,
             },
         )
         .expect("sink");
@@ -1180,20 +1180,20 @@ fn an_encoder_config_is_refused_for_the_reason_that_fails() {
             matrix: alpha2_media::ColorMatrix::Rgb,
             ..ColorMetadata::default()
         },
-        ..config
+        ..config.clone()
     };
     assert!(refused(rgb).contains("RGB"));
     assert!(
         refused(VideoEncodeConfig {
             width: 15,
-            ..config
+            ..config.clone()
         })
         .contains("15x16")
     );
     assert!(
         refused(VideoEncodeConfig {
             color: PQ_BT2020,
-            ..config
+            ..config.clone()
         })
         .contains("HDR")
     );
@@ -1237,8 +1237,8 @@ fn both_mp4_sinks_write_mpeg4_at_119_88_fps() {
         let path = output_path(&format!("rate-119.88-{kind}"));
         let _ = fs::remove_file(&path);
         let mut sink: Box<dyn EncodeSink> = match kind {
-            "video" => Box::new(NativeVideoEncodeSink::create(&path, config.video).expect(kind)),
-            _ => Box::new(NativeAvEncodeSink::create(&path, config).expect(kind)),
+            "video" => Box::new(NativeVideoEncodeSink::create(&path, &config.video).expect(kind)),
+            _ => Box::new(NativeAvEncodeSink::create(&path, &config).expect(kind)),
         };
         let slot = |index: i64| MediaTime::from_ticks(index * 1_001);
         for index in 0..6 {
@@ -1761,7 +1761,7 @@ fn an_nvenc_device_with_fewer_b_frames_opens_without_them() {
         config.width = 256;
         config.height = 144;
         let sink =
-            NativeVideoEncodeSink::create_with_encoder_threads(&path, config, Some(name), &|_| 1);
+            NativeVideoEncodeSink::create_with_encoder_threads(&path, &config, Some(name), &|_| 1);
         ask_for(None);
         probed.expect("the probe opens again without B-frames");
         let sink = sink.expect("the export opens again without B-frames");
@@ -1839,7 +1839,7 @@ fn a_pinned_encoder_is_the_only_one_tested() {
         config.height = 144;
         NativeVideoEncodeSink::create_with_encoder_threads(
             &path,
-            config,
+            &config,
             Some("libsvtav1"),
             &|_| 1,
         )
@@ -1975,7 +1975,7 @@ fn a_rate_mode_is_reported_as_the_encoder_runs_it() {
                 let _ = fs::remove_file(&path);
                 let Ok(sink) = NativeVideoEncodeSink::create_with_encoder(
                     &path,
-                    VideoEncodeConfig {
+                    &VideoEncodeConfig {
                         width: 320,
                         height: 240,
                         codec,
@@ -2007,4 +2007,63 @@ fn a_rate_mode_is_reported_as_the_encoder_runs_it() {
         }
     }
     assert!(opened > 0, "no encoder opened");
+}
+
+#[test]
+fn every_h264_encoder_starts_a_group_of_pictures_where_it_is_asked_to() {
+    for capability in codec_capabilities().video {
+        if capability.codec != NativeVideoCodec::H264 {
+            continue;
+        }
+        let name = &capability.encoder_name;
+        let rate = VideoRateControl::bitrate(500_000, BitrateMode::Variable).expect("rate");
+        if let Err((stage, error)) = encode_one_frame(&capability, rate, "key-frames") {
+            alpha2_test_support::skip!(
+                super::encoder_capability(name)
+                    .unwrap_or(alpha2_test_support::Capability::Openh264),
+                "{name} does not encode on this machine ({stage:?}: {error:?})"
+            );
+            continue;
+        }
+        let frame_rate = FrameRate::new(30, 1).expect("rate");
+        let time = |index: i64| frame_rate.frame_start(index).expect("time");
+        let path = output_path(&format!("key-frames-{name}"));
+        let _ = fs::remove_file(&path);
+        let mut sink = NativeVideoEncodeSink::create_with_encoder(
+            &path,
+            &VideoEncodeConfig {
+                width: 256,
+                height: 144,
+                frame_rate,
+                color: ColorMetadata::default(),
+                rate_control: rate,
+                codec: capability.codec,
+                display: crate::VideoDisplay::default(),
+                container: alpha2_media::Container::Mp4,
+                pixels: alpha2_media::PixelLayout::YUV420P,
+                key_frames: Some(crate::KeyFrames {
+                    interval: 60,
+                    times: [0, 7, 8, 20].map(time).into(),
+                }),
+            },
+            name,
+        )
+        .expect("encoder");
+        let cancel = CancelToken::default();
+        for index in 0..30_u8 {
+            sink.write(
+                EncodeEvent::Video(rgba_frame_sized(
+                    time(index.into()),
+                    [index * 8, 80, 160, 255],
+                    256,
+                    144,
+                )),
+                &cancel,
+            )
+            .expect("frame");
+        }
+        sink.finish(&cancel).expect("trailer");
+        assert_eq!(key_frame_indices(&path, 30), [0, 7, 8, 20], "{name}");
+        fs::remove_file(path).expect("remove");
+    }
 }

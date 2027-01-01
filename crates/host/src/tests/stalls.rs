@@ -879,7 +879,7 @@ fn dropping_an_encode_worker_stuck_in_a_call_returns_when_no_stall_was_reported(
     let directory = scratch_directory("encode-stall-drop");
     let sink = alpha2_native::NativeVideoEncodeSink::create(
         directory.join("out.mp4"),
-        alpha2_native::VideoEncodeConfig {
+        &alpha2_native::VideoEncodeConfig {
             width: 16,
             height: 16,
             frame_rate: alpha2_time::FrameRate::new(12, 1).expect("rate"),
@@ -893,7 +893,7 @@ fn dropping_an_encode_worker_stuck_in_a_call_returns_when_no_stall_was_reported(
             display: alpha2_native::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
-            keyframe_interval: None,
+            key_frames: None,
         },
     )
     .expect("sink");

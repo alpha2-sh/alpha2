@@ -19,9 +19,19 @@ use alpha2_time::{FrameRate, MediaTime};
 use rsmpeg::avutil::{AVRational, av_rescale_q, ra};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
+use std::sync::Arc;
+
+/// Where an encoder starts a group of pictures.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyFrames {
+    /// The most frames from one key frame to the next.
+    pub interval: u32,
+    /// The presentation times of frames that are key frames too, ascending.
+    pub times: Arc<[MediaTime]>,
+}
 
 /// Configuration for deterministic native video encoding.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VideoEncodeConfig {
     /// Encoded frame width; 4:2:0 codecs require an even value.
     pub width: u32,
@@ -42,8 +52,8 @@ pub struct VideoEncodeConfig {
     /// The pictures the output is written in ([`alpha2_media::resolve_pixels`]): 8-bit 4:2:0 unless
     /// the export asked for alpha or 10 bits.
     pub pixels: alpha2_media::PixelLayout,
-    /// The most frames from one key frame to the next; `None` for two seconds of them.
-    pub keyframe_interval: Option<u32>,
+    /// The key frames; `None` for one at least every two seconds.
+    pub key_frames: Option<KeyFrames>,
 }
 
 /// How encoded pictures are shown, as recorded by the container rather than the bitstream.
@@ -163,7 +173,7 @@ impl NativeVideoEncodeSink {
     /// Returns an adapter failure for invalid dimensions, paths, codecs, or muxers.
     pub fn create(
         path: impl Into<OutputTarget>,
-        config: VideoEncodeConfig,
+        config: &VideoEncodeConfig,
     ) -> Result<Self, EncodeError> {
         Self::create_selected(path, config, None, &|_| codec_thread_budget())
     }
@@ -175,7 +185,7 @@ impl NativeVideoEncodeSink {
     /// the remaining configuration is invalid.
     pub fn create_with_encoder(
         path: impl Into<OutputTarget>,
-        config: VideoEncodeConfig,
+        config: &VideoEncodeConfig,
         encoder_name: &str,
     ) -> Result<Self, EncodeError> {
         Self::create_selected(path, config, Some(encoder_name), &|_| codec_thread_budget())
@@ -193,7 +203,7 @@ impl NativeVideoEncodeSink {
     /// Returns an adapter failure when no candidate opens or the output configuration is invalid.
     pub fn create_with_encoder_threads(
         path: impl Into<OutputTarget>,
-        config: VideoEncodeConfig,
+        config: &VideoEncodeConfig,
         encoder_name: Option<&str>,
         software_threads: &dyn Fn(Option<usize>) -> i64,
     ) -> Result<Self, EncodeError> {
@@ -203,11 +213,11 @@ impl NativeVideoEncodeSink {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn create_selected(
         path: impl Into<OutputTarget>,
-        config: VideoEncodeConfig,
+        config: &VideoEncodeConfig,
         encoder_name: Option<&str>,
         software_threads: &dyn Fn(Option<usize>) -> i64,
     ) -> Result<Self, EncodeError> {
-        check_video_config(&config)?;
+        check_video_config(config)?;
         let target = path.into();
         let partial = PartialOutput::claim(&target, SeekNeed::Required)?;
         let mut output = crate::partial::open_muxer(&partial, config.container)?;
@@ -216,7 +226,7 @@ impl NativeVideoEncodeSink {
         let height = i32::try_from(config.height)
             .map_err(|_| EncodeError::Adapter("height is out of range".into()))?;
         let (encoder, selection) = open_video_encoder(&VideoEncoderOpenRequest {
-            config: &config,
+            config,
             requested_name: encoder_name,
             threads: crate::capabilities::SoftwareEncoderThreads::new(software_threads),
             global_header: output.oformat().flags
