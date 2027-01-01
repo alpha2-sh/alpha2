@@ -266,6 +266,28 @@ def test_a_spec_that_does_not_compile_is_answered_with_its_diagnostics(tmp_path:
     assert unbound["structuredContent"]["path"] == "data.colour"
 
 
+def test_a_file_that_gives_a_field_twice_is_refused_naming_it(tmp_path: Path) -> None:
+    server = Server(host_path=sys.executable, roots=[str(tmp_path)])
+    once = '"width": 64, '
+    spec = (
+        '{"duration": 1, "canvas": {"width": 64, "height": 36},'
+        ' "body": {"type": "color", "color": "#336699"}}'
+    )
+    path = tmp_path / "spec.json"
+    path.write_text(spec, encoding="utf-8")
+    assert answer(server, "check", {"spec": str(path)})["isError"] is False
+    path.write_text(spec.replace(once, once * 2), encoding="utf-8")
+    refused = answer(server, "check", {"spec": str(path)})
+    assert refused["isError"] is True
+    assert "width" in refused["content"][0]["text"]
+    template = tmp_path / "card.json"
+    template.write_text(
+        json.dumps(CARD).replace('"duration": 1', '"duration": 1, "duration": 2'), encoding="utf-8"
+    )
+    refused = answer(server, "template_data_schema", {"template": str(template)})
+    assert 'gives the field "duration" twice' in refused["content"][0]["text"]
+
+
 def raw_call(name: Any, arguments: Any) -> str:
     message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
     return json.dumps({**message, "params": {"name": name, "arguments": arguments}})

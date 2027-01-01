@@ -524,6 +524,77 @@ def test_the_command_line_error_holds_no_terminal_command_and_no_forged_line(
     assert len(own) == 1, printed
 
 
+@pytest.mark.parametrize("command", ["export", "still"])
+def test_the_command_line_says_why_a_project_file_is_refused(
+    tmp_path: Path, fake_host: FakeHost, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    from alpha2.__main__ import main
+
+    starts = tmp_path / "starts"
+    host = fake_host(tmp_path, started_host(starts))
+    project = tmp_path / "project.json"
+    settings = json.dumps(project_document()["settings"])
+    repeated = json.dumps(project_document()).replace(
+        settings, settings.replace('"width": 16', '"width": 16, "width": 32')
+    )
+    options = ["--at", "0"] if command == "still" else ["--end-ticks", "4000"]
+    for text, reason in [
+        ("null", "INVALID_INPUT: .*object"),
+        ("[1]", "INVALID_INPUT: .*object"),
+        (repeated, 'INVALID_INPUT: project file .* gives the field "width" twice'),
+        ("{", "INVALID_INPUT: project file .* is not JSON"),
+    ]:
+        project.write_text(text, encoding="utf-8")
+        arguments = [command, str(project), str(tmp_path / "out"), "--host", host, *options]
+        assert main(arguments) == 1, text
+        assert re.search(reason, capsys.readouterr().err, re.DOTALL), text
+    assert lines_in(starts) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows sends no signals")
+@pytest.mark.parametrize(("sent", "code"), [(signal.SIGINT, 130), (signal.SIGTERM, 143)])
+def test_a_signal_ends_the_command_line_without_a_traceback(
+    tmp_path: Path, fake_host: FakeHost, sent: signal.Signals, code: int
+) -> None:
+    log = tmp_path / "log"
+    host = fake_host(
+        tmp_path,
+        f"""
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        request = read_request()[0]
+        record({str(log)!r}, "started")
+        read_request()
+        record({str(log)!r}, "cancelled")
+        send(request, ok=False, error={{"code": "CANCELLED", "message": "cancelled"}})
+        read_request()
+        """,
+    )
+    project = tmp_path / "project.json"
+    project.write_text(json.dumps(project_document()), encoding="utf-8")
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "alpha2",
+            "still",
+            str(project),
+            "a.png",
+            "--at",
+            "0",
+            "--host",
+            host,
+        ],
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    while child.poll() is None and not lines_in(log):
+        time.sleep(0.02)
+    child.send_signal(sent)
+    _, errors = child.communicate(timeout=60)
+    assert (child.returncode, errors) == (code, "")
+    assert lines_in(log) == ["started", "cancelled"]
+
+
 def test_media_resource_and_font_fields_not_shaped_as_the_host_reads_them_are_refused(
     tmp_path: Path, fake_host: FakeHost
 ) -> None:

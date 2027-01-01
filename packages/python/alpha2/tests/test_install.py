@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import bz2
+import contextlib
 import dataclasses
 import errno
 import functools
@@ -13,11 +14,14 @@ import io
 import json
 import os
 import select
+import signal
 import socket
 import ssl
+import subprocess
 import sys
 import tarfile
 import threading
+import time
 import tomllib
 import traceback
 import warnings
@@ -533,6 +537,57 @@ def test_the_command_line_installs_into_the_cache(
     monkeypatch.setenv("ALPHA2_HOST_DOWNLOAD_URL", f"{release.download_url}/missing")
     assert main(["install", "--force"]) == 1
     assert "answered 404" in capsys.readouterr().err
+
+
+@supported
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows sends no signals")
+@pytest.mark.parametrize(("sent", "code"), [(signal.SIGINT, 130), (signal.SIGTERM, 143)])
+def test_a_signal_during_the_install_command_leaves_nothing_in_the_cache(
+    tmp_path: Path, sent: signal.Signals, code: int
+) -> None:
+    class Slow(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            if self.path.endswith("/checksums.sha256"):
+                self.end_headers()
+                name = f"alpha2-{alpha2.__version__}-{host_target()}-bundled.tar.gz"
+                self.wfile.write(f"{'0' * 64}  {name}\n".encode())
+                return
+            self.send_header("Content-Length", str(1 << 30))
+            self.end_headers()
+            with contextlib.suppress(OSError):
+                while True:
+                    self.wfile.write(os.urandom(65_536))
+                    time.sleep(0.02)
+
+        def log_message(self, *_: object) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    cache = tmp_path / "cache"
+    child = subprocess.Popen(
+        [sys.executable, "-m", "alpha2", "install"],
+        stderr=subprocess.PIPE,
+        text=True,
+        env={
+            **os.environ,
+            "ALPHA2_HOST_CACHE_DIR": str(cache),
+            "ALPHA2_HOST_DOWNLOAD_URL": f"http://127.0.0.1:{server.server_address[1]}",
+        },
+    )
+    try:
+        while child.poll() is None and not any(
+            path.stat().st_size for path in cache.rglob("*.tar.gz")
+        ):
+            time.sleep(0.02)
+        child.send_signal(sent)
+        _, errors = child.communicate(timeout=60)
+    finally:
+        child.kill()
+        server.shutdown()
+    assert (child.returncode, errors) == (code, "")
+    assert list(cache.iterdir()) == []
 
 
 FAKE_LIBRARY = b"a stand-in for Cisco's OpenH264 library"

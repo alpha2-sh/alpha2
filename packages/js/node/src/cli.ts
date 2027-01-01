@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { constants } from "node:os";
 import { parseArgs } from "node:util";
 
 import type { DiagnoseDocument } from "./index.js";
@@ -207,6 +208,8 @@ async function diagnose(
   }
 }
 
+const INTERRUPTIONS = ["SIGINT", "SIGTERM"] as const;
+
 async function install(values: {
   openh264?: boolean | undefined;
   force?: boolean | undefined;
@@ -226,11 +229,24 @@ async function install(values: {
     shown = percent;
     process.stderr.write(`\rdownloading ${what} ${percent}%`);
   };
+  const interruption = new AbortController();
+  const { signal } = interruption;
+  let interrupted: number | undefined;
+  const interrupt = (name: NodeJS.Signals) => {
+    interrupted = 128 + constants.signals[name];
+    release();
+    interruption.abort();
+  };
+  const release = () => {
+    for (const name of INTERRUPTIONS) process.off(name, interrupt);
+  };
+  for (const name of INTERRUPTIONS) process.on(name, interrupt);
   try {
     if (values.openh264) {
       const result = await installOpenH264({
         ...(values.force ? { force: true } : {}),
         onProgress,
+        signal,
       });
       if (shown >= 0) process.stderr.write("\n");
       console.log(
@@ -247,11 +263,12 @@ async function install(values: {
         "alpha2-host uses it for H.264 when no hardware encoder is available; " +
           "set ALPHA2_OPENH264=0 to turn it off.",
       );
-      return 0;
+      return interrupted ?? 0;
     }
     const result = await installHost({
       ...(values.force ? { force: true } : {}),
       onProgress,
+      signal,
     });
     if (shown >= 0) process.stderr.write("\n");
     console.log(
@@ -262,12 +279,15 @@ async function install(values: {
               : "the release's checksums.sha256)")
         : `already installed: ${result.hostPath}`,
     );
-    return 0;
+    return interrupted ?? 0;
   } catch (error) {
     if (shown >= 0) process.stderr.write("\n");
+    if (interrupted !== undefined) return interrupted;
     if (!(error instanceof Alpha2HostInstallError)) throw error;
     console.error(`alpha2-node install: ${error.message}`);
     return 1;
+  } finally {
+    release();
   }
 }
 

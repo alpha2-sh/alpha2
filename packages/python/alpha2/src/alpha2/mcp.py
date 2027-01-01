@@ -35,7 +35,7 @@ from . import compose as _compose
 from . import reference as _reference
 from . import schemas as _schemas
 from ._project import project_text
-from ._text import decode_user_text
+from ._text import UserTextError, decode_user_text, parse_user_json
 from .builder import TICKS_PER_SECOND, seconds_to_ticks, ticks
 from .client import _URL_SCHEME, ExportProgress, HostClient, _absolute
 from .diagnostics import Report, diagnose_project
@@ -269,16 +269,9 @@ def _read_json(path: str, what: str, shown: str | None = None) -> Any:
     shown = path if shown is None else shown
     text = _read_text(path, what, shown)
     try:
-        return json.loads(text)
-    except json.JSONDecodeError as error:
-        raise ToolError(f"the {what} {shown} is not JSON: {error}") from None
-
-
-def _parsed(text: str) -> Any:
-    try:
-        return json.loads(text)
-    except ValueError:
-        return None
+        return parse_user_json(text, f"the {what} {shown}")
+    except UserTextError as error:
+        raise ToolError(str(error)) from None
 
 
 @dataclass
@@ -397,11 +390,12 @@ class Server:
             value = arguments["spec"]
             if isinstance(value, str):
                 text = self.read_text(value, "spec")
-                spec = _parsed(text)
-                if spec is None:
+                try:
+                    spec = parse_user_json(text, f"the spec {value}")
+                except UserTextError:
                     raise self.diagnosed(
                         _compose.diagnose(text, kind="spec", text=True, templates=self.templates)
-                    )
+                    ) from None
             else:
                 spec = value
             if not isinstance(spec, dict):
@@ -639,7 +633,10 @@ class Server:
         else:
             raise ToolError("project is an object or the path of a JSON file holding one")
         report = diagnose_project(text, fix=fix, text=True)
-        project = _parsed(report.get("fixed", text))
+        try:
+            project = json.loads(report.get("fixed", text))
+        except (ValueError, RecursionError):
+            project = None
         described = project if isinstance(project, dict) else {}
         answer = _diagnosed(report, summary=_summary(described, _end_ticks(described)))
         if "fixed" in report:
