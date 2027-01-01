@@ -1,20 +1,22 @@
 use taffy::{
-    AvailableSpace, Cache, CacheTree, DetailedGridInfo, DetailedLayoutInfo, Display, Layout,
-    LayoutContainingBlock, LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput,
-    LayoutPartialTree, NodeId, RoundTree, RunMode, Size, Style, TraversePartialTree, TraverseTree,
+    AvailableSpace, Cache, CacheTree, DetailedGridInfo, DetailedLayoutInfo, Dimension, Display,
+    FlexDirection, FlexWrap, Layout, LayoutContainingBlock, LayoutFlexboxContainer,
+    LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree, MaybeResolve, NodeId,
+    Overflow, RequestedAxis, RoundTree, RunMode, Size, SizingMode, Style, TraversePartialTree,
+    TraverseTree,
 };
 
 #[derive(Copy, Clone)]
 pub(super) enum Content {
-    /// The text node with this index among the shaped texts.
     Text(usize),
     Image(Size<f32>),
-    /// No size of its own: a container, a shape, an empty node.
     Other,
 }
 
 struct Node {
     style: Style,
+    ratio_in_flex: Option<Box<RatioInFlex>>,
+    definite: Size<bool>,
     content: Content,
     children: Vec<NodeId>,
     cache: Cache,
@@ -24,8 +26,60 @@ struct Node {
     detailed: DetailedLayoutInfo,
 }
 
-/// The boxes of one layout, numbered in the order they are added. `measure` sizes a content
-/// box by what it holds.
+struct RatioInFlex {
+    container: NodeId,
+    ratio: f32,
+    main_is_width: bool,
+    style_without_ratio: Option<Style>,
+}
+
+impl RatioInFlex {
+    fn new(container: NodeId, container_style: &Style, style: &Style) -> Option<Self> {
+        let ratio = style.aspect_ratio.filter(|ratio| *ratio > 0.0)?;
+        if container_style.display != Display::Flex || style.position.is_out_of_flow() {
+            return None;
+        }
+        let main_is_width = matches!(
+            container_style.flex_direction,
+            FlexDirection::Row | FlexDirection::RowReverse
+        );
+        let sized = !style.size.width.is_auto() || !style.size.height.is_auto();
+        Some(Self {
+            container,
+            ratio,
+            main_is_width,
+            style_without_ratio: sized.then(|| Style {
+                aspect_ratio: None,
+                ..style.clone()
+            }),
+        })
+    }
+
+    fn cross(&self, main: f32) -> f32 {
+        if self.main_is_width {
+            main / self.ratio
+        } else {
+            main * self.ratio
+        }
+    }
+
+    fn main(&self, cross: f32) -> f32 {
+        if self.main_is_width {
+            cross * self.ratio
+        } else {
+            cross / self.ratio
+        }
+    }
+}
+
+fn by_axis<T>(size: Size<T>, main_is_width: bool) -> (T, T) {
+    if main_is_width {
+        (size.width, size.height)
+    } else {
+        (size.height, size.width)
+    }
+}
+
 pub(super) struct Tree<M> {
     nodes: Vec<Node>,
     measure: M,
@@ -41,8 +95,16 @@ impl<M> Tree<M> {
 
     pub(super) fn add(&mut self, parent: Option<NodeId>, style: Style, content: Content) -> NodeId {
         let id = NodeId::from(self.nodes.len());
+        let ratio_in_flex = parent.and_then(|container| {
+            RatioInFlex::new(container, &self.node(container).style, &style).map(Box::new)
+        });
         self.nodes.push(Node {
             style,
+            ratio_in_flex,
+            definite: Size {
+                width: false,
+                height: false,
+            },
             content,
             children: Vec::new(),
             cache: Cache::new(),
@@ -81,6 +143,105 @@ where
     pub(super) fn lay_out(&mut self, root: NodeId, space: Size<f32>) {
         taffy::compute_root_layout(self, root, space.map(AvailableSpace::Definite));
         taffy::round_layout(self, root);
+    }
+
+    fn compute_box(&mut self, id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+        taffy::compute_cached_layout(self, id, inputs, |tree, id, inputs| {
+            tree.node_mut(id).definite = definite_sides(&tree.node(id).style, inputs);
+            let node = tree.node(id);
+            let mut output = if node.children.is_empty() {
+                taffy::compute_leaf_layout(
+                    inputs,
+                    &node.style,
+                    |_, _| 0.0,
+                    |known, available| (tree.measure)(node.content, known, available),
+                )
+            } else if node.style.display == Display::Grid {
+                taffy::compute_grid_layout(tree, id, inputs)
+            } else {
+                taffy::compute_flexbox_layout(tree, id, inputs)
+            };
+            if inputs.run_mode == RunMode::PerformLayout {
+                taffy::compute_oof_layout(tree, id, &mut output);
+            }
+            output
+        })
+    }
+
+    fn size_by_ratio(&mut self, id: NodeId, inputs: LayoutInput) -> Option<LayoutOutput> {
+        let node = self.node(id);
+        let item = node.ratio_in_flex.as_deref()?;
+        let (known_main, known_cross) = by_axis(inputs.known_dimensions, item.main_is_width);
+        let (available_main, _) = by_axis(inputs.available_space, item.main_is_width);
+        let asks_for_width = match inputs.axis {
+            RequestedAxis::Horizontal => true,
+            RequestedAxis::Vertical => false,
+            RequestedAxis::Both => return None,
+        };
+        let asks_for_main = asks_for_width == item.main_is_width;
+        let size = match (known_main, known_cross) {
+            (Some(main), None) if !asks_for_main => item.cross(main),
+            (None, Some(cross)) if asks_for_main && self.cross_is_definite(node, item, inputs) => {
+                item.main(cross)
+            }
+            _ => return None,
+        };
+        let (_, min_cross) = by_axis(node.style.min_size, item.main_is_width);
+        let content = if node.style.overflow.x == Overflow::Hidden
+            || !asks_for_main && !min_cross.is_auto()
+            || asks_for_main && available_main != AvailableSpace::MinContent
+            || matches!(node.content, Content::Image(_))
+        {
+            0.0
+        } else if asks_for_width {
+            let mut inputs = inputs;
+            inputs.available_space.width = AvailableSpace::MinContent;
+            self.compute_box(id, inputs).size.width
+        } else {
+            self.compute_box(id, inputs).size.height
+        };
+        let size = size.max(content);
+        Some(LayoutOutput::from_outer_size(Size {
+            width: if asks_for_width { size } else { 0.0 },
+            height: if asks_for_width { 0.0 } else { size },
+        }))
+    }
+
+    fn cross_is_definite(&self, node: &Node, item: &RatioInFlex, inputs: LayoutInput) -> bool {
+        let container = self.node(item.container);
+        let (_, container_cross) = by_axis(inputs.parent_size, item.main_is_width);
+        let (_, container_definite) = by_axis(container.definite, item.main_is_width);
+        let (_, cross) = by_axis(node.style.size, item.main_is_width);
+        let set = is_set(cross, container_cross);
+        set || container.style.flex_wrap == FlexWrap::NoWrap && container_definite
+    }
+}
+
+fn is_set(size: Dimension, parent: Option<f32>) -> bool {
+    size.maybe_resolve(parent, |_, _| 0.0).is_some()
+}
+
+fn definite_sides(style: &Style, inputs: LayoutInput) -> Size<bool> {
+    let side = |known: Option<f32>, definite: bool, size: Dimension, parent: Option<f32>| {
+        if known.is_some() {
+            definite
+        } else {
+            inputs.sizing_mode == SizingMode::InherentSize && is_set(size, parent)
+        }
+    };
+    Size {
+        width: side(
+            inputs.known_dimensions.width,
+            inputs.known_dimensions_are_definite.width,
+            style.size.width,
+            inputs.parent_size.width,
+        ),
+        height: side(
+            inputs.known_dimensions.height,
+            inputs.known_dimensions_are_definite.height,
+            style.size.height,
+            inputs.parent_size.height,
+        ),
     }
 }
 
@@ -124,28 +285,13 @@ where
     }
 
     fn compute_child_layout(&mut self, id: NodeId, inputs: LayoutInput) -> LayoutOutput {
-        if inputs.run_mode == RunMode::PerformHiddenLayout {
-            return taffy::compute_hidden_layout(self, id);
+        match inputs.run_mode {
+            RunMode::PerformHiddenLayout => taffy::compute_hidden_layout(self, id),
+            RunMode::PerformLayout => self.compute_box(id, inputs),
+            RunMode::ComputeSize => self
+                .size_by_ratio(id, inputs)
+                .unwrap_or_else(|| self.compute_box(id, inputs)),
         }
-        taffy::compute_cached_layout(self, id, inputs, |tree, id, inputs| {
-            let node = tree.node(id);
-            let mut output = if node.children.is_empty() {
-                taffy::compute_leaf_layout(
-                    inputs,
-                    &node.style,
-                    |_, _| 0.0,
-                    |known, available| (tree.measure)(node.content, known, available),
-                )
-            } else if node.style.display == Display::Grid {
-                taffy::compute_grid_layout(tree, id, inputs)
-            } else {
-                taffy::compute_flexbox_layout(tree, id, inputs)
-            };
-            if inputs.run_mode == RunMode::PerformLayout {
-                taffy::compute_oof_layout(tree, id, &mut output);
-            }
-            output
-        })
     }
 }
 
@@ -207,7 +353,11 @@ where
     }
 
     fn get_flexbox_child_style(&self, id: NodeId) -> &Style {
-        &self.node(id).style
+        let node = self.node(id);
+        node.ratio_in_flex
+            .as_deref()
+            .and_then(|item| item.style_without_ratio.as_ref())
+            .unwrap_or(&node.style)
     }
 }
 
