@@ -132,6 +132,12 @@ pub struct ActiveClip<'a> {
     /// other reason. A clip under one that covers the canvas ([`OpaqueSource`]) is not drawn. A
     /// clip that is not drawn needs no source and changes no pixel.
     pub drawn: bool,
+    /// As [`Self::drawn`], but also true for a clip that one covering the canvas hides.
+    pub shown: bool,
+    /// Whether an opaque generated fill that covers the canvas lies over the clip or, for a matte,
+    /// over every shown clip it is the matte of. It follows from the project alone, without
+    /// [`OpaqueSource`].
+    pub covered: bool,
     /// Whether this is the clip of a host picture that hides what lies under it
     /// ([`OpaqueSource`]); at most one of a frame is.
     pub covers: bool,
