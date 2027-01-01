@@ -169,7 +169,14 @@
       "unrecorded": true
     },
     "alpha2.transition.mosaic-tiles": {
-      "unrecorded": true
+      "adapter": "llvmpipe (LLVM 15.0.7, 256 bits)",
+      "backend": "Vulkan",
+      "driver": "llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.transition.multiply-blend": {
       "unrecorded": true

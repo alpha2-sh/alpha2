@@ -275,6 +275,7 @@ fn mosaic_tiles(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) 
         mix(0.5, goal[0] + 0.5, ease * ease),
         mix(0.5, goal[1] + 0.5, ease * ease),
     ];
+    let same_tile_switch = builtin_smoothstep(0.4, 0.6, progress);
     transition_row(context, y, x0, out, |_, uv| {
         let uv = gl_uv(uv);
         let rp = [
@@ -284,8 +285,13 @@ fn mosaic_tiles(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) 
         let tile = [rp[0].floor(), rp[1].floor()];
         let within = sub(rp, tile);
         let on_end = tile == goal;
+        let on_start = tile == [0.0, 0.0];
         let value = builtin_unit(builtin_hash3(builtin_cell(rp[0]), builtin_cell(rp[1]), 0));
-        let quarter = if on_end { 0 } else { (value * 4.0) as u32 };
+        let quarter = if on_end || on_start {
+            0
+        } else {
+            (value * 4.0) as u32
+        };
         let centred = [within[0] - 0.5, within[1] - 0.5];
         let turned = match quarter {
             1 => [centred[1], -centred[0]],
@@ -294,11 +300,17 @@ fn mosaic_tiles(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) 
             _ => centred,
         };
         let tile_uv = add([0.5, 0.5], turned);
-        if on_end || value > 0.5 {
-            gl_to_color(context, tile_uv)
-        } else {
-            gl_from_color(context, tile_uv)
-        }
+        let incoming = match (on_start, on_end) {
+            (true, true) => same_tile_switch,
+            (true, false) => 0.0,
+            (false, true) => 1.0,
+            (false, false) => f32::from(value > 0.5),
+        };
+        mix4(
+            gl_from_color(context, tile_uv),
+            gl_to_color(context, tile_uv),
+            incoming,
+        )
     });
 }
 

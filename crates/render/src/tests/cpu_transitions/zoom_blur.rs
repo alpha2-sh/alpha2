@@ -86,6 +86,69 @@ fn linear_blur_matches() {
     );
 }
 
+fn mean_difference(a: &[u8], b: &[u8]) -> f64 {
+    let sum: u64 = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| u64::from(a.abs_diff(*b)))
+        .sum();
+    #[allow(clippy::cast_precision_loss)]
+    let mean = sum as f64 / a.len() as f64;
+    mean
+}
+
+#[test]
+fn mosaic_tiles_start_on_the_upright_outgoing_picture() {
+    let size = RenderSize::new(320, 180).expect("size");
+    let ramps = |blue| {
+        let pixels = (0..size.height).flat_map(|y| (0..size.width).map(move |x| (x, y)));
+        pixels
+            .flat_map(|(x, y)| {
+                let share = |at: u32, side: u32| u8::try_from(at * 255 / side).expect("a byte");
+                [share(x, size.width), share(y, size.height), blue, 255]
+            })
+            .collect::<Vec<_>>()
+    };
+    let (from, to) = (ramps(20), ramps(220));
+    let pair = Pair::of(size, &from, &to);
+    for side in [Side::Gpu, Side::Cpu] {
+        let drawn = |progress| pair.drawn(side, "mosaic-tiles", &[], progress);
+        assert_eq!(mean_difference(&drawn(0.0), &from), 0.0);
+        let start = mean_difference(&drawn(0.002), &from);
+        assert!(start < 7.0, "the start differs by {start}");
+        let end = mean_difference(&drawn(0.998), &to);
+        assert!(end < 7.0, "the end differs by {end}");
+    }
+}
+
+#[test]
+fn mosaic_tiles_that_end_where_they_start_turn_into_the_incoming_picture() {
+    let size = RenderSize::new(320, 180).expect("size");
+    let fill = |color: [u8; 4]| color.repeat(size.width as usize * size.height as usize);
+    let (from, to) = (fill([200, 40, 60, 255]), fill([30, 160, 210, 255]));
+    let pair = Pair::of(size, &from, &to);
+    let params = [
+        ("end_x", ParamValue::Float(0.0)),
+        ("end_y", ParamValue::Float(0.0)),
+    ];
+    let middle = (size.width * (size.height / 2) + size.width / 2) as usize * 4;
+    for side in [Side::Gpu, Side::Cpu] {
+        let center = |progress| {
+            let pixels = pair.drawn(side, "mosaic-tiles", &params, progress);
+            <[u8; 4]>::try_from(&pixels[middle..middle + 4]).expect("a pixel")
+        };
+        assert_eq!(center(0.1), from[..4]);
+        assert_eq!(center(0.9), to[..4]);
+        #[allow(clippy::cast_precision_loss)]
+        let frames = (0..=60).map(|frame| center(frame as f32 / 60.0));
+        let frames = frames.collect::<Vec<_>>();
+        for pair in frames.windows(2) {
+            let step = mean_difference(&pair[0], &pair[1]);
+            assert!(step < 30.0, "{pair:?}");
+        }
+    }
+}
+
 #[test]
 fn mosaic_tiles_matches() {
     check(

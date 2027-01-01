@@ -3502,7 +3502,7 @@
               "also": [
                 "mosaic-tiles"
               ],
-              "summary": "Mosaic Tiles (Zoom & Blur): Zooms out onto a wall of tiles, each a copy of the outgoing or incoming picture chosen at random and turned by a random quarter turn, pans across it (three tiles wide at the midpoint) and zooms in on the end tile, which shows the incoming picture upright.",
+              "summary": "Mosaic Tiles (Zoom & Blur): Zooms out from the upright outgoing picture onto a wall of tiles, each a copy of the outgoing or incoming picture chosen at random and turned by a random quarter turn, pans across it (three tiles wide at the midpoint) and zooms in on the end tile, which shows the incoming picture upright.",
               "refers_to": []
             },
             {
