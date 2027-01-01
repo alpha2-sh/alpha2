@@ -19,7 +19,7 @@ A file is as long as its last presented packet: `fingerprint.duration_ticks` is 
 | MP4, MOV | Sample tables and movie fragments |
 | WAV | Bytes of sound the file holds |
 | FLAC | The last frame |
-| Ogg | The last page of each stream |
+| Ogg | The last page of each stream; the end of the last stream when several follow one another |
 | Matroska, WebM | The last clusters |
 | MPEG-TS | The last packets |
 | MP3 | The frame count of a `Xing`, `Info` or `VBRI` header whose byte count agrees with the file; else every frame |
@@ -59,6 +59,7 @@ An MP4 or MOV track can play pieces of its media, each a range that an edit name
 - A picture plays at the edit's start plus its composition time minus the media time of the edit.
 - A picture already on screen where an edit begins is shown from the edit's start until the next picture.
 - The last picture of a piece ends where its edit ends. Pictures wholly outside every edit are decoded where others need them, and not shown.
+- Sound plays from the first to the last sample of every edit.
 - An edit without media is a gap: nothing plays in it.
 - Movie fragments keep the times their composition offsets state, negative ones included.
 
@@ -75,6 +76,8 @@ The rate a container declares is never used: it is a guess for variable rates, a
 A file has sound when it has a track of one of these codecs: AAC, MP2, MP3, Opus, Vorbis, FLAC, ALAC, AC-3, E-AC-3, DTS or PCM, A-law and mu-law included. A track of another codec is listed with the streams, and `audio.stream` counts it, but it gives the fingerprint no audio. An `audio` source whose file has only such tracks is not ready in `conform`, which names the codec (`missing_stream`).
 
 Channels and sample rate are those of the decoded sound. For AC-3, E-AC-3, MP2 and MP3 they come from the sound's own headers, since MP4 and Matroska files often state two channels for any number. Raw AAC does not say in its header whether spectral band replication or parametric stereo follows. A surface that did not decode records the header, and a comparison accepts twice the rate, with equal channels or mono against stereo.
+
+Sound joined without encoding may change its channels, rate or codec partway, and so may an Ogg file of several streams one after another. Its channels are those of the part with the most, and its sample rate that of the first part. Browsers refuse such sound.
 
 ## Default track
 

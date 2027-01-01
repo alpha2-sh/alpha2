@@ -138,6 +138,39 @@ rm -f .rate-change-a.aac .rate-change-b.aac
 "${FFMPEG[@]}" -f lavfi -i sine=frequency=880:sample_rate=48000:duration=1 \
   -c:a aac -b:a 64k -flags:a +bitexact aac-joined-second.m4a
 python3 "$here/join-sound-mp4.py" aac-joined-first.m4a aac-joined-second.m4a aac-joined.m4a
+sound_part() {
+  local out="$1" rate="$2" left="0.12*sin(2*PI*$4*t)" right="0.12*sin(2*PI*($4+220)*t)"
+  local source="$left|$right"
+  if [[ "$3" == mono ]]; then source="$left"; fi
+  shift 4
+  "${FFMPEG[@]}" -f lavfi -i "aevalsrc=$source:s=$rate:d=0.5" "$@" \
+    -flags:a +bitexact -movie_timescale "$rate" -f mp4 "$out"
+}
+join_parts() {
+  python3 "$here/join-sound-mp4.py" .part-a.m4a .part-b.m4a "$1"
+  rm .part-a.m4a .part-b.m4a
+}
+sound_part .part-a.m4a 44100 stereo 440 -c:a alac -sample_fmt s16p
+sound_part .part-b.m4a 48000 stereo 880 -c:a alac -sample_fmt s16p
+join_parts joined-alac-rates.m4a
+sound_part .part-a.m4a 44100 stereo 440 -c:a alac -sample_fmt s16p
+sound_part .part-b.m4a 48000 mono 880 -c:a alac -sample_fmt s16p
+join_parts joined-alac-stereo-mono.m4a
+sound_part .part-a.m4a 48000 stereo 440 -c:a alac -sample_fmt s16p
+sound_part .part-b.m4a 48000 stereo 880 -c:a alac -sample_fmt s32p
+join_parts joined-alac-depths.m4a
+sound_part .part-a.m4a 48000 stereo 440 -c:a flac -sample_fmt s16
+sound_part .part-b.m4a 48000 stereo 880 -c:a flac -sample_fmt s32 -strict -2
+join_parts joined-flac-depths.mp4
+sound_part .part-a.m4a 48000 stereo 440 -c:a aac
+sound_part .part-b.m4a 48000 stereo 880 -c:a alac -sample_fmt s16p
+join_parts joined-aac-alac.m4a
+sound_part .part-a.m4a 48000 mono 440 -c:a aac
+sound_part .part-b.m4a 48000 stereo 880 -c:a aac
+join_parts joined-aac-mono-stereo.m4a
+sound_part .part-a.m4a 48000 stereo 440 -c:a aac
+sound_part .part-b.m4a 48000 stereo 880 -c:a aac -b:a 96k
+join_parts joined-aac-equal.m4a
 
 # Clean audio timestamp gaps: frames in [1 s, 2 s) dropped before encoding.
 "${FFMPEG[@]}" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=3,asetnsamples=n=960:p=0,aselect='not(between(t,1,1.999))'" \
@@ -317,6 +350,14 @@ for name in audio-flac-4.0.flac audio-flac-4.0.mkv; do
 done
 "${FFMPEG[@]}" -f lavfi -i sine=frequency=440:sample_rate=48000:duration=0.1 -c:a flac \
   -flags:a +bitexact -fflags +bitexact audio-flac.ogg
+"${FFMPEG[@]}" -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 -c:a flac \
+  -flags:a +bitexact -fflags +bitexact whole.ogg
+python3 "$here/ogg-empty-last.py" whole.ogg audio-flac-pages.ogg
+rm whole.ogg
+"${FFMPEG[@]}" -f lavfi -i "aevalsrc=0.3*sin(2*PI*(100*t+30*t*t))+0.005*(2*random(0)-1):s=8000:d=6" \
+  -c:a flac -flags:a +bitexact -fflags +bitexact audio-flac-sweep-loud.ogg
+"${FFMPEG[@]}" -f lavfi -i "aevalsrc=0.01*sin(2*PI*(100*t+30*t*t)):s=8000:d=6" \
+  -c:a flac -flags:a +bitexact -fflags +bitexact audio-flac-sweep-quiet.ogg
 # PCM in MP4 with an ISO/IEC 23001-8 `chnl` box: a channel configuration and explicit positions.
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=0.3|0.1|0.2:c=FC+FL+FR:s=48000:d=0.1" \
   -c:a pcm_s16le -flags:a +bitexact -f mp4 audio-ipcm-lcr.mp4
@@ -821,12 +862,17 @@ drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
     -c:a libopus -mapping_family 1 -b:a 192k -fflags +bitexact -flags:a +bitexact audio-opus-5.1.webm
   "${ENCODE[@]}" -f lavfi -i "aevalsrc=$(tones FL FR FC LFE BL BR):c=5.1:s=48000:d=0.3" \
     -c:a libvorbis -q:a 3 -fflags +bitexact -flags:a +bitexact audio-vorbis-5.1.ogg
+  "${ENCODE[@]}" -f lavfi \
+    -i "aevalsrc=0.4*(2*random(0)-1)*lt(mod(t\\,0.237)\\,0.02)+0.1*sin(2*PI*330*t):s=44100:d=8" \
+    -c:a libvorbis -q:a 2 -fflags +bitexact -flags:a +bitexact audio-vorbis-bursts.ogg
   # Both copied into Ogg: Opus on one page and repaginated so packets continue across pages,
   # Vorbis on small pages.
   "${FFMPEG[@]}" -i audio-opus-5.1.webm -c copy -fflags +bitexact audio-opus-5.1.ogg
   python3 "$here/ogg-continued.py" audio-opus-5.1.ogg audio-opus-5.1-continued.ogg
   "${FFMPEG[@]}" -i audio-vorbis-5.1.ogg -c copy -fflags +bitexact -oggpagesize 200 \
     audio-vorbis-5.1-pages.ogg
+  python3 "$here/chain-ogg.py" audio-chained.oga audio-opus-pages.ogg audio-vorbis-bursts.ogg \
+    audio-flac-pages.ogg audio-opus.ogg
   # MP3 through LAME: VBR with Xing and LAME headers after an ID3v2 tag, MPEG-2 CBR without a
   # Xing header but with an ID3v1 tag, and MPEG-2.5 CBR with an Info header.
   "${ENCODE[@]}" -f lavfi -i sine=frequency=440:sample_rate=44100:duration=0.5 -c:a libmp3lame \

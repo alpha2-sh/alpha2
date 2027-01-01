@@ -918,8 +918,8 @@ test("AudioWavWriter writes a channel mask and orders its planes", async () => {
   );
   const bytes = new Uint8Array(await result.blob.arrayBuffer());
   const view = new DataView(bytes.buffer);
-  assert.equal(bytes.byteLength, 68 + 36);
-  assert.equal(result.bytes, 68 + 36);
+  assert.equal(bytes.byteLength, 80 + 36);
+  assert.equal(result.bytes, 80 + 36);
   assert.equal(view.getUint32(4, true), bytes.byteLength - 8);
   assert.equal(view.getUint32(16, true), 40);
   assert.equal(view.getUint16(20, true), 0xfffe);
@@ -930,10 +930,10 @@ test("AudioWavWriter writes a channel mask and orders its planes", async () => {
     Buffer.from(bytes.subarray(44, 60)).toString("hex"),
     "0300000000001000800000aa00389b71",
   );
-  assert.equal(new TextDecoder().decode(bytes.subarray(60, 64)), "data");
-  assert.equal(view.getUint32(64, true), 36);
+  assert.equal(new TextDecoder().decode(bytes.subarray(72, 76)), "data");
+  assert.equal(view.getUint32(76, true), 36);
   assert.deepEqual(
-    [...new Float32Array(bytes.buffer.slice(68))],
+    [...new Float32Array(bytes.buffer.slice(80))],
     [0, 0, 0, 5, 1, 3, 6, 2, 4],
   );
   assert.throws(
@@ -948,7 +948,7 @@ test("AudioWavWriter writes a channel mask and orders its planes", async () => {
             samples: new Float32Array(1),
           },
         ],
-        { channelMask: 4, maxBytes: 71 },
+        { channelMask: 4, maxBytes: 83 },
       ),
     { code: "RESOURCE_LIMIT" },
   );
@@ -975,27 +975,27 @@ test("AudioWavWriter writes valid 32-bit IEEE float RIFF WAV, pads from originSa
   assert.equal(result.sampleRate, 48_000);
   assert.equal(result.channels, 2);
   assert.equal(result.frames, 3);
-  assert.equal(result.bytes, 44 + 3 * 2 * 4);
+  assert.equal(result.bytes, 80 + 3 * 2 * 4);
   const bytes = new Uint8Array(await result.blob.arrayBuffer());
   assert.equal(bytes.byteLength, result.bytes);
   assert.equal(result.sha256, sha256(bytes));
 
   const view = new DataView(bytes.buffer);
   assert.equal(new TextDecoder().decode(bytes.subarray(0, 4)), "RIFF");
-  assert.equal(view.getUint32(4, true), 36 + 24);
+  assert.equal(view.getUint32(4, true), 72 + 24);
   assert.equal(new TextDecoder().decode(bytes.subarray(8, 16)), "WAVEfmt ");
-  assert.equal(view.getUint32(16, true), 16);
-  assert.equal(view.getUint16(20, true), 3);
+  assert.equal(view.getUint32(16, true), 40);
+  assert.equal(view.getUint16(44, true), 3);
   assert.equal(view.getUint16(22, true), 2);
   assert.equal(view.getUint32(24, true), 48_000);
   assert.equal(view.getUint32(28, true), 48_000 * 8);
   assert.equal(view.getUint16(32, true), 8);
   assert.equal(view.getUint16(34, true), 32);
-  assert.equal(new TextDecoder().decode(bytes.subarray(36, 40)), "data");
-  assert.equal(view.getUint32(40, true), 24);
+  assert.equal(new TextDecoder().decode(bytes.subarray(72, 76)), "data");
+  assert.equal(view.getUint32(76, true), 24);
 
   const interleaved = Array.from({ length: 6 }, (_, i) =>
-    view.getFloat32(44 + i * 4, true),
+    view.getFloat32(80 + i * 4, true),
   );
   assert.deepEqual(interleaved, [0.5, 1.25, -0.5, -1.25, 0.25, -0.75]);
 
@@ -1016,7 +1016,7 @@ test("AudioWavWriter writes valid 32-bit IEEE float RIFF WAV, pads from originSa
   const paddedView = new DataView(paddedBytes.buffer);
   assert.deepEqual(
     Array.from({ length: 4 }, (_, i) =>
-      paddedView.getFloat32(44 + i * 4, true),
+      paddedView.getFloat32(80 + i * 4, true),
     ),
     [0, 0, 0.5, -0.25],
   );
@@ -1070,7 +1070,7 @@ test("AudioWavWriter writes valid 32-bit IEEE float RIFF WAV, pads from originSa
             samples: new Float32Array(4),
           },
         ],
-        { maxBytes: 52 },
+        { maxBytes: 88 },
       ),
     { code: "RESOURCE_LIMIT" },
   );
@@ -1502,11 +1502,11 @@ test("runProcessor drives fixture audio-gain and matte-box through wasm ProcessS
   assert.equal(audioOut.sha256, sha256(wavBytes));
   const wavView = new DataView(wavBytes.buffer);
   for (let frame = 0; frame < 480; frame += 1) {
-    assert.equal(wavView.getFloat32(44 + frame * 8, true), 0);
-    assert.equal(wavView.getFloat32(44 + frame * 8 + 4, true), 0);
+    assert.equal(wavView.getFloat32(80 + frame * 8, true), 0);
+    assert.equal(wavView.getFloat32(80 + frame * 8 + 4, true), 0);
   }
-  assert.ok(Math.abs(wavView.getFloat32(44 + 480 * 8, true) - 0.4) < 1e-5);
-  assert.ok(Math.abs(wavView.getFloat32(44 + 480 * 8 + 4, true) + 0.2) < 1e-5);
+  assert.ok(Math.abs(wavView.getFloat32(80 + 480 * 8, true) - 0.4) < 1e-5);
+  assert.ok(Math.abs(wavView.getFloat32(80 + 480 * 8 + 4, true) + 0.2) < 1e-5);
 
   await assert.rejects(
     runProcessor(
@@ -1940,7 +1940,7 @@ test("a processor run gives the plugin its request's params, whatever form it wa
   ]) {
     const { outputs, madeBy } = await run(target, params);
     const wav = new DataView(await outputs.audio.blob.arrayBuffer());
-    assert.equal(wav.getFloat32(44, true), sample);
+    assert.equal(wav.getFloat32(80, true), sample);
     assert.deepEqual(madeBy.params, params ?? {});
   }
   for (const [target, params] of [

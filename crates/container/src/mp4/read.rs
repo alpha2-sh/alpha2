@@ -336,14 +336,20 @@ impl Mp4Reader {
             if state.family == Family::Aac {
                 state.index.skip_samples = state.index.start_pad;
             }
-            let skip = u32::try_from(state.index.skip_samples.max(0)).unwrap_or(u32::MAX);
-            state.pending_skip = skip;
             track.duration = (state.index.duration > 0).then_some(state.index.duration);
             state.first_samples_by_description = state.first_sample_of_each_description();
             state.take_headers(source.as_mut(), context.file_len, 0, track);
+            state.sample_rate = track.audio.as_ref().map_or(0, |audio| audio.sample_rate);
+            let mut skip = u32::try_from(state.index.skip_samples.max(0)).unwrap_or(u32::MAX);
+            if state.index.sound_of_edits {
+                let first = (0..state.index.entries.len())
+                    .find(|at| !state.hidden(&state.index.entries[*at]));
+                skip = first.map_or(0, |at| state.samples_outside_edit(at).0);
+            } else {
+                state.pending_skip = skip;
+            }
             if let Some(audio) = &mut track.audio {
                 audio.priming = skip;
-                state.sample_rate = audio.sample_rate;
             }
             if let Some(video) = &mut track.video {
                 video.frame_rate = frame_rate(&state.index, state.timescale);
@@ -462,20 +468,26 @@ impl TrackState {
     /// The packet times of entry `at`. `data` is its packet, or empty when only its start is
     /// needed, and `len` the packet's size.
     pub(super) fn times(&self, at: usize, data: &[u8], len: u64) -> (i64, i64, i64) {
-        let (pts, dts, duration) = self.demuxed_times(at, data, len);
-        if self.kind != TrackKind::Video {
-            return (pts, dts, duration);
-        }
         let Playback {
             dts,
             pts,
             end,
             cut_from_start,
+            cut_from_end,
         } = self.index.entries[at].playback;
+        if self.index.sound_of_edits {
+            let start = pts.saturating_sub(cut_from_start);
+            let end = end.saturating_add(cut_from_end);
+            return (start, dts, end.saturating_sub(start));
+        }
+        let demuxed = self.demuxed_times(at, data, len);
+        if self.kind != TrackKind::Video {
+            return demuxed;
+        }
         let duration = if cut_from_start > 0 {
             end.saturating_sub(pts)
         } else {
-            duration
+            demuxed.2
         };
         (pts, dts, duration)
     }
@@ -529,8 +541,23 @@ impl TrackState {
         (pts, dts, duration)
     }
 
+    fn samples_outside_edit(&self, at: usize) -> (u32, u32) {
+        let entry = &self.index.entries[at];
+        if !self.index.sound_of_edits || self.hidden(entry) {
+            return (0, 0);
+        }
+        let samples = |units: i64| {
+            let (rate, timescale) = (i64::from(self.sample_rate), i64::from(self.timescale));
+            u32::try_from(index::rescale(units, rate, timescale)).unwrap_or(u32::MAX)
+        };
+        (
+            samples(entry.playback.cut_from_start),
+            samples(entry.playback.cut_from_end),
+        )
+    }
+
     fn hidden(&self, entry: &index::Entry) -> bool {
-        let flag = if self.kind == TrackKind::Video {
+        let flag = if self.kind == TrackKind::Video || self.index.sound_of_edits {
             index::HIDDEN
         } else {
             index::DISCARD
@@ -549,7 +576,14 @@ impl TrackState {
 
     fn keyframe_before(&self, pts: i64) -> Option<usize> {
         let entries = &self.index.entries;
-        let starts_by = |at: usize| self.times(at, &[], 0).0 <= pts;
+        let starts_by = |at: usize| {
+            let start = if self.index.sound_of_edits {
+                entries[at].playback.pts
+            } else {
+                self.times(at, &[], 0).0
+            };
+            start <= pts
+        };
         let shown = (0..entries.len())
             .rev()
             .find(|at| !self.hidden(&entries[*at]) && starts_by(*at))
@@ -569,7 +603,7 @@ impl TrackState {
 
     /// Skip-samples after seeking to entry `at`: what is left of the priming.
     fn skip_after_seek(&self, at: usize) -> u32 {
-        if self.kind != TrackKind::Audio || self.sample_rate == 0 {
+        if self.kind != TrackKind::Audio || self.sample_rate == 0 || self.index.sound_of_edits {
             return 0;
         }
         let entries = &self.index.entries;
@@ -619,6 +653,21 @@ impl ContainerReader for Mp4Reader {
         };
         state.take_headers(self.source.as_mut(), self.file_len, entry, &mut described);
         Ok(described)
+    }
+
+    fn descriptions(&self, track: TrackId) -> Vec<u32> {
+        let mut used = self
+            .tracks
+            .iter()
+            .zip(&self.states)
+            .filter(|(info, _)| info.id == track)
+            .flat_map(|(_, state)| &state.index.entries)
+            .map(|entry| entry.description)
+            .collect::<Vec<_>>();
+        used.dedup();
+        used.sort_unstable();
+        used.dedup();
+        used
     }
 
     fn seek(&mut self, track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
@@ -676,6 +725,7 @@ impl ContainerReader for Mp4Reader {
         let hidden = state.hidden(&entry);
         state.next = at + 1;
         let skip = std::mem::take(&mut state.pending_skip);
+        let (before, after) = state.samples_outside_edit(at);
         Ok(Some(Packet {
             track,
             pts,
@@ -683,7 +733,7 @@ impl ContainerReader for Mp4Reader {
             duration,
             keyframe,
             data: Bytes::from(data),
-            discard: (skip, 0),
+            discard: (skip.max(before), after),
             hidden,
             description: entry.description,
         }))
@@ -718,7 +768,12 @@ impl ContainerReader for Mp4Reader {
                 .map(|(at, entry)| {
                     let len = self.file_len.saturating_sub(entry.pos);
                     let (pts, _, duration) = state.times(at, &[], len.min(u64::from(entry.size)));
-                    pts.saturating_add(duration)
+                    let end = pts.saturating_add(duration);
+                    if state.index.sound_of_edits {
+                        end.min(entry.playback.end)
+                    } else {
+                        end
+                    }
                 })
                 .max()
         };

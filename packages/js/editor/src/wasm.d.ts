@@ -67,6 +67,11 @@ declare module "alpha2/wasm" {
     trackId: number,
     channels: number,
   ): string[] | undefined;
+  export function oggIsChained(head: Uint8Array, tail: Uint8Array): boolean;
+  export function audioSettingsChange(
+    ftyp: Uint8Array,
+    stsd: Uint8Array,
+  ): boolean;
   export function flacCommentAudioSpeakers(
     block: Uint8Array,
     channels: number,
@@ -127,6 +132,7 @@ declare module "alpha2/wasm" {
     ceilingDbtp: number,
   ): string;
   export const AudioResampler: import("alpha2/mediabunny").AudioResamplerBinding["AudioResampler"];
+  export const AudioPlaces: import("alpha2/mediabunny").AudioPlacesBinding["AudioPlaces"];
   export const ExtractSession: import("alpha2/extract").ExtractBinding["ExtractSession"];
   export const ProcessSession: import("alpha2/process").ProcessBinding["ProcessSession"];
   export class WasmTextMeasurer {

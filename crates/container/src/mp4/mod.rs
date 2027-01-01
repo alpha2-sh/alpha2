@@ -8,10 +8,12 @@ pub(crate) mod movie;
 pub(crate) mod nal;
 mod pictures;
 mod read;
+mod sound;
 pub(crate) mod write;
 
 pub use pictures::{EditedPicture, PictureEdits, picture_edits};
 pub use read::Mp4Reader;
+pub use sound::{SoundTrack, sound_settings_change, sound_tracks};
 pub use write::{Mp4Flavor, Mp4Writer};
 
 #[cfg(test)]

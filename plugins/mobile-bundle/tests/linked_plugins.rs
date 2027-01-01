@@ -217,15 +217,15 @@ fn write_pcm16_wav(path: &Path, rate: u32, samples: &[i16]) {
 
 fn read_float32_wav(path: &Path) -> (u16, u16, u32, Vec<f32>) {
     let bytes = std::fs::read(path).expect("read wav");
-    assert!(bytes.len() >= 44);
+    assert!(bytes.len() >= 80);
     assert_eq!(&bytes[0..4], b"RIFF");
     assert_eq!(&bytes[8..12], b"WAVE");
-    let format_tag = u16::from_le_bytes(bytes[20..22].try_into().expect("tag"));
+    let format_tag = u16::from_le_bytes(bytes[44..46].try_into().expect("tag"));
     let channels = u16::from_le_bytes(bytes[22..24].try_into().expect("channels"));
     let rate = u32::from_le_bytes(bytes[24..28].try_into().expect("rate"));
-    let data_bytes = u32::from_le_bytes(bytes[40..44].try_into().expect("data")) as usize;
-    assert_eq!(bytes.len(), 44 + data_bytes);
-    let samples = bytes[44..]
+    let data_bytes = u32::from_le_bytes(bytes[76..80].try_into().expect("data")) as usize;
+    assert_eq!(bytes.len(), 80 + data_bytes);
+    let samples = bytes[80..]
         .as_chunks::<4>()
         .0
         .iter()
