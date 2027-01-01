@@ -1089,6 +1089,118 @@ fn a_pattern_too_fine_to_draw_keeps_the_mean_coverage_of_its_dashes() {
     }
 }
 
+fn dot_centers(path: &BezPath, style: &crate::StrokeStyle, to_device: Affine) -> Vec<Point> {
+    let outline = crate::stroke_outline(path, style, to_device, &mut DashBudget::default());
+    assert_eq!(outline.coverage.to_bits(), 1.0_f64.to_bits());
+    let mut dots = Vec::<BezPath>::new();
+    for element in outline.path.elements() {
+        if matches!(element, PathEl::MoveTo(_)) {
+            dots.push(BezPath::new());
+        }
+        dots.last_mut().expect("a start").push(*element);
+    }
+    let mut centers = dots
+        .iter()
+        .map(|dot| kurbo::Shape::bounding_box(dot).center())
+        .collect::<Vec<_>>();
+    centers.sort_by(|a, b| a.x.total_cmp(&b.x));
+    centers
+}
+
+fn dotted(cap: LineCap, dash: Vec<f64>, dash_offset: f64) -> crate::StrokeStyle {
+    crate::StrokeStyle {
+        width: 18.0,
+        join: LineJoin::Miter,
+        miter_limit: 4.0,
+        cap,
+        dash,
+        dash_offset,
+    }
+}
+
+fn horizontal_line(length: f64) -> BezPath {
+    let mut line = BezPath::new();
+    line.move_to((32.0, 180.0));
+    line.line_to((32.0 + length, 180.0));
+    line
+}
+
+#[test]
+fn every_dash_of_no_length_draws_its_dot() {
+    let line = horizontal_line(575.0);
+    for cap in [LineCap::Round, LineCap::Square] {
+        for step in 0..12 {
+            let offset = 3.0 * f64::from(step);
+            let dots = dot_centers(
+                &line,
+                &dotted(cap, vec![0.0, 36.0], offset),
+                Affine::IDENTITY,
+            );
+            let first = if step == 0 { 0.0 } else { 36.0 - offset };
+            let count = ((575.0 - first) / 36.0).floor() as usize + 1;
+            assert_eq!(dots.len(), count, "{cap:?}, offset {offset}");
+            for (index, dot) in dots.iter().enumerate() {
+                let wanted = 32.0 + first + 36.0 * index as f64;
+                assert!((dot.x - wanted).abs() < 0.01, "{cap:?}, {offset}: {dots:?}");
+            }
+        }
+        let uneven = dotted(cap, vec![0.0, 20.0, 10.0, 20.0], 0.0);
+        let places = dot_centers(&line, &uneven, Affine::IDENTITY)
+            .iter()
+            .take(4)
+            .map(|dot| (dot.x - 32.0).round())
+            .collect::<Vec<_>>();
+        assert_eq!(places, [0.0, 25.0, 50.0, 75.0], "{cap:?}");
+    }
+}
+
+#[test]
+fn a_dotted_circle_keeps_every_dot_at_any_scale() {
+    for (radius, scale) in [(100.0, 1.0), (0.1, 1_000.0), (20_000.0, 0.005)] {
+        let circle = kurbo::Shape::to_path(&kurbo::Circle::new((0.0, 0.0), radius), 1e-9 * radius);
+        let around = std::f64::consts::TAU * radius;
+        let style = crate::StrokeStyle {
+            width: 10.0 / scale,
+            ..dotted(LineCap::Round, vec![0.0, around / 20.5], 0.0)
+        };
+        let dots = dot_centers(&circle, &style, Affine::scale(scale));
+        assert_eq!(dots.len(), 21, "radius {radius}");
+        for (index, dot) in dots.iter().enumerate() {
+            assert!(
+                (dot.to_vec2().length() - 100.0).abs() < 0.05,
+                "{index}: {dot:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_dash_of_no_length_changes_no_other_stroke() {
+    let line = horizontal_line(575.0);
+    let outline = |cap, dash: Vec<f64>| {
+        let style = dotted(cap, dash, 0.0);
+        crate::stroke_outline(&line, &style, Affine::IDENTITY, &mut DashBudget::default()).path
+    };
+    let kurbo_outline = |dash: &[f64]| {
+        let stroke = kurbo::Stroke::new(18.0)
+            .with_miter_limit(4.0)
+            .with_join(kurbo::Join::Miter)
+            .with_caps(kurbo::Cap::Round)
+            .with_dashes(0.0, dash);
+        kurbo::stroke(line.iter(), &stroke, &kurbo::StrokeOpts::default(), 0.05)
+    };
+    let butt = outline(LineCap::Butt, vec![0.0, 36.0]);
+    assert!(kurbo::Shape::area(&butt).abs() < 1e-9);
+    assert_eq!(
+        outline(LineCap::Round, vec![0.05, 36.0]),
+        kurbo_outline(&[0.05, 36.0])
+    );
+    assert_eq!(
+        outline(LineCap::Round, vec![0.0, 0.0]),
+        outline(LineCap::Round, Vec::new())
+    );
+}
+
 #[test]
 fn an_even_stroke_takes_no_dashes_from_the_picture() {
     let (mut items, size) = dashed_line(16_000.0, 300);
