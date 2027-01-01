@@ -284,19 +284,24 @@ jobs:
           path: target/alpha2-mobile
 
   swift:
-    name: Swift package
+    name: Swift package (${{ matrix.variant }})
     needs: [version, build-release-wasm, gate]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' &&
       needs.build-release-wasm.result == 'success' && needs.gate.result == 'success' }}
     runs-on: macos-26
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [default, plugins]
     permissions:
       contents: read
       id-token: write
       attestations: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      VARIANT: ${{ matrix.variant }}
       XCFRAMEWORK_ZIP_BUDGET_BYTES: "93900000"
       XCFRAMEWORK_PLUGINS_ZIP_BUDGET_BYTES: "149300000"
     steps:
@@ -313,48 +318,46 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - name: Build and archive Swift XCFrameworks (default and plugins)
+      - name: Build and archive the Swift XCFramework
         run: |
           out="$PWD/target/alpha2-mobile"
           mkdir -p "$out"
           cd packages/swift
           cp ../../LICENSE.md ../../THIRD_PARTY_NOTICES.md .
-          for variant in default plugins; do
-            case $variant in
-              default)
-                suffix=""
-                switch=""
-                manifest_args=()
-                pkg=alpha2-mobile
-                budget=$XCFRAMEWORK_ZIP_BUDGET_BYTES
-                ;;
-              plugins)
-                suffix=-plugins
-                switch=--plugins
-                manifest_args=(--manifest-path ../../plugins/mobile-bundle/Cargo.toml)
-                pkg=alpha2-mobile-bundle
-                budget=$XCFRAMEWORK_PLUGINS_ZIP_BUDGET_BYTES
-                ;;
-            esac
-            notices="$RUNNER_TEMP/rust-crate-licenses$suffix.md"
-            node ../../scripts/crate-licenses.mjs ${manifest_args[@]+"${manifest_args[@]}"} \
-              --target aarch64-apple-ios --out "$notices" "$pkg"
-            ALPHA2_NOTICES="$notices" ../../scripts/build-ios.sh ${switch:+"$switch"}
-            for framework in Alpha2FFI.xcframework/*/*.framework; do
-              for notice in LICENSE.md THIRD_PARTY_NOTICES.md rust-crate-licenses.md; do
-                test -f "$framework/$notice"
-              done
+          case $VARIANT in
+            default)
+              suffix=""
+              switch=""
+              manifest_args=()
+              pkg=alpha2-mobile
+              budget=$XCFRAMEWORK_ZIP_BUDGET_BYTES
+              ;;
+            plugins)
+              suffix=-plugins
+              switch=--plugins
+              manifest_args=(--manifest-path ../../plugins/mobile-bundle/Cargo.toml)
+              pkg=alpha2-mobile-bundle
+              budget=$XCFRAMEWORK_PLUGINS_ZIP_BUDGET_BYTES
+              ;;
+          esac
+          notices="$RUNNER_TEMP/rust-crate-licenses$suffix.md"
+          node ../../scripts/crate-licenses.mjs ${manifest_args[@]+"${manifest_args[@]}"} \
+            --target aarch64-apple-ios --out "$notices" "$pkg"
+          ALPHA2_NOTICES="$notices" ../../scripts/build-ios.sh ${switch:+"$switch"}
+          for framework in Alpha2FFI.xcframework/*/*.framework; do
+            for notice in LICENSE.md THIRD_PARTY_NOTICES.md rust-crate-licenses.md; do
+              test -f "$framework/$notice"
             done
-            zip="$out/Alpha2FFI-$VERSION$suffix.xcframework.zip"
-            ditto -c -k --keepParent Alpha2FFI.xcframework "$zip"
-            size=$(stat -f %z "$zip")
-            echo "$zip: $size bytes (budget $budget)"
-            test "$size" -le "$budget"
-            swift package compute-checksum "$zip" > "$zip.checksum"
-            cat "$zip.checksum"
-            zip -qry "$out/alpha2-swift-$VERSION$suffix.zip" Package.swift Sources Alpha2FFI.xcframework \
-              LICENSE.md THIRD_PARTY_NOTICES.md
           done
+          zip="$out/Alpha2FFI-$VERSION$suffix.xcframework.zip"
+          ditto -c -k --keepParent Alpha2FFI.xcframework "$zip"
+          size=$(stat -f %z "$zip")
+          echo "$zip: $size bytes (budget $budget)"
+          test "$size" -le "$budget"
+          swift package compute-checksum "$zip" > "$zip.checksum"
+          cat "$zip.checksum"
+          zip -qry "$out/alpha2-swift-$VERSION$suffix.zip" Package.swift Sources Alpha2FFI.xcframework \
+            LICENSE.md THIRD_PARTY_NOTICES.md
           ls -la "$out"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -363,7 +366,7 @@ jobs:
             target/alpha2-mobile/alpha2-swift-*.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: alpha2-swift
+          name: alpha2-swift-${{ matrix.variant }}
           if-no-files-found: error
           path: target/alpha2-mobile
 
@@ -698,8 +701,9 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: alpha2-swift
+          pattern: alpha2-swift-*
           path: mobile
+          merge-multiple: true
 
       - name: Stage Android AARs and Swift packages
         env:
