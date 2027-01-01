@@ -764,7 +764,8 @@ impl Player {
     }
 
     /// Ends the preview and waits for its thread, which stops the frame or audio decode it is
-    /// working on and skips the commands still queued; the player does nothing afterwards.
+    /// working on and skips the commands still queued; the player does nothing afterwards. On that
+    /// thread, as in a [`crate::DiagnosticListener`] the preview calls, it returns at once.
     /// Dropping the player (Kotlin `close()`, Swift release) ends it too.
     pub fn end(&self) {
         self.shared.events.end();
@@ -777,12 +778,12 @@ impl Player {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take(),
         );
-        if let Some(thread) = self
+        let other_thread = self
             .thread
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+            .take_if(|thread| thread.thread().id() != std::thread::current().id());
+        if let Some(thread) = other_thread {
             let _ = thread.join();
         }
     }
@@ -3051,6 +3052,9 @@ fn record(shared: &Shared, error: String) {
 #[cfg(test)]
 #[path = "player_cut_tests.rs"]
 mod cut_tests;
+#[cfg(test)]
+#[path = "player_end_tests.rs"]
+mod end_tests;
 #[cfg(test)]
 #[path = "player_files_tests.rs"]
 mod files_tests;
