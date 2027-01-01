@@ -559,7 +559,7 @@ export class AssetLibrary {
       file,
       this.#wasmUrl,
     );
-    const audioStreams = await probeAudioStreams(file).catch(() => null);
+    const audioStreams = await audioStreamsOf(file, this.#wasmUrl);
     const asset: AudioAsset = {
       id: uid("src"),
       kind: "audio",
@@ -735,7 +735,7 @@ async function readVideoProbe(
       track ? readVideoTrack(file, track, wasmUrl) : Promise.resolve(null),
       audio ? audioDecoding(file, wasmUrl) : Promise.resolve(null),
       audio
-        ? probeAudioStreams(file).catch(() => null)
+        ? audioStreamsOf(file, wasmUrl)
         : Promise.resolve<AudioStreamFacts[]>([]),
     ]);
     return {
@@ -749,6 +749,14 @@ async function readVideoProbe(
   } finally {
     input.dispose();
   }
+}
+
+async function audioStreamsOf(
+  file: MediaFile,
+  wasmUrl: string | URL | undefined,
+): Promise<AudioStreamFacts[] | null> {
+  const binding = await engineLoader(wasmUrl)();
+  return probeAudioStreams(file, binding).catch(() => null);
 }
 
 async function readVideoTrack(

@@ -392,6 +392,34 @@ async function trialAudioDecode(
   }
 }
 
+const STATES_ITS_OWN_SOUND: ReadonlySet<string> = new Set([
+  "ac3",
+  "eac3",
+  "mp3",
+]);
+
+/**
+ * The channels and sample rate of `track`'s sound: of its first packet's header for AC-3, E-AC-3
+ * and MP3, which MP4 and Matroska files often state wrongly, else the container's.
+ */
+export async function streamSound(
+  track: InputAudioTrack,
+  packets: EncodedPacketSink,
+  binding: AudioLayoutBinding,
+  read = nullOnFailure,
+): Promise<{ readonly channels: number; readonly sampleRate: number }> {
+  const stated = {
+    channels: track.numberOfChannels,
+    sampleRate: track.sampleRate,
+  };
+  if (track.codec === null || !STATES_ITS_OWN_SOUND.has(track.codec))
+    return stated;
+  const first = await read(packets.getFirstPacket());
+  const sound =
+    first === null ? undefined : binding.packetSound(track.codec, first.data);
+  return sound === undefined ? stated : JSON.parse(sound);
+}
+
 /**
  * Whether this browser decodes `track`, by a trial decode of its first packet (Firefox's
  * `canDecode()` says true for AAC layouts it then rejects), and the channel count, rate and
@@ -404,7 +432,7 @@ async function trialAudioDecode(
 export async function probeAudioDecode(
   name: string,
   track: InputAudioTrack,
-  declared: readonly AudioSpeaker[] | null,
+  stated: readonly AudioSpeaker[] | null,
   description: Uint8Array | null,
   binding: AudioLayoutBinding,
 ): Promise<DecodableAudioTrack> {
@@ -412,11 +440,17 @@ export async function probeAudioDecode(
     (await track.getCodecParameterString().catch(() => null)) ??
     track.codec ??
     null;
+  const { channels, sampleRate } = await streamSound(
+    track,
+    new EncodedPacketSink(track),
+    binding,
+  );
+  const layout = stated?.length === channels ? stated : null;
   const facts: TrackDecodeFacts = {
     kind: "audio",
     codec,
-    channels: track.numberOfChannels,
-    ...(declared === null ? {} : { layout: [...declared] }),
+    channels,
+    ...(layout === null ? {} : { layout: [...layout] }),
   };
   const refuse = (detail: string, cause?: unknown): DecodeUnavailableError =>
     new DecodeUnavailableError(
@@ -437,29 +471,23 @@ export async function probeAudioDecode(
   }
   if (trial === null)
     return {
-      channels: track.numberOfChannels,
-      sampleRate: track.sampleRate,
-      speakers: declared === null ? null : [...declared],
+      channels,
+      sampleRate,
+      speakers: layout === null ? null : [...layout],
       addedLfe: false,
-      trial: {
-        channels: track.numberOfChannels,
-        sampleRate: track.sampleRate,
-        planeRms: [],
-      },
+      trial: { channels, sampleRate, planeRms: [] },
     };
-  if (trial.channels === track.numberOfChannels)
+  if (trial.channels === channels)
     return {
       channels: trial.channels,
       sampleRate: trial.sampleRate,
-      speakers: declared === null ? null : [...declared],
+      speakers: layout === null ? null : [...layout],
       addedLfe: false,
       trial,
     };
-  const declaredMono =
-    declared === null ? track.numberOfChannels === 1 : declared.length === 1;
   if (
     track.codec === "aac" &&
-    declaredMono &&
+    channels === 1 &&
     trial.channels === 2 &&
     binding.aacParametricStereo(description ?? undefined) !== "absent"
   )
@@ -472,9 +500,9 @@ export async function probeAudioDecode(
     };
   const withLfe =
     (track.codec === "ac3" || track.codec === "eac3") &&
-    declared !== null &&
-    trial.channels === declared.length + 1
-      ? speakersWithLfe(binding, declared)
+    layout !== null &&
+    trial.channels === channels + 1
+      ? speakersWithLfe(binding, layout)
       : null;
   if (withLfe !== null && trial.planeRms[withLfe.lfePlane] <= SILENT_PLANE_RMS)
     return {
@@ -485,17 +513,18 @@ export async function probeAudioDecode(
       trial,
     };
   throw refuse(
-    `the decoder delivers ${trial.channels} channels for a source that declares ${track.numberOfChannels}`,
+    `the decoder delivers ${trial.channels} channels for a source that declares ${channels}`,
   );
 }
 
 /**
  * Every audio stream of `resource` in container order, as an `AssetEntry.audio_streams` lists
  * them: a clip's `audio.stream` counts over these, and `default` marks the primary track. Empty
- * without audio.
+ * without audio. `binding` is the loaded `alpha2/wasm` exports.
  */
 export async function probeAudioStreams(
   resource: MediabunnyInput,
+  binding: AudioLayoutBinding,
 ): Promise<AudioStreamFacts[]> {
   const input = new Input({
     source: mediaSource(resource),
@@ -508,8 +537,13 @@ export async function probeAudioStreams(
       tracks.map(async (track) => {
         const language = await track.getLanguageCode();
         const title = await track.getName();
+        const { channels } = await streamSound(
+          track,
+          new EncodedPacketSink(track),
+          binding,
+        );
         return {
-          channels: track.numberOfChannels,
+          channels,
           default: track === read,
           ...(track.codec === null ? {} : { codec: track.codec }),
           ...(language === "und" ? {} : { language }),
@@ -540,16 +574,15 @@ export async function probeAudioSource(
     if (track === null) throw new Error("mediabunny input has no audio track");
     const config = await track.getDecoderConfig();
     const description = bufferBytes(config?.description);
+    const packets = new EncodedPacketSink(track);
+    const { channels } = await streamSound(track, packets, binding);
     const declared = await readAudioSpeakers(
       binding,
       byteReader(resource),
       byteLength(resource),
-      track,
+      { number: track.number, codec: track.codec, numberOfChannels: channels },
       description,
-      () =>
-        new EncodedPacketSink(track)
-          .getFirstPacket()
-          .then((packet) => packet?.data ?? null),
+      () => packets.getFirstPacket().then((packet) => packet?.data ?? null),
     );
     return await probeAudioDecode(name, track, declared, description, binding);
   } finally {
