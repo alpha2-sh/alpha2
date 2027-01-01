@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use alpha2_model::{
-    AudioEffect, AudioNodeRef, Composition, ErrorSubject, MediaSource, ModelError, Project,
+    AudioEffect, AudioNodeRef, Composition, ErrorSubject, MediaSource, ModelError, NodeOp, Project,
     ProjectId, Timeline, Track, TrackId, TrackKind,
 };
 
@@ -9,7 +9,7 @@ use crate::lower::Prim;
 use crate::spec::{Loudness, VideoSpec};
 use crate::{Compiled, ComposeError, Facts, LoudnessTarget};
 
-use super::{Context, Hold, Lane, Lanes, Slot, seconds, track_extent};
+use super::{Context, Lane, Lanes, Slot, seconds, track_extent};
 
 /// A generator's problem as text: where in its tree, and what.
 pub(crate) fn issue_text(issue: &alpha2_model::GeneratorIssue) -> String {
@@ -109,21 +109,13 @@ pub(crate) fn compile(
             "the video lasts no time: give the body a length, or the spec a duration",
         ));
     }
-    let root = Slot {
-        start: 0,
-        len: total,
-        rect: context.canvas_rect(),
-        hold: Hold::None,
-        ramp: None,
-        owners: BTreeSet::from(["body".to_owned()]),
-        motions: Vec::new(),
-        pending: Vec::new(),
-        delay: 0,
-    };
+    let body_owner = BTreeSet::from(["body".to_owned()]);
+    let root = Slot::whole(total, context.canvas_rect(), body_owner);
     let mut lanes = Lanes::default();
     if let Some(mut placed) = context.place(&body, &root, "the video")? {
         if body.head().duration.is_none() {
             placed.len = total - placed.start;
+            placed.own = placed.len;
         }
         context.emit(&body, &placed, &mut lanes)?;
     }
@@ -205,6 +197,49 @@ pub(crate) fn compile(
         raw_compositions,
         raw_assets,
     )
+}
+
+fn drop_unused(
+    sources: &mut Vec<MediaSource>,
+    compositions: &mut Vec<Composition>,
+    tracks: &[Track],
+) {
+    let drawn_by = sources
+        .iter()
+        .filter_map(|source| Some((source.id.clone(), source.composition.clone()?)))
+        .collect::<HashMap<_, _>>();
+    let held = compositions
+        .iter()
+        .map(|composition| (&composition.id, composition))
+        .collect::<HashMap<_, _>>();
+    let mut used_sources = HashSet::new();
+    let mut used_compositions = HashSet::new();
+    let mut open = Vec::new();
+    for clip in tracks.iter().flat_map(|track| &track.clips) {
+        open.extend(clip.composition.as_ref().map(|used| used.id.clone()));
+        open.extend(drawn_by.get(&clip.source_id).cloned());
+        used_sources.insert(clip.source_id.clone());
+    }
+    while let Some(id) = open.pop() {
+        for node in held
+            .get(&id)
+            .iter()
+            .flat_map(|composition| &composition.nodes)
+        {
+            match &node.op {
+                NodeOp::Group { composition, .. } if !used_compositions.contains(composition) => {
+                    open.push(composition.clone());
+                }
+                NodeOp::Media { source_id, .. } if used_sources.insert(source_id.clone()) => {
+                    open.extend(drawn_by.get(source_id).cloned());
+                }
+                _ => {}
+            }
+        }
+        used_compositions.insert(id);
+    }
+    sources.retain(|source| used_sources.contains(&source.id));
+    compositions.retain(|composition| used_compositions.contains(&composition.id));
 }
 
 #[allow(
@@ -312,16 +347,9 @@ fn assemble(
     let name = spec.name.clone().unwrap_or_else(|| "video".to_owned());
     let settings = context.settings.clone();
     let mut sources = std::mem::take(&mut context.sources).into_vec();
-    if let Some(adjustment) = &context.adjustment_source
-        && !tracks
-            .iter()
-            .flat_map(|track| &track.clips)
-            .any(|clip| &clip.source_id == adjustment)
-    {
-        sources.retain(|source| &source.id != adjustment);
-    }
-    sources.extend(raw_sources);
     let mut compositions = std::mem::take(&mut context.compositions).into_vec();
+    drop_unused(&mut sources, &mut compositions, &tracks);
+    sources.extend(raw_sources);
     compositions.extend(raw_compositions);
     let project = Project {
         data: Vec::new(),
@@ -339,6 +367,9 @@ fn assemble(
         .validate()
         .map_err(|error| model_refusal(&error, &context.made_by))?;
     let mut assets = std::mem::take(&mut context.assets);
+    let kept = project.sources.iter().map(|source| source.id.as_str());
+    let kept = kept.collect::<HashSet<_>>();
+    assets.retain(|id, _| kept.contains(id.as_str()));
     assets.extend(raw_assets);
     let loudness = spec.loudness.map(|loudness| match loudness {
         Loudness::Lufs(target_lufs) => LoudnessTarget {

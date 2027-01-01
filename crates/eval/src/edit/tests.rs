@@ -1507,6 +1507,77 @@ fn a_part_shorter_than_a_source_tick_shows_the_tick_it_showed_before() {
 }
 
 #[test]
+fn a_clip_window_is_what_a_split_leaves_of_the_clip() {
+    let keys = json!({"mode": "keyframes", "keyframes": [
+        {"time": 0, "value": 0.0, "interpolation": {"type": "linear"}},
+        {"time": 120_000, "value": 1.0, "interpolation": {"type": "linear"}}]});
+    for time_map in [
+        json!({"type": "forward"}),
+        json!({"type": "reverse"}),
+        json!({"type": "loop", "mode": "repeat"}),
+        json!({"type": "loop", "mode": "ping_pong"}),
+    ] {
+        let project = load(&json!({
+            "schema_version": 1, "id": "edit", "name": "Edit",
+            "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 },
+                          "sample_rate": 48000 },
+            "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+            "timeline": { "tracks": [{ "id": "t1", "name": "Video", "kind": "video", "clips": [
+                { "id": "A", "source_id": "v1", "timeline_range": { "start": 0, "end": 120_000 },
+                  "source_range": { "start": 0, "end": 32_000 }, "time_map": time_map,
+                  "visual": { "opacity": keys } }] }] }
+        }));
+        let (start, end) = (MediaTime(40_000), MediaTime(112_000));
+        let times = Times::List(TimeList {
+            list: vec![start, end],
+            anchor: Some(alpha2_model::DataAnchor::Timeline),
+        });
+        let clip = ClipId::new("A").expect("an id");
+        let (split, _) = split_at(&project, &times, &Target::Clips(vec![clip])).expect("splits");
+        let window = TimeRange::new(start, end).expect("ordered");
+        let mut made = 0;
+        let cut = clip_window(
+            &project.timeline.tracks[0].clips[0],
+            window,
+            &project.settings,
+            || {
+                made += 1;
+                ClipId::new(format!("new{made}")).expect("an id")
+            },
+        );
+        let ids = cut
+            .iter()
+            .map(|clip| clip.id.to_string())
+            .collect::<Vec<_>>();
+        let further = (1..cut.len()).map(|index| format!("new{index}"));
+        assert_eq!(
+            ids,
+            std::iter::once("A".to_owned())
+                .chain(further)
+                .collect::<Vec<_>>()
+        );
+        let without_ids = |clips: &[alpha2_model::Clip]| {
+            clips
+                .iter()
+                .filter(|clip| {
+                    clip.timeline_range.start() >= start && clip.timeline_range.end() <= end
+                })
+                .cloned()
+                .map(|mut clip| {
+                    clip.id = ClipId::new("any").expect("an id");
+                    clip
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            without_ids(&cut),
+            without_ids(&split.timeline.tracks[0].clips),
+            "{time_map}"
+        );
+    }
+}
+
+#[test]
 fn a_reversed_split_is_the_mirror_of_the_forward_split() {
     let clip = |map: &str, start: i64, end: i64, source: (i64, i64)| {
         load(&json!({
