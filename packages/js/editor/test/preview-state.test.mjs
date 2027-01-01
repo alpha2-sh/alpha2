@@ -11,6 +11,8 @@ import {
 } from "../dist/index.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
+const RECIPE = "now";
+
 const skip = wasmSkip(import.meta.url);
 // Loaded after the stubs' module hook is registered, which a static import would precede.
 const { createBrowserBridge } = skip
@@ -131,6 +133,7 @@ async function session({
       },
     },
     proxyStore: {
+      recipe: RECIPE,
       async hold() {
         counts.holds += 1;
         return {
@@ -152,7 +155,7 @@ async function session({
             fail: reject,
             finish: ({ width = 32, height = 18 } = {}) => {
               const found = {
-                record: { made_from, width, height },
+                record: { made_from, recipe: RECIPE, width, height },
                 file: {
                   name: `${file.name}.proxy-${width}`,
                   fingerprint: {},
@@ -208,6 +211,7 @@ async function importClip(bridge, name, digit) {
 const keptProxy = (sha) => ({
   record: {
     made_from: { content_sha256: sha, byte_length: 10 },
+    recipe: RECIPE,
     width: 32,
     height: 18,
   },
@@ -399,6 +403,7 @@ test(
         [hash("a")]: {
           record: {
             made_from: { content_sha256: hash("a"), byte_length: 10 },
+            recipe: RECIPE,
             width: 32,
             height: 18,
           },
@@ -899,6 +904,89 @@ test(
       await bridge.dispose();
       editor.dispose();
     }
+  },
+);
+
+for (const [kind, recipe] of [
+  ["without a recipe", undefined],
+  ["of another recipe", "before"],
+])
+  test(
+    `a kept proxy ${kind} is read only while its original is offline, and is made again`,
+    { skip },
+    async () => {
+      const proxy = keptProxy(hash("a"));
+      const record = { ...proxy.record, recipe };
+      const { editor, bridge, conversions, reported } = await session({
+        kept: { [hash("a")]: { ...proxy, record } },
+      });
+      await importClip(bridge, "clip", "a");
+      place(editor, "clip");
+      const original = editor.document.assets.clip;
+      bridge.setPreviewMedia("proxies");
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.equal(await bridge.seek(0), true);
+      assert.deepEqual(bridge.proxyStatus("clip"), {
+        available: false,
+        outdated: true,
+        generating: null,
+        reading: "original",
+      });
+
+      ok(
+        editor.dispatch({
+          type: "asset.put",
+          asset: { ...original, missing: true },
+        }),
+      );
+      assert.equal(await bridge.seek(4000), true);
+      assert.equal(bridge.proxyStatus("clip").outdated, true);
+      assert.equal(bridge.proxyStatus("clip").reading, "proxy");
+
+      ok(editor.dispatch({ type: "asset.put", asset: original }));
+      const making = bridge.generateProxy("clip", { longEdge: 32 });
+      await until(() => conversions.length === 1, "the conversion starts");
+      conversions[0].finish();
+      await making;
+      assert.equal(await bridge.seek(0), true);
+      assert.deepEqual(bridge.proxyStatus("clip"), {
+        available: true,
+        outdated: false,
+        generating: null,
+        reading: "proxy",
+      });
+      await bridge.generateProxy("clip", { longEdge: 32 });
+      assert.equal(conversions.length, 1);
+      assert.deepEqual(reported, []);
+      await bridge.dispose();
+      editor.dispose();
+    },
+  );
+
+test(
+  "an outdated proxy an offline source is shown through is not replaced",
+  { skip },
+  async () => {
+    const proxy = keptProxy(hash("a"));
+    const { editor, bridge, conversions } = await session({
+      kept: {
+        [hash("a")]: {
+          ...proxy,
+          record: { ...proxy.record, recipe: "before" },
+        },
+      },
+    });
+    await importClip(bridge, "clip", "a");
+    await importClip(bridge, "twin", "a");
+    place(editor, "twin");
+    addOffline(editor, "twin");
+    await assert.rejects(bridge.generateProxy("clip"), {
+      code: "proxy_in_use",
+      message: /is outdated/,
+    });
+    assert.equal(conversions.length, 0);
+    await bridge.dispose();
+    editor.dispose();
   },
 );
 

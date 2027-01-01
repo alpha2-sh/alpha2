@@ -12,6 +12,7 @@ import { engineLoader } from "./media-end.js";
 import { DEFAULT_MEMORY_OUTPUT_LIMIT } from "./output.js";
 import {
   PROXY_LONG_EDGE,
+  PROXY_RECIPE,
   convertProxy,
   memoryRefusal,
   proxyNotKept,
@@ -67,6 +68,7 @@ const PROXY_STALL_MS = 30_000;
  * within {@link DEFAULT_MEMORY_OUTPUT_LIMIT} by default.
  */
 export class ProxyStore {
+  recipe = PROXY_RECIPE;
   /** @type {Map<string, { record: ProxyRecord, file: File }>} */
   #memory = new Map();
   #memoryLimit;
@@ -150,11 +152,11 @@ export class ProxyStore {
   /**
    * Makes and keeps a proxy of `file` (with `fingerprint`): video scaled to `longEdge` (see
    * {@link proxyTargetSize}) with a key frame every second, original timestamps and audio sample
-   * rate. Returns a kept proxy of that size for the same bytes instead. Pages of the origin take
+   * rate. Returns a kept proxy of that size and {@link PROXY_RECIPE} for the same bytes instead. Pages of the origin take
    * turns per hash (`whileMakingProxy`). With `hold`, the answer's `hold` keeps the proxy in use
    * until released.
    *
-   * A kept proxy of another size is replaced once the new one is made. While anyone holds it, this
+   * A kept proxy of another size or recipe is replaced once the new one is made. While anyone holds it, this
    * page included, that is refused with `proxy_in_use` and the kept proxy stays.
    *
    * Refuses before encoding when the conversion would drop a track the fingerprint records. Rejects
@@ -182,6 +184,7 @@ export class ProxyStore {
     /** @type {Promise<{ width: number, height: number }> | null} */
     let target = null;
     const fits = async (record) => {
+      if (record.recipe !== PROXY_RECIPE) return false;
       const { width, height } = await (target ??= targetSizeOf(
         file,
         edge,
@@ -340,7 +343,7 @@ async function targetSizeOf(file, longEdge, engine) {
 function proxyInUse(file) {
   return new EditorError(
     "proxy_in_use",
-    `The kept proxy of ${file.name} has another size and is in use, so it cannot be replaced now`,
+    `The kept proxy of ${file.name} has another size or is outdated, and is in use, so it cannot be replaced now`,
     "proxy",
   );
 }

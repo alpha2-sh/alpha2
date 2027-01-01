@@ -144,7 +144,7 @@ const { report } = await client.conform({
 });
 ```
 
-The proxy is upright with square pixels, has a key frame at least every `keyframeIntervalSeconds` (1 by default), and shows every picture at the original's time. AAC sound is copied where possible (`audio: "aac"` always encodes, `"discard"` leaves it out). An HDR original, a file without video, and a proxy smaller than the host's H.264 encoders take reject with `INVALID_INPUT`; a failed or aborted proxy leaves no file. See [`proxy`](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md#proxy) for the result.
+The proxy is upright with square pixels, has a key frame at least every `keyframeIntervalSeconds` (1 by default), and shows every picture at the original's time. AAC sound is copied where possible (`audio: "aac"` always encodes, `"discard"` leaves it out). An HDR original, a file without video, and a proxy smaller than the host's H.264 encoders take reject with `INVALID_INPUT`; a failed or aborted proxy leaves no file. An application that keeps proxies stores the result's `recipe` with the file and compares it with `capabilities.features.proxyGeneration.recipe` before it uses one: after an update that changes what the host makes the two differ, and the proxy should be made again. See [`proxy`](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md#proxy) for the result.
 
 ## Apply data with edit operations
 

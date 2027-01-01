@@ -1028,14 +1028,26 @@ export function createBrowserBridge(
                   id: `proxy:${hash}`,
                   // Kept by the original's hash, whichever revision relinked these bytes.
                   source_revision: revision,
-                  ...record,
-                  state: { state: "ready" as const },
+                  made_from: record.made_from,
+                  width: record.width,
+                  height: record.height,
+                  frame_rate: record.frame_rate,
+                  duration_ticks: record.duration_ticks,
+                  audio_sample_rate: record.audio_sample_rate,
+                  state: {
+                    state: isOutdated(record)
+                      ? ("outdated" as const)
+                      : ("ready" as const),
+                  },
                 },
               ]
             : [],
         };
       }),
   });
+  function isOutdated(record: ProxyRecord): boolean {
+    return record.recipe === undefined || record.recipe !== proxyStore.recipe;
+  }
   /** Proxies being adopted, by hash, so two callers share one adoption. */
   const adopting = new Map<string, Promise<void>>();
   /**
@@ -5178,11 +5190,13 @@ export function createBrowserBridge(
         const adopted = proxies.get(hash);
         if (!adopted) return false;
         const { width, height } = adopted.record;
-        if (width === target.width && height === target.height) return true;
+        const outdated = isOutdated(adopted.record);
+        if (!outdated && width === target.width && height === target.height)
+          return true;
         if (proxyInUse(hash, adopted))
           throw new EditorError(
             "proxy_in_use",
-            `The proxy of ${descriptor.name} has another size and is in use, so it cannot be replaced now`,
+            `The proxy of ${descriptor.name} ${outdated ? "is outdated" : "has another size"} and is in use, so it cannot be replaced now`,
             "proxy",
             id,
           );
@@ -5309,8 +5323,11 @@ export function createBrowserBridge(
     proxyStatus(id) {
       const descriptor = editor.document.assets[id];
       const hash = hashOf(descriptor);
+      const record = hash ? proxies.get(hash)?.record : undefined;
+      const outdated = record !== undefined && isOutdated(record);
       return {
-        available: !!hash && proxies.has(hash),
+        available: record !== undefined && !outdated,
+        outdated,
         generating: hash ? (proxyJobs.get(hash) ?? null) : null,
         reading: previewSelection.get(id)?.media ?? "original",
       };

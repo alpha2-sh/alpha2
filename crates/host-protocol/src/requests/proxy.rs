@@ -11,6 +11,10 @@ use super::RequestError;
 /// The longer edge of a proxy whose request names none, in pixels.
 pub const DEFAULT_PROXY_LONG_EDGE: u32 = 960;
 
+/// Names how the host makes a proxy. Another value means that it makes other files now than the
+/// ones that carry this one.
+pub const PROXY_RECIPE: &str = "alpha2-host/1";
+
 /// The longest time between two key frames a proxy may have, in seconds.
 pub const MAX_PROXY_KEYFRAME_INTERVAL_SECONDS: f64 = 60.0;
 
@@ -150,6 +154,8 @@ pub fn proxy_size(shown: (u32, u32), long_edge: u32) -> (u32, u32) {
 pub struct GenerateProxyResult {
     /// The absolute path of the file written.
     pub output: String,
+    /// [`PROXY_RECIPE`], to keep with the file.
+    pub recipe: &'static str,
     /// Width in square pixels.
     pub width: u32,
     /// Height in square pixels.

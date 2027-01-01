@@ -156,7 +156,7 @@ Takes no extra fields. Returns `HostCapabilities` (typed in `@alpha2-sh/node`) d
 | `capabilities.gpu` | GPU adapter info, tier, and `gpu.memory.budgetBytes` (DXGI local segment budget, Vulkan `VK_EXT_memory_budget` device-local heaps, or Metal recommended working set; `null` if unavailable). The host caps idle texture pools and default `inFlightBytes` at a quarter of this budget. |
 | `capabilities.decode` | Active decode mode, hardware decoders, codecs whose alpha the host keeps (`alpha`: those of `ffv1`, `gif`, `png`, `prores`, `qtrle`, `rawvideo` and `vp9` its FFmpeg decodes, color and alpha at the bit depth of the source), allowed source decoders (`sourceDecoders`), and `everyDecoder` (`true` under `--allow-every-decoder`; see [`native.md`](native.md#which-decoders-a-source-may-use)). |
 | `capabilities.encode` | Supported containers (`containers`), video/audio encoders (`video`, `audio`), alpha/10-bit output support (`output`), H.264/OpenH264 status, and GPU-resident encode path info. |
-| `capabilities.features` | Feature flags (including `renderer.gpu`, `renderer.cpu`, `effects.runtime`, `output.tenBit`, and `proxyGeneration`: whether the host makes proxies with [`proxy`](#proxy)). |
+| `capabilities.features` | Feature flags (including `renderer.gpu`, `renderer.cpu`, `effects.runtime`, `output.tenBit`, and `proxyGeneration`: whether the host makes proxies with [`proxy`](#proxy), and the `recipe` it makes them by now). |
 | `capabilities.adapters` | Selected GPU adapter, `ALPHA2_GPU_ADAPTER` policy (default `auto`), selection reason, and all evaluated candidates (`null` on CPU renderer; see [`native.md`](native.md#which-gpu-adapter)). |
 | `effectCatalog` | Built-in effects, transitions, and generators. |
 | `plugins` | Operator plugin policy: `mode` (`off`, `wasm`, `native` from `--plugins`), `slots` (boolean, whether `--plugin-resource-root` is not `none` with plugins enabled), `isolation` (`process` or `in-process` from `--plugin-isolation`), and `gpu` (`{ "allowed", "adapterClass", "backend" }`: `{ "allowed": false, "adapterClass": "none", "backend": "none" }` without probing unless `mode` is `native` and `--plugin-gpu` is not `off`, otherwise reflecting the probed hardware adapter with `adapterClass` one of `discrete`, `apple_unified`, `integrated`, `mobile`, `none` and `backend` one of `vulkan`, `metal`, `dx12`, `none`). |
@@ -588,6 +588,7 @@ Makes a proxy: a lighter H.264 MP4 copy of one media file's default video and au
 | Result field | Description |
 | --- | --- |
 | `output` | Absolute path of the proxy. |
+| `recipe` | Names how the host made it. Keep it with the file: when `capabilities.features.proxyGeneration.recipe` has another value, a proxy made now would differ, so make the kept one again. |
 | `width`, `height` | Size in pixels. |
 | `frameRate` | `{ "num", "den" }` as measured in the proxy ([Media facts](media-facts.md)), or `null`. |
 | `durationTicks` | Duration in ticks as measured in the proxy, or `null`. |

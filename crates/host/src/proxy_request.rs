@@ -9,7 +9,7 @@ use alpha2_engine::Exporter;
 use alpha2_host_media::partial::proxy_names;
 use alpha2_host_media::request_watch::beat_request;
 use alpha2_host_protocol::requests::{
-    GenerateProxyRequest, GenerateProxyResult, ProxyAudio, proxy_size,
+    GenerateProxyRequest, GenerateProxyResult, PROXY_RECIPE, ProxyAudio, proxy_size,
 };
 use alpha2_media::{Container, PixelLayout, SourceId};
 use alpha2_model::VideoStreamShape;
@@ -177,6 +177,7 @@ impl Host {
         let performance = &encoded["performance"];
         let result = GenerateProxyResult {
             output: written_path(&job.output.path),
+            recipe: PROXY_RECIPE,
             width: size.0,
             height: size.1,
             frame_rate: written.frame_rate,

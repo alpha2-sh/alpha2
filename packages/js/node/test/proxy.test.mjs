@@ -13,6 +13,7 @@ const directories = [];
 
 const RESULT = {
   output: "/tmp/proxy.mp4",
+  recipe: "alpha2-host/1",
   width: 960,
   height: 540,
   frameRate: { num: 30_000, den: 1_001 },

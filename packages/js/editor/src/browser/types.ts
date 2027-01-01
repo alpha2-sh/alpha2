@@ -544,8 +544,13 @@ export type ExportOutputTarget =
   | { readonly kind: "memory"; readonly maxBytes?: number };
 /** A source's proxy, as the bridge keeps it. */
 export interface ProxyStatus {
-  /** Whether a proxy made from the recorded media is kept. */
+  /** Whether a proxy made from the recorded media by the store's recipe of now is kept. */
   readonly available: boolean;
+  /**
+   * Whether the proxy kept was made by another recipe. It is read only while its original is
+   * offline, and `generateProxy` makes it again.
+   */
+  readonly outdated: boolean;
   /** Progress of one being made, from 0 to 1, or `null`. */
   readonly generating: number | null;
   /** What preview reads for the source now. */
@@ -568,6 +573,8 @@ export interface ProxyRemoval {
  */
 export interface ProxyRecord {
   readonly made_from: MediaFingerprint;
+  /** The {@link ProxyStoreLike.recipe} it was made by; without one the proxy is outdated. */
+  readonly recipe?: string;
   readonly width: number;
   readonly height: number;
   readonly frame_rate?: { readonly num: number; readonly den: number };
@@ -605,6 +612,12 @@ export interface ProxyGenerateOptions {
  * {@link BrowserBridgeOptions.proxyStore}, for example to keep proxies on disk.
  */
 export interface ProxyStoreLike {
+  /**
+   * Names how {@link ProxyStoreLike.generate} makes proxies now. A kept proxy whose record has
+   * another value is outdated. A store that makes its proxies with `generateProxy` of
+   * `@alpha2-sh/node` gives the host's `capabilities.features.proxyGeneration.recipe`.
+   */
+  readonly recipe: string;
   /** The proxy kept for `hash`, or `null`. */
   find(hash: string): Promise<StoredProxy | null>;
   /**
@@ -613,10 +626,10 @@ export interface ProxyStoreLike {
    */
   hold(hash: string): Promise<ProxyHold>;
   /**
-   * Makes and keeps the proxy of `file`, or gives the kept one of that size. Its record is
+   * Makes and keeps the proxy of `file`, or gives the kept one of that size and recipe. Its record is
    * `made_from` the `fingerprint` given, and its size is the original's displayed size scaled to
    * `longEdge`, never enlarged, each edge rounded to an even number. A kept proxy of another size
-   * is replaced, or refused with `EditorError` `proxy_in_use` while held.
+   * or recipe is replaced, or refused with `EditorError` `proxy_in_use` while held.
    *
    * The bridge asks for one proxy at a time. Reject with `signal.reason` once `signal` aborts, and
    * keep nothing; the bridge asks again after an export that took its place. With `hold` left out
@@ -1143,11 +1156,12 @@ export interface BrowserBridge {
    * - `longEdge`: the proxy's longer displayed edge in pixels, a whole number from 2 to 16384,
    *   default 960. Edges are rounded to even numbers and an original is never enlarged.
    * - One proxy is kept per original. A kept proxy of the size asked for is used as it is; one of
-   *   another size is made again and replaced, and is not read meanwhile.
+   *   another size, or an outdated one ({@link ProxyStatus.outdated}), is made again and replaced,
+   *   and is not read meanwhile.
    * - A browser that refuses to store files (Firefox in a private window) keeps proxies in the
    *   page's memory until the page closes, at most 512 MiB together.
    * - Rejects with `resource_limit` (that memory is full), `unsupported_media`, `missing_asset`,
-   *   `invalid_proxy_long_edge`, `proxy_busy`, `proxy_in_use` (a proxy of another size is held by
+   *   `invalid_proxy_long_edge`, `proxy_busy`, `proxy_in_use` (the proxy to replace is held by
    *   another page, an export, a running `nativeAssets` call or playback, or stands in for an
    *   offline source with the same media; it stays as it was), `proxy_stalled` (30 s without
    *   progress), `signal` abort, or `disposed`.

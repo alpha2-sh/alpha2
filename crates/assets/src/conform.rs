@@ -262,19 +262,28 @@ fn conform_source(
         }
     }
     let mut usable_proxy = None;
+    let mut outdated_proxy = None;
     for proxy in &entry.proxies {
         match proxy_problem(entry, proxy, reference, pipeline) {
-            Some(problem) => issues.push(ConformEntry {
-                issue: ConformIssue::Proxy {
-                    proxy: proxy.id.clone(),
-                    problem,
-                },
-                blocking: false,
-            }),
+            Some(problem) => {
+                if problem == ProxyProblem::Outdated {
+                    outdated_proxy.get_or_insert_with(|| proxy.id.clone());
+                }
+                issues.push(ConformEntry {
+                    issue: ConformIssue::Proxy {
+                        proxy: proxy.id.clone(),
+                        problem,
+                    },
+                    blocking: false,
+                });
+            }
             None => {
                 usable_proxy.get_or_insert_with(|| proxy.id.clone());
             }
         }
+    }
+    if !matches!(entry.original, OriginalState::Online { .. }) {
+        usable_proxy = usable_proxy.or(outdated_proxy);
     }
     if let Selection::Proxy { id } = &selection {
         issues.push(ConformEntry {

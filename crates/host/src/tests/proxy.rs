@@ -133,6 +133,10 @@ fn stands_in(
         json!(audio.is_some_and(|audio| audio.1)),
         "{name}"
     );
+    assert_eq!(
+        made["recipe"],
+        json!(alpha2_host_protocol::requests::PROXY_RECIPE)
+    );
     let report = conformed(&original, &proxy);
     assert_eq!(
         report["report"]["sources"][0]["usable_proxy"],

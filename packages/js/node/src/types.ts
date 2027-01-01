@@ -1628,6 +1628,11 @@ export interface GenerateProxyRequest {
 export interface GenerateProxyResult {
   /** The proxy's absolute path. */
   readonly output: string;
+  /**
+   * Names how the host made it. Keep it with the file, and make the proxy again when
+   * `capabilities.features.proxyGeneration.recipe` has another value.
+   */
+  readonly recipe: string;
   readonly width: number;
   readonly height: number;
   /** As measured in the proxy; `null` when its pictures give none. */

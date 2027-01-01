@@ -25,6 +25,9 @@ import { mediaSource } from "./range-file.js";
 /** A proxy's longer displayed edge, in pixels, unless its maker asks for another. */
 export const PROXY_LONG_EDGE = 960;
 
+/** Names how {@link convertProxy} makes a proxy; a change of what it writes changes it. */
+export const PROXY_RECIPE = "alpha2-editor/1";
+
 /**
  * The size of a proxy whose original is displayed at `shown`: its longer edge at most `longEdge`,
  * never enlarged, each edge rounded to an even number.
@@ -222,6 +225,7 @@ export async function convertProxy(
         /** @type {ProxyRecord} */
         const record = {
           made_from: fingerprint,
+          recipe: PROXY_RECIPE,
           width: shape?.width ?? 0,
           height: shape?.height ?? 0,
           ...(shape?.frame_rate ? { frame_rate: shape.frame_rate } : {}),

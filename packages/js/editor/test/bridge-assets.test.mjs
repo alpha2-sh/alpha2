@@ -11,6 +11,8 @@ import {
 } from "alpha2/project";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
+const RECIPE = "now";
+
 const skip = wasmSkip(import.meta.url);
 const { createBrowserBridge, createMediaAdapter } = skip
   ? {}
@@ -381,12 +383,14 @@ test(
         },
       },
       proxyStore: {
+        recipe: RECIPE,
         hold: async () => ({ release: async () => {} }),
         find: async (wanted) =>
           wanted === hash("e")
             ? {
                 record: {
                   made_from: { content_sha256: hash("e"), byte_length: 10 },
+                  recipe: RECIPE,
                   width: 32,
                   height: 18,
                 },
@@ -510,12 +514,18 @@ test(
         },
       },
       proxyStore: {
+        recipe: RECIPE,
         hold: async () => ({ release: async () => {} }),
         find: async () => null,
         async generate(file, madeFrom, { onProgress }) {
           for (let frame = 1; frame <= 3000; frame++) onProgress(frame / 3000);
           return {
-            record: { made_from: madeFrom, width: 32, height: 18 },
+            record: {
+              made_from: madeFrom,
+              recipe: RECIPE,
+              width: 32,
+              height: 18,
+            },
             file: new File(["proxy"], "clip.proxy.mp4"),
           };
         },

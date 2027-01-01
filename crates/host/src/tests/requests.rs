@@ -1870,6 +1870,12 @@ fn capabilities_are_the_shared_capability_report() {
         report["features"]["proxyGeneration"]["available"],
         json!(report["encode"]["h264"]["status"] != "unavailable")
     );
+    if report["encode"]["h264"]["status"] != "unavailable" {
+        assert_eq!(
+            report["features"]["proxyGeneration"]["recipe"],
+            json!(alpha2_host_protocol::requests::PROXY_RECIPE)
+        );
+    }
     assert_eq!(
         report["features"]["frames.following"]["available"],
         json!(true)

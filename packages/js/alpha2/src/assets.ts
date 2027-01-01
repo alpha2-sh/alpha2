@@ -28,6 +28,8 @@ export type OriginalState =
 /** A proxy's generation state. */
 export type ProxyState =
   | { readonly state: "ready" }
+  /** Readable, but made by another recipe than the host's maker follows now. */
+  | { readonly state: "outdated" }
   | { readonly state: "generating" }
   | { readonly state: "failed"; readonly reason: string };
 
@@ -120,6 +122,8 @@ export type ProxyProblem =
   | { readonly kind: "stale_color_pipeline" }
   | { readonly kind: "pending" }
   | { readonly kind: "failed"; readonly reason: string }
+  /** Made by another recipe than the host's maker follows now; read only when nothing else is. */
+  | { readonly kind: "outdated" }
   | { readonly kind: "invalid"; readonly reasons: readonly ProxyMismatch[] };
 
 /** Something about a source's media, and whether it blocks the purpose. */

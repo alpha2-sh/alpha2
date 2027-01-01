@@ -229,6 +229,98 @@ fn each_purpose_reads_its_media() {
 }
 
 #[test]
+fn an_outdated_proxy_is_read_only_when_nothing_else_can_be() {
+    let pipeline = ColorPipeline::default();
+    let outdated = |id: &str| ProxyVariant {
+        state: ProxyState::Outdated,
+        ..proxy(id)
+    };
+    let offline = || OriginalState::Offline { path: None };
+    let old = Selection::Proxy { id: "old".into() };
+    let new = Selection::Proxy { id: "new".into() };
+    let cases = [
+        (
+            entry(online(), vec![outdated("old")]),
+            [Selection::Original, Selection::Original],
+        ),
+        (
+            entry(online(), vec![outdated("old"), proxy("new")]),
+            [Selection::Original, new.clone()],
+        ),
+        (
+            entry(offline(), vec![outdated("old"), proxy("new")]),
+            [new.clone(), new],
+        ),
+        (
+            entry(offline(), vec![outdated("old")]),
+            [old.clone(), old.clone()],
+        ),
+        (
+            entry(
+                offline(),
+                vec![ProxyVariant {
+                    width: 540,
+                    height: 960,
+                    ..outdated("old")
+                }],
+            ),
+            [Selection::Unavailable, Selection::Unavailable],
+        ),
+    ];
+    for (entry, [preview, proxied]) in cases {
+        let found = entry.original != offline();
+        let read = |purpose| select(&entry, purpose, Some(&fingerprint()), &pipeline);
+        assert_eq!(read(MediaPurpose::Preview), preview);
+        for purpose in [
+            MediaPurpose::PreviewProxy,
+            MediaPurpose::Thumbnail,
+            MediaPurpose::RemoteEdit,
+            MediaPurpose::ExportProxy,
+        ] {
+            assert_eq!(read(purpose), proxied, "{purpose:?}");
+        }
+        assert_eq!(
+            read(MediaPurpose::ExportOriginal),
+            if found {
+                Selection::Original
+            } else {
+                Selection::Unavailable
+            }
+        );
+    }
+
+    let report = conform(
+        &project(),
+        &catalog(entry(offline(), vec![outdated("old")])),
+        MediaPurpose::ExportProxy,
+    );
+    assert!(report.ready);
+    assert_eq!(report.sources[0].usable_proxy.as_deref(), Some("old"));
+    assert_eq!(
+        report.sources[0].issues[1].issue,
+        ConformIssue::Proxy {
+            proxy: "old".into(),
+            problem: ProxyProblem::Outdated
+        }
+    );
+    assert_eq!(
+        kinds(&report),
+        [
+            ("offline".into(), false),
+            ("proxy".into(), false),
+            ("using_proxy".into(), false)
+        ]
+    );
+    let online = conform(
+        &project(),
+        &catalog(entry(online(), vec![outdated("old")])),
+        MediaPurpose::ExportProxy,
+    );
+    assert_eq!(online.sources[0].usable_proxy, None);
+    assert_eq!(kinds(&online), [("proxy".into(), false)]);
+}
+
+#[test]
 fn a_sources_selection_does_not_depend_on_the_clips_that_read_it() {
     let shown = project();
     let mut edited = serde_json::to_value(&shown).expect("JSON");

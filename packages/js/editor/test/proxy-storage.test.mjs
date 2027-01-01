@@ -481,6 +481,32 @@ test("a proxy asked for in another size replaces the kept one", async () => {
   }
 });
 
+test("a kept proxy of another recipe, or of none, is made again", async () => {
+  const opfs = origin();
+  try {
+    const { ProxyStore } = await storeModule();
+    const input = await original(30);
+    const store = new ProxyStore();
+    const made = await store.generate(input, made_from(hashA));
+    assert.equal(typeof store.recipe, "string");
+    assert.equal(made.record.recipe, store.recipe);
+    const file = join(opfs.proxies, `${hashA}.json`);
+    for (const [recipe, made_again] of [
+      [undefined, true],
+      ["before", true],
+      [store.recipe, false],
+    ]) {
+      writeFileSync(file, JSON.stringify({ ...made.record, recipe }));
+      encoder.encoded = 0;
+      const again = await store.generate(input, made_from(hashA));
+      assert.equal(encoder.encoded > 0, made_again, recipe);
+      assert.deepEqual(again.record, made.record);
+    }
+  } finally {
+    opfs.close();
+  }
+});
+
 test("a proxy handed out held is held at once, replaced or not", async () => {
   const opfs = origin();
   try {
@@ -847,6 +873,7 @@ test(
       });
       assert.deepEqual(bridge.proxyStatus(id), {
         available: true,
+        outdated: false,
         generating: null,
         reading: "original",
       });
