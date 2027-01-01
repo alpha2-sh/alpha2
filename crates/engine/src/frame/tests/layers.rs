@@ -47,6 +47,8 @@ fn the_project_blend_space_decides_how_a_frame_blends() {
         matte: None,
         is_matte: false,
         drawn: true,
+        shown: true,
+        covered: false,
         covers: false,
         generator: None,
         plan: None,
@@ -132,6 +134,8 @@ fn a_track_matte_keeps_its_clip_where_the_matte_says_and_is_never_drawn() {
             matte,
             is_matte,
             drawn: true,
+            shown: true,
+            covered: false,
             covers: false,
             generator: None,
             plan: None,
@@ -244,6 +248,8 @@ fn clip_masks_are_applied_after_its_effects_in_source_space() {
             matte: None,
             is_matte: false,
             drawn: true,
+            shown: true,
+            covered: false,
             covers: false,
             generator: None,
             plan: None,
@@ -334,6 +340,8 @@ fn stacked_clips_keep_their_own_source_across_repeated_frames() {
                 matte: None,
                 is_matte: false,
                 drawn: true,
+                shown: true,
+                covered: false,
                 covers: false,
                 generator: None,
                 plan: None,
@@ -358,12 +366,7 @@ fn stacked_clips_keep_their_own_source_across_repeated_frames() {
         // The topmost clip owns the centre; the frame edge belongs to clip 0.
         let at = |x: u32, y: u32| {
             let offset = ((y * size.width + x) * 4) as usize;
-            [
-                pixels[offset],
-                pixels[offset + 1],
-                pixels[offset + 2],
-                pixels[offset + 3],
-            ]
+            <[u8; 4]>::try_from(&pixels[offset..offset + 4]).expect("a pixel")
         };
         let centre = at(size.width / 2, size.height / 2);
         assert!(
@@ -429,6 +432,8 @@ fn a_transformed_top_layer_never_samples_another_track_across_many_frames() {
         matte: None,
         is_matte: false,
         drawn: true,
+        shown: true,
+        covered: false,
         covers: false,
         generator: None,
         plan: None,
@@ -551,6 +556,8 @@ fn two_effected_clips_do_not_share_an_intermediate_texture() {
         matte: None,
         is_matte: false,
         drawn: true,
+        shown: true,
+        covered: false,
         covers: false,
         generator: None,
         plan: None,
@@ -646,6 +653,8 @@ fn stacked_effect_frame(sources: &[SourceId]) -> FrameDesc<'static> {
         matte: None,
         is_matte: false,
         drawn: true,
+        shown: true,
+        covered: false,
         covers: false,
         generator: None,
         plan: None,
@@ -821,6 +830,8 @@ fn a_matte_is_drawn_once_where_it_is_named_and_mask_and_matte_keep_their_cache_k
         }),
         is_matte,
         drawn: true,
+        shown: true,
+        covered: false,
         covers: false,
         generator: None,
         plan: None,
@@ -885,6 +896,8 @@ fn a_matte_is_drawn_once_where_it_is_named_and_mask_and_matte_keep_their_cache_k
                 clip("a", 0, None, false),
                 ActiveClip {
                     drawn: false,
+                    shown: false,
+                    covered: false,
                     covers: false,
                     ..clip("m", 2, None, true)
                 },
@@ -963,6 +976,8 @@ fn a_clip_filling_a_uhd_canvas_keeps_its_columns() {
             matte: None,
             is_matte: false,
             drawn: true,
+            shown: true,
+            covered: false,
             covers: false,
             generator: None,
             plan: None,

@@ -123,6 +123,30 @@ test(
   },
 );
 
+test("a clip under an opaque fill draws and is covered", { skip }, async () => {
+  const wasm = await engine();
+  const handle = new ProjectHandle(wasm);
+  const project = structuredClone(
+    fixtures.find(([name]) => name.includes("covered-layers"))[1],
+  );
+  const parts = (tick) =>
+    handle
+      .layersAt(tick)
+      .layers.filter(({ clip }) => /^(under|above)$/.test(clip))
+      .map(({ clip, draws, covered }) => ({ clip, draws, covered }));
+  handle.sync(project);
+  const above = { clip: "above", draws: true, covered: false };
+  assert.deepEqual(parts(12_000), [
+    { clip: "under", draws: true, covered: false },
+    above,
+  ]);
+  assert.deepEqual(parts(72_000), [
+    { clip: "under", draws: true, covered: true },
+    above,
+  ]);
+  handle.dispose();
+});
+
 function heldAt(project, target) {
   const { tracks } = project.timeline;
   const track = (id) => tracks.find((track) => track.id === id);

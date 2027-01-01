@@ -197,29 +197,50 @@ impl Visibility<'_> {
             .iter()
             .flat_map(|transition| [transition.from_clip, transition.to_clip])
             .collect::<HashSet<_>>();
-        let cover = visual
+        let covers = |clip: &ActiveClip<'_>| {
+            !clip.is_matte && !mixed.contains(clip.clip_id) && self.covers(clip)
+        };
+        let cover = visual.iter().rposition(covers);
+        let filled = visual
             .iter()
-            .rposition(|clip| !clip.is_matte && !mixed.contains(clip.clip_id) && self.covers(clip));
+            .rposition(|clip| clip.generator.is_some() && covers(clip))
+            .unwrap_or(0);
         let hidden = cover.unwrap_or(0);
         let mut hides = false;
         let mut mattes = HashMap::new();
-        let mut named = Vec::new();
         for (position, clip) in visual.iter_mut().enumerate() {
             if clip.is_matte {
                 mattes.insert(clip.clip_id, position);
                 continue;
             }
             let shown = mixed.contains(clip.clip_id) || self.is_visible(clip);
+            clip.shown = shown;
+            clip.covered = position < filled;
             clip.drawn = shown && position >= hidden;
             hides |= shown && position < hidden;
-            named.extend(clip.matte.filter(|_| clip.drawn).map(|matte| &matte.source));
         }
-        while let Some(matte) = named.pop() {
-            let Some(position) = mattes.remove(matte) else {
-                continue;
-            };
-            visual[position].drawn = true;
-            named.extend(visual[position].matte.map(|matte| &matte.source));
+        if !mattes.is_empty() {
+            mark_mattes(
+                visual,
+                &mattes,
+                |clip| clip.drawn,
+                |matte| matte.drawn = true,
+            );
+            mark_mattes(
+                visual,
+                &mattes,
+                |clip| clip.shown,
+                |matte| {
+                    matte.shown = true;
+                    matte.covered = true;
+                },
+            );
+            mark_mattes(
+                visual,
+                &mattes,
+                |clip| clip.shown && !clip.covered,
+                |matte| matte.covered = false,
+            );
         }
         if let Some(cover) = cover {
             let under = visual[..cover]
@@ -235,6 +256,27 @@ impl Visibility<'_> {
             hides |= captions.len() < captioned;
             visual[cover].covers = hides && visual[cover].has_host_picture();
         }
+    }
+}
+
+fn mark_mattes(
+    visual: &mut [ActiveClip<'_>],
+    mattes: &HashMap<&alpha2_model::ClipId, usize>,
+    user: impl Fn(&ActiveClip<'_>) -> bool,
+    mark: impl Fn(&mut ActiveClip<'_>),
+) {
+    let mut unmarked = mattes.clone();
+    let mut named = visual
+        .iter()
+        .filter(|clip| !clip.is_matte && user(clip))
+        .filter_map(|clip| clip.matte)
+        .collect::<Vec<_>>();
+    while let Some(matte) = named.pop() {
+        let Some(position) = unmarked.remove(&matte.source) else {
+            continue;
+        };
+        mark(&mut visual[position]);
+        named.extend(visual[position].matte);
     }
 }
 
@@ -272,6 +314,8 @@ fn active_clip<'a>(
         matte: entry.matte.as_ref(),
         is_matte: entry.is_matte,
         drawn: false,
+        shown: false,
+        covered: false,
         covers: false,
         adjustment: entry.adjustment,
         generator: entry.generator.as_deref(),
