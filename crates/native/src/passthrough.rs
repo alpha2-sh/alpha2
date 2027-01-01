@@ -1388,7 +1388,7 @@ impl RunWriter<'_> {
                     .report
                     .bytes
                     .saturating_add(u64::try_from(packet.size).unwrap_or(0));
-                self.muxer.write_copied_audio(&mut packet)?;
+                self.muxer.write_copied_audio(0, &mut packet)?;
                 self.report.audio_packets += 1;
             }
         }
@@ -1423,7 +1423,7 @@ impl MixWriter<'_> {
                 break;
             };
             let frames = block.channels.first().map_or(0, Vec::len);
-            muxer.write_audio(&block, stages)?;
+            muxer.write_audio(0, &block, stages)?;
             report.encoded_audio_frames = report
                 .encoded_audio_frames
                 .saturating_add(u64::try_from(frames).unwrap_or(u64::MAX));

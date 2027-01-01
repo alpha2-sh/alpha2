@@ -18,9 +18,9 @@ const RESULT = {
   height: 540,
   frameRate: { num: 30_000, den: 1_001 },
   durationTicks: 1_200_000,
-  audioSampleRate: null,
-  audioCodec: null,
-  audioCopied: false,
+  audioStreams: [
+    { codec: "aac", sampleRate: 48_000, channels: 2, copied: true },
+  ],
   videoEncoder: "h264_nvenc",
   videoPipeline: "readback",
   hardwareDecode: false,

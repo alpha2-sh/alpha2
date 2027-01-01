@@ -160,6 +160,20 @@ pub fn proxy_size(shown: (u32, u32), long_edge: u32) -> (u32, u32) {
     (even(shown.0), even(shown.1))
 }
 
+/// One audio stream of a proxy.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyAudioTrack {
+    /// `aac`, or `pcm-s16` at a sample rate AAC does not have.
+    pub codec: &'static str,
+    /// The original's sample rate.
+    pub sample_rate: u32,
+    /// The original's channel count.
+    pub channels: u32,
+    /// Whether it is the original's packets.
+    pub copied: bool,
+}
+
 /// The result of a `proxy` request.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -176,12 +190,8 @@ pub struct GenerateProxyResult {
     pub frame_rate: Option<FrameRate>,
     /// The proxy's measured duration, in ticks.
     pub duration_ticks: Option<i64>,
-    /// The sample rate of the proxy's sound, `None` without sound.
-    pub audio_sample_rate: Option<u32>,
-    /// The codec of the proxy's sound: `aac`, or `pcm-s16` at a sample rate AAC does not have.
-    pub audio_codec: Option<&'static str>,
-    /// Whether the sound is the original's packets.
-    pub audio_copied: bool,
+    /// The proxy's audio streams, in the order of the original's.
+    pub audio_streams: Vec<ProxyAudioTrack>,
     /// The video encoder's `FFmpeg` name.
     pub video_encoder: String,
     /// `gpu-resident` when pictures reached the encoder without a readback, else `readback`.

@@ -1252,7 +1252,7 @@ impl D3D12EncodeSession {
         &mut self,
         block: &alpha2_media::AudioBlock,
     ) -> Result<(), EncodeError> {
-        self.muxer.write_audio(block, &mut self.stages)
+        self.muxer.write_audio(0, block, &mut self.stages)
     }
 
     /// Flushes audio, encoder and bitstream filters, then closes the output, which renames

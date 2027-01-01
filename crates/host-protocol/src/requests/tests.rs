@@ -298,9 +298,12 @@ fn a_proxy_result_names_every_field_and_writes_absent_ones_as_null() {
         height: 540,
         frame_rate: alpha2_time::FrameRate::new(30_000, 1_001).ok(),
         duration_ticks: Some(120_000),
-        audio_sample_rate: None,
-        audio_codec: None,
-        audio_copied: false,
+        audio_streams: vec![ProxyAudioTrack {
+            codec: "aac",
+            sample_rate: 48_000,
+            channels: 2,
+            copied: true,
+        }],
         video_encoder: "h264_nvenc".to_owned(),
         video_pipeline: "readback".to_owned(),
         hardware_decode: true,
@@ -313,7 +316,7 @@ fn a_proxy_result_names_every_field_and_writes_absent_ones_as_null() {
         serde_json::json!({
             "output": "/proxies/clip.mp4", "recipe": PROXY_RECIPE, "width": 960, "height": 540,
             "frameRate": {"num": 30_000, "den": 1_001}, "durationTicks": 120_000,
-            "audioSampleRate": null, "audioCodec": null, "audioCopied": false,
+            "audioStreams": [{"codec": "aac", "sampleRate": 48_000, "channels": 2, "copied": true}],
             "videoEncoder": "h264_nvenc", "videoPipeline": "readback", "hardwareDecode": true,
             "hardwareFallbackReason": null, "bytes": 5, "elapsedMs": 1.5
         })

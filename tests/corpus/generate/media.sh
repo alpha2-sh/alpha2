@@ -514,6 +514,14 @@ PATCH
   printf "file .sar-first.mp4\nfile .sar-second.mp4\n" > .sar-change.txt
   "${FFMPEG[@]}" -f concat -safe 0 -i .sar-change.txt -c copy -f mpegts h264-bt709-sar-change.ts
   rm -f .sar-first.mp4 .sar-second.mp4 .sar-change.txt
+  "${FFMPEG[@]}" -i h264-bt709-copy.mp4 \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2" \
+    -f lavfi -i "anoisesrc=amplitude=0.3:sample_rate=48000:duration=2:seed=1" \
+    -map 0:v -map 1:a -map 2:a -c:v copy -c:a aac -b:a 64k \
+    -disposition:a:0 0 -disposition:a:1 default \
+    -metadata:s:a:0 title=Tone -metadata:s:a:0 language=eng \
+    -metadata:s:a:1 title=Noise -metadata:s:a:1 language=kor \
+    -fflags +bitexact -flags:a +bitexact h264-two-sounds.mp4
   # Inexact demuxer seeks: MPEG-TS marks every packet a keyframe; Matroska rounds to milliseconds.
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy -f mpegts h264-bt709-copy.ts
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy -fflags +bitexact h264-bt709-copy.mkv

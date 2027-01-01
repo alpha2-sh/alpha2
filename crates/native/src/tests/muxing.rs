@@ -334,7 +334,7 @@ fn mux_in_band(name: &str, color: ColorMetadata, audio: usize, audio_first: usiz
         while written < until.min(audio) {
             let count = (until.min(audio) - written).min(1_600);
             let block = tone_block(i64::try_from(written).expect("small"), count, 48_000);
-            muxer.write_audio(&block, &mut stages).expect("audio");
+            muxer.write_audio(0, &block, &mut stages).expect("audio");
             written += count;
         }
     };
@@ -582,7 +582,7 @@ fn a_deferred_header_that_never_comes_leaves_no_file() {
             "the partial file exists from the open"
         );
         muxer
-            .write_audio(&tone_block(0, 4_800, 48_000), &mut stages)
+            .write_audio(0, &tone_block(0, 4_800, 48_000), &mut stages)
             .expect("audio");
         if close {
             muxer.finish_audio().expect("finish audio");

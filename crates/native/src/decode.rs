@@ -2848,7 +2848,7 @@ fn guessed_frame_rate(stream: &rsmpeg::avformat::AVStreamRef<'_>) -> Option<Fram
 }
 
 /// A stream tag's value; `None` when untagged or empty.
-fn metadata_text(
+pub(crate) fn metadata_text(
     metadata: Option<rsmpeg::avutil::AVDictionaryRef<'_>>,
     key: &std::ffi::CStr,
 ) -> Option<String> {
@@ -2859,7 +2859,7 @@ fn metadata_text(
 }
 
 /// Whether stream `index` has a decoder a source may select.
-fn decoder_allowed(input: &DemuxInput, index: usize) -> bool {
+pub(crate) fn decoder_allowed(input: &DemuxInput, index: usize) -> bool {
     input.streams().get(index).is_some_and(|stream| {
         AVCodec::find_decoder(stream.codecpar().codec_id)
             .is_some_and(|codec| allowed_decoder(&codec).is_ok())

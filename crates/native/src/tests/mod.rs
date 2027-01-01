@@ -455,6 +455,7 @@ fn export_muxed_audio(label: &str, rate: u32, samples: usize) -> PathBuf {
         let count = (samples - first).min(4_096);
         muxer
             .write_audio(
+                0,
                 &tone_block(i64::try_from(first).expect("small"), count, rate),
                 &mut stages,
             )

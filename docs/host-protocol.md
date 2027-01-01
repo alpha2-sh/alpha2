@@ -567,7 +567,7 @@ Runs a `kind: "processor"` [plugin](plugin-abi.md) over a source or the timeline
 
 ## `proxy`
 
-Makes a proxy: a lighter H.264 MP4 copy of one media file's default video and audio tracks, in the size and with the timing an editor needs to preview it in place of the original. It takes no project. Hosts offer it when `capabilities.features.proxyGeneration.available` is `true`.
+Makes a proxy: a lighter H.264 MP4 copy of one media file's default video track and every audio track, in the size and with the timing an editor needs to preview it in place of the original. It takes no project. Hosts offer it when `capabilities.features.proxyGeneration.available` is `true`.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -582,7 +582,7 @@ Makes a proxy: a lighter H.264 MP4 copy of one media file's default video and au
 | `alpha` | `reject` | `reject` | An original with transparency is refused with `INVALID_INPUT`, since an H.264 proxy is opaque and would hide the layers below. One whose alpha the host drops (`alpha_dropped` in the conform report) is opaque already and gets a proxy. |
 
 - **Picture**: square pixels, upright (the original's rotation, mirroring and sample aspect ratio are applied), each edge rounded to an even number. Every picture keeps the original's time, so the proxy passes `conform` for its original.
-- **Sound**: the original's sample rate and channels. A sample rate that AAC does not have is written as `pcm-s16`.
+- **Sound**: every audio track of the original, in its order, with its sample rate and channels, so a clip's `audio.stream` names the same track in both. Of several tracks the proxy also keeps the title, the language and which are the default. A sample rate that AAC does not have is written as `pcm-s16`. When the host cannot decode one of the tracks, the proxy has the default one alone, and `conform` does not accept it for a clip that names a track.
 - **Progress**: `frames` while pictures are encoded, then `finalizing`.
 - **Errors**: `INVALID_INPUT` (an input without video, an HDR input, one with transparency, a value out of range, a proxy smaller than any H.264 encoder of the host takes), `CONFORM_FAILED` (the input cannot be read), `IO_ERROR`, `OUTPUT_IN_USE`, `MEDIA_*` and the decode and encode codes of `export`. A failed or canceled request leaves no file. Responses carry no `failure` report.
 
@@ -593,8 +593,7 @@ Makes a proxy: a lighter H.264 MP4 copy of one media file's default video and au
 | `width`, `height` | Size in pixels. |
 | `frameRate` | `{ "num", "den" }` as measured in the proxy ([Media facts](media-facts.md)), or `null`. |
 | `durationTicks` | Duration in ticks as measured in the proxy, or `null`. |
-| `audioSampleRate`, `audioCodec` | Sample rate and codec (`aac` or `pcm-s16`), or `null` without sound. |
-| `audioCopied` | Whether the sound is the original's packets. |
+| `audioStreams` | The proxy's audio tracks in the order of the original's: `[{ "codec", "sampleRate", "channels", "copied" }]`, with `codec` `aac` or `pcm-s16`, and `copied` telling whether the track is the original's packets. Empty without sound. |
 | `videoEncoder` | FFmpeg name of the encoder. |
 | `videoPipeline` | `gpu-resident` or `readback`, as for `export`. |
 | `hardwareDecode` | Whether every picture was decoded in hardware. |

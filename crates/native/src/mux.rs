@@ -41,8 +41,26 @@ pub(crate) enum AudioStream {
     },
 }
 
+pub(crate) struct AudioTrack {
+    pub(crate) stream: AudioStream,
+    pub(crate) tags: Option<TrackTags>,
+}
+
+impl From<AudioStream> for AudioTrack {
+    fn from(stream: AudioStream) -> Self {
+        Self { stream, tags: None }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TrackTags {
+    pub(crate) title: Option<String>,
+    pub(crate) language: Option<String>,
+    pub(crate) default: bool,
+}
+
 enum MuxedAudioTrack {
-    Encoded(MuxedAudio),
+    Encoded(Box<MuxedAudio>),
     Copied {
         stream_index: i32,
         source_time_base: AVRational,
@@ -50,7 +68,7 @@ enum MuxedAudioTrack {
     },
 }
 
-/// A transactional output with one video stream and at most one audio stream.
+/// A transactional output with one video stream and its audio streams.
 pub(crate) struct Muxer {
     format: Option<OutputFile>,
     /// The partial file `format` writes. Declared after `format`, which closes first.
@@ -60,23 +78,21 @@ pub(crate) struct Muxer {
     /// The container's video time base; the encoder's until a deferred header is written.
     stream_time_base: AVRational,
     complete: bool,
-    audio: Option<MuxedAudioTrack>,
-    audio_stream_index: i32,
-    /// Finished audio packets from the audio thread; they wait here before a deferred header.
-    audio_packets: VecDeque<QueuedPacket>,
+    audio: Vec<MuxedAudioTrack>,
     /// The header [`Self::open_deferred`] holds back until the first video
     /// packet; `None` once written.
     pending_header: Option<PendingHeader>,
     /// The parameter sets a deferred header was written with, which every repeated set must equal.
     parameter_sets: Option<Vec<u8>>,
-    /// The audio thread's rescale target and the stream's time base, when the thread started before
-    /// a deferred header fixed the latter.
-    audio_rescale: Option<(AVRational, AVRational)>,
 }
 
 struct MuxedAudio {
     thread: AudioEncodeThread,
     input: EncoderAudioInput,
+    stream_index: i32,
+    packets: VecDeque<QueuedPacket>,
+    thread_time_base: AVRational,
+    stream_time_base: AVRational,
 }
 
 impl Muxer {
@@ -123,10 +139,11 @@ impl Muxer {
         audio: Option<AudioStream>,
     ) -> Result<Self, EncodeError> {
         let partial = PartialOutput::claim(&path.into(), SeekNeed::Required)?;
+        let audio = audio.into_iter().map(AudioTrack::from).collect();
         Self::open_claimed(partial, container, video, audio)
     }
 
-    /// [`Self::open_streams`] on an output the caller has claimed.
+    /// [`Self::open_streams`] on an output the caller has claimed, with any number of audio streams.
     ///
     /// # Errors
     /// As [`Self::open_streams`], short of the claim.
@@ -134,16 +151,14 @@ impl Muxer {
         partial: PartialOutput,
         container: Container,
         video: VideoStream,
-        audio: Option<AudioStream>,
+        audio: Vec<AudioTrack>,
     ) -> Result<Self, EncodeError> {
         let mut unwritten = Unwritten::open(partial, container, video, audio)?;
         unwritten
             .format
             .write_header(&mut crate::convert::muxer_header_options(container))
             .map_err(encode_adapter_error)?;
-        let stream_time_base = unwritten.time_base(unwritten.stream_index);
-        let audio_stream_time_base = unwritten.time_base(unwritten.audio_stream_index);
-        unwritten.start(stream_time_base, audio_stream_time_base, None)
+        unwritten.start(None)
     }
 
     /// Opens a transactional `container` file beside `path` for an encoder that writes parameter
@@ -179,23 +194,12 @@ impl Muxer {
                 time_base: video_time_base,
                 copied: false,
             },
-            audio.map(AudioStream::Encode),
+            audio
+                .map(|config| AudioStream::Encode(config).into())
+                .into_iter()
+                .collect(),
         )?;
-        // The audio thread must start before the header, which waits on video, but the
-        // container fixes the audio time base only in the header, so the thread rescales
-        // into its encoder's for now.
-        let audio_time_base = unwritten
-            .opened_audio
-            .as_ref()
-            .map(|opened| opened.encoder_time_base);
-        unwritten.start(
-            video_time_base,
-            audio_time_base.unwrap_or(video_time_base),
-            Some(PendingHeader {
-                audio_time_base,
-                container,
-            }),
-        )
+        unwritten.start(Some(PendingHeader { container }))
     }
 
     /// Writes a deferred header with `packet`'s parameter sets as sample description,
@@ -214,7 +218,7 @@ impl Muxer {
                             .into(),
                     )
                 })?;
-        let (audio_time_base, container) = (pending.audio_time_base, pending.container);
+        let container = pending.container;
         let format = self
             .format
             .as_mut()
@@ -231,32 +235,41 @@ impl Muxer {
             .map_err(encode_adapter_error)?;
         self.stream_time_base =
             format.streams()[usize::try_from(self.stream_index).unwrap_or(0)].time_base;
-        if let (Some(from), Some(MuxedAudioTrack::Encoded(_))) = (audio_time_base, &self.audio) {
-            let to =
-                format.streams()[usize::try_from(self.audio_stream_index).unwrap_or(0)].time_base;
-            self.audio_rescale = Some((from, to));
+        for track in &mut self.audio {
+            if let MuxedAudioTrack::Encoded(audio) = track {
+                audio.stream_time_base =
+                    format.streams()[usize::try_from(audio.stream_index).unwrap_or(0)].time_base;
+            }
         }
         self.pending_header = None;
         self.parameter_sets = Some(parameter_sets);
         Ok(())
     }
 
-    /// Writes one copied audio packet, in its stream's opening time base.
+    /// Writes one packet of the audio stream `track`, a copied one, in its opening time base.
     ///
     /// # Errors
-    /// Returns an adapter failure when this output copies no audio, the muxer is
-    /// closed, or the write fails.
-    pub(crate) fn write_copied_audio(&mut self, packet: &mut AVPacket) -> Result<(), EncodeError> {
-        self.write_copied_audio_packet(packet)
+    /// Returns an adapter failure when that stream is not a copied one, the muxer is closed, or
+    /// the write fails.
+    pub(crate) fn write_copied_audio(
+        &mut self,
+        track: usize,
+        packet: &mut AVPacket,
+    ) -> Result<(), EncodeError> {
+        self.write_copied_audio_packet(track, packet)
             .map_err(|error| self.partial.explain(error))
     }
 
-    fn write_copied_audio_packet(&mut self, packet: &mut AVPacket) -> Result<(), EncodeError> {
-        let Some(MuxedAudioTrack::Copied {
+    fn write_copied_audio_packet(
+        &mut self,
+        track: usize,
+        packet: &mut AVPacket,
+    ) -> Result<(), EncodeError> {
+        let Some(&MuxedAudioTrack::Copied {
             stream_index,
             source_time_base,
             stream_time_base,
-        }) = self.audio
+        }) = self.audio.get(track)
         else {
             return Err(EncodeError::Adapter("this output copies no audio".into()));
         };
@@ -325,17 +338,19 @@ impl Muxer {
         self.partial.wrote(bytes)
     }
 
-    /// Buffers one audio block and hands every whole encoder frame to the thread.
+    /// Buffers one block of the audio stream `track` and hands every whole encoder frame to its
+    /// thread.
     ///
     /// # Errors
     /// Returns an adapter failure for a format change, a non-monotonic block, or a codec failure
     /// the thread already reported.
     pub(crate) fn write_audio(
         &mut self,
+        track: usize,
         block: &alpha2_media::AudioBlock,
         stages: &mut EncodeStageTimings,
     ) -> Result<(), EncodeError> {
-        let Some(MuxedAudioTrack::Encoded(state)) = self.audio.as_mut() else {
+        let Some(MuxedAudioTrack::Encoded(state)) = self.audio.get_mut(track) else {
             return Err(EncodeError::Adapter(
                 "this output encodes no audio stream".into(),
             ));
@@ -349,30 +364,29 @@ impl Muxer {
         self.write_ready_audio(false, stages)
     }
 
-    /// Hands over the audio tail, lets the thread flush, and waits, so every audio packet exists
-    /// before the final interleave.
+    /// Hands over the tail of every encoded audio stream, lets the threads flush, and waits, so
+    /// every audio packet exists before the final interleave.
     ///
     /// # Errors
-    /// Returns the audio thread's failure.
+    /// Returns an audio thread's failure.
     pub(crate) fn finish_audio(&mut self) -> Result<(), EncodeError> {
-        let Some(MuxedAudioTrack::Encoded(state)) = self.audio.as_mut() else {
-            return Ok(());
-        };
-        let covered = state.input.received_ticks();
-        for frame in state.input.finish() {
-            state.thread.send(AudioCommand::Block(frame, covered))?;
-        }
-        state.thread.send(AudioCommand::Finish(covered))?;
-        state.thread.shutdown();
-        if let Some(error) = state.thread.lock().failure.clone() {
-            return Err(EncodeError::Adapter(error));
+        for state in encoded(&mut self.audio) {
+            let covered = state.input.received_ticks();
+            for frame in state.input.finish() {
+                state.thread.send(AudioCommand::Block(frame, covered))?;
+            }
+            state.thread.send(AudioCommand::Finish(covered))?;
+            state.thread.shutdown();
+            if let Some(error) = state.thread.lock().failure.clone() {
+                return Err(EncodeError::Adapter(error));
+            }
         }
         Ok(())
     }
 
-    /// Collects what the audio thread has produced and writes it.
+    /// Collects what the audio threads have produced and writes it.
     ///
-    /// `av_interleaved_write_frame` already orders both streams by DTS. `flushing` only reports
+    /// `av_interleaved_write_frame` already orders the streams by DTS. `flushing` only reports
     /// the thread's failure sooner.
     ///
     /// # Errors
@@ -391,46 +405,46 @@ impl Muxer {
         flushing: bool,
         stages: &mut EncodeStageTimings,
     ) -> Result<(), EncodeError> {
-        let Some(MuxedAudioTrack::Encoded(audio)) = self.audio.as_ref() else {
-            return Ok(());
-        };
-        {
-            let mut state = audio.thread.lock();
-            if let Some(error) = state.failure.clone() {
-                return Err(EncodeError::Adapter(error));
+        for audio in encoded(&mut self.audio) {
+            {
+                let mut state = audio.thread.lock();
+                if let Some(error) = state.failure.clone() {
+                    return Err(EncodeError::Adapter(error));
+                }
+                if flushing && !state.finished {
+                    return Err(EncodeError::Adapter(
+                        "audio encoder stopped before it finished".into(),
+                    ));
+                }
+                audio.packets.extend(state.packets.drain(..));
             }
-            if flushing && !state.finished {
-                return Err(EncodeError::Adapter(
-                    "audio encoder stopped before it finished".into(),
-                ));
+            // Nothing can be written before the header; the packets wait in order.
+            if self.pending_header.is_some() {
+                continue;
             }
-            self.audio_packets.extend(state.packets.drain(..));
-        }
-        // Nothing can be written before the header; the packets wait in order.
-        if self.pending_header.is_some() {
-            return Ok(());
-        }
-        let rescale = self.audio_rescale;
-        while let Some(mut queued) = self.audio_packets.pop_front() {
-            if let Some((from, to)) = rescale {
-                queued.packet.rescale_ts(from, to);
+            let (from, to) = (audio.thread_time_base, audio.stream_time_base);
+            while let Some(mut queued) = audio.packets.pop_front() {
+                if (from.num, from.den) != (to.num, to.den) {
+                    queued.packet.rescale_ts(from, to);
+                }
+                let format = self
+                    .format
+                    .as_mut()
+                    .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?;
+                let bytes = u64::try_from(queued.packet.size).unwrap_or(0);
+                timed(&mut stages.audio_mux_write, || {
+                    format
+                        .interleaved_write_frame(&mut queued.packet)
+                        .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
+                    self.partial.wrote(bytes)
+                })?;
             }
-            let format = self
-                .format
-                .as_mut()
-                .ok_or_else(|| EncodeError::Adapter("muxer is already closed".into()))?;
-            let bytes = u64::try_from(queued.packet.size).unwrap_or(0);
-            timed(&mut stages.audio_mux_write, || {
-                format
-                    .interleaved_write_frame(&mut queued.packet)
-                    .map_err(|error| encode_adapter_error_at("packet write failed", error))?;
-                self.partial.wrote(bytes)
-            })?;
         }
         Ok(())
     }
 
-    /// The audio thread's own codec timings, merged into `stages`.
+    /// The codec timings of the audio thread of a hardware encode, which has one audio stream at
+    /// most, merged into `stages`.
     // Used by the hardware-encode backends.
     #[cfg_attr(
         not(all(
@@ -440,7 +454,7 @@ impl Muxer {
         allow(dead_code)
     )]
     pub(crate) fn with_audio_timings(&self, stages: EncodeStageTimings) -> EncodeStageTimings {
-        let Some(MuxedAudioTrack::Encoded(audio)) = self.audio.as_ref() else {
+        let Some(MuxedAudioTrack::Encoded(audio)) = self.audio.first() else {
             return stages;
         };
         let thread = audio.thread.lock().stages;
@@ -486,8 +500,8 @@ impl Muxer {
 
     /// Discards a partial output without writing a trailer, removing the partial file.
     pub(crate) fn abort(&mut self) {
-        // Stop the audio thread first so nothing is queued against a closed output.
-        if let Some(MuxedAudioTrack::Encoded(state)) = self.audio.as_mut() {
+        // Stop the audio threads first so nothing is queued against a closed output.
+        for state in encoded(&mut self.audio) {
             state.thread.shutdown();
         }
         if !self.complete {
@@ -503,6 +517,13 @@ impl Drop for Muxer {
     }
 }
 
+fn encoded(audio: &mut [MuxedAudioTrack]) -> impl Iterator<Item = &mut MuxedAudio> {
+    audio.iter_mut().filter_map(|track| match track {
+        MuxedAudioTrack::Encoded(audio) => Some(&mut **audio),
+        MuxedAudioTrack::Copied { .. } => None,
+    })
+}
+
 /// A transactional output whose streams exist but whose header is not written yet.
 struct Unwritten {
     /// Declared before `partial` so a failed header closes the file before the partial is removed
@@ -510,9 +531,18 @@ struct Unwritten {
     format: OutputFile,
     partial: PartialOutput,
     stream_index: i32,
-    audio_stream_index: i32,
-    opened_audio: Option<OpenedAudioEncoder>,
-    copied_audio: Option<AVRational>,
+    stream_time_base: AVRational,
+    audio: Vec<UnwrittenAudio>,
+}
+
+struct UnwrittenAudio {
+    stream_index: i32,
+    source: UnwrittenSound,
+}
+
+enum UnwrittenSound {
+    Encoded(Box<OpenedAudioEncoder>),
+    Copied(AVRational),
 }
 
 impl Unwritten {
@@ -524,7 +554,7 @@ impl Unwritten {
         partial: PartialOutput,
         container: Container,
         video: VideoStream,
-        audio: Option<AudioStream>,
+        audio: Vec<AudioTrack>,
     ) -> Result<Self, EncodeError> {
         let mut format = crate::partial::open_muxer(&partial, container)?;
         let global_header =
@@ -537,6 +567,7 @@ impl Unwritten {
             )));
         }
         let stream_index;
+        let stream_time_base = video.time_base;
         {
             let mut stream = format.new_stream();
             stream.set_time_base(video.time_base);
@@ -550,29 +581,80 @@ impl Unwritten {
             );
             stream_index = stream.index;
         }
-        let mut opened_audio = None;
-        let mut copied_audio = None;
-        let mut audio_stream_index = 0_i32;
-        match audio {
-            Some(AudioStream::Encode(config)) => {
+        let audio = audio
+            .into_iter()
+            .map(|track| UnwrittenAudio::open(&mut format, container, track))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            format,
+            partial,
+            stream_index,
+            stream_time_base,
+            audio,
+        })
+    }
+
+    fn start(self, pending_header: Option<PendingHeader>) -> Result<Muxer, EncodeError> {
+        // Bound after `partial`, so `format` drops first if a thread cannot start.
+        let Self {
+            partial,
+            format,
+            stream_index,
+            stream_time_base,
+            audio,
+        } = self;
+        let written = pending_header.is_none();
+        let time_base = |index: i32, opening: AVRational| {
+            if written {
+                format.streams()[usize::try_from(index).unwrap_or(0)].time_base
+            } else {
+                opening
+            }
+        };
+        let stream_time_base = time_base(stream_index, stream_time_base);
+        let audio = audio
+            .into_iter()
+            .map(|track| track.start(&time_base))
+            .collect::<Result<_, _>>()?;
+        Ok(Muxer {
+            format: Some(format),
+            partial,
+            published: None,
+            stream_index,
+            stream_time_base,
+            complete: false,
+            audio,
+            pending_header,
+            parameter_sets: None,
+        })
+    }
+}
+
+impl UnwrittenAudio {
+    fn open(
+        format: &mut OutputFile,
+        container: Container,
+        AudioTrack { stream, tags }: AudioTrack,
+    ) -> Result<Self, EncodeError> {
+        let (source, mut stream) = match stream {
+            AudioStream::Encode(config) => {
                 if !container.offers_audio(config.codec.model()) {
                     return Err(EncodeError::Adapter(format!(
                         "{container} does not offer audio codec {}",
                         config.codec.as_str()
                     )));
                 }
-                let opened = open_audio_encoder(config, global_header)?;
+                let opened = open_audio_encoder(config, true)?;
                 let mut stream = format.new_stream();
                 stream.set_time_base(opened.encoder_time_base);
                 stream.set_codecpar(opened.encoder.extract_codecpar());
-                audio_stream_index = stream.index;
-                opened_audio = Some(opened);
+                (UnwrittenSound::Encoded(Box::new(opened)), stream)
             }
-            Some(AudioStream::Copy {
+            AudioStream::Copy {
                 parameters,
                 time_base,
                 codec_delay,
-            }) => {
+            } => {
                 let mut stream = format.new_stream();
                 stream.set_time_base(time_base);
                 let (codec_id, tag) = (parameters.codec_id, parameters.codec_tag);
@@ -590,87 +672,60 @@ impl Unwritten {
                         i32::try_from(samples).unwrap_or(i32::MAX),
                     );
                 }
-                audio_stream_index = stream.index;
-                copied_audio = Some(time_base);
+                (UnwrittenSound::Copied(time_base), stream)
             }
-            None => {}
+        };
+        if let Some(tags) = tags {
+            alpha2_ffmpeg_bridge::set_stream_tags(
+                &mut stream,
+                &[
+                    (c"title", tags.title.as_deref()),
+                    (c"language", tags.language.as_deref()),
+                ],
+                tags.default,
+            );
         }
         Ok(Self {
-            format,
-            partial,
-            stream_index,
-            audio_stream_index,
-            opened_audio,
-            copied_audio,
+            stream_index: stream.index,
+            source,
         })
     }
 
-    fn time_base(&self, index: i32) -> AVRational {
-        self.format.streams()[usize::try_from(index).unwrap_or(0)].time_base
-    }
-
-    /// Starts the audio thread, rescaling into `audio_stream_time_base`, and hands
-    /// the partial to the muxer.
-    ///
-    /// # Errors
-    /// Returns an adapter failure when the audio thread cannot start.
     fn start(
         self,
-        stream_time_base: AVRational,
-        audio_stream_time_base: AVRational,
-        pending_header: Option<PendingHeader>,
-    ) -> Result<Muxer, EncodeError> {
-        // Bound after `partial`, so `format` drops first if the thread cannot start.
-        let Self {
-            partial,
-            format,
-            stream_index,
-            audio_stream_index,
-            opened_audio,
-            copied_audio,
-        } = self;
-        // Started after the header, which fixes the stream index and time base, except for a
-        // deferred header ([`Muxer::open_deferred`]).
-        let audio = match (opened_audio, copied_audio) {
-            (Some(opened), _) => Some(MuxedAudioTrack::Encoded(MuxedAudio {
-                input: opened.input,
-                thread: spawn_audio_encoder(AudioEncoderConfig {
-                    encoder: opened.encoder,
-                    stream_index: audio_stream_index,
-                    encoder_time_base: opened.encoder_time_base,
-                    stream_time_base: audio_stream_time_base,
-                    sample_rate: opened.encoder_rate,
-                    sample_format: opened.sample_format,
-                })?,
-            })),
-            (None, Some(source_time_base)) => Some(MuxedAudioTrack::Copied {
-                stream_index: audio_stream_index,
+        time_base: &impl Fn(i32, AVRational) -> AVRational,
+    ) -> Result<MuxedAudioTrack, EncodeError> {
+        let stream_index = self.stream_index;
+        match self.source {
+            UnwrittenSound::Encoded(opened) => {
+                let stream_time_base = time_base(stream_index, opened.encoder_time_base);
+                Ok(MuxedAudioTrack::Encoded(Box::new(MuxedAudio {
+                    input: opened.input,
+                    thread: spawn_audio_encoder(AudioEncoderConfig {
+                        encoder: opened.encoder,
+                        stream_index,
+                        encoder_time_base: opened.encoder_time_base,
+                        stream_time_base,
+                        sample_rate: opened.encoder_rate,
+                        sample_format: opened.sample_format,
+                    })?,
+                    stream_index,
+                    packets: VecDeque::new(),
+                    thread_time_base: stream_time_base,
+                    stream_time_base,
+                })))
+            }
+            UnwrittenSound::Copied(source_time_base) => Ok(MuxedAudioTrack::Copied {
+                stream_index,
                 source_time_base,
-                stream_time_base: audio_stream_time_base,
+                stream_time_base: time_base(stream_index, source_time_base),
             }),
-            (None, None) => None,
-        };
-        Ok(Muxer {
-            format: Some(format),
-            partial,
-            published: None,
-            stream_index,
-            stream_time_base,
-            complete: false,
-            audio,
-            audio_stream_index,
-            audio_packets: VecDeque::new(),
-            pending_header,
-            parameter_sets: None,
-            audio_rescale: None,
-        })
+        }
     }
 }
 
 /// What a deferred header ([`Muxer::open_deferred`]) still needs.
 struct PendingHeader {
-    /// The audio thread's rescale target until the header fixes the stream's, with encoded audio.
-    audio_time_base: Option<AVRational>,
     container: Container,
 }
 

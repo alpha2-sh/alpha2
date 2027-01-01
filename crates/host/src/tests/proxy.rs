@@ -123,16 +123,18 @@ fn stands_in(
         (&json!(size.0), &json!(size.1)),
         "{name}"
     );
-    assert_eq!(
-        made["audioCodec"],
-        json!(audio.map(|audio| audio.0)),
-        "{name}"
-    );
-    assert_eq!(
-        made["audioCopied"],
-        json!(audio.is_some_and(|audio| audio.1)),
-        "{name}"
-    );
+    let sound = made["audioStreams"]
+        .as_array()
+        .expect("audio streams")
+        .iter()
+        .map(|stream| {
+            (
+                stream["codec"].as_str().expect("codec"),
+                stream["copied"] == true,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sound, audio.into_iter().collect::<Vec<_>>(), "{name}");
     assert_eq!(
         made["recipe"],
         json!(alpha2_host_protocol::requests::PROXY_RECIPE)
@@ -294,14 +296,62 @@ fn the_sound_of_a_proxy_is_encoded_or_left_out_on_request() {
             &mut |_| Ok(()),
         )
         .expect(audio);
-        assert_eq!(made["audioCodec"], json!(codec), "{audio}");
-        assert_eq!(made["audioCopied"], json!(false), "{audio}");
+        let sound = codec.map(
+            |codec| json!({"codec": codec, "sampleRate": 48_000, "channels": 2, "copied": false}),
+        );
         assert_eq!(
-            made["audioSampleRate"],
-            json!(codec.map(|_| 48_000)),
+            made["audioStreams"],
+            json!(sound.into_iter().collect::<Vec<_>>()),
             "{audio}"
         );
     }
+}
+
+#[test]
+fn a_proxy_plays_every_sound_track_of_its_original() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("proxy-sound-tracks");
+    let Some(mut host) = small_picture_host() else {
+        return;
+    };
+    let original = corpus("h264-two-sounds.mp4");
+    let proxy = directory.join("proxy.mp4");
+    let made =
+        make_proxy(&mut host, &original, &proxy, &json!({}), &mut |_| Ok(())).expect("a proxy");
+    let track = json!({"codec": "aac", "sampleRate": 48_000, "channels": 1, "copied": true});
+    assert_eq!(made["audioStreams"], json!([track, track]));
+    let heard = |media: &str, audio: &Value| {
+        let output = directory.join("heard.wav");
+        let request = json!({
+            "protocolVersion": 2, "operation": "export", "requestId": "heard",
+            "project": {
+                "schema_version": 1, "id": "p", "name": "P",
+                "settings": {
+                    "width": 128, "height": 96, "frame_rate": {"num": 30, "den": 1},
+                    "sample_rate": 48_000,
+                },
+                "sources": [{"id": "s", "locator": "s", "kind": "video", "has_audio": true}],
+                "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [{
+                    "id": "c", "source_id": "s", "audio": audio,
+                    "timeline_range": {"start": 0, "end": 240_000},
+                    "source_range": {"start": 0, "end": 240_000},
+                }]}]},
+            },
+            "assets": {"s": original}, "proxies": {"s": [{"path": proxy}]}, "media": media,
+            "startTicks": 0, "endTicks": 240_000, "frameRate": {"num": 30, "den": 1},
+            "includeVideo": false, "overwrite": true, "output": output,
+        });
+        super::audio_export::export_audio(&request).expect("an export");
+        let mut sound = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&std::fs::read(&output).expect("sound"), &mut sound);
+        std::hash::Hasher::finish(&sound)
+    };
+    let [tone, noise] = [0, 1].map(|stream| json!({"stream": stream}));
+    for audio in [&tone, &noise, &json!({})] {
+        assert_eq!(heard("original", audio), heard("proxies", audio), "{audio}");
+    }
+    assert_ne!(heard("proxies", &tone), heard("proxies", &noise));
+    assert_eq!(heard("proxies", &json!({})), heard("proxies", &noise));
 }
 
 #[test]

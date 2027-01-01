@@ -9,7 +9,8 @@ use alpha2_engine::Exporter;
 use alpha2_host_media::partial::proxy_names;
 use alpha2_host_media::request_watch::beat_request;
 use alpha2_host_protocol::requests::{
-    GenerateProxyRequest, GenerateProxyResult, PROXY_RECIPE, ProxyAudio, proxy_size,
+    GenerateProxyRequest, GenerateProxyResult, PROXY_RECIPE, ProxyAudio, ProxyAudioTrack,
+    proxy_size,
 };
 use alpha2_media::{Container, PixelLayout, SourceId};
 use alpha2_model::VideoStreamShape;
@@ -187,12 +188,17 @@ impl Host {
             height: size.1,
             frame_rate: written.frame_rate,
             duration_ticks: written.end.map(MediaTime::ticks),
-            audio_sample_rate: written
+            audio_streams: written
                 .probe
-                .selected_audio_stream()
-                .and_then(|audio| audio.sample_rate),
-            audio_codec: muxed.audio_codec,
-            audio_copied: muxed.audio_copied,
+                .audio_streams()
+                .zip(&muxed.audio)
+                .map(|(stream, muxed)| ProxyAudioTrack {
+                    codec: muxed.codec,
+                    sample_rate: stream.sample_rate.unwrap_or(0),
+                    channels: stream.channels.unwrap_or(0),
+                    copied: muxed.copied,
+                })
+                .collect(),
             video_encoder: encoded["videoEncoder"]
                 .as_str()
                 .unwrap_or_default()

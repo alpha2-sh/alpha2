@@ -634,7 +634,7 @@ impl VideoToolboxEncodeSession {
         &mut self,
         block: &alpha2_media::AudioBlock,
     ) -> Result<(), EncodeError> {
-        self.muxer.write_audio(block, &mut self.stages)
+        self.muxer.write_audio(0, block, &mut self.stages)
     }
 
     /// Flushes the audio and the encoder, then closes the output.
