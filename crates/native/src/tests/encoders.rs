@@ -1621,6 +1621,22 @@ fn media_foundation_e_fail_on_input_is_absent() {
 }
 
 #[test]
+fn media_foundation_refusing_the_output_type_is_unsuitable() {
+    use crate::capabilities::classify_open_failure;
+    assert_eq!(
+        classify_open_failure(
+            "h264_mf",
+            "Generic error in an external library (-542398533)",
+            &[log_line(
+                "h264_mf",
+                "could not set output type (MF_E_INVALIDMEDIATYPE)"
+            )]
+        ),
+        OpenFailureKind::Unsuitable
+    );
+}
+
+#[test]
 fn openh264_threads_are_reserved_in_the_split() {
     use crate::convert::codec_thread_allocation_within;
 

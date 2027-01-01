@@ -69,6 +69,37 @@ fn a_busy_gpu_encoder_with_no_cpu_encoder_is_encoder_busy() {
     );
 }
 
+#[test]
+fn encoders_that_are_absent_or_name_no_limit_leave_the_size_as_the_reason() {
+    let kind_of = |media_foundation| {
+        encoders_refused_error(
+            NativeVideoCodec::H264,
+            (16, 8),
+            &[
+                refusal("h264_nvenc", true, OpenFailureKind::Absent, "no library"),
+                refusal("h264_mf", false, media_foundation, "no such output type"),
+                refusal(
+                    "openh264",
+                    false,
+                    OpenFailureKind::Unsuitable,
+                    "requires at least 16x16",
+                ),
+            ],
+            None,
+            None,
+        )
+        .map(HostError::from)
+    };
+    let error = kind_of(OpenFailureKind::Unsuitable).expect("the size decides");
+    assert_eq!(error.code, "INVALID_INPUT", "{}", error.message);
+    assert!(
+        error.message.contains("(openh264 16x16)"),
+        "{}",
+        error.message
+    );
+    assert!(kind_of(OpenFailureKind::Unknown).is_none());
+}
+
 /// 96x64 is below NVENC's 146x50 and below a discrete NVIDIA GPU's `h264_vulkan` minimum, so the
 /// request is invalid input.
 #[test]

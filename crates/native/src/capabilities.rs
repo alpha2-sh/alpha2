@@ -912,6 +912,9 @@ pub(crate) fn classify_open_failure(
     {
         return OpenFailureKind::Absent;
     }
+    if encoder.ends_with("_mf") && said("MF_E_INVALIDMEDIATYPE") {
+        return OpenFailureKind::Unsuitable;
+    }
     OpenFailureKind::Unknown
 }
 
