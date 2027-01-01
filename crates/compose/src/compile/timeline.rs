@@ -175,7 +175,10 @@ impl Context<'_> {
             Prim::Coverage(coverage) => self.emit_coverage(coverage, slot, out),
             Prim::Box(node) => self.emit_box(node, slot, out),
             Prim::Visual(visual) => self.emit_visual(visual, slot, out),
-            Prim::Captions(captions) => self.emit_captions(captions, slot, out),
+            Prim::Captions(captions) => {
+                self.emit_captions(captions, slot, out);
+                Ok(())
+            }
             Prim::Audio(audio) => {
                 self.emit_audio(audio, slot, out);
                 Ok(())

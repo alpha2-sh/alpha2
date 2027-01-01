@@ -437,11 +437,18 @@ pub(crate) enum CaptionIssue {
     /// The track's style, a style name, a speaker, a cue's range, text or run times, or the
     /// cues' order.
     Invalid,
-    TooManyAtOnce { at: alpha2_time::MediaTime },
+    TooManyAtOnce {
+        at: alpha2_time::MediaTime,
+    },
     /// Cue `cue` names a style the track does not have.
-    UnknownStyle { cue: usize, name: String },
+    UnknownStyle {
+        cue: usize,
+        name: String,
+    },
     /// Cue `cue`'s style, its patch applied, or a run's style over it is out of range.
-    CueStyle { cue: usize },
+    CueStyle {
+        cue: usize,
+    },
 }
 
 impl Captions {

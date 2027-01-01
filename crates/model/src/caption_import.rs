@@ -1,12 +1,8 @@
 //! Lossless SRT and WebVTT subtitle import into caption cues.
 
-use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap};
-
 use crate::{
-    CaptionCue, MAX_CLIPS_PER_TRACK, MAX_PROJECT_JSON_BYTES, MAX_RUN_CLASSES,
-    MAX_TEXT_CONTENT_BYTES, MAX_TEXT_RUNS, MAX_TRACKS, RunTime, TextContent, TextRun,
-    valid_class_name,
+    CaptionCue, MAX_CUES_AT_ONCE, MAX_PROJECT_JSON_BYTES, MAX_RUN_CLASSES, MAX_TEXT_CONTENT_BYTES,
+    MAX_TEXT_RUNS, RunTime, TextContent, TextRun, valid_class_name,
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND, TimeRange};
 
@@ -33,7 +29,7 @@ pub const MAX_HELD_CLASSES: usize = 64;
 /// Cues read from a subtitle file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ImportedCaptions {
-    /// Cues in file order, sorted by start time. They may overlap; see [`caption_rows`].
+    /// Cues in file order, sorted by start time: the cues of one caption track. They may overlap.
     pub cues: Vec<CaptionCue>,
     /// Blocks that were not cues and could not be read as one.
     pub skipped: usize,
@@ -75,13 +71,10 @@ pub enum CaptionImportError {
         /// The most cues read from a file.
         maximum: usize,
     },
-    /// The cues need more caption tracks than a project holds: too many overlap at once, or there
-    /// are too many to fit [`MAX_CLIPS_PER_TRACK`] to a track.
-    TooManyRows {
-        /// Caption tracks the cues need.
-        rows: usize,
-        /// Tracks a project holds.
-        maximum: usize,
+    /// More than [`MAX_CUES_AT_ONCE`] cues are shown at once.
+    TooManyAtOnce {
+        /// The earliest time in the file at which too many are shown.
+        at: MediaTime,
     },
 }
 
@@ -97,9 +90,11 @@ impl std::fmt::Display for CaptionImportError {
                 formatter,
                 "the subtitle file holds more than {maximum} cues"
             ),
-            Self::TooManyRows { rows, maximum } => write!(
+            Self::TooManyAtOnce { at } => write!(
                 formatter,
-                "the captions need {rows} caption tracks; a project holds at most {maximum} tracks"
+                "the subtitle file shows more than {MAX_CUES_AT_ONCE} cues at once, at {}.{:03} s",
+                at.ticks() / TICKS_PER_SECOND,
+                at.ticks() % TICKS_PER_SECOND / TICKS_PER_MILLISECOND,
             ),
         }
     }
@@ -113,8 +108,8 @@ const TICKS_PER_MILLISECOND: i64 = TICKS_PER_SECOND / 1_000;
 /// hold blank lines; blank lines around the text are dropped.
 ///
 /// # Errors
-/// Returns [`CaptionImportError::FileTooLarge`] or [`CaptionImportError::TooManyCues`] for a
-/// file past the import limits.
+/// Returns [`CaptionImportError::FileTooLarge`], [`CaptionImportError::TooManyCues`] or
+/// [`CaptionImportError::TooManyAtOnce`] for a file past the import limits.
 pub fn parse_srt(text: &str) -> Result<ImportedCaptions, CaptionImportError> {
     check_file_size(text)?;
     let mut imported = ImportedCaptions::default();
@@ -142,8 +137,7 @@ pub fn parse_srt(text: &str) -> Result<ImportedCaptions, CaptionImportError> {
         let marked = range.map(|_| srt_markup(&body));
         imported.read(range, marked)?;
     }
-    imported.cues.sort_by_key(|cue| cue.timeline_range.start());
-    Ok(imported)
+    imported.in_start_order()
 }
 
 /// Reads WebVTT (`.vtt`) text. A cue ends at an empty line or at the times of the next; a line of
@@ -152,8 +146,8 @@ pub fn parse_srt(text: &str) -> Result<ImportedCaptions, CaptionImportError> {
 ///
 /// # Errors
 /// Returns [`CaptionImportError::MissingWebVttHeader`] unless the text begins with `WEBVTT`,
-/// and [`CaptionImportError::FileTooLarge`] or [`CaptionImportError::TooManyCues`] for a
-/// file past the import limits.
+/// and [`CaptionImportError::FileTooLarge`], [`CaptionImportError::TooManyCues`] or
+/// [`CaptionImportError::TooManyAtOnce`] for a file past the import limits.
 pub fn parse_webvtt(text: &str) -> Result<ImportedCaptions, CaptionImportError> {
     check_file_size(text)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -201,11 +195,18 @@ pub fn parse_webvtt(text: &str) -> Result<ImportedCaptions, CaptionImportError> 
         let marked = range.map(|range| vtt_markup(&body.join("\n"), range));
         imported.read(range, marked)?;
     }
-    imported.cues.sort_by_key(|cue| cue.timeline_range.start());
-    Ok(imported)
+    imported.in_start_order()
 }
 
 impl ImportedCaptions {
+    fn in_start_order(mut self) -> Result<Self, CaptionImportError> {
+        self.cues.sort_by_key(|cue| cue.timeline_range.start());
+        match crate::caption_stack::time_of_too_many_at_once(&self.cues) {
+            Some(at) => Err(CaptionImportError::TooManyAtOnce { at }),
+            None => Ok(self),
+        }
+    }
+
     /// Keeps a block's cue, or counts it skipped when its timing or text is invalid. `marked` is
     /// the cue's text with the speaker and runs its markup gives.
     fn read(
@@ -251,58 +252,15 @@ fn check_file_size(text: &str) -> Result<(), CaptionImportError> {
     Ok(())
 }
 
-/// Splits cues onto rows, one caption track each. Every cue goes to the first row with room
-/// (a track holds [`MAX_CLIPS_PER_TRACK`]) whose last cue has ended by its start.
-/// O(n log n) in the cues, however many overlap.
-///
-/// # Errors
-/// Returns [`CaptionImportError::TooManyRows`] for cues that need more rows than a project
-/// holds tracks.
-pub fn caption_rows(cues: &[CaptionCue]) -> Result<Vec<Vec<CaptionCue>>, CaptionImportError> {
-    let mut sorted = cues.to_vec();
-    sorted.sort_by_key(|cue| cue.timeline_range.start());
-    let mut rows: Vec<Vec<CaptionCue>> = Vec::new();
-    // Rows with room, split into those whose last cue has ended by the cue being placed and the
-    // others keyed by when theirs ends. A full row is in neither.
-    let mut ended = BTreeSet::<usize>::new();
-    let mut ending = BinaryHeap::<Reverse<(MediaTime, usize)>>::new();
-    for cue in sorted {
-        let start = cue.timeline_range.start();
-        while let Some(&Reverse((end, row))) = ending.peek()
-            && end <= start
-        {
-            ending.pop();
-            ended.insert(row);
-        }
-        let row = ended.pop_first().unwrap_or_else(|| {
-            rows.push(Vec::new());
-            rows.len() - 1
-        });
-        let end = cue.timeline_range.end();
-        rows[row].push(cue);
-        if rows[row].len() < MAX_CLIPS_PER_TRACK {
-            ending.push(Reverse((end, row)));
-        }
-    }
-    if rows.len() > MAX_TRACKS {
-        return Err(CaptionImportError::TooManyRows {
-            rows: rows.len(),
-            maximum: MAX_TRACKS,
-        });
-    }
-    Ok(rows)
-}
-
 /// Reads a subtitle file (`format` is `srt` or `webvtt`) into caption cues, returned as JSON
-/// `{ rows, skipped, notes }`.
+/// `{ cues, skipped, notes }`.
 ///
-/// `rows` holds one caption track's `CaptionCue`s per row ([`caption_rows`]). `skipped` counts
-/// blocks that were not cues; `notes` counts markup read but not kept (`extraVoices`,
-/// `droppedTimestamps`, `droppedClasses`, `flattened`).
+/// `cues` holds the `CaptionCue`s of one caption track. `skipped` counts blocks that were not
+/// cues; `notes` counts markup read but not kept (`extraVoices`, `droppedTimestamps`,
+/// `droppedClasses`, `flattened`).
 ///
 /// # Errors
-/// Refuses an unknown format, a WebVTT file without its header, and cues that need more caption
-/// tracks than a project holds.
+/// Refuses an unknown format, a WebVTT file without its header, and a file past the import limits.
 pub fn parse_captions_json(text: &str, format: &str) -> Result<String, String> {
     let imported = match format {
         "srt" => parse_srt(text),
@@ -310,10 +268,9 @@ pub fn parse_captions_json(text: &str, format: &str) -> Result<String, String> {
         other => return Err(format!("caption format must be srt or webvtt, not {other}")),
     }
     .map_err(|error| error.to_string())?;
-    let rows = caption_rows(&imported.cues).map_err(|error| error.to_string())?;
     let notes = imported.notes;
     Ok(serde_json::json!({
-        "rows": rows,
+        "cues": imported.cues,
         "skipped": imported.skipped,
         "notes": {
             "extraVoices": notes.extra_voices,

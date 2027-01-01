@@ -1740,7 +1740,6 @@ function reduce(
       const key = `${track.id}/cues`;
       const nextIds = [...(document.metadata.instanceIds[key] ?? [])];
       const cues = [...(track.captions.cues ?? [])];
-      // Cues stay in start order; overlaps are for validation to report.
       const place = (instanceId: string, cue: CaptionCue) => {
         const at = cues.findIndex(
           (c) => c.timeline_range.start > cue.timeline_range.start,

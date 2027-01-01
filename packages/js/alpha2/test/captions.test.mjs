@@ -13,7 +13,7 @@ import {
 } from "../dist/captions.js";
 import {
   MAX_CLIPS_PER_TRACK,
-  MAX_TRACKS,
+  MAX_CUES_AT_ONCE,
   validateProject,
 } from "../dist/project.js";
 import {
@@ -68,20 +68,14 @@ const project = (tracks) => ({
 });
 
 test(
-  "a long subtitle file splits into caption tracks the engine accepts",
+  "a subtitle file of more cues than a track holds clips is one caption track",
   { skip },
   async () => {
     const wasm = await binding();
-    const imported = parseCaptions(wasm, srt(4500, 2400), "srt");
-    assert.deepEqual(
-      imported.rows.map((row) => row.length),
-      [MAX_CLIPS_PER_TRACK, 4500 - MAX_CLIPS_PER_TRACK],
-    );
-    const document = project(
-      imported.rows.map((cues, i) =>
-        captionTrack(`captions-${i}`, "Talk", cues),
-      ),
-    );
+    const count = MAX_CLIPS_PER_TRACK + 404;
+    const imported = parseCaptions(wasm, srt(count, 1800), "srt");
+    assert.equal(imported.cues.length, count);
+    const document = project([captionTrack("captions", "Talk", imported.cues)]);
     assert.deepEqual(validateProject(document), []);
     assert.deepEqual(
       JSON.parse(wasm.lintProject(JSON.stringify(document))),
@@ -91,16 +85,17 @@ test(
 );
 
 test(
-  "cues that need more caption tracks than a project holds are refused, saying so",
+  "a subtitle file that shows more cues at once than a track is refused, saying so",
   { skip },
   async () => {
     const wasm = await binding();
-    const overlapping = srt(MAX_TRACKS + 1, 0);
+    assert.equal(
+      parseCaptions(wasm, srt(MAX_CUES_AT_ONCE, 0), "srt").cues.length,
+      MAX_CUES_AT_ONCE,
+    );
     assert.throws(
-      () => parseCaptions(wasm, overlapping, "srt"),
-      new RegExp(
-        `the captions need ${MAX_TRACKS + 1} caption tracks; a project holds at most ${MAX_TRACKS} tracks`,
-      ),
+      () => parseCaptions(wasm, srt(MAX_CUES_AT_ONCE + 1, 0), "srt"),
+      new RegExp(`more than ${MAX_CUES_AT_ONCE} cues at once, at 0.000 s`),
     );
   },
 );

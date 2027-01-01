@@ -7,16 +7,15 @@ use wasm_bindgen::prelude::*;
 use crate::web::{internal_error, invalid_input, typed_error};
 
 /// Reads a subtitle file (`format` is `srt` or `webvtt`) into caption cues, returned as JSON
-/// `{ rows, skipped, notes }`.
+/// `{ cues, skipped, notes }`.
 ///
-/// `rows` holds one caption track's `CaptionCue`s per row, split so no cues overlap within a
-/// row and no row exceeds a caption track's cue limit. `skipped` counts blocks that were not
-/// cues; `notes` counts markup read but not kept (`extraVoices`, `droppedTimestamps`,
-/// `droppedClasses`, `flattened`).
+/// `cues` holds the `CaptionCue`s of one caption track; they may overlap. `skipped` counts blocks
+/// that were not cues; `notes` counts markup read but not kept (`extraVoices`,
+/// `droppedTimestamps`, `droppedClasses`, `flattened`).
 ///
 /// # Errors
-/// Rejects an unknown format, a WebVTT file without its header, and cues that need more
-/// caption tracks than a project holds.
+/// Rejects an unknown format, a WebVTT file without its header, and a file past the import
+/// limits, such as more than 256 cues shown at once.
 #[wasm_bindgen(js_name = parseCaptions)]
 pub fn parse_captions(text: &str, format: &str) -> Result<String, JsValue> {
     alpha2_model::parse_captions_json(text, format).map_err(invalid_input)
