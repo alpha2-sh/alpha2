@@ -985,6 +985,69 @@ test(
 );
 
 test(
+  "a signal during the install command leaves nothing in the cache",
+  {
+    skip:
+      process.platform === "win32"
+        ? "Windows sends no signals"
+        : !supported && "no archive is published for this platform",
+  },
+  async (t) => {
+    const server = createServer((request, response) => {
+      if (request.url.endsWith("/checksums.sha256")) {
+        response.end(
+          `${"0".repeat(64)}  alpha2-${version}-${hostTarget()}-bundled.tar.gz\n`,
+        );
+        return;
+      }
+      response.writeHead(200, { "content-length": String(1 << 30) });
+      const sending = setInterval(() => response.write(randomBytes(4_096)), 20);
+      response.on("close", () => clearInterval(sending));
+    });
+    await new Promise((listening) => server.listen(0, "127.0.0.1", listening));
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    for (const [signal, code] of [
+      ["SIGINT", 130],
+      ["SIGTERM", 143],
+    ]) {
+      const cacheDirectory = await scratch("alpha2-node-cache-");
+      const child = spawn(
+        process.execPath,
+        [fileURLToPath(new URL("../dist/cli.js", import.meta.url)), "install"],
+        {
+          stdio: "ignore",
+          env: {
+            ...process.env,
+            ALPHA2_HOST_CACHE_DIR: cacheDirectory,
+            ALPHA2_HOST_DOWNLOAD_URL: `http://127.0.0.1:${server.address().port}`,
+          },
+        },
+      );
+      const ended = new Promise((exited) =>
+        child.on("exit", (...how) => exited(how)),
+      );
+      const received = async () => {
+        for (const entry of await readdir(cacheDirectory, {
+          recursive: true,
+          withFileTypes: true,
+        }))
+          if (entry.isFile() && entry.name.endsWith(".tar.gz"))
+            return (await stat(join(entry.parentPath, entry.name))).size > 0;
+        return false;
+      };
+      while (child.exitCode === null && !(await received()))
+        await new Promise((next) => setTimeout(next, 20));
+      child.kill(signal);
+      assert.deepEqual(await ended, [code, null], signal);
+      assert.deepEqual(await readdir(cacheDirectory), [], signal);
+    }
+  },
+);
+
+test(
   "a damaged pins file is refused before anything is downloaded",
   { skip: !supported && "no archive is published for this platform" },
   async () => {

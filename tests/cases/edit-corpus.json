@@ -9797,6 +9797,10 @@
                 {
                   "timeline_range": { "start": 180000, "end": 220000 },
                   "text": "beside"
+                },
+                {
+                  "timeline_range": { "start": 200000, "end": 240000 },
+                  "text": "over beside"
                 }
               ]
             }
@@ -9921,6 +9925,10 @@
                 {
                   "timeline_range": { "start": 140000, "end": 180000 },
                   "text": "beside"
+                },
+                {
+                  "timeline_range": { "start": 160000, "end": 200000 },
+                  "text": "over beside"
                 }
               ]
             },

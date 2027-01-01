@@ -641,6 +641,42 @@ fn a_seek_answers_with_the_frame_shown_at_its_time_and_keeps_the_next() {
 }
 
 #[test]
+fn rounded_times_are_shown_on_their_frame_grid() {
+    let milliseconds = |frame: i64| (frame * 1_000 + 15) / 30;
+    let packets = (0..60)
+        .map(|frame| packet(milliseconds(frame), milliseconds(frame), frame % 32 == 0))
+        .collect::<Vec<_>>();
+    let mut track = track();
+    track.timescale = 1_000;
+    let open = || {
+        let reader = FakeReader::of(track.clone(), &packets, false, 1);
+        open_reader(reader, Behavior::default()).0
+    };
+    let cancel = CancelToken::default();
+    let mut stream = open();
+    for frame in 0..60 {
+        let next = stream.next(&cancel).expect("next").expect("a frame");
+        assert_eq!(next.facts.pts, ticks(frame));
+    }
+    for late in [-40, 0, 60, 120, 3_997] {
+        for frame in (1..59).rev() {
+            let time = MediaTime::from_ticks(ticks(frame).ticks() + late);
+            let shown = if late < 0 { frame - 1 } else { frame };
+            let sought = stream.seek(time, &cancel).expect("seek");
+            assert_eq!(sought.facts.pts, ticks(shown), "{frame} and {late}");
+            let next = stream.next(&cancel).expect("next").expect("a frame");
+            assert_eq!(next.facts.pts, ticks(shown + 1), "after {frame} and {late}");
+        }
+    }
+    let stored_late = alpha2_test_support::corpus("frame-rounding-30-gop32.mkv");
+    let reader = alpha2_container::MatroskaReader::open(&stored_late).expect("open");
+    let (stream, _) = open_reader(Box::new(reader), Behavior::default());
+    let keyframe = |time| stream.keyframe_before(MediaTime::from_ticks(time));
+    assert_eq!(keyframe(127_999), Some(MediaTime::ZERO));
+    assert_eq!(keyframe(128_000), Some(ticks(32)));
+}
+
+#[test]
 fn a_seek_steps_back_when_its_keyframe_leads_frames_that_come_later() {
     // Two GOPs; the second keyframe (presented at 12) leads two frames presented before it
     // that need the first GOP. An index by decode time finds it for a time at 11.
@@ -998,13 +1034,8 @@ fn the_presentation_slack_reads_no_more_than_16_mib_of_first_packets() {
         FakeReader::of(track.clone(), &script, false, bytes),
         Behavior::default(),
     );
-    let scanned = alpha2_time::presentation_slack(
-        1,
-        16_000,
-        alpha2_time::rounding_quantum(&timestamps[..exact]),
-    );
-    let unbounded =
-        alpha2_time::presentation_slack(1, 16_000, alpha2_time::rounding_quantum(&timestamps));
+    let slack = |times: &[i64]| PictureClock::of(times, 1, 16_000).slack();
+    let (scanned, unbounded) = (slack(&timestamps[..exact]), slack(&timestamps));
     assert_ne!(scanned, unbounded, "the frames past 16 MiB show a rounding");
     assert_eq!(stream.presentation_slack(), scanned);
     // Small frames: the scan sees the millisecond rounding.

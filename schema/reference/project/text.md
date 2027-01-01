@@ -64,7 +64,7 @@ strokes (outermost lowest), fill, then color glyphs.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `align` | [`TextAlign`](#textalign) | default `"center"` |  | How lines align within the text. |
-| `anchor` | [`Vec2`](animation.md#vec2) | default `{"x":0.5,"y":1}` |  | The point of the text, background included, placed at `position`; `(0.5, 1)` is its bottom center. Each coordinate within `MAX_TEXT_POSITION` (1024). |
+| `anchor` | [`Vec2`](animation.md#vec2) | default `{"x":0.5,"y":1}` |  | The point of the text placed at `position`, with its background, its highlight box and its strokes at their widest, whether they are drawn at the time or not; `(0.5, 1)` is its bottom center. Each coordinate within `MAX_TEXT_POSITION` (1024). |
 | `animator_grouping` | [`AnimatorGrouping`](#animatorgrouping) | optional |  | The units whose characters the animators scale and turn about one pivot. |
 | `animator_pivot` | [`Vec2`](animation.md#vec2) | optional |  | Where in each group's box (the union of its characters' advances by their em boxes) the pivot lies, fractions from its left and top in `[0, 1]`, as CSS `transform-origin` percentages: `(0.5, 0.5)`, the default, is its center, `(0.5, 0.8)` its baseline's center on one line. Not animated. |
 | `animators` | [`TextAnimator`](#textanimator)`[]` | optional | items <= 16 | Per-character motion and color, applied in order, at most `MAX_TEXT_ANIMATORS` (16). Keyframes are in the holder's time (since a caption cue's start, or a text generator's picture time). They never re-break lines while they play; an animator whose advance follows its scale makes the text wrap with room for its largest scale. |
@@ -86,7 +86,7 @@ strokes (outermost lowest), fill, then color glyphs.
 | `max_width` | `number` | default `0.9` |  | Width text wraps at, as a fraction of the canvas width, in `(0, 1]`. |
 | `position` | [`Vec2`](animation.md#vec2) | default `{"x":0.5,"y":0.92}` |  | Where on the canvas the text's anchor lies, `(0, 0)` top-left to `(1, 1)` bottom-right; each coordinate within `MAX_TEXT_POSITION` (1024). |
 | `shadows` | [`TextShadow`](#textshadow)`[]` | optional | items <= 4 | Shadows of the glyphs and strokes, the first on top, as CSS `text-shadow` lists them. At most `MAX_TEXT_SHADOWS` (4). |
-| `strokes` | [`TextStroke`](#textstroke)`[]` | optional | items <= 8 | Bands around the glyphs, innermost first, each outside the one before. At most `MAX_TEXT_STROKES` (8), widths summing to at most `MAX_TEXT_STROKE_EXTENT` (0.5). A band takes 5 steps per pixel of the text's raster (of each character's, in an animated text), whatever its width; a frame with a text of more than 2^29 steps, those of its letters included, fails. |
+| `strokes` | [`TextStroke`](#textstroke)`[]` | optional | items <= 8 | Bands around the glyphs, innermost first, each outside the one before. At most `MAX_TEXT_STROKES` (8), widths summing to at most `MAX_TEXT_STROKE_EXTENT` (0.5). A band takes 5 steps per pixel of the text's raster (of each character's, in an animated text), whatever its width; a frame with a text of more than 2^29 steps, those of its letters included, fails. Past 1920x1080 the limit grows with the picture, up to 2^31 from 3840x2160 on. |
 | `underline` | `boolean` | optional |  | A line under the glyphs, as CSS `text-decoration-line: underline`, placed by the font. |
 
 ## TextStylePatch
@@ -351,7 +351,7 @@ The units a Range selector counts.
 
 | Value | Text |
 |---|---|
-| `"characters"` | Grapheme clusters, spaces included. |
+| `"characters"` | Grapheme clusters, spaces included. A text whose animators count characters is set without the font's optional ligatures, so each letter is one; joined scripts keep their forms. |
 | `"characters_excluding_spaces"` | Grapheme clusters that are not white space. |
 | `"words"` | UAX #29 words that hold a letter or digit; a CJK ideograph is a word. |
 | `"lines"` | Laid-out lines. |

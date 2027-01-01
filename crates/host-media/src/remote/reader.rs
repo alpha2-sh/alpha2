@@ -361,7 +361,7 @@ impl Read for RemoteReader {
         let object = Arc::clone(&self.object);
         let bytes = self
             .block(index, sequential)
-            .map_err(|error| error.with_url(&object.shown))?;
+            .map_err(|error| error.with_url(object.source_url()))?;
         let offset = usize::try_from(self.position - index * BLOCK_BYTES).unwrap_or(usize::MAX);
         let available = bytes.get(offset..).unwrap_or_default();
         let read = available.len().min(buffer.len());
@@ -504,7 +504,10 @@ impl Read for RemoteStream {
             }
             let shared = Arc::clone(&self.object.shared);
             let (shown, progress) = (self.object.shown.clone(), Arc::clone(&self.progress));
-            let receiver = self.receiver().map_err(|error| error.with_url(&shown))?;
+            let url = self.object.source_url();
+            let receiver = self
+                .receiver()
+                .map_err(|error| error.with_url(url.clone()))?;
             let message = fetch::wait_for(
                 &shared,
                 &shown,
@@ -518,7 +521,7 @@ impl Read for RemoteStream {
                     ))),
                 },
             )
-            .map_err(|error| error.with_url(&shown))?;
+            .map_err(|error| error.with_url(url))?;
             match message {
                 StreamMessage::Bytes(bytes) => {
                     self.pending = bytes;
@@ -526,7 +529,7 @@ impl Read for RemoteStream {
                 }
                 StreamMessage::End => self.ended = true,
                 StreamMessage::Failed(error) => {
-                    return Err(error.with_url(&self.object.shown).into());
+                    return Err(error.with_url(self.object.source_url()).into());
                 }
             }
         }

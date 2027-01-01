@@ -266,7 +266,6 @@ impl Context<'_> {
             end,
             fade_in: 0,
             fade_out: 0,
-            ramp: slot.ramp,
         };
         clip.visual.opacity = opacity.animation(clip.timeline_range);
         if !slot.motions.is_empty() {
@@ -672,7 +671,6 @@ impl Context<'_> {
             end,
             fade_in: visual.fade_in,
             fade_out: visual.fade_out,
-            ramp: None,
         };
         let center = Vec2::new(0.5, 0.5);
         let mut moved = VisualProperties {

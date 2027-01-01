@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -136,18 +137,27 @@ class Frames:
         return self.start(index)
 
 
+def _rate_parts(rate: object) -> tuple[object, object]:
+    if isinstance(rate, Mapping):
+        return rate.get("num"), rate.get("den")
+    if isinstance(rate, tuple):
+        if len(rate) != 2:
+            raise _not_a_rate(rate)
+        return rate[0], rate[1]
+    return rate, 1
+
+
+def _not_a_rate(rate: object) -> ValueError:
+    return ValueError(f"{rate!r} is not a frame rate: write fps, (num, den) or {{num, den}}")
+
+
 def frames(rate: int | tuple[int, int] | Mapping[str, int]) -> Frames:
     """The frame grid of ``rate``: whole frames per second, ``(num, den)`` or ``{"num", "den"}``
     (``(30000, 1001)`` for 29.97). Raises ``ValueError`` for a rate that is not positive."""
-    if isinstance(rate, Mapping):
-        num, den = rate.get("num"), rate.get("den")
-    elif isinstance(rate, tuple):
-        num, den = rate
-    else:
-        num, den = rate, 1
+    num, den = _rate_parts(rate)
     valid = all(isinstance(part, int) and not isinstance(part, bool) for part in (num, den))
     if not valid or cast("int", num) <= 0 or cast("int", den) <= 0:
-        raise ValueError(f"{rate!r} is not a frame rate: write fps, (num, den) or {{num, den}}")
+        raise _not_a_rate(rate)
     return Frames(cast("int", num), cast("int", den))
 
 
@@ -319,7 +329,7 @@ class ProjectBuilder:
         shutter: Shutter | None = None,
         ids: IdGenerator | None = None,
     ) -> None:
-        num, den = frame_rate if isinstance(frame_rate, tuple) else (frame_rate, 1)
+        num, den = _rate_parts(frame_rate)
         self._settings: dict[str, Any] = {
             "width": width,
             "height": height,
@@ -341,14 +351,18 @@ class ProjectBuilder:
     def source(
         self,
         kind: Literal["video", "audio", "image"],
-        locator: str,
+        locator: str | os.PathLike[str],
         *,
         id: str | None = None,
         has_audio: bool | None = None,
     ) -> str:
-        """Adds a media source the host resolves; returns its id."""
+        """Adds a media source the host resolves; returns its id. Raises ``ValueError`` for a
+        ``locator`` that is neither a string nor a path."""
+        text = os.fspath(locator) if isinstance(locator, (str, os.PathLike)) else None
+        if not isinstance(text, str):
+            raise ValueError(f"locator must be a str or an os.PathLike, not {locator!r}")
         source_id = self._claim("source", id)
-        source: dict[str, Any] = {"id": source_id, "kind": kind, "locator": locator}
+        source: dict[str, Any] = {"id": source_id, "kind": kind, "locator": text}
         if has_audio is not None:
             source["has_audio"] = has_audio
         self._sources.append(source)

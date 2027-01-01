@@ -9,6 +9,7 @@ mod outline_bands;
 mod painted_layers;
 mod repeated_points;
 mod variable_gradient;
+mod work_budget;
 
 /// An f32 is read through an f64, as `Math.fround` reads a JSON number: at an exact f32 midpoint
 /// the f64 rounds to the midpoint and the f32 then to even.
@@ -260,6 +261,9 @@ fn fixture_requests_match_the_pinned_rasters() {
                     })
                     .collect()
             }),
+            stroke_reach: 0.0,
+            separate_characters: false,
+            picture_pixels: 0,
             split_background: request["splitBackground"].as_bool().unwrap_or(false),
             background: request.get("background").map(|background| {
                 let float = |value: &serde_json::Value| value.as_f64().expect("number") as f32;
@@ -445,6 +449,7 @@ fn lines_break_at_opportunities_and_inside_only_what_is_wider() {
                 spacing: 0.0,
                 hangs: character == ' ',
                 break_before: index > 0 && characters[index - 1] == ' ',
+                hyphen_advance: 0.0,
                 size: 10.0,
                 look: 0,
             })
@@ -517,6 +522,9 @@ fn metrics_pixels_cache_and_invalidation_are_stable() {
         emoji_policy: EmojiPolicy::Replace,
         content_version: 7,
         strokes: Vec::new(),
+        stroke_reach: 0.0,
+        separate_characters: false,
+        picture_pixels: 0,
         split_background: false,
         background: None,
         font_family: None,
@@ -771,7 +779,6 @@ fn a_family_is_found_by_its_localized_name() {
         rasterizer.font_order(Some(KOREAN_FAMILY), FontStyle::Normal, 400),
         [1, 0]
     );
-    assert_eq!(rasterizer.unmatched_families(), Vec::<String>::new());
 }
 
 #[test]
@@ -794,31 +801,32 @@ fn a_family_is_found_whatever_its_normalization_or_case() {
         [1, 0]
     );
     assert_eq!(fold_family("\u{C5}LPHA"), fold_family("A\u{30A}lpha"));
-    assert_eq!(rasterizer.unmatched_families(), Vec::<String>::new());
 }
 
 #[test]
 fn an_unmatched_family_is_reported() {
-    let (rasterizer, _) = localized_stack();
-    assert_eq!(
-        rasterizer.font_order(Some("Missing Sans"), FontStyle::Normal, 400),
-        [0, 1]
-    );
-    assert_eq!(
-        rasterizer.font_order(Some("Missing Sans"), FontStyle::Normal, 700),
-        [0, 1]
-    );
-    assert_eq!(
-        rasterizer.font_order(Some("Absent"), FontStyle::Normal, 400),
-        [0, 1]
-    );
-    rasterizer.font_order(Some(KOREAN_FAMILY), FontStyle::Normal, 400);
+    use unicode_normalization::UnicodeNormalization;
+
+    let (rasterizer, other) = localized_stack();
+    let decomposed = KOREAN_FAMILY.nfd().collect::<String>();
+    let spelled_otherwise = format!("  {}  ", other.to_uppercase());
+    for family in [KOREAN_FAMILY, &decomposed, &other, &spelled_otherwise] {
+        rasterizer.note_family(family);
+    }
+    assert_eq!(rasterizer.unmatched_families(), Vec::<String>::new());
+    for family in ["Missing Sans", "Missing Sans", "Absent"] {
+        assert_eq!(
+            rasterizer.font_order(Some(family), FontStyle::Normal, 400),
+            [0, 1]
+        );
+        rasterizer.note_family(family);
+    }
     assert_eq!(
         rasterizer.unmatched_families(),
         ["Absent".to_owned(), "Missing Sans".to_owned()]
     );
     let empty = TextRasterizer::empty();
-    empty.font_order(Some("Missing Sans"), FontStyle::Normal, 400);
+    empty.note_family("Missing Sans");
     assert_eq!(empty.unmatched_families(), Vec::<String>::new());
 }
 
@@ -899,6 +907,9 @@ fn caption(text: &str, outline: Option<TextStroke>, version: u64) -> TextRasterR
         emoji_policy: EmojiPolicy::Color,
         content_version: version,
         strokes: outline.into_iter().collect(),
+        stroke_reach: 0.0,
+        separate_characters: false,
+        picture_pixels: 0,
         split_background: false,
         background: Some(TextBackground::padded([0, 0, 0, 160], 8.0)),
         font_family: None,
@@ -1151,6 +1162,9 @@ fn plain(
             emoji_policy: EmojiPolicy::Color,
             content_version: 1,
             strokes: Vec::new(),
+            stroke_reach: 0.0,
+            separate_characters: false,
+            picture_pixels: 0,
             split_background: false,
             background: None,
             font_family: None,
@@ -1443,6 +1457,9 @@ fn request(text: &str, size: f32) -> TextRasterRequest {
         emoji_policy: EmojiPolicy::Color,
         content_version: 1,
         strokes: Vec::new(),
+        stroke_reach: 0.0,
+        separate_characters: false,
+        picture_pixels: 0,
         split_background: false,
         background: None,
         font_family: None,
@@ -2373,6 +2390,9 @@ fn a_measure_holds_the_ink_the_raster_draws_and_no_more() {
             "outlined",
             TextRasterRequest {
                 strokes: outline.into_iter().collect(),
+                stroke_reach: 0.0,
+                separate_characters: false,
+                picture_pixels: 0,
                 split_background: false,
                 ..request("Outlined Qg", 56.0)
             },
@@ -2545,6 +2565,7 @@ fn min_content_is_the_widest_run_between_opportunities() {
                 spacing: 0.0,
                 hangs: character == ' ',
                 break_before: index > 0 && characters[index - 1] == ' ',
+                hyphen_advance: 0.0,
                 size: 10.0,
                 look: 0,
             })
@@ -3273,7 +3294,7 @@ fn a_tile_reused_from_the_cache_draws_what_a_fresh_tile_draws() {
 }
 
 #[test]
-fn an_animated_raster_past_its_tile_budget_is_too_large() {
+fn animated_letters_past_the_memory_of_their_picture_are_refused() {
     let mut rasterizer = fixture();
     let caption = TextRasterRequest {
         strokes: vec![TextStroke {
@@ -3286,10 +3307,10 @@ fn an_animated_raster_past_its_tile_budget_is_too_large() {
     for state in &mut states {
         state.scale = [10.0, 10.0];
     }
-    assert_eq!(
+    assert!(matches!(
         rasterizer.rasterize_animated(&caption, &states).map(drop),
-        Err(TextRasterError::TooLarge)
-    );
+        Err(TextRasterError::LettersTooLarge { .. })
+    ));
 }
 
 #[test]
@@ -4441,10 +4462,10 @@ fn a_stroked_text_past_the_work_budget_is_refused_and_a_smaller_one_draws() {
         strokes: strokes(8, 8.0),
         ..request("HelloHelloHello", size)
     };
-    assert_eq!(
+    assert!(matches!(
         rasterizer.rasterize(&stroked(1_400.0, 1)),
-        Err(TextRasterError::TooLarge)
-    );
+        Err(TextRasterError::TooManySteps { .. })
+    ));
     assert!(rasterizer.rasterize(&stroked(200.0, 2)).is_ok());
 }
 
@@ -4463,6 +4484,9 @@ fn animated_stroked_tiles_past_the_work_budget_are_refused_and_smaller_ones_draw
         }
         rasterizer.rasterize_animated(&word, &states).map(drop)
     };
-    assert_eq!(scaled(9.0), Err(TextRasterError::TooLarge));
+    assert!(matches!(
+        scaled(9.0),
+        Err(TextRasterError::TooManySteps { .. })
+    ));
     assert_eq!(scaled(1.5), Ok(()));
 }

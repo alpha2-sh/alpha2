@@ -10,7 +10,8 @@ import struct
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -783,3 +784,75 @@ def test_process_plugin_runs_audio_gain_and_matte_box_over_nonzero_start_range(
         (matte_set,) = read_back["dataSets"]
         assert len(matte_set["times"]) >= 10
         assert matte_set["times"][0] == 0
+
+
+NESTED_INPUT = ROOT / "tests" / "corpus" / "h264-bt709-copy.mp4"
+
+
+class Nesting(Digest):
+    def __init__(self, on: str, call: Callable[[], object]) -> None:
+        super().__init__({"media": "video", "from": ["source"], "format": "luma8"})
+        self.on = on
+        self.call = call
+
+    def begin(self, _: dict[str, Any]) -> None:
+        if self.on == "begin":
+            self.call()
+
+    def video(self, frame: ExtractFrame, out: Emitter) -> None:
+        if self.on == "video":
+            self.on = "done"
+            self.call()
+        super().video(frame, out)
+
+
+def extracting(owner: HostClient, extractor: Digest) -> list[dict[str, Any]]:
+    result = owner.extract(
+        PROJECT,
+        {
+            "extractor": "alpha2.test.digest",
+            "version": 1,
+            "input": {
+                "from": "source",
+                "source_id": "v",
+                "range": {"start": 0, "end": 20_000},
+                "size": 32,
+            },
+            "outputs": {"digest": "digest"},
+        },
+        extractor,
+        assets={"v": NESTED_INPUT},
+    )
+    return result["dataSets"]  # type: ignore[no-any-return]
+
+
+NESTED_CALLS: dict[str, Callable[[HostClient], object]] = {
+    "conform": lambda owner: owner.conform(PROJECT, assets={"v": NESTED_INPUT}),
+    "extract": lambda owner: extracting(
+        owner, Digest({"media": "video", "from": ["source"], "format": "luma8"})
+    ),
+}
+
+
+@pytest.mark.parametrize("name", NESTED_CALLS)
+@pytest.mark.parametrize("on", ["begin", "video"])
+def test_a_nested_call_from_a_step_is_refused_or_answered_where_a_host_is_free(
+    on: str, name: str
+) -> None:
+    call = NESTED_CALLS[name]
+    with (
+        HostClient(host_path=HOST) as narrow,
+        HostClient(host_path=HOST) as other,
+        HostClient(host_path=HOST, concurrency=2) as wide,
+    ):
+        narrow.capabilities()
+        started = time.monotonic()
+        with pytest.raises(
+            Alpha2HostError, match="another client or a higher concurrency"
+        ) as caught:
+            extracting(narrow, Nesting(on, lambda: call(narrow)))
+        assert caught.value.code == "EXTRACTOR_FAILED"
+        assert time.monotonic() - started < 5
+        for runs, takes in ((narrow, other), (wide, wide)):
+            [made] = extracting(runs, Nesting(on, lambda takes=takes: call(takes)))  # type: ignore[misc]
+            assert made["times"]

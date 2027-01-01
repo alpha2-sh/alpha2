@@ -2,6 +2,7 @@ import {
   MAX_CANVAS_DIMENSION,
   MAX_CANVAS_PIXELS,
   MAX_CLIPS,
+  MAX_CAPTION_FILE_CUES,
   MAX_CLIPS_PER_TRACK,
   MAX_COMPOSITION_NODES,
   MAX_COMPOSITIONS,
@@ -890,9 +891,9 @@ function countProblems(
     if (count(track.transitions) > MAX_TRANSITIONS_PER_TRACK)
       problems.push(`track ${trackId} has too many transitions`);
     const cues = count(isRecord(track.captions) ? track.captions.cues : 0);
-    if (cues > MAX_CLIPS_PER_TRACK)
+    if (cues > MAX_CAPTION_FILE_CUES)
       problems.push(
-        `track ${trackId} has ${cues} caption cues; the maximum is ${MAX_CLIPS_PER_TRACK}`,
+        `track ${trackId} has ${cues} caption cues; the maximum is ${MAX_CAPTION_FILE_CUES}`,
       );
   }
   if (clips > MAX_CLIPS)

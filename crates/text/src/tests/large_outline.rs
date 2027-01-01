@@ -20,13 +20,13 @@ fn letter_a_of_60_ems_without_advance() -> TextRasterizer {
 fn letters_with_a_large_outline_are_bounded_together() {
     let mut rasterizer = letter_a_of_60_ems_without_advance();
     assert!(rasterizer.rasterize(&request("AAAAAAAA", 16.0)).is_ok());
-    assert_eq!(
+    assert!(matches!(
         rasterizer.rasterize(&TextRasterRequest {
             content_version: 2,
             ..request(&"A".repeat(64), 100.0)
         }),
-        Err(TextRasterError::TooLarge)
-    );
+        Err(TextRasterError::TooManySteps { .. })
+    ));
 }
 
 #[test]
@@ -41,5 +41,8 @@ fn an_animated_letter_is_charged_for_each_place() {
         rasterizer.rasterize_animated(&text, &states).map(drop)
     };
     assert_eq!(drawn(8), Ok(()));
-    assert_eq!(drawn(1_000), Err(TextRasterError::TooLarge));
+    assert!(matches!(
+        drawn(1_000),
+        Err(TextRasterError::TooManySteps { .. })
+    ));
 }

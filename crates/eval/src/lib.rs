@@ -2,6 +2,7 @@
 
 mod animation;
 mod audio;
+mod caption_stack;
 mod captions;
 mod composition;
 pub mod curves;
@@ -43,6 +44,7 @@ pub use animation::{
 pub use audio::{
     ActiveAudioClip, AudioSpan, AudioSpanDesc, AudioSpanScratch, evaluate_audio, evaluate_audio_in,
 };
+pub use caption_stack::CaptionStack;
 pub use captions::caption_cues;
 pub(crate) use composition::IndexedComposition;
 pub use composition::{
@@ -80,11 +82,12 @@ pub(crate) use retime::{Mirror, Placement};
 pub use shapes::{ShapesPlan, evaluate_geometry, evaluate_item, evaluate_items};
 pub use shutter::sample_shutter;
 pub use text_animation::{
-    SampledAnimator, SampledReveal, SampledSelector, advance_headroom, hash_sampled_animators,
-    sample_text_animators,
+    SampledAnimator, SampledReveal, SampledSelector, advance_headroom, counts_characters,
+    hash_sampled_animators, sample_text_animators,
 };
 pub use text_style::{
     sample_background, sample_shadows, sample_strokes, sample_styled_paint, sample_text_style,
+    widest_strokes,
 };
 pub use time_curve::{
     PieceMotion, SpeedPoint, TimeControlSegment, TimeCurve, TimeCurveError, TimeCurveSample,

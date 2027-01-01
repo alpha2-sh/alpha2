@@ -298,6 +298,7 @@ pub fn shaped_key(request: &TextRasterRequest) -> u64 {
         emoji_policy,
         content_version: _,
         strokes: _,
+        stroke_reach: _,
         background: _,
         split_background: _,
         font_family,
@@ -311,6 +312,8 @@ pub fn shaped_key(request: &TextRasterRequest) -> u64 {
         animator_grouping: _,
         animator_pivot: _,
         highlight: _,
+        separate_characters,
+        picture_pixels: _,
     } = request;
     feed(text.as_bytes());
     feed(&[0xff]);
@@ -329,7 +332,14 @@ pub fn shaped_key(request: &TextRasterRequest) -> u64 {
         feed(&[0xe5]);
     }
     feed_shaped_spans(&mut feed, spans);
+    feed_separate(&mut feed, *separate_characters);
     hash
+}
+
+fn feed_separate(feed: &mut impl FnMut(&[u8]), separate_characters: bool) {
+    if separate_characters {
+        feed(&[0xe6]);
+    }
 }
 
 fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
@@ -344,6 +354,7 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
         emoji_policy,
         content_version: _,
         strokes,
+        stroke_reach,
         background,
         split_background,
         font_family,
@@ -357,6 +368,8 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
         animator_grouping,
         animator_pivot,
         highlight,
+        separate_characters,
+        picture_pixels,
     } = request;
     feed(text.as_bytes());
     feed(&[0xff]);
@@ -380,6 +393,11 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
         feed(&stroke.color);
         feed(&stroke.width.to_bits().to_le_bytes());
     }
+    feed_stroke_reach(
+        feed,
+        *stroke_reach,
+        strokes.iter().map(|stroke| stroke.width),
+    );
     if *split_background {
         feed(&[0xfd]);
     }
@@ -411,6 +429,9 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
         feed(&advance_headroom.to_bits().to_le_bytes());
     }
     feed_motion(feed, *animator_grouping, *animator_pivot);
+    feed_separate(feed, *separate_characters);
+    feed(&[0xe7]);
+    feed(&picture_pixels.to_le_bytes());
     if let Some(highlight) = highlight {
         feed(&[0xee]);
         feed(&highlight.look.color);
@@ -421,6 +442,13 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
             feed(&bytes.end.to_le_bytes());
             feed(&progress.to_bits().to_le_bytes());
         }
+    }
+}
+
+fn feed_stroke_reach(feed: &mut impl FnMut(&[u8]), reach: f32, widths: impl Iterator<Item = f32>) {
+    if reach > widths.sum() {
+        feed(&[0xe7]);
+        feed(&reach.to_bits().to_le_bytes());
     }
 }
 
@@ -674,12 +702,19 @@ fn feed_paint(feed: &mut impl FnMut(&[u8]), paint: &Paint) {
 
 /// A text style's strokes and shadows for a text key. One stroke feeds what an outline fed,
 /// and no shadows feed nothing.
-fn feed_look(feed: &mut impl FnMut(&[u8]), strokes: &[TextStroke], shadows: &[TextShadow]) {
+fn feed_look(
+    feed: &mut impl FnMut(&[u8]),
+    strokes: &[TextStroke],
+    stroke_reach: f32,
+    shadows: &[TextShadow],
+) {
     feed_count(feed, strokes.len());
     for stroke in strokes {
         feed(&rgba8(*stroke.color.get()));
         feed(&stroke.width.get().to_bits().to_le_bytes());
     }
+    let widths = strokes.iter().map(|stroke| *stroke.width.get());
+    feed_stroke_reach(feed, stroke_reach, widths);
     if !shadows.is_empty() {
         feed(&[0xfd]);
         feed_count(feed, shadows.len());
@@ -719,6 +754,7 @@ fn generated_bytes(content: &alpha2_model::TextContent) -> usize {
 /// zero.
 #[must_use]
 pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 {
+    let reach = stroke_reach(style, 1.0);
     let style = &*alpha2_eval::sample_text_style(style, text.time);
     // No `..`: a new field must decide whether it is part of the key.
     let TextStyle {
@@ -779,7 +815,7 @@ pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 
         TextAlign::Center => 1,
         TextAlign::End => 2,
     }]);
-    feed_look(&mut feed, strokes, shadows);
+    feed_look(&mut feed, strokes, reach, shadows);
     match background {
         Some(background) => {
             let unit = text_background(background, 1.0);
@@ -803,7 +839,7 @@ pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 
     }
     feed_runs(&mut feed, text, style);
     if let Some(highlight) = highlight {
-        feed_highlight(&mut feed, highlight);
+        feed_highlight(&mut feed, highlight, text.content.runs());
     }
     let headroom = advance_headroom(text, style);
     if headroom > 1.0 {
@@ -815,9 +851,26 @@ pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 
         cluster_grouping(*animator_grouping),
         [animator_pivot.x, animator_pivot.y],
     );
+    feed_separate(&mut feed, alpha2_eval::counts_characters(&style.animators));
     feed(&size.width().to_le_bytes());
     feed(&size.height().to_le_bytes());
     hash.max(1)
+}
+
+/// The height in pixels of the box of `text` in `style` on a picture of `size`, with the room its
+/// background, highlight and strokes take: the box whose anchor lies at the style's position.
+///
+/// # Errors
+/// As [`measure_text`].
+#[expect(clippy::cast_precision_loss, reason = "pixels of a picture")]
+pub fn text_height(
+    rasterizer: &TextRasterizer,
+    text: &TextAt<'_>,
+    style: &TextStyle,
+    size: PictureSize,
+) -> Result<f32, TextRasterError> {
+    let measure = place(rasterizer, text, style, size)?.measure;
+    Ok((measure.box_height + 2 * measure.decoration_margin[1]) as f32)
 }
 
 /// Where `text` in `style` lies on a canvas of `size`, laid out with `rasterizer`'s fonts and
@@ -1010,6 +1063,7 @@ pub fn text_request_at(
     key: u64,
     font_size: f32,
 ) -> TextRasterRequest {
+    let stroke_reach = stroke_reach(style, font_size);
     let style = &*alpha2_eval::sample_text_style(style, text.time);
     let spans = text_spans(text, style, font_size);
     TextRasterRequest {
@@ -1026,6 +1080,7 @@ pub fn text_request_at(
         emoji_policy: EmojiPolicy::Color,
         content_version: key,
         strokes: stroke_pixels(&style.strokes, font_size),
+        stroke_reach,
         split_background: (!style.shadows.is_empty() || spans.iter().any(|span| span.caster != 0))
             && (style.background.is_some()
                 || style.highlight.is_some()
@@ -1049,15 +1104,28 @@ pub fn text_request_at(
         advance_headroom: advance_headroom(text, style),
         animator_grouping: cluster_grouping(style.animator_grouping),
         animator_pivot: [style.animator_pivot.x, style.animator_pivot.y],
-        highlight: style.highlight.as_ref().and_then(|highlight| {
-            let steps =
-                crate::text_animation::highlight_steps(text.content.runs(), text.time, highlight);
-            (!steps.is_empty()).then(|| alpha2_text::TextHighlightRequest {
+        separate_characters: alpha2_eval::counts_characters(&style.animators),
+        picture_pixels: size.pixels(),
+        highlight: style
+            .highlight
+            .as_ref()
+            .filter(|_| has_timed_run(text.content.runs()))
+            .map(|highlight| alpha2_text::TextHighlightRequest {
                 look: highlight_look(highlight, font_size),
-                steps,
-            })
-        }),
+                steps: crate::text_animation::highlight_steps(
+                    text.content.runs(),
+                    text.time,
+                    highlight,
+                ),
+            }),
     }
+}
+
+fn stroke_reach(style: &TextStyle, font_size: f32) -> f32 {
+    alpha2_eval::widest_strokes(&style.strokes)
+        .iter()
+        .map(|width| width * font_size)
+        .sum()
 }
 
 /// Feeds a style's box height, fit and clamp, each only when set.
@@ -1085,7 +1153,11 @@ fn feed_fit(
 }
 
 /// Feeds `highlight`'s look at a one-pixel font and its timing.
-fn feed_highlight(feed: &mut impl FnMut(&[u8]), highlight: &alpha2_model::TextHighlight) {
+fn feed_highlight(
+    feed: &mut impl FnMut(&[u8]),
+    highlight: &alpha2_model::TextHighlight,
+    runs: &[alpha2_model::TextRun],
+) {
     let unit = highlight_look(highlight, 1.0);
     feed(&[0xee]);
     feed(&unit.color);
@@ -1112,7 +1184,11 @@ fn feed_highlight(feed: &mut impl FnMut(&[u8]), highlight: &alpha2_model::TextHi
             }
         }
     }
-    feed(&[highlight.gap as u8]);
+    feed(&[highlight.gap as u8, u8::from(has_timed_run(runs))]);
+}
+
+fn has_timed_run(runs: &[alpha2_model::TextRun]) -> bool {
+    runs.iter().any(|run| run.time.is_some())
 }
 
 /// `highlight`'s box look in pixels of a `font_size`-pixel font, as [`text_background`] sizes a

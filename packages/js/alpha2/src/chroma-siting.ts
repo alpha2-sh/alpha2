@@ -1,5 +1,10 @@
-/** The part of `alpha2/wasm` that reads a video stream's headers, as the native host reads them. */
-export interface VideoHeaderBinding {
+import type { PictureGridBinding } from "./picture-grid.js";
+
+/**
+ * The part of `alpha2/wasm` that reads a video stream's headers and picture times, as the native
+ * host reads them.
+ */
+export interface VideoHeaderBinding extends PictureGridBinding {
   videoStreamFacts(
     codec: string,
     description: Uint8Array,

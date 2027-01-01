@@ -28,14 +28,14 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, TypeGuard
+from typing import IO, Any, NamedTuple, TypeGuard
 
 from . import _native
 from . import compose as _compose
 from . import reference as _reference
 from . import schemas as _schemas
 from ._project import project_text
-from ._text import decode_user_text
+from ._text import UserTextError, decode_user_text, parse_user_json
 from .builder import TICKS_PER_SECOND, seconds_to_ticks, ticks
 from .client import _URL_SCHEME, ExportProgress, HostClient, _absolute
 from .diagnostics import Report, diagnose_project
@@ -45,6 +45,8 @@ PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 """The MCP versions this server speaks, newest first."""
 
 _STRUCTURED_SINCE = "2025-06-18"
+
+_BATCH_VERSION = "2025-03-26"
 
 INSTRUCTIONS = """\
 alpha2 renders videos from JSON. To make one from a template: `templates` lists them,
@@ -216,6 +218,22 @@ def _summary(project: Mapping[str, Any], end: int | None) -> dict[str, Any]:
     }
 
 
+def _sources_without_a_file(compiled: _compose.Compiled) -> list[dict[str, Any]]:
+    return [
+        source
+        for source in compiled.project.get("sources", [])
+        if source.get("kind") not in ("generated", "composition", "adjustment")
+        and source.get("id") not in compiled.assets
+    ]
+
+
+def _no_file(source: Mapping[str, Any]) -> str:
+    return (
+        f'the source "{source["id"]}" of a raw node has no file; '
+        "give its path in the node's `assets`, by source id"
+    )
+
+
 _MAX_SECONDS = (2**53 - 1) // TICKS_PER_SECOND
 
 DEFAULT_MAX_SECONDS = 3600.0
@@ -269,16 +287,9 @@ def _read_json(path: str, what: str, shown: str | None = None) -> Any:
     shown = path if shown is None else shown
     text = _read_text(path, what, shown)
     try:
-        return json.loads(text)
-    except json.JSONDecodeError as error:
-        raise ToolError(f"the {what} {shown} is not JSON: {error}") from None
-
-
-def _parsed(text: str) -> Any:
-    try:
-        return json.loads(text)
-    except ValueError:
-        return None
+        return parse_user_json(text, f"the {what} {shown}")
+    except UserTextError as error:
+        raise ToolError(str(error)) from None
 
 
 @dataclass
@@ -311,6 +322,8 @@ class Server:
 
     templates: list[dict[str, Any]] = field(default_factory=list)
     """Templates beside the built-in ones."""
+    skipped_templates: list[SkippedTemplate] = field(default_factory=list)
+    """Template files left out at start, which ``templates`` names."""
     fonts: list[str] = field(default_factory=list)
     """Font files text is measured and drawn with."""
     host_path: str | None = None
@@ -397,11 +410,12 @@ class Server:
             value = arguments["spec"]
             if isinstance(value, str):
                 text = self.read_text(value, "spec")
-                spec = _parsed(text)
-                if spec is None:
+                try:
+                    spec = parse_user_json(text, f"the spec {value}")
+                except UserTextError:
                     raise self.diagnosed(
                         _compose.diagnose(text, kind="spec", text=True, templates=self.templates)
-                    )
+                    ) from None
             else:
                 spec = value
             if not isinstance(spec, dict):
@@ -482,15 +496,13 @@ class Server:
         compiled = self.compiled(arguments, state)
         state.go_on()
         project = compiled.project
-        read = [
-            item
-            for item in [*project.get("sources", []), *project.get("effect_resources", [])]
-            if item.get("kind") not in ("generated", "composition", "adjustment")
-            and item.get("id") not in compiled.assets
-        ]
-        for path in [*compiled.assets.values(), *(item.get("locator") for item in read)]:
+        sources = _sources_without_a_file(compiled)
+        named = [*sources, *project.get("effect_resources", [])]
+        for path in [*compiled.assets.values(), *(item.get("locator") for item in named)]:
             if isinstance(path, str):
                 self.readable(path)
+        if sources:
+            raise ToolError(_no_file(sources[0]))
         settings = project.get("settings", {})
         pixels = int(settings.get("width", 0)) * int(settings.get("height", 0))
         if pixels > self.max_pixels:
@@ -532,7 +544,15 @@ class Server:
                     ],
                 }
             )
-        return {"templates": listed}
+        if not self.skipped_templates:
+            return {"templates": listed}
+        return {
+            "templates": listed,
+            "skipped": [
+                {"file": skipped.file, "problem": skipped.problem}
+                for skipped in self.skipped_templates
+            ],
+        }
 
     def template_data_schema(self, arguments: dict[str, Any]) -> Any:
         return _compose.data_schema(self.template(arguments["template"]))
@@ -623,7 +643,10 @@ class Server:
         compiled = self.compiled(arguments, state)
         return {
             "summary": _summary(compiled.project, _end_ticks(compiled.project)),
-            "warnings": compiled.warnings,
+            "warnings": [
+                *compiled.warnings,
+                *(_no_file(source) for source in _sources_without_a_file(compiled)),
+            ],
             "assets": compiled.assets,
         }
 
@@ -639,7 +662,10 @@ class Server:
         else:
             raise ToolError("project is an object or the path of a JSON file holding one")
         report = diagnose_project(text, fix=fix, text=True)
-        project = _parsed(report.get("fixed", text))
+        try:
+            project = json.loads(report.get("fixed", text))
+        except (ValueError, RecursionError):
+            project = None
         described = project if isinstance(project, dict) else {}
         answer = _diagnosed(report, summary=_summary(described, _end_ticks(described)))
         if "fixed" in report:
@@ -714,7 +740,8 @@ class Server:
                 "templates",
                 "List templates",
                 "The templates a spec can use, with what each takes. A `video` template binds "
-                "to a whole spec; a `node` template is one node of a spec.",
+                "to a whole spec; a `node` template is one node of a spec. `skipped` names the "
+                "template files that are broken and left out.",
                 _object({}),
                 self.list_templates,
             ),
@@ -964,6 +991,9 @@ def _check_arguments(tool: Tool, arguments: dict[str, Any]) -> None:
         kinds = [declared] if isinstance(declared, str) else list(declared)
         if not any(_JSON_TYPES[kind][1](value) for kind in kinds):
             raise ToolError(f"{name} is {' or '.join(_JSON_TYPES[kind][0] for kind in kinds)}")
+    for name in tool.input_schema.get("required", ()):
+        if name not in arguments:
+            raise ToolError(f"missing argument '{name}'")
 
 
 def _call(
@@ -981,8 +1011,6 @@ def _call(
         return _failure(f"{error.code}: {error}", {"code": error.code}, structured)
     except Alpha2InternalError as error:
         return _failure(f"INTERNAL: {error}", {"code": "INTERNAL"}, structured)
-    except KeyError as error:
-        return _failure(f"missing argument {error}", {}, structured)
     except (ValueError, TypeError, OSError) as error:
         return _failure(str(error), {}, structured)
     except BaseException as error:  # noqa: BLE001 - every tool call gets an answer
@@ -997,7 +1025,12 @@ class _Outbox:
         self.on_failure: Callable[[], None] = lambda: None
 
     def send(self, message: dict[str, Any]) -> None:
-        line = _encoded(message)
+        self._write(_encoded(message) + b"\n")
+
+    def send_batch(self, messages: list[dict[str, Any]]) -> None:
+        self._write(b"[" + b",".join(map(_encoded, messages)) + b"]\n")
+
+    def _write(self, line: bytes) -> None:
         with self._lock:
             if self.error is not None:
                 return
@@ -1010,6 +1043,29 @@ class _Outbox:
         self.on_failure()
 
 
+class _Batch:
+    def __init__(self, outbox: _Outbox) -> None:
+        self._outbox = outbox
+        self._lock = threading.Lock()
+        self._holders = 1
+        self._replies: list[dict[str, Any]] = []
+
+    def add(self, reply: dict[str, Any]) -> None:
+        with self._lock:
+            self._replies.append(reply)
+
+    def hold(self) -> None:
+        with self._lock:
+            self._holders += 1
+
+    def release(self) -> None:
+        with self._lock:
+            self._holders -= 1
+            complete = self._holders == 0
+        if complete and self._replies:
+            self._outbox.send_batch(self._replies)
+
+
 @dataclass(frozen=True, eq=False)
 class _ToolCall:
     id: int | str
@@ -1017,6 +1073,7 @@ class _ToolCall:
     arguments: dict[str, Any]
     structured: bool
     state: CallState
+    batch: _Batch | None
 
 
 class _Calls:
@@ -1034,6 +1091,8 @@ class _Calls:
             if call.id in self._unanswered:
                 return False
             self._unanswered[call.id] = call
+        if call.batch is not None:
+            call.batch.hold()
         self._queue.put(call)
         return True
 
@@ -1043,14 +1102,20 @@ class _Calls:
         with self._lock:
             call = self._unanswered.pop(request_id, None)
         if call is not None:
-            call.state.cancel.set()
+            self._drop(call)
 
     def cancel_all(self) -> None:
         with self._lock:
             calls = list(self._unanswered.values())
             self._unanswered.clear()
         for call in calls:
-            call.state.cancel.set()
+            self._drop(call)
+
+    @staticmethod
+    def _drop(call: _ToolCall) -> None:
+        call.state.cancel.set()
+        if call.batch is not None:
+            call.batch.release()
 
     def finish(self) -> None:
         self._queue.put(None)
@@ -1066,8 +1131,14 @@ class _Calls:
                 answered = self._unanswered.get(call.id) is call
                 if answered:
                     del self._unanswered[call.id]
-            if answered:
-                self._outbox.send(_result(call.id, answer))
+            if not answered:
+                continue
+            reply = _result(call.id, answer)
+            if call.batch is None:
+                self._outbox.send(reply)
+            else:
+                call.batch.add(reply)
+                call.batch.release()
 
 
 # CPython on Windows: Ctrl-C interrupts only a wait with a timeout.
@@ -1111,7 +1182,7 @@ class _Protocol:
         self.tools = {tool.name: tool for tool in server.tools()}
         self.version = PROTOCOL_VERSIONS[0]
 
-    def answer(self, message: Any) -> dict[str, Any] | None:
+    def answer(self, message: Any, batch: _Batch | None = None) -> dict[str, Any] | None:
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
             return _error(None, -32600, "a message is a JSON-RPC 2.0 object")
         method = message.get("method")
@@ -1124,6 +1195,8 @@ class _Protocol:
         if not isinstance(method, str) or not isinstance(params, dict):
             return _error(request_id, -32600, "a request has a method and object params")
         if method == "initialize":
+            if batch is not None:
+                return _error(request_id, -32600, "initialize is sent alone, not in a batch")
             asked = params.get("protocolVersion")
             self.version = asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
             return _result(
@@ -1155,7 +1228,7 @@ class _Protocol:
             token = _get(params.get("_meta"), "progressToken", object)
             state = CallState(cancel, _progress_sender(self.outbox, token, cancel))
             structured = self.version >= _STRUCTURED_SINCE
-            if self.calls.accept(_ToolCall(request_id, tool, arguments, structured, state)):
+            if self.calls.accept(_ToolCall(request_id, tool, arguments, structured, state, batch)):
                 return None
             return _error(request_id, -32600, "a call with this id has not been answered yet")
         return _error(request_id, -32601, f"unknown method {method!r}")
@@ -1188,9 +1261,8 @@ def serve(server: Server, reader: IO[bytes] | None = None, writer: IO[bytes] | N
     try:
         try:
             for line in reader:
-                reply = _reply(protocol, line) if line.strip() else None
-                if reply is not None:
-                    outbox.send(reply)
+                if line.strip():
+                    _receive(protocol, line)
                 if outbox.error is not None:
                     raise outbox.error
             calls.finish()
@@ -1224,17 +1296,39 @@ def _nested_too_deep(line: bytes) -> bool:
     return False
 
 
-def _reply(protocol: _Protocol, line: bytes) -> dict[str, Any] | None:
+def _receive(protocol: _Protocol, line: bytes) -> None:
+    outbox = protocol.outbox
     if _nested_too_deep(line):
-        return _error(None, -32700, f"nested deeper than {_DEEPEST}")
+        outbox.send(_error(None, -32700, f"nested deeper than {_DEEPEST}"))
+        return
     try:
         message = json.loads(line)
     except (KeyboardInterrupt, SystemExit, GeneratorExit):
         raise
     except BaseException:  # noqa: BLE001 - also not UTF-8
-        return _error(None, -32700, "not JSON")
+        outbox.send(_error(None, -32700, "not JSON"))
+        return
+    if not isinstance(message, list):
+        reply = _reply(protocol, message)
+        if reply is not None:
+            outbox.send(reply)
+    elif protocol.version != _BATCH_VERSION:
+        problem = f"MCP {protocol.version} has no batches; send each message on a line of its own"
+        outbox.send(_error(None, -32600, problem))
+    elif not message:
+        outbox.send(_error(None, -32600, "a batch has at least one message"))
+    else:
+        batch = _Batch(outbox)
+        for member in message:
+            reply = _reply(protocol, member, batch)
+            if reply is not None:
+                batch.add(reply)
+        batch.release()
+
+
+def _reply(protocol: _Protocol, message: Any, batch: _Batch | None = None) -> dict[str, Any] | None:
     try:
-        return protocol.answer(message)
+        return protocol.answer(message, batch)
     except (KeyboardInterrupt, SystemExit, GeneratorExit):
         raise
     except BaseException as error:  # noqa: BLE001 - every request gets a reply
@@ -1245,7 +1339,7 @@ def _reply(protocol: _Protocol, line: bytes) -> dict[str, Any] | None:
 
 def _encoded(reply: dict[str, Any]) -> bytes:
     try:
-        return json.dumps(reply, ensure_ascii=False).encode() + b"\n"
+        return json.dumps(reply, ensure_ascii=False).encode()
     except UnicodeEncodeError:
         # A lone surrogate has no UTF-8 form; an escape carries it.
         pass
@@ -1254,17 +1348,73 @@ def _encoded(reply: dict[str, Any]) -> bytes:
     except BaseException as error:  # noqa: BLE001 - every request gets a reply
         reply = _error(reply.get("id"), -32603, f"the reply cannot be written: {error}")
     try:
-        return json.dumps(reply).encode() + b"\n"
+        return json.dumps(reply).encode()
     except (ValueError, TypeError, RecursionError):
-        return json.dumps(_error(None, -32603, "the reply cannot be written")).encode() + b"\n"
+        return json.dumps(_error(None, -32603, "the reply cannot be written")).encode()
 
 
-def load_templates(directories: Sequence[str]) -> list[dict[str, Any]]:
-    """The template documents (``*.json`` with a ``template`` header) in ``directories``."""
-    templates = []
+@dataclass(frozen=True)
+class SkippedTemplate:
+    """A file of a template directory that the server leaves out."""
+
+    file: str
+    problem: str
+
+
+class LoadedTemplates(NamedTuple):
+    """What :func:`load_templates` found."""
+
+    templates: list[dict[str, Any]]
+    skipped: list[SkippedTemplate]
+
+
+def load_templates(directories: Sequence[str]) -> LoadedTemplates:
+    """The template documents (``*.json`` with a ``template`` header) in ``directories``. A file
+    that is not JSON, a template that cannot be used and one whose id an earlier file has are
+    skipped; literal colors, files and words are left to ``lint_template``."""
+    found: dict[str, dict[str, Any]] = {}
+    problems: dict[str, str] = {}
     for directory in directories:
-        for path in sorted(Path(directory).glob("*.json")):
-            document = _read_json(str(path), "template")
+        for path in sorted(map(str, Path(directory).glob("*.json"))):
+            try:
+                document = _read_json(path, "template")
+            except ToolError as error:
+                problems[path] = str(error)
+                continue
             if isinstance(document, dict) and isinstance(document.get("template"), dict):
-                templates.append(document)
-    return templates
+                found[path] = document
+    sound: dict[str, dict[str, Any]] = {}
+    undecided = list(found)
+    while undecided:
+        decided = [path for path in undecided if _decided(path, found[path], sound, problems)]
+        if not decided:
+            break
+        undecided = [path for path in undecided if path not in decided]
+    return LoadedTemplates(
+        [document for path, document in found.items() if path in sound],
+        [SkippedTemplate(path, problem) for path, problem in sorted(problems.items())],
+    )
+
+
+def _decided(
+    path: str,
+    template: dict[str, Any],
+    sound: dict[str, dict[str, Any]],
+    problems: dict[str, str],
+) -> bool:
+    report = _compose.diagnose(template, kind="template", templates=list(sound.values()))
+    faults = (
+        item for item in report["diagnostics"] if item["severity"] == "error" and item["level"] == 1
+    )
+    error = next(faults, None)
+    if error is not None:
+        problems[path] = f"{error['path']}: {error['message']}"
+        return False
+    problems.pop(path, None)
+    template_id = template["template"]["id"]
+    for other, known in sound.items():
+        if known["template"]["id"] == template_id:
+            problems[path] = f'the template id "{template_id}" is already that of {other}'
+            return True
+    sound[path] = template
+    return True

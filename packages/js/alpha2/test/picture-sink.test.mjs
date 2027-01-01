@@ -103,6 +103,46 @@ test("a decode to a later picture is fed none before it that no other picture ne
   );
 });
 
+test("an earlier picture asked while packets are read is fed with all after it", async () => {
+  const input = new Input({
+    source: new BufferSource(
+      await readFile(
+        new URL(
+          "../../../../tests/corpus/h264-long-b-runs.mp4",
+          import.meta.url,
+        ),
+      ),
+    ),
+    formats: ALL_FORMATS,
+  });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    for (const [first, then] of [
+      [20, 17],
+      [47, 38],
+      [47, 44],
+    ]) {
+      const sink = new PictureSink(track);
+      sink.skipTo((first - 0.5) / FPS);
+      const given = [];
+      const waiting = first - (first % 9);
+      for await (const packet of sink._createPacketSink().packets()) {
+        const picture = Math.round(packet.timestamp * FPS);
+        given.push(picture);
+        if (picture === waiting) sink.skipTo((then - 0.5) / FPS);
+      }
+      assert.deepEqual(
+        given.filter((picture) => picture >= then).sort((a, b) => a - b),
+        Array.from({ length: 60 - then }, (_, index) => then + index),
+        `${first}, then ${then}`,
+      );
+      assert.ok(given.length < 60);
+    }
+  } finally {
+    input.dispose();
+  }
+});
+
 test("a packet whose H.264 units do not fit in it is still decoded", async () => {
   const pastItsEnd = (data) => {
     data.set([0x7f, 0xff, 0xff, 0xff]);

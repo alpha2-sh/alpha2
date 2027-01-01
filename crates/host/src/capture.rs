@@ -10,6 +10,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use alpha2_media::ChromaLocation;
+use alpha2_native::Yuv420pFrameBuffer;
 use alpha2_render::RenderSize;
 use alpha2_time::FrameRate;
 
@@ -58,7 +59,16 @@ impl FrameCapture {
 
     /// # Errors
     /// Returns an error when a plane is shorter than the frame or the write fails.
-    pub fn write(
+    pub fn write(&mut self, frame: &mut Yuv420pFrameBuffer) -> Result<(), HostPipelineError> {
+        let planes = frame.begin_write().map_err(HostPipelineError::from_error)?;
+        self.write_planes(
+            (&*planes.y, planes.y_stride),
+            (&*planes.u, planes.chroma_stride),
+            (&*planes.v, planes.chroma_stride),
+        )
+    }
+
+    fn write_planes(
         &mut self,
         y: (&[u8], usize),
         u: (&[u8], usize),
@@ -106,7 +116,9 @@ mod tests {
         // Rows padded to 6 and 3 bytes, as an encoder frame's may be.
         let y = [1, 2, 3, 4, 0, 0, 5, 6, 7, 8];
         let (u, v) = ([9, 10, 0], [11, 12, 0]);
-        capture.write((&y, 6), (&u, 3), (&v, 3)).expect("frame");
+        capture
+            .write_planes((&y, 6), (&u, 3), (&v, 3))
+            .expect("frame");
         capture.finish().expect("flush");
         let bytes = std::fs::read(&path).expect("read");
         std::fs::remove_file(&path).expect("cleanup");

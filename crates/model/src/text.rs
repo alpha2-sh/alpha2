@@ -166,7 +166,8 @@ pub struct TextStyle {
     /// each coordinate within [`MAX_TEXT_POSITION`].
     #[serde(default = "default_position")]
     pub position: Vec2,
-    /// The point of the text, background included, placed at `position`; `(0.5, 1)` is its
+    /// The point of the text placed at `position`, with its background, its highlight box and its
+    /// strokes at their widest, whether they are drawn at the time or not; `(0.5, 1)` is its
     /// bottom center. Each coordinate within [`MAX_TEXT_POSITION`].
     #[serde(default = "default_anchor")]
     pub anchor: Vec2,
@@ -174,7 +175,7 @@ pub struct TextStyle {
     /// [`MAX_TEXT_STROKES`], widths summing to at most [`MAX_TEXT_STROKE_EXTENT`]. A band takes 5
     /// steps per pixel of the text's raster (of each character's, in an animated text), whatever
     /// its width; a frame with a text of more than 2^29 steps, those of its letters included,
-    /// fails.
+    /// fails. Past 1920x1080 the limit grows with the picture, up to 2^31 from 3840x2160 on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_TEXT_STROKES }>")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_TEXT_STROKES)))]

@@ -724,6 +724,10 @@ PATCH
     echo "error: h264-open-gop.mp4 has $idr IDR pictures and $recovery_points recovery points" >&2
     exit 1
   fi
+  "${ENCODE[@]}" -f lavfi -i testsrc2=size=128x96:rate=30:duration=2 \
+    -an -c:v libx264 -profile:v high -pix_fmt yuv420p -g 60 -bf 8 \
+    -x264-params threads=1:sliced-threads=0:keyint=60:min-keyint=60:scenecut=0:b-adapt=0:b-pyramid=none \
+    -flags:v +bitexact h264-long-b-runs.mp4
   "${ENCODE[@]}" -f lavfi -i "testsrc2=size=480x270:rate=1:duration=1,\
 scale=3840:2160:flags=neighbor,loop=loop=-1:size=1,fps=30,trim=duration=10,\
 drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \

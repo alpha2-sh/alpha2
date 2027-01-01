@@ -799,7 +799,7 @@ impl AudioExport {
         let mut failure = crate::failure::failure_json(
             error.code,
             &error.message,
-            error.evidence,
+            error.evidence.map(crate::error::Evidence::as_str),
             position,
             &gpu,
             diagnostics,

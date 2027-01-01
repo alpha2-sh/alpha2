@@ -22,6 +22,7 @@ import {
   type HostAnswer,
   type HostModes,
   HostPool,
+  outsideSteps,
   clientEnvironment,
 } from "./host-pool.js";
 import { type Frame, encodeMessage } from "./host-wire.js";
@@ -30,8 +31,11 @@ import { createRequest } from "./protocol.js";
 import {
   URL_SCHEME,
   absolutePath,
+  checkComposeAction,
+  checkFontPaths,
   checkHostStartTimeout,
   checkOverwrite,
+  checkPurpose,
   checkedProject,
   checkRenderer,
   checkVideoDecode,
@@ -46,8 +50,10 @@ import {
   proxiesPayload,
   remoteMediaFlags,
   renderInputsPayload,
+  requireRequest,
   validateExportRequest,
   validateMediaPaths,
+  validateProxySettings,
   validateRenderInputs,
   validateStillsRequest,
 } from "./requests.js";
@@ -124,6 +130,7 @@ export class Alpha2NodeClient {
     );
     this.#videoDecode = options.videoDecode;
     this.#renderer = options.renderer;
+    droppedClients.register(this, this.#pool);
   }
 
   /**
@@ -147,11 +154,13 @@ export class Alpha2NodeClient {
     let probe = this.#probes.get(key);
     if (probe === undefined) {
       const controller = new AbortController();
-      const result = this.#request(
-        "capabilities",
-        {},
-        { videoDecode, renderer },
-        controller.signal,
+      const result = outsideSteps(() =>
+        this.#request(
+          "capabilities",
+          {},
+          { videoDecode, renderer },
+          controller.signal,
+        ),
       ).then((answer) => answer.result as HostCapabilities);
       // A report from before an OpenH264 install is not kept once a newer one is asked for.
       const generation = openH264InstallGeneration();
@@ -181,18 +190,27 @@ export class Alpha2NodeClient {
     waited.waiting += 1;
     return new Promise((resolveCall, rejectCall) => {
       const leave = (): void => {
-        signal?.removeEventListener("abort", withdraw);
+        signal?.removeEventListener("abort", abort);
+        unblock();
         waited.waiting -= 1;
       };
-      const withdraw = (): void => {
+      const withdraw = (error: Error): void => {
         leave();
         if (waited.waiting === 0 && !waited.settled) {
           if (this.#probes.get(key) === waited) this.#probes.delete(key);
           waited.controller.abort();
         }
-        rejectCall(new Alpha2AbortError());
+        rejectCall(error);
       };
-      signal?.addEventListener("abort", withdraw, { once: true });
+      const abort = (): void => withdraw(new Alpha2AbortError());
+      let unblock = (): void => {};
+      try {
+        unblock = this.#pool.block();
+      } catch (error) {
+        withdraw(error as Error);
+        return;
+      }
+      signal?.addEventListener("abort", abort, { once: true });
       waited.result.then(
         (report) => {
           leave();
@@ -212,8 +230,10 @@ export class Alpha2NodeClient {
    * {@link Alpha2ProjectValidationError} for an invalid project.
    */
   async conform(request: ConformRequest): Promise<ConformResult> {
+    requireRequest(request, "conform");
     const project = checkedProject(request.project);
     validateMediaPaths(request, false);
+    checkPurpose(request.purpose);
     return (
       await this.#request(
         "conform",
@@ -246,6 +266,7 @@ export class Alpha2NodeClient {
     fields: Readonly<Record<string, unknown>> = {},
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
+    checkComposeAction(action);
     return (
       await this.#request(
         "compose",
@@ -277,6 +298,9 @@ export class Alpha2NodeClient {
     edit: EditRequest,
     signal?: AbortSignal,
   ): Promise<AppliedEdit> {
+    requireRequest(project, "edit");
+    if (edit === undefined || edit === null)
+      invalidShape("edit takes an edit operation after the project");
     const answer = (
       await this.#request(
         "edit",
@@ -302,7 +326,9 @@ export class Alpha2NodeClient {
     request: DiagnoseRequest,
     signal?: AbortSignal,
   ): Promise<DiagnosticReport> {
+    requireRequest(request, "diagnose");
     const { fonts, ...fields } = request;
+    checkFontPaths(fonts);
     return (
       await this.#request(
         "diagnose",
@@ -310,9 +336,7 @@ export class Alpha2NodeClient {
           ? fields
           : {
               ...fields,
-              fonts: fonts.map((font) =>
-                font !== "" ? absolutePath(font) : font,
-              ),
+              fonts: fonts.map(absolutePath),
             },
         { videoDecode: this.#videoDecode, renderer: this.#renderer },
         signal,
@@ -332,6 +356,7 @@ export class Alpha2NodeClient {
   async exportProject(
     request: ExportProjectRequest | AudioExportProjectRequest,
   ): Promise<string> {
+    requireRequest(request, "exportProject");
     const project = checkedProject(request.project);
     validateExportRequest(request);
     const videoDecode = request.videoDecode ?? this.#videoDecode;
@@ -430,6 +455,7 @@ export class Alpha2NodeClient {
    * Rejects as {@link exportProject} does, without the decode retry.
    */
   async stills(request: StillsRequest): Promise<StillResult> {
+    requireRequest(request, "stills");
     const project = checkedProject(request.project);
     validateStillsRequest(request);
     const answer = await this.#request(
@@ -464,13 +490,15 @@ export class Alpha2NodeClient {
 
   /** Renders one frame; {@link stills} with a single entry. */
   async still(request: StillRequest): Promise<StillResult> {
+    requireRequest(request, "still");
     const { time, output, ...rest } = request;
     return this.stills({ ...rest, stills: [{ time, output }] });
   }
 
   /**
    * Ends every host this client has started: each finishes the request it runs, then its standard
-   * input closes. Resolves once they have exited. Later requests start new hosts.
+   * input closes. Resolves once they have exited. Later requests start new hosts. A client that is
+   * dropped without it ends its hosts when it is collected, with a `ResourceWarning`.
    */
   async close(): Promise<void> {
     await this.#pool.close();
@@ -494,12 +522,15 @@ export class Alpha2NodeClient {
     request: ExtractRequest,
     extractor?: Extractor,
   ): Promise<ExtractResult> {
+    requireRequest(request, "extract");
     const plugin = request.plugin;
     if ((extractor === undefined) === (plugin === undefined))
       throw new Alpha2HostError(
         "INVALID_INPUT",
         "extract runs either a client-side extractor or request.plugin",
       );
+    if (typeof request.request !== "object" || request.request === null)
+      invalidShape("request.request must say what to extract");
     const project = checkedProject(request.project);
     // A source input draws nothing, so only a timeline input needs the effect resources.
     validateRenderInputs(request, {
@@ -560,6 +591,7 @@ export class Alpha2NodeClient {
   async processPlugin(
     request: ProcessPluginRequest,
   ): Promise<ProcessPluginResult> {
+    requireRequest(request, "processPlugin");
     const project = checkedProject(request.project);
     if (
       typeof request.input !== "object" ||
@@ -629,12 +661,14 @@ export class Alpha2NodeClient {
   async generateProxy(
     request: GenerateProxyRequest,
   ): Promise<GenerateProxyResult> {
+    requireRequest(request, "generateProxy");
     if (!nonEmptyString(request.input))
       invalidShape("request.input must be a file path or an https URL");
     if (!nonEmptyString(request.outputPath))
       invalidShape("request.outputPath must be a file path");
     checkOverwrite(request.overwrite);
     checkVideoDecode("videoDecode", request.videoDecode);
+    validateProxySettings(request);
     const payload = {
       input: mediaLocation(request.input),
       outputPath: absolutePath(request.outputPath),
@@ -816,6 +850,10 @@ function withStillImages(answer: HostAnswer): StillResult {
 
 const convenienceClients = new Map<string, Alpha2NodeClient>();
 
+const droppedClients = new FinalizationRegistry<HostPool>((pool) => {
+  pool.drop();
+});
+
 /**
  * {@link Alpha2NodeClient.getCapabilities} on a client shared by module-level calls with the same
  * `concurrency` and resolved binary.
@@ -841,6 +879,7 @@ export async function exportProject(
   request: ExportProjectRequest | AudioExportProjectRequest,
   options: Alpha2NodeOptions = {},
 ): Promise<string> {
+  requireRequest(request, "exportProject");
   return sharedClient(options).exportProject({
     ...request,
     ...(request.videoDecode === undefined && options.videoDecode !== undefined
@@ -857,6 +896,7 @@ export async function stills(
   request: StillsRequest,
   options: Alpha2NodeOptions = {},
 ): Promise<StillResult> {
+  requireRequest(request, "stills");
   return sharedClient(options).stills({
     ...request,
     ...(request.videoDecode === undefined && options.videoDecode !== undefined
@@ -873,6 +913,7 @@ export async function still(
   request: StillRequest,
   options: Alpha2NodeOptions = {},
 ): Promise<StillResult> {
+  requireRequest(request, "still");
   const { time, output, ...rest } = request;
   return stills({ ...rest, stills: [{ time, output }] }, options);
 }
@@ -883,28 +924,24 @@ function sharedClient(options: Alpha2NodeOptions): Alpha2NodeClient {
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
     throw new RangeError("concurrency must be a positive integer");
   }
-  checkVideoDecode("videoDecode", options.videoDecode);
-  checkRenderer("renderer", options.renderer);
+  const { videoDecode, renderer, ...kept } = options;
+  checkVideoDecode("videoDecode", videoDecode);
+  checkRenderer("renderer", renderer);
   const hostStartTimeoutMs = checkHostStartTimeout(options.hostStartTimeoutMs);
   const binary = resolveHostBinary(options);
   const cacheDirectory =
     options.cacheDirectory === undefined
       ? undefined
       : resolve(options.cwd ?? process.cwd(), options.cacheDirectory);
-  const shared: Alpha2NodeOptions = {
-    hostPath: binary,
-    concurrency,
-    hostStartTimeoutMs,
-    ...(cacheDirectory === undefined ? {} : { cacheDirectory }),
-    ...(options.extractStepTimeoutMs === undefined
-      ? {}
-      : { extractStepTimeoutMs: options.extractStepTimeoutMs }),
-    ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
-    ...(options.remoteMedia === undefined
-      ? {}
-      : { remoteMedia: options.remoteMedia }),
-    ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-  };
+  const shared = Object.fromEntries(
+    Object.entries({
+      ...kept,
+      hostPath: binary,
+      concurrency,
+      hostStartTimeoutMs,
+      cacheDirectory,
+    }).filter(([, value]) => value !== undefined),
+  ) as Alpha2NodeOptions;
   const flags = JSON.stringify(serveFlagsOf(shared));
   const key = `${concurrency}\0${hostStartTimeoutMs}\0${binary}\0${cacheDirectory ?? ""}\0${flags}`;
   let client = convenienceClients.get(key);

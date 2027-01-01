@@ -2075,6 +2075,50 @@ fn warm_worker_pool_reuses_and_shuts_down_cleanly() {
 }
 
 #[test]
+fn a_processor_names_the_source_it_could_not_read_by_its_whole_url() {
+    use super::remote_media::{
+        a_minute_refusing_the_middle_of_the_second_id, assert_refusal_names, listing,
+    };
+
+    let dir = scratch_directory("process-two-queries");
+    let (manifest, sha256) =
+        plugin_dir_with_kind(&dir.join("plugin"), "audio-gain", "processor", false, true);
+    let server = a_minute_refusing_the_middle_of_the_second_id();
+    let _policy = listing(&[&server], crate::media_policy::PrivateAddresses::Allow);
+    let source =
+        |id: &str| json!({"id": id, "kind": "audio", "locator": "tone.wav", "has_audio": true});
+    let request = parse_process_request(
+        &json!({
+            "protocolVersion": 2, "requestId": "two-queries", "operation": "processPlugin",
+            "project": {
+                "schema_version": 1, "id": "p", "name": "P",
+                "settings": {"width": 64, "height": 64,
+                    "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
+                "sources": [source("alpha"), source("beta")],
+                "timeline": {"tracks": []}
+            },
+            "assets": {"alpha": server.url("/tone.wav?id=1"), "beta": server.url("/tone.wav?id=2")},
+            "plugin": {"manifest": manifest, "sha256": sha256, "allow_native": true},
+            "input": {"from": "source", "source_id": "beta",
+                "range": {"start": 0, "end": 60 * alpha2_time::TICKS_PER_SECOND}},
+            "params": {"gain": 0.5},
+            "outputs": {"audio": dir.join("out.wav")}
+        })
+        .to_string(),
+    );
+    let mut host = test_cpu_host();
+    let error = crate::process_request::handle(
+        &mut host,
+        request,
+        &crate::serve_io::Responder::new(Box::new(std::io::sink())),
+        leaked_native_options(false),
+    )
+    .expect_err("a refused source");
+    host.shutdown_plugin_workers();
+    assert_refusal_names(&error, "beta", "processPlugin");
+}
+
+#[test]
 fn warm_worker_pool_discards_on_invalid_emit_and_when_disabled() {
     use crate::serve_io::Responder;
 

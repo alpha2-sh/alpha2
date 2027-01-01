@@ -29,7 +29,8 @@ pub use report::{ClusterReport, LineReport, TextLayoutReport, WordReport, text_l
 pub use text::{
     ShadowPixels, TextAnimation, TextAt, TextBounds, TextDraw, animated_text_key, fit_text,
     font_pixels, layout_text_key, measure_text, rgba8, run_shadows, shadow_pixels, shaped_key,
-    stroke_pixels, text_draw, text_fill, text_key, text_request, text_request_at, text_spans,
+    stroke_pixels, text_draw, text_fill, text_height, text_key, text_request, text_request_at,
+    text_spans,
 };
 
 /// The size in pixels of a picture text and layouts are placed on. Never empty, and within
@@ -90,6 +91,10 @@ impl PictureSize {
     #[must_use]
     pub const fn height(self) -> u32 {
         self.height
+    }
+
+    pub(crate) fn pixels(self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
     }
 
     /// The shorter side in pixels, which lengths (font sizes included) are fractions of.

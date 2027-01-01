@@ -707,7 +707,8 @@ pub enum TextWaveform {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum TextUnit {
-    /// Grapheme clusters, spaces included.
+    /// Grapheme clusters, spaces included. A text whose animators count characters is set without
+    /// the font's optional ligatures, so each letter is one; joined scripts keep their forms.
     #[default]
     Characters,
     /// Grapheme clusters that are not white space.

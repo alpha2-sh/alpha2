@@ -135,8 +135,8 @@ def Sequence(
     duration: float | None = None,
 ) -> Node:
     """Children one after another. ``transition`` (:func:`Crossfade`, :func:`Transition`, a name,
-    ``"theme"`` or ``"none"``) overlaps neighbours by its duration; only single pictures (media,
-    text, color, layout) take transitions other than a crossfade."""
+    ``"theme"`` or ``"none"``) overlaps neighbours by its duration. Any two nodes join; one with
+    an adjustment or a blend mode at the join takes only a crossfade."""
     return _node(
         "sequence",
         children=list(children),
@@ -1250,8 +1250,8 @@ def Transition(
 
 @dataclass(frozen=True)
 class Compiled:
-    """A compiled spec. :func:`alpha2.export` accepts it as a project, with ``assets``, ``fonts``
-    and ``loudness`` as defaults. ``project`` is a plain ``dict``."""
+    """A compiled spec. :func:`alpha2.export` accepts it as a project, with its ``assets``, and with
+    ``fonts`` and ``loudness`` as defaults. ``project`` is a plain ``dict``."""
 
     project: dict[str, Any]
     """The project document."""

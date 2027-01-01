@@ -44,6 +44,9 @@ fn request(text: &str, size: f32) -> TextRasterRequest {
         emoji_policy: EmojiPolicy::Color,
         content_version: 1,
         strokes: Vec::new(),
+        stroke_reach: 0.0,
+        separate_characters: false,
+        picture_pixels: 0,
         split_background: false,
         background: None,
         font_family: None,
@@ -1480,14 +1483,69 @@ fn a_family_without_a_normal_width_draws_its_nearest_one_in_any_order() {
         }
         let rasterizer = TextRasterizer::new(fonts.into()).expect("fonts");
         let wanted = nearest_first.map(|index| if reversed { 3 - index } else { index });
-        for family in [None, Some(STYLES)] {
-            assert_eq!(
-                rasterizer.font_order(family, FontStyle::Normal, 400),
-                wanted,
-                "{family:?}, reversed {reversed}"
-            );
-        }
+        assert_eq!(
+            rasterizer.font_order(Some(STYLES), FontStyle::Normal, 400),
+            wanted,
+            "reversed {reversed}"
+        );
     }
+}
+
+#[test]
+fn without_its_family_asked_for_a_group_of_faces_keeps_the_width_of_its_first() {
+    const OTHER: &str = "Alpha2 Fixture Other";
+    let condensed = || face_of(STYLES, "Alpha2 Fixture Styles Condensed", 400, 3);
+    let normal = || face_of(STYLES, STYLES, 400, 5);
+    let other = || face_of(OTHER, OTHER, 400, 5);
+    for (what, faces, asked, wanted) in [
+        ("condensed first", vec![condensed(), normal()], None, 0),
+        (
+            "no such family",
+            vec![condensed(), normal()],
+            Some("Nowhere"),
+            0,
+        ),
+        (
+            "another family between",
+            vec![condensed(), other(), normal()],
+            None,
+            0,
+        ),
+        (
+            "another family asked for",
+            vec![other(), condensed(), normal()],
+            Some(OTHER),
+            0,
+        ),
+        ("condensed alone", vec![condensed()], None, 0),
+        ("normal first", vec![normal(), condensed()], None, 0),
+        ("the family", vec![condensed(), normal()], Some(STYLES), 1),
+        (
+            "the condensed face",
+            vec![condensed(), normal()],
+            Some("Alpha2 Fixture Styles Condensed"),
+            0,
+        ),
+    ] {
+        let rasterizer = TextRasterizer::new(faces).expect("fonts");
+        let order = rasterizer.font_order(asked, FontStyle::Normal, 400);
+        assert_eq!(order[0], wanted, "{what}: {order:?}");
+    }
+    let fallback = TextRasterizer::new(vec![other(), condensed(), normal()]).expect("fonts");
+    assert_eq!(
+        fallback.font_order(Some(OTHER), FontStyle::Normal, 400),
+        [0, 1, 2]
+    );
+    let heavier_first = TextRasterizer::new(vec![
+        face_of(STYLES, STYLES, 700, 3),
+        face_of(STYLES, STYLES, 400, 5),
+        face_of(STYLES, STYLES, 400, 3),
+    ])
+    .expect("fonts");
+    assert_eq!(
+        heavier_first.font_order(None, FontStyle::Normal, 400),
+        [2, 0, 1]
+    );
 }
 
 #[test]

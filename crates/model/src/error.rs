@@ -710,7 +710,7 @@ pub enum ModelError {
         /// Largest supported count.
         maximum: usize,
     },
-    /// A caption track holds more than [`crate::MAX_CLIPS_PER_TRACK`] cues.
+    /// A caption track holds more than [`crate::MAX_CAPTION_FILE_CUES`] cues.
     TooManyCaptionCues {
         /// The caption track.
         track: TrackId,
@@ -718,6 +718,13 @@ pub enum ModelError {
         found: usize,
         /// Largest supported count.
         maximum: usize,
+    },
+    /// A caption track shows more than [`crate::MAX_CUES_AT_ONCE`] cues at once.
+    TooManyCuesAtOnce {
+        /// The caption track.
+        track: TrackId,
+        /// The earliest timeline position, in ticks, at which too many are shown.
+        at_ticks: i64,
     },
     /// One track contains too many transitions.
     TooManyTransitions {
@@ -876,6 +883,7 @@ impl ModelError {
             | Self::DuplicateTransition { track, .. }
             | Self::TooManyClipsOnTrack { track, .. }
             | Self::TooManyCaptionCues { track, .. }
+            | Self::TooManyCuesAtOnce { track, .. }
             | Self::TooManyDerivedCues { track }
             | Self::TooManyTransitions { track, .. } => Track(track),
             Self::DuplicateClipId(clip)
@@ -940,9 +948,9 @@ impl ModelError {
             Self::TooManySources { .. } | Self::TooManyClips { .. } => limit_name!(MAX_CLIPS),
             Self::TooManyAudioEffects { .. } => limit_name!(MAX_AUDIO_EFFECTS),
             Self::TooMuchAudioDelay { .. } => limit_name!(MAX_AUDIO_DELAY_MS),
-            Self::TooManyClipsOnTrack { .. } | Self::TooManyCaptionCues { .. } => {
-                limit_name!(MAX_CLIPS_PER_TRACK)
-            }
+            Self::TooManyClipsOnTrack { .. } => limit_name!(MAX_CLIPS_PER_TRACK),
+            Self::TooManyCaptionCues { .. } => limit_name!(MAX_CAPTION_FILE_CUES),
+            Self::TooManyCuesAtOnce { .. } => limit_name!(MAX_CUES_AT_ONCE),
             Self::TooManyTransitions { .. } => limit_name!(MAX_TRANSITIONS_PER_TRACK),
             Self::CanvasDimensionTooLarge { .. } => limit_name!(MAX_CANVAS_DIMENSION),
             Self::CanvasPixelBudgetExceeded { .. } => limit_name!(MAX_CANVAS_PIXELS),
@@ -1490,6 +1498,11 @@ impl fmt::Display for ModelError {
             } => write!(
                 formatter,
                 "track {track} has {found} caption cues; the maximum is {maximum}"
+            ),
+            Self::TooManyCuesAtOnce { track, at_ticks } => write!(
+                formatter,
+                "track {track} shows more than {} caption cues at tick {at_ticks}",
+                crate::MAX_CUES_AT_ONCE
             ),
             Self::TooManyTransitions {
                 track,

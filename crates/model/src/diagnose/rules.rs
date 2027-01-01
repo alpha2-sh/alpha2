@@ -108,6 +108,7 @@ fn limit(error: &ModelError) -> Option<(Option<u64>, u64)> {
         E::CompositionNestedTooDeep { maximum, .. } | E::TooManyInlinedNodes { maximum } => {
             (None, count(*maximum))
         }
+        E::TooManyCuesAtOnce { .. } => (None, count(crate::MAX_CUES_AT_ONCE)),
         _ => return None,
     })
 }

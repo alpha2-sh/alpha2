@@ -872,6 +872,6 @@ fn words_past_their_limits(track: &alpha2_model::TrackId) -> EditError {
     EditError::TooManyCues {
         track: track.clone(),
         found: None,
-        maximum: alpha2_model::MAX_CLIPS_PER_TRACK,
+        maximum: alpha2_model::MAX_CAPTION_FILE_CUES,
     }
 }

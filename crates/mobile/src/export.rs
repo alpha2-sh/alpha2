@@ -953,6 +953,9 @@ fn export_range(
             end.unwrap_or(whole.end().ticks()),
         )
     };
+    if start < 0 {
+        return Err(Alpha2Error::invalid("startTicks must be 0 or more"));
+    }
     let [start, end] = [start, end].map(alpha2_time::MediaTime::from_ticks);
     alpha2_time::TimeRange::new(start, end)
         .map_err(|error| Alpha2Error::invalid(format!("export range: {error}")))
@@ -2198,6 +2201,12 @@ mod tests {
         assert_eq!(
             exported(Some(second), Some(3 * second)).expect("exports"),
             json!(60)
+        );
+        let before_zero = exported(Some(-5), Some(second));
+        assert!(
+            matches!(&before_zero, Err(Alpha2Error::InvalidInput { problems })
+                if problems == &["startTicks must be 0 or more"]),
+            "{before_zero:?}"
         );
         for (start, end) in [(None, None), (Some(0), None), (None, Some(second))] {
             let answer = exported(start, end);
