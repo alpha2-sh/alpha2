@@ -306,6 +306,9 @@ All notable changes to this project are documented in this file.
 - Sound of MP4 and MOV files with several edits stays with its pictures after the first edit.
 - Chrome: an H.264 video whose stream crops columns at the left showed them, squeezed in.
 - In the browser, sound after a pause in a recording played early by the length of the pause.
+- Playback no longer hangs the page in Firefox before 164 on Linux, which can block for good when it
+  is asked for its output latency. The playback clock takes 25 ms there; `latencyOffsetSeconds`
+  corrects it.
 - In the browser, an extraction from the start of a trimmed video works, and scrubbing shows no
   pictures that the file cuts away.
 - The Opus and AAC tracks of a browser export end where the sound does.
