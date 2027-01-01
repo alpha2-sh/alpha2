@@ -1404,6 +1404,60 @@ fn manifests_are_checked_as_the_shared_corpus_says() {
 }
 
 #[test]
+fn a_manifest_in_a_form_its_schema_lacks_is_refused_at_its_place() {
+    let hash = "0".repeat(64);
+    let manifest = serde_json::json!({
+        "id": "a.b", "version": "0.1.0", "abi": "alpha2-plugin/1", "kind": "extractor",
+        "artifacts": [
+            { "target": "wasm32", "type": "wasm", "url": "a.wasm", "sha256": hash, "bytes": 1 }
+        ],
+        "resources": [{ "name": "m", "url": "m.onnx", "sha256": hash, "bytes": 1 }],
+        "descriptor": fixtures::digest_descriptor(video_input(VideoFormat::Luma8, 64))
+    });
+    let written = manifest.to_string().replace("alpha2.test.digest", "a.b");
+    PluginManifest::from_json(&written).expect("the manifest reads");
+    let manifest: serde_json::Value = serde_json::from_str(&written).expect("json");
+    let rows = [
+        (
+            "/artifacts/0",
+            serde_json::json!(["wasm32", "wasm", "a.wasm", hash, 1]),
+            vec![PlaceStep::from("artifacts"), PlaceStep::from(0)],
+        ),
+        (
+            "/resources/0",
+            serde_json::json!(["m", "m.onnx", hash, 1]),
+            vec![PlaceStep::from("resources"), PlaceStep::from(0)],
+        ),
+        (
+            "/kind",
+            serde_json::json!({ "extractor": null }),
+            vec![PlaceStep::from("kind")],
+        ),
+    ];
+    let read = rows.map(|(pointer, value, place)| {
+        let mut changed = manifest.clone();
+        *changed.pointer_mut(pointer).expect(pointer) = value;
+        (
+            pointer,
+            place,
+            PluginManifest::from_json(&changed.to_string()),
+        )
+    });
+    let accepted: Vec<&str> = read
+        .iter()
+        .filter(|(_, _, read)| read.is_ok())
+        .map(|(pointer, ..)| *pointer)
+        .collect();
+    assert!(accepted.is_empty(), "these read: {accepted:?}");
+    for (pointer, expected, read) in read {
+        let Err(ManifestError::Invalid { place, .. }) = &read else {
+            panic!("{pointer}: {read:?}");
+        };
+        assert_eq!(place.as_ref(), Some(&expected), "{pointer}: {read:?}");
+    }
+}
+
+#[test]
 fn a_manifest_finds_its_artifacts_by_target_and_kind() {
     let hash = "0".repeat(64);
     let manifest = PluginManifest::from_json(

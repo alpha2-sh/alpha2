@@ -106,6 +106,7 @@ name = "alpha2-diagnose"
 version = "0.17.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]

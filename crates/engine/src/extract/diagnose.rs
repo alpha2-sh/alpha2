@@ -48,7 +48,7 @@ pub fn diagnose_manifest(text: &str, options: &Options) -> Report {
     run::diagnose(&ManifestPack, text, options)
 }
 
-fn manifest_schema() -> &'static Schema {
+pub(super) fn manifest_schema() -> &'static Schema {
     static SCHEMA: OnceLock<Schema> = OnceLock::new();
     SCHEMA.get_or_init(|| {
         let read = read::json(

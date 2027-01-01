@@ -17,7 +17,7 @@ for (const [subpath, target] of Object.entries(manifest.exports)) {
     }
     continue;
   }
-  for (const field of ["types", "import"]) {
+  for (const field of ["types", "default"]) {
     const condition = target[field];
     if (
       typeof condition !== "string" ||
@@ -274,7 +274,7 @@ const nodeManifest = JSON.parse(
   readFileSync(resolve(nodeRoot, "package.json"), "utf8"),
 );
 for (const [subpath, target] of Object.entries(nodeManifest.exports)) {
-  for (const field of ["types", "import"]) {
+  for (const field of ["types", "default"]) {
     const condition = target[field];
     if (
       typeof condition !== "string" ||
@@ -308,7 +308,7 @@ const reactManifest = JSON.parse(
   readFileSync(resolve(reactRoot, "package.json"), "utf8"),
 );
 for (const [subpath, target] of Object.entries(reactManifest.exports)) {
-  for (const field of ["types", "import"]) {
+  for (const field of ["types", "default"]) {
     const condition = target[field];
     if (
       typeof condition !== "string" ||
@@ -342,7 +342,7 @@ const editorManifest = JSON.parse(
   readFileSync(resolve(editorRoot, "package.json"), "utf8"),
 );
 for (const [subpath, target] of Object.entries(editorManifest.exports)) {
-  for (const field of ["types", "import"]) {
+  for (const field of ["types", "default"]) {
     if (!existsSync(resolve(editorRoot, target[field])))
       throw new Error(`Missing editor ${field} export: ${subpath}`);
   }

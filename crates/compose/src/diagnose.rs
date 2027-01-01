@@ -348,7 +348,7 @@ pub(crate) fn path_of(text: &str, fallback: &str) -> Path {
     Path::parse(text).unwrap_or_else(|_| Path::root(fallback))
 }
 
-fn spec_schema() -> &'static Schema {
+pub(crate) fn spec_schema() -> &'static Schema {
     static SCHEMA: OnceLock<Schema> = OnceLock::new();
     SCHEMA.get_or_init(|| {
         let read = read::json(include_str!("compose-shape.json"), &Path::root("schema"));
@@ -527,13 +527,14 @@ impl Pack for SpecPack<'_> {
             Ok(bound) => bound,
             Err(error) => return self.refuse(judged, &error, out),
         };
-        let spec: VideoSpec = match crate::de::from_value(bound) {
+        let text = bound.to_string();
+        let spec: VideoSpec = match crate::de::from_value_at(bound, "spec") {
             Ok(spec) => spec,
-            Err(located) => {
-                let error =
-                    ComposeError::new(&crate::de::join("spec", &located.path), located.message);
-                return self.refuse(judged, &error, out);
-            }
+            Err(error) => return self.refuse(judged, &error, out),
+        };
+        let in_form = |out: &mut Findings| {
+            crate::de::form_refusal(&text, Schema::root, "spec")
+                .is_none_or(|error| self.refuse(judged, &error, out))
         };
         let default_facts = Facts::default();
         let facts = if let Some(facts) = &self.options.facts {
@@ -562,7 +563,7 @@ impl Pack for SpecPack<'_> {
                         Node::from(files.iter().map(|file| Node::text(*file)).collect::<Vec<_>>()),
                     )])),
                 );
-                return true;
+                return in_form(out);
             }
             &default_facts
         };
@@ -572,6 +573,9 @@ impl Pack for SpecPack<'_> {
         };
         if let Err(error) = compiled.project.to_json() {
             return self.refuse(judged, &ComposeError::new("spec", error.to_string()), out);
+        }
+        if !in_form(out) {
+            return false;
         }
         for warning in &compiled.warnings {
             out.push_bare(placed(
