@@ -206,30 +206,28 @@ impl Host {
         )?;
         let project =
             RequestProject::read(text).map_err(|error| self.attach_failure(error.into(), None))?;
+        let inputs = RequestInputs {
+            assets: &assets,
+            proxies: &proxies,
+            frames: &frames,
+            resources: &resources,
+            effect_assets: &effect_assets,
+            font_files: &font_files,
+            remote_content_hash,
+        };
+        let render_cache = render_cache.map(|request| (request, inputs.stamped_files()));
         let PreparedRequest {
             resolved,
             selections,
             released,
             provider_files,
-        } = self.prepare_request(
-            project.document(),
-            &RequestInputs {
-                assets: &assets,
-                proxies: &proxies,
-                frames: &frames,
-                resources: &resources,
-                effect_assets: &effect_assets,
-                font_files: &font_files,
-                remote_content_hash,
-            },
-            media,
-            &outputs,
-        )?;
+        } = self.prepare_request(project.document(), &inputs, media, &outputs)?;
         self.input_policy = input_policy;
         self.strategy = strategy;
-        let render_cache_unavailable = render_cache.and_then(|request| {
+        let render_cache_unavailable = render_cache.and_then(|(request, files)| {
             self.open_render_cache(
                 request,
+                files,
                 text,
                 &resolved.paths,
                 &provider_files,

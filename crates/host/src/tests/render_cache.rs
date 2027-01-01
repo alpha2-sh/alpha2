@@ -462,17 +462,7 @@ fn a_file_replaced_with_its_length_and_date_kept_is_drawn_anew() {
         assert_eq!(hits, Some(5), "{kind}: nothing was replaced");
         assert!(again == drawn, "{kind}: nothing was replaced");
 
-        let date = std::fs::metadata(&file)
-            .and_then(|metadata| metadata.modified())
-            .expect("date");
-        let next = directory.join("next");
-        std::fs::write(&next, padded(second)).expect("second file");
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&next)
-            .and_then(|next| next.set_modified(date))
-            .expect("set the date");
-        std::fs::rename(&next, &file).expect("replace");
+        replace_keeping_the_date(&file, &padded(second));
         let (_, expected) = export("uncached.mp4", false);
         assert!(
             expected != drawn,
@@ -482,6 +472,195 @@ fn a_file_replaced_with_its_length_and_date_kept_is_drawn_anew() {
         assert_eq!(hits, Some(0), "{kind}: replaced");
         assert!(replaced == expected, "{kind}: replaced");
     }
+}
+
+fn replace_keeping_the_date(file: &Path, bytes: &[u8]) {
+    let date = std::fs::metadata(file)
+        .and_then(|metadata| metadata.modified())
+        .expect("date");
+    let next = file.with_extension("next");
+    std::fs::write(&next, bytes).expect("other file");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&next)
+        .and_then(|next| next.set_modified(date))
+        .expect("set the date");
+    std::fs::rename(&next, file).expect("replace");
+}
+
+#[test]
+fn frames_of_a_file_replaced_during_an_export_are_not_kept_for_the_first() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let second = alpha2_time::TICKS_PER_SECOND;
+    for replaced in [false, true] {
+        let directory = scratch_directory(&format!("replaced-late-{replaced}"));
+        let (early, late) = (directory.join("early.png"), directory.join("late.png"));
+        let [first, other] = [[200, 0, 0], [0, 0, 200]].map(|color| {
+            let mut picture = flat_png(color);
+            picture.resize(512, 0);
+            picture
+        });
+        std::fs::write(&early, flat_png([0, 200, 0])).expect("early picture");
+        std::fs::write(&late, &first).expect("late picture");
+        let clip = |id: &str, start: i64, end: i64| {
+            json!({"id": id, "source_id": id,
+                "timeline_range": {"start": start * second, "end": end * second},
+                "source_range": {"start": 0, "end": (end - start) * second}})
+        };
+        let mut export = |output: &str, cached: bool, during: &mut dyn FnMut()| {
+            let mut request = json!({
+                "protocolVersion": 2, "operation": "export", "requestId": "replaced-late",
+                "project": {
+                    "schema_version": 1, "id": "replaced", "name": "Replaced",
+                    "settings": {"width": 96, "height": 64,
+                                 "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+                    "sources": [{"id": "early", "locator": "asset://early", "kind": "image"},
+                                {"id": "late", "locator": "asset://late", "kind": "image"}],
+                    "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video",
+                        "clips": [clip("early", 0, 5), clip("late", 5, 6)]}]}
+                },
+                "assets": {"early": early, "late": late},
+                "startTicks": 0, "endTicks": 6 * second,
+                "frameRate": {"num": 10, "den": 1},
+                "includeAudio": false, "videoCodec": "mpeg4-part2",
+                "output": directory.join(output),
+            });
+            if cached {
+                request["renderCache"] =
+                    json!({"directory": directory.join("cache"), "backlog": "wait"});
+            }
+            let request = parse_request(&request.to_string()).expect("request");
+            let mut once = Some(during);
+            let result = host
+                .handle(request, &mut |_| {
+                    if let Some(during) = once.take() {
+                        during();
+                    }
+                    Ok(())
+                })
+                .expect("export");
+            let bytes = std::fs::read(directory.join(output)).expect("output");
+            (result["renderCache"].clone(), bytes)
+        };
+        let (_, expected) = export("expected.mp4", false, &mut || ());
+        let (report, _) = export("first.mp4", true, &mut || {
+            if replaced {
+                replace_keeping_the_date(&late, &other);
+            }
+        });
+        if replaced {
+            assert!(report["discarded"].as_u64() > Some(0), "{report}");
+            replace_keeping_the_date(&late, &first);
+        } else {
+            assert_eq!(report["writes"], json!(60), "{report}");
+            assert_eq!(report["discarded"], json!(0), "{report}");
+        }
+        let (again, drawn) = export("again.mp4", true, &mut || ());
+        assert!(
+            drawn == expected,
+            "replaced {replaced}: {report}, then {again}"
+        );
+        let hits = again["hits"].as_u64().expect("hits");
+        if replaced {
+            assert!(hits <= 50, "a frame of the late picture was kept: {again}");
+        } else {
+            assert_eq!(hits, 60, "{again}");
+        }
+    }
+}
+
+fn cache_over(directory: &Path, file: &Path) -> (crate::render_cache::RenderCache, Vec<String>) {
+    use crate::render_cache::{Backlog, RenderCache, RenderCacheRequest, Snapshot, StampedFiles};
+    let mut files = StampedFiles::default();
+    files.add(file);
+    let cache = RenderCache::open(
+        &RenderCacheRequest {
+            directory: directory.to_path_buf(),
+            quota_bytes: 1 << 30,
+            backlog: Backlog::Wait,
+        },
+        Snapshot {
+            identity: [8; 32],
+            files,
+        },
+        h264_frames(64, 64),
+        &CancelToken::default(),
+    )
+    .expect("cache");
+    let rate = alpha2_time::FrameRate::new(30, 1).expect("rate");
+    let keys = (0..6)
+        .map(|index| cache.key(MediaTime::from_ticks(index * 4_000), rate))
+        .collect();
+    (cache, keys)
+}
+
+#[test]
+fn frames_are_stored_only_while_their_files_are_the_ones_the_export_began_with() {
+    let directory = scratch_directory("cache-proof");
+    let (file, frames) = (directory.join("input"), directory.join("cache"));
+    std::fs::write(&file, b"first").expect("input");
+    let (mut cache, keys) = cache_over(&frames, &file);
+    for (seed, key) in (0..).zip(&keys[..2]) {
+        cache.write(key.clone(), noise_frame(seed, 64, 64), false);
+    }
+    cache.settle();
+    let stored = walk(&frames);
+    assert_eq!(stored.len(), 2);
+    for (seed, key) in (2..).zip(&keys[2..4]) {
+        cache.write(key.clone(), noise_frame(seed, 64, 64), false);
+    }
+    replace_keeping_the_date(&file, b"other");
+    cache.settle();
+    assert_eq!(every_file(&frames), stored, "the second batch is deleted");
+    assert!(!cache.accepts());
+    cache.write(keys[5].clone(), noise_frame(5, 64, 64), false);
+    let report = cache.finish();
+    assert_eq!(report["writes"], json!(2), "{report}");
+    assert_eq!(report["discarded"], json!(4), "{report}");
+    assert_eq!(every_file(&frames), stored);
+}
+
+#[test]
+fn a_stopped_export_keeps_the_frames_it_handed_over() {
+    let directory = scratch_directory("cache-stopped");
+    let (file, frames) = (directory.join("input"), directory.join("cache"));
+    std::fs::write(&file, b"input").expect("input");
+    let (mut cache, keys) = cache_over(&frames, &file);
+    for (seed, key) in (0..).zip(&keys) {
+        cache.write(key.clone(), noise_frame(seed, 64, 64), false);
+    }
+    drop(cache);
+    let (mut retry, _) = cache_over(&frames, &file);
+    assert!(keys.iter().all(|key| retry.read(key).is_some()));
+    let report = retry.finish();
+    assert_eq!(report["hits"], json!(6), "{report}");
+}
+
+#[test]
+fn a_cache_stuck_while_it_looks_at_the_exports_files_is_left() {
+    let directory = scratch_directory("cache-proof-stuck");
+    let (file, frames) = (directory.join("input"), directory.join("cache"));
+    std::fs::write(&file, b"input").expect("input");
+    let (first_walk, frame, last_proof) = (1, 1, 1);
+    crate::render_cache::INJECT_WRITER_STALL.with(|stall| {
+        stall.set(Some((
+            crate::heartbeat::InjectedStall::AfterOperations(first_walk + frame + last_proof),
+            Duration::from_millis(300),
+        )));
+    });
+    let (mut cache, keys) = cache_over(&frames, &file);
+    cache.write(keys[0].clone(), noise_frame(0, 64, 64), false);
+    let report = within(Duration::from_secs(60), "the stuck cache", || {
+        cache.finish()
+    });
+    assert_eq!(report["abandoned"], json!(true), "{report}");
+    assert_eq!(report["writes"], json!(0), "{report}");
+    let left = every_file(&frames);
+    assert!(
+        left.len() == 1 && left[0].extension().is_some_and(|kind| kind == "tmp"),
+        "{left:?}"
+    );
 }
 
 fn slideshow_request(
@@ -828,26 +1007,30 @@ fn the_render_cache_evicts_old_unpinned_frames_first() {
     std::fs::remove_dir_all(&directory).ok();
 }
 
-fn walk(cache: &Path) -> Vec<PathBuf> {
-    fn visit(directory: &Path, files: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
+fn every_file(directory: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut files = entries
+        .flatten()
+        .flat_map(|entry| {
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                visit(&path, files);
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == "frame")
-            {
-                files.push(path);
+                every_file(&entry.path())
+            } else {
+                vec![entry.path()]
             }
-        }
-    }
-    let mut files = Vec::new();
-    visit(cache, &mut files);
+        })
+        .collect::<Vec<_>>();
     files.sort();
+    files
+}
+
+fn walk(cache: &Path) -> Vec<PathBuf> {
+    let mut files = every_file(cache);
+    files.retain(|path| {
+        path.extension()
+            .is_some_and(|extension| extension == "frame")
+    });
     files
 }
 

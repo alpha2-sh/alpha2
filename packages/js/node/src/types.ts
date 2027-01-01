@@ -806,6 +806,8 @@ export type RenderCacheReport =
       readonly quotaSkips: number;
       /** Frames not baked because the writer was full (`backlog: "skip"`). */
       readonly busySkips: number;
+      /** Frames not stored because an input file changed while the export ran. */
+      readonly discarded: number;
       readonly quotaBytes: number;
       readonly backlog: "skip" | "wait";
       /**

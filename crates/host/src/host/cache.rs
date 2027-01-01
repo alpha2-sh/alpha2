@@ -44,19 +44,23 @@ pub(crate) fn add_adapter_identity(
     }
 }
 
-fn add_file(identity: &mut crate::render_cache::SnapshotIdentity, label: &str, path: &Path) {
-    identity.add_file(label, path, alpha2_os::file_stamp_at(path).ok().as_ref());
+struct KeyedFiles {
+    identity: crate::render_cache::SnapshotIdentity,
+    files: crate::render_cache::StampedFiles,
 }
 
-fn add_source(
-    identity: &mut crate::render_cache::SnapshotIdentity,
-    label: &str,
-    source: &alpha2_host_media::remote::SourceLocation,
-) {
-    match source {
-        alpha2_host_media::remote::SourceLocation::File(path) => add_file(identity, label, path),
-        alpha2_host_media::remote::SourceLocation::Remote(object) => {
-            identity.add_object(label, object);
+impl KeyedFiles {
+    fn add_file(&mut self, label: &str, path: &Path) {
+        self.files.add(path);
+        self.identity.add_file(label, path, self.files.stamp(path));
+    }
+
+    fn add_source(&mut self, label: &str, source: &alpha2_host_media::remote::SourceLocation) {
+        match source {
+            alpha2_host_media::remote::SourceLocation::File(path) => self.add_file(label, path),
+            alpha2_host_media::remote::SourceLocation::Remote(object) => {
+                self.identity.add_object(label, object);
+            }
         }
     }
 }
@@ -93,6 +97,7 @@ impl Host {
     pub(super) fn open_render_cache(
         &mut self,
         request: crate::render_cache::RenderCacheRequest,
+        files: crate::render_cache::StampedFiles,
         project: &str,
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         providers: &alpha2_host_pipeline::providers::ProviderFiles,
@@ -100,7 +105,8 @@ impl Host {
         font_files: &[PathBuf],
         effects: &[EffectRequest],
     ) -> Option<String> {
-        match self.render_cache_identity(
+        match self.render_cache_snapshot(
+            files,
             project,
             assets,
             providers,
@@ -108,8 +114,8 @@ impl Host {
             font_files,
             effects,
         ) {
-            Ok(identity) => {
-                self.render_cache = Some((request, identity));
+            Ok(snapshot) => {
+                self.render_cache = Some((request, snapshot));
                 None
             }
             Err(reason) => {
@@ -120,15 +126,17 @@ impl Host {
     }
 
     /// See [`crate::render_cache`].
-    fn render_cache_identity(
+    #[allow(clippy::too_many_arguments)]
+    fn render_cache_snapshot(
         &self,
+        files: crate::render_cache::StampedFiles,
         project: &str,
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         providers: &alpha2_host_pipeline::providers::ProviderFiles,
         effect_assets: &HashMap<String, PathBuf>,
         font_files: &[PathBuf],
         effects: &[EffectRequest],
-    ) -> Result<[u8; 32], String> {
+    ) -> Result<crate::render_cache::Snapshot, String> {
         let mut identity = crate::render_cache::SnapshotIdentity::default();
         identity.add("binary", &host_binary_digest()?);
         let ffmpeg = ffmpeg_runtime_identity();
@@ -150,46 +158,54 @@ impl Host {
         );
         identity.add("decode", self.decode_policy.as_str().as_bytes());
         identity.add("project", project.as_bytes());
+        let mut keyed = KeyedFiles { identity, files };
         let mut sources = assets.iter().collect::<Vec<_>>();
         sources.sort_by(|a, b| a.0.cmp(b.0));
         for (id, source) in sources {
-            identity.add("asset", id.as_bytes());
-            add_source(&mut identity, "file", source);
+            keyed.identity.add("asset", id.as_bytes());
+            keyed.add_source("file", source);
         }
         let mut files = effect_assets.iter().collect::<Vec<_>>();
         files.sort();
         for (id, path) in files {
-            identity.add("effect-asset", id.as_bytes());
-            add_file(&mut identity, "file", path);
+            keyed.identity.add("effect-asset", id.as_bytes());
+            keyed.add_file("file", path);
         }
         let mut sequences = providers.frames.iter().collect::<Vec<_>>();
         sequences.sort_by(|a, b| a.0.cmp(b.0));
         for (id, files) in sequences {
-            identity.add("sequence", id.as_bytes());
+            keyed.identity.add("sequence", id.as_bytes());
             for file in files {
                 match file {
-                    Some(path) => add_file(&mut identity, "frame", path),
-                    None => identity.add("gap", &[]),
+                    Some(path) => keyed.add_file("frame", path),
+                    None => keyed.identity.add("gap", &[]),
                 }
             }
         }
         let mut resources = providers.resources.iter().collect::<Vec<_>>();
         resources.sort_by(|a, b| a.0.cmp(b.0));
         for (id, files) in resources {
-            identity.add("resources", id.as_bytes());
+            keyed.identity.add("resources", id.as_bytes());
             let mut files = files.iter().collect::<Vec<_>>();
             files.sort_by(|a, b| a.0.cmp(b.0));
             for (locator, source) in files {
-                identity.add("locator", locator.as_bytes());
-                add_source(&mut identity, "resource", source);
+                keyed.identity.add("locator", locator.as_bytes());
+                keyed.add_source("resource", source);
             }
         }
         for font in font_files {
-            add_file(&mut identity, "font", font);
+            keyed.add_file("font", font);
         }
         // Only the request's own runtime effects; nothing an earlier request registered survives.
+        let KeyedFiles {
+            mut identity,
+            files,
+        } = keyed;
         identity.add("effects", format!("{effects:?}").as_bytes());
-        Ok(identity.finish())
+        Ok(crate::render_cache::Snapshot {
+            identity: identity.finish(),
+            files,
+        })
     }
 }
 

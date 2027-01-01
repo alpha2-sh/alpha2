@@ -630,10 +630,10 @@ impl Host {
             .render_cache
             .as_ref()
             .filter(|_| pixels.is_yuv420p())
-            .and_then(|(request, identity)| {
+            .and_then(|(request, snapshot)| {
                 crate::render_cache::RenderCache::open(
                     request,
-                    *identity,
+                    snapshot.clone(),
                     crate::render_cache::FrameFormat {
                         width: size.width,
                         height: size.height,
