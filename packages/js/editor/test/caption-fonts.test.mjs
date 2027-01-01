@@ -5,7 +5,13 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { registerCaptionFonts } from "../dist/browser/runtime/caption-fonts.js";
-import { compileEditorDocument, createDocument } from "../dist/index.js";
+import {
+  compileEditorDocument,
+  createDocument,
+  createEditor,
+  parseDocument,
+  serializeDocument,
+} from "../dist/index.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
 const root = resolve(import.meta.dirname, "..", "..", "..", "..");
@@ -194,6 +200,8 @@ async function withFontStubs(hashWorker, run) {
     }
   };
   globalThis.document = {
+    addEventListener() {},
+    removeEventListener() {},
     fonts: {
       add: (face) => registered.add(face),
       delete: (face) => registered.delete(face),
@@ -383,3 +391,221 @@ test(
     assert.equal(wasm.projectDrawsText(json), true);
   },
 );
+
+const fixtureFont = (name) =>
+  readFileSync(join(root, "tests", "fonts", `${name}.ttf`));
+const shownIn = (sources) => ({
+  ...lettered,
+  id: "shown",
+  sources,
+  compositions: [],
+  timeline: {
+    tracks: sources.map(({ id }) => ({
+      id: `on-${id}`,
+      name: id,
+      kind: "video",
+      clips: [clipOf(id)],
+    })),
+  },
+});
+const title = (family) => ({
+  id: "title",
+  kind: "generated",
+  generator: textIn(family),
+});
+
+async function fontSession(
+  adapter,
+  document,
+  appFonts = [
+    {
+      id: "fallback",
+      name: "Fallback",
+      bytes: new Uint8Array(fixtureFont("Alpha2FixtureHangul")),
+    },
+  ],
+) {
+  const { createBrowserBridge } = await import("../dist/browser/index.js");
+  const editor = createEditor({ document });
+  const bridge = createBrowserBridge({
+    editor,
+    audio: false,
+    assetDecisions: await engineWasm(),
+    mediaAdapter: adapter,
+    runtimeAssets: { fonts: appFonts },
+  });
+  return {
+    editor,
+    bridge,
+    async dispose() {
+      await bridge.dispose();
+      editor.dispose();
+    },
+  };
+}
+
+const thrownBy = async (run) => {
+  try {
+    await run();
+  } catch (error) {
+    return { code: error.code, entityId: error.entityId };
+  }
+  return null;
+};
+
+const frameExtraction = (bridge) => {
+  const descriptor = {
+    id: "alpha2.test.frames",
+    version: 1,
+    input: { media: "video", from: ["timeline"], format: "rgba8" },
+    params_schema: { type: "object" },
+    outputs: [{ name: "frames", kind: "scalars", channels: ["frame"] }],
+  };
+  return bridge.extract(
+    {
+      extractor: descriptor.id,
+      version: 1,
+      input: { from: "timeline", range: { start: 0, end: 12000 } },
+      outputs: { frames: "frames" },
+    },
+    { extractor: { describe: () => descriptor, video() {} } },
+  );
+};
+
+const hashed = answeringWorker({ type: "hashed", sha256: "ab".repeat(32) });
+
+async function reopened(project) {
+  let saved;
+  let id;
+  await withFontStubs(hashed, async (adapter, fixture) => {
+    const first = await fontSession(adapter, createDocument(project));
+    [id] = (await first.bridge.importFiles([fixture])).assetIds;
+    saved = serializeDocument(first.editor.document);
+    await first.dispose();
+  });
+  return { document: parseDocument(saved), id };
+}
+
+test(
+  "an unlinked font a shown text needs is listed and refuses what reads finished pictures",
+  { skip },
+  async () => {
+    const { document, id } = await reopened(shownIn([title("dejavu SANS")]));
+    assert.ok(document.assets[id].authoring.families.includes("DejaVu Sans"));
+    await withFontStubs(hashed, async (adapter, fixture) => {
+      const { bridge, editor, dispose } = await fontSession(adapter, document);
+      const missing = { code: "missing_asset", entityId: id };
+      const report = await bridge.conform("export_original");
+      assert.equal(report.ready, false);
+      assert.deepEqual(report.offline_fonts, [
+        {
+          asset_id: id,
+          name: document.assets[id].name,
+          families: document.assets[id].authoring.families,
+        },
+      ]);
+      assert.deepEqual(report.unmatched_font_families, ["dejavu SANS"]);
+      const shown = await bridge.conform("preview");
+      assert.equal(shown.ready, true);
+      assert.equal(shown.offline_fonts.length, 1);
+      assert.deepEqual(await thrownBy(() => bridge.nativeAssets()), missing);
+      assert.deepEqual(
+        await thrownBy(
+          () => bridge.startExport({ output: { kind: "memory" } }).result,
+        ),
+        missing,
+      );
+      assert.deepEqual(await thrownBy(() => frameExtraction(bridge)), missing);
+
+      await bridge.relink(id, fixture);
+      const linked = await bridge.conform("export_original");
+      assert.equal(linked.ready, true);
+      assert.deepEqual(linked.offline_fonts, []);
+      assert.deepEqual(linked.unmatched_font_families, []);
+      assert.deepEqual(
+        (await bridge.nativeAssets()).map(({ kind }) => kind),
+        ["caption-fonts", "caption-fonts"],
+      );
+
+      editor.undo();
+      assert.equal((await bridge.conform("export_original")).ready, false);
+      const removed = editor.dispatch({ type: "asset.remove", id });
+      assert.ok(removed.ok, removed.error?.message);
+      const without = await bridge.conform("export_original");
+      assert.equal(without.ready, true);
+      assert.deepEqual(without.unmatched_font_families, ["dejavu SANS"]);
+      assert.equal((await bridge.nativeAssets()).length, 1);
+      await dispose();
+    });
+  },
+);
+
+test("which unlinked fonts a project needs", { skip }, async () => {
+  const unnamed = (document, id) => ({
+    ...document,
+    assets: {
+      ...document.assets,
+      [id]: { ...document.assets[id], authoring: {} },
+    },
+  });
+  const color = {
+    id: "title",
+    kind: "generated",
+    generator: {
+      type: "fill",
+      paint: {
+        type: "solid",
+        color: { red: 1, green: 0, blue: 0, alpha: 1 },
+      },
+    },
+  };
+  const cases = [
+    { name: "its family", source: title("DejaVu Sans"), needed: true },
+    { name: "another family", source: title("Other Sans"), needed: false },
+    { name: "no text", source: color, needed: false },
+    {
+      name: "a text without a family",
+      source: {
+        ...title("x"),
+        generator: { type: "text", text: "A", style: {} },
+      },
+      needed: false,
+    },
+    {
+      name: "text and no other font",
+      source: title("Other Sans"),
+      appFonts: [],
+      needed: true,
+    },
+    {
+      name: "no recorded names and a family no font has",
+      source: title("Other Sans"),
+      change: unnamed,
+      needed: true,
+    },
+    {
+      name: "no recorded names and no missing family",
+      source: title("Alpha2 Fixture Hangul"),
+      change: unnamed,
+      needed: false,
+    },
+  ];
+  for (const { name, source, appFonts, change, needed } of cases) {
+    const { document, id } = await reopened(shownIn([source]));
+    await withFontStubs(hashed, async (adapter) => {
+      const { bridge, dispose } = await fontSession(
+        adapter,
+        change ? change(document, id) : document,
+        appFonts,
+      );
+      const report = await bridge.conform("export_original");
+      assert.equal(report.ready, !needed, name);
+      assert.deepEqual(
+        report.offline_fonts.map(({ asset_id }) => asset_id),
+        needed ? [id] : [],
+        name,
+      );
+      await dispose();
+    });
+  }
+});

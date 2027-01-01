@@ -978,3 +978,94 @@ for (const where of ["the page's thread", "an extensions worker"])
       editor.dispose();
     },
   );
+
+test(
+  "an unlinked font is needed by a shown title that names it and by a shown SVG without it",
+  { skip },
+  async () => {
+    const first = await session();
+    const font = new Uint8Array(
+      readFileSync(
+        join(
+          resolve(import.meta.dirname, "..", "..", "..", ".."),
+          "tests/fonts/Alpha2Fixture.ttf",
+        ),
+      ),
+    );
+    const svg = {
+      name: "logo",
+      kind: "svg",
+      probed: [{ kind: "missing_font", families: "Brand Sans, Other" }],
+      fingerprint: fingerprint("e"),
+    };
+    const {
+      assetIds: [named, recorded],
+    } = await first.bridge.importFiles([
+      {
+        name: "Brand.ttf",
+        kind: "font",
+        bytes: font,
+        fingerprint: fingerprint("a"),
+      },
+      {
+        name: "Second.ttf",
+        kind: "font",
+        bytes: font,
+        fingerprint: fingerprint("b"),
+      },
+    ]);
+    addText(first.editor, "headline", {
+      ...TEXT,
+      fontFamily: "Brand, sans-serif",
+    });
+    const saved = serializeDocument({
+      ...first.editor.document,
+      assets: {
+        ...first.editor.document.assets,
+        [named]: {
+          ...first.editor.document.assets[named],
+          authoring: { families: ["Unasked"] },
+        },
+        [recorded]: {
+          ...first.editor.document.assets[recorded],
+          authoring: { families: ["brand sans"] },
+        },
+      },
+    });
+    await first.bridge.dispose();
+
+    const { editor, bridge } = await session();
+    editor.open(parseDocument(saved));
+    const offline = async () =>
+      (await bridge.conform("preview")).offline_fonts.map(
+        ({ asset_id }) => asset_id,
+      );
+    assert.deepEqual(await offline(), []);
+    const show = (id) =>
+      ok(
+        editor.dispatch({
+          type: "track.add",
+          track: {
+            id: `on-${id}`,
+            name: id,
+            kind: "video",
+            clips: [
+              {
+                id: `clip-${id}`,
+                source_id: id,
+                timeline_range: { start: 0, end: 120000 },
+                source_range: { start: 0, end: 120000 },
+              },
+            ],
+          },
+        }),
+      );
+    show("headline");
+    assert.deepEqual(await offline(), [named]);
+    await bridge.importFiles([svg]);
+    assert.deepEqual(await offline(), [named]);
+    show("logo");
+    assert.deepEqual(await offline(), [named, recorded]);
+    await bridge.dispose();
+  },
+);
