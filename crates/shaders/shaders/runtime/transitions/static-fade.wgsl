@@ -12,7 +12,7 @@ fn static_fade_intensity(t: f32) -> f32 {
 
 fn gl_transition(uv: vec2f) -> vec4f {
     let base = select(gl_from_color(uv), gl_to_color(uv), progress() >= 0.5);
-    let cell = floor(uv * params.n_noise_pixels);
+    let cell = builtin_grid_cell(uv, vec2f(params.n_noise_pixels));
     let x = builtin_cell(cell.x);
     let y = builtin_cell(cell.y);
     let frame = builtin_hash(bitcast<u32>(progress()));

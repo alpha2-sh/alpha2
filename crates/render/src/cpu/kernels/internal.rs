@@ -1,12 +1,20 @@
 //! The internal passes: the blur and glow passes, shape-mask combines, the track matte and the
 //! key mixes.
 
-use super::effects::{centre, effect_row, luminance, output, premultiplied, saturate, straight};
-use super::rows::{AddBetween, AddWeighted, Divide, KernelScratch, RowWindow, texel_offset};
+use std::f32::consts::TAU;
+
+use super::effects::stylize::LargestAlpha;
+use super::effects::{
+    aspect, centre, effect_row, grow, luminance, margin, output, premultiplied, saturate, straight,
+};
+use super::rows::{
+    AddBetween, AddWeighted, Divide, FixedTaps, KernelScratch, RowWindow, texel_offset,
+};
 use super::{CpuKernel, KernelContext, builtin_smoothstep, mix4, transition_row};
 use crate::builtins::{
     ENLARGE_ID, FOCUS_COMBINE_ID, GAUSSIAN_BLUR_PASS_ID, GLOW_COMBINE_ID, GLOW_THRESHOLD_ID,
-    REDUCE_ID, SHADOW_COMBINE_ID, SHADOW_OFFSET_ID, UNSHARP_COMBINE_ID,
+    OUTLINE_COMBINE_ID, OUTLINE_FILL_ID, REDUCE_ID, SHADOW_COMBINE_ID, SHADOW_OFFSET_ID,
+    UNSHARP_COMBINE_ID,
 };
 use crate::composite::PixelRect;
 use crate::content_region::Resampling;
@@ -16,6 +24,7 @@ use crate::masking::{
     KEY_MIX_BACKDROP, KEY_MIX_EFFECT_ID, KEY_MIX_MASK, KEY_MIX_OPACITY, KEY_MIX_UNMASKED_EFFECT_ID,
     MASK_COMBINE_EFFECT_IDS, MASK_COMBINE_NAMES, MAX_SHAPE_MASKS, TRACK_MATTE_EFFECT_ID,
 };
+use crate::outline::FILL_STEP_PARAMS;
 
 /// The kernel for the built-in `id` (version 1), if this module has it.
 pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
@@ -26,6 +35,8 @@ pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
         GLOW_THRESHOLD_ID => &GlowThreshold,
         GLOW_COMBINE_ID => &GlowCombine,
         UNSHARP_COMBINE_ID => &UnsharpCombine,
+        OUTLINE_FILL_ID => &OutlineFill,
+        OUTLINE_COMBINE_ID => &OutlineCombine,
         FOCUS_COMBINE_ID => &FocusCombine,
         SHADOW_OFFSET_ID => &ShadowOffset,
         SHADOW_COMBINE_ID => &ShadowCombine,
@@ -138,6 +149,7 @@ impl CpuKernel for BlurPass {
             constants,
             rows,
             line,
+            ..
         } = scratch;
         let taps = constants.get(|| Taps::new(context));
         match shifted_texels(context) {
@@ -474,6 +486,7 @@ impl CpuKernel for Enlarge {
             constants,
             rows,
             line,
+            ..
         } = scratch;
         let across = constants.get(|| {
             (x0..)
@@ -616,6 +629,151 @@ impl CpuKernel for GlowCombine {
             let rgb = [0, 1, 2].map(|c| saturate(base[c] + bloom[c] * tint[c]));
             premultiplied(rgb, src[3])
         });
+    }
+}
+
+fn outline_steps(context: &KernelContext<'_>, names: &[&str]) -> Vec<[f32; 2]> {
+    names
+        .iter()
+        .map(|name| context.vec4(name))
+        .flat_map(|[a, b, c, d]| [[a, b], [c, d]])
+        .filter(|step| step.iter().any(|part| *part > 0.0))
+        .flat_map(|[x, y]| [[x, y], [-y, x], [-x, -y], [y, -x]])
+        .collect()
+}
+
+fn outline_steps_reach(steps: &[[f32; 2]]) -> u32 {
+    steps.iter().map(|step| margin(step[0])).max().unwrap_or(0)
+}
+
+struct OutlineFill;
+
+impl CpuKernel for OutlineFill {
+    fn samples_per_pixel(&self, context: &KernelContext<'_>) -> usize {
+        outline_steps(context, &FILL_STEP_PARAMS).len()
+    }
+
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        let reach = outline_steps_reach(&outline_steps(context, &FILL_STEP_PARAMS));
+        grow(context.source_a.bounds(), reach, reach, context.size)
+    }
+
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        scratch: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
+        let KernelScratch {
+            constants,
+            rows,
+            line,
+            ..
+        } = scratch;
+        let taps = constants.get(|| {
+            FixedTaps::whole_texels(context, &outline_steps(context, &FILL_STEP_PARAMS), 0)
+        });
+        line.resize(out.len(), [0.0; 4]);
+        context.source_row(y, x0, out);
+        let mut covers = out.iter().map(|src| src[3]).collect::<Vec<_>>();
+        taps.each(context, rows, line, y, x0, |_, samples| {
+            context.instructions.run(LargestAlpha {
+                covers: &mut covers,
+                samples,
+            });
+        });
+        for (pixel, cover) in out.iter_mut().zip(covers) {
+            *pixel = [0.0, 0.0, 0.0, cover];
+        }
+    }
+}
+
+struct OutlineCombine;
+
+impl OutlineCombine {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "WGSL `u32()` of a clamped count"
+    )]
+    fn taps(context: &KernelContext<'_>) -> u32 {
+        (context.max_filter_samples().clamp(8.0, 64.0) as u32).div_ceil(2)
+    }
+}
+
+impl CpuKernel for OutlineCombine {
+    fn samples_per_pixel(&self, context: &KernelContext<'_>) -> usize {
+        Self::taps(context) as usize + outline_steps(context, &FILL_STEP_PARAMS[..2]).len()
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "a picture's height")]
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        let reach = margin(context.float("width") * context.size.height as f32);
+        let ring = grow(context.source_a.bounds(), reach, reach, context.size);
+        let steps = outline_steps_reach(&outline_steps(context, &FILL_STEP_PARAMS[..2]));
+        let fill = grow(context.source_b.bounds(), steps, steps, context.size);
+        wrapped_bounds(context, ring.union(fill))
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "a few taps")]
+    fn row(
+        &self,
+        context: &KernelContext<'_>,
+        scratch: &mut KernelScratch,
+        y: u32,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
+        let KernelScratch {
+            constants,
+            rows,
+            to_rows,
+            line,
+        } = scratch;
+        let (ring, steps) = constants.get(|| {
+            let taps = Self::taps(context);
+            let width = context.float("width");
+            let reach = [width / aspect(context)[0], width];
+            let step = TAU / taps as f32;
+            let offsets = (0..taps)
+                .map(|i| {
+                    let angle = i as f32 * step;
+                    [libm::cosf(angle) * reach[0], libm::sinf(angle) * reach[1]]
+                })
+                .collect();
+            let steps = outline_steps(context, &FILL_STEP_PARAMS[..2]);
+            (
+                FixedTaps::new(context, offsets),
+                FixedTaps::whole_texels(context, &steps, 1),
+            )
+        });
+        let color = context.vec4("color");
+        let stroke = [
+            color[0] * color[3],
+            color[1] * color[3],
+            color[2] * color[3],
+            color[3],
+        ];
+        line.resize(out.len(), [0.0; 4]);
+        context.source_row(y, x0, out);
+        let mut covers = (x0..)
+            .zip(out.iter())
+            .map(|(x, src)| src[3].max(context.to_here(x, y)[3]))
+            .collect::<Vec<_>>();
+        for (taps, rows) in [(ring, rows), (steps, to_rows)] {
+            taps.each(context, rows, line, y, x0, |_, samples| {
+                context.instructions.run(LargestAlpha {
+                    covers: &mut covers,
+                    samples,
+                });
+            });
+        }
+        for (pixel, cover) in out.iter_mut().zip(covers) {
+            let gained = cover - pixel[3];
+            *pixel = std::array::from_fn(|c| pixel[c] + stroke[c] * gained);
+        }
     }
 }
 

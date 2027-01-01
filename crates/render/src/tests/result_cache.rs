@@ -516,3 +516,31 @@ fn the_cpu_renderer_keeps_no_result_looked_up_before_a_clear() {
     cpu.keep_results(cpu.content_epoch(), &result);
     assert_eq!(cpu.result_cache_stats().entries, 1);
 }
+
+#[test]
+fn a_kept_generator_is_found_again_only_at_the_same_offset() {
+    let _lock = gpu_test_lock();
+    let mut renderer = Renderer::new(gpu());
+    renderer.register_builtins().expect("built-ins register");
+    renderer.set_result_cache_budget(1 << 20);
+    let draw = |offset: [f32; 2]| {
+        let mut graph = RenderGraph::new(RenderSize::new(16, 16).expect("size"));
+        let noise = graph.add_generator(
+            EffectId::new("alpha2.generator.cellular-noise".to_owned(), 1),
+            EffectParams::new().with("offset", ParamValue::Vec2(offset)),
+            EffectRuntime::default(),
+        );
+        graph.set_output(noise).expect("output");
+        graph
+            .set_cache_intent(noise, CacheIntent::Auto)
+            .expect("known node");
+        let (pixels, _, encoded) = run(&renderer, &graph);
+        (pixels, encoded)
+    };
+    let (there, encoded) = draw([10_000.0, 0.0]);
+    assert_eq!(encoded, 1);
+    assert_eq!(draw([10_000.0, 0.0]), (there.clone(), 0));
+    let (moved, encoded) = draw([9_999.5, 0.0]);
+    assert_eq!(encoded, 1);
+    assert_ne!(moved, there);
+}

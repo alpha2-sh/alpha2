@@ -164,30 +164,34 @@ impl Backend for OneKind {
     }
 }
 
-/// [`crate::video_a_crop_that_begins_midway_starts_with_its_picture`] on the hardware sessions of
-/// `video` alone, then on its software sessions alone.
+/// [`crate::video_a_crop_that_begins_midway_starts_with_its_picture`] on the sessions of `video`
+/// each of `preferences` gives.
 ///
 /// # Errors
 /// What differed.
 pub fn a_crop_that_begins_midway_on_each_kind_of_decoder(
     video: &Arc<dyn VideoBackends>,
+    preferences: &[DecodePreference],
 ) -> Outcome {
-    let failures = [
-        ("hardware", DecodePreference::Hardware),
-        ("software", DecodePreference::Software),
-    ]
-    .into_iter()
-    .filter_map(|(name, preference)| {
-        let sessions = OneKind {
-            name,
-            preference,
-            video: Arc::clone(video),
-        };
-        crate::video_a_crop_that_begins_midway_starts_with_its_picture(&sessions)
-            .err()
-            .map(|failures| format!("{name} decoder: {failures}"))
-    })
-    .collect::<Vec<_>>();
+    let failures = preferences
+        .iter()
+        .filter_map(|preference| {
+            let name = match preference {
+                DecodePreference::Auto => "hardware, then software",
+                DecodePreference::Hardware => "hardware",
+                DecodePreference::Software => "software",
+                DecodePreference::SoftwareFirst => "software, then hardware",
+            };
+            let sessions = OneKind {
+                name,
+                preference: *preference,
+                video: Arc::clone(video),
+            };
+            crate::video_a_crop_that_begins_midway_starts_with_its_picture(&sessions)
+                .err()
+                .map(|failures| format!("{name} decoder: {failures}"))
+        })
+        .collect::<Vec<_>>();
     if failures.is_empty() {
         Ok(())
     } else {

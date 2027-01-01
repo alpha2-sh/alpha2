@@ -240,7 +240,7 @@ def facts(ffprobe, layouts, path):
             track["bits_per_sample"] = bits or None
             track["initial_padding"] = stream.get("initial_padding", 0)
             # The codec headers of these declare a layout; the decoders of the rest pick one.
-            declared = stream.get("codec_name") in ("flac", "opus", "vorbis")
+            declared = stream.get("codec_name") in ("ac3", "eac3", "flac", "opus", "vorbis")
             track["speakers"] = speakers(stream.get("channel_layout"), layouts) if declared else None
         track.update(packets_of(report.get("packets", []), stream["index"]))
         tracks.append(track)

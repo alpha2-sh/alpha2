@@ -91,6 +91,17 @@ fn builtin_cell(value: f32) -> u32 {
     return bitcast<u32>(i32(clamp(floor(value), -2147483648.0, 2147483520.0)));
 }
 
+// The cell, in a grid of `count` across the picture, of the pixel at `uv`. An edge on a pixel
+// center belongs to the next cell: GPUs round `uv` differently, so the cell is counted in whole
+// numbers, with `count`, at most 65535, in steps of 1/256.
+fn builtin_grid_cell(uv: vec2f, count: vec2f) -> vec2f {
+    let doubled = 2u * vec2u(max(floor(uv * resolution()), vec2f(0.0))) + 1u;
+    let steps = vec2u(round(clamp(count, vec2f(0.0), vec2f(65535.0)) * 256.0));
+    let whole = doubled * (steps >> vec2u(8u));
+    let part = (doubled * (steps & vec2u(255u))) >> vec2u(8u);
+    return vec2f((whole + part) / (2u * vec2u(resolution())));
+}
+
 // GLSL's floor-mod; WGSL `%` truncates toward zero.
 fn builtin_floor_mod(x: f32, y: f32) -> f32 { return x - y * floor(x / y); }
 

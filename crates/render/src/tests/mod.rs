@@ -26,6 +26,7 @@ mod golden;
 
 mod antialiasing;
 mod bounded;
+mod buffer_limit;
 mod builtin_effect;
 mod canaries;
 mod catalog_and_timing;
@@ -42,6 +43,7 @@ mod cpu_determinism;
 mod cpu_effects;
 mod cpu_finite;
 mod cpu_generators;
+mod cpu_grid_cells;
 mod cpu_instructions;
 mod cpu_parity;
 mod cpu_presentation;
@@ -57,6 +59,7 @@ mod half_store;
 mod layer_bounds;
 mod literal_operands;
 mod masks;
+mod outline;
 mod pipeline_creation;
 mod presentation;
 mod quad;
@@ -135,6 +138,28 @@ fn gpu() -> GpuContext {
         Ok("rgba8unorm") => shared.with_rgba8_intermediate(),
         other => panic!("ALPHA2_TEST_INTERMEDIATE must be unset or rgba8unorm, not {other:?}"),
     }
+}
+
+fn gpu_with_limits(limits: impl FnOnce(wgpu::Limits) -> wgpu::Limits) -> GpuContext {
+    // With only lavapipe's ICD, wgpu's preferred adapter is a GL driver that cannot open a device.
+    let shared = gpu();
+    let wanted = shared.capabilities();
+    let _turn = alpha2_gpu::serialize_acquisition();
+    let instance = wgpu::Instance::new(alpha2_gpu::instance_descriptor(wgpu::Backends::all()));
+    let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
+        .into_iter()
+        .find(|adapter| {
+            let info = adapter.get_info();
+            info.name == wanted.adapter_name && format!("{:?}", info.backend) == wanted.backend
+        })
+        .expect("the shared adapter");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("alpha2 test device with limits of its own"),
+        required_limits: limits(adapter.limits()),
+        ..wgpu::DeviceDescriptor::default()
+    }))
+    .expect("a device with these limits");
+    GpuContext::from_parts(adapter, device, queue)
 }
 
 /// The shared device with its adapter's own intermediate, ignoring `ALPHA2_TEST_INTERMEDIATE`.

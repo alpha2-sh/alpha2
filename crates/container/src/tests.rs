@@ -180,9 +180,16 @@ fn a_presented_end_is_where_the_last_packet_ends() {
     assert_eq!(
         cut_by_edits,
         [
+            "audio-ac3-5.1-stereo-entry.mp4",
             "audio-ac3-5.1.mp4",
             "audio-eac3-5.0.mp4",
+            "audio-eac3-mono-stereo-entry.mp4",
             "audio-eac3-three-blocks.mp4",
+            "h264-edit-gap.mp4",
+            "h264-edit-mid-picture.mp4",
+            "h264-edit-mid-picture.mp4",
+            "h264-edits-off-grid.mp4",
+            "h264-edits-off-grid.mp4",
             "h264-frame-count-2398.mp4"
         ]
     );
@@ -198,7 +205,7 @@ fn presented_ends_of_known_files() {
         ("audio-mp3-lame.mp3", 63_007),
         ("h264-bt709-copy.mp4", 240_000),
         ("cfr-bt709-limited.mp4", 48_048),
-        ("h264-two-edits.mp4", 124_000),
+        ("h264-two-edits.mp4", 120_000),
         ("audio-ac3-5.1.mp4", 59_280),
     ] {
         let mut reader = open(&corpus.join(name)).expect(name);
@@ -250,4 +257,85 @@ pub(crate) fn check_failed_reads(data: &[u8]) -> usize {
         }
     }
     failures
+}
+
+fn sound_of(reader: &dyn ContainerReader) -> (u32, u32, Option<String>) {
+    let audio = reader.tracks()[0].audio.as_ref().expect("sound");
+    let speakers = audio.speakers.map(|speakers| speakers.describe());
+    (audio.channels, audio.sample_rate, speakers)
+}
+
+const SIDE_SURROUND: &str = "FL+FR+FC+LFE+SL+SR";
+
+#[test]
+fn sound_in_an_mp4_is_what_its_packets_say() {
+    for (name, expected) in [
+        (
+            "audio-ac3-5.1-stereo-entry.mp4",
+            (6, 48_000, Some(SIDE_SURROUND.to_owned())),
+        ),
+        (
+            "audio-eac3-mono-stereo-entry.mp4",
+            (1, 48_000, Some("FC".to_owned())),
+        ),
+        ("audio-mp3-mono-stereo-entry.mp4", (1, 44_100, None)),
+        ("audio-aac-3.0.mp4", (3, 48_000, None)),
+    ] {
+        let path = crate::mp4::tests::corpus_dir().join(name);
+        let reader = open(&path).expect(name);
+        assert_eq!(sound_of(reader.as_ref()), expected, "{name}");
+    }
+}
+
+#[test]
+fn the_boxes_name_the_channels_of_dolby_sound_without_a_readable_packet() {
+    for (name, expected) in [
+        ("audio-ac3-5.1-stereo-entry.mp4", 6),
+        ("audio-eac3-mono-stereo-entry.mp4", 1),
+        ("audio-mp3-mono-stereo-entry.mp4", 2),
+    ] {
+        let path = crate::mp4::tests::corpus_dir().join(name);
+        let mut bytes = std::fs::read(&path).expect("read");
+        let first = {
+            let mut reader = open(&path).expect(name);
+            let track = reader.tracks()[0].id;
+            reader
+                .next_packet(track)
+                .expect("read")
+                .expect("packet")
+                .data
+        };
+        let at = bytes
+            .windows(first.len())
+            .position(|window| window == first)
+            .expect("the packet");
+        bytes[at..at + 4].fill(0);
+        let reader = open_source(Box::new(Cursor::new(bytes))).expect(name);
+        assert_eq!(sound_of(reader.as_ref()).0, expected, "{name}");
+    }
+}
+
+#[test]
+fn sound_in_matroska_without_a_channel_count_is_what_its_packets_say() {
+    const CHANNELS: u8 = 0x9f;
+    const VOID: u8 = 0xec;
+    for (name, channels, expected) in [
+        (
+            "container-matroska-ac3.mkv",
+            6,
+            (6, 48_000, Some(SIDE_SURROUND.to_owned())),
+        ),
+        ("container-matroska-mp3.mkv", 1, (1, 44_100, None)),
+    ] {
+        let path = crate::mp4::tests::cases_dir().join(name);
+        let mut bytes = std::fs::read(path).expect("read");
+        let element = [CHANNELS, 0x81, channels];
+        let at = bytes
+            .windows(element.len())
+            .position(|window| window == element)
+            .expect("the element");
+        bytes[at] = VOID;
+        let reader = open_source(Box::new(Cursor::new(bytes))).expect(name);
+        assert_eq!(sound_of(reader.as_ref()), expected, "{name}");
+    }
 }

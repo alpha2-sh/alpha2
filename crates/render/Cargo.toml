@@ -75,3 +75,7 @@ harness = false
 [[bench]]
 name = "cpu_frame"
 harness = false
+
+[[bench]]
+name = "effect_frame"
+harness = false

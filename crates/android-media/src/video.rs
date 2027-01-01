@@ -681,8 +681,14 @@ pub struct MediaCodecVideo {
     /// Presentation times of queued packets, by the microseconds the codec carries, in queue
     /// order.
     times: HashMap<i64, VecDeque<i64>>,
+    converted: Option<Converted>,
     eos_pending: bool,
     drained: bool,
+}
+
+struct Converted {
+    pts_and_length: (i64, usize),
+    bytes: Vec<u8>,
 }
 
 impl std::fmt::Debug for MediaCodecVideo {
@@ -820,6 +826,7 @@ impl MediaCodecVideo {
             progress: Progress::Started,
             last_us: None,
             times: HashMap::new(),
+            converted: None,
             eos_pending: false,
             drained: false,
         };
@@ -878,6 +885,7 @@ impl MediaCodecVideo {
                 self.restart_ten_bit()?;
             }
         }
+        self.convert(packet)?;
         let pts_us = self.to_us(packet.pts);
         while let Some(config) = self.config_pending.first() {
             let Some(index) = self.codec.dequeue_input(0)? else {
@@ -890,18 +898,34 @@ impl MediaCodecVideo {
         let Some(index) = self.codec.dequeue_input(0)? else {
             return Ok(Submit::Busy);
         };
-        let converted;
-        let bytes = match self.framing {
-            Some(framing) => {
-                converted = annex_b(&packet.data, framing)?;
-                &converted[..]
-            }
-            None => &packet.data[..],
-        };
+        let converted = self.converted.take();
+        let bytes = converted
+            .as_ref()
+            .map_or(&packet.data[..], |converted| &converted.bytes);
         self.times.entry(pts_us).or_default().push_back(packet.pts);
         self.codec.queue_input(index, bytes, pts_us, 0)?;
         self.last_us = Some(self.last_us.map_or(pts_us, |last| last.max(pts_us)));
         Ok(Submit::Accepted)
+    }
+
+    fn convert(&mut self, packet: &Packet) -> Result<(), BackendError> {
+        let Some(framing) = self.framing else {
+            return Ok(());
+        };
+        let pts_and_length = (packet.pts, packet.data.len());
+        if self
+            .converted
+            .as_ref()
+            .is_none_or(|held| held.pts_and_length != pts_and_length)
+        {
+            self.converted = None;
+            let bytes = annex_b(&packet.data, framing)?;
+            self.converted = Some(Converted {
+                pts_and_length,
+                bytes,
+            });
+        }
+        Ok(())
     }
 
     fn poll_output(&mut self, wait: bool) -> Result<Poll, BackendError> {
@@ -1222,6 +1246,7 @@ impl VideoDecodeBackend for MediaCodecVideo {
             surface.stale += 1;
         }
         self.times.clear();
+        self.converted = None;
         self.last_us = None;
         self.eos_pending = false;
         self.drained = false;

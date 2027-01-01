@@ -3,13 +3,32 @@
 use alpha2_gpu::CapabilityTier;
 use alpha2_shaders::{
     CELLULAR_NOISE, CHECKERBOARD, EFFECT_HELPERS, FRACTAL_NOISE, GENERATOR_HELPERS, GRID,
-    RADIAL_LINES,
+    PLACED_GENERATOR, RADIAL_LINES,
 };
 
 use super::{
-    ALPHA2_EFFECT_LICENSE, boolean, choice, color, degrees, float, float_step, vec2_range,
+    ALPHA2_EFFECT_LICENSE, boolean, choice, color, degrees, float, float_step, vec2, vec2_range,
+    vec4,
 };
 use crate::{EffectDef, EffectKind, ParamSpec};
+
+pub(crate) const FRACTAL_NOISE_ID: &str = "alpha2.generator.fractal-noise";
+pub(crate) const CELLULAR_NOISE_ID: &str = "alpha2.generator.cellular-noise";
+pub(crate) const CHECKERBOARD_ID: &str = "alpha2.generator.checkerboard";
+pub(crate) const GRID_ID: &str = "alpha2.generator.grid";
+pub(crate) const PLACED_FRACTAL_NOISE_ID: &str = "alpha2.internal.fractal-noise";
+pub(crate) const PLACED_CELLULAR_NOISE_ID: &str = "alpha2.internal.cellular-noise";
+pub(crate) const PLACED_CHECKERBOARD_ID: &str = "alpha2.internal.checkerboard";
+pub(crate) const PLACED_GRID_ID: &str = "alpha2.internal.grid";
+
+pub(crate) const FRACTAL_LAYERS: u8 = 8;
+
+pub(crate) fn fractal_origin_name(octave: u8) -> &'static str {
+    [
+        "origin_0", "origin_1", "origin_2", "origin_3", "origin_4", "origin_5", "origin_6",
+        "origin_7",
+    ][usize::from(octave)]
+}
 
 fn generator(name: &str, body: &str, params: Vec<ParamSpec>) -> EffectDef {
     EffectDef {
@@ -63,11 +82,11 @@ fn square_side() -> ParamSpec {
         .describe("Side of each square of the pattern, in fractions of the picture's shorter side.")
 }
 
-pub(super) fn noise_definitions() -> Vec<EffectDef> {
+pub(crate) fn noise_definitions() -> Vec<EffectDef> {
     vec![
         generator(
             "fractal-noise",
-            FRACTAL_NOISE,
+            PLACED_GENERATOR,
             vec![
                 choice("kind", 0, &["smooth", "turbulent"]).describe(
                     "`smooth` draws soft, cloud-like noise; `turbulent` folds each layer about \
@@ -116,7 +135,7 @@ pub(super) fn noise_definitions() -> Vec<EffectDef> {
         ),
         generator(
             "cellular-noise",
-            CELLULAR_NOISE,
+            PLACED_GENERATOR,
             vec![
                 choice("kind", 0, &["distance", "edges", "cells"]).describe(
                     "`distance` is black at each point and brightens with the distance to the \
@@ -150,11 +169,11 @@ pub(super) fn noise_definitions() -> Vec<EffectDef> {
     ]
 }
 
-pub(super) fn pattern_definitions() -> Vec<EffectDef> {
+pub(crate) fn pattern_definitions() -> Vec<EffectDef> {
     vec![
         generator(
             "checkerboard",
-            CHECKERBOARD,
+            PLACED_GENERATOR,
             vec![
                 square_side(),
                 color("color_a", [1.0, 1.0, 1.0, 1.0]).describe(
@@ -175,7 +194,7 @@ pub(super) fn pattern_definitions() -> Vec<EffectDef> {
         ),
         generator(
             "grid",
-            GRID,
+            PLACED_GENERATOR,
             vec![
                 square_side(),
                 float_step("line_width", 0.004, 0.0, 1.0, 0.001).describe(
@@ -243,4 +262,42 @@ pub(super) fn pattern_definitions() -> Vec<EffectDef> {
              its sector and where it starts come from `seed` and `evolution`.",
         ),
     ]
+}
+
+fn placed(public: &EffectDef, id: &str, body: &str, places: Vec<ParamSpec>) -> EffectDef {
+    let mut params: Vec<ParamSpec> = public
+        .params
+        .iter()
+        .filter(|spec| !matches!(spec.name.as_str(), "offset" | "rotation"))
+        .cloned()
+        .collect();
+    params.push(vec2("cos_sin", [1.0, 0.0]));
+    params.extend(places);
+    EffectDef {
+        id: id.into(),
+        description: None,
+        ..generator("", body, params)
+    }
+}
+
+pub(super) fn placed_definitions() -> Vec<EffectDef> {
+    [noise_definitions(), pattern_definitions()]
+        .concat()
+        .iter()
+        .filter_map(|public| {
+            let pass = crate::placed_generator::placed_pass(&public.id)?;
+            let (body, places) = match pass {
+                PLACED_FRACTAL_NOISE_ID => (
+                    FRACTAL_NOISE,
+                    (0..FRACTAL_LAYERS)
+                        .map(|octave| vec4(fractal_origin_name(octave), [0.0; 4]))
+                        .collect(),
+                ),
+                PLACED_CELLULAR_NOISE_ID => (CELLULAR_NOISE, vec![vec4("origin", [0.0; 4])]),
+                PLACED_CHECKERBOARD_ID => (CHECKERBOARD, vec![vec2("origin", [0.0, 0.0])]),
+                _ => (GRID, vec![vec2("origin", [0.0, 0.0])]),
+            };
+            Some(placed(public, pass, body, places))
+        })
+        .collect()
 }

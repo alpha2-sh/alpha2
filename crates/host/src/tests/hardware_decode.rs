@@ -227,7 +227,7 @@ fn old_validation_layer_host_child() {
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
     feature = "hwdecode"
 ))]
-const IMPORT_PARITY_STREAMS: [(&str, &str, bool, u32, u32); 7] = [
+const IMPORT_PARITY_STREAMS: [(&str, &str, bool, u32, u32); 8] = [
     ("h264-padded.mp4", "h264", false, 320, 180),
     ("hevc-padded.mp4", "hevc", false, 320, 180),
     ("hevc-main10-padded.mp4", "hevc", true, 320, 180),
@@ -235,6 +235,7 @@ const IMPORT_PARITY_STREAMS: [(&str, &str, bool, u32, u32); 7] = [
     ("av1-10bit-padded.mp4", "av1", true, 320, 180),
     ("vp9-128.webm", "vp9", false, 192, 128),
     ("h264-high10.mp4", "h264", true, 128, 96),
+    ("h264-clap.mp4", "h264", false, 98, 72),
 ];
 
 /// `None` where the platform has no per-codec query (Windows), so the export itself says.

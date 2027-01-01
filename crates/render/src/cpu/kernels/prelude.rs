@@ -294,6 +294,23 @@ pub(crate) fn builtin_cell(value: f32) -> u32 {
     (value.floor().clamp(-2_147_483_648.0, 2_147_483_520.0) as i32).cast_unsigned()
 }
 
+#[inline]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+pub(crate) fn builtin_grid_cell(size: RenderSize, uv: [f32; 2], count: [f32; 2]) -> [f32; 2] {
+    let sides = [size.width, size.height];
+    std::array::from_fn(|axis| {
+        let pixel = (uv[axis] * sides[axis] as f32).floor().max(0.0) as u32;
+        let doubled = 2 * pixel + 1;
+        let steps = (count[axis].clamp(0.0, 65_535.0) * 256.0).round_ties_even() as u32;
+        let cell = (doubled * (steps >> 8) + ((doubled * (steps & 255)) >> 8)) / (2 * sides[axis]);
+        cell as f32
+    })
+}
+
 /// `builtin_floor_mod`: GLSL's `mod`.
 #[inline]
 pub(crate) fn builtin_floor_mod(x: f32, y: f32) -> f32 {
@@ -398,6 +415,43 @@ mod tests {
         for bits in (1.0_f32.to_bits()..12.0_f32.to_bits()).step_by(97) {
             let value = f32::from_bits(bits);
             assert_eq!(hue_wheel(value).to_bits(), (value % 6.0).to_bits());
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    #[test]
+    fn a_grid_cell_is_the_exact_fraction_of_its_pixel() {
+        let check = |width: u32, pixel: u32, parts: u32| {
+            let size = RenderSize::new(width, 1).expect("size");
+            let uv = pixel_uv(size, pixel, 0);
+            let exact = u64::from(2 * pixel + 1) * u64::from(parts) / (512 * u64::from(width));
+            let [across, _] = builtin_grid_cell(size, uv, [parts as f32 / 256.0, 1.0]);
+            assert_eq!(across, exact as f32, "{width} {pixel} {parts}");
+            let from_the_right = [1.0 - uv[0], uv[1]];
+            let mirrored = u64::from(2 * (width - 1 - pixel) + 1) * u64::from(parts)
+                / (512 * u64::from(width));
+            let [across, _] = builtin_grid_cell(size, from_the_right, [parts as f32 / 256.0, 1.0]);
+            assert_eq!(
+                across, mirrored as f32,
+                "{width} {pixel} {parts} from the right"
+            );
+        };
+        for width in 2..=4096 {
+            for count in 1..=1000 {
+                check(width, pcg(width * 1000 + count) % width, count * 256);
+            }
+        }
+        for width in [320, 480, 540, 854, 960] {
+            for count in 1..=1000 {
+                for pixel in 0..width {
+                    check(width, pixel, count * 256);
+                }
+            }
+        }
+        for width in [180, 1081, 16_384] {
+            for step in 0..200_000 {
+                check(width, pcg(step) % width, pcg(!step) % (65_535 << 8));
+            }
         }
     }
 

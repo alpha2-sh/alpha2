@@ -191,9 +191,9 @@ pub(crate) fn render_each(
                     retry = Some((key, time));
                     return Ok(None);
                 }
-                opaque.state_at(time, &mut snapshot, &assets, cancel);
                 let frame = frame_at(
-                    (&snapshot, request.alpha),
+                    (&mut snapshot, request.alpha),
+                    (&mut opaque, &assets),
                     drawing,
                     (size, color),
                     (&mut cache, &mut sources, &mut texts),
@@ -234,7 +234,8 @@ pub(crate) fn render_each(
 }
 
 fn frame_at(
-    (snapshot, alpha): (&EngineProject, bool),
+    (snapshot, alpha): (&mut EngineProject, bool),
+    (opaque, assets): (&mut crate::covers::OpaqueFiles, &HashMap<String, PathBuf>),
     drawing: &Drawing,
     (size, color): (alpha2_render::RenderSize, alpha2_render::ColorPolicy),
     (cache, sources, texts): (
@@ -245,6 +246,7 @@ fn frame_at(
     budget: &FrameBudget,
     (step, time, cancel): (u64, i64, &CancelToken),
 ) -> Frame {
+    opaque.state_at(time, snapshot, assets, cancel);
     let mut exporter = Exporter::still(
         snapshot,
         MediaTime::from_ticks(time),
@@ -256,22 +258,28 @@ fn frame_at(
     let frame_time = exporter
         .pending_time()
         .ok_or_else(|| failed("INTERNAL", "a still has no frame"))?;
-    let needs = exporter
-        .prefetch_needs(snapshot, 1)
-        .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
-    let needs = needs.first().map_or(&[][..], |frame| &frame.needs[..]);
     cache.follow(budget, sources.held_bytes());
     drawing.as_export().keep_pictures(budget, size);
-    cache
-        .fill(
-            drawing.as_export(),
-            size,
-            color,
-            (step, needs),
-            sources,
-            cancel,
-        )
-        .map_err(crate::export::export_error_to_alpha2)?;
+    loop {
+        let needs = exporter
+            .prefetch_needs(snapshot, 1)
+            .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
+        let needs = needs.first().map_or(&[][..], |frame| &frame.needs[..]);
+        cache
+            .fill(
+                drawing.as_export(),
+                size,
+                color,
+                (step, needs),
+                sources,
+                cancel,
+            )
+            .map_err(crate::export::export_error_to_alpha2)?;
+        let Some(source) = cache.refuted_cover(snapshot, needs) else {
+            break;
+        };
+        opaque.withdraw(&source, snapshot, assets);
+    }
     let pixels = draw(
         drawing,
         &mut exporter,
@@ -298,13 +306,15 @@ fn draw(
                 .prepare_at_until(&**renderer, snapshot, time, size, cancel)
                 .map_err(drawing_failed)?;
             let frames = FramesWithText::new(cache.provider(), texts).with_stop(cancel);
-            let texture = rendered(exporter.render_next_texture(snapshot, &**renderer, &frames))?;
-            renderer.read_rgba8(&texture).map_err(|error| {
+            let read_failed = |error: alpha2_render::RenderError| {
                 failed(
                     ErrorCode::of(&error).map_or("ALPHA2_ERROR", ErrorCode::as_str),
                     error.to_string(),
                 )
-            })
+            };
+            renderer.check_rgba8_readback(size).map_err(read_failed)?;
+            let texture = rendered(exporter.render_next_texture(snapshot, &**renderer, &frames))?;
+            renderer.read_rgba8(&texture).map_err(read_failed)
         }
         Drawing::Cpu(renderer, _) => {
             texts

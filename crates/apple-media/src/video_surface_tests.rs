@@ -152,7 +152,6 @@ fn a_left_crop_is_copied_with_the_window_as_its_visible_rectangle() {
 }
 
 #[test]
-#[ignore = "pictures after the crop changes keep the window of the sample description"]
 fn a_crop_that_begins_midway_is_the_same_in_surfaces_and_copies() {
     for name in [
         "h264-two-parts-crop-in-band.mp4",

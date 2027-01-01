@@ -1112,6 +1112,33 @@ test(
 );
 
 test(
+  "a picture ahead of its sound stays on the last frame until the sound is over",
+  { skip },
+  async (t) => {
+    const { bridge, reported } = await soundingSession(t);
+    let heard = 0;
+    globalThis.stubEngine.clock = () => ({
+      step: () => ({ tick: heard, waitForFrame: false, free() {} }),
+      free() {},
+    });
+    bridge.setAudioOffset(-400);
+    await bridge.play();
+    for (const ahead of [120000, 164000]) {
+      heard = ahead;
+      await settle(40);
+      assert.equal(bridge.playing, true);
+      assert.equal(bridge.tick, 116000);
+      assert.equal(latestEngine().renders.at(-1).seconds, 116000 / 120000);
+    }
+    heard = 168000;
+    await settle(40);
+    assert.equal(bridge.playing, false);
+    assert.equal(bridge.tick, 116000);
+    assert.deepEqual(reported, []);
+  },
+);
+
+test(
   "an edit that ends the project before the playhead ends playback on the new last frame",
   { skip },
   async (t) => {
@@ -2122,6 +2149,7 @@ function scrubbedWorker() {
     worker.requests.push(message);
     worker.seeks.push({
       tick: message.tick,
+      sentAt: performance.now(),
       provisional: message.provisional,
       nearest: () =>
         reply(message, {
@@ -2252,11 +2280,11 @@ test(
     const ran = [];
     for (let count = 1; count <= 4; count += 1) {
       await until(() => worker.seeks.length === count);
-      const reached = performance.now();
+      const { sentAt } = worker.seeks.at(-1);
       if (count === 3) worker.seeks.at(-1).nearest();
       sought.push(bridge.seek(4000 * (count + 1)));
       await until(() => cancelled.length === count);
-      ran.push(cancelled.at(-1) - reached);
+      ran.push(cancelled.at(-1) - sentAt);
       assert.equal(await sought[count - 1], false);
     }
     assert.ok(ran[0] >= 90, `${ran}`);

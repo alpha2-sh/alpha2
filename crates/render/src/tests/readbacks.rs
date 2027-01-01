@@ -120,6 +120,7 @@ fn readback_buffer_pool_retains_at_most_three_idle_slots() {
         renderer
             .readback_buffers
             .acquire(renderer.gpu.device(), size, "alpha2 test readback buffer")
+            .expect("within the limit")
             .recycle();
     }
     let stats = renderer.readback_buffers.stats();

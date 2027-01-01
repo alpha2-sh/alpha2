@@ -448,7 +448,7 @@
       "profile": "debug",
       "renderer": "gpu",
       "shaderCompiler": "DXC dxcompiler.dll",
-      "stale": false
+      "stale": true
     },
     "alpha2.effect.pixelate": {
       "adapter": "Microsoft Basic Render Driver",

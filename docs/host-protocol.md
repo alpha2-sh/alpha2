@@ -80,7 +80,7 @@ Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, 
 - Plugin worker memory is outside host limits and export budgets and returns to the OS when the worker exits. Shared video-frame memory (one frame per video plugin run, e.g. 8 MiB at 1920x1080 RGBA) counts toward host RSS (and Linux `RssShmem`) until the run ends.
 - Reader memory is outside host limits and export budgets too, bounded by `--reader-memory-limit` for each [reader](#readers).
 - The response that triggers draining carries `"hostState": "draining"` after the `state` frame (concurrent responses may carry `"hostState": "draining"` before the `state` frame arrives). Requests read while `draining`, or queued when draining starts, are answered `HOST_RETIRING` without running.
-- A host that lost a capability since its last `state` frame (a hardware encoder whose test did not end in time, or a render cache directory with a stuck filesystem) sends `{"state":"ready","reason":"degraded"}` before its next answer, with every loss so far in `details.degradations`. It stays `ready` and never drains for a loss: only a client knows whether a new host already lost the same ([Keeping hosts](#keeping-hosts)).
+- A host that lost a capability since its last `state` frame (a hardware encoder whose test did not end in time, a GPU whose new device was not made or offers less than the one before, or a render cache directory with a stuck filesystem) sends `{"state":"ready","reason":"degraded"}` before its next answer, with every loss so far in `details.degradations`. It stays `ready` and never drains for a loss: only a client knows whether a new host already lost the same ([Keeping hosts](#keeping-hosts)).
 - A draining host waits indefinitely for running requests, then exits once idle and either stdin closes or 5 seconds elapse. For `device-lost` and `threads-abandoned`, it answers queued requests, stops running ones (`details.hostRetiring`), and exits once every request is answered, at the latest after the stall limit + 5 seconds.
 
 `details` is observational and may add fields; only `hostVersion` is for client compatibility checks ([Releases](#releases)):
@@ -97,7 +97,7 @@ Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, 
 | `renderer` | `gpu`, `cpu`, or `null` before renderer initialization |
 | `rendererFallback` | Reason `auto` chose CPU rendering, if applicable |
 | `hardwareDecodeFallback` | Reason `auto` decode fell back to software, if applicable |
-| `degradations` | Capabilities lost by this process that a new process may have again: `{ "kind", "name", "on", "reason" }`. `kind` is `encoder` (`name` is the FFmpeg encoder, `on` the GPU) or `render-cache` (`name` is the directory, `on` is `null`); `kind`, `name` and `on` identify a loss, `reason` is for people |
+| `degradations` | Capabilities lost by this process that a new process may have again: `{ "kind", "name", "on", "reason" }`. `kind` is `encoder` (`name` is the FFmpeg encoder, `on` the GPU), `gpu` (`name` is the adapter, `on` is `null`) or `render-cache` (`name` is the directory, `on` is `null`); `kind`, `name` and `on` identify a loss, `reason` is for people |
 | `limits` | `{ "maxMemoryShare", "maxMemoryGrowthBytes", "maxRequests", "maxHandles", "idleTimeoutMs" }` (`null` if disabled) |
 
 ### Stopped requests
@@ -154,7 +154,7 @@ Takes no extra fields. Returns `HostCapabilities` (typed in `@alpha2-sh/node`) d
 | `capabilities.release` | Host release version ([Releases](#releases)) |
 | `capabilities.projectSchemaVersion` | Supported project `schema_version` |
 | `capabilities.gpu` | GPU adapter info, tier, and `gpu.memory.budgetBytes` (DXGI local segment budget, Vulkan `VK_EXT_memory_budget` device-local heaps, or Metal recommended working set; `null` if unavailable). The host caps idle texture pools and default `inFlightBytes` at a quarter of this budget. |
-| `capabilities.decode` | Active decode mode, hardware decoders, codecs whose alpha the host keeps (`alpha`: those of `ffv1`, `gif`, `png`, `prores`, `qtrle`, `rawvideo` and `vp9` its FFmpeg decodes, color and alpha at the bit depth of the source), allowed source decoders (`sourceDecoders`), and `everyDecoder` (`true` under `--allow-every-decoder`; see [`native.md`](native.md#which-decoders-a-source-may-use)). |
+| `capabilities.decode` | Active decode mode, hardware decoders, codecs whose alpha the host keeps (`alpha`: those of `ffv1`, `gif`, `png`, `prores`, `qtrle`, `rawvideo`, `vp8` and `vp9` its FFmpeg decodes, color and alpha at the bit depth of the source), allowed source decoders (`sourceDecoders`), and `everyDecoder` (`true` under `--allow-every-decoder`; see [`native.md`](native.md#which-decoders-a-source-may-use)). |
 | `capabilities.encode` | Supported containers (`containers`), video/audio encoders (`video`, `audio`), alpha/10-bit output support (`output`), H.264/OpenH264 status, and GPU-resident encode path info. |
 | `capabilities.features` | Feature flags (including `renderer.gpu`, `renderer.cpu`, `effects.runtime`, `output.tenBit`, and `proxyGeneration`: whether the host makes proxies with [`proxy`](#proxy)). |
 | `capabilities.adapters` | Selected GPU adapter, `ALPHA2_GPU_ADAPTER` policy (default `auto`), selection reason, and all evaluated candidates (`null` on CPU renderer; see [`native.md`](native.md#which-gpu-adapter)). |
@@ -646,7 +646,7 @@ Additional control and signal rules:
 | `OUTPUT_IN_USE` | Another running export is writing the same `output`. |
 | `OUTPUT_PUBLISH_FAILED` | Render completed but move into place failed; `details.keptPath` is the kept file's absolute path. |
 | `CANCELLED` | Request canceled via `cancel` or a termination signal. |
-| `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory, `decoder-surfaces` for hardware decode surfaces), a font or effect resource is too large ([Bounded limits](security.md#bounded-limits)), or the system let the host start no thread for the request. The host keeps serving, so the request may be sent again. With `details.reader`, a file passed a limit of its [reader](#readers), and will again. |
+| `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory, `decoder-surfaces` for hardware decode surfaces), a font or effect resource is too large ([Bounded limits](security.md#bounded-limits)), the system let the host start no thread for the request, or the GPU device allows no buffer large enough to read one frame back (the message names both sizes; a smaller canvas fits). The host keeps serving, so the request may be sent again. With `details.reader`, a file passed a limit of its [reader](#readers), and will again. |
 | `INVALID_EMIT` | Extractor or processor emitted a value or media record refused by the session (`details`: `{ "index", "reason" }`). |
 | `EXTRACTOR_FAILED` | Extractor or processor returned `error`/status `1`, emitted no blocks for a requested `audio` output or no frames for a `video_matte` output, or failed client-side emit checks. |
 | `EXTRACTOR_TIMEOUT` | Client did not acknowledge a step within `--extract-step-timeout`. |
@@ -675,7 +675,7 @@ Additional control and signal rules:
 | `INTERNAL` | Host or engine defect; a request panic drains the host with `defect`. |
 | `ALPHA2_ERROR` | Uncategorized failure. |
 
-- Core engine codes (`INVALID_INPUT`, `MISSING_INPUT`, `INCOMPLETE_COMPOSITION`, `EFFECT_ERROR`, `ENCODE_ERROR`, `MEDIA_DAMAGED`, `GPU_DEVICE_LOST`, `GPU_DEVICE_HUNG`, `GPU_TIMEOUT`, `INTERNAL`, `ALPHA2_ERROR`) are shared with the browser engine.
+- Core engine codes (`INVALID_INPUT`, `MISSING_INPUT`, `INCOMPLETE_COMPOSITION`, `EFFECT_ERROR`, `ENCODE_ERROR`, `MEDIA_DAMAGED`, `GPU_DEVICE_LOST`, `GPU_DEVICE_HUNG`, `GPU_TIMEOUT`, `RESOURCE_LIMIT`, `INTERNAL`, `ALPHA2_ERROR`) are shared with the browser engine.
 - Failed `export` responses also carry `error.failure` (`ExportFailure` in `alpha2/export-failure`, consumed by `alpha2/export-retry`): failure class `code` (`OUT_OF_MEMORY`, `DEVICE_LOST`, `INVALID_INPUT`, `CANCELLED`, `RESOURCE_BUSY`, `DEFECT`, etc.), `phase`, `stage`, `frameIndex`, `hostCode`, and `diagnostics` for the first failure. `RESOURCE_BUSY` (`ENCODER_BUSY`, `MEDIA_BUSY`) includes `retryAfterMs`; `DEFECT` (`INTERNAL`) retries once immediately on a fresh host.
 
 ## Security

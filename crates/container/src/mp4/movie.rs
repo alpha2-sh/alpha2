@@ -290,7 +290,7 @@ fn parse_tkhd(tkhd: &RawBox, trak: &mut Trak, movie_matrix: Matrix) -> Result<()
     Ok(())
 }
 
-fn parse_elst(elst: &RawBox) -> Result<Vec<Edit>, DemuxError> {
+pub(crate) fn parse_elst(elst: &RawBox) -> Result<Vec<Edit>, DemuxError> {
     let mut reader = Reader::new(elst.payload(), "elst");
     let (version, _) = reader.version_flags()?;
     let declared = reader.u32()? as usize;

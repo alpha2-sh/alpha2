@@ -72,8 +72,8 @@ fn drop_zone_chroma_to(uv: vec2f, amount: f32) -> vec4f {
 }
 
 fn drop_zone_blocks(uv: vec2f, f: f32) -> f32 {
-    let big = floor(uv * vec2f(4.0, 2.0));
-    let small = floor(uv * vec2f(8.0, 4.0));
+    let big = builtin_grid_cell(uv, vec2f(4.0, 2.0));
+    let small = builtin_grid_cell(uv, vec2f(8.0, 4.0));
     let wide = step(0.48, drop_zone_hash(big.x, f, 1u));
     let chunks = step(0.56, drop_zone_hash(small.x + small.y * 8.0, f, 2u));
     let cut = builtin_smoothstep(-0.035, 0.035, uv.x - mix(0.18, 0.78, drop_zone_hash(f, 0.0, 3u)));
@@ -93,7 +93,7 @@ fn gl_transition(uv: vec2f) -> vec4f {
     let block = drop_zone_blocks(uv, f);
     var local_reveal = clamp(
         reveal + (block - 0.5) * params.block_amount * glitch
-            + (drop_zone_hash(f, floor(uv.y * 9.0), 6u) - 0.5) * 0.18 * glitch,
+            + (drop_zone_hash(f, builtin_grid_cell(uv, vec2f(9.0)).y, 6u) - 0.5) * 0.18 * glitch,
         0.0,
         1.0,
     );

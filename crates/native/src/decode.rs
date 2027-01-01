@@ -7,8 +7,8 @@ use std::io::{Read, Seek};
 use std::time::{Duration, Instant};
 
 use crate::alpha::{AlphaCompanion, RawFrame};
+use crate::continuity::Continuity;
 use crate::expected_pictures::{ExpectedPictures, Missing};
-use crate::file_end::FileEnd;
 use crate::recovery::{
     DecodeDiagnostics, DecodePolicy, FfmpegRecovery, Recovery, WorkBudget,
     audio_timestamp_in_range, submit_packet,
@@ -42,9 +42,9 @@ use alpha2_ffmpeg_bridge::{
     codec_parameters_extradata, packet_bytes,
 };
 use alpha2_media::{
-    AudioBlock, CancelToken, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest, DecodeResult,
-    DecodedVideoFrame, Decoder, MAX_AUDIO_CHANNELS, Orientation, SampleAspectRatio, SourceAlpha,
-    Speaker, SpeakerLayout, StreamAlpha, StreamInfo, StreamKind,
+    AudioBlock, CancelToken, ColorMetadata, ContainerCrop, DecodeError, DecodeEvent, DecodeRequest,
+    DecodeResult, DecodedVideoFrame, Decoder, MAX_AUDIO_CHANNELS, Orientation, SampleAspectRatio,
+    SourceAlpha, Speaker, SpeakerLayout, StreamAlpha, StreamInfo, StreamKind,
 };
 use alpha2_time::{FrameRate, MediaTime, PictureClock, TICKS_PER_SECOND};
 use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecParameters, AVCodecRef, AVPacket};
@@ -134,7 +134,7 @@ pub fn probe(source: impl Into<SourceLocation>) -> Result<ProbeResult, DecodeErr
 
 /// Software video decoder with exact timestamp conversion and drain semantics.
 pub struct NativeDecoder {
-    file_end: FileEnd,
+    continuity: Continuity,
     pub(crate) input: DemuxInput,
     pub(crate) streams: Vec<StreamInfo>,
     pub(crate) video_index: usize,
@@ -150,6 +150,7 @@ pub struct NativeDecoder {
     pub(crate) orientation: Orientation,
     /// The probed pixel aspect ratio: the container's declaration, else the codec parameters'.
     pub(crate) sample_aspect_ratio: SampleAspectRatio,
+    pub(crate) container_crop: ContainerCrop,
     /// The color the stream's tags describe, as probed.
     pub(crate) color: Option<ColorMetadata>,
     /// The project's declared color, which overrides every tag ([`Self::declare_color`]).
@@ -349,7 +350,7 @@ enum AudioContinuity {
 /// the browser host) brings it to the project rate.
 pub struct NativeAudioDecoder {
     pub(crate) source: SourceLocation,
-    file_end: FileEnd,
+    continuity: Continuity,
     pub(crate) input: DemuxInput,
     input_position: InputPosition,
     pub(crate) streams: Vec<StreamInfo>,
@@ -562,7 +563,7 @@ impl NativeAudioDecoder {
         let channel_count = speakers.channels();
         let output_layout = ffmpeg_layout(&speakers)?;
         Ok(Self {
-            file_end: FileEnd::default(),
+            continuity: Continuity::of_sound(),
             source,
             input,
             input_position: InputPosition::Opened,
@@ -717,6 +718,7 @@ impl NativeAudioDecoder {
 
     /// Forgets everything decoded; the next output is no earlier than `first`.
     fn restart(&mut self, first: Option<i64>) {
+        self.continuity.sought();
         self.converter = None;
         self.timeline.restart(self.channel_count, first);
         self.pending.iter_mut().for_each(VecDeque::clear);
@@ -922,10 +924,19 @@ impl NativeAudioDecoder {
     fn end_input(&mut self, cancel: &CancelToken) -> Result<(), DecodeError> {
         self.demux_eof = true;
         if self
-            .file_end
-            .is_cut_off(&mut self.input, self.audio_index, cancel)?
+            .continuity
+            .lost_at_end(&mut self.input, self.audio_index, cancel)?
         {
             self.recovery.cut_off(None)?;
+        }
+        Ok(())
+    }
+
+    fn send_end(&mut self) -> Result<(), DecodeError> {
+        match self.decoder.send_packet(None) {
+            Ok(()) | Err(RsmpegError::DecoderFlushedError) => self.decoder_flushed = true,
+            Err(RsmpegError::DecoderFullError) => {}
+            Err(error) => self.recovery.error(error, "flush", None)?,
         }
         Ok(())
     }
@@ -970,15 +981,7 @@ impl NativeAudioDecoder {
             }
             if self.demux_eof {
                 if !self.decoder_flushed {
-                    match self.decoder.send_packet(None) {
-                        Ok(()) | Err(RsmpegError::DecoderFlushedError) => {}
-                        Err(RsmpegError::DecoderFullError) => continue,
-                        Err(error) => {
-                            self.recovery.error(error, "flush", None)?;
-                            continue;
-                        }
-                    }
-                    self.decoder_flushed = true;
+                    self.send_end()?;
                     continue;
                 }
                 if self.repair_audio == AudioContinuity::Damaged {
@@ -1016,9 +1019,10 @@ impl NativeAudioDecoder {
                 continue;
             }
             budget.advanced();
-            if packet.flags & i32::try_from(ffi::AV_PKT_FLAG_CORRUPT).expect("flag fits i32") != 0 {
-                self.recovery
-                    .corrupt("audio packet", crate::recovery::pts(packet.pts))?;
+            if self
+                .continuity
+                .is_corrupt(&packet, &mut self.input, &mut self.recovery, cancel)?
+            {
                 self.repair_audio = AudioContinuity::Damaged;
                 continue;
             }
@@ -1388,11 +1392,12 @@ impl NativeDecoder {
             .iter()
             .find(|stream| stream.index == video_index)
             .ok_or(DecodeError::OutOfRange)?;
-        if let Some((width, height)) = selected.dimensions {
+        if let Some((width, height)) = selected.uncropped_dimensions() {
             check_frame_size(width, height)?;
         }
         let orientation = selected.orientation;
         let sample_aspect_ratio = selected.sample_aspect_ratio;
+        let container_crop = selected.container_crop;
         // HDR decodes like any 10-bit stream; the renderer tone-maps it or the project refuses it.
         let color = selected.color;
         let alpha = selected.alpha.carried();
@@ -1416,12 +1421,18 @@ impl NativeDecoder {
         let time_base = recipe.time_base;
         let decoder = recipe.open()?;
         let (prefetched, clock) = read_picture_clock(&mut input, video_index, time_base);
-        let (alpha, alpha_dropped) =
-            alpha_companion(alpha, &prefetched, video_index, threads, time_base)?;
+        let (alpha, alpha_dropped) = alpha_companion(
+            alpha,
+            &prefetched,
+            video_index,
+            decoder.codec_id,
+            threads,
+            time_base,
+        )?;
         let expected = ExpectedPictures::of(decoder.codec_id, &recipe.record());
         Ok(Self {
             time_base,
-            file_end: FileEnd::default(),
+            continuity: Continuity::of_pictures(),
             input,
             streams: probed.streams,
             video_index,
@@ -1433,6 +1444,7 @@ impl NativeDecoder {
             entry_refusal: None,
             orientation,
             sample_aspect_ratio,
+            container_crop,
             color,
             declared_color: None,
             video_scaler: crate::convert::FrameScaler::default(),
@@ -1487,11 +1499,12 @@ impl NativeDecoder {
             .iter()
             .find(|stream| stream.index == video_index)
             .ok_or_else(|| HardwareOpenError::new(SourceUnavailable, DecodeError::OutOfRange))?;
-        if let Some((width, height)) = selected.dimensions {
+        if let Some((width, height)) = selected.uncropped_dimensions() {
             check_frame_size(width, height).map_err(unavailable)?;
         }
         let orientation = selected.orientation;
         let sample_aspect_ratio = selected.sample_aspect_ratio;
+        let container_crop = selected.container_crop;
         let color = selected.color;
         let alpha = selected.alpha.carried();
         if selected.color.is_some_and(ColorMetadata::is_hdr) {
@@ -1598,13 +1611,19 @@ impl NativeDecoder {
             .open()
             .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
         let (prefetched, clock) = read_picture_clock(&mut input, video_index, time_base);
-        let (alpha, alpha_dropped) =
-            alpha_companion(alpha, &prefetched, video_index, threads, time_base)
-                .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
+        let (alpha, alpha_dropped) = alpha_companion(
+            alpha,
+            &prefetched,
+            video_index,
+            decoder.codec_id,
+            threads,
+            time_base,
+        )
+        .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
         let expected = ExpectedPictures::of(decoder.codec_id, &recipe.record());
         Ok(Self {
             time_base,
-            file_end: FileEnd::default(),
+            continuity: Continuity::of_pictures(),
             input,
             streams: probed.streams,
             video_index,
@@ -1616,6 +1635,7 @@ impl NativeDecoder {
             entry_refusal: None,
             orientation,
             sample_aspect_ratio,
+            container_crop,
             color,
             declared_color: None,
             video_scaler: crate::convert::FrameScaler::default(),
@@ -1636,7 +1656,7 @@ impl NativeDecoder {
         })
     }
 
-    /// Whether this decoder decodes an alpha stream beside its pictures (VP9 alpha).
+    /// Whether this decoder decodes an alpha stream beside its pictures (VP8 and VP9 alpha).
     #[must_use]
     pub const fn decodes_alpha_stream(&self) -> bool {
         self.alpha.is_some()
@@ -1747,6 +1767,7 @@ impl NativeDecoder {
         if declared.is_none() && converted.color == Some(ColorMetadata::UNDECLARED) {
             converted.color = None;
         }
+        converted.visible_rect = self.container_crop.of(converted.visible_rect);
         converted.orientation = self.orientation;
         converted.sample_aspect_ratio = self.picture_sample_aspect_ratio(frame);
         Ok(converted)
@@ -1777,6 +1798,7 @@ impl NativeDecoder {
         self.recovery.reset_progress();
         self.times.flush();
         self.expected.flush();
+        self.continuity.sought();
         self.decoder.flush_buffers();
         if let Some(companion) = &mut self.alpha {
             companion.flush();
@@ -2153,8 +2175,8 @@ impl NativeDecoder {
     fn end_input(&mut self, cancel: &CancelToken) -> Result<(), DecodeError> {
         self.demux_eof = true;
         if self
-            .file_end
-            .is_cut_off(&mut self.input, self.video_index, cancel)?
+            .continuity
+            .lost_at_end(&mut self.input, self.video_index, cancel)?
         {
             self.recovery.cut_off(None)?;
         }
@@ -2228,9 +2250,10 @@ impl NativeDecoder {
             }
             budget.advanced();
             self.note_record(&packet);
-            if packet.flags & i32::try_from(ffi::AV_PKT_FLAG_CORRUPT).expect("flag fits i32") != 0 {
-                self.recovery
-                    .corrupt("video packet", crate::recovery::pts(packet.pts))?;
+            if self
+                .continuity
+                .is_corrupt(&packet, &mut self.input, &mut self.recovery, cancel)?
+            {
                 continue;
             }
             if self.next_record.is_none() {
@@ -2390,7 +2413,7 @@ const NO_ALPHA_STREAM: &str = "its blocks carry no alpha data";
 pub fn alpha_dropped_reason(stream: &StreamInfo) -> Option<&'static str> {
     match stream.alpha.carried()? {
         SourceAlpha::HevcAuxiliaryLayer => Some(HEVC_ALPHA_NOT_DECODED),
-        SourceAlpha::Vp9SideData | SourceAlpha::Planar => None,
+        SourceAlpha::BlockAddition | SourceAlpha::Planar => None,
     }
 }
 
@@ -2398,10 +2421,11 @@ fn alpha_companion(
     alpha: Option<SourceAlpha>,
     prefetched: &Prefetched,
     video_index: usize,
+    codec_id: ffi::AVCodecID,
     threads: i64,
     time_base: AVRational,
 ) -> Result<(Option<AlphaCompanion>, Option<DroppedLayer>), DecodeError> {
-    if alpha != Some(SourceAlpha::Vp9SideData) {
+    if alpha != Some(SourceAlpha::BlockAddition) {
         return Ok((None, None));
     }
     if !first_packet(prefetched, video_index).is_some_and(crate::alpha::carries_alpha_stream) {
@@ -2413,7 +2437,10 @@ fn alpha_companion(
             }),
         ));
     }
-    Ok((Some(AlphaCompanion::open(threads, time_base)?), None))
+    Ok((
+        Some(AlphaCompanion::open(codec_id, threads, time_base)?),
+        None,
+    ))
 }
 
 /// `FFmpeg` decodes no HEVC auxiliary alpha layer or MV-HEVC view.
@@ -2447,18 +2474,16 @@ fn source_alpha(
     metadata: Option<rsmpeg::avutil::AVDictionaryRef<'_>>,
     parameters: &rsmpeg::avcodec::AVCodecParameters,
 ) -> StreamAlpha {
-    let tagged = || {
-        metadata
-            .and_then(|metadata| {
-                metadata
-                    .get(c"alpha_mode", None, 0)
-                    .map(|entry| entry.value().to_bytes() == b"1")
-            })
-            .unwrap_or(false)
-    };
+    let tagged = metadata
+        .and_then(|metadata| {
+            metadata
+                .get(c"alpha_mode", None, 0)
+                .map(|entry| entry.value().to_bytes() == b"1")
+        })
+        .unwrap_or(false);
     match parameters.codec_id {
-        ffi::AV_CODEC_ID_VP9 if tagged() => {
-            return StreamAlpha::Carried(SourceAlpha::Vp9SideData);
+        ffi::AV_CODEC_ID_VP8 | ffi::AV_CODEC_ID_VP9 if tagged => {
+            return StreamAlpha::Carried(SourceAlpha::BlockAddition);
         }
         ffi::AV_CODEC_ID_HEVC
             if alpha2_container::parameter_sets::hevc_layers(
@@ -2643,6 +2668,7 @@ pub const ALPHA_DECODERS: &[(&str, &str)] = &[
     ("prores", "prores"),
     ("qtrle", "qtrle"),
     ("rawvideo", "rawvideo"),
+    ("vp8", "vp8"),
     ("vp9", "vp9"),
 ];
 
@@ -2743,14 +2769,16 @@ pub(crate) fn open_input(source: &SourceLocation) -> Result<DemuxInput, DecodeEr
             )
         }
     };
-    opened.map_err(|error| match error {
+    let mut input = opened.map_err(|error| match error {
         OpenInputError::Path(error) => DecodeError::Unsupported(format!("media path {error}")),
         OpenInputError::Refused(format) => DecodeError::Unsupported(format!(
             "the file is {format} input, which is not a container alpha2 reads"
         )),
         OpenInputError::Read(error) => read_failure(&error),
         OpenInputError::Ffmpeg(error) => adapter_error(error),
-    })
+    })?;
+    crate::picture_edits::place_pictures(&mut input, source)?;
+    Ok(input)
 }
 
 /// A source reader's failure as the decode error it is.
@@ -2898,12 +2926,14 @@ pub(crate) fn probe_context(
                 || "unknown".to_owned(),
                 |codec| codec.name().to_string_lossy().into_owned(),
             );
-            let dimensions = (kind == StreamKind::Video).then(|| {
+            let uncropped = (kind == StreamKind::Video).then(|| {
                 (
                     u32::try_from(parameters.width).unwrap_or(0),
                     u32::try_from(parameters.height).unwrap_or(0),
                 )
             });
+            let declared_crop = alpha2_ffmpeg_bridge::stream_crop(&parameters);
+            let dimensions = uncropped.map(|size| declared_crop.size_of(size));
             let frame_rate = guessed_frame_rate(stream);
             Some(StreamInfo {
                 index,
@@ -2911,6 +2941,11 @@ pub(crate) fn probe_context(
                 codec,
                 duration: timestamp(stream.duration, stream.time_base),
                 dimensions,
+                container_crop: if dimensions == uncropped {
+                    ContainerCrop::default()
+                } else {
+                    declared_crop
+                },
                 frame_rate,
                 sample_rate: (parameters.sample_rate > 0)
                     .then(|| u32::try_from(parameters.sample_rate).unwrap_or(0)),
@@ -2935,7 +2970,7 @@ pub(crate) fn probe_context(
                 } else {
                     StreamAlpha::Unknown
                 },
-                frame_bytes: dimensions
+                frame_bytes: uncropped
                     .and_then(|size| decoded_frame_bytes(parameters.format, size)),
                 language: metadata_text(stream.metadata(), c"language"),
                 title: metadata_text(stream.metadata(), c"title"),

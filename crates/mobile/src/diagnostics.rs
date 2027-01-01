@@ -63,6 +63,13 @@ pub(crate) fn report_panics() {
 }
 
 #[cfg(test)]
+pub(crate) fn listener_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
@@ -85,6 +92,7 @@ mod tests {
 
     #[test]
     fn a_listener_gets_diagnostic_lines_and_panics_with_their_location() {
+        let _turn = listener_turn();
         let kept = Arc::new(Kept(Mutex::new(Vec::new())));
         set_diagnostic_listener(Some(Arc::clone(&kept) as Arc<dyn DiagnosticListener>));
         report_panics();

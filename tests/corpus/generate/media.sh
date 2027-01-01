@@ -256,6 +256,8 @@ done
   -c:a pcm_u8 -flags:a +bitexact -metadata title=Tone audio-u8-odd.wav
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=0.3*sin(2*PI*300*t)|0.2*sin(2*PI*500*t):c=stereo:s=48000:d=0.1" \
   -c:a pcm_s16le -flags:a +bitexact audio-stereo-pcm.wav
+"${FFMPEG[@]}" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1" \
+  -c:a alac -fflags +bitexact -flags:a +bitexact audio-alac.m4a
 # Two audio streams, stereo then quad, for clip stream and channel selection.
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=0.1|0.2:c=stereo:s=48000:d=0.1" \
   -f lavfi -i "aevalsrc=0.3|0.4|0.5|0.6:c=quad:s=48000:d=0.1" -map 0:a -map 1:a \
@@ -301,6 +303,11 @@ tones() {
 # At this bit rate the encoder writes syncframes of three blocks, and the muxer puts two in a packet.
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=$(tones FL FR FC SL SR):c=5.0(side):s=48000:d=0.5" \
   -c:a eac3 -b:a 1536k -flags:a +bitexact audio-eac3-three-blocks.mp4
+python3 "$here/stereo-entry.py" audio-ac3-5.1.mp4 audio-ac3-5.1-stereo-entry.mp4
+"${FFMPEG[@]}" -f lavfi -i sine=frequency=440:sample_rate=48000:duration=0.5 \
+  -c:a eac3 -b:a 96k -flags:a +bitexact .mono.mp4
+python3 "$here/stereo-entry.py" .mono.mp4 audio-eac3-mono-stereo-entry.mp4
+rm -f .mono.mp4
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=$(tones FL FR FC LFE SL SR):c=5.1(side):s=48000:d=0.3" \
   -c:a dca -strict -2 -flags:a +bitexact -fflags +bitexact audio-dts-5.1.mkv
 # FFmpeg warns that FLAC names no 4.0; the muxer declares it in the comment.
@@ -472,6 +479,14 @@ geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if(lt(X,16),0,if(lt(X,32),128,25
 geq=lum='40+6*N':cb=128:cr=128:a='250-8*N'" \
     -frames:v 30 -an -c:v libvpx-vp9 -pix_fmt yuva420p -lossless 1 -g 10 -threads 1 \
     -fflags +bitexact -flags:v +bitexact vp9-alpha-gop.webm
+  "${ENCODE[@]}" -f lavfi -i "color=c=0x00ff00:s=64x48:r=30:d=0.4,format=yuva420p,\
+geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if(lt(X,16),0,if(lt(X,32),128,255))'" \
+    -an -c:v libvpx -pix_fmt yuva420p -auto-alt-ref 0 -b:v 4M -threads 1 \
+    -fflags +bitexact -flags:v +bitexact vp8-alpha.webm
+  "${ENCODE[@]}" -f lavfi -i "nullsrc=s=192x128:r=30,format=yuva420p,\
+geq=lum='40+6*N':cb=128:cr=128:a='250-8*N'" \
+    -frames:v 30 -an -c:v libvpx -pix_fmt yuva420p -auto-alt-ref 0 -b:v 4M -g 10 -threads 1 \
+    -fflags +bitexact -flags:v +bitexact vp8-alpha-gop.webm
   # Lossless BT.709 limited, so a browser's conversion can be compared with the frame's planes.
   "${ENCODE[@]}" -f lavfi -i "color=gray:size=256x64:rate=30:duration=0.5,format=yuv420p,geq=\
 lum='if(lt(Y,32),16+219*X/255,if(lt(X,64),110,if(lt(X,128),145,if(lt(X,192),80,170))))':\
@@ -521,6 +536,12 @@ PATCH
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy -bsf:v h264_metadata=crop_left=8 h264-bt709-crop-left.mp4
   # A bottom crop, so a hardware surface is taller than the picture.
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy -bsf:v h264_metadata=crop_bottom=6 h264-bt709-crop-bottom.mp4
+  "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy .whole.mp4
+  python3 "$here/container-crop.py" .whole.mp4 h264-clap.mp4 8 16 10 20
+  "${FFMPEG[@]}" -i h264-clap.mp4 -map 0:v -c copy h264-pixel-crop.mkv
+  "${FFMPEG[@]}" -display_rotation:v 90 -i h264-bt709-crop-left.mp4 -map 0:v -c copy -aspect 5:3 .whole.mp4
+  python3 "$here/container-crop.py" .whole.mp4 h264-clap-turned.mp4 8 16 10 20
+  rm -f .whole.mp4
   # Unspecified colour a copy must not assume is BT.709 (`colr` renamed `free`).
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy \
     -bsf:v h264_metadata=colour_primaries=2:transfer_characteristics=2:matrix_coefficients=2 .range-only.mp4
@@ -547,6 +568,14 @@ PATCH
   python3 "$here/two-stsd.py" .first.mp4 h264-bt709-level.mp4 h264-bt709-two-stsd.mp4
   python3 "$here/two-edits.py" .first.mp4 h264-two-edits.mp4 2048:500 17920:500
   rm -f .first.mp4
+  "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0 -c copy .whole.mp4
+  python3 "$here/edits.py" .whole.mp4 h264-edit-gap.mp4 1024:700,-1:300,16384:900 1024:700,-1:300,49024:900
+  python3 "$here/edits.py" .whole.mp4 h264-edit-mid-picture.mp4 9165:1000 26464:1000
+  python3 "$here/edits.py" .whole.mp4 h264-edit-first-offset.mp4 0:2067 1024:2000
+  python3 "$here/edits.py" .whole.mp4 h264-edits-off-grid.mp4 9165:410,20000:605 26464:410,60325:605
+  rm -f .whole.mp4
+  "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0 -c copy \
+    -movflags +frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets h264-fragmented-negative-offsets.mp4
   "${ENCODE[@]}" -f lavfi -i testsrc2=size=160x96:rate=30 -frames:v 15 -an -c:v libx264 -profile:v high \
     -pix_fmt yuv420p -crf 26 -bf 0 -g 30 -x264-params threads=1:sliced-threads=0:ref=3 \
     -flags:v +bitexact -video_track_timescale 15360 .high.mp4
@@ -555,6 +584,14 @@ PATCH
     -flags:v +bitexact -video_track_timescale 15360 .baseline.mp4
   python3 "$here/join-mp4.py" .high.mp4 .baseline.mp4 h264-joined-profiles.mp4
   rm -f .high.mp4 .baseline.mp4
+  for size in 320x180 180x320; do
+    "${ENCODE[@]}" -f lavfi -i color=red:size="$size":rate=30 -frames:v 15 -an -c:v libx264 -profile:v high \
+      -pix_fmt yuv420p -crf 26 -g 30 -x264-params threads=1:sliced-threads=0 \
+      -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv \
+      -flags:v +bitexact -video_track_timescale 15360 ".$size.mp4"
+  done
+  python3 "$here/join-mp4.py" .320x180.mp4 .180x320.mp4 h264-joined-turned.mp4
+  rm -f .320x180.mp4 .180x320.mp4
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy .no-vui.mp4
   python3 "$here/no-vui.py" .no-vui.mp4 h264-bt709-no-vui.mp4
   rm -f .no-vui.mp4
@@ -592,6 +629,48 @@ PATCH
       -an -c:v "$codec" "${options[@]}" -pix_fmt "$format" \
       -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv \
       -flags:v +bitexact "$name.mp4"
+  done
+  for spec in h264:libx264:yuv420p hevc:libx265:yuv420p10le; do
+    IFS=: read -r name codec format <<<"$spec"
+    case "$codec" in
+      libx264) options=(-profile:v high -x264-params threads=1:sliced-threads=0:repeat-headers=1) ;;
+      libx265) options=(-tag:v hvc1 -x265-params log-level=0:pools=1:frame-threads=1:repeat-headers=1) ;;
+    esac
+    "${ENCODE[@]}" -f lavfi -i testsrc2=size=320x180:rate=30 -frames:v 30 \
+      -vf "scale=out_color_matrix=bt709:out_range=pc,format=$format,setsar=4/3,setparams=range=pc:color_primaries=bt709:color_trc=bt709:colorspace=bt709" \
+      -an -c:v "$codec" -pix_fmt "$format" -crf 20 -g 15 -bf 2 "${options[@]}" -flags:v +bitexact \
+      -color_range pc -color_primaries bt709 -color_trc bt709 -colorspace bt709 "$name-full-range.mp4"
+    python3 "$here/strip-sets.py" "$name-full-range.mp4" "$name-full-range-sets-in-band.mp4"
+    used=(format=yuv420p,scale=out_range=pc,setsar=4/3,setparams=range=pc -color_range pc)
+    case "$codec" in
+      libx264) plain=(-x264-params threads=1:sliced-threads=0) located=("${plain[@]}:chromaloc=2") ;;
+      libx265) plain=(-tag:v hvc1 -x265-params log-level=0:pools=1:frame-threads=1) located=("${plain[@]}:chromaloc=2") ;;
+    esac
+    "${ENCODE[@]}" -f lavfi -i testsrc2=size=128x96:rate=30 -frames:v 1 -an -c:v "$codec" \
+      -pix_fmt yuv420p "${plain[@]}" -flags:v +bitexact .unused.mp4
+    "${ENCODE[@]}" -f lavfi -i testsrc2=size=128x90:rate=30 -frames:v 15 -vf "${used[@]}" -an -c:v "$codec" \
+      -pix_fmt yuv420p "${located[@]}" -flags:v +bitexact .used.mp4
+    python3 "$here/two-sps.py" .unused.mp4 .used.mp4 "$name-two-sps.mp4"
+    rm -f .unused.mp4 .used.mp4
+  done
+  for spec in av1-pq-untagged.mp4:libaom-av1:pq av1-bt601-full-untagged.mp4:libaom-av1:full \
+    vp9-pq-vpcc.mp4:libvpx-vp9:pq vp9-bt601-full-untagged.webm:libvpx-vp9:full; do
+    IFS=: read -r name codec kind <<<"$spec"
+    case "$codec" in
+      libaom-av1) options=(-cpu-used 8 -row-mt 0 -threads 1 -crf 30) ;;
+      libvpx-vp9) options=(-threads 1 -crf 30 -b:v 0) ;;
+    esac
+    case "$kind" in
+      pq) color=(smpte2084:bt2020:bt2020nc:tv yuv420p10le) ;;
+      full) color=(smpte170m:smpte170m:smpte170m:pc yuv420p) ;;
+    esac
+    IFS=: read -r transfer primaries matrix range <<<"${color[0]}"
+    "${ENCODE[@]}" -f lavfi -i testsrc2=size=128x96:rate=30 -frames:v 15 \
+      -vf "scale=out_color_matrix=$matrix:out_range=$range,format=${color[1]},setparams=range=$range:color_primaries=$primaries:color_trc=$transfer:colorspace=$matrix" \
+      -an -c:v "$codec" -pix_fmt "${color[1]}" "${options[@]}" -fflags +bitexact -flags:v +bitexact \
+      -color_range "$range" -color_primaries "$primaries" -color_trc "$transfer" -colorspace "$matrix" ".$name"
+    python3 "$here/untag.py" ".$name" "$name"
+    rm -f ".$name"
   done
   # Phone-style HEVC Main 10 HLG.
   "${ENCODE[@]}" -f lavfi -i testsrc2=size=320x180:rate=30 -frames:v 12 \
@@ -737,6 +816,11 @@ drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
     -metadata title=Tone audio-mp3-mpeg2-id3v1.mp3
   "${ENCODE[@]}" -f lavfi -i sine=frequency=440:sample_rate=8000:duration=0.5 -c:a libmp3lame \
     -b:a 16k -flags:a +bitexact -id3v2_version 0 audio-mp3-mpeg25-info.mp3
+  "${ENCODE[@]}" -f lavfi -i sine=frequency=440:sample_rate=44100:duration=0.5 -c:a libmp3lame \
+    -b:a 64k -flags:a +bitexact -write_xing 0 -id3v2_version 0 .mono.mp3
+  "${FFMPEG[@]}" -i .mono.mp3 -c copy .mono.mp4
+  python3 "$here/stereo-entry.py" .mono.mp4 audio-mp3-mono-stereo-entry.mp4
+  rm -f .mono.mp3 .mono.mp4
 
   part() {
     local target="$1" source="$2" format="$3"

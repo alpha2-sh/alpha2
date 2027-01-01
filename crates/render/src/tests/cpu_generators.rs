@@ -204,6 +204,67 @@ fn grid_matches() {
     );
 }
 
+fn far_away(mut rest: Params) -> Params {
+    rest.push(("offset", vec2([10_000.0, 10_000.0])));
+    rest.push(("rotation", float(3600.0)));
+    rest
+}
+
+#[test]
+fn a_generator_moved_to_the_end_of_its_range_matches() {
+    let turned = |mut rest: Params| {
+        rest.push(("offset", vec2([-10_000.0, 9_999.999])));
+        rest.push(("rotation", float(-3599.0)));
+        rest
+    };
+    check_generator(
+        "fractal-noise",
+        &[
+            (far_away(Vec::new()), Tolerance::Close),
+            (far_away(vec![("scale", float(256.0))]), Tolerance::Close),
+            (
+                turned(vec![("stretch", vec2([0.05, 0.05]))]),
+                Tolerance::Close,
+            ),
+        ],
+    );
+    check_generator(
+        "cellular-noise",
+        &[
+            (far_away(Vec::new()), Tolerance::Close),
+            (far_away(vec![("scale", float(256.0))]), Tolerance::Close),
+            (turned(Vec::new()), Tolerance::Close),
+        ],
+    );
+    for name in ["checkerboard", "grid"] {
+        check_generator(
+            name,
+            &[
+                (far_away(Vec::new()), Tolerance::Edges),
+                (far_away(vec![("size", float(0.05))]), Tolerance::Edges),
+                (turned(vec![("size", float(0.07))]), Tolerance::Edges),
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_checkerboard_moved_by_whole_squares_and_turned_whole_turns_is_the_same() {
+    let size = RenderSize::new(64, 32).expect("size");
+    let board = |offset: [f32; 2], rotation: f32| {
+        drawn(
+            "checkerboard",
+            size,
+            &vec![
+                ("size", float(0.125)),
+                ("offset", vec2(offset)),
+                ("rotation", float(rotation)),
+            ],
+        )
+    };
+    assert_eq!(board([10_000.0, -10_000.0], 3600.0), board([0.0, 0.0], 0.0));
+}
+
 #[test]
 fn every_generator_has_a_kernel_and_is_a_project_effect() {
     use crate::EffectCatalog as _;

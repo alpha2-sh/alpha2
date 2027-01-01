@@ -355,6 +355,9 @@ impl StillSession {
         let frames = FramesWithText::new(supply, &texts).with_stop(&self.cancel);
         match &host.renderer {
             RendererBackend::Gpu(renderer) => {
+                renderer
+                    .check_rgba8_readback(self.size)
+                    .map_err(HostPipelineError::from_error)?;
                 let texture =
                     rendered(exporter.render_next_texture(&self.snapshot, &**renderer, &frames))?;
                 renderer

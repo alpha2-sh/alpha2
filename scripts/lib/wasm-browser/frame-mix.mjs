@@ -83,3 +83,63 @@ report({
 });
 `;
 }
+
+export function coverOfAnotherShape() {
+  return `
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+const { FrameSupply } = await import("/packages/js/alpha2/dist/frame-supply.js");
+await init();
+const width = 320, height = 180;
+const FRAME = 4000;
+const range = { start: 0, end: 30 * FRAME };
+const track = (id) => ({ id, name: id, kind: "video", clips: [{ id, source_id: id, timeline_range: range, source_range: range }] });
+const engine = await gpuEngine(WebEffectRegistry);
+engine.loadProject(JSON.stringify({
+  schema_version: 1, id: "cover", name: "Cover",
+  settings: { width, height, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: ["under", "cover"].map((id) => ({ id, kind: "video", locator: id + ".mp4" })),
+  timeline: { tracks: [track("under"), track("cover")] },
+}));
+const picture = (id, upright, timestamp) => {
+  const canvas = new OffscreenCanvas(upright ? height : width, upright ? width : height);
+  const context = canvas.getContext("2d");
+  context.fillStyle = id === "cover" ? "#ffffff" : "#606060";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  return new VideoFrame(canvas, { timestamp, alpha: "discard" });
+};
+const supply = new FrameSupply(engine, { videoConversion: "browser" });
+const shown = async (index, upright) => {
+  const decoded = [];
+  const time = BigInt(index * FRAME);
+  await duringVideoImport(engine, () => supply.supply(time, {
+    width, height,
+    liveSourceIds: new Set(["under", "cover"]),
+    opaqueOf: (id) => id === "cover" ? { width, height } : null,
+    getLayer: (id) => ({ id, kind: "video" }),
+    pixelsFor: async ({ id }, seconds) => {
+      decoded.push(id);
+      return { kind: "video-frame", frame: picture(id, id === "cover" && upright, Math.round(seconds * 1e6)) };
+    },
+    isCurrent: () => true,
+  }));
+  const ticket = engine.beginExportAt(time, "h264");
+  const rendered = ticket.kind === "rendered" && ticket.readback ? await ticket.readback : ticket;
+  if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + JSON.stringify(rendered));
+  const [{ offset, stride }] = rendered.layout;
+  const luma = (x) => rendered.pixels[offset + (height / 2) * stride + x];
+  return { decoded, leftEdge: luma(4), middle: luma(width / 2) };
+};
+const covered = await shown(0, false);
+const turned = await shown(1, true);
+const after = await shown(2, true);
+engine.free();
+const isWhite = (luma) => luma > 225;
+const isGrey = (luma) => Math.abs(luma - 98) < 12;
+report({
+  ok: covered.decoded.join() === "cover" && isWhite(covered.leftEdge)
+    && turned.decoded.join() === "cover,under" && after.decoded.join() === "under,cover"
+    && [turned, after].every(({ leftEdge, middle }) => isGrey(leftEdge) && isWhite(middle)),
+  covered, turned, after,
+});
+`;
+}
