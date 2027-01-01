@@ -12,14 +12,14 @@ use alpha2_container::{
 use alpha2_media::stills::still_format;
 use alpha2_media::{CancelToken, ColorMetadata, DecodeError, SampleAspectRatio, StreamAlpha};
 use alpha2_model::{AudioStreamShape, MediaFingerprint, StreamTopology, VideoStreamShape};
-use alpha2_time::{FrameRate, MediaTime};
+use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::audio_stream::widest_sound;
 use crate::ends::reader_ends;
 use crate::stills::probe_still_file;
-use crate::video_stream::{declared_alpha, packet_or_end, to_media_time};
+use crate::video_stream::{declared_alpha, packet_or_end, scan_clock, to_media_time};
 use crate::watched::Watched;
 use alpha2_container::parameter_sets::{ParameterSetCodec, SequenceFacts, sequence_facts};
 
@@ -528,7 +528,7 @@ fn measured_rate(
     cancel: &CancelToken,
 ) -> Result<Option<FrameRate>, ProbeError> {
     reader.seek(track.id, i64::MIN)?;
-    let timescale = f64::from(track.timescale.max(1));
+    let clock = scan_clock(reader, track)?;
     let mut evidence = FrameRateEvidence::new();
     while let Some(packet) = packet_or_end(reader, track.id)? {
         if cancel.is_cancelled() {
@@ -537,11 +537,18 @@ fn measured_rate(
         if packet.hidden {
             continue;
         }
+        let (time, per_second) =
+            clock
+                .grid()
+                .map_or((packet.pts, i64::from(track.timescale.max(1))), |grid| {
+                    let stored = to_media_time(packet.pts, track.timescale);
+                    (grid.place(stored).ticks(), TICKS_PER_SECOND)
+                });
         #[expect(
             clippy::cast_precision_loss,
             reason = "seconds need far fewer than 52 bits"
         )]
-        let seconds = packet.pts as f64 / timescale;
+        let seconds = time as f64 / per_second as f64;
         if !evidence.push(seconds) {
             break;
         }

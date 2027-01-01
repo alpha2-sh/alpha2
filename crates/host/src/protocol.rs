@@ -341,7 +341,7 @@ pub fn h264_status_json(video: &Value, gpu_output_path: &Value) -> Value {
         "encoders": encoders,
         "gpuEncoder": gpu_encoder,
         "reason": reason,
-        "remedy": reason.is_some().then(alpha2_native::h264_encoder_remedy),
+        "remedy": reason.is_some().then(|| alpha2_native::h264_encoder_remedy(None)),
     })
 }
 

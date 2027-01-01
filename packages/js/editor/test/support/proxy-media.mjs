@@ -21,6 +21,7 @@ import vm from "node:vm";
 import {
   BufferTarget,
   CustomAudioDecoder,
+  CustomAudioEncoder,
   CustomVideoDecoder,
   CustomVideoEncoder,
   EncodedAudioPacketSource,
@@ -130,6 +131,41 @@ class FailingSoundDecoder extends CustomAudioDecoder {
 }
 registerDecoder(FailingSoundDecoder);
 registerEncoder(LargeEncoder);
+
+/** An AAC encoder as macOS has one: `delay` samples come before the sound, silence fills the end. */
+export const aacEncoder = { present: false, delay: 2_112 };
+class DelayingAacEncoder extends CustomAudioEncoder {
+  static supports(codec) {
+    return codec === "aac" && aacEncoder.present;
+  }
+  init() {
+    this.held = aacEncoder.delay;
+    this.at = -aacEncoder.delay;
+  }
+  encode(sample) {
+    this.held += sample.numberOfFrames;
+    while (this.held >= 1_024) this.#put();
+  }
+  #put() {
+    const { sampleRate } = this.config;
+    this.onPacket(
+      new EncodedPacket(
+        new Uint8Array(8),
+        "key",
+        this.at / sampleRate,
+        1_024 / sampleRate,
+      ),
+      { decoderConfig: SOUNDS.aac },
+    );
+    this.held -= 1_024;
+    this.at += 1_024;
+  }
+  flush() {
+    while (this.held > 0) this.#put();
+  }
+  close() {}
+}
+registerEncoder(DelayingAacEncoder);
 registerVideoSampleTransformer(
   (sample, { width, height }) =>
     new VideoSample(new Uint8Array(width * height * 4), {
@@ -150,6 +186,7 @@ const SOUNDS = {
   },
   mp3: { ...SOUND_SHAPE, codec: "mp3" },
   opus: { ...SOUND_SHAPE, codec: "opus" },
+  "pcm-s16": { ...SOUND_SHAPE, codec: "pcm-s16" },
 };
 
 /**
@@ -182,7 +219,12 @@ export async function original(
   for (const { track, decoderConfig } of tracks)
     for (let i = 0; i < frames / 30 / 0.02; i++)
       await track.add(
-        new EncodedPacket(new Uint8Array(8), "key", start + i * 0.02, 0.02),
+        new EncodedPacket(
+          new Uint8Array(decoderConfig.codec === "pcm-s16" ? 3_840 : 8),
+          "key",
+          start + i * 0.02,
+          0.02,
+        ),
         i === 0 ? { decoderConfig } : undefined,
       );
   for (let i = 0; i < frames; i++)

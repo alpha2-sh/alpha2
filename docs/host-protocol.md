@@ -178,7 +178,7 @@ Inspects which media each project source would read and reports blocking issues,
 | `remoteContentHash` | `skip`, `verify` | `skip` | Whether to read and hash remote originals that record `content_sha256` ([Remote media](#remote-media)). |
 
 - Returns `{ "catalog": ..., "report": ... }` (`AssetCatalog` and `ConformReport` in `alpha2/assets`). `report.ready` is `false` if any issue blocks.
-- An original that is read must have what its source's `kind` stands for: a picture for `video` and `image`, sound alpha2 reads for `audio`. Otherwise the blocking issue `missing_stream` names the `stream` (`video` or `audio`) and, for a sound track of another codec, the `codec`.
+- An original that is read must have what its source's `kind` stands for: a picture whose size can be read for `video` and `image`, sound alpha2 reads for `audio`. Otherwise the blocking issue `missing_stream` names the `stream` (`video` or `audio`) and, for a sound track of another codec, the `codec`.
 - An original that ends before the media it declares, as a download or a recording that stopped does, has the issue `cut_short`, which never blocks. Its `duration_ticks` is that of the media it holds: a clip up to there exports, and one that goes past it fails with `MEDIA_DAMAGED`.
 - A file need not begin at 0: `fingerprint.start_ticks`, when present, is [where its first picture or sound is](media-facts.md#start). A clip of the whole file reads from there to `duration_ticks`.
 - An `offline` original and its `offline` issue include `path` when provided. `CONFORM_FAILED` messages format as `<source>: offline (<path> not found)` and note sibling files matching under different Unicode normalization when present.
@@ -578,7 +578,7 @@ Makes a proxy: a lighter H.264 MP4 copy of one media file's default video track 
 | `input` | `"<path>"` or `"<https URL>"` | required | The original, a local file or a [remote](#remote-media) URL. |
 | `outputPath` | path | required | Destination file, ending in `.mp4`. Refused if it exists unless `overwrite: true`; refused if it is the `input` file. |
 | `overwrite` | boolean | `false` | Atomically replaces an existing regular file once the proxy is whole. |
-| `longEdge` | integer | `960` | The proxy's longer displayed edge in pixels, from 2 to the largest canvas edge. An original is never enlarged. |
+| `longEdge` | integer | `960` | The proxy's longer displayed edge in pixels, from 2 to the largest canvas edge, as far as the encoder takes the size: OpenH264 takes at least 16x16 and at most 9,437,184 pixels. An original is never enlarged. |
 | `keyframeIntervalSeconds` | number | `1` | The longest time between two key frames, unless two pictures are further apart. Above 0 and at most 60. |
 | `videoCodec` | `h264` | `h264` | Video codec. |
 | `audio` | `copy_or_aac`, `aac`, `discard` | `copy_or_aac` | `copy_or_aac` copies the original's AAC packets where the MP4 plays them at the same times, and encodes otherwise. `aac` always encodes. `discard` writes no sound. |

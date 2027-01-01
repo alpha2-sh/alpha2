@@ -34,7 +34,7 @@ import { interleavePcm } from "../pcm.js";
 import type { VideoRateControl } from "../rate-control.js";
 import { AAC_CODEC_STRING, AAC_FRAME_FRAMES } from "./audio-encoder-probe.js";
 import { wavOutputFormat } from "./muxers.js";
-import { OpusEnd } from "./opus-end.js";
+import { SoundEnd } from "./sound-end.js";
 import type { AudioResampler, AudioResamplerBinding } from "./shared.js";
 import {
   tenBitCodecString,
@@ -303,10 +303,10 @@ function tenBitSinkCodecString(
 
 function outputFormat(
   container: ExportContainer,
-  opusEnd: OpusEnd | undefined,
+  soundEnd: SoundEnd | undefined,
 ): OutputFormat {
   const matroska = <Format extends OutputFormat>(format: Format): Format =>
-    opusEnd?.statedByMatroska(format) ?? format;
+    soundEnd?.statedByMatroska(format) ?? format;
   switch (container) {
     case "mp4":
       return new Mp4OutputFormat({ fastStart: "reserve" });
@@ -377,7 +377,7 @@ export class MediabunnySink
   readonly #audioResampler?: AudioResamplerBinding;
   #audioConverter?: EncoderRateConverter;
   #audioFlushed = false;
-  readonly #opusEnd?: OpusEnd;
+  readonly #soundEnd?: SoundEnd;
   readonly #ready: Promise<void>;
   #frameDuration?: number;
   #finished = false;
@@ -454,7 +454,11 @@ export class MediabunnySink
       this.#audioRate = rate;
       this.#audioCodec = options.audioCodec;
       this.#audioResampler = options.audioResampler;
-      if (options.audioCodec === "opus") this.#opusEnd = new OpusEnd();
+      const isIsobmff =
+        options.container === "mp4" || options.container === "mov";
+      if (options.audioCodec === "opus") this.#soundEnd = new SoundEnd(48_000);
+      else if (options.audioCodec === "aac" && isIsobmff)
+        this.#soundEnd = new SoundEnd();
       this.#audio = new AudioSampleSource({
         codec: options.audioCodec,
         quality: new Quality({ bitrate: options.audioBitrate }),
@@ -462,7 +466,7 @@ export class MediabunnySink
           ? { fullCodecString: AAC_CODEC_STRING }
           : {}),
         onEncodedPacket: (packet) => {
-          this.#opusEnd?.cut(packet);
+          this.#soundEnd?.cut(packet);
           this.#audioEncoder = "open";
           this.#movement?.reset();
         },
@@ -475,7 +479,7 @@ export class MediabunnySink
         ? this.#memoryTarget(destination.maxBytes)
         : this.#fileTarget(destination.writable.getWriter());
     this.#output = new Output({
-      format: outputFormat(options.container, this.#opusEnd),
+      format: outputFormat(options.container, this.#soundEnd),
       target: this.#target,
     });
     this.#ready = this.#open(options);
@@ -897,7 +901,7 @@ export class MediabunnySink
 
   async #endAudio(): Promise<void> {
     await this.#flushAudio();
-    this.#opusEnd?.complete();
+    this.#soundEnd?.complete();
   }
 
   async #flushAudio(): Promise<void> {
@@ -941,7 +945,7 @@ export class MediabunnySink
     if (!(this.#audio instanceof AudioSampleSource))
       throw new Error("audio track is not configured");
     const frames = channels[0]?.length ?? 0;
-    this.#opusEnd?.written((startSample + frames) / sampleRate);
+    this.#soundEnd?.written((startSample + frames) / sampleRate, sampleRate);
     const planar = new Float32Array(frames * channels.length);
     channels.forEach((channel, index) => planar.set(channel, index * frames));
     const sample = new AudioSample({

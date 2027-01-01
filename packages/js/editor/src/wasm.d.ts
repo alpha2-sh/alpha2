@@ -5,6 +5,14 @@ declare module "alpha2/wasm" {
     push(seconds: number): boolean;
     rate(): string | undefined;
   }
+  export function rgbToI420(
+    pixels: Uint8Array,
+    blue_first: boolean,
+    width: number,
+    height: number,
+    blue_gain: number,
+    red_gain: number,
+  ): Uint8Array<ArrayBuffer>;
   export function checkFont(bytes: Uint8Array, face_index: number): void;
   export function exifOrientation(exif: Uint8Array): number;
   export function checkLut3d(cube: string): void;

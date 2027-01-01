@@ -1,5 +1,5 @@
 //! A busy encoder frees up when other exports end, so it is `ENCODER_BUSY` and retried. An output
-//! below every encoder's minimum fails the same way each time, so it is `INVALID_INPUT`.
+//! outside every encoder's limits fails the same way each time, so it is `INVALID_INPUT`.
 
 use alpha2_native::{EncoderRefusal, NativeVideoCodec, OpenFailureKind};
 
@@ -53,52 +53,57 @@ pub fn encoders_refused_error(
         ));
     }
     let below = |minimum: (u32, u32)| size.0 < minimum.0 || size.1 < minimum.1;
-    let minimums = refusals
+    let pixels = u64::from(size.0) * u64::from(size.1);
+    let most_exceeded = |refusal: &EncoderRefusal| {
+        alpha2_native::encoder_maximum_pixels(&refusal.encoder).filter(|most| pixels > *most)
+    };
+    let limit_passed = |refusal: &EncoderRefusal| {
+        let minimum = alpha2_native::encoder_minimum_dimensions(&refusal.encoder);
+        if below(minimum) {
+            return Some(format!("{}x{}", minimum.0, minimum.1));
+        }
+        most_exceeded(refusal).map(|most| format!("{most} pixels"))
+    };
+    let passed = refusals
         .iter()
-        .map(|refusal| {
-            (
-                refusal.encoder.clone(),
-                alpha2_native::encoder_minimum_dimensions(&refusal.encoder),
-            )
-        })
+        .filter(|refusal| refusal.kind == OpenFailureKind::Unsuitable)
+        .filter_map(|refusal| Some((refusal.encoder.clone(), limit_passed(refusal)?)))
         .collect::<Vec<_>>();
-    let every_one_too_small = !refusals.is_empty()
-        && refusals
-            .iter()
-            .zip(&minimums)
-            .all(|(refusal, (_, minimum))| {
-                refusal.kind == OpenFailureKind::Unsuitable && below(*minimum)
-            });
-    if !every_one_too_small {
+    if passed.is_empty() || passed.len() != refusals.len() {
         return None;
     }
-    let mut named = Vec::<(String, (u32, u32))>::new();
-    for (encoder, minimum) in minimums.into_iter().chain(
+    let mut named = Vec::<String>::new();
+    for (encoder, limit) in passed.into_iter().chain(
         gpu_minimum
             .filter(|(_, minimum)| below(*minimum))
-            .map(|(encoder, minimum)| (encoder.to_owned(), minimum)),
+            .map(|(encoder, minimum)| (encoder.to_owned(), format!("{}x{}", minimum.0, minimum.1))),
     ) {
-        if !named.iter().any(|(listed, _)| *listed == encoder) {
-            named.push((encoder, minimum));
+        let limit = format!("{encoder} {limit}");
+        if !named.contains(&limit) {
+            named.push(limit);
         }
     }
-    let list = named
+    let list = named.join(", ");
+    let (relation, allowed) = if refusals
         .iter()
-        .map(|(encoder, (width, height))| format!("{encoder} {width}x{height}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+        .any(|refusal| most_exceeded(refusal).is_some())
+    {
+        ("above the largest", "at most")
+    } else {
+        ("below the smallest", "at least")
+    };
     let remedy = if codec == NativeVideoCodec::H264 {
         format!(
-            "export at least that size, or {}",
-            alpha2_native::h264_encoder_remedy()
+            "export {allowed} that size, or {}",
+            alpha2_native::h264_encoder_remedy(Some(size))
         )
     } else {
-        "export at least that size or another codec".to_owned()
+        format!("export {allowed} that size or another codec")
     };
     Some(HostPipelineError::coded(
         "INVALID_INPUT",
         format!(
-            "{}x{} is below the smallest size every {} encoder here accepts ({list}); {remedy}",
+            "{}x{} is {relation} size every {} encoder here accepts ({list}); {remedy}",
             size.0,
             size.1,
             codec.as_str()

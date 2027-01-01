@@ -196,3 +196,56 @@ fn encoder_threads_report_what_the_encoder_runs() {
         result["performance"]
     );
 }
+
+#[test]
+fn an_h264_export_openh264_is_too_small_for_is_invalid_input() {
+    if alpha2_native::openh264_status().library().is_none() {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::Openh264,
+            "OpenH264 is not installed: no small H.264 export was made"
+        );
+        return;
+    }
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("openh264-small");
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    for (width, height, taken) in [
+        (16, 8, false),
+        (2, 2, false),
+        (16, 16, true),
+        (28, 16, true),
+    ] {
+        let output = directory.join(format!("{width}x{height}.mp4"));
+        let range = json!({"start": 0, "end": 20_000});
+        let request = json!({
+            "protocolVersion": 2, "requestId": "small", "operation": "export",
+            "project": {
+                "schema_version": 1, "id": "small", "name": "Small",
+                "settings": {"width": width, "height": height,
+                    "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
+                "sources": [{"id": "video", "locator": "fixture://video", "kind": "video"}],
+                "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [{
+                    "id": "clip", "source_id": "video",
+                    "timeline_range": range, "source_range": range,
+                }]}]},
+            },
+            "assets": {"video": corpus("h264-bt709-copy.mp4")},
+            "startTicks": 0, "endTicks": 20_000, "frameRate": {"num": 30, "den": 1},
+            "videoCodec": "h264", "output": output,
+        });
+        let request = parse_request(&request.to_string()).expect("request");
+        let made = host.handle(request, &mut |_| Ok(()));
+        assert_eq!(output.exists(), taken, "{width}x{height}: {made:?}");
+        if taken {
+            assert_eq!(made.expect("an export")["videoEncoder"], "openh264");
+        } else {
+            let error = made.expect_err("no encoder takes it");
+            assert_eq!(error.code, "INVALID_INPUT", "{}", error.message);
+            assert!(
+                error.message.contains("openh264 16x16"),
+                "{}",
+                error.message
+            );
+        }
+    }
+}
