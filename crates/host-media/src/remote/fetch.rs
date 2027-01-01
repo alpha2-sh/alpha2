@@ -8,8 +8,8 @@ use std::time::Duration;
 use super::protocol::{self, Checked, ObjectFacts, StatusClass};
 use super::{
     BACKOFF, BLOCK_BYTES, BODY_IDLE_TIMEOUT, LEAST_PROGRESS, MAX_ATTEMPTS, MAX_RETRY_AFTER,
-    NO_PROGRESS_LIMIT, RangeRequest, RemoteError, RemoteFailure, Shared, TransportFailure,
-    WAIT_POLL,
+    NO_PROGRESS_LIMIT, PROBES_AT_ONCE, RangeRequest, RemoteError, RemoteFailure, Shared,
+    TransportFailure, WAIT_POLL,
 };
 
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -339,6 +339,16 @@ pub(super) fn fetch_range(
     }
 }
 
+fn no_progress(shown: &str) -> RemoteError {
+    RemoteError::new(
+        RemoteFailure::Unreachable,
+        format!(
+            "{shown}: no byte arrived for {} s, or fewer than {LEAST_PROGRESS}",
+            NO_PROGRESS_LIMIT.as_secs()
+        ),
+    )
+}
+
 pub(super) fn wait_for<T>(
     shared: &Shared,
     shown: &str,
@@ -355,35 +365,73 @@ pub(super) fn wait_for<T>(
         }
         let quiet = shared.clock.now().saturating_sub(since.max(last_byte()));
         if quiet >= NO_PROGRESS_LIMIT {
-            break Err(RemoteError::new(
-                RemoteFailure::Unreachable,
-                format!(
-                    "{shown}: no byte arrived for {} s, or fewer than {LEAST_PROGRESS}",
-                    NO_PROGRESS_LIMIT.as_secs()
-                ),
-            ));
+            break Err(no_progress(shown));
         }
     };
     shared.waited(since);
     result
 }
 
-pub(super) fn probe(
-    shared: &Arc<Shared>,
-    url: &str,
-) -> Result<(ObjectFacts, Vec<u8>), RemoteError> {
-    let shown = super::shown_url(url);
-    let progress = Arc::new(Progress::new());
-    let stopped = Arc::new(AtomicBool::new(false));
-    let (sender, receiver) = mpsc::channel();
-    {
-        let (shared, url, thread_shown, progress, stopped) = (
+pub(super) type Found = (ObjectFacts, Vec<u8>);
+
+struct Answer {
+    index: usize,
+    found: Result<Found, RemoteError>,
+    sender: mpsc::Sender<(usize, Result<Found, RemoteError>)>,
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        let found = std::mem::replace(&mut self.found, Err(RemoteError::cancelled()));
+        let _ = self.sender.send((self.index, found));
+    }
+}
+
+struct Probe<'a> {
+    index: usize,
+    url: &'a str,
+    shown: String,
+    started: Duration,
+    progress: Arc<Progress>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Drop for Probe<'_> {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+}
+
+impl<'a> Probe<'a> {
+    fn start(
+        shared: &Arc<Shared>,
+        index: usize,
+        url: &'a str,
+        sender: &mpsc::Sender<(usize, Result<Found, RemoteError>)>,
+    ) -> Result<Self, RemoteError> {
+        let probe = Self {
+            index,
+            url,
+            shown: super::shown_url(url),
+            started: shared.clock.now(),
+            progress: Arc::new(Progress::new()),
+            stopped: Arc::new(AtomicBool::new(false)),
+        };
+        let (shared, url, shown, progress, stopped) = (
             Arc::clone(shared),
             url.to_owned(),
-            shown.clone(),
-            Arc::clone(&progress),
-            Arc::clone(&stopped),
+            probe.shown.clone(),
+            Arc::clone(&probe.progress),
+            Arc::clone(&probe.stopped),
         );
+        let mut answer = Answer {
+            index,
+            found: Err(RemoteError::new(
+                RemoteFailure::Unreachable,
+                format!("{shown}: the probe ended without an answer"),
+            )),
+            sender: sender.clone(),
+        };
         std::thread::Builder::new()
             .name("alpha2-remote-probe".into())
             .spawn(move || {
@@ -393,7 +441,7 @@ pub(super) fn probe(
                 let result = fetch_range(
                     &shared,
                     &url,
-                    &thread_shown,
+                    &shown,
                     &mut known,
                     0,
                     BLOCK_BYTES,
@@ -404,14 +452,15 @@ pub(super) fn probe(
                         true
                     },
                 );
-                let (result, body) = match (result, known) {
+                let (found, body) = match (result, known) {
                     (Ok(Ended::Whole(body)), Known::Facts(facts)) => {
                         (Ok((facts, bytes)), Some(body))
                     }
                     (Err(error), _) => (Err(error), None),
                     _ => (Err(RemoteError::cancelled()), None),
                 };
-                let _ = sender.send(result);
+                answer.found = found;
+                drop(answer);
                 if let Some(body) = body {
                     body.finish_after_handing_out_the_bytes();
                 }
@@ -419,23 +468,55 @@ pub(super) fn probe(
             .map_err(|error| {
                 RemoteError::new(
                     RemoteFailure::Unreachable,
-                    format!("{shown}: no thread for the probe: {error}"),
+                    format!("{}: no thread for the probe: {error}", probe.shown),
                 )
             })?;
+        Ok(probe)
     }
-    let result = wait_for(
-        shared,
-        &shown,
-        || progress.last_byte(),
-        |poll| match receiver.recv_timeout(poll) {
-            Ok(result) => Some(result),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => Some(Err(RemoteError::new(
-                RemoteFailure::Unreachable,
-                format!("{shown}: the probe ended without an answer"),
-            ))),
-        },
-    );
-    stopped.store(true, Ordering::Release);
-    result
+}
+
+pub(super) fn probe_all(
+    shared: &Arc<Shared>,
+    urls: &[&str],
+    mut keep: impl FnMut(&str, Result<Found, RemoteError>),
+) {
+    let since = shared.clock.now();
+    let (sender, receiver) = mpsc::channel();
+    let mut left = urls.iter().copied().enumerate();
+    let mut open = Vec::<Probe<'_>>::new();
+    loop {
+        while open.len() < PROBES_AT_ONCE
+            && let Some((index, url)) = left.next()
+        {
+            match Probe::start(shared, index, url, &sender) {
+                Ok(probe) => open.push(probe),
+                Err(error) => keep(url, Err(error)),
+            }
+        }
+        if open.is_empty() {
+            break;
+        }
+        if let Err(error) = shared.waiting() {
+            for url in open
+                .iter()
+                .map(|probe| probe.url)
+                .chain(left.map(|(_, url)| url))
+            {
+                keep(url, Err(error.clone()));
+            }
+            break;
+        }
+        if let Ok((index, found)) = receiver.recv_timeout(WAIT_POLL)
+            && let Some(at) = open.iter().position(|probe| probe.index == index)
+        {
+            keep(open.swap_remove(at).url, found);
+        }
+        let now = shared.clock.now();
+        for probe in open.extract_if(.., |probe| {
+            now.saturating_sub(probe.started.max(probe.progress.last_byte())) >= NO_PROGRESS_LIMIT
+        }) {
+            keep(probe.url, Err(no_progress(&probe.shown)));
+        }
+    }
+    shared.waited(since);
 }

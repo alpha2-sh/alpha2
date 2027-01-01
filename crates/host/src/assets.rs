@@ -89,6 +89,8 @@ pub trait AssetResolver {
     /// A remote original whose probe failed the request.
     fn original(&self, source: &SourceId) -> Option<Result<Located, HostError>>;
 
+    fn prepare(&self, _sources: &[&SourceId]) {}
+
     /// Whether a remote original whose project records a hash is read whole and hashed.
     fn hashes_remote(&self) -> bool {
         false
@@ -125,6 +127,13 @@ impl AssetResolver for RequestMedia<'_> {
                 )),
             },
         })
+    }
+
+    fn prepare(&self, sources: &[&SourceId]) {
+        let url = |source: &&SourceId| self.originals.get(source.as_str())?.url();
+        if let (Some(remote), Some(_)) = (self.remote, sources.first().and_then(url)) {
+            remote.open_ahead(sources.iter().filter_map(url));
+        }
     }
 
     fn hashes_remote(&self) -> bool {
@@ -248,15 +257,19 @@ pub fn resolve_sources(
     let mut proxy_paths = HashMap::new();
     let mut originals = HashMap::<SourceId, SourceLocation>::new();
     let mut frames = HashMap::<SourceLocation, StoredVideo>::new();
+    let mut hashes = ContentHashes::new();
     let wanted = sources
         .iter()
         .map(|source| source.id.clone())
         .collect::<HashSet<_>>();
-    for source in sources
+    let sources = sources
         .into_iter()
         .filter(|source| source.is_host_supplied())
-    {
+        .collect::<Vec<_>>();
+    let ids = sources.iter().map(|source| &source.id).collect::<Vec<_>>();
+    for (at, source) in sources.into_iter().enumerate() {
         stop_check()?;
+        resolver.prepare(&ids[at..]);
         let hash_recorded = source
             .fingerprint
             .as_ref()
@@ -267,7 +280,7 @@ pub fn resolve_sources(
             originals.insert(source.id.clone(), location.clone());
         }
         if let Some(provider) = &source.provider {
-            let hash = hash_recorded;
+            let hash = hash_recorded.then_some(&mut hashes);
             if let Some(original) =
                 provider_original(provider, &source.id, original, resolver, hash, hardware)
                     .map_err(named)?
@@ -291,7 +304,9 @@ pub fn resolve_sources(
                 reason: reason.clone(),
             },
             Some(Located::Found(location)) => {
-                let hash = hash_recorded && (location.path().is_some() || resolver.hashes_remote());
+                let hash = (hash_recorded
+                    && (location.path().is_some() || resolver.hashes_remote()))
+                .then_some(&mut hashes);
                 match original_media(location, hash, still, hardware).map_err(named)? {
                     Ok(media) => {
                         frames.extend(media.frames.map(|found| (location.clone(), found)));
@@ -449,7 +464,7 @@ fn provider_original(
     source: &SourceId,
     original: Option<Located>,
     resolver: &dyn AssetResolver,
-    hash: bool,
+    hashes: Option<&mut ContentHashes>,
     hardware: &HardwareVideoDecode,
 ) -> Result<Option<OriginalState>, HostError> {
     let registry = Registry::with_defaults();
@@ -538,7 +553,12 @@ fn provider_original(
         },
     };
     described(source, found, |report| MediaFingerprint {
-        content_sha256: hash.then(|| hex(&Sha256::digest(&bytes))),
+        content_sha256: hashes.map(|hashes| {
+            hashes
+                .entry(location.clone())
+                .or_insert_with(|| hex(&Sha256::digest(&bytes)))
+                .clone()
+        }),
         byte_length: Some(bytes.len() as u64),
         modified_ms: modified_ms(&location),
         streams: Some(StreamTopology {
@@ -659,7 +679,7 @@ fn sequence_original(
 
 fn original_media(
     location: &SourceLocation,
-    hash: bool,
+    hashes: Option<&mut ContentHashes>,
     still: bool,
     hardware: &HardwareVideoDecode,
 ) -> Result<Result<ProbedMedia, OriginalState>, HostError> {
@@ -668,7 +688,7 @@ fn original_media(
     {
         return Ok(Err(offline(path)));
     }
-    match probe_media(location, hash, still, hardware) {
+    match probe_media(location, hashes, still, hardware) {
         Ok(media) => Ok(Ok(media)),
         Err(ProbeFailure::Unsupported(reason)) => Ok(Err(OriginalState::Unsupported { reason })),
         Err(ProbeFailure::Request(error)) => Err(error),
@@ -719,7 +739,7 @@ fn proxy_variant(
         .path
         .is_file()
         .then(|| {
-            probe_media(&SourceLocation::from(&proxy.path), false, false, hardware).map_err(
+            probe_media(&SourceLocation::from(&proxy.path), None, false, hardware).map_err(
                 |failure| match failure {
                     ProbeFailure::Unsupported(reason) => reason,
                     ProbeFailure::Request(error) => error.message,
@@ -769,7 +789,9 @@ pub fn fingerprint(
     still: bool,
     hardware: &HardwareVideoDecode,
 ) -> Result<MediaFingerprint, String> {
-    probe_media(&SourceLocation::from(path), hash, still, hardware)
+    let mut hashes = ContentHashes::new();
+    let hashes = hash.then_some(&mut hashes);
+    probe_media(&SourceLocation::from(path), hashes, still, hardware)
         .map(|media| media.fingerprint)
         .map_err(|failure| match failure {
             ProbeFailure::Unsupported(reason) => reason,
@@ -784,9 +806,11 @@ struct ProbedMedia {
     audio_streams: Vec<AudioStreamFacts>,
 }
 
+type ContentHashes = HashMap<SourceLocation, String>;
+
 fn probe_media(
     location: &SourceLocation,
-    hash: bool,
+    hashes: Option<&mut ContentHashes>,
     still: bool,
     hardware: &HardwareVideoDecode,
 ) -> Result<ProbedMedia, ProbeFailure> {
@@ -796,16 +820,24 @@ fn probe_media(
     let kept = location
         .path()
         .and_then(|path| crate::evidence::store().read(path, still, SystemTime::now()));
-    let (facts, content_sha256) = if let Some(mut read) = kept {
+    let known = hashes
+        .as_ref()
+        .and_then(|hashes| hashes.get(location).cloned());
+    let hash = hashes.is_some() && known.is_none();
+    let (facts, digest) = if let Some(mut read) = kept {
         let facts = read.facts(measure)?;
-        let hashed = hash.then(|| read.sha256(|file| sha256(file))).transpose();
+        let digest = hash.then(|| read.sha256(|file| sha256(file))).transpose();
         read.keep();
-        (facts, hashed?)
+        (facts, digest?)
     } else {
         let facts = std::sync::Arc::new(measure()?);
-        let hashed = hash.then(|| content_hash(location)).transpose()?;
-        (facts, hashed)
+        let digest = hash.then(|| content_hash(location)).transpose()?;
+        (facts, digest)
     };
+    if let (Some(hashes), Some(digest)) = (hashes, &digest) {
+        hashes.insert(location.clone(), digest.clone());
+    }
+    let content_sha256 = known.or(digest);
     let probe = &facts.probe;
     let stored_frames = probe
         .selected_video_stream()

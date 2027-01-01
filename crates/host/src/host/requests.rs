@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
@@ -516,6 +516,18 @@ impl Host {
         &self,
         resources: &HashMap<String, HashMap<String, alpha2_host_protocol::requests::MediaLocation>>,
     ) -> Result<HashMap<String, HashMap<String, SourceLocation>>, HostError> {
+        let resources = resources
+            .iter()
+            .map(|(id, locators)| (id, locators.iter().collect::<BTreeMap<_, _>>()))
+            .collect::<BTreeMap<_, _>>();
+        if let Some(remote) = &self.remote {
+            remote.open_all(
+                resources
+                    .values()
+                    .flat_map(BTreeMap::values)
+                    .filter_map(|location| location.url()),
+            );
+        }
         let mut located = HashMap::new();
         for (id, locators) in resources {
             let mut files = HashMap::new();
