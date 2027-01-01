@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use alpha2_container::{MatroskaFlavor, MatroskaWriter, Mp4Flavor, Mp4Writer, WavShape, WavWriter};
+use alpha2_container::{
+    MatroskaFlavor, MatroskaWriter, Mp4Flavor, Mp4Writer, WavShape, WavWriter, derived_wave_layout,
+};
 use alpha2_engine::{AudioTap, EngineProject, MAX_AUDIO_TAPS, TapPoint};
 use alpha2_host_media::audio_file::{AudioFileEncoding, AudioFileSink};
 use alpha2_host_media::audio_stream::AudioStream;
@@ -158,8 +160,8 @@ impl AudioOutput {
         WavShape {
             sample_rate,
             channels: 2,
-            bytes_per_sample: samples.bits() / 8,
-            extensible: false,
+            samples,
+            channel_mask: derived_wave_layout(&SpeakerLayout::STEREO).0,
         }
         .data_bytes(u64::try_from(frames).unwrap_or(u64::MAX))
         .map(drop)

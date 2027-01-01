@@ -45,7 +45,7 @@ fn wav_sink_writes_interleaved_little_endian_samples_after_its_header() {
     }
     sink.finish_audio(&cancel).expect("wav finish");
 
-    let mut expected = float_wav_header(48_000, 2, 24).expect("header");
+    let mut expected = float_wav_header(48_000, 2, 24);
     for (left, right) in left.iter().zip(&right) {
         expected.extend_from_slice(&left.to_le_bytes());
         expected.extend_from_slice(&right.to_le_bytes());
@@ -541,6 +541,9 @@ fn a_source_that_declares_no_layout_has_ffmpegs_default_for_its_count() {
     )
     .expect("write");
     sink.finish_audio(&cancel).expect("finish");
+    let mut bytes = fs::read(&path).expect("wav");
+    bytes[40..44].fill(0);
+    fs::write(&path, bytes).expect("wav without a mask");
     let decoder = NativeAudioDecoder::open(&path, 48_000).expect("decoder");
     assert!(decoder.speakers_assumed());
     assert_eq!(decoder.speakers().describe(), "FL+FR+LFE");
@@ -915,7 +918,7 @@ fn a_wav_refuses_the_block_that_would_pass_the_riff_limit() {
     let path = output_path("riff-limit").with_extension("wav");
     let _ = fs::remove_file(&path);
     // Room for the header and 1 000 stereo frames.
-    crate::encode::RIFF_LIMIT.with(|limit| limit.set(36 + 1_000 * 8));
+    crate::encode::RIFF_LIMIT.with(|limit| limit.set(72 + 1_000 * 8));
     let cancel = CancelToken::default();
     let mut sink = NativeWavEncodeSink::create(&path, 48_000, 2).expect("wav");
     sink.write_audio(&tone_block(0, 1_000, 48_000), &cancel)
@@ -932,15 +935,13 @@ fn a_wav_refuses_the_block_that_would_pass_the_riff_limit() {
     );
     drop(sink);
     assert!(!path.exists() && !partial_beside(&path).exists());
-    assert!(float_wav_header(48_000, 2, u32::MAX - 35).is_err());
-    assert!(float_wav_header(48_000, 2, u32::MAX - 36).is_ok());
 }
 
 #[test]
 fn a_wav_that_cannot_fit_is_refused_before_its_file_exists() {
     let samples = PcmSampleFormat::F32;
     let stereo = alpha2_media::SpeakerLayout::STEREO;
-    crate::encode::RIFF_LIMIT.with(|limit| limit.set(36 + 1_000 * 8));
+    crate::encode::RIFF_LIMIT.with(|limit| limit.set(72 + 1_000 * 8));
     let fits = NativeWavEncodeSink::check_length(48_000, &stereo, samples, 1_000);
     let refused = NativeWavEncodeSink::check_length(48_000, &stereo, samples, 1_001);
     crate::encode::RIFF_LIMIT.with(|limit| limit.set(u32::MAX));

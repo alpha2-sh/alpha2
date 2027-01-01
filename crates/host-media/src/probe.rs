@@ -15,6 +15,7 @@ use alpha2_time::{FrameRate, MediaTime};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::audio_stream::widest_sound;
 use crate::ends::reader_ends;
 use crate::stills::{probe_still_file, still_format};
 use crate::video_stream::{declared_alpha, packet_or_end, to_media_time};
@@ -433,7 +434,13 @@ fn probe_container(
     reader: &mut dyn ContainerReader,
     cancel: &CancelToken,
 ) -> Result<Measured, ProbeError> {
-    let tracks = reader.tracks().to_vec();
+    let mut tracks = reader.tracks().to_vec();
+    for track in &mut tracks {
+        let channels = widest_sound(reader, track).map(|audio| audio.channels);
+        if let (Some(audio), Some(channels)) = (&mut track.audio, channels) {
+            audio.channels = channels;
+        }
+    }
     let video_index = reader.default_video();
     let audio_index = reader.default_audio();
     let mut video_shape = None;

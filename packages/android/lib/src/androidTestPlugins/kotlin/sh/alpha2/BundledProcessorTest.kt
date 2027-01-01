@@ -146,23 +146,24 @@ class BundledProcessorTest {
                 assertEquals(sha256Hex(output), audio.getString("sha256"))
                 assertTrue("stages: $stages", stages.contains("end"))
 
-                val header = ByteArray(44)
+                val header = ByteArray(80)
                 output.inputStream().use { input ->
-                    assertEquals(44, input.read(header))
+                    assertEquals(80, input.read(header))
                 }
                 val wav = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
                 assertEquals("RIFF", String(header, 0, 4, Charsets.US_ASCII))
                 assertEquals("WAVE", String(header, 8, 4, Charsets.US_ASCII))
                 assertEquals("fmt ", String(header, 12, 4, Charsets.US_ASCII))
-                assertEquals(16, wav.getInt(16))
-                assertEquals(3, wav.getShort(20).toInt())
+                assertEquals(40, wav.getInt(16))
+                assertEquals(0xfffe, wav.getShort(20).toInt() and 0xffff)
+                assertEquals(3, wav.getShort(44).toInt())
                 assertEquals(channels, wav.getShort(22).toInt())
                 assertEquals(48_000, wav.getInt(24))
                 assertEquals(32, wav.getShort(34).toInt())
-                assertEquals("data", String(header, 36, 4, Charsets.US_ASCII))
-                val dataBytes = wav.getInt(40).toLong() and 0xffffffffL
+                assertEquals("data", String(header, 72, 4, Charsets.US_ASCII))
+                val dataBytes = wav.getInt(76).toLong() and 0xffffffffL
                 assertEquals(frames * channels * 4L, dataBytes)
-                assertEquals(44L + dataBytes, output.length())
+                assertEquals(80L + dataBytes, output.length())
             }
         }
     }

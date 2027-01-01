@@ -28,16 +28,14 @@ use crate::convert::{
 use crate::decode::normalize_audio_frame_layout;
 use alpha2_ffmpeg_bridge::DisplayRotation;
 
-pub(crate) fn float_wav_header(
-    sample_rate: u32,
-    channels: u16,
-    data_bytes: u32,
-) -> Result<Vec<u8>, EncodeError> {
-    crate::encode::WavFormat {
+pub(crate) fn float_wav_header(sample_rate: u32, channels: u16, data_bytes: u32) -> Vec<u8> {
+    let speakers =
+        alpha2_media::SpeakerLayout::default_for(usize::from(channels)).expect("a layout");
+    alpha2_container::WavShape {
         sample_rate,
         channels,
         samples: alpha2_media::PcmSampleFormat::F32,
-        channel_mask: None,
+        channel_mask: alpha2_container::derived_wave_layout(&speakers).0,
     }
     .header(data_bytes)
 }
@@ -91,7 +89,9 @@ mod frame_metadata;
 mod hardware_decode;
 #[cfg(target_os = "macos")]
 mod hevc_repeats;
+mod joined_sound;
 mod muxing;
+mod ogg_and_flac;
 mod openh264;
 mod outputs;
 mod pixel_outputs;
@@ -99,6 +99,7 @@ mod project_audio;
 mod proxies;
 mod remote;
 mod seeking;
+mod sound_edits;
 mod stills;
 
 thread_local! {

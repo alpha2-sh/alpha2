@@ -4,6 +4,7 @@ mod demux;
 mod edits;
 mod layout;
 mod mux;
+mod sound;
 mod write;
 
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};

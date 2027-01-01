@@ -124,10 +124,10 @@ fn as_a_request<T>(body: impl FnOnce() -> T) -> T {
 fn float_wav_planes(path: &Path) -> Vec<Vec<f32>> {
     let bytes = std::fs::read(path).expect("wav");
     assert_eq!(&bytes[0..4], b"RIFF", "{}", path.display());
-    assert_eq!(u16::from_le_bytes([bytes[20], bytes[21]]), 3, "IEEE float");
+    assert_eq!(u16::from_le_bytes([bytes[44], bytes[45]]), 3, "IEEE float");
     let channels = usize::from(u16::from_le_bytes([bytes[22], bytes[23]]));
     let mut planes = vec![Vec::new(); channels];
-    for (index, sample) in bytes[44..].as_chunks::<4>().0.iter().enumerate() {
+    for (index, sample) in bytes[80..].as_chunks::<4>().0.iter().enumerate() {
         planes[index % channels].push(f32::from_le_bytes(*sample));
     }
     planes
@@ -266,6 +266,82 @@ fn an_audio_only_wav_is_the_mix() {
         }
     }
     assert_eq!(bits(&read), bits(&mix));
+}
+
+fn write_one_channel_wav(path: &Path, mask: u32, samples: &[f32]) {
+    const FLOAT_SUBFORMAT: [u8; 16] = [
+        3, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71,
+    ];
+    let data = samples
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect::<Vec<_>>();
+    let length = u32::try_from(data.len()).expect("small");
+    let bytes = [
+        b"RIFF".as_slice(),
+        &(60 + length).to_le_bytes(),
+        b"WAVEfmt ",
+        &40_u32.to_le_bytes(),
+        &0xfffe_u16.to_le_bytes(),
+        &1_u16.to_le_bytes(),
+        &RATE.to_le_bytes(),
+        &(RATE * 4).to_le_bytes(),
+        &4_u16.to_le_bytes(),
+        &32_u16.to_le_bytes(),
+        &22_u16.to_le_bytes(),
+        &32_u16.to_le_bytes(),
+        &mask.to_le_bytes(),
+        &FLOAT_SUBFORMAT,
+        b"data",
+        &length.to_le_bytes(),
+        &data,
+    ]
+    .concat();
+    std::fs::write(path, bytes).expect("wav");
+}
+
+#[test]
+fn a_file_of_one_channel_plays_on_both_sides_unless_the_clip_maps_it() {
+    const FRONT_LEFT: u32 = 1;
+    let directory = scratch_directory("one-channel");
+    let voice = tone(440.0, 0.4, 1);
+    let path = directory.join("left.wav");
+    write_one_channel_wav(&path, FRONT_LEFT, &voice);
+    let end = alpha2_time::TICKS_PER_SECOND;
+    for (name, audio, [left, right]) in [
+        ("plain", json!({}), [true, true]),
+        (
+            "mapped",
+            json!({"channel_map": {"left": [], "right": [{"channel": 0, "gain": 1.0}]}}),
+            [false, true],
+        ),
+    ] {
+        let project = json!({
+            "schema_version": 1, "id": "one", "name": "One",
+            "settings": {
+                "width": 64, "height": 48,
+                "frame_rate": {"num": 30, "den": 1}, "sample_rate": RATE
+            },
+            "sources": [{"id": "voice", "locator": "fixture://voice", "kind": "audio"}],
+            "timeline": {"tracks": [{"id": "a", "name": "A", "kind": "audio", "clips": [{
+                "id": "clip", "source_id": "voice", "audio": audio,
+                "timeline_range": {"start": 0, "end": end},
+                "source_range": {"start": 0, "end": end}
+            }]}]},
+            "audio": {"limiter": null}
+        });
+        let output = directory.join(format!("{name}.wav"));
+        let assets = HashMap::from([("voice".to_owned(), path.clone())]);
+        let request = export_request(&project, &assets, &output, &json!({ "endTicks": end }));
+        export_audio(&request).expect("export");
+        let expected = [left, right].map(|heard| {
+            voice
+                .iter()
+                .map(|sample| if heard { *sample } else { 0.0 })
+                .collect::<Vec<_>>()
+        });
+        assert!(float_wav_planes(&output) == expected, "{name}");
+    }
 }
 
 #[test]

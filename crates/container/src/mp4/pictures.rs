@@ -158,11 +158,11 @@ fn track_may_be_misplaced(source: &mut dyn Source, trak: &TopBox) -> Result<bool
     })
 }
 
-const fn contents(parent: &TopBox) -> (u64, u64) {
+pub(super) const fn contents(parent: &TopBox) -> (u64, u64) {
     (parent.at + parent.header, parent.at + parent.size)
 }
 
-fn find(
+pub(super) fn find(
     source: &mut dyn Source,
     mut at: u64,
     end: u64,
@@ -177,7 +177,7 @@ fn find(
     Ok(None)
 }
 
-fn descendant(
+pub(super) fn descendant(
     source: &mut dyn Source,
     parent: &TopBox,
     path: &[[u8; 4]],

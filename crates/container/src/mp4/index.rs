@@ -38,6 +38,7 @@ pub(crate) struct Playback {
     pub pts: i64,
     pub end: i64,
     pub cut_from_start: i64,
+    pub cut_from_end: i64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -56,6 +57,7 @@ pub(crate) struct Index {
     pub start_pad: i64,
     /// Where the last edit ends in presentation time, when an edit list was applied.
     pub edit_end: Option<i64>,
+    pub sound_of_edits: bool,
     pub time_offset: i64,
     /// The decode time after the last sample, where an untimed fragment continues.
     pub track_end: i64,
@@ -260,6 +262,7 @@ impl Index {
                 pts: if covers_zero { 0 } else { pts },
                 end,
                 cut_from_start: if covers_zero { pts.saturating_neg() } else { 0 },
+                cut_from_end: 0,
             };
         }
     }
@@ -917,7 +920,9 @@ fn fix_index(
             entry.dts = entry.dts.saturating_sub(min_corrected_pts);
         }
     }
-    index.edit_end = if audio {
+    let playing = trak.edits.iter().filter(|edit| edit.media_time != -1);
+    index.sound_of_edits = audio && playing.count() > 1;
+    index.edit_end = if audio && !index.sound_of_edits {
         presented_end
     } else {
         entries
@@ -945,7 +950,8 @@ impl Edit {
             time.saturating_sub(self.media_time)
                 .saturating_add(self.start)
         };
-        let (pts, end) = (moved(from), moved(until).min(self.end));
+        let (pts, until) = (moved(from), moved(until));
+        let end = until.min(self.end);
         let shown = pts.max(self.start) < end;
         let cut = if shown {
             self.start.saturating_sub(pts).max(0)
@@ -957,6 +963,7 @@ impl Edit {
             pts: pts.saturating_add(cut),
             end,
             cut_from_start: cut,
+            cut_from_end: until.saturating_sub(end),
         };
         (playback, if shown { 0 } else { HIDDEN })
     }

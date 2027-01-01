@@ -25,7 +25,7 @@ pub(crate) struct Times {
 impl Parser {
     /// The samples `data` lasts, `None` when the frame does not parse. A Vorbis packet's length
     /// depends on the block size of the packet before it, `vorbis_previous`.
-    fn samples(&self, data: &[u8], vorbis_previous: &mut i64) -> Option<i64> {
+    pub fn samples(&self, data: &[u8], vorbis_previous: &mut i64) -> Option<i64> {
         match self {
             Self::Opus => crate::audio::ogg::opus_duration(data),
             Self::Vorbis(modes) => modes.duration(*data.first()?, vorbis_previous),
@@ -42,7 +42,17 @@ impl Parser {
 
 impl Timing {
     pub fn packet_seconds(&self, packet: &[u8]) -> Option<f64> {
-        let (samples, rate) = match self {
+        let (samples, rate) = self.packet_samples(packet)?;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "A packet's samples are far below 2^53."
+        )]
+        let seconds = samples as f64 / f64::from(rate);
+        (rate > 0 && samples > 0).then_some(seconds)
+    }
+
+    pub fn packet_samples(&self, packet: &[u8]) -> Option<(i64, u32)> {
+        Some(match self {
             Self::Parsed { parser, rate } => {
                 let mut same_size_before = 0;
                 parser.samples(packet, &mut same_size_before)?;
@@ -54,13 +64,7 @@ impl Timing {
                 *rate,
             ),
             Self::Pcm { .. } | Self::Video { .. } | Self::Plain => return None,
-        };
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "A packet's samples are far below 2^53."
-        )]
-        let seconds = samples as f64 / f64::from(rate);
-        (rate > 0 && samples > 0).then_some(seconds)
+        })
     }
 }
 
