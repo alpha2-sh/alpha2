@@ -368,7 +368,11 @@ impl OggFramer {
         {
             let following = self.following(input, page)?;
             let fallback = following.first().and_then(|packet| packet.first()).copied();
-            let mut previous = modes.blocksizes[0];
+            let before = match state.last_pts {
+                Some(_) => modes.blocksizes[0],
+                None => state.vorbis_previous,
+            };
+            let mut previous = before;
             let Some(mut duration) =
                 modes.duration(first_byte(data, fallback.unwrap_or(0)), &mut previous)
             else {
@@ -392,7 +396,7 @@ impl OggFramer {
             state.last_pts = start;
             state.last_dts = start;
             state.final_pts = None;
-            state.vorbis_previous = modes.blocksizes[0];
+            state.vorbis_previous = before;
         }
         let state = &mut self.state;
         let mut duration = 0;

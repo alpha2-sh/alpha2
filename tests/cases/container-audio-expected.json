@@ -1,5 +1,5 @@
 {
- "$comment": "Written by tests/corpus/generate/container-audio.py from ffprobe. Packets are [pts, dts, duration, keyframe, size, sha256 of data, skip samples, discard padding]; packets_sha256 hashes every packet's fields joined by spaces, one line each. ADTS packets exclude their ADTS header and CRC.",
+ "$comment": "Written by tests/corpus/generate/container-audio.py from ffprobe. Packets are [pts, dts, duration, keyframe, size, sha256 of data, skip samples, discard padding]; packets_sha256 hashes every packet's fields joined by spaces, one line each. ADTS packets exclude their ADTS header and CRC. Vorbis packets start where the packet before them ends.",
  "files": {
   "audio-3.0.wav": {
    "codec": "pcm_s16le",
@@ -580,6 +580,206 @@
      true,
      1261,
      "8f21d2aaf28b7b3508344b7288644a5a47dded144bb4c82bb7d90ff69750e6e5",
+     0,
+     0
+    ]
+   ]
+  },
+  "audio-flac-sweep-loud.ogg": {
+   "codec": "flac",
+   "sample_rate": 8000,
+   "channels": 1,
+   "layout": [
+    "FC"
+   ],
+   "timescale": 8000,
+   "duration": 48000,
+   "bits_per_sample": 24,
+   "initial_padding": 0,
+   "extradata_sha256": "37c141c5cf0899dfb1e555ea86b099aec49242ebbd097ca68050e88e4cd1110e",
+   "default": false,
+   "title": null,
+   "language": null,
+   "packet_count": 84,
+   "packets_sha256": "62c37aa48c94b076a3bbd078e48a780d083735624024be4846825ef424c9f028",
+   "packets": [
+    [
+     0,
+     0,
+     576,
+     true,
+     1263,
+     "f5308d7fc0906012058c466d94109fffd72665759a9ef3e3ad498b9cc3d9172c",
+     0,
+     0
+    ],
+    [
+     576,
+     576,
+     576,
+     true,
+     1265,
+     "a770b3411ac8a9dfbbc1931529de82f2b90ce5bb7ea652d5dbb20cae09409f4c",
+     0,
+     0
+    ],
+    [
+     1152,
+     1152,
+     576,
+     true,
+     1276,
+     "9db5cc61c75760f08545859c769b3a62dc448254035720795bd9d671c16f1fb2",
+     0,
+     0
+    ],
+    [
+     1728,
+     1728,
+     576,
+     true,
+     1264,
+     "7f83766731607abdb680d0b13efa608a55af2daf890f07c735d2880626f17634",
+     0,
+     0
+    ],
+    [
+     2304,
+     2304,
+     576,
+     true,
+     1267,
+     "b6d59ab8acada893ea4a42f2814795b18358634609868765ed6d74131d1d7ec3",
+     0,
+     0
+    ],
+    [
+     2880,
+     2880,
+     576,
+     true,
+     1268,
+     "a293ce6d059964e7e3f671f49c999835f2b7bea87abd0b1220488485c4380630",
+     0,
+     0
+    ],
+    [
+     3456,
+     3456,
+     576,
+     true,
+     1269,
+     "6f122145d792b23e68c5cbefccea7237ca52e765f2638ecb3bb8578680aa9523",
+     0,
+     0
+    ],
+    [
+     4032,
+     4032,
+     576,
+     true,
+     1266,
+     "2ec44e29cc7284a6eb20e298e18b320712bd0e8e3dbc8086626275bf90db9bf3",
+     0,
+     0
+    ]
+   ]
+  },
+  "audio-flac-sweep-quiet.ogg": {
+   "codec": "flac",
+   "sample_rate": 8000,
+   "channels": 1,
+   "layout": [
+    "FC"
+   ],
+   "timescale": 8000,
+   "duration": 48000,
+   "bits_per_sample": 24,
+   "initial_padding": 0,
+   "extradata_sha256": "37c141c5cf0899dfb1e555ea86b099aec49242ebbd097ca68050e88e4cd1110e",
+   "default": false,
+   "title": null,
+   "language": null,
+   "packet_count": 84,
+   "packets_sha256": "ab606ee80bff66c374cc056b5cb8f27c228f3cd93a7c2c85f3af7926908de7b2",
+   "packets": [
+    [
+     0,
+     0,
+     576,
+     true,
+     366,
+     "d34ae5a7a345be2297d3746c79c8d592476d397afbfd1b11fadac6524a2b3136",
+     0,
+     0
+    ],
+    [
+     576,
+     576,
+     576,
+     true,
+     359,
+     "0840ec07f2ebb82050501dacbd70fce3db23ec7b18fe53d8df5a80b33968f942",
+     0,
+     0
+    ],
+    [
+     1152,
+     1152,
+     576,
+     true,
+     439,
+     "474302118299c68a39a2fc45483246d38deb27d8962a377c870eba5adb394e54",
+     0,
+     0
+    ],
+    [
+     1728,
+     1728,
+     576,
+     true,
+     382,
+     "4f75891e828085fd660c2afaaafe531794f4dc3d7815d03001a377c20f45a891",
+     0,
+     0
+    ],
+    [
+     2304,
+     2304,
+     576,
+     true,
+     316,
+     "a066907b044bb4a7a9d9a24fe06c077fead4757fa8862e517a53bd215559df89",
+     0,
+     0
+    ],
+    [
+     2880,
+     2880,
+     576,
+     true,
+     365,
+     "82221fffea067f4258fbf7ba59ddf782364189ff05f89e9f79fd4a6dcb42098f",
+     0,
+     0
+    ],
+    [
+     3456,
+     3456,
+     576,
+     true,
+     323,
+     "e2e5e22b6c419b29bf53b7bb5a267b5735987e3963eed766613c9cc72780677b",
+     0,
+     0
+    ],
+    [
+     4032,
+     4032,
+     576,
+     true,
+     451,
+     "b9855ece886f15517c3f8580025de347366cfe5ab92045f9502cb2ccea299032",
      0,
      0
     ]
@@ -1751,6 +1951,106 @@
      true,
      276,
      "72b93174119d3b93c55e954efb969ca557854e081250a17465cd137c510f488a",
+     0,
+     0
+    ]
+   ]
+  },
+  "audio-vorbis-bursts.ogg": {
+   "codec": "vorbis",
+   "sample_rate": 44100,
+   "channels": 1,
+   "layout": [
+    "FC"
+   ],
+   "timescale": 44100,
+   "duration": 352800,
+   "bits_per_sample": null,
+   "initial_padding": 0,
+   "extradata_sha256": "e753a6deeeea42d10fb94da2f3c52ec65fcbb8b339130a805e846125d52616bd",
+   "default": false,
+   "title": null,
+   "language": null,
+   "packet_count": 646,
+   "packets_sha256": "cd3c48c0e6adb955bc5feb6e1094c588b18cff8cc63c7ffeed5724e7290274dc",
+   "packets": [
+    [
+     -128,
+     -128,
+     128,
+     true,
+     42,
+     "cfe510024e6638e1b402b573849b23bdb852e45322901c709b7ca23ab9d4e974",
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     128,
+     true,
+     38,
+     "617b41883625d8423a16adfb456760ba4b7d24e43d53b54db256436d423fcb8d",
+     0,
+     0
+    ],
+    [
+     128,
+     128,
+     128,
+     true,
+     33,
+     "c38b7c115eb1d95cbbdf1b80475ee5e04fdddda3728b0dab475b598e05f179cc",
+     0,
+     0
+    ],
+    [
+     256,
+     256,
+     128,
+     true,
+     34,
+     "5fd86e30c68772d30f48759083d8f82350ee1fa8b1fc3683e0a5eb6a5f33578e",
+     0,
+     0
+    ],
+    [
+     384,
+     384,
+     128,
+     true,
+     32,
+     "31ee9a0f89bc1fbe1c003f4c1a352f69931f07ed68da6c42667db5044892e875",
+     0,
+     0
+    ],
+    [
+     512,
+     512,
+     128,
+     true,
+     35,
+     "c7fe76cad86b147773b99790dae697df9a28bb4f785dfa8a21a093119da07c56",
+     0,
+     0
+    ],
+    [
+     640,
+     640,
+     128,
+     true,
+     41,
+     "523275d522017003f7087511fdf00afcd31a2f5c3c9512adaf6ed1f068fe8464",
+     0,
+     0
+    ],
+    [
+     768,
+     768,
+     128,
+     true,
+     39,
+     "cd7416bfd3279e1f72854f41a238d22dfafc0e2fa6b420427ff2cf46774155b8",
      0,
      0
     ]

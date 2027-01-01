@@ -75,6 +75,12 @@ for path in sorted(corpus.iterdir()):
             int(skip.get("skip_samples", 0)),
             int(skip.get("discard_padding", 0)),
         ])
+    # vorbis_packet (libavformat/oggparsevorbis.c) counts every packet inside a page as if a short
+    # block came before it: a short block after a long one ends where FFmpeg says but starts earlier.
+    if stream["codec_name"] == "vorbis":
+        for before, row in zip(rows, rows[1:]):
+            late = row[0] - (before[0] + before[2])
+            row[:3] = [row[0] - late, row[1] - late, row[2] + late]
     stream_hash = hashlib.sha256()
     for pts, dts, duration, key, size, data_hash, skip, discard in rows:
         stream_hash.update(f"{pts} {dts} {duration} {int(key)} {size} {data_hash} {skip} {discard}\n".encode())
@@ -105,7 +111,7 @@ comment = (
     "Written by tests/corpus/generate/container-audio.py from ffprobe. Packets are "
     "[pts, dts, duration, keyframe, size, sha256 of data, skip samples, discard padding]; "
     "packets_sha256 hashes every packet's fields joined by spaces, one line each. ADTS packets "
-    "exclude their ADTS header and CRC."
+    "exclude their ADTS header and CRC. Vorbis packets start where the packet before them ends."
 )
 output = {"$comment": comment, "files": files}
 Path(sys.argv[3]).write_text(json.dumps(output, indent=1) + "\n")
