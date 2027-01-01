@@ -117,12 +117,18 @@ const browser =
     return rgb;
   };
 
-test("a browser that converts with BT.601 gets its pictures converted, one with BT.709 or that fails does not", async () => {
+test("a browser that converts with BT.601 gets its pictures converted, one with BT.709, that fails or without an engine does not", async () => {
   assert.equal(await colorConversion(engine, browser(BT709)), null);
   assert.equal(
     await colorConversion(engine, async () => {
       throw new Error("no encoder");
     }),
+    null,
+  );
+  assert.equal(
+    await colorConversion(async () => {
+      throw new Error("no engine");
+    }, browser(BT601)),
     null,
   );
   for (const blue of [1, 0.95]) {

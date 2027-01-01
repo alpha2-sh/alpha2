@@ -122,11 +122,12 @@ export async function convertProxy(
         `${file.name} has transparency; a proxy is opaque and would hide the layers below it`,
         "proxy",
       );
-    const colors =
-      answeredColors ??
-      colorConversion(engine).then(
-        (conversion) => (answeredColors = { conversion }),
-      );
+    const colors = answeredColors
+      ? Promise.resolve(answeredColors)
+      : colorConversion(engine).then(
+          (conversion) => (answeredColors = { conversion }),
+        );
+    colors.catch(() => {});
     // Proxies have square pixels, so use the original's displayed size.
     const target = proxyTargetSize(
       await displaySize(file, video, await engine()),
