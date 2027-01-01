@@ -940,6 +940,46 @@ test("missing output latency falls back to the output timestamp", async () => {
   assert.equal(clock.sample, 4096 - 240);
 });
 
+test("a Firefox whose latency query can hang is not asked", (t) => {
+  const browsers = [
+    ["(X11; Linux x86_64; rv:163.0)", "Firefox/163.0", false],
+    ["(X11; Ubuntu; Linux x86_64; rv:140.0)", "Firefox/140.0", false],
+    ["(X11; Linux x86_64; rv:164.0)", "Firefox/164.0", true],
+    ["(Macintosh; Intel Mac OS X 10.15; rv:163.0)", "Firefox/163.0", true],
+    ["(Windows NT 10.0; Win64; x64; rv:163.0)", "Firefox/163.0", true],
+    ["(Android 16; Mobile; rv:163.0)", "Firefox/163.0", true],
+  ];
+  const userAgent = t.mock.getter(navigator, "userAgent", () => "");
+  for (const [system, version, asks] of browsers) {
+    userAgent.mock.mockImplementation(
+      () => `Mozilla/5.0 ${system} Gecko/20100101 ${version}`,
+    );
+    let asked = false;
+    const output = {
+      sampleRate: 48_000,
+      get outputLatency() {
+        asked = true;
+        return 0.04;
+      },
+      getOutputTimestamp() {
+        asked = true;
+        return { contextTime: 0, performanceTime: 0 };
+      },
+    };
+    const buffer = ring(1, 1024);
+    const pump = new AudioPump(
+      source(1, () => null),
+      buffer,
+      0,
+      {},
+    );
+    const clock = new AudioPlaybackClock(pump, buffer, output);
+    assert.equal(clock.latencySeconds, asks ? 0.04 : 0.025, system);
+    assert.equal(clock.latencySource, asks ? "output-latency" : "base-only");
+    assert.equal(asked, asks, system);
+  }
+});
+
 test("a latency offset shifts the heard position", async () => {
   const buffer = ring(1, 8192);
   const pump = new AudioPump(
