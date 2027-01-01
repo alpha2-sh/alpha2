@@ -350,6 +350,7 @@ fn frame_needs_follow_what_the_output_draws() {
                 media_time: MediaTime(250),
                 following: false,
                 reduction: 1,
+                covers: false,
             },
             FrameNeed {
                 clip_id: clip,
@@ -358,6 +359,7 @@ fn frame_needs_follow_what_the_output_draws() {
                 media_time: MediaTime(40_250),
                 following: false,
                 reduction: 1,
+                covers: false,
             },
         ]
     );
@@ -538,6 +540,7 @@ fn needs_and_comparisons(project: &Project, time: MediaTime) -> (Vec<FrameNeed>,
                 media_time,
                 following: !interpolation.is_hold(),
                 reduction: 1,
+                covers: false,
             });
         }
     }
@@ -711,6 +714,7 @@ fn a_composition_source_draws_its_composition_at_the_source_time() {
             media_time: MediaTime(6_600),
             following: false,
             reduction: 1,
+            covers: false,
         }]
     );
     let mut clipped = project.clone();

@@ -1726,7 +1726,9 @@ impl NativeDecoder {
     /// picture's own (broadcast streams may change it), else the probed one.
     pub(crate) fn picture_sample_aspect_ratio(&self, frame: &AVFrame) -> SampleAspectRatio {
         // A ratio the container declares is the probed one, and overrides the picture's.
-        if declared_sar(self.input.streams()[self.video_index].sample_aspect_ratio).is_some() {
+        if is_still(&self.input)
+            || declared_sar(self.input.streams()[self.video_index].sample_aspect_ratio).is_some()
+        {
             return self.sample_aspect_ratio;
         }
         declared_sar(frame.sample_aspect_ratio).unwrap_or(self.sample_aspect_ratio)
@@ -2763,11 +2765,15 @@ pub(crate) fn fatal_demux_failure(
 
 const STILL_IMAGE_FORMATS: [&CStr; 3] = [c"jpeg_pipe", c"png_pipe", c"webp_pipe"];
 
+fn is_still(input: &DemuxInput) -> bool {
+    STILL_IMAGE_FORMATS.contains(&input.iformat().name())
+}
+
 fn still_image_orientation(
     input: &DemuxInput,
     source: &SourceLocation,
 ) -> Result<Option<Orientation>, DecodeError> {
-    if !STILL_IMAGE_FORMATS.contains(&input.iformat().name()) {
+    if !is_still(input) {
         return Ok(None);
     }
     Ok(still_info(source)?.map(|still| still.orientation))
@@ -2815,6 +2821,7 @@ pub(crate) fn probe_context(
     } else {
         None
     };
+    let still = is_still(input);
     let streams = input
         .streams()
         .iter()
@@ -2854,10 +2861,11 @@ pub(crate) fn probe_context(
                     .and_then(orientation_from_display)
                     .or_else(|| still_orientation.filter(|_| Some(index) == selected_video))
                     .unwrap_or_else(|| Orientation::rotated(stream_rotation(stream.metadata()))),
-                sample_aspect_ratio: guess_sar(
-                    stream.sample_aspect_ratio,
-                    parameters.sample_aspect_ratio,
-                ),
+                sample_aspect_ratio: if still {
+                    SampleAspectRatio::default()
+                } else {
+                    guess_sar(stream.sample_aspect_ratio, parameters.sample_aspect_ratio)
+                },
                 color: if kind == StreamKind::Video {
                     color_metadata(&parameters)
                 } else {

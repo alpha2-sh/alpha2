@@ -49,6 +49,7 @@ fn stalling_job(index: u64) -> DecodeJob {
             media_time: time,
             following: false,
             reduction: 1,
+            covers: false,
         }],
         reverse_runs: HashMap::new(),
     }
@@ -318,6 +319,7 @@ fn a_long_provider_open_that_keeps_decoding_is_not_a_stall() {
         media_time: MediaTime::ZERO,
         following: false,
         reduction: 1,
+        covers: false,
     };
     let started = Instant::now();
     worker
@@ -402,6 +404,7 @@ fn end_during_a_provider_open(stall_timeout: Duration) -> Duration {
                 media_time: MediaTime::ZERO,
                 following: false,
                 reduction: 1,
+                covers: false,
             }],
             reverse_runs: HashMap::new(),
         })
@@ -475,6 +478,7 @@ fn a_shard_stuck_inside_an_extension_provider_is_reported_there() {
         media_time: MediaTime::ZERO,
         following: false,
         reduction: 1,
+        covers: false,
     };
     let worker = crate::decode::DecodeWorker::spawn(
         &project,
