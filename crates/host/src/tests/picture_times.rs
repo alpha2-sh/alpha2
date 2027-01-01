@@ -80,3 +80,66 @@ fn an_avi_with_b_frames_exports_to_its_end() {
         );
     }
 }
+
+fn shown_from(rate: (u32, u32), start: i64, frames: i64) -> Vec<i64> {
+    let source = alpha2_time::FrameRate::new(rate.0, rate.1).expect("rate");
+    (0..frames)
+        .map(|frame| {
+            let time = MediaTime::from_ticks(start + frame * 4_000 + 1);
+            source.frame_at_or_before(time).expect("a frame")
+        })
+        .collect()
+}
+
+const ROUNDED_LUMA: IndexLuma = IndexLuma { base: 16, step: 3 };
+
+#[test]
+fn a_clip_of_rounded_times_neither_doubles_nor_drops_a_picture() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    for (name, rate) in [
+        ("frame-rounding-30-gop32.mkv", (30, 1)),
+        ("frame-rounding-2997.mkv", (30_000, 1_001)),
+        ("frame-rounding-2997-remux.mp4", (30_000, 1_001)),
+    ] {
+        for start in [0, 1, 60, 120, 20_060, 39_960, 40_000] {
+            let shown = exported_indices(
+                &mut host,
+                &corpus(name),
+                (30, 1),
+                (start, start + 45 * 4_000),
+                ROUNDED_LUMA,
+            );
+            assert_eq!(shown, shown_from(rate, start, 45), "{name} from {start}");
+        }
+    }
+}
+
+#[test]
+fn a_still_at_the_start_of_an_edit_shows_the_picture_on_screen_there() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let directory = scratch_directory("edit-stills");
+    let mut still = |name: &str, time: i64| {
+        let output = directory.join(format!("{name}-{time}.png"));
+        let request = json!({
+            "protocolVersion": 2, "requestId": "still", "operation": "still",
+            "project": one_clip((30, 1), (0, 120_000)),
+            "assets": {"video": corpus(name)},
+            "stills": [{"time": time, "output": output}]
+        });
+        host.handle(
+            parse_request(&request.to_string()).expect("request"),
+            &mut |_| Ok(()),
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        super::stills::read_png(&output).1
+    };
+    for (time, picture) in [(0, 15), (4_000, 16), (8_000, 17)] {
+        assert!(
+            still("h264-edit-mid-picture.mp4", time)
+                == still("h264-bt709-copy.mp4", picture * 4_000),
+            "{time} does not show picture {picture}"
+        );
+    }
+}

@@ -510,11 +510,11 @@ pub fn geometry_parity_answers() -> String {
 }
 
 /// Reads a subtitle file (`format` is `srt` or `webvtt`) into caption cues, as JSON
-/// `{ rows, skipped, notes }`: one caption track's cues per row.
+/// `{ cues, skipped, notes }`, the cues of one caption track.
 ///
 /// # Errors
-/// `InvalidInput` for an unknown format, a `WebVTT` file without its header, and cues that need
-/// more caption tracks than a project holds.
+/// `InvalidInput` for an unknown format, a `WebVTT` file without its header, and a file past the
+/// import limits, such as more than 256 cues shown at once.
 #[uniffi::export]
 pub fn parse_captions(text: String, format: String) -> Result<String, Alpha2Error> {
     alpha2_model::parse_captions_json(&text, &format).map_err(Alpha2Error::invalid)

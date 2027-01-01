@@ -1,3 +1,9 @@
+export {
+  type PictureGrid,
+  pictureGrid,
+  type PictureGridBinding,
+} from "./picture-grid.js";
+
 const MAX_STEP_WITHOUT_KEYFRAME_LOOKUP_TICKS = 60_000n;
 const MAX_STEP_WITHOUT_KNOWN_KEYFRAMES_TICKS = 240_000n;
 
@@ -769,6 +775,12 @@ export interface EncodedVideoSource {
   readonly timeResolution?: number;
   /** The timestamps' rounding unit ({@link roundingQuantum}); widens the presentation slack. */
   readonly roundingQuantum?: number;
+  /**
+   * The frame grid the first {@link ROUNDING_SCAN_FRAMES} timestamps show ({@link pictureGrid}).
+   * With it, frames are given at the times alpha2's other hosts show them, and
+   * {@link timeResolution} and {@link roundingQuantum} are not used.
+   */
+  readonly pictureGrid?: PictureGrid;
   /** Chunks in decode order from the keyframe at or before `mediaTimeTicks` (else the first). */
   chunksFrom(
     mediaTimeTicks: bigint,
@@ -976,10 +988,10 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
         `maxCachedFrames must be at least ${MIN_CACHED_FRAMES}`,
       );
     validateStallTimeout(this.#stallTimeoutMs);
-    this.#slack = presentationSlackTicks(
-      source.timeResolution,
-      source.roundingQuantum,
-    );
+    this.#slack =
+      source.pictureGrid === undefined
+        ? presentationSlackTicks(source.timeResolution, source.roundingQuantum)
+        : PLACED_SLACK_TICKS;
     this.#cache = new VideoFrameWindow(
       maxCachedFrameBytes,
       maxCachedFrames,
@@ -1172,8 +1184,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     if (mustSeek) {
       this.#resetCursor();
       this.#cache.clear();
-      // The shown frame may be up to the slack late.
-      const chunks = this.#source.chunksFrom(target + this.#slack, signal);
+      const chunks = this.#source.chunksFrom(this.#storedUntil(target), signal);
       this.#iterator = chunks[Symbol.asyncIterator]();
       this.#generation = request.generation;
       this.#firstSinceSeek = true;
@@ -1201,11 +1212,38 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     if (this.#source.keyframeBefore === undefined)
       return step > MAX_STEP_WITHOUT_KNOWN_KEYFRAMES_TICKS;
     const keyframe = await this.#source.keyframeBefore(
-      target + this.#slack,
+      this.#storedUntil(target),
       signal,
     );
     throwIfAborted(signal);
-    return keyframe > cursor + this.#slack;
+    return this.#shownAt(keyframe) > cursor + this.#slack;
+  }
+
+  #shownAt(stored: bigint): bigint {
+    const grid = this.#source.pictureGrid;
+    return grid === undefined ? stored : placeOnPictureGrid(grid, stored);
+  }
+
+  #storedUntil(target: bigint): bigint {
+    const grid = this.#source.pictureGrid;
+    const deadline = target + this.#slack;
+    return grid === undefined
+      ? deadline
+      : storedUntilOnPictureGrid(grid, deadline);
+  }
+
+  #placed(frame: VideoFrame): VideoFrame {
+    const stored = microsecondsToTicks(frame.timestamp);
+    const shown = this.#shownAt(stored);
+    if (shown === stored) return frame;
+    try {
+      return new VideoFrame(frame, {
+        timestamp: Math.round((Number(shown) * 1_000_000) / TICKS_PER_SECOND),
+        duration: frame.duration ?? undefined,
+      });
+    } finally {
+      frame.close();
+    }
   }
 
   async #decodeTo(
@@ -1311,7 +1349,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
           frame.close();
           return;
         }
-        this.#arrive(shownAs(frame, this.#sampleAspectOf(frame)));
+        this.#arrive(this.#placed(shownAs(frame, this.#sampleAspectOf(frame))));
         this.#notifyOutput();
       },
       error: (error) => {
@@ -2014,6 +2052,7 @@ function validatePositiveByteLimit(value: number, name: string): void {
     throw new RangeError(`${name} must be a positive safe integer`);
   }
 }
+import { TICKS_PER_SECOND } from "./generated/project-schema.js";
 import { abortError, throwIfAborted } from "./abort.js";
 import { MAX_BOXES_PER_LEVEL } from "./header-limits.js";
 import { ActiveStopwatch, activeTimeout } from "./active-clock.js";
@@ -2031,6 +2070,12 @@ import {
   PlanarDecodeUnavailableError,
   shownAs,
 } from "./hdr-frames.js";
+import {
+  PLACED_SLACK_TICKS,
+  type PictureGrid,
+  placeOnPictureGrid,
+  storedUntilOnPictureGrid,
+} from "./picture-grid.js";
 import {
   decodeFailureOf,
   decodesKeyChunkAlone,

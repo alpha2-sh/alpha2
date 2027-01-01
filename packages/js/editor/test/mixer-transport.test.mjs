@@ -481,3 +481,90 @@ test("the monitor volume is a gain between the worklet and the output, and buffe
   await mixer.close();
   assert.equal(volume.target, null);
 });
+
+function rangedMixer() {
+  const mixer = new EngineAudioMixer({}, { enabled: true });
+  const engine = meteredEngine();
+  engine.audioLevels = () => {
+    const [startSample, frames] = engine.mixed.at(-1);
+    return JSON.stringify([
+      { node: null, startSample, frames, peak: [0, 0], rms: [0, 0] },
+    ]);
+  };
+  const prepared = [];
+  const supplied = [];
+  const supplier = {
+    supply: async (start, frames) => void supplied.push([start, frames]),
+    prepare: async (at) => void prepared.push(at),
+  };
+  const attached = mixer.attach(
+    engine,
+    { settings: { sample_rate: 48_000 } },
+    supplier,
+  );
+  return { mixer, engine, supplied, prepared, attached };
+}
+
+const LOOP = { start: 12_000, end: 48_000, loop: true };
+const inLoop = ([start, frames]) => start >= 4800 && start + frames <= 19_200;
+
+test("a looped range is supplied, mixed and measured inside it, and the tick counts on", async () => {
+  const { mixer, engine, supplied, prepared, attached } = rangedMixer();
+  await attached;
+  const heard = [];
+  mixer.setLevelsListener((levels) => heard.push(levels.timelineSample));
+  await mixer.start(36_000, 1, LOOP);
+  assert.equal(mixer.tick, 36_000);
+  assert.ok(engine.mixed.length > 10 && engine.mixed.every(inLoop));
+  assert.ok(supplied.every(inLoop));
+  assert.ok(prepared.length > 0);
+  assert.ok(prepared.every((at) => at >= 4800 && at < 19_200));
+  assert.ok(prepared.includes(4800), "the start of the loop is prepared");
+  const starts = engine.mixed.map(([start]) => start);
+  const wrap = starts.indexOf(4800);
+  assert.ok(wrap > 0, "it wraps");
+  assert.deepEqual(engine.mixed[wrap - 1], [18_496, 704]);
+  mixer.setLatencyOffset(-250);
+  assert.equal(mixer.tick, 36_000 + 30_000, "18,000 ticks into the next pass");
+  await until(() => heard.length > wrap);
+  assert.deepEqual(heard.slice(0, wrap + 1), starts.slice(0, wrap + 1));
+  await mixer.close();
+});
+
+test("nothing is supplied or mixed past the end of a range that does not loop", async () => {
+  const { mixer, engine, supplied, prepared, attached } = rangedMixer();
+  await attached;
+  await mixer.start(36_000, 1, { ...LOOP, loop: false });
+  const inside = ([start, frames]) => start + frames <= 19_200;
+  assert.ok(engine.mixed.length > 0 && engine.mixed.every(inside));
+  assert.ok(supplied.every(inside));
+  assert.ok(prepared.every((at) => at < 19_200));
+  const ring = AudioRingBuffer.attach(globalThis.stubWorklet.ring);
+  assert.ok(ring.available > 4800, "silence follows");
+  await mixer.close();
+});
+
+test("a range moves under playing sound only where nothing mixed changes", async () => {
+  const { mixer, engine, attached } = rangedMixer();
+  await attached;
+  const long = { start: 0, end: 600_000, loop: true };
+  assert.equal(mixer.setRange(long), false, "nothing plays");
+  await mixer.start(0, 1, long);
+  const mixed = Math.max(...engine.mixed.map(([start, n]) => start + n));
+  const tick = (sample) => Math.floor((sample * 5) / 2);
+  assert.equal(mixer.setRange({ ...long, end: tick(mixed + 1024) }), true);
+  assert.equal(mixer.setRange({ ...long, end: tick(mixed + 1023) }), false);
+  assert.equal(mixer.setRange(long), true);
+  assert.equal(mixer.setRange({ ...long, start: 4000 }), false);
+  assert.equal(mixer.setRange({ ...long, loop: false }), false);
+
+  await mixer.start(36_000, 1, { ...LOOP, loop: false });
+  assert.equal(mixer.setRange({ ...long, loop: false }), false, "ended");
+  await mixer.start(0, 1, { ...long, loop: false });
+  assert.equal(
+    mixer.setRange({ start: 4000, end: 700_000, loop: false }),
+    true,
+    "the start of a range that does not loop is not heard",
+  );
+  await mixer.close();
+});

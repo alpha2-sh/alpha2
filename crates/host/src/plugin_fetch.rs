@@ -69,14 +69,12 @@ impl Download for Https {
             let location = response
                 .headers()
                 .get("location")
-                .and_then(|value| value.to_str().ok())
-                .ok_or_else(|| {
-                    DownloadError::Failed(format!(
-                        "a {} redirect without a Location",
-                        response.status()
-                    ))
+                .ok_or("without a Location")
+                .and_then(|value| crate::url_ref::location(value.as_bytes()))
+                .map_err(|why| {
+                    DownloadError::Failed(format!("a {} redirect {why}", response.status()))
                 })?;
-            return Ok(Answer::Redirect(location.to_owned()));
+            return Ok(Answer::Redirect(location));
         }
         Ok(Answer::Body(Box::new(response.into_body().into_reader())))
     }
@@ -1785,6 +1783,39 @@ mod tests {
             remote.message
         );
         assert_eq!(download.asked(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_redirect_target_with_letters_or_a_space_is_followed_escaped() {
+        use crate::tests::https_server::{HttpsServer, TestRequest, TestResponse};
+
+        for (target, asked) in [
+            ("/ok/m.json?n=\u{d55c}", "/ok/m.json?n=%ED%95%9C"),
+            ("/ok/a b.json", "/ok/a%20b.json"),
+        ] {
+            let server = HttpsServer::start(move |request: &TestRequest| {
+                if request.path.starts_with("/ok") {
+                    TestResponse {
+                        status: 200,
+                        headers: Vec::new(),
+                        body: b"{}".to_vec(),
+                    }
+                } else {
+                    TestResponse::status(302).header("Location", target)
+                }
+            });
+            crate::net_policy::trust_test_root(server.root());
+            let listed = policy(&[("--plugin-origins", &server.origin())]);
+            let (text, _) = manifest(
+                &server.url("/manifest.json"),
+                &sha256_hex(b"{}"),
+                &*https(PrivateAddresses::Allow),
+                listed,
+            )
+            .unwrap_or_else(|error| panic!("{target}: {error}"));
+            assert_eq!(text, "{}");
+            assert_eq!(server.requests()[1].path, asked);
+        }
     }
 
     #[test]

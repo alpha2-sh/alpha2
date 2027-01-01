@@ -1115,6 +1115,60 @@ fn the_cli_reads_no_video_and_stems() {
 }
 
 #[test]
+fn an_export_range_that_starts_before_0_is_refused() {
+    let directory = scratch_directory("range-before-zero");
+    let project = directory.join("project.json");
+    std::fs::write(&project, stem_project(END_TICKS).to_string()).expect("project");
+    let requested = |start: i64, fields: Value| {
+        let mut request = json!({
+            "protocolVersion": 2, "operation": "export", "requestId": "r",
+            "project": {}, "assets": {}, "startTicks": start, "endTicks": 120_000,
+            "frameRate": {"num": 30, "den": 1}, "output": "/tmp/alpha2-out.mp4"
+        });
+        for (name, value) in fields.as_object().expect("fields") {
+            request[name] = value.clone();
+        }
+        parse_request(&request.to_string()).err()
+    };
+    let commanded = |start: i64| {
+        let args = [
+            "--project",
+            &project.display().to_string(),
+            "--out",
+            "out.mp4",
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .chain(["--start-ticks".to_owned(), start.to_string()])
+        .collect();
+        let options = crate::cli::parse_export_args(args).expect("flags");
+        crate::cli::export_request(options).err()
+    };
+    for (surface, refused, accepted) in [
+        ("both", requested(-5, json!({})), requested(0, json!({}))),
+        (
+            "sound",
+            requested(-5, json!({ "includeVideo": false })),
+            requested(0, json!({ "includeVideo": false })),
+        ),
+        (
+            "pictures",
+            requested(-5, json!({ "includeAudio": false })),
+            requested(0, json!({ "includeAudio": false })),
+        ),
+        ("command line", commanded(-5), commanded(0)),
+    ] {
+        let refused = refused.unwrap_or_else(|| panic!("{surface}: accepted"));
+        assert_eq!(
+            (refused.code, refused.message.as_str()),
+            ("INVALID_INPUT", "startTicks must be 0 or more"),
+            "{surface}"
+        );
+        assert!(accepted.is_none(), "{surface}");
+    }
+}
+
+#[test]
 fn cancel_during_an_audio_only_export_removes_the_partial() {
     let directory = scratch_directory("audio-only-cancel");
     let seconds = 300;

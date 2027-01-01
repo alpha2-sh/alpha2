@@ -426,6 +426,22 @@ fn hash_easing(hash: &mut StableHash, easing: &Easing) {
     }
 }
 
+/// Whether a selector of `animators` counts characters, so that a ligature of their text would be
+/// one step for several letters.
+#[must_use]
+pub fn counts_characters(animators: &[TextAnimator]) -> bool {
+    animators.iter().any(|animator| match &animator.selector {
+        TextSelector::Range { based_on, .. }
+        | TextSelector::Nth { based_on, .. }
+        | TextSelector::Wave { based_on, .. }
+        | TextSelector::Wiggly { based_on, .. } => matches!(
+            based_on,
+            TextUnit::Characters | TextUnit::CharactersExcludingSpaces
+        ),
+        TextSelector::Timing { .. } | TextSelector::Class { .. } => false,
+    })
+}
+
 /// The largest factor any cluster's advance can be widened by under `animators` over a text of
 /// `runs`: per animator whose advance follows its scale, `1 + w (s - 1)` with `s` its largest
 /// horizontal scale and `w` its largest selection, at least 1 and at least `1 - v` for `v` its
@@ -580,7 +596,7 @@ fn smallest(animated: &Animated<f32>, bound: f32) -> f64 {
 }
 
 /// The largest `component` from keyframe `left` to `right`, the left value alone for the last.
-fn segment_largest<T>(
+pub(crate) fn segment_largest<T>(
     left: &Keyframe<T>,
     right: Option<&Keyframe<T>>,
     component: &impl Fn(&T) -> f32,

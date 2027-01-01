@@ -806,6 +806,8 @@ export type RenderCacheReport =
       readonly quotaSkips: number;
       /** Frames not baked because the writer was full (`backlog: "skip"`). */
       readonly busySkips: number;
+      /** Frames not stored because an input file changed while the export ran. */
+      readonly discarded: number;
       readonly quotaBytes: number;
       readonly backlog: "skip" | "wait";
       /**
@@ -873,6 +875,7 @@ export interface ExportProjectRequest {
    */
   readonly effects?: readonly EffectDefinition[];
   /** The timeline range to export, in ticks; widened to the frame grid (see `effectiveRange`). */
+  /** From 0. */
   readonly startTicks: number;
   readonly endTicks: number;
   /** The output frame rate. */
@@ -976,7 +979,8 @@ export interface ExportProjectRequest {
   readonly signal?: AbortSignal;
   /**
    * A throw or rejection fails the export with `PROGRESS_CALLBACK_FAILED`. The export settles only
-   * after every returned promise has.
+   * after every returned promise has. A call it starts on the same client waits for a free host,
+   * which may be this export's.
    */
   readonly onProgress?: ExportProgressCallback;
   /**
@@ -1553,7 +1557,10 @@ export interface ProcessMadeBy {
   readonly processor: string;
   readonly version: number;
   readonly params: Readonly<Record<string, unknown>>;
-  readonly input: Readonly<Record<string, unknown>>;
+  /** The request's input. */
+  readonly input: ProcessPluginRequest["input"];
+  /** The fingerprint of the source that was read; `null` for timeline input. */
+  readonly input_fingerprint: MediaFingerprint | null;
   readonly plugin: MadeByPlugin;
 }
 

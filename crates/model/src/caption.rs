@@ -32,11 +32,16 @@ pub struct Captions {
     /// [`MAX_CAPTION_STYLES`], names 1 to 64 bytes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub styles: BTreeMap<String, TextStylePatch>,
-    /// Cues in timeline order, none overlapping; a track shows one cue at a time. Empty when
-    /// `from_words` gives the cues.
+    /// Cues in the order they start, at most [`crate::MAX_CUES_AT_ONCE`] shown at once. Empty
+    /// when `from_words` gives the cues.
+    ///
+    /// Cues shown together are stacked when their styles have the same `position` and `anchor`.
+    /// Each takes the first free row when it starts and keeps it. The first row stands where the
+    /// style puts it; a higher one stands past the cues of lower rows it is shown with at any
+    /// moment: above them, or below them when `anchor.y` is under 0.5.
     #[serde(default)]
-    #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_CLIPS_PER_TRACK }>")]
-    #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_CLIPS_PER_TRACK)))]
+    #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_CAPTION_FILE_CUES }>")]
+    #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_CAPTION_FILE_CUES)))]
     pub cues: Vec<CaptionCue>,
     /// Cues built at evaluation from a `words` data set, instead of `cues`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -432,10 +437,18 @@ pub(crate) enum CaptionIssue {
     /// The track's style, a style name, a speaker, a cue's range, text or run times, or the
     /// cues' order.
     Invalid,
+    TooManyAtOnce {
+        at: alpha2_time::MediaTime,
+    },
     /// Cue `cue` names a style the track does not have.
-    UnknownStyle { cue: usize, name: String },
+    UnknownStyle {
+        cue: usize,
+        name: String,
+    },
     /// Cue `cue`'s style, its patch applied, or a run's style over it is out of range.
-    CueStyle { cue: usize },
+    CueStyle {
+        cue: usize,
+    },
 }
 
 impl Captions {
@@ -511,9 +524,12 @@ impl Captions {
             && self
                 .cues
                 .windows(2)
-                .all(|pair| pair[0].timeline_range.end() <= pair[1].timeline_range.start());
+                .all(|pair| pair[0].timeline_range.start() <= pair[1].timeline_range.start());
         if !valid {
             return Err(CaptionIssue::Invalid);
+        }
+        if let Some(at) = crate::caption_stack::time_of_too_many_at_once(&self.cues) {
+            return Err(CaptionIssue::TooManyAtOnce { at });
         }
         for (index, cue) in self.cues.iter().enumerate() {
             if let Some(style) = &cue.style
@@ -621,13 +637,22 @@ pub const MAX_DERIVED_CUES: usize = crate::MAX_CAPTION_FILE_CUES;
 /// the same words, track, line length and speaker label count once.
 pub const MAX_PROJECT_DERIVED_WORDS: usize = 2 * crate::MAX_DATA_WORDS;
 
-/// Groups start-ordered `words` into ordered, disjoint [`CaptionCue`]s with one timed run per word.
+/// Groups start-ordered `words` into ordered [`CaptionCue`]s with one timed run per word, each
+/// ending as [`end_cues_where_the_next_starts`] says.
 ///
 /// Breaks cues at `max_chars`, sentence boundaries, pauses over [`WORD_PAUSE_TICKS`], speaker
 /// changes, or before exceeding [`MAX_TEXT_CONTENT_BYTES`] or [`crate::MAX_TEXT_RUNS`]. Joins
 /// words with spaces except between UAX #14 `ID`, `CJ`, and `SA` script characters.
 #[must_use]
 pub fn group_words(words: &[crate::DataWord], max_chars: u32) -> Vec<CaptionCue> {
+    let mut cues = words_in_cues(words, max_chars);
+    end_cues_where_the_next_starts(&mut cues);
+    cues
+}
+
+/// The cues of [`group_words`], each to the end of its last word, so they may overlap.
+#[must_use]
+pub fn words_in_cues(words: &[crate::DataWord], max_chars: u32) -> Vec<CaptionCue> {
     // Each cue being built: its start, end, speaker, words with their times, and its length in
     // characters and in bytes.
     type Words = (
@@ -681,7 +706,7 @@ pub fn group_words(words: &[crate::DataWord], max_chars: u32) -> Vec<CaptionCue>
         ));
     }
     groups.extend(current);
-    let mut cues = groups
+    groups
         .into_iter()
         .filter_map(|(start, end, speaker, held, _, _)| {
             let separators = held
@@ -713,24 +738,38 @@ pub fn group_words(words: &[crate::DataWord], max_chars: u32) -> Vec<CaptionCue>
                 ..CaptionCue::new(range, crate::TextContent::Runs(runs))
             })
         })
-        .collect::<Vec<_>>();
-    end_cues_where_the_next_starts(&mut cues);
-    cues
+        .collect()
 }
 
-/// Ends each cue of `cues`, sorted by start, where the next starts, and drops a cue left empty.
-pub fn end_cues_where_the_next_starts(cues: &mut Vec<CaptionCue>) {
-    for index in 1..cues.len() {
-        let next = cues[index].timeline_range.start();
-        let previous = &mut cues[index - 1];
-        if previous.timeline_range.end() > next {
-            let start = previous.timeline_range.start().min(next);
-            previous.timeline_range =
-                TimeRange::new(start, next).unwrap_or(previous.timeline_range);
-            clip_runs(previous);
+/// Ends each cue of `cues`, sorted by start, at the first later start by which the middle of every
+/// timed run of it has passed, or at its own end. So cues follow one another, except where
+/// people talk at once or a cut blends two clips: there they are shown together.
+pub fn end_cues_where_the_next_starts(cues: &mut [CaptionCue]) {
+    let starts = cues
+        .iter()
+        .map(|cue| cue.timeline_range.start())
+        .collect::<Vec<_>>();
+    for cue in cues {
+        let (start, end) = (cue.timeline_range.start(), cue.timeline_range.end());
+        let latest_middle = cue
+            .text
+            .runs()
+            .iter()
+            .filter_map(|run| run.time)
+            .map(|time| {
+                let (from, to) = (time.start.ticks(), time.end.ticks());
+                alpha2_time::MediaTime(start.ticks() + from + (to - from) / 2)
+            })
+            .max()
+            .unwrap_or(start);
+        let next = starts.partition_point(|later| *later < latest_middle || *later <= start);
+        if let Some(next) = starts.get(next).filter(|next| **next < end)
+            && let Ok(range) = TimeRange::new(start, *next)
+        {
+            cue.timeline_range = range;
+            clip_runs(cue);
         }
     }
-    cues.retain(|cue| !cue.timeline_range.is_empty());
 }
 
 /// Clamps a cue's run times to its range after the range was shortened. A run that would start

@@ -327,6 +327,14 @@ async function verified(
   options: LoadPluginOptions,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const url = new URL(file.url, base);
+  const allowed = URL.canParse(file.url)
+    ? url.protocol === "https:"
+    : url.href.startsWith(new URL(".", base).href);
+  if (!allowed)
+    throw new PluginError(
+      "PLUGIN_LOAD_FAILED",
+      `invalid plugin manifest: ${JSON.stringify(file.url)} is neither an https: URL nor a path under the manifest`,
+    );
   const longer = (length: number) =>
     new PluginError(
       "PLUGIN_HASH_MISMATCH",
@@ -1140,7 +1148,7 @@ function pluginOf(
     ) => void,
   ) => {
     let run: Run | undefined;
-    const reader = new SuppliedReader(parts.supplied);
+    let reader: SuppliedReader | undefined;
     const current = (): Run => {
       if (run === undefined)
         throw new PluginError("PLUGIN_LOAD_FAILED", "the run has not begun");
@@ -1153,7 +1161,7 @@ function pluginOf(
         manifest_sha256: parts.manifestSha256,
         ...(parts.supplied.files.size === 0
           ? {}
-          : { supplied: reader.supplied() }),
+          : { supplied: reader?.supplied() ?? [] }),
       }),
       async begin(
         context: ExtractContext,
@@ -1166,8 +1174,10 @@ function pluginOf(
           signal === undefined ? options : { signal, ...options },
         );
         const visibleResources = resourcesForRun(parts, matchedLazy);
-        await reader.prepare();
-        run = await Run.start(parts, visibleResources, reader);
+        const supplied = new SuppliedReader(parts.supplied);
+        reader = supplied;
+        await supplied.prepare();
+        run = await Run.start(parts, visibleResources, supplied);
         const live = run;
         const json = new TextEncoder().encode(
           abiContext(context, runParams, parts.supplied),

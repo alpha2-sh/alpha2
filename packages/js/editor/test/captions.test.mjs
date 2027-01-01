@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  captionRows,
+  captionCues,
   captionsAsset,
   captionsDuration,
   captionTrackCommands,
@@ -20,47 +20,43 @@ const cue = (start, end, text) => ({
   timeline_range: { start, end },
   text,
 });
-const rows = [
-  [cue(0, 120000, "One"), cue(240000, 360000, "Three")],
-  [cue(60000, 180000, "Overlapping")],
+const cues = [
+  cue(0, 120000, "One"),
+  cue(60000, 180000, "Overlapping"),
+  cue(240000, 360000, "Three"),
 ];
 
 test("a captions asset keeps its cues in the document and touches no track", () => {
   const editor = createEditor({ document: createEmptyDocument() });
-  const asset = captionsAsset("subs", "movie.srt", rows);
+  const asset = captionsAsset("subs", "movie.srt", cues);
   assert.equal(editor.dispatch({ type: "asset.put", asset }).ok, true);
   assert.equal(editor.document.project.timeline.tracks.length, 0);
   assert.equal(editor.document.project.sources.length, 0);
   const reopened = parseDocument(serializeDocument(editor.document));
-  assert.deepEqual(captionRows(reopened.assets.subs), rows);
+  assert.deepEqual(captionCues(reopened.assets.subs), cues);
   assert.equal(captionsDuration(reopened.assets.subs), 360000);
-  assert.deepEqual(captionRows({ ...asset, kind: "text" }), []);
+  assert.deepEqual(captionCues({ ...asset, kind: "text" }), []);
 });
 
-test("inserting opens one caption track per row, cues moved to the insertion point", () => {
+test("inserting adds one caption track, cues moved to the insertion point", () => {
   const editor = createEditor({ document: createEmptyDocument() });
-  const asset = captionsAsset("subs", "movie.srt", rows);
+  const asset = captionsAsset("subs", "movie.srt", cues);
   editor.dispatch({ type: "asset.put", asset });
-  let n = 0;
-  const { trackIds, commands } = captionTrackCommands(asset, 120000, {
-    newId: () => `t${++n}`,
+  const { trackId, commands } = captionTrackCommands(asset, 120000, {
+    newId: () => "subtitles",
   });
-  assert.deepEqual(trackIds, ["t1", "t2"]);
-  assert.equal(editor.dispatch({ type: "transaction", commands }).ok, true);
+  assert.equal(trackId, "subtitles");
+  const result = editor.dispatch({ type: "transaction", commands });
+  assert.equal(result.ok, true, result.error?.message);
   const tracks = editor.document.project.timeline.tracks;
   assert.deepEqual(
-    tracks.map((t) => [t.name, t.kind]),
-    [
-      ["movie 1", "caption"],
-      ["movie 2", "caption"],
-    ],
+    tracks.map((t) => [t.id, t.name, t.kind]),
+    [["subtitles", "movie", "caption"]],
   );
   assert.deepEqual(tracks[0].captions.cues, [
     cue(120000, 240000, "One"),
-    cue(360000, 480000, "Three"),
-  ]);
-  assert.deepEqual(tracks[1].captions.cues, [
     cue(180000, 300000, "Overlapping"),
+    cue(360000, 480000, "Three"),
   ]);
   assert.throws(
     () => captionTrackCommands(captionsAsset("e", "empty.vtt", []), 0),
@@ -68,24 +64,24 @@ test("inserting opens one caption track per row, cues moved to the insertion poi
   );
 });
 
-test("a captions asset whose rows are not cues is refused when the document opens", () => {
+test("a captions asset whose cues are not cues is refused when the document opens", () => {
   const document = createEmptyDocument();
   const malformed = [
-    [[null]],
-    [[{}]],
-    [[{ timeline_range: null, text: "x" }]],
-    [[1]],
-    [["x"]],
-    [[cue(0, 1, 7)]],
-    [[cue(5, 5, "Empty")]],
-    [[cue(-1, 5, "Before zero")]],
-    [[cue(0, 2 ** 60, "Unsafe")]],
     [null],
-    "rows",
+    [{}],
+    [{ timeline_range: null, text: "x" }],
+    [1],
+    ["x"],
+    [[cue(0, 1, "In a row")]],
+    [cue(0, 1, 7)],
+    [cue(5, 5, "Empty")],
+    [cue(-1, 5, "Before zero")],
+    [cue(0, 2 ** 60, "Unsafe")],
+    "cues",
   ];
-  for (const rows of malformed) {
+  for (const cues of malformed) {
     const asset = { ...captionsAsset("subs", "movie.srt", []) };
-    asset.authoring = { captions: { rows } };
+    asset.authoring = { captions: { cues } };
     const text = JSON.stringify({
       ...document,
       assets: { ...document.assets, subs: asset },
@@ -93,12 +89,12 @@ test("a captions asset whose rows are not cues is refused when the document open
     assert.throws(
       () => parseDocument(text),
       /Invalid captions/,
-      JSON.stringify(rows),
+      JSON.stringify(cues),
     );
-    assert.deepEqual(captionRows(asset), [], JSON.stringify(rows));
-    assert.equal(captionsDuration(asset), 0, JSON.stringify(rows));
+    assert.deepEqual(captionCues(asset), [], JSON.stringify(cues));
+    assert.equal(captionsDuration(asset), 0, JSON.stringify(cues));
   }
-  const unauthored = { ...captionsAsset("subs", "movie.srt", rows) };
+  const unauthored = { ...captionsAsset("subs", "movie.srt", cues) };
   delete unauthored.authoring;
   assert.throws(
     () =>
@@ -115,17 +111,15 @@ test("a captions asset whose rows are not cues is refused when the document open
 test("a captions asset whose cues are text runs is kept like plain cues", () => {
   const editor = createEditor({ document: createEmptyDocument() });
   const runs = [
-    [
-      {
-        timeline_range: { start: 0, end: 240000 },
-        text: [{ text: "Hello " }, { text: "there", class: ["i"] }],
-      },
-    ],
+    {
+      timeline_range: { start: 0, end: 240000 },
+      text: [{ text: "Hello " }, { text: "there", class: ["i"] }],
+    },
   ];
   const asset = captionsAsset("subs", "talk.vtt", runs);
   const result = editor.dispatch({ type: "asset.put", asset });
   assert.equal(result.ok, true, result.error?.message);
-  assert.deepEqual(captionRows(editor.document.assets.subs), runs);
+  assert.deepEqual(captionCues(editor.document.assets.subs), runs);
 });
 
 const noWasm = wasmSkip(import.meta.url);
@@ -189,13 +183,13 @@ test(
       const all = `WEBVTT\n\n${cue.repeat(MAX_CAPTION_FILE_CUES)}`;
       await refused(
         subtitles("all.vtt", all),
-        /all.vtt: the captions need 65536 caption tracks/,
+        /all.vtt: .*more than 256 cues at once/,
       );
       await assertScalesBelow(
         "cues all at once",
         MAX_CAPTION_FILE_CUES / 8,
         cues,
-        (file) => refused(file, /caption tracks/),
+        (file) => refused(file, /cues at once/),
       );
       await refused(subtitles("bare.vtt", "no header"), /bare.vtt: .*WEBVTT/);
       const fits = Array.from(
@@ -206,7 +200,7 @@ test(
         subtitles("fits.vtt", `WEBVTT\n\n${fits}`),
       );
       assert.equal(skipped, 0);
-      assert.equal(captionRows(editor.document.assets[assetId]).length, 1);
+      assert.equal(captionCues(editor.document.assets[assetId]).length, 3);
     } finally {
       await bridge.dispose();
       editor.dispose();
@@ -265,14 +259,19 @@ test("a cue added or moved before others takes its place in time, with its id", 
     late,
     "early",
   ]);
-  const overlap = editor.dispatch({
+  ok({
     type: "cue.add",
     trackId: "C",
     instanceId: "over",
     cue: cue(11 * 120000, 12.5 * 120000, "Over"),
   });
-  assert.equal(overlap.ok, false);
-  assert.equal(overlap.error.code, "invalid_result");
+  assert.deepEqual(texts(), ["Middle", "Late", "Over", "Early"]);
+  assert.deepEqual(editor.document.metadata.instanceIds["C/cues"], [
+    "middle",
+    late,
+    "over",
+    "early",
+  ]);
 });
 
 function karaokeEditor() {
@@ -391,7 +390,7 @@ test(
           "WEBVTT\n\n00:00.000 --> 00:02.000\n<v Ann>Hello <i>there</i>\n",
         ),
       );
-      const [[only]] = captionRows(editor.document.assets[assetId]);
+      const [only] = captionCues(editor.document.assets[assetId]);
       assert.ok(Array.isArray(only.text), JSON.stringify(only));
       assert.equal(only.text.map((run) => run.text).join(""), "Hello there");
     } finally {
@@ -405,7 +404,7 @@ test("a captions asset whose cue text is no runs or a run without text is refuse
   for (const text of [[], [{ class: ["i"] }], [{ text: 3 }]]) {
     const editor = createEditor({ document: createEmptyDocument() });
     const asset = captionsAsset("subs", "talk.vtt", [
-      [{ timeline_range: { start: 0, end: 240000 }, text }],
+      { timeline_range: { start: 0, end: 240000 }, text },
     ]);
     const result = editor.dispatch({ type: "asset.put", asset });
     assert.equal(result.ok, false, JSON.stringify(text));

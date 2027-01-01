@@ -14,5 +14,5 @@ pub use media_time::{
     MAX_SERIALIZED_TICKS, MediaTime, PRESENTATION_SLACK, ROUNDING_SCAN_BYTES, ROUNDING_SCAN_FRAMES,
     TICKS_PER_SECOND, presentation_slack, rounding_quantum,
 };
-pub use picture_grid::{PictureGrid, picture_grid};
+pub use picture_grid::{PictureClock, PictureGrid, picture_grid};
 pub use range::TimeRange;

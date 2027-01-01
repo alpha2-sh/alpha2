@@ -32,6 +32,11 @@ declare module "alpha2/wasm" {
     description: Uint8Array,
     first_packet: Uint8Array,
   ): string;
+  export function pictureGrid(
+    timestamps: BigInt64Array,
+    num: bigint,
+    den: bigint,
+  ): BigInt64Array | undefined;
   export function audioSpeakersOfMask(mask: bigint): string[];
   export function audioSpeakersWithLfe(speakers: string[]): string | undefined;
   export function wavAudioSpeakers(

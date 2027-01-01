@@ -39,7 +39,6 @@ impl Context<'_> {
             end,
             fade_in: visual.fade_in,
             fade_out: visual.fade_out,
-            ramp: slot.ramp,
         };
         let mut lane = Lane::new(TrackKind::Video, &slot.owners, self.here());
         match &visual.content {
@@ -595,12 +594,7 @@ impl Context<'_> {
     }
 
     #[inline(never)]
-    pub(super) fn emit_captions(
-        &mut self,
-        captions: &CaptionsPrim,
-        slot: &Slot,
-        out: &mut Lanes,
-    ) -> Result<(), ComposeError> {
+    pub(super) fn emit_captions(&mut self, captions: &CaptionsPrim, slot: &Slot, out: &mut Lanes) {
         let end = slot.start + slot.len;
         let own_end = slot.start + slot.own;
         let cues = captions
@@ -620,14 +614,24 @@ impl Context<'_> {
                 })
             })
             .collect::<Vec<_>>();
-        if let Some((center, bar_height, color)) = captions.bar {
+        let mut shown = Captions {
+            from_words: None,
+            speaker_label: None,
+            style: captions.style.clone(),
+            styles: captions.styles.clone(),
+            cues,
+        };
+        let bar = captions.bar.as_ref();
+        if let Some((bar, (top, bottom))) =
+            bar.and_then(|bar| Some((bar, self.bar_edges(&shown, bar)?)))
+        {
+            let color = bar.color;
             let opacity = Opacity {
                 base: color.alpha,
                 start: slot.start,
                 end,
                 fade_in: 0,
                 fade_out: 0,
-                ramp: slot.ramp,
             };
             let source = self.generated_source(Generator::Fill {
                 paint: Paint::Solid {
@@ -644,10 +648,10 @@ impl Context<'_> {
                 correction: None,
                 orient: alpha2_model::Orient::None,
                 position: AnimatedPoint::Constant {
-                    value: Vec2::new(0.5, center),
+                    value: Vec2::new(0.5, f32::midpoint(top, bottom)),
                 },
                 anchor: Vec2::new(0.5, 0.5),
-                scale: constant(Vec2::new(1.0, bar_height)),
+                scale: constant(Vec2::new(1.0, bottom - top)),
                 rotation_degrees: constant(0.0),
                 opacity: opacity.animation(clip.timeline_range),
             };
@@ -659,22 +663,36 @@ impl Context<'_> {
             lane.clips.push(clip);
             out.visual.push(lane);
         }
-        // Overlapping cues take a track each, as a caption track shows one at a time.
-        // A row holds as many cues as a track does; past that the cues take another row.
-        let rows = alpha2_model::caption_rows(&cues)
-            .map_err(|error| ComposeError::new(&captions.head.path, error.to_string()))?;
-        for row in rows {
-            let mut lane = Lane::new(TrackKind::Caption, &slot.owners, self.here());
-            lane.captions = Some(Captions {
-                from_words: None,
-                speaker_label: None,
-                style: captions.style.clone(),
-                styles: captions.styles.clone(),
-                cues: row,
-            });
-            out.visual.push(lane);
+        if !shown.cues.is_empty() {
+            let node = range(slot.start, end);
+            let moving = slot
+                .motions
+                .iter()
+                .filter_map(|ramp| ramp.moves_over(node))
+                .collect::<Vec<_>>();
+            let moved = self.cues_as_texts(&mut shown, &moving);
+            if !shown.cues.is_empty() {
+                let mut lane = Lane::new(TrackKind::Caption, &slot.owners, self.here());
+                lane.captions = Some(shown);
+                out.visual.push(lane);
+            }
+            for mut clips in moved {
+                for clip in &mut clips {
+                    let whole = clip.timeline_range;
+                    let opacity = Opacity {
+                        base: 1.0,
+                        start: whole.start().ticks(),
+                        end: whole.end().ticks(),
+                        fade_in: 0,
+                        fade_out: 0,
+                    };
+                    self.apply_motion(&mut clip.visual, &opacity, &slot.motions, whole);
+                }
+                let mut lane = Lane::new(TrackKind::Video, &slot.owners, self.here());
+                lane.clips = clips;
+                out.visual.push(lane);
+            }
         }
-        Ok(())
     }
 
     #[inline(never)]

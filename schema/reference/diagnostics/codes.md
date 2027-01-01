@@ -611,7 +611,7 @@ Severity `error`, level 1.
 
 ## model.too_many_caption_cues
 
-A caption track holds more than `MAX_CLIPS_PER_TRACK` cues.
+A caption track holds more than `MAX_CAPTION_FILE_CUES` cues.
 
 Severity `error`, level 1.
 
@@ -636,6 +636,12 @@ Severity `error`, level 1.
 ## model.too_many_compositions
 
 The project contains too many compositions.
+
+Severity `error`, level 1.
+
+## model.too_many_cues_at_once
+
+A caption track shows more than `MAX_CUES_AT_ONCE` cues at once.
 
 Severity `error`, level 1.
 
@@ -792,6 +798,12 @@ Severity `error`, level 1.
 ## lint.captions_without_word_times
 
 A caption style that highlights words was given captions without word times, so they draw as bold.
+
+Severity `warning`, level 2.
+
+## lint.empty_area
+
+A node's area is less than a pixel wide or high, so nothing of it is shown.
 
 Severity `warning`, level 2.
 

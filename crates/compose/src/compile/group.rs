@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use alpha2_model::{
-    AnimatedPoint, Clip, ClipComposition, ClipEffect, ClipId, Composition, CompositionNode,
-    Extrapolation, Generator, Interpolation, MediaKind as ModelKind, MediaSource, MergeLayer,
-    NodeId, NodeOp, Paint, Rgba, ShapeMask, TimeKeyframe, TimeMap, TimeScale, TrackKind, Vec2,
-    VisualProperties,
+    AnimatedPoint, Clip, ClipBlendMode, ClipComposition, ClipEffect, ClipId, Composition,
+    CompositionNode, Extrapolation, Generator, Interpolation, MediaKind as ModelKind, MediaSource,
+    MergeLayer, NodeId, NodeOp, Paint, Rgba, ShapeMask, TimeKeyframe, TimeMap, TimeScale,
+    TrackKind, Vec2, VisualProperties,
 };
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -14,6 +14,7 @@ use crate::lower::{
     Prim, StackPrim,
 };
 
+use super::join::{Span, merged, place_picture};
 use super::motion::{Opacity, Placement, Ramp, animated, effect_param, keys_fit, windowed};
 use super::timeline::coverage_commutes;
 use super::visual::still_source;
@@ -85,7 +86,6 @@ impl Context<'_> {
             end,
             fade_in: 0,
             fade_out: 0,
-            ramp: slot.ramp,
         };
         clip.visual.opacity = opacity.animation(clip.timeline_range);
         if !slot.motions.is_empty() {
@@ -173,7 +173,6 @@ impl Context<'_> {
             end,
             fade_in: 0,
             fade_out: 0,
-            ramp: slot.ramp,
         };
         clip.visual.opacity = opacity.animation(clip.timeline_range);
         if !slot.motions.is_empty() {
@@ -215,7 +214,6 @@ impl Context<'_> {
         // Coverage moves with its node but does not fade: the content already does.
         let still = Slot {
             rect,
-            ramp: None,
             motions: slot
                 .motions
                 .iter()
@@ -241,6 +239,13 @@ impl Context<'_> {
                     .find(|lane| !lane.clips.is_empty())
                     .ok_or_else(|| ComposeError::new(path, "a matte's `by` draws a picture"))?;
                 let clip = &mut lane.clips[0];
+                if self.is_adjustment(clip) {
+                    return Err(ComposeError::new(
+                        &by.head().path,
+                        "only an adjustment is left of it here, and that draws no picture of \
+                         its own, so it cannot be a matte",
+                    ));
+                }
                 clip.audio.muted = true;
                 let id = clip.id.clone();
                 out.visual.extend(lanes.visual);
@@ -292,7 +297,6 @@ impl Context<'_> {
                 end,
                 fade_in: 0,
                 fade_out: 0,
-                ramp: None,
             };
             let whole = clip.timeline_range;
             self.apply_motion(&mut clip.visual, &opacity, &still.motions, whole);
@@ -376,7 +380,7 @@ impl Context<'_> {
             .collect())
     }
 
-    fn is_adjustment(&self, clip: &Clip) -> bool {
+    pub(super) fn is_adjustment(&self, clip: &Clip) -> bool {
         self.sources
             .get(&clip.source_id)
             .is_some_and(|source| source.kind == ModelKind::Adjustment)
@@ -487,13 +491,6 @@ impl Context<'_> {
         len: i64,
         path: &str,
     ) -> Result<NodeId, ComposeError> {
-        if lanes.visual.iter().any(|lane| !lane.transitions.is_empty()) {
-            return Err(ComposeError::new(
-                path,
-                "a group draws its children as one picture over one time, so it holds no \
-                 transitions; put the group in the sequence instead",
-            ));
-        }
         if lanes
             .visual
             .iter()
@@ -519,7 +516,15 @@ impl Context<'_> {
             .map(|clip| (&clip.id, *clip))
             .collect::<HashMap<_, _>>();
         let mut layers = Vec::with_capacity(clips.len());
-        for clip in &clips {
+        for (lane, clip) in lanes
+            .visual
+            .iter()
+            .flat_map(|lane| lane.clips.iter().map(move |clip| (lane, clip)))
+        {
+            let crossed = !lane.transitions.is_empty();
+            if crossed && lane.clips.first().is_some_and(|first| first.id == clip.id) {
+                layers.extend(self.crossed_layers(graph, lane, &lanes.visual, len));
+            }
             if mattes.contains_key(&clip.id) {
                 continue;
             }
@@ -529,6 +534,9 @@ impl Context<'_> {
                 });
                 let adjusted = self.group_adjustment(graph, clip, backdrop, len, path)?;
                 layers.push(MergeLayer::new(Some(adjusted)));
+                continue;
+            }
+            if crossed {
                 continue;
             }
             let mut node = self.group_layer(graph, clip, len, path)?;
@@ -560,6 +568,25 @@ impl Context<'_> {
             ));
         }
         Ok(graph.add(NodeOp::Merge { layers }))
+    }
+
+    fn crossed_layers(
+        &self,
+        graph: &mut Graph,
+        lane: &Lane,
+        lanes: &[Lane],
+        len: i64,
+    ) -> Vec<MergeLayer> {
+        let whole = Span { start: 0, len };
+        let layers = self.lane_layers(graph, lane, lanes, whole, range(0, len));
+        let one_at_a_time = layers
+            .iter()
+            .all(|layer| layer.blend_mode == ClipBlendMode::Normal);
+        if one_at_a_time {
+            vec![MergeLayer::new(Some(merged(graph, layers)))]
+        } else {
+            layers
+        }
     }
 
     fn group_adjustment(
@@ -651,55 +678,18 @@ impl Context<'_> {
                  earlier end are not available in a group yet",
             ));
         }
-        let picture = if source.kind == ModelKind::Composition {
-            graph.add(NodeOp::Group {
-                composition: source
-                    .composition
-                    .clone()
-                    .expect("a composition source names its composition"),
-                inputs: Vec::new(),
-                controls: BTreeMap::new(),
-            })
-        } else {
-            let from = (clip.source_range.start().ticks() - start).max(0);
-            graph.add(NodeOp::Media {
-                source_id: clip.source_id.clone(),
-                start: MediaTime::from_ticks(if still { 0 } else { from }),
-                frame_interpolation: if still {
-                    alpha2_model::FrameInterpolation::Hold
-                } else {
-                    clip.frame_interpolation
-                },
-                time_map: None,
-            })
-        };
-        let mut node = picture.clone();
-        if let Some(used) = &clip.composition {
-            let composition = self
-                .compositions
-                .get(&used.id)
-                .expect("a clip's composition is in the project");
-            if used.offset != MediaTime::ZERO || used.scale != TimeScale::ONE {
-                return Err(ComposeError::new(
-                    path,
-                    "a picture in a group takes its composition at the group's own time",
-                ));
-            }
-            node = graph.inline(composition, &picture);
+        if let Some(used) = &clip.composition
+            && (used.offset != MediaTime::ZERO || used.scale != TimeScale::ONE)
+        {
+            return Err(ComposeError::new(
+                path,
+                "a picture in a group takes its composition at the group's own time",
+            ));
         }
-        if !clip.masks.is_empty() {
-            node = graph.add(NodeOp::ShapeMask {
-                input: Some(node),
-                masks: clip.masks.clone(),
-            });
-        }
-        let mut transform = clip.visual.clone();
-        transform.opacity = windowed(&clip.visual.opacity, start, end, len);
-        Ok(graph.add(NodeOp::Transform {
-            input: Some(node),
-            transform,
-            motion_blur: clip.motion_blur,
-        }))
+        let picture = self.picture_nodes(graph, clip, 0, range(0, len));
+        let mut placed = clip.clone();
+        placed.visual.opacity = windowed(&clip.visual.opacity, start, end, len);
+        Ok(place_picture(graph, placed, picture))
     }
 
     /// Puts the sound of `lanes`, placed from 0, on audio lanes of `out` from `start`: audio
@@ -884,7 +874,7 @@ impl Graph {
 
     /// Copies `composition`'s nodes in with fresh ids, its clip node read as `picture`; returns
     /// its output.
-    fn inline(&mut self, composition: &Composition, picture: &NodeId) -> NodeId {
+    pub(super) fn inline(&mut self, composition: &Composition, picture: &NodeId) -> NodeId {
         let mut ids = BTreeMap::new();
         for node in &composition.nodes {
             let id = if matches!(node.op, NodeOp::Clip {}) {

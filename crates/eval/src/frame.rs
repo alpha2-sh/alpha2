@@ -78,17 +78,25 @@ impl FrameShutter {
     }
 }
 
-/// The cue one caption track shows at a timestamp.
+/// One of the cues a caption track shows at a timestamp.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ActiveCaption<'a> {
     /// The caption track.
     pub track_id: &'a TrackId,
+    /// The cue's index in [`crate::CaptionStack::cues`].
+    pub cue: usize,
     /// The cue's text.
     pub text: &'a alpha2_model::TextContent,
     /// Time since the cue started, which keys its style's animators.
     pub local_time: alpha2_time::MediaTime,
     /// The track style with the cue's (or else its speaker's) named style patch applied.
     pub style: &'a TextStyle,
+    /// The cue's row among those of its place on the track, 0 where its style puts it.
+    pub row: usize,
+    /// Indexes of the lower cues it stands past, shown now or at another moment of the cue.
+    pub over: &'a [u32],
+    /// Every cue of the track, to measure the lower ones.
+    pub stack: &'a std::sync::Arc<crate::CaptionStack>,
     /// How many [`FrameDesc::visual`] clips lie under the caption by track order, counting clips
     /// the frame does not draw ([`ActiveClip::drawn`]) so an undrawn clip never shifts a caption.
     pub layers_below: usize,

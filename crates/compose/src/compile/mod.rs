@@ -5,9 +5,12 @@
 //! anything else the model refuses is reported at the node that made the refused object.
 
 mod assemble;
+mod captions;
 mod group;
+mod join;
 mod layout;
 mod motion;
+mod sequence;
 mod table;
 mod timeline;
 mod visual;
@@ -146,9 +149,6 @@ struct Slot {
     own: i64,
     rect: Rect,
     hold: Hold,
-    /// A fade in over `start..start + duration` multiplied into every picture, used for a
-    /// crossfade into a node that is not one picture.
-    ramp: Option<(i64, i64)>,
     owners: BTreeSet<String>,
     /// Entrances and exits of the node and its ancestors, at timeline times.
     motions: Vec<Ramp>,
@@ -166,7 +166,6 @@ impl Slot {
             own: len,
             rect,
             hold: Hold::None,
-            ramp: None,
             owners,
             motions: Vec::new(),
             pending: Vec::new(),
@@ -298,8 +297,15 @@ impl Lanes {
     /// Moves `other`'s lanes into lanes here they can share (starting after what those hold)
     /// or into new ones. Returns where each of its visual lanes went.
     fn share(&mut self, other: Self) -> Vec<usize> {
-        fn share_into(into: &mut Vec<Lane>, lanes: Vec<Lane>) -> Vec<usize> {
-            let mut cursor = 0;
+        self.share_from(0, other)
+    }
+
+    fn share_over(&mut self, base: usize, other: Self) {
+        self.share_from(base + 1, other);
+    }
+
+    fn share_from(&mut self, lowest: usize, other: Self) -> Vec<usize> {
+        fn share_into(into: &mut Vec<Lane>, lanes: Vec<Lane>, mut cursor: usize) -> Vec<usize> {
             let mut placed = Vec::with_capacity(lanes.len());
             for lane in lanes {
                 let found = (cursor..into.len()).find(|&index| into[index].takes(&lane));
@@ -320,8 +326,8 @@ impl Lanes {
             }
             placed
         }
-        share_into(&mut self.audio, other.audio);
-        share_into(&mut self.visual, other.visual)
+        share_into(&mut self.audio, other.audio, 0);
+        share_into(&mut self.visual, other.visual, lowest)
     }
 }
 

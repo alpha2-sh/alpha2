@@ -20,11 +20,8 @@ export interface CaptionBinding {
 
 /** Cues read from a subtitle file. */
 export interface ImportedCaptions {
-  /**
-   * One caption track's cues per row. Cues in a row do not overlap, and a row holds at most
-   * `MAX_CLIPS_PER_TRACK`.
-   */
-  readonly rows: readonly (readonly CaptionCue[])[];
+  /** The cues of one caption track, in start order. They may overlap. */
+  readonly cues: readonly CaptionCue[];
   /** Unreadable blocks, including cues past `Number.MAX_SAFE_INTEGER` ticks. */
   readonly skipped: number;
   readonly notes: CaptionImportNotes;
@@ -44,6 +41,8 @@ export interface CaptionImportNotes {
 
 /**
  * Parses SubRip (`.srt`) or WebVTT (`.vtt`) text. Timestamps are exact (1 ms is 120 ticks).
+ * A SubRip cue ends where the next begins, so its text may hold blank lines; an empty line ends a
+ * WebVTT cue, a line of spaces does not.
  *
  * A WebVTT voice sets the cue's `speaker`. Voices, `<c.class>`, `<b>`, `<i>` and `<u>` become run
  * classes, and inline timestamps split the cue into runs timed from its start. Other markup is
@@ -51,8 +50,8 @@ export interface CaptionImportNotes {
  * `&apos;` are read; another name stays as written.
  *
  * @throws For an unknown format, a WebVTT file without its header, a file over
- * `MAX_CAPTION_FILE_BYTES` or `MAX_CAPTION_FILE_CUES`, or cues needing more than `MAX_TRACKS`
- * caption tracks.
+ * `MAX_CAPTION_FILE_BYTES` or `MAX_CAPTION_FILE_CUES`, or one that shows more than
+ * `MAX_CUES_AT_ONCE` cues at once.
  */
 export function parseCaptions(
   binding: CaptionBinding,

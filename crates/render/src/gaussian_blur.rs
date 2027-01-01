@@ -13,8 +13,9 @@ use crate::{
     ParamValue, RenderError, RenderGraph, RenderNodeId, RenderSize,
     builtins::{
         DIRECTIONAL_BLUR_ID, DROP_SHADOW_ID, ENLARGE_ID, FOCUS_COMBINE_ID, GAUSSIAN_BLUR_ID,
-        GAUSSIAN_BLUR_PASS_ID, GLINT_ID, GLOW_COMBINE_ID, GLOW_ID, GLOW_THRESHOLD_ID, REDUCE_ID,
-        SHADOW_COMBINE_ID, SHADOW_OFFSET_ID, TILT_SHIFT_ID, UNSHARP_COMBINE_ID, UNSHARP_MASK_ID,
+        GAUSSIAN_BLUR_PASS_ID, GLINT_ID, GLOW_COMBINE_ID, GLOW_ID, GLOW_THRESHOLD_ID,
+        OUTLINE_COMBINE_ID, OUTLINE_FILL_ID, OUTLINE_ID, REDUCE_ID, SHADOW_COMBINE_ID,
+        SHADOW_OFFSET_ID, TILT_SHIFT_ID, UNSHARP_COMBINE_ID, UNSHARP_MASK_ID,
         directional_blur_definition, drop_shadow_definition, gaussian_blur_definition,
         glint_definition, glow_definition, tilt_shift_definition, unsharp_mask_definition,
     },
@@ -163,7 +164,8 @@ pub(crate) fn expanded_passes(effect: &str) -> Option<&'static [&'static str]> {
             ENLARGE_ID,
             SHADOW_COMBINE_ID,
         ]),
-        _ => None,
+        OUTLINE_ID => Some(&[OUTLINE_FILL_ID, OUTLINE_COMBINE_ID]),
+        _ => crate::placed_generator::placed_passes(effect),
     }
 }
 
@@ -184,6 +186,9 @@ impl RenderGraph<'_> {
             TILT_SHIFT_ID => Some(self.add_tilt_shift(source, params, runtime)),
             DROP_SHADOW_ID => Some(self.add_drop_shadow(source, params, runtime)),
             GLINT_ID => Some(self.add_glint(source, params, runtime)),
+            OUTLINE_ID => self
+                .add_outline_in_passes(source, params, runtime)
+                .transpose(),
             _ => None,
         }
     }

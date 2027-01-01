@@ -81,6 +81,25 @@ fn motion_fields(node: &Node) -> (Option<&Motion>, Option<&Motion>, Option<f64>)
     }
 }
 
+fn draws_no_picture(node: &Node) -> Option<&'static str> {
+    let children = match node {
+        Node::Audio(_) | Node::MusicBed(_) => return Some("a sound"),
+        Node::Adjustment(_) => return Some("an adjustment"),
+        Node::Sequence(node) => &node.children,
+        Node::Stack(node) => &node.children,
+        Node::Grid(node) => &node.children,
+        Node::Group(node) => &node.children,
+        Node::Mask(node) => return draws_no_picture(&node.content),
+        Node::Matte(node) => return draws_no_picture(&node.content),
+        _ => return None,
+    };
+    let mut without_a_picture = children.iter().map(draws_no_picture);
+    let first = without_a_picture.next()??;
+    without_a_picture
+        .all(|drawn| drawn.is_some())
+        .then_some(first)
+}
+
 fn has_staggered_motion(node: &Node) -> bool {
     let children = match node {
         Node::Stack(node) => &node.children,
@@ -388,6 +407,16 @@ impl Context<'_> {
         Ok(prim)
     }
 
+    fn lower_picture(&mut self, node: &Node, path: &str, role: &str) -> Result<Prim, ComposeError> {
+        if let Some(drawn) = draws_no_picture(node) {
+            return Err(Self::error(
+                path,
+                format!("{drawn} draws no picture of its own, so it cannot be {role}"),
+            ));
+        }
+        self.lower(node, path)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn lower_node(&mut self, node: &Node, path: &str) -> Result<Prim, ComposeError> {
         match node {
@@ -460,7 +489,7 @@ impl Context<'_> {
                 inset: inset_sides(matte.inset),
                 content: self.lower(&matte.content, &format!("{path}.content"))?,
                 by: Coverage::Matte {
-                    by: self.lower(&matte.by, &format!("{path}.by"))?,
+                    by: self.lower_picture(&matte.by, &format!("{path}.by"), "a matte")?,
                     mode: match (matte.uses.unwrap_or_default(), matte.invert) {
                         (MatteUse::Alpha, false) => alpha2_model::MatteMode::Alpha,
                         (MatteUse::Alpha, true) => alpha2_model::MatteMode::AlphaInverted,

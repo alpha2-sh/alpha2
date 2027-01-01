@@ -2,9 +2,12 @@ use serde_json::{Value, json};
 
 use crate::{Facts, bind_json, compile_json, requirements_json};
 
+mod captions;
 mod circles;
 mod groups;
 mod holds;
+mod inputs;
+mod joins;
 mod lengths;
 mod scales;
 
@@ -326,17 +329,17 @@ fn a_music_bed_ducks_under_the_body() {
 }
 
 #[test]
-fn a_crossfade_into_a_card_fades_the_card_in_over_the_clip() {
+fn a_crossfade_into_a_card_joins_it_to_the_clip() {
     let compiled = compile(&json!({
         "body": {"type": "sequence", "transition": "theme", "children": [
             {"type": "media", "path": "wide.mp4"},
             {"type": "title_card", "text": "The end", "duration": 3},
         ]},
     }));
-    let tracks = tracks(&compiled);
-    let card = &tracks[1]["clips"][0];
+    let track = &tracks(&compiled)[0];
+    let card = &track["clips"][1];
     assert_eq!(card["timeline_range"]["start"], 19 * SECOND / 2);
-    assert_eq!(card["visual"]["opacity"]["keyframes"][0]["value"], 0.0);
+    assert_eq!(track["transitions"][0]["to_clip"], card["id"]);
 }
 
 #[test]
@@ -452,12 +455,12 @@ fn errors_name_where_in_the_spec() {
     );
     let error = compile_error(
         &json!({"body": {"type": "sequence", "transition": "wipe-left", "children": [
-            {"type": "media", "path": "wide.mp4"}, {"type": "title_card", "text": "x"},
+            {"type": "media", "path": "wide.mp4"},
+            {"type": "adjustment", "effects": [{"effect": "invert"}], "duration": 2},
         ]}}),
     );
     assert!(
-        error
-            .starts_with("spec.body.children[1]: a wipe-left transition joins two single pictures"),
+        error.starts_with("spec.body.children[1]: a wipe-left transition joins two pictures"),
         "{error}"
     );
     let error =
@@ -1603,17 +1606,6 @@ fn a_group_refuses_what_one_picture_over_one_time_cannot_hold() {
         "body": {"type": "group", "children": [{"type": "media", "path": "talk.mp4", "at": 1}]},
     }));
     assert!(late_video.contains("whole time"), "{late_video}");
-    let transition = compile_error(&json!({
-        "body": {"type": "group", "children": [{
-            "type": "sequence",
-            "transition": {"type": "crossfade", "duration": 0.5},
-            "children": [
-                {"type": "color", "color": "#ff0000", "duration": 1},
-                {"type": "color", "color": "#0000ff", "duration": 1},
-            ],
-        }]},
-    }));
-    assert!(transition.contains("no transitions"), "{transition}");
     let unknown = compile_error(&json!({
         "duration": 1,
         "body": {"type": "group", "effects": [{"effect": "no-such-effect"}], "children": [
@@ -2125,7 +2117,7 @@ fn a_box_places_a_picture_in_its_measured_box_between_the_layout_under_and_over_
             "padding": "20px",
             "background": "#202020",
             "children": [
-                {"box": {"border_radius": "16px", "width": "200px"}, "node": {"type": "media", "path": "logo.png", "fit": "cover"}},
+                {"box": {"border_radius": "16px", "width": "200px", "height": "200px"}, "node": {"type": "media", "path": "logo.png", "fit": "cover"}},
                 {"type": "text", "text": "Caption", "font_size": 30},
             ],
         },
@@ -2147,7 +2139,6 @@ fn a_box_places_a_picture_in_its_measured_box_between_the_layout_under_and_over_
         .expect("the picture");
     // Its rounded corners come from a masked matte.
     assert!(!picture["matte"].is_null());
-    // The picture keeps its aspect ratio in a 200 px wide place: 200 x 200 at the padding.
     let position = &picture["visual"]["position"]["value"];
     assert!(
         (position["x"].as_f64().unwrap() - 0.12).abs() < 1e-3,
@@ -2827,39 +2818,8 @@ fn a_counter_counts_over_at_most_its_frame_budget() {
     compile(&counter(60.0, 60));
 }
 
-fn incoming_ramps_in_over(compiled: &Value, overlap: i64) {
-    let lanes = tracks(compiled)
-        .iter()
-        .filter(|track| track["kind"] == "video")
-        .collect::<Vec<_>>();
-    assert_eq!(
-        lanes.len(),
-        2,
-        "the incoming picture takes a lane of its own"
-    );
-    assert!(
-        lanes
-            .iter()
-            .all(|lane| lane["transitions"].as_array().is_none_or(Vec::is_empty))
-    );
-    let clips = lanes[1]["clips"].as_array().expect("clips");
-    let start = clips[0]["timeline_range"]["start"].as_i64().expect("ticks");
-    // The ramp may run on across a played part into a held frame.
-    let keys = clips
-        .iter()
-        .flat_map(|clip| {
-            let opacity = &clip["visual"]["opacity"];
-            keyframe_times(opacity)
-                .into_iter()
-                .zip(keyframe_values(opacity))
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(keys[0], (start, json!(0.0)));
-    assert!(keys.contains(&(start + overlap, json!(1.0))), "{keys:?}");
-}
-
 #[test]
-fn a_join_into_or_out_of_a_part_shorter_than_its_transition_crossfades_or_is_refused() {
+fn a_join_into_or_out_of_a_part_shorter_than_its_transition_is_of_its_kind() {
     // wide.mp4 lasts 10 s: in 10.5 s its held last frame lasts 0.5 s.
     let held_out = |transition: &str| {
         json!({"body": {"type": "sequence", "transition": {"type": transition, "duration": 1},
@@ -2876,18 +2836,15 @@ fn a_join_into_or_out_of_a_part_shorter_than_its_transition_crossfades_or_is_ref
             {"type": "media", "path": "wide.mp4", "trim_end": 0.5, "duration": 3},
         ]}})
     };
-    incoming_ramps_in_over(&compile(&held_out("crossfade")), SECOND);
-    incoming_ramps_in_over(&compile(&short_in("crossfade")), SECOND);
-    let error = compile_error(&held_out("wipe-left"));
-    assert!(
-        error.starts_with("spec.body.children[0]: its last held part lasts 0.5 s"),
-        "{error}"
-    );
-    let error = compile_error(&short_in("wipe-left"));
-    assert!(
-        error.starts_with("spec.body.children[1]: its first part plays 0.5 s"),
-        "{error}"
-    );
+    for (kind, id) in [("crossfade", "fade"), ("wipe-left", "wipe-left")] {
+        for spec in [held_out(kind), short_in(kind)] {
+            let compiled = compile(&spec);
+            assert_eq!(
+                tracks(&compiled)[0]["transitions"][0]["effect"]["id"],
+                format!("alpha2.transition.{id}")
+            );
+        }
+    }
     // Parts as long as the transition keep the engine transition.
     let covered = compile(&json!({"body": {"type": "sequence",
     "transition": {"type": "wipe-left", "duration": 1}, "children": [
@@ -3139,12 +3096,11 @@ fn limits_the_compiler_can_count_are_named_where_the_node_is() {
         "{error}"
     );
 
-    // Cues one after another fill a caption track and go on in the next.
     let cues = (0..5000)
         .map(|index| json!({"text": "x", "start": index, "end": index + 1}))
         .collect::<Vec<_>>();
     let compiled = compile(&json!({"body": {"type": "captions", "cues": cues}}));
-    assert_eq!(tracks(&compiled).len(), 2);
+    assert_eq!(tracks(&compiled).len(), 1);
     let together = vec![json!({"text": "x", "start": 0, "end": 1}); 300];
     let error = compile_error(&json!({"body": {"type": "captions", "cues": together}}));
     assert!(error.starts_with("spec.body: "), "{error}");
@@ -4212,6 +4168,31 @@ fn a_grid_of_captioned_videos_is_as_short_as_its_shortest_video() {
         |end: u32| captioned_talk(&json!({"type": "media", "path": "talk.mp4", "trim_end": end}));
     let compiled = compile(&json!({"body": {"type": "grid", "children": [clip(10), clip(5)]}}));
     assert_eq!(last_tick(&compiled), 5 * SECOND);
+}
+
+#[test]
+fn a_subtitle_file_of_overlapping_cues_is_one_caption_track() {
+    let srt = "1\n00:00:00,500 --> 00:00:02,100\nWhere were you?\n\n\
+               2\n00:00:02,000 --> 00:00:04,000\nAt home.\n\n\
+               3\n00:00:04,000 --> 00:00:06,000\nOh.\n";
+    let compiled = compile(
+        &json!({"body": {"type": "color", "color": "#203040", "duration": 6},
+        "overlays": [{"type": "captions", "srt": srt, "style": "boxed"}]}),
+    );
+    let cues = tracks(&compiled)
+        .iter()
+        .filter(|track| track["kind"] == "caption")
+        .map(|track| {
+            track["captions"]["cues"]
+                .as_array()
+                .expect("cues")
+                .iter()
+                .map(|cue| cue["timeline_range"].clone())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let range = |start: i64, end: i64| json!({"start": start * 12_000, "end": end * 12_000});
+    assert_eq!(cues, [[range(5, 21), range(20, 40), range(40, 60)]]);
 }
 
 #[test]
@@ -5414,14 +5395,24 @@ fn a_caption_bar_comes_in_with_its_video() {
         "transition": {"type": "crossfade", "duration": 1}, "children": [shot, shot]}}));
     let second = visual_clips(&compiled)
         .into_iter()
-        .filter(|clip| clip["timeline_range"]["start"] == 9 * SECOND)
-        .map(|clip| clip["visual"]["opacity"]["mode"].clone())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        second,
-        ["keyframes", "keyframes"],
-        "the video and the bar behind its captions"
-    );
+        .filter(|clip| clip["timeline_range"]["start"] == 9 * SECOND);
+    assert_eq!(second.count(), 1, "one picture");
+    let sides = compiled["project"]["compositions"]
+        .as_array()
+        .expect("the sides of the join");
+    for side in sides {
+        let output = side["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|node| node["id"] == side["output"])
+            .expect("an output");
+        assert_eq!(
+            output["op"]["layers"].as_array().map(Vec::len),
+            Some(3),
+            "the video, the bar behind its captions and the cue"
+        );
+    }
 }
 
 fn opacity_modes(compiled: &Value) -> Vec<String> {

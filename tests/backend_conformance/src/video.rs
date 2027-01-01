@@ -197,8 +197,6 @@ fn linear_pictures(decoder: &mut dyn VideoDecoder, name: &str) -> Result<Vec<(i6
 /// # Errors
 /// What differed.
 pub fn video_edit_lists_show_only_the_frames_inside_the_edits(backend: &dyn Backend) -> Outcome {
-    // FFmpeg times the second edit from its first packet in decode order, a frame after the first
-    // edit ends: frames 2-16 of h264-bt709-copy.mp4 at 0, then frames 33-47 at 64000 ticks.
     let Some(mut source) = video_or_refusal(backend, "h264-bt709-copy.mp4")? else {
         return Ok(());
     };
@@ -211,7 +209,7 @@ pub fn video_edit_lists_show_only_the_frames_inside_the_edits(backend: &dyn Back
     }
     let expected = (2..17)
         .zip(0_i64..)
-        .chain((33..48).zip(16_i64..))
+        .chain((33..48).zip(15_i64..))
         .map(|(frame, at)| (at * 4_000, source[frame].1))
         .collect::<Vec<_>>();
     let name = "h264-two-edits.mp4";

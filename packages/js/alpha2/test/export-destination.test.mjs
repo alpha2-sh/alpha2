@@ -94,7 +94,7 @@ async function mux(target, frames, packetBytes = 16 * 1024) {
 
 test("a file destination writes the same MP4 a memory buffer holds", async (t) => {
   // An MP4 records its creation time to the second, so both muxes use one clock.
-  t.mock.method(Date, "now", () => Date.UTC(2026, 0, 1));
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 1) });
   const file = memoryFile();
   const destination = new WritableFileDestination(file);
   await mux(new StreamTarget(destination.writable), 90);

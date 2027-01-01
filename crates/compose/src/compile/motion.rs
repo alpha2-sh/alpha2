@@ -259,6 +259,11 @@ fn cut_at_window(opacity: &Animated<f32>, start: i64, end: i64) -> Animated<f32>
     if key_at(end).is_ok() && end - 1 > start {
         let _ = key_at(end - 1);
     }
+    if let Animated::Keyframes { keyframes, .. } = &mut cut {
+        for keyframe in keyframes {
+            keyframe.value = keyframe.value.clamp(0.0, 1.0);
+        }
+    }
     cut
 }
 
@@ -268,7 +273,7 @@ pub(super) fn windowed(opacity: &Animated<f32>, start: i64, end: i64, len: i64) 
         return opacity.clone();
     }
     let opacity = &cut_at_window(opacity, start, end);
-    let at = |time: i64| scalar_at(opacity, time);
+    let at = |time: i64| scalar_at(opacity, time).clamp(0.0, 1.0);
     let key = |time: i64, value: f32, interpolation: Interpolation| Keyframe {
         time: MediaTime::from_ticks(time),
         value,
@@ -874,6 +879,35 @@ impl Ramp {
         }
     }
 
+    pub(super) fn fade(easing: &Easing, over: TimeRange, opacity: [f32; 2]) -> Self {
+        Self {
+            start: over.start().ticks(),
+            end: over.end().ticks(),
+            easing: easing.clone(),
+            opacity,
+            offset: [[0.0; 2]; 2],
+            scale: [1.0; 2],
+            pivot: None,
+        }
+    }
+
+    pub(super) fn faded(&self, own: &Animated<f32>) -> Animated<f32> {
+        let keyframes = match own {
+            Animated::Keyframes { keyframes, .. } => keyframes.as_slice(),
+            _ => &[],
+        };
+        moved(keyframes, &[self], false, |time| {
+            let (own, mixed) = (scalar_at(own, time), self.mix(self.opacity, time));
+            let bounded = own.clamp(0.0, 1.0);
+            #[expect(clippy::cast_possible_truncation, reason = "an opacity")]
+            let value = (f64::from(bounded) * self.opacity(time)) as f32;
+            Moved {
+                value,
+                cut: own.total_cmp(&bounded).is_ne() || !(0.0..=1.0).contains(&mixed),
+            }
+        })
+    }
+
     #[allow(clippy::float_cmp)]
     fn fades(&self) -> bool {
         self.opacity[0] != self.opacity[1]
@@ -887,6 +921,21 @@ impl Ramp {
     #[allow(clippy::float_cmp)]
     pub(super) fn scales(&self) -> bool {
         self.scale[0] != self.scale[1]
+    }
+
+    pub(super) fn moves_over(&self, node: TimeRange) -> Option<TimeRange> {
+        #[expect(clippy::float_cmp, reason = "the values of a node that is not moved")]
+        let is_still = |end: usize| {
+            self.opacity[end] == 1.0 && self.offset[end] == [0.0; 2] && self.scale[end] == 1.0
+        };
+        let (from, to) = (node.start().ticks(), node.end().ticks());
+        let (from, to) = match (is_still(0), is_still(1)) {
+            (true, true) => return None,
+            (false, true) => (from, to.min(self.end)),
+            (true, false) => (from.max(self.start), to),
+            (false, false) => (from, to),
+        };
+        (from < to).then(|| super::range(from, to))
     }
 
     fn scale_pivot(&self) -> Option<Vec2> {
@@ -931,14 +980,13 @@ impl Ramp {
     }
 }
 
-/// A picture's opacity: its own, its node's end fades, and a crossfade's ramp.
+/// A picture's opacity: its own, and its node's end fades.
 pub(super) struct Opacity {
     pub(super) base: f32,
     pub(super) start: i64,
     pub(super) end: i64,
     pub(super) fade_in: i64,
     pub(super) fade_out: i64,
-    pub(super) ramp: Option<(i64, i64)>,
 }
 
 impl Opacity {
@@ -957,8 +1005,7 @@ impl Opacity {
         } else {
             1.0
         };
-        let entry = self.ramp.map_or(1.0, |(from, length)| ramp(from, length));
-        (f64::from(self.base) * fade_in * fade_out * entry) as f32
+        (f64::from(self.base) * fade_in * fade_out) as f32
     }
 
     fn times(&self) -> BTreeSet<i64> {
@@ -967,7 +1014,6 @@ impl Opacity {
             (self.end - self.fade_out, self.fade_out),
         ]
         .into_iter()
-        .chain(self.ramp)
         .filter(|(_, length)| *length > 0)
         .map(|(from, length)| (from, from + length))
         .collect::<Vec<_>>();

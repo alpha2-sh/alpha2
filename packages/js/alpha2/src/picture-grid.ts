@@ -71,3 +71,17 @@ export function placeOnPictureGrid(grid: PictureGrid, ticks: bigint): bigint {
   const distance = nearest < center ? center - nearest : nearest - center;
   return distance <= grid.reach ? nearest : center - grid.halfUnit + 1n;
 }
+
+export function storedUntilOnPictureGrid(
+  grid: PictureGrid,
+  ticks: bigint,
+): bigint {
+  let shown = ticks - grid.lead - grid.reach;
+  let later = ticks - grid.lead + grid.reach + 1n;
+  while (later - shown > 1n) {
+    const middle = (shown + later) / 2n;
+    if (placeOnPictureGrid(grid, middle) <= ticks) shown = middle;
+    else later = middle;
+  }
+  return shown;
+}

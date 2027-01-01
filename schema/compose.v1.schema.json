@@ -211,7 +211,7 @@
       "oneOf": [
         {
           "const": "outline",
-          "description": "Text with a dark band around the glyphs, near the bottom.",
+          "description": "Text with a band around the glyphs, near the bottom: black, or white around dark text.",
           "type": "string"
         },
         {
@@ -221,7 +221,7 @@
         },
         {
           "const": "bar-bottom",
-          "description": "Text centered on a translucent bar across the canvas near the bottom, shown as long as\nthe captions.",
+          "description": "Text centered on a translucent bar across the canvas near the bottom, shown as long as\nthe captions. It is as high as the cues at its place need, measured with the fonts given.\nA speaker with a `position` has a bar there, shown with their cues.",
           "type": "string"
         },
         {
@@ -231,7 +231,7 @@
         },
         {
           "const": "bold",
-          "description": "White text with a black stroke and a soft shadow, near the bottom.",
+          "description": "White text, or `color`, with a stroke and a soft shadow, near the bottom. The stroke is\nblack, or white around dark text.",
           "type": "string"
         },
         {
@@ -248,7 +248,7 @@
     },
     "CaptionsNode": {
       "additionalProperties": false,
-      "description": "Timed text.",
+      "description": "Timed text. Cues take the entrances, exits and transitions of the nodes they are in. Without\nfonts, cues that overlap in time keep still, as their rows cannot be measured.",
       "properties": {
         "at": {
           "description": "Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.",
@@ -8417,7 +8417,7 @@
                   "type": "null"
                 }
               ],
-              "description": "What joins neighbors: a transition overlaps them by its duration, and their sound\ncrosses over it. Default `none`. Only single pictures (media, text, color, layout) can\ntransition into each other; anything else, or a part shorter than the transition,\njoins by crossfade."
+              "description": "What joins neighbors: a transition overlaps them by its duration, and their sound\ncrosses over it. Default `none`. Any two nodes join as one picture each. A node that\nchanges what is under it at the join (an adjustment, or a blend mode other than `normal`)\nis not one picture: it takes only a crossfade, which then fades each of its layers."
             },
             "type": {
               "const": "sequence",
@@ -10674,11 +10674,13 @@
               "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "subtitle": {
+              "pattern": "^[^\\n]*$",
               "title": "A line under it",
               "type": "string"
             },
             "text": {
               "minLength": 1,
+              "pattern": "^[^\\n]*$",
               "title": "The title",
               "type": "string"
             },
@@ -10753,11 +10755,13 @@
                   "type": "number"
                 },
                 "subtitle": {
+                  "pattern": "^[^\\n]*$",
                   "title": "A line under it",
                   "type": "string"
                 },
                 "text": {
                   "minLength": 1,
+                  "pattern": "^[^\\n]*$",
                   "title": "The title",
                   "type": "string"
                 }
@@ -10828,11 +10832,13 @@
               "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "subtitle": {
+              "pattern": "^[^\\n]*$",
               "title": "A line under it",
               "type": "string"
             },
             "text": {
               "minLength": 1,
+              "pattern": "^[^\\n]*$",
               "title": "The title",
               "type": "string"
             },
@@ -10911,11 +10917,13 @@
                   "type": "number"
                 },
                 "subtitle": {
+                  "pattern": "^[^\\n]*$",
                   "title": "A line under it",
                   "type": "string"
                 },
                 "text": {
                   "minLength": 1,
+                  "pattern": "^[^\\n]*$",
                   "title": "The title",
                   "type": "string"
                 }
@@ -10967,11 +10975,13 @@
               "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "subtitle": {
+              "pattern": "^[^\\n]*$",
               "title": "The role",
               "type": "string"
             },
             "text": {
               "minLength": 1,
+              "pattern": "^[^\\n]*$",
               "title": "The name",
               "type": "string"
             },
@@ -11031,11 +11041,13 @@
                   "type": "number"
                 },
                 "subtitle": {
+                  "pattern": "^[^\\n]*$",
                   "title": "The role",
                   "type": "string"
                 },
                 "text": {
                   "minLength": 1,
+                  "pattern": "^[^\\n]*$",
                   "title": "The name",
                   "type": "string"
                 }
@@ -11092,6 +11104,7 @@
             },
             "logo": {
               "format": "uri-reference",
+              "minLength": 1,
               "title": "A logo above the title",
               "type": "string",
               "x-alpha2-media": {
@@ -11102,11 +11115,13 @@
               }
             },
             "subtitle": {
+              "pattern": "^[^\\n]*$",
               "title": "A line under it",
               "type": "string"
             },
             "text": {
               "minLength": 1,
+              "pattern": "^[^\\n]*$",
               "title": "The title",
               "type": "string"
             },
@@ -11171,6 +11186,7 @@
                 },
                 "logo": {
                   "format": "uri-reference",
+                  "minLength": 1,
                   "title": "A logo above the title",
                   "type": "string",
                   "x-alpha2-media": {
@@ -11181,11 +11197,13 @@
                   }
                 },
                 "subtitle": {
+                  "pattern": "^[^\\n]*$",
                   "title": "A line under it",
                   "type": "string"
                 },
                 "text": {
                   "minLength": 1,
+                  "pattern": "^[^\\n]*$",
                   "title": "The title",
                   "type": "string"
                 }
@@ -11260,6 +11278,7 @@
             },
             "path": {
               "format": "uri-reference",
+              "minLength": 1,
               "title": "The logo",
               "type": "string",
               "x-alpha2-media": {
@@ -11355,6 +11374,7 @@
                 },
                 "path": {
                   "format": "uri-reference",
+                  "minLength": 1,
                   "title": "The logo",
                   "type": "string",
                   "x-alpha2-media": {
@@ -11424,6 +11444,7 @@
             },
             "video": {
               "format": "uri-reference",
+              "minLength": 1,
               "title": "The video",
               "type": "string",
               "x-alpha2-media": {
@@ -11488,6 +11509,7 @@
                 },
                 "video": {
                   "format": "uri-reference",
+                  "minLength": 1,
                   "title": "The video",
                   "type": "string",
                   "x-alpha2-media": {
@@ -11560,11 +11582,13 @@
                     "type": "boolean"
                   },
                   "label": {
+                    "pattern": "^[^\\n]*$",
                     "title": "Its cell's label",
                     "type": "string"
                   },
                   "path": {
                     "format": "uri-reference",
+                    "minLength": 1,
                     "title": "The clip",
                     "type": "string",
                     "x-alpha2-media": {
@@ -11664,11 +11688,13 @@
                         "type": "boolean"
                       },
                       "label": {
+                        "pattern": "^[^\\n]*$",
                         "title": "Its cell's label",
                         "type": "string"
                       },
                       "path": {
                         "format": "uri-reference",
+                        "minLength": 1,
                         "title": "The clip",
                         "type": "string",
                         "x-alpha2-media": {

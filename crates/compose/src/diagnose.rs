@@ -140,6 +140,14 @@ pub static LINT_LASTS_PAST_END: Code = Code {
     summary: "A raw fragment lasts past the video's end, so the video is longer than its length.",
 };
 
+/// A node's area is less than a pixel wide or high.
+pub static LINT_EMPTY_AREA: Code = Code {
+    name: "lint.empty_area",
+    severity: Severity::Warning,
+    level: 2,
+    summary: "A node's area is less than a pixel wide or high, so nothing of it is shown.",
+};
+
 /// Blocks of a caption file that are not cues were skipped.
 pub static LINT_SKIPPED_CAPTION_BLOCKS: Code = Code {
     name: "lint.skipped_caption_blocks",
@@ -189,6 +197,7 @@ pub static CODES: &[&Code] = &[
     &LINT_OVERLAPPING_MOTIONS,
     &LINT_STARTS_AFTER_END,
     &LINT_LASTS_PAST_END,
+    &LINT_EMPTY_AREA,
     &LINT_SKIPPED_CAPTION_BLOCKS,
     &LINT_CAPTIONS_WITHOUT_WORD_TIMES,
     &LINT_TRIM_PAST_END,

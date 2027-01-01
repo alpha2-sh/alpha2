@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import test from "node:test";
 
+import { sourceMadeBy } from "alpha2/process";
 import { validateProject } from "alpha2/project";
 import { Alpha2NodeClient } from "../../dist/index.js";
 import { executable } from "../../../../../scripts/lib/cargo-target.mjs";
@@ -915,11 +916,12 @@ test("processPlugin runs audio-gain and matte-box over a non-zero start range", 
     });
     assert.notEqual(overwritten.outputs.audio.sha256, audioOut.sha256);
 
+    const matteInput = { from: "source", source_id: "v", range, size: 128 };
     const matteResult = await pluginClient.processPlugin({
       project,
       assets: { v: media },
       plugin: { manifest: mattePlugin.manifest, sha256: mattePlugin.sha256 },
-      input: { from: "source", source_id: "v", range, size: 128 },
+      input: matteInput,
       outputs: { matte: mattePath },
     });
     const matteOut = matteResult.outputs.matte;
@@ -932,6 +934,19 @@ test("processPlugin runs audio-gain and matte-box over a non-zero start range", 
       `unexpected matte codec: ${matteOut.codec}`,
     );
     assert.equal(matteResult.madeBy.processor, "alpha2.test.matte_box");
+    assert.deepEqual(matteResult.madeBy.input, matteInput);
+    const matteMadeBy = sourceMadeBy(matteResult.madeBy, "matte");
+    assert.deepEqual(matteMadeBy, {
+      processor: "alpha2.test.matte_box",
+      version: matteResult.madeBy.version,
+      output: "matte",
+      params: matteResult.madeBy.params,
+      source_id: "v",
+      range,
+      input_fingerprint: matteResult.madeBy.input_fingerprint,
+      plugin: matteResult.madeBy.plugin,
+    });
+    assert.ok(matteMadeBy.input_fingerprint.duration_ticks > 0);
     assert.equal(matteResult.madeBy.plugin.manifest_sha256, mattePlugin.sha256);
     assert.match(matteResult.madeBy.plugin.artifact_sha256, /^[0-9a-f]{64}$/);
     const matteBytes = await readFile(mattePath);
@@ -950,19 +965,15 @@ test("processPlugin runs audio-gain and matte-box over a non-zero start range", 
           id: "matte",
           kind: "video",
           locator: "matte-box.mp4",
-          made_by: {
-            processor: matteResult.madeBy.processor,
-            version: matteResult.madeBy.version,
-            output: "matte",
-            source_id: "v",
-            range,
-            params: matteResult.madeBy.params,
-            plugin: matteResult.madeBy.plugin,
-          },
+          made_by: matteMadeBy,
         },
       ],
     };
     assert.deepEqual(validateProject(derivedProject), []);
+    await client.conform({
+      project: derivedProject,
+      assets: { v: media, matte: mattePath },
+    });
     const readBack = await client.extract(
       {
         project: derivedProject,
@@ -989,3 +1000,79 @@ test("processPlugin runs audio-gain and matte-box over a non-zero start range", 
     await rm(workDir, { recursive: true, force: true });
   }
 });
+
+const NESTED_INPUT = join(root, "tests", "corpus", "h264-bt709-copy.mp4");
+const input = {
+  media: "video",
+  from: ["source"],
+  format: "luma8",
+};
+const nesting = (on, owner, call) => {
+  const extractor = digest(input);
+  const { video } = extractor;
+  let called = false;
+  return {
+    ...extractor,
+    async begin() {
+      if (on === "begin") await call(owner);
+    },
+    async video(frame, out) {
+      if (on === "video" && !called) {
+        called = true;
+        await new Promise((next) => setTimeout(next, 5));
+        await call(owner);
+      }
+      video(frame, out);
+    },
+  };
+};
+const extracting = (owner, extractor) =>
+  owner.extract(
+    {
+      project,
+      assets: { v: NESTED_INPUT },
+      request: {
+        extractor: "alpha2.test.digest",
+        version: 1,
+        input: {
+          from: "source",
+          source_id: "v",
+          range: { start: 0, end: 20_000 },
+          size: 32,
+        },
+        outputs: { digest: "digest" },
+      },
+      signal: AbortSignal.timeout(20_000),
+    },
+    extractor,
+  );
+const CALLS = {
+  conform: (owner) => owner.conform({ project, assets: { v: NESTED_INPUT } }),
+  extract: (owner) => extracting(owner, digest(input)),
+};
+
+for (const on of ["begin", "video"])
+  for (const [name, call] of Object.entries(CALLS))
+    test(`a nested ${name} from a step's ${on} is refused, or answered where a host is free`, async () => {
+      const [narrow, other, wide] = [1, 1, 2].map(
+        (concurrency) => new Alpha2NodeClient({ hostPath, concurrency }),
+      );
+      try {
+        await narrow.getCapabilities();
+        const started = performance.now();
+        await assert.rejects(extracting(narrow, nesting(on, narrow, call)), {
+          code: "EXTRACTOR_FAILED",
+          message: /another client or a higher concurrency/,
+        });
+        assert.ok(performance.now() - started < 5_000);
+        for (const [runs, takes] of [
+          [narrow, other],
+          [wide, wide],
+        ]) {
+          const { dataSets } = await extracting(runs, nesting(on, takes, call));
+          assert.ok(dataSets[0].times.length > 0);
+        }
+      } finally {
+        await Promise.all([narrow, other, wide].map((kept) => kept.close()));
+      }
+    });

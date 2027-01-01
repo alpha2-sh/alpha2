@@ -1527,11 +1527,11 @@
       "properties": {
         "cues": {
           "default": [],
-          "description": "Cues in timeline order, none overlapping; a track shows one cue at a time. Empty when\n`from_words` gives the cues.",
+          "description": "Cues in the order they start, at most [`crate::MAX_CUES_AT_ONCE`] shown at once. Empty\nwhen `from_words` gives the cues.\n\nCues shown together are stacked when their styles have the same `position` and `anchor`.\nEach takes the first free row when it starts and keeps it. The first row stands where the\nstyle puts it; a higher one stands past the cues of lower rows it is shown with at any\nmoment: above them, or below them when `anchor.y` is under 0.5.",
           "items": {
             "$ref": "#/$defs/CaptionCue"
           },
-          "maxItems": 4096,
+          "maxItems": 65536,
           "type": "array"
         },
         "from_words": {
@@ -1598,7 +1598,7 @@
     },
     "CaptionsFromWords": {
       "additionalProperties": false,
-      "description": "Caption cues built from a `words` data set.\n\nA word of a source-anchored set shows where a clip plays its middle, and only as far as the\nclip shows it. A cue never runs over a cut, except one between joined clips: where the next\nclip starts at the end of the one before and reads the same source on from there at the same\nspeed, cues and words are those of one uncut clip.",
+      "description": "Caption cues built from a `words` data set.\n\nA word of a source-anchored set shows where a clip plays its middle, and only as far as the\nclip shows it. A cue never runs over a cut, except one between joined clips: where the next\nclip starts at the end of the one before and reads the same source on from there at the same\nspeed, cues and words are those of one uncut clip.\n\nA cue ends where the next one starts. Two are shown together, stacked, where that would hide\na word of the first for more than half its time: when people talk at once, or when a\ntransition blends two clips.",
       "properties": {
         "data": {
           "$ref": "#/$defs/DataSetId",
@@ -9584,7 +9584,7 @@
             "x": 0.5,
             "y": 1.0
           },
-          "description": "The point of the text, background included, placed at `position`; `(0.5, 1)` is its\nbottom center. Each coordinate within [`MAX_TEXT_POSITION`]."
+          "description": "The point of the text placed at `position`, with its background, its highlight box and its\nstrokes at their widest, whether they are drawn at the time or not; `(0.5, 1)` is its\nbottom center. Each coordinate within [`MAX_TEXT_POSITION`]."
         },
         "animator_grouping": {
           "$ref": "#/$defs/AnimatorGrouping",
@@ -9741,7 +9741,7 @@
           "type": "array"
         },
         "strokes": {
-          "description": "Bands around the glyphs, innermost first, each outside the one before. At most\n[`MAX_TEXT_STROKES`], widths summing to at most [`MAX_TEXT_STROKE_EXTENT`]. A band takes 5\nsteps per pixel of the text's raster (of each character's, in an animated text), whatever\nits width; a frame with a text of more than 2^29 steps, those of its letters included,\nfails.",
+          "description": "Bands around the glyphs, innermost first, each outside the one before. At most\n[`MAX_TEXT_STROKES`], widths summing to at most [`MAX_TEXT_STROKE_EXTENT`]. A band takes 5\nsteps per pixel of the text's raster (of each character's, in an animated text), whatever\nits width; a frame with a text of more than 2^29 steps, those of its letters included,\nfails. Past 1920x1080 the limit grows with the picture, up to 2^31 from 3840x2160 on.",
           "items": {
             "$ref": "#/$defs/TextStroke"
           },
@@ -10011,7 +10011,7 @@
       "oneOf": [
         {
           "const": "characters",
-          "description": "Grapheme clusters, spaces included.",
+          "description": "Grapheme clusters, spaces included. A text whose animators count characters is set without\nthe font's optional ligatures, so each letter is one; joined scripts keep their forms.",
           "type": "string"
         },
         {

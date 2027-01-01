@@ -6,8 +6,8 @@ fn gl_transition(uv: vec2f) -> vec4f {
     let st = uv * params.grid_num;
     // The unwrapped coordinate's footprint: fract's wrap at a cell border is no edge.
     let width = max(fwidthFine(st.x), 0.0000001);
-    let idx = floor(st);
-    let grid = fract(st);
+    let idx = builtin_grid_cell(uv, vec2f(params.grid_num));
+    let grid = clamp(st - idx, vec2f(0.0), vec2f(1.0));
     let checker = builtin_floor_mod(idx.x + idx.y, 2.0);
     let first = progress() <= 0.5;
     let t = select((progress() - 0.5) * 2.0, progress() * 2.0, first);

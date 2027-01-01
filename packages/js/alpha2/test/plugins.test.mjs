@@ -149,6 +149,18 @@ const DESCRIPTOR = {
   params_schema: { type: "object" },
   outputs: [{ name: "levels", kind: "scalars", channels: ["a"] }],
 };
+const PROCESSOR_DESCRIPTOR = {
+  ...DESCRIPTOR,
+  outputs: [
+    {
+      name: "audio",
+      kind: "audio",
+      format: "f32",
+      sample_rate: 48_000,
+      channels: "mono",
+    },
+  ],
+};
 
 /**
  * A plugin whose module is the ABI's exports with WAT bodies for `begin`, `video`, `end` (each
@@ -170,9 +182,11 @@ async function hostedPlugin({
   abi = '(func (export "alpha2_abi") (result i32) i32.const 1)',
   emit = "(func $emit (param i32 i32) (result i32))",
   videoExport = "alpha2_video",
+  kind = "extractor",
 } = {}) {
   const binaryen = (await import("binaryen")).default;
-  const json = JSON.stringify(DESCRIPTOR);
+  const descriptor = kind === "processor" ? PROCESSOR_DESCRIPTOR : DESCRIPTOR;
+  const json = JSON.stringify(descriptor);
   const packed = (BigInt(json.length) << 32n).toString();
   const module = binaryen.parseText(`(module
     (import "alpha2" "fail" (func $fail (param i32 i32)))
@@ -210,7 +224,7 @@ async function hostedPlugin({
       id: DESCRIPTOR.id,
       version: "0.1.0",
       abi: "alpha2-plugin/1",
-      kind: "extractor",
+      kind,
       artifacts: [
         {
           target: "wasm32",
@@ -222,7 +236,7 @@ async function hostedPlugin({
       ],
       resources,
       about,
-      descriptor: DESCRIPTOR,
+      descriptor,
     }),
   );
   const files = { "manifest.json": manifest, "m.wasm": wasm };
@@ -469,6 +483,100 @@ test(
       extractor.madeByPlugin().manifest_sha256,
       reads.manifestSha256,
     );
+  },
+);
+
+test("a file is fetched from https or under the manifest, whatever the manifest's check says", async () => {
+  const fetched = async (url) => {
+    const manifest = {
+      id: DESCRIPTOR.id,
+      version: "0.1.0",
+      abi: "alpha2-plugin/1",
+      kind: "extractor",
+      artifacts: [
+        {
+          target: "wasm32",
+          type: "wasm",
+          url,
+          sha256: "0".repeat(64),
+          bytes: 1,
+        },
+      ],
+      descriptor: DESCRIPTOR,
+    };
+    const bytes = new TextEncoder().encode(JSON.stringify(manifest));
+    const asked = [];
+    const code = await loadPlugin(
+      { parsePluginManifest: (text) => text },
+      "http://localhost:8080/silence/1.0.0/manifest.json?v=1",
+      createHash("sha256").update(bytes).digest("hex"),
+      {
+        fetch: async (address) => {
+          asked.push(String(address));
+          return asked.length === 1
+            ? new Response(bytes)
+            : new Response(null, { status: 404 });
+        },
+      },
+    ).then(
+      () => assert.fail("nothing loads"),
+      (error) => error.code,
+    );
+    return [code, ...asked.slice(1)];
+  };
+  for (const url of [
+    " http://other.example/a.wasm",
+    "ht\ntp://other.example/a.wasm",
+    "//other.example/a.wasm",
+    "%2e%2e/a.wasm",
+    ".%2E/a.wasm",
+    "/a.wasm",
+    "data:application/wasm,a",
+  ])
+    assert.deepEqual(await fetched(url), ["PLUGIN_LOAD_FAILED"], url);
+  const directory = "http://localhost:8080/silence/1.0.0/";
+  for (const [url, address] of [
+    ["a.wasm", `${directory}a.wasm`],
+    ["sub/../a%20b.wasm", `${directory}a%20b.wasm`],
+    ["https://other.example/a%2eb.wasm", "https://other.example/a%2eb.wasm"],
+  ])
+    assert.deepEqual(await fetched(url), ["PLUGIN_FETCH_FAILED", address]);
+});
+
+test(
+  "a second run of one object records only the files it read",
+  { skip },
+  async () => {
+    const [vocab, model] = ["vocab/first.txt", "model"];
+    for (const kind of ["extractor", "processor"]) {
+      const plugin = await hostedPlugin({
+        kind,
+        resources: SLOTS,
+        options: {
+          supplied: {
+            model: new File(["weights"], "model.onnx"),
+            vocab: [picked("pick/first.txt", "one")],
+          },
+        },
+        fields: `(data (i32.const 60000) "${vocab}${model}")`,
+        video: `(if (result i32) (i64.eqz (local.get 0))
+          (then (call $read (i32.const 60000) (i32.const ${vocab.length}) (i32.const 131072) (i32.const 3)))
+          (else (call $read (i32.const ${60000 + vocab.length}) (i32.const ${model.length}) (i32.const 131072) (i32.const 7))))`,
+      });
+      const session = plugin[kind]();
+      assert.deepEqual(session.madeByPlugin().supplied, []);
+      const files = () =>
+        session.madeByPlugin().supplied.map(({ name }) => name);
+      await session.begin(CONTEXT);
+      session.video(FRAME, {});
+      session.end({});
+      assert.deepEqual(files(), [vocab], kind);
+      await session.begin(CONTEXT);
+      assert.deepEqual(files(), [], kind);
+      session.video({ ...FRAME, time: 1 }, {});
+      session.end({});
+      assert.deepEqual(files(), [model], kind);
+    }
   },
 );
 

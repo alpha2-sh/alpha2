@@ -12,9 +12,9 @@ use crate::spec::{
 
 use super::prim::TextFitting;
 use super::{
-    AudioPrim, COUNTER_MAX, CaptionsPrim, Content, CounterContent, Head, LayoutInput, Prim,
-    REVEAL_MAX_OVERLAP, RevealPrim, SequencePrim, TextContent, VideoContent, Visual, inset_sides,
-    seconds_to_ticks,
+    AudioPrim, COUNTER_MAX, CaptionBar, CaptionsPrim, Content, CounterContent, Head, LayoutInput,
+    Prim, REVEAL_MAX_OVERLAP, RevealPrim, SequencePrim, TextContent, VideoContent, Visual,
+    inset_sides, seconds_to_ticks,
 };
 
 impl Context<'_> {
@@ -353,7 +353,7 @@ impl Context<'_> {
             if !shown.contains(name.as_str()) {
                 return Err(Self::error(&at, "no image box shows this input"));
             }
-            let prim = self.lower(node, &at)?;
+            let prim = self.lower_picture(node, &at, "a layout's picture")?;
             let bare = serde_json::to_value(node).is_ok_and(|value| {
                 value.as_object().is_some_and(|fields| {
                     fields
@@ -589,21 +589,18 @@ impl Context<'_> {
             }
             position => position,
         };
-        let outline = |width: f32| vec![TextStroke::new(Rgba::new(0.0, 0.0, 0.0, 0.85), width)];
+        let mut color = captions
+            .color
+            .as_ref()
+            .map_or(self.theme.text, |color| self.solid(color));
         let mut style = TextStyle {
             font_family: self.theme.font_family.clone(),
-            fill: Paint::Solid {
-                color: captions
-                    .color
-                    .as_ref()
-                    .map_or(self.theme.text, |color| self.solid(color)),
-            }
-            .into(),
             max_width: if vertical { 0.86 } else { 0.8 },
             anchor: alpha2_model::Vec2::new(0.5, 0.5),
             ..TextStyle::default()
         };
         let mut bar = None;
+        let mut stroke = None;
         let mut grown = 1.0;
         let low = if vertical { 0.76 } else { 0.88 };
         let timed = cues
@@ -624,7 +621,7 @@ impl Context<'_> {
             .map_or(self.theme.accent, |color| self.solid(color));
         let y = match look {
             CaptionStyle::Outline => {
-                style.strokes = outline(0.12);
+                stroke = Some((0.85, 0.12));
                 position.unwrap_or(low)
             }
             CaptionStyle::Boxed => {
@@ -635,20 +632,30 @@ impl Context<'_> {
             CaptionStyle::BarBottom => {
                 let center = position.unwrap_or(if vertical { 0.8125 } else { 0.88 });
                 let bar_height = (2.4 * font_px / height).max(if vertical { 0.125 } else { 0.15 });
-                bar = Some((center, bar_height, self.theme.panel));
+                bar = Some(CaptionBar {
+                    center,
+                    least_height: bar_height,
+                    padding: BAR_PADDING * font_px / height,
+                    color: self.theme.panel,
+                });
                 center
             }
             CaptionStyle::BoldCenter => {
                 font_px *= BOLD_CENTER_SCALE;
                 grown = BOLD_CENTER_SCALE;
-                style.strokes = outline(0.16);
+                stroke = Some((0.85, 0.16));
                 position.unwrap_or(if vertical { 0.62 } else { 0.7 })
             }
             CaptionStyle::Bold | CaptionStyle::Karaoke | CaptionStyle::Pop => {
-                bold_look(
-                    &mut style,
-                    captions.color.as_ref().map(|color| self.solid(color)),
-                );
+                if captions.color.is_none() {
+                    color = Rgba::new(1.0, 1.0, 1.0, 1.0);
+                }
+                stroke = Some((1.0, 0.12));
+                style.shadows = vec![TextShadow::new(
+                    Rgba::new(0.0, 0.0, 0.0, 0.6),
+                    alpha2_model::Vec2::new(0.0, 0.05),
+                    0.15,
+                )];
                 match look {
                     CaptionStyle::Karaoke => {
                         style.animators = [RunState::Spoken, RunState::Active]
@@ -677,6 +684,8 @@ impl Context<'_> {
             alpha2_model::MAX_CAPTION_FONT_SIZE / grown,
             "a caption of this style",
         )?;
+        style.fill = Paint::Solid { color }.into();
+        style.strokes = bands(color, stroke);
         style.font_size = font_px / self.short_side();
         style.position = alpha2_model::Vec2::new(0.5, y);
         let _ = width;
@@ -684,16 +693,32 @@ impl Context<'_> {
         let mut styles = std::collections::BTreeMap::new();
         for (name, speaker) in &captions.speakers {
             Self::speaker_name(name, &format!("{path}.speakers"))?;
+            let color = speaker.color.as_ref().map(|color| self.solid(color));
+            let strokes = color
+                .map(|color| bands(color, stroke))
+                .filter(|strokes| *strokes != style.strokes);
+            let own_bar = bar.as_ref().filter(|_| speaker.position.is_some());
             styles.insert(
                 name.clone(),
                 alpha2_model::TextStylePatch {
-                    fill: speaker.color.as_ref().map(|color| {
-                        Paint::Solid {
-                            color: self.solid(color),
-                        }
-                        .into()
-                    }),
+                    fill: color.map(|color| Paint::Solid { color }.into()),
                     position: speaker.position,
+                    strokes,
+                    background: own_bar.map(|bar| {
+                        Some(alpha2_model::TextBackground {
+                            extent: alpha2_model::TextBoxExtent::Block,
+                            bleed: alpha2_model::TextBoxBleed {
+                                left: true,
+                                right: true,
+                                ..alpha2_model::TextBoxBleed::default()
+                            },
+                            min_size: alpha2_model::Vec2::new(
+                                0.0,
+                                (bar.least_height * height / font_px).min(32.0),
+                            ),
+                            ..alpha2_model::TextBackground::padded(bar.color, BAR_PADDING)
+                        })
+                    }),
                     ..alpha2_model::TextStylePatch::default()
                 },
             );
@@ -781,7 +806,7 @@ impl Context<'_> {
             frame_ticks(self.rate),
             "trim_end",
         )?;
-        Self::audio_prim(
+        self.audio_prim(
             head,
             &audio.path,
             trim,
@@ -808,7 +833,7 @@ impl Context<'_> {
             frame_ticks(self.rate),
             "it to an audio node with trim_end",
         )?;
-        Self::audio_prim(
+        self.audio_prim(
             head,
             &music.path,
             trim,
@@ -870,6 +895,7 @@ impl Context<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn audio_prim(
+        &self,
         head: Head,
         file: &str,
         trim: std::ops::Range<i64>,
@@ -882,6 +908,12 @@ impl Context<'_> {
         fades: (f64, f64),
     ) -> Result<Prim, ComposeError> {
         let path = head.path.clone();
+        if self.facts.media.get(file).and_then(|facts| facts.has_audio) == Some(false) {
+            return Err(Self::error(
+                &format!("{path}.path"),
+                format!("\"{file}\" has no sound"),
+            ));
+        }
         if duck_depth_db.is_some() && duck_under.is_none() {
             return Err(Self::error(
                 &format!("{path}.duck_depth_db"),
@@ -1000,18 +1032,23 @@ fn frame_ticks(rate: alpha2_time::FrameRate) -> i64 {
 
 const BOLD_CENTER_SCALE: f32 = 1.35;
 
-/// The `bold` look: white (or `color`) text, a black 0.12 em stroke, and a soft shadow.
-fn bold_look(style: &mut TextStyle, color: Option<Rgba>) {
-    style.fill = Paint::Solid {
-        color: color.unwrap_or(Rgba::new(1.0, 1.0, 1.0, 1.0)),
-    }
-    .into();
-    style.strokes = vec![TextStroke::new(Rgba::new(0.0, 0.0, 0.0, 1.0), 0.12)];
-    style.shadows = vec![TextShadow::new(
-        Rgba::new(0.0, 0.0, 0.0, 0.6),
-        alpha2_model::Vec2::new(0.0, 0.05),
-        0.15,
-    )];
+const BAR_PADDING: f32 = 0.3;
+
+fn bands(text: Rgba, stroke: Option<(f32, f32)>) -> Vec<TextStroke> {
+    let linear = |value: f32| {
+        if value <= 0.040_45 {
+            value / 12.92
+        } else {
+            libm::powf((value + 0.055) / 1.055, 2.4)
+        }
+    };
+    let luminance =
+        0.2126 * linear(text.red) + 0.7152 * linear(text.green) + 0.0722 * linear(text.blue);
+    let equal_contrast = 0.179;
+    let value = if luminance > equal_contrast { 0.0 } else { 1.0 };
+    let stroke =
+        stroke.map(|(alpha, width)| TextStroke::new(Rgba::new(value, value, value, alpha), width));
+    stroke.into_iter().collect()
 }
 
 /// An animator that turns the words in `state` the `highlight` color, and with `scale`

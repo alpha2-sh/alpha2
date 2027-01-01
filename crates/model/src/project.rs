@@ -1302,12 +1302,12 @@ pub(crate) fn ensure_overlaps_have_transitions(track: &crate::Track) -> Result<(
 /// Checks that a caption track holds only valid captions and that no other track holds any.
 fn validate_captions(track: &crate::Track) -> Result<(), ModelError> {
     if let Some(captions) = &track.captions
-        && captions.cues.len() > MAX_CLIPS_PER_TRACK
+        && captions.cues.len() > crate::MAX_CAPTION_FILE_CUES
     {
         return Err(ModelError::TooManyCaptionCues {
             track: track.id.clone(),
             found: captions.cues.len(),
-            maximum: MAX_CLIPS_PER_TRACK,
+            maximum: crate::MAX_CAPTION_FILE_CUES,
         });
     }
     let valid = match (&track.kind, &track.captions) {
@@ -1320,6 +1320,12 @@ fn validate_captions(track: &crate::Track) -> Result<(), ModelError> {
             match captions.validate() {
                 Ok(()) => true,
                 Err(crate::caption::CaptionIssue::Invalid) => false,
+                Err(crate::caption::CaptionIssue::TooManyAtOnce { at }) => {
+                    return Err(ModelError::TooManyCuesAtOnce {
+                        track: track.id.clone(),
+                        at_ticks: at.ticks(),
+                    });
+                }
                 Err(crate::caption::CaptionIssue::UnknownStyle { cue, name }) => {
                     return Err(ModelError::UnknownCaptionStyle {
                         track: track.id.clone(),

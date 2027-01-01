@@ -54,7 +54,8 @@ fn luma(pixel: [u8; 4]) -> u8 {
 }
 
 /// The mixer's mono fold of `planes`, whose speakers are `speakers`. Each plane is weighted by the
-/// mean of its stereo weights and summed in plane order. `None` for no planes or too many.
+/// mean of its stereo weights and summed in plane order. A sample the mixer takes for damaged
+/// is silence. `None` for no planes or too many.
 #[must_use]
 pub fn mono_downmix(speakers: &[alpha2_media::Speaker], planes: &[Vec<f32>]) -> Option<Vec<f32>> {
     let mix = crate::downmix::Downmix::new(speakers, alpha2_audio::ChannelLayout::Mono)?;
@@ -63,7 +64,7 @@ pub fn mono_downmix(speakers: &[alpha2_media::Speaker], planes: &[Vec<f32>]) -> 
     for (plane, weight) in mix.channel(0).terms() {
         let samples = planes.get(*plane)?;
         for (sample, value) in out.iter_mut().zip(samples) {
-            *sample += value * weight;
+            *sample += alpha2_audio::sound_sample(*value) * weight;
         }
     }
     Some(out)

@@ -3502,7 +3502,7 @@
               "also": [
                 "mosaic-tiles"
               ],
-              "summary": "Mosaic Tiles (Zoom & Blur): Zooms out onto a wall of tiles, each a copy of the outgoing or incoming picture chosen at random and turned by a random quarter turn, pans across it (three tiles wide at the midpoint) and zooms in on the end tile, which shows the incoming picture upright.",
+              "summary": "Mosaic Tiles (Zoom & Blur): Zooms out from the upright outgoing picture onto a wall of tiles, each a copy of the outgoing or incoming picture chosen at random and turned by a random quarter turn, pans across it (three tiles wide at the midpoint) and zooms in on the end tile, which shows the incoming picture upright.",
               "refers_to": []
             },
             {
@@ -4527,7 +4527,7 @@
             },
             {
               "name": "model.too_many_caption_cues",
-              "summary": "A caption track holds more than `MAX_CLIPS_PER_TRACK` cues.",
+              "summary": "A caption track holds more than `MAX_CAPTION_FILE_CUES` cues.",
               "refers_to": []
             },
             {
@@ -4548,6 +4548,11 @@
             {
               "name": "model.too_many_compositions",
               "summary": "The project contains too many compositions.",
+              "refers_to": []
+            },
+            {
+              "name": "model.too_many_cues_at_once",
+              "summary": "A caption track shows more than `MAX_CUES_AT_ONCE` cues at once.",
               "refers_to": []
             },
             {
@@ -4678,6 +4683,11 @@
             {
               "name": "lint.captions_without_word_times",
               "summary": "A caption style that highlights words was given captions without word times, so they draw as bold.",
+              "refers_to": []
+            },
+            {
+              "name": "lint.empty_area",
+              "summary": "A node's area is less than a pixel wide or high, so nothing of it is shown.",
               "refers_to": []
             },
             {

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 from itertools import pairwise
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -319,6 +321,26 @@ def test_seconds_round_to_ticks_as_the_engine_rounds_them() -> None:
     assert alpha2.seconds_to_ticks(0.5 / alpha2.TICKS_PER_SECOND) == 1
     assert alpha2.seconds_to_ticks(-0.5 / alpha2.TICKS_PER_SECOND) == -1
     assert alpha2.seconds_to_ticks(0.49999999999999994 / alpha2.TICKS_PER_SECOND) == 0
+
+
+def test_a_source_takes_a_path_and_nothing_that_is_none() -> None:
+    builder = ProjectBuilder("Path", width=16, height=16, frame_rate=30)
+    image = builder.source("image", Path("media") / "a.png")
+    builder.video_track().clip(image, at=0, duration=1)
+    document = builder.build()
+    assert document["sources"][0]["locator"] == os.path.join("media", "a.png")
+    assert builder.assets() == {image: os.path.join("media", "a.png")}
+    for locator in (b"a.png", 5, None):
+        with pytest.raises(ValueError, match="locator must be a str or an"):
+            builder.source("image", locator)  # type: ignore[arg-type]
+
+
+def test_a_rate_of_one_or_three_numbers_is_no_frame_rate() -> None:
+    for rate in ((30,), (30, 1, 1), ()):
+        with pytest.raises(ValueError, match="is not a frame rate"):
+            alpha2.frames(rate)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="is not a frame rate"):
+            ProjectBuilder("Rate", width=16, height=16, frame_rate=rate)  # type: ignore[arg-type]
 
 
 def test_frame_starts_are_where_the_engine_puts_them() -> None:

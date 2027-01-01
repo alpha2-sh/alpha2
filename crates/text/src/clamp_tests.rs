@@ -25,6 +25,9 @@ fn request(text: &str, max_width: f32, clamp: Option<TextClamp>) -> TextRasterRe
         content_version: 1,
         strokes: Vec::new(),
         background: None,
+        stroke_reach: 0.0,
+        separate_characters: false,
+        picture_pixels: 0,
         split_background: false,
         font_family: None,
         letter_spacing: 0.0,
@@ -179,6 +182,99 @@ fn blank_lines_after_the_clamp_point_cut_nothing_but_text_after_them_does() {
     assert_eq!(mark.line, 1);
     assert_eq!(mark.bytes, 4..4);
     assert_eq!(layout.lines[1].clusters.len(), 1);
+}
+
+#[test]
+fn a_blank_line_at_the_clamp_point_stays_with_and_without_an_ellipsis() {
+    let rasterizer = fixture();
+    let large = |bytes: std::ops::Range<usize>| TextSpan {
+        bytes,
+        font_family: None,
+        font_weight: 400,
+        synthesize_bold: false,
+        font_style: FontStyle::Normal,
+        font_size: 48.0,
+        letter_spacing: 0.0,
+        fill: TextFill::Solid([255; 4]),
+        strokes: Vec::new(),
+        background_color: None,
+        background: None,
+        caster: 0,
+        underline: false,
+        line_through: false,
+    };
+    let by_height = |max_height| TextClamp {
+        max_lines: None,
+        max_height,
+        ellipsis: lines(1).ellipsis,
+    };
+    let text = "Title\n\nBody text";
+    for (what, text, clamp, spans, expected) in [
+        ("lines", text, lines(2), vec![], (2, true)),
+        ("height", text, by_height(60.0), vec![], (2, true)),
+        ("sizes", text, lines(2), vec![large(0..5)], (2, true)),
+        (
+            "sizes by height",
+            text,
+            by_height(90.0),
+            vec![large(0..5)],
+            (2, true),
+        ),
+        (
+            "a word there",
+            "Title\nBody\ntext",
+            lines(2),
+            vec![],
+            (2, true),
+        ),
+        (
+            "blank to the end",
+            "Title\n\n",
+            lines(2),
+            vec![],
+            (1, false),
+        ),
+        (
+            "blank past the end",
+            "Title\n\n",
+            lines(9),
+            vec![],
+            (1, false),
+        ),
+    ] {
+        for ellipsis in [None, clamp.ellipsis.clone()] {
+            let request = TextRasterRequest {
+                spans: spans.clone(),
+                ..request(
+                    text,
+                    0.0,
+                    Some(TextClamp {
+                        ellipsis: ellipsis.clone(),
+                        ..clamp.clone()
+                    }),
+                )
+            };
+            let measure = rasterizer.measure(&request).expect("measures");
+            let shaped = rasterizer.shape(&request).expect("shapes");
+            let limit = shaped.line_limit(0.0, clamp.max_lines, clamp.max_height);
+            let within = shaped.lines_within(0.0, limit);
+            assert_eq!(
+                (measure.line_count, measure.truncated),
+                expected,
+                "{what}, {ellipsis:?}"
+            );
+            assert_eq!(
+                (within.lines.line_count, within.truncated),
+                expected,
+                "{what} in a layout"
+            );
+            assert_eq!(
+                f64::from(within.lines.height.ceil()),
+                f64::from(measure.box_height),
+                "{what}"
+            );
+        }
+    }
 }
 
 #[test]

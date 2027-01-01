@@ -124,3 +124,19 @@ fn a_counter_shorter_than_a_frame_still_compiles() {
             < SECOND / 30
     );
 }
+
+#[test]
+fn an_entrance_that_overshoots_is_cut_where_its_child_ends() {
+    for length in [0.05, 0.1, 0.35] {
+        let text = json!({"type": "shape", "shapes": [{"shape": "ellipse"}], "duration": length,
+            "enter": {"type": "fade", "duration": 1,
+                "easing": {"type": "spring", "stiffness": 120, "damping": 12}}});
+        let other = json!({"type": "color", "color": "#ff0000", "duration": 1});
+        compile(&json!({"body": {"type": "group", "children": [
+            {"type": "stack", "duration": length, "children": [text]}, other]}}));
+        compile(&json!({"body": {"type": "group", "children": [
+            {"type": "stack", "duration": length, "enter": {"type": "slide", "duration": length,
+                "easing": {"type": "spring", "stiffness": 120, "damping": 12}},
+             "children": [{"type": "shape", "shapes": [{"shape": "ellipse"}]}]}, other]}}));
+    }
+}
