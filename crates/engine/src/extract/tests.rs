@@ -66,6 +66,7 @@ fn request(
 struct Fake {
     pts: Vec<i64>,
     slack: i64,
+    start_tolerance: i64,
     asked: Vec<Need>,
 }
 
@@ -74,6 +75,7 @@ impl Fake {
         Self {
             pts,
             slack: 0,
+            start_tolerance: 0,
             asked: Vec::new(),
         }
     }
@@ -100,7 +102,7 @@ impl Supplier for Fake {
             } => Some(
                 self.pts
                     .iter()
-                    .rposition(|pts| *pts <= time.ticks())
+                    .rposition(|pts| pts - self.start_tolerance <= time.ticks())
                     .unwrap_or(0),
             ),
             Need::SourceFrame {
@@ -369,6 +371,101 @@ fn a_backward_pass_delivers_the_same_frames_reversed() {
             FrameFrom::After(MediaTime(12_000)),
             FrameFrom::After(MediaTime(8_000))
         ]
+    );
+}
+
+fn backward_from(start: i64) -> Vec<Pass> {
+    vec![Pass {
+        start: MediaTime(start),
+        direction: Direction::Backward,
+    }]
+}
+
+fn tolerant(pts: Vec<i64>) -> Fake {
+    Fake {
+        start_tolerance: 5,
+        ..Fake::new(pts)
+    }
+}
+
+fn delivered_in_order(session: &mut ExtractSession, fake: &mut Fake) -> Vec<i64> {
+    let mut times = Vec::new();
+    loop {
+        match session.next() {
+            Step::Need(need) => match fake.frame(&need).expect("frame") {
+                Some(frame) => session.supply_video(frame).expect("supply"),
+                None => session.supply_end().expect("end"),
+            },
+            Step::Deliver(Delivery::Video(frame)) => times.push(frame.time.ticks()),
+            Step::Deliver(Delivery::Audio(_)) => panic!("audio from a video input"),
+            Step::PassBoundary { .. } => {}
+            Step::Done => return times,
+        }
+    }
+}
+
+#[test]
+fn a_backward_pass_starts_with_the_last_frame_before_the_range_end() {
+    let thirty = (0..60).map(|frame| frame * 4_000).collect::<Vec<_>>();
+    let inside = (0..30).rev().map(|frame| frame * 4_000).collect::<Vec<_>>();
+    for start in [119_999, 119_996, 119_900] {
+        let mut session = video_session(InputFrom::Source, range(0, 120_000), backward_from(start));
+        let times = delivered_in_order(&mut session, &mut tolerant(thirty.clone()));
+        assert_eq!(times, inside, "from {start}");
+        assert_eq!(session.progress()[0].completed, 30);
+    }
+    let mut session = video_session(InputFrom::Source, range(0, 120_000), vec![]);
+    let forward = delivered_in_order(&mut session, &mut tolerant(thirty));
+    assert!(forward.iter().eq(inside.iter().rev()));
+}
+
+#[test]
+fn a_backward_pass_with_no_frame_before_the_range_end_delivers_nothing() {
+    for rate in [None, Some((5, 1))] {
+        let mut fake = tolerant(vec![130_000, 134_000]);
+        let passes = backward_from(119_999);
+        let mut session = match rate {
+            None => video_session(InputFrom::Source, range(0, 120_000), passes),
+            Some(rate) => gridded(range(0, 120_000), passes, rate).1,
+        };
+        assert_eq!(delivered_in_order(&mut session, &mut fake), [] as [i64; 0]);
+        assert_eq!(fake.asked.len(), 2, "{rate:?}");
+    }
+}
+
+#[test]
+fn a_value_at_the_range_end_is_refused_in_a_backward_pass() {
+    let mut session = video_session(InputFrom::Source, range(0, 120_000), backward_from(119_999));
+    let mut fake = tolerant((0..60).map(|frame| frame * 4_000).collect());
+    while !matches!(session.next(), Step::Deliver(_)) {
+        if let Step::Need(need) = session.next() {
+            let frame = fake.frame(&need).expect("frame").expect("a frame");
+            session.supply_video(frame).expect("supply");
+        }
+    }
+    let refused = session.emit(&[Emit::Sample {
+        output: "digest".into(),
+        time: MediaTime(120_000),
+        values: vec![Some(0.5), Some(0.5)],
+    }]);
+    let Err(SessionError::InvalidEmit { reason, .. }) = refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(reason, "the time is outside the range");
+}
+
+#[test]
+fn a_backward_grid_pass_goes_on_before_a_frame_at_the_range_end() {
+    let pts = (0..40).map(|frame| 3 + frame * 4_000).collect::<Vec<_>>();
+    let (_, mut session) = gridded(range(0, 96_002), backward_from(96_001), (5, 1));
+    assert_eq!(
+        delivered_in_order(&mut session, &mut tolerant(pts.clone())),
+        [72_003, 48_003, 24_003, 3]
+    );
+    let (_, mut session) = gridded(range(0, 96_002), vec![], (5, 1));
+    assert_eq!(
+        delivered_in_order(&mut session, &mut tolerant(pts)),
+        [3, 24_003, 48_003, 72_003]
     );
 }
 
@@ -1000,6 +1097,149 @@ fn audio_passes_cover_their_span_by_block_edges() {
     assert_eq!(seen.last(), Some(&(Stage::End, 1, 32, 5_000)));
 }
 
+fn samples_read(
+    rate: u32,
+    duration: Option<i64>,
+    read: TimeRange,
+    direction: Direction,
+) -> (i64, i64) {
+    let digest = Digest::new(audio_input(64));
+    let descriptor = digest.describe().clone();
+    let mut project = project();
+    project.sources[1].fingerprint = duration.map(|duration| alpha2_model::MediaFingerprint {
+        duration_ticks: Some(MediaTime(duration)),
+        ..alpha2_model::MediaFingerprint::default()
+    });
+    let passes = vec![Pass {
+        start: match direction {
+            Direction::Forward => read.start(),
+            Direction::Backward => MediaTime(read.end().ticks() - 1),
+        },
+        direction,
+    }];
+    let mut request = request(&descriptor, InputFrom::Source, read, passes);
+    request.input.source_id = Some(alpha2_media::SourceId::new("a").expect("id"));
+    request.input.sample_rate = Some(rate);
+    let mut session = ExtractSession::new(&project, &descriptor, request).expect("session");
+    let mut fake = Fake::new(vec![]);
+    let (mut first, mut last) = (i64::MAX, 0);
+    loop {
+        match session.next() {
+            Step::Need(need) => session
+                .supply_audio(fake.audio(&need).expect("audio"))
+                .expect("supply"),
+            Step::Deliver(Delivery::Audio(block)) => {
+                first = first.min(block.start_sample);
+                last = last.max(block.start_sample + i64::from(block.frames));
+            }
+            Step::Deliver(Delivery::Video(_)) => panic!("video from an audio input"),
+            Step::PassBoundary { .. } => {}
+            Step::Done => return (first, last),
+        }
+    }
+}
+
+const DAMAGED: [f32; 6] = [
+    0.5,
+    f32::NAN,
+    f32::INFINITY,
+    f32::NEG_INFINITY,
+    -1_001.0,
+    0.5,
+];
+const SILENCED: [f32; 6] = [0.5, 0.0, 0.0, 0.0, 0.0, 0.5];
+
+#[test]
+fn damaged_samples_reach_an_extractor_as_silence() {
+    for (layout, samples, expected) in [
+        (SpeakerLayout::MONO, DAMAGED.to_vec(), SILENCED.to_vec()),
+        (
+            SpeakerLayout::STEREO,
+            [DAMAGED, [0.25; 6]].concat(),
+            [SILENCED, [0.25; 6]].concat(),
+        ),
+    ] {
+        let digest = Digest::new(audio_input(64));
+        let descriptor = digest.describe().clone();
+        let mut request = request(&descriptor, InputFrom::Source, range(0, 14), vec![]);
+        request.input.channels = Some(if layout == SpeakerLayout::MONO {
+            AudioChannels::Mono
+        } else {
+            AudioChannels::Source
+        });
+        let mut session = ExtractSession::new(&project(), &descriptor, request).expect("session");
+        assert!(matches!(session.next(), Step::PassBoundary { .. }));
+        assert!(matches!(
+            session.next(),
+            Step::Need(Need::SourceAudio { frames: 6, .. })
+        ));
+        session
+            .supply_audio(SuppliedAudio {
+                speakers: layout,
+                samples,
+            })
+            .expect("supply");
+        let Step::Deliver(Delivery::Audio(block)) = session.next() else {
+            panic!("a block")
+        };
+        assert_eq!(block.samples, expected);
+    }
+}
+
+#[test]
+fn a_damaged_sample_leaves_the_other_channels_in_a_mono_mix() {
+    let mixed = |planes: [[f32; 6]; 2]| {
+        mono_downmix(
+            SpeakerLayout::STEREO.speakers(),
+            &planes.map(|plane| plane.to_vec()),
+        )
+        .expect("a mix")
+    };
+    assert_eq!(mixed([DAMAGED, [0.25; 6]]), mixed([SILENCED, [0.25; 6]]));
+}
+
+#[test]
+fn a_read_to_the_end_of_a_source_ends_with_its_last_sample() {
+    for (rate, samples) in [
+        (48_000, 4_801),
+        (44_100, 4_411),
+        (96_000, 4_803),
+        (44_100, 4_412),
+        (44_100, 4_413),
+        (11_025, 1_001),
+        (96_000, 4_801),
+        (48_000, 48_000),
+    ] {
+        let ticks_times_rate = samples * 120_000;
+        let duration = (2 * ticks_times_rate + i64::from(rate)).div_euclid(2 * i64::from(rate));
+        let read = |duration: Option<i64>, end: i64| {
+            samples_read(rate, duration, range(0, end), Direction::Forward)
+        };
+        assert_eq!(
+            read(Some(duration), duration),
+            (0, samples),
+            "{samples} at {rate}"
+        );
+        for (recorded, end) in [
+            (None, duration),
+            (Some(duration + 1), duration),
+            (Some(duration), duration - 1),
+        ] {
+            let ceil = (end * i64::from(rate) + 119_999).div_euclid(120_000);
+            assert_eq!(read(recorded, end), (0, ceil), "{recorded:?} {end}");
+        }
+    }
+}
+
+#[test]
+fn a_backward_read_from_the_end_of_a_source_starts_with_its_last_sample() {
+    let read = range(6_000, 12_003);
+    assert_eq!(
+        samples_read(48_000, Some(12_003), read, Direction::Backward),
+        (2_400, 4_801)
+    );
+}
+
 #[test]
 fn timeline_frames_cover_their_span_by_frame_times() {
     let mut session = video_session(InputFrom::Timeline, range(1, 20_000), vec![]);
@@ -1572,6 +1812,17 @@ fn starts(fake: &Fake) -> Vec<i64> {
 }
 
 #[test]
+fn a_source_read_at_a_higher_frame_rate_has_no_total_and_covers_its_span() {
+    let twenty_four = (0..48).map(|frame| frame * 5_000).collect::<Vec<_>>();
+    let (_, mut session) = gridded(range(0, 240_000), vec![], (30, 1));
+    assert_eq!(session.progress()[0].total, None);
+    let seen = progress_seen(&mut session, &mut Fake::new(twenty_four));
+    assert_eq!(seen.last(), Some(&(Stage::End, 0, 48, 240_000)));
+    assert_eq!(session.progress()[0].span, 240_000);
+    assert_eq!(session.progress()[0].total, None);
+}
+
+#[test]
 fn a_source_read_at_a_frame_rate_delivers_the_frame_shown_at_each_grid_time() {
     let thirty = (0..30).map(|frame| frame * 4_000).collect::<Vec<_>>();
     let (digest, session) = gridded(range(0, 120_000), vec![], (5, 1));
@@ -1579,7 +1830,7 @@ fn a_source_read_at_a_frame_rate_delivers_the_frame_shown_at_each_grid_time() {
         session.context().frame_rate.map(FrameRate::numerator),
         Some(5)
     );
-    assert_eq!(session.progress()[0].total, Some(5));
+    assert_eq!(session.progress()[0].total, None);
     let mut fake = Fake::new(thirty.clone());
     let sets = drive(session, &mut digest.clone(), &mut fake).expect("run");
     assert_eq!(digest_times(&sets), vec![0, 24_000, 48_000, 72_000, 96_000]);

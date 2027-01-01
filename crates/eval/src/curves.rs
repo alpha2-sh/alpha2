@@ -11,6 +11,7 @@ use alpha2_time::{MediaTime, TICKS_PER_SECOND, TimeRange};
 mod materialize;
 mod motion;
 mod tangents;
+mod upright;
 mod wide;
 mod within;
 
@@ -20,6 +21,7 @@ pub(crate) use tangents::tangents_of;
 pub use tangents::{
     AutoTangent, auto_tangents, contain, from_handle_points, from_slopes, from_speed_influence,
 };
+pub(crate) use upright::keep_lines;
 pub(crate) use wide::{WideKey, as_value_curve, part_keys, split_at, stepped};
 pub(crate) use within::keys_within;
 
@@ -539,22 +541,50 @@ pub(crate) fn between_keys(
 /// A `steps` segment becomes held keyframes, one where each value starts, and a `points`
 /// segment two tables, or straight lines between keyframes where a part ends level.
 ///
+/// Where the value goes on in a `linear` line from an end at which the cut segment stands
+/// upright, a cut alone would turn that line. One more keyframe, as far outside as the segment is
+/// long, then holds it.
+///
 /// # Errors
 ///
 /// [`CurveError::NotKeyed`], [`CurveError::Empty`], [`CurveError::OutsideKeys`] (a time past an
 /// end needs a keyframe of its own, not a cut), [`CurveError::OnAKey`],
 /// [`CurveError::TooManyKeys`], or [`CurveError::OutsideRange`] where a keyframe the cut adds
-/// holds a value outside `accepted` (an overshoot); the value is then left as it was.
+/// holds a value outside `accepted` (an overshoot), or where a keyframe outside would change the
+/// passes of the other end; the value is then left as it was.
 pub fn insert_key(
     animation: &mut Animated<f32>,
     time: MediaTime,
     accepted: Domain,
 ) -> Result<(), CurveError> {
-    let Animated::Keyframes { keyframes, .. } = animation else {
+    let Animated::Keyframes {
+        keyframes,
+        before,
+        after,
+    } = &*animation
+    else {
         return Err(CurveError::NotKeyed);
     };
     let (index, _) = between_keys(keyframes.iter().map(|key| key.time), time)?;
-    wide::split_at(keyframes, index, time, |key| accepted.contains(key.value))
+    let accepted = |key: &Keyframe<f32>| accepted.contains(key.value);
+    let mut keys = keyframes.clone();
+    wide::split_at(&mut keys, index, time, accepted)?;
+    let shown = |time| Keyframe {
+        time,
+        value: sample_scalar(animation, time, &SampleContext::NONE),
+        interpolation: Interpolation::Linear,
+    };
+    keep_lines(
+        &mut keys,
+        (keyframes, index),
+        (*before, *after),
+        shown,
+        accepted,
+    )?;
+    if let Animated::Keyframes { keyframes, .. } = animation {
+        *keyframes = keys;
+    }
+    Ok(())
 }
 
 fn timing_parts(
@@ -643,15 +673,48 @@ pub fn insert_eased_key<T>(
 ///
 /// As [`insert_eased_key`], and [`CurveError::OffThePath`] where the timing curve overshoots
 /// at `time`, runs past the cut value on either side of it, or runs off the path past an end
-/// without a tangent on a curved segment.
+/// without a tangent on a curved segment. A `linear` line from an upright end is kept as
+/// [`insert_key`] keeps it.
 pub fn insert_point_key(
     animation: &mut AnimatedPoint,
     time: MediaTime,
     aspect: f64,
 ) -> Result<(), CurveError> {
-    let AnimatedPoint::Keyframes { keyframes, .. } = animation else {
+    let AnimatedPoint::Keyframes {
+        keyframes,
+        before,
+        after,
+    } = &*animation
+    else {
         return Err(CurveError::NotKeyed);
     };
+    let mut keys = keyframes.clone();
+    let index = cut_point_segment(&mut keys, time, aspect)?;
+    let shown = |time| PointKeyframe {
+        time,
+        value: crate::sample_point(animation, time, aspect, &SampleContext::NONE),
+        interpolation: Interpolation::Linear,
+        out_tangent: Vec2::default(),
+        in_tangent: Vec2::default(),
+    };
+    keep_lines(
+        &mut keys,
+        (keyframes, index),
+        (*before, *after),
+        shown,
+        |_| true,
+    )?;
+    if let AnimatedPoint::Keyframes { keyframes, .. } = animation {
+        *keyframes = keys;
+    }
+    Ok(())
+}
+
+fn cut_point_segment(
+    keyframes: &mut Vec<PointKeyframe>,
+    time: MediaTime,
+    aspect: f64,
+) -> Result<usize, CurveError> {
     let (index, progress) = between_keys(keyframes.iter().map(|key| key.time), time)?;
     let (left, right) = (&keyframes[index], &keyframes[index + 1]);
     let amount = match left.interpolation {
@@ -664,7 +727,7 @@ pub fn insert_point_key(
                 in_tangent: Vec2::default(),
             };
             keyframes.insert(index + 1, held);
-            return Ok(());
+            return Ok(index);
         }
         Interpolation::Linear => progress,
         Interpolation::CubicBezier(curve) => curve.apply(progress),
@@ -725,7 +788,7 @@ pub fn insert_point_key(
     keyframes[index].out_tangent = tangent(cut.from_out);
     keyframes[index + 1].in_tangent = tangent(cut.to_in);
     keyframes.insert(index + 1, added);
-    Ok(())
+    Ok(index)
 }
 
 /// Rewrites every timing curve and straight line of a keyed number as the value curve that

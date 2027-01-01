@@ -756,6 +756,65 @@ mod derived_media_fixture_tests {
     }
 
     #[test]
+    fn a_processor_result_names_its_input_and_the_fingerprint_of_its_source() {
+        let dir = fixture_dir("process-made-by");
+        let (manifest, manifest_sha) = alpha2_test_support::extract::pack_plugin(
+            &tests_dir().join(".."),
+            &dir.join("pack"),
+            "plugins/fixtures/audio-gain",
+        );
+        let plugin = Plugin::load(
+            manifest.to_string_lossy().into_owned(),
+            manifest_sha,
+            HashMap::new(),
+        )
+        .expect("processor loads");
+        let input_wav = dir.join("input.wav");
+        write_wav(&input_wav, AUDIO_RATE, &[16_384; 4_800]);
+        let proj = project(
+            json!([{ "id": "a", "kind": "audio", "locator": "input.wav" }]),
+            json!([{ "id": "t", "kind": "audio", "name": "Audio",
+                     "clips": [clip("c", "a", (0.0, 0.1))] }]),
+        );
+        let engine = Alpha2::new(EngineConfig {
+            renderer: RendererMode::Cpu,
+            ..EngineConfig::default()
+        });
+        let fingerprint = json!({ "byte_length": 9_644, "duration_ticks": 12_000 });
+        for (input, expected) in [
+            (
+                json!({ "from": "source", "source_id": "a",
+                        "range": { "start": 0, "end": 12_000 },
+                        "passes": [{ "start": 0, "direction": "forward" }] }),
+                &fingerprint,
+            ),
+            (
+                json!({ "from": "timeline", "range": { "start": 0, "end": 12_000 } }),
+                &Value::Null,
+            ),
+        ] {
+            let output_wav = dir.join(format!("{}.wav", input["from"].as_str().expect("from")));
+            let handle = Arc::clone(&engine)
+                .process_plugin(
+                    ProcessRequest {
+                        request_json: json!({ "input": input, "params": { "gain": 0.5 } })
+                            .to_string(),
+                        made_from_json: Some(fingerprint.to_string()),
+                        ..audio_gain_request(&proj, &input_wav, &output_wav)
+                    },
+                    Arc::clone(&plugin),
+                    None,
+                )
+                .expect("process starts");
+            let result: Value =
+                serde_json::from_str(&settled_process(handle, 120).expect("process finishes"))
+                    .expect("json");
+            assert_eq!(result["madeBy"]["input"], input);
+            assert_eq!(&result["madeBy"]["input_fingerprint"], expected);
+        }
+    }
+
+    #[test]
     fn audio_gain_processor_writes_verified_float32_wav() {
         let dir = fixture_dir("audio-gain");
         let pack_dir = dir.join("pack");

@@ -1263,6 +1263,11 @@ export interface AudioBus {
  * input: its signal after its effects and before its fader and pan. A clip's effects take
  * none.
  *
+ * A clip's effects start with the clip and stop at its end, tail included. Where the next clip
+ * of the track is joined to it, as the two parts of a cut are, both are heard, their effects
+ * say the same and no fade lies between them, the effects run on into the next clip and stop
+ * at the end of the last one.
+ *
  * A parameter documented as animated is keyed in timeline time and evaluated at every 32nd
  * sample of the effect's own input, counted from timeline zero; the effect moves in a straight
  * line between two such points. A constant parameter keeps its exact value.
@@ -1694,6 +1699,11 @@ export interface Captions {
 
 /**
  * Caption cues built from a `words` data set.
+ *
+ * A word of a source-anchored set shows where a clip plays its middle, and only as far as the
+ * clip shows it. A cue never runs over a cut, except one between joined clips: where the next
+ * clip starts at the end of the one before and reads the same source on from there at the same
+ * speed, cues and words are those of one uncut clip.
  */
 export interface CaptionsFromWords {
   /**
@@ -4032,9 +4042,12 @@ export type NodeOp =
       /**
        * The input as it is `offset` later in composition time (earlier when negative): every
        * node it is drawn from is sampled at the shifted time, and a clip node shows the clip at
-       * the matching timeline time, transparent outside the clip. Offsets nest and add. The
-       * input may not reach a group input, nor the clip node of a composition that an
-       * adjustment clip or a clip of a composition source shows.
+       * the matching timeline time. Outside the clip that is the picture of the clips joined to
+       * it, and transparent where there is none. Clips are joined where one of a track starts at
+       * the end of another and reads the same source on from there at the same speed and in the
+       * same direction, as the two parts of a cut do. Offsets nest and add. The input may not
+       * reach a group input, nor the clip node of a composition that an adjustment clip or a clip
+       * of a composition source shows.
        */
       readonly type: "time_offset";
     };

@@ -82,6 +82,10 @@ endfunction()
 
 if(MSVC)
   alpha2_restore_release_flags()
+  # CMake adds /MD by itself where policy CMP0091 is NEW, as ggml's Vulkan directory asks.
+  if("$ENV{CARGO_CFG_TARGET_FEATURE}" MATCHES "(^|,)crt-static(,|$)")
+    set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+  endif()
 endif()
 if(PROJECT_NAME STREQUAL "whisper.cpp")
   # whisper.cpp 1.8.3 asserts that its DTW median filter is narrower than the decoded stretch;

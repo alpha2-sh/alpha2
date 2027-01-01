@@ -262,8 +262,9 @@ fn a_file_replaced_or_deleted_while_it_is_read_is_read_to_its_end() {
             let case = format!("{name}, replaced: {replaced}");
             assert_eq!(drained(&mut pictures), (expected.0 - 10, false), "{case}");
             assert_eq!(drained(&mut sound), (expected.1 - 10, false), "{case}");
-            assert!(pictures.decode_diagnostics().corrupt_packets.is_empty());
-            assert!(sound.decode_diagnostics().corrupt_packets.is_empty());
+            for diagnostics in [pictures.decode_diagnostics(), sound.decode_diagnostics()] {
+                assert_eq!(diagnostics.corrupt_packets, [], "{case}");
+            }
         }
     }
 }

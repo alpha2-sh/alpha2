@@ -1174,77 +1174,112 @@ fn frame_instants(
         .collect()
 }
 
+const MIRRORED_RATES: [(u32, u32); 7] = [
+    (24, 1),
+    (30, 1),
+    (30_000, 1_001),
+    (90, 1),
+    (72, 1),
+    (144, 1),
+    (48_000, 1_001),
+];
+
+const PING_PONG: alpha2_model::TimeMap = alpha2_model::TimeMap::Loop {
+    mode: alpha2_model::LoopMode::PingPong,
+};
+
 #[test]
-fn a_reversed_clip_shows_the_forward_clips_frame_instants_in_the_opposite_order() {
-    // The mirror must ask only for instants the forward clip asks for, including fractional
-    // frames and clips ending mid-frame.
-    use alpha2_model::{LoopMode, TimeMap};
-    for (num, den) in [
-        (24, 1),
-        (30, 1),
-        (30_000, 1_001),
-        (90, 1),
-        (72, 1),
-        (144, 1),
-        (48_000, 1_001),
-    ] {
+fn a_reversed_clip_on_the_frame_grid_shows_the_forward_clips_instants_in_the_opposite_order() {
+    use alpha2_model::TimeMap;
+    for (num, den) in MIRRORED_RATES {
         let rate = FrameRate::new(num, den).expect("rate");
-        for (start_shift, end_shift) in [(0, 0), (1, 0), (0, 700), (333, 1)] {
-            for speed in [1, 2, 3] {
-                let start = rate.frame_start(10).expect("frame").ticks() + start_shift;
-                let end = rate.frame_start(40).expect("frame").ticks() + end_shift;
-                let timeline = range(start, end);
-                let source = range(7_000, 7_000 + (end - start) * speed);
-                let label = format!("{num}/{den} +{start_shift} +{end_shift} x{speed}");
-                let forward = frame_instants(rate, timeline, source, &TimeMap::Forward);
-                let reverse = frame_instants(rate, timeline, source, &TimeMap::Reverse);
-                let mirrored = forward
-                    .iter()
-                    .rev()
-                    .map(|(_, shown)| *shown)
-                    .collect::<Vec<_>>();
-                let shown = reverse.iter().map(|(_, shown)| *shown).collect::<Vec<_>>();
-                assert_eq!(shown, mirrored, "{label}");
-            }
-            let start = rate.frame_start(10).expect("frame").ticks() + start_shift;
-            let length = rate.frame_start(20).expect("frame").ticks()
-                - rate.frame_start(10).expect("frame").ticks()
-                + end_shift;
-            let timeline = range(start, start + 2 * length);
-            let source = range(7_000, 7_000 + length);
-            let pass = range(start + length, start + 2 * length);
-            let backward = frame_instants(
-                rate,
-                pass,
-                source,
-                &TimeMap::Loop {
-                    mode: LoopMode::PingPong,
-                },
-            )
-            .into_iter()
-            .map(|(tick, _)| {
-                picture_source_time(
-                    timeline,
-                    source,
-                    &TimeMap::Loop {
-                        mode: LoopMode::PingPong,
-                    },
-                    rate,
-                    MediaTime(tick),
-                )
+        let start = rate.frame_start(10).expect("frame").ticks();
+        let end = rate.frame_start(40).expect("frame").ticks();
+        let timeline = range(start, end);
+        for speed in [1, 2, 3] {
+            let source = range(7_000, 7_000 + (end - start) * speed);
+            let shown = |time_map| {
+                frame_instants(rate, timeline, source, time_map)
+                    .into_iter()
+                    .map(|(_, shown)| shown)
+                    .collect::<Vec<_>>()
+            };
+            let mut mirrored = shown(&TimeMap::Forward);
+            mirrored.reverse();
+            assert_eq!(shown(&TimeMap::Reverse), mirrored, "{num}/{den} x{speed}");
+        }
+        let pass = range(end, end + end - start);
+        if rate.frame_start(70).expect("frame") != pass.end() {
+            continue;
+        }
+        let source = range(7_000, 7_000 + end - start);
+        let played = frame_instants(rate, pass, source, &TimeMap::Forward);
+        let backward = played.iter().map(|(tick, _)| {
+            let whole = range(start, pass.end().ticks());
+            picture_source_time(whole, source, &PING_PONG, rate, MediaTime(*tick))
                 .expect("source time")
                 .ticks()
-            })
-            .collect::<Vec<_>>();
-            let played = frame_instants(rate, pass, source, &TimeMap::Forward)
-                .into_iter()
-                .rev()
-                .map(|(tick, _)| 7_000 + tick - pass.start().ticks())
-                .collect::<Vec<_>>();
-            assert_eq!(
-                backward, played,
-                "ping-pong {num}/{den} +{start_shift} +{end_shift}"
-            );
+        });
+        let mirrored = played.iter().rev().map(|(_, shown)| *shown);
+        assert!(backward.eq(mirrored), "ping-pong {num}/{den}");
+    }
+}
+
+#[test]
+fn a_picture_played_backward_off_the_frame_grid_is_counted_from_its_clips_end() {
+    use alpha2_model::TimeMap;
+    for (num, den) in MIRRORED_RATES {
+        let rate = FrameRate::new(num, den).expect("rate");
+        let start_of = |frame| rate.frame_start(frame).expect("frame").ticks();
+        for (start_shift, end_shift) in [(1, 0), (0, 700), (333, 1)] {
+            let (start, end) = (start_of(10) + start_shift, start_of(40) + end_shift);
+            let length = end - start;
+            let from_end = |tick: i64| {
+                let frame = rate.frame_at_or_before(MediaTime(tick)).expect("frame");
+                (end - start_of(frame + 1) - (tick - start_of(frame))).max(0)
+            };
+            let whole = range(start, end);
+            for tick in (start..end).step_by(97) {
+                let case = format!("{num}/{den} +{start_shift} +{end_shift} at {tick}");
+                for speed in [1, 2, 3] {
+                    let source = range(7_000, 7_000 + length * speed);
+                    assert_eq!(
+                        picture_source_time(
+                            whole,
+                            source,
+                            &TimeMap::Reverse,
+                            rate,
+                            MediaTime(tick)
+                        ),
+                        Some(MediaTime(7_000 + from_end(tick) * speed)),
+                        "{case} x{speed}"
+                    );
+                    assert_eq!(
+                        picture_source_time(
+                            whole,
+                            source,
+                            &TimeMap::Reverse,
+                            rate,
+                            MediaTime(start - 50)
+                        ),
+                        picture_source_time(
+                            whole,
+                            source,
+                            &TimeMap::Reverse,
+                            rate,
+                            MediaTime(start)
+                        ),
+                        "{case} x{speed}, before the clip"
+                    );
+                }
+                let both_passes = range(start - length, end);
+                let source = range(7_000, 7_000 + length);
+                assert_eq!(
+                    picture_source_time(both_passes, source, &PING_PONG, rate, MediaTime(tick)),
+                    Some(MediaTime(7_000 + from_end(tick))),
+                    "ping-pong {case}"
+                );
+            }
         }
     }
 }

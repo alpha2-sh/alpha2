@@ -14,6 +14,11 @@
     "severity": "warning",
     "summary": "A caption style that highlights words was given captions without word times, so they draw as bold."
   },
+  "lint.empty_area": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A node's area is less than a pixel wide or high, so nothing of it is shown."
+  },
   "lint.empty_subpath": {
     "level": 2,
     "severity": "warning",

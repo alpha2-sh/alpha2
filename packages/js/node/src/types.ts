@@ -1553,7 +1553,10 @@ export interface ProcessMadeBy {
   readonly processor: string;
   readonly version: number;
   readonly params: Readonly<Record<string, unknown>>;
-  readonly input: Readonly<Record<string, unknown>>;
+  /** The request's input. */
+  readonly input: ProcessPluginRequest["input"];
+  /** The fingerprint of the source that was read; `null` for timeline input. */
+  readonly input_fingerprint: MediaFingerprint | null;
   readonly plugin: MadeByPlugin;
 }
 

@@ -220,7 +220,7 @@ pub fn probe_d3d12va_encode(
         )));
     };
     let (first_packet_units, profile) =
-        stream_units(codec, &alpha2_ffmpeg_bridge::packet_bytes(first));
+        stream_units(codec, alpha2_ffmpeg_bridge::packet_bytes(first));
     let packet_bytes = packets.iter().fold(0_u32, |sum, packet| {
         sum.saturating_add(packet.size.unsigned_abs())
     });

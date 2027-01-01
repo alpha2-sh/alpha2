@@ -5,11 +5,12 @@ use alpha2_audio::{
     DetectorFilter, Ducker, Expander, ExpanderSettings, Matrix, ProcessCtx, Processor,
     ProcessorChain, SchroederReverb, SettlingHorizon,
 };
-use alpha2_model::{AudioEffect, ClipId, Domain, EqBandKind, MasterAudio};
+use alpha2_model::{AudioEffect, Clip, ClipId, Domain, EqBandKind, MasterAudio};
 
 use super::control::{self, ChainControl, Param, Retuned};
 use super::graph::settle_taps_and_longest_reader_lead;
 use super::{ClipChain, ClipSlot, Edge, MixNode};
+use crate::EngineProject;
 
 pub(super) fn master_chain_of(
     master: &MasterAudio,
@@ -40,31 +41,54 @@ pub(super) fn slots_by_clip(nodes: &[MixNode]) -> HashMap<ClipId, (usize, usize)
 
 /// One slot per clip. Chains are measured here and built when their clip is mixed.
 pub(super) fn clip_slots(
-    clips: &[alpha2_model::Clip],
+    clips: &[Clip],
+    snapshot: &EngineProject,
     layout: ChannelLayout,
     sample_rate: u32,
     max_block: usize,
 ) -> Vec<ClipSlot> {
+    let positions: HashMap<&ClipId, usize> = clips
+        .iter()
+        .enumerate()
+        .map(|(at, clip)| (&clip.id, at))
+        .collect();
     clips
         .iter()
-        .map(|clip| ClipSlot {
-            id: clip.id.clone(),
-            chain: (!clip.audio.effects.is_empty()).then(|| {
-                // Built once to measure latency and history, then dropped.
-                let (chain, _) =
-                    clip_processors(&clip.audio.effects, layout, sample_rate, max_block);
-                ClipChain {
-                    effects: clip.audio.effects.clone(),
-                    chain: None,
-                    ran_in: 0,
-                    latency: i64::from(chain.latency_samples()),
-                    histories: Histories::of(&chain),
-                    next_input: None,
-                    lead: 0,
-                }
-            }),
+        .enumerate()
+        .map(|(at, clip)| {
+            let (first, effects) = running_effects(snapshot, clip);
+            let chain_at = positions.get(first).copied().unwrap_or(at);
+            ClipSlot {
+                id: clip.id.clone(),
+                chain_at,
+                chain: (!effects.is_empty() && chain_at == at).then(|| {
+                    // Built once to measure latency and history, then dropped.
+                    let (chain, _) = clip_processors(effects, layout, sample_rate, max_block);
+                    ClipChain {
+                        effects: effects.to_vec(),
+                        chain: None,
+                        ran_in: 0,
+                        latency: i64::from(chain.latency_samples()),
+                        histories: Histories::of(&chain),
+                        next_input: None,
+                        lead: 0,
+                    }
+                }),
+            }
         })
         .collect()
+}
+
+pub(super) fn running_effects<'a>(
+    snapshot: &'a EngineProject,
+    clip: &'a Clip,
+) -> (&'a ClipId, &'a [AudioEffect]) {
+    snapshot
+        .index()
+        .joined_sound(&clip.id)
+        .map_or((&clip.id, &clip.audio.effects), |joined| {
+            (joined.first_of_effects(), joined.effects())
+        })
 }
 
 pub(super) fn clip_processors(

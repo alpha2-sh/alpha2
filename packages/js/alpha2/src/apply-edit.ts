@@ -2,10 +2,12 @@
  * Edit operations that apply data to a project once, run by the engine's wasm.
  *
  * The operations are named for primitives: `remove_ranges` (drop silences, keep highlights),
- * `split_at` (cut on beats) and `bake` (data bindings to keyframes, words to cues). Kept moments
- * render as before for clip picture and sound, clip keyframes, captions, timeline-anchored data and
- * track and master automation; a matte or a `via` binding follows the part beside it or the edit is
- * refused (`matte_source`, `read_through`). `split_at` leaves out cuts it cannot make exactly
+ * `split_at` (cut on beats) and `bake` (data bindings to keyframes, words to cues). `split_at`
+ * changes nothing the project shows or sounds, but for a 5 ms fade and a restart of effects and time
+ * offsets where a cut makes a loop's wrap or turn the edge of two parts. `remove_ranges` changes
+ * only what reached into the removed time, such as an effect's tail, a time offset or the grouping
+ * of words into cues. A matte or a `via` binding follows the part beside it or the edit is refused
+ * (`matte_source`, `read_through`). `split_at` leaves out cuts it cannot make exactly
  * (`report.skipped`); `remove_ranges` drops a transition it crosses (`report.transitions`) and
  * refuses the rest. The result is canonical on every runtime.
  *

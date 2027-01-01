@@ -317,17 +317,20 @@ pub(super) fn kept_moments_hold(
         .iter()
         .map(|range| (range.start().ticks(), range.end().ticks()))
         .collect::<Vec<_>>();
-    // Reversed parts mirror by frame, so inside a part's last frame they clamp to its start;
-    // between frame starts only clips of other time maps are compared.
-    let reversed = |project: &Project, time: i64| {
-        project
-            .timeline
-            .tracks
-            .iter()
-            .flat_map(|track| &track.clips)
-            .any(|clip| {
-                clip.time_map == alpha2_model::TimeMap::Reverse
-                    && clip.timeline_range.contains(MediaTime(time))
+    let holds_at_the_end_of_a_reversed_part = |time: i64| {
+        time % FRAME != 0
+            && edited.timeline.tracks.iter().any(|track| {
+                track.clips.iter().any(|clip| {
+                    let end = clip.timeline_range.end();
+                    let goes_on = removed.is_empty()
+                        && track
+                            .clips
+                            .iter()
+                            .any(|next| next.timeline_range.start() == end);
+                    clip.time_map == alpha2_model::TimeMap::Reverse
+                        && (end.ticks() - FRAME..end.ticks()).contains(&time)
+                        && !goes_on
+                })
             })
     };
     for frame in 0..90 {
@@ -336,7 +339,7 @@ pub(super) fn kept_moments_hold(
                 continue;
             };
             let at = if ripple { moved } else { tick };
-            if tick % FRAME != 0 && (reversed(original, tick) || reversed(edited, at)) {
+            if holds_at_the_end_of_a_reversed_part(at) {
                 continue;
             }
             // A transition a removed range crosses is removed, so its mix is no kept moment.
@@ -1844,4 +1847,78 @@ fn the_parts_of_a_clip_with_an_id_at_the_limit_have_ids_a_document_takes() {
     assert_eq!((long.len(), parts), (limit, 13));
     let json = edited.to_json().expect("valid");
     Project::from_json(&json).expect("the project loads");
+}
+
+#[test]
+fn a_cut_keeps_the_pictures_of_a_clip_played_backward() {
+    let passes = 36_000;
+    for (num, den) in [
+        (30, 1),
+        (24, 1),
+        (30_000, 1_001),
+        (48_000, 1_001),
+        (90, 1),
+        (144, 1),
+    ] {
+        let rate = alpha2_time::FrameRate::new(num, den).expect("rate");
+        let start_of = |frame| rate.frame_start(frame).expect("a frame").ticks();
+        for (start_shift, end_shift) in [(0, 0), (1_333, 0), (0, 700), (1_333, 1), (1, 399)] {
+            for (time_map, speed) in [
+                (json!({"type": "reverse"}), 1),
+                (json!({"type": "reverse"}), 2),
+                (json!({"type": "loop", "mode": "ping_pong"}), 1),
+            ] {
+                let (start, end) = (start_of(10) + start_shift, start_of(95) + end_shift);
+                let source = if time_map["type"] == "loop" {
+                    passes
+                } else {
+                    (end - start) * speed
+                };
+                let project = load(&json!({
+                    "schema_version": 1, "id": "edit", "name": "Edit",
+                    "settings": { "width": 64, "height": 36,
+                                  "frame_rate": { "num": num, "den": den }, "sample_rate": 48000 },
+                    "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+                    "timeline": { "tracks": [{ "id": "t1", "name": "Video", "kind": "video", "clips": [
+                        { "id": "A", "source_id": "v1",
+                          "timeline_range": { "start": start, "end": end },
+                          "source_range": { "start": 280_000, "end": 280_000 + source },
+                          "time_map": time_map }] }] }
+                }));
+                for cut in [13, 40, 57, 94] {
+                    let times = Times::List(TimeList {
+                        list: vec![MediaTime(start_of(cut))],
+                        anchor: Some(alpha2_model::DataAnchor::Timeline),
+                    });
+                    let target = Target::Clips(vec![ClipId::new("A").expect("an id")]);
+                    let (split, _) = split_at(&project, &times, &target).expect("splits");
+                    let shown = |project: &Project, tick: i64| {
+                        let clips = &project.timeline.tracks[0].clips;
+                        let clip = clips
+                            .iter()
+                            .find(|clip| clip.timeline_range.contains(MediaTime(tick)))
+                            .expect("a clip");
+                        crate::picture_source_time(
+                            clip.timeline_range,
+                            clip.source_range,
+                            &clip.time_map,
+                            rate,
+                            MediaTime(tick),
+                        )
+                        .expect("a source time")
+                        .ticks()
+                    };
+                    assert!(split.timeline.tracks[0].clips.len() > 1);
+                    for tick in (10..95).map(start_of).filter(|tick| *tick >= start) {
+                        let (was, is) = (shown(&project, tick), shown(&split, tick));
+                        assert!(
+                            (was - is).abs() <= 3,
+                            "{num}/{den} +{start_shift} +{end_shift} {time_map} x{speed} \
+                             cut at {cut}, {tick}: {was} became {is}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

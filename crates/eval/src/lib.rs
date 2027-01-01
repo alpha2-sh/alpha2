@@ -15,6 +15,9 @@ mod frame;
 mod held_bytes;
 mod index;
 mod interval_tree;
+mod joined_sound;
+mod joined_span;
+mod joins;
 mod keyed;
 mod knots;
 mod layout;
@@ -62,6 +65,7 @@ pub use index::{ActiveIndex, SourceRead};
 pub(crate) use interval_tree::{
     IntervalNode, build_tree, collect_active, collect_overlapping, count_overlapping,
 };
+pub use joined_sound::JoinedSound;
 pub use knots::next_knot;
 pub use layout::{
     EvaluatedImage, EvaluatedLayout, EvaluatedNode, EvaluatedText, GeneratorPlan, ImagePicture,
@@ -72,7 +76,7 @@ pub use retime::{
     ClipTimes, Direction, Stretch, picture_source_time, source_instant_to_timeline,
     source_range_to_timeline,
 };
-pub(crate) use retime::{Mirror, map_source_time, picture_line_breaks};
+pub(crate) use retime::{Mirror, Placement};
 pub use shapes::{ShapesPlan, evaluate_geometry, evaluate_item, evaluate_items};
 pub use shutter::sample_shutter;
 pub use text_animation::{
