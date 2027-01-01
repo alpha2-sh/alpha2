@@ -225,7 +225,7 @@ fn continues(earlier: &Clip, later: &Clip) -> bool {
     }
 }
 
-const fn place_in_loop(mode: LoopMode, played: i64, pass: i64) -> (i64, bool) {
+pub(crate) const fn place_in_loop(mode: LoopMode, played: i64, pass: i64) -> (i64, bool) {
     let backward = matches!(mode, LoopMode::PingPong) && (played / pass) % 2 == 1;
     (played % pass, backward)
 }

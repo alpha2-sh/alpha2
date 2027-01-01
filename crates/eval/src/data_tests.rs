@@ -734,6 +734,36 @@ fn a_cut_that_removes_nothing_leaves_the_cues_as_they_were() {
 }
 
 #[test]
+fn a_cut_inside_any_pass_of_a_loop_leaves_the_cues_as_they_were() {
+    for end in [240_000, 212_000] {
+        let whole = project((30, 1), &words_on_a1(), |document| {
+            let repeat = json!({ "type": "loop", "mode": "repeat" });
+            let clips = json!([audio_clip("x", (0, end), (0, 72_000), &repeat)]);
+            with_subtitles(document, clips);
+        });
+        let cues = cue_texts(&whole);
+        for at in (4_000..end).step_by(4_000) {
+            assert_eq!(cue_texts(&cut_at(&whole, at)), cues, "cut at {at} of {end}");
+        }
+    }
+}
+
+#[test]
+fn the_last_pass_of_a_loop_shows_only_words_whose_middle_it_plays() {
+    let last_word = |end: i64| {
+        let whole = project((30, 1), &words_on_a1(), |document| {
+            let repeat = json!({ "type": "loop", "mode": "repeat" });
+            let clips = json!([audio_clip("x", (0, end), (0, 30_000), &repeat)]);
+            with_subtitles(document, clips);
+        });
+        let (.., text, _) = cue_texts(&whole).pop().expect("a cue");
+        text
+    };
+    assert_eq!(last_word(43_000), "w0");
+    assert_eq!(last_word(45_000), "w0 w1");
+}
+
+#[test]
 fn a_cut_that_removes_or_moves_something_ends_the_cue() {
     let parts = cut_at(&whole_talk(240_000), 32_000);
     let mut slipped = parts.clone();

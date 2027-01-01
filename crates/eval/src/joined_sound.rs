@@ -116,8 +116,9 @@ impl SoundRun {
         let mut chains: Vec<SoundChain> = Vec::new();
         let mut parts = Vec::with_capacity(clips.len());
         for (at, clip) in clips.iter().enumerate() {
-            if !reads.last_mut().is_some_and(|read| read.take(clip)) {
-                reads.push(OpenSpan::of(clip));
+            let read = JoinedSpan::of(clip);
+            if !reads.last_mut().is_some_and(|open| open.take(&read)) {
+                reads.push(OpenSpan::of(read));
             }
             let chain = chains.last_mut();
             let joined = chain.and_then(|chain| {

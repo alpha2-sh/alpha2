@@ -1,6 +1,6 @@
-use crate::joins::{KeyedSpan, runs_of_joined};
+use crate::joins::{KeyedSpan, place_in_loop, runs_of_joined};
 use alpha2_model::{Clip, ClipId, TimeMap};
-use alpha2_time::TimeRange;
+use alpha2_time::{MediaTime, TimeRange};
 
 const ROUNDED_CUTS_TICKS: i128 = 32;
 
@@ -15,15 +15,67 @@ pub(crate) struct JoinedSpan {
 pub(crate) fn joined_spans(clips: &[&Clip]) -> Vec<JoinedSpan> {
     let mut spans: Vec<OpenSpan> = Vec::new();
     for run in runs_of_joined(clips) {
-        let (first, rest) = (run[0], &run[1..]);
-        spans.push(OpenSpan::of(clips[first]));
-        for clip in rest.iter().map(|at| clips[*at]) {
-            if !spans.last_mut().is_some_and(|span| span.take(clip)) {
-                spans.push(OpenSpan::of(clip));
+        let mut pieces = run.iter().flat_map(|at| passes_of(clips[*at]));
+        spans.extend(pieces.next().map(OpenSpan::of));
+        for piece in pieces {
+            if !spans.last_mut().is_some_and(|span| span.take(&piece)) {
+                spans.push(OpenSpan::of(piece));
             }
         }
     }
     spans.into_iter().map(OpenSpan::close).collect()
+}
+
+impl JoinedSpan {
+    pub(crate) fn of(clip: &Clip) -> Self {
+        Self {
+            first_clip: clip.id.clone(),
+            timeline_range: clip.timeline_range,
+            source_range: clip.source_range,
+            time_map: clip.time_map.clone(),
+        }
+    }
+}
+
+fn passes_of(clip: &Clip) -> impl Iterator<Item = JoinedSpan> {
+    let whole = JoinedSpan::of(clip);
+    let Some((passes, last)) = last_forward_pass(&whole) else {
+        return [Some(whole), None].into_iter().flatten();
+    };
+    [passes, Some(last)].into_iter().flatten()
+}
+
+fn last_forward_pass(span: &JoinedSpan) -> Option<(Option<JoinedSpan>, JoinedSpan)> {
+    let TimeMap::Loop { mode } = span.time_map else {
+        return None;
+    };
+    let (played, pass) = (
+        span.timeline_range.duration()?.ticks(),
+        span.source_range.duration()?.ticks(),
+    );
+    if pass == 0 {
+        return None;
+    }
+    let (into, backward) = place_in_loop(mode, played, pass);
+    if into == 0 || backward {
+        return None;
+    }
+    let (start, end) = (span.timeline_range.start(), span.timeline_range.end());
+    let (source, wrap) = (span.source_range.start(), MediaTime(end.ticks() - into));
+    let last = JoinedSpan {
+        timeline_range: TimeRange::new(wrap, end).ok()?,
+        source_range: TimeRange::new(source, MediaTime(source.ticks() + into)).ok()?,
+        time_map: TimeMap::Forward,
+        ..span.clone()
+    };
+    let passes = (start < wrap)
+        .then(|| TimeRange::new(start, wrap).ok())
+        .flatten()
+        .map(|timeline_range| JoinedSpan {
+            timeline_range,
+            ..span.clone()
+        });
+    Some((passes, last))
 }
 
 pub(crate) struct OpenSpan {
@@ -32,13 +84,7 @@ pub(crate) struct OpenSpan {
 }
 
 impl OpenSpan {
-    pub(crate) fn of(clip: &Clip) -> Self {
-        let span = JoinedSpan {
-            first_clip: clip.id.clone(),
-            timeline_range: clip.timeline_range,
-            source_range: clip.source_range,
-            time_map: clip.time_map.clone(),
-        };
+    pub(crate) fn of(span: JoinedSpan) -> Self {
         let mut slopes = Slopes::any();
         slopes.pass_by(run_over(span.timeline_range), run_over(span.source_range));
         Self { span, slopes }
@@ -48,18 +94,18 @@ impl OpenSpan {
         self.span
     }
 
-    pub(crate) fn take(&mut self, clip: &Clip) -> bool {
-        self.joined_with(clip)
+    pub(crate) fn take(&mut self, next: &JoinedSpan) -> bool {
+        self.joined_with(next)
             .map(|(span, slopes)| *self = Self { span, slopes })
             .is_some()
     }
 
-    fn joined_with(&self, clip: &Clip) -> Option<(JoinedSpan, Slopes)> {
-        let (first, next) = (self.span.source_range, clip.source_range);
+    fn joined_with(&self, later: &JoinedSpan) -> Option<(JoinedSpan, Slopes)> {
+        let (first, next) = (self.span.source_range, later.source_range);
         let timeline_range =
-            TimeRange::new(self.span.timeline_range.start(), clip.timeline_range.end()).ok()?;
+            TimeRange::new(self.span.timeline_range.start(), later.timeline_range.end()).ok()?;
         let mut slopes = self.slopes;
-        let (source_range, time_map) = match (&self.span.time_map, &clip.time_map) {
+        let (source_range, time_map) = match (&self.span.time_map, &later.time_map) {
             (TimeMap::Forward, TimeMap::Forward) => (
                 TimeRange::new(first.start(), next.end()).ok()?,
                 TimeMap::Forward,
@@ -70,7 +116,7 @@ impl OpenSpan {
             ),
             (TimeMap::Curve { .. }, TimeMap::Curve { .. }) => (
                 first,
-                joined_curve((&self.span.time_map, self.span.timeline_range), clip)?,
+                joined_curve((&self.span.time_map, self.span.timeline_range), later)?,
             ),
             (earlier, later) if earlier == later => (first, earlier.clone()),
             _ => return None,
@@ -138,7 +184,7 @@ impl Slopes {
     }
 }
 
-fn joined_curve((earlier, shown): (&TimeMap, TimeRange), later: &Clip) -> Option<TimeMap> {
+fn joined_curve((earlier, shown): (&TimeMap, TimeRange), later: &JoinedSpan) -> Option<TimeMap> {
     let earlier = KeyedSpan::of_curve(earlier, shown)?;
     let later = KeyedSpan::of_curve(&later.time_map, later.timeline_range)?;
     Some(TimeMap::Curve {
