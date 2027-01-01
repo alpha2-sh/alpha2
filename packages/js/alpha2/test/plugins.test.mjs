@@ -472,6 +472,63 @@ test(
   },
 );
 
+test("a file is fetched from https or under the manifest, whatever the manifest's check says", async () => {
+  const fetched = async (url) => {
+    const manifest = {
+      id: DESCRIPTOR.id,
+      version: "0.1.0",
+      abi: "alpha2-plugin/1",
+      kind: "extractor",
+      artifacts: [
+        {
+          target: "wasm32",
+          type: "wasm",
+          url,
+          sha256: "0".repeat(64),
+          bytes: 1,
+        },
+      ],
+      descriptor: DESCRIPTOR,
+    };
+    const bytes = new TextEncoder().encode(JSON.stringify(manifest));
+    const asked = [];
+    const code = await loadPlugin(
+      { parsePluginManifest: (text) => text },
+      "http://localhost:8080/silence/1.0.0/manifest.json?v=1",
+      createHash("sha256").update(bytes).digest("hex"),
+      {
+        fetch: async (address) => {
+          asked.push(String(address));
+          return asked.length === 1
+            ? new Response(bytes)
+            : new Response(null, { status: 404 });
+        },
+      },
+    ).then(
+      () => assert.fail("nothing loads"),
+      (error) => error.code,
+    );
+    return [code, ...asked.slice(1)];
+  };
+  for (const url of [
+    " http://other.example/a.wasm",
+    "ht\ntp://other.example/a.wasm",
+    "//other.example/a.wasm",
+    "%2e%2e/a.wasm",
+    ".%2E/a.wasm",
+    "/a.wasm",
+    "data:application/wasm,a",
+  ])
+    assert.deepEqual(await fetched(url), ["PLUGIN_LOAD_FAILED"], url);
+  const directory = "http://localhost:8080/silence/1.0.0/";
+  for (const [url, address] of [
+    ["a.wasm", `${directory}a.wasm`],
+    ["sub/../a%20b.wasm", `${directory}a%20b.wasm`],
+    ["https://other.example/a%2eb.wasm", "https://other.example/a%2eb.wasm"],
+  ])
+    assert.deepEqual(await fetched(url), ["PLUGIN_FETCH_FAILED", address]);
+});
+
 test(
   "a directory handle fills a directory slot, walked in name order",
   { skip },

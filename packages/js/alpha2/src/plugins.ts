@@ -328,6 +328,14 @@ async function verified(
   options: LoadPluginOptions,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const url = new URL(file.url, base);
+  const allowed = URL.canParse(file.url)
+    ? url.protocol === "https:"
+    : url.href.startsWith(new URL(".", base).href);
+  if (!allowed)
+    throw new PluginError(
+      "PLUGIN_LOAD_FAILED",
+      `invalid plugin manifest: ${JSON.stringify(file.url)} is neither an https: URL nor a path under the manifest`,
+    );
   const longer = (length: number) =>
     new PluginError(
       "PLUGIN_HASH_MISMATCH",
