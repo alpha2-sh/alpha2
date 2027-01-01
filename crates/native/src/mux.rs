@@ -418,7 +418,6 @@ impl Muxer {
                 }
                 audio.packets.extend(state.packets.drain(..));
             }
-            // Nothing can be written before the header; the packets wait in order.
             if self.pending_header.is_some() {
                 continue;
             }
