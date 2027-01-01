@@ -127,7 +127,11 @@ export type EditResult =
 
 export type ClipEdge = "start" | "end";
 
-/** How a ripple edit reaches other tracks. */
+/**
+ * How a ripple edit reaches other tracks. An edit that closes time is refused (`sync_conflict`)
+ * when a track that closes it, the edited one or a sync track, still has a clip, transition or
+ * cue in that time.
+ */
 export interface RippleOptions {
   /**
    * Sync-locked tracks whose content after the edit point moves with the edited track. An id that
@@ -298,8 +302,8 @@ export function trim(
  * keeps the clip's start in place, so `to` may be before the timeline start. The clip's own track,
  * sync tracks and timeline data close or open time at the same place: the trimmed edge, which for
  * a start trim is the clip's start, and for a start trim that shortens the clip the span from its
- * start to `to`. Other content of the track in the time that closes, or across the place where time
- * opens, is refused (`sync_conflict`) for either edge.
+ * start to `to`. Refused for content in the time that closes ({@link RippleOptions}) or across the
+ * place where time opens (`sync_conflict`).
  */
 export function rippleTrim(
   project: Project,
@@ -330,10 +334,6 @@ export function rippleTrim(
   const ownPivot = edge === "end" ? before.end : delta < 0 ? to : before.start;
   const conflict = ownConflict(track, clipId, ownPivot, delta, "trim");
   if (conflict) return conflict;
-  if (edge === "start" && delta < 0)
-    for (const other of syncTracksOf(project, options.syncTracks, track.id))
-      if (occupies(other, [[before.start, to]]))
-        return closedOver(other, "trim");
   const shifted = (track.clips ?? []).map((candidate) => {
     if (candidate.id === clipId) return edited;
     return candidate.timeline_range.start >= ownPivot
@@ -349,7 +349,7 @@ export function rippleTrim(
     track.id,
     options.syncTracks,
     delta < 0
-      ? { removed: [ownPivot + delta, ownPivot] }
+      ? { removed: [ownPivot + delta, ownPivot], by: "trim" }
       : { opened: { at: pivot, length: delta } },
     projectEnd(project),
   );
@@ -404,10 +404,9 @@ export function deleteClips(
   for (const track of tracks) {
     const removal = synced.has(track.id) ? everySpan : left.get(track.id);
     if (!removal?.length) continue;
-    if (occupies(track, removal)) return closedOver(track, "delete");
     closed.set(track.id, removal);
   }
-  const moved = closeTracks(kept, closed);
+  const moved = closeTracks(kept, closed, "delete");
   if (!moved.ok) return moved;
   return withMovedTime(moved.project, { closed }, projectEnd(project));
 }
@@ -986,7 +985,7 @@ export function retime(
     track.id,
     options.syncTracks,
     delta < 0
-      ? { removed: [end, range.end] }
+      ? { removed: [end, range.end], by: "retime" }
       : { opened: { at: range.end, length: delta } },
     projectEnd(project),
   );
@@ -1188,7 +1187,9 @@ function syncTracksOf(
   return project.timeline.tracks.filter((t) => wanted.has(t.id));
 }
 
-function closedOver(track: Track, edit: "delete" | "retime" | "trim") {
+type ClosingEdit = "delete" | "retime" | "trim";
+
+function closedOver(track: Track, edit: ClosingEdit) {
   return failure(
     "sync_conflict",
     `track ${track.id} has content in the time the ${edit} closes`,
@@ -1200,7 +1201,7 @@ function ownConflict(
   clipId: string,
   pivot: number,
   delta: number,
-  edit: "retime" | "trim",
+  edit: ClosingEdit,
 ): { readonly ok: false; readonly error: EditError } | undefined {
   const others = {
     ...track,
@@ -1245,6 +1246,7 @@ function acrossFailure(track: Track, pivot: number) {
 function closeTracks(
   project: Project,
   closed: ReadonlyMap<string, Removal>,
+  edit: ClosingEdit,
 ): MovedTracks {
   const tracks: Track[] = [];
   for (const track of project.timeline.tracks) {
@@ -1253,10 +1255,7 @@ function closeTracks(
       tracks.push(track);
       continue;
     }
-    for (const span of spansOf(track)) {
-      const end = removal[rangeAfter(span.start, removal)]?.[1];
-      if (end < span.end) return acrossFailure(track, end);
-    }
+    if (occupies(track, removal)) return closedOver(track, edit);
     if (pullsOnto(track, removal)) return pulledOnto(track);
     tracks.push(shiftedTrack(track, (start) => -closedBefore(start, removal)));
   }
@@ -1877,7 +1876,8 @@ function rippled(
   trackId: string,
   syncTracks: readonly string[] | undefined,
   change:
-    { readonly removed: Removal[number] } | { readonly opened: TimeOpening },
+    | { readonly removed: Removal[number]; readonly by: ClosingEdit }
+    | { readonly opened: TimeOpening },
   end: number,
 ): EditResult {
   const synced = new Set(
@@ -1886,7 +1886,7 @@ function rippled(
   if ("removed" in change) {
     const removal = [change.removed];
     const closed = new Map([...synced].map((id) => [id, removal]));
-    const moved = closeTracks(project, closed);
+    const moved = closeTracks(project, closed, change.by);
     if (!moved.ok) return moved;
     closed.set(trackId, removal);
     return withMovedTime(moved.project, { closed }, end);
