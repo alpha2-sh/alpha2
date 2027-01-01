@@ -603,7 +603,8 @@ pub enum LineCap {
 pub struct Dash {
     /// Alternating dash and gap lengths, as fractions of the shorter side: one to
     /// [`MAX_DASH_ENTRIES`] non-negative entries, not all zero. An odd count repeats once more to
-    /// pair up.
+    /// pair up. A dash of length 0 draws a dot with a `round` or `square` cap and nothing with
+    /// `butt`.
     #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_DASH_ENTRIES }>")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_DASH_ENTRIES)))]
     pub pattern: Vec<Animated<f32>>,

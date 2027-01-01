@@ -110,6 +110,14 @@ impl FrameProvider for LentCpu<'_> {
     }
 }
 
+struct NoPictures;
+
+impl FrameProvider for NoPictures {
+    fn texture_for(&self, _: &SourceId, _: MediaTime) -> Option<SourceView<'_>> {
+        None
+    }
+}
+
 /// Mirrors `Tolerance::Steps` of the render crate's CPU parity tests.
 fn assert_drawn_alike(name: &str, gpu: &[u8], cpu: &[u8]) {
     const LOOSE_SHARE: usize = 500;
@@ -211,4 +219,37 @@ fn every_recipe_loads_and_draws_alike_on_the_cpu_and_the_gpu() {
         on_gpu.clear_effect_resources();
         cpu.clear_effect_resources();
     }
+}
+
+#[test]
+fn rising_lines_show_no_box_before_they_rise() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/cases/recipes/text-line-boxes-rising.json");
+    let json = std::fs::read_to_string(path).expect("recipe");
+    let model = alpha2_model::Project::from_json(&json).expect("loads");
+    let size = RenderSize::new(model.settings.width, model.settings.height).expect("size");
+    let project = crate::EngineProject::new(model).expect("a valid project");
+    let cpu = CpuRenderer::new(2);
+    let colors_at = |time: MediaTime| {
+        let mut texts = fixture_texts();
+        texts
+            .prepare_at(&cpu, &project, time, size)
+            .expect("prepares");
+        let frame = project.evaluate(time).expect("frame");
+        let drawn = cpu
+            .render_frame(size, &frame, &FramesWithText::new(&NoPictures, &texts))
+            .expect("renders")
+            .texture
+            .expect("a complete frame")
+            .read_rgba8();
+        drawn
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    assert_eq!(colors_at(MediaTime::ZERO), 1, "only the backdrop");
+    assert!(colors_at(MediaTime::from_ticks(200_000)) > 1);
 }
