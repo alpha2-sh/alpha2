@@ -1100,7 +1100,7 @@ const wave = (bytes) => {
   const { data } = wavChunks(bytes);
   return {
     riff: String.fromCharCode(...bytes.subarray(0, 4)),
-    tag: view.getUint16(20, true), channels: view.getUint16(22, true),
+    tag: view.getUint16(view.getUint16(20, true) === 0xfffe ? 44 : 20, true), channels: view.getUint16(22, true),
     rate: view.getUint32(24, true), bits: view.getUint16(34, true),
     dataBytes: data.length,
     loud: data.some((byte) => byte !== 0),

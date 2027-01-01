@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use alpha2_media::{Speaker, SpeakerLayout};
+use alpha2_media::{PcmSampleFormat, Speaker, SpeakerLayout};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -977,7 +977,7 @@ fn derived_sound_with_speakers_a_mask_cannot_say_names_no_positions() {
     let twice = SpeakerLayout::new(&[Speaker::FrontRight, Speaker::FrontRight, Speaker::FrontLeft])
         .expect("layout");
     assert!(crate::wave_channel_layout(&twice).is_err());
-    assert_eq!(crate::derived_wave_layout(&twice), (Some(0), vec![0, 1, 2]));
+    assert_eq!(crate::derived_wave_layout(&twice), (0, vec![0, 1, 2]));
     let swapped = SpeakerLayout::new(&[Speaker::FrontRight, Speaker::FrontLeft]).expect("layout");
     assert_eq!(
         crate::derived_wave_layout(&swapped),
@@ -985,7 +985,7 @@ fn derived_sound_with_speakers_a_mask_cannot_say_names_no_positions() {
     );
     assert_eq!(
         crate::derived_wave_layout(&SpeakerLayout::STEREO),
-        (None, vec![0, 1])
+        (3, vec![0, 1])
     );
 }
 
@@ -1174,22 +1174,117 @@ fn a_failed_read_leaves_no_bytes_to_read_again() {
     assert_eq!(input.peek(far as u64, 8).expect("bytes"), &data[far..]);
 }
 
+fn wav_headers() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cases/wav-headers.json");
+    serde_json::from_slice(&std::fs::read(path).expect("cases")).expect("json")
+}
+
+#[test]
+fn the_default_layout_of_every_channel_count_has_its_mask() {
+    let file = wav_headers();
+    let masks = file["defaultChannelMasks"].as_object().expect("masks");
+    assert_eq!(masks.len(), alpha2_media::MAX_AUDIO_CHANNELS);
+    for (channels, mask) in masks {
+        let channels = channels.parse().expect("a count");
+        let speakers = SpeakerLayout::default_for(channels).expect("layout");
+        let (written, order) = crate::wave_channel_layout(&speakers).expect("a default layout");
+        assert_eq!(
+            u64::from(written),
+            mask.as_u64().expect("mask"),
+            "{channels}"
+        );
+        assert!(order.into_iter().eq(0..channels), "{channels}");
+    }
+}
+
+fn wav_cases() -> Vec<(crate::WavShape, u64, Vec<u8>, u32)> {
+    let file = wav_headers();
+    let number = |case: &Value, key: &str| {
+        u32::try_from(case[key].as_u64().expect("a number")).expect("32 bits")
+    };
+    file["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .map(|case| {
+            let header = case["header"].as_str().expect("hex");
+            let shape = crate::WavShape {
+                sample_rate: number(case, "sampleRate"),
+                channels: u16::try_from(number(case, "channels")).expect("16 bits"),
+                samples: match case["codec"].as_str().expect("codec") {
+                    "pcm-s16" => PcmSampleFormat::S16,
+                    "pcm-s24" => PcmSampleFormat::S24,
+                    "pcm-f32" => PcmSampleFormat::F32,
+                    other => panic!("{other}"),
+                },
+                channel_mask: number(case, "channelMask"),
+            };
+            let header = (0..header.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&header[at..at + 2], 16).expect("hex"))
+                .collect();
+            (
+                shape,
+                u64::from(number(case, "frames")),
+                header,
+                number(case, "padBytes"),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_wav_header_is_the_one_every_writer_shares() {
+    for (shape, frames, header, pad) in wav_cases() {
+        let data_bytes = shape.data_bytes(frames).expect("short");
+        assert_eq!(shape.header(data_bytes), header, "{shape:?}");
+        assert_eq!(shape.header_bytes() as usize, header.len(), "{shape:?}");
+        assert_eq!(crate::WavShape::pad_bytes(data_bytes), pad, "{shape:?}");
+    }
+}
+
+#[test]
+fn a_wav_written_in_packets_has_the_shared_header_and_its_pad_byte() {
+    for (shape, frames, header, pad) in wav_cases() {
+        let speakers = SpeakerLayout::default_for(usize::from(shape.channels)).expect("layout");
+        if crate::derived_wave_layout(&speakers).0 != shape.channel_mask {
+            continue;
+        }
+        let pcm = PcmFormat {
+            bits: shape.samples.bits(),
+            float: shape.samples == PcmSampleFormat::F32,
+            big_endian: false,
+            signed: true,
+        };
+        let mut track = pcm_track(pcm, speakers);
+        track.audio.as_mut().expect("audio").sample_rate = shape.sample_rate;
+        let samples = vec![0x11; shape.data_bytes(frames).expect("short") as usize];
+        let path = written_wav("shared-header", &track, std::slice::from_ref(&samples));
+        let bytes = std::fs::read(&path).expect("wav");
+        std::fs::remove_file(path).expect("cleanup");
+        let expected = [header, samples, vec![0; pad as usize]].concat();
+        assert_eq!(bytes, expected, "{shape:?}");
+    }
+}
+
 #[test]
 fn a_wav_holds_every_frame_its_riff_size_can_count() {
-    let shape = |channels, bytes_per_sample, extensible| crate::WavShape {
+    use PcmSampleFormat::{F32, S16, S24};
+    let shape = |channels, samples, channel_mask| crate::WavShape {
         sample_rate: 48_000,
         channels,
-        bytes_per_sample,
-        extensible,
+        samples,
+        channel_mask,
     };
     for (shape, overhead) in [
-        (shape(2, 4, false), 36),
-        (shape(2, 2, false), 36),
-        (shape(1, 3, false), 36),
-        (shape(6, 4, true), 60),
+        (shape(2, F32, 3), 72),
+        (shape(2, S16, 3), 36),
+        (shape(1, S24, 4), 60),
+        (shape(6, F32, 0x3f), 72),
+        (shape(6, S16, 0x3f), 60),
     ] {
-        let frame = u64::from(shape.channels) * u64::from(shape.bytes_per_sample);
-        let most = (u64::from(u32::MAX) - overhead) / frame;
+        let frame = u64::from(shape.channels) * u64::from(shape.samples.bits() / 8);
+        let most = (u64::from(u32::MAX) - 1 - overhead) / frame;
         assert_eq!(
             shape.data_bytes(most).map(u64::from),
             Ok(most * frame),
@@ -1198,7 +1293,7 @@ fn a_wav_holds_every_frame_its_riff_size_can_count() {
         assert!(shape.data_bytes(most + 1).is_err(), "{shape:?}");
         assert!(shape.data_bytes(u64::MAX).is_err(), "{shape:?}");
     }
-    let refused = shape(2, 4, false)
+    let refused = shape(2, F32, 3)
         .data_bytes(4 * 3_600 * 48_000)
         .expect_err("four hours");
     assert_eq!(

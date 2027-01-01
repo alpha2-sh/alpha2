@@ -35,7 +35,7 @@ pub use audio::places::{AudioPlaces, CountedTrack};
 pub use audio::preroll::{SeekPreroll, audio_seek_preroll};
 pub use audio::{
     MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges, WavShape, WavTooLong, WavWriter, derived_wave_layout,
-    float_wave_header, ogg_is_chained, vorbis_order, wave_channel_layout,
+    ogg_is_chained, vorbis_order, wave_channel_layout,
 };
 pub use error::{DemuxError, MuxError};
 pub use matroska::{

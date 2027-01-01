@@ -27,9 +27,7 @@ mod wav_write;
 
 pub use mpeg::{MP3_HEAD_BYTES, MP3_TAIL_BYTES, Mp3Edges};
 pub use ogg::ogg_is_chained;
-pub use wav_write::{
-    WavShape, WavTooLong, WavWriter, derived_wave_layout, float_wave_header, wave_channel_layout,
-};
+pub use wav_write::{WavShape, WavTooLong, WavWriter, derived_wave_layout, wave_channel_layout};
 
 #[cfg(test)]
 mod layout_tests;

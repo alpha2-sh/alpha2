@@ -124,10 +124,10 @@ fn as_a_request<T>(body: impl FnOnce() -> T) -> T {
 fn float_wav_planes(path: &Path) -> Vec<Vec<f32>> {
     let bytes = std::fs::read(path).expect("wav");
     assert_eq!(&bytes[0..4], b"RIFF", "{}", path.display());
-    assert_eq!(u16::from_le_bytes([bytes[20], bytes[21]]), 3, "IEEE float");
+    assert_eq!(u16::from_le_bytes([bytes[44], bytes[45]]), 3, "IEEE float");
     let channels = usize::from(u16::from_le_bytes([bytes[22], bytes[23]]));
     let mut planes = vec![Vec::new(); channels];
-    for (index, sample) in bytes[44..].as_chunks::<4>().0.iter().enumerate() {
+    for (index, sample) in bytes[80..].as_chunks::<4>().0.iter().enumerate() {
         planes[index % channels].push(f32::from_le_bytes(*sample));
     }
     planes
