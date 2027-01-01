@@ -168,8 +168,10 @@ import type {
   BridgePlugin,
   BrowserExportOptions,
   BrowserMediaAdapter,
+  EditorConformReport,
   MediaReference,
   NativeAsset,
+  OfflineFont,
   PreviewRenderer,
   ProxyHold,
   ProxyRecord,
@@ -182,6 +184,7 @@ import type {
   StagedAsset,
   StoredProxy,
   TextBounds,
+  TextFontsBinding,
   ThumbnailOption,
   WorkerPreview,
 } from "./types.js";
@@ -449,10 +452,8 @@ interface UndecodableAudioSource {
   readonly facts: TrackDecodeFacts | null;
 }
 
-interface TextMeasurerHandle {
-  clearFonts(): void;
-  addFont(family: string, bytes: Uint8Array, faceIndex: number): void;
-  unmatchedFontFamilies(projectJson: string): string[];
+type WasmDecisions = AssetBinding & TextBreaksBinding & TextFontsBinding;
+type TextMeasurerHandle = InstanceType<TextFontsBinding["WasmTextMeasurer"]> & {
   measure(generatorJson: string, width: number, height: number): string;
   measureLayout(
     generatorJson: string,
@@ -462,8 +463,7 @@ interface TextMeasurerHandle {
     viewportWidth: number,
     viewportHeight: number,
   ): string;
-  free(): void;
-}
+};
 
 /**
  * An export refused before it rendered, with the engine's conform report. The message names sources
@@ -712,7 +712,7 @@ export function createMediaAdapter({
       signal.throwIfAborted();
       // The engine's parser decides: FontFace also loads WOFF and WOFF2, which the engine refuses.
       const { loadEngineWasm } = await import("./runtime/wasm.js");
-      const { checkFont } = await loadEngineWasm(wasmUrl);
+      const { checkFont, fontFamilyNames } = await loadEngineWasm(wasmUrl);
       signal.throwIfAborted();
       try {
         checkFont(bytes, 0);
@@ -751,7 +751,12 @@ export function createMediaAdapter({
         signal.throwIfAborted();
         return {
           runtime,
-          description: { id, kind: "font", name: file.name },
+          description: {
+            id,
+            kind: "font",
+            name: file.name,
+            families: fontFamilyNames(bytes, 0),
+          },
           fingerprint,
           dispose() {
             if (face) globalThis.document?.fonts.delete(face);
@@ -869,18 +874,16 @@ export function createBrowserBridge(
   )
     throw new RangeError('renderer must be "auto", "gpu" or "cpu"');
   const proxyStore = options.proxyStore ?? createProxyStore(runtimeAssets);
-  let decisionBinding: (AssetBinding & TextBreaksBinding) | null =
-    assetDecisions ?? null;
+  let decisionBinding: WasmDecisions | null = assetDecisions ?? null;
   /** The wasm module's authoring functions, loaded on first use; the preview engine's instance. */
   const loadWasm = async () => {
     const { loadEngineWasm } = await import("./runtime/wasm.js");
     return loadEngineWasm(runtimeAssets.wasmUrl);
   };
   /** The engine's asset decisions, from the wasm module, loaded on first use. */
-  const decisions = async (): Promise<AssetBinding & TextBreaksBinding> =>
-    (decisionBinding ??= (await loadWasm()) as unknown as AssetBinding &
-      TextBreaksBinding);
-  /** Text measurer for `measureText` and `measureLayout`, made on first use, and its font stack. */
+  const decisions = async (): Promise<WasmDecisions> =>
+    (decisionBinding ??= (await loadWasm()) as unknown as WasmDecisions);
+  /** Text measurer, made on first use, and its font stack. */
   let measurer: TextMeasurerHandle | null = null,
     measuredFonts: readonly CaptionFontLike[] | null = null;
   const registry = new ResourceRegistry<BridgeRuntime>(resourceLimit);
@@ -1216,7 +1219,7 @@ export function createBrowserBridge(
   async function conform(
     purpose: MediaPurpose,
     document: EditorDocument = editor.document,
-  ): Promise<ConformReport> {
+  ): Promise<EditorConformReport> {
     await discoverProxies(
       document,
       purpose === "preview_proxy" || purpose === "export_proxy",
@@ -1226,14 +1229,23 @@ export function createBrowserBridge(
     const compiled = compileEditorDocument(document);
     if (compiled.diagnostics.length) throw compiled.diagnostics[0];
     requireShownText(document, compiled.project);
-    if (purpose === "export_original" || purpose === "export_proxy")
-      await reprobeAudio(document, compiled.project, purpose);
-    return conformProject(
+    const exporting =
+      purpose === "export_original" || purpose === "export_proxy";
+    if (exporting) await reprobeAudio(document, compiled.project, purpose);
+    if (offlineFontAssets(document).length) await textReports;
+    const report = conformProject(
       binding,
       compiled.project,
       catalogOf(document),
       purpose,
     );
+    const fonts = textFontsOf(document, compiled.project, binding);
+    return {
+      ...report,
+      ready: report.ready && !(exporting && fonts.offline.length),
+      offline_fonts: fonts.offline,
+      unmatched_font_families: fonts.unmatched,
+    };
   }
   /**
    * Decodes a trial again of each shown source's audio the import found undecodable (its probe has
@@ -1404,8 +1416,7 @@ export function createBrowserBridge(
   };
   const key = (asset: AssetDescriptor): string =>
     JSON.stringify([asset.id, asset.contentRevision, hashOf(asset) ?? null]);
-  /** Font families a text style draws with: imported fonts by their registered family. */
-  function familiesOf(document: EditorDocument, text: unknown): string[] {
+  function fontNamesOf(text: unknown): string[] {
     const fontFamily =
       typeof text === "object" &&
       text !== null &&
@@ -1413,8 +1424,13 @@ export function createBrowserBridge(
       typeof (text as { fontFamily?: unknown }).fontFamily === "string"
         ? (text as { fontFamily: string }).fontFamily
         : "sans-serif";
-    return fontFamily.split(",").map((name) => {
-      const plain = name.trim().replace(/^["']|["']$/g, "");
+    return fontFamily
+      .split(",")
+      .map((name) => name.trim().replace(/^["']|["']$/g, ""));
+  }
+  /** Font families a text style draws with: imported fonts by their registered family. */
+  function familiesOf(document: EditorDocument, text: unknown): string[] {
+    return fontNamesOf(text).map((plain) => {
       const font = fontsByName(document.assets).get(plain);
       return (font && ownerOf(document, font)?.lease.value.family) ?? plain;
     });
@@ -1729,29 +1745,108 @@ export function createBrowserBridge(
       ),
     ...(runtimeAssets.fonts ?? []),
   ];
-  /**
-   * The document's font assets this session holds a file for. Unlinked fonts are left out of the
-   * stack by preview and exports alike, never refused.
-   */
+  const isHeldFont = (document: EditorDocument, asset: AssetDescriptor) =>
+    !asset.missing && ownerOf(document, asset) !== null;
+  /** The document's font assets this session holds a file for. */
   function heldFonts(document: EditorDocument): AssetDescriptor[] {
     return Object.values(document.assets).filter(
-      (a) => a.kind === "font" && !a.missing && ownerOf(document, a),
+      (a) => a.kind === "font" && isHeldFont(document, a),
     );
   }
-  /** Loads `measurer` with preview's fonts for the draft and returns the draft's canvas size. */
-  async function draftMeasurer(): Promise<Project["settings"]> {
-    const { WasmTextMeasurer } = await loadWasm();
-    if (disposed)
-      throw new EditorError("disposed", "Bridge is disposed", "browser");
-    const document = editor.draft;
-    const fonts = fontStackOf(document);
-    measurer ??= new WasmTextMeasurer() as unknown as TextMeasurerHandle;
+  function offlineFontAssets(document: EditorDocument): AssetDescriptor[] {
+    return Object.values(document.assets).filter(
+      (a) => a.kind === "font" && !isHeldFont(document, a),
+    );
+  }
+  function textFontsOf(
+    document: EditorDocument,
+    project: Project,
+    binding: WasmDecisions,
+  ): {
+    readonly offline: readonly OfflineFont[];
+    readonly unmatched: readonly string[];
+  } {
+    const json = projectJson(project);
+    const stack = fontStackOf(document);
+    const unmatched = measurerWith(stack, binding).unmatchedFontFamilies(json);
+    const assets = offlineFontAssets(document);
+    if (!assets.length) return { offline: [], unmatched };
+    const wanted = new Set(unmatched.map(foldedFamily));
+    const named = new Set<string>();
+    const fontAssets = fontsByName(document.assets);
+    const used = shownSources(project);
+    for (const asset of Object.values(document.assets)) {
+      if (!used.has(asset.id)) continue;
+      if (asset.kind === "text")
+        for (const name of fontNamesOf(textAuthoringOf(asset))) {
+          const font = fontAssets.get(name);
+          if (font) named.add(font.id);
+        }
+      const report = ownerOf(document, asset)?.lease.value.report;
+      for (const diagnostic of report?.diagnostics ?? [])
+        if (diagnostic.kind === "missing_font")
+          for (const family of diagnostic.families.split(", "))
+            wanted.add(foldedFamily(family));
+    }
+    const fontless = !stack.length && binding.projectDrawsText(json);
+    return {
+      offline: assets
+        .map((asset) => ({
+          asset_id: asset.id,
+          name: asset.name,
+          families: recordedFamilies(asset),
+        }))
+        .filter(
+          ({ asset_id, families }) =>
+            fontless ||
+            named.has(asset_id) ||
+            (families.length
+              ? families.some((family) => wanted.has(foldedFamily(family)))
+              : wanted.size > 0),
+        ),
+      unmatched,
+    };
+  }
+  function requireShownFonts(
+    document: EditorDocument,
+    project: Project,
+    binding: WasmDecisions,
+    operation: string,
+  ): void {
+    if (!offlineFontAssets(document).length) return;
+    const [font] = textFontsOf(document, project, binding).offline;
+    if (font)
+      throw new EditorError(
+        "missing_asset",
+        `Relink the font ${font.name}: a shown text needs it and this session has no file for it`,
+        operation,
+        font.asset_id,
+      );
+  }
+  function measurerWith(
+    fonts: readonly CaptionFontLike[],
+    { WasmTextMeasurer }: TextFontsBinding,
+  ): TextMeasurerHandle {
+    measurer ??= new WasmTextMeasurer() as TextMeasurerHandle;
     if (!sameList(measuredFonts, fonts)) {
       // Refused fonts are left out here as preview does, and reported there.
       registerCaptionFonts(measurer, fonts);
       measuredFonts = fonts;
     }
-    return document.project.settings;
+    return measurer;
+  }
+  async function draftMeasurer(): Promise<{
+    readonly measurer: TextMeasurerHandle;
+    readonly settings: Project["settings"];
+  }> {
+    const binding = await decisions();
+    if (disposed)
+      throw new EditorError("disposed", "Bridge is disposed", "browser");
+    const document = editor.draft;
+    return {
+      measurer: measurerWith(fontStackOf(document), binding),
+      settings: document.project.settings,
+    };
   }
   const sameList = <T>(a: readonly T[] | null, b: readonly T[]): boolean =>
     a !== null &&
@@ -1772,6 +1867,33 @@ export function createBrowserBridge(
       } finally {
         loadingDocument = null;
       }
+  }
+  async function checkPreviewFonts(
+    document: EditorDocument,
+    project: Project,
+  ): Promise<void> {
+    if (!offlineFontAssets(document).length) {
+      previewFonts = null;
+      return;
+    }
+    const stack = fontStackOf(document);
+    if (
+      previewFonts?.project === project &&
+      sameList(previewFonts.stack, stack)
+    )
+      return;
+    const binding = await decisions();
+    if (disposed)
+      throw new EditorError("disposed", "Bridge is disposed", "preview");
+    const { offline } = textFontsOf(document, project, binding);
+    const names = offline.map(({ name }) => name).join(", ");
+    previewFonts = {
+      project,
+      stack,
+      issue: names
+        ? `Relink ${names}: shown text draws in other fonts until then`
+        : null,
+    };
   }
   async function loadDraft(): Promise<Project> {
     let document = (loadingDocument = editor.draft);
@@ -1794,6 +1916,7 @@ export function createBrowserBridge(
       renderKey = null;
       return compiled.project;
     }
+    await checkPreviewFonts(document, checked.project);
     await discoverProxies(document, preferredPreviewMedia === "proxies");
     const used = shownSources(compiled.project);
     const catalog = catalogOf(document);
@@ -2109,7 +2232,10 @@ export function createBrowserBridge(
         changed = true;
       }
     }
-    if (changed) notifyAssets();
+    if (!changed) return;
+    previewFonts = null;
+    notifyAssets();
+    if (engine && offlineFontAssets(editor.draft).length) refreshPreview();
   }
   function forgetUnidentifiedMedia(): void {
     for (const [resourceKey, owner] of owners) {
@@ -2243,6 +2369,11 @@ export function createBrowserBridge(
     return playing ? false : renderAt(tick, project);
   }
   let previewIssue: string | null = null;
+  let previewFonts: {
+    readonly project: Project;
+    readonly stack: readonly CaptionFontLike[];
+    readonly issue: string | null;
+  } | null = null;
   /** Sources the last frame showed through the browser's own tone mapping. */
   let degradedShown: readonly string[] = [];
   /** Rebuilding after GPU loss failed; the next render retries. */
@@ -2272,7 +2403,11 @@ export function createBrowserBridge(
   ): Promise<boolean> {
     try {
       const rendered = await renderFrame(at, project, recoveries > 0, sought);
-      setPreviewIssue(degradedShown.length > 0 ? DEGRADED_PREVIEW_ISSUE : null);
+      setPreviewIssue(
+        degradedShown.length > 0
+          ? DEGRADED_PREVIEW_ISSUE
+          : (previewFonts?.issue ?? null),
+      );
       return rendered;
     } catch (error) {
       if (crashedOn(error)) {
@@ -3779,8 +3914,13 @@ export function createBrowserBridge(
       },
     };
   }
-  function holdTimelineFrames(document: EditorDocument, project: Project) {
+  function holdTimelineFrames(
+    document: EditorDocument,
+    project: Project,
+    binding: WasmDecisions,
+  ) {
     requireShownText(document, project);
+    requireShownFonts(document, project, binding, "extract");
     const used = shownSources(project);
     const drawnResources = drawnEffectResources(project);
     refuseDegradedSources(document, project, used, "extract");
@@ -3969,8 +4109,8 @@ export function createBrowserBridge(
         runner.operation,
       );
     const timeline = run.input.from === "timeline";
-    if (timeline) {
-      const binding = await decisions();
+    const binding = timeline ? await decisions() : null;
+    if (binding) {
       if (disposed)
         throw new EditorError(
           "disposed",
@@ -3994,8 +4134,8 @@ export function createBrowserBridge(
       plugin && "descriptor" in plugin ? plugin.descriptor : undefined;
     const reads = (own?.describe() ?? pluginDescriptor)?.input.media;
     const frames =
-      timeline && reads !== "audio"
-        ? holdTimelineFrames(document, project)
+      binding && reads !== "audio"
+        ? holdTimelineFrames(document, project, binding)
         : null;
     let sound: ReturnType<typeof holdTimelineAudio> | null = null;
     try {
@@ -4268,6 +4408,7 @@ export function createBrowserBridge(
     if (compiled.diagnostics.length) throw compiled.diagnostics[0];
     requireShownText(snapshot, compiled.project);
     const selection = exportSelection(snapshot, compiled.project, options);
+    requireShownFonts(snapshot, compiled.project, decisionBinding, "export");
     const held: Lease<BridgeRuntime>[] = [],
       map = new Map<string, BridgeRuntime | null>(),
       fontStack: CaptionFontLike[] = [];
@@ -4839,20 +4980,21 @@ export function createBrowserBridge(
       return families;
     },
     async measureText(generator) {
-      const { width, height } = await draftMeasurer();
+      const { measurer, settings } = await draftMeasurer();
       return JSON.parse(
-        (measurer as TextMeasurerHandle).measure(
+        measurer.measure(
           JSON.stringify(generator),
-          width,
-          height,
+          settings.width,
+          settings.height,
         ),
       ) as TextBounds;
     },
     async measureLayout(generator, time = 0) {
-      const { width, height } = await draftMeasurer();
+      const { measurer, settings } = await draftMeasurer();
+      const { width, height } = settings;
       // Measured at the canvas size, whose pixels its lengths are in.
       return JSON.parse(
-        (measurer as TextMeasurerHandle).measureLayout(
+        measurer.measureLayout(
           JSON.stringify(generator),
           width,
           height,
@@ -5142,11 +5284,13 @@ export function createBrowserBridge(
       const compiled = compileEditorDocument(snapshot);
       if (compiled.diagnostics.length) throw compiled.diagnostics[0];
       await discoverProxies(snapshot, options.media === "proxies");
+      if (offlineFontAssets(snapshot).length) await textReports;
       const binding = await decisions();
       // Leased after the waits and before the next await, so no release can come between.
       materializeText(snapshot, binding);
       requireShownText(snapshot, compiled.project);
       const selection = exportSelection(snapshot, compiled.project, options);
+      requireShownFonts(snapshot, compiled.project, binding, "native");
       const used = shownSources(compiled.project);
       for (const resource of compiled.project.effect_resources ?? [])
         used.add(resource.id);
@@ -5384,6 +5528,20 @@ function hasAudioSource(source: Project["sources"][number]): boolean {
   );
 }
 
+function foldedFamily(name: string): string {
+  return name.trim().normalize("NFC").toLowerCase();
+}
+function recordedFamilies({ authoring }: AssetDescriptor): readonly string[] {
+  const families =
+    typeof authoring === "object" &&
+    authoring !== null &&
+    "families" in authoring
+      ? authoring.families
+      : undefined;
+  return Array.isArray(families)
+    ? families.filter((name): name is string => typeof name === "string")
+    : [];
+}
 function textAuthoringOf(asset: AssetDescriptor): unknown {
   const authoring = asset.authoring;
   if (
