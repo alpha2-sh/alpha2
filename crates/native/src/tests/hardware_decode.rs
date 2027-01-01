@@ -1207,13 +1207,18 @@ fn a_hardware_seek_shows_the_picture_of_a_software_decode_or_leaves_it_to_softwa
     );
 }
 
-#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "hwdecode"))]
 #[test]
 fn a_picture_below_the_devices_minimum_never_reaches_the_driver() {
     let Some(context) = hardware_decode_context() else {
         return;
     };
     let cancel = CancelToken::default();
+    let backend = if cfg!(target_os = "linux") {
+        "Vulkan"
+    } else {
+        "D3D12VA"
+    };
     let above = context.clone().with_decode_minimum(512, 512);
     for (name, codec, size) in [
         ("h264-long-gop.mp4", "h264", "128x96"),
@@ -1223,6 +1228,7 @@ fn a_picture_below_the_devices_minimum_never_reaches_the_driver() {
     ] {
         let mut decoder = match open_hardware_decoder(corpus(name), &above) {
             Ok(decoder) => decoder,
+            Err(error) if error.reason == HardwareDecodeFallback::NoHardwareConfig => continue,
             Err(error) => panic!("{name}: {error}"),
         };
         let error = decoder.decode_video_next(&cancel).expect_err(name);
@@ -1233,7 +1239,7 @@ fn a_picture_below_the_devices_minimum_never_reaches_the_driver() {
         );
         assert!(
             matches!(&error, DecodeError::Unsupported(message) if *message == format!(
-                "D3D12VA decodes {codec} from 512x512 on this GPU; the picture is {size}"
+                "{backend} decodes {codec} from 512x512 on this GPU; the picture is {size}"
             )),
             "{name}: {error:?}"
         );
@@ -1243,24 +1249,28 @@ fn a_picture_below_the_devices_minimum_never_reaches_the_driver() {
     let frame = decoder.decode_video_next(&cancel).expect("decodes");
     assert!(frame.is_some_and(|frame| frame.is_hardware()));
     assert_eq!(decoder.hardware_failure(), None);
+    #[cfg(target_os = "windows")]
     assert_eq!(context.device_removed_reason(), None);
 }
 
-#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "hwdecode"))]
 #[test]
 fn a_stream_that_shrinks_below_the_minimum_is_refused_after_its_larger_pictures() {
     let Some(context) = hardware_decode_context() else {
         return;
     };
     let cancel = CancelToken::default();
-    let context = context.with_decode_minimum(128, 128);
+    let context = context.clone().with_decode_minimum(128, 128);
     for (name, larger) in [
         ("vp9-res-change.webm", 30),
         ("h264-bt709-res-change.ts", 15),
     ] {
         for threads in [1, 2] {
-            let mut decoder = NativeExportDecoder::open_d3d12(corpus(name), threads, &context, 1)
-                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let mut decoder = match open_hardware_with_threads(corpus(name), threads, &context) {
+                Ok(decoder) => decoder,
+                Err(error) if error.reason == HardwareDecodeFallback::NoHardwareConfig => continue,
+                Err(error) => panic!("{name}: {error}"),
+            };
             let mut shown = 0;
             let error = loop {
                 match decoder.decode_video_next(&cancel) {
@@ -1288,6 +1298,7 @@ fn a_stream_that_shrinks_below_the_minimum_is_refused_after_its_larger_pictures(
             );
         }
     }
+    #[cfg(target_os = "windows")]
     assert_eq!(context.device_removed_reason(), None);
 }
 
@@ -1382,6 +1393,7 @@ fn a_small_video_the_driver_refuses_is_no_damage() {
     let Some(context) = hardware_decode_context() else {
         return;
     };
+    let context = context.clone().with_decode_minimum(0, 0);
     let cancel = CancelToken::default();
     for name in ["h264-16x16.mp4", "h264-32x32.mp4"] {
         let mut decoder = open_hardware_decoder(corpus(name), &context).expect(name);
@@ -1402,4 +1414,81 @@ fn a_small_video_the_driver_refuses_is_no_damage() {
         let records = &decoder.decode_diagnostics().corrupt_packets;
         assert!(records.is_empty(), "{name}: {records:?}");
     }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_small_video_is_right_in_hardware_or_left_to_software() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let cancel = CancelToken::default();
+    let mut wrong = Vec::new();
+    for (name, pictures) in [
+        ("h264-16x16.mp4", 12),
+        ("h264-32x32.mp4", 12),
+        ("h264-48x48.mp4", 12),
+        ("h264-48x64.mp4", 12),
+        ("h264-64x64.mp4", 12),
+        ("h264-shrinks-to-40x32.ts", 30),
+        ("hevc-16x16.mp4", 12),
+        ("hevc-32x32.mp4", 12),
+    ] {
+        let mut hardware = match open_hardware_decoder(corpus(name), &context) {
+            Ok(decoder) => decoder,
+            Err(refused) => {
+                assert_eq!(
+                    refused.reason,
+                    HardwareDecodeFallback::NoHardwareConfig,
+                    "{name}"
+                );
+                continue;
+            }
+        };
+        let mut software =
+            NativeExportDecoder::open_with_threads(corpus(name), 1).expect("software decoder");
+        let mut given = 0;
+        while let Some(expected) = software.decode_video_next(&cancel).expect(name) {
+            match hardware.decode_video_next(&cancel) {
+                Ok(frame) => {
+                    let frame = frame.expect("as many pictures");
+                    assert!(frame.is_hardware(), "{name}");
+                    let (shown, expected) = (shown_picture(&frame), shown_picture(&expected));
+                    if shown != expected {
+                        wrong.push((name, given));
+                    }
+                    given += 1;
+                }
+                Err(error) => {
+                    assert!(
+                        matches!(error, DecodeError::Unsupported(_)),
+                        "{name}: {error:?}"
+                    );
+                    eprintln!("{name}: {error} after {given} pictures");
+                    break;
+                }
+            }
+        }
+        assert!(
+            given == pictures
+                || matches!(
+                    hardware.hardware_failure(),
+                    Some(
+                        HardwareDecodeFallback::UnsupportedSize
+                            | HardwareDecodeFallback::DecoderOpenFailed
+                    )
+                ),
+            "{name}: {given} pictures"
+        );
+        assert!(
+            given > 0
+                || cfg!(not(target_os = "linux"))
+                || !matches!(name, "h264-64x64.mp4" | "h264-shrinks-to-40x32.ts"),
+            "{name} does not decode in hardware"
+        );
+    }
+    assert!(wrong.is_empty(), "wrong pictures: {wrong:?}");
 }

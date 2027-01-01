@@ -1590,27 +1590,38 @@ fn required_hardware_decode_refuses_layers_past_the_surface_budget_before_the_ou
     let _ = std::fs::remove_dir_all(directory);
 }
 
-#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "hwdecode"))]
 fn host_decoding_from(policy: VideoDecodePolicy, minimum: (u32, u32)) -> Option<Host> {
     let mut host = create_gpu_test_host(VideoDecodePolicy::Auto).expect("host");
     if !host.hardware_decode_ready() {
-        alpha2_test_support::skip!(
-            alpha2_test_support::Capability::D3d12Video,
-            "this host has no D3D12VA decode"
-        );
+        #[cfg(target_os = "windows")]
+        let capability = alpha2_test_support::Capability::D3d12Video;
+        #[cfg(target_os = "linux")]
+        let capability = alpha2_test_support::Capability::VulkanVideo;
+        alpha2_test_support::skip!(capability, "this host has no hardware decode");
         return None;
     }
     if policy != VideoDecodePolicy::Auto {
         host = create_gpu_test_host(policy).expect("host");
     }
-    host.shared_d3d12 = host
-        .shared_d3d12
-        .take()
-        .map(|context| context.with_decode_minimum(minimum.0, minimum.1));
+    #[cfg(target_os = "linux")]
+    {
+        host.shared_vulkan = host
+            .shared_vulkan
+            .take()
+            .map(|context| context.with_decode_minimum(minimum.0, minimum.1));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        host.shared_d3d12 = host
+            .shared_d3d12
+            .take()
+            .map(|context| context.with_decode_minimum(minimum.0, minimum.1));
+    }
     Some(host)
 }
 
-#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "hwdecode"))]
 fn export_clip(host: &mut Host, name: &str, output: &Path) -> Result<Value, HostError> {
     export_part(
         host,
@@ -1799,7 +1810,7 @@ fn a_cut_back_to_between_two_keyframes_of_a_transport_stream_exports() {
     }
 }
 
-#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "hwdecode"))]
 #[test]
 fn a_video_smaller_than_the_device_decodes_exports_in_software_and_the_device_lives_on() {
     let _gpu = gpu_test_lock();
@@ -1826,7 +1837,7 @@ fn a_video_smaller_than_the_device_decodes_exports_in_software_and_the_device_li
     );
 }
 
-#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "hwdecode"))]
 #[test]
 fn required_hardware_decode_names_the_size_it_refuses_and_writes_nothing() {
     let _gpu = gpu_test_lock();
@@ -1840,7 +1851,7 @@ fn required_hardware_decode_names_the_size_it_refuses_and_writes_nothing() {
         error.message.contains("unsupportedSize")
             && error
                 .message
-                .contains("D3D12VA decodes vp9 from 128x128 on this GPU; the picture is 128x96"),
+                .contains(" decodes vp9 from 128x128 on this GPU; the picture is 128x96"),
         "{}",
         error.message
     );

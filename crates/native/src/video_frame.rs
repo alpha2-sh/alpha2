@@ -673,16 +673,20 @@ impl NativeExportDecoder {
             hardware_codecs: Some(context.decode_codecs()),
             get_format: alpha2_ffmpeg_bridge::vulkan_get_format_callback(),
         };
-        NativeDecoder::open_hardware(source, threads, context.ffmpeg_device(), &spec).map(
-            |decoder| Self {
-                backend: ExportDecoderBackend::Vulkan {
-                    decoder,
-                    generation,
-                },
-                frames_since_seek: 0,
-                hardware_failure: None,
+        let device = context
+            .decode_device()
+            .map_err(crate::convert::adapter_error)
+            .map_err(|error| {
+                HardwareOpenError::new(HardwareDecodeFallback::DecoderOpenFailed, error)
+            })?;
+        NativeDecoder::open_hardware(source, threads, device, &spec).map(|decoder| Self {
+            backend: ExportDecoderBackend::Vulkan {
+                decoder,
+                generation,
             },
-        )
+            frames_since_seek: 0,
+            hardware_failure: None,
+        })
     }
 
     /// Opens a `VideoToolbox` hardware decoder producing `CoreVideo` surfaces.

@@ -43,16 +43,14 @@ pub use frame::{
     DecodedFrame, FramePlane, YuvPlaneLayout, YuvPlanes, planar_frame, rgba_frame, yuv_layout,
     yuv_pixel_format, yuv_planes, yuv420p_frame,
 };
-pub use hw::{
-    D3D12DecodeMinimum, D3D12DecodeMinimums, D3D12FrameInfo, D3D12RefusedSize,
-    VideoToolboxFrameInfo,
-};
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "hwdevice"))]
+pub use hw::refused_size;
 #[cfg(all(target_os = "windows", feature = "hwdevice"))]
 pub use hw::{
     D3D12EncodeFrameAccess, D3D12FrameLease, DXGI_FORMAT_NV12, create_d3d12_device_context,
     d3d12_frame_fence_value, d3d12_frame_info, d3d12_frames_configure, d3d12_get_format_callback,
-    d3d12_refused_size,
 };
+pub use hw::{D3D12FrameInfo, DecodeMinimum, DecodeMinimums, RefusedSize, VideoToolboxFrameInfo};
 #[cfg(all(target_os = "macos", feature = "hwdevice"))]
 pub use hw::{VideoToolboxFrameLease, videotoolbox_frame_info, videotoolbox_get_format_callback};
 pub use log::{LogLine, LogMark, install_log_capture, log_detail, log_mark, log_since};
@@ -62,8 +60,8 @@ pub use vulkan::{
     MAX_VULKAN_PLANES, VULKAN_ENCODE_INPUT_USAGE, VulkanDeviceInfo, VulkanEncodeFrameAccess,
     VulkanFrameAccess, VulkanFrameAccessGuard, VulkanFrameDescriptor, VulkanFrameGateGuard,
     VulkanFrameInfo, VulkanFrameLease, VulkanQueueGuard, VulkanQueueLock,
-    create_vulkan_device_context, vulkan_frame_info, vulkan_frames_configure, vulkan_frames_usage,
-    vulkan_get_format_callback,
+    create_vulkan_device_context, vulkan_decode_session, vulkan_frame_info,
+    vulkan_frames_configure, vulkan_frames_usage, vulkan_get_format_callback,
 };
 
 #[cfg(test)]
@@ -125,8 +123,8 @@ mod interop {
 // target, not only where those shims compile.
 const _: () = {
     use interop::{
-        Alpha2D3D12DecodeMinimums as Minimums, Alpha2D3D12FrameInfo as D3D12,
-        Alpha2D3D12RefusedSize as RefusedSize, Alpha2VideoToolboxFrameInfo as VideoToolbox,
+        Alpha2D3D12FrameInfo as D3D12, Alpha2DecodeMinimums as Minimums,
+        Alpha2RefusedSize as RefusedSize, Alpha2VideoToolboxFrameInfo as VideoToolbox,
     };
     use std::mem::{align_of, offset_of, size_of};
     assert!(size_of::<D3D12>() == 64 && align_of::<D3D12>() == 8);

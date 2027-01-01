@@ -15,8 +15,9 @@ use std::{
 };
 
 use alpha2_ffmpeg_bridge::{
-    BridgeError, VulkanDeviceInfo, VulkanFrameAccess, VulkanFrameAccessGuard, VulkanFrameGateGuard,
-    VulkanFrameLease, VulkanQueueLock, create_vulkan_device_context,
+    BridgeError, DecodeMinimums, VulkanDeviceInfo, VulkanFrameAccess, VulkanFrameAccessGuard,
+    VulkanFrameGateGuard, VulkanFrameLease, VulkanQueueLock, create_vulkan_device_context,
+    vulkan_decode_session,
 };
 use alpha2_gpu::{ExternalQueueLock, GpuContext};
 use ash::vk::{self, Handle};
@@ -1795,6 +1796,7 @@ pub struct SharedVulkanContext {
     submission_batch: Arc<VulkanSubmissionBatch>,
     identity: NativeGpuIdentity,
     decode_codecs: Vec<&'static str>,
+    decode_minimums: DecodeMinimums,
     encode_codecs: Vec<&'static str>,
     encode_extents: Vec<(&'static str, VideoEncodeExtent)>,
     validation_layer: Option<VulkanLayerVersion>,
@@ -1988,6 +1990,7 @@ impl SharedVulkanContext {
             .map(|name| name.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
         let wgpu_instance = adapters.take_wgpu_instance()?;
+        let vendor = exposed.info.vendor;
         // SAFETY: `exposed` was enumerated from the HAL instance `wgpu_instance` now wraps.
         let adapter = unsafe { wgpu_instance.create_adapter_from_hal(exposed) };
         let descriptor = wgpu::DeviceDescriptor {
@@ -2052,6 +2055,7 @@ impl SharedVulkanContext {
                 epoch: 1,
             },
             decode_codecs,
+            decode_minimums: crate::decode_minimums::decode_minimums(vendor),
             encode_extents,
             encode_codecs,
             validation_layer,
@@ -2065,12 +2069,30 @@ impl SharedVulkanContext {
         self.gpu.clone()
     }
 
-    /// `FFmpeg` device reference for one decoder session.
+    /// `FFmpeg` device reference for encoders and frames.
     ///
     /// It keeps the Vulkan device, so it and everything made from it may outlive this context.
     #[must_use]
     pub fn ffmpeg_device(&self) -> AVHWDeviceContext {
         self.ffmpeg_device.clone()
+    }
+
+    /// `FFmpeg` device reference for one decoder session, so that
+    /// [`alpha2_ffmpeg_bridge::refused_size`] answers for that session only.
+    ///
+    /// # Errors
+    /// Returns an error when `FFmpeg` has no memory for it.
+    pub fn decode_device(&self) -> Result<AVHWDeviceContext, BridgeError> {
+        vulkan_decode_session(&self.ffmpeg_device, self.decode_minimums)
+    }
+
+    /// This context with one decode minimum for every codec in place of the adapter's.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_decode_minimum(mut self, width: u32, height: u32) -> Self {
+        self.decode_minimums = crate::decode_minimums::same_for_every_codec(width, height);
+        self
     }
 
     /// Raw-device cache identity.

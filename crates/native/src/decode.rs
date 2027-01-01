@@ -2124,8 +2124,8 @@ impl NativeDecoder {
         stage: &'static str,
         pts: Option<i64>,
     ) -> Result<(), DecodeError> {
-        #[cfg(all(target_os = "windows", feature = "hwdecode"))]
-        if let Some(refused) = alpha2_ffmpeg_bridge::d3d12_refused_size(&self.decoder) {
+        #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "hwdecode"))]
+        if let Some(refused) = alpha2_ffmpeg_bridge::refused_size(&self.decoder) {
             self.entry_refusal = Some(HardwareDecodeFallback::UnsupportedSize);
             return Err(refused_size(&self.decoder, refused));
         }
@@ -2550,14 +2550,19 @@ const fn hardware_codec_name(codec_id: ffi::AVCodecID) -> Option<&'static str> {
     }
 }
 
-#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "hwdecode"))]
 fn refused_size(
     decoder: &AVCodecContext,
-    refused: alpha2_ffmpeg_bridge::D3D12RefusedSize,
+    refused: alpha2_ffmpeg_bridge::RefusedSize,
 ) -> DecodeError {
+    const BACKEND: &str = if cfg!(target_os = "windows") {
+        "D3D12VA"
+    } else {
+        "Vulkan"
+    };
     let codec = hardware_codec_name(decoder.codec_id).unwrap_or("this codec");
     DecodeError::Unsupported(format!(
-        "D3D12VA decodes {codec} from {}x{} on this GPU; the picture is {}x{}",
+        "{BACKEND} decodes {codec} from {}x{} on this GPU; the picture is {}x{}",
         refused.minimum.width, refused.minimum.height, refused.width, refused.height
     ))
 }

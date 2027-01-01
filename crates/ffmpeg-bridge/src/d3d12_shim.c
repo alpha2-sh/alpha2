@@ -5,9 +5,10 @@
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_d3d12va.h>
 #include "alpha2_d3d12_interop.h"
+#include "alpha2_decode_minimums.h"
 
 typedef struct Alpha2D3D12DecodeState {
-    Alpha2D3D12DecodeMinimums minimums;
+    Alpha2DecodeMinimums minimums;
     /* FFmpeg calls get_format on its frame threads. */
     volatile LONG64 refused_size;
 } Alpha2D3D12DecodeState;
@@ -31,7 +32,7 @@ static void alpha2_d3d12_device_free(AVHWDeviceContext *context) {
  * AVERROR(ENOMEM), and AVERROR_EXTERNAL when d3d12.dll cannot be pinned.
  */
 int alpha2_d3d12_device_init(
-    AVHWDeviceContext *context, void *device, const Alpha2D3D12DecodeMinimums *minimums
+    AVHWDeviceContext *context, void *device, const Alpha2DecodeMinimums *minimums
 ) {
     if (context == NULL || context->hwctx == NULL || device == NULL || minimums == NULL)
         return AVERROR(EINVAL);
@@ -58,42 +59,21 @@ static Alpha2D3D12DecodeState *alpha2_d3d12_decode_state(const AVCodecContext *c
     return device->free == alpha2_d3d12_device_free ? device->user_opaque : NULL;
 }
 
-static Alpha2D3D12DecodeMinimum alpha2_d3d12_decode_minimum(
-    const Alpha2D3D12DecodeState *state, enum AVCodecID codec
-) {
-    switch (codec) {
-    case AV_CODEC_ID_H264: return state->minimums.h264;
-    case AV_CODEC_ID_HEVC: return state->minimums.hevc;
-    case AV_CODEC_ID_VP9: return state->minimums.vp9;
-    case AV_CODEC_ID_AV1: return state->minimums.av1;
-    default: return (Alpha2D3D12DecodeMinimum){0};
-    }
-}
-
 /* Records the size, because FFmpeg's VP9 decoder restores the earlier one after a refusal. */
 static int alpha2_d3d12_refuse_size(const AVCodecContext *context) {
     Alpha2D3D12DecodeState *state = alpha2_d3d12_decode_state(context);
-    if (state == NULL) return 0;
-    Alpha2D3D12DecodeMinimum minimum = alpha2_d3d12_decode_minimum(state, context->codec_id);
-    uint32_t width = (uint32_t)context->coded_width;
-    uint32_t height = (uint32_t)context->coded_height;
-    if (width >= minimum.width && height >= minimum.height) return 0;
-    InterlockedExchange64(&state->refused_size, (LONG64)((uint64_t)width << 32 | height));
+    uint64_t size = state == NULL ? 0 : alpha2_size_below_minimum(&state->minimums, context);
+    if (size == 0) return 0;
+    InterlockedExchange64(&state->refused_size, (LONG64)size);
     return 1;
 }
 
 /* Returns 1 and fills `output` when a decoder on this device context was refused for its size. */
-int alpha2_d3d12_refused_size(const AVCodecContext *context, Alpha2D3D12RefusedSize *output) {
+int alpha2_d3d12_refused_size(const AVCodecContext *context, Alpha2RefusedSize *output) {
     Alpha2D3D12DecodeState *state = alpha2_d3d12_decode_state(context);
-    if (state == NULL || output == NULL) return 0;
+    if (state == NULL) return 0;
     uint64_t size = (uint64_t)InterlockedCompareExchange64(&state->refused_size, 0, 0);
-    if (size == 0) return 0;
-    *output = (Alpha2D3D12RefusedSize){
-        .width = (uint32_t)(size >> 32),
-        .height = (uint32_t)size,
-        .minimum = alpha2_d3d12_decode_minimum(state, context->codec_id),
-    };
-    return 1;
+    return alpha2_read_refused_size(&state->minimums, context->codec_id, size, output);
 }
 
 /*
