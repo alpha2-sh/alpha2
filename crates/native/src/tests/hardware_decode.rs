@@ -1290,3 +1290,116 @@ fn a_stream_that_shrinks_below_the_minimum_is_refused_after_its_larger_pictures(
     }
     assert_eq!(context.device_removed_reason(), None);
 }
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+extern "C" fn no_hardware_format(
+    _: *mut ffi::AVCodecContext,
+    _: *const ffi::AVPixelFormat,
+) -> ffi::AVPixelFormat {
+    ffi::AV_PIX_FMT_NONE
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_hardware_format_refused_before_the_first_picture_is_no_damage() {
+    let device_type = if cfg!(target_os = "linux") {
+        ffi::AV_HWDEVICE_TYPE_VULKAN
+    } else if cfg!(target_os = "macos") {
+        ffi::AV_HWDEVICE_TYPE_VIDEOTOOLBOX
+    } else {
+        ffi::AV_HWDEVICE_TYPE_D3D12VA
+    };
+    for policy in [DecodePolicy::Strict, DecodePolicy::Tolerant] {
+        let mut decoder = NativeDecoder::open(corpus("h264-long-gop.mp4")).expect("opens");
+        decoder.recipe.hardware = Some(crate::open_recipe::HardwareRecipe {
+            device: rsmpeg::avutil::AVHWDeviceContext::alloc(device_type),
+            backend: "no",
+            keeps_leading_crop: true,
+            get_format: no_hardware_format,
+        });
+        decoder.decoder = decoder.recipe.open().expect("opens");
+        decoder.recovery.set_hardware(true);
+        decoder.set_decode_policy(policy);
+        let error = decoder
+            .decode_next(&CancelToken::default())
+            .expect_err("no format");
+        assert!(matches!(error, DecodeError::Unsupported(_)), "{error:?}");
+        assert_eq!(
+            decoder.entry_refusal,
+            Some(HardwareDecodeFallback::DecoderOpenFailed)
+        );
+        let records = &decoder.decode_diagnostics().corrupt_packets;
+        assert!(records.is_empty(), "{policy:?}: {records:?}");
+    }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_damaged_first_packet_is_recorded_by_the_software_session_alone() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let directory = alpha2_test_support::scratch_dir("damaged-first-packet");
+    let mut data = fs::read(corpus("h264-long-gop.mp4")).expect("file");
+    let input = alpha2_ffmpeg_bridge::open_input(
+        alpha2_ffmpeg_bridge::InputLocation::File(&corpus("h264-long-gop.mp4")),
+        c"mov",
+        None,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let first = input.index_entry(0, 0).expect("the first picture");
+    let start = usize::try_from(first.position).expect("a position");
+    data[start..start + 4].fill(0xff);
+    let path = directory.join("damaged.mp4");
+    fs::write(&path, data).expect("write");
+    let cancel = CancelToken::default();
+    let mut hardware = open_hardware_decoder(path.clone(), &context).expect("opens");
+    let error = hardware.decode_video_next(&cancel).expect_err("damage");
+    assert!(matches!(error, DecodeError::Unsupported(_)), "{error:?}");
+    assert_eq!(
+        hardware.hardware_failure(),
+        Some(HardwareDecodeFallback::DecoderOpenFailed)
+    );
+    assert_eq!(hardware.decode_diagnostics().corrupt_packets, []);
+    let mut software = NativeExportDecoder::open_with_threads(path, 1).expect("opens");
+    let error = software.decode_video_next(&cancel).expect_err("damage");
+    assert!(matches!(error, DecodeError::Damaged(_)), "{error:?}");
+    assert_eq!(software.decode_diagnostics().corrupt_packets.len(), 1);
+}
+
+#[cfg(all(target_os = "linux", feature = "hwdecode"))]
+#[test]
+fn a_small_video_the_driver_refuses_is_no_damage() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let cancel = CancelToken::default();
+    for name in ["h264-16x16.mp4", "h264-32x32.mp4"] {
+        let mut decoder = open_hardware_decoder(corpus(name), &context).expect(name);
+        match decoder.decode_video_next(&cancel) {
+            Ok(frame) => assert!(frame.is_some_and(|frame| frame.is_hardware()), "{name}"),
+            Err(error) => {
+                assert!(
+                    matches!(error, DecodeError::Unsupported(_)),
+                    "{name}: {error:?}"
+                );
+                assert_eq!(
+                    decoder.hardware_failure(),
+                    Some(HardwareDecodeFallback::DecoderOpenFailed),
+                    "{name}"
+                );
+            }
+        }
+        let records = &decoder.decode_diagnostics().corrupt_packets;
+        assert!(records.is_empty(), "{name}: {records:?}");
+    }
+}

@@ -1853,3 +1853,28 @@ fn required_hardware_decode_names_the_size_it_refuses_and_writes_nothing() {
     )
     .unwrap_or_else(|error| panic!("{}", error.message));
 }
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_video_too_small_for_the_device_is_not_called_damaged() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Auto).expect("host");
+    let directory = scratch_directory("too-small");
+    for name in ["h264-16x16.mp4", "h264-32x32.mp4", "hevc-16x16.mp4"] {
+        let whole = std::slice::from_ref(&(0..48_000));
+        let output = directory.join(name);
+        let result = export_part(&mut host, name, whole, (32, 32), &output)
+            .unwrap_or_else(|error| panic!("{name}: {}", error.message));
+        let performance = &result["performance"];
+        let count = |field: &str| performance[field].as_i64().expect("a count");
+        let in_hardware = count("hardwareDecodedFrames");
+        assert_eq!(in_hardware + count("softwareDecodedFrames"), 12, "{name}");
+        let reasons = performance["hardwareFallbackReasons"].as_object();
+        let reasons = reasons.expect("reasons").keys().collect::<Vec<_>>();
+        eprintln!("{name}: {in_hardware} in hardware, {reasons:?}");
+        assert_eq!(host.failure.decode_diagnostics(), json!([]), "{name}");
+    }
+}
