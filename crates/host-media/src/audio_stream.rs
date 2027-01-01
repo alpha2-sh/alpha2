@@ -11,20 +11,20 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use alpha2_container::{
-    AudioCodec, AudioTrack, ContainerReader, DemuxError, Packet, ParametricStereo, PcmFormat,
-    TrackId, TrackInfo, TrackKind, audio_seek_preroll,
+    AudioCodec, AudioPlaces, AudioTrack, ContainerReader, CountedTrack, DemuxError, Packet,
+    ParametricStereo, PcmFormat, TrackId, TrackInfo, TrackKind, audio_seek_preroll,
 };
 use alpha2_media::{
     AudioBlock, CancelToken, DecodeError, DecodeEvent, DecodeRequest, DecodeResult, Decoder,
     Orientation, SampleAspectRatio, Speaker, SpeakerLayout, StreamAlpha, StreamInfo, StreamKind,
 };
-use alpha2_time::{AudioFrameGrid, MediaTime, TICKS_PER_SECOND, audio_frame_grid};
+use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 
 use crate::audio_timeline::{SourceTimeline, continues};
 use crate::recovery::{
     DecodeDiagnostic, DecodePolicy, Recovery, WorkBudget, audio_timestamp_in_range,
 };
-use crate::rematrix::rematrix;
+use crate::rematrix::mix_part;
 use crate::video_stream::{BackendError, Submit, packet_or_end};
 
 /// Decoded samples from one packet.
@@ -317,6 +317,20 @@ impl Coding {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Parts {
+    One,
+    Continue,
+    StandAlone,
+}
+
+#[derive(Clone, Copy)]
+struct Submitted {
+    hidden: bool,
+    part: u32,
+    discard: (u32, u32),
+}
+
 fn mean(planes: &[Vec<f32>]) -> Vec<f32> {
     planes[0]
         .iter()
@@ -336,6 +350,7 @@ pub struct AudioStream {
     fed: bool,
     backend: Box<dyn AudioDecodeBackend>,
     project_rate: u32,
+    block_frames: usize,
     channels: usize,
     speakers: SpeakerLayout,
     timeline: SourceTimeline,
@@ -344,14 +359,13 @@ pub struct AudioStream {
     last_end: Option<i64>,
     input: Input,
     pending_packet: Option<Packet>,
-    /// Skip-samples of submitted packets, by presentation time.
-    discards: HashMap<i64, (u32, u32)>,
-    submitted: HashMap<i64, VecDeque<bool>>,
+    ahead: VecDeque<Result<Option<Packet>, DemuxError>>,
+    submitted: HashMap<i64, VecDeque<Submitted>>,
+    parts: Parts,
+    placed_part: Option<u32>,
     /// Skip-samples a packet left over for the decoded audio after it.
     carried_skip: usize,
-    /// The frame grid of the first packet timestamps, which places the first chunk after an open
-    /// or seek where a straight decode puts it; `None` where timestamps are exact.
-    grid: Option<AudioFrameGrid>,
+    places: AudioPlaces,
     recovery: Recovery,
     damaged: bool,
     info: Vec<StreamInfo>,
@@ -409,20 +423,28 @@ fn select(mut planes: Vec<Vec<f32>>, from: SpeakerLayout, to: SpeakerLayout) -> 
         .collect()
 }
 
-/// The frame grid `track`'s first packet timestamps show ([`audio_frame_grid`]), read from
-/// `reader`, which the caller seeks back.
-fn frame_grid(
+fn audio_places(
     reader: &mut dyn ContainerReader,
     track: &TrackInfo,
-    sample_rate: u32,
-) -> Result<Option<AudioFrameGrid>, DecodeError> {
-    let timestamps = crate::video_stream::first_timestamps(reader, track)?;
-    Ok(audio_frame_grid(
-        &timestamps,
-        1,
-        i64::from(track.timescale.max(1)),
-        sample_rate,
-    ))
+    audio: &AudioTrack,
+) -> Result<AudioPlaces, DecodeError> {
+    let mut places = AudioPlaces::new(CountedTrack {
+        codec: audio.codec,
+        config: &audio.codec_private,
+        sample_rate: audio.sample_rate,
+        channels: audio.channels,
+        time_base: (1, i64::from(track.timescale.max(1))),
+    });
+    while places.scans() {
+        let Some(packet) = packet_or_end(reader, track.id)? else {
+            break;
+        };
+        if !packet.hidden {
+            places.push(packet.pts, &packet.data);
+        }
+    }
+    places.open();
+    Ok(places)
 }
 
 fn open_as_pair(track: &mut TrackInfo, audio: &mut AudioTrack) {
@@ -505,6 +527,55 @@ fn seek_preroll(audio: &AudioTrack, timescale: u32, project_rate: u32) -> MediaT
     let reach = alpha2_audio::Resampler::half_taps_of(rate, project_rate);
     let resampler = ticks(reach.unsigned_abs(), rate);
     MediaTime::from_ticks(codec.saturating_add(unit).saturating_add(resampler))
+}
+
+/// The sound of the sample description of `track` with the most channels, among those its packets
+/// use; the first of several. `None` for a track without sound.
+#[must_use]
+pub fn widest_sound(reader: &mut dyn ContainerReader, track: &TrackInfo) -> Option<AudioTrack> {
+    let first = track.audio.clone()?;
+    let others = later_descriptions(reader, track.id).filter_map(|(_, track)| track.audio);
+    Some(others.fold(first, |widest, audio| {
+        if audio.channels > widest.channels {
+            audio
+        } else {
+            widest
+        }
+    }))
+}
+
+fn later_descriptions(
+    reader: &mut dyn ContainerReader,
+    track: TrackId,
+) -> impl Iterator<Item = (u32, TrackInfo)> + '_ {
+    reader
+        .descriptions(track)
+        .into_iter()
+        .filter(|index| *index != 0)
+        .filter_map(move |index| Some((index, reader.description(track, index).ok()?)))
+}
+
+fn widest_speakers(
+    reader: &mut dyn ContainerReader,
+    first: &Coding,
+    project_rate: u32,
+) -> SpeakerLayout {
+    later_descriptions(reader, first.track.id)
+        .filter_map(|(index, track)| Coding::of(track, index, project_rate).ok())
+        .map(|coding| {
+            if coding.described == first.described {
+                first.speakers
+            } else {
+                coding.speakers
+            }
+        })
+        .fold(first.speakers, |widest, speakers| {
+            if speakers.channels() > widest.channels() {
+                speakers
+            } else {
+                widest
+            }
+        })
 }
 
 /// What [`Decoder::streams`] tells of audio track `index`.
@@ -670,7 +741,7 @@ impl AudioStream {
         let mut coding = Coding::of(track.clone(), 0, project_rate)?;
         let mut backend = backends.open(&coding.track)?;
         let mut audio = coding.described.clone();
-        let grid = frame_grid(reader.as_mut(), &track, audio.sample_rate)?;
+        let places = audio_places(reader.as_mut(), &track, &audio)?;
         reader.seek(track.id, i64::MIN)?;
         if coding.may_pair && decodes_to_a_pair(reader.as_mut(), backend.as_mut(), track.id)? {
             open_as_pair(&mut track, &mut audio);
@@ -678,23 +749,38 @@ impl AudioStream {
         } else {
             track.audio.clone_from(&coding.track.audio);
         }
-        let speakers = coding.speakers;
+        let speakers = widest_speakers(reader.as_mut(), &coding, project_rate);
         let channels = speakers.channels();
+        let parts = match reader.descriptions(track.id).len() {
+            0 | 1 => Parts::One,
+            _ if reader.parts_stand_alone(track.id) => Parts::StandAlone,
+            _ => Parts::Continue,
+        };
         let mut recovery = Recovery::new((1, i32::try_from(track.timescale).unwrap_or(i32::MAX)));
         recovery.policy = policy;
         // Every audio stream of the file, as the desktop decoder lists them.
-        let info = reader
-            .tracks()
+        let listed = reader.tracks().to_vec();
+        let info = listed
             .iter()
             .enumerate()
             .filter_map(|(at, listed)| {
-                audio_stream_info(at, if at == index { &track } else { listed })
+                let (listed, channels) = if at == index {
+                    (&track, u32::try_from(channels).ok())
+                } else {
+                    (
+                        listed,
+                        widest_sound(reader.as_mut(), listed).map(|audio| audio.channels),
+                    )
+                };
+                let info = audio_stream_info(at, listed)?;
+                Some(StreamInfo { channels, ..info })
             })
             .collect();
         Ok(Self {
             reader,
             backend,
             project_rate,
+            block_frames: BLOCK_FRAMES,
             channels,
             speakers,
             timeline: SourceTimeline::new(project_rate, channels, None),
@@ -703,10 +789,12 @@ impl AudioStream {
             last_end: None,
             input: Input::Open,
             pending_packet: None,
-            discards: HashMap::new(),
+            ahead: VecDeque::new(),
             submitted: HashMap::new(),
+            parts,
+            placed_part: None,
             carried_skip: 0,
-            grid,
+            places,
             recovery,
             damaged: false,
             info,
@@ -737,6 +825,16 @@ impl AudioStream {
         &self.recovery
     }
 
+    /// Selects strict failure or bounded, reported recovery.
+    pub fn set_decode_policy(&mut self, policy: DecodePolicy) {
+        self.recovery.policy = policy;
+    }
+
+    /// Sets the most samples a block holds, 1024 at first; zero counts as one.
+    pub fn set_block_frames(&mut self, frames: usize) {
+        self.block_frames = frames.max(1);
+    }
+
     /// Hands each gap, overlap and damaged packet to `reporter` as it is met.
     pub fn set_decode_reporter(
         &mut self,
@@ -745,13 +843,14 @@ impl AudioStream {
         self.recovery.reporter = Some(Box::new(reporter));
     }
 
-    /// The next block of up to 1024 samples at the project rate; `None` at the end.
+    /// The next block at the project rate, of up to [`Self::set_block_frames`] samples; `None` at the
+    /// end.
     ///
     /// # Errors
     /// Cancellation, a spent work budget, or a decoder failure.
     pub fn next_block(&mut self, cancel: &CancelToken) -> Result<Option<AudioBlock>, DecodeError> {
-        self.fill(BLOCK_FRAMES, cancel)?;
-        let frames = self.pending[0].len().min(BLOCK_FRAMES);
+        self.fill(self.block_frames, cancel)?;
+        let frames = self.pending[0].len().min(self.block_frames);
         if frames == 0 {
             return Ok(None);
         }
@@ -790,25 +889,30 @@ impl AudioStream {
         time: MediaTime,
         cancel: &CancelToken,
     ) -> Result<AudioBlock, DecodeError> {
-        let target =
-            i128::from(time.ticks()) * i128::from(self.project_rate) / i128::from(TICKS_PER_SECOND);
+        let target = (i128::from(time.ticks()) * i128::from(self.project_rate))
+            .div_euclid(i128::from(TICKS_PER_SECOND));
         let target = i64::try_from(target).unwrap_or(i64::MAX);
         self.position(target, time)?;
         self.next_block(cancel)?.ok_or(DecodeError::OutOfRange)
     }
 
     fn position(&mut self, target: i64, time: MediaTime) -> Result<(), DecodeError> {
-        let preroll = self.coding.preroll;
+        let reach = self.places.seek_reach().ticks();
+        let reached = |preroll: MediaTime| MediaTime::from_ticks(preroll.ticks() + reach);
+        let preroll = reached(self.coding.preroll);
         let mut landed = self.seek_reader(time, preroll)?;
         if let Some(coding) = landed
             .as_ref()
             .and_then(|packet| self.other_coding(packet.description).transpose())
             .transpose()?
-            && coding.preroll > preroll
+            && reached(coding.preroll) > preroll
         {
-            landed = self.seek_reader(time, coding.preroll)?;
+            landed = self.seek_reader(time, reached(coding.preroll))?;
         }
         self.restart(Some(target))?;
+        if let Some(packet) = &landed {
+            self.read_ahead(packet, self.units(time));
+        }
         self.pending_packet = landed;
         Ok(())
     }
@@ -819,15 +923,43 @@ impl AudioStream {
         preroll: MediaTime,
     ) -> Result<Option<Packet>, DecodeError> {
         let from = MediaTime::from_ticks(time.ticks().saturating_sub(preroll.ticks()));
-        let units = i128::from(from.ticks()) * i128::from(self.track.timescale.max(1))
-            / i128::from(TICKS_PER_SECOND);
-        self.reader
-            .seek(self.track.id, i64::try_from(units).unwrap_or(i64::MIN))?;
+        self.reader.seek(self.track.id, self.units(from))?;
         Ok(packet_or_end(self.reader.as_mut(), self.track.id)?)
     }
 
+    fn units(&self, time: MediaTime) -> i64 {
+        let units = i128::from(time.ticks()) * i128::from(self.track.timescale.max(1))
+            / i128::from(TICKS_PER_SECOND);
+        i64::try_from(units).unwrap_or(i64::MIN)
+    }
+
+    fn read_ahead(&mut self, landed: &Packet, target: i64) {
+        if landed.description != 0 {
+            return;
+        }
+        self.places.push(landed.pts, &landed.data);
+        while self.places.reads_to(target) {
+            let read = self.reader.next_packet(self.track.id);
+            let goes_on = match &read {
+                Ok(Some(packet)) if packet.description == 0 => {
+                    self.places.push(packet.pts, &packet.data);
+                    true
+                }
+                _ => false,
+            };
+            self.ahead.push_back(read);
+            if !goes_on {
+                break;
+            }
+        }
+    }
+
     fn next_packet(&mut self) -> Result<Option<Packet>, DecodeError> {
-        match self.reader.next_packet(self.track.id) {
+        let read = self
+            .ahead
+            .pop_front()
+            .unwrap_or_else(|| self.reader.next_packet(self.track.id));
+        match read {
             Err(DemuxError::Truncated { at, .. }) => self.recovery.cut_off(at).map(|()| None),
             other => Ok(other?),
         }
@@ -838,7 +970,7 @@ impl AudioStream {
             return Ok(None);
         }
         let track = self.reader.description(self.track.id, index)?;
-        if track.audio.as_ref() == Some(&self.coding.described) {
+        if track.audio.as_ref() == Some(&self.coding.described) && self.parts != Parts::StandAlone {
             self.coding.description = index;
             return Ok(None);
         }
@@ -854,12 +986,12 @@ impl AudioStream {
                 .map_err(DecodeError::from),
             Some(Err(error)) => Err(error),
             None => return,
-        };
+        }
+        .map_err(|error| self.refusal_of_the_part(error));
         match opened {
             Ok((coding, backend)) => {
                 self.backend = backend;
                 self.coding = coding;
-                self.discards.clear();
                 self.submitted.clear();
                 self.fed = false;
                 self.input = Input::Open;
@@ -871,6 +1003,21 @@ impl AudioStream {
         }
     }
 
+    fn refusal_of_the_part(&self, error: DecodeError) -> DecodeError {
+        match (error, &self.pending_packet) {
+            (DecodeError::Unsupported(reason), Some(packet)) => {
+                let start = crate::video_stream::to_media_time(packet.pts, self.track.timescale);
+                let (milliseconds, second) = (start.ticks() / (TICKS_PER_SECOND / 1_000), 1_000);
+                DecodeError::Unsupported(format!(
+                    "the sound from {}.{:03} s on: {reason}",
+                    milliseconds / second,
+                    milliseconds % second
+                ))
+            }
+            (error, _) => error,
+        }
+    }
+
     fn restart(&mut self, first: Option<i64>) -> Result<(), DecodeError> {
         self.backend.flush()?;
         self.timeline.restart(self.channels, first);
@@ -878,11 +1025,13 @@ impl AudioStream {
         self.next_sample = None;
         self.input = Input::Open;
         self.pending_packet = None;
+        self.ahead.clear();
+        self.places.restart();
         self.next_coding = None;
         self.refused = None;
         self.fed = false;
-        self.discards.clear();
         self.submitted.clear();
+        self.placed_part = None;
         self.carried_skip = 0;
         self.damaged = false;
         self.recovery.reset_progress();
@@ -926,7 +1075,16 @@ impl AudioStream {
 
     /// One receive, or one packet in; `true` when a packet was read or accepted.
     fn step(&mut self) -> Result<bool, DecodeError> {
-        match self.backend.receive(self.input != Input::Open)? {
+        let received = match self.backend.receive(self.input != Input::Open) {
+            Err(BackendError::Corrupt(reason)) => {
+                if self.input == Input::Full {
+                    self.input = Input::Open;
+                }
+                return self.corrupt("audio receive", None, reason).map(|()| false);
+            }
+            received => received?,
+        };
+        match received {
             AudioPoll::Chunk(chunk) => {
                 if self.input == Input::Full {
                     self.input = Input::Open;
@@ -982,30 +1140,42 @@ impl AudioStream {
         };
         match self.backend.submit(packet) {
             Ok(Submit::Accepted) => {
-                if packet.discard != (0, 0) {
-                    self.discards.insert(packet.pts, packet.discard);
-                }
                 self.submitted
                     .entry(packet.pts)
                     .or_default()
-                    .push_back(packet.hidden);
+                    .push_back(Submitted {
+                        hidden: packet.hidden,
+                        part: packet.description,
+                        discard: packet.discard,
+                    });
                 self.pending_packet = None;
                 self.fed = true;
                 self.input = Input::Open;
                 advanced = true;
+                if self.parts != Parts::One && self.ahead.is_empty() {
+                    self.ahead.push_back(self.reader.next_packet(self.track.id));
+                }
             }
             Ok(Submit::Busy) => self.input = Input::Full,
             Err(BackendError::Corrupt(reason)) => {
                 let pts = packet.pts;
                 self.pending_packet = None;
                 advanced = true;
-                self.damaged = true;
-                self.recovery
-                    .corrupt_with_detail("audio send", Some(pts), Some(reason))?;
+                self.corrupt("audio send", Some(pts), reason)?;
             }
             Err(error) => return Err(error.into()),
         }
         Ok(advanced)
+    }
+
+    fn corrupt(
+        &mut self,
+        stage: &'static str,
+        pts: Option<i64>,
+        reason: String,
+    ) -> Result<(), DecodeError> {
+        self.damaged = true;
+        self.recovery.corrupt_with_detail(stage, pts, Some(reason))
     }
 
     /// Drops a chunk's skip-samples and places it by its timestamp.
@@ -1018,11 +1188,12 @@ impl AudioStream {
         chunk.planes = if speakers == self.speakers {
             planes
         } else {
-            rematrix(&planes, speakers, self.speakers)
+            mix_part(&planes, speakers, self.speakers)
         };
-        let (front, back) = self.discards.remove(&chunk.pts).unwrap_or((0, 0));
         let length = chunk.planes[0].len();
-        if self.hidden(chunk.pts) {
+        let submitted = self.take_submitted(chunk.pts);
+        let (front, back) = submitted.map_or((0, 0), |packet| packet.discard);
+        if submitted.is_some_and(|packet| packet.hidden) {
             self.carried_skip = usize::try_from(front)
                 .unwrap_or(usize::MAX)
                 .saturating_add(std::mem::take(&mut self.carried_skip))
@@ -1031,9 +1202,8 @@ impl AudioStream {
         }
         let rate = chunk.sample_rate;
         let timescale = i64::from(self.track.timescale.max(1));
-        let scaled = i128::from(chunk.pts) * i128::from(rate) / i128::from(timescale);
-        let Some(scaled) = i64::try_from(scaled)
-            .ok()
+        let Some(scaled) = self
+            .nearest_sample(chunk.pts, rate)
             .filter(|_| audio_timestamp_in_range(chunk.pts, 1, timescale))
         else {
             self.damaged = true;
@@ -1041,7 +1211,7 @@ impl AudioStream {
         };
         self.recovery.progress(Some(chunk.pts))?;
         let before_zero = if front == 0 {
-            let start = self.source_start(scaled, length, rate);
+            let start = self.source_start(scaled, length, rate, chunk.pts);
             usize::try_from(start.saturating_neg().max(0)).unwrap_or(usize::MAX)
         } else {
             0
@@ -1065,10 +1235,16 @@ impl AudioStream {
         }
         let mut at = scaled.saturating_add(i64::try_from(front).unwrap_or(i64::MAX));
         let frames = i64::try_from(chunk.planes[0].len()).unwrap_or(i64::MAX);
+        let part = submitted.map_or(self.coding.description, |packet| packet.part);
+        let starts_a_part = self
+            .placed_part
+            .replace(part)
+            .is_some_and(|last| last != part);
         match self.timeline.expected(rate) {
-            None => {
-                if let Some(grid) = self.grid_at(rate) {
-                    at = grid.place(at, frames);
+            None => at = self.placed(at, frames, rate, chunk.pts),
+            Some(expected) if starts_a_part => {
+                if at.abs_diff(expected) <= self.unit_samples(rate).unsigned_abs() {
+                    at = expected;
                 }
             }
             Some(expected) if continues(at, expected, frames, rate, self.unit_samples(rate)) => {
@@ -1076,44 +1252,88 @@ impl AudioStream {
             }
             Some(_) => {}
         }
-        if let Some(expected) = self.timeline.expected(rate) {
-            if at < expected {
-                let overlap = usize::try_from(expected.saturating_sub(at)).unwrap_or(usize::MAX);
-                let dropped = overlap.min(chunk.planes[0].len());
-                let end = at.saturating_add(i64::try_from(dropped).unwrap_or(i64::MAX));
-                self.recovery.timestamp_overlap(at, end, rate);
-                for plane in &mut chunk.planes {
-                    plane.drain(..dropped);
-                }
-                at = end;
-                if chunk.planes[0].is_empty() {
-                    return Ok(());
-                }
-            } else if at > expected && self.damaged {
-                self.recovery
-                    .audio_gap(expected, at, rate, "corrupt input")?;
-            } else if at > expected {
-                self.recovery.timestamp_gap(expected, at, rate);
+        at = self.meet(rate, at, &mut chunk.planes)?;
+        if chunk.planes[0].is_empty() {
+            return Ok(());
+        }
+        if let Some(end) = self.end_of_part(part, rate) {
+            let kept = usize::try_from(end.saturating_sub(at)).unwrap_or(0);
+            for plane in &mut chunk.planes {
+                plane.truncate(kept);
             }
         }
         self.damaged = false;
         self.timeline.place(rate, at, chunk.planes)
     }
 
-    fn hidden(&mut self, pts: i64) -> bool {
-        let Some(queue) = self.submitted.get_mut(&pts) else {
-            return false;
+    fn meet(&mut self, rate: u32, at: i64, planes: &mut [Vec<f32>]) -> Result<i64, DecodeError> {
+        let Some(expected) = self.timeline.expected(rate) else {
+            return Ok(at);
         };
-        let hidden = queue.pop_front().unwrap_or(false);
+        let output = |sample| self.timeline.output_at(rate, sample);
+        if at < expected {
+            let overlap = usize::try_from(expected.saturating_sub(at)).unwrap_or(usize::MAX);
+            let dropped = overlap.min(planes[0].len());
+            let end = at.saturating_add(i64::try_from(dropped).unwrap_or(i64::MAX));
+            self.recovery
+                .timestamp_overlap(output(at), output(end), self.project_rate);
+            for plane in planes {
+                plane.drain(..dropped);
+            }
+            return Ok(end);
+        }
+        if at > expected && self.damaged {
+            self.recovery.audio_gap(
+                output(expected),
+                output(at),
+                self.project_rate,
+                "corrupt input",
+            )?;
+        } else if at > expected {
+            self.recovery
+                .timestamp_gap(output(expected), output(at), self.project_rate);
+        }
+        Ok(at)
+    }
+
+    fn end_of_part(&self, part: u32, rate: u32) -> Option<i64> {
+        let next = self.following_packet()?;
+        (next.description != part && self.parts != Parts::StandAlone)
+            .then(|| self.nearest_sample(next.pts, rate))
+            .flatten()
+    }
+
+    fn nearest_sample(&self, pts: i64, rate: u32) -> Option<i64> {
+        let timescale = i128::from(self.track.timescale.max(1));
+        let doubled = 2 * i128::from(pts) * i128::from(rate);
+        let half_up = doubled.signum() * timescale;
+        i64::try_from((doubled + half_up) / (2 * timescale)).ok()
+    }
+
+    fn following_packet(&self) -> Option<&Packet> {
+        self.pending_packet
+            .as_ref()
+            .or_else(|| match self.ahead.front() {
+                Some(Ok(next)) => next.as_ref(),
+                _ => None,
+            })
+    }
+
+    fn take_submitted(&mut self, pts: i64) -> Option<Submitted> {
+        let queue = self.submitted.get_mut(&pts)?;
+        let submitted = queue.pop_front();
         if queue.is_empty() {
             self.submitted.remove(&pts);
         }
-        hidden
+        submitted
     }
 
-    fn grid_at(&self, rate: u32) -> Option<AudioFrameGrid> {
-        self.grid
-            .filter(|_| self.coding.description == 0 && self.coding.described.sample_rate == rate)
+    fn placed(&self, at: i64, frames: i64, rate: u32, pts: i64) -> i64 {
+        if self.coding.description == 0 && self.coding.described.sample_rate == rate {
+            self.places.place(at, frames, pts)
+        } else {
+            at
+        }
     }
 
     fn unit_samples(&self, rate: u32) -> i64 {
@@ -1123,12 +1343,10 @@ impl AudioStream {
 
     /// Where a `length`-sample chunk whose timestamp says `scaled` starts before any skip, as
     /// [`Self::place`] would put it.
-    fn source_start(&self, scaled: i64, length: usize, rate: u32) -> i64 {
+    fn source_start(&self, scaled: i64, length: usize, rate: u32, pts: i64) -> i64 {
         let frames = i64::try_from(length).unwrap_or(i64::MAX);
         match self.timeline.expected(rate) {
-            None => self
-                .grid_at(rate)
-                .map_or(scaled, |grid| grid.place(scaled, frames)),
+            None => self.placed(scaled, frames, rate, pts),
             Some(expected)
                 if continues(scaled, expected, frames, rate, self.unit_samples(rate)) =>
             {

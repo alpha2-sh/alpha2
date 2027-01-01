@@ -321,7 +321,7 @@ fn a_decoder_has_the_demuxer_skip_the_streams_it_does_not_read() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        discards(&audio.input),
+        discards(&audio.ffmpeg().input),
         [ffi::AVDISCARD_ALL, ffi::AVDISCARD_DEFAULT]
     );
     assert_eq!(
@@ -374,7 +374,7 @@ fn a_seek_past_a_raw_adts_rate_change_reaches_a_distant_target_holding_little() 
             },
             &cancel,
         );
-        (seconds, seeked, decoder.peak_held_samples())
+        (seconds, seeked, decoder.ffmpeg().peak_held_samples())
     });
     crate::recovery::WORK_STEPS.with(|steps| steps.set(65_536));
     std::fs::remove_file(&path).expect("remove");
@@ -751,4 +751,103 @@ fn a_keyframe_is_named_at_its_frame_start_when_its_container_rounds_it() {
     let keyframe = |ticks| decoder.keyframe_before(MediaTime::from_ticks(ticks));
     assert_eq!(keyframe(127_999), Some(MediaTime::ZERO));
     assert_eq!(keyframe(128_000), Some(MediaTime::from_ticks(128_000)));
+}
+
+fn matroska_pcm_of_packets(lengths: &[usize], seconds: i64) -> (PathBuf, impl Fn(i64) -> f32) {
+    use alpha2_container::{
+        AudioCodec, AudioTrack, ContainerWriter as _, MatroskaFlavor, MatroskaWriter, PcmFormat,
+        TrackId, TrackInfo, TrackKind,
+    };
+    let sample = |at: i64| i16::try_from((at * 40_503).rem_euclid(65_521) - 32_760).expect("i16");
+    let path = output_path("pcm-of-uneven-packets").with_extension("mkv");
+    let file = fs::File::create(&path).expect("file");
+    let mut writer = Box::new(MatroskaWriter::create(file, MatroskaFlavor::Matroska));
+    let track = writer
+        .add_track(&TrackInfo {
+            id: TrackId(0),
+            kind: TrackKind::Audio,
+            timescale: 48_000,
+            duration: None,
+            language: None,
+            title: None,
+            default: true,
+            enabled: true,
+            video: None,
+            audio: Some(AudioTrack {
+                codec: AudioCodec::Pcm(PcmFormat {
+                    bits: 16,
+                    float: false,
+                    big_endian: false,
+                    signed: true,
+                }),
+                codec_private: bytes::Bytes::new(),
+                sample_rate: 48_000,
+                channels: 1,
+                speakers: None,
+                bits_per_sample: Some(16),
+                priming: 0,
+                seek_preroll: None,
+            }),
+        })
+        .expect("track");
+    let mut at = 0;
+    for length in lengths.iter().cycle() {
+        if at >= seconds * 48_000 {
+            break;
+        }
+        let end = at + i64::try_from(*length).expect("small");
+        let data = (at..end)
+            .flat_map(|at| sample(at).to_le_bytes())
+            .collect::<Vec<_>>();
+        writer
+            .write(alpha2_container::Packet {
+                track,
+                pts: at,
+                dts: at,
+                duration: end - at,
+                keyframe: true,
+                data: data.into(),
+                discard: (0, 0),
+                hidden: false,
+                description: 0,
+            })
+            .expect("packet");
+        at = end;
+    }
+    writer.finish().expect("finish");
+    (path, move |at| f32::from(sample(at)) / 32_768.0)
+}
+
+#[test]
+fn a_seek_in_matroska_pcm_of_uneven_packets_gives_the_samples_of_a_straight_decode() {
+    let (path, sample) =
+        matroska_pcm_of_packets(&[1_114, 1_115, 1_114, 1_115, 1_114, 1_115, 1_115], 20);
+    let mut decoder = NativeAudioDecoder::open(&path, 48_000).expect("decoder");
+    let wrong = (0..20)
+        .map(|seek| 1_237 + seek * 46_021)
+        .filter(|target| {
+            let event = decoder
+                .seek(
+                    DecodeRequest {
+                        source: alpha2_media::SourceId::new("pcm").expect("source ID"),
+                        time: MediaTime::from_ticks(
+                            target * alpha2_time::TICKS_PER_SECOND / 48_000,
+                        ),
+                        kind: alpha2_media::DecodeRequestKind::Seek,
+                        generation: 1,
+                    },
+                    &CancelToken::default(),
+                )
+                .expect("seek")
+                .event;
+            let DecodeEvent::Audio(block) = event else {
+                panic!("{event:?}");
+            };
+            (block.start_sample..)
+                .zip(&block.channels[0])
+                .any(|(at, heard)| (heard - sample(at)).abs() > 1e-6)
+        })
+        .collect::<Vec<_>>();
+    fs::remove_file(&path).expect("remove");
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

@@ -5,7 +5,7 @@ const ENCODER_SAMPLE_RATES = {
     8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000,
     64_000, 88_200, 96_000,
   ],
-  opus: [8_000, 12_000, 16_000, 24_000, 48_000],
+  opus: [48_000],
 } as const;
 
 /** AAC-LC, as native hosts encode; mediabunny would pick HE-AAC at 24 kHz and below. */
@@ -17,9 +17,9 @@ const RATE_PROBE_TIMEOUT_MS = 1_500;
 const aacOutputRates = new Map<string, Promise<number | undefined>>();
 
 /**
- * The rate to encode `codec` audio at for a project at `sampleRate`: the project rate if supported,
- * else the nearest higher supported rate, else the nearest lower; `null` for none. Pass it to
- * {@link MediabunnySink} as `audioSampleRate`.
+ * The rate to encode `codec` audio at for a project at `sampleRate`: 48 kHz for Opus; for AAC the
+ * project rate if supported, else the nearest higher supported rate, else the nearest lower; `null`
+ * for none. Pass it to {@link MediabunnySink} as `audioSampleRate`.
  */
 export async function audioEncoderSampleRate(
   codec: "aac" | "opus",
@@ -32,7 +32,7 @@ export async function audioEncoderSampleRate(
   const rate = options.sampleRate;
   const carried: readonly number[] = ENCODER_SAMPLE_RATES[codec];
   const candidates = new Set([
-    ...(codec === "opus" || carried.includes(rate) ? [rate] : []),
+    ...(carried.includes(rate) ? [rate] : []),
     ...carried.filter((candidate) => candidate > rate),
     ...carried.filter((candidate) => candidate < rate).reverse(),
   ]);

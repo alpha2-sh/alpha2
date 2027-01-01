@@ -7,7 +7,6 @@ import { decoderOrderKey, decoderPlaneOrder } from "../decoder-order.js";
 import type { TrackDecodeFacts } from "../hdr-frames.js";
 import {
   type AudioDecoderRefillRequest,
-  audioFrameGrid,
   type AudioSpeaker,
   type BrowserAudioBlock,
   type BrowserAudioDecoder,
@@ -16,6 +15,7 @@ import {
 } from "../media.js";
 import { mediaSource } from "../media-source.js";
 import { AudioTrackSink } from "./audio-track-sink.js";
+import { soundPlaces } from "./audio-places.js";
 import { readSoundEdits } from "./sound-edits.js";
 import { DecodeRun, type DecodedSpan, type DecodeTrack } from "./decode-run.js";
 import { probeAudioDecode, streamSound } from "./probe.js";
@@ -27,7 +27,6 @@ import {
   byteReader,
   DEFAULT_STALL_TIMEOUT_MS,
   defaultAudioTrack,
-  firstPacketTimes,
   type MediabunnyInput,
   removedEncoderDelay,
 } from "./shared.js";
@@ -38,7 +37,7 @@ const SOURCE_SAMPLE_RATES = { min: 1_000, max: 768_000 } as const;
 
 /**
  * Optional mediabunny audio demux/decode adapter with project-rate resampling, placing samples as
- * a native host does (including the {@link audioFrameGrid}). Keeps every channel, 1 to
+ * a native host does. Keeps every channel, 1 to
  * {@link MAX_AUDIO_CHANNELS}, reordered to `FFmpeg`'s plane order where a browser decoder differs
  * (Safari's AAC).
  */
@@ -160,6 +159,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     );
     const decodable = await probeAudioDecode(
       sourceId,
+      resource,
       track,
       declared,
       description,
@@ -199,17 +199,15 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     }
     const removedDelay = await removedEncoderDelay(resource, track);
     const edits = await readSoundEdits(resource, track);
-    const first = await firstPacketTimes(track, new EncodedPacketSink(track));
-    const grid =
-      first === undefined || edits.length > 0
+    const places =
+      edits.length > 0
         ? undefined
-        : audioFrameGrid(
-            first.timestamps.map(
-              (timestamp) =>
-                timestamp + Math.round(removedDelay * first.resolution),
-            ),
-            first.resolution,
+        : await soundPlaces(
+            track,
+            binding,
+            description,
             sourceRate,
+            removedDelay,
           );
     return new MediabunnyAudioDecoder(
       {
@@ -224,7 +222,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
             ? undefined
             : planeOrder,
         sourceRate,
-        grid,
+        places,
         preroll: binding.audioSeekPreroll(
           track.codec ?? undefined,
           description ?? undefined,
@@ -391,6 +389,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
       this.#run = undefined;
       this.#resampler?.resampler.free?.();
       this.#resampler = undefined;
+      this.#track.places?.free();
       this.#input.dispose();
     }
   }

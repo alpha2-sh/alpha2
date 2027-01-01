@@ -307,8 +307,8 @@ impl WebProcessSession {
     }
 
     /// How a WAV file of `channels` channels of the audio output `output` names its speakers, as
-    /// JSON: `{ channelMask, planeOrder }`. `channelMask` is `null` for a plain header, and
-    /// `planeOrder` lists the planes in the order a frame holds them.
+    /// JSON: `{ channelMask, planeOrder }`. `channelMask` is 0 for speakers a mask cannot name,
+    /// and `planeOrder` lists the planes in the order a frame holds them.
     ///
     /// # Errors
     /// After `finish`.

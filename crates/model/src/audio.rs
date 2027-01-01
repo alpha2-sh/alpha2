@@ -718,7 +718,8 @@ pub struct AudioProperties {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<u32>,
     /// What each project channel plays of the stream's channels. Absent plays every channel,
-    /// folded by speaker position.
+    /// folded by speaker position; a stream of one channel plays on both sides, whatever speaker
+    /// it names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_map: Option<ChannelMap>,
 }

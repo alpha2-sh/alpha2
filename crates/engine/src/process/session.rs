@@ -20,7 +20,7 @@ pub const MAX_MASK_PIXELS: u64 = 2048 * 2048;
 /// Maximum RIFF WAV payload and header size in bytes (32-bit RIFF chunk limit).
 pub const MAX_WAV_RIFF_BYTES: u64 = u32::MAX as u64;
 
-const WAV_EXTENSIBLE_HEADER_OVERHEAD: u64 = 60;
+const WAV_FLOAT_HEADER_OVERHEAD: u64 = 72;
 
 /// The sample index at `rate` corresponding to the start of a request range.
 ///
@@ -819,11 +819,11 @@ fn wav_holds(output: &str, frames: i64, rate: u32, channels: u32) -> Result<(), 
     let bytes = u64::try_from(frames)
         .unwrap_or(0)
         .saturating_mul(frame_bytes)
-        .saturating_add(WAV_EXTENSIBLE_HEADER_OVERHEAD);
+        .saturating_add(WAV_FLOAT_HEADER_OVERHEAD);
     if bytes <= MAX_WAV_RIFF_BYTES {
         return Ok(());
     }
-    let most = (MAX_WAV_RIFF_BYTES - WAV_EXTENSIBLE_HEADER_OVERHEAD) / frame_bytes;
+    let most = (MAX_WAV_RIFF_BYTES - WAV_FLOAT_HEADER_OVERHEAD) / frame_bytes;
     Err(SessionError::OutputTooLarge {
         output: output.to_owned(),
         bytes,

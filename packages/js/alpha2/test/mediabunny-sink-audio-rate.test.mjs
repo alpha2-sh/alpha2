@@ -190,6 +190,27 @@ test("the encoder's rate is the project's where the encoder takes it, else the n
   );
 });
 
+test("Opus is encoded at 48 kHz whatever the project's rate", async () => {
+  const given = globalThis.AudioEncoder;
+  globalThis.AudioEncoder = {
+    isConfigSupported: async (config) => ({ supported: true, config }),
+  };
+  try {
+    for (const sampleRate of [8_000, 11_025, 24_000, 44_100, 48_000, 96_000])
+      assert.equal(
+        await audioEncoderSampleRate("opus", {
+          sampleRate,
+          numberOfChannels: 1,
+          bitrate: BITRATE,
+        }),
+        48_000,
+        `${sampleRate} Hz`,
+      );
+  } finally {
+    globalThis.AudioEncoder = given;
+  }
+});
+
 test(
   "a project at a rate the encoder does not take is converted by the engine's converter",
   { skip: needsWasm },
