@@ -50,6 +50,12 @@ impl ActiveIndex {
         self.opaque_sources = sources;
     }
 
+    /// Forgets that `source` is opaque and of a known shape, until [`Self::set_opaque_sources`]
+    /// tells it again. Returns whether it was told.
+    pub fn withdraw_opaque_source(&mut self, source: &SourceId) -> bool {
+        self.opaque_sources.remove(source).is_some()
+    }
+
     /// What [`Self::set_opaque_sources`] was told.
     #[must_use]
     pub const fn opaque_sources(

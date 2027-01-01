@@ -643,7 +643,11 @@ test("a browser that refuses Web Locks replaces proxies as one without them", as
   }
 });
 
-test("a replacement that does not fit in storage leaves the kept proxy, whether or not files move", async () => {
+test("a replacement that does not fit in storage leaves the kept proxy, whether or not files move", async (t) => {
+  const stopped = t.mock.method(
+    ReadableStreamDefaultReader.prototype,
+    "cancel",
+  );
   const refusedMove = async () => {
     throw new DOMException("not here", "InvalidModificationError");
   };
@@ -672,6 +676,12 @@ test("a replacement that does not fit in storage leaves the kept proxy, whether 
         store.generate(input, made_from(hashA), { longEdge: 32 }),
         { code: "storage_quota_exceeded", operation: "proxy" },
       );
+      assert.ok(
+        stopped.mock.calls.some(
+          ({ arguments: [reason] }) => reason?.name === "QuotaExceededError",
+        ),
+      );
+      stopped.mock.resetCalls();
       assert.deepEqual(bytesOf(opfs, hashA), before);
       assert.deepEqual(opfs.files(), [`${hashA}.json`, `${hashA}.mp4`]);
       full = false;

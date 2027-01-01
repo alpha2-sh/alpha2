@@ -40,6 +40,7 @@ import {
   type OutputCap,
   type PluginRecord,
 } from "./plugin-emits.js";
+import { streamReader } from "./stream-reader.js";
 
 export {
   MAX_ABOUT_AUTHOR_CHARS,
@@ -281,30 +282,28 @@ async function fetchBytes(
       "PLUGIN_FETCH_FAILED",
       `${url.href}: HTTP ${response.status}`,
     );
-  const reader = response.body?.getReader();
-  if (reader === undefined) {
+  if (!response.body) {
     const whole = new Uint8Array(await response.arrayBuffer());
     if (whole.byteLength > limit) throw refuse(whole.byteLength);
     onChunk?.(whole.byteLength);
     return whole;
   }
+  const reader = streamReader(response.body, signal);
   const chunks: Uint8Array[] = [];
   let loaded = 0;
-  for (;;) {
-    let read: ReadableStreamReadResult<Uint8Array>;
-    try {
-      read = await reader.read();
-    } catch (cause) {
-      throw failed(cause);
+  try {
+    for (;;) {
+      const chunk = await reader.read().catch((cause: unknown) => {
+        throw failed(cause);
+      });
+      if (chunk === undefined) break;
+      loaded += chunk.byteLength;
+      if (loaded > limit) throw refuse(loaded);
+      chunks.push(chunk);
+      onChunk?.(loaded);
     }
-    if (read.done) break;
-    loaded += read.value.byteLength;
-    if (loaded > limit) {
-      await reader.cancel().catch(() => {});
-      throw refuse(loaded);
-    }
-    chunks.push(read.value);
-    onChunk?.(loaded);
+  } finally {
+    reader.close();
   }
   const bytes = new Uint8Array(loaded);
   let at = 0;

@@ -689,6 +689,33 @@ test(
 );
 
 test(
+  "aborting loadPlugin ends a download that waits and tells its source to stop",
+  { skip },
+  async () => {
+    const reason = new Error("stopped");
+    const stop = new AbortController();
+    const told = [];
+    await assert.rejects(
+      hostedPlugin({
+        serve: () =>
+          new Response(
+            new ReadableStream({
+              pull() {
+                setTimeout(() => stop.abort(reason));
+                return new Promise(() => {});
+              },
+              cancel: (why) => void told.push(why),
+            }),
+          ),
+        options: { signal: stop.signal },
+      }),
+      (error) => error.code === "PLUGIN_FETCH_FAILED" && error.cause === reason,
+    );
+    assert.deepEqual(told, [reason]);
+  },
+);
+
+test(
   "loadPlugin checks the manifest before it fetches a file",
   { skip },
   async () => {

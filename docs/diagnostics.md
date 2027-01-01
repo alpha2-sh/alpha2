@@ -26,7 +26,7 @@ Every surface takes the same options and answers the same report as JSON:
 | `facts`, `templates`, `theme` | | A spec only: facts about the files it names (as `requirements` asks for them), the node templates it may use, its theme. With facts the spec is compiled; without, it is compiled only when it names no file. |
 | `data`, `templates` | | A template only: the data to bind it to (sample data when absent), the node templates it may use. |
 
-The command lines print the text rendering (`--json` prints the report), write the fixed document with `--fix --output FILE`, and exit 1 when the document has an error. Without `--kind` the kind is taken from the document. A document with problems is an answer, not a failure: the host operation answers `ok: true` with the report.
+The command lines print the text rendering (`--json` prints the report), write the fixed document with `--fix --output FILE` (the document itself or a new file; another existing file needs `--overwrite`), and exit 1 when the document has an error. Without `--kind` the kind is taken from the document. A document with problems is an answer, not a failure: the host operation answers `ok: true` with the report.
 
 ## The report
 

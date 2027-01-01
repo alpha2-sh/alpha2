@@ -304,6 +304,39 @@ export interface TimelineAudioSource {
   >;
 }
 
+/** What part of the timeline an {@link AudioPump} plays, in samples, `end` exclusive. */
+export interface AudioPumpRange {
+  readonly start: number;
+  readonly end: number;
+  /** Plays on from `start` at `end`, without a gap; otherwise silence follows `end`. */
+  readonly loop: boolean;
+}
+
+/** The timeline sample that plays at `run`, a position that counts on where `range` loops. */
+export function loopedSample(
+  run: number,
+  range: AudioPumpRange | null | undefined,
+): number {
+  return range?.loop && run >= range.end
+    ? range.start + ((run - range.start) % (range.end - range.start))
+    : run;
+}
+
+function checkedRange(range: AudioPumpRange | null): AudioPumpRange | null {
+  if (range === null) return null;
+  const { start, end, loop } = range;
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 0 ||
+    end <= start
+  )
+    throw new RangeError(
+      "an audio pump range must hold at least one sample, from a non-negative whole one to a later whole one",
+    );
+  return { start, end, loop };
+}
+
 /** Tuning for an {@link AudioPump}. */
 export interface AudioPumpOptions {
   /**
@@ -313,6 +346,8 @@ export interface AudioPumpOptions {
   readonly blockFrames?: number;
   /** Ring fill to maintain, in samples per channel. Defaults to half the ring capacity. */
   readonly targetFrames?: number;
+  /** See {@link AudioPump.setRange}. */
+  readonly range?: AudioPumpRange | null;
   /**
    * Called with missing source IDs. {@link AudioPump.fill} awaits it and then stops; call `fill`
    * again once the media is supplied.
@@ -327,7 +362,7 @@ export interface AudioPumpOptions {
  * scheduler; this package owns no clock.
  *
  * The constructor throws `RangeError` when `startSample` is not a non-negative integer, or
- * `blockFrames` or `targetFrames` is not a positive one.
+ * `blockFrames` or `targetFrames` is not a positive one, or `range` is refused by `setRange`.
  */
 export class AudioPump {
   readonly #source: TimelineAudioSource;
@@ -339,6 +374,7 @@ export class AudioPump {
   ) => Promise<void> | void;
   #nextSample: number;
   #startSample: number;
+  #range: AudioPumpRange | null;
   #running = false;
   // Aborted and replaced on every seek, marking in-flight mixes stale.
   #position = new AbortController();
@@ -364,6 +400,7 @@ export class AudioPump {
       options.targetFrames ?? Math.floor(ring.capacity / 2),
       "targetFrames",
     );
+    this.#range = checkedRange(options.range ?? null);
     this.#onRefill = options.onRefill;
   }
 
@@ -372,9 +409,28 @@ export class AudioPump {
     return this.#source.sampleRate;
   }
 
-  /** Absolute sample index the next mixed block starts at. */
+  /**
+   * Absolute sample index the next mixed block starts at. In a looped range it counts on past the
+   * end; `loopedSample` tells the timeline sample.
+   */
   get position(): number {
     return this.#nextSample;
+  }
+
+  /** The range set with {@link setRange}; `null` for the whole timeline. */
+  get range(): AudioPumpRange | null {
+    return this.#range;
+  }
+
+  /**
+   * Plays only up to `range.end`, then silence or, with `loop`, from `range.start` again. Playing
+   * may start before the range. Counts from the next mixed block; what is buffered stays, so a range
+   * that changes what is buffered needs a {@link seek} too.
+   *
+   * @throws RangeError when `range` is empty or an end is not a non-negative integer.
+   */
+  setRange(range: AudioPumpRange | null): void {
+    this.#range = checkedRange(range);
   }
 
   /** Absolute sample index playback last started at or was sought to. */
@@ -412,16 +468,26 @@ export class AudioPump {
     let written = 0;
     try {
       while (this.#ring.available < this.#targetFrames) {
-        const frames = Math.min(this.#blockFrames, this.#ring.writable);
+        const range = this.#range;
+        const sample = loopedSample(this.#nextSample, range);
+        const left =
+          range && sample < range.end ? range.end - sample : Infinity;
+        const frames = Math.min(this.#blockFrames, this.#ring.writable, left);
         if (frames <= 0) break;
+        if (range && sample >= range.end) {
+          const silence = new Float32Array(frames);
+          const accepted = this.#ring.write(
+            Array.from({ length: this.#source.channels }, () => silence),
+            frames,
+          );
+          this.#nextSample += accepted;
+          written += accepted;
+          continue;
+        }
         const position = this.#position;
         let step: Awaited<ReturnType<TimelineAudioSource["mix"]>>;
         try {
-          step = await this.#source.mix(
-            this.#nextSample,
-            frames,
-            position.signal,
-          );
+          step = await this.#source.mix(sample, frames, position.signal);
         } catch (error) {
           if (position.signal.aborted) continue;
           throw error;
@@ -552,8 +618,13 @@ export class AudioPlaybackClock {
     return this.#latency().seconds;
   }
 
-  /** Absolute sample being heard now, at the project rate. */
+  /** Absolute timeline sample being heard now, at the project rate; it wraps in a looped range. */
   get sample(): number {
+    return loopedSample(this.runSample, this.#pump.range);
+  }
+
+  /** As {@link sample}, but counting on past the end of a looped range. */
+  get runSample(): number {
     const rate = this.#pump.sampleRate;
     const latency =
       (this.#latency().seconds + this.#offset) * rate +

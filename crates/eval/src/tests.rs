@@ -2363,6 +2363,103 @@ fn a_clip_under_an_opaque_cover_needs_no_source() {
     }
 }
 
+fn covering_needs(project: &Project, index: &ActiveIndex) -> Vec<String> {
+    frame_needs(project, index, MediaTime(500))
+        .expect("needs")
+        .into_iter()
+        .filter(|need| need.covers)
+        .map(|need| need.source_id.as_str().to_owned())
+        .collect()
+}
+
+fn told(project: &Project, opaque: &[&str]) -> ActiveIndex {
+    let mut index = ActiveIndex::build(project).expect("valid project");
+    index.set_opaque_sources(
+        opaque
+            .iter()
+            .map(|source| (id(SourceId::new, source), FILLS))
+            .collect(),
+    );
+    index
+}
+
+#[test]
+fn the_need_of_the_picture_that_hides_others_is_named() {
+    let none = [] as [&str; 0];
+    let all = ["under", "cover", "over"];
+    let project = stacked_project(&all);
+    let covering =
+        |project: &Project, opaque: &[&str]| covering_needs(project, &told(project, opaque));
+    assert_eq!(covering(&project, &[]), none);
+    assert_eq!(covering(&project, &["cover"]), ["cover"]);
+    assert_eq!(covering(&project, &all), ["over"]);
+    assert_eq!(
+        covering(&project, &["under"]),
+        none,
+        "nothing lies under it"
+    );
+
+    let mut moved = stacked_project(&all);
+    moved.timeline.tracks[1].clips[0].visual.position = constant(Vec2::new(0.6, 0.5)).into();
+    assert_eq!(covering(&moved, &["cover"]), none);
+
+    let mut unseen = stacked_project(&all);
+    unseen.timeline.tracks[0].clips[0].visual.opacity = constant(0.0);
+    assert_eq!(covering(&unseen, &["cover"]), none, "it hides nothing");
+
+    let mut filled = stacked_project(&all);
+    filled.sources[1] = serde_json::from_value(serde_json::json!({
+        "id": "cover", "kind": "generated",
+        "generator": { "type": "fill", "paint": { "type": "solid",
+            "color": { "red": 1.0, "green": 0.0, "blue": 0.0, "alpha": 1.0 } } } }))
+    .expect("a fill");
+    assert_eq!(covering(&filled, &["cover"]), none, "no host supplies it");
+
+    let mut captioned = stacked_project(&["cover"]);
+    let mut captions = Track::new(id(TrackId::new, "captions"), "captions", TrackKind::Caption);
+    captions.captions = Some(
+        serde_json::from_value(serde_json::json!({ "style": {},
+            "cues": [{ "timeline_range": { "start": 0, "end": 1_000 }, "text": "low" }] }))
+        .expect("captions"),
+    );
+    captioned.timeline.tracks.insert(0, captions);
+    assert_eq!(covering(&captioned, &["cover"]), ["cover"]);
+}
+
+#[test]
+fn a_covering_picture_that_a_matte_reads_too_is_named() {
+    let mut project = stacked_project(&["matte", "under", "cover", "over"]);
+    project.timeline.tracks[0].clips[0].source_id = id(SourceId::new, "cover");
+    project.timeline.tracks[3].clips[0].matte = Some(alpha2_model::Matte {
+        source: id(ClipId::new, "matte"),
+        mode: alpha2_model::MatteMode::Alpha,
+    });
+    let index = told(&project, &["cover"]);
+    assert_eq!(covering_needs(&project, &index), ["cover"]);
+}
+
+#[test]
+fn a_withdrawn_source_hides_nothing_until_it_is_told_again() {
+    let project = stacked_project(&["under", "cover", "over"]);
+    let mut index = told(&project, &["cover"]);
+    let needed = |index: &ActiveIndex| {
+        frame_needs(&project, index, MediaTime(500))
+            .expect("needs")
+            .into_iter()
+            .map(|need| need.source_id.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let cover = id(SourceId::new, "cover");
+    assert_eq!(needed(&index), ["cover", "over"]);
+    assert!(!index.withdraw_opaque_source(&id(SourceId::new, "over")));
+    assert!(index.withdraw_opaque_source(&cover));
+    assert!(!index.withdraw_opaque_source(&cover));
+    assert_eq!(needed(&index), ["under", "cover", "over"]);
+    assert_eq!(covering_needs(&project, &index), [] as [&str; 0]);
+    index.set_opaque_sources([(cover, FILLS)].into());
+    assert_eq!(needed(&index), ["cover", "over"]);
+}
+
 #[test]
 fn only_a_picture_of_the_canvas_shape_covers() {
     let project = stacked_project(&["under", "cover"]);

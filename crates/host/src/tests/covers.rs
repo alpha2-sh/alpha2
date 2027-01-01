@@ -271,3 +271,69 @@ fn an_opaque_still_of_the_canvas_shape_hides_what_lies_under_it() {
         assert_eq!(needed, expected, "{}", overlay.display());
     }
 }
+
+fn with_density(jpeg: &[u8], across: u16, down: u16) -> Vec<u8> {
+    let mut segment = b"\xff\xe0\0\x10JFIF\0\x01\x01\0".to_vec();
+    segment.extend_from_slice(&across.to_be_bytes());
+    segment.extend_from_slice(&down.to_be_bytes());
+    segment.extend_from_slice(&[0, 0]);
+    let mut bytes = jpeg[..2].to_vec();
+    bytes.extend_from_slice(&segment);
+    bytes.extend_from_slice(&jpeg[2..]);
+    bytes
+}
+
+#[test]
+fn a_still_is_drawn_in_its_stored_shape_whatever_its_print_resolution() {
+    let directory = scratch_directory("still-densities");
+    let png = |density: Option<(u32, u32)>| {
+        png_of(
+            (png::ColorType::Rgb, png::BitDepth::Eight),
+            |encoder| {
+                encoder.set_pixel_dims(density.map(|(xppu, yppu)| png::PixelDimensions {
+                    xppu,
+                    yppu,
+                    unit: png::Unit::Unspecified,
+                }));
+            },
+            |left| vec![if left { 200 } else { 40 }, 90, 30],
+        )
+    };
+    let jpeg = std::fs::read(corpus("exif-orientation-1.jpg")).expect("JPEG");
+    let host = || {
+        create_host_with(
+            VideoDecodePolicy::Software,
+            crate::config::RendererPolicy::Cpu,
+        )
+        .expect("host")
+    };
+    let pixels = |name: &str, bytes: &[u8]| {
+        let overlay = directory.join(name);
+        std::fs::write(&overlay, bytes).expect("write");
+        let output = directory.join(format!("{name}.still.png"));
+        let request = json!({
+            "protocolVersion": 2, "requestId": "density", "operation": "still",
+            "project": over_blue(SIZE, "overlay"), "assets": {"overlay": overlay},
+            "stills": [{"time": 0, "output": output}]
+        });
+        host()
+            .handle(
+                parse_request(&request.to_string()).expect("a still request"),
+                &mut |_| Ok(()),
+            )
+            .expect("a still");
+        super::stills::read_png(&output).1
+    };
+    let plain = pixels("plain.png", &png(None));
+    for (across, down) in [(2, 1), (1, 2)] {
+        let dense = pixels("dense.png", &png(Some((across, down))));
+        assert!(dense == plain, "a PNG of {across}:{down}");
+        std::fs::remove_file(directory.join("dense.png.still.png")).expect("remove");
+    }
+    let plain = pixels("plain.jpg", &jpeg);
+    for (across, down) in [(2, 1), (1, 2)] {
+        let dense = pixels("dense.jpg", &with_density(&jpeg, across, down));
+        assert!(dense == plain, "a JPEG of {across}:{down}");
+        std::fs::remove_file(directory.join("dense.jpg.still.png")).expect("remove");
+    }
+}

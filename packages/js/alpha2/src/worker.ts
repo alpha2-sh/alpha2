@@ -23,6 +23,7 @@ import {
   type GpuLossReport,
   type RecoveryStep,
   type SurfaceProbe,
+  cpuAfterLoss,
 } from "./gpu-recovery.js";
 import {
   createGpuRenderer,
@@ -833,7 +834,7 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
       wasm = made.wasm;
       choice = {
         ...made.choice,
-        rendererReason: `the GPU was lost: ${step.reason}`,
+        rendererReason: cpuAfterLoss(step.reason),
       };
     } else {
       wasm = await createGpuRenderer(

@@ -779,6 +779,77 @@ test("a ripple that reaches every track moves markers and timeline data with it"
   assert.deepEqual(e.document.project.data[0].times, [0, S]);
 });
 
+const SINGLE = [
+  ["a", 0, 4],
+  ["b", 4, 6],
+  ["c", 6, 10],
+];
+function exporting(exportRange, lock = true) {
+  const clips = SINGLE.map(([id, start, end]) => ({
+    id,
+    source_id: "v",
+    timeline_range: { start: start * S, end: end * S },
+    source_range: { start: 0, end: (end - start) * S },
+  }));
+  const single = document();
+  const e = createEditor({
+    document: createDocument({
+      ...single.project,
+      timeline: {
+        tracks: [
+          { id: "V1", name: "V", kind: "video", clips },
+          { id: "V2", name: "W", kind: "video", clips: [] },
+        ],
+      },
+    }),
+  });
+  if (lock)
+    e.dispatch({ type: "track.metadata", id: "V2", patch: { syncLock: true } });
+  const [start, end] = exportRange;
+  const set = e.dispatch({
+    type: "metadata.update",
+    patch: { exportRange: { start: start * S, end: end * S } },
+  });
+  assert.equal(set.ok, true, set.error?.message);
+  return e;
+}
+const exported = (e) => {
+  const range = e.document.metadata.exportRange;
+  return range && [range.start / S, range.end / S];
+};
+
+test("the export range follows a ripple that reaches every track", () => {
+  const closing = { type: "clip.delete", id: "b", ripple: true };
+  const opening = {
+    type: "clip.trim",
+    id: "b",
+    edge: "end",
+    at: 7 * S,
+    ripple: true,
+  };
+  for (const [name, before, command, after] of [
+    ["after the closed time", [6, 10], closing, [4, 8]],
+    ["before the closed time", [1, 4], closing, [1, 4]],
+    ["around the closed time", [3, 7], closing, [3, 5]],
+    ["inside the closed time", [4.5, 5.5], closing, null],
+    ["over its start", [5, 8], closing, [4, 6]],
+    ["over its end", [2, 5], closing, [2, 4]],
+    ["after the opened time", [6, 10], opening, [7, 11]],
+    ["around the opened time", [5, 8], opening, [5, 9]],
+    ["up to the opened time", [2, 6], opening, [2, 6]],
+  ]) {
+    const e = exporting(before);
+    const result = e.dispatch(command);
+    assert.equal(result.ok, true, `${name}: ${result.error?.message}`);
+    assert.deepEqual(exported(e), after, name);
+    e.undo();
+    assert.deepEqual(exported(e), before, name);
+  }
+  const alone = exporting([6, 10], false);
+  alone.dispatch(closing);
+  assert.deepEqual(exported(alone), [6, 10]);
+});
+
 test("a ripple that leaves a track behind moves neither markers nor timeline data", () => {
   const three = document();
   const project = {

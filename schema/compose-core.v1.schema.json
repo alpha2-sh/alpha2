@@ -8040,6 +8040,42 @@
         },
         {
           "additionalProperties": false,
+          "description": "A circle, in pixels as round on a wide area as on a square one.",
+          "properties": {
+            "center": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim2"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Center. Default `[0.5, 0.5]`."
+            },
+            "radius": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Radius as a fraction of half the area's diagonal: 1 reaches the corners from the\nmiddle. Default 0.5."
+            },
+            "shape": {
+              "const": "circle",
+              "type": "string"
+            }
+          },
+          "required": [
+            "shape"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A regular polygon.",
           "properties": {
             "center": {
@@ -9217,6 +9253,68 @@
                 }
               ],
               "description": "Width and height. Default `[1, 1]`."
+            }
+          },
+          "required": [
+            "shape"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A circle, in pixels as round on a wide area as on a square one.",
+          "properties": {
+            "center": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim2"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Center. Default `[0.5, 0.5]`."
+            },
+            "feather": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Edge softness, as a fraction of the area's shorter side. Default 0."
+            },
+            "invert": {
+              "description": "Keeps the outside of the outline instead.",
+              "type": "boolean"
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MaskMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`add` (default; the first adds to nothing), `subtract` or `intersect`."
+            },
+            "radius": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Radius as a fraction of half the area's diagonal: 1 reaches the corners from the\nmiddle. Default 0.5."
+            },
+            "shape": {
+              "const": "circle",
+              "type": "string"
             }
           },
           "required": [

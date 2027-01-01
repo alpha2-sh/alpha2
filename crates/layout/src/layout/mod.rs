@@ -6,6 +6,7 @@
 //! measured and when drawn.
 
 mod resolve;
+mod tree;
 
 #[cfg(test)]
 mod tests;

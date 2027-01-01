@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,7 @@ from conftest import corpus
 
 import alpha2
 from alpha2 import ProjectBuilder, _native, compose, validate_project
+from alpha2._output import output_file, write_output
 from alpha2.diagnostics import document_kind
 
 
@@ -140,9 +143,9 @@ def test_plugin_manifests_are_diagnosed_directly_and_through_dispatch() -> None:
         alpha2.diagnose_plugin_manifest({"abi": float("nan")})
 
 
-def run_cli(*arguments: str) -> subprocess.CompletedProcess[str]:
+def run_cli(*arguments: str, before: Sequence[str] = ()) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-m", "alpha2", "diagnose", *arguments],
+        [*before, sys.executable, "-m", "alpha2", "diagnose", *arguments],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -183,6 +186,89 @@ def test_the_command_line_prints_the_text_and_exits_one_on_an_error(tmp_path: Pa
     assert run_cli(str(valid), "--output", str(output)).returncode == 2
     missing = run_cli(str(tmp_path / "none.json"))
     assert missing.returncode == 2 and "IO_ERROR" in missing.stderr
+
+
+def broken_project(path: Path, name: str = "Project") -> tuple[str, dict[str, Any]]:
+    project = corpus("builder-tutorial-project.json")
+    project["name"] = name
+    text = json.dumps(project)[:-1] + ",}"
+    path.write_text(text, encoding="utf-8")
+    return text, project
+
+
+def read_json(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_the_output_replaces_only_the_input_without_overwrite(tmp_path: Path) -> None:
+    file, notes = tmp_path / "project.json", tmp_path / "notes.txt"
+    _, project = broken_project(file)
+    notes.write_text("precious notes", encoding="utf-8")
+    notes.chmod(0o640)
+    refused = run_cli(str(file), "--fix", "--output", str(notes))
+    assert refused.returncode == 2 and refused.stdout == "", refused
+    assert f"{notes} exists; pass --overwrite to replace it" in refused.stderr
+    assert notes.read_text(encoding="utf-8") == "precious notes"
+    replaced = run_cli(str(file), "--fix", "--output", str(notes), "--overwrite")
+    assert replaced.returncode == 0, replaced
+    assert read_json(notes) == project
+    if sys.platform != "win32":
+        assert stat.S_IMODE(notes.stat().st_mode) == 0o640
+    assert run_cli(str(file), "--fix", "--output", str(file)).returncode == 0
+    assert read_json(file) == project
+    assert run_cli(str(file), "--fix", "--overwrite").returncode == 2
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["notes.txt", "project.json"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege")
+def test_the_output_is_written_through_a_link_and_into_a_stream(tmp_path: Path) -> None:
+    file, link, dangling = (tmp_path / name for name in ("project.json", "link", "dangling"))
+    text, project = broken_project(file)
+    link.symlink_to(file)
+    dangling.symlink_to("made.json")
+    assert run_cli(str(file), "--fix", "--output", str(dangling)).returncode == 0
+    assert dangling.is_symlink() and read_json(tmp_path / "made.json") == project
+    streamed = run_cli(str(file), "--fix", "--output", "/dev/stdout")
+    assert streamed.returncode == 0 and json.dumps(project)[1:-1] in streamed.stdout, streamed
+    assert file.read_text(encoding="utf-8") == text
+    assert run_cli(str(file), "--fix", "--output", str(link)).returncode == 0
+    assert link.is_symlink() and read_json(file) == project
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs ulimit")
+def test_a_full_disk_leaves_the_old_document(tmp_path: Path) -> None:
+    file = tmp_path / "project.json"
+    text, _ = broken_project(file, "N" * 8000)
+    failed = run_cli(
+        str(file),
+        "--fix",
+        "--output",
+        str(file),
+        before=["bash", "-c", 'ulimit -f 4; exec "$@"', "bash"],
+    )
+    assert failed.returncode == 2 and "IO_ERROR" in failed.stderr, failed
+    assert file.read_text(encoding="utf-8") == text
+    assert [path.name for path in tmp_path.iterdir()] == ["project.json"]
+
+
+def test_a_failed_write_leaves_the_old_file_and_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "project.json"
+    text, _ = broken_project(file)
+    target = output_file(str(file), str(file), overwrite=False)
+
+    def full(_: int) -> None:
+        raise OSError("the disk is full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("os.fsync", full)
+        with pytest.raises(OSError, match="the disk is full"):
+            write_output(target, "{}")
+    assert file.read_text(encoding="utf-8") == text
+    assert [path.name for path in tmp_path.iterdir()] == ["project.json"]
+    write_output(target, "{}")
+    assert file.read_text(encoding="utf-8") == "{}"
 
 
 @pytest.mark.parametrize("encoding", [None, "utf-8", "cp1252", "cp949"])
