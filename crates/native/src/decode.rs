@@ -7,8 +7,8 @@ use std::io::{Read, Seek};
 use std::time::{Duration, Instant};
 
 use crate::alpha::{AlphaCompanion, RawFrame};
+use crate::continuity::Continuity;
 use crate::expected_pictures::{ExpectedPictures, Missing};
-use crate::file_end::FileEnd;
 use crate::recovery::{
     DecodeDiagnostics, DecodePolicy, FfmpegRecovery, Recovery, WorkBudget,
     audio_timestamp_in_range, submit_packet,
@@ -134,7 +134,7 @@ pub fn probe(source: impl Into<SourceLocation>) -> Result<ProbeResult, DecodeErr
 
 /// Software video decoder with exact timestamp conversion and drain semantics.
 pub struct NativeDecoder {
-    file_end: FileEnd,
+    continuity: Continuity,
     pub(crate) input: DemuxInput,
     pub(crate) streams: Vec<StreamInfo>,
     pub(crate) video_index: usize,
@@ -349,7 +349,7 @@ enum AudioContinuity {
 /// the browser host) brings it to the project rate.
 pub struct NativeAudioDecoder {
     pub(crate) source: SourceLocation,
-    file_end: FileEnd,
+    continuity: Continuity,
     pub(crate) input: DemuxInput,
     input_position: InputPosition,
     pub(crate) streams: Vec<StreamInfo>,
@@ -562,7 +562,7 @@ impl NativeAudioDecoder {
         let channel_count = speakers.channels();
         let output_layout = ffmpeg_layout(&speakers)?;
         Ok(Self {
-            file_end: FileEnd::default(),
+            continuity: Continuity::of_sound(),
             source,
             input,
             input_position: InputPosition::Opened,
@@ -717,6 +717,7 @@ impl NativeAudioDecoder {
 
     /// Forgets everything decoded; the next output is no earlier than `first`.
     fn restart(&mut self, first: Option<i64>) {
+        self.continuity.sought();
         self.converter = None;
         self.timeline.restart(self.channel_count, first);
         self.pending.iter_mut().for_each(VecDeque::clear);
@@ -922,10 +923,19 @@ impl NativeAudioDecoder {
     fn end_input(&mut self, cancel: &CancelToken) -> Result<(), DecodeError> {
         self.demux_eof = true;
         if self
-            .file_end
-            .is_cut_off(&mut self.input, self.audio_index, cancel)?
+            .continuity
+            .lost_at_end(&mut self.input, self.audio_index, cancel)?
         {
             self.recovery.cut_off(None)?;
+        }
+        Ok(())
+    }
+
+    fn send_end(&mut self) -> Result<(), DecodeError> {
+        match self.decoder.send_packet(None) {
+            Ok(()) | Err(RsmpegError::DecoderFlushedError) => self.decoder_flushed = true,
+            Err(RsmpegError::DecoderFullError) => {}
+            Err(error) => self.recovery.error(error, "flush", None)?,
         }
         Ok(())
     }
@@ -970,15 +980,7 @@ impl NativeAudioDecoder {
             }
             if self.demux_eof {
                 if !self.decoder_flushed {
-                    match self.decoder.send_packet(None) {
-                        Ok(()) | Err(RsmpegError::DecoderFlushedError) => {}
-                        Err(RsmpegError::DecoderFullError) => continue,
-                        Err(error) => {
-                            self.recovery.error(error, "flush", None)?;
-                            continue;
-                        }
-                    }
-                    self.decoder_flushed = true;
+                    self.send_end()?;
                     continue;
                 }
                 if self.repair_audio == AudioContinuity::Damaged {
@@ -1016,9 +1018,10 @@ impl NativeAudioDecoder {
                 continue;
             }
             budget.advanced();
-            if packet.flags & i32::try_from(ffi::AV_PKT_FLAG_CORRUPT).expect("flag fits i32") != 0 {
-                self.recovery
-                    .corrupt("audio packet", crate::recovery::pts(packet.pts))?;
+            if self
+                .continuity
+                .is_corrupt(&packet, &mut self.input, &mut self.recovery, cancel)?
+            {
                 self.repair_audio = AudioContinuity::Damaged;
                 continue;
             }
@@ -1421,7 +1424,7 @@ impl NativeDecoder {
         let expected = ExpectedPictures::of(decoder.codec_id, &recipe.record());
         Ok(Self {
             time_base,
-            file_end: FileEnd::default(),
+            continuity: Continuity::of_pictures(),
             input,
             streams: probed.streams,
             video_index,
@@ -1604,7 +1607,7 @@ impl NativeDecoder {
         let expected = ExpectedPictures::of(decoder.codec_id, &recipe.record());
         Ok(Self {
             time_base,
-            file_end: FileEnd::default(),
+            continuity: Continuity::of_pictures(),
             input,
             streams: probed.streams,
             video_index,
@@ -1777,6 +1780,7 @@ impl NativeDecoder {
         self.recovery.reset_progress();
         self.times.flush();
         self.expected.flush();
+        self.continuity.sought();
         self.decoder.flush_buffers();
         if let Some(companion) = &mut self.alpha {
             companion.flush();
@@ -2153,8 +2157,8 @@ impl NativeDecoder {
     fn end_input(&mut self, cancel: &CancelToken) -> Result<(), DecodeError> {
         self.demux_eof = true;
         if self
-            .file_end
-            .is_cut_off(&mut self.input, self.video_index, cancel)?
+            .continuity
+            .lost_at_end(&mut self.input, self.video_index, cancel)?
         {
             self.recovery.cut_off(None)?;
         }
@@ -2228,9 +2232,10 @@ impl NativeDecoder {
             }
             budget.advanced();
             self.note_record(&packet);
-            if packet.flags & i32::try_from(ffi::AV_PKT_FLAG_CORRUPT).expect("flag fits i32") != 0 {
-                self.recovery
-                    .corrupt("video packet", crate::recovery::pts(packet.pts))?;
+            if self
+                .continuity
+                .is_corrupt(&packet, &mut self.input, &mut self.recovery, cancel)?
+            {
                 continue;
             }
             if self.next_record.is_none() {
