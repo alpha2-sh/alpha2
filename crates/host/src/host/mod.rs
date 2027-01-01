@@ -71,6 +71,8 @@ pub struct HostDevice {
     pub(crate) refuted_covers: crate::cover_check::RefutedCovers,
     #[cfg(all(target_os = "linux", feature = "hwencode"))]
     vulkan_encoded: std::sync::Mutex<Option<crate::smaller_export::LargestEncoded>>,
+    #[cfg(all(target_os = "linux", feature = "hwencode"))]
+    pub(crate) standing: crate::gpu_standing::GpuStanding,
     /// Blocks this device's drop forever when a test asks, as on a device that never goes idle.
     #[cfg(test)]
     _drop_stall: crate::teardown::injected::DropStall,
@@ -303,6 +305,8 @@ impl Host {
             refuted_covers: crate::cover_check::RefutedCovers::default(),
             #[cfg(all(target_os = "linux", feature = "hwencode"))]
             vulkan_encoded: std::sync::Mutex::default(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            standing: crate::gpu_standing::GpuStanding::default(),
         }))
     }
 
@@ -334,6 +338,8 @@ impl Host {
             refuted_covers: crate::cover_check::RefutedCovers::default(),
             #[cfg(all(target_os = "linux", feature = "hwencode"))]
             vulkan_encoded: std::sync::Mutex::default(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            standing: crate::gpu_standing::GpuStanding::default(),
         }))
     }
 
@@ -365,6 +371,8 @@ impl Host {
             refuted_covers: crate::cover_check::RefutedCovers::default(),
             #[cfg(all(target_os = "linux", feature = "hwencode"))]
             vulkan_encoded: std::sync::Mutex::default(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            standing: crate::gpu_standing::GpuStanding::default(),
         }))
     }
 
@@ -396,6 +404,8 @@ impl Host {
             refuted_covers: crate::cover_check::RefutedCovers::default(),
             #[cfg(all(target_os = "linux", feature = "hwencode"))]
             vulkan_encoded: std::sync::Mutex::default(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            standing: crate::gpu_standing::GpuStanding::default(),
         }))
     }
 
@@ -440,6 +450,8 @@ impl Host {
             refuted_covers: crate::cover_check::RefutedCovers::default(),
             #[cfg(all(target_os = "linux", feature = "hwencode"))]
             vulkan_encoded: std::sync::Mutex::default(),
+            #[cfg(all(target_os = "linux", feature = "hwencode"))]
+            standing: crate::gpu_standing::GpuStanding::default(),
         }))
     }
 

@@ -59,6 +59,10 @@ pub use diagnostic::{
     LossFlag, MAX_DIAGNOSTIC_MESSAGE_BYTES,
 };
 pub use error::{GpuAcquisitionStep, GpuError, GpuPollError};
+#[cfg(not(target_arch = "wasm32"))]
+pub use instance::keep_driver_loaded;
+#[cfg(all(feature = "serial-acquisition", not(target_arch = "wasm32")))]
+pub use instance::keep_no_instance_for_acquisitions;
 pub use instance::{
     Dx12Compiler, InstanceSettings, InstanceSettingsError, ShaderCompiler, configure_instances,
     dx12_shader_compiler, instance_descriptor, instance_settings, new_instance, shader_compiler_of,
