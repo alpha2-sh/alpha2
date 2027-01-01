@@ -608,7 +608,7 @@ pub fn audio_of_a_cut_off_file_fails_a_strict_decode(backend: &dyn Backend) -> O
 }
 
 /// The sound of `aac-joined.m4a` is that of its two parts one after the other: stereo at 44.1 kHz,
-/// then mono at 48 kHz at the level of a mix to both sides.
+/// then mono at 48 kHz on both sides.
 ///
 /// # Errors
 /// The part whose samples differ from the file it was made of.
@@ -638,7 +638,7 @@ pub fn audio_joined_parts_decode_as_the_parts(backend: &dyn Backend) -> Outcome 
         return Ok(());
     };
     let mut failures = Failures::default();
-    let mut compare = |part: &str, at: usize, alone: &[Vec<f32>], gain: f32| {
+    let mut compare = |part: &str, at: usize, alone: &[Vec<f32>]| {
         for (channel, samples) in joined.iter().enumerate() {
             let alone = &alone[channel.min(alone.len() - 1)][EDGE..JOIN - EDGE];
             let nearest = (at + EDGE - JITTER..=at + EDGE + JITTER)
@@ -647,7 +647,7 @@ pub fn audio_joined_parts_decode_as_the_parts(backend: &dyn Backend) -> Outcome 
                     samples
                         .iter()
                         .zip(alone)
-                        .map(|(joined, alone)| (joined - alone * gain).abs())
+                        .map(|(joined, alone)| (joined - alone).abs())
                         .fold(0.0, f32::max)
                 })
                 .fold(f32::MAX, f32::min);
@@ -656,12 +656,7 @@ pub fn audio_joined_parts_decode_as_the_parts(backend: &dyn Backend) -> Outcome 
             });
         }
     };
-    compare("the first part", 0, &first, 1.0);
-    compare(
-        "the second part",
-        JOIN + PRIMING,
-        &second,
-        std::f32::consts::FRAC_1_SQRT_2,
-    );
+    compare("the first part", 0, &first);
+    compare("the second part", JOIN + PRIMING, &second);
     failures.outcome()
 }

@@ -66,6 +66,8 @@ A file has sound when it has a track of one of these codecs: AAC, MP2, MP3, Opus
 
 Channels and sample rate are those of the decoded sound. Raw AAC does not say in its header whether spectral band replication or parametric stereo follows. A surface that did not decode records the header, and a comparison accepts twice the rate, with equal channels or mono against stereo.
 
+Sound joined without encoding may change its channels, rate or codec partway. Its channels are those of the part with the most, and its sample rate that of the first part. Browsers refuse such sound.
+
 ## Default track
 
 When a project, a clip or a request names no stream, the default track is read: the first track flagged as default, else the first. Only tracks of the codecs above count for sound. Every video track counts for pictures, so a video in an unsupported codec is reported and not replaced by another track. An attached picture never counts.

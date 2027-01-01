@@ -1003,6 +1003,7 @@ const PART: i64 = 9_600;
 struct Joined {
     parts: Vec<(TrackInfo, f32)>,
     unread: Option<usize>,
+    tail: i64,
     next: i64,
 }
 
@@ -1027,6 +1028,7 @@ impl Joined {
         Self {
             parts,
             unread: None,
+            tail: 0,
             next: 0,
         }
     }
@@ -1056,6 +1058,10 @@ impl ContainerReader for Joined {
         Ok(self.parts[index].0.clone())
     }
 
+    fn descriptions(&self, _track: TrackId) -> Vec<u32> {
+        (0..u32::try_from(self.parts.len()).expect("small")).collect()
+    }
+
     fn seek(&mut self, _track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
         self.next = pts.max(0) / 960 * 960;
         Ok(Some(self.next))
@@ -1069,7 +1075,9 @@ impl ContainerReader for Joined {
         };
         self.next += 960;
         let audio = info.audio.as_ref().expect("audio");
-        let samples = 960 * i64::from(audio.sample_rate) / 48_000 * i64::from(audio.channels);
+        let tail = if self.next % PART == 0 { self.tail } else { 0 };
+        let samples =
+            (960 + tail) * i64::from(audio.sample_rate) / 48_000 * i64::from(audio.channels);
         #[allow(clippy::cast_possible_truncation)]
         let value = (level * 32_768.0) as i16;
         Ok(Some(Packet {
@@ -1099,8 +1107,7 @@ fn a_join_of_another_rate_keeps_the_clock() {
     let mut stream = Joined::new(&parts).open();
     let (start, samples) = linear(&mut stream);
     assert_eq!((start, samples.len()), (0, 28_800));
-    let mono = 0.25 * std::f32::consts::FRAC_1_SQRT_2;
-    for (level, expected) in levels(&samples).into_iter().zip([0.5, mono, 0.125]) {
+    for (level, expected) in levels(&samples).into_iter().zip([0.5, 0.25, 0.125]) {
         assert!(
             (level - expected).abs() < 1e-3,
             "{level} against {expected}"
@@ -1127,13 +1134,46 @@ fn a_join_of_another_rate_keeps_the_clock() {
 }
 
 #[test]
+fn a_part_of_more_channels_widens_the_stream() {
+    let mut stream = Joined::new(&[(48_000, 1, 0.5), (48_000, 2, 0.25)]).open();
+    assert_eq!(stream.channels(), 2);
+    assert_eq!(stream.streams()[0].channels, Some(2));
+    let block = stream.next_block(&CancelToken::default()).expect("decode");
+    let block = block.expect("sound");
+    assert_eq!(
+        [block.channels[0][0], block.channels[1][0]].map(|level| (level * 1_000.0).round()),
+        [500.0; 2]
+    );
+    let (_, samples) = linear(&mut stream);
+    assert!((samples.last().expect("sound") - 0.25).abs() < 1e-3);
+}
+
+#[test]
+fn samples_past_the_start_of_the_next_part_are_not_played() {
+    let joined = Joined {
+        tail: 400,
+        ..Joined::new(&[(48_000, 2, 0.5), (48_000, 1, 0.25)])
+    };
+    let (_, samples) = linear(&mut joined.open());
+    assert!(samples[..9_600].iter().all(|sample| *sample > 0.49));
+    assert!(samples[9_600..].iter().all(|sample| *sample < 0.26));
+    assert_eq!(samples.len(), 19_600);
+}
+
+#[test]
 fn a_part_that_cannot_be_read_fails_after_the_samples_before_it() {
-    for joined in [
-        Joined {
-            unread: Some(1),
-            ..Joined::new(&[(48_000, 2, 0.5), (48_000, 1, 0.5)])
-        },
-        Joined::new(&[(48_000, 2, 0.5), (48_000, 0, 0.5)]),
+    for (joined, reason) in [
+        (
+            Joined {
+                unread: Some(1),
+                ..Joined::new(&[(48_000, 2, 0.5), (48_000, 1, 0.5)])
+            },
+            "a broken description",
+        ),
+        (
+            Joined::new(&[(48_000, 2, 0.5), (48_000, 0, 0.5)]),
+            "the sound from 0.200 s on: ",
+        ),
     ] {
         let mut stream = joined.open();
         let cancel = CancelToken::default();
@@ -1146,6 +1186,7 @@ fn a_part_that_cannot_be_read_fails_after_the_samples_before_it() {
             }
         };
         assert_eq!(frames, 9_600);
+        assert!(first.to_string().contains(reason), "{first}");
         assert_eq!(
             stream.next_block(&cancel).expect_err("again").to_string(),
             first.to_string()

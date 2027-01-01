@@ -550,6 +550,21 @@ impl ContainerReader for Mp4Reader {
         })
     }
 
+    fn descriptions(&self, track: TrackId) -> Vec<u32> {
+        let mut used = self
+            .tracks
+            .iter()
+            .zip(&self.states)
+            .filter(|(info, _)| info.id == track)
+            .flat_map(|(_, state)| &state.index.entries)
+            .map(|entry| entry.description)
+            .collect::<Vec<_>>();
+        used.dedup();
+        used.sort_unstable();
+        used.dedup();
+        used
+    }
+
     fn seek(&mut self, track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
         let position = self.state(track)?;
         let state = &mut self.states[position];

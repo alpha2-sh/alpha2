@@ -138,6 +138,39 @@ rm -f .rate-change-a.aac .rate-change-b.aac
 "${FFMPEG[@]}" -f lavfi -i sine=frequency=880:sample_rate=48000:duration=1 \
   -c:a aac -b:a 64k -flags:a +bitexact aac-joined-second.m4a
 python3 "$here/join-sound-mp4.py" aac-joined-first.m4a aac-joined-second.m4a aac-joined.m4a
+sound_part() {
+  local out="$1" rate="$2" left="0.12*sin(2*PI*$4*t)" right="0.12*sin(2*PI*($4+220)*t)"
+  local source="$left|$right"
+  if [[ "$3" == mono ]]; then source="$left"; fi
+  shift 4
+  "${FFMPEG[@]}" -f lavfi -i "aevalsrc=$source:s=$rate:d=0.5" "$@" \
+    -flags:a +bitexact -movie_timescale "$rate" -f mp4 "$out"
+}
+join_parts() {
+  python3 "$here/join-sound-mp4.py" .part-a.m4a .part-b.m4a "$1"
+  rm .part-a.m4a .part-b.m4a
+}
+sound_part .part-a.m4a 44100 stereo 440 -c:a alac -sample_fmt s16p
+sound_part .part-b.m4a 48000 stereo 880 -c:a alac -sample_fmt s16p
+join_parts joined-alac-rates.m4a
+sound_part .part-a.m4a 44100 stereo 440 -c:a alac -sample_fmt s16p
+sound_part .part-b.m4a 48000 mono 880 -c:a alac -sample_fmt s16p
+join_parts joined-alac-stereo-mono.m4a
+sound_part .part-a.m4a 48000 stereo 440 -c:a alac -sample_fmt s16p
+sound_part .part-b.m4a 48000 stereo 880 -c:a alac -sample_fmt s32p
+join_parts joined-alac-depths.m4a
+sound_part .part-a.m4a 48000 stereo 440 -c:a flac -sample_fmt s16
+sound_part .part-b.m4a 48000 stereo 880 -c:a flac -sample_fmt s32 -strict -2
+join_parts joined-flac-depths.mp4
+sound_part .part-a.m4a 48000 stereo 440 -c:a aac
+sound_part .part-b.m4a 48000 stereo 880 -c:a alac -sample_fmt s16p
+join_parts joined-aac-alac.m4a
+sound_part .part-a.m4a 48000 mono 440 -c:a aac
+sound_part .part-b.m4a 48000 stereo 880 -c:a aac
+join_parts joined-aac-mono-stereo.m4a
+sound_part .part-a.m4a 48000 stereo 440 -c:a aac
+sound_part .part-b.m4a 48000 stereo 880 -c:a aac -b:a 96k
+join_parts joined-aac-equal.m4a
 
 # Clean audio timestamp gaps: frames in [1 s, 2 s) dropped before encoding.
 "${FFMPEG[@]}" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=3,asetnsamples=n=960:p=0,aselect='not(between(t,1,1.999))'" \

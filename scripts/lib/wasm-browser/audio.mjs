@@ -207,6 +207,40 @@ report({ ok: Object.keys(wrong).length === 0, wrong });
 `;
 }
 
+export function audioJoinedParts() {
+  return `
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const load = async (name) => new Uint8Array(await (await fetch("/tests/corpus/" + name)).arrayBuffer());
+const wrong = {};
+for (const name of ["aac-joined.m4a", "joined-aac-alac.m4a", "joined-aac-mono-stereo.m4a", "joined-alac-depths.m4a",
+  "joined-alac-rates.m4a", "joined-alac-stereo-mono.m4a", "joined-flac-depths.mp4"]) {
+  const refused = await MediabunnyAudioDecoder.open(name, await load(name), wasm).then((decoder) => {
+    decoder.close();
+    return null;
+  }, (error) => ({ code: error.code, changes: error.facts?.changesSettings, message: error.message }));
+  if (refused?.code !== "DECODE_UNAVAILABLE" || refused.changes !== true || !refused.message.includes("settings change partway"))
+    wrong[name] = refused;
+}
+const ok = () => Object.keys(wrong).length === 0;
+try {
+  const decoder = await MediabunnyAudioDecoder.open("equal", await load("joined-aac-equal.m4a"), wasm);
+  const block = await decoder.refill({ sourceId: "equal", startMediaTimeTicks: 72000n, endMediaTimeTicks: 96000n, generation: 1 }, 48000);
+  decoder.close();
+  const at = 28800 - Number(block.startSample);
+  const plane = block.channels[0].slice(at, at + 9600);
+  const crossings = plane.filter((sample, index) => index > 0 && sample >= 0 && plane[index - 1] < 0).length;
+  if (Math.abs(crossings / 0.2 - 880) > 10) wrong.equal = crossings;
+  report({ ok: ok(), wrong });
+} catch (error) {
+  const skipped = await decodeRefusalSkip(error);
+  if (skipped === null) throw error;
+  report(ok() ? skipped : { ok: false, wrong });
+}
+`;
+}
+
 export function audioSpeakerLayout() {
   return `
 const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");

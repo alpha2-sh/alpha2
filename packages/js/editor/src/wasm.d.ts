@@ -56,6 +56,10 @@ declare module "alpha2/wasm" {
     trackId: number,
     channels: number,
   ): string[] | undefined;
+  export function audioSettingsChange(
+    ftyp: Uint8Array,
+    stsd: Uint8Array,
+  ): boolean;
   export function flacCommentAudioSpeakers(
     block: Uint8Array,
     channels: number,

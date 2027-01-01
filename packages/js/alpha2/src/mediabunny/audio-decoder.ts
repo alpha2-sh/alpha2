@@ -159,6 +159,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     );
     const decodable = await probeAudioDecode(
       sourceId,
+      resource,
       track,
       declared,
       description,

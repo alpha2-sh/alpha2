@@ -40,7 +40,10 @@ pub use audio::{
 pub use error::{DemuxError, MuxError};
 pub use matroska::{MatroskaFlavor, MatroskaReader, MatroskaWriter, audio_packet_seconds};
 pub use mp4::describe::{iso_chnl_speakers, mov_chan_speakers, mp4_moov_speakers};
-pub use mp4::{EditedPicture, Mp4Flavor, Mp4Reader, Mp4Writer, PictureEdits, picture_edits};
+pub use mp4::{
+    EditedPicture, Mp4Flavor, Mp4Reader, Mp4Writer, PictureEdits, SoundTrack, picture_edits,
+    sound_settings_change, sound_tracks,
+};
 
 /// A track's number within its container (MP4 `track_ID`, Matroska `TrackNumber`).
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -308,6 +311,12 @@ pub trait ContainerReader: Send {
                 track.0
             )))
         }
+    }
+
+    /// The sample descriptions ([`Packet::description`]) the packets of `track` use, in rising
+    /// order.
+    fn descriptions(&self, _track: TrackId) -> Vec<u32> {
+        vec![0]
     }
 
     /// Positions `track` so its next packet is the latest keyframe whose presentation time is at

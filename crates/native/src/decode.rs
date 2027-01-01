@@ -13,6 +13,7 @@ use crate::recovery::{
     DecodeDiagnostics, DecodePolicy, FfmpegRecovery, Recovery, WorkBudget,
     audio_timestamp_in_range, submit_packet,
 };
+use crate::sound_parts::{JoinedSound, probe_with_joined_sound};
 use alpha2_host_media::audio_timeline::{SourceTimeline, continues};
 use alpha2_host_media::stills::probe_still_file;
 use alpha2_host_media::watched::Watched;
@@ -129,7 +130,7 @@ impl ProbeResult {
 pub fn probe(source: impl Into<SourceLocation>) -> Result<ProbeResult, DecodeError> {
     let source = source.into();
     let input = open_input(&source)?;
-    probe_context(&input, &source)
+    probe_with_joined_sound(&input, &source).map(|(probe, _)| probe)
 }
 
 /// Software video decoder with exact timestamp conversion and drain semantics.
@@ -443,12 +444,13 @@ pub(crate) struct ProbedSound {
     pub(crate) probe: ProbeResult,
     index: usize,
     channels: usize,
+    pub(crate) joined: Option<JoinedSound>,
 }
 
 impl ProbedSound {
     pub(crate) fn open(source: SourceLocation, stream: Option<u32>) -> Result<Self, DecodeError> {
         let input = open_input(&source)?;
-        let probe = probe_context(&input, &source)?;
+        let (probe, joined) = probe_with_joined_sound(&input, &source)?;
         let index = audio_stream_index(&probe, stream)?;
         let info = probe
             .stream(index)
@@ -462,12 +464,14 @@ impl ProbedSound {
             ));
         }
         check_audio_channels(channels)?;
+        let joined = joined.into_iter().find(|sound| sound.stream == index);
         Ok(Self {
             source,
             input,
             probe,
             index,
             channels,
+            joined,
         })
     }
 
@@ -475,7 +479,7 @@ impl ProbedSound {
         match self.input.iformat().name().to_bytes() {
             b"flac" => true,
             b"ogg" => self.probe.audio_streams().count() == 1,
-            _ => false,
+            _ => self.joined.is_some(),
         }
     }
 

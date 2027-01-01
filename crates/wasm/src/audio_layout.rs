@@ -76,6 +76,14 @@ pub fn mp4_moov_audio_speakers(moov: &[u8], number: u32, channels: u32) -> Optio
     layout_names(alpha2_container::mp4_moov_speakers(moov, number, channels))
 }
 
+/// Whether the sample descriptions in the `stsd` box of an MP4 or `QuickTime` sound track need
+/// decoders of different settings. `ftyp` is the payload of the file's `ftyp` box.
+#[wasm_bindgen(js_name = audioSettingsChange)]
+#[must_use]
+pub fn audio_settings_change(ftyp: &[u8], stsd: &[u8]) -> bool {
+    alpha2_container::sound_settings_change(ftyp, stsd)
+}
+
 /// Speakers declared by a `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` entry in a FLAC `VORBIS_COMMENT`.
 #[wasm_bindgen(js_name = flacCommentAudioSpeakers)]
 #[must_use]

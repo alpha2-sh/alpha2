@@ -3,14 +3,14 @@ use alpha2_host_media::remote::SourceLocation;
 use super::*;
 use crate::decode::{FfmpegAudioDecoder, ProbedSound};
 
-const RATE: u32 = 48_000;
+pub(super) const RATE: u32 = 48_000;
 
-struct Sound {
-    start: i64,
-    planes: Vec<Vec<f32>>,
+pub(super) struct Sound {
+    pub(super) start: i64,
+    pub(super) planes: Vec<Vec<f32>>,
 }
 
-fn sound_from(decoder: &mut impl Decoder, from: Option<i64>, samples: usize) -> Sound {
+pub(super) fn sound_from(decoder: &mut impl Decoder, from: Option<i64>, samples: usize) -> Sound {
     let cancel = CancelToken::default();
     let mut event = match from {
         Some(sample) => {
@@ -46,7 +46,7 @@ fn sound_from(decoder: &mut impl Decoder, from: Option<i64>, samples: usize) -> 
     sound
 }
 
-fn wrong_cuts(path: &Path, cuts: &[i64]) -> Vec<(i64, usize)> {
+pub(super) fn wrong_cuts(path: &Path, cuts: &[i64], tolerance: f32) -> Vec<(i64, usize)> {
     let open = || NativeAudioDecoder::open(path, RATE).expect("open");
     let whole = sound_from(&mut open(), None, usize::MAX);
     let mut wrong = Vec::new();
@@ -57,7 +57,7 @@ fn wrong_cuts(path: &Path, cuts: &[i64]) -> Vec<(i64, usize)> {
         let differing = sound.planes[0]
             .iter()
             .zip(&whole.planes[0][from..])
-            .filter(|(got, want)| (*got - *want).abs() > 1e-4)
+            .filter(|(got, want)| (*got - *want).abs() > tolerance)
             .count();
         if differing > 0 {
             wrong.push((cut, differing));
@@ -118,7 +118,7 @@ fn a_cut_in_ogg_plays_the_samples_of_the_whole_file() {
         ("audio-flac-sweep-quiet.ogg", &flac[..]),
         ("audio-vorbis-bursts.ogg", &vorbis[..]),
     ] {
-        assert_eq!(wrong_cuts(&corpus(file), cuts), [], "{file}");
+        assert_eq!(wrong_cuts(&corpus(file), cuts, 1e-4), [], "{file}");
     }
 }
 
@@ -127,7 +127,7 @@ fn a_flac_file_of_very_long_blocks_is_read_from_any_place() {
     let directory = scratch_dir("flac-of-long-blocks");
     let path = directory.join("long-blocks.flac");
     std::fs::write(&path, flac_of_long_blocks(13)).expect("write");
-    assert_eq!(wrong_cuts(&path, &[7_200, 240_000, 720_000]), []);
+    assert_eq!(wrong_cuts(&path, &[7_200, 240_000, 720_000], 1e-4), []);
 }
 
 #[test]

@@ -37,6 +37,7 @@ import {
 import {
   type AudioSpeaker,
   isRangeReader,
+  audioSettingsChange,
   videoSettingsChange,
 } from "../media.js";
 import { mediaSource } from "../media-source.js";
@@ -395,10 +396,12 @@ async function trialAudioDecode(
  * loaded `alpha2/wasm` exports as `binding`. A mono AAC track whose config does not rule out
  * parametric stereo may decode to a stereo pair (`FL`, `FR`). An AC-3 or E-AC-3 track's silent
  * extra plane is taken as an added LFE (Edge decodes E-AC-3 5.0 as 5.1). Rejects with
- * {@link DecodeUnavailableError} when the track does not decode as declared.
+ * {@link DecodeUnavailableError} when the track does not decode as declared, or when its coding
+ * changes partway in `resource`, the file it is of.
  */
 export async function probeAudioDecode(
   name: string,
+  resource: MediabunnyInput,
   track: InputAudioTrack,
   declared: readonly AudioSpeaker[] | null,
   description: Uint8Array | null,
@@ -420,6 +423,13 @@ export async function probeAudioDecode(
       { ...facts, browserError: detail },
       cause === undefined ? undefined : { cause },
     );
+  if (await audioSettingsChange(resource, track.number, binding)) {
+    const changing: TrackDecodeFacts = { ...facts, changesSettings: true };
+    throw new DecodeUnavailableError(
+      decodeRefusalMessage(name, changing),
+      changing,
+    );
+  }
   if (!(await track.canDecode().catch(() => false)))
     throw refuse("the browser has no decoder for this audio");
   let trial: AudioTrialDecode | null;
@@ -547,7 +557,14 @@ export async function probeAudioSource(
           .getFirstPacket()
           .then((packet) => packet?.data ?? null),
     );
-    return await probeAudioDecode(name, track, declared, description, binding);
+    return await probeAudioDecode(
+      name,
+      resource,
+      track,
+      declared,
+      description,
+      binding,
+    );
   } finally {
     input.dispose();
   }

@@ -74,6 +74,9 @@ const UNLIKE_THE_ENGINE = {
   "audio-flac-sweep-quiet.ogg": "mediabunny does not read FLAC in Ogg",
   "audio-flac.ogg": "mediabunny does not read FLAC in Ogg",
   "h264-two-edits.mp4": "mediabunny applies the first edit alone",
+  "joined-alac-rates.m4a": "mediabunny keeps the last sample entry of a track",
+  "joined-alac-stereo-mono.m4a":
+    "mediabunny keeps the last sample entry of a track",
 };
 
 test("an import records what every host measures", { skip }, async () => {

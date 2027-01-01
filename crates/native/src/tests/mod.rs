@@ -90,6 +90,7 @@ mod frame_metadata;
 mod hardware_decode;
 #[cfg(target_os = "macos")]
 mod hevc_repeats;
+mod joined_sound;
 mod muxing;
 mod ogg_and_flac;
 mod openh264;

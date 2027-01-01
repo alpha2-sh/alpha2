@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use alpha2_container::Source;
+use alpha2_container::AudioCodec;
 use alpha2_host_media::audio_stream::{AudioStream, WithPcm};
 use alpha2_host_media::remote::SourceLocation;
 use alpha2_host_media::watched::{ReadFailure, Watched};
@@ -13,13 +13,14 @@ use alpha2_time::MediaTime;
 use crate::audio_backend::FfmpegAudio;
 use crate::decode::{FfmpegAudioDecoder, ProbedSound, read_failure};
 use crate::recovery::{DecodeDiagnostics, DecodePolicy};
+use crate::sound_parts::bytes;
 
 /// Streaming audio decoder normalized to project-rate planar `f32`, over `FFmpeg`'s decoders.
 ///
 /// Blocks keep the stream's channel order ([`Self::speakers`]). The source timeline places every
 /// frame by its timestamp and `alpha2_audio::Resampler` (shared with the browser host) brings it to
-/// the project rate. Ogg and FLAC files are read by `alpha2-container`, every other file by
-/// `FFmpeg`'s demuxer.
+/// the project rate. Ogg and FLAC files, and MP4 and MOV sound of several sample descriptions, are
+/// read by `alpha2-container`, every other file by `FFmpeg`'s demuxer.
 pub struct NativeAudioDecoder(Reader);
 
 enum Reader {
@@ -38,19 +39,21 @@ struct ContainerAudio {
 impl ContainerAudio {
     fn open(sound: &ProbedSound, project_rate: u32) -> Result<Self, DecodeError> {
         let (reads, opened) = {
-            let bytes: Box<dyn Source> = match &sound.source {
-                SourceLocation::File(path) => {
-                    Box::new(std::fs::File::open(path).map_err(|error| read_failure(&error))?)
-                }
-                SourceLocation::Remote(object) => Box::new(object.reader()),
-            };
+            let bytes = bytes(&sound.source).map_err(|error| read_failure(&error))?;
             let (watched, reads) = Watched::new(bytes, &CancelToken::default());
             let opened = alpha2_container::open_source(Box::new(watched))
                 .map_err(DecodeError::from)
                 .and_then(|reader| {
+                    let track = sound.joined.as_ref().map_or(Ok(0), |joined| {
+                        reader
+                            .tracks()
+                            .iter()
+                            .position(|track| track.id == joined.track)
+                            .ok_or_else(|| DecodeError::Adapter("the sound track is gone".into()))
+                    })?;
                     AudioStream::open(
                         reader,
-                        0,
+                        track,
                         Arc::new(WithPcm(FfmpegAudio)),
                         project_rate,
                         DecodePolicy::default(),
@@ -61,7 +64,13 @@ impl ContainerAudio {
         if let Some(error) = reads.take() {
             return Err(read_failure(&error));
         }
-        let (_, speakers_assumed) = sound.speakers(None)?;
+        let speakers_assumed = match &sound.joined {
+            Some(joined) => {
+                joined.widest.speakers.is_none()
+                    && matches!(joined.widest.codec, AudioCodec::Pcm(_))
+            }
+            None => sound.speakers(None)?.1,
+        };
         Ok(Self {
             stream: opened?,
             reads,

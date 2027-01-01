@@ -276,6 +276,36 @@ export async function videoSettingsChange(
 }
 
 /**
+ * Whether audio track `number` of an MP4 or QuickTime file has sample entries that need differently
+ * configured decoders, as sound joined without encoding has. mediabunny keeps one entry of a track.
+ */
+export async function audioSettingsChange(
+  container: ContainerBytes,
+  number: number,
+  binding: Pick<AudioLayoutBinding, "audioSettingsChange">,
+): Promise<boolean> {
+  const BOX_HEADER = 8;
+  const reader = new ByteReader(container);
+  const table = (await isobmffTrack(reader, "soun", number))?.sampleEntries;
+  if (table === undefined) return false;
+  const count = await reader.read(table.start + 4, 4);
+  if (readU32(count, 0) < 2) return false;
+  const length = table.end - table.start;
+  if (length > MAX_SAMPLE_ENTRY_BYTES) return true;
+  const stsd = new Uint8Array(BOX_HEADER + length);
+  new DataView(stsd.buffer).setUint32(0, stsd.length);
+  stsd.set(new TextEncoder().encode("stsd"), 4);
+  stsd.set(await reader.read(table.start, length), BOX_HEADER);
+  const file: Box = { type: "", start: 0, end: reader.size };
+  const ftyp = await child(reader, file, "ftyp");
+  const brands = await reader.read(
+    ftyp?.start ?? 0,
+    Math.min((ftyp?.end ?? 0) - (ftyp?.start ?? 0), MAX_SAMPLE_ENTRY_BYTES),
+  );
+  return binding.audioSettingsChange(brands, stsd);
+}
+
+/**
  * Whether the edit list of audio track `number` of an MP4 or QuickTime file starts the track after
  * its first sample, as one that skips an encoder's delay does.
  */
@@ -2054,6 +2084,7 @@ function validatePositiveByteLimit(value: number, name: string): void {
 }
 import { TICKS_PER_SECOND } from "./generated/project-schema.js";
 import { abortError, throwIfAborted } from "./abort.js";
+import type { AudioLayoutBinding } from "./audio-layout.js";
 import { MAX_BOXES_PER_LEVEL } from "./header-limits.js";
 import { ActiveStopwatch, activeTimeout } from "./active-clock.js";
 import { DecodeSlots } from "./decode-slots.js";

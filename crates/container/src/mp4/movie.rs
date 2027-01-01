@@ -583,7 +583,7 @@ const VIDEO_FIELDS: usize = 78;
 /// Bytes of a version 0 sound sample entry's fixed fields after its 8-byte header.
 const AUDIO_FIELDS: usize = 28;
 
-fn parse_stsd(stsd: &RawBox, trak: &mut Trak, brands: Brands) -> Result<(), DemuxError> {
+pub(crate) fn parse_stsd(stsd: &RawBox, trak: &mut Trak, brands: Brands) -> Result<(), DemuxError> {
     if !trak.entries.is_empty() {
         return Err(DemuxError::Invalid("a track has two stsd boxes".into()));
     }
@@ -605,7 +605,7 @@ fn parse_stsd(stsd: &RawBox, trak: &mut Trak, brands: Brands) -> Result<(), Demu
         let format = raw.kind;
         let index = u32::try_from(index).unwrap_or(u32::MAX);
         if let Some(first) = first_format {
-            if !same_codec(first, format) {
+            if &trak.handler != b"soun" && !same_codec(first, format) {
                 // `FFmpeg` reads one codec per track and skips entries of another.
                 trak.entries.push(SampleEntry {
                     format,
