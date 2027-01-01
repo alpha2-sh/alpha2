@@ -8697,7 +8697,7 @@
         {
           "animatable": true,
           "default": 0.30000001192092896,
-          "description": "Progress at which the crossfade from the outgoing to the incoming picture begins.",
+          "description": "Progress at which the crossfade from the outgoing to the incoming picture begins. When `switch_end` is lower, the lower of the two starts it.",
           "enumValues": [],
           "label": "Switch Start",
           "max": 1.0,

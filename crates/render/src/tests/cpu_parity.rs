@@ -193,6 +193,28 @@ impl Parity {
         }
     }
 
+    pub(crate) fn pixels<'a>(
+        &self,
+        side: Side,
+        size: RenderSize,
+        build: impl Fn(&mut RenderGraph<'a>, Side) -> Result<RenderNodeId, GraphError>,
+    ) -> Vec<u8> {
+        let mut graph = RenderGraph::new(size);
+        let output = build(&mut graph, side).expect("graph builds");
+        graph.set_output(output).expect("output");
+        match side {
+            Side::Gpu => {
+                let texture = self.gpu.execute_graph(&graph).expect("GPU draws");
+                self.gpu.read_rgba8(&texture).expect("GPU readback")
+            }
+            Side::Cpu => self
+                .cpu
+                .execute_graph(&graph)
+                .expect("CPU draws")
+                .read_rgba8(),
+        }
+    }
+
     /// Draws `build`'s graph on both renderers and compares the pictures.
     pub(crate) fn check<'a>(
         &self,
@@ -201,18 +223,8 @@ impl Parity {
         tolerance: Tolerance,
         build: impl Fn(&mut RenderGraph<'a>, Side) -> Result<RenderNodeId, GraphError>,
     ) {
-        let draw = |side: Side| {
-            let mut graph = RenderGraph::new(size);
-            let output = build(&mut graph, side).expect("graph builds");
-            graph.set_output(output).expect("output");
-            graph
-        };
-        let gpu_graph = draw(Side::Gpu);
-        let texture = self.gpu.execute_graph(&gpu_graph).expect("GPU draws");
-        let gpu_pixels = self.gpu.read_rgba8(&texture).expect("GPU readback");
-        let cpu_graph = draw(Side::Cpu);
-        let image = self.cpu.execute_graph(&cpu_graph).expect("CPU draws");
-        let cpu_pixels = image.read_rgba8();
+        let gpu_pixels = self.pixels(Side::Gpu, size, &build);
+        let cpu_pixels = self.pixels(Side::Cpu, size, &build);
         assert_close(name, size, self.class(tolerance), &gpu_pixels, &cpu_pixels);
     }
 

@@ -636,7 +636,7 @@ Spins and zooms the frame around `center` with a swirl, barrel distortion, motio
 | `peak_zoom` | Peak Zoom | `float` | 0.1 to 5 | 0.01 | `2.22` | normalized | yes |  | Magnification about `center` at the peak of the motion: 1 does not zoom, below 1 shrinks the picture and stretches its border pixels outward. |
 | `barrel` | Barrel | `float` | 0 to 2 | 0.01 | `0.38` | normalized | yes |  | Barrel (fisheye) distortion at the peak of the motion, bulging the middle and squeezing the edges; 0 turns it off. |
 | `motion_blur` | Motion Blur | `float` | 0 to 3 | 0.01 | `1` | normalized | yes |  | Length of the motion blur that smears each pixel along its path: 0 is sharp, 3 is three times the default length. |
-| `switch_start` | Switch Start | `float` | 0 to 1 | 0.01 | `0.3` | normalized | yes |  | Progress at which the crossfade from the outgoing to the incoming picture begins. |
+| `switch_start` | Switch Start | `float` | 0 to 1 | 0.01 | `0.3` | normalized | yes |  | Progress at which the crossfade from the outgoing to the incoming picture begins. When `switch_end` is lower, the lower of the two starts it. |
 | `switch_end` | Switch End | `float` | 0 to 1 | 0.01 | `0.5` | normalized | yes |  | Progress at which the crossfade to the incoming picture is complete; equal to `switch_start` it is a hard cut. |
 | `shadow` | Shadow | `float` | 0 to 1 | 0.01 | `0.16` | normalized | yes |  | How much the border of the frame darkens while it moves, strongest at the corners and at the peak of the motion; 0 turns it off, 1 reaches black. |
 

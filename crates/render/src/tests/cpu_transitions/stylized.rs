@@ -1,7 +1,7 @@
 //! The "Stylized" group's transitions on the CPU against the GPU.
 
-use super::super::cpu_parity::Tolerance;
-use super::{check, check_progress, size};
+use super::super::cpu_parity::{Side, Tolerance};
+use super::{Pair, check, check_progress, size};
 use crate::{ParamValue, RenderSize};
 
 #[test]
@@ -14,6 +14,30 @@ fn block_dissolve_matches() {
             &[("block_size", ParamValue::Float(0.007))],
         ],
     );
+}
+
+#[test]
+fn random_squares_with_no_smoothness_runs_forward() {
+    let pair = Pair::white_to_black(RenderSize::new(320, 180).expect("size"));
+    for (smoothness, [start, middle, end]) in [
+        (Some(0.0), [0.0..0.02, 0.4..0.6, 0.98..1.01]),
+        (Some(0.001), [0.0..0.02, 0.4..0.6, 0.98..1.01]),
+        (None, [0.0..0.02, 0.3..0.7, 0.98..1.01]),
+    ] {
+        let params = smoothness
+            .map(|value| ("smoothness", ParamValue::Float(value)))
+            .into_iter()
+            .collect::<Vec<_>>();
+        for (progress, share) in [(0.001, start), (0.5, middle), (0.999, end)] {
+            for side in [Side::Gpu, Side::Cpu] {
+                let incoming = pair.blackness(side, "random-squares", &params, progress);
+                assert!(
+                    share.contains(&incoming),
+                    "smoothness {smoothness:?} at {progress}: {incoming}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

@@ -6,10 +6,9 @@ fn gl_transition(uv: vec2f) -> vec4f {
     // Upstream's size is an ivec2.
     let cells = max(floor(params.size), vec2f(1.0)) * uv;
     let threshold = builtin_unit(builtin_hash3(builtin_cell(cells.x), builtin_cell(cells.y), 0u));
-    // A descending ramp, hard at smoothness 0.
-    let mask = builtin_smoothstep(
-        0.0,
+    let mask = 1.0 - builtin_smoothstep(
         -params.smoothness,
+        0.0,
         threshold - progress() * (1.0 + params.smoothness),
     );
     return mix(gl_from_color(uv), gl_to_color(uv), mask);

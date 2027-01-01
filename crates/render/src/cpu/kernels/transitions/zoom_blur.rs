@@ -153,13 +153,14 @@ fn revolve(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let direction = context.float("direction");
     let peak_zoom = context.float("peak_zoom");
     let barrel = context.float("barrel");
-    let switch_start = context.float("switch_start");
+    let switches = [context.float("switch_start"), context.float("switch_end")];
+    let switch_start = switches[0].min(switches[1]);
     let shadow = context.float("shadow");
     let e0 = revolve_envelope(progress);
     let span = 0.060 * context.float("motion_blur") * e0;
     let edge_turn = context.float("max_rotation").to_radians();
     let core_turn = context.float("swirl").to_radians();
-    let switch_span = context.float("switch_end") - switch_start;
+    let switch_span = switches[0].max(switches[1]) - switch_start;
     let hard = switch_span == 0.0;
     let inverse_span = if hard { 0.0 } else { 1.0 / switch_span };
     let steps: Vec<RevolveStep> = (0..taps)

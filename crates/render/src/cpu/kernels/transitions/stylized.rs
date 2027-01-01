@@ -350,7 +350,8 @@ fn random_squares(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]
             builtin_cell(cells[1]),
             0,
         ));
-        let mask = builtin_smoothstep(0.0, -smoothness, threshold - progress * (1.0 + smoothness));
+        let mask =
+            1.0 - builtin_smoothstep(-smoothness, 0.0, threshold - progress * (1.0 + smoothness));
         mix4(context.from_here(x, y), context.to_here(x, y), mask)
     });
 }

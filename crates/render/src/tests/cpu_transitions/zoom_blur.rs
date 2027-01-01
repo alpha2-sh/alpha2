@@ -1,6 +1,8 @@
 //! The "Zoom & Blur" group's transitions on the CPU against the GPU.
 
-use super::{ParamValue, Tolerance, check};
+use super::super::cpu_parity::Side;
+use super::{Pair, ParamValue, Tolerance, check};
+use crate::RenderSize;
 
 #[test]
 fn defocus_blur_matches() {
@@ -27,6 +29,23 @@ fn dreamy_zoom_matches() {
             &[("scale", ParamValue::Float(0.5))],
         ],
     );
+}
+
+#[test]
+fn revolve_with_crossed_switches_runs_forward() {
+    let pair = Pair::white_to_black(RenderSize::new(96, 64).expect("size"));
+    for switches in [[0.8, 0.2], [0.2, 0.8]] {
+        let params = [
+            ("switch_start", ParamValue::Float(switches[0])),
+            ("switch_end", ParamValue::Float(switches[1])),
+        ];
+        for side in [Side::Gpu, Side::Cpu] {
+            let shares = [0.01, 0.5, 0.99].map(|at| pair.blackness(side, "revolve", &params, at));
+            assert!(shares[0] < 0.01, "{switches:?}: {shares:?}");
+            assert!((0.4..0.6).contains(&shares[1]), "{switches:?}: {shares:?}");
+            assert!(shares[2] > 0.99, "{switches:?}: {shares:?}");
+        }
+    }
 }
 
 #[test]
