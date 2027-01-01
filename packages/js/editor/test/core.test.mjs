@@ -986,6 +986,19 @@ test("a marker's color is a #rrggbb color, so a view can paint it and request no
   );
 });
 
+test("an asset of a new document has the fingerprint its source records", () => {
+  const fingerprint = { content_sha256: "a".repeat(64), byte_length: 10 };
+  const document = createDocument({
+    ...createEmptyDocument().project,
+    sources: [
+      { id: "known", kind: "image", locator: "known.png", fingerprint },
+      { id: "unknown", kind: "image", locator: "unknown.png" },
+    ],
+  });
+  assert.deepEqual(document.assets.known.fingerprint, fingerprint);
+  assert.equal("fingerprint" in document.assets.unknown, false);
+});
+
 test("a locked track keeps the bin assets and effect resources it draws, and only those", () => {
   const base = simple();
   const document = {

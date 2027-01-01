@@ -390,6 +390,10 @@ export class EditorSession {
   /**
    * Replaces the document, clearing history, selection and clipboard and increasing `generation`.
    * Throws an `EditorError` when `document` does not validate, leaving the session unchanged.
+   *
+   * A browser bridge keeps the files it holds for assets that `document` has under the same id,
+   * `contentRevision` and `content_sha256`. Every other asset is offline until it is relinked,
+   * also one without that hash and an SVG or Lottie document that refers to other files.
    */
   open(document: EditorDocument): void {
     this.#active();
