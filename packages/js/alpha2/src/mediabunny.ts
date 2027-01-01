@@ -7,6 +7,7 @@ export type { RangeReader } from "./media.js";
 export type {
   AudioDecoderBinding,
   AudioLayoutBinding,
+  AudioPacketBinding,
   AudioResampler,
   AudioResamplerBinding,
   MediabunnyInput,

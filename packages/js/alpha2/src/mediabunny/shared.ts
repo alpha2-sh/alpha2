@@ -9,6 +9,7 @@ import {
 } from "mediabunny";
 import type {
   AudioDecoderBinding,
+  AudioPacketBinding,
   AudioResampler,
   AudioResamplerBinding,
   MediabunnyInput,
@@ -40,6 +41,7 @@ export function ticksOfSeconds(seconds: number): bigint {
 export type {
   AudioDecoderBinding,
   AudioLayoutBinding,
+  AudioPacketBinding,
   AudioResampler,
   AudioResamplerBinding,
   MediabunnyInput,

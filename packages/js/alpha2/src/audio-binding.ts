@@ -13,8 +13,25 @@ export interface AudioResamplerBinding {
   ) => AudioResampler;
 }
 
-/** The part of `alpha2/wasm` the audio adapter parses layouts and resamples with. */
-export type AudioDecoderBinding = AudioResamplerBinding & AudioLayoutBinding;
+/** The part of `alpha2/wasm` that tells how long an encoded packet lasts. */
+export interface AudioPacketBinding {
+  /**
+   * Seconds by the codec's own framing, `undefined` when the packet does not parse. `codec` is
+   * mediabunny's name or the container's codec ID.
+   */
+  audioPacketSeconds(
+    codec: string,
+    config: Uint8Array,
+    sampleRate: number,
+    channels: number,
+    packet: Uint8Array,
+  ): number | undefined;
+}
+
+/** The part of `alpha2/wasm` the audio adapter parses layouts, times packets and resamples with. */
+export type AudioDecoderBinding = AudioResamplerBinding &
+  AudioPacketBinding &
+  AudioLayoutBinding;
 
 /**
  * One `alpha2/wasm` `AudioResampler`. Source positions are at the source rate, outputs at the

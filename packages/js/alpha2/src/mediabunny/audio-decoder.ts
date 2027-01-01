@@ -213,7 +213,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     return new MediabunnyAudioDecoder(
       {
         sourceId,
-        sink: new AudioTrackSink(track),
+        sink: new AudioTrackSink(track, binding),
         channelCount,
         planeOrder:
           planeOrder === null ||

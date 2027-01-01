@@ -920,8 +920,10 @@ export async function streamPeaks(
     const peaks = new Float32Array(buckets);
     const scale = buckets / duration;
     const removedDelay = await removedEncoderDelay(file, track);
+    const packetTimes = await engineLoader(wasmUrl)().catch(() => undefined);
+    const sink = new AudioTrackSink(track, packetTimes);
     let plane = new Float32Array(0);
-    for await (const sample of new AudioTrackSink(track).samples()) {
+    for await (const sample of sink.samples()) {
       try {
         signal?.throwIfAborted();
         const frames = sample.numberOfFrames;
