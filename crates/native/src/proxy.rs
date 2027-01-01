@@ -19,10 +19,11 @@ use crate::audio_input::{AudioStreamConfig, open_audio_encoder};
 use crate::capabilities::NativeAudioCodec;
 use crate::convert::{encode_adapter_error, tick_base, timestamp};
 use crate::decode::{
-    FirstTimes, fatal_demux_failure, ffmpeg_layout, interrupt_on_cancel, open_input,
+    FirstTimes, ProbeResult, decoder_allowed, fatal_demux_failure, ffmpeg_layout,
+    interrupt_on_cancel, metadata_text, open_input,
 };
 use crate::encode::EncodeStageTimings;
-use crate::mux::{AudioStream, Muxer, VideoStream};
+use crate::mux::{AudioStream, AudioTrack, Muxer, TrackTags, VideoStream};
 use crate::partial::{PartialOutput, PublishReport};
 use crate::passthrough::CopyError;
 use crate::sound_scan::{SoundScan, is_outside_edits};
@@ -32,23 +33,27 @@ const AAC_BIT_RATE_PER_CHANNEL: u32 = 64_000;
 const SOUND_LEAD: i64 = TICKS_PER_SECOND / 10;
 const SILENCE_BLOCK_FRAMES: i64 = 4_096;
 
-/// The picture times of a proxy's original, and whether its sound can be copied.
+/// The picture times of a proxy's original, and its audio streams.
 #[derive(Clone, Debug)]
 pub struct ProxyOriginal {
     starts: Vec<MediaTime>,
     end: MediaTime,
-    sound: Option<OriginalSound>,
+    sounds: Vec<OriginalSound>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct OriginalSound {
     stream: usize,
+    ordinal: u32,
     sample_rate: u32,
     copyable: bool,
+    selected: bool,
+    tags: TrackTags,
 }
 
 impl ProxyOriginal {
-    /// Reads every packet of the video and audio streams `source` plays by default.
+    /// Reads every packet of the video stream `source` plays by default and of its audio streams,
+    /// or of the default one alone when the host cannot decode them all.
     ///
     /// # Errors
     /// [`DecodeError::Unsupported`] for a file without video or without a picture, read failures,
@@ -60,16 +65,12 @@ impl ProxyOriginal {
     ) -> Result<Self, DecodeError> {
         let no_picture = || DecodeError::Unsupported("the file has no picture".to_owned());
         let video = facts.probe.selected_video.ok_or_else(no_picture)?;
-        let audio = facts
-            .probe
-            .selected_audio_stream()
-            .and_then(|stream| Some((stream.index, stream.sample_rate?, stream.codec == "aac")));
         let mut input = open_input(source)?;
         interrupt_on_cancel(&input, cancel);
+        let mut sounds = original_sounds(&input, &facts.probe);
         input.keep_only(
-            &[Some(video), audio.map(|(index, ..)| index)]
-                .into_iter()
-                .flatten()
+            &std::iter::once(video)
+                .chain(sounds.iter().map(|sound| sound.stream))
                 .collect::<Vec<_>>(),
         );
         let time_base = input
@@ -84,7 +85,10 @@ impl ProxyOriginal {
             .split(',')
             .any(|name| name == "mp4");
         let mut pictures = PictureScan::default();
-        let mut sound = SoundScan::default();
+        let mut scans = sounds
+            .iter()
+            .map(|sound| (sound.stream, SoundScan::default()))
+            .collect::<Vec<_>>();
         while let Some(packet) = input
             .read_packet()
             .map_err(|error| fatal_demux_failure(&input, error, cancel))?
@@ -93,9 +97,14 @@ impl ProxyOriginal {
             let stream = usize::try_from(packet.stream_index).ok();
             if stream == Some(video) {
                 pictures.push(&packet);
-            } else if stream == audio.map(|(index, ..)| index) {
-                sound.push(&packet);
+            } else if let Some((_, scan)) =
+                scans.iter_mut().find(|(sound, _)| Some(*sound) == stream)
+            {
+                scan.push(&packet);
             }
+        }
+        for (sound, (_, scan)) in sounds.iter_mut().zip(&scans) {
+            sound.copyable &= in_mp4 && scan.refusal().is_none();
         }
         let (starts, last_end) = pictures
             .finish(time_base)
@@ -108,11 +117,7 @@ impl ProxyOriginal {
         Ok(Self {
             starts,
             end,
-            sound: audio.map(|(stream, sample_rate, aac)| OriginalSound {
-                stream,
-                sample_rate,
-                copyable: aac && in_mp4 && sound.refusal().is_none(),
-            }),
+            sounds,
         })
     }
 
@@ -166,6 +171,44 @@ impl ProxyOriginal {
                 .checked_add(index.checked_mul(self.picture_length(0))?),
         }
     }
+}
+
+pub(crate) fn plays_by_default(stream: &rsmpeg::avformat::AVStreamRef<'_>) -> bool {
+    i64::from(stream.disposition) & i64::from(ffi::AV_DISPOSITION_DEFAULT) != 0
+}
+
+fn original_sounds(input: &DemuxInput, probe: &ProbeResult) -> Vec<OriginalSound> {
+    let mut sounds = Vec::new();
+    let mut every = true;
+    for (stream, ordinal) in probe.audio_streams().zip(0_u32..) {
+        let Some(sample_rate) = stream
+            .sample_rate
+            .filter(|_| decoder_allowed(input, stream.index))
+        else {
+            every = false;
+            continue;
+        };
+        sounds.push(OriginalSound {
+            stream: stream.index,
+            ordinal,
+            sample_rate,
+            copyable: stream.codec == "aac",
+            selected: probe.selected_audio == Some(stream.index),
+            tags: TrackTags {
+                // FFmpeg reads the title of an MP4 track as `name`.
+                title: stream
+                    .title
+                    .clone()
+                    .or_else(|| metadata_text(input.streams()[stream.index].metadata(), c"name")),
+                language: stream.language.clone(),
+                default: plays_by_default(&input.streams()[stream.index]),
+            },
+        });
+    }
+    if !every {
+        sounds.retain(|sound| sound.selected);
+    }
+    sounds
 }
 
 fn one_per_second() -> FrameRate {
@@ -260,19 +303,27 @@ pub struct ProxyMux<'a> {
     pub decode_policy: DecodePolicy,
 }
 
-/// What [`mux_proxy`] wrote.
+/// An audio stream [`mux_proxy`] wrote.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProxyAudioStream {
+    /// `aac` or `pcm-s16`.
+    pub codec: &'static str,
+    /// Whether it is the original's packets.
+    pub copied: bool,
+}
+
+/// What [`mux_proxy`] wrote.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProxyMuxReport {
-    /// `aac` or `pcm-s16`; `None` without sound.
-    pub audio_codec: Option<&'static str>,
-    /// Whether the sound is the original's packets.
-    pub audio_copied: bool,
+    /// The audio streams in the order of the original's; the default one alone where the host
+    /// cannot decode them all.
+    pub audio: Vec<ProxyAudioStream>,
     /// How the finished file was published.
     pub publish: Option<PublishReport>,
 }
 
 /// Writes the MP4 proxy into `output` and publishes it: the encoded pictures at the original's
-/// times, with its sound.
+/// times, with its audio streams.
 ///
 /// Sound that is not copied keeps the original's sample rate and channels, as AAC or, where AAC
 /// has no such rate or channels, as 16-bit PCM.
@@ -295,7 +346,7 @@ pub fn mux_proxy(
             .ok_or_else(|| EncodeError::Adapter("the encoded pictures have no stream".into()))?;
         (stream.codecpar().clone(), stream.time_base)
     };
-    let mut sound = SoundTrack::open(proxy, cancel)?;
+    let (mut sounds, tracks) = open_sounds(proxy, cancel)?;
     let mut muxer = Muxer::open_claimed(
         output,
         Container::Mp4,
@@ -304,7 +355,7 @@ pub fn mux_proxy(
             time_base: tick_base(),
             copied: true,
         },
-        sound.as_ref().map(SoundTrack::stream).transpose()?,
+        tracks,
     )?;
     let mut stages = EncodeStageTimings::default();
     let mut timing = PictureTiming::new(proxy);
@@ -319,10 +370,10 @@ pub fn mux_proxy(
             continue;
         }
         timing.place(&mut packet, encoded_base)?;
-        if let Some(sound) = sound.as_mut() {
+        for (track, sound) in sounds.iter_mut().enumerate() {
             sound.write_until(
                 packet.dts.saturating_add(SOUND_LEAD),
-                &mut muxer,
+                (&mut muxer, track),
                 &mut stages,
                 cancel,
             )?;
@@ -330,15 +381,14 @@ pub fn mux_proxy(
         muxer.write_video(&mut packet, tick_base(), &mut stages)?;
     }
     timing.finish()?;
-    if let Some(sound) = sound.as_mut() {
-        sound.write_until(i64::MAX, &mut muxer, &mut stages, cancel)?;
+    for (track, sound) in sounds.iter_mut().enumerate() {
+        sound.write_until(i64::MAX, (&mut muxer, track), &mut stages, cancel)?;
     }
     muxer.finish_audio()?;
     muxer.write_ready_audio(true, &mut stages)?;
     muxer.close(cancel)?;
     Ok(ProxyMuxReport {
-        audio_codec: sound.as_ref().map(SoundTrack::codec),
-        audio_copied: matches!(sound, Some(SoundTrack::Copied(_))),
+        audio: sounds.iter().map(SoundTrack::written).collect(),
         publish: muxer.publish_report(),
     })
 }
@@ -414,25 +464,58 @@ impl<'a> PictureTiming<'a> {
     }
 }
 
+fn open_sounds(
+    proxy: &ProxyMux<'_>,
+    cancel: &CancelToken,
+) -> Result<(Vec<SoundTrack>, Vec<AudioTrack>), CopyError> {
+    if proxy.sound == ProxySound::Discard {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let sounds = &proxy.original.sounds;
+    let named = sounds.len() > 1;
+    let open = |sound: &OriginalSound| {
+        let opened = SoundTrack::open(proxy, sound, cancel)?;
+        let track = AudioTrack {
+            stream: opened.stream()?,
+            tags: named.then(|| sound.tags.clone()),
+        };
+        Ok((opened, track))
+    };
+    sounds
+        .iter()
+        .map(open)
+        .collect::<Result<_, _>>()
+        .or_else(|error| {
+            if !named {
+                return Err(error);
+            }
+            sounds
+                .iter()
+                .filter(|sound| sound.selected)
+                .map(open)
+                .collect()
+        })
+}
+
 enum SoundTrack {
     Copied(CopiedSound),
     Decoded(Box<DecodedSound>),
 }
 
 impl SoundTrack {
-    fn open(proxy: &ProxyMux<'_>, cancel: &CancelToken) -> Result<Option<Self>, CopyError> {
-        let Some(sound) = proxy
-            .original
-            .sound
-            .filter(|_| proxy.sound != ProxySound::Discard)
-        else {
-            return Ok(None);
-        };
+    fn open(
+        proxy: &ProxyMux<'_>,
+        sound: &OriginalSound,
+        cancel: &CancelToken,
+    ) -> Result<Self, CopyError> {
         if sound.copyable && proxy.sound == ProxySound::CopyOrEncode {
-            return CopiedSound::open(proxy.source, sound.stream, cancel)
-                .map(|copied| Some(Self::Copied(copied)));
+            return CopiedSound::open(proxy.source, sound.stream, cancel).map(Self::Copied);
         }
-        let mut decoder = NativeAudioDecoder::open(proxy.source.clone(), sound.sample_rate)?;
+        let mut decoder = NativeAudioDecoder::open_stream(
+            proxy.source.clone(),
+            sound.sample_rate,
+            Some(sound.ordinal),
+        )?;
         decoder.set_decode_policy(proxy.decode_policy);
         let speakers = decoder.speakers();
         let aac = AudioStreamConfig {
@@ -445,7 +528,7 @@ impl SoundTrack {
         let aac = open_audio_encoder(aac, true)
             .is_ok_and(|opened| opened.encoder_rate == sound.sample_rate)
             .then_some(aac);
-        Ok(Some(Self::Decoded(Box::new(DecodedSound {
+        Ok(Self::Decoded(Box::new(DecodedSound {
             decoder,
             sample_rate: sound.sample_rate,
             speakers,
@@ -453,13 +536,16 @@ impl SoundTrack {
             next: 0,
             waiting: VecDeque::new(),
             ended: false,
-        }))))
+        })))
     }
 
-    const fn codec(&self) -> &'static str {
-        match self {
-            Self::Decoded(sound) if sound.aac.is_none() => "pcm-s16",
-            Self::Copied(_) | Self::Decoded(_) => "aac",
+    const fn written(&self) -> ProxyAudioStream {
+        ProxyAudioStream {
+            codec: match self {
+                Self::Decoded(sound) if sound.aac.is_none() => "pcm-s16",
+                Self::Copied(_) | Self::Decoded(_) => "aac",
+            },
+            copied: matches!(self, Self::Copied(_)),
         }
     }
 
@@ -487,13 +573,13 @@ impl SoundTrack {
     fn write_until(
         &mut self,
         ticks: i64,
-        muxer: &mut Muxer,
+        output: (&mut Muxer, usize),
         stages: &mut EncodeStageTimings,
         cancel: &CancelToken,
     ) -> Result<(), CopyError> {
         match self {
-            Self::Copied(sound) => sound.write_until(ticks, muxer, cancel),
-            Self::Decoded(sound) => sound.write_until(ticks, muxer, stages, cancel),
+            Self::Copied(sound) => sound.write_until(ticks, output, cancel),
+            Self::Decoded(sound) => sound.write_until(ticks, output, stages, cancel),
         }
     }
 }
@@ -530,7 +616,7 @@ impl CopiedSound {
     fn write_until(
         &mut self,
         ticks: i64,
-        muxer: &mut Muxer,
+        (muxer, track): (&mut Muxer, usize),
         cancel: &CancelToken,
     ) -> Result<(), CopyError> {
         loop {
@@ -554,7 +640,7 @@ impl CopiedSound {
                 return Ok(());
             }
             packet.set_pos(-1);
-            muxer.write_copied_audio(packet)?;
+            muxer.write_copied_audio(track, packet)?;
             self.waiting = None;
         }
     }
@@ -574,7 +660,7 @@ impl DecodedSound {
     fn write_until(
         &mut self,
         ticks: i64,
-        muxer: &mut Muxer,
+        (muxer, track): (&mut Muxer, usize),
         stages: &mut EncodeStageTimings,
         cancel: &CancelToken,
     ) -> Result<(), CopyError> {
@@ -586,9 +672,9 @@ impl DecodedSound {
             };
             beat_request();
             if self.aac.is_some() {
-                muxer.write_audio(&block, stages)?;
+                muxer.write_audio(track, &block, stages)?;
             } else {
-                muxer.write_copied_audio(&mut pcm_packet(&block)?)?;
+                muxer.write_copied_audio(track, &mut pcm_packet(&block)?)?;
             }
         }
         Ok(())

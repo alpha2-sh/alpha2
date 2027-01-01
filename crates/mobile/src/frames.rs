@@ -491,12 +491,7 @@ fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Er
                 format!("{}: no picture to read", path.display()),
             )
         })?;
-    let mut pictures = probe.tracks.iter().filter(|track| track.video.is_some());
-    let end_ticks = pictures
-        .clone()
-        .find(|track| track.default)
-        .or_else(|| pictures.next())
-        .and_then(|track| track.end_ticks);
+    let end_ticks = probe.default_video().and_then(|track| track.end_ticks);
     Ok(Shown {
         size: (video.width, video.height),
         end_ticks,

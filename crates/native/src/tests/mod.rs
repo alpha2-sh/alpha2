@@ -110,6 +110,22 @@ thread_local! {
 }
 
 /// Windows refuses some characters of a thread name in a file name, such as `:`.
+pub(crate) fn key_frame_indices(path: &Path, rate: i64) -> Vec<i64> {
+    let mut reader = alpha2_container::open(path).expect("open");
+    let index = reader.default_video().expect("video");
+    let (track, timescale) = {
+        let track = &reader.tracks()[index];
+        (track.id, i64::from(track.timescale))
+    };
+    let mut keys = Vec::new();
+    while let Some(packet) = reader.next_packet(track).expect("packet") {
+        if packet.keyframe {
+            keys.push(packet.pts * rate / timescale);
+        }
+    }
+    keys
+}
+
 fn output_path(label: &str) -> PathBuf {
     crate::require_pinned_ffmpeg_for_tests();
     let stem = format!(
@@ -387,7 +403,7 @@ fn av_config(audio_sample_rate: u32) -> AvEncodeConfig {
             display: crate::VideoDisplay::default(),
             container: alpha2_media::Container::Mp4,
             pixels: alpha2_media::PixelLayout::YUV420P,
-            keyframe_interval: None,
+            key_frames: None,
         },
         audio_sample_rate,
         audio_speakers: alpha2_media::SpeakerLayout::STEREO,
@@ -458,6 +474,7 @@ fn export_muxed_audio(label: &str, rate: u32, samples: usize) -> PathBuf {
         let count = (samples - first).min(4_096);
         muxer
             .write_audio(
+                0,
                 &tone_block(i64::try_from(first).expect("small"), count, rate),
                 &mut stages,
             )

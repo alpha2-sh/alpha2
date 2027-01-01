@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 import { createEditor, TICKS_PER_SECOND } from "../dist/index.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
+const RECIPE = "now";
+
 const skip = wasmSkip(import.meta.url);
 const { ConformError, createBrowserBridge } = skip
   ? {}
@@ -90,6 +92,7 @@ async function session({ kept = new Map() } = {}) {
       },
     },
     proxyStore: {
+      recipe: RECIPE,
       async hold() {
         return { release: async () => {} };
       },
@@ -98,7 +101,7 @@ async function session({ kept = new Map() } = {}) {
       },
       async generate(file, made_from) {
         const found = {
-          record: { made_from, width: 32, height: 18 },
+          record: { made_from, recipe: RECIPE, width: 32, height: 18 },
           file: { name: `${file.name}.proxy`, fingerprint: {} },
         };
         kept.set(made_from.content_sha256, found);

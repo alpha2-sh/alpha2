@@ -40,6 +40,7 @@ function fakeWorkers({ handle = () => true } = {}) {
       onerror: null,
       terminate() {
         worker.terminated = true;
+        scope.onmessage({ data: { type: "cancel" } });
       },
       postMessage(message) {
         worker.posted.push(message.type);
@@ -253,10 +254,26 @@ test("a worker that dies without a word fails the proxy, and the next one is mad
   assert.equal(globalThis.navigator.locks.waiting, 0);
 });
 
-test("a refusal in the worker keeps its code", async (t) => {
+test("a refusal in the worker keeps its code and comes once its file is removed", async (t) => {
   const opfs = origin();
   t.after(opfs.close);
   const { factory } = fakeWorkers();
+  const { storage } = globalThis.navigator;
+  const getDirectory = storage.getDirectory;
+  storage.getDirectory = async () => {
+    const root = await getDirectory();
+    return {
+      async getDirectoryHandle(...args) {
+        const directory = await root.getDirectoryHandle(...args);
+        const { removeEntry } = directory;
+        directory.removeEntry = async (name) => {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          return removeEntry(name);
+        };
+        return directory;
+      },
+    };
+  };
   encoder.encoded = 0;
   encoder.hang = () => encoder.encoded > 8;
   t.after(() => {

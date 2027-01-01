@@ -108,6 +108,12 @@ pub fn conform_hardware(policy: VideoDecodePolicy) -> HardwareVideoDecode {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SourceRead<'a> {
+    pub source: &'a alpha2_media::SourceId,
+    pub stream: Option<u32>,
+}
+
 /// # Errors
 /// A proxy whose `madeFrom` is malformed, or a remote source that
 /// fails the request.
@@ -122,7 +128,7 @@ pub(crate) fn request_media(
     frames: &HashMap<String, Vec<Option<PathBuf>>>,
     purpose: MediaPurpose,
     hardware: &HardwareVideoDecode,
-    reads: Option<&alpha2_media::SourceId>,
+    reads: Option<SourceRead<'_>>,
     remote: Option<&crate::remote_media::RemoteInputs>,
 ) -> Result<ResolvedMedia, HostError> {
     #[cfg(test)]
@@ -153,15 +159,26 @@ pub(crate) fn request_media(
         frames,
         remote,
     };
-    let sources = match reads {
-        Some(id) => project
-            .sources
-            .iter()
-            .filter(|source| &source.id == id)
-            .collect(),
-        None => project.used_sources(),
+    let (sources, stream) = match reads {
+        Some(read) => (
+            project
+                .sources
+                .iter()
+                .filter(|source| &source.id == read.source)
+                .collect(),
+            read.stream,
+        ),
+        None => (project.used_sources(), None),
     };
-    crate::assets::resolve_sources(project, sources, &links, &links, purpose, hardware)
+    crate::assets::resolve_sources(
+        project,
+        sources,
+        stream.as_slice(),
+        &links,
+        &links,
+        purpose,
+        hardware,
+    )
 }
 
 pub(crate) fn media_selections(

@@ -20,6 +20,7 @@ import v8 from "node:v8";
 import vm from "node:vm";
 import {
   BufferTarget,
+  CustomAudioDecoder,
   CustomVideoDecoder,
   CustomVideoEncoder,
   EncodedAudioPacketSource,
@@ -116,6 +117,18 @@ class LargeEncoder extends CustomVideoEncoder {
   close() {}
 }
 registerDecoder(BlankDecoder);
+class FailingSoundDecoder extends CustomAudioDecoder {
+  static supports(codec) {
+    return codec === "mp3";
+  }
+  init() {}
+  decode() {
+    throw new Error("damaged sound");
+  }
+  flush() {}
+  close() {}
+}
+registerDecoder(FailingSoundDecoder);
 registerEncoder(LargeEncoder);
 registerVideoSampleTransformer(
   (sample, { width, height }) =>
@@ -128,15 +141,27 @@ registerVideoSampleTransformer(
     }),
 );
 
+const SOUND_SHAPE = { numberOfChannels: 2, sampleRate: 48_000 };
+const SOUNDS = {
+  aac: {
+    ...SOUND_SHAPE,
+    codec: "mp4a.40.2",
+    description: new Uint8Array([0x11, 0x90]),
+  },
+  mp3: { ...SOUND_SHAPE, codec: "mp3" },
+  opus: { ...SOUND_SHAPE, codec: "opus" },
+};
+
 /**
- * A small MP4 of `frames` tiny VP9 packets at 30 fps from `start` seconds; with `opus`, an Opus
- * track no decoder here reads.
+ * A small MP4 of `frames` tiny VP9 packets at 30 fps from `start` seconds; its sound has a
+ * track of each of `sounds`, the first played by default. No decoder here reads Opus, and the one
+ * of MP3 fails.
  */
 export async function original(
   frames = FRAMES,
   name = "clip.mp4",
   start = 0,
-  { opus = false, packetBytes = 16 } = {},
+  { sounds = [], packetBytes = 16 } = {},
 ) {
   const target = new BufferTarget();
   const output = new Output({
@@ -145,22 +170,21 @@ export async function original(
   });
   const source = new EncodedVideoPacketSource("vp9");
   output.addVideoTrack(source, { frameRate: 30 });
-  const sound = opus ? new EncodedAudioPacketSource("opus") : null;
-  if (sound) output.addAudioTrack(sound);
+  const tracks = sounds.map((codec, at) => {
+    const track = new EncodedAudioPacketSource(codec);
+    output.addAudioTrack(track, {
+      name: `${codec} ${at}`,
+      disposition: { default: at === 0 },
+    });
+    return { track, decoderConfig: SOUNDS[codec] };
+  });
   await output.start();
-  for (let i = 0; sound && i < frames / 30 / 0.02; i++)
-    await sound.add(
-      new EncodedPacket(new Uint8Array(8), "key", start + i * 0.02, 0.02),
-      i === 0
-        ? {
-            decoderConfig: {
-              codec: "opus",
-              numberOfChannels: 2,
-              sampleRate: 48_000,
-            },
-          }
-        : undefined,
-    );
+  for (const { track, decoderConfig } of tracks)
+    for (let i = 0; i < frames / 30 / 0.02; i++)
+      await track.add(
+        new EncodedPacket(new Uint8Array(8), "key", start + i * 0.02, 0.02),
+        i === 0 ? { decoderConfig } : undefined,
+      );
   for (let i = 0; i < frames; i++)
     await source.add(
       new EncodedPacket(

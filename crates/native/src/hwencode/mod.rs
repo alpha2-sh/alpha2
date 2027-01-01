@@ -13,6 +13,7 @@ mod videotoolbox;
 #[cfg(target_os = "linux")]
 mod vulkan;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use alpha2_media::{ColorMetadata, EncodeError, VideoRateControl};
@@ -274,8 +275,8 @@ pub struct HardwareEncodeRequest<'a> {
     pub container: alpha2_media::Container,
     /// The audio stream muxed beside the video, if any.
     pub audio: Option<crate::AudioStreamConfig>,
-    /// The most frames from one key frame to the next; `None` for two seconds of them.
-    pub keyframe_interval: Option<u32>,
+    /// The key frames; `None` for one at least every two seconds.
+    pub key_frames: Option<crate::KeyFrames>,
 }
 
 /// A session's frame rate as `FFmpeg` takes it. Terms past `i32` are refused, as in the readback
@@ -433,6 +434,7 @@ impl HardwareEncodeDevice {
                 HardwareEncodeInput {
                     backend: InputBackend::Vulkan(input),
                     generation,
+                    key_times: key_times(request),
                 },
             ))
         }
@@ -444,6 +446,7 @@ impl HardwareEncodeDevice {
                 HardwareEncodeInput {
                     backend: InputBackend::VideoToolbox(input),
                     generation,
+                    key_times: key_times(request),
                 },
             ))
         }
@@ -455,6 +458,7 @@ impl HardwareEncodeDevice {
                 HardwareEncodeInput {
                     backend: InputBackend::D3D12(input),
                     generation,
+                    key_times: key_times(request),
                 },
             ))
         }
@@ -466,6 +470,14 @@ impl HardwareEncodeDevice {
             ))
         }
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn key_times(request: &HardwareEncodeRequest<'_>) -> Option<Arc<[MediaTime]>> {
+    request
+        .key_frames
+        .as_ref()
+        .map(|keys| Arc::clone(&keys.times))
 }
 
 /// Tags each pool so an old surface (after a cancel, resize or device loss) can
@@ -544,6 +556,7 @@ pub struct EncoderPoolStats {
 pub struct HardwareEncodeInput {
     backend: InputBackend,
     generation: u64,
+    key_times: Option<Arc<[MediaTime]>>,
 }
 
 enum InputBackend {
@@ -661,20 +674,25 @@ impl HardwareEncodeInput {
         }
     }
 
-    /// Stamps `surface` with its presentation time.
+    /// Stamps `surface` with its presentation time, and as a key frame if the request names it.
     pub fn set_time(&self, surface: &mut EncoderSurface, time: MediaTime) {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let is_key = self
+            .key_times
+            .as_deref()
+            .is_some_and(|times| times.binary_search(&time).is_ok());
         match (&self.backend, &mut surface.backing) {
             #[cfg(target_os = "linux")]
             (InputBackend::Vulkan(input), SurfaceBacking::Vulkan(backing)) => {
-                backing.set_pts(input.timestamp(time));
+                crate::video_backend::stamp(backing.frame_mut(), input.timestamp(time), is_key);
             }
             #[cfg(target_os = "macos")]
             (InputBackend::VideoToolbox(input), SurfaceBacking::VideoToolbox(backing)) => {
-                backing.set_pts(input.timestamp(time));
+                crate::video_backend::stamp(backing.frame_mut(), input.timestamp(time), is_key);
             }
             #[cfg(target_os = "windows")]
             (InputBackend::D3D12(input), SurfaceBacking::D3D12(backing)) => {
-                backing.set_pts(input.timestamp(time));
+                crate::video_backend::stamp(backing.frame_mut(), input.timestamp(time), is_key);
             }
             #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             (InputBackend::Unsupported(never), _) => match *never {},

@@ -483,7 +483,7 @@ fn render_gpu_encode_slice(
             output: &alpha2_native::OutputTarget::from(std::path::Path::new(path)),
             container: alpha2_media::Container::Mp4,
             audio: None,
-            keyframe_interval: None,
+            key_frames: None,
         })
         .map_err(|error| HostError::new("ENCODE_ERROR", error.to_string()))?;
 

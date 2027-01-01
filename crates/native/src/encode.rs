@@ -235,7 +235,7 @@ impl NativeAvEncodeSink {
     /// Returns an encoder error for invalid configuration, paths, or stale component outputs.
     pub fn create(
         path: impl Into<OutputTarget>,
-        config: AvEncodeConfig,
+        config: &AvEncodeConfig,
     ) -> Result<Self, EncodeError> {
         Self::create_selected(path, config, None, &|_| codec_thread_budget())
     }
@@ -247,7 +247,7 @@ impl NativeAvEncodeSink {
     /// remaining configuration is invalid.
     pub fn create_with_video_encoder(
         path: impl Into<OutputTarget>,
-        config: AvEncodeConfig,
+        config: &AvEncodeConfig,
         encoder_name: &str,
     ) -> Result<Self, EncodeError> {
         Self::create_selected(path, config, Some(encoder_name), &|_| codec_thread_budget())
@@ -265,7 +265,7 @@ impl NativeAvEncodeSink {
     /// paths, codecs, or muxers.
     pub fn create_with_video_encoder_threads(
         path: impl Into<OutputTarget>,
-        config: AvEncodeConfig,
+        config: &AvEncodeConfig,
         encoder_name: Option<&str>,
         software_threads: &dyn Fn(Option<usize>) -> i64,
     ) -> Result<Self, EncodeError> {
@@ -275,7 +275,7 @@ impl NativeAvEncodeSink {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn create_selected(
         path: impl Into<OutputTarget>,
-        config: AvEncodeConfig,
+        config: &AvEncodeConfig,
         encoder_name: Option<&str>,
         software_threads: &dyn Fn(Option<usize>) -> i64,
     ) -> Result<Self, EncodeError> {
