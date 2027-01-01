@@ -362,13 +362,17 @@ impl TrackState {
         {
             sound.correct(audio);
         }
-        if let Some(video) = &mut info.video
-            && video.needs_sets_of_packets()
-            && let Some(packet) = head(u32::MAX)
-        {
+        if let Some(video) = &mut info.video {
+            let packet = if video.needs_first_packet() {
+                head(u32::MAX).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             video.take_sets_of_packet(&packet);
-            video.alpha = video.codec == VideoCodec::Hevc
-                && hevc_alpha_layer(&video.codec_private).unwrap_or(false);
+            video.take_stream_facts(&packet);
+            if video.codec == VideoCodec::Hevc && !packet.is_empty() {
+                video.alpha = hevc_alpha_layer(&video.codec_private).unwrap_or(false);
+            }
         }
     }
 

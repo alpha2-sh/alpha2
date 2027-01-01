@@ -197,11 +197,15 @@ fn probe(name: &str) -> Option<Probe> {
     Some(match name {
         "av1.mp4"
         | "av1-colocated.mp4"
+        | "av1-bt601-full-untagged.mp4"
+        | "av1-pq-untagged.mp4"
         | "cfr-bt709-limited.mp4"
         | "long-gop.mp4"
         | "vp9-128.webm"
         | "vp9.webm"
+        | "vp9-bt601-full-untagged.webm"
         | "vp9-color.webm"
+        | "vp9-pq-vpcc.mp4"
         | "vp9-alpha.webm" => Probe::Video,
         "hdr-pq.mp4" | "hdr-pq-topleft.mp4" => Probe::HardwareVideo,
         "audio-ac3-5.1.mp4"
@@ -319,11 +323,15 @@ fn every_probed_fixture_the_system_decodes_opens() {
     let names = [
         "av1.mp4",
         "av1-colocated.mp4",
+        "av1-bt601-full-untagged.mp4",
+        "av1-pq-untagged.mp4",
         "cfr-bt709-limited.mp4",
         "long-gop.mp4",
         "vp9-128.webm",
         "vp9.webm",
+        "vp9-bt601-full-untagged.webm",
         "vp9-color.webm",
+        "vp9-pq-vpcc.mp4",
         "vp9-alpha.webm",
         "hdr-pq.mp4",
         "hdr-pq-topleft.mp4",

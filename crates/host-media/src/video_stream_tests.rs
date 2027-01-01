@@ -79,6 +79,8 @@ fn track() -> TrackInfo {
             orientation: Orientation::default(),
             sample_aspect_ratio: None,
             color: None,
+            coded_color: None,
+            bit_depth: None,
             clean_aperture: None,
             frame_rate: None,
             alpha: false,

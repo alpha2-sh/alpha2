@@ -226,7 +226,8 @@ def facts(path):
             track["width"] = stream.get("width")
             track["height"] = stream.get("height")
             track["orientation"] = orientation(stream.get("side_data_list", []))
-            # Without `pasp` or `colr`, FFmpeg reports what its decoder found in the bitstream.
+            # Without `pasp`, `colr` or a color in `vpcC`, FFmpeg reports what its decoder found in the
+            # bitstream. A VP9 stream names no transfer.
             track["sar"] = stream.get("sample_aspect_ratio") if b"pasp" in kinds else None
             track["color"] = (
                 {
@@ -235,7 +236,7 @@ def facts(path):
                     "space": stream.get("color_space", "unknown"),
                     "range": stream.get("color_range", "unknown"),
                 }
-                if b"colr" in kinds
+                if b"colr" in kinds or b"vpcC" in kinds and "color_transfer" in stream
                 else None
             )
         elif stream["codec_type"] == "audio":

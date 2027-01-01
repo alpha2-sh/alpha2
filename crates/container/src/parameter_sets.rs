@@ -62,17 +62,40 @@ pub fn stream_facts(codec: HeaderCodec, record: &[u8], packet: &[u8]) -> StreamF
 }
 
 fn av1_stream_facts(record: &[u8], packet: &[u8]) -> StreamFacts {
-    // `av1C` (AV1-ISOBMFF 2.3): a marker bit and version 1, three bytes of fields, then OBUs.
-    let configured = record
-        .first()
-        .filter(|first| *first & 0x7f == 1)
-        .and_then(|_| av1_sequence_header(record.get(4..)?));
-    let sequence = configured
-        .or_else(|| av1_sequence_header(packet))
-        .and_then(|(_, payload)| Av1Sequence::parse(payload));
     StreamFacts {
-        chroma_location: sequence.map(|sequence| sequence.chroma_location()),
+        chroma_location: av1_sequence(record, packet).map(|sequence| sequence.chroma_location()),
         ..StreamFacts::default()
+    }
+}
+
+pub(crate) fn av1_sequence(record: &[u8], packet: &[u8]) -> Option<Av1Sequence> {
+    av1c_sequence(record)
+        .or_else(|| av1_sequence_header(packet))
+        .and_then(|(_, payload)| Av1Sequence::parse(payload))
+}
+
+// `av1C` (AV1-ISOBMFF 2.3): a marker bit and version 1, three bytes of fields, then OBUs.
+const AV1C_FIELDS: usize = 4;
+
+fn av1c(record: &[u8]) -> Option<&[u8]> {
+    record.first().filter(|first| *first & 0x7f == 1)?;
+    (record.len() >= AV1C_FIELDS).then_some(record)
+}
+
+pub(crate) fn av1c_sequence(record: &[u8]) -> Option<(&[u8], &[u8])> {
+    av1_sequence_header(&av1c(record)?[AV1C_FIELDS..])
+}
+
+pub(crate) fn av1c_bit_depth(record: &[u8]) -> Option<u8> {
+    let flags = av1c(record)?[2];
+    Some(av1_bit_depth(flags & 0x40 != 0, flags & 0x20 != 0))
+}
+
+const fn av1_bit_depth(high_bitdepth: bool, twelve_bit: bool) -> u8 {
+    match (high_bitdepth, twelve_bit) {
+        (false, _) => 8,
+        (true, false) => 10,
+        (true, true) => 12,
     }
 }
 
@@ -1167,6 +1190,26 @@ pub struct Vp9Format {
 }
 
 impl Vp9Format {
+    /// The color the header names. `color_space` stands for a whole recommendation, so BT.601 and
+    /// BT.2020 name their primaries too.
+    #[must_use]
+    pub fn color(&self) -> Option<ColorMetadata> {
+        let matrix = self.matrix_code();
+        let primaries = if matches!(matrix, 6 | 9) { matrix } else { 2 };
+        ColorMetadata::from_h273(primaries, 2, matrix, Some(self.full_range))
+    }
+
+    const fn matrix_code(&self) -> u8 {
+        match self.color_space {
+            1 | 3 => 6,
+            2 => 1,
+            4 => 7,
+            5 => 9,
+            7 => 0,
+            _ => 2,
+        }
+    }
+
     /// A `vpcC` body (VP Codec ISO Media File Format Binding 2.2, version 1) for a stream of
     /// this format. The color codes are `color`'s when the container declares one, else what
     /// `color_space` implies, and the level is the lowest whose picture size holds the frame.
@@ -1194,18 +1237,7 @@ impl Vp9Format {
                     ColorMatrix::Rgb => 0,
                 },
             ),
-            None => (
-                2,
-                2,
-                match self.color_space {
-                    1 | 3 => 6,
-                    2 => 1,
-                    4 => 7,
-                    5 => 9,
-                    7 => 0,
-                    _ => 2,
-                },
-            ),
+            None => (2, 2, self.matrix_code()),
         };
         // 0 and 1 are both 4:2:0 (1 sited with luma); 4:4:0 has no code.
         let chroma = match self.subsampling {
@@ -1377,9 +1409,17 @@ pub struct Av1Sequence {
     pub subsampling_y: bool,
     /// `chroma_sample_position`; 0 when unknown or not 4:2:0.
     pub chroma_sample_position: u8,
+    /// The color the color config declares. It always states a range.
+    pub color: Option<ColorMetadata>,
 }
 
 impl Av1Sequence {
+    /// Bits per sample.
+    #[must_use]
+    pub const fn bit_depth(&self) -> u8 {
+        av1_bit_depth(self.high_bitdepth, self.twelve_bit)
+    }
+
     /// The siting `chroma_sample_position` names (AV1 6.4.2).
     #[must_use]
     pub const fn chroma_location(&self) -> ChromaLocation {
@@ -1478,20 +1518,22 @@ impl Av1Sequence {
         self.monochrome = self.profile != 1 && bits.flag()?;
         let (mut primaries, mut transfer, mut matrix) = (2, 2, 2);
         if bits.flag()? {
-            primaries = bits.read(8)?;
-            transfer = bits.read(8)?;
-            matrix = bits.read(8)?;
+            let mut code = || u8::try_from(bits.read(8)?).ok();
+            (primaries, transfer, matrix) = (code()?, code()?, code()?);
         }
+        let color = |full| ColorMetadata::from_h273(primaries, transfer, matrix, Some(full));
         if self.monochrome {
+            self.color = color(bits.flag()?);
             self.subsampling_x = true;
             self.subsampling_y = true;
             return Some(());
         }
         // BT.709 primaries, sRGB transfer and the identity matrix: 4:4:4, full range.
         if (primaries, transfer, matrix) == (1, 13, 0) {
+            self.color = color(true);
             return Some(());
         }
-        bits.read(1)?; // color_range
+        self.color = color(bits.flag()?);
         (self.subsampling_x, self.subsampling_y) = match self.profile {
             0 => (true, true),
             1 => (false, false),

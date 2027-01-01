@@ -168,6 +168,12 @@ pub struct VideoTrack {
     pub sample_aspect_ratio: Option<SampleAspectRatio>,
     /// The color the container declares (`colr` `nclx`, Matroska `Colour`).
     pub color: Option<ColorMetadata>,
+    /// The color the stream declares: the VUI of H.264 and HEVC, the sequence header of AV1, the
+    /// frame header of VP9, which names a matrix and a range. VP9 is not asked when the container
+    /// declares a color.
+    pub coded_color: Option<ColorMetadata>,
+    /// Bits per luma sample, as the configuration record or the stream's headers state them.
+    pub bit_depth: Option<u8>,
     /// The clean aperture (`clap`), when declared.
     pub clean_aperture: Option<Rect>,
     /// The nominal frame rate, when the container states one.
@@ -205,21 +211,77 @@ impl VideoTrack {
         let codec = self.parameter_set_codec()?;
         let record = parameter_sets::record_after(codec, &self.codec_private, packet)?;
         let visible = parameter_sets::crop_window(codec, &record)?.visible()?;
-        Some(Self {
+        let mut next = Self {
             width: visible.width,
             height: visible.height,
             reorder_depth: mp4::nal::declared_reorder_depth(self.codec, &record),
             codec_private: record.into(),
             ..self.clone()
-        })
+        };
+        next.take_stream_facts(packet);
+        Some(next)
     }
 
-    pub(crate) fn needs_sets_of_packets(&self) -> bool {
+    /// The color pictures are shown in: the container's, else the stream's.
+    #[must_use]
+    pub fn declared_color(&self) -> Option<ColorMetadata> {
+        self.color.or(self.coded_color)
+    }
+
+    pub(crate) fn needs_first_packet(&self) -> bool {
+        match self.codec {
+            VideoCodec::Av1 => parameter_sets::av1c_sequence(&self.codec_private).is_none(),
+            VideoCodec::Vp9 => self.color.is_none() || self.vpcc_bit_depth().is_none(),
+            _ => self.needs_sets_of_packets(),
+        }
+    }
+
+    fn vpcc_bit_depth(&self) -> Option<u8> {
+        let depth = self.codec_private.get(6)? >> 4;
+        (depth > 0).then_some(depth)
+    }
+
+    pub(crate) fn take_stream_facts(&mut self, packet: &[u8]) {
+        (self.coded_color, self.bit_depth) = match self.codec {
+            VideoCodec::Av1 => {
+                let record = &self.codec_private;
+                let sequence = parameter_sets::av1_sequence(record, packet);
+                (
+                    sequence.and_then(|sequence| sequence.color),
+                    sequence
+                        .map(|sequence| sequence.bit_depth())
+                        .or_else(|| parameter_sets::av1c_bit_depth(record)),
+                )
+            }
+            VideoCodec::Vp9 => {
+                let format = parameter_sets::vp9_format(packet);
+                (
+                    format.and_then(|format| format.color()),
+                    self.vpcc_bit_depth()
+                        .or_else(|| format.map(|format| format.bit_depth)),
+                )
+            }
+            _ => {
+                let facts = self
+                    .parameter_set_codec()
+                    .and_then(|codec| parameter_sets::sequence_facts(codec, &self.codec_private));
+                (
+                    facts.and_then(|facts| facts.vui.color),
+                    facts.and_then(|facts| u8::try_from(facts.bit_depth_luma).ok()),
+                )
+            }
+        };
+    }
+
+    fn needs_sets_of_packets(&self) -> bool {
         self.parameter_set_codec()
             .is_some_and(|codec| parameter_sets::lacks_parameter_sets(codec, &self.codec_private))
     }
 
     pub(crate) fn take_sets_of_packet(&mut self, packet: &[u8]) {
+        if !self.needs_sets_of_packets() {
+            return;
+        }
         let Some(record) = self
             .parameter_set_codec()
             .and_then(|codec| parameter_sets::completed_record(codec, &self.codec_private, packet))

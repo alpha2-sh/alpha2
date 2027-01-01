@@ -798,10 +798,7 @@ impl VideoStream {
                 .sample_aspect_ratio
                 .or(bitstream.vui.sample_aspect_ratio)
                 .unwrap_or(SampleAspectRatio { num: 1, den: 1 }),
-            color: options
-                .declared_color
-                .or(video.color)
-                .or(bitstream.vui.color),
+            color: options.declared_color.or(video.declared_color()),
             frame_bytes: None,
             alpha: declared_alpha(&video),
             language: track.language.clone(),
@@ -1398,8 +1395,7 @@ impl VideoStream {
                 color: self
                     .options
                     .declared_color
-                    .or_else(|| video.and_then(|video| video.color))
-                    .or(self.coding.bitstream.vui.color)
+                    .or_else(|| video.and_then(VideoTrack::declared_color))
                     .or(picture.color),
             },
             image: picture.image,

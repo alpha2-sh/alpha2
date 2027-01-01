@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use alpha2_media::{Orientation, Rotation};
+use alpha2_media::{ColorMetadata, Orientation, Rotation};
 use bytes::Bytes;
 
 use super::{corpus_dir, expected, packets};
@@ -157,6 +157,8 @@ fn video_track(width: u32, height: u32) -> TrackInfo {
             orientation: Orientation::UPRIGHT,
             sample_aspect_ratio: None,
             color: None,
+            coded_color: None,
+            bit_depth: None,
             clean_aperture: None,
             frame_rate: None,
             alpha: false,
@@ -736,4 +738,29 @@ fn a_pcm_track_with_extreme_sample_table_values_opens_or_is_refused() {
             "constant size {constant_size:#x}, {per_chunk:#x} samples per chunk: a panic"
         );
     }
+}
+
+#[test]
+fn a_color_box_wins_over_the_color_in_the_stream() {
+    let hidden = std::fs::read(corpus_dir().join("av1-bt601-full-untagged.mp4")).expect("read");
+    let video = |bytes: Vec<u8>| {
+        let reader = Mp4Reader::new(Cursor::new(bytes)).expect("open");
+        reader.tracks()[0].video.clone().expect("video")
+    };
+    let stream = ColorMetadata::from_h273(6, 6, 6, Some(true));
+    let untagged = video(hidden.clone());
+    assert_eq!((untagged.color, untagged.declared_color()), (None, stream));
+    let at = hidden
+        .windows(8)
+        .position(|window| window == b"freenclx")
+        .expect("the hidden box");
+    let mut shown = hidden;
+    shown[at..at + 4].copy_from_slice(b"colr");
+    shown[at + 8..at + 15].copy_from_slice(&[0, 9, 0, 16, 0, 9, 0]);
+    let tagged = video(shown);
+    assert_eq!(
+        tagged.declared_color(),
+        ColorMetadata::from_h273(9, 16, 9, Some(false))
+    );
+    assert_eq!((tagged.coded_color, tagged.bit_depth), (stream, Some(8)));
 }

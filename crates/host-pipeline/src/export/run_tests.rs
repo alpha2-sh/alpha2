@@ -226,6 +226,8 @@ fn frames(timescale: u32, first: i64, end: i64) -> Frames {
                 orientation: Orientation::default(),
                 sample_aspect_ratio: None,
                 color: None,
+                coded_color: None,
+                bit_depth: None,
                 clean_aperture: None,
                 frame_rate: None,
                 alpha: false,

@@ -754,6 +754,22 @@ pub fn video_frame_color_is_the_streams(backend: &dyn Backend) -> Outcome {
     for (name, expected) in [
         ("missing-color-metadata.mp4", None),
         ("cfr-bt709-limited.mp4", Some(ColorMetadata::EXPORT)),
+        (
+            "av1-pq-untagged.mp4",
+            ColorMetadata::from_h273(9, 16, 9, Some(false)),
+        ),
+        (
+            "av1-bt601-full-untagged.mp4",
+            ColorMetadata::from_h273(6, 6, 6, Some(true)),
+        ),
+        (
+            "vp9-pq-vpcc.mp4",
+            ColorMetadata::from_h273(9, 16, 9, Some(false)),
+        ),
+        (
+            "vp9-bt601-full-untagged.webm",
+            ColorMetadata::from_h273(6, 2, 6, Some(true)),
+        ),
     ] {
         let Some(mut decoder) = video_or_refusal(backend, name)? else {
             continue;
@@ -921,19 +937,24 @@ fn pictures(backend: &dyn Backend, name: &str) -> Result<Vec<Picture>, DecodeErr
     }
 }
 
-/// VP9 in `WebM`, which carries no `vpcC` record, decodes every frame exactly: VP9 decoding is
-/// bit-exact, so the visible samples hash to what the reference decoder gives.
+/// VP9 and AV1 decode every frame exactly, also VP9 in `WebM`, which carries no `vpcC` record, and
+/// streams whose range only their headers state: both are bit-exact, so the visible samples hash
+/// to what the reference decoder gives.
 ///
 /// # Errors
 /// What differed.
-pub fn video_vp9_without_a_record_decodes_exactly(backend: &dyn Backend) -> Outcome {
+pub fn video_vp9_and_av1_decode_exactly(backend: &dyn Backend) -> Outcome {
     let mut failures = Failures::default();
     // FNV-1a over each frame's visible Y, then Cb, then Cr samples in raster order, each sample
-    // as two little-endian bytes, from `FFmpeg`'s `vp9` decoder.
+    // as two little-endian bytes in its low bits, from `FFmpeg`'s `vp9` and `libdav1d` decoders.
     for (name, frames, expected) in [
         ("vp9-128.webm", 30, 0xe9bb_05a8_8ed7_fa22_u64),
         ("vp9.webm", 15, 0x021e_0f29_6677_ac71),
         ("vp9-color.webm", 15, 0xd453_725d_4da1_3f25),
+        ("vp9-bt601-full-untagged.webm", 15, 0x8850_36a3_dfbc_ba7a),
+        ("vp9-pq-vpcc.mp4", 15, 0xa766_4480_8fcf_125c),
+        ("av1-bt601-full-untagged.mp4", 15, 0x6b24_68ba_d20f_7392),
+        ("av1-pq-untagged.mp4", 15, 0x5da2_d617_4a9a_bb9a),
     ] {
         let Some(mut decoder) = video_or_refusal(backend, name)? else {
             continue;
@@ -1014,7 +1035,12 @@ fn sample(frame: &DecodedVideoFrame, component: usize, row: u32, x: u32) -> Opti
     let at = row as usize * plane.stride as usize + index * width;
     let bytes = plane.bytes.get(at..at + width)?;
     Some(if width == 2 {
-        u16::from_le_bytes([bytes[0], bytes[1]])
+        let stored = u16::from_le_bytes([bytes[0], bytes[1]]);
+        if format.msb_aligned {
+            stored >> (16 - format.bit_depth)
+        } else {
+            stored
+        }
     } else {
         u16::from(bytes[0])
     })

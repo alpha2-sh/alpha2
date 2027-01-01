@@ -73,6 +73,12 @@ fn the_probe_records_what_the_evidence_corpus_pins() {
             )
         });
         assert_eq!(shown(&probed), size, "{name}: size");
+        let color: Option<ColorMetadata> =
+            serde_json::from_value(case["color"].clone()).expect("color");
+        let is_png = |track: &TrackFacts| track.codec == "png ";
+        if !probed.tracks.iter().any(is_png) {
+            assert_eq!(probed.fingerprint.color, color, "{name}: color");
+        }
         let sound = |audio: Option<AudioStreamShape>| MediaFingerprint {
             streams: Some(StreamTopology { video: None, audio }),
             ..MediaFingerprint::default()

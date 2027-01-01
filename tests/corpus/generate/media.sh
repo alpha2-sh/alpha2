@@ -602,6 +602,25 @@ PATCH
       -color_range pc -color_primaries bt709 -color_trc bt709 -colorspace bt709 "$name-full-range.mp4"
     python3 "$here/strip-sets.py" "$name-full-range.mp4" "$name-full-range-sets-in-band.mp4"
   done
+  for spec in av1-pq-untagged.mp4:libaom-av1:pq av1-bt601-full-untagged.mp4:libaom-av1:full \
+    vp9-pq-vpcc.mp4:libvpx-vp9:pq vp9-bt601-full-untagged.webm:libvpx-vp9:full; do
+    IFS=: read -r name codec kind <<<"$spec"
+    case "$codec" in
+      libaom-av1) options=(-cpu-used 8 -row-mt 0 -threads 1 -crf 30) ;;
+      libvpx-vp9) options=(-threads 1 -crf 30 -b:v 0) ;;
+    esac
+    case "$kind" in
+      pq) color=(smpte2084:bt2020:bt2020nc:tv yuv420p10le) ;;
+      full) color=(smpte170m:smpte170m:smpte170m:pc yuv420p) ;;
+    esac
+    IFS=: read -r transfer primaries matrix range <<<"${color[0]}"
+    "${ENCODE[@]}" -f lavfi -i testsrc2=size=128x96:rate=30 -frames:v 15 \
+      -vf "scale=out_color_matrix=$matrix:out_range=$range,format=${color[1]},setparams=range=$range:color_primaries=$primaries:color_trc=$transfer:colorspace=$matrix" \
+      -an -c:v "$codec" -pix_fmt "${color[1]}" "${options[@]}" -fflags +bitexact -flags:v +bitexact \
+      -color_range "$range" -color_primaries "$primaries" -color_trc "$transfer" -colorspace "$matrix" ".$name"
+    python3 "$here/untag.py" ".$name" "$name"
+    rm -f ".$name"
+  done
   # Phone-style HEVC Main 10 HLG.
   "${ENCODE[@]}" -f lavfi -i testsrc2=size=320x180:rate=30 -frames:v 12 \
     -an -c:v libx265 -x265-params log-level=0:pools=1:frame-threads=1 -pix_fmt yuv420p10le \

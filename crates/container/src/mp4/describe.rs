@@ -76,6 +76,8 @@ pub(crate) fn describe(trak: &Trak, entry: usize) -> Result<Described, DemuxErro
                 orientation: orientation(&trak.matrix),
                 sample_aspect_ratio: pixel_aspect(entry, trak.display_size, (width, height)),
                 color: color(entry),
+                coded_color: None,
+                bit_depth: None,
                 clean_aperture: clean_aperture(entry, width, height),
                 frame_rate: None,
                 alpha: codec == VideoCodec::Hevc
@@ -283,6 +285,24 @@ fn pixel_aspect(
 /// codec parameters: `None` when nothing is declared, otherwise unrecognized values read as
 /// BT.709 limited range.
 fn color(entry: &SampleEntry) -> Option<ColorMetadata> {
+    colr_color(entry).or_else(|| {
+        let vpcc = find(&entry.children, b"vpcC")?.payload();
+        vpcc_color(vpcc)
+    })
+}
+
+/// VP Codec ISO Media File Format Binding 2.2, version 1.
+fn vpcc_color(payload: &[u8]) -> Option<ColorMetadata> {
+    let &[1, _, _, _, _, _, packed, primaries, transfer, matrix, ..] = payload else {
+        return None;
+    };
+    if (primaries, transfer, matrix) == (2, 2, 2) {
+        return None;
+    }
+    ColorMetadata::from_h273(primaries, transfer, matrix, Some(packed & 1 == 1))
+}
+
+fn colr_color(entry: &SampleEntry) -> Option<ColorMetadata> {
     const UNSPECIFIED: u16 = 2;
     let mut tags: Option<(u16, u16, u16, Option<bool>)> = None;
     for colr in entry

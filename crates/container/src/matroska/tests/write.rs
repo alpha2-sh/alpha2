@@ -34,6 +34,8 @@ fn video_info(codec: VideoCodec) -> TrackInfo {
             orientation: Orientation::UPRIGHT,
             sample_aspect_ratio: Some(SampleAspectRatio { num: 1, den: 1 }),
             color: None,
+            coded_color: None,
+            bit_depth: None,
             clean_aperture: None,
             frame_rate: alpha2_time::FrameRate::new(30, 1).ok(),
             alpha: false,

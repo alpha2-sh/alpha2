@@ -29,7 +29,9 @@ fn refuses(name: &str) -> Option<&'static str> {
     // What a device decodes depends on it: the API 29 emulator has no AV1 or AC-3 decoder and
     // only the software MPEG-4 decoder, which reads Simple Profile.
     let (mime, hardware) = match name {
-        "av1.mp4" | "av1-colocated.mp4" => ("video/av01", false),
+        "av1.mp4" | "av1-colocated.mp4" | "av1-bt601-full-untagged.mp4" | "av1-pq-untagged.mp4" => {
+            ("video/av01", false)
+        }
         "audio-ac3-5.1.mp4" | "audio-ac3-5.1-stereo-entry.mp4" => ("audio/ac3", false),
         "audio-eac3-5.0.mp4" | "audio-eac3-mono-stereo-entry.mp4" => ("audio/eac3", false),
         "cfr-bt709-limited.mp4" | "long-gop.mp4" => ("video/mp4v-es", true),

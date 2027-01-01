@@ -214,7 +214,7 @@ impl TrackState {
         let sound = info.audio.as_ref();
         let pictures = info.video.as_ref();
         sound.is_some_and(|audio| states_its_own_sound(audio.codec))
-            || pictures.is_some_and(VideoTrack::needs_sets_of_packets)
+            || pictures.is_some_and(VideoTrack::needs_first_packet)
     }
 
     fn take_headers(&mut self, packet: &[u8]) {
@@ -227,10 +227,9 @@ impl TrackState {
                 *rate = sound.sample_rate;
             }
         }
-        if let Some(video) = &mut info.video
-            && video.needs_sets_of_packets()
-        {
+        if let Some(video) = &mut info.video {
             video.take_sets_of_packet(packet);
+            video.take_stream_facts(packet);
             if let Timing::Video { depth, .. } = timing {
                 *depth = describe::timed_depth(video.codec, &video.codec_private);
             }
@@ -1371,6 +1370,12 @@ impl<'a> MatroskaReader<'a> {
     }
 
     fn probe_headers(&mut self) -> Result<(), DemuxError> {
+        for (state, track) in self.states.iter_mut().zip(&mut self.tracks) {
+            if let Some(video) = &mut state.described.info.video {
+                video.take_stream_facts(&[]);
+                track.video = Some(video.clone());
+            }
+        }
         let mut missing = (0..self.states.len())
             .filter(|index| self.states[*index].needs_first_packet())
             .collect::<Vec<_>>();

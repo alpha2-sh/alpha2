@@ -6999,6 +6999,229 @@
     }
    ]
   },
+  "vp9-bt601-full-untagged.webm": {
+   "remux": {
+    "tracks": [
+     {
+      "codec": "vp9",
+      "codec_id": "V_VP9",
+      "color": {
+       "primaries": "unknown",
+       "range": "pc",
+       "space": "smpte170m",
+       "transfer": "unknown"
+      },
+      "default": true,
+      "duration": null,
+      "first_packets": [
+       [
+        0,
+        0,
+        33,
+        1,
+        2976,
+        "8d64cabec7336921af5d36fe544a7326aa34d9e060e2932d0b0779e4b39c69ff",
+        0,
+        0
+       ],
+       [
+        33,
+        33,
+        33,
+        0,
+        472,
+        "5d1a06f1d5193fcfc4ed929957126ce77322838d9f3cae2f02e8b4b3a89c0ed6",
+        0,
+        0
+       ],
+       [
+        67,
+        67,
+        33,
+        0,
+        593,
+        "35856cefb4ea5617f4f7e6c81c8b4a7bbe45560224b5c04301f85454ba8f7815",
+        0,
+        0
+       ],
+       [
+        100,
+        100,
+        33,
+        0,
+        417,
+        "fbd73d226aef68caa01d652314b26d77059280d344896f1d29a5688f66628385",
+        0,
+        0
+       ],
+       [
+        133,
+        133,
+        33,
+        0,
+        737,
+        "c62ca59c0f627e4d5c75fdba047d507436aff1e51838ced57e2c265b94d7b284",
+        0,
+        0
+       ],
+       [
+        167,
+        167,
+        33,
+        0,
+        512,
+        "185d0731d5f3ac83a342850276c2615c7717bd67105ed4c7fec81ad79cf640cf",
+        0,
+        0
+       ],
+       [
+        200,
+        200,
+        33,
+        0,
+        520,
+        "a35e647281537e5de392fa47cd6de0efe90206ab5f0456718c751f006b2561e5",
+        0,
+        0
+       ],
+       [
+        233,
+        233,
+        33,
+        0,
+        480,
+        "dcf7b7476da972e9f5c13ac36c536765bf2f4875e39c098dd19056619fe037a6",
+        0,
+        0
+       ]
+      ],
+      "height": 96,
+      "id": 1,
+      "index": 0,
+      "kind": "video",
+      "language": null,
+      "orientation": {
+       "mirror": false,
+       "rotation": 0
+      },
+      "packet_count": 15,
+      "packets_sha256": "4c3a6924f74dc8ca8573d4a060dbddc46ad0f380016b845c6feca814491e81d8",
+      "sar": "1:1",
+      "time_base": "1/1000",
+      "timescale": 1000,
+      "title": null,
+      "width": 128
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "codec": "vp9",
+     "codec_id": "V_VP9",
+     "color": null,
+     "default": true,
+     "duration": null,
+     "first_packets": [
+      [
+       0,
+       0,
+       33,
+       1,
+       2976,
+       "8d64cabec7336921af5d36fe544a7326aa34d9e060e2932d0b0779e4b39c69ff",
+       0,
+       0
+      ],
+      [
+       33,
+       33,
+       33,
+       0,
+       472,
+       "5d1a06f1d5193fcfc4ed929957126ce77322838d9f3cae2f02e8b4b3a89c0ed6",
+       0,
+       0
+      ],
+      [
+       67,
+       67,
+       33,
+       0,
+       593,
+       "35856cefb4ea5617f4f7e6c81c8b4a7bbe45560224b5c04301f85454ba8f7815",
+       0,
+       0
+      ],
+      [
+       100,
+       100,
+       33,
+       0,
+       417,
+       "fbd73d226aef68caa01d652314b26d77059280d344896f1d29a5688f66628385",
+       0,
+       0
+      ],
+      [
+       133,
+       133,
+       33,
+       0,
+       737,
+       "c62ca59c0f627e4d5c75fdba047d507436aff1e51838ced57e2c265b94d7b284",
+       0,
+       0
+      ],
+      [
+       167,
+       167,
+       33,
+       0,
+       512,
+       "185d0731d5f3ac83a342850276c2615c7717bd67105ed4c7fec81ad79cf640cf",
+       0,
+       0
+      ],
+      [
+       200,
+       200,
+       33,
+       0,
+       520,
+       "a35e647281537e5de392fa47cd6de0efe90206ab5f0456718c751f006b2561e5",
+       0,
+       0
+      ],
+      [
+       233,
+       233,
+       33,
+       0,
+       480,
+       "dcf7b7476da972e9f5c13ac36c536765bf2f4875e39c098dd19056619fe037a6",
+       0,
+       0
+      ]
+     ],
+     "height": 96,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": null,
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 15,
+     "packets_sha256": "4c3a6924f74dc8ca8573d4a060dbddc46ad0f380016b845c6feca814491e81d8",
+     "sar": "1:1",
+     "time_base": "1/1000",
+     "timescale": 1000,
+     "title": null,
+     "width": 128
+    }
+   ]
+  },
   "vp9-color.webm": {
    "remux": {
     "tracks": [

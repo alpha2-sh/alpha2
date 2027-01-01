@@ -519,6 +519,8 @@ impl EncodeSink {
                 orientation: Orientation::default(),
                 sample_aspect_ratio: None,
                 color: Some(config.color),
+                coded_color: None,
+                bit_depth: None,
                 clean_aperture: None,
                 frame_rate: Some(config.frame_rate),
                 alpha: config.layout.alpha,

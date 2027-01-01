@@ -575,6 +575,8 @@ fn video_track(entry: &Entry) -> Result<VideoParts, DemuxError> {
         orientation: orientation(fields.projection.as_ref()),
         sample_aspect_ratio: aspect(fields),
         color: fields.colour.as_ref().and_then(color),
+        coded_color: None,
+        bit_depth: None,
         clean_aperture: None,
         frame_rate: frame.and_then(|(num, den)| {
             FrameRate::new(u32::try_from(num).ok()?, u32::try_from(den).ok()?).ok()

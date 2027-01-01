@@ -715,6 +715,8 @@ impl MobileMatteSink {
                     orientation: Orientation::default(),
                     sample_aspect_ratio: None,
                     color: Some(self.config.color),
+                    coded_color: None,
+                    bit_depth: None,
                     clean_aperture: None,
                     frame_rate: Some(self.config.frame_rate),
                     alpha: false,
