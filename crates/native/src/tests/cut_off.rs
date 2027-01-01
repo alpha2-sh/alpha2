@@ -417,3 +417,34 @@ fn damage_before_the_end_of_a_cut_file_is_refused_where_it_is() {
     let ending = pictures(damaged.as_path(), DecodePolicy::Strict);
     assert!(ending.failed && ending.given < held, "{}", ending.given);
 }
+
+#[test]
+fn pictures_lost_to_damage_before_a_cut_fail_a_strict_decode_at_the_end() {
+    let directory = alpha2_test_support::scratch_dir("cut-after-damage");
+    let (_, whole) = cut_recordings(&directory).remove(1);
+    let mut input = alpha2_ffmpeg_bridge::open_input(
+        alpha2_ffmpeg_bridge::InputLocation::File(&whole),
+        c"matroska",
+        None,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let mut blocks = Vec::new();
+    while let Some(packet) = input.read_packet().expect("packet") {
+        if packet.stream_index == 0 {
+            blocks.push(usize::try_from(packet.pos).expect("position"));
+        }
+    }
+    let mut data = std::fs::read(&whole).expect("file");
+    data.truncate(blocks[150] + 4);
+    let held = pictures(
+        cut_to(&directory, "cut-only.mkv", &data).as_path(),
+        DecodePolicy::Strict,
+    );
+    assert!(held.failed && held.given >= 149, "{}", held.given);
+    for byte in &mut data[blocks[130] - 2..blocks[130] + 8] {
+        *byte ^= 0xff;
+    }
+    let path = cut_to(&directory, "damaged.mkv", &data);
+    let strict = pictures(path.as_path(), DecodePolicy::Strict);
+    assert!(strict.failed && strict.given <= 130, "{}", strict.given);
+}

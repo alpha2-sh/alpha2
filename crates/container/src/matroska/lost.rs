@@ -69,6 +69,7 @@ fn walk(source: impl Source, after: Option<u64>, before: Option<u64>) -> Result<
         }
     };
     let mut in_cluster = true;
+    let mut last = None;
     while at < end {
         let Some(header) = header_at(&mut input, at)? else {
             match after_zeros(&mut input, at, end)? {
@@ -78,6 +79,7 @@ fn walk(source: impl Source, after: Option<u64>, before: Option<u64>) -> Result<
             continue;
         };
         in_cluster = header.id == id::CLUSTER || in_cluster && !ebml::is_level1(header.id);
+        last = Some(header.id);
         let payload = at + header.len as u64;
         if Some(payload) == before {
             return Ok(Found::Nothing);
@@ -97,11 +99,24 @@ fn walk(source: impl Source, after: Option<u64>, before: Option<u64>) -> Result<
         }
         at = payload.saturating_add(size);
     }
-    Ok(if before.is_some() || in_cluster && at > end {
-        reaching(at)
-    } else {
-        Found::Nothing
+    Ok(match last {
+        _ if before.is_none() && !(in_cluster && at > end) => Found::Nothing,
+        Some(element) if is_written_in_clusters(element) => reaching(at),
+        _ => Found::Lost,
     })
+}
+
+fn is_written_in_clusters(element: u32) -> bool {
+    matches!(
+        element,
+        id::CLUSTER_TIMESTAMP
+            | id::SIMPLE_BLOCK
+            | id::BLOCK
+            | id::BLOCK_DURATION
+            | id::BLOCK_ADDITIONS
+            | id::REFERENCE_BLOCK
+            | id::DISCARD_PADDING
+    )
 }
 
 fn segment_end(input: &mut Input) -> Result<u64, DemuxError> {
