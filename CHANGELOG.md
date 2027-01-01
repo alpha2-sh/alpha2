@@ -277,6 +277,8 @@ All notable changes to this project are documented in this file.
   states, the same on every host.
 - Small H.264 videos are no longer reported as damaged on NVIDIA GPUs under Linux, or black or
   broken on AMD GPUs. They decode in software.
+- On Windows with an Intel GPU, an HEVC video under 64 pixels wide or high no longer ends the GPU
+  device and with it every later render of the process. It decodes in software.
 - A joined H.264 or HEVC file whose header lists several parameter sets has the size, shape and
   color range of its pictures.
 - A transport stream that starts shortly before its clock wraps keeps its beginning.
