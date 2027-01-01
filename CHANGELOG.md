@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## [0.16.0] - 2026-12-31
+## [0.16.0] - 2027-01-01
 
 ### Breaking
 
