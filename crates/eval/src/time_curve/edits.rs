@@ -1,5 +1,8 @@
 use super::{segment_tick, wide, wide_ticks};
-use crate::curves::{AutoTangent, CurveError, WideKey, between_keys, split_at, tangents_of};
+use crate::TimeCurve;
+use crate::curves::{
+    AutoTangent, CurveError, WideKey, between_keys, keep_lines, split_at, tangents_of,
+};
 use alpha2_model::{CubicBezier, Interpolation, TimeKeyframe, TimeMap};
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -59,13 +62,20 @@ impl WideKey for TimeKeyframe {
 /// # Errors
 /// Returns [`CurveError::NotKeyed`], [`CurveError::OutsideKeys`], [`CurveError::TooManyKeys`],
 /// or [`CurveError::OutsideRange`] where a keyframe the cut adds names a source time outside
-/// `source` (the clip's source range); the curve is then left as it was.
+/// `source` (the clip's source range), or where a keyframe outside would change the passes of the
+/// other end; the curve is then left as it was. A `linear` line from an upright end is kept as
+/// [`crate::curves::insert_key`] keeps it.
 pub fn insert_time_key(
     curve: &mut TimeMap,
     time: MediaTime,
     source: TimeRange,
 ) -> Result<(), CurveError> {
-    let TimeMap::Curve { keyframes, .. } = curve else {
+    let TimeMap::Curve {
+        keyframes,
+        before,
+        after,
+    } = curve
+    else {
         return Err(CurveError::NotKeyed);
     };
     if keyframes
@@ -75,9 +85,30 @@ pub fn insert_time_key(
         return Ok(());
     }
     let (index, _) = between_keys(keyframes.iter().map(|key| key.time), time)?;
-    split_at(keyframes, index, time, |key: &TimeKeyframe| {
-        (source.start()..=source.end()).contains(&key.source_time)
-    })
+    let accepted = |key: &TimeKeyframe| (source.start()..=source.end()).contains(&key.source_time);
+    let mut keys = keyframes.clone();
+    split_at(&mut keys, index, time, accepted)?;
+    let line = TimeCurve {
+        keys: keyframes,
+        before: *before,
+        after: *after,
+    };
+    let shown = |time: MediaTime| {
+        TimeKeyframe::keyed(
+            time,
+            line.position(wide_ticks(time)).0,
+            Interpolation::Linear,
+        )
+    };
+    keep_lines(
+        &mut keys,
+        (keyframes, index),
+        (*before, *after),
+        shown,
+        accepted,
+    )?;
+    *keyframes = keys;
+    Ok(())
 }
 
 /// Writes value-curve handles, in ticks of source time, at the chosen keyframes of a time
