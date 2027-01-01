@@ -837,8 +837,8 @@ fn a_hold_sample_starts_when_its_frame_is_shown_on_this_device() {
         .expect("started");
     let sets: Value = serde_json::from_str(&settled(handle, 120).expect("extracts")).expect("json");
     let times = sets[0]["times"].as_array().expect("times");
-    // The file rounds the times of its 29.97 fps frames to milliseconds: 0, 33, 67 and 100 ms.
-    assert_eq!(times[..4], [0, 3_899, 7_979, 11_939]);
+    // The file rounds the times of its 29.97 fps frames, 4004 ticks apart, to milliseconds.
+    assert_eq!(times[..4], [0, 4_004 - 2, 8_008 - 2, 12_012 - 2]);
 }
 
 fn read_with(
