@@ -372,10 +372,11 @@ export function mediaAudioSupply(
 /**
  * Runs `target`, an extractor or a loaded extractor plugin, over `request.request` in the page or a
  * worker: source frames are decoded in software where the browser's software decoder reads the
- * source, by the browser's own choice of decoder otherwise, and presented by the engine exactly as the native hosts present them, so the
- * data matches theirs byte for byte; timeline frames come from `request.timelineFrame` and the
- * timeline's sound from `request.timelineAudio`. Resolves with the data sets the session
- * validated and, in `sourceDecode`, how each source was decoded.
+ * source, by the browser's own choice of decoder otherwise, and presented by the engine exactly as
+ * the native hosts present them. The data matches theirs byte for byte, except that the picture
+ * times of a file cut without encoding may differ by a few ticks. Timeline frames come from
+ * `request.timelineFrame` and the timeline's sound from `request.timelineAudio`. Resolves with the
+ * data sets the session validated and, in `sourceDecode`, how each source was decoded.
  *
  * Rejects with `INVALID_INPUT` for a request the session refuses or params the descriptor's
  * `params_schema` does not take, `INVALID_EMIT` (with `details`) for output the session refuses,
