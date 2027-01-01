@@ -529,3 +529,180 @@ fn a_copy_refuses_pictures_an_edit_list_hides() {
     assert!(reason.contains("edit list"), "{reason}");
     let _ = fs::remove_file(source);
 }
+
+fn with_sound_edits(label: &str, edits: &[(u32, u32)]) -> PathBuf {
+    let path = output_path(label);
+    let fixture = fs::read(corpus("h264-bt709-copy.mp4")).expect("fixture");
+    let edited = alpha2_test_support::mp4::with_sound_edits(&fixture, edits);
+    fs::write(&path, edited).expect("edited");
+    path
+}
+
+pub(super) fn source_with_sound_of_two_parts(label: &str) -> PathBuf {
+    with_sound_edits(label, &[(500, 1_024), (1_000, 1_024 + 48_000)])
+}
+
+struct Tone {
+    sample_rate: u32,
+    written: usize,
+}
+
+impl crate::AudioBlockFeed for Tone {
+    fn next_block(&mut self) -> Result<Option<AudioBlock>, String> {
+        let length = usize::try_from(self.sample_rate).expect("small") * 2;
+        let count = (length - self.written).min(4_096);
+        if count == 0 {
+            return Ok(None);
+        }
+        let first = i64::try_from(self.written).expect("small");
+        self.written += count;
+        Ok(Some(tone_block(first, count, self.sample_rate)))
+    }
+}
+
+fn whole_copy_plan(
+    source: &Path,
+    sample_rate: u32,
+    container: alpha2_media::Container,
+) -> crate::PacketCopyPlan {
+    crate::plan_packet_copy(&crate::PacketCopyRequest {
+        audio: Some(crate::PacketCopyAudio {
+            sample_rate,
+            channels: 2,
+        }),
+        container,
+        ..picture_run(
+            &alpha2_host_media::remote::SourceLocation::from(source),
+            0,
+            &copy_frame_times(0..60),
+        )
+    })
+    .expect("the pictures are copied")
+}
+
+fn write_copy(plan: crate::PacketCopyPlan, output: &Path, audio: crate::CopyAudio<'_>) {
+    let container = output
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .and_then(alpha2_media::Container::from_extension)
+        .expect("a container");
+    crate::copy_packets(
+        &crate::PacketCopy::join(vec![plan]).expect("one run"),
+        output,
+        container,
+        audio,
+        &CancelToken::default(),
+        &mut |_| (),
+    )
+    .expect("copy");
+}
+
+fn frame_ticks() -> Vec<i64> {
+    (0..60).map(|frame| frame * 4_000).collect()
+}
+
+fn assert_within_a_millisecond(found: &[i64], expected: &[i64], name: &str) {
+    let millisecond = alpha2_time::TICKS_PER_SECOND / 1_000;
+    assert_eq!(found.len(), expected.len(), "{name}");
+    assert!(
+        found
+            .iter()
+            .zip(expected)
+            .all(|(found, expected)| (found - expected).abs() <= millisecond),
+        "{name}: {found:?}"
+    );
+}
+
+#[test]
+fn a_copy_with_its_sound_starts_at_zero_and_sounds_as_the_source() {
+    for sample_rate in [48_000, 44_100] {
+        let source = if sample_rate == 48_000 {
+            corpus("h264-bt709-copy.mp4")
+        } else {
+            let source = output_path("sound-44100");
+            write_copy(
+                whole_copy_plan(
+                    &corpus("h264-bt709-copy.mp4"),
+                    48_000,
+                    alpha2_media::Container::Mp4,
+                ),
+                &source,
+                crate::CopyAudio::Encode {
+                    config: crate::AudioStreamConfig {
+                        codec: NativeAudioCodec::Aac,
+                        sample_rate,
+                        speakers: alpha2_media::SpeakerLayout::STEREO,
+                        bit_rate: 128_000,
+                    },
+                    feed: &mut Tone {
+                        sample_rate,
+                        written: 0,
+                    },
+                },
+            );
+            source
+        };
+        let heard = super::audio_io::decode_audio_path_linearly(&source, sample_rate);
+        for extension in ["mkv", "mp4", "mov"] {
+            let name = format!("sound-copy-{sample_rate}.{extension}");
+            let output = output_path("sound-copy").with_extension(extension);
+            let container =
+                alpha2_media::Container::from_extension(extension).expect("a container");
+            let plan = whole_copy_plan(&source, sample_rate, container);
+            assert!(
+                plan.copies_audio(),
+                "{name}: {:?}",
+                plan.audio_copy_refusal()
+            );
+            write_copy(plan, &output, crate::CopyAudio::Source);
+            let shown = super::proxies::shown_at(&output);
+            let copied = super::audio_io::decode_audio_path_linearly(&output, sample_rate);
+            fs::remove_file(&output).expect("cleanup");
+            assert_within_a_millisecond(&shown, &frame_ticks(), &name);
+            assert_eq!(copied.0, heard.0, "{name}: the sound's first sample");
+            let length = heard.1.len().min(copied.1.len());
+            assert!(
+                length >= usize::try_from(sample_rate).unwrap() * 2,
+                "{name}"
+            );
+            assert!(copied.1[..length] == heard.1[..length], "{name}: the sound");
+        }
+    }
+}
+
+#[test]
+fn a_long_hidden_start_of_the_sound_is_encoded_where_the_container_would_be_late() {
+    let source = with_sound_edits("hidden-start", &[(1_100, 1_024 + 43_008)]);
+    let plan = |container| whole_copy_plan(&source, 48_000, container);
+    let copied = plan(alpha2_media::Container::Mp4);
+    assert!(copied.copies_audio(), "{:?}", copied.audio_copy_refusal());
+    let refused = plan(alpha2_media::Container::Mkv);
+    assert!(
+        refused
+            .audio_copy_refusal()
+            .is_some_and(|reason| reason.contains("before its first picture")),
+        "{:?}",
+        refused.audio_copy_refusal()
+    );
+    let output = output_path("hidden-start-copy");
+    write_copy(copied, &output, crate::CopyAudio::Source);
+    assert_eq!(super::proxies::shown_at(&output), frame_ticks());
+}
+
+#[test]
+fn sound_joined_from_two_parts_is_not_copied() {
+    let source = source_with_sound_of_two_parts("two-parts");
+    for container in [
+        alpha2_media::Container::Mp4,
+        alpha2_media::Container::Mov,
+        alpha2_media::Container::Mkv,
+    ] {
+        let plan = whole_copy_plan(&source, 48_000, container);
+        assert!(
+            plan.audio_copy_refusal()
+                .is_some_and(|reason| reason.contains("edit list")),
+            "{container}: {:?}",
+            plan.audio_copy_refusal()
+        );
+    }
+}
