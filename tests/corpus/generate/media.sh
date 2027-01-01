@@ -310,6 +310,10 @@ for name in audio-flac-4.0.flac audio-flac-4.0.mkv; do
 done
 "${FFMPEG[@]}" -f lavfi -i sine=frequency=440:sample_rate=48000:duration=0.1 -c:a flac \
   -flags:a +bitexact -fflags +bitexact audio-flac.ogg
+"${FFMPEG[@]}" -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 -c:a flac \
+  -flags:a +bitexact -fflags +bitexact whole.ogg
+python3 "$here/ogg-empty-last.py" whole.ogg audio-flac-pages.ogg
+rm whole.ogg
 # PCM in MP4 with an ISO/IEC 23001-8 `chnl` box: a channel configuration and explicit positions.
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=0.3|0.1|0.2:c=FC+FL+FR:s=48000:d=0.1" \
   -c:a pcm_s16le -flags:a +bitexact -f mp4 audio-ipcm-lcr.mp4

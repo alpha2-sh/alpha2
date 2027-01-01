@@ -35,6 +35,7 @@
     { "file": "audio-f32-list.wav", "streams": { "audio": { "channels": 1, "sample_rate": 8000 } }, "duration_ticks": 6000 },
     { "file": "audio-flac-4.0.flac", "streams": { "audio": { "channels": 4, "sample_rate": 48000 } }, "duration_ticks": 36000 },
     { "file": "audio-flac-4.0.mkv", "streams": { "audio": { "channels": 4, "sample_rate": 48000 } }, "duration_ticks": 36000 },
+    { "file": "audio-flac-pages.ogg", "streams": { "audio": { "channels": 1, "sample_rate": 48000 } }, "duration_ticks": 240000 },
     { "file": "audio-flac.ogg", "streams": { "audio": { "channels": 1, "sample_rate": 48000 } }, "duration_ticks": 12000 },
     { "file": "audio-gap.mkv", "streams": { "audio": { "channels": 1, "sample_rate": 48000 } }, "duration_ticks": 360000 },
     { "file": "audio-he-aac-v2.aac", "streams": { "audio": { "channels": 2, "sample_rate": 48000 } }, "duration_ticks": 256000 },

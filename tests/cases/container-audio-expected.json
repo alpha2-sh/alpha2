@@ -485,6 +485,106 @@
     ]
    ]
   },
+  "audio-flac-pages.ogg": {
+   "codec": "flac",
+   "sample_rate": 48000,
+   "channels": 1,
+   "layout": [
+    "FC"
+   ],
+   "timescale": 48000,
+   "duration": 96000,
+   "bits_per_sample": 16,
+   "initial_padding": 0,
+   "extradata_sha256": "23c19e11c1a5137e9e22f8557245f1ae64f89bbf2b93ec1c6560880f3418698d",
+   "default": false,
+   "title": null,
+   "language": null,
+   "packet_count": 21,
+   "packets_sha256": "16c12e569e721ae2d89aad6320821a100ab04f87e9bfe52ff22e475140fde7e6",
+   "packets": [
+    [
+     0,
+     0,
+     4608,
+     true,
+     1260,
+     "8941f5c0ae387ccab38215c061a1e10d1e4c5e0f2133d63ca41a4657b94a5656",
+     0,
+     0
+    ],
+    [
+     4608,
+     4608,
+     4608,
+     true,
+     1265,
+     "adc74031b189e5661805e274c1f20d9f051887a6774d7edd39e0b203da542c1a",
+     0,
+     0
+    ],
+    [
+     9216,
+     9216,
+     4608,
+     true,
+     1260,
+     "56f61295da641b8cf6a54ad9fd4f397aea386e48d50f7ddc1b5ca1c67783ae6a",
+     0,
+     0
+    ],
+    [
+     13824,
+     13824,
+     4608,
+     true,
+     1261,
+     "0ed43443c4e518ead1d069164c46357d493352d82e4a29b93a92e20647fdb13f",
+     0,
+     0
+    ],
+    [
+     18432,
+     18432,
+     4608,
+     true,
+     1263,
+     "763b47a60b0e75b19c29e99e718172cad4365e9c7f371be55ffbe5f0e60e4c00",
+     0,
+     0
+    ],
+    [
+     23040,
+     23040,
+     4608,
+     true,
+     1262,
+     "abdca2f7a941a479d18dc0c1ce1447deb44b5dac5d7be29f026526074d15ab51",
+     0,
+     0
+    ],
+    [
+     27648,
+     27648,
+     4608,
+     true,
+     1254,
+     "90ffa036140eb96f655cd3a8b59f52286f9ad8b45e33a0ee7aea3f88df370c58",
+     0,
+     0
+    ],
+    [
+     32256,
+     32256,
+     4608,
+     true,
+     1261,
+     "8f21d2aaf28b7b3508344b7288644a5a47dded144bb4c82bb7d90ff69750e6e5",
+     0,
+     0
+    ]
+   ]
+  },
   "audio-flac.ogg": {
    "codec": "flac",
    "sample_rate": 48000,

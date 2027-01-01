@@ -643,39 +643,47 @@ impl Framer for OggFramer {
     }
 
     fn next(&mut self, input: &mut Input, _data: bool) -> Result<Option<Frame>, DemuxError> {
-        let Some((raw, page)) = self.read_raw(input)? else {
-            return Ok(None);
-        };
-        let (duration, end_trimming) = match self.codec.clone() {
-            Codec::Vorbis(modes) => self.vorbis(&modes, input, &page, &raw.data)?,
-            Codec::Opus { pre_skip } => self.opus(pre_skip, input, &page, &raw.data)?,
-            Codec::Flac => {
-                if let Some(header) = frame_header(&raw.data) {
-                    self.state.flac_duration = i64::from(header.blocksize);
+        loop {
+            let Some((raw, page)) = self.read_raw(input)? else {
+                return Ok(None);
+            };
+            // FFmpeg ends FLAC in Ogg with an empty packet, and its parser drops it on reading.
+            let dropped = matches!(self.codec, Codec::Flac) && raw.data.is_empty();
+            let (duration, end_trimming) = match self.codec.clone() {
+                Codec::Vorbis(modes) => self.vorbis(&modes, input, &page, &raw.data)?,
+                Codec::Opus { pre_skip } => self.opus(pre_skip, input, &page, &raw.data)?,
+                Codec::Flac if dropped => (0, 0),
+                Codec::Flac => {
+                    if let Some(header) = frame_header(&raw.data) {
+                        self.state.flac_duration = i64::from(header.blocksize);
+                    }
+                    (self.state.flac_duration, 0)
                 }
-                (self.state.flac_duration, 0)
-            }
-        };
-        let state = &mut self.state;
-        let mut pts = state.last_pts.take();
-        let dts = state.last_dts.take();
-        if self.page_end(&page) && self.state.granule != -1 {
+            };
             let state = &mut self.state;
-            state.last_pts = Some(state.granule);
-            state.last_dts = Some(state.granule);
-            state.granule = -1;
+            let mut pts = state.last_pts.take();
+            let dts = state.last_dts.take();
+            if self.page_end(&page) && self.state.granule != -1 {
+                let state = &mut self.state;
+                state.last_pts = Some(state.granule);
+                state.last_dts = Some(state.granule);
+                state.granule = -1;
+            }
+            let state = &mut self.state;
+            pts = pts.or(dts);
+            let pts = pts.unwrap_or(state.next_pts);
+            state.next_pts = pts.saturating_add(duration);
+            if dropped {
+                continue;
+            }
+            let discard = (std::mem::take(&mut state.start_trimming), end_trimming);
+            return Ok(Some(Frame {
+                pts,
+                duration,
+                data: Bytes::from(raw.data),
+                discard,
+            }));
         }
-        let state = &mut self.state;
-        pts = pts.or(dts);
-        let pts = pts.unwrap_or(state.next_pts);
-        state.next_pts = pts.saturating_add(duration);
-        let discard = (std::mem::take(&mut state.start_trimming), end_trimming);
-        Ok(Some(Frame {
-            pts,
-            duration,
-            data: Bytes::from(raw.data),
-            discard,
-        }))
     }
 }
 
