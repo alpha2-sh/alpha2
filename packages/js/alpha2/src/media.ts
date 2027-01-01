@@ -102,7 +102,8 @@ const MAX_GRID_CANDIDATES = 4096n;
  * The frame grid an audio stream's first packet timestamps show at `sampleRate`, for timestamps in
  * whole units of `1 / timeResolution` seconds. Matches the engine's `audio_frame_grid`. Returns
  * `undefined` when the timestamps do not fix a grid (too few, mixed frame lengths, a missing
- * packet, sub-sample rounding) or the resolution or rate is not a positive integer.
+ * packet, sub-sample rounding, steps that differ by more than a millisecond) or the resolution or
+ * rate is not a positive integer.
  * Throws `RangeError` for a timestamp that is not a safe integer.
  */
 export function audioFrameGrid(
@@ -118,6 +119,7 @@ export function audioFrameGrid(
   )
     return undefined;
   const quantum = roundingQuantum(timestamps);
+  if ((quantum - 1) * 1000 > timeResolution) return undefined;
   const sorted = [...new Set(timestamps)]
     .sort((a, b) => a - b)
     .map((timestamp) => BigInt(timestamp));

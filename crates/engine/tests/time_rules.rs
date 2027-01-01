@@ -916,7 +916,16 @@ fn audio_frame_grids() -> Value {
         .collect::<Vec<_>>();
     let mut missing = rounded(0, 1_024, 48_000, 1_000, frames);
     missing.remove(10);
-    let streams: [(i64, u32, Vec<i64>); 16] = [
+    let chunks = |lengths: &[i64]| {
+        (0..frames)
+            .scan(0, |at, k| {
+                let start = *at;
+                *at += lengths[usize::try_from(k).expect("index") % lengths.len()];
+                Some(start)
+            })
+            .collect::<Vec<_>>()
+    };
+    let streams: [(i64, u32, Vec<i64>); 20] = [
         // AAC in Matroska, 48 and 44.1 kHz, from its priming frame.
         (1_000, 48_000, rounded(-1_024, 1_024, 48_000, 1_000, frames)),
         (1_000, 44_100, rounded(-1_024, 1_024, 44_100, 1_000, frames)),
@@ -943,6 +952,17 @@ fn audio_frame_grids() -> Value {
         (1_000, 48_000, vec![0, 3_000_000_000_000, 7_000_000_000_000]),
         (12, 48_000, vec![0, 2, 5]),
         (11, 48_000, vec![0, 2, 5]),
+        (48_000, 48_000, chunks(&[24_576, 25_600, 25_600])),
+        (48_000, 48_000, chunks(&[24_576, 25_600, 24_576])),
+        (48_000, 48_000, chunks(&[2_048, 1_024])),
+        (
+            48_000,
+            48_000,
+            rounded(-1_024, 1_024, 48_000, 1_000, frames)
+                .into_iter()
+                .map(|ms| ms * 48)
+                .collect(),
+        ),
     ];
     streams
         .into_iter()

@@ -2189,6 +2189,83 @@ report({
 `;
 }
 
+export function editorProxyPcmInPlace() {
+  return `${prelude}
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { createProxyStore } = await import("/packages/js/editor/dist/browser/index.js");
+const { BufferTarget, EncodedAudioPacketSource, EncodedPacket, EncodedPacketSink, EncodedVideoPacketSource, MovOutputFormat,
+  Output } = await import("mediabunny");
+const rate = 48000;
+const chunks = [24576, 25600, 25600, 24576, 25600, 25600];
+const frames = chunks.reduce((sum, length) => sum + length, 0);
+let state = 1;
+const noise = Int16Array.from({ length: frames }, () => {
+  state = (state * 48271) % 2147483647;
+  return (state % 65536) - 32768;
+});
+const input = new Input({
+  source: new BlobSource(await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob()), formats: ALL_FORMATS,
+});
+const video = await input.getPrimaryVideoTrack();
+const output = new Output({ format: new MovOutputFormat(), target: new BufferTarget() });
+const pictures = new EncodedVideoPacketSource("avc");
+const sound = new EncodedAudioPacketSource("pcm-s16");
+output.addVideoTrack(pictures);
+output.addAudioTrack(sound);
+await output.start();
+const decoderConfig = /** @type {any} */ (await video.getDecoderConfig());
+await Promise.all([
+  (async () => {
+    for await (const packet of new EncodedPacketSink(video).packets()) await pictures.add(packet, { decoderConfig });
+    pictures.close();
+  })(),
+  (async () => {
+    let at = 0;
+    for (const length of chunks) {
+      const bytes = new Uint8Array(noise.slice(at, at + length).buffer);
+      await sound.add(new EncodedPacket(bytes, "key", at / rate, length / rate), {
+        decoderConfig: { codec: "pcm-s16", numberOfChannels: 1, sampleRate: rate },
+      });
+      at += length;
+    }
+    sound.close();
+  })(),
+]);
+await output.finalize();
+const original = new Blob([output.target.buffer]);
+const content_sha256 = await sha256(await original.arrayBuffer());
+const store = createProxyStore({ wasmUrl: runtimeAssets.wasmUrl });
+const { file } = await store.generate(new File([original], "pcm.mov", { type: "video/quicktime" }), {
+  content_sha256, byte_length: original.size, streams: { audio: { sample_rate: rate, channels: 1 } },
+});
+const packetsOf = async (blob) => {
+  const packets = [];
+  const track = await new Input({ source: new BlobSource(blob), formats: ALL_FORMATS }).getPrimaryAudioTrack();
+  for await (const packet of new EncodedPacketSink(track).packets()) packets.push(Math.round(packet.duration * rate));
+  return packets;
+};
+const packets = { original: await packetsOf(original), proxy: await packetsOf(file) };
+const wrongSamples = async (blob) => {
+  const decoder = await MediabunnyAudioDecoder.open("a", new Uint8Array(await blob.arrayBuffer()), wasm);
+  try {
+    const block = await decoder.refill({ sourceId: "a", startMediaTimeTicks: 0n, endMediaTimeTicks: BigInt(frames * 2.5), generation: 1 }, rate);
+    const [plane] = block.channels;
+    let wrong = 0;
+    for (let at = 0; at < frames; at += 1)
+      if (Math.abs(plane[at - Number(block.startSample)] - noise[at] / 32768) > 1e-3) wrong += 1;
+    return wrong;
+  } finally {
+    decoder.close();
+  }
+};
+const wrong = { original: await wrongSamples(original), proxy: await wrongSamples(file) };
+await store.remove([content_sha256]);
+report({ ok: new Set(packets.original).size > 1 && wrong.original === 0 && wrong.proxy === 0, packets, wrong });
+`;
+}
+
 export function editorExpiredUrlMainRenderer() {
   return `${prelude}${heldClip}
 const url = await heldClip();

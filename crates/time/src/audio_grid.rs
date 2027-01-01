@@ -61,6 +61,13 @@ impl AudioFrameGrid {
 /// samples, far past any real stream's.
 const MAX_GRID_CANDIDATES: i128 = 4_096;
 
+fn is_rounding_unit(quantum: i64, num: i64, den: i128) -> Option<bool> {
+    let over = i128::from(quantum.saturating_sub(1))
+        .checked_mul(i128::from(num))?
+        .checked_mul(1_000)?;
+    Some(over <= den)
+}
+
 /// The frame grid shown by an audio stream's first packet timestamps (any order, in `num / den`
 /// second units) at `sample_rate`, or `None`.
 ///
@@ -68,7 +75,8 @@ const MAX_GRID_CANDIDATES: i128 = 4_096;
 /// timestamp must lie within half a unit of the grid. Among whole-sample periods that fit, the one
 /// with the most slack wins (shortest on ties), and the anchor is the middle of its feasible range.
 ///
-/// Returns `None` when half a unit is under a sample (timestamps are already exact), when fewer
+/// Returns `None` when half a unit is under a sample (timestamps are already exact), when the unit is
+/// longer than a millisecond plus one time-base unit (uneven packets at exact times), when fewer
 /// than three distinct timestamps are given or none fits (variable frame sizes, a missing packet),
 /// when no period exceeds twice the trimmed tolerance, when an argument is not positive, when the
 /// timestamps allow 4,096 periods or more, or when the arithmetic overflows.
@@ -91,10 +99,14 @@ pub fn audio_frame_grid(
         return None;
     }
     let den = i128::from(den);
+    let quantum = rounding_quantum(&sorted).max(1);
+    if !is_rounding_unit(quantum, num, den)? {
+        return None;
+    }
     // Samples per time-base unit, times `den`.
     let unit = i128::from(num) * i128::from(sample_rate);
     // Rounding unit in samples, times `den`.
-    let rounding = unit.checked_mul(i128::from(rounding_quantum(&sorted).max(1)))?;
+    let rounding = unit.checked_mul(i128::from(quantum))?;
     if rounding < 2 * den {
         return None;
     }
@@ -246,6 +258,28 @@ mod tests {
             .collect();
         let grid = audio_frame_grid(&copied, 1, 48_000, 48_000).expect("a grid");
         assert_eq!((grid.anchor, grid.period), (-1_024, 1_024));
+    }
+
+    #[test]
+    fn exact_starts_of_uneven_chunks_show_no_grid() {
+        for lengths in [
+            [24_576, 25_600, 25_600],
+            [24_576, 25_600, 24_576],
+            [2_048, 1_024, 2_048],
+        ] {
+            let starts = (0..64)
+                .scan(0_i64, |at, k| {
+                    let start = *at;
+                    *at += lengths[k % 3];
+                    Some(start)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                audio_frame_grid(&starts, 1, 48_000, 48_000),
+                None,
+                "{lengths:?}"
+            );
+        }
     }
 
     #[test]

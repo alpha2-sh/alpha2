@@ -301,6 +301,27 @@ fn a_seek_starts_at_its_sample_with_the_samples_a_linear_decode_gives() {
 }
 
 #[test]
+fn packets_of_uneven_length_at_exact_times_are_read_in_place() {
+    let mut from = 0;
+    let uneven = [24_576, 25_600, 25_600, 24_576, 25_600, 25_600].map(|length: usize| {
+        let packet = (from, length, (0, 0));
+        from += i64::try_from(length).expect("small");
+        packet
+    });
+    let mut stream = open(&uneven, 48_000);
+    let (start, samples) = linear(&mut stream);
+    assert_eq!((start, samples[0]), (0, value(0)));
+    assert_eq!(i64::try_from(samples.len()), Ok(from));
+    let block = stream
+        .seek(MediaTime::from_seconds(1), &CancelToken::default())
+        .expect("seek");
+    assert_eq!(
+        (block.start_sample, block.channels[0][0]),
+        (48_000, value(48_000))
+    );
+}
+
+#[test]
 fn audio_is_resampled_to_the_project_rate() {
     let (start, samples) = linear(&mut open(&packets(48_000, 47), 44_100));
     assert_eq!(start, 44_100);
