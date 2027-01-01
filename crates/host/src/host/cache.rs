@@ -186,7 +186,7 @@ pub(super) enum CacheLookup {
 /// is `None` for a frame a bypassed clip keeps live.
 #[derive(Default)]
 pub(super) struct CacheReads {
-    planned: std::collections::VecDeque<(MediaTime, Option<(String, bool)>)>,
+    pub(super) planned: std::collections::VecDeque<(MediaTime, Option<(String, bool)>)>,
 }
 
 impl CacheReads {

@@ -201,12 +201,11 @@ impl StoredVideo {
 fn opaque_source(video: &alpha2_media::StreamInfo) -> Option<alpha2_eval::OpaqueSource> {
     let opaque = video.alpha == alpha2_media::StreamAlpha::Opaque
         || alpha2_native::alpha_dropped_reason(video).is_some();
-    let (width, height) = video.dimensions.filter(|_| opaque)?;
-    let aspect = video.sample_aspect_ratio;
-    Some(alpha2_eval::OpaqueSource {
-        size: video.orientation.displayed_size(width, height),
-        pixel_aspect: video.orientation.displayed_size(aspect.num, aspect.den),
-    })
+    Some(crate::cover_check::shown_shape(
+        video.dimensions.filter(|_| opaque)?,
+        video.orientation,
+        video.sample_aspect_ratio,
+    ))
 }
 
 /// An original is hashed only when the project recorded a hash to compare, since hashing is a full
