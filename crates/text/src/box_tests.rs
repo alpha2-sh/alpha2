@@ -247,6 +247,64 @@ fn a_dash_starts_after_the_top_left_corner_and_runs_clockwise() {
 }
 
 #[test]
+fn a_dashed_border_draws_at_every_size_of_a_pill() {
+    let mut rasterizer = fixture();
+    let mut version = 0;
+    for radius in [1.0, 0.2] {
+        for step in 0..40_u16 {
+            let size = 0.36 * f32::from(60 + step);
+            let border = |color: [u8; 4], dashed: bool| {
+                Some(TextBoxBorder {
+                    width: 0.06 * size,
+                    color,
+                    dash: dashed.then(|| TextBoxDash {
+                        pattern: vec![0.3 * size, 0.2 * size],
+                        offset: 0.0,
+                    }),
+                })
+            };
+            let mut draw = |border| {
+                version += 1;
+                let background = TextBackground {
+                    radius: radius * size,
+                    border,
+                    ..TextBackground::padded(BOX, 0.3 * size)
+                };
+                let request = TextRasterRequest {
+                    font_size: size,
+                    content_version: version,
+                    ..boxed("Hello", background)
+                };
+                rasterizer
+                    .rasterize(&request)
+                    .expect("draws")
+                    .pixels
+                    .clone()
+            };
+            let (bare, solid, dashed) = (
+                draw(None),
+                draw(border(LINE, false)),
+                draw(border(LINE, true)),
+            );
+            let pixels = |drawn: &HostTexturePixels| drawn.rgba8.as_chunks::<4>().0.to_vec();
+            let mut gaps = 0;
+            for ((bare, solid), dashed) in pixels(&bare)
+                .into_iter()
+                .zip(pixels(&solid))
+                .zip(pixels(&dashed))
+            {
+                if bare == solid {
+                    assert_eq!(dashed, solid, "size {size}, radius {radius}");
+                } else if dashed != solid {
+                    gaps += 1;
+                }
+            }
+            assert!(gaps > 0, "size {size}, radius {radius}");
+        }
+    }
+}
+
+#[test]
 fn a_line_box_spans_the_em_box_of_its_largest_run() {
     let mut rasterizer = fixture();
     let base = boxed("II", TextBackground::padded(BOX, 0.0));
