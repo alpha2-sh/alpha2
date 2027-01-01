@@ -162,7 +162,7 @@ impl ContainerReader for FakeReader {
         &self.tracks
     }
 
-    fn description(&self, _track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
+    fn description(&mut self, _track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
         let part = (index as usize).checked_sub(1);
         Ok(part
             .map_or(&self.tracks[0], |part| &self.parts[part].1)

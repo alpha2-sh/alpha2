@@ -301,6 +301,11 @@ tones() {
 # At this bit rate the encoder writes syncframes of three blocks, and the muxer puts two in a packet.
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=$(tones FL FR FC SL SR):c=5.0(side):s=48000:d=0.5" \
   -c:a eac3 -b:a 1536k -flags:a +bitexact audio-eac3-three-blocks.mp4
+python3 "$here/stereo-entry.py" audio-ac3-5.1.mp4 audio-ac3-5.1-stereo-entry.mp4
+"${FFMPEG[@]}" -f lavfi -i sine=frequency=440:sample_rate=48000:duration=0.5 \
+  -c:a eac3 -b:a 96k -flags:a +bitexact .mono.mp4
+python3 "$here/stereo-entry.py" .mono.mp4 audio-eac3-mono-stereo-entry.mp4
+rm -f .mono.mp4
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=$(tones FL FR FC LFE SL SR):c=5.1(side):s=48000:d=0.3" \
   -c:a dca -strict -2 -flags:a +bitexact -fflags +bitexact audio-dts-5.1.mkv
 # FFmpeg warns that FLAC names no 4.0; the muxer declares it in the comment.
@@ -723,6 +728,11 @@ drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
     -metadata title=Tone audio-mp3-mpeg2-id3v1.mp3
   "${ENCODE[@]}" -f lavfi -i sine=frequency=440:sample_rate=8000:duration=0.5 -c:a libmp3lame \
     -b:a 16k -flags:a +bitexact -id3v2_version 0 audio-mp3-mpeg25-info.mp3
+  "${ENCODE[@]}" -f lavfi -i sine=frequency=440:sample_rate=44100:duration=0.5 -c:a libmp3lame \
+    -b:a 64k -flags:a +bitexact -write_xing 0 -id3v2_version 0 .mono.mp3
+  "${FFMPEG[@]}" -i .mono.mp3 -c copy .mono.mp4
+  python3 "$here/stereo-entry.py" .mono.mp4 audio-mp3-mono-stereo-entry.mp4
+  rm -f .mono.mp3 .mono.mp4
 
   part() {
     local target="$1" source="$2" format="$3"

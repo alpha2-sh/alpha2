@@ -54,7 +54,7 @@ A still has the size and the turn its header gives.
 
 A file has sound when it has a track of one of these codecs: AAC, MP2, MP3, Opus, Vorbis, FLAC, ALAC, AC-3, E-AC-3, DTS or PCM, A-law and mu-law included. A track of another codec is listed with the streams, and `audio.stream` counts it, but it gives the fingerprint no audio.
 
-Channels and sample rate are those of the decoded sound. Raw AAC does not say in its header whether spectral band replication or parametric stereo follows. A surface that did not decode records the header, and a comparison accepts twice the rate, with equal channels or mono against stereo.
+Channels and sample rate are those of the decoded sound. For AC-3, E-AC-3, MP2 and MP3 they come from the sound's own headers, since MP4 and Matroska files often state two channels for any number. Raw AAC does not say in its header whether spectral band replication or parametric stereo follows. A surface that did not decode records the header, and a comparison accepts twice the rate, with equal channels or mono against stereo.
 
 ## Default track
 

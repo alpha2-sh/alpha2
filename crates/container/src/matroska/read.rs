@@ -10,6 +10,7 @@ use super::describe::{self, Described, Encoding, Entry, Parser, Timing, rescale}
 use super::ebml::{self, Children, Header, Span, Step, header_at, id, is_level1};
 use super::timing::{Clock, Raw};
 use crate::audio::Input;
+use crate::audio::layout::{PacketSound, packet_sound, states_its_own_sound};
 use crate::{
     ContainerReader, DemuxError, MAX_TRACKS, Packet, Source, TrackId, TrackInfo, VideoCodec,
 };
@@ -178,14 +179,7 @@ struct TrackState {
 
 impl TrackState {
     fn new(entry: &Entry, described: Described, segment: &Segment) -> Self {
-        let reordered = is_reordered(&described);
-        let clock = Clock::new(
-            described.timing.clone(),
-            described.intra,
-            described.decode_times,
-            reordered,
-            described.time_base,
-        );
+        let clock = clock_of(&described);
         Self {
             number: entry.number,
             described,
@@ -212,6 +206,27 @@ impl TrackState {
             ended: false,
             reached: None,
         }
+    }
+
+    fn take_sound(&mut self, sound: PacketSound) {
+        if let Some(audio) = &mut self.described.info.audio {
+            sound.correct(audio);
+        }
+        if let Timing::Parsed { rate, .. } = &mut self.described.timing {
+            *rate = sound.sample_rate;
+        }
+        self.clock_start = clock_of(&self.described);
+        self.clock = self.clock_start.clone();
+    }
+
+    fn whole_packet(&self, frame: &Bytes) -> Bytes {
+        if self.stripped.is_empty() {
+            return frame.clone();
+        }
+        let mut joined = BytesMut::with_capacity(self.stripped.len() + frame.len());
+        joined.extend_from_slice(&self.stripped);
+        joined.extend_from_slice(frame);
+        joined.freeze()
     }
 
     fn end_window(&self) -> usize {
@@ -263,6 +278,16 @@ fn start_at(starts: &[(u64, i64)], target: i64) -> usize {
         .iter()
         .rposition(|(_, time)| *time <= target)
         .unwrap_or(0)
+}
+
+fn clock_of(described: &Described) -> Clock {
+    Clock::new(
+        described.timing.clone(),
+        described.intra,
+        described.decode_times,
+        is_reordered(described),
+        described.time_base,
+    )
 }
 
 fn is_reordered(described: &Described) -> bool {
@@ -616,6 +641,7 @@ impl<'a> MatroskaReader<'a> {
             cues,
             ends: None,
         };
+        reader.probe_sound()?;
         reader.probe()?;
         Ok(reader)
     }
@@ -922,14 +948,7 @@ impl<'a> MatroskaReader<'a> {
             let lace_duration = (u128::from(duration) * u128::from(lace_u + 1) / u128::from(laces))
                 .saturating_sub(u128::from(duration) * u128::from(lace_u) / u128::from(laces));
             let lace_duration = i64::try_from(lace_duration).unwrap_or(i64::MAX);
-            let data = if state.stripped.is_empty() {
-                frame.clone()
-            } else {
-                let mut joined = BytesMut::with_capacity(state.stripped.len() + frame.len());
-                joined.extend_from_slice(&state.stripped);
-                joined.extend_from_slice(frame);
-                joined.freeze()
-            };
+            let data = state.whole_packet(frame);
             let this_timecode = timecode;
             timecode = timecode
                 .and_then(|time| (lace_duration != 0).then(|| time.wrapping_add(lace_duration)));
@@ -1329,6 +1348,49 @@ impl<'a> MatroskaReader<'a> {
     /// frame length (see [`Self::probe`]).
     fn is_first_block(&self, index: usize, at: u64) -> bool {
         self.states[index].first_block == Some(at)
+    }
+
+    fn probe_sound(&mut self) -> Result<(), DemuxError> {
+        let codec = |state: &TrackState| {
+            let audio = state.described.info.audio.as_ref()?;
+            states_its_own_sound(audio.codec).then_some(audio.codec)
+        };
+        let mut missing = (0..self.states.len())
+            .filter(|index| codec(&self.states[*index]).is_some())
+            .collect::<Vec<_>>();
+        let start = self.segment.first_cluster.unwrap_or(self.segment.end);
+        let mut scan = Scan::new(start, None);
+        while !missing.is_empty() {
+            let Some(found) = self.next_block(&mut scan)? else {
+                break;
+            };
+            if found.at.saturating_sub(start) > PROBE_BYTES {
+                break;
+            }
+            let Some(head) = self.block_head(&found)? else {
+                continue;
+            };
+            let Some(at) = missing
+                .iter()
+                .position(|index| self.states[*index].number == head.track)
+            else {
+                continue;
+            };
+            let index = missing.swap_remove(at);
+            let Ok(Some(block)) = self.read_block(index, &found) else {
+                continue;
+            };
+            let state = &mut self.states[index];
+            let Some(sound) = codec(state)
+                .zip(block.frames.first())
+                .and_then(|(codec, frame)| packet_sound(codec, &state.whole_packet(frame)))
+            else {
+                continue;
+            };
+            state.take_sound(sound);
+            self.tracks[index] = state.described.info.clone();
+        }
+        Ok(())
     }
 
     /// Reads blocks in file order, as `FFmpeg`'s stream probing does, until every track has had

@@ -73,6 +73,26 @@ fn the_probe_records_what_the_evidence_corpus_pins() {
             )
         });
         assert_eq!(shown(&probed), size, "{name}: size");
+        let sound = |audio: Option<AudioStreamShape>| MediaFingerprint {
+            streams: Some(StreamTopology { video: None, audio }),
+            ..MediaFingerprint::default()
+        };
+        let pinned = case["streams"]["audio"].as_object().map(|audio| {
+            let number = |key: &str| u32::try_from(audio[key].as_u64().expect(key)).expect("u32");
+            AudioStreamShape::new(number("channels"), number("sample_rate"))
+        });
+        let streams = probed.fingerprint.streams.as_ref();
+        let found = streams.and_then(|streams| streams.audio.clone());
+        let is_aac = |track: &TrackFacts| track.codec == "aac";
+        if found != pinned && probed.tracks.iter().any(is_aac) {
+            assert_eq!(
+                alpha2_assets::compare(&sound(pinned), &sound(found)),
+                alpha2_assets::FingerprintMatch::Consistent,
+                "{name}: sound"
+            );
+        } else {
+            assert_eq!(found, pinned, "{name}: sound");
+        }
     }
 }
 

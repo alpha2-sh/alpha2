@@ -406,6 +406,13 @@ fn clean_aperture(entry: &SampleEntry, width: u32, height: u32) -> Option<Rect> 
     })
 }
 
+fn sound_boxes(entry: &SampleEntry) -> Vec<RawBox> {
+    let wave = find(&entry.children, b"wave")
+        .map(|wave| children(&wave.bytes.slice(wave.header..)))
+        .unwrap_or_default();
+    entry.children.iter().cloned().chain(wave).collect()
+}
+
 fn audio_track(entry: &SampleEntry, fields: &AudioFields, timescale: u32) -> AudioTrack {
     let format = entry.format;
     let mut channels = fields.channels;
@@ -461,13 +468,9 @@ fn audio_track(entry: &SampleEntry, fields: &AudioFields, timescale: u32) -> Aud
             AudioCodec::Flac
         }
         b"alac" => {
-            let cookie = find(&entry.children, b"alac").cloned().or_else(|| {
-                let wave = find(&entry.children, b"wave")?;
-                children(&wave.bytes.slice(wave.header..))
-                    .into_iter()
-                    .find(|child| &child.kind.0 == b"alac")
-            });
-            if let Some(config) = cookie.as_ref().and_then(|cookie| cookie.payload().get(4..)) {
+            let boxes = sound_boxes(entry);
+            let cookie = find(&boxes, b"alac");
+            if let Some(config) = cookie.and_then(|cookie| cookie.payload().get(4..)) {
                 if config.len() >= 24 {
                     bits_per_sample = Some(u16::from(config[5]));
                     channels = u32::from(config[9]);
@@ -478,8 +481,14 @@ fn audio_track(entry: &SampleEntry, fields: &AudioFields, timescale: u32) -> Aud
             }
             AudioCodec::Alac
         }
-        b"ac-3" => AudioCodec::Ac3,
-        b"ec-3" => AudioCodec::Eac3,
+        b"ac-3" => {
+            channels = dolby_channels(entry).unwrap_or(channels);
+            AudioCodec::Ac3
+        }
+        b"ec-3" => {
+            channels = dolby_channels(entry).unwrap_or(channels);
+            AudioCodec::Eac3
+        }
         b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" => AudioCodec::Dts,
         _ => {
             if let Some(pcm) = pcm_format(entry, fields) {
@@ -770,10 +779,7 @@ fn speakers(entry: &SampleEntry, channels: u32) -> Option<SpeakerLayout> {
         return None;
     }
     let mut declared: Option<Vec<i64>> = None;
-    let wave = find(&entry.children, b"wave")
-        .map(|wave| children(&wave.bytes.slice(wave.header..)))
-        .unwrap_or_default();
-    for child in entry.children.iter().chain(wave.iter()) {
+    for child in sound_boxes(entry) {
         match &child.kind.0 {
             b"chan" => {
                 if let Some(found) = chan_layout(child.payload(), channels) {
@@ -809,6 +815,17 @@ fn speakers(entry: &SampleEntry, channels: u32) -> Option<SpeakerLayout> {
 
 /// The `FFmpeg` channels a `dac3` or `dec3` box's audio coding mode and LFE flag name (for
 /// E-AC-3, of the first independent substream, with no dependent ones).
+fn dolby_channels(entry: &SampleEntry) -> Option<u32> {
+    let layout = sound_boxes(entry)
+        .iter()
+        .find_map(|child| match &child.kind.0 {
+            b"dac3" => dolby_layout(false, child.payload()),
+            b"dec3" => dolby_layout(true, child.payload()),
+            _ => None,
+        })?;
+    u32::try_from(layout.len()).ok()
+}
+
 fn dolby_layout(enhanced: bool, payload: &[u8]) -> Option<Vec<i64>> {
     /// `acmod` 0 to 7: 1+1, 1/0, 2/0, 3/0, 2/1, 3/1, 2/2, 3/2 (`FL` 0, `FR` 1, `FC` 2, `BC` 8,
     /// `SL` 9, `SR` 10).

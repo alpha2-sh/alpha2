@@ -974,7 +974,7 @@ impl ContainerReader for Joined {
         std::slice::from_ref(&self.parts[0].0)
     }
 
-    fn description(&self, _track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
+    fn description(&mut self, _track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
         let index = usize::try_from(index).expect("small");
         if self.unread == Some(index) {
             return Err(DemuxError::Invalid("a broken description".into()));

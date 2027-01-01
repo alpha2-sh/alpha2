@@ -7781,7 +7781,14 @@
       "packet_count": 16,
       "packets_sha256": "72cf4250f04cf0edcbbd5991d226a1bd66e578b5314f9f0f1d064ba4d45b8ec5",
       "sample_rate": 48000,
-      "speakers": null,
+      "speakers": [
+       "FL",
+       "FR",
+       "FC",
+       "LFE",
+       "SL",
+       "SR"
+      ],
       "time_base": "1/1000",
       "timescale": 1000,
       "title": null
@@ -7887,7 +7894,14 @@
      "packet_count": 16,
      "packets_sha256": "72cf4250f04cf0edcbbd5991d226a1bd66e578b5314f9f0f1d064ba4d45b8ec5",
      "sample_rate": 48000,
-     "speakers": null,
+     "speakers": [
+      "FL",
+      "FR",
+      "FC",
+      "LFE",
+      "SL",
+      "SR"
+     ],
      "time_base": "1/1000",
      "timescale": 1000,
      "title": null
@@ -8411,7 +8425,13 @@
       "packet_count": 16,
       "packets_sha256": "97215c8066bee7fc06ee4274d397d2ff84a45af764d76883e59a56f6ac51c03a",
       "sample_rate": 48000,
-      "speakers": null,
+      "speakers": [
+       "FL",
+       "FR",
+       "FC",
+       "SL",
+       "SR"
+      ],
       "time_base": "1/1000",
       "timescale": 1000,
       "title": null
@@ -8517,7 +8537,13 @@
      "packet_count": 16,
      "packets_sha256": "97215c8066bee7fc06ee4274d397d2ff84a45af764d76883e59a56f6ac51c03a",
      "sample_rate": 48000,
-     "speakers": null,
+     "speakers": [
+      "FL",
+      "FR",
+      "FC",
+      "SL",
+      "SR"
+     ],
      "time_base": "1/1000",
      "timescale": 1000,
      "title": null

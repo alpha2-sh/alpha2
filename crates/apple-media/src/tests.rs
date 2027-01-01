@@ -205,7 +205,9 @@ fn probe(name: &str) -> Option<Probe> {
         | "vp9-alpha.webm" => Probe::Video,
         "hdr-pq.mp4" | "hdr-pq-topleft.mp4" => Probe::HardwareVideo,
         "audio-ac3-5.1.mp4"
+        | "audio-ac3-5.1-stereo-entry.mp4"
         | "audio-eac3-5.0.mp4"
+        | "audio-eac3-mono-stereo-entry.mp4"
         | "audio-aac-3.0.mp4"
         | "audio-adts-3.0.aac"
         | "audio-aac-quad.mp4"
@@ -324,7 +326,9 @@ fn every_probed_fixture_the_system_decodes_opens() {
         "hdr-pq.mp4",
         "hdr-pq-topleft.mp4",
         "audio-ac3-5.1.mp4",
+        "audio-ac3-5.1-stereo-entry.mp4",
         "audio-eac3-5.0.mp4",
+        "audio-eac3-mono-stereo-entry.mp4",
         "audio-aac-3.0.mp4",
         "audio-adts-3.0.aac",
         "audio-aac-quad.mp4",

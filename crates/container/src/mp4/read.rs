@@ -11,6 +11,7 @@ use super::fragment::{self, FragmentTrack};
 use super::index::{self, Index, KEY};
 use super::movie::{self, Brands};
 use crate::audio::eac3::eac3_packet_frames;
+use crate::audio::layout::{PACKET_SOUND_BYTES, packet_sound, states_its_own_sound};
 use crate::{
     AudioTrack, ContainerReader, DemuxError, FourCc, Packet, Source, TrackId, TrackInfo, TrackKind,
     VideoTrack,
@@ -39,6 +40,7 @@ struct TrackState {
     /// Skip-samples for the next packet delivered.
     pending_skip: u32,
     trak_without_tables: movie::Trak,
+    first_samples_by_description: Vec<Option<index::Entry>>,
 }
 
 impl std::fmt::Debug for Mp4Reader {
@@ -266,6 +268,7 @@ impl Mp4Reader {
                     other: Vec::new(),
                     ..trak
                 },
+                first_samples_by_description: Vec::new(),
             });
         }
         if let Some((track, priming)) = movie.smpb
@@ -288,6 +291,8 @@ impl Mp4Reader {
             state.pending_skip = skip;
             track.duration = (state.index.duration > 0).then_some(state.index.duration);
             if let Some(audio) = &mut track.audio {
+                state.first_samples_by_description = state.first_sample_of_each_description();
+                state.take_sound(source.as_mut(), file_len, 0, audio);
                 audio.priming = skip;
                 state.sample_rate = audio.sample_rate;
             }
@@ -341,6 +346,52 @@ fn frame_rate(index: &Index, timescale: u32) -> Option<FrameRate> {
 const MAX_EAC3_PACKET: u64 = 1 << 20;
 
 impl TrackState {
+    fn take_sound(
+        &self,
+        source: &mut dyn Source,
+        file_len: u64,
+        description: usize,
+        audio: &mut AudioTrack,
+    ) {
+        if !states_its_own_sound(audio.codec) {
+            return;
+        }
+        let Some(first) = self
+            .first_samples_by_description
+            .get(description)
+            .copied()
+            .flatten()
+        else {
+            return;
+        };
+        let length =
+            u64::from(first.size.min(PACKET_SOUND_BYTES)).min(file_len.saturating_sub(first.pos));
+        let mut head = Vec::new();
+        let read = source
+            .seek(SeekFrom::Start(first.pos))
+            .and_then(|_| source.take(length).read_to_end(&mut head));
+        if read.is_ok()
+            && let Some(sound) = packet_sound(audio.codec, &head)
+        {
+            sound.correct(audio);
+        }
+    }
+
+    fn first_sample_of_each_description(&self) -> Vec<Option<index::Entry>> {
+        let mut first = vec![None; self.trak_without_tables.entries.len()];
+        let mut missing = first.len();
+        for entry in &self.index.entries {
+            if missing == 0 {
+                break;
+            }
+            if let Some(slot @ None) = first.get_mut(entry.description as usize) {
+                *slot = Some(*entry);
+                missing -= 1;
+            }
+        }
+        first
+    }
+
     /// The packet times of entry `at`, as `FFmpeg` hands them out. `data` is its packet, or
     /// empty when only its start is needed, and `len` the packet's size.
     fn times(&self, at: usize, data: &[u8], len: u64) -> (i64, i64, i64) {
@@ -441,7 +492,7 @@ impl ContainerReader for Mp4Reader {
         &self.tracks
     }
 
-    fn description(&self, track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
+    fn description(&mut self, track: TrackId, index: u32) -> Result<TrackInfo, DemuxError> {
         let (info, state) = self
             .tracks
             .iter()
@@ -459,13 +510,17 @@ impl ContainerReader for Mp4Reader {
                 track.0
             )));
         }
+        let sound = described.audio.map(|mut audio| {
+            state.take_sound(self.source.as_mut(), self.file_len, entry, &mut audio);
+            audio
+        });
         Ok(TrackInfo {
             video: described.video.map(|video| VideoTrack {
                 frame_rate: info.video.as_ref().and_then(|video| video.frame_rate),
                 largest_packet: info.video.as_ref().and_then(|video| video.largest_packet),
                 ..video
             }),
-            audio: described.audio.map(|audio| AudioTrack {
+            audio: sound.map(|audio| AudioTrack {
                 priming: info.audio.as_ref().map_or(0, |audio| audio.priming),
                 ..audio
             }),

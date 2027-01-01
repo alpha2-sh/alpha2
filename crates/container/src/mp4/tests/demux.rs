@@ -585,23 +585,27 @@ fn the_largest_packet_covers_every_entry() {
     assert_eq!(largest, read);
 }
 
-fn sowt_mov(constant_size: u32, per_chunk: u32) -> Vec<u8> {
-    fn boxed(kind: [u8; 4], parts: &[&[u8]]) -> Vec<u8> {
-        let body = parts.concat();
-        let mut out = u32::try_from(body.len() + 8)
-            .expect("size")
-            .to_be_bytes()
-            .to_vec();
-        out.extend(kind);
-        out.extend(body);
-        out
-    }
-    fn words(values: &[u32]) -> Vec<u8> {
-        values
-            .iter()
-            .flat_map(|value| value.to_be_bytes())
-            .collect()
-    }
+fn boxed(kind: [u8; 4], parts: &[&[u8]]) -> Vec<u8> {
+    let body = parts.concat();
+    let mut out = u32::try_from(body.len() + 8)
+        .expect("size")
+        .to_be_bytes()
+        .to_vec();
+    out.extend(kind);
+    out.extend(body);
+    out
+}
+
+fn words(values: &[u32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|value| value.to_be_bytes())
+        .collect()
+}
+
+const SOUND_MOV_MEDIA: u32 = 28;
+
+fn sound_mov(media: &[u8], stbl: &[u8]) -> Vec<u8> {
     let matrix = words(&[0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000]);
     let movie_header = boxed(
         *b"mvhd",
@@ -627,36 +631,86 @@ fn sowt_mov(constant_size: u32, per_chunk: u32) -> Vec<u8> {
         &[&words(&[0, 0, 0, 48_000, 2]), &[0x55, 0xc4, 0, 0]],
     );
     let hdlr = boxed(*b"hdlr", &[&words(&[0]), b"mhlrsoun", &[0; 13]]);
-    let sowt = boxed(
-        *b"sowt",
-        &[
-            &[0, 0, 0, 0, 0, 0, 0, 1],
-            &[0; 8],
-            &[0, 2, 0, 16, 0, 0, 0, 0],
-            &words(&[48_000 << 16]),
-        ],
-    );
-    let stbl = boxed(
-        *b"stbl",
-        &[
-            &boxed(*b"stsd", &[&words(&[0, 1]), &sowt]),
-            &boxed(*b"stts", &[&words(&[0, 1, 1, 2])]),
-            &boxed(*b"stsc", &[&words(&[0, 1, 1, per_chunk, 1])]),
-            &boxed(*b"stsz", &[&words(&[0, constant_size, 1])]),
-            &boxed(*b"stco", &[&words(&[0, 1, 40])]),
-        ],
-    );
-    let minf = boxed(*b"minf", &[&boxed(*b"smhd", &[&words(&[0, 0])]), &stbl]);
+    let minf = boxed(*b"minf", &[&boxed(*b"smhd", &[&words(&[0, 0])]), stbl]);
     let trak = boxed(
         *b"trak",
         &[&tkhd, &boxed(*b"mdia", &[&media_header, &hdlr, &minf])],
     );
     [
         boxed(*b"ftyp", &[b"qt  ", &words(&[0x200]), b"qt  "]),
-        boxed(*b"mdat", &[&[0; 64]]),
+        boxed(*b"mdat", &[media]),
         boxed(*b"moov", &[&movie_header, &trak]),
     ]
     .concat()
+}
+
+fn sound_entry(kind: [u8; 4]) -> Vec<u8> {
+    boxed(
+        kind,
+        &[
+            &[0, 0, 0, 0, 0, 0, 0, 1],
+            &[0; 8],
+            &[0, 2, 0, 16, 0, 0, 0, 0],
+            &words(&[48_000 << 16]),
+        ],
+    )
+}
+
+fn sowt_mov(constant_size: u32, per_chunk: u32) -> Vec<u8> {
+    let stbl = boxed(
+        *b"stbl",
+        &[
+            &boxed(*b"stsd", &[&words(&[0, 1]), &sound_entry(*b"sowt")]),
+            &boxed(*b"stts", &[&words(&[0, 1, 1, 2])]),
+            &boxed(*b"stsc", &[&words(&[0, 1, 1, per_chunk, 1])]),
+            &boxed(*b"stsz", &[&words(&[0, constant_size, 1])]),
+            &boxed(*b"stco", &[&words(&[0, 1, 40])]),
+        ],
+    );
+    sound_mov(&[0; 64], &stbl)
+}
+
+#[test]
+fn each_entry_has_the_channels_of_its_own_packets() {
+    let mut surround_file = open("audio-ac3-5.1.mp4");
+    let track = surround_file.tracks()[0].id;
+    let packet = surround_file.next_packet(track).expect("read");
+    let surround = packet.expect("a packet").data.to_vec();
+    let mut mono = surround.clone();
+    let (audio_coding_mode, without_lfe) = (1 << 5, 0);
+    mono[6] = audio_coding_mode | without_lfe;
+    let sizes = [&surround, &mono].map(|data| u32::try_from(data.len()).expect("small"));
+    let stbl = boxed(
+        *b"stbl",
+        &[
+            &boxed(
+                *b"stsd",
+                &[
+                    &words(&[0, 2]),
+                    &sound_entry(*b"ac-3"),
+                    &sound_entry(*b"ac-3"),
+                ],
+            ),
+            &boxed(*b"stts", &[&words(&[0, 1, 2, 1_536])]),
+            &boxed(*b"stsc", &[&words(&[0, 2, 1, 1, 1, 2, 1, 2])]),
+            &boxed(*b"stsz", &[&words(&[0, 0, 2, sizes[0], sizes[1]])]),
+            &boxed(
+                *b"stco",
+                &[&words(&[0, 2, SOUND_MOV_MEDIA, SOUND_MOV_MEDIA + sizes[0]])],
+            ),
+        ],
+    );
+    let file = sound_mov(&[surround, mono].concat(), &stbl);
+    let mut reader = Mp4Reader::new(Cursor::new(file)).expect("open");
+    let track = reader.tracks()[0].id;
+    let channels = [0, 1].map(|entry| {
+        let audio = reader.description(track, entry).expect("an entry").audio;
+        audio.map(|audio| (audio.codec, audio.channels))
+    });
+    assert_eq!(
+        channels,
+        [Some((AudioCodec::Ac3, 6)), Some((AudioCodec::Ac3, 1))]
+    );
 }
 
 #[test]
