@@ -9,6 +9,16 @@ use std::time::{Duration, SystemTime};
 const SUFFIX: &str = ".partial";
 const NAMES_TRIED: usize = 8;
 
+/// The name of the file at `path` when it starts with a SHA-256 in lowercase hex, whole or before a
+/// dot, as the name of every file a plugin cache makes does.
+#[must_use]
+pub fn own_name(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    let (hash, rest) = name.split_at_checked(64)?;
+    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    (hash.bytes().all(hex) && (rest.is_empty() || rest.starts_with('.'))).then_some(name)
+}
+
 /// A new file under a name no other process uses, removed on drop unless it was published.
 #[derive(Debug)]
 pub struct PartialFile {
@@ -86,16 +96,14 @@ impl PartialFile {
         Ok(())
     }
 
-    /// Removes the partial files of `directory` last written `age` or longer before `now`.
+    /// Removes the partial files of a plugin cache's `directory` ([`own_name`]) last written `age` or
+    /// longer before `now`.
     pub fn sweep(directory: &Path, age: Duration, now: SystemTime) {
         let Ok(entries) = std::fs::read_dir(directory) else {
             return;
         };
         for entry in entries.flatten() {
-            let left_over = entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.ends_with(SUFFIX))
+            let left_over = own_name(&entry.path()).is_some_and(|name| name.ends_with(SUFFIX))
                 && entry
                     .metadata()
                     .ok()
@@ -122,6 +130,25 @@ impl Drop for PartialFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_names_that_start_with_a_whole_hash_are_the_caches() {
+        let hash = "0a".repeat(32);
+        for own in ["", ".wasm", ".e.cwasm", ".so.signed-sha256", ".1.partial"] {
+            let name = hash.clone() + own;
+            assert_eq!(own_name(Path::new(&name)), Some(name.as_str()));
+        }
+        for foreign in [
+            "work.partial".to_owned(),
+            hash[1..].to_owned(),
+            hash.clone() + "0",
+            hash.clone() + "-notes.txt",
+            hash.to_uppercase(),
+            "a".to_owned() + &"\u{e9}".repeat(32),
+        ] {
+            assert_eq!(own_name(Path::new(&foreign)), None, "{foreign}");
+        }
+    }
 
     #[test]
     fn a_taken_name_is_left_alone_and_another_one_tried() {

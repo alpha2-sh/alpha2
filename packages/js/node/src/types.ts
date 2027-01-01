@@ -428,10 +428,34 @@ export interface HostRuntimeReport {
   readonly ffmpegPinnedSdkMismatch: string | null;
 }
 
-/** Successful metadata returned by the native host after an export. */
-export interface NativeExportResult extends HostRuntimeReport {
-  /** The container the file was written in. */
-  readonly container: ExportContainer;
+/** What one of the renderer's pools holds and has done since the host started. */
+export interface RendererPoolReport {
+  readonly created: number;
+  readonly reused: number;
+  /** Absent for `textures`, which counts {@link evicted}. */
+  readonly discarded?: number;
+  /** Only for `textures`. */
+  readonly evicted?: number;
+  /** In use now; {@link available} are idle. */
+  readonly active: number;
+  readonly activeBytes: number;
+  readonly highWaterBytes: number;
+  readonly available: number;
+  readonly availableBytes: number;
+  /** Absent for a pool without a budget. */
+  readonly budgetBytes?: number;
+}
+
+/** The renderer that answered, in every result that drew and in the host's capabilities. */
+export interface HostRendererReport extends HostRuntimeReport {
+  /** The renderer that drew the frames. */
+  readonly renderer: "gpu" | "cpu";
+  /** Why the host renders on the CPU; `null` on a GPU. */
+  readonly rendererReason: string | null;
+  /** The CPU renderer's threads; absent on a GPU host. */
+  readonly rendererThreads?: number;
+  /** Milliseconds the request spent rendering; 0 in the capabilities. */
+  readonly renderMs: number;
   /** The GPU adapter that rendered, or the CPU renderer's name. */
   readonly adapter: string;
   /**
@@ -439,6 +463,39 @@ export interface NativeExportResult extends HostRuntimeReport {
    * pins it; `false` on the CPU renderer.
    */
   readonly softwareAdapter: boolean;
+  /** The graphics API {@link adapter} is used through. */
+  readonly backend: string;
+  readonly driver: string;
+  readonly driverInfo: string;
+  readonly shaderCompiler: string;
+  /** Whether the adapter measures the time of its own work. */
+  readonly timestampQueries: boolean;
+  /** The adapter's capability tier. */
+  readonly tier: "A" | "B" | "unknown";
+  /** The CPU renderer's and the process's memory; absent on a GPU host. */
+  readonly memory?: Readonly<Record<string, unknown>>;
+  /** The GPU renderer's pools and counters; absent on a CPU host, as the fields below. */
+  readonly textures?: RendererPoolReport;
+  readonly uploadTextures?: RendererPoolReport;
+  readonly readbackBuffers?: RendererPoolReport;
+  readonly uniformBuffers?: RendererPoolReport;
+  readonly bindGroups?: {
+    readonly created: number;
+    readonly reused: number;
+    readonly kept: number;
+  };
+  readonly framesPresented?: number;
+  readonly framesDropped?: number;
+}
+
+/** Successful metadata returned by the native host after an export. */
+export interface NativeExportResult extends HostRendererReport {
+  /** The container the file was written in. */
+  readonly container: ExportContainer;
+  /** `null` for a packet copy, which encodes nothing. */
+  readonly videoCodec: string | null;
+  /** `null` without audio. */
+  readonly audioCodec: string | null;
   /** The FFmpeg encoder that wrote the video; `null` for a packet copy, which encodes nothing. */
   readonly videoEncoder: string | null;
   /** `hardware` or `software`: how {@link videoEncoder} runs. */
@@ -455,7 +512,25 @@ export interface NativeExportResult extends HostRuntimeReport {
   readonly hardwareDecodeReady?: boolean;
   /** Why `auto` decode set up no hardware decoder at the host's start, when it could not. */
   readonly hardwareDecodeUnavailable?: string | null;
-  readonly renderMs: number;
+  /** How video was decoded; absent for a packet copy, which decodes nothing. */
+  readonly videoDecodeMode?: VideoDecodeMode;
+  /** The API this host decodes video on the GPU with; `none` where it has none. */
+  readonly videoDecodeBackend?: "vulkan" | "videotoolbox" | "d3d12va" | "none";
+  /** How the decoders' threads were chosen. */
+  readonly decoderThreadPolicy?:
+    "hardware-fixed" | "source-area" | "even-share";
+  /** How the video encoder's threads were chosen. */
+  readonly videoThreadPolicy?: string;
+  /** The software video encoder's threads; `null` on hardware. */
+  readonly videoThreadCount?: number | null;
+  /** Only on Linux, where decoded frames can be imported into the renderer. */
+  readonly vulkanImportTickets?: {
+    readonly created: number;
+    readonly reused: number;
+    readonly abandoned: number;
+  };
+  /** Idle pool memory the host gave back before the request. */
+  readonly idleBytesReleasedAtStart: number;
   readonly frames: number;
   readonly audio: boolean;
   /**
@@ -466,12 +541,6 @@ export interface NativeExportResult extends HostRuntimeReport {
   /** The stems written, in the order asked. */
   readonly stems: readonly ExportedStem[];
   readonly fps: number;
-  /** The renderer that drew the frames. */
-  readonly renderer: "gpu" | "cpu";
-  /** Why the host renders on the CPU; `null` on a GPU. */
-  readonly rendererReason: string | null;
-  /** The CPU renderer's threads; absent on a GPU host. */
-  readonly rendererThreads?: number;
   /**
    * Sorted font families the project names that no supplied font matches (any name-table name,
    * after NFC and lowercasing). Those texts used fallback fonts.
@@ -1290,7 +1359,7 @@ export interface HostDecodeCapabilities {
 }
 
 /** What {@link Alpha2NodeClient.getCapabilities} reports about the host. */
-export interface HostCapabilities extends HostRuntimeReport {
+export interface HostCapabilities extends HostRendererReport {
   readonly status: "ready";
   /**
    * The renderer the host started with. `capabilities.features` also reports whether runtime WGSL
@@ -1299,10 +1368,6 @@ export interface HostCapabilities extends HostRuntimeReport {
    * {@link Alpha2NodeClient.generateProxy} works (`proxyGeneration`).
    */
   readonly renderer: "gpu" | "cpu";
-  /** As {@link NativeExportResult.rendererReason}. */
-  readonly rendererReason: string | null;
-  /** The CPU renderer's threads; absent on a GPU host. */
-  readonly rendererThreads?: number;
   /** What the host can do, in the report every alpha2 runtime gives. */
   readonly capabilities: CapabilityReport<
     HostDecodeCapabilities,
@@ -1330,11 +1395,14 @@ export interface HostCapabilities extends HostRuntimeReport {
   /**
    * What the host's remote media policy allows (the client's `remoteMedia` option): whether it
    * reads `https:` media URLs from listed origins (`--media-origins`) and whether it connects to
-   * addresses that are not global unicast (`--media-private-addresses`).
+   * addresses that are not global unicast (`--media-private-addresses`). `proxy` is whether the
+   * host's environment names a proxy for `https:` fetches, and `unusable` for an address of one the
+   * host cannot use: every fetch fails then.
    */
   readonly remoteMedia: {
     readonly origins: "none" | "listed";
     readonly privateAddresses: "refuse" | "allow";
+    readonly proxy: "none" | "used" | "unusable";
   };
   /**
    * Where the host reads documents and fonts (the client's `readers` option) and the limits of one
@@ -1456,11 +1524,9 @@ export interface ReturnedStillFrame extends StillFrameBase {
 }
 
 /** What a still request did. */
-export interface StillResult {
+export interface StillResult extends HostRendererReport {
   /** In the order they were asked for. */
   readonly stills: readonly StillFrame[];
-  readonly renderer: "gpu" | "cpu";
-  readonly renderMs: number;
   readonly timings: {
     readonly decodeMs: number;
     readonly renderMs: number;
@@ -1475,6 +1541,8 @@ export interface StillResult {
   readonly decodeDiagnostics: NativeExportResult["decodeDiagnostics"];
   /** As {@link NativeExportResult.unmatchedFontFamilies}. */
   readonly unmatchedFontFamilies: readonly string[];
+  /** As {@link NativeExportResult.idleBytesReleasedAtStart}. */
+  readonly idleBytesReleasedAtStart: number;
   readonly [metadata: string]: unknown;
 }
 

@@ -1,5 +1,4 @@
 use super::*;
-use crate::text_file::decode_user_text;
 
 fn still_request(outputs: &[&Path], overwrite: bool) -> Result<Request, HostError> {
     parse_request(
@@ -233,30 +232,4 @@ fn a_lut_with_a_legacy_title_is_invalid_input_naming_it() {
         "{}",
         error.message
     );
-}
-
-#[test]
-fn user_text_is_utf8_with_or_without_a_mark_or_utf16_behind_one() {
-    let text = "{\"name\": \"\u{d55c}\"}";
-    let utf16 = |little: bool| {
-        text.encode_utf16()
-            .flat_map(|unit| {
-                if little {
-                    unit.to_le_bytes()
-                } else {
-                    unit.to_be_bytes()
-                }
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(decode_user_text(text.as_bytes()).as_deref(), Ok(text));
-    let marked = [b"\xef\xbb\xbf".as_slice(), text.as_bytes()].concat();
-    assert_eq!(decode_user_text(&marked).as_deref(), Ok(text));
-    let little = [b"\xff\xfe".as_slice(), &utf16(true)].concat();
-    assert_eq!(decode_user_text(&little).as_deref(), Ok(text));
-    let big = [b"\xfe\xff".as_slice(), &utf16(false)].concat();
-    assert_eq!(decode_user_text(&big).as_deref(), Ok(text));
-    assert_eq!(decode_user_text(b"{\"a\": \"\xc7\xd1\"}"), Err(7));
-    assert_eq!(decode_user_text(b"\xff\xfe{\0\""), Err(4));
-    assert_eq!(decode_user_text(b"\xff\xfe{\0\x00\xd8"), Err(4));
 }

@@ -23,6 +23,8 @@ fuzz_target!(|data: &[u8]| {
                     | ChildMessage::RegionFailed { .. }
                     | ChildMessage::Returned { .. }
                     | ChildMessage::ResetOk { .. }
+                    | ChildMessage::Compiled { .. }
+                    | ChildMessage::CompileFailed { .. }
             );
             assert_eq!(message.sequence().is_some(), ends, "tag {tag}");
         }

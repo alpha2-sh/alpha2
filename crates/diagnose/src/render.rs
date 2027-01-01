@@ -46,12 +46,12 @@ fn header(report: &Report) -> String {
     if report.omitted > 0 {
         let _ = write!(line, "; {} more not shown", report.omitted);
     }
-    if !report.applied.is_empty() {
+    let applied = report.applied.as_ref().map_or(0, Vec::len);
+    if applied > 0 {
         let _ = write!(
             line,
-            "; {} fix{} applied",
-            report.applied.len(),
-            if report.applied.len() == 1 { "" } else { "es" }
+            "; {applied} fix{} applied",
+            if applied == 1 { "" } else { "es" }
         );
     }
     line.push('\n');
@@ -267,7 +267,7 @@ mod tests {
         collected.push(Diagnostic::new(&SHAPE_MISSING_FIELD, root(), "a"));
         collected.push(Diagnostic::new(&SHAPE_UNKNOWN_FIELD, root(), "b"));
         let mut report = Report::assemble("project", false, collected, None, &Options::default());
-        report.applied.push(Fix::certain("x", vec![]));
+        report.applied = Some(vec![Fix::certain("x", vec![])]);
         assert!(
             text(&report)
                 .starts_with("project: invalid, 1 error; 1 more not shown; 1 fix applied\n")

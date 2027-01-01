@@ -18,6 +18,9 @@ use alpha2_test_support::plugins::Prepacked;
 
 use super::*;
 
+#[global_allocator]
+static ALLOCATOR: alpha2_os::LimitedAllocator = alpha2_os::LimitedAllocator;
+
 pub(super) const MANIFEST_SHA256: &str =
     "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
@@ -158,7 +161,7 @@ impl Fetch for Local {
 }
 
 /// A manifest entry for `path`, which lies under `built().dir`.
-fn entry(path: &Path) -> Value {
+pub(super) fn entry(path: &Path) -> Value {
     let bytes = std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let url = path
         .strip_prefix(&built().dir)
@@ -615,6 +618,33 @@ fn failures_traps_and_limits_are_typed() {
         run(&mut plugin_with, &params),
         Err(alpha2_engine::extract::DriveError::Session(_))
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_artifact_or_a_resource_that_is_a_pipe_is_refused_at_once() {
+    let pipe = scratch("pipes").join("pipe");
+    let _ = std::fs::remove_file(&pipe);
+    let made = Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.is_ok_and(|status| status.success()));
+    let url = pipe
+        .strip_prefix(&built().dir)
+        .expect("under the manifest directory")
+        .to_str()
+        .expect("utf-8")
+        .to_owned();
+    let mut artifact = manifest(0, true, false);
+    artifact["artifacts"][0]["url"] = json!(url);
+    let mut resource = manifest(0, true, false);
+    resource["resources"] =
+        json!([{ "name": "model", "url": url, "sha256": "0".repeat(64), "bytes": 1 }]);
+    let load = |manifest: &Value| loaded(manifest, &json!({}), &Policy::default());
+    for piped in [&artifact, &resource] {
+        let error = load(piped).expect_err("refused");
+        assert_eq!(error.code, codes::FETCH_FAILED, "{error:?}");
+        assert!(error.message.contains("not a regular file"), "{error:?}");
+    }
+    load(&manifest(0, true, false)).expect("regular files");
 }
 
 #[test]

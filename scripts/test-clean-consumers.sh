@@ -32,6 +32,12 @@ if [ "$rust_only" = 0 ]; then
   node_package=$(npm pack --workspace @alpha2-sh/node --pack-destination "$scratch" --silent)
   react_package=$(npm pack --workspace @alpha2-sh/react --pack-destination "$scratch" --silent)
   editor_package=$(npm pack --workspace @alpha2-sh/editor --pack-destination "$scratch" --silent)
+  for archive in "$package" "$node_package" "$react_package" "$editor_package"; do
+    if tar -tzf "$scratch/$archive" | grep '\.map$'; then
+      echo "$archive carries source maps without their sources" >&2
+      exit 1
+    fi
+  done
   mkdir "$scratch/npm-consumer"
   cd "$scratch/npm-consumer"
   npm init --yes --silent >/dev/null
@@ -48,6 +54,17 @@ if [ "$rust_only" = 0 ]; then
     ]);
   '
   node --input-type=module -e 'import("@alpha2-sh/node")'
+  cat > "$scratch/same-by-require.cjs" <<'EOF'
+const { createRequire } = require("node:module");
+const load = createRequire(`${process.cwd()}/`);
+(async () => {
+  for (const name of process.argv.slice(2)) {
+    if (load(name) !== (await import(load.resolve(name))))
+      throw new Error(`require("${name}") and import("${name}") differ`);
+  }
+})();
+EOF
+  node "$scratch/same-by-require.cjs" @alpha2-sh/node @alpha2-sh/editor alpha2/project alpha2/builder
   node --input-type=module -e 'const { createEditor } = await import("@alpha2-sh/editor"); createEditor().dispose(); await import("@alpha2-sh/editor/browser");'
   if [ "$no_editor_browser" = 0 ]; then
     (cd "$workspace" && npm run test:editor:package)
@@ -75,6 +92,7 @@ if [ "$rust_only" = 0 ]; then
     }));
     if (!html.includes("aspect-ratio:16 / 9")) throw new Error(html);
   '
+  node "$scratch/same-by-require.cjs" @alpha2-sh/react
   cd "$scratch/npm-consumer"
   # Read as bytes because GNU and BSD od format text differently.
   node -e '

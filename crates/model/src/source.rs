@@ -17,7 +17,11 @@ pub struct SourceMadeBy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
     /// The parameters it ran with.
-    #[serde(default)]
+    #[serde(
+        default,
+        serialize_with = "crate::free_json::serialize",
+        deserialize_with = "crate::free_json::deserialize"
+    )]
     pub params: serde_json::Map<String, serde_json::Value>,
     /// The source that was processed, when derived from a project source; provenance only, not
     /// enforced as a live reference.

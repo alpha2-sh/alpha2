@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use alpha2_diagnose::schema::Schema;
 use alpha2_model::Project;
 pub use alpha2_text::TextFont;
 use serde::{Deserialize, Serialize};
@@ -172,7 +173,8 @@ pub fn compile(
 /// # Errors
 /// Returns the place and the parser's reason.
 pub fn parse_spec(json: &str) -> Result<VideoSpec, ComposeError> {
-    parse(json, "spec")
+    let spec = parse(json, "spec")?;
+    de::form_refusal(json, Schema::root, "spec").map_or(Ok(spec), Err)
 }
 
 /// Parses facts from JSON.
@@ -184,8 +186,7 @@ pub fn parse_facts(json: &str) -> Result<Facts, ComposeError> {
 }
 
 fn parse<T: serde::de::DeserializeOwned>(json: &str, root: &str) -> Result<T, ComposeError> {
-    de::from_value(json_value(json, root)?)
-        .map_err(|located| ComposeError::new(&de::join(root, &located.path), located.message))
+    de::from_value_at(json_value(json, root)?, root)
 }
 
 /// [`compile`] across a JSON boundary. The result is `{project, assets, loudness, warnings}`.
@@ -197,9 +198,9 @@ fn parse<T: serde::de::DeserializeOwned>(json: &str, root: &str) -> Result<T, Co
 /// # Panics
 /// Never; the parts besides the project always serialize.
 pub fn compile_json(spec: &str, facts: &str, fonts: &[TextFont]) -> Result<String, ComposeError> {
-    let spec = parse_spec(&expand_builtins(spec)?)?;
+    let expanded = Expanded::read(spec)?;
     let facts = parse_facts(facts)?;
-    let compiled = compile(&spec, &facts, fonts)?;
+    let compiled = expanded.in_form(compile(&expanded.spec, &facts, fonts)?)?;
     let project = compiled
         .project
         .to_json()
@@ -241,18 +242,42 @@ pub fn media_facts_json(fingerprint: &str) -> Result<String, ComposeError> {
 /// # Panics
 /// Never; requirements always serialize.
 pub fn requirements_json(spec: &str) -> Result<String, ComposeError> {
-    let spec = parse_spec(&expand_builtins(spec)?)?;
-    Ok(serde_json::to_string(&requirements(&spec)).expect("requirements serialize"))
+    let expanded = Expanded::read(spec)?;
+    let needed = expanded.in_form(requirements(&expanded.spec))?;
+    Ok(serde_json::to_string(&needed).expect("requirements serialize"))
 }
 
-/// `spec` with its 1st-party template nodes expanded (`alpha2/` ids and their bare names).
-fn expand_builtins(spec: &str) -> Result<String, ComposeError> {
-    Ok(template::bind(
-        &json_value(spec, "spec")?,
-        &serde_json::Value::Null,
-        &template::BindOptions::default(),
-    )?
-    .to_string())
+struct Expanded {
+    spec: VideoSpec,
+    refusal: Option<ComposeError>,
+}
+
+impl Expanded {
+    fn read(text: &str) -> Result<Self, ComposeError> {
+        let written = json_value(text, "spec")?;
+        let bound = template::bind(
+            &written,
+            &serde_json::Value::Null,
+            &template::BindOptions::default(),
+        )?;
+        let bound_text = bound.to_string();
+        Ok(Self {
+            spec: de::from_value_at(bound, "spec")?,
+            refusal: written_refusal(&written, text)
+                .or_else(|| de::form_refusal(&bound_text, Schema::root, "spec")),
+        })
+    }
+
+    fn in_form<T>(&self, result: T) -> Result<T, ComposeError> {
+        self.refusal.clone().map_or(Ok(result), Err)
+    }
+}
+
+fn written_refusal(written: &serde_json::Value, text: &str) -> Option<ComposeError> {
+    let template = written.get("template").is_some();
+    (!template)
+        .then(|| de::form_refusal(text, Schema::root, "spec"))
+        .flatten()
 }
 
 fn json_value(json: &str, root: &str) -> Result<serde_json::Value, ComposeError> {

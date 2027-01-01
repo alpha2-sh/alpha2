@@ -14,7 +14,7 @@ use std::{
 };
 
 use alpha2_ffmpeg_bridge::{
-    BridgeError, D3D12DecodeMinimums, D3D12FrameLease, create_d3d12_device_context,
+    BridgeError, D3D12FrameLease, DecodeMinimums, create_d3d12_device_context,
 };
 use alpha2_gpu::GpuContext;
 use rsmpeg::avutil::AVHWDeviceContext;
@@ -281,7 +281,7 @@ pub struct SharedD3D12Context {
     copies: Arc<CopyPool>,
     /// Whether wgpu exposes NV12 plane views here, which only decode needs.
     decode_planes: bool,
-    decode_minimums: D3D12DecodeMinimums,
+    decode_minimums: DecodeMinimums,
     /// The device's D3D12 Video Encode answer for each codec, asked once per context.
     encode_support: Arc<[OnceLock<Result<D3D12EncodeExtent, String>>; 3]>,
 }
@@ -508,7 +508,7 @@ impl SharedD3D12Context {
     }
 
     /// An `FFmpeg` device context of its own for one decoder session, so that
-    /// [`alpha2_ffmpeg_bridge::d3d12_refused_size`] answers for that session only.
+    /// [`alpha2_ffmpeg_bridge::refused_size`] answers for that session only.
     ///
     /// # Errors
     /// Returns an error when `FFmpeg` rejects the device.
@@ -523,13 +523,7 @@ impl SharedD3D12Context {
     #[doc(hidden)]
     #[must_use]
     pub const fn with_decode_minimum(mut self, width: u32, height: u32) -> Self {
-        let minimum = alpha2_ffmpeg_bridge::D3D12DecodeMinimum { width, height };
-        self.decode_minimums = D3D12DecodeMinimums {
-            h264: minimum,
-            hevc: minimum,
-            vp9: minimum,
-            av1: minimum,
-        };
+        self.decode_minimums = crate::decode_minimums::same_for_every_codec(width, height);
         self
     }
 

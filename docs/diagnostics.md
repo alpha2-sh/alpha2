@@ -59,7 +59,7 @@ The command lines print the text rendering (`--json` prints the report), write t
 }
 ```
 
-- `valid` is the engine's own verdict: the one `Project::from_json` or the compose compiler gives. It is false whenever the text needed a syntax recovery, even if the recovered document would load. An accepted document has no diagnostic of severity `error`, and a refused one has at least one.
+- `valid` is the engine's own verdict: the one `Project::from_json` or the compose compiler gives. It is false whenever the text needed a syntax recovery, even if the recovered document would load. A spec that names files and was given no facts is not compiled: it is valid as far as it was read. An accepted document has no diagnostic of severity `error`, and a refused one has at least one.
 - `diagnostics` are ordered by place in the text, errors before warnings at one place. One problem at many places (the same code and message, the same path once indexes are replaced by `*`) is answered once, with `count` and up to three other paths in `also`.
 - `text`, `fixed` and `applied` (the fixes applied) are present when asked for.
 

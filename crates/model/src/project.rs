@@ -1,8 +1,11 @@
+use crate::diagnose::{PROJECT_ROOT, project_shape};
 use crate::problems::{Full, Problems};
 use crate::{
     Composition, EffectResource, EffectResourceId, Generator, MasterAudio, MediaKind, MediaSource,
     ModelError, ProjectId, ProjectLoadError, ProjectWriteError, Timeline, TrackKind,
 };
+use alpha2_diagnose::schema::{Schema, SchemaId};
+use alpha2_diagnose::{Diagnostic, Path};
 use alpha2_time::{FrameRate, MediaTime};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -199,6 +202,22 @@ impl Project {
     }
 }
 
+pub(crate) fn check_form(
+    json: &str,
+    at: impl FnOnce(&Schema) -> SchemaId,
+    path: &Path,
+) -> Result<(), ProjectLoadError> {
+    let Some(schema) = project_shape() else {
+        return Ok(());
+    };
+    match alpha2_diagnose::forms::check(schema, at(schema), json, path) {
+        Some(Diagnostic { path, message, .. }) => Err(ProjectLoadError::Form { path, message }),
+        None => Ok(()),
+    }
+}
+
+/// Reads the forms serde's derived readers take, which are more than the schema has;
+/// [`Project::from_json`] is the reader of documents.
 impl<'de> Deserialize<'de> for Project {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -245,6 +264,7 @@ impl Project {
         if wire.schema_version != CURRENT_SCHEMA_VERSION {
             return Err(unsupported(wire.schema_version));
         }
+        check_form(json, Schema::root, &Path::root(PROJECT_ROOT))?;
         Ok(Self::assemble(wire))
     }
 

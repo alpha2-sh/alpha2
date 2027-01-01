@@ -107,14 +107,18 @@ def _plain(value: Any) -> Any:
     if isinstance(value, os.PathLike):
         return os.fspath(value)
     if isinstance(value, Mapping):
-        return {key: _plain(item) for key, item in value.items() if item is not None}
+        return {key: _plain(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_plain(item) for item in value]
     return value
 
 
+def _given(fields: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: _plain(value) for key, value in fields.items() if value is not None}
+
+
 def _node(node_type: str, /, **fields: Any) -> Node:
-    return cast("Node", _plain({"type": node_type, **fields}))
+    return cast("Node", _given({"type": node_type, **fields}))
 
 
 def _rename_loop(fields: dict[str, Any]) -> dict[str, Any]:
@@ -349,19 +353,19 @@ def Box(
 def Item(node: Node, /, **item: Any) -> Node:
     """``node`` with box item fields (``flex_grow=1``, ``width="200px"``, ``aspect_ratio=1``,
     ``border_radius="12px"``) for the box it is in."""
-    return cast("Node", {"box": _plain(item), "node": node})
+    return cast("Node", {"box": _given(item), "node": node})
 
 
 def ThemeColor(token: str, alpha: float | None = None) -> dict[str, Any]:
     """The theme's ``text``, ``background``, ``surface``, ``panel`` or ``accent`` color, its
     opacity times ``alpha``."""
-    return cast("dict[str, Any]", _plain({"$theme": token, "alpha": alpha}))
+    return _given({"$theme": token, "alpha": alpha})
 
 
 def Effect(effect: str, /, **params: Any) -> dict[str, Any]:
     """An effect for :func:`Group`: a built-in's short name (``"gaussian-blur"``) or a full id,
     with its parameters (and named image inputs, as nodes) by name."""
-    return cast("dict[str, Any]", _plain({"effect": effect, **params}))
+    return _given({"effect": effect, **params})
 
 
 def Grid(
@@ -577,7 +581,7 @@ def Generator(
     the node's time."""
     return _node(
         "generator",
-        generator={"effect": effect, "version": version, **params},
+        generator=_given({"effect": effect, "version": version, **params}),
         inset=inset,
         enter=enter,
         exit=exit,
@@ -1069,7 +1073,7 @@ def Counter(
     node's length), changing on the frame grid and written with ``decimals``, a ``thousands``
     separator, a decimal ``point``, a ``prefix`` and a ``suffix``. Text style defaults to
     ``title``."""
-    number_format = _plain(
+    number_format = _given(
         {
             "decimals": decimals,
             "thousands": thousands,
@@ -1103,7 +1107,7 @@ def Counter(
 
 
 def _motion(kind: str, /, **fields: Any) -> dict[str, Any]:
-    return cast("dict[str, Any]", _plain({"type": kind, **fields}))
+    return _given({"type": kind, **fields})
 
 
 def Fade(
@@ -1168,10 +1172,7 @@ def Ramp(
 ) -> dict[str, Any]:
     """A value changing from ``from_`` to ``to``, starting ``at`` seconds into its node and lasting
     ``duration`` (default: to the node's end), along ``ease`` (default linear)."""
-    return cast(
-        "dict[str, Any]",
-        _plain({"from": from_, "to": to, "ease": ease, "at": at, "duration": duration}),
-    )
+    return _given({"from": from_, "to": to, "ease": ease, "at": at, "duration": duration})
 
 
 def Keys(
@@ -1183,8 +1184,10 @@ def Keys(
     time; each ``ease`` curves the change to the next key. ``before`` and ``after`` say what it
     does before the first key and after the last: ``"hold"`` (the default), ``"linear"``,
     ``"repeat"``, ``"repeat_offset"`` or ``"ping_pong"``."""
-    listed = [{"t": key[0], "v": key[1], "ease": key[2] if len(key) > 2 else None} for key in keys]
-    return cast("dict[str, Any]", _plain({"keys": listed, "before": before, "after": after}))
+    listed = [
+        _given({"t": key[0], "v": key[1], "ease": key[2] if len(key) > 2 else None}) for key in keys
+    ]
+    return _given({"keys": listed, "before": before, "after": after})
 
 
 def Reveal(
@@ -1202,20 +1205,17 @@ def Reveal(
     (``kind="rise"`` also moves it up ``distance`` pixels) over ``duration`` seconds along
     ``easing``, ``stagger`` seconds after the one before. ``order`` is ``forward``, ``reverse``,
     ``from_center``, ``from_edges`` or ``random`` (drawn from ``seed``)."""
-    return cast(
-        "dict[str, Any]",
-        _plain(
-            {
-                "by": by,
-                "type": kind,
-                "stagger": stagger,
-                "duration": duration,
-                "distance": distance,
-                "easing": easing,
-                "order": order,
-                "seed": seed,
-            }
-        ),
+    return _given(
+        {
+            "by": by,
+            "type": kind,
+            "stagger": stagger,
+            "duration": duration,
+            "distance": distance,
+            "easing": easing,
+            "order": order,
+            "seed": seed,
+        }
     )
 
 
@@ -1234,17 +1234,14 @@ def Transition(
 ) -> dict[str, Any]:
     """A built-in transition by its short name (``wipe-left``, ``circle-open``, ...) or a full
     effect id, over ``duration`` seconds."""
-    return cast(
-        "dict[str, Any]",
-        _plain(
-            {
-                "type": kind,
-                "duration": duration,
-                "easing": easing,
-                "params": params,
-                "version": version,
-            }
-        ),
+    return _given(
+        {
+            "type": kind,
+            "duration": duration,
+            "easing": easing,
+            "params": params,
+            "version": version,
+        }
     )
 
 
@@ -1563,7 +1560,7 @@ class Video:
         audio_nodes = [audio] if isinstance(audio, Mapping) else list(audio)
         self.spec: VideoSpec = cast(
             "VideoSpec",
-            _plain(
+            _given(
                 {
                     "compose_version": COMPOSE_VERSION,
                     "name": name,

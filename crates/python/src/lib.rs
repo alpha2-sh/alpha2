@@ -5,6 +5,7 @@
 //! `FFmpeg`. Documents cross the boundary as JSON text.
 
 use std::any::Any;
+use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -359,8 +360,9 @@ fn measure_error(error: &MeasureError) -> PyErr {
 
 #[pymethods]
 impl TextMeasurer {
-    /// Loads `fonts` in fallback order. Raises `FileNotFoundError` for a missing file and
-    /// `ValueError` for a file with no usable face.
+    /// Loads `fonts` in fallback order. Raises `FileNotFoundError` for a missing file, `OSError` for
+    /// one that cannot be read or is not a regular file, and `ValueError` for a file with no usable
+    /// face, one of more than 256 MiB, or fonts of more than 1 GiB together.
     #[new]
     #[allow(
         clippy::needless_pass_by_value,
@@ -368,8 +370,20 @@ impl TextMeasurer {
     )]
     fn new(py: Python<'_>, fonts: Vec<PathBuf>) -> PyResult<Self> {
         guarded(py, || {
-            let files =
-                alpha2_layout::fonts_from_files(&fonts).map_err(|error| font_error(&error))?;
+            let mut interrupt = None;
+            let files = alpha2_layout::fonts_from_files(&fonts, || {
+                Python::attach(|py| match py.check_signals() {
+                    Ok(()) => ControlFlow::Continue(()),
+                    Err(error) => {
+                        interrupt = Some(error);
+                        ControlFlow::Break(())
+                    }
+                })
+            });
+            let files = match (files, interrupt) {
+                (_, Some(interrupt)) => return Err(interrupt),
+                (files, None) => files.map_err(|error| font_error(&error))?,
+            };
             let mut inner = TextRasterizer::empty();
             for face in files.faces {
                 inner

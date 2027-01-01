@@ -8,6 +8,8 @@ A Node.js client for `alpha2-host`, the native alpha2 renderer: it exports alpha
 npm install @alpha2-sh/node
 ```
 
+The package has ES modules only, which `require()` loads too on Node.js 22.21 or a later 22, and 24.5 or later.
+
 The package does not include `alpha2-host`. Download it for this package's version and platform:
 
 ```sh

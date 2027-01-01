@@ -8,7 +8,17 @@ Build, validate, and render [alpha2](https://github.com/alpha2-sh/alpha2) projec
 pip install alpha2
 ```
 
-On Linux (glibc 2.35+, not musl) `x86_64`/`aarch64`, macOS `arm64`, and Windows `x64`, this installs the matching `alpha2-host` platform wheel. On other platforms, build `alpha2-host` from source (`cargo install alpha2-host` with the development files of FFmpeg 8.1 or a later 8.x release) and set `ALPHA2_HOST_PATH`; see [Finding `alpha2-host`](#finding-alpha2-host).
+On Linux (glibc 2.35+, not musl) `x86_64`/`aarch64`, macOS `arm64`, and Windows `x64`, this installs the matching `alpha2-host` platform wheel.
+
+On Linux with glibc 2.34 (RHEL 9, Amazon Linux 2023) there is a wheel of `alpha2` and none of `alpha2-host`, so `pip install alpha2` finds no version to install. Install the package without it, and build `alpha2-host` from source (`cargo install alpha2-host` with the development files of FFmpeg 8.1 or a later 8.x release):
+
+```sh
+pip install --no-deps alpha2
+pip install certifi
+export ALPHA2_HOST_PATH=/path/to/alpha2-host
+```
+
+An older glibc, musl (Alpine) and macOS on Intel have no wheel of either: install both from a [source checkout](https://github.com/alpha2-sh/alpha2). See [Finding `alpha2-host`](#finding-alpha2-host).
 
 ## Quickstart
 

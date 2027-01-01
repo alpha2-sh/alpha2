@@ -15,8 +15,9 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NotRequired, get_origin, get_type_hints
 
 import pytest
 from conftest import ROOT, corpus, read_rgba_png, require_or_skip, required
@@ -31,6 +32,7 @@ from alpha2 import (
     HostClient,
 )
 from alpha2 import compose as c
+from alpha2.results import ExportResult
 
 HOST = Path(
     os.environ.get("ALPHA2_HOST_BINARY")
@@ -94,6 +96,13 @@ def sized(width: int, height: int) -> dict[str, Any]:
 
 def partial_of(output: Path) -> Path:
     return output.with_name(f"{output.stem}.a2partial{output.suffix}")
+
+
+def assert_declared(answer: Mapping[str, Any], declared: type) -> None:
+    hints = get_type_hints(declared, include_extras=True)
+    required = {name for name, hint in hints.items() if get_origin(hint) is not NotRequired}
+    assert set(answer) - set(hints) == set()
+    assert required - set(answer) == set()
 
 
 def assert_declared_performance(performance: dict[str, Any], path: str) -> None:
@@ -850,6 +859,7 @@ def test_a_range_that_is_its_source_untouched_is_copied_and_one_that_cannot_be_i
     )
     assert result["videoPipeline"] == "packet-copy"
     assert_declared_performance(result["performance"], "packet-copy")
+    assert_declared(result, ExportResult)
     assert (result["strategy"], result["requestedStrategy"]) == ("copy", "require-copy")
     assert result["frames"] == 30
     assert result["videoRateControl"] is None
@@ -1104,6 +1114,7 @@ def test_a_clip_shown_as_it_is_reaches_the_gpu_encoder_as_its_decoded_planes(
     assert transcoded["performance"]["yuvRepacks"] == 15
     assert transcoded["performance"]["graphPasses"] == 0
     assert_declared_performance(transcoded["performance"], "gpu-resident")
+    assert_declared(transcoded, ExportResult)
     rendered = export_at(width * 2, height * 2, "rendered.mp4")
     assert rendered["videoTranscode"] is None
     assert "not the 512x288 output" in rendered["yuvTranscodeIneligible"]

@@ -2064,6 +2064,9 @@ fn serve_standard_input() {
     if let Some(root) = std::env::var_os("ALPHA2_TEST_TRUST_ROOT") {
         crate::media_fetch::trust_test_root(&std::fs::read(root).expect("the test root"));
     }
+    if let Some(gate) = std::env::var_os("ALPHA2_TEST_FONTS_WAIT_FOR") {
+        *crate::fonts::FONTS_WAIT_FOR.lock().expect("gate") = Some(gate.into());
+    }
     if let Ok(step) = std::env::var("ALPHA2_TEST_REQUEST_STALL_AT") {
         *crate::heartbeat::INJECT_REQUEST_STALL
             .lock()
@@ -3615,21 +3618,18 @@ fn a_still_stopped_by_a_retiring_host_is_answered_host_retiring() {
     );
 }
 
-#[cfg(unix)]
 fn assert_a_refused_font_outlasts_the_retirement(mut request: Value, stall: &str) {
     let _gpu = gpu_test_lock();
     let directory = scratch_directory("retire-own-failure");
     let font = directory.join("held.ttf");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&font)
-        .status()
-        .expect("mkfifo");
-    assert!(made.success());
+    std::fs::write(&font, b"no font").expect("font");
+    let read = directory.join("read");
     request["fonts"] = json!([font]);
     let mut serving = ServeChild::start(
         SERVE_CHILD,
         &[
             (stall, "1"),
+            ("ALPHA2_TEST_FONTS_WAIT_FOR", read.to_str().expect("utf-8")),
             (
                 "ALPHA2_TEST_SERVE_ARGS",
                 "--max-running 2 --reader-isolation in-process",
@@ -3637,16 +3637,17 @@ fn assert_a_refused_font_outlasts_the_retirement(mut request: Value, stall: &str
         ],
     );
     serving.write(&request.to_string());
-    let mut held = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&font)
-        .expect("the request reads its font");
+    let reached = read.with_extension("reached");
+    let until = Instant::now() + Duration::from_secs(120);
+    while !reached.exists() {
+        assert!(Instant::now() < until, "the request reads no font");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     serving.write(&slow_export("stalls", &directory.join("stalls.mp4"), 1));
     let (stalled, _) = answer_and_states(&serving, "stalls");
     assert_eq!(stalled["hostState"], "draining", "{stalled}");
     std::thread::sleep(crate::DISPATCH_POLL * 4);
-    held.write_all(b"no font").expect("write");
-    drop(held);
+    std::fs::write(&read, b"").expect("write");
     let (own, _) = answer_and_states(&serving, "own");
     let error = &own["error"];
     assert_eq!(error["code"], "INVALID_INPUT", "{own}");
@@ -3656,7 +3657,6 @@ fn assert_a_refused_font_outlasts_the_retirement(mut request: Value, stall: &str
 }
 
 #[test]
-#[cfg(unix)]
 fn an_export_that_fails_for_its_own_reason_while_the_host_retires_keeps_it() {
     let output = scratch_directory("retire-own-export").join("own.mp4");
     let export = slow_export("own", &output, 1);
@@ -3667,7 +3667,6 @@ fn an_export_that_fails_for_its_own_reason_while_the_host_retires_keeps_it() {
 }
 
 #[test]
-#[cfg(unix)]
 fn an_extraction_that_fails_for_its_own_reason_while_the_host_retires_keeps_it() {
     let mut extract: Value =
         serde_json::from_str(&super::extract::extract("own", 40_000)).expect("a request");
