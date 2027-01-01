@@ -47,6 +47,7 @@ pub mod hdr;
 mod layout_pack;
 mod loop_bound;
 mod masking;
+mod outline;
 mod paint_wgsl;
 mod pipeline;
 mod placed_generator;

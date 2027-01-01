@@ -619,6 +619,7 @@ impl CpuKernel for Outline {
             constants,
             rows,
             line,
+            ..
         } = scratch;
         let taps = constants.get(|| {
             let taps = context.max_filter_samples().clamp(8.0, 64.0) as u32;
@@ -654,15 +655,15 @@ impl CpuKernel for Outline {
             });
         });
         for (pixel, cover) in out.iter_mut().zip(covers) {
-            let rest = 1.0 - pixel[3];
-            *pixel = std::array::from_fn(|c| pixel[c] + stroke[c] * cover * rest);
+            let gained = cover - pixel[3];
+            *pixel = std::array::from_fn(|c| pixel[c] + stroke[c] * gained);
         }
     }
 }
 
-struct LargestAlpha<'a> {
-    covers: &'a mut [f32],
-    samples: &'a [[f32; 4]],
+pub(in crate::cpu::kernels) struct LargestAlpha<'a> {
+    pub(in crate::cpu::kernels) covers: &'a mut [f32],
+    pub(in crate::cpu::kernels) samples: &'a [[f32; 4]],
 }
 
 impl Loop for LargestAlpha<'_> {
@@ -811,6 +812,7 @@ impl CpuKernel for OilPaint {
             constants,
             rows,
             line,
+            ..
         } = scratch;
         let (taps, side) = constants.get(|| {
             let side = (context.max_filter_samples().clamp(4.0, 64.0) * 0.25)

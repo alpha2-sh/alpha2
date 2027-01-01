@@ -58,6 +58,7 @@ mod half_store;
 mod layer_bounds;
 mod literal_operands;
 mod masks;
+mod outline;
 mod pipeline_creation;
 mod presentation;
 mod quad;

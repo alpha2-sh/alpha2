@@ -207,6 +207,7 @@ impl CpuKernel for LensBlur {
             constants,
             rows,
             line,
+            ..
         } = scratch;
         let taps = constants.get(|| {
             let taps = tap_count(context.max_filter_samples(), 1.0);
@@ -295,6 +296,7 @@ impl CpuKernel for SurfaceBlur {
             constants,
             rows,
             line,
+            ..
         } = scratch;
         let (taps, spatials) = constants.get(|| {
             let samples = context.max_filter_samples().clamp(1.0, 64.0);

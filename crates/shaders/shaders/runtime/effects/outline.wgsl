@@ -9,6 +9,5 @@ fn effect(uv: vec2f, src: vec4f) -> vec4f {
         let ring = select(1.0, 0.5, (i & 1u) == 1u);
         cover = max(cover, sample_src(uv + vec2f(cos(angle), sin(angle)) * reach * ring).a);
     }
-    let stroke = builtin_premultiply(params.color) * cover;
-    return src + stroke * (1.0 - src.a);
+    return src + builtin_premultiply(params.color) * (cover - src.a);
 }
