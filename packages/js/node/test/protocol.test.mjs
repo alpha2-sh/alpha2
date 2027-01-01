@@ -26,6 +26,8 @@ import {
   getCapabilities,
   hostExecutableName,
   resolveHostBinary,
+  still,
+  stills,
 } from "../dist/index.js";
 import {
   encodeMessage,
@@ -5107,6 +5109,55 @@ test("an unknown policy key is refused, also by a module-level call", async () =
       refused,
     );
   }
+});
+
+test("a wrong option or a missing request is named before a host starts", async () => {
+  const root = await scratch("alpha2-node-named-options-");
+  const starts = join(root, "starts");
+  const hostPath = await fakeHost(
+    root,
+    LOGGING_HOST(starts, join(root, "requests")),
+  );
+  const client = new Alpha2NodeClient({ hostPath });
+  const exported = (fields) =>
+    client.exportProject(exportRequest(join(root, "out.mp4"), fields));
+  const { project } = exportRequest("");
+  for (const [call, message] of [
+    [() => exported({ frameRate: undefined }), /^frameRate must/],
+    [() => exported({ frameRate: null }), /^frameRate must/],
+    [() => exported({ frameRate: { num: 30 } }), /^frameRate must/],
+    [() => exported({ startTicks: -5 }), /^startTicks must be 0 or more$/],
+    [() => exported({ renderCache: null }), /^renderCache takes/],
+    [() => client.conform({ project, purpose: "zzz" }), /^purpose must/],
+    [() => client.extract({ project }, {}), /^request\.request must/],
+    [() => client.compose("zzz"), /^compose takes an action/],
+    [() => client.edit(project), /^edit takes an edit operation/],
+    [
+      () => client.diagnose({ document: "spec", text: "", fonts: "a.ttf" }),
+      /^fonts must/,
+    ],
+    ...[
+      "compose",
+      "conform",
+      "diagnose",
+      "edit",
+      "exportProject",
+      "generateProxy",
+      "processPlugin",
+      "still",
+      "stills",
+    ].map((method) => [() => client[method](), new RegExp(`^${method} takes`)]),
+    [() => client.extract(undefined, {}), /^extract takes/],
+    [() => exportProject(), /^exportProject takes/],
+    [() => still(), /^still takes/],
+    [() => stills(), /^stills takes/],
+  ])
+    await assert.rejects(
+      call(),
+      (error) => error.code === "INVALID_INPUT" && message.test(error.message),
+      String(message),
+    );
+  assert.deepEqual(await startsIn(starts), []);
 });
 
 test("the remote cache budget reaches the host", async () => {

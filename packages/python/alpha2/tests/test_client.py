@@ -29,6 +29,7 @@ from alpha2 import (
     Alpha2ProjectValidationError,
     HostClient,
     _native,
+    compose,
 )
 from alpha2.client import _HOST_SHUTDOWN_TIMEOUT, resolve_host_binary
 from alpha2.errors import failure_class_of_code
@@ -570,6 +571,67 @@ def test_media_resource_and_font_fields_not_shaped_as_the_host_reads_them_are_re
         )
     )
     assert lines_in(starts) == ["unset"]
+
+
+def test_a_wrong_option_is_named_before_a_host_starts(tmp_path: Path, fake_host: FakeHost) -> None:
+    starts = tmp_path / "starts"
+    client = HostClient(host_path=fake_host(tmp_path, started_host(starts)))
+    project = project_document()
+
+    def export(**fields: Any) -> Callable[[], object]:
+        return lambda: client.export(**export_args(tmp_path / "never.mp4", **fields))
+
+    calls: list[tuple[Callable[[], object], str]] = [
+        (lambda: client.conform(project, purpose="zzz"), "^purpose must be one of preview, "),
+        (export(include_audio=1), "^include_audio must be true or false$"),
+        (export(start_ticks=-5), "^start_ticks must be 0 or more$"),
+        (
+            lambda: client.export_audio(project, "never.wav", start_ticks=-5, end_ticks=5),
+            "^start_ticks must be 0 or more$",
+        ),
+        (lambda: client.still(project, 1e300), "^a still's time is from 0 to "),
+        (export(output=b"x.webm"), "^output: a path is .*, not bytes$"),
+        (lambda: client.export_audio(project, b"x.wav"), "^output: a path is .*, not bytes$"),  # type: ignore[arg-type]
+        (lambda: client.still(project, 0, b"x.png"), "^a still's output: .*, not bytes$"),  # type: ignore[arg-type]
+        (export(assets={"a": b"a.png"}), r"^assets\['a'\]: .*, not bytes$"),
+        (export(fonts=[b"a.ttf"]), "^fonts: .*, not bytes$"),
+        (export(frames={"a": [b"a.png"]}), r"^frames\['a'\]: .*, not bytes$"),
+        (export(proxies={"a": [{"path": b"a.mp4"}]}), r"^proxies\['a'\]: .*, not bytes$"),
+        (export(render_cache={"directory": b"c"}), "^render_cache.directory: .*, not bytes$"),
+    ]
+    for call, message in calls:
+        with pytest.raises(Alpha2HostError) as caught:
+            call()
+        assert caught.value.code == "INVALID_INPUT"
+        assert re.search(message, caught.value.message), caught.value.message
+    assert lines_in(starts) == []
+
+
+def test_assets_given_with_a_compiled_spec_add_to_its_own(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "assets"
+    host = fake_host(
+        tmp_path,
+        f"""
+        def answer(request):
+            record({str(log)!r}, json.dumps(request["assets"]))
+            send(request, ok=True, result={{"stills": []}})
+        serve(answer)
+        """,
+    )
+    client = HostClient(host_path=host)
+    own, kept, given, added = (os.path.abspath(name) for name in ("o", "k", "g", "a"))
+    compiled = compose.Compiled(project=project_document(), assets={"s1": own, "s2": kept})
+    extra = {"s1": given, "extra": Path(added)}
+    end = {"end_ticks": 4000}
+    client.export(compiled, "out.webm", assets=extra, **end)
+    client.export_audio(compiled, "out.wav", assets=extra, **end)
+    client.stills(compiled, [(0, "a.png")], assets=extra)
+    client.stills(compiled, [(0, "b.png")])
+    merged = {"s1": given, "s2": kept, "extra": added}
+    sent = [json.loads(line) for line in lines_in(log)]
+    assert sent == [merged, merged, merged, compiled.assets]
 
 
 def test_an_invalid_quality_is_refused_before_a_host_starts_naming_the_field(

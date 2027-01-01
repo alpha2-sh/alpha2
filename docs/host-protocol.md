@@ -204,7 +204,7 @@ Renders a project range and encodes it to MP4, MOV, Matroska, or WebM, or writes
 | --- | --- | --- | --- |
 | `project` | project document | required | Project to render. |
 | `assets` | `{ "<source-id>": "<path>" or "<https URL>" }` | required | Source file paths or [remote](#remote-media) URLs. |
-| `startTicks`, `endTicks` | integers | required | Timeline range in ticks (120,000/s), widened to the frame grid. |
+| `startTicks`, `endTicks` | integers | required | Timeline range in ticks (120,000/s) from 0, widened to the frame grid. |
 | `frameRate` | `{ "num", "den" }` | required | Output frame rate. |
 | `output` | path | required | Destination file. Extension (`.mp4`, `.m4v`, `.mov`, `.mkv`, `.webm`, `.wav`, or `.m4a` for audio-only `mp4`; case-insensitive) must match `container` if both are set. Refused if it exists unless `overwrite: true`. |
 | `overwrite` | boolean | `false` | Atomically replaces an existing regular file at `output` on completion (non-regular files fail with `IO_ERROR`). On Windows, waits up to 10 s if another process holds `output` open without delete sharing. |
