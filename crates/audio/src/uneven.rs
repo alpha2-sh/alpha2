@@ -255,8 +255,8 @@ pub fn shifted(planes: &[Vec<f32>], by: i64, rate: u32) -> Option<Vec<Vec<f32>>>
 
 /// How far the times of a stream that is placed by its sample count have moved from that count.
 ///
-/// It compares the two over each [`AUDIO_STRETCH`] of the stream's time and moves the sound when the
-/// median of a stretch lies further off than the times' unit and two samples.
+/// It compares the two over each [`AUDIO_STRETCH`] of the stream's time and moves the sound when
+/// the median of a stretch lies further off than the times' unit and two samples.
 pub struct Drift {
     time_base: TimeBase,
     rate: u32,
@@ -285,8 +285,8 @@ impl Drift {
         self.due = 0;
     }
 
-    /// Takes the `frames` samples of the packet at `time`, which its time puts `ahead` samples after
-    /// their count, and answers by how many samples [`shifted`] has to move them, often 0.
+    /// Takes the `frames` samples of the packet at `time`, which its time puts `ahead` samples
+    /// after their count, and answers by how many samples [`shifted`] has to move them, often 0.
     pub fn due(&mut self, time: i64, ahead: i64, frames: usize, rate: u32) -> i64 {
         if std::mem::replace(&mut self.rate, rate) != rate {
             self.restart();

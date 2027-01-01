@@ -839,9 +839,6 @@ fn moved<T: Clone + PartialEq>(
     Animated::keyed(keyframes)
 }
 
-/// One entrance or exit at timeline times: opacity, travel (canvas pixels) and scale move from
-/// their first value to their second over `start..end` along `easing`. The scale is about `pivot`,
-/// a point of the canvas in fractions, or else about each picture's own anchor.
 #[derive(Clone, Debug)]
 pub(super) struct Ramp {
     pub(super) start: i64,
@@ -980,7 +977,6 @@ impl Ramp {
     }
 }
 
-/// A picture's opacity: its own, and its node's end fades.
 pub(super) struct Opacity {
     pub(super) base: f32,
     pub(super) start: i64,

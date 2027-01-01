@@ -216,8 +216,8 @@ impl DemuxInput {
     }
 
     fn count_on_past_a_wrap(&mut self) {
-        // `FFmpeg` counts a stream that starts in the last minute before its 33-bit clock wraps from
-        // below zero (`update_wrap_reference` in its `libavformat/demux.c`).
+        // `FFmpeg` counts a stream that starts in the last minute before its 33-bit clock wraps
+        // from below zero (`update_wrap_reference` in its `libavformat/demux.c`).
         const WRAP: i64 = 1 << 33;
         let below_zero = |stream: &AVStreamRef<'_>| {
             stream.start_time != ffi::AV_NOPTS_VALUE && stream.start_time < 0

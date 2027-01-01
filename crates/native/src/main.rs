@@ -884,9 +884,7 @@ fn transcode_codec(
     Ok(chosen.codec)
 }
 
-/// The colour `transcode`'s output is tagged with. YCbCr keeps its tags, but `ProRes` is limited
-/// range, since its `MOV` stream cannot say otherwise; RGB is converted to BT.709 limited range.
-/// HDR is refused, since nothing here tone-maps.
+/// A `ProRes` stream in `MOV` cannot state a full range.
 fn transcode_color(
     source: Option<ColorMetadata>,
     codec: NativeVideoCodec,

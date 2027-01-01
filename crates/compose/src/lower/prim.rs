@@ -363,7 +363,6 @@ impl ShapeContent {
 }
 
 impl MaskShapePrim {
-    /// Its animations' last keys from the start of a span `length` long.
     pub(crate) fn last_keys(&self, length: i64) -> Vec<Option<i64>> {
         let mut last = self.geometry.last_keys(length);
         last.push(crate::compile::last_key(&self.feather, length));

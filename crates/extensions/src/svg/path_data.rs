@@ -19,7 +19,6 @@ pub(super) struct PathData {
     pub(super) points: u64,
     /// Conversion cost beyond parsing: arc cubics made and moved.
     pub(super) steps: u64,
-    /// Curves drawn, each arc's cubics included, and those larger than [`WIDE`].
     pub(super) curves: u64,
     pub(super) wide_curves: u64,
 }

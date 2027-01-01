@@ -3,7 +3,6 @@
 
 #include <stdint.h>
 
-/* The smallest coded picture a device decodes. Zero sets no limit. */
 typedef struct Alpha2DecodeMinimum {
     uint32_t width;
     uint32_t height;
@@ -35,7 +34,6 @@ static inline Alpha2DecodeMinimum alpha2_decode_minimum(
     }
 }
 
-/* The coded size of `context` in one integer when it is below its codec's minimum, else 0. */
 static inline uint64_t alpha2_size_below_minimum(
     const Alpha2DecodeMinimums *minimums, const AVCodecContext *context
 ) {
@@ -46,7 +44,6 @@ static inline uint64_t alpha2_size_below_minimum(
     return (uint64_t)width << 32 | height;
 }
 
-/* Returns 1 and fills `output` when `size` comes from `alpha2_size_below_minimum` and is not 0. */
 static inline int alpha2_read_refused_size(
     const Alpha2DecodeMinimums *minimums, enum AVCodecID codec, uint64_t size,
     Alpha2RefusedSize *output

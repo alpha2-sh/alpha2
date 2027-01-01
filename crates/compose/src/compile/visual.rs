@@ -336,8 +336,6 @@ impl Context<'_> {
         Ok(())
     }
 
-    /// The zoom over the length the node is given, else over the whole `span` it shows. Refuses
-    /// keys past the latest time a project holds.
     fn zoom_over(
         visual: &Visual,
         span: TimeRange,

@@ -4,8 +4,6 @@ use super::*;
 
 const EARLIER: &[u8] = b"the file of the export before";
 
-/// Exports a main file and two stems over older files. The cancel comes at the `at`th `step` of
-/// publishing. Returns the outcome and which files are new: the stems, then the main file.
 fn cancelled_at(
     step: &'static str,
     at: usize,

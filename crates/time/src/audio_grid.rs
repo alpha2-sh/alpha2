@@ -75,8 +75,8 @@ fn is_rounding_unit(quantum: i64, num: i64, den: i128) -> Option<bool> {
 /// timestamp must lie within half a unit of the grid. Among whole-sample periods that fit, the one
 /// with the most slack wins (shortest on ties), and the anchor is the middle of its feasible range.
 ///
-/// Returns `None` when half a unit is under a sample (timestamps are already exact), when the unit is
-/// longer than a millisecond plus one time-base unit (uneven packets at exact times), when fewer
+/// Returns `None` when half a unit is under a sample (timestamps are already exact), when the unit
+/// is longer than a millisecond plus one time-base unit (uneven packets at exact times), when fewer
 /// than three distinct timestamps are given or none fits (variable frame sizes, a missing packet),
 /// when no period exceeds twice the trimmed tolerance, when an argument is not positive, when the
 /// timestamps allow 4,096 periods or more, or when the arithmetic overflows.

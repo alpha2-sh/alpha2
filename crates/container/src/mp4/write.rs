@@ -607,7 +607,7 @@ fn video_entry(video: &VideoTrack, flavor: Mp4Flavor) -> Result<Bytes, MuxError>
     Ok(boxed(format.0, &payload))
 }
 
-/// The width, height and centre offsets of a `clap` box, as fractions (ISO/IEC 14496-12 12.1.4).
+/// The width, height and center offsets of a `clap` box, as fractions (ISO/IEC 14496-12 12.1.4).
 fn clean_aperture(video: &VideoTrack) -> Result<Bytes, MuxError> {
     let crop = video.crop;
     let (width, height) = crop.size_of((video.width, video.height));

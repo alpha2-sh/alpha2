@@ -811,7 +811,7 @@ impl NativeExportDecoder {
         self.decoder().dropped_layer()
     }
 
-    /// Whether the session decodes an alpha stream on the CPU beside its pictures (VP8 and VP9 alpha).
+    /// Whether the session decodes a VP8 or VP9 alpha stream on the CPU beside its pictures.
     #[must_use]
     pub const fn decodes_alpha_stream(&self) -> bool {
         self.decoder().decodes_alpha_stream()
@@ -876,8 +876,8 @@ impl NativeExportDecoder {
         self.observe(result, |_| false)
     }
 
-    /// Whether the frame [`Self::decode_video_next`] returns next is shown at `time` rather than the
-    /// one before it. The frame is decoded now and kept.
+    /// Whether the frame [`Self::decode_video_next`] returns next is shown at `time` rather than
+    /// the one before it. The frame is decoded now and kept.
     ///
     /// # Errors
     /// Returns a native decode error for cancellation or codec failures, also for a time past the

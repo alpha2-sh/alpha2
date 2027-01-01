@@ -75,7 +75,6 @@ impl Scheme {
     }
 }
 
-/// `url` without its fragment and without the parameters of each signature scheme it carries whole.
 pub(super) fn object_url(url: &str) -> String {
     let url = url.split_once('#').map_or(url, |(url, _)| url);
     let Some((object, query)) = url.split_once('?') else {

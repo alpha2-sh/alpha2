@@ -2051,9 +2051,6 @@ impl Sums {
     }
 }
 
-/// Refuses self-drawing layers and documents over the drawing or nesting budget, and answers
-/// the most offscreen layers a frame holds and the layers that fade as one. The walk uses an
-/// explicit stack because precomposition and matte chains can be arbitrarily long.
 fn check_drawing(
     sets: &[(Option<String>, LayerSet)],
 ) -> Result<(u64, LayersBySet), ExtensionError> {

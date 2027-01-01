@@ -731,8 +731,8 @@ fn unreadable(location: &SourceLocation, error: &std::io::Error) -> SourceReadEr
     )
 }
 
-/// One step of reading a request's file on this thread: tells the request's watch that the read goes
-/// on, and ends it once the provider call is cancelled.
+/// One step of reading a request's file on this thread: tells the request's watch that the read
+/// goes on, and ends it once the provider call is cancelled.
 pub fn read_step() -> ControlFlow<()> {
     alpha2_host_media::request_watch::beat_request();
     if alpha2_extensions::cancel_watch().is_some_and(|cancelled| cancelled()) {
@@ -813,8 +813,8 @@ pub fn read_source(
 ///
 /// # Errors
 /// [`ExtensionError::Budget`] past `limit`, [`ExtensionError::MissingResource`] when it cannot be
-/// read or is not a file, [`ExtensionError::Cancelled`] once the provider call is cancelled, and the
-/// remote failure of a remote source.
+/// read or is not a file, [`ExtensionError::Cancelled`] once the provider call is cancelled, and
+/// the remote failure of a remote source.
 pub fn read_resource(location: &SourceLocation, limit: u64) -> Result<Arc<[u8]>, SourceReadError> {
     let length = length_to_read(location).map_err(|error| unreadable(location, &error))?;
     read_whole(location, length, limit, |length| {

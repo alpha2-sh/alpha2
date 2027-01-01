@@ -33,8 +33,8 @@ pub struct FileFacts {
     pub frame_rate: Option<FrameRate>,
     /// The file ends before the media it declares, as a download or a recording that stopped does.
     pub cut_short: bool,
-    /// Where the file's first picture or sound is on its own timeline. `None` when that is not after
-    /// zero, for a still, and when [`Self::end`] is `None`.
+    /// Where the file's first picture or sound is on its own timeline. `None` when that is not
+    /// after zero, for a still, and when [`Self::end`] is `None`.
     pub start: Option<MediaTime>,
     /// Where the file ends on its own timeline: the end of its last packet. `None` for a still
     /// and when it cannot be measured.

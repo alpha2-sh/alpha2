@@ -1,6 +1,4 @@
 //! Whether a document is written in the forms its schema has: the JSON kinds, tags and words.
-//! Ranges, counts, references and unknown fields are the business of the document's own parser
-//! and checks.
 
 use std::borrow::Cow;
 use std::fmt;
