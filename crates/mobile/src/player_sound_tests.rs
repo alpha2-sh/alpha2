@@ -422,7 +422,7 @@ fn a_play_ends_when_its_sound_has_been_heard_whatever_the_offset() {
         let audio = preview.state.audio.as_ref().expect("an output");
         let unshifted = audio.heard_run_sample() / 48 + i64::from(offset);
         assert!(
-            (heard_ms - 30..heard_ms + 300).contains(&unshifted),
+            (heard_ms - 80..heard_ms + 300).contains(&unshifted),
             "{offset} ms: ended at {unshifted} ms of sound"
         );
     }

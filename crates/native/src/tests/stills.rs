@@ -563,6 +563,7 @@ fn a_still_has_square_pixels_whatever_print_resolution_it_states() {
             SampleAspectRatio::default(),
             "{name}"
         );
+        drop((frame, decoder));
         fs::remove_file(&path).expect("remove");
     }
 }
