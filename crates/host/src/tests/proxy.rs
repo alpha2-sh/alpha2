@@ -539,6 +539,42 @@ fn a_proxy_of_pictures_far_apart_has_a_key_frame_in_every_interval() {
 }
 
 #[test]
+fn a_proxy_smaller_than_every_encoder_takes_is_invalid_input() {
+    let _gpu = gpu_test_lock();
+    let Some(mut host) = small_picture_host() else {
+        return;
+    };
+    let directory = scratch_directory("proxy-below-encoders");
+    let original = corpus("h264-1080p.mp4");
+    let mut proxy_of = |long_edge: u32| {
+        let proxy = directory.join(format!("{long_edge}.mp4"));
+        let made = make_proxy(
+            &mut host,
+            &original,
+            &proxy,
+            &json!({"longEdge": long_edge}),
+            &mut |_| Ok(()),
+        );
+        assert_eq!(made.is_ok(), proxy.exists(), "{long_edge}: {made:?}");
+        made
+    };
+    for (long_edge, size) in [(2, "2x2"), (26, "26x14")] {
+        let error = proxy_of(long_edge).expect_err("no encoder takes it");
+        assert_eq!(error.code, "INVALID_INPUT", "{}", error.message);
+        for named in [size, "openh264 16x16"] {
+            assert!(error.message.contains(named), "{}", error.message);
+        }
+        assert!(
+            !error.message.contains("install the OpenH264 encoder"),
+            "{}",
+            error.message
+        );
+    }
+    let made = proxy_of(28).expect("a proxy of 28x16");
+    assert_eq!([&made["width"], &made["height"]], [28, 16], "{made}");
+}
+
+#[test]
 fn a_proxy_that_cannot_be_made_is_refused_and_leaves_no_file() {
     let _gpu = gpu_test_lock();
     let directory = scratch_directory("proxy-refused");

@@ -1082,14 +1082,25 @@ pub fn no_video_encoder_message(
             status.as_str().replace('-', " ")
         );
     }
-    let _ = write!(message, ". To export H.264 here: {}", h264_encoder_remedy());
+    let _ = write!(
+        message,
+        ". To export H.264 here: {}",
+        h264_encoder_remedy(None)
+    );
     message
 }
 
-/// Remedies for a machine without a CPU-frame H.264 encoder: install `OpenH264`, use an `FFmpeg`
-/// with `libx264`, or export another codec.
+/// Remedies for a machine without a CPU-frame H.264 encoder: install `OpenH264`, unless a picture
+/// of `size` is outside its limits, use an `FFmpeg` with `libx264`, or export another codec.
 #[must_use]
-pub fn h264_encoder_remedy() -> String {
+pub fn h264_encoder_remedy(size: Option<(u32, u32)>) -> String {
+    const LIBX264: &str =
+        "build alpha2-host from source against an FFmpeg 8.1 or later 8.x that has libx264";
+    if size.is_some_and(|(width, height)| {
+        validate_encoder_dimensions(crate::OPENH264_ENCODER_NAME, width, height).is_err()
+    }) {
+        return format!("{LIBX264}, or export VP9 (.webm) instead");
+    }
     let openh264 = match crate::openh264_status() {
         crate::OpenH264Status::Disabled => {
             "unset ALPHA2_OPENH264=0 to use the installed OpenH264 encoder".to_owned()
@@ -1099,10 +1110,7 @@ pub fn h264_encoder_remedy() -> String {
             crate::OPENH264_INSTALL_COMMAND
         ),
     };
-    format!(
-        "{openh264}, build alpha2-host from source against an FFmpeg 8.1 or later 8.x that has \
-         libx264, or export VP9 (.webm) or AV1 instead"
-    )
+    format!("{openh264}, {LIBX264}, or export VP9 (.webm) or AV1 instead")
 }
 
 /// [`no_video_encoder_message`] as an encode error, with `codec`'s probe refusals so a busy encoder
@@ -1716,6 +1724,9 @@ pub(crate) fn encoder_max_b_frames(name: &str) -> i32 {
 /// The smallest even width and height encoder `name` accepts.
 #[must_use]
 pub fn encoder_minimum_dimensions(name: &str) -> (u32, u32) {
+    if name == crate::OPENH264_ENCODER_NAME {
+        return (16, 16);
+    }
     // NVIDIA AV1 requires at least 145x128, its H.264/HEVC encoders 145x49; sizes stay even.
     if name == "av1_nvenc" {
         (146, 128)
@@ -1724,6 +1735,12 @@ pub fn encoder_minimum_dimensions(name: &str) -> (u32, u32) {
     } else {
         (2, 2)
     }
+}
+
+/// The most pixels encoder `name` accepts in a picture, where it is less than a canvas can have.
+#[must_use]
+pub fn encoder_maximum_pixels(name: &str) -> Option<u64> {
+    (name == crate::OPENH264_ENCODER_NAME).then_some(9_437_184)
 }
 
 pub(crate) fn validate_encoder_dimensions(
@@ -1735,6 +1752,12 @@ pub(crate) fn validate_encoder_dimensions(
     if width < minimum_width || height < minimum_height {
         Err(EncodeError::Adapter(format!(
             "encoder {encoder_name} requires at least {minimum_width}x{minimum_height}, received {width}x{height}"
+        )))
+    } else if let Some(most) = encoder_maximum_pixels(encoder_name)
+        && u64::from(width) * u64::from(height) > most
+    {
+        Err(EncodeError::Adapter(format!(
+            "encoder {encoder_name} takes at most {most} pixels, received {width}x{height}"
         )))
     } else {
         Ok(())

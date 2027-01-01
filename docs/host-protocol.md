@@ -575,7 +575,7 @@ Makes a proxy: a lighter H.264 MP4 copy of one media file's default video track 
 | `input` | `"<path>"` or `"<https URL>"` | required | The original, a local file or a [remote](#remote-media) URL. |
 | `outputPath` | path | required | Destination file, ending in `.mp4`. Refused if it exists unless `overwrite: true`; refused if it is the `input` file. |
 | `overwrite` | boolean | `false` | Atomically replaces an existing regular file once the proxy is whole. |
-| `longEdge` | integer | `960` | The proxy's longer displayed edge in pixels, from 2 to the largest canvas edge. An original is never enlarged. |
+| `longEdge` | integer | `960` | The proxy's longer displayed edge in pixels, from 2 to the largest canvas edge, as far as the encoder takes the size: OpenH264 takes at least 16x16 and at most 9,437,184 pixels. An original is never enlarged. |
 | `keyframeIntervalSeconds` | number | `1` | The longest time between two key frames, unless two pictures are further apart. Above 0 and at most 60. |
 | `videoCodec` | `h264` | `h264` | Video codec. |
 | `audio` | `copy_or_aac`, `aac`, `discard` | `copy_or_aac` | `copy_or_aac` copies the original's AAC packets where the MP4 plays them at the same times, and encodes otherwise. `aac` always encodes. `discard` writes no sound. |

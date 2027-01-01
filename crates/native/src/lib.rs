@@ -90,10 +90,11 @@ pub use capabilities::{
     NativeEncoderRejection, NativeHardwareDecodeCapabilities, NativeHardwareDecodeCapability,
     NativeRateControlProbe, NativeVideoCodec, NativeVideoEncoderCapability,
     NativeVideoEncoderFallback, NativeVideoEncoderProbe, NativeVideoEncoderSelection,
-    audio_encoder_capabilities, codec_capabilities, encoder_minimum_dimensions, encodes_pixels,
-    first_video_encoder, h264_encoder_remedy, hardware_decode_backend,
-    hardware_decode_capabilities, hybrid_encoders_use_hardware, no_video_encoder_message,
-    probe_video_encoders, video_encoder_inventory, video_encoders_without_probing,
+    audio_encoder_capabilities, codec_capabilities, encoder_maximum_pixels,
+    encoder_minimum_dimensions, encodes_pixels, first_video_encoder, h264_encoder_remedy,
+    hardware_decode_backend, hardware_decode_capabilities, hybrid_encoders_use_hardware,
+    no_video_encoder_message, probe_video_encoders, video_encoder_inventory,
+    video_encoders_without_probing,
 };
 pub use convert::{
     CodecThreadAllocation, CodecThreadRequest, HARDWARE_DECODER_THREADS, codec_thread_allocation,

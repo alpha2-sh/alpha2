@@ -291,3 +291,37 @@ fn openh264_encodes_h264_only() {
         EncodeError::Adapter("video encoder openh264 does not implement hevc".into()).to_string()
     );
 }
+
+#[test]
+fn openh264_takes_the_sizes_it_is_said_to_take() {
+    if !openh264_available() {
+        return;
+    }
+    for (width, height, taken) in [
+        (16, 16, true),
+        (28, 16, true),
+        (16, 14, false),
+        (14, 16, false),
+        (4_096, 2_304, true),
+        (4_096, 2_306, false),
+    ] {
+        let path = output_path("openh264-sizes");
+        let config = h264_config(width, height, alpha2_media::Container::Mp4, quantizer(30));
+        let opened = NativeVideoEncodeSink::create_with_encoder(
+            &path,
+            &config,
+            crate::OPENH264_ENCODER_NAME,
+        );
+        if taken {
+            drop(opened.expect("a sink"));
+            encode_pattern(&path, &config, Some(crate::OPENH264_ENCODER_NAME), 2);
+        } else {
+            let error = opened.err().expect("no sink");
+            let EncodeError::EncodersRefused { refusals, .. } = &error else {
+                panic!("{width}x{height}: {error:?}");
+            };
+            assert_eq!(refusals[0].kind, crate::OpenFailureKind::Unsuitable);
+        }
+        let _ = fs::remove_file(&path);
+    }
+}
