@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use alpha2_model::{Clip, ClipEffect, ClipId, ClipTransition, TimeMap, Vec2};
 use alpha2_time::{MediaTime, TimeRange};
@@ -10,7 +10,7 @@ use crate::lower::{
 };
 use crate::spec::{GridLength, Transition, WhenLong, WhenShort};
 
-use super::join::Span;
+use super::join::{Span, is_inverted};
 use super::layout::box_prims;
 use super::motion::Ramp;
 use super::{Context, Hold, Lane, Lanes, Length, Rect, Slot, range, seconds};
@@ -190,10 +190,14 @@ impl Context<'_> {
         slot: &Slot,
         out: &mut Lanes,
     ) -> Result<(), ComposeError> {
-        if slot.len <= 0 {
+        if slot.len <= 0 || slot.own <= 0 {
             return Ok(());
         }
         add_ticks(slot.start, slot.len, &prim.head().path)?;
+        let draws_in_its_area = !matches!(prim, Prim::Audio(_) | Prim::Captions(_) | Prim::Raw(..));
+        if draws_in_its_area && (slot.rect.width < 1.0 || slot.rect.height < 1.0) {
+            return self.emit_sound_alone(prim, slot, out);
+        }
         let mut slot = slot.clone();
         slot.owners.extend(prim.head().id.clone());
         let pivot = self.shared_pivot(prim, slot.rect)?;
@@ -206,6 +210,35 @@ impl Context<'_> {
         };
         self.here.pop();
         emitted
+    }
+
+    fn emit_sound_alone(
+        &mut self,
+        prim: &Prim,
+        slot: &Slot,
+        out: &mut Lanes,
+    ) -> Result<(), ComposeError> {
+        let code = &crate::diagnose::LINT_EMPTY_AREA;
+        let path = &prim.head().path;
+        let mut warned = self.warnings.iter();
+        if !warned.any(|warning| warning.code.name == code.name && warning.path == *path) {
+            let Rect { width, height, .. } = slot.rect;
+            let message = format!("its area is {width} x {height} px, so nothing of it is shown");
+            self.warn(code, path, message);
+        }
+        let drawn_elsewhere = Slot {
+            rect: self.canvas_rect(),
+            ..slot.clone()
+        };
+        let mut lanes = Lanes::default();
+        self.emit(prim, &drawn_elsewhere, &mut lanes)?;
+        let mut heard = Lanes::default();
+        self.move_sound(&lanes, 0, &mut heard);
+        for lane in &mut heard.audio {
+            self.mark_sound_owners(lane);
+        }
+        out.audio.extend(heard.audio);
+        Ok(())
     }
 
     fn shared_pivot(&self, prim: &Prim, rect: Rect) -> Result<Option<Vec2>, ComposeError> {
@@ -286,9 +319,39 @@ impl Context<'_> {
                 });
             }
         }
+        self.settle_cut_mattes(lanes);
         for lanes in [&mut lanes.visual, &mut lanes.audio] {
             lanes.retain(|lane| lane.extent().is_some());
         }
+    }
+
+    pub(super) fn settle_cut_mattes(&mut self, lanes: &mut Lanes) {
+        let clips = || lanes.visual.iter().flat_map(|lane| &lane.clips);
+        if clips().all(|clip| clip.matte.is_none()) {
+            return;
+        }
+        let kept = clips().map(|clip| clip.id.clone()).collect::<HashSet<_>>();
+        let mut hidden = Lanes::default();
+        for lane in &mut lanes.visual {
+            let mut shown = Vec::with_capacity(lane.clips.len());
+            let mut heard = Lane::new(lane.kind, &lane.owners, &lane.path);
+            for mut clip in std::mem::take(&mut lane.clips) {
+                match &clip.matte {
+                    Some(matte) if !kept.contains(&matte.source) => {
+                        if is_inverted(matte.mode) {
+                            clip.matte = None;
+                            shown.push(clip);
+                        } else {
+                            heard.clips.push(clip);
+                        }
+                    }
+                    _ => shown.push(clip),
+                }
+            }
+            lane.clips = shown;
+            hidden.visual.push(heard);
+        }
+        self.move_sound(&hidden, 0, lanes);
     }
 
     fn clip_window(&mut self, clip: &Clip, window: TimeRange) -> Vec<Clip> {

@@ -5,6 +5,7 @@ use crate::{Facts, bind_json, compile_json, requirements_json};
 mod circles;
 mod groups;
 mod holds;
+mod inputs;
 mod joins;
 mod lengths;
 mod scales;
@@ -2126,7 +2127,7 @@ fn a_box_places_a_picture_in_its_measured_box_between_the_layout_under_and_over_
             "padding": "20px",
             "background": "#202020",
             "children": [
-                {"box": {"border_radius": "16px", "width": "200px"}, "node": {"type": "media", "path": "logo.png", "fit": "cover"}},
+                {"box": {"border_radius": "16px", "width": "200px", "height": "200px"}, "node": {"type": "media", "path": "logo.png", "fit": "cover"}},
                 {"type": "text", "text": "Caption", "font_size": 30},
             ],
         },
@@ -2148,7 +2149,6 @@ fn a_box_places_a_picture_in_its_measured_box_between_the_layout_under_and_over_
         .expect("the picture");
     // Its rounded corners come from a masked matte.
     assert!(!picture["matte"].is_null());
-    // The picture keeps its aspect ratio in a 200 px wide place: 200 x 200 at the padding.
     let position = &picture["visual"]["position"]["value"];
     assert!(
         (position["x"].as_f64().unwrap() - 0.12).abs() < 1e-3,

@@ -242,6 +242,13 @@ impl Context<'_> {
                     .find(|lane| !lane.clips.is_empty())
                     .ok_or_else(|| ComposeError::new(path, "a matte's `by` draws a picture"))?;
                 let clip = &mut lane.clips[0];
+                if self.is_adjustment(clip) {
+                    return Err(ComposeError::new(
+                        &by.head().path,
+                        "only an adjustment is left of it here, and that draws no picture of \
+                         its own, so it cannot be a matte",
+                    ));
+                }
                 clip.audio.muted = true;
                 let id = clip.id.clone();
                 out.visual.extend(lanes.visual);

@@ -741,6 +741,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.unwritable_time`](diagnostics/codes.md#modelunwritable_time): A time lies past `MAX_SERIALIZED_TICKS` either way, which no document holds.
 - [`model.zero_canvas_dimension`](diagnostics/codes.md#modelzero_canvas_dimension): Width or height was zero.
 - [`lint.captions_without_word_times`](diagnostics/codes.md#lintcaptions_without_word_times): A caption style that highlights words was given captions without word times, so they draw as bold.
+- [`lint.empty_area`](diagnostics/codes.md#lintempty_area): A node's area is less than a pixel wide or high, so nothing of it is shown.
 - [`lint.empty_subpath`](diagnostics/codes.md#lintempty_subpath): A path's subpath without vertices, which draws nothing.
 - [`lint.empty_text_animator`](diagnostics/codes.md#lintempty_text_animator): A text animator that sets no property, which changes nothing.
 - [`lint.field_without_effect`](diagnostics/codes.md#lintfield_without_effect): A field of a video on a node that shows a still, where it changes nothing.

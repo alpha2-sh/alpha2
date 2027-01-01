@@ -259,6 +259,11 @@ fn cut_at_window(opacity: &Animated<f32>, start: i64, end: i64) -> Animated<f32>
     if key_at(end).is_ok() && end - 1 > start {
         let _ = key_at(end - 1);
     }
+    if let Animated::Keyframes { keyframes, .. } = &mut cut {
+        for keyframe in keyframes {
+            keyframe.value = keyframe.value.clamp(0.0, 1.0);
+        }
+    }
     cut
 }
 
@@ -268,7 +273,7 @@ pub(super) fn windowed(opacity: &Animated<f32>, start: i64, end: i64, len: i64) 
         return opacity.clone();
     }
     let opacity = &cut_at_window(opacity, start, end);
-    let at = |time: i64| scalar_at(opacity, time);
+    let at = |time: i64| scalar_at(opacity, time).clamp(0.0, 1.0);
     let key = |time: i64, value: f32, interpolation: Interpolation| Keyframe {
         time: MediaTime::from_ticks(time),
         value,

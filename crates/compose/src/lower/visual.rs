@@ -699,7 +699,8 @@ impl Context<'_> {
                 let node: Node = crate::de::from_value(value.clone()).map_err(|error| {
                     Self::error(&crate::de::join(&at, &error.path), error.message)
                 })?;
-                inputs.insert(name.clone(), self.lower(&node, &at)?);
+                let role = "an effect's picture";
+                inputs.insert(name.clone(), self.lower_picture(&node, &at, role)?);
                 continue;
             }
             params.insert(

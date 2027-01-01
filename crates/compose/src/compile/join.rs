@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use alpha2_model::{
     Animated, Clip, ClipBlendMode, ClipId, ClipTransition, Composition, CompositionId,
     CompositionNode, Extrapolation, FrameInterpolation, Generator, Interpolation, Keyframe,
-    LoopMode, MAX_COMPOSITION_NODES, MAX_KEYFRAMES, MAX_MERGE_LAYERS, MediaKind as ModelKind,
-    MediaSource, MergeLayer, NodeId, NodeOp, NodeTimeMap, Paint, Rgba, TimeKeyframe, TimeMap,
+    LoopMode, MAX_COMPOSITION_NODES, MAX_KEYFRAMES, MAX_MERGE_LAYERS, MatteMode,
+    MediaKind as ModelKind, MediaSource, MergeLayer, NodeId, NodeOp, NodeTimeMap, Paint, Rgba,
+    TimeKeyframe, TimeMap,
 };
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -23,6 +24,10 @@ pub(super) struct Span {
 
 fn meets(a: TimeRange, b: TimeRange) -> bool {
     a.start() < b.end() && b.start() < a.end()
+}
+
+pub(super) const fn is_inverted(mode: MatteMode) -> bool {
+    matches!(mode, MatteMode::AlphaInverted | MatteMode::LumaInverted)
 }
 
 impl Context<'_> {
@@ -152,27 +157,28 @@ impl Context<'_> {
         for clip in inside {
             let mut picture = self.picture_in(graph, clip, node.start, window);
             if let Some(matte) = &clip.matte {
-                let Some(by) = clips()
-                    .find(|clip| clip.id == matte.source && meets(clip.timeline_range, window))
-                else {
+                let by = clips()
+                    .find(|clip| clip.id == matte.source && meets(clip.timeline_range, window));
+                if let Some(by) = by {
+                    let coverage = self.picture_in(graph, by, node.start, window);
+                    let coverage = graph.add(NodeOp::Merge {
+                        layers: vec![MergeLayer {
+                            input: Some(coverage),
+                            blend_mode: ClipBlendMode::Normal,
+                            opacity: shown_over(
+                                by.timeline_range.start().ticks(),
+                                by.timeline_range.end().ticks(),
+                            ),
+                        }],
+                    });
+                    picture = graph.add(NodeOp::Matte {
+                        input: Some(picture),
+                        matte: Some(coverage),
+                        mode: matte.mode,
+                    });
+                } else if !is_inverted(matte.mode) {
                     continue;
-                };
-                let coverage = self.picture_in(graph, by, node.start, window);
-                let coverage = graph.add(NodeOp::Merge {
-                    layers: vec![MergeLayer {
-                        input: Some(coverage),
-                        blend_mode: ClipBlendMode::Normal,
-                        opacity: shown_over(
-                            by.timeline_range.start().ticks(),
-                            by.timeline_range.end().ticks(),
-                        ),
-                    }],
-                });
-                picture = graph.add(NodeOp::Matte {
-                    input: Some(picture),
-                    matte: Some(coverage),
-                    mode: matte.mode,
-                });
+                }
             }
             pictures.insert(&clip.id, picture.clone());
             let (mut from, mut to) = (

@@ -795,6 +795,12 @@ A caption style that highlights words was given captions without word times, so 
 
 Severity `warning`, level 2.
 
+## lint.empty_area
+
+A node's area is less than a pixel wide or high, so nothing of it is shown.
+
+Severity `warning`, level 2.
+
 ## lint.empty_subpath
 
 A path's subpath without vertices, which draws nothing.
