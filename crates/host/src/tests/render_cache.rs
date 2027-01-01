@@ -312,6 +312,7 @@ fn flat_png(color: [u8; 3]) -> Vec<u8> {
     bytes
 }
 
+#[cfg(feature = "extensions")]
 fn flat_svg(color: &str) -> Vec<u8> {
     format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"><rect width="96" height="64" fill="{color}"/></svg>"#
@@ -319,6 +320,7 @@ fn flat_svg(color: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+#[cfg(feature = "extensions")]
 fn constant_lut(level: &str) -> Vec<u8> {
     format!(
         "LUT_3D_SIZE 2\n{}",
@@ -328,6 +330,7 @@ fn constant_lut(level: &str) -> Vec<u8> {
 }
 
 /// An export of half a second whose picture depends on `file`, given as the input `kind` names.
+#[cfg(feature = "extensions")]
 fn request_reading(kind: &str, file: &Path) -> Value {
     let span = json!({"start": 0, "end": 60_000});
     let clip = json!({"id": "a", "source_id": "s", "timeline_range": span, "source_range": span});
