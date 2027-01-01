@@ -1013,7 +1013,9 @@ test("a proxy that would lack audio its original records is refused before it is
     const { ProxyStore } = await storeModule();
     const { probeEvidence } =
       await import("../dist/browser/runtime/fingerprint.js");
-    const clip = await original(60, "voice.mp4", 0, { opus: true });
+    const clip = await original(60, "voice.mp4", 0, {
+      sounds: ["opus"],
+    });
     const recorded = await probeEvidence(clip);
     assert.ok(recorded.streams.audio, "the fingerprint records the audio");
     encoder.encoded = 0;
@@ -1030,6 +1032,55 @@ test("a proxy that would lack audio its original records is refused before it is
     assert.deepEqual(opfs.files(), []);
     const found = await new ProxyStore().generate(clip, made_from(hashB));
     assert.equal(found.record.audio_sample_rate, undefined);
+  } finally {
+    opfs.close();
+  }
+});
+
+test("a proxy keeps every sound track, or only the default one where another cannot be converted", async () => {
+  const opfs = origin();
+  try {
+    const { ProxyStore } = await storeModule();
+    const tracksOf = async (sounds, hash) => {
+      const clip = await original(60, "voices.mp4", 0, { sounds });
+      const { record, file } = await new ProxyStore().generate(
+        clip,
+        made_from(hash),
+      );
+      const input = new Input({
+        source: new BlobSource(file),
+        formats: ALL_FORMATS,
+      });
+      try {
+        const tracks = await input.getAudioTracks();
+        return {
+          listed: record.audio_streams?.map(({ title }) => title),
+          kept: await Promise.all(tracks.map((track) => track.getName())),
+          rate: record.audio_sample_rate,
+        };
+      } finally {
+        input.dispose();
+      }
+    };
+    const one = { kept: ["aac 0"], rate: 48_000 };
+    assert.deepEqual(await tracksOf(["aac"], hashA), {
+      ...one,
+      listed: ["aac 0"],
+    });
+    assert.deepEqual(await tracksOf(["aac", "aac"], hashB), {
+      kept: ["aac 0", "aac 1"],
+      listed: ["aac 0", "aac 1"],
+      rate: 48_000,
+    });
+    for (const [sound, digit] of [
+      ["opus", "c"],
+      ["mp3", "d"],
+    ])
+      assert.deepEqual(
+        await tracksOf(["aac", sound], digit.repeat(64)),
+        { ...one, listed: undefined },
+        sound,
+      );
   } finally {
     opfs.close();
   }

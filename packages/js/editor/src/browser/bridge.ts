@@ -1036,6 +1036,9 @@ export function createBrowserBridge(
                   frame_rate: record.frame_rate,
                   duration_ticks: record.duration_ticks,
                   audio_sample_rate: record.audio_sample_rate,
+                  ...(record.audio_streams
+                    ? { audio_streams: record.audio_streams }
+                    : {}),
                   state: {
                     state: isOutdated(record)
                       ? ("outdated" as const)

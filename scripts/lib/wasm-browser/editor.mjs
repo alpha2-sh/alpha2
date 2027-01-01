@@ -2141,6 +2141,143 @@ report({
 `;
 }
 
+/** Exports the sound of a clip from the original and from its proxy. */
+const proxySounds = `
+const { BufferTarget, EncodedAudioPacketSource, EncodedPacketSink, EncodedVideoPacketSource, MkvOutputFormat, Mp4OutputFormat, Output } =
+  await import("mediabunny");
+const AUDIO_RATE = 48000;
+/** A file with the packets of every stream of \`blobs\`. */
+const joined = async (format, blobs) => {
+  const output = new Output({ format, target: new BufferTarget() });
+  const inputs = blobs.map((blob) => new Input({ source: new BlobSource(blob), formats: ALL_FORMATS }));
+  const tracks = (await Promise.all(inputs.map((input) => input.getTracks()))).flat();
+  const copies = tracks.map((track) => {
+    const source = track.isVideoTrack()
+      ? new EncodedVideoPacketSource(track.codec) : new EncodedAudioPacketSource(track.codec);
+    if (source instanceof EncodedVideoPacketSource) output.addVideoTrack(source);
+    else output.addAudioTrack(source, { name: track.name ?? undefined, languageCode: track.languageCode, disposition: track.disposition });
+    return async () => {
+      const decoderConfig = await track.getDecoderConfig();
+      for await (const packet of new EncodedPacketSink(track).packets()) await source.add(packet, { decoderConfig });
+      source.close();
+    };
+  });
+  await output.start();
+  await Promise.all(copies.map((copy) => copy()));
+  await output.finalize();
+  for (const input of inputs) input.dispose();
+  return new File([/** @type {ArrayBuffer} */ (output.target.buffer)], "joined" + format.fileExtension);
+};
+const soundOf = async (artifact) => {
+  const file = artifact.kind === "blob" ? artifact.blob : artifact.file;
+  const view = new DataView(await file.arrayBuffer());
+  let at = 12;
+  while (view.getUint32(at, false) !== 0x64617461) at += 8 + view.getUint32(at + 4, true);
+  const channels = view.getUint16(22, true);
+  return Float32Array.from({ length: view.getUint32(at + 4, true) / 4 / channels },
+    (_, frame) => view.getFloat32(at + 8 + frame * 4 * channels, true));
+};
+const listened = async (media, seconds, /** @type {(number | undefined)[]} */ streams) => {
+  const errors = [];
+  const results = [];
+  for (const stream of streams) {
+    const editor = createEditor({ document: createDocument({
+      schema_version: 1, id: "p", name: "P",
+      settings: { width: 128, height: 96, frame_rate: { num: 30, den: 1 }, sample_rate: AUDIO_RATE },
+      sources: [], timeline: { tracks: [{ id: "t", name: "T", kind: "video", clips: [] }] },
+    }) });
+    const bridge = createBrowserBridge({ editor, runtimeAssets, renderer: "cpu", previewScale: 1,
+      onError: (error) => errors.push(String(error)) });
+    const canvas = document.createElement("canvas");
+    document.body.append(canvas);
+    await bridge.bindPreview(canvas);
+    const id = await importVideo(bridge, media, media);
+    const span = { start: 0, end: seconds * 120000 };
+    const placed = editor.dispatch({ type: "clip.insert", trackId: "t", clip: {
+      id: "c", source_id: id, timeline_range: span, source_range: span,
+      ...(stream === undefined ? {} : { audio: { stream } }),
+    } });
+    if (placed.ok === false) throw placed.error;
+    const heard = async (purpose, media) => {
+      await bridge.conform(purpose);
+      return soundOf(await bridge.startExport({ media, video: false, container: "wav", output: { kind: "memory" } }).result);
+    };
+    const original = await heard("export_original", "original");
+    await bridge.generateProxy(id, { longEdge: 64 });
+    bridge.setPreviewMedia("proxies");
+    await bridge.seek(0);
+    const reading = bridge.proxyStatus(id).reading;
+    const proxy = await heard("export_proxy", "proxies");
+    await bridge.play();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    bridge.pause();
+    await bridge.removeProxies((await bridge.listProxies()).map(({ hash }) => hash));
+    await bridge.dispose();
+    canvas.remove();
+    results.push({ stream, reading, original, proxy });
+  }
+  return { errors, results };
+};
+const energy = (samples) => samples.reduce((sum, value) => sum + value * value, 0);
+const apart = (one, other) => energy(one.map((value, at) => value - (other[at] ?? 0)));
+`;
+
+export function editorProxySounds() {
+  return `${prelude}${proxySounds}
+const two = new File([await (await fetch("/tests/corpus/h264-two-sounds.mp4")).blob()], "two.mp4");
+const rows = {};
+for (const [name, media] of Object.entries({ mp4: two, mkv: await joined(new MkvOutputFormat(), [two]) })) {
+  const { errors, results } = await listened(media, 2, [0, 1, undefined]);
+  const [tone, noise] = results.map(({ original }) => original);
+  rows[name] = {
+    errors,
+    reading: results.map(({ reading }) => reading),
+    near: results.map(({ proxy, original }) => {
+      const other = original === tone ? noise : tone;
+      return apart(proxy, original) < 0.5 * apart(proxy, other);
+    }),
+    loud: results.map(({ proxy }) => energy(proxy) > 1),
+  };
+}
+report({
+  ok: Object.values(rows).every(({ errors, reading, near, loud }) => errors.length === 0
+    && reading.every((media) => media === "proxy") && near.every(Boolean) && loud.every(Boolean)),
+  rows,
+});
+`;
+}
+
+export function editorProxyPausedSound() {
+  return `${prelude}${proxySounds}
+const { pausedSound } = await import("/packages/js/alpha2/test/support/paused-sound.mjs");
+const PAUSE = 1.5;
+const MILLISECOND = AUDIO_RATE / 1000;
+const pictures = await (await fetch("/tests/corpus/h264-1080p.mp4")).blob();
+const rows = [];
+for (const [name, gap] of /** @type {[string, number][]} */ ([
+  ["audio-seek-aac.mp4", 1e-3], ["audio-seek-opus.webm", 0.1], ["audio-mp3-lame.mp3", 1e-3],
+])) {
+  const bytes = await (await fetch("/tests/corpus/" + name)).arrayBuffer();
+  const { file, cutSeconds, endSeconds: withoutPause } = await pausedSound(bytes, "mkv", PAUSE);
+  const endSeconds = withoutPause + PAUSE;
+  const media = await joined(new Mp4OutputFormat(), [pictures, new Blob([file])]);
+  const { errors, results: [{ reading, original, proxy }] } =
+    await listened(media, Math.ceil(endSeconds), [undefined]);
+  const resumed = Math.round((cutSeconds + PAUSE) * AUDIO_RATE) + 2 * MILLISECOND;
+  const after = original.subarray(resumed, Math.floor(endSeconds * AUDIO_RATE) - 2 * MILLISECOND);
+  const lags = Array.from({ length: 2 * MILLISECOND + 1 }, (_, at) => at - MILLISECOND);
+  const off = Math.min(...lags.map((lag) => apart(after, proxy.subarray(resumed + lag)))) / energy(after);
+  const early = Math.round(cutSeconds * AUDIO_RATE) + 2 * MILLISECOND;
+  const pause = energy(proxy.subarray(early, resumed - 4 * MILLISECOND));
+  rows.push({
+    ok: errors.length === 0 && reading === "proxy" && energy(after) > 0.1 && off < gap && pause < 1e-6,
+    name, errors, reading, cutSeconds, endSeconds, loud: energy(after), off, pause,
+  });
+}
+report({ ok: rows.every(({ ok }) => ok), rows });
+`;
+}
+
 export function editorProxyTransparency() {
   return `${prelude}
 if (!(await VideoDecoder.isConfigSupported({ codec: "vp09.00.10.08" })).supported)
@@ -2217,7 +2354,7 @@ for (const [name, num, den, count, first] of /** @type {[string, number, number,
   ["frame-rounding-late.mkv", 30000, 1001, 60, 60060],
   ["frame-rounding-30-600.mp4", 30, 1, 60, 0],
 ])) {
-  const media = await (await fetch("/tests/corpus/" + name)).blob();
+  const media = new File([await (await fetch("/tests/corpus/" + name)).blob()], name);
   const off = (times) => Math.max(...times.map((time, frame) => Math.abs(time - first - (frame * 120000 * den) / num)));
   const original = await pictureTicks(media);
   const content_sha256 = await sha256(await media.arrayBuffer());

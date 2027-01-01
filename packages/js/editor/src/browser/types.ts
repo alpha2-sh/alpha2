@@ -583,6 +583,12 @@ export interface ProxyRecord {
   readonly duration_ticks?: number;
   /** Left out for a proxy without audio. */
   readonly audio_sample_rate?: number;
+  /**
+   * Every audio stream of the file, in container order. Left out for a proxy without audio and for
+   * one that lacks streams of its original: it has the one played by default, and a clip that names
+   * a stream reads the original.
+   */
+  readonly audio_streams?: readonly AudioStreamFacts[];
 }
 /** A proxy as a {@link ProxyStoreLike} gives it: its record and an MP4 file to read. */
 export interface StoredProxy {
