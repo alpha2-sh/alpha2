@@ -44,7 +44,7 @@ class FakeContext {
   measureText(text) {
     measured += text.length;
     const size = Number.parseFloat(this.font) || 10;
-    const characters = Array.from(text);
+    const characters = Array.from(text.replaceAll("\u00ad", ""));
     const width = characters.length * size;
     const origin =
       this.textAlign === "center"
@@ -274,6 +274,25 @@ test(
     assert.deepEqual(lines("aaaa well-known", 100), ["aaaa well-", "known"]);
     assert.deepEqual(lines("ab\u2028cd", 200), ["ab", "cd"]);
     assert.deepEqual(lines("ab\r\ncd\u2029ef", 200), ["ab", "cd", "ef"]);
+  },
+);
+
+test(
+  "a line that ends at a soft hyphen ends with a hyphen that fits",
+  { skip },
+  () => {
+    const lines = (text, maxWidth) => {
+      raster({ text, maxWidth });
+      return drawn.map((line) => line.text.replaceAll("\u00ad", ""));
+    };
+    const word = "ab\u00adcde\u00adf gh";
+    assert.deepEqual(lines(word, 30), ["ab-", "cde", "f", "gh"]);
+    assert.deepEqual(lines(word, 40), ["ab-", "cdef", "gh"]);
+    assert.deepEqual(lines(word, 50), ["ab-", "cdef", "gh"]);
+    assert.deepEqual(lines("ab\u00adcde\u00adfg", 60), ["abcde-", "fg"]);
+    assert.deepEqual(lines(word, 200), ["abcdef gh"]);
+    assert.deepEqual(lines("ab\u00ad", 20), ["ab"]);
+    assert.deepEqual(lines("ab\u00adcd", 20), ["ab", "cd"]);
   },
 );
 

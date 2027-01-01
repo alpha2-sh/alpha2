@@ -82,6 +82,8 @@ import {
   audioSamplePositions,
   audioOnlyMp4AndWebmHoldOneAudioTrack,
   audioOnlyWavIsTheMix,
+  audioEditedPackets,
+  audioPausedPackets,
   audioSeekState,
   audioSpeakerLayout,
   audioStoreCapacity,
@@ -199,6 +201,7 @@ import {
   decodedFrameColor,
   decoderCursorBudget,
   decoderDamagedPacket,
+  editedPictureTimes,
   roundedPictureTimes,
   webcodecsDecodeOrder,
   webcodecsDecoderQueue,
@@ -217,7 +220,7 @@ import {
 import { cpuWorkingSet, cpuWorkingSetEditor } from "./cpu-working-set.mjs";
 import { manyPictures } from "./many-pictures.mjs";
 import { shiftedClipRead } from "./time-offset.mjs";
-import { slowedMix } from "./frame-mix.mjs";
+import { coverOfAnotherShape, slowedMix } from "./frame-mix.mjs";
 import { heavyEffectSplit, splitFrameRejectedSubmission } from "./watchdog.mjs";
 import { pluginSilenceLongTasks } from "./plugin-perf.mjs";
 import {
@@ -348,6 +351,7 @@ export const cases = {
   "decoder-cursor-budget": decoderCursorBudget,
   "editor-audio-open-files": editorAudioOpenFiles,
   "decoder-damaged-packet": decoderDamagedPacket,
+  "edited-picture-times": editedPictureTimes,
   "rounded-picture-times": roundedPictureTimes,
   "webcodecs-decoder-queue": webcodecsDecoderQueue,
   "hdr-hevc-source": hdrHevcSource,
@@ -355,6 +359,7 @@ export const cases = {
   "export-survives-frozen-page": exportSurvivesFrozenPage,
   "sdr-chroma-siting": sdrChromaSiting,
   "time-offset-shifted-read": shiftedClipRead,
+  "cover-of-another-shape": coverOfAnotherShape,
   "frame-mix-slowed": () => slowedMix("webgpu"),
   "webgl2-frame-mix-slowed": () => slowedMix("webgl2"),
   "cpu-frame-mix-slowed": () => slowedMix("cpu"),
@@ -388,6 +393,8 @@ export const cases = {
   "audio-load-project-follow": audioLoadProjectFollow,
   "audio-window-preroll": audioWindowPreroll,
   "audio-matroska-codec-delay": audioMatroskaCodecDelay,
+  "audio-edited-packets": audioEditedPackets,
+  "audio-paused-packets": audioPausedPackets,
   "audio-sample-positions": audioSamplePositions,
   "audio-speaker-layout": audioSpeakerLayout,
   "audio-stream-selection": audioStreamSelection,

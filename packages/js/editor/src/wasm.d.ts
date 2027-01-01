@@ -72,6 +72,13 @@ declare module "alpha2/wasm" {
   ): string | undefined;
   export function aacAudioSpeakers(config: Uint8Array): string | undefined;
   export function aacParametricStereo(config?: Uint8Array): string;
+  export function audioPacketSeconds(
+    codec: string,
+    config: Uint8Array,
+    sampleRate: number,
+    channels: number,
+    packet: Uint8Array,
+  ): number | undefined;
   export function audioSeekPreroll(
     codec: string | undefined,
     config: Uint8Array | undefined,

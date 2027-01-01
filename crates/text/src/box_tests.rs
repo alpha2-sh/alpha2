@@ -35,6 +35,8 @@ fn boxed(text: &str, background: TextBackground) -> TextRasterRequest {
         strokes: Vec::new(),
         background: Some(background),
         stroke_reach: 0.0,
+        separate_characters: false,
+        picture_pixels: 0,
         split_background: false,
         font_family: None,
         letter_spacing: 0.0,

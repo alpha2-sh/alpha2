@@ -110,7 +110,7 @@ export async function convertProxy(
       await displaySize(video, await engine()),
       longEdge,
     );
-    const shownTime = await shownPictureTimes(video, await engine());
+    const shownTime = await shownPictureTimes(file, video, await engine());
     const audio = await defaultAudioTrack(input);
     // AAC keeps any sample rate, else PCM; Opus would resample and the engine would refuse the
     // proxy.

@@ -359,6 +359,8 @@ pub struct EvaluatedText {
     /// The most its animators can widen an advance ([`crate::advance_headroom`]); it wraps at
     /// its content width over this.
     pub advance_headroom: f32,
+    /// Whether an animator counts its characters ([`crate::counts_characters`]).
+    pub separate_characters: bool,
     /// The font sizes it is fitted between, fractions of the picture's shorter side.
     pub font_size_fit: Option<alpha2_model::FontSizeFit>,
     /// Where its lines are cut.
@@ -599,6 +601,7 @@ fn evaluate_node<'a>(
             animator_grouping: node.text_animator_grouping.unwrap_or_default(),
             animator_pivot: node.text_animator_pivot.unwrap_or(Vec2::new(0.5, 0.5)),
             advance_headroom: crate::advance_headroom(&node.text_animators, &[]),
+            separate_characters: crate::counts_characters(&node.text_animators),
             font_size_fit: node.font_size_fit.map(|fit| alpha2_model::FontSizeFit {
                 min: fit.min.value(),
                 max: fit.max.map(alpha2_model::LayoutSize::value),
@@ -949,6 +952,9 @@ fn hash_text_motion(hash: &mut StableHash, text: &EvaluatedText) {
         hash.f32(text.animator_pivot.x);
         hash.f32(text.animator_pivot.y);
         hash.f32(text.advance_headroom);
+    }
+    if text.separate_characters {
+        hash.u32(0x9e1);
     }
 }
 

@@ -159,25 +159,49 @@ fn descriptor_for(
 #[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
 pub fn new_instance(backends: wgpu::Backends) -> wgpu::Instance {
     let _turn = crate::serialize_acquisition();
-    keep(backends);
+    #[cfg(all(feature = "serial-acquisition", not(target_arch = "wasm32")))]
+    keep_for_acquisition(backends);
     wgpu::Instance::new(instance_descriptor(backends))
 }
 
-/// Under `serial-acquisition`, keeps an instance on `backends` until the process exits unless a
-/// kept one already covers them; see [`crate::serialize_acquisition`]. The caller holds the turn.
-#[allow(clippy::missing_const_for_fn, unused_variables)]
-pub(crate) fn keep(backends: wgpu::Backends) {
-    #[cfg(all(feature = "serial-acquisition", not(target_arch = "wasm32")))]
-    {
-        use std::sync::{Mutex, PoisonError};
-        static KEPT: Mutex<Vec<(wgpu::Backends, wgpu::Instance)>> = Mutex::new(Vec::new());
-        let backends = wgpu::Backends::from_env().unwrap_or(backends);
-        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-        if kept.iter().any(|(covered, _)| covered.contains(backends)) {
-            return;
-        }
-        let instance = wgpu::Instance::new(instance_descriptor(backends));
-        kept.push((backends, instance));
+/// Keeps the driver of the first of [`crate::product_backends`] loaded until the process exits.
+///
+/// The Vulkan loader unloads a driver with the last instance that uses it, and the NVIDIA driver
+/// on Linux cannot be loaded more than about 25 times in one process. Call this before releasing
+/// a device that another one replaces.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn keep_driver_loaded() {
+    keep(crate::product_backends()[0]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn keep(backends: wgpu::Backends) {
+    use std::sync::{Mutex, PoisonError};
+    static KEPT: Mutex<Vec<(wgpu::Backends, wgpu::Instance)>> = Mutex::new(Vec::new());
+    let _turn = crate::serialize_acquisition();
+    let backends = wgpu::Backends::from_env().unwrap_or(backends);
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if kept.iter().any(|(covered, _)| covered.contains(backends)) {
+        return;
+    }
+    let instance = wgpu::Instance::new(instance_descriptor(backends));
+    kept.push((backends, instance));
+}
+
+#[cfg(all(feature = "serial-acquisition", not(target_arch = "wasm32")))]
+static ACQUISITIONS_KEEP_NO_INSTANCE: AtomicBool = AtomicBool::new(false);
+
+/// Makes acquisitions of this process keep no instance, as without `serial-acquisition`.
+#[cfg(all(feature = "serial-acquisition", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn keep_no_instance_for_acquisitions() {
+    ACQUISITIONS_KEEP_NO_INSTANCE.store(true, Ordering::Release);
+}
+
+#[cfg(all(feature = "serial-acquisition", not(target_arch = "wasm32")))]
+pub(crate) fn keep_for_acquisition(backends: wgpu::Backends) {
+    if !ACQUISITIONS_KEEP_NO_INSTANCE.load(Ordering::Acquire) {
+        keep(backends);
     }
 }
 

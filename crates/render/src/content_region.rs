@@ -1,5 +1,6 @@
 use crate::builtins::{
-    ENLARGE_ID, GAUSSIAN_BLUR_PASS_ID, REDUCE_ID, SHADOW_COMBINE_ID, SHADOW_OFFSET_ID,
+    ENLARGE_ID, GAUSSIAN_BLUR_PASS_ID, OUTLINE_COMBINE_ID, OUTLINE_FILL_ID, OUTLINE_ID, REDUCE_ID,
+    SHADOW_COMBINE_ID, SHADOW_OFFSET_ID,
 };
 use crate::composite::{PixelRect, layer_bounds};
 use crate::graph::{RenderGraph, RenderNode, RenderNodeId};
@@ -52,6 +53,8 @@ impl RenderGraph<'_> {
                     GAUSSIAN_BLUR_PASS_ID => Resampling::blurred(params),
                     REDUCE_ID => Resampling::with_reach(params, "reach"),
                     ENLARGE_ID => Resampling::with_reach(params, "texel"),
+                    OUTLINE_ID => Resampling::outlined(params, extent),
+                    OUTLINE_FILL_ID => Some(Resampling::filled(params, extent)),
                     _ => None,
                 };
                 read.map_or(whole, |read| {
@@ -61,6 +64,23 @@ impl RenderGraph<'_> {
             RenderNode::Transition {
                 effect, from, to, ..
             } if effect.as_str() == SHADOW_COMBINE_ID => joined(region(from), region(to)),
+            RenderNode::Transition {
+                effect,
+                from,
+                to,
+                params,
+                ..
+            } if effect.as_str() == OUTLINE_COMBINE_ID => {
+                let ring = Resampling::outlined(params, extent).map_or(whole, |read| {
+                    read.reached(region(from), self.extent(*from), extent)
+                });
+                let fill = Resampling::filled(params, extent).reached(
+                    region(to),
+                    self.extent(*to),
+                    extent,
+                );
+                joined(ring, fill)
+            }
             RenderNode::Source(_)
             | RenderNode::Transition { .. }
             | RenderNode::Generator { .. }
@@ -108,6 +128,26 @@ impl Resampling {
         let mut placed = Self::with_reach(params, "step")?;
         placed.reach = placed.reach.map(|step| step.abs() * taps);
         Some(placed)
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "a picture's side")]
+    fn outlined(params: &EffectParams<'_>, extent: RenderSize) -> Option<Self> {
+        let width = float(params, "width")?;
+        let across = width * extent.height as f32 / extent.width as f32;
+        Some(Self::placed([1.0, 1.0], [0.0, 0.0], [across, width]))
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "a picture's side")]
+    fn filled(params: &EffectParams<'_>, extent: RenderSize) -> Self {
+        let farthest = crate::outline::FILL_STEP_PARAMS
+            .into_iter()
+            .filter_map(|name| match params.get(name) {
+                Some(ParamValue::Vec4(steps)) => Some(steps.iter().copied().fold(0.0, f32::max)),
+                _ => None,
+            })
+            .fold(0.0, f32::max);
+        let reach = [extent.width, extent.height].map(|side| farthest / side as f32);
+        Self::placed([1.0, 1.0], [0.0, 0.0], reach)
     }
 
     fn with_reach(params: &EffectParams<'_>, reach: &str) -> Option<Self> {

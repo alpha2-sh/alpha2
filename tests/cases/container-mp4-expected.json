@@ -14995,6 +14995,2366 @@
     }
    ]
   },
+  "h264-edit-first-offset.mp4": {
+   "remux": {
+    "tracks": [
+     {
+      "attached_pic": false,
+      "codec": "h264",
+      "codec_tag": "avc1",
+      "color": {
+       "primaries": "bt709",
+       "range": "tv",
+       "space": "bt709",
+       "transfer": "bt709"
+      },
+      "default": true,
+      "discarded": 0,
+      "duration": 30720,
+      "first_packets": [
+       [
+        0,
+        -1024,
+        512,
+        1,
+        2793,
+        "16395ef38fa6f0963f3cf8ab90a79f04093ab0da0f92aa9cba8defd1e119b4cb",
+        0,
+        0,
+        0
+       ],
+       [
+        1536,
+        -512,
+        512,
+        0,
+        712,
+        "00be34e3bd860d8f9a407a9f58026a95da63e6e500c7e071356383583eda8e74",
+        0,
+        0,
+        0
+       ],
+       [
+        512,
+        0,
+        512,
+        0,
+        367,
+        "8e01c4392fdb8702b5e5ed42fbf892889ba821288e8dd05e25c16bdb43669ca7",
+        0,
+        0,
+        0
+       ],
+       [
+        1024,
+        512,
+        512,
+        0,
+        274,
+        "9f89fad5b6571d68367a66f114fdd9de6b2fe0563043a975bb8113446718c26a",
+        0,
+        0,
+        0
+       ],
+       [
+        3072,
+        1024,
+        512,
+        0,
+        757,
+        "22818e24e2b826611bc5697c29e912754283837d5b234cf703d3b47f2e255dc9",
+        0,
+        0,
+        0
+       ],
+       [
+        2048,
+        1536,
+        512,
+        0,
+        353,
+        "907a99e6bc61b09ec983980a7ba3d69028b51f804ea9b47dffdfb6202d3c6393",
+        0,
+        0,
+        0
+       ],
+       [
+        2560,
+        2048,
+        512,
+        0,
+        276,
+        "44635c8fbd190233c8efb5a19dd55e1d8e34f9c0d5075569321057142ff8b5cc",
+        0,
+        0,
+        0
+       ],
+       [
+        4608,
+        2560,
+        512,
+        0,
+        664,
+        "3c5078233721955b6d94dd91847f8fba5175d8e2b8a9ba4dd447c73cb40bac2c",
+        0,
+        0,
+        0
+       ]
+      ],
+      "handler": "VideoHandler",
+      "height": 96,
+      "id": 1,
+      "index": 0,
+      "kind": "video",
+      "language": "und",
+      "orientation": {
+       "mirror": false,
+       "rotation": 0
+      },
+      "packet_count": 60,
+      "packets_sha256": "e25b7831c3b1a3c835b848219e90901b2a047035f581231b9b4f9fb947b13e7c",
+      "sar": "1:1",
+      "timescale": 15360,
+      "title": null,
+      "width": 128
+     },
+     {
+      "attached_pic": false,
+      "bits_per_sample": 0,
+      "channel_layout": "stereo",
+      "channels": 2,
+      "codec": "aac",
+      "codec_tag": "mp4a",
+      "default": true,
+      "discarded": 1,
+      "duration": 96000,
+      "first_packets": [
+       [
+        -1024,
+        -1024,
+        1024,
+        1,
+        182,
+        "09fde866dc8cd6d17d1d2641f0edcc144ba93534c1818c394f659aab2df6a231",
+        1024,
+        0,
+        1
+       ],
+       [
+        0,
+        0,
+        1024,
+        1,
+        207,
+        "d7ed45d4908927d183de16b61923533a90d80b7af2869ce421f10f767e676212",
+        0,
+        0,
+        0
+       ],
+       [
+        1024,
+        1024,
+        1024,
+        1,
+        202,
+        "082967abb7d91586b22c4fa3c8fbf6b303a8e8950d576145a344e26f8fc49ec6",
+        0,
+        0,
+        0
+       ],
+       [
+        2048,
+        2048,
+        1024,
+        1,
+        207,
+        "cb5fb09dfe07b4a7a75e55d2eabadecb514f7d7fc5c050e4686ddfcca9105dff",
+        0,
+        0,
+        0
+       ],
+       [
+        3072,
+        3072,
+        1024,
+        1,
+        205,
+        "ef1ced424f1668e644cc32ee45e4655bd9a26ba6314edb2e182711d8ca168bbd",
+        0,
+        0,
+        0
+       ],
+       [
+        4096,
+        4096,
+        1024,
+        1,
+        210,
+        "e78a4efe296f9dc63524bbad9caeaeae274b834e94c58829f18284bdbdda8740",
+        0,
+        0,
+        0
+       ],
+       [
+        5120,
+        5120,
+        1024,
+        1,
+        207,
+        "ccc48632305f9a0da3f54bc4cde68e9a9f0bad369417aac79063a18c038b0684",
+        0,
+        0,
+        0
+       ],
+       [
+        6144,
+        6144,
+        1024,
+        1,
+        216,
+        "9f9801da15f97ed71bb0cad022f0c9becb4aee4b64cbecc6639e8ff5b839bf19",
+        0,
+        0,
+        0
+       ]
+      ],
+      "handler": "SoundHandler",
+      "id": 2,
+      "index": 1,
+      "kind": "audio",
+      "language": "und",
+      "packet_count": 95,
+      "packets_sha256": "8337dfd5e90722cd8e063be9191b9c3aa8e754c35467ec949ea69f5df758a2fe",
+      "sample_rate": 48000,
+      "speakers": null,
+      "timescale": 48000,
+      "title": null
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "attached_pic": false,
+     "codec": "h264",
+     "codec_tag": "avc1",
+     "color": {
+      "primaries": "bt709",
+      "range": "tv",
+      "space": "bt709",
+      "transfer": "bt709"
+     },
+     "default": true,
+     "discarded": 0,
+     "duration": 30720,
+     "first_packets": [
+      [
+       0,
+       -1024,
+       512,
+       1,
+       2793,
+       "16395ef38fa6f0963f3cf8ab90a79f04093ab0da0f92aa9cba8defd1e119b4cb",
+       0,
+       0,
+       0
+      ],
+      [
+       1536,
+       -512,
+       512,
+       0,
+       712,
+       "00be34e3bd860d8f9a407a9f58026a95da63e6e500c7e071356383583eda8e74",
+       0,
+       0,
+       0
+      ],
+      [
+       512,
+       0,
+       512,
+       0,
+       367,
+       "8e01c4392fdb8702b5e5ed42fbf892889ba821288e8dd05e25c16bdb43669ca7",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       512,
+       512,
+       0,
+       274,
+       "9f89fad5b6571d68367a66f114fdd9de6b2fe0563043a975bb8113446718c26a",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       1024,
+       512,
+       0,
+       757,
+       "22818e24e2b826611bc5697c29e912754283837d5b234cf703d3b47f2e255dc9",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       1536,
+       512,
+       0,
+       353,
+       "907a99e6bc61b09ec983980a7ba3d69028b51f804ea9b47dffdfb6202d3c6393",
+       0,
+       0,
+       0
+      ],
+      [
+       2560,
+       2048,
+       512,
+       0,
+       276,
+       "44635c8fbd190233c8efb5a19dd55e1d8e34f9c0d5075569321057142ff8b5cc",
+       0,
+       0,
+       0
+      ],
+      [
+       4608,
+       2560,
+       512,
+       0,
+       664,
+       "3c5078233721955b6d94dd91847f8fba5175d8e2b8a9ba4dd447c73cb40bac2c",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "VideoHandler",
+     "height": 96,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": "und",
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 60,
+     "packets_sha256": "e25b7831c3b1a3c835b848219e90901b2a047035f581231b9b4f9fb947b13e7c",
+     "sar": "1:1",
+     "timescale": 15360,
+     "title": null,
+     "width": 128
+    },
+    {
+     "attached_pic": false,
+     "bits_per_sample": 0,
+     "channel_layout": "stereo",
+     "channels": 2,
+     "codec": "aac",
+     "codec_tag": "mp4a",
+     "default": true,
+     "discarded": 1,
+     "duration": 96000,
+     "first_packets": [
+      [
+       -1024,
+       -1024,
+       1024,
+       1,
+       182,
+       "09fde866dc8cd6d17d1d2641f0edcc144ba93534c1818c394f659aab2df6a231",
+       1024,
+       0,
+       1
+      ],
+      [
+       0,
+       0,
+       1024,
+       1,
+       207,
+       "d7ed45d4908927d183de16b61923533a90d80b7af2869ce421f10f767e676212",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       1024,
+       1,
+       202,
+       "082967abb7d91586b22c4fa3c8fbf6b303a8e8950d576145a344e26f8fc49ec6",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       1024,
+       1,
+       207,
+       "cb5fb09dfe07b4a7a75e55d2eabadecb514f7d7fc5c050e4686ddfcca9105dff",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       1024,
+       1,
+       205,
+       "ef1ced424f1668e644cc32ee45e4655bd9a26ba6314edb2e182711d8ca168bbd",
+       0,
+       0,
+       0
+      ],
+      [
+       4096,
+       4096,
+       1024,
+       1,
+       210,
+       "e78a4efe296f9dc63524bbad9caeaeae274b834e94c58829f18284bdbdda8740",
+       0,
+       0,
+       0
+      ],
+      [
+       5120,
+       5120,
+       1024,
+       1,
+       207,
+       "ccc48632305f9a0da3f54bc4cde68e9a9f0bad369417aac79063a18c038b0684",
+       0,
+       0,
+       0
+      ],
+      [
+       6144,
+       6144,
+       1024,
+       1,
+       216,
+       "9f9801da15f97ed71bb0cad022f0c9becb4aee4b64cbecc6639e8ff5b839bf19",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 2,
+     "index": 1,
+     "kind": "audio",
+     "language": "und",
+     "packet_count": 95,
+     "packets_sha256": "8337dfd5e90722cd8e063be9191b9c3aa8e754c35467ec949ea69f5df758a2fe",
+     "sample_rate": 48000,
+     "speakers": null,
+     "timescale": 48000,
+     "title": null
+    }
+   ]
+  },
+  "h264-edit-gap.mp4": {
+   "remux": {
+    "tracks": [
+     {
+      "attached_pic": false,
+      "codec": "h264",
+      "codec_tag": "avc1",
+      "color": {
+       "primaries": "bt709",
+       "range": "tv",
+       "space": "bt709",
+       "transfer": "bt709"
+      },
+      "default": true,
+      "discarded": 0,
+      "duration": 41472,
+      "first_packets": [
+       [
+        0,
+        -1024,
+        512,
+        1,
+        2793,
+        "16395ef38fa6f0963f3cf8ab90a79f04093ab0da0f92aa9cba8defd1e119b4cb",
+        0,
+        0,
+        0
+       ],
+       [
+        1536,
+        -512,
+        512,
+        0,
+        712,
+        "00be34e3bd860d8f9a407a9f58026a95da63e6e500c7e071356383583eda8e74",
+        0,
+        0,
+        0
+       ],
+       [
+        512,
+        0,
+        512,
+        0,
+        367,
+        "8e01c4392fdb8702b5e5ed42fbf892889ba821288e8dd05e25c16bdb43669ca7",
+        0,
+        0,
+        0
+       ],
+       [
+        1024,
+        512,
+        512,
+        0,
+        274,
+        "9f89fad5b6571d68367a66f114fdd9de6b2fe0563043a975bb8113446718c26a",
+        0,
+        0,
+        0
+       ],
+       [
+        3072,
+        1024,
+        512,
+        0,
+        757,
+        "22818e24e2b826611bc5697c29e912754283837d5b234cf703d3b47f2e255dc9",
+        0,
+        0,
+        0
+       ],
+       [
+        2048,
+        1536,
+        512,
+        0,
+        353,
+        "907a99e6bc61b09ec983980a7ba3d69028b51f804ea9b47dffdfb6202d3c6393",
+        0,
+        0,
+        0
+       ],
+       [
+        2560,
+        2048,
+        512,
+        0,
+        276,
+        "44635c8fbd190233c8efb5a19dd55e1d8e34f9c0d5075569321057142ff8b5cc",
+        0,
+        0,
+        0
+       ],
+       [
+        4608,
+        2560,
+        512,
+        0,
+        664,
+        "3c5078233721955b6d94dd91847f8fba5175d8e2b8a9ba4dd447c73cb40bac2c",
+        0,
+        0,
+        0
+       ]
+      ],
+      "handler": "VideoHandler",
+      "height": 96,
+      "id": 1,
+      "index": 0,
+      "kind": "video",
+      "language": "und",
+      "orientation": {
+       "mirror": false,
+       "rotation": 0
+      },
+      "packet_count": 150,
+      "packets_sha256": "0ed5b46dca8c37778b3c034174aff9ab96153acc468afdac6dbc0eebfea250b4",
+      "sar": "1:1",
+      "timescale": 15360,
+      "title": null,
+      "width": 128
+     },
+     {
+      "attached_pic": false,
+      "bits_per_sample": 0,
+      "channel_layout": "stereo",
+      "channels": 2,
+      "codec": "aac",
+      "codec_tag": "mp4a",
+      "default": true,
+      "discarded": 1,
+      "duration": 91200,
+      "first_packets": [
+       [
+        -1024,
+        -1024,
+        1024,
+        1,
+        182,
+        "09fde866dc8cd6d17d1d2641f0edcc144ba93534c1818c394f659aab2df6a231",
+        1024,
+        0,
+        1
+       ],
+       [
+        0,
+        0,
+        1024,
+        1,
+        207,
+        "d7ed45d4908927d183de16b61923533a90d80b7af2869ce421f10f767e676212",
+        0,
+        0,
+        0
+       ],
+       [
+        1024,
+        1024,
+        1024,
+        1,
+        202,
+        "082967abb7d91586b22c4fa3c8fbf6b303a8e8950d576145a344e26f8fc49ec6",
+        0,
+        0,
+        0
+       ],
+       [
+        2048,
+        2048,
+        1024,
+        1,
+        207,
+        "cb5fb09dfe07b4a7a75e55d2eabadecb514f7d7fc5c050e4686ddfcca9105dff",
+        0,
+        0,
+        0
+       ],
+       [
+        3072,
+        3072,
+        1024,
+        1,
+        205,
+        "ef1ced424f1668e644cc32ee45e4655bd9a26ba6314edb2e182711d8ca168bbd",
+        0,
+        0,
+        0
+       ],
+       [
+        4096,
+        4096,
+        1024,
+        1,
+        210,
+        "e78a4efe296f9dc63524bbad9caeaeae274b834e94c58829f18284bdbdda8740",
+        0,
+        0,
+        0
+       ],
+       [
+        5120,
+        5120,
+        1024,
+        1,
+        207,
+        "ccc48632305f9a0da3f54bc4cde68e9a9f0bad369417aac79063a18c038b0684",
+        0,
+        0,
+        0
+       ],
+       [
+        6144,
+        6144,
+        1024,
+        1,
+        216,
+        "9f9801da15f97ed71bb0cad022f0c9becb4aee4b64cbecc6639e8ff5b839bf19",
+        0,
+        0,
+        0
+       ]
+      ],
+      "handler": "SoundHandler",
+      "id": 2,
+      "index": 1,
+      "kind": "audio",
+      "language": "und",
+      "packet_count": 139,
+      "packets_sha256": "9875a489ab9637bb6e11586fa6bc586faa38fa80780d2638169eab4910dc350d",
+      "sample_rate": 48000,
+      "speakers": null,
+      "timescale": 48000,
+      "title": null
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "attached_pic": false,
+     "codec": "h264",
+     "codec_tag": "avc1",
+     "color": {
+      "primaries": "bt709",
+      "range": "tv",
+      "space": "bt709",
+      "transfer": "bt709"
+     },
+     "default": true,
+     "discarded": 95,
+     "duration": 29184,
+     "first_packets": [
+      [
+       0,
+       -1024,
+       512,
+       1,
+       2793,
+       "16395ef38fa6f0963f3cf8ab90a79f04093ab0da0f92aa9cba8defd1e119b4cb",
+       0,
+       0,
+       0
+      ],
+      [
+       1536,
+       -512,
+       512,
+       0,
+       712,
+       "00be34e3bd860d8f9a407a9f58026a95da63e6e500c7e071356383583eda8e74",
+       0,
+       0,
+       0
+      ],
+      [
+       512,
+       0,
+       512,
+       0,
+       367,
+       "8e01c4392fdb8702b5e5ed42fbf892889ba821288e8dd05e25c16bdb43669ca7",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       512,
+       512,
+       0,
+       274,
+       "9f89fad5b6571d68367a66f114fdd9de6b2fe0563043a975bb8113446718c26a",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       1024,
+       512,
+       0,
+       757,
+       "22818e24e2b826611bc5697c29e912754283837d5b234cf703d3b47f2e255dc9",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       1536,
+       512,
+       0,
+       353,
+       "907a99e6bc61b09ec983980a7ba3d69028b51f804ea9b47dffdfb6202d3c6393",
+       0,
+       0,
+       0
+      ],
+      [
+       2560,
+       2048,
+       512,
+       0,
+       276,
+       "44635c8fbd190233c8efb5a19dd55e1d8e34f9c0d5075569321057142ff8b5cc",
+       0,
+       0,
+       0
+      ],
+      [
+       4608,
+       2560,
+       512,
+       0,
+       664,
+       "3c5078233721955b6d94dd91847f8fba5175d8e2b8a9ba4dd447c73cb40bac2c",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "VideoHandler",
+     "height": 96,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": "und",
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 150,
+     "packets_sha256": "35924829bad16f622b26f7da005177a4e233f82792d8435c3d898b91c3f55c1e",
+     "sar": "1:1",
+     "timescale": 15360,
+     "title": null,
+     "width": 128
+    },
+    {
+     "attached_pic": false,
+     "bits_per_sample": 0,
+     "channel_layout": "stereo",
+     "channels": 2,
+     "codec": "aac",
+     "codec_tag": "mp4a",
+     "default": true,
+     "discarded": 48,
+     "duration": 91200,
+     "first_packets": [
+      [
+       -1024,
+       -1024,
+       1024,
+       1,
+       182,
+       "09fde866dc8cd6d17d1d2641f0edcc144ba93534c1818c394f659aab2df6a231",
+       1024,
+       0,
+       1
+      ],
+      [
+       0,
+       0,
+       1024,
+       1,
+       207,
+       "d7ed45d4908927d183de16b61923533a90d80b7af2869ce421f10f767e676212",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       1024,
+       1,
+       202,
+       "082967abb7d91586b22c4fa3c8fbf6b303a8e8950d576145a344e26f8fc49ec6",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       1024,
+       1,
+       207,
+       "cb5fb09dfe07b4a7a75e55d2eabadecb514f7d7fc5c050e4686ddfcca9105dff",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       1024,
+       1,
+       205,
+       "ef1ced424f1668e644cc32ee45e4655bd9a26ba6314edb2e182711d8ca168bbd",
+       0,
+       0,
+       0
+      ],
+      [
+       4096,
+       4096,
+       1024,
+       1,
+       210,
+       "e78a4efe296f9dc63524bbad9caeaeae274b834e94c58829f18284bdbdda8740",
+       0,
+       0,
+       0
+      ],
+      [
+       5120,
+       5120,
+       1024,
+       1,
+       207,
+       "ccc48632305f9a0da3f54bc4cde68e9a9f0bad369417aac79063a18c038b0684",
+       0,
+       0,
+       0
+      ],
+      [
+       6144,
+       6144,
+       1024,
+       1,
+       216,
+       "9f9801da15f97ed71bb0cad022f0c9becb4aee4b64cbecc6639e8ff5b839bf19",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 2,
+     "index": 1,
+     "kind": "audio",
+     "language": "und",
+     "packet_count": 139,
+     "packets_sha256": "3afe60f22a7f67a4e3a74bf9ecdce021ffda0874061afe8abb90dd8094caf551",
+     "sample_rate": 48000,
+     "speakers": null,
+     "timescale": 48000,
+     "title": null
+    }
+   ]
+  },
+  "h264-edit-mid-picture.mp4": {
+   "remux": {
+    "tracks": [
+     {
+      "attached_pic": false,
+      "codec": "h264",
+      "codec_tag": "avc1",
+      "color": {
+       "primaries": "bt709",
+       "range": "tv",
+       "space": "bt709",
+       "transfer": "bt709"
+      },
+      "default": true,
+      "discarded": 16,
+      "duration": 22533,
+      "first_packets": [
+       [
+        -8192,
+        -9216,
+        512,
+        1,
+        2793,
+        "16395ef38fa6f0963f3cf8ab90a79f04093ab0da0f92aa9cba8defd1e119b4cb",
+        0,
+        0,
+        1
+       ],
+       [
+        -6656,
+        -8704,
+        512,
+        0,
+        712,
+        "00be34e3bd860d8f9a407a9f58026a95da63e6e500c7e071356383583eda8e74",
+        0,
+        0,
+        1
+       ],
+       [
+        -7680,
+        -8192,
+        512,
+        0,
+        367,
+        "8e01c4392fdb8702b5e5ed42fbf892889ba821288e8dd05e25c16bdb43669ca7",
+        0,
+        0,
+        1
+       ],
+       [
+        -7168,
+        -7680,
+        512,
+        0,
+        274,
+        "9f89fad5b6571d68367a66f114fdd9de6b2fe0563043a975bb8113446718c26a",
+        0,
+        0,
+        1
+       ],
+       [
+        -5120,
+        -7168,
+        512,
+        0,
+        757,
+        "22818e24e2b826611bc5697c29e912754283837d5b234cf703d3b47f2e255dc9",
+        0,
+        0,
+        1
+       ],
+       [
+        -6144,
+        -6656,
+        512,
+        0,
+        353,
+        "907a99e6bc61b09ec983980a7ba3d69028b51f804ea9b47dffdfb6202d3c6393",
+        0,
+        0,
+        1
+       ],
+       [
+        -5632,
+        -6144,
+        512,
+        0,
+        276,
+        "44635c8fbd190233c8efb5a19dd55e1d8e34f9c0d5075569321057142ff8b5cc",
+        0,
+        0,
+        1
+       ],
+       [
+        -3584,
+        -5632,
+        512,
+        0,
+        664,
+        "3c5078233721955b6d94dd91847f8fba5175d8e2b8a9ba4dd447c73cb40bac2c",
+        0,
+        0,
+        1
+       ]
+      ],
+      "handler": "VideoHandler",
+      "height": 96,
+      "id": 1,
+      "index": 0,
+      "kind": "video",
+      "language": "und",
+      "orientation": {
+       "mirror": false,
+       "rotation": 0
+      },
+      "packet_count": 60,
+      "packets_sha256": "6b28f04ce5b2958a8f4ab132659bcd1e378364c237ae5c39d706234a02a54f18",
+      "sar": "1:1",
+      "timescale": 15360,
+      "title": null,
+      "width": 128
+     },
+     {
+      "attached_pic": false,
+      "bits_per_sample": 0,
+      "channel_layout": "stereo",
+      "channels": 2,
+      "codec": "aac",
+      "codec_tag": "mp4a",
+      "default": true,
+      "discarded": 25,
+      "duration": 48288,
+      "first_packets": [
+       [
+        -26464,
+        -26464,
+        1024,
+        1,
+        182,
+        "09fde866dc8cd6d17d1d2641f0edcc144ba93534c1818c394f659aab2df6a231",
+        26464,
+        0,
+        1
+       ],
+       [
+        -25440,
+        -25440,
+        1024,
+        1,
+        207,
+        "d7ed45d4908927d183de16b61923533a90d80b7af2869ce421f10f767e676212",
+        0,
+        0,
+        1
+       ],
+       [
+        -24416,
+        -24416,
+        1024,
+        1,
+        202,
+        "082967abb7d91586b22c4fa3c8fbf6b303a8e8950d576145a344e26f8fc49ec6",
+        0,
+        0,
+        1
+       ],
+       [
+        -23392,
+        -23392,
+        1024,
+        1,
+        207,
+        "cb5fb09dfe07b4a7a75e55d2eabadecb514f7d7fc5c050e4686ddfcca9105dff",
+        0,
+        0,
+        1
+       ],
+       [
+        -22368,
+        -22368,
+        1024,
+        1,
+        205,
+        "ef1ced424f1668e644cc32ee45e4655bd9a26ba6314edb2e182711d8ca168bbd",
+        0,
+        0,
+        1
+       ],
+       [
+        -21344,
+        -21344,
+        1024,
+        1,
+        210,
+        "e78a4efe296f9dc63524bbad9caeaeae274b834e94c58829f18284bdbdda8740",
+        0,
+        0,
+        1
+       ],
+       [
+        -20320,
+        -20320,
+        1024,
+        1,
+        207,
+        "ccc48632305f9a0da3f54bc4cde68e9a9f0bad369417aac79063a18c038b0684",
+        0,
+        0,
+        1
+       ],
+       [
+        -19296,
+        -19296,
+        1024,
+        1,
+        216,
+        "9f9801da15f97ed71bb0cad022f0c9becb4aee4b64cbecc6639e8ff5b839bf19",
+        0,
+        0,
+        1
+       ]
+      ],
+      "handler": "SoundHandler",
+      "id": 2,
+      "index": 1,
+      "kind": "audio",
+      "language": "und",
+      "packet_count": 73,
+      "packets_sha256": "c794d724268c393d0fb95b5512a687f3e8c5df350a3ae0586bcc911b3dcb0fa6",
+      "sample_rate": 48000,
+      "speakers": null,
+      "timescale": 48000,
+      "title": null
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "attached_pic": false,
+     "codec": "h264",
+     "codec_tag": "avc1",
+     "color": {
+      "primaries": "bt709",
+      "range": "tv",
+      "space": "bt709",
+      "transfer": "bt709"
+     },
+     "default": true,
+     "discarded": 30,
+     "duration": 15360,
+     "first_packets": [
+      [
+       -8192,
+       -9216,
+       512,
+       1,
+       2793,
+       "16395ef38fa6f0963f3cf8ab90a79f04093ab0da0f92aa9cba8defd1e119b4cb",
+       0,
+       0,
+       1
+      ],
+      [
+       -6656,
+       -8704,
+       512,
+       0,
+       712,
+       "00be34e3bd860d8f9a407a9f58026a95da63e6e500c7e071356383583eda8e74",
+       0,
+       0,
+       1
+      ],
+      [
+       -7680,
+       -8192,
+       512,
+       0,
+       367,
+       "8e01c4392fdb8702b5e5ed42fbf892889ba821288e8dd05e25c16bdb43669ca7",
+       0,
+       0,
+       1
+      ],
+      [
+       -7168,
+       -7680,
+       512,
+       0,
+       274,
+       "9f89fad5b6571d68367a66f114fdd9de6b2fe0563043a975bb8113446718c26a",
+       0,
+       0,
+       1
+      ],
+      [
+       -5120,
+       -7168,
+       512,
+       0,
+       757,
+       "22818e24e2b826611bc5697c29e912754283837d5b234cf703d3b47f2e255dc9",
+       0,
+       0,
+       1
+      ],
+      [
+       -6144,
+       -6656,
+       512,
+       0,
+       353,
+       "907a99e6bc61b09ec983980a7ba3d69028b51f804ea9b47dffdfb6202d3c6393",
+       0,
+       0,
+       1
+      ],
+      [
+       -5632,
+       -6144,
+       512,
+       0,
+       276,
+       "44635c8fbd190233c8efb5a19dd55e1d8e34f9c0d5075569321057142ff8b5cc",
+       0,
+       0,
+       1
+      ],
+      [
+       -3584,
+       -5632,
+       512,
+       0,
+       664,
+       "3c5078233721955b6d94dd91847f8fba5175d8e2b8a9ba4dd447c73cb40bac2c",
+       0,
+       0,
+       1
+      ]
+     ],
+     "handler": "VideoHandler",
+     "height": 96,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": "und",
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 60,
+     "packets_sha256": "1150a598f4ec62df1faf79d1079ec094ac2b1e1a2cf8c36c26ed7939b746ee3e",
+     "sar": "1:1",
+     "timescale": 15360,
+     "title": null,
+     "width": 128
+    },
+    {
+     "attached_pic": false,
+     "bits_per_sample": 0,
+     "channel_layout": "stereo",
+     "channels": 2,
+     "codec": "aac",
+     "codec_tag": "mp4a",
+     "default": true,
+     "discarded": 25,
+     "duration": 48000,
+     "first_packets": [
+      [
+       -26464,
+       -26464,
+       1024,
+       1,
+       182,
+       "09fde866dc8cd6d17d1d2641f0edcc144ba93534c1818c394f659aab2df6a231",
+       26464,
+       0,
+       1
+      ],
+      [
+       -25440,
+       -25440,
+       1024,
+       1,
+       207,
+       "d7ed45d4908927d183de16b61923533a90d80b7af2869ce421f10f767e676212",
+       0,
+       0,
+       1
+      ],
+      [
+       -24416,
+       -24416,
+       1024,
+       1,
+       202,
+       "082967abb7d91586b22c4fa3c8fbf6b303a8e8950d576145a344e26f8fc49ec6",
+       0,
+       0,
+       1
+      ],
+      [
+       -23392,
+       -23392,
+       1024,
+       1,
+       207,
+       "cb5fb09dfe07b4a7a75e55d2eabadecb514f7d7fc5c050e4686ddfcca9105dff",
+       0,
+       0,
+       1
+      ],
+      [
+       -22368,
+       -22368,
+       1024,
+       1,
+       205,
+       "ef1ced424f1668e644cc32ee45e4655bd9a26ba6314edb2e182711d8ca168bbd",
+       0,
+       0,
+       1
+      ],
+      [
+       -21344,
+       -21344,
+       1024,
+       1,
+       210,
+       "e78a4efe296f9dc63524bbad9caeaeae274b834e94c58829f18284bdbdda8740",
+       0,
+       0,
+       1
+      ],
+      [
+       -20320,
+       -20320,
+       1024,
+       1,
+       207,
+       "ccc48632305f9a0da3f54bc4cde68e9a9f0bad369417aac79063a18c038b0684",
+       0,
+       0,
+       1
+      ],
+      [
+       -19296,
+       -19296,
+       1024,
+       1,
+       216,
+       "9f9801da15f97ed71bb0cad022f0c9becb4aee4b64cbecc6639e8ff5b839bf19",
+       0,
+       0,
+       1
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 2,
+     "index": 1,
+     "kind": "audio",
+     "language": "und",
+     "packet_count": 73,
+     "packets_sha256": "c794d724268c393d0fb95b5512a687f3e8c5df350a3ae0586bcc911b3dcb0fa6",
+     "sample_rate": 48000,
+     "speakers": null,
+     "timescale": 48000,
+     "title": null
+    }
+   ]
+  },
+  "h264-edits-off-grid.mp4": {
+   "remux": {
+    "tracks": [
+     {
+      "attached_pic": false,
+      "codec": "h264",
+      "codec_tag": "avc1",
+      "color": {
+       "primaries": "bt709",
+       "range": "tv",
+       "space": "bt709",
+       "transfer": "bt709"
+      },
+      "default": true,
+      "discarded": 16,
+      "duration": 22533,
+      "first_packets": [
+       [
+        -8192,
+        -9216,
+        512,
+        1,
+        2793,
+        "16395ef38fa6f0963f3cf8ab90a79f04093ab0da0f92aa9cba8defd1e119b4cb",
+        0,
+        0,
+        1
+       ],
+       [
+        -6656,
+        -8704,
+        512,
+        0,
+        712,
+        "00be34e3bd860d8f9a407a9f58026a95da63e6e500c7e071356383583eda8e74",
+        0,
+        0,
+        1
+       ],
+       [
+        -7680,
+        -8192,
+        512,
+        0,
+        367,
+        "8e01c4392fdb8702b5e5ed42fbf892889ba821288e8dd05e25c16bdb43669ca7",
+        0,
+        0,
+        1
+       ],
+       [
+        -7168,
+        -7680,
+        512,
+        0,
+        274,
+        "9f89fad5b6571d68367a66f114fdd9de6b2fe0563043a975bb8113446718c26a",
+        0,
+        0,
+        1
+       ],
+       [
+        -5120,
+        -7168,
+        512,
+        0,
+        757,
+        "22818e24e2b826611bc5697c29e912754283837d5b234cf703d3b47f2e255dc9",
+        0,
+        0,
+        1
+       ],
+       [
+        -6144,
+        -6656,
+        512,
+        0,
+        353,
+        "907a99e6bc61b09ec983980a7ba3d69028b51f804ea9b47dffdfb6202d3c6393",
+        0,
+        0,
+        1
+       ],
+       [
+        -5632,
+        -6144,
+        512,
+        0,
+        276,
+        "44635c8fbd190233c8efb5a19dd55e1d8e34f9c0d5075569321057142ff8b5cc",
+        0,
+        0,
+        1
+       ],
+       [
+        -3584,
+        -5632,
+        512,
+        0,
+        664,
+        "3c5078233721955b6d94dd91847f8fba5175d8e2b8a9ba4dd447c73cb40bac2c",
+        0,
+        0,
+        1
+       ]
+      ],
+      "handler": "VideoHandler",
+      "height": 96,
+      "id": 1,
+      "index": 0,
+      "kind": "video",
+      "language": "und",
+      "orientation": {
+       "mirror": false,
+       "rotation": 0
+      },
+      "packet_count": 90,
+      "packets_sha256": "80d5fdd0008c6506d1b34d4a2bf9aba527c41736b5b9dca3ee94564a3d2ccd31",
+      "sar": "1:1",
+      "timescale": 15360,
+      "title": null,
+      "width": 128
+     },
+     {
+      "attached_pic": false,
+      "bits_per_sample": 0,
+      "channel_layout": "stereo",
+      "channels": 2,
+      "codec": "aac",
+      "codec_tag": "mp4a",
+      "default": true,
+      "discarded": 25,
+      "duration": 48720,
+      "first_packets": [
+       [
+        -26464,
+        -26464,
+        1024,
+        1,
+        182,
+        "09fde866dc8cd6d17d1d2641f0edcc144ba93534c1818c394f659aab2df6a231",
+        26464,
+        0,
+        1
+       ],
+       [
+        -25440,
+        -25440,
+        1024,
+        1,
+        207,
+        "d7ed45d4908927d183de16b61923533a90d80b7af2869ce421f10f767e676212",
+        0,
+        0,
+        1
+       ],
+       [
+        -24416,
+        -24416,
+        1024,
+        1,
+        202,
+        "082967abb7d91586b22c4fa3c8fbf6b303a8e8950d576145a344e26f8fc49ec6",
+        0,
+        0,
+        1
+       ],
+       [
+        -23392,
+        -23392,
+        1024,
+        1,
+        207,
+        "cb5fb09dfe07b4a7a75e55d2eabadecb514f7d7fc5c050e4686ddfcca9105dff",
+        0,
+        0,
+        1
+       ],
+       [
+        -22368,
+        -22368,
+        1024,
+        1,
+        205,
+        "ef1ced424f1668e644cc32ee45e4655bd9a26ba6314edb2e182711d8ca168bbd",
+        0,
+        0,
+        1
+       ],
+       [
+        -21344,
+        -21344,
+        1024,
+        1,
+        210,
+        "e78a4efe296f9dc63524bbad9caeaeae274b834e94c58829f18284bdbdda8740",
+        0,
+        0,
+        1
+       ],
+       [
+        -20320,
+        -20320,
+        1024,
+        1,
+        207,
+        "ccc48632305f9a0da3f54bc4cde68e9a9f0bad369417aac79063a18c038b0684",
+        0,
+        0,
+        1
+       ],
+       [
+        -19296,
+        -19296,
+        1024,
+        1,
+        216,
+        "9f9801da15f97ed71bb0cad022f0c9becb4aee4b64cbecc6639e8ff5b839bf19",
+        0,
+        0,
+        1
+       ]
+      ],
+      "handler": "SoundHandler",
+      "id": 2,
+      "index": 1,
+      "kind": "audio",
+      "language": "und",
+      "packet_count": 122,
+      "packets_sha256": "fadd768f9b8b7cc732cc9e03df1dfeae5bdd5b6afff82f950274168b3bdea0ed",
+      "sample_rate": 48000,
+      "speakers": null,
+      "timescale": 48000,
+      "title": null
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "attached_pic": false,
+     "codec": "h264",
+     "codec_tag": "avc1",
+     "color": {
+      "primaries": "bt709",
+      "range": "tv",
+      "space": "bt709",
+      "transfer": "bt709"
+     },
+     "default": true,
+     "discarded": 59,
+     "duration": 15591,
+     "first_packets": [
+      [
+       -8192,
+       -9216,
+       512,
+       1,
+       2793,
+       "16395ef38fa6f0963f3cf8ab90a79f04093ab0da0f92aa9cba8defd1e119b4cb",
+       0,
+       0,
+       1
+      ],
+      [
+       -6656,
+       -8704,
+       512,
+       0,
+       712,
+       "00be34e3bd860d8f9a407a9f58026a95da63e6e500c7e071356383583eda8e74",
+       0,
+       0,
+       1
+      ],
+      [
+       -7680,
+       -8192,
+       512,
+       0,
+       367,
+       "8e01c4392fdb8702b5e5ed42fbf892889ba821288e8dd05e25c16bdb43669ca7",
+       0,
+       0,
+       1
+      ],
+      [
+       -7168,
+       -7680,
+       512,
+       0,
+       274,
+       "9f89fad5b6571d68367a66f114fdd9de6b2fe0563043a975bb8113446718c26a",
+       0,
+       0,
+       1
+      ],
+      [
+       -5120,
+       -7168,
+       512,
+       0,
+       757,
+       "22818e24e2b826611bc5697c29e912754283837d5b234cf703d3b47f2e255dc9",
+       0,
+       0,
+       1
+      ],
+      [
+       -6144,
+       -6656,
+       512,
+       0,
+       353,
+       "907a99e6bc61b09ec983980a7ba3d69028b51f804ea9b47dffdfb6202d3c6393",
+       0,
+       0,
+       1
+      ],
+      [
+       -5632,
+       -6144,
+       512,
+       0,
+       276,
+       "44635c8fbd190233c8efb5a19dd55e1d8e34f9c0d5075569321057142ff8b5cc",
+       0,
+       0,
+       1
+      ],
+      [
+       -3584,
+       -5632,
+       512,
+       0,
+       664,
+       "3c5078233721955b6d94dd91847f8fba5175d8e2b8a9ba4dd447c73cb40bac2c",
+       0,
+       0,
+       1
+      ]
+     ],
+     "handler": "VideoHandler",
+     "height": 96,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": "und",
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 90,
+     "packets_sha256": "32c60317c7d36b5a2deae8d7371202fd93dfadbcaeeaad3846a46087e277120a",
+     "sar": "1:1",
+     "timescale": 15360,
+     "title": null,
+     "width": 128
+    },
+    {
+     "attached_pic": false,
+     "bits_per_sample": 0,
+     "channel_layout": "stereo",
+     "channels": 2,
+     "codec": "aac",
+     "codec_tag": "mp4a",
+     "default": true,
+     "discarded": 72,
+     "duration": 48720,
+     "first_packets": [
+      [
+       -26464,
+       -26464,
+       1024,
+       1,
+       182,
+       "09fde866dc8cd6d17d1d2641f0edcc144ba93534c1818c394f659aab2df6a231",
+       26464,
+       0,
+       1
+      ],
+      [
+       -25440,
+       -25440,
+       1024,
+       1,
+       207,
+       "d7ed45d4908927d183de16b61923533a90d80b7af2869ce421f10f767e676212",
+       0,
+       0,
+       1
+      ],
+      [
+       -24416,
+       -24416,
+       1024,
+       1,
+       202,
+       "082967abb7d91586b22c4fa3c8fbf6b303a8e8950d576145a344e26f8fc49ec6",
+       0,
+       0,
+       1
+      ],
+      [
+       -23392,
+       -23392,
+       1024,
+       1,
+       207,
+       "cb5fb09dfe07b4a7a75e55d2eabadecb514f7d7fc5c050e4686ddfcca9105dff",
+       0,
+       0,
+       1
+      ],
+      [
+       -22368,
+       -22368,
+       1024,
+       1,
+       205,
+       "ef1ced424f1668e644cc32ee45e4655bd9a26ba6314edb2e182711d8ca168bbd",
+       0,
+       0,
+       1
+      ],
+      [
+       -21344,
+       -21344,
+       1024,
+       1,
+       210,
+       "e78a4efe296f9dc63524bbad9caeaeae274b834e94c58829f18284bdbdda8740",
+       0,
+       0,
+       1
+      ],
+      [
+       -20320,
+       -20320,
+       1024,
+       1,
+       207,
+       "ccc48632305f9a0da3f54bc4cde68e9a9f0bad369417aac79063a18c038b0684",
+       0,
+       0,
+       1
+      ],
+      [
+       -19296,
+       -19296,
+       1024,
+       1,
+       216,
+       "9f9801da15f97ed71bb0cad022f0c9becb4aee4b64cbecc6639e8ff5b839bf19",
+       0,
+       0,
+       1
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 2,
+     "index": 1,
+     "kind": "audio",
+     "language": "und",
+     "packet_count": 122,
+     "packets_sha256": "ebdda1c05ad0a48cd2cb1c19cd505c81508b76b7c58bd39fd3e88ca1338b6cb1",
+     "sample_rate": 48000,
+     "speakers": null,
+     "timescale": 48000,
+     "title": null
+    }
+   ]
+  },
+  "h264-fragmented-negative-offsets.mp4": {
+   "remux": {
+    "tracks": [
+     {
+      "attached_pic": false,
+      "codec": "h264",
+      "codec_tag": "avc1",
+      "color": {
+       "primaries": "bt709",
+       "range": "tv",
+       "space": "bt709",
+       "transfer": "bt709"
+      },
+      "default": true,
+      "discarded": 0,
+      "duration": 30720,
+      "first_packets": [
+       [
+        507,
+        -5,
+        512,
+        1,
+        2793,
+        "16395ef38fa6f0963f3cf8ab90a79f04093ab0da0f92aa9cba8defd1e119b4cb",
+        0,
+        0,
+        0
+       ],
+       [
+        2043,
+        507,
+        512,
+        0,
+        712,
+        "00be34e3bd860d8f9a407a9f58026a95da63e6e500c7e071356383583eda8e74",
+        0,
+        0,
+        0
+       ],
+       [
+        1019,
+        1019,
+        512,
+        0,
+        367,
+        "8e01c4392fdb8702b5e5ed42fbf892889ba821288e8dd05e25c16bdb43669ca7",
+        0,
+        0,
+        0
+       ],
+       [
+        1531,
+        1531,
+        512,
+        0,
+        274,
+        "9f89fad5b6571d68367a66f114fdd9de6b2fe0563043a975bb8113446718c26a",
+        0,
+        0,
+        0
+       ],
+       [
+        3579,
+        2043,
+        512,
+        0,
+        757,
+        "22818e24e2b826611bc5697c29e912754283837d5b234cf703d3b47f2e255dc9",
+        0,
+        0,
+        0
+       ],
+       [
+        2555,
+        2555,
+        512,
+        0,
+        353,
+        "907a99e6bc61b09ec983980a7ba3d69028b51f804ea9b47dffdfb6202d3c6393",
+        0,
+        0,
+        0
+       ],
+       [
+        3067,
+        3067,
+        512,
+        0,
+        276,
+        "44635c8fbd190233c8efb5a19dd55e1d8e34f9c0d5075569321057142ff8b5cc",
+        0,
+        0,
+        0
+       ],
+       [
+        5115,
+        3579,
+        512,
+        0,
+        664,
+        "3c5078233721955b6d94dd91847f8fba5175d8e2b8a9ba4dd447c73cb40bac2c",
+        0,
+        0,
+        0
+       ]
+      ],
+      "handler": "VideoHandler",
+      "height": 96,
+      "id": 1,
+      "index": 0,
+      "kind": "video",
+      "language": "und",
+      "orientation": {
+       "mirror": false,
+       "rotation": 0
+      },
+      "packet_count": 60,
+      "packets_sha256": "c02d9ea1c326b085655f352337ffb9f8ef9903301ba68ae2d6a2a132441f37eb",
+      "sar": "1:1",
+      "timescale": 15360,
+      "title": null,
+      "width": 128
+     },
+     {
+      "attached_pic": false,
+      "bits_per_sample": 0,
+      "channel_layout": "stereo",
+      "channels": 2,
+      "codec": "aac",
+      "codec_tag": "mp4a",
+      "default": true,
+      "discarded": 0,
+      "duration": 97024,
+      "first_packets": [
+       [
+        0,
+        0,
+        1024,
+        1,
+        182,
+        "09fde866dc8cd6d17d1d2641f0edcc144ba93534c1818c394f659aab2df6a231",
+        0,
+        0,
+        0
+       ],
+       [
+        1024,
+        1024,
+        1024,
+        1,
+        207,
+        "d7ed45d4908927d183de16b61923533a90d80b7af2869ce421f10f767e676212",
+        0,
+        0,
+        0
+       ],
+       [
+        2048,
+        2048,
+        1024,
+        1,
+        202,
+        "082967abb7d91586b22c4fa3c8fbf6b303a8e8950d576145a344e26f8fc49ec6",
+        0,
+        0,
+        0
+       ],
+       [
+        3072,
+        3072,
+        1024,
+        1,
+        207,
+        "cb5fb09dfe07b4a7a75e55d2eabadecb514f7d7fc5c050e4686ddfcca9105dff",
+        0,
+        0,
+        0
+       ],
+       [
+        4096,
+        4096,
+        1024,
+        1,
+        205,
+        "ef1ced424f1668e644cc32ee45e4655bd9a26ba6314edb2e182711d8ca168bbd",
+        0,
+        0,
+        0
+       ],
+       [
+        5120,
+        5120,
+        1024,
+        1,
+        210,
+        "e78a4efe296f9dc63524bbad9caeaeae274b834e94c58829f18284bdbdda8740",
+        0,
+        0,
+        0
+       ],
+       [
+        6144,
+        6144,
+        1024,
+        1,
+        207,
+        "ccc48632305f9a0da3f54bc4cde68e9a9f0bad369417aac79063a18c038b0684",
+        0,
+        0,
+        0
+       ],
+       [
+        7168,
+        7168,
+        1024,
+        1,
+        216,
+        "9f9801da15f97ed71bb0cad022f0c9becb4aee4b64cbecc6639e8ff5b839bf19",
+        0,
+        0,
+        0
+       ]
+      ],
+      "handler": "SoundHandler",
+      "id": 2,
+      "index": 1,
+      "kind": "audio",
+      "language": "und",
+      "packet_count": 95,
+      "packets_sha256": "8a380d77dbc7174ee2161be37422be739fa33257dc890905e936fb120c0f77f1",
+      "sample_rate": 48000,
+      "speakers": null,
+      "timescale": 48000,
+      "title": null
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "attached_pic": false,
+     "codec": "h264",
+     "codec_tag": "avc1",
+     "color": {
+      "primaries": "bt709",
+      "range": "tv",
+      "space": "bt709",
+      "transfer": "bt709"
+     },
+     "default": true,
+     "discarded": 0,
+     "duration": 30720,
+     "first_packets": [
+      [
+       512,
+       0,
+       512,
+       1,
+       2793,
+       "16395ef38fa6f0963f3cf8ab90a79f04093ab0da0f92aa9cba8defd1e119b4cb",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       512,
+       512,
+       0,
+       712,
+       "00be34e3bd860d8f9a407a9f58026a95da63e6e500c7e071356383583eda8e74",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       512,
+       0,
+       367,
+       "8e01c4392fdb8702b5e5ed42fbf892889ba821288e8dd05e25c16bdb43669ca7",
+       0,
+       0,
+       0
+      ],
+      [
+       1536,
+       1536,
+       512,
+       0,
+       274,
+       "9f89fad5b6571d68367a66f114fdd9de6b2fe0563043a975bb8113446718c26a",
+       0,
+       0,
+       0
+      ],
+      [
+       3584,
+       2048,
+       512,
+       0,
+       757,
+       "22818e24e2b826611bc5697c29e912754283837d5b234cf703d3b47f2e255dc9",
+       0,
+       0,
+       0
+      ],
+      [
+       2560,
+       2560,
+       512,
+       0,
+       353,
+       "907a99e6bc61b09ec983980a7ba3d69028b51f804ea9b47dffdfb6202d3c6393",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       512,
+       0,
+       276,
+       "44635c8fbd190233c8efb5a19dd55e1d8e34f9c0d5075569321057142ff8b5cc",
+       0,
+       0,
+       0
+      ],
+      [
+       5120,
+       3584,
+       512,
+       0,
+       664,
+       "3c5078233721955b6d94dd91847f8fba5175d8e2b8a9ba4dd447c73cb40bac2c",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "VideoHandler",
+     "height": 96,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": "und",
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 60,
+     "packets_sha256": "a0260f1d21700a6088c175fe89414ccd2437e7be98517e45307fcbdf78d8abe9",
+     "sar": "1:1",
+     "timescale": 15360,
+     "title": null,
+     "width": 128
+    },
+    {
+     "attached_pic": false,
+     "bits_per_sample": 0,
+     "channel_layout": "stereo",
+     "channels": 2,
+     "codec": "aac",
+     "codec_tag": "mp4a",
+     "default": true,
+     "discarded": 0,
+     "duration": 97024,
+     "first_packets": [
+      [
+       0,
+       0,
+       1024,
+       1,
+       182,
+       "09fde866dc8cd6d17d1d2641f0edcc144ba93534c1818c394f659aab2df6a231",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       1024,
+       1,
+       207,
+       "d7ed45d4908927d183de16b61923533a90d80b7af2869ce421f10f767e676212",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       1024,
+       1,
+       202,
+       "082967abb7d91586b22c4fa3c8fbf6b303a8e8950d576145a344e26f8fc49ec6",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       1024,
+       1,
+       207,
+       "cb5fb09dfe07b4a7a75e55d2eabadecb514f7d7fc5c050e4686ddfcca9105dff",
+       0,
+       0,
+       0
+      ],
+      [
+       4096,
+       4096,
+       1024,
+       1,
+       205,
+       "ef1ced424f1668e644cc32ee45e4655bd9a26ba6314edb2e182711d8ca168bbd",
+       0,
+       0,
+       0
+      ],
+      [
+       5120,
+       5120,
+       1024,
+       1,
+       210,
+       "e78a4efe296f9dc63524bbad9caeaeae274b834e94c58829f18284bdbdda8740",
+       0,
+       0,
+       0
+      ],
+      [
+       6144,
+       6144,
+       1024,
+       1,
+       207,
+       "ccc48632305f9a0da3f54bc4cde68e9a9f0bad369417aac79063a18c038b0684",
+       0,
+       0,
+       0
+      ],
+      [
+       7168,
+       7168,
+       1024,
+       1,
+       216,
+       "9f9801da15f97ed71bb0cad022f0c9becb4aee4b64cbecc6639e8ff5b839bf19",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 2,
+     "index": 1,
+     "kind": "audio",
+     "language": "und",
+     "packet_count": 95,
+     "packets_sha256": "8a380d77dbc7174ee2161be37422be739fa33257dc890905e936fb120c0f77f1",
+     "sample_rate": 48000,
+     "speakers": null,
+     "timescale": 48000,
+     "title": null
+    }
+   ]
+  },
   "h264-frame-count-2398.mp4": {
    "remux": {
     "tracks": [
@@ -15964,6 +18324,244 @@
      "timescale": 15360,
      "title": null,
      "width": 160
+    }
+   ]
+  },
+  "h264-long-b-runs.mp4": {
+   "remux": {
+    "tracks": [
+     {
+      "attached_pic": false,
+      "codec": "h264",
+      "codec_tag": "avc1",
+      "color": null,
+      "default": true,
+      "discarded": 0,
+      "duration": 30720,
+      "first_packets": [
+       [
+        0,
+        -512,
+        512,
+        1,
+        2872,
+        "3e6da75e3088e1a625dbc1cdf0d1be6e2e696c0d9a35e540c2350aa91f337327",
+        0,
+        0,
+        0
+       ],
+       [
+        4608,
+        0,
+        512,
+        0,
+        1091,
+        "d334d02e1a63c38e16dabb009fee8854b5c308cb427c888776ab0f04ab7a2564",
+        0,
+        0,
+        0
+       ],
+       [
+        512,
+        512,
+        512,
+        0,
+        365,
+        "1dafd213e5ff8a35f60e64829e4f52e50cc106f19faa23b56530f4e66b88a148",
+        0,
+        0,
+        0
+       ],
+       [
+        1024,
+        1024,
+        512,
+        0,
+        371,
+        "9bad374660908bce7ea17307aed43d560940f29edf27dcd50160b480ae6a8c20",
+        0,
+        0,
+        0
+       ],
+       [
+        1536,
+        1536,
+        512,
+        0,
+        292,
+        "6235702b0a53d453115fa15730f3b8f806fa5ad78c95a131d1d50e5b9ea05ed7",
+        0,
+        0,
+        0
+       ],
+       [
+        2048,
+        2048,
+        512,
+        0,
+        487,
+        "abfe3f235a5fb09d19adc1a86fbc9ff64f31dac6879dfd29c11396eb207130ca",
+        0,
+        0,
+        0
+       ],
+       [
+        2560,
+        2560,
+        512,
+        0,
+        400,
+        "536de954ce12ab419555fdc802f0913f89c1b780b9d5dd16207d994ba0d956b9",
+        0,
+        0,
+        0
+       ],
+       [
+        3072,
+        3072,
+        512,
+        0,
+        297,
+        "8f35cb840de790a66f5f87d795734b283e8fe4d52d952a8167f82883cc5a03b0",
+        0,
+        0,
+        0
+       ]
+      ],
+      "handler": "VideoHandler",
+      "height": 96,
+      "id": 1,
+      "index": 0,
+      "kind": "video",
+      "language": "und",
+      "orientation": {
+       "mirror": false,
+       "rotation": 0
+      },
+      "packet_count": 60,
+      "packets_sha256": "38b0a17cfe2fe25e5aacc6c7efb7cea7bf52b05ad16429638fb3ce9d6757730a",
+      "sar": "1:1",
+      "timescale": 15360,
+      "title": null,
+      "width": 128
+     }
+    ]
+   },
+   "tracks": [
+    {
+     "attached_pic": false,
+     "codec": "h264",
+     "codec_tag": "avc1",
+     "color": null,
+     "default": true,
+     "discarded": 0,
+     "duration": 30720,
+     "first_packets": [
+      [
+       0,
+       -512,
+       512,
+       1,
+       2872,
+       "3e6da75e3088e1a625dbc1cdf0d1be6e2e696c0d9a35e540c2350aa91f337327",
+       0,
+       0,
+       0
+      ],
+      [
+       4608,
+       0,
+       512,
+       0,
+       1091,
+       "d334d02e1a63c38e16dabb009fee8854b5c308cb427c888776ab0f04ab7a2564",
+       0,
+       0,
+       0
+      ],
+      [
+       512,
+       512,
+       512,
+       0,
+       365,
+       "1dafd213e5ff8a35f60e64829e4f52e50cc106f19faa23b56530f4e66b88a148",
+       0,
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       512,
+       0,
+       371,
+       "9bad374660908bce7ea17307aed43d560940f29edf27dcd50160b480ae6a8c20",
+       0,
+       0,
+       0
+      ],
+      [
+       1536,
+       1536,
+       512,
+       0,
+       292,
+       "6235702b0a53d453115fa15730f3b8f806fa5ad78c95a131d1d50e5b9ea05ed7",
+       0,
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       512,
+       0,
+       487,
+       "abfe3f235a5fb09d19adc1a86fbc9ff64f31dac6879dfd29c11396eb207130ca",
+       0,
+       0,
+       0
+      ],
+      [
+       2560,
+       2560,
+       512,
+       0,
+       400,
+       "536de954ce12ab419555fdc802f0913f89c1b780b9d5dd16207d994ba0d956b9",
+       0,
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       512,
+       0,
+       297,
+       "8f35cb840de790a66f5f87d795734b283e8fe4d52d952a8167f82883cc5a03b0",
+       0,
+       0,
+       0
+      ]
+     ],
+     "handler": "VideoHandler",
+     "height": 96,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": "und",
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 60,
+     "packets_sha256": "38b0a17cfe2fe25e5aacc6c7efb7cea7bf52b05ad16429638fb3ce9d6757730a",
+     "sar": "1:1",
+     "timescale": 15360,
+     "title": null,
+     "width": 128
     }
    ]
   },

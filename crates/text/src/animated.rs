@@ -18,7 +18,7 @@ use super::{
 };
 use crate::coverage::Window;
 use crate::distance::DISTANCE_BYTES;
-use crate::work::{self, Work};
+use crate::work::{self, Budget, Work};
 use std::ops::Range;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
@@ -1042,14 +1042,15 @@ impl TextRasterizer {
         let mut drawing = std::collections::HashSet::new();
         let mut tile_bytes = 0_u64;
         let mut most_distance_bytes = 0_u64;
-        let mut work = Work::default();
+        let budget = Budget::of_picture(request.picture_pixels);
+        let mut work = Work::within(&budget);
         for (index, cluster) in planned.iter().enumerate() {
             let Some(cluster) = cluster else {
                 continue;
             };
             let strokes = cluster_strokes(index);
             let reach = stroke_radius(strokes).map_or(0, disc_extent);
-            if !cache.contains(cluster.key) && drawing.insert(cluster.key) {
+            if drawing.insert(cluster.key) {
                 tile_bytes = tile_bytes.saturating_add(cluster.drawing_bytes(strokes.len(), reach));
                 most_distance_bytes =
                     most_distance_bytes.max(distance_bytes(cluster.bounds, strokes.len(), reach));
@@ -1073,8 +1074,13 @@ impl TextRasterizer {
             work.charge_bands(padded_area(*bounds, reach), strokes.len())?;
             work.charge(drawing_bytes(*bounds, 2, strokes.len(), reach))?;
         }
-        if tile_bytes.saturating_add(most_distance_bytes) > MAX_REQUEST_TILE_BYTES {
-            return Err(TextRasterError::TooLarge);
+        work.check()?;
+        let needed = tile_bytes.saturating_add(most_distance_bytes);
+        if needed > budget.tile_bytes {
+            return Err(TextRasterError::LettersTooLarge {
+                needed,
+                allowed: budget.tile_bytes,
+            });
         }
         let decorations = decorations
             .iter()
@@ -1906,9 +1912,6 @@ impl GroupBox {
 /// per pixel, about twice a static raster.
 const MAX_ANIMATED_PIXELS: u64 = 1 << 25;
 
-/// Most bytes the tiles one request draws (those not cached) may take while drawn.
-const MAX_REQUEST_TILE_BYTES: u64 = 256 << 20;
-
 /// Most bytes the tile cache holds.
 const MAX_TILE_CACHE_BYTES: usize = 64 << 20;
 
@@ -2104,10 +2107,6 @@ impl DrawnCluster {
 const MAX_CACHED_CLUSTERS: usize = 4_096;
 
 impl TileCache {
-    fn contains(&self, key: u64) -> bool {
-        self.entries.contains_key(&key)
-    }
-
     fn get(&mut self, key: u64) -> Option<Arc<DrawnCluster>> {
         self.next_use += 1;
         let use_now = self.next_use;
@@ -2543,9 +2542,13 @@ mod tests {
         assert!(cache.get(0).is_some());
         cache.insert(6, &drawn(tile));
         assert!(cache.bytes() <= MAX_TILE_CACHE_BYTES);
-        assert!(cache.contains(0) && cache.contains(6) && !cache.contains(1));
+        assert!(
+            cache.entries.contains_key(&0)
+                && cache.entries.contains_key(&6)
+                && !cache.entries.contains_key(&1)
+        );
         cache.insert(7, &drawn(MAX_TILE_CACHE_BYTES / 4 + 1));
-        assert!(!cache.contains(7));
+        assert!(!cache.entries.contains_key(&7));
         cache.insert(6, &drawn(tile));
         assert!(cache.bytes() <= MAX_TILE_CACHE_BYTES);
         cache.clear();

@@ -824,6 +824,186 @@ test("a file that stops taking writes while the export finishes fails it as stal
   assert.equal(file.committed, null);
 });
 
+function countedDestination(onWrite) {
+  const counts = { writes: 0, aborts: 0, closes: 0 };
+  const writable = new WritableStream({
+    start(controller) {
+      controller.signal.addEventListener("abort", () => (counts.aborts += 1));
+    },
+    write: () => onWrite((counts.writes += 1)),
+    close: () => void (counts.closes += 1),
+  });
+  return { counts, destination: { kind: "stream", writable } };
+}
+
+const hangsAt = (at) => (write) =>
+  write >= at ? new Promise(() => {}) : undefined;
+
+const DESTINATION_STALLED = {
+  code: "GPU_TIMEOUT",
+  phase: "mux",
+  stage: "destination-stalled",
+  resource: "unknown",
+};
+
+const soundBlock = (index) => ({
+  sourceId: "mix",
+  startSample: BigInt(index * 4_800),
+  generation: 0,
+  sampleRate: 48_000,
+  channels: [new Float32Array(4_800), new Float32Array(4_800)],
+});
+
+const pictureFrame = (index) => ({
+  index: BigInt(index),
+  timeTicks: BigInt(index) * 4_000n,
+  frame: new TestVideoFrame(),
+});
+
+async function writeUntilRefused(write) {
+  for (let index = 0; index < 280; index += 1) {
+    const result = await settlesWithin(write(index), 3_000);
+    if (result.pending) assert.fail(`write ${index} is pending`);
+    if (result.error) return result.error;
+  }
+  return assert.fail("every write was taken");
+}
+
+test("a destination that takes no more data fails the write that waits for it", async () => {
+  const wav = { container: "wav", audioCodec: "pcm-s16" };
+  const cases = [
+    ["video", { video: true }, {}, 6],
+    ["opus", { audio: true }, {}, 6],
+    ["pcm", {}, wav, 6],
+    ["the first write", { video: true }, { container: "webm" }, 1],
+  ];
+  for (const [name, tracks, options, at] of cases) {
+    const { counts, destination } = countedDestination(hangsAt(at));
+    const sink = streamSink(null, tracks, {
+      ...options,
+      durationSeconds: 60,
+      stallTimeoutMs: 50,
+      destination,
+    });
+    const error = await writeUntilRefused((index) =>
+      tracks.video
+        ? sink.writeVideo(pictureFrame(index))
+        : sink.writeAudio(soundBlock(index)),
+    );
+    assert.equal(error.code, "ENCODE_STALLED", `${name}: ${error}`);
+    assert.deepEqual(error.failure, DESTINATION_STALLED, name);
+    assert.match(
+      error.message,
+      /destination stalled: no write taken for \d+ ms/,
+    );
+    const aborted = await settlesWithin(sink.abort(error), 200);
+    assert.ok("value" in aborted, `${name}: the abort waits`);
+    assert.equal(counts.aborts, 1, name);
+    assert.equal(counts.closes, 0, name);
+  }
+});
+
+test("an export into a destination that hangs fails and discards once", async () => {
+  const { counts, destination } = countedDestination(hangsAt(6));
+  const sink = streamSink(
+    null,
+    { video: true },
+    {
+      stallTimeoutMs: 50,
+      destination,
+    },
+  );
+  const result = await settlesWithin(
+    exportToSink(exporter(280), sink, async () => {}),
+    3_000,
+  );
+  const stalled = result.error?.cause ?? result.error;
+  assert.deepEqual(stalled?.failure, DESTINATION_STALLED);
+  assert.equal(counts.aborts, 1);
+  assert.equal(counts.closes, 0);
+});
+
+test("a cancel while the destination hangs waits no longer than the stall time", async () => {
+  const { counts, destination } = countedDestination(hangsAt(6));
+  const sink = streamSink(
+    null,
+    { video: true },
+    {
+      stallTimeoutMs: 400,
+      destination,
+    },
+  );
+  const controller = new AbortController();
+  const running = exportToSink(exporter(280), sink, async () => {}, {
+    signal: controller.signal,
+  });
+  while (counts.writes < 6) await new Promise((resolve) => setTimeout(resolve));
+  controller.abort();
+  const result = await settlesWithin(running, 3_000);
+  assert.equal(result.error?.name, "ExportAbortedError");
+  assert.equal(counts.aborts, 1);
+});
+
+test("a slow destination that keeps taking data is not taken to be stalled", async () => {
+  const { counts, destination } = countedDestination(
+    () => new Promise((resolve) => setTimeout(resolve, 40)),
+  );
+  const sink = streamSink(
+    null,
+    { video: true },
+    {
+      stallTimeoutMs: 50,
+      destination,
+    },
+  );
+  await exportToSink(exporter(280), sink, async () => {});
+  assert.ok(counts.writes > 15, String(counts.writes));
+  assert.equal(counts.aborts, 0);
+  assert.equal(counts.closes, 1);
+});
+
+test("time a frozen page spends does not count against the destination", async () => {
+  let taken;
+  const { destination } = countedDestination((write) =>
+    write === 6 ? new Promise((resolve) => (taken = resolve)) : undefined,
+  );
+  const sink = streamSink(
+    null,
+    { video: true },
+    {
+      stallTimeoutMs: 2_000,
+      destination,
+    },
+  );
+  const now = performance.now;
+  let frozenMs = 0;
+  performance.now = () => now.call(performance) + frozenMs;
+  try {
+    const running = exportToSink(exporter(280), sink, async () => {});
+    while (taken === undefined)
+      await new Promise((resolve) => setTimeout(resolve));
+    frozenMs = 60_000;
+    setTimeout(taken, 400);
+    await running;
+  } finally {
+    performance.now = now;
+  }
+  assert.equal(sink.output?.kind, "stream");
+});
+
+test("time between writes does not count against an encoder that holds frames", async () => {
+  const sink = streamSink(swapFile(), { video: true }, { stallTimeoutMs: 400 });
+  await withEncoders({ stall: "flush" }, async () => {
+    await sink.writeVideo(pictureFrame(0));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    encoders.stall = null;
+    encoders.delayMs = 300;
+    for (let index = 1; index <= 5; index += 1)
+      await sink.writeVideo(pictureFrame(index));
+  });
+  await sink.abort(new Error("done"));
+});
+
 test("a 10-bit export asks for a codec level that holds its picture size", async () => {
   const levelOf = {
     vp9: (codec) => Number(codec.split(".")[2]) / 10,

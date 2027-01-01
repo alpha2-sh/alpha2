@@ -16,7 +16,7 @@ Children one after another, with transitions between them.
 | `enter` | [`Motion`](motion.md#motion)` \| null` | optional |  | How it comes in at its start. |
 | `exit` | [`Motion`](motion.md#motion)` \| null` | optional |  | How it goes out, ending at its end. |
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
-| `transition` | [`TransitionChoice`](#transitionchoice)` \| null` | optional |  | What joins neighbors: a transition overlaps them by its duration, and their sound crosses over it. Default `none`. Only single pictures (media, text, color, layout) can transition into each other; anything else, or a part shorter than the transition, joins by crossfade. |
+| `transition` | [`TransitionChoice`](#transitionchoice)` \| null` | optional |  | What joins neighbors: a transition overlaps them by its duration, and their sound crosses over it. Default `none`. Any two nodes join as one picture each. A node that changes what is under it at the join (an adjustment, or a blend mode other than `normal`) is not one picture: it takes only a crossfade, which then fades each of its layers. |
 
 ## stack
 
@@ -172,7 +172,7 @@ A box child with item fields.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `box` | `Record<string, unknown>` | required |  | Item fields of an engine layout box, as it writes them; lengths may be theme lengths. `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused, and so is a field that would replace one the node writes itself, or an `opacity`, `translate` or `scale` that its fades and motions change.<br>A child the layout does not draw itself (a video, a group, a sequence) takes `width`, `height`, `min_width`, `min_height`, `max_width`, `max_height`, `aspect_ratio`, `margin`, `flex_grow`, `flex_shrink`, `flex_basis`, `align_self`, `justify_self`, `grid_column`, `grid_row` and `border_radius`; any other field is refused. |
+| `box` | `Record<string, unknown>` | required |  | Item fields of an engine layout box, as it writes them; lengths may be theme lengths. `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused, and so is a field that would replace one the node writes itself, or an `opacity`, `translate` or `scale` that its fades and motions change.<br>A child the layout does not draw itself (a video, a group, a sequence) takes `width`, `height`, `min_width`, `min_height`, `max_width`, `max_height`, `aspect_ratio`, `margin`, `flex_grow`, `flex_shrink`, `flex_basis`, `align_self`, `justify_self`, `grid_column`, `grid_row` and `border_radius`; any other field is refused.<br>A picture or video with only a `width` or only a `height` takes the other side from its own shape, unless it has an `aspect_ratio`, or the other side is stretched or flexed by the box it is in. A percentage `width` in a row that stretches its children takes the row's height. |
 | `node` | [`Node`](spec.md#node) | required |  | The node. |
 
 ## BoxBorder

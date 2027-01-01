@@ -6,7 +6,7 @@
 
 // The distance from `p` to the nearest border of its tile.
 fn grid_flip_delta(p: vec2f, size: vec2f) -> f32 {
-    let position = floor(size * p);
+    let position = builtin_grid_cell(p, size);
     let tile = vec2f(1.0 / size.x, 1.0 / size.y);
     let top = tile.y * (position.y + 1.0);
     let bottom = tile.y * position.y;
@@ -21,7 +21,7 @@ fn gl_transition(p: vec2f) -> vec4f {
     let size = max(floor(params.size), vec2f(1.0));
     let divider = min(1.0 / size.x, 1.0 / size.y) * params.divider_width;
     let bg = builtin_premultiply(params.bg_color);
-    let position = floor(size * p);
+    let position = builtin_grid_cell(p, size);
     let r = builtin_unit(builtin_hash3(builtin_cell(position.x), builtin_cell(position.y), 0u)) - params.randomness;
     let flip = (progress() - params.pause) / (1.0 - params.pause * 2.0);
     let cp = builtin_smoothstep(0.0, 1.0 - r, flip);

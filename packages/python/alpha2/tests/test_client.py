@@ -925,6 +925,127 @@ def test_cancellation_returns_only_after_the_host_process_exits(
         assert exit_marker.read_text() == "exited"
 
 
+PROGRESSING_HOST = """
+def answer(request):
+    if request["operation"] == "export":
+        send(request, type="progress", phase="frames", completed=1, total=2)
+        time.sleep(0.5)
+        send(request, ok=True, result={"output": request["output"]})
+    else:
+        send(request, ok=True, result={"status": "ready", "stills": [], "renderer": "cpu"})
+serve(answer)
+"""
+
+
+def on_a_thread(call: Callable[[], Any]) -> threading.Thread:
+    thread = threading.Thread(target=call, daemon=True)
+    thread.start()
+    return thread
+
+
+def nested_calls(client: HostClient) -> dict[str, Callable[[], Any]]:
+    return {
+        "export": lambda: client.export(**export_args("nested.mp4")),
+        "capabilities": client.capabilities,
+    }
+
+
+@pytest.mark.parametrize("operation", ["export", "capabilities"])
+def test_a_nested_call_that_no_host_can_ever_take_is_refused_at_once(
+    tmp_path: Path, fake_host: FakeHost, operation: str
+) -> None:
+    client = HostClient(host_path=fake_host(tmp_path, PROGRESSING_HOST))
+    refused: list[tuple[Alpha2HostError, float]] = []
+    failed: list[Alpha2HostError] = []
+
+    def nest(_: object) -> None:
+        started = time.monotonic()
+        try:
+            nested_calls(client)[operation]()
+        except Alpha2HostError as error:
+            refused.append((error, time.monotonic() - started))
+            raise
+
+    def export() -> None:
+        try:
+            client.export(**export_args("out.mp4", on_progress=nest))
+        except Alpha2HostError as error:
+            failed.append(error)
+
+    on_a_thread(export).join(10)
+    assert len(failed) == 1, "the export waits for itself"
+    [(refusal, seconds)] = refused
+    assert refusal.code == "INVALID_INPUT" and "concurrency" in str(refusal)
+    assert seconds < 1
+    assert failed[0].code == "PROGRESS_CALLBACK_FAILED" and failed[0].__cause__ is refusal
+    assert nested_calls(client)[operation]()
+
+
+@pytest.mark.parametrize("operation", ["export", "capabilities"])
+def test_a_nested_call_that_a_host_can_take_is_answered(
+    tmp_path: Path, fake_host: FakeHost, operation: str
+) -> None:
+    host_path = fake_host(tmp_path, PROGRESSING_HOST)
+    wide = HostClient(host_path=host_path, concurrency=2)
+    narrow = HostClient(host_path=host_path)
+    for outer, inner in ((narrow, HostClient(host_path=host_path)), (wide, wide)):
+        answers: list[Any] = []
+        outer.export(
+            **export_args(
+                "out.mp4",
+                on_progress=lambda _, inner=inner, answers=answers: answers.append(
+                    nested_calls(inner)[operation]()
+                ),
+            )
+        )
+        assert len(answers) == 1 and answers[0]
+
+
+def test_a_nested_call_waits_for_a_host_that_another_request_will_free(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    client = HostClient(host_path=fake_host(tmp_path, PROGRESSING_HOST), concurrency=2)
+    running = threading.Event()
+    other = on_a_thread(
+        lambda: client.export(**export_args("other.mp4", on_progress=lambda _: running.set()))
+    )
+    assert running.wait(10)
+    answers: list[Any] = []
+    client.export(
+        **export_args(
+            "out.mp4",
+            on_progress=lambda _: answers.append(client.export(**export_args("nested.mp4"))),
+        )
+    )
+    other.join(10)
+    assert len(answers) == 1
+
+
+def test_of_two_requests_that_both_call_in_the_second_is_refused_and_the_first_answered(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    client = HostClient(host_path=fake_host(tmp_path, PROGRESSING_HOST), concurrency=2)
+    both_run = threading.Barrier(2, timeout=10)
+    outcomes: list[str] = []
+
+    def export(name: str) -> None:
+        def nest(_: object) -> None:
+            both_run.wait()
+            client.export(**export_args(f"nested-{name}.mp4"))
+
+        try:
+            client.export(**export_args(f"{name}.mp4", on_progress=nest))
+            outcomes.append("answered")
+        except Alpha2HostError as error:
+            cause = error.__cause__
+            outcomes.append(cause.code if isinstance(cause, Alpha2HostError) else error.code)
+
+    threads = [on_a_thread(lambda name=name: export(name)) for name in ("a", "b")]
+    for thread in threads:
+        thread.join(10)
+    assert sorted(outcomes) == ["INVALID_INPUT", "answered"]
+
+
 def test_ctrl_c_ends_the_host_before_the_interrupt_goes_on(
     tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
 ) -> None:

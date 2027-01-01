@@ -2122,6 +2122,7 @@ function scrubbedWorker() {
     worker.requests.push(message);
     worker.seeks.push({
       tick: message.tick,
+      sentAt: performance.now(),
       provisional: message.provisional,
       nearest: () =>
         reply(message, {
@@ -2252,11 +2253,11 @@ test(
     const ran = [];
     for (let count = 1; count <= 4; count += 1) {
       await until(() => worker.seeks.length === count);
-      const reached = performance.now();
+      const { sentAt } = worker.seeks.at(-1);
       if (count === 3) worker.seeks.at(-1).nearest();
       sought.push(bridge.seek(4000 * (count + 1)));
       await until(() => cancelled.length === count);
-      ran.push(cancelled.at(-1) - reached);
+      ran.push(cancelled.at(-1) - sentAt);
       assert.equal(await sought[count - 1], false);
     }
     assert.ok(ran[0] >= 90, `${ran}`);

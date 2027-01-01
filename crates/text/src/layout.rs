@@ -9,7 +9,9 @@ use crate::fonts::Faces;
 use crate::outline::{Drawing, DrawingKey, drawing_key};
 use crate::paint;
 use crate::runs;
-use crate::shaping::{Cluster, ShapedGlyph, clusters, segments, shape_paragraph};
+use crate::shaping::{
+    Cluster, SOFT_HYPHEN, ShapedGlyph, clusters, hyphen, segments, shape_paragraph,
+};
 use crate::types::{
     BoxExtent, TextBackground, TextRasterRequest, advance, box_height, half_leading,
 };
@@ -295,6 +297,7 @@ pub(crate) struct ShapedParagraph<'a> {
     pub(crate) bidi: ParagraphBidiInfo<'a>,
     pub(crate) glyphs: Vec<ShapedGlyph>,
     pub(crate) clusters: Vec<Cluster>,
+    hyphens: HashMap<u16, Vec<ShapedGlyph>>,
 }
 
 impl<'a> ShapedParagraph<'a> {
@@ -311,12 +314,31 @@ impl<'a> ShapedParagraph<'a> {
         let bidi = ParagraphBidiInfo::new(text, level);
         let segments = segments(text, shaping, look_of);
         let glyphs = shape_paragraph(faces, text, &bidi, shaping, &segments, policy);
-        let clusters = clusters(&glyphs, text, shaping, look_of);
+        let mut clusters = clusters(&glyphs, text, shaping, look_of);
+        let mut hyphens = HashMap::new();
+        for index in 0..clusters.len() {
+            let end = clusters
+                .get(index + 1)
+                .map_or(text.len(), |next| next.start);
+            let cluster = &mut clusters[index];
+            // HarfBuzz gives the character no glyph of its own in a font without a space.
+            if text
+                .get(cluster.start..end)
+                .is_some_and(|text| text.ends_with(SOFT_HYPHEN))
+            {
+                let look = cluster.look;
+                let glyphs: &Vec<ShapedGlyph> = hyphens
+                    .entry(look)
+                    .or_insert_with(|| hyphen(faces, shaping, look));
+                cluster.hyphen_advance = glyphs.iter().map(|glyph| glyph.advance).sum();
+            }
+        }
         Self {
             text,
             bidi,
             glyphs,
             clusters,
+            hyphens,
         }
     }
 
@@ -329,7 +351,12 @@ impl<'a> ShapedParagraph<'a> {
         spans: &mut Vec<ClusterSpan>,
     ) -> LaidLine {
         self.push_spans(range.clone(), cluster_base, line, spans);
-        self.position(range, cluster_base)
+        let hyphen = if hyphen_width(&self.clusters, &range) > 0.0 {
+            &self.hyphens[&self.clusters[range.end - 1].look]
+        } else {
+            [].as_slice()
+        };
+        self.position(range, cluster_base, hyphen)
     }
 
     /// [`Self::place`] for the last line a clamp keeps, shortened so `mark` fits after it within
@@ -359,12 +386,12 @@ impl<'a> ShapedParagraph<'a> {
             look: 0,
             ellipsis: true,
         });
-        let mut laid = self.position(range.start..end, cluster_base);
+        let mut laid = self.position(range.start..end, cluster_base, &[]);
         // The letter spacing of the last kept cluster, which no longer ends the line.
         let gap = self.clusters[range.start..end]
             .last()
             .map_or(0.0, |cluster| cluster.spacing);
-        let mut glyphs = mark.position(0..mark.clusters.len(), 0).glyphs;
+        let mut glyphs = mark.position(0..mark.clusters.len(), 0, &[]).glyphs;
         let shift = if laid.rtl { 0.0 } else { laid.width + gap };
         for glyph in &mut glyphs {
             glyph.cluster = cluster_base + end;
@@ -435,7 +462,12 @@ impl<'a> ShapedParagraph<'a> {
 
     /// The clusters of `range` in visual order, pens from the line's start. Trailing spaces
     /// hang: no width, nothing drawn.
-    pub(crate) fn position(&self, range: Range<usize>, cluster_base: usize) -> LaidLine {
+    pub(crate) fn position(
+        &self,
+        range: Range<usize>,
+        cluster_base: usize,
+        hyphen: &[ShapedGlyph],
+    ) -> LaidLine {
         let clusters = &self.clusters;
         let glyphs = &self.glyphs;
         let has_glyphs = !range.is_empty();
@@ -457,20 +489,33 @@ impl<'a> ShapedParagraph<'a> {
             ..clusters
                 .get(range.end)
                 .map_or(self.text.len(), |next| next.start);
+        // UAX #9 gives a soft hyphen that ends the line the paragraph's level, not its word's.
+        let soft_hyphen = (!hyphen.is_empty()).then(|| bytes.end - SOFT_HYPHEN.len_utf8());
+        let level_from = |byte: usize| {
+            let before = || self.text[..byte].char_indices().next_back();
+            (soft_hyphen == Some(byte))
+                .then(before)
+                .flatten()
+                .map_or(byte, |(before, _)| before)
+        };
         let levels = self.bidi.reordered_levels(bytes);
+        let own = (range.start..end).flat_map(|index| {
+            glyphs[clusters[index].glyphs.clone()]
+                .iter()
+                .map(move |glyph| (glyph, index, glyph.cluster))
+        });
+        let hyphen = hyphen
+            .iter()
+            .filter_map(|glyph| Some((glyph, end - 1, soft_hyphen?)));
+        let logical = own
+            .chain(hyphen)
+            .map(|(glyph, index, byte)| (glyph, index, levels[level_from(byte)].number()))
+            .collect::<Vec<_>>();
         // Letter spacing goes between visual neighbours, never after the line's last cluster.
-        let mut cluster_of = vec![0; clusters[end - 1].glyphs.end];
-        for (index, cluster) in clusters[range.start..end].iter().enumerate() {
-            cluster_of[cluster.glyphs.clone()].fill(range.start + index);
-        }
         let mut x = 0.0_f32;
         let mut previous: Option<usize> = None;
-        for index in visual_order(
-            clusters[range.start].glyphs.start..clusters[end - 1].glyphs.end,
-            |index| levels[glyphs[index].cluster].number(),
-        ) {
-            let glyph = &glyphs[index];
-            let cluster = cluster_of[index];
+        for index in visual_order(0..logical.len(), |index| logical[index].2) {
+            let (glyph, cluster, _) = logical[index];
             if let Some(before) = previous.filter(|&before| before != cluster) {
                 x += clusters[before].spacing;
             }
@@ -522,6 +567,18 @@ fn visual_order(range: Range<usize>, level: impl Fn(usize) -> u8) -> Vec<usize> 
     order
 }
 
+fn hyphen_width(clusters: &[Cluster], range: &Range<usize>) -> f32 {
+    if range.end < clusters.len() && range.len() > 1 {
+        clusters[range.end - 1].hyphen_advance
+    } else {
+        0.0
+    }
+}
+
+pub(crate) fn line_width(clusters: &[Cluster], range: &Range<usize>) -> f32 {
+    advance(&clusters[range.clone()]) + hyphen_width(clusters, range)
+}
+
 /// Breaks clusters into lines no wider than `max_width` (non-positive does not wrap) at the
 /// last fitting opportunity, else between clusters. Hanging spaces never overflow a line.
 pub(crate) fn break_lines(clusters: &[Cluster], max_width: f32) -> Vec<Range<usize>> {
@@ -530,21 +587,35 @@ pub(crate) fn break_lines(clusters: &[Cluster], max_width: f32) -> Vec<Range<usi
     let mut x = 0.0_f32;
     // Latest break opportunity and the pen position there.
     let mut opportunity: Option<(usize, f32)> = None;
+    let past_carried_soft_hyphen = |start: usize, index: usize| {
+        index > start + usize::from(clusters[start].hyphen_advance > 0.0)
+    };
+    let before_soft_hyphen = |start: usize, index: usize| {
+        if clusters[index - 1].hyphen_advance > 0.0 && index - 1 > start {
+            index - 1
+        } else {
+            index
+        }
+    };
     for (index, cluster) in clusters.iter().enumerate() {
-        if cluster.break_before && index > start {
-            opportunity = Some((index, x));
+        if cluster.break_before && past_carried_soft_hyphen(start, index) {
+            let hyphen = clusters[index - 1].hyphen_advance;
+            if hyphen == 0.0 || x + hyphen <= max_width {
+                opportunity = Some((index, x));
+            }
         }
         let fits = |x: f32| x + cluster.width - cluster.spacing <= max_width;
-        if max_width > 0.0 && !cluster.hangs && index > start && !fits(x) {
-            let (end, width) = opportunity.unwrap_or((index, x));
+        if max_width > 0.0 && !cluster.hangs && past_carried_soft_hyphen(start, index) && !fits(x) {
+            let (end, width) = opportunity.unwrap_or_else(|| (before_soft_hyphen(start, index), x));
             lines.push(start..end);
             start = end;
             x -= width;
             opportunity = None;
             // The carried-over text is still too wide, so break again before this cluster.
-            if index > start && !fits(x) {
-                lines.push(start..index);
-                start = index;
+            if past_carried_soft_hyphen(start, index) && !fits(x) {
+                let end = before_soft_hyphen(start, index);
+                lines.push(start..end);
+                start = end;
                 x = 0.0;
             }
         }

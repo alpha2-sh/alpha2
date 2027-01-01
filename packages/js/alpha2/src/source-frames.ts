@@ -99,7 +99,7 @@ export class SourceFrames {
     this.#acceleration =
       softwareRefusal === undefined ? "prefer-software" : "no-preference";
     this.#clock = clock;
-    this.#sink = new PictureSink(track, clock.grid, {
+    this.#sink = new PictureSink(track, clock, {
       hardwareAcceleration: this.#acceleration,
     });
     this.#orientation = orientation;
@@ -161,7 +161,7 @@ export class SourceFrames {
         await streamChromaSiting(track, packets, binding),
         await track.getColorSpace(),
         await streamSampleAspect(track, packets, binding),
-        await readPictureClock(track, binding),
+        await readPictureClock(resource, track, binding),
         declared,
       );
     } catch (error) {
@@ -192,7 +192,7 @@ export class SourceFrames {
           : (cause) => {
               this.#softwareRefusal = `${cause.name}: ${cause.message}`;
               this.#acceleration = "no-preference";
-              this.#sink = new PictureSink(this.#track, this.#clock.grid, {
+              this.#sink = new PictureSink(this.#track, this.#clock, {
                 hardwareAcceleration: "no-preference",
               });
               return Promise.resolve();

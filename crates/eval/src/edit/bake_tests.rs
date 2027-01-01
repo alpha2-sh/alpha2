@@ -253,13 +253,12 @@ fn baking_a_parameter_of_a_host_effect_is_refused() {
     ));
 }
 
-fn source_linear() -> Project {
+fn source_linear(times: &Value, values: &Value) -> Project {
     let mut document = corpus();
-    let second = 30 * FRAME;
     document["data"].as_array_mut().expect("data").push(json!({
         "id": "fade", "anchor": { "type": "source", "source_id": "v" }, "kind": "scalars",
         "interpolation": "linear", "channels": ["x"],
-        "times": [0, second, 2 * second, 3 * second], "values": [0.0, 0.2, 0.6, 1.0] }));
+        "times": times, "values": values }));
     for track in document["timeline"]["tracks"]
         .as_array_mut()
         .expect("tracks")
@@ -277,13 +276,43 @@ fn source_linear() -> Project {
 
 #[test]
 fn baking_linear_source_data_keeps_moving_until_the_clip_ends() {
-    let project = source_linear();
+    assert_opacities_bake_as_live(&rising());
+}
+
+fn rising() -> Project {
+    let second = 30 * FRAME;
+    source_linear(
+        &json!([0, second, 2 * second, 3 * second]),
+        &json!([0.0, 0.2, 0.6, 1.0]),
+    )
+}
+
+#[test]
+fn baking_lost_samples_holds_and_jumps_as_live_through_every_kind_of_clip() {
+    let times = (0..30).map(|at| at * 3 * FRAME).collect::<Vec<_>>();
+    let values = (0..30)
+        .map(|at| match at % 9 {
+            3..=5 | 7 => Value::Null,
+            _ => json!(f64::from((at * 7) % 11) / 100.0),
+        })
+        .collect::<Vec<_>>();
+    for lost_first in [false, true] {
+        let mut values = values.clone();
+        if lost_first {
+            values[0] = Value::Null;
+            values[29] = Value::Null;
+        }
+        assert_opacities_bake_as_live(&source_linear(&json!(times), &json!(values)));
+    }
+}
+
+fn assert_opacities_bake_as_live(project: &Project) {
     let clips = ["fwd", "fast", "slow", "rev", "rep", "pp", "frz", "ta"];
     let targets = clips
         .iter()
         .map(|clip| json!({ "clip": clip, "property": "visual.opacity" }))
         .collect::<Vec<_>>();
-    let (edited, _) = apply(&project, &bake_request(&json!(targets))).expect("bake");
+    let (edited, _) = apply(project, &bake_request(&json!(targets))).expect("bake");
     let opacities = |project: &Project, tick: i64| {
         let index = ActiveIndex::build(project).expect("index");
         let frame = evaluate(project, &index, MediaTime(tick)).expect("frame");
@@ -304,7 +333,7 @@ fn baking_linear_source_data_keeps_moving_until_the_clip_ends() {
         .max()
         .expect("clips");
     for tick in (0..last).step_by(97).chain([last - 1]) {
-        let (live, baked) = (opacities(&project, tick), opacities(&edited, tick));
+        let (live, baked) = (opacities(project, tick), opacities(&edited, tick));
         for ((id, live), baked) in clips.iter().zip(live).zip(baked) {
             assert!(
                 live.zip(baked)
@@ -315,9 +344,170 @@ fn baking_linear_source_data_keeps_moving_until_the_clip_ends() {
     }
 }
 
+fn half_speed_look(points: &Value, levels: &Value) -> Project {
+    let second = 30 * FRAME;
+    let times = (0..11).map(|at| at * second / 2).collect::<Vec<_>>();
+    let through = json!({ "node": "clip" });
+    load(&json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+        "data": [
+            { "id": "pts", "anchor": { "type": "source", "source_id": "v" }, "kind": "points",
+              "interpolation": "linear", "channels": ["a", "b", "c"], "times": times, "values": points },
+            { "id": "level", "anchor": { "type": "source", "source_id": "v" }, "kind": "scalars",
+              "interpolation": "linear", "channels": ["x"], "times": times, "values": levels } ],
+        "compositions": [{ "id": "look", "output": "mask", "nodes": [
+            { "id": "clip", "op": { "type": "clip" } },
+            { "id": "fx", "op": { "type": "effect", "input": "clip", "effect": {
+                "id": "alpha2.effect.color-controls", "version": 1, "params": {
+                    "exposure": { "mode": "data", "data": "level", "channel": "x", "via": through } } } } },
+            { "id": "move", "op": { "type": "transform", "input": "fx", "transform": {
+                "position": { "mode": "data", "data": "pts", "channel": "a", "space": "picture", "via": through },
+                "rotation_degrees": { "mode": "data", "data": "level", "channel": "x", "via": through } } } },
+            { "id": "mask", "op": { "type": "shape_mask", "input": "move", "masks": [{
+                "shape": { "type": "path", "path": { "mode": "data", "data": "pts",
+                    "channels": ["a", "b", "c"], "space": "picture", "via": through } } }] } }
+        ] }],
+        "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": [{
+            "id": "c0", "source_id": "v",
+            "timeline_range": { "start": 0, "end": 10 * second },
+            "source_range": { "start": 0, "end": 5 * second },
+            "time_map": { "type": "curve", "keyframes": [
+                { "time": 0, "source_time": 0, "interpolation": { "type": "linear" } },
+                { "time": 10 * second, "source_time": 5 * second, "interpolation": { "type": "linear" } } ] },
+            "composition": { "id": "look" } }] }] }
+    }))
+}
+
+fn look_values(project: &Project, live: &Project, tick: i64) -> Vec<f64> {
+    let index = ActiveIndex::build(live).expect("index");
+    let frame = evaluate(live, &index, MediaTime(tick)).expect("frame");
+    let shown = frame.visual[0].composition.expect("a composition");
+    let (context, time) = (shown.step_data(shown.plan().steps.len() - 1), shown.time());
+    let [_, fx, moved, mask] = &project.compositions[0].nodes[..] else {
+        panic!("four nodes");
+    };
+    let (
+        alpha2_model::NodeOp::Effect { effect, .. },
+        alpha2_model::NodeOp::Transform { transform, .. },
+        alpha2_model::NodeOp::ShapeMask { masks, .. },
+    ) = (&fx.op, &moved.op, &mask.op)
+    else {
+        panic!("an effect, a transform and a mask");
+    };
+    let alpha2_model::EffectValue::Float(exposure) =
+        crate::sample_effect_param(&effect.params["exposure"], time, &context).value
+    else {
+        panic!("a number");
+    };
+    let position = crate::sample_point(&transform.position, time, 16.0 / 9.0, &context);
+    let alpha2_geometry::EvaluatedGeometry::Path(path) =
+        crate::evaluate_geometry(&masks[0].shape, time, 16.0 / 9.0, &context)
+    else {
+        panic!("a path");
+    };
+    [
+        exposure,
+        crate::sample_scalar(&transform.rotation_degrees, time, &context),
+        position.x,
+        position.y,
+    ]
+    .map(f64::from)
+    .into_iter()
+    .chain(
+        path.subpaths[0]
+            .vertices
+            .iter()
+            .flat_map(|vertex| [vertex.point.x, vertex.point.y]),
+    )
+    .collect()
+}
+
+#[test]
+fn baking_lost_samples_holds_numbers_points_and_each_vertex_of_a_path_as_live() {
+    let known = |lost: std::ops::Range<usize>, at: usize| {
+        (!lost.contains(&at)).then_some(if at < 7 { 0.25 } else { 0.75 })
+    };
+    let points = (0..11)
+        .flat_map(|at| [known(3..7, at), known(5..9, at), known(0..0, at)])
+        .flat_map(|x| [x, x.map(|x| x / 2.0)])
+        .collect::<Vec<Option<f64>>>();
+    let levels = (0..11).map(|at| known(3..7, at)).collect::<Vec<_>>();
+    let project = half_speed_look(&json!(points), &json!(levels));
+    let (baked, _) = apply(
+        &project,
+        &bake_request(&json!([
+            { "composition": "look", "node": "fx", "property": "effect.params.exposure" },
+            { "composition": "look", "node": "move", "property": "transform.position" },
+            { "composition": "look", "node": "move", "property": "transform.rotation_degrees" },
+            { "composition": "look", "node": "mask", "property": "masks[0].shape.path" }
+        ])),
+    )
+    .expect("bakes");
+    for frame in 0..300 {
+        let live = look_values(&project, &project, frame * FRAME);
+        let held = look_values(&baked, &project, frame * FRAME);
+        assert_eq!(live.len(), held.len());
+        for (at, (live, held)) in live.iter().zip(&held).enumerate() {
+            assert!(
+                (live - held).abs() < 1e-4,
+                "value {at} of frame {frame}: live {live}, baked {held}"
+            );
+        }
+    }
+}
+
+#[test]
+fn baking_lost_samples_writes_a_key_that_holds_where_they_are_lost_and_no_other() {
+    let keys = |values: &[Option<f64>]| {
+        let mut document = corpus();
+        document["data"].as_array_mut().expect("data").push(json!({
+            "id": "turn", "anchor": { "type": "timeline" }, "kind": "scalars", "interpolation": "linear",
+            "channels": ["x"], "times": [0, 4 * FRAME, 8 * FRAME, 12 * FRAME], "values": values }));
+        document["timeline"]["tracks"][6]["clips"][0]["visual"] = json!({
+            "rotation_degrees": { "mode": "data", "data": "turn", "channel": "x" } });
+        let project = load(&document);
+        let targets = json!([{ "clip": "ta", "property": "visual.rotation_degrees" }]);
+        let (baked, _) = apply(&project, &bake_request(&targets)).expect("bakes");
+        let alpha2_model::Animated::Keyframes { keyframes, .. } =
+            &baked.timeline.tracks[6].clips[0].visual.rotation_degrees
+        else {
+            panic!("keyframes");
+        };
+        keyframes
+            .iter()
+            .map(|key| {
+                let holds = key.interpolation == alpha2_model::Interpolation::Hold;
+                (key.time.ticks() / FRAME, key.value, holds)
+            })
+            .collect::<Vec<_>>()
+    };
+    let moving = |frame: i64, value: f32| (frame, value, false);
+    let holding = |frame: i64, value: f32| (frame, value, true);
+    assert_eq!(
+        keys(&[Some(1.0), Some(2.0), Some(3.0), Some(4.0)]),
+        [
+            moving(0, 1.0),
+            moving(4, 2.0),
+            moving(8, 3.0),
+            moving(12, 4.0)
+        ]
+    );
+    assert_eq!(
+        keys(&[Some(1.0), Some(2.0), None, Some(4.0)]),
+        [
+            moving(0, 1.0),
+            holding(4, 2.0),
+            holding(8, 2.0),
+            moving(12, 4.0)
+        ]
+    );
+}
+
 #[test]
 fn baking_linear_data_read_through_a_time_curve_keys_each_frame_of_a_bend() {
-    let project = source_linear();
+    let project = rising();
     let clips = ["crv", "crv2"];
     let targets = clips
         .iter()

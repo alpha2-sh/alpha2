@@ -2,7 +2,8 @@
 
 use std::f32::consts::TAU;
 
-use super::{Pattern, footprint};
+use super::Pattern;
+use crate::builtins::{PLACED_CHECKERBOARD_ID, PLACED_GRID_ID};
 use crate::cpu::kernels::effects::{saturate, seed};
 use crate::cpu::kernels::{
     CpuKernel, KernelContext, KernelScratch, builtin_aa_pulse, builtin_cell, builtin_hash,
@@ -11,8 +12,8 @@ use crate::cpu::kernels::{
 
 pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
     Some(match id {
-        "alpha2.generator.checkerboard" => &Checkerboard,
-        "alpha2.generator.grid" => &Grid,
+        PLACED_CHECKERBOARD_ID => &Checkerboard,
+        PLACED_GRID_ID => &Grid,
         "alpha2.generator.radial-lines" => &RadialLines,
         _ => return None,
     })
@@ -30,15 +31,15 @@ impl CpuKernel for Checkerboard {
         x0: u32,
         out: &mut [[f32; 4]],
     ) {
-        let rotation = context.float("rotation");
-        let pattern = Pattern::new(context, context.vec2("offset"), rotation);
+        let pattern = Pattern::new(context);
+        let origin = context.vec2("origin");
         let size = context.float("size");
-        let footprint = footprint(&pattern, rotation) / size * 0.5;
+        let footprint = pattern.footprint() / size * 0.5;
         let color_a = builtin_premultiply(context.vec4("color_a"));
         let color_b = builtin_premultiply(context.vec4("color_b"));
         shade_row(context, y, x0, out, |_, uv| {
             let point = pattern.point(uv);
-            let p = [point[0] / size * 0.5, point[1] / size * 0.5];
+            let p = [0, 1].map(|axis| point[axis] / size * 0.5 + origin[axis]);
             let even = p.map(|phase| builtin_aa_pulse(phase, 0.5, footprint));
             let alike = even[0] * even[1] + (1.0 - even[0]) * (1.0 - even[1]);
             mix4(color_b, color_a, alike)
@@ -58,16 +59,16 @@ impl CpuKernel for Grid {
         x0: u32,
         out: &mut [[f32; 4]],
     ) {
-        let rotation = context.float("rotation");
-        let pattern = Pattern::new(context, context.vec2("offset"), rotation);
+        let pattern = Pattern::new(context);
+        let origin = context.vec2("origin");
         let size = context.float("size");
-        let footprint = footprint(&pattern, rotation) / size;
+        let footprint = pattern.footprint() / size;
         let duty = saturate(context.float("line_width") / size);
         let color = builtin_premultiply(context.vec4("color"));
         let background = builtin_premultiply(context.vec4("background"));
         shade_row(context, y, x0, out, |_, uv| {
             let point = pattern.point(uv);
-            let p = [point[0] / size, point[1] / size];
+            let p = [0, 1].map(|axis| point[axis] / size + origin[axis]);
             let across = builtin_aa_pulse(p[0] + duty * 0.5, duty, footprint);
             let down = builtin_aa_pulse(p[1] + duty * 0.5, duty, footprint);
             let coverage = across + down - across * down;

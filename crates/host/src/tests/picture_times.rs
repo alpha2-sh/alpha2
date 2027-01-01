@@ -114,3 +114,32 @@ fn a_clip_of_rounded_times_neither_doubles_nor_drops_a_picture() {
         }
     }
 }
+
+#[test]
+fn a_still_at_the_start_of_an_edit_shows_the_picture_on_screen_there() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let directory = scratch_directory("edit-stills");
+    let mut still = |name: &str, time: i64| {
+        let output = directory.join(format!("{name}-{time}.png"));
+        let request = json!({
+            "protocolVersion": 2, "requestId": "still", "operation": "still",
+            "project": one_clip((30, 1), (0, 120_000)),
+            "assets": {"video": corpus(name)},
+            "stills": [{"time": time, "output": output}]
+        });
+        host.handle(
+            parse_request(&request.to_string()).expect("request"),
+            &mut |_| Ok(()),
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        super::stills::read_png(&output).1
+    };
+    for (time, picture) in [(0, 15), (4_000, 16), (8_000, 17)] {
+        assert!(
+            still("h264-edit-mid-picture.mp4", time)
+                == still("h264-bt709-copy.mp4", picture * 4_000),
+            "{time} does not show picture {picture}"
+        );
+    }
+}

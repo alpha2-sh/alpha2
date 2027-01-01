@@ -229,30 +229,60 @@ fn a_cancel_ends_the_reader_of_its_request() {
 }
 
 #[cfg(target_os = "linux")]
-fn children_of(pid: u32) -> Vec<u32> {
-    std::fs::read_dir(format!("/proc/{pid}/task"))
-        .map(|tasks| {
-            tasks
-                .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("children")).ok())
-                .flat_map(|children| {
-                    children
-                        .split_whitespace()
-                        .filter_map(|child| child.parse().ok())
-                        .collect::<Vec<_>>()
-                })
-                .collect()
+struct ProcessStat {
+    alive: bool,
+    parent: u32,
+    processor_ticks: u64,
+}
+
+#[cfg(target_os = "linux")]
+fn stat_of(pid: u32) -> Option<ProcessStat> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, after_name) = stat.rsplit_once(") ")?;
+    let fields = after_name.split(' ').collect::<Vec<_>>();
+    let ticks = |at: usize| fields.get(at)?.parse::<u64>().ok();
+    Some(ProcessStat {
+        alive: fields.first() != Some(&"Z"),
+        parent: fields.get(1)?.parse().ok()?,
+        processor_ticks: ticks(11)? + ticks(12)?,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn children_of(pid: u32) -> std::collections::BTreeMap<u32, u64> {
+    std::fs::read_dir("/proc")
+        .expect("the processes")
+        .filter_map(|entry| {
+            let child = entry.ok()?.file_name().to_str()?.parse().ok()?;
+            let stat = stat_of(child)?;
+            (stat.alive && stat.parent == pid).then_some((child, stat.processor_ticks))
         })
-        .unwrap_or_default()
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_a_busy_child(pid: u32, before: &std::collections::BTreeMap<u32, u64>) {
+    const ONE_SECOND: u64 = 100;
+    let asked = Instant::now();
+    while !children_of(pid)
+        .iter()
+        .any(|(child, ticks)| ticks - before.get(child).unwrap_or(&0) >= ONE_SECOND)
+    {
+        assert!(
+            asked.elapsed() < Duration::from_secs(60),
+            "no reader of {pid} is busy"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[cfg(target_os = "linux")]
 fn end_within(pids: &[u32], limit: Duration) -> bool {
     let asked = Instant::now();
     loop {
-        let alive = pids.iter().any(|pid| {
-            std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .is_ok_and(|stat| !stat.contains(") Z "))
-        });
+        let alive = pids
+            .iter()
+            .any(|&pid| stat_of(pid).is_some_and(|stat| stat.alive));
         if !alive || asked.elapsed() > limit {
             return !alive;
         }
@@ -271,10 +301,11 @@ fn readers_end_with_their_host() {
         let answered = answer(&serving, "sound");
         assert_eq!(answered["ok"], true, "{answered}");
         if killed {
+            let before = children_of(serving.pid());
             serving.write(&export("hang", &svg(&directory, "hang.svg", "render loop")));
-            std::thread::sleep(Duration::from_millis(1500));
+            wait_for_a_busy_child(serving.pid(), &before);
         }
-        let readers = children_of(serving.pid());
+        let readers = children_of(serving.pid()).into_keys().collect::<Vec<_>>();
         assert_ne!(readers, [] as [u32; 0]);
         if killed {
             serving.kill();
@@ -294,7 +325,7 @@ fn a_host_of_one_request_keeps_no_reader() {
     serving.write(&export("one", &svg(&directory, "sound.svg", "never")));
     let answered = answer(&serving, "one");
     assert_eq!(answered["ok"], true, "{answered}");
-    let readers = children_of(serving.pid());
+    let readers = children_of(serving.pid()).into_keys().collect::<Vec<_>>();
     assert!(end_within(&readers, Duration::from_secs(5)), "{readers:?}");
     assert_eq!(serving.finish(), Some(0));
 }

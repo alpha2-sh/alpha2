@@ -2,7 +2,7 @@
 
 use std::io::Cursor;
 
-use alpha2_container::{ContainerReader, Mp4Reader, mp4_moov_speakers};
+use alpha2_container::{ContainerReader, Mp4Reader, mp4_moov_speakers, picture_edits};
 use libfuzzer_sys::fuzz_target;
 
 // Any bytes open as an MP4 file or are refused, never panic, and every track reads to its end
@@ -21,6 +21,14 @@ fuzz_target!(|data: &[u8]| {
             break;
         }
         at += size;
+    }
+    if let Ok(Some(mut edits)) = picture_edits(Cursor::new(data.to_vec())) {
+        for track in edits.tracks().to_vec() {
+            for picture in edits.pictures(track) {
+                assert!(edits.picture_at(track, picture.position).is_ok_and(|at| at.is_some()));
+            }
+            let _ = edits.picture_at(track, data.len() as u64);
+        }
     }
     let Ok(mut reader) = Mp4Reader::new(Cursor::new(data.to_vec())) else {
         return;

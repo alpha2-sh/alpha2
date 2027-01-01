@@ -3,7 +3,7 @@
 use bytes::Bytes;
 
 use super::boxes::{RawBox, Reader, children};
-use super::index::{DISCARD, Entry, Index, KEY, MAX_ENTRIES, named_entry};
+use super::index::{DISCARD, Entry, Index, KEY, MAX_ENTRIES, Playback, named_entry};
 use super::movie::Trex;
 use crate::DemuxError;
 
@@ -245,9 +245,7 @@ fn trun(
         } else {
             0
         };
-        if composition < 0 {
-            index.dts_shift = index.dts_shift.max(composition.saturating_neg());
-        }
+        index.dts_shift = index.dts_shift.max(composition.saturating_neg());
         let mut entry_flags = 0;
         if sample_flags & (NON_SYNC | DEPENDS_YES) == 0 {
             entry_flags |= KEY;
@@ -265,6 +263,7 @@ fn trun(
             tts: Some((duration, composition)),
             flags: entry_flags,
             description,
+            playback: Playback::default(),
         });
         dts = dts
             .checked_add(i64::from(duration))

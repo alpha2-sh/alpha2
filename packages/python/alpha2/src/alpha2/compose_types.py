@@ -306,7 +306,9 @@ CaptionStyle: TypeAlias = Literal["outline", "boxed", "bar-bottom", "bold-center
 
 
 class CaptionsNode(TypedDict):
-    """Timed text."""
+    """Timed text. Cues take the entrances, exits and transitions of the nodes they are in. Without
+    fonts, cues that overlap in time keep still, as their rows cannot be measured.
+    """
 
     at: NotRequired[float | None]
     """Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence."""
@@ -1715,9 +1717,9 @@ class NodeSequence(TypedDict):
     """The node's name, for other nodes to refer to."""
     transition: NotRequired[TransitionChoice | None]
     """What joins neighbors: a transition overlaps them by its duration, and their sound
-    crosses over it. Default `none`. Only single pictures (media, text, color, layout) can
-    transition into each other; anything else, or a part shorter than the transition,
-    joins by crossfade.
+    crosses over it. Default `none`. Any two nodes join as one picture each. A node that
+    changes what is under it at the join (an adjustment, or a blend mode other than `normal`)
+    is not one picture: it takes only a crossfade, which then fades each of its layers.
     """
     type: Literal["sequence"]
 
@@ -2836,6 +2838,10 @@ class PlacedChild(TypedDict):
     `height`, `min_width`, `min_height`, `max_width`, `max_height`, `aspect_ratio`, `margin`,
     `flex_grow`, `flex_shrink`, `flex_basis`, `align_self`, `justify_self`, `grid_column`,
     `grid_row` and `border_radius`; any other field is refused.
+
+    A picture or video with only a `width` or only a `height` takes the other side from its own
+    shape, unless it has an `aspect_ratio`, or the other side is stretched or flexed by the box
+    it is in. A percentage `width` in a row that stretches its children takes the row's height.
     """
     node: Node
     """The node."""

@@ -5,10 +5,13 @@ use libm::asinf;
 use super::{
     KernelContext, PI, Rgba, Transition, Vec2, builtin_aa_step, builtin_interval_coverage,
     builtin_premultiply, builtin_smoothstep, cosf, dot, fract, fwidth_fine, gl_aa_step,
-    gl_from_color, gl_quad, gl_to_color, gl_uv, mix, mix4, powf, quad, select, sinf,
+    gl_from_color, gl_quad, gl_to_color, gl_uv, mix, mix4, powf, quad, select, sinf, sub,
     transition_row,
 };
-use crate::cpu::kernels::{builtin_cell, builtin_hash3, builtin_over, builtin_unit, builtin_valid};
+use crate::RenderSize;
+use crate::cpu::kernels::{
+    builtin_cell, builtin_grid_cell, builtin_hash3, builtin_over, builtin_unit, builtin_valid,
+};
 
 pub(super) static KERNELS: &[(&str, Transition)] = &[
     ("cube", Transition::anywhere(cube)),
@@ -178,8 +181,8 @@ fn swap(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
 }
 
 /// `grid_flip_delta` in `grid-flip.wgsl`.
-fn grid_flip_delta(p: Vec2, size: Vec2) -> f32 {
-    let position = [(size[0] * p[0]).floor(), (size[1] * p[1]).floor()];
+fn grid_flip_delta(picture: RenderSize, p: Vec2, size: Vec2) -> f32 {
+    let position = builtin_grid_cell(picture, p, size);
     let tile = [1.0 / size[0], 1.0 / size[1]];
     let top = tile[1] * (position[1] + 1.0);
     let bottom = tile[1] * position[1];
@@ -203,7 +206,7 @@ fn grid_flip(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let tile = 1.0 / size[0];
     // The card's half width and its signed distance to the card's edge.
     let card = |p: Vec2| -> [f32; 3] {
-        let position = [(size[0] * p[0]).floor(), (size[1] * p[1]).floor()];
+        let position = builtin_grid_cell(context.size, p, size);
         let r = builtin_unit(builtin_hash3(
             builtin_cell(position[0]),
             builtin_cell(position[1]),
@@ -221,7 +224,9 @@ fn grid_flip(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     transition_row(context, y, x0, out, |x, uv| {
         let p = gl_uv(uv);
         let off_divider = if divider > 0.0 {
-            gl_aa_step(context, x, y, |uv| (divider, grid_flip_delta(uv, size)))
+            gl_aa_step(context, x, y, |uv| {
+                (divider, grid_flip_delta(context.size, uv, size))
+            })
         } else {
             1.0
         };
@@ -236,7 +241,7 @@ fn grid_flip(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
         if progress < 1.0 - pause {
             let ([cp, half_width, edge], [_, _, edge_width]) = gl_quad(context, x, y, card);
             let on_card = builtin_aa_step(0.0, edge, edge_width);
-            let offset = tile / 2.0 + (size[0] * p[0]).floor() * tile;
+            let offset = tile / 2.0 + builtin_grid_cell(context.size, p, size)[0] * tile;
             let flipped = [
                 (p[0] - offset) / half_width.max(0.0001) * 0.5 + offset,
                 p[1],
@@ -270,10 +275,10 @@ fn tiles_wave(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let flips = [context.boolean("flip_x"), context.boolean("flip_y")];
     let tile_size = [1.0 / count[0], 1.0 / count[1]];
     let tiles = count[0] * count[1];
-    transition_row(context, y, x0, out, |x, _| {
+    transition_row(context, y, x0, out, |x, uv| {
         let (grid, footprint) = gl_quad(context, x, y, |uv| [uv[0] * count[0], uv[1] * count[1]]);
-        let in_tile = grid.map(fract);
-        let tile = grid.map(f32::floor);
+        let tile = builtin_grid_cell(context.size, gl_uv(uv), count);
+        let in_tile = sub(grid, tile).map(|within| within.clamp(0.0, 1.0));
         let offset = (tile[1] + tile[0] * count[1]) / tiles;
         let time_offset = ((progress - offset) * tiles).clamp(0.0, 0.5);
         let sin_time = 1.0 - cosf(fract(time_offset) * PI).abs();

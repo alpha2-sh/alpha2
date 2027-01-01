@@ -1368,3 +1368,90 @@ fn a_text_key_changes_with_a_width_its_stroke_takes_at_another_time() {
         layout_text_key(&wide, &[], &[])
     );
 }
+
+fn revealing(based_on: &str, shown: f32) -> TextStyle {
+    serde_json::from_value(serde_json::json!({
+        "font_size": 0.1,
+        "animators": [{
+            "selector": { "type": "range", "based_on": based_on, "units": "index", "start": { "mode": "constant", "value": shown }, "end": { "mode": "constant", "value": 100.0 } },
+            "properties": { "opacity": { "mode": "constant", "value": 0.0 } },
+        }],
+    }))
+    .expect("a text style")
+}
+
+fn shown_bytes(content: &str, style: &TextStyle) -> (usize, String) {
+    let rasterizer = fixture();
+    let text = TextAt::from(content);
+    let size = PictureSize::new(1280, 720).expect("size");
+    let mut draw = text_draw(&text, style, size, 1, font_pixels(style, size));
+    draw.animation = Some(crate::TextAnimation {
+        animators: alpha2_eval::sample_text_animators(&style.animators, MediaTime::ZERO),
+        runs: Vec::new(),
+        time: MediaTime::ZERO,
+    });
+    let layout = rasterizer.layout(&draw.request).expect("lays out");
+    let (states, _) = draw.states(&layout).expect("animated");
+    let shown = layout
+        .clusters
+        .iter()
+        .zip(&states)
+        .filter(|(_, state)| state.opacity > 0.0)
+        .map(|(cluster, _)| &content[cluster.bytes.clone()])
+        .collect();
+    (layout.clusters.len(), shown)
+}
+
+#[test]
+fn a_text_animated_by_character_shows_a_ligature_letter_by_letter() {
+    for (unit, text, shown, expected) in [
+        ("characters", "office", 2.0, (6, "of")),
+        (
+            "characters_excluding_spaces",
+            "an office",
+            4.0,
+            (9, "an of"),
+        ),
+        ("characters", "orange", 2.0, (6, "or")),
+        ("words", "office", 1.0, (4, "office")),
+        (
+            "characters",
+            "\u{633}\u{644}\u{627}\u{645}",
+            2.0,
+            (3, "\u{633}\u{644}\u{627}"),
+        ),
+        (
+            "characters",
+            "\u{1f1eb}\u{1f1f7}\u{1f1e9}\u{1f1ea}\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+            1.0,
+            (3, "\u{1f1eb}\u{1f1f7}"),
+        ),
+    ] {
+        let (count, drawn) = shown_bytes(text, &revealing(unit, shown));
+        assert_eq!((count, drawn.as_str()), expected, "{text} by {unit}");
+    }
+    let still = fixture()
+        .layout(&text_request(
+            &TextAt::from("office"),
+            &TextStyle::default(),
+            PictureSize::new(1280, 720).expect("size"),
+            1,
+        ))
+        .expect("lays out");
+    assert_eq!(still.clusters.len(), 4);
+}
+
+#[test]
+fn a_text_animated_by_character_is_shaped_and_kept_apart_from_one_by_word() {
+    let size = PictureSize::new(1280, 720).expect("size");
+    let text = TextAt::from("office");
+    let (letters, words) = (revealing("characters", 2.0), revealing("words", 2.0));
+    assert_ne!(
+        text_key(&text, &letters, size),
+        text_key(&text, &words, size)
+    );
+    assert_ne!(
+        shaped_key(&text_request(&text, &letters, size, 1)),
+        shaped_key(&text_request(&text, &words, size, 1))
+    );
+}

@@ -60,7 +60,7 @@ Field names are CSS property names in snake_case, and keyword values CSS keyword
 
 ## Text
 
-A box's `text` is its content: one paragraph, wrapped at the box's content width, drawn in the style the box sets or inherits. `\n` starts a line. Lines are aligned in the content width; there is no vertical alignment inside a text box, so align it from its parent. In a row a text box is as wide as its text, up to the room it has; in a column it takes the column's width.
+A box's `text` is its content: one paragraph, wrapped at the box's content width, drawn in the style the box sets or inherits. `\n` starts a line. A line that breaks at a soft hyphen (`U+00AD`) ends with the font's hyphen, and breaks there only when the hyphen fits. Lines are aligned in the content width; there is no vertical alignment inside a text box, so align it from its parent. In a row a text box is as wide as its text, up to the room it has; in a column it takes the column's width.
 
 The text style is inherited, as CSS inherits it: `font_family`, `font_size`, `font_weight`, `font_synthesis_weight`, `embolden`, `fill`, `line_height`, `letter_spacing`, `text_align`, `strokes` and `shadows` may be set on any box and apply to every text in it that does not set its own (`strokes` and `shadows` as whole lists, as CSS inherits `text-shadow`). The root's are the initial values: the host's first font, `0.05`, `400`, `none`, `0`, white, `1.2`, `0`, `start` (as in CSS), no strokes and no shadows. A `fill` is a color or a gradient over the text's layout box. `fill`, `strokes` and `shadows` may be keyframed (see [Keyframes and curves](animation.md#modes)). An animated `font_size` on a container animates every text that inherits it. A `font_size` is at most the picture's shorter side; in pixels, it is held to that on the project canvas.
 
@@ -71,7 +71,7 @@ Lines are `line_height` font sizes apart, baseline to baseline. Each line's em b
 `font_weight` and `font_synthesis_weight`:
 
 - `font_weight` is a CSS `font-weight` number from `1` to `1000` (does not animate).
-- A family's faces are narrowed in this order: faces that carry the requested name themselves (`Foo Condensed` in the family `Foo`), the width nearest to normal (the narrower of two as near), the style, the weight.
+- A family's faces are narrowed in this order: faces that carry the requested name themselves (`Foo Condensed` in the family `Foo`), the width nearest to normal (the narrower of two as near), the style, the weight. In a family the text did not ask for, the width nearest to that of its first registered face stands in place of normal.
 - Weight matching follows CSS Fonts 4: an exact weight wins; for `400`-`500`, faces up to `500` come first, then lighter, then over `500`; below `400`, lighter faces first; above `500`, heavier faces first. A variable font draws at the requested weight clamped to its `wght` axis.
 - A host registers every face of a font collection (`.ttc`) so each weight can be matched; missing glyphs fall back to other faces of the same family before other families.
 - `font_synthesis_weight` defaults to `none` (CSS defaults to `auto`). With `none`, missing weights draw the nearest available face without emboldening.
@@ -116,7 +116,7 @@ A box's `text` can be a plain string or an array of styled runs (as in captions 
 
 - `max_lines`: maximum number of lines to keep (CSS `max-lines`).
 - `block_ellipsis`: CSS `block-ellipsis`, one of `"ellipsis"` (`U+2026`, default), `"no_ellipsis"`, or `{ "string": " ..." }` (1 to 64 bytes on one line).
-- Clamp point: after the last line within `max_lines` that fits inside the content box's height, and never before the first line. Height always applies (unlike CSS, which applies height only for `max-lines: auto`). A box with `height: auto` ends at the clamp point.
+- Clamp point: after the last line within `max_lines` that fits inside the content box's height, and never before the first line. Height always applies (unlike CSS, which applies height only for `max-lines: auto`). A blank line counts as a line: the clamp can end at one, which then holds the ellipsis. A box with `height: auto` ends at the clamp point.
 - Truncation: lines after the clamp point are omitted. The last kept line trims back to the last word boundary (or character, if needed) that leaves room for the ellipsis, drawn at the line's end (left for RTL) in the text's style.
 
 ### Font size fitting
@@ -145,6 +145,7 @@ A box's `text` can be a plain string or an array of styled runs (as in captions 
 Layout text boxes support per-unit text animation with the following fields and rules:
 
 - `text_animators`: accepts every selector supported by text styles except `timing` and `class`.
+- Ligatures: text with an animator that counts characters is set without optional ligatures (`liga`, `clig`, `dlig`, `hlig`), so each letter is a unit. Joined scripts keep their forms.
 - Ellipsis handling: animators do not count the `line_clamp` ellipsis as a unit; it moves, scales, and fades with the preceding character.
 - Combined scale: scales from multiple animators multiply and are clamped to at most `10` per axis.
 - `text_animator_grouping`: `character` (default), `word`, `line`, or `all` (like After Effects Anchor Point Grouping), setting the unit each animator scales and rotates around.
@@ -224,7 +225,7 @@ A generated source has no inputs, so a layout used as a generated source, or thr
 
 A layout tree holds at most 256 boxes, the root included, nested at most 16 deep (the root is depth 1). Any of them may have text or an image, and at most 64 are drawn as one group (a box with `opacity`, `translate`, `scale`, `rotation_degrees`, `blend_mode`, `clip_path` or hidden overflow). Its shape boxes hold at most 1,024 shape items together. A tree past a limit is refused.
 
-A text box is drawn at most 16,384 pixels wide and tall at the size the picture is drawn at. A frame with a wider or taller text box fails; measuring reports that box as overflowing. Its raster, the box with its outlines, padding, moved boxes and overhanging ink, has the same limit. Font size, outlines, padding and offsets keep their share of the picture at every size; none has a limit in pixels of its own. An animated text is drawn on one raster of its box plus, on each side, the reach of a moved character's ink past the box; a frame whose raster is over 16,384 pixels on a side or 2^25 pixels fails. A frame with a text that takes more than 2^29 drawing steps fails. A stroke takes 5 steps for each pixel of the text's raster (of each character's, in an animated text), whatever its width. A letter takes a step for each pixel of its box and more for its edges, layers of a color glyph and scaled bitmaps, each time it is drawn.
+A text box is drawn at most 16,384 pixels wide and tall at the size the picture is drawn at. A frame with a wider or taller text box fails; measuring reports that box as overflowing. Its raster, the box with its outlines, padding, moved boxes and overhanging ink, has the same limit. Font size, outlines, padding and offsets keep their share of the picture at every size; none has a limit in pixels of its own. An animated text is drawn on one raster of its box plus, on each side, the reach of a moved character's ink past the box; a frame whose raster is over 16,384 pixels on a side or 2^25 pixels fails. A frame with a text that takes more than 2^29 drawing steps fails, and so does one whose animated letters take more than 256 MiB while drawn. On a picture of more than 1920x1080 pixels the steps grow with its pixels, up to 2^31 from 3840x2160 on, and the memory up to 512 MiB, so an outlined text that draws at 1080p also draws at 4K. A stroke takes 5 steps for each pixel of the text's raster (of each character's, in an animated text), whatever its width. A letter takes a step for each pixel of its box and more for its edges, layers of a color glyph and scaled bitmaps, each time it is drawn.
 
 ## Animation
 

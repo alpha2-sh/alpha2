@@ -34,8 +34,9 @@ pub use codec::{
     take_packet_side_data, video_codec_parameters, vp9_frame_is_keyframe,
 };
 pub use container::{
-    CreateOutputError, CustomInput, DemuxInput, IndexEntry, InputLocation, InputReader,
-    OpenInputError, OutputFile, PathError, file_url, open_input,
+    CreateOutputError, CustomInput, DemuxInput, FragmentTimes, IndexEntry, InputLocation,
+    InputReader, OpenInputError, OutputFile, PacketRole, PacketTime, PathError, file_url,
+    open_input,
 };
 pub use error::{BridgeError, NativeGpuBackend, NativeGpuFailure};
 pub use frame::{

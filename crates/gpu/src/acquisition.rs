@@ -55,7 +55,7 @@ mod held {
             }
             drop(turn);
             // Keep a process-lifetime instance, created before the caller's own.
-            crate::instance::keep(crate::product_backends()[0]);
+            crate::instance::keep_for_acquisition(crate::product_backends()[0]);
             Self
         }
     }
