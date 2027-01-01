@@ -64,52 +64,64 @@ impl AudioRenderer {
             }
         }
         // Past the clip's end is the silence that flushes its chain.
-        let count = content;
-        if count == 0 {
-            return true;
+        let mut complete = true;
+        for span in read_spans(clip, first_sample, content, self.sample_rate) {
+            complete &= self.read_span(snapshot, &span, provider, fill);
         }
+        complete
+    }
+
+    fn read_span(
+        &mut self,
+        snapshot: &EngineProject,
+        span: &ReadSpan<'_>,
+        provider: &dyn AudioBlockProvider,
+        fill: Fill,
+    ) -> bool {
         let rate = self.sample_rate;
+        let &ReadSpan {
+            ref clip,
+            sample,
+            index,
+            length,
+        } = span;
         match clip.time_map {
             // A frozen clip is silent.
             TimeMap::Freeze { .. } => true,
             TimeMap::Forward | TimeMap::Reverse if stretches(clip) => {
-                self.read_stretched(clip, None, first_sample, 0, count, provider, fill)
+                self.read_stretched(clip, None, sample, index, length, provider, fill)
             }
             TimeMap::Forward | TimeMap::Reverse => {
                 let reversed = *clip.time_map == TimeMap::Reverse;
                 SourceMap::stretched(clip, reversed, rate).is_some_and(|map| {
-                    self.read_source(clip, &map, first_sample, 0, count, provider, fill)
+                    self.read_source(clip, &map, sample, index, length, provider, fill)
                 })
             }
-            TimeMap::Loop { mode } => {
-                self.fill_loop(clip, *mode, first_sample, count, provider, fill)
-            }
-            TimeMap::Curve { .. } => {
-                self.fill_curve(snapshot, clip, first_sample, count, provider, fill)
-            }
+            TimeMap::Loop { mode } => self.fill_loop(span, *mode, provider, fill),
+            TimeMap::Curve { .. } => self.fill_curve(snapshot, span, provider, fill),
         }
     }
 
     /// Reads a looping clip one pass at a time. A repeating loop fades out and in around each wrap.
     fn fill_loop(
         &mut self,
-        clip: &ActiveAudioClip,
+        span: &ReadSpan<'_>,
         mode: LoopMode,
-        first_sample: i64,
-        count: usize,
         provider: &dyn AudioBlockProvider,
         fill: Fill,
     ) -> bool {
+        let clip = &span.clip;
         let rate = self.sample_rate;
         let end = clip.timeline_range.end().ticks();
         let fade = wrap_fade(rate);
         let mut complete = true;
-        let mapped = loop_pieces(clip, mode, first_sample, count, rate, |piece| {
+        let mapped = loop_pieces(clip, mode, span.sample, span.length, rate, |piece| {
+            let index = span.index + piece.index;
             complete &= self.read_source(
                 clip,
                 &piece.map,
                 piece.sample,
-                piece.index,
+                index,
                 piece.length,
                 provider,
                 fill,
@@ -118,14 +130,7 @@ impl AudioRenderer {
                 // Fade around wraps inside the clip only; its own ends have authored fades.
                 let fade_in = (piece.pass > 0).then(|| sample_at_or_after(piece.pass_start, rate));
                 let fade_out = (piece.pass_end < end).then_some(piece.piece_end);
-                self.fade_wraps(
-                    piece.sample,
-                    piece.index,
-                    piece.length,
-                    fade_in,
-                    fade_out,
-                    fade,
-                );
+                self.fade_wraps(piece.sample, index, piece.length, fade_in, fade_out, fade);
             }
         });
         mapped && complete
@@ -399,6 +404,37 @@ pub(super) struct ClipRead {
     pub(super) window: ClipWindow,
 }
 
+pub(super) struct ReadSpan<'a> {
+    pub(super) clip: ActiveAudioClip<'a>,
+    pub(super) sample: i64,
+    pub(super) index: usize,
+    pub(super) length: usize,
+}
+
+pub(super) fn read_spans<'a>(
+    clip: &ActiveAudioClip<'a>,
+    first_sample: i64,
+    count: usize,
+    rate: u32,
+) -> impl Iterator<Item = ReadSpan<'a>> + use<'a> {
+    let end = first_sample.saturating_add(i64::try_from(count).unwrap_or(i64::MAX));
+    clip.read_as()
+        .map(move |clip| {
+            let range = clip.timeline_range;
+            let from = sample_at_or_after(range.start().ticks(), rate).max(first_sample);
+            let to = sample_at_or_after(range.end().ticks(), rate).min(end);
+            (clip, from, to)
+        })
+        .take_while(move |&(_, from, _)| from < end)
+        .filter(|(_, from, to)| from < to)
+        .map(move |(clip, from, to)| ReadSpan {
+            clip,
+            sample: from,
+            index: usize::try_from(from - first_sample).unwrap_or(0),
+            length: usize::try_from(to - from).unwrap_or(0),
+        })
+}
+
 /// Where a clip lands in one block of its chain's input.
 #[derive(Clone, Copy)]
 pub(super) struct ClipWindow {
@@ -482,22 +518,33 @@ pub(super) fn source_requests(
     rate: u32,
     mut request: impl FnMut(i64, i64),
 ) -> bool {
-    if count == 0 {
-        return false;
+    let mut to_search = false;
+    for span in read_spans(clip, first_sample, count, rate) {
+        to_search |= span_requests(snapshot, searched, part, &span, rate, &mut request);
     }
+    to_search
+}
+
+fn span_requests(
+    snapshot: &EngineProject,
+    searched: Searched<'_>,
+    part: Part,
+    span: &ReadSpan<'_>,
+    rate: u32,
+    mut request: impl FnMut(i64, i64),
+) -> bool {
+    let &ReadSpan {
+        ref clip,
+        sample: first_sample,
+        length: count,
+        ..
+    } = span;
     if stretches(clip) {
         let mut to_search = false;
-        stretched_runs(
-            snapshot,
-            clip,
-            first_sample,
-            count,
-            rate,
-            |run, from, length| {
-                to_search |=
-                    stretched_requests(searched, part, clip, run, from, length, rate, &mut request);
-            },
-        );
+        stretched_runs(snapshot, span, rate, |run, from, length| {
+            to_search |=
+                stretched_requests(searched, part, clip, run, from, length, rate, &mut request);
+        });
         return to_search;
     }
     match clip.time_map {

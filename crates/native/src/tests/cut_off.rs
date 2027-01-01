@@ -232,3 +232,39 @@ fn a_fragmented_file_is_cut_off_inside_its_media_data() {
         assert_eq!(failed, cut, "{length}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_replaced_or_deleted_while_it_is_read_is_read_to_its_end() {
+    let directory = alpha2_test_support::scratch_dir("replaced-while-read");
+    for name in ["h264-pcm-index-first.mov", "h264-pcm-index-first.mkv"] {
+        let whole = std::fs::read(corpus(name)).expect("file");
+        let path = cut_to(&directory, name, &whole);
+        let expected = (
+            pictures(path.as_path(), DecodePolicy::Strict).given,
+            sound(path.as_path(), DecodePolicy::Strict).given,
+        );
+        for replaced in [true, false] {
+            let path = cut_to(&directory, name, &whole);
+            let mut pictures = NativeDecoder::open(path.as_path()).expect("pictures");
+            let mut sound = NativeAudioDecoder::open(path.as_path(), 48_000).expect("sound");
+            for decoder in [&mut pictures as &mut dyn Decoder, &mut sound] {
+                for _ in 0..10 {
+                    decoder.decode_next(&CancelToken::default()).expect(name);
+                }
+            }
+            if replaced {
+                let other = cut_to(&directory, "other", &whole[..whole.len() / 2]);
+                std::fs::rename(other, &path).expect("rename");
+            } else {
+                std::fs::remove_file(&path).expect("remove");
+            }
+            let case = format!("{name}, replaced: {replaced}");
+            assert_eq!(drained(&mut pictures), (expected.0 - 10, false), "{case}");
+            assert_eq!(drained(&mut sound), (expected.1 - 10, false), "{case}");
+            for diagnostics in [pictures.decode_diagnostics(), sound.decode_diagnostics()] {
+                assert_eq!(diagnostics.corrupt_packets, [], "{case}");
+            }
+        }
+    }
+}

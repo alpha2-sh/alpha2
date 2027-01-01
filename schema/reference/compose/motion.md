@@ -27,7 +27,7 @@ What an entrance or exit moves.
 | `"fade"` | Opacity alone. |
 | `"rise"` | A slide up. |
 | `"slide"` | A slide toward `direction`. |
-| `"scale"` | A change of size about the node's own anchor. |
+| `"scale"` | A change of size about the middle of the node's area, or a picture's own anchor. |
 
 ## Direction
 

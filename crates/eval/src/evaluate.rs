@@ -1,7 +1,6 @@
 use crate::{
     ActiveCaption, ActiveClip, ActiveComposition, ActiveEffect, ActiveIndex, ActiveTransition,
-    EvalError, FrameDesc, FrameNeed, IndexedClip, IndexedTransition, collect_active,
-    map_source_time, sample_visual,
+    EvalError, FrameDesc, FrameNeed, IndexedClip, IndexedTransition, collect_active, sample_visual,
 };
 use alpha2_model::{Project, TrackKind};
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
@@ -206,27 +205,50 @@ impl Visibility<'_> {
             .iter()
             .flat_map(|transition| [transition.from_clip, transition.to_clip])
             .collect::<HashSet<_>>();
-        let cover = visual
+        let covers = |clip: &ActiveClip<'_>| {
+            !clip.is_matte && !mixed.contains(clip.clip_id) && self.covers(clip)
+        };
+        let cover = visual.iter().rposition(covers);
+        let filled = visual
             .iter()
-            .rposition(|clip| !clip.is_matte && !mixed.contains(clip.clip_id) && self.covers(clip));
+            .rposition(|clip| clip.generator.is_some() && covers(clip))
+            .unwrap_or(0);
         let hidden = cover.unwrap_or(0);
+        let mut hides = false;
         let mut mattes = HashMap::new();
-        let mut named = Vec::new();
         for (position, clip) in visual.iter_mut().enumerate() {
             if clip.is_matte {
                 mattes.insert(clip.clip_id, position);
                 continue;
             }
-            clip.drawn =
-                position >= hidden && (mixed.contains(clip.clip_id) || self.is_visible(clip));
-            named.extend(clip.matte.filter(|_| clip.drawn).map(|matte| &matte.source));
+            let shown = mixed.contains(clip.clip_id) || self.is_visible(clip);
+            clip.shown = shown;
+            clip.covered = position < filled;
+            clip.drawn = shown && position >= hidden;
+            hides |= shown && position < hidden;
         }
-        while let Some(matte) = named.pop() {
-            let Some(position) = mattes.remove(matte) else {
-                continue;
-            };
-            visual[position].drawn = true;
-            named.extend(visual[position].matte.map(|matte| &matte.source));
+        if !mattes.is_empty() {
+            mark_mattes(
+                visual,
+                &mattes,
+                |clip| clip.drawn,
+                |matte| matte.drawn = true,
+            );
+            mark_mattes(
+                visual,
+                &mattes,
+                |clip| clip.shown,
+                |matte| {
+                    matte.shown = true;
+                    matte.covered = true;
+                },
+            );
+            mark_mattes(
+                visual,
+                &mattes,
+                |clip| clip.shown && !clip.covered,
+                |matte| matte.covered = false,
+            );
         }
         if let Some(cover) = cover {
             let under = visual[..cover]
@@ -237,8 +259,32 @@ impl Visibility<'_> {
             transitions.retain(|transition| {
                 !(under.contains(transition.from_clip) && under.contains(transition.to_clip))
             });
+            let captioned = captions.len();
             captions.retain(|caption| caption.layers_below > cover);
+            hides |= captions.len() < captioned;
+            visual[cover].covers = hides && visual[cover].has_host_picture();
         }
+    }
+}
+
+fn mark_mattes(
+    visual: &mut [ActiveClip<'_>],
+    mattes: &HashMap<&alpha2_model::ClipId, usize>,
+    user: impl Fn(&ActiveClip<'_>) -> bool,
+    mark: impl Fn(&mut ActiveClip<'_>),
+) {
+    let mut unmarked = mattes.clone();
+    let mut named = visual
+        .iter()
+        .filter(|clip| !clip.is_matte && user(clip))
+        .filter_map(|clip| clip.matte)
+        .collect::<Vec<_>>();
+    while let Some(matte) = named.pop() {
+        let Some(position) = unmarked.remove(&matte.source) else {
+            continue;
+        };
+        mark(&mut visual[position]);
+        named.extend(visual[position].matte);
     }
 }
 
@@ -249,16 +295,13 @@ fn active_clip<'a>(
     aspect: f64,
     context: &crate::SampleContext<'a>,
 ) -> Result<ActiveClip<'a>, EvalError> {
-    let source_time = map_source_time(
-        entry.timeline_range,
-        entry.source_range,
-        &entry.time_map,
-        crate::Mirror::frame(rate),
-        time,
-    )
-    .ok_or_else(|| EvalError::UnmappableClip {
-        clip: entry.clip_id.clone(),
-    })?;
+    let source_time =
+        entry
+            .placement()
+            .picture_time(rate, time)
+            .ok_or_else(|| EvalError::UnmappableClip {
+                clip: entry.clip_id.clone(),
+            })?;
     Ok(ActiveClip {
         clip_id: &entry.clip_id,
         source_id: &entry.source_id,
@@ -276,6 +319,9 @@ fn active_clip<'a>(
         matte: entry.matte.as_ref(),
         is_matte: entry.is_matte,
         drawn: false,
+        shown: false,
+        covered: false,
+        covers: false,
         adjustment: entry.adjustment,
         generator: entry.generator.as_deref(),
         plan: entry.plan.as_deref(),
@@ -283,14 +329,7 @@ fn active_clip<'a>(
             .map(|plan| plan.with_data(*context)),
         data: *context,
         correction: (entry.track_kind == TrackKind::Video && !entry.adjustment)
-            .then(|| {
-                crate::data::clip_correction(
-                    &entry.visual,
-                    (entry.timeline_range, entry.source_range, &entry.time_map),
-                    time,
-                    context,
-                )
-            })
+            .then(|| crate::data::clip_correction(&entry.visual, entry.placement(), time, context))
             .flatten(),
     })
 }
@@ -345,9 +384,8 @@ fn active_composition(
             clip: entry.clip_id.clone(),
         })?;
     let shown_by = crate::composition::ShowingClip {
-        timeline_range: entry.timeline_range,
-        source_range: entry.source_range,
-        time_map: &entry.time_map,
+        placement: entry.placement(),
+        joined: entry.joined.as_ref(),
         rate,
         scale: indexed.reference.scale,
         timeline_time: time,
@@ -405,6 +443,9 @@ pub fn frame_needs(
                 mixes,
                 || None,
             );
+            if item.covers {
+                needs.mark_cover(item.source_id, item.source_time);
+            }
         }
         let plans = item
             .composition
@@ -493,7 +534,14 @@ impl<'a> Needs<'a> {
             media_time,
             following,
             reduction: self.reductions.of(source_id),
+            covers: false,
         });
+    }
+
+    fn mark_cover(&mut self, source_id: &alpha2_media::SourceId, media_time: MediaTime) {
+        if let Some(position) = self.position(source_id, media_time) {
+            self.list[position].covers = true;
+        }
     }
 
     fn position(&self, source_id: &alpha2_media::SourceId, media_time: MediaTime) -> Option<usize> {

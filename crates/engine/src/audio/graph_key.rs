@@ -1,7 +1,8 @@
 //! What an [`AudioRenderer`](super::AudioRenderer) is built from, apart from fader values.
 
-use alpha2_model::{Animated, AudioEffect, ClipId, MasterAudio, Project, TrackAudio, TrackId};
+use alpha2_model::{Animated, AudioEffect, ClipId, MasterAudio, TrackAudio, TrackId};
 
+use super::chain::running_effects;
 use super::constant_value;
 use crate::EngineProject;
 
@@ -17,11 +18,12 @@ pub(super) struct GraphKey {
 struct TrackKey {
     id: TrackId,
     audio: TrackAudio,
-    clips: Vec<(ClipId, Vec<AudioEffect>)>,
+    clips: Vec<(ClipId, ClipId, Vec<AudioEffect>)>,
 }
 
 impl GraphKey {
-    pub(super) fn of(project: &Project) -> Self {
+    pub(super) fn of(snapshot: &EngineProject) -> Self {
+        let project = snapshot.project();
         let mut moving = Vec::new();
         let mut master = project.audio.clone();
         blank(&mut master.gain, &mut moving);
@@ -41,7 +43,11 @@ impl GraphKey {
                     .clips
                     .iter()
                     .filter(|clip| !clip.audio.effects.is_empty())
-                    .map(|clip| (clip.id.clone(), clip.audio.effects.clone()))
+                    .map(|clip| {
+                        let (first, effects) = running_effects(snapshot, clip);
+                        let own = if *first == clip.id { effects } else { &[] };
+                        (clip.id.clone(), first.clone(), own.to_vec())
+                    })
                     .collect();
                 TrackKey {
                     id: track.id.clone(),
@@ -64,7 +70,7 @@ impl EngineProject {
     /// one of the two projects over to the other.
     #[must_use]
     pub fn has_audio_graph_of(&self, other: &Self) -> bool {
-        GraphKey::of(self.project()) == GraphKey::of(other.project())
+        GraphKey::of(self) == GraphKey::of(other)
     }
 }
 

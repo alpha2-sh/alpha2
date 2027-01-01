@@ -8,8 +8,6 @@ use alpha2_model::MediaFingerprint;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-pub use alpha2_host_media::partial::output_key;
-
 /// A request's project, kept as text so the engine checks its size before anything parses it.
 #[derive(Deserialize)]
 #[serde(transparent)]

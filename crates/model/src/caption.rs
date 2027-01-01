@@ -456,13 +456,11 @@ impl Captions {
     /// else none.
     #[must_use]
     pub fn cue_patch(&self, cue: &CaptionCue) -> Option<&TextStylePatch> {
-        match &cue.style {
-            Some(name) => self.styles.get(name),
-            None => cue
-                .speaker
-                .as_ref()
-                .and_then(|speaker| self.styles.get(speaker)),
-        }
+        self.patch_of(cue.style.as_deref(), cue.speaker.as_deref())
+    }
+
+    fn patch_of(&self, style: Option<&str>, speaker: Option<&str>) -> Option<&TextStylePatch> {
+        self.styles.get(style.or(speaker)?)
     }
 
     /// The style cue `cue` draws in: the track's, with its patch applied.
@@ -471,6 +469,38 @@ impl Captions {
         match self.cue_patch(cue) {
             Some(patch) => Cow::Owned(patch.apply(&self.style)),
             None => Cow::Borrowed(&self.style),
+        }
+    }
+
+    pub(crate) fn for_each_font_family(
+        &self,
+        words: Option<&[crate::DataWord]>,
+        found: &mut impl FnMut(&str),
+    ) {
+        let mut draw = |style: Option<&str>, speaker: Option<&str>, text: &crate::TextContent| {
+            let base = match self
+                .patch_of(style, speaker)
+                .and_then(|patch| patch.font_family.as_ref())
+            {
+                Some(family) => family.as_deref(),
+                None => self.style.font_family.as_deref(),
+            };
+            let label = speaker
+                .and(self.speaker_label.as_ref())
+                .and_then(|label| label.style.font_family.as_ref()?.as_deref());
+            text.font_families(base).chain(label).for_each(&mut *found);
+        };
+        for cue in &self.cues {
+            draw(cue.style.as_deref(), cue.speaker.as_deref(), &cue.text);
+        }
+        let speakers: std::collections::BTreeSet<Option<&str>> = words
+            .unwrap_or_default()
+            .iter()
+            .map(|word| word.speaker.as_deref())
+            .collect();
+        let spoken = crate::TextContent::from("-");
+        for speaker in speakers {
+            draw(None, speaker, &spoken);
         }
     }
 

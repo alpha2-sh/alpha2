@@ -10,7 +10,9 @@ export class Alpha2AudioWorkletHost {
   static async create() {
     return {
       port: { addEventListener() {}, postMessage() {} },
-      connect() {},
+      connect(target) {
+        globalThis.stubWorklet.target = target;
+      },
       disconnect() {},
     };
   }

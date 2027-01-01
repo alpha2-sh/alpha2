@@ -1,9 +1,9 @@
-//! Replacing a file while it is decoded would corrupt the render that writes it, so an output that
-//! is the same file as any input is refused, even when the request overwrites. Files are compared
-//! by identity ([`alpha2_os::same_file_at`]), so hard links and symbolic links are caught.
+//! The files a request reads, and the refusal of outputs that would replace or delete one.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+use alpha2_host_media::partial::{ClaimedNames, InputRefusal, refuse_inputs};
 
 use crate::assets::ProxyRequest;
 use crate::protocol::HostError;
@@ -54,50 +54,26 @@ impl RequestInputs<'_> {
         named
     }
 
-    /// # Errors
-    /// `INVALID_REQUEST` naming the input, or `IO_ERROR` when a file's identity cannot be read.
-    pub fn refuse_output(&self, output: &Path) -> Result<(), HostError> {
-        self.refuse_output_with(output, &[])
+    pub fn stamped_files(&self) -> crate::render_cache::StampedFiles {
+        let mut files = crate::render_cache::StampedFiles::default();
+        for (_, path) in self.named() {
+            files.add(path);
+        }
+        files
     }
 
-    pub fn refuse_output_with(
+    /// # Errors
+    /// `INVALID_REQUEST` naming the input, or `IO_ERROR` when a file's identity cannot be read.
+    pub fn refuse_outputs(
         &self,
-        output: &Path,
-        extra: &[(String, &Path)],
+        outputs: &[ClaimedNames],
+        supplied: &[(String, &Path)],
     ) -> Result<(), HostError> {
-        if std::fs::symlink_metadata(output).is_err() {
-            return Ok(());
-        }
-        let output_canonical = std::fs::canonicalize(output).ok();
-        for (name, input) in self
-            .named()
-            .into_iter()
-            .chain(extra.iter().map(|(label, path)| (label.clone(), *path)))
-        {
-            if alpha2_os::same_file_at(output, input).map_err(HostError::io)? {
-                return Err(HostError::new(
-                    "INVALID_REQUEST",
-                    format!(
-                        "the output {} is {name}: write it elsewhere",
-                        output.display()
-                    ),
-                ));
-            }
-            if input.is_dir()
-                && let (Some(out_path), Ok(dir_path)) =
-                    (output_canonical.as_ref(), std::fs::canonicalize(input))
-                && out_path.starts_with(&dir_path)
-            {
-                return Err(HostError::new(
-                    "INVALID_REQUEST",
-                    format!(
-                        "the output {} lies inside {name}: write it elsewhere",
-                        output.display()
-                    ),
-                ));
-            }
-        }
-        Ok(())
+        let inputs = [self.named(), supplied.to_vec()].concat();
+        refuse_inputs(outputs, &inputs).map_err(|refusal| match refusal {
+            InputRefusal::Input(message) => HostError::new("INVALID_REQUEST", message),
+            InputRefusal::Io(error) => HostError::io(error),
+        })
     }
 }
 

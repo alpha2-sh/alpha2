@@ -13,11 +13,15 @@ pub(super) struct ObjectFacts {
 
 impl ObjectFacts {
     pub fn precondition(&self) -> Option<Precondition> {
-        self.etag.clone().map(Precondition::IfMatch).or_else(|| {
-            self.last_modified
-                .clone()
-                .map(Precondition::IfUnmodifiedSince)
-        })
+        self.etag
+            .clone()
+            .filter(|tag| is_strong(tag))
+            .map(Precondition::IfMatch)
+            .or_else(|| {
+                self.last_modified
+                    .clone()
+                    .map(Precondition::IfUnmodifiedSince)
+            })
     }
 }
 
@@ -57,14 +61,14 @@ fn is_strong(tag: &str) -> bool {
     !tag.starts_with("W/") && tag.len() >= 2 && tag.starts_with('"') && tag.ends_with('"')
 }
 
-/// RFC 9110 section 10.2.3: delay-seconds or an HTTP-date, from `now`.
-pub(super) fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+/// RFC 9110 section 10.2.3: delay-seconds or an HTTP-date, from `sent`.
+pub(super) fn retry_after(value: &str, sent: SystemTime) -> Option<Duration> {
     let value = value.trim();
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(Duration::from_secs(seconds));
     }
     let at = http_date(value)?;
-    Some(at.duration_since(now).unwrap_or(Duration::ZERO))
+    Some(at.duration_since(sent).unwrap_or(Duration::ZERO))
 }
 
 fn is_leap_year(year: u64) -> bool {
@@ -254,9 +258,9 @@ pub(super) fn probe_facts(
             "the server answered another range than asked",
         ));
     };
-    let etag = response.headers.etag.clone().filter(|tag| is_strong(tag));
+    let etag = response.headers.etag.clone();
     let last_modified = response.headers.last_modified.clone();
-    if etag.is_none() && last_modified.is_none() {
+    if !etag.as_deref().is_some_and(is_strong) && last_modified.is_none() {
         return Err(unsupported(shown, "the server names no validator"));
     }
     Ok((
@@ -269,13 +273,18 @@ pub(super) fn probe_facts(
     ))
 }
 
+pub(super) enum Checked {
+    Until(u64),
+    WithoutValidator(&'static str),
+}
+
 pub(super) fn check_range(
     shown: &str,
     facts: &ObjectFacts,
     response: &RangeResponse,
     first: u64,
     last: u64,
-) -> Result<u64, RemoteError> {
+) -> Result<Checked, RemoteError> {
     let changed = |why: &str| {
         RemoteError::new(
             RemoteFailure::Changed,
@@ -300,14 +309,10 @@ pub(super) fn check_range(
     if start != first || end > last.min(facts.total.saturating_sub(1)) {
         return Err(changed("the server answered another range than asked"));
     }
-    if let Some(tag) = &response.headers.etag {
-        let same = facts
-            .etag
-            .as_deref()
-            .is_some_and(|recorded| opaque_tag(recorded) == opaque_tag(tag));
-        if !same && facts.etag.is_some() {
-            return Err(changed("its ETag differs"));
-        }
+    if let (Some(tag), Some(recorded)) = (&response.headers.etag, &facts.etag)
+        && opaque_tag(tag) != opaque_tag(recorded)
+    {
+        return Err(changed("its ETag differs"));
     }
     if let (Some(modified), Some(recorded)) =
         (&response.headers.last_modified, &facts.last_modified)
@@ -315,7 +320,15 @@ pub(super) fn check_range(
     {
         return Err(changed("its Last-Modified differs"));
     }
-    Ok(end)
+    Ok(match (&facts.etag, &response.headers) {
+        (Some(_), headers) if headers.etag.is_none() => {
+            Checked::WithoutValidator("the server no longer names the file's ETag")
+        }
+        (None, headers) if headers.last_modified.is_none() => {
+            Checked::WithoutValidator("the server no longer names the file's Last-Modified")
+        }
+        _ => Checked::Until(end),
+    })
 }
 
 #[cfg(test)]

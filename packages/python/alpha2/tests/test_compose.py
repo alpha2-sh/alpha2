@@ -107,6 +107,23 @@ def test_constructors_write_the_spec_as_plain_dicts() -> None:
     assert c.THEMES == ("clean-dark", "clean-light")
 
 
+def test_keys_say_what_a_value_does_before_and_after_them() -> None:
+    swing = c.Keys((1, 1), (2, 1.5), before="hold", after="ping_pong")
+    assert swing == {
+        "keys": [{"t": 1, "v": 1}, {"t": 2, "v": 1.5}],
+        "before": "hold",
+        "after": "ping_pong",
+    }
+    photo = c.Media("photo.jpg", duration=6, zoom=swing)
+    project = c.Video(photo).compile(facts=FACTS).project
+    scales = [
+        clip["visual"]["scale"]
+        for track in project["timeline"]["tracks"]
+        for clip in track["clips"]
+    ]
+    assert [scale.get("after") for scale in scales] == ["ping_pong"]
+
+
 def test_a_generator_node_compiles_to_a_generated_source() -> None:
     video = c.Video(c.Generator("fractal-noise", scale=4, evolution=c.Ramp(0, 360), duration=2))
     compiled = video.compile()

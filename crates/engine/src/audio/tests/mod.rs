@@ -17,6 +17,7 @@ mod effect_budget;
 mod effects;
 mod exactness;
 mod held_renders;
+mod joined;
 mod lookahead_and_settling;
 mod mixing;
 mod needs;

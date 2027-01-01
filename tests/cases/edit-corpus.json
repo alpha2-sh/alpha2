@@ -6519,8 +6519,8 @@
               {
                 "id": "M",
                 "source_id": "a1",
-                "timeline_range": { "start": 0, "end": 240000 },
-                "source_range": { "start": 0, "end": 240000 }
+                "timeline_range": { "start": 0, "end": 210000 },
+                "source_range": { "start": 0, "end": 210000 }
               },
               {
                 "id": "M2",
@@ -6593,8 +6593,8 @@
               {
                 "id": "M",
                 "source_id": "a1",
-                "timeline_range": { "start": 0, "end": 240000 },
-                "source_range": { "start": 0, "end": 240000 }
+                "timeline_range": { "start": 0, "end": 210000 },
+                "source_range": { "start": 0, "end": 210000 }
               },
               {
                 "id": "M2",
@@ -6608,6 +6608,84 @@
         ]
       }
     }
+  },
+  {
+    "name": "ripple-trim-refuses-content-of-a-sync-track-in-the-closed-time",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "audio": { "fade_in": 6000, "fade_out": 12000 }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              },
+              {
+                "id": "M2",
+                "source_id": "a1",
+                "timeline_range": { "start": 300000, "end": 330000 },
+                "source_range": { "start": 0, "end": 30000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "rippleTrim",
+    "arguments": {
+      "clip": "B",
+      "edge": "end",
+      "to": 210000,
+      "syncTracks": ["t2"]
+    },
+    "error": "sync_conflict"
   },
   {
     "name": "ripple-trim-refused-by-a-sync-track-cut-there",

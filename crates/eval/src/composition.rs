@@ -288,7 +288,8 @@ pub enum StepOp {
     Clip,
     /// The picture of the clip showing the composition as time offset nodes read it: the clip
     /// at the timeline time `shift` of composition time away
-    /// ([`alpha2_model::TimeScale::shifted_time`]), transparent outside the clip.
+    /// ([`alpha2_model::TimeScale::shifted_time`]), transparent outside the clip and the clips
+    /// joined to it.
     ShiftedClip {
         /// The offsets it is read through, added; never zero.
         shift: MediaTime,
@@ -1308,9 +1309,8 @@ pub struct ActiveComposition<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ShowingClip<'a> {
-    pub(crate) timeline_range: alpha2_time::TimeRange,
-    pub(crate) source_range: alpha2_time::TimeRange,
-    pub(crate) time_map: &'a alpha2_model::TimeMap,
+    pub(crate) placement: crate::Placement<'a>,
+    pub(crate) joined: Option<&'a crate::joins::JoinedClip>,
     pub(crate) rate: alpha2_time::FrameRate,
     pub(crate) scale: alpha2_model::TimeScale,
     pub(crate) timeline_time: MediaTime,
@@ -1318,17 +1318,12 @@ pub(crate) struct ShowingClip<'a> {
 
 impl ShowingClip<'_> {
     pub(crate) fn shifted_source_time(&self, shift: MediaTime) -> Option<MediaTime> {
-        let time = self
-            .scale
-            .shifted_time(self.timeline_time, shift)
-            .filter(|time| self.timeline_range.contains(*time))?;
-        crate::map_source_time(
-            self.timeline_range,
-            self.source_range,
-            self.time_map,
-            crate::Mirror::frame(self.rate),
-            time,
-        )
+        let time = self.scale.shifted_time(self.timeline_time, shift)?;
+        if self.placement.timeline.contains(time) {
+            self.placement.picture_time(self.rate, time)
+        } else {
+            self.joined?.picture_time(self.rate, time)
+        }
     }
 }
 
@@ -1412,8 +1407,8 @@ impl<'a> ActiveComposition<'a> {
     /// The source time at which a clip step read through offsets adding to `shift` shows the
     /// clip: its picture at the shifted timeline time
     /// ([`alpha2_model::TimeScale::shifted_time`]) through its time map. `None` when that
-    /// time is outside the clip, where the step is transparent, and when no clip shows the
-    /// composition.
+    /// time is outside the clip and the clips joined to it, where the step is transparent, and
+    /// when no clip shows the composition.
     #[must_use]
     pub fn shifted_clip_time(&self, shift: MediaTime) -> Option<MediaTime> {
         self.shown_by?.shifted_source_time(shift)

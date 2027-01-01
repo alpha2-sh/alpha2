@@ -2,6 +2,14 @@ use serde_json::{Value, json};
 
 use crate::{Facts, bind_json, compile_json, requirements_json};
 
+mod circles;
+mod groups;
+mod holds;
+mod inputs;
+mod joins;
+mod lengths;
+mod scales;
+
 const SECOND: i64 = 120_000;
 
 fn facts() -> Value {
@@ -53,6 +61,10 @@ fn compile(spec: &Value) -> Value {
     let text = compile_json(&spec.to_string(), &facts().to_string(), &[])
         .unwrap_or_else(|error| panic!("{error}"));
     serde_json::from_str(&text).expect("JSON")
+}
+
+fn project(compiled: &Value) -> alpha2_model::Project {
+    serde_json::from_value(compiled["project"].clone()).expect("a project")
 }
 
 fn compile_error(spec: &Value) -> String {
@@ -2115,7 +2127,7 @@ fn a_box_places_a_picture_in_its_measured_box_between_the_layout_under_and_over_
             "padding": "20px",
             "background": "#202020",
             "children": [
-                {"box": {"border_radius": "16px", "width": "200px"}, "node": {"type": "media", "path": "logo.png", "fit": "cover"}},
+                {"box": {"border_radius": "16px", "width": "200px", "height": "200px"}, "node": {"type": "media", "path": "logo.png", "fit": "cover"}},
                 {"type": "text", "text": "Caption", "font_size": 30},
             ],
         },
@@ -2137,7 +2149,6 @@ fn a_box_places_a_picture_in_its_measured_box_between_the_layout_under_and_over_
         .expect("the picture");
     // Its rounded corners come from a masked matte.
     assert!(!picture["matte"].is_null());
-    // The picture keeps its aspect ratio in a 200 px wide place: 200 x 200 at the padding.
     let position = &picture["visual"]["position"]["value"];
     assert!(
         (position["x"].as_f64().unwrap() - 0.12).abs() < 1e-3,
@@ -2200,8 +2211,13 @@ fn a_video_shorter_or_longer_than_its_node_does_what_it_says() {
     assert_eq!(span(&slowed[0], "timeline_range"), 40 * SECOND);
     assert_eq!(span(&slowed[0], "source_range"), 31 * SECOND);
     let blank = video_clips(&json!({"duration": 40, "when_short": "blank"})).expect("compiles");
-    assert_eq!(blank.len(), 1);
-    assert_eq!(span(&blank[0], "timeline_range"), 31 * SECOND);
+    assert_eq!(blank.len(), 2);
+    assert_eq!(
+        blank[0]["timeline_range"],
+        json!({"start": 31 * SECOND, "end": 40 * SECOND}),
+        "nothing is drawn to the end"
+    );
+    assert_eq!(span(&blank[1], "timeline_range"), 31 * SECOND);
     assert!(video_clips(&json!({"duration": 40, "when_short": "error"})).is_err());
 
     let trimmed = video_clips(&json!({"duration": 10})).expect("compiles");
@@ -2844,7 +2860,7 @@ fn incoming_ramps_in_over(compiled: &Value, overlap: i64) {
 }
 
 #[test]
-fn a_join_into_or_out_of_a_part_shorter_than_its_transition_crossfades_or_is_refused() {
+fn a_join_into_or_out_of_a_part_shorter_than_its_transition_is_of_its_kind() {
     // wide.mp4 lasts 10 s: in 10.5 s its held last frame lasts 0.5 s.
     let held_out = |transition: &str| {
         json!({"body": {"type": "sequence", "transition": {"type": transition, "duration": 1},
@@ -2863,16 +2879,13 @@ fn a_join_into_or_out_of_a_part_shorter_than_its_transition_crossfades_or_is_ref
     };
     incoming_ramps_in_over(&compile(&held_out("crossfade")), SECOND);
     incoming_ramps_in_over(&compile(&short_in("crossfade")), SECOND);
-    let error = compile_error(&held_out("wipe-left"));
-    assert!(
-        error.starts_with("spec.body.children[0]: its last held part lasts 0.5 s"),
-        "{error}"
-    );
-    let error = compile_error(&short_in("wipe-left"));
-    assert!(
-        error.starts_with("spec.body.children[1]: its first part plays 0.5 s"),
-        "{error}"
-    );
+    for spec in [held_out("wipe-left"), short_in("wipe-left")] {
+        let compiled = compile(&spec);
+        assert_eq!(
+            tracks(&compiled)[0]["transitions"][0]["effect"]["id"],
+            "alpha2.transition.wipe-left"
+        );
+    }
     // Parts as long as the transition keep the engine transition.
     let covered = compile(&json!({"body": {"type": "sequence",
     "transition": {"type": "wipe-left", "duration": 1}, "children": [

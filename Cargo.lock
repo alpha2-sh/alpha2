@@ -466,6 +466,7 @@ dependencies = [
  "alpha2-time",
  "bytes",
  "flate2",
+ "image-webp",
  "png",
  "pollster",
  "rcgen",

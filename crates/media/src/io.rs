@@ -978,12 +978,35 @@ pub struct StreamInfo {
     /// Bytes per decoded picture in the decoder's output format (`av_image_get_buffer_size` at
     /// the coded size), or `None` when the format is unknown.
     pub frame_bytes: Option<u64>,
-    /// How a video stream carries alpha, when it does; `None` for an opaque stream.
-    pub alpha: Option<SourceAlpha>,
+    /// Whether a video stream's pictures are opaque, as its headers tell.
+    pub alpha: StreamAlpha,
     /// The stream's `language` tag, when tagged.
     pub language: Option<String>,
     /// The stream's `title` tag, when tagged.
     pub title: Option<String>,
+}
+
+/// What a stream's headers tell of its pictures' transparency.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub enum StreamAlpha {
+    /// The headers do not tell, or were not read for it. Such a stream may be transparent.
+    #[default]
+    Unknown,
+    /// Every picture is opaque.
+    Opaque,
+    /// The stream has an alpha channel.
+    Carried(SourceAlpha),
+}
+
+impl StreamAlpha {
+    /// The alpha channel the stream is known to have.
+    #[must_use]
+    pub const fn carried(self) -> Option<SourceAlpha> {
+        match self {
+            Self::Carried(alpha) => Some(alpha),
+            Self::Unknown | Self::Opaque => None,
+        }
+    }
 }
 
 /// How a video stream carries an alpha channel.
@@ -1156,6 +1179,49 @@ pub enum DecodeError {
     Source(SourceFailure),
 }
 
+/// A source's URL, for a failure to name: shown, debugged and serialized without user info, query
+/// or fragment, which may hold credentials, and compared whole.
+#[derive(Clone, Eq, PartialEq)]
+pub struct SourceUrl {
+    whole: Box<str>,
+    shown: Box<str>,
+}
+
+impl SourceUrl {
+    /// `whole`, shown as `shown`.
+    #[must_use]
+    pub fn new(whole: &str, shown: &str) -> Self {
+        Self {
+            whole: whole.into(),
+            shown: shown.into(),
+        }
+    }
+
+    /// The URL as it was read, to compare with another. Not for messages.
+    #[must_use]
+    pub const fn whole(&self) -> &str {
+        &self.whole
+    }
+}
+
+impl std::fmt::Display for SourceUrl {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.shown)
+    }
+}
+
+impl std::fmt::Debug for SourceUrl {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.shown, formatter)
+    }
+}
+
+impl serde::Serialize for SourceUrl {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.shown)
+    }
+}
+
 /// Why a source's bytes could not be read, as the host protocol answers it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SourceFailure {
@@ -1163,8 +1229,8 @@ pub struct SourceFailure {
     pub code: &'static str,
     /// What failed, naming the source without credentials.
     pub message: String,
-    /// The source's URL without user info, query or fragment.
-    pub url: Option<String>,
+    /// The source's URL.
+    pub url: Option<SourceUrl>,
     /// The status the server answered, when it answered.
     pub status: Option<u16>,
     /// How long a busy server asks to wait, in milliseconds.

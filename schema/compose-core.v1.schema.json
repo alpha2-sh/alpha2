@@ -8040,6 +8040,42 @@
         },
         {
           "additionalProperties": false,
+          "description": "A circle, in pixels as round on a wide area as on a square one.",
+          "properties": {
+            "center": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim2"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Center. Default `[0.5, 0.5]`."
+            },
+            "radius": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Radius as a fraction of half the area's diagonal: 1 reaches the corners from the\nmiddle. Default 0.5."
+            },
+            "shape": {
+              "const": "circle",
+              "type": "string"
+            }
+          },
+          "required": [
+            "shape"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A regular polygon.",
           "properties": {
             "center": {
@@ -8247,12 +8283,12 @@
         },
         {
           "const": "longest_freeze",
-          "description": "As long as its longest; shorter clips hold their last frame.",
+          "description": "As long as its longest. A cell plays its own length first, then holds its last frame.",
           "type": "string"
         },
         {
           "const": "longest_loop",
-          "description": "As long as its longest; shorter clips play again from their start.",
+          "description": "As long as its longest. A cell plays its own length first, then again from its start.",
           "type": "string"
         }
       ]
@@ -9226,6 +9262,68 @@
         },
         {
           "additionalProperties": false,
+          "description": "A circle, in pixels as round on a wide area as on a square one.",
+          "properties": {
+            "center": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim2"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Center. Default `[0.5, 0.5]`."
+            },
+            "feather": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Edge softness, as a fraction of the area's shorter side. Default 0."
+            },
+            "invert": {
+              "description": "Keeps the outside of the outline instead.",
+              "type": "boolean"
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MaskMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`add` (default; the first adds to nothing), `subtract` or `intersect`."
+            },
+            "radius": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Radius as a fraction of half the area's diagonal: 1 reaches the corners from the\nmiddle. Default 0.5."
+            },
+            "shape": {
+              "const": "circle",
+              "type": "string"
+            }
+          },
+          "required": [
+            "shape"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A regular polygon.",
           "properties": {
             "center": {
@@ -9578,7 +9676,7 @@
         },
         {
           "const": "scale",
-          "description": "A change of size about the node's own anchor.",
+          "description": "A change of size about the middle of the node's area, or a picture's own anchor.",
           "type": "string"
         }
       ]
@@ -11773,11 +11871,13 @@
               "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "subtitle": {
+              "pattern": "^[^\\n]*$",
               "title": "A line under it",
               "type": "string"
             },
             "text": {
               "minLength": 1,
+              "pattern": "^[^\\n]*$",
               "title": "The title",
               "type": "string"
             },
@@ -11852,11 +11952,13 @@
                   "type": "number"
                 },
                 "subtitle": {
+                  "pattern": "^[^\\n]*$",
                   "title": "A line under it",
                   "type": "string"
                 },
                 "text": {
                   "minLength": 1,
+                  "pattern": "^[^\\n]*$",
                   "title": "The title",
                   "type": "string"
                 }
@@ -11927,11 +12029,13 @@
               "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "subtitle": {
+              "pattern": "^[^\\n]*$",
               "title": "A line under it",
               "type": "string"
             },
             "text": {
               "minLength": 1,
+              "pattern": "^[^\\n]*$",
               "title": "The title",
               "type": "string"
             },
@@ -12010,11 +12114,13 @@
                   "type": "number"
                 },
                 "subtitle": {
+                  "pattern": "^[^\\n]*$",
                   "title": "A line under it",
                   "type": "string"
                 },
                 "text": {
                   "minLength": 1,
+                  "pattern": "^[^\\n]*$",
                   "title": "The title",
                   "type": "string"
                 }
@@ -12066,11 +12172,13 @@
               "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "subtitle": {
+              "pattern": "^[^\\n]*$",
               "title": "The role",
               "type": "string"
             },
             "text": {
               "minLength": 1,
+              "pattern": "^[^\\n]*$",
               "title": "The name",
               "type": "string"
             },
@@ -12130,11 +12238,13 @@
                   "type": "number"
                 },
                 "subtitle": {
+                  "pattern": "^[^\\n]*$",
                   "title": "The role",
                   "type": "string"
                 },
                 "text": {
                   "minLength": 1,
+                  "pattern": "^[^\\n]*$",
                   "title": "The name",
                   "type": "string"
                 }
@@ -12191,6 +12301,7 @@
             },
             "logo": {
               "format": "uri-reference",
+              "minLength": 1,
               "title": "A logo above the title",
               "type": "string",
               "x-alpha2-media": {
@@ -12201,11 +12312,13 @@
               }
             },
             "subtitle": {
+              "pattern": "^[^\\n]*$",
               "title": "A line under it",
               "type": "string"
             },
             "text": {
               "minLength": 1,
+              "pattern": "^[^\\n]*$",
               "title": "The title",
               "type": "string"
             },
@@ -12270,6 +12383,7 @@
                 },
                 "logo": {
                   "format": "uri-reference",
+                  "minLength": 1,
                   "title": "A logo above the title",
                   "type": "string",
                   "x-alpha2-media": {
@@ -12280,11 +12394,13 @@
                   }
                 },
                 "subtitle": {
+                  "pattern": "^[^\\n]*$",
                   "title": "A line under it",
                   "type": "string"
                 },
                 "text": {
                   "minLength": 1,
+                  "pattern": "^[^\\n]*$",
                   "title": "The title",
                   "type": "string"
                 }
@@ -12359,6 +12475,7 @@
             },
             "path": {
               "format": "uri-reference",
+              "minLength": 1,
               "title": "The logo",
               "type": "string",
               "x-alpha2-media": {
@@ -12454,6 +12571,7 @@
                 },
                 "path": {
                   "format": "uri-reference",
+                  "minLength": 1,
                   "title": "The logo",
                   "type": "string",
                   "x-alpha2-media": {
@@ -12523,6 +12641,7 @@
             },
             "video": {
               "format": "uri-reference",
+              "minLength": 1,
               "title": "The video",
               "type": "string",
               "x-alpha2-media": {
@@ -12587,6 +12706,7 @@
                 },
                 "video": {
                   "format": "uri-reference",
+                  "minLength": 1,
                   "title": "The video",
                   "type": "string",
                   "x-alpha2-media": {
@@ -12659,11 +12779,13 @@
                     "type": "boolean"
                   },
                   "label": {
+                    "pattern": "^[^\\n]*$",
                     "title": "Its cell's label",
                     "type": "string"
                   },
                   "path": {
                     "format": "uri-reference",
+                    "minLength": 1,
                     "title": "The clip",
                     "type": "string",
                     "x-alpha2-media": {
@@ -12763,11 +12885,13 @@
                         "type": "boolean"
                       },
                       "label": {
+                        "pattern": "^[^\\n]*$",
                         "title": "Its cell's label",
                         "type": "string"
                       },
                       "path": {
                         "format": "uri-reference",
+                        "minLength": 1,
                         "title": "The clip",
                         "type": "string",
                         "x-alpha2-media": {

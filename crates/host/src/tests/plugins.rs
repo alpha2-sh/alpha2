@@ -1417,6 +1417,11 @@ fn process_plugin_audio_gain_writes_verified_float_wav() {
             "alpha2.test.audio_gain"
         );
         assert_eq!(response["result"]["madeBy"]["version"], 1);
+        assert_eq!(response["result"]["madeBy"]["input"], request["input"]);
+        assert_eq!(
+            response["result"]["madeBy"]["input_fingerprint"]["duration_ticks"],
+            12_000
+        );
         assert_eq!(
             response["result"]["madeBy"]["plugin"]["manifest_sha256"],
             sha256
@@ -1437,6 +1442,103 @@ fn process_plugin_audio_gain_writes_verified_float_wav() {
         assert_eq!(right.len(), 4800, "{id}");
         assert!((left[100] - 0.2).abs() < 1e-5, "{id}: {}", left[100]);
         assert!((right[100] + 0.1).abs() < 1e-5, "{id}: {}", right[100]);
+    }
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
+fn a_processed_sound_is_as_long_as_its_source() {
+    use alpha2_media::{AudioBlock, AudioBlockSink, CancelToken, SpeakerLayout};
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-sample-count");
+    let plugin_root = dir.join("plugin");
+    let (manifest, sha256) =
+        plugin_dir_with_kind(&plugin_root, "audio-gain", "processor", true, false);
+    let serve_args = format!("--plugin-root {}", plugin_root.display());
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            (
+                "ALPHA2_PLUGIN_CACHE",
+                dir.join("cache").to_str().expect("utf-8"),
+            ),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+    for (rate, samples, frames_at_48_khz) in [
+        (48_000, 4_801, 4_801),
+        (48_000, 4_803, 4_803),
+        (44_100, 4_411, 4_801),
+        (44_100, 4_412, 4_802),
+        (11_025, 1_001, 4_358),
+    ] {
+        let id = format!("{samples}-at-{rate}");
+        let (input, output) = (
+            dir.join(format!("{id}.wav")),
+            dir.join(format!("{id}-out.wav")),
+        );
+        let cancel = CancelToken::default();
+        let mut sink = alpha2_native::NativeWavEncodeSink::create_with_speakers(
+            &input,
+            rate,
+            SpeakerLayout::MONO,
+        )
+        .expect("wav");
+        sink.write_audio(
+            &AudioBlock {
+                start_sample: 0,
+                sample_rate: rate,
+                speakers: SpeakerLayout::MONO,
+                channels: vec![vec![0.5_f32; samples]],
+            },
+            &cancel,
+        )
+        .expect("write");
+        sink.finish_audio(&cancel).expect("finish");
+
+        let mut project = json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 64,
+                "frame_rate": { "num": 30, "den": 1 }, "sample_rate": rate },
+            "sources": [{ "id": "a", "kind": "audio", "locator": "a.wav", "has_audio": true }],
+            "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "audio", "clips": [{
+                "id": "c", "source_id": "a",
+                "timeline_range": { "start": 0, "end": 4_000 },
+                "source_range": { "start": 0, "end": 4_000 } }] }] }
+        });
+        serving.write(
+            &json!({ "protocolVersion": 2, "requestId": format!("{id}-conform"),
+                     "operation": "conform", "project": project, "assets": { "a": input } })
+            .to_string(),
+        );
+        let (conformed, _) = answer_with_progress(&serving, &format!("{id}-conform"));
+        let fingerprint = &conformed["result"]["catalog"]["assets"][0]["original"]["fingerprint"];
+        assert!(fingerprint["duration_ticks"].is_i64(), "{conformed}");
+        project["sources"][0]["fingerprint"] = fingerprint.clone();
+        serving.write(
+            &json!({
+                "protocolVersion": 2, "requestId": id, "operation": "processPlugin",
+                "project": project, "assets": { "a": input },
+                "plugin": { "manifest": manifest, "sha256": sha256 },
+                "input": { "from": "source", "source_id": "a",
+                    "range": { "start": 0, "end": fingerprint["duration_ticks"] } },
+                "params": { "gain": 1.0 },
+                "outputs": { "audio": output }
+            })
+            .to_string(),
+        );
+        let (answer, _) = answer_with_progress(&serving, &id);
+        assert_eq!(answer["ok"], true, "{answer}");
+        let written = decoded_wav(&output);
+        assert_eq!(written.frames(), frames_at_48_khz, "{id}");
+        assert!(
+            rate != 48_000
+                || written.channels[0]
+                    .iter()
+                    .all(|sample| (sample - 0.5).abs() < 1e-6),
+            "{id}"
+        );
     }
     assert_eq!(serving.finish(), Some(0));
 }
@@ -1973,6 +2075,50 @@ fn warm_worker_pool_reuses_and_shuts_down_cleanly() {
 }
 
 #[test]
+fn a_processor_names_the_source_it_could_not_read_by_its_whole_url() {
+    use super::remote_media::{
+        a_minute_refusing_the_middle_of_the_second_id, assert_refusal_names, listing,
+    };
+
+    let dir = scratch_directory("process-two-queries");
+    let (manifest, sha256) =
+        plugin_dir_with_kind(&dir.join("plugin"), "audio-gain", "processor", false, true);
+    let server = a_minute_refusing_the_middle_of_the_second_id();
+    let _policy = listing(&[&server], crate::media_policy::PrivateAddresses::Allow);
+    let source =
+        |id: &str| json!({"id": id, "kind": "audio", "locator": "tone.wav", "has_audio": true});
+    let request = parse_process_request(
+        &json!({
+            "protocolVersion": 2, "requestId": "two-queries", "operation": "processPlugin",
+            "project": {
+                "schema_version": 1, "id": "p", "name": "P",
+                "settings": {"width": 64, "height": 64,
+                    "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
+                "sources": [source("alpha"), source("beta")],
+                "timeline": {"tracks": []}
+            },
+            "assets": {"alpha": server.url("/tone.wav?id=1"), "beta": server.url("/tone.wav?id=2")},
+            "plugin": {"manifest": manifest, "sha256": sha256, "allow_native": true},
+            "input": {"from": "source", "source_id": "beta",
+                "range": {"start": 0, "end": 60 * alpha2_time::TICKS_PER_SECOND}},
+            "params": {"gain": 0.5},
+            "outputs": {"audio": dir.join("out.wav")}
+        })
+        .to_string(),
+    );
+    let mut host = test_cpu_host();
+    let error = crate::process_request::handle(
+        &mut host,
+        request,
+        &crate::serve_io::Responder::new(Box::new(std::io::sink())),
+        leaked_native_options(false),
+    )
+    .expect_err("a refused source");
+    host.shutdown_plugin_workers();
+    assert_refusal_names(&error, "beta", "processPlugin");
+}
+
+#[test]
 fn warm_worker_pool_discards_on_invalid_emit_and_when_disabled() {
     use crate::serve_io::Responder;
 
@@ -2395,6 +2541,53 @@ fn process_plugin_refuses_input_collision_and_honors_overwrite() {
     assert!(replaced_bytes.starts_with(b"RIFF"));
 
     host.shutdown_plugin_workers();
+}
+
+#[test]
+fn process_plugin_refuses_an_output_whose_working_files_are_an_input() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-deletes-input");
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+    let mut host = test_cpu_host();
+    for reserved in ["a2partial", "a2probe1", "a2probe2"] {
+        let supplied = dir.join(format!("derived.{reserved}.wav"));
+        std::fs::write(&supplied, b"supplied-sentinel").expect("supplied file");
+        let request = parse_process_request(
+            &json!({
+                "protocolVersion": 2,
+                "requestId": "proc-deletes-input",
+                "operation": "processPlugin",
+                "project": audio_only_project_json(),
+                "assets": { "a": input_wav },
+                "plugin": {
+                    "manifest": dir.join("never-read.json"),
+                    "sha256": "00",
+                    "supplied": { "model": supplied }
+                },
+                "input": { "from": "source", "source_id": "a", "range": { "start": 0, "end": 12_000 } },
+                "params": {},
+                "outputs": { "audio": dir.join("derived.wav") }
+            })
+            .to_string(),
+        );
+        let error = crate::process_request::handle(
+            &mut host,
+            request,
+            &crate::serve_io::Responder::new(Box::new(std::io::sink())),
+            leaked_native_options(false),
+        )
+        .expect_err("writing the output would delete the supplied file");
+        assert_eq!(error.code, "INVALID_REQUEST", "{error:?}");
+        assert!(
+            error.message.contains(r#"the supplied resource "model""#),
+            "{error:?}"
+        );
+        assert_eq!(
+            std::fs::read(&supplied).expect("supplied"),
+            b"supplied-sentinel"
+        );
+    }
 }
 
 #[test]

@@ -9,7 +9,7 @@ fn corpus(name: &str) -> Vec<u8> {
     std::fs::read(corpus_dir().join(name)).expect("corpus file")
 }
 
-fn matroska(data: &[u8]) -> MatroskaReader {
+fn matroska(data: &[u8]) -> MatroskaReader<'static> {
     MatroskaReader::new(Cursor::new(data.to_vec())).expect("opens")
 }
 

@@ -801,6 +801,12 @@ A caption style that highlights words was given captions without word times, so 
 
 Severity `warning`, level 2.
 
+## lint.empty_area
+
+A node's area is less than a pixel wide or high, so nothing of it is shown.
+
+Severity `warning`, level 2.
+
 ## lint.empty_subpath
 
 A path's subpath without vertices, which draws nothing.
@@ -834,6 +840,12 @@ Severity `warning`, level 2.
 ## lint.highlight_without_timed_runs
 
 A highlight over a text with no timed run, which draws nothing.
+
+Severity `warning`, level 2.
+
+## lint.lasts_past_end
+
+A raw fragment lasts past the video's end, so the video is longer than its length.
 
 Severity `warning`, level 2.
 

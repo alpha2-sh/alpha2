@@ -148,7 +148,7 @@ The proxy is upright with square pixels, has a key frame at least every `keyfram
 
 ## Apply data with edit operations
 
-`client.edit(project, edit)` runs one of the engine's edit operations in the host, without a GPU, and resolves with `{ project, projectJson, report }`. `remove_ranges` drops ranges (silences from an extractor, or a list on a source or the timeline) and closes the gaps, `split_at` cuts at times, and `bake` turns data bindings into keyframes and words into cues:
+`client.edit(project, edit)` runs one of the engine's edit operations in the host, without a GPU, and resolves with `{ project, projectJson, report }`. `remove_ranges` drops ranges (silences from an extractor, or a list on a source or the timeline) and closes the gaps, `split_at` cuts at times, and `bake` turns data bindings into keyframes and words into cues. `split_at` alone changes nothing the project shows or sounds, and `remove_ranges` changes only what reached into the removed time ([exact terms](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md#edit-semantics)):
 
 ```js
 const { project: tight } = await client.edit(project, {
@@ -165,7 +165,7 @@ Kept moments render as before for clip picture and sound, clip keyframes, captio
 
 `client.diagnose({ document, text, options })` reports every problem in a project, compose spec, template or plugin manifest, in the host and without a GPU: the same report as `diagnoseProject` in `alpha2`, with a `code`, `path`, `span`, `message`, `help` and `fixes` per problem, and the engine's verdict in `valid`. `text` need not be JSON. `options` takes `fix`, `text`, `excerpt` and `limit`, and for a spec `facts`, `templates` and `theme`; `fonts` lists a spec's font files. A document with problems resolves.
 
-`alpha2-node diagnose FILE` prints the same report as text and exits 1 when the document has an error: `--kind` names the document kind (taken from the document otherwise), `--fix` applies the fixes that cannot change its meaning, `--output PATH` writes the fixed document, `--json` prints the report as JSON, and `--limit N` bounds the diagnostics. A spec also takes `--facts FILE` and a repeatable `--font FILE`. The files are UTF-8, or UTF-16 with a byte order mark. It exits 2 when the document cannot be diagnosed or the output not written.
+`alpha2-node diagnose FILE` prints the same report as text and exits 1 when the document has an error: `--kind` names the document kind (taken from the document otherwise), `--fix` applies the fixes that cannot change its meaning, `--output PATH` writes the fixed document to PATH, which may be FILE itself (`--overwrite` lets it replace another file; a failed write leaves the old one), `--json` prints the report as JSON, and `--limit N` bounds the diagnostics. A spec also takes `--facts FILE` and a repeatable `--font FILE`. The files are UTF-8, or UTF-16 with a byte order mark. It exits 2 when the document cannot be diagnosed or the output not written.
 
 ## Software H.264 (OpenH264)
 

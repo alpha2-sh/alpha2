@@ -27,6 +27,7 @@ pub struct ActiveIndex {
     /// Whether the compositions together exceed [`crate::MAX_PLAN_BYTES`], so none draws.
     pub(crate) plans_too_large: bool,
     pub(crate) opaque_sources: std::collections::HashMap<SourceId, crate::OpaqueSource>,
+    joins: std::sync::Arc<crate::joins::Joins>,
     curve_stretches: std::collections::HashMap<ClipId, CurveStretches>,
     source_reductions: std::sync::OnceLock<crate::SourceReductions>,
     generators: crate::composition::PlannedGenerators,
@@ -47,6 +48,12 @@ impl ActiveIndex {
         sources: std::collections::HashMap<SourceId, crate::OpaqueSource>,
     ) {
         self.opaque_sources = sources;
+    }
+
+    /// Forgets that `source` is opaque and of a known shape, until [`Self::set_opaque_sources`]
+    /// tells it again. Returns whether it was told.
+    pub fn withdraw_opaque_source(&mut self, source: &SourceId) -> bool {
+        self.opaque_sources.remove(source).is_some()
     }
 
     /// What [`Self::set_opaque_sources`] was told.
@@ -104,9 +111,19 @@ impl ActiveIndex {
         &self.data
     }
 
+    /// How the sound of `clip` goes on over the cuts beside it; `None` where it neither goes on
+    /// from a clip before nor into one after.
+    #[must_use]
+    pub fn joined_sound(&self, clip: &ClipId) -> Option<crate::JoinedSound<'_>> {
+        self.joins
+            .sound(clip)
+            .map(crate::joins::SoundingClip::joined)
+    }
+
     /// The stretches of a clip whose time map is a curve ([`crate::ClipTimes::stretches`]),
-    /// worked out on first use. Empty for any other clip; `project` must be the one this index
-    /// was built from.
+    /// worked out on first use. Of clips whose sound is read as that of one clip, the stretches
+    /// of that one. Empty for any other clip; `project` must be the one this index was built
+    /// from.
     #[must_use]
     pub fn curve_stretches(&self, project: &Project, clip: &ClipId) -> &[crate::Stretch] {
         let Some(entry) = self.curve_stretches.get(clip) else {
@@ -119,10 +136,15 @@ impl ActiveIndex {
                 .get(entry.track)
                 .and_then(|track| track.clips.get(entry.clip))
                 .and_then(|clip| {
+                    let (timeline_range, source_range, time_map) =
+                        self.joined_sound(&clip.id).map_or(
+                            (clip.timeline_range, clip.source_range, &clip.time_map),
+                            crate::JoinedSound::read,
+                        );
                     crate::ClipTimes::new(
-                        clip.timeline_range,
-                        clip.source_range,
-                        &clip.time_map,
+                        timeline_range,
+                        source_range,
+                        time_map,
                         project.settings.frame_rate,
                     )
                 })
@@ -187,6 +209,7 @@ impl ActiveIndex {
         let mut entries = Vec::new();
         let mut transitions = Vec::new();
         let matte_sources = project.timeline.matte_sources();
+        let joins = std::sync::Arc::new(crate::joins::Joins::of(project));
         let mixed = project
             .timeline
             .tracks
@@ -232,6 +255,8 @@ impl ActiveIndex {
                     timeline_range: clip.timeline_range,
                     source_range: clip.source_range,
                     time_map: clip.time_map.clone(),
+                    joined: joins.get(&clip.id).cloned(),
+                    joined_sound: joins.sound(&clip.id).cloned(),
                     visual: clip.visual.clone(),
                     motion_blur: clip.motion_blur,
                     // Validation guarantees the composition exists.
@@ -325,8 +350,10 @@ impl ActiveIndex {
             max_active,
             data: crate::DataIndex::after(
                 project,
+                &joins,
                 previous.map(|(project, index)| (project, &index.data)),
             ),
+            joins,
             generators: lookup.into_planned(),
             source_reductions: std::sync::OnceLock::new(),
             plans_too_large,

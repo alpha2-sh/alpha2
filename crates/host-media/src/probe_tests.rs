@@ -111,6 +111,11 @@ fn a_still_has_its_size_and_nothing_else() {
         };
         assert_eq!(still.kind, ProbedKind::Image, "{name}");
         assert_eq!(
+            still.tracks[0].video.as_ref().map(|video| video.alpha),
+            Some(name.contains("alpha")),
+            "{name}"
+        );
+        assert_eq!(
             still.fingerprint.streams,
             Some(StreamTopology {
                 video: Some(VideoStreamShape::new(size.0, size.1, None)),
@@ -367,4 +372,13 @@ fn a_failed_read_is_an_unreadable_file() {
         }
         assert!(failures > 0, "{name}");
     }
+}
+
+#[test]
+fn a_still_is_an_opaque_picture_only_when_its_headers_say_so() {
+    let cancel = CancelToken::default();
+    let shape = |name: &str| opaque_picture(&corpus(name), &cancel).map(|picture| picture.size);
+    assert_eq!(shape("exif-orientation-6.jpg"), Some((64, 48)));
+    assert_eq!(shape("parity-image.png"), Some((96, 64)));
+    assert_eq!(shape("webp-lossy-alpha-37x20.webp"), None);
 }

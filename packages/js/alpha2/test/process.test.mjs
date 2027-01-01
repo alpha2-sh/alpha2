@@ -25,7 +25,9 @@ import {
   matteVideoFrameInit,
   packLuma8ToI420,
   runProcessor,
+  sourceMadeBy,
 } from "../dist/process.js";
+import { validateProject } from "../dist/project.js";
 import { recordSkip, suiteOf } from "../../../../scripts/lib/capabilities.mjs";
 import { prepackedPlugin } from "../../../../scripts/lib/prepacked-plugins.mjs";
 
@@ -1353,6 +1355,94 @@ test("ExtractSession and ProcessSession produce identical delivery sequences for
       ],
     }),
   );
+});
+
+test("a processor result names its input and the fingerprint of its source", async (t) => {
+  const wasm = await packagedWasmOrNull();
+  if (wasm === null) return skipWithoutWasm(t);
+  const file = new Blob([
+    readFileSync(join(root, "tests", "corpus", "audio-3.0.wav")),
+  ]);
+  const fingerprint = { byte_length: file.size, duration_ticks: 360_000 };
+  const project = {
+    ...BASE_PROJECT,
+    sources: [{ id: "clip", kind: "audio", locator: "clip.wav", fingerprint }],
+  };
+  const range = { start: 0, end: 12_000 };
+  const sound = { format: "f32", sample_rate: 48_000, channels: "source" };
+  const processor = {
+    describe: () => ({
+      id: "com.example.copy",
+      version: 3,
+      input: {
+        media: "audio",
+        from: ["source", "timeline"],
+        ...sound,
+        block_frames: 1024,
+      },
+      params_schema: { type: "object" },
+      outputs: [{ name: "audio", kind: "audio", ...sound }],
+    }),
+    audio: (block, out) =>
+      out.audioBlock(
+        "audio",
+        block.startSample,
+        block.frames,
+        block.rate,
+        block.channels,
+        block.samples,
+      ),
+  };
+  for (const [input, expected, made] of [
+    [
+      {
+        from: "source",
+        source_id: "clip",
+        range,
+        passes: [{ start: 0, direction: "forward" }],
+      },
+      fingerprint,
+      { source_id: "clip", range, input_fingerprint: fingerprint },
+    ],
+    [{ from: "timeline", range }, null, { range }],
+  ]) {
+    const { madeBy } = await runProcessor(
+      {
+        binding: wasm,
+        audioBinding: wasm,
+        project,
+        request: { input },
+        media: {
+          clip: file,
+        },
+        timelineAudio: (_start, frames) => ({
+          left: new Float32Array(frames),
+          right: new Float32Array(frames),
+        }),
+      },
+      processor,
+    );
+    assert.deepEqual(madeBy.input, input);
+    assert.deepEqual(madeBy.input_fingerprint, expected);
+    const made_by = sourceMadeBy(madeBy, "audio");
+    assert.deepEqual(made_by, {
+      processor: "com.example.copy",
+      version: 3,
+      output: "audio",
+      params: {},
+      ...made,
+    });
+    assert.deepEqual(
+      validateProject({
+        ...project,
+        sources: [
+          ...project.sources,
+          { id: "made", kind: "audio", locator: "made.wav", made_by },
+        ],
+      }),
+      [],
+    );
+  }
 });
 
 test("runProcessor drives fixture audio-gain and matte-box through wasm ProcessSession over a 10 s range", async (t) => {

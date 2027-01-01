@@ -194,6 +194,7 @@ fn the_synchronous_frame_supply_keys_a_frame_by_its_picture() {
             media_time: MediaTime::from_ticks(ticks),
             following: false,
             reduction: 1,
+            covers: false,
         };
         frames
             .supply(&renderer, std::slice::from_ref(&need))
@@ -298,6 +299,530 @@ fn baked_frames_replace_rendering_bit_for_bit() {
     assert_eq!(live["renderCache"]["hits"], json!(0));
     assert_eq!(live["renderCache"]["writes"], json!(0));
     std::fs::remove_dir_all(&directory).ok();
+}
+
+fn flat_png(color: [u8; 3]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 96, 64);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().expect("header");
+    writer
+        .write_image_data(&color.repeat(96 * 64))
+        .expect("pixels");
+    writer.finish().expect("picture");
+    bytes
+}
+
+#[cfg(feature = "extensions")]
+fn flat_svg(color: &str) -> Vec<u8> {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"><rect width="96" height="64" fill="{color}"/></svg>"#
+    )
+    .into_bytes()
+}
+
+#[cfg(feature = "extensions")]
+fn constant_lut(level: &str) -> Vec<u8> {
+    format!(
+        "LUT_3D_SIZE 2\n{}",
+        format!("{level} {level} {level}\n").repeat(8)
+    )
+    .into_bytes()
+}
+
+/// An export of half a second whose picture depends on `file`, given as the input `kind` names.
+#[cfg(feature = "extensions")]
+fn request_reading(kind: &str, file: &Path) -> Value {
+    let span = json!({"start": 0, "end": 60_000});
+    let clip = json!({"id": "a", "source_id": "s", "timeline_range": span, "source_range": span});
+    let mut source = json!({"id": "s", "locator": "asset://s", "kind": "image"});
+    let mut request = json!({
+        "protocolVersion": 2, "operation": "export", "requestId": "replaced",
+        "project": {
+            "schema_version": 1, "id": "replaced", "name": "Replaced",
+            "settings": {"width": 96, "height": 64,
+                         "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [clip]}]}
+        },
+        "assets": {"s": file},
+        "startTicks": 0, "endTicks": 60_000,
+        "frameRate": {"num": 10, "den": 1},
+        "includeAudio": false, "videoCodec": "mpeg4-part2",
+    });
+    let project = &mut request["project"];
+    match kind {
+        "picture" => {}
+        "video" => source["kind"] = json!("video"),
+        "svg" => source["provider"] = json!({"format": "svg"}),
+        "frame" => {
+            source["kind"] = json!("video");
+            source["provider"] = json!({
+                "format": "image_sequence", "frames": ["f0", "f1", "f2", "f3", "f4"],
+                "frame_rate": {"num": 10, "den": 1}, "start_number": 0
+            });
+            request["assets"] = json!({});
+            request["frames"] = json!({"s": [file, file, file, file, file]});
+        }
+        "resource" => {
+            let badge = file.with_file_name("badge.svg");
+            if !badge.exists() {
+                std::fs::write(
+                    &badge,
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"><image href="a.png" width="96" height="64"/></svg>"#,
+                )
+                .expect("svg");
+            }
+            source["provider"] = json!({"format": "svg"});
+            request["assets"] = json!({"s": badge});
+            request["resources"] = json!({"s": {"a.png": file}});
+        }
+        "lut" => {
+            project["effect_resources"] =
+                json!([{"id": "grade", "kind": "lut3d", "locator": "asset://grade"}]);
+            project["compositions"] = json!([{"id": "look", "output": "graded", "nodes": [
+                {"id": "clip", "op": {"type": "clip"}},
+                {"id": "graded", "op": {"type": "effect", "input": "clip", "effect": {
+                    "id": "alpha2.effect.lut-3d", "version": 1, "resources": {"lut": "grade"}}}}
+            ]}]);
+            project["timeline"]["tracks"][0]["clips"][0]["composition"] = json!({"id": "look"});
+            request["assets"] = json!({"s": corpus("cross_topology_parity.png")});
+            request["effectAssets"] = json!({"grade": file});
+        }
+        "font" => {
+            source = json!({"id": "s", "kind": "generated", "generator": {
+                "type": "text", "text": "Still", "style": {"font_size": 0.5,
+                    "position": {"x": 0.5, "y": 0.5}, "anchor": {"x": 0.5, "y": 0.5}}}});
+            request["assets"] = json!({});
+            request["fonts"] = json!([file]);
+        }
+        kind => unreachable!("{kind}"),
+    }
+    request["project"]["sources"] = json!([source]);
+    request
+}
+
+#[cfg(feature = "extensions")]
+#[test]
+fn a_file_replaced_with_its_length_and_date_kept_is_drawn_anew() {
+    let _gpu = gpu_test_lock();
+    let fixture = |name: &str| std::fs::read(corpus(name)).expect("fixture");
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    for (kind, name, first, second) in [
+        (
+            "picture",
+            "s.png",
+            flat_png([200, 0, 0]),
+            flat_png([0, 0, 200]),
+        ),
+        (
+            "frame",
+            "s.png",
+            flat_png([200, 0, 0]),
+            flat_png([0, 0, 200]),
+        ),
+        (
+            "resource",
+            "s.png",
+            flat_png([200, 0, 0]),
+            flat_png([0, 0, 200]),
+        ),
+        ("svg", "s.svg", flat_svg("#c00000"), flat_svg("#0000c0")),
+        ("lut", "s.cube", constant_lut("0.2"), constant_lut("0.8")),
+        (
+            "video",
+            "s.mp4",
+            fixture("bt601-full.mp4"),
+            fixture("cfr-bt709-limited.mp4"),
+        ),
+        (
+            "font",
+            "s.ttf",
+            fixture("../fonts/Alpha2Fixture.ttf"),
+            fixture("../fonts/Alpha2FixtureStylesBold.ttf"),
+        ),
+    ] {
+        let directory = scratch_directory(&format!("replaced-{kind}"));
+        let file = directory.join(name);
+        let length = first.len().max(second.len());
+        let padded = |mut bytes: Vec<u8>| {
+            bytes.resize(length, if kind == "svg" { b'\n' } else { 0 });
+            bytes
+        };
+        std::fs::write(&file, padded(first)).expect("first file");
+        let mut export = |output: &str, cached: bool| {
+            let mut request = request_reading(kind, &file);
+            request["output"] = json!(directory.join(output));
+            if cached {
+                request["renderCache"] =
+                    json!({"directory": directory.join("cache"), "backlog": "wait"});
+            }
+            let request = parse_request(&request.to_string()).expect("request");
+            let result = host.handle(request, &mut |_| Ok(())).expect(kind);
+            let bytes = std::fs::read(directory.join(output)).expect("output");
+            (result["renderCache"]["hits"].as_u64(), bytes)
+        };
+        let (_, drawn) = export("first.mp4", true);
+        let (hits, again) = export("again.mp4", true);
+        assert_eq!(hits, Some(5), "{kind}: nothing was replaced");
+        assert!(again == drawn, "{kind}: nothing was replaced");
+
+        replace_keeping_the_date(&file, &padded(second));
+        let (_, expected) = export("uncached.mp4", false);
+        assert!(
+            expected != drawn,
+            "{kind}: the files show different pictures"
+        );
+        let (hits, replaced) = export("replaced.mp4", true);
+        assert_eq!(hits, Some(0), "{kind}: replaced");
+        assert!(replaced == expected, "{kind}: replaced");
+    }
+}
+
+fn replace_keeping_the_date(file: &Path, bytes: &[u8]) {
+    let date = std::fs::metadata(file)
+        .and_then(|metadata| metadata.modified())
+        .expect("date");
+    let next = file.with_extension("next");
+    std::fs::write(&next, bytes).expect("other file");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&next)
+        .and_then(|next| next.set_modified(date))
+        .expect("set the date");
+    std::fs::rename(&next, file).expect("replace");
+}
+
+#[test]
+fn frames_of_a_file_replaced_during_an_export_are_not_kept_for_the_first() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let second = alpha2_time::TICKS_PER_SECOND;
+    for replaced in [false, true] {
+        let directory = scratch_directory(&format!("replaced-late-{replaced}"));
+        let (early, late) = (directory.join("early.png"), directory.join("late.png"));
+        let [first, other] = [[200, 0, 0], [0, 0, 200]].map(|color| {
+            let mut picture = flat_png(color);
+            picture.resize(512, 0);
+            picture
+        });
+        std::fs::write(&early, flat_png([0, 200, 0])).expect("early picture");
+        std::fs::write(&late, &first).expect("late picture");
+        let clip = |id: &str, start: i64, end: i64| {
+            json!({"id": id, "source_id": id,
+                "timeline_range": {"start": start * second, "end": end * second},
+                "source_range": {"start": 0, "end": (end - start) * second}})
+        };
+        let mut export = |output: &str, cached: bool, during: &mut dyn FnMut()| {
+            let mut request = json!({
+                "protocolVersion": 2, "operation": "export", "requestId": "replaced-late",
+                "project": {
+                    "schema_version": 1, "id": "replaced", "name": "Replaced",
+                    "settings": {"width": 96, "height": 64,
+                                 "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+                    "sources": [{"id": "early", "locator": "asset://early", "kind": "image"},
+                                {"id": "late", "locator": "asset://late", "kind": "image"}],
+                    "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video",
+                        "clips": [clip("early", 0, 5), clip("late", 5, 6)]}]}
+                },
+                "assets": {"early": early, "late": late},
+                "startTicks": 0, "endTicks": 6 * second,
+                "frameRate": {"num": 10, "den": 1},
+                "includeAudio": false, "videoCodec": "mpeg4-part2",
+                "output": directory.join(output),
+            });
+            if cached {
+                request["renderCache"] =
+                    json!({"directory": directory.join("cache"), "backlog": "wait"});
+            }
+            let request = parse_request(&request.to_string()).expect("request");
+            let mut once = Some(during);
+            let result = host
+                .handle(request, &mut |_| {
+                    if let Some(during) = once.take() {
+                        during();
+                    }
+                    Ok(())
+                })
+                .expect("export");
+            let bytes = std::fs::read(directory.join(output)).expect("output");
+            (result["renderCache"].clone(), bytes)
+        };
+        let (_, expected) = export("expected.mp4", false, &mut || ());
+        let (report, _) = export("first.mp4", true, &mut || {
+            if replaced {
+                replace_keeping_the_date(&late, &other);
+            }
+        });
+        if replaced {
+            assert!(report["discarded"].as_u64() > Some(0), "{report}");
+            replace_keeping_the_date(&late, &first);
+        } else {
+            assert_eq!(report["writes"], json!(60), "{report}");
+            assert_eq!(report["discarded"], json!(0), "{report}");
+        }
+        let (again, drawn) = export("again.mp4", true, &mut || ());
+        assert!(
+            drawn == expected,
+            "replaced {replaced}: {report}, then {again}"
+        );
+        let hits = again["hits"].as_u64().expect("hits");
+        if replaced {
+            assert!(hits <= 50, "a frame of the late picture was kept: {again}");
+        } else {
+            assert_eq!(hits, 60, "{again}");
+        }
+    }
+}
+
+fn cache_over(directory: &Path, file: &Path) -> (crate::render_cache::RenderCache, Vec<String>) {
+    use crate::render_cache::{Backlog, RenderCache, RenderCacheRequest, Snapshot, StampedFiles};
+    let mut files = StampedFiles::default();
+    files.add(file);
+    let cache = RenderCache::open(
+        &RenderCacheRequest {
+            directory: directory.to_path_buf(),
+            quota_bytes: 1 << 30,
+            backlog: Backlog::Wait,
+        },
+        Snapshot {
+            identity: [8; 32],
+            files,
+        },
+        h264_frames(64, 64),
+        &CancelToken::default(),
+    )
+    .expect("cache");
+    let rate = alpha2_time::FrameRate::new(30, 1).expect("rate");
+    let keys = (0..6)
+        .map(|index| cache.key(MediaTime::from_ticks(index * 4_000), rate))
+        .collect();
+    (cache, keys)
+}
+
+#[test]
+fn frames_are_stored_only_while_their_files_are_the_ones_the_export_began_with() {
+    let directory = scratch_directory("cache-proof");
+    let (file, frames) = (directory.join("input"), directory.join("cache"));
+    std::fs::write(&file, b"first").expect("input");
+    let (mut cache, keys) = cache_over(&frames, &file);
+    for (seed, key) in (0..).zip(&keys[..2]) {
+        cache.write(key.clone(), noise_frame(seed, 64, 64), false);
+    }
+    cache.settle();
+    let stored = walk(&frames);
+    assert_eq!(stored.len(), 2);
+    for (seed, key) in (2..).zip(&keys[2..4]) {
+        cache.write(key.clone(), noise_frame(seed, 64, 64), false);
+    }
+    replace_keeping_the_date(&file, b"other");
+    cache.settle();
+    assert_eq!(every_file(&frames), stored, "the second batch is deleted");
+    assert!(!cache.accepts());
+    cache.write(keys[5].clone(), noise_frame(5, 64, 64), false);
+    let report = cache.finish();
+    assert_eq!(report["writes"], json!(2), "{report}");
+    assert_eq!(report["discarded"], json!(4), "{report}");
+    assert_eq!(every_file(&frames), stored);
+}
+
+#[test]
+fn a_stopped_export_keeps_the_frames_it_handed_over() {
+    let directory = scratch_directory("cache-stopped");
+    let (file, frames) = (directory.join("input"), directory.join("cache"));
+    std::fs::write(&file, b"input").expect("input");
+    let (mut cache, keys) = cache_over(&frames, &file);
+    for (seed, key) in (0..).zip(&keys) {
+        cache.write(key.clone(), noise_frame(seed, 64, 64), false);
+    }
+    drop(cache);
+    let (mut retry, _) = cache_over(&frames, &file);
+    assert!(keys.iter().all(|key| retry.read(key).is_some()));
+    let report = retry.finish();
+    assert_eq!(report["hits"], json!(6), "{report}");
+}
+
+#[test]
+fn a_cache_stuck_while_it_looks_at_the_exports_files_is_left() {
+    let directory = scratch_directory("cache-proof-stuck");
+    let (file, frames) = (directory.join("input"), directory.join("cache"));
+    std::fs::write(&file, b"input").expect("input");
+    let (first_walk, frame, last_proof) = (1, 1, 1);
+    crate::render_cache::INJECT_WRITER_STALL.with(|stall| {
+        stall.set(Some((
+            crate::heartbeat::InjectedStall::AfterOperations(first_walk + frame + last_proof),
+            Duration::from_millis(300),
+        )));
+    });
+    let (mut cache, keys) = cache_over(&frames, &file);
+    cache.write(keys[0].clone(), noise_frame(0, 64, 64), false);
+    let report = within(Duration::from_secs(60), "the stuck cache", || {
+        cache.finish()
+    });
+    assert_eq!(report["abandoned"], json!(true), "{report}");
+    assert_eq!(report["writes"], json!(0), "{report}");
+    let left = every_file(&frames);
+    assert!(
+        left.len() == 1 && left[0].extension().is_some_and(|kind| kind == "tmp"),
+        "{left:?}"
+    );
+}
+
+#[test]
+fn the_missing_fonts_of_cached_frames_are_named() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("cache-missing-fonts");
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let font = corpus("../fonts/Alpha2Fixture.ttf");
+    let supplied = alpha2_text::font_family(&std::fs::read(&font).expect("font"), 0)
+        .expect("the fixture names its family");
+    let span = |start: i64, end: i64| json!({"start": start * second, "end": end * second});
+    let text =
+        |id: &str, generator: Value| json!({"id": id, "kind": "generated", "generator": generator});
+    let style = |family: &str| {
+        json!({"font_family": family, "font_size": 0.2,
+            "position": {"x": 0.5, "y": 0.5}, "anchor": {"x": 0.5, "y": 0.5}})
+    };
+    let clip = |id: &str, start: i64, end: i64| {
+        json!({"id": id, "source_id": id, "timeline_range": span(start, end),
+            "source_range": span(0, end - start)})
+    };
+    let project = |families: [&str; 5]| {
+        let [caption, title, run, node, late] = families;
+        json!({
+            "schema_version": 1, "id": "fonts", "name": "Fonts",
+            "settings": {"width": 96, "height": 64,
+                         "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+            "sources": [
+                text("title", json!({"type": "text", "style": style(title), "text": [
+                    {"text": "one"}, {"text": "two", "style": {"font_family": run}}]})),
+                text("card", json!({"type": "layout", "root": {"children": [
+                    {"font_family": node, "text": {"mode": "constant", "value": "node"}}]}})),
+                text("late", json!({"type": "text", "style": style(late), "text": "late"})),
+            ],
+            "timeline": {"tracks": [
+                {"id": "v", "name": "V", "kind": "video", "clips": [clip("title", 0, 1), clip("late", 1, 2)]},
+                {"id": "w", "name": "W", "kind": "video", "clips": [clip("card", 0, 1)]},
+                {"id": "subs", "name": "Subtitles", "kind": "caption", "captions": {"style": style(caption), "cues": [
+                    {"timeline_range": span(0, 1), "text": "cue"}]}},
+            ]}
+        })
+    };
+    for (families, missing) in [
+        (
+            [
+                "Cue Sans",
+                "Title Sans",
+                "Run Sans",
+                "Node Sans",
+                "Late Sans",
+            ],
+            json!(["Cue Sans", "Node Sans", "Run Sans", "Title Sans"]),
+        ),
+        ([supplied.as_str(); 5], json!([])),
+    ] {
+        for hits in [0, 10] {
+            let request = json!({
+                "protocolVersion": 2, "operation": "export", "requestId": "fonts",
+                "project": project(families), "assets": {}, "fonts": [font],
+                "startTicks": 0, "endTicks": second, "frameRate": {"num": 10, "den": 1},
+                "includeAudio": false, "videoCodec": "mpeg4-part2",
+                "renderCache": {"directory": directory.join("cache"), "backlog": "wait"},
+                "output": directory.join("out.mp4"), "overwrite": true,
+            });
+            let request = parse_request(&request.to_string()).expect("request");
+            let result = host.handle(request, &mut |_| Ok(())).expect("export");
+            assert_eq!(result["renderCache"]["hits"], json!(hits), "{missing}");
+            assert_eq!(result["unmatchedFontFamilies"], missing, "{hits} hits");
+        }
+    }
+}
+
+#[test]
+fn a_frame_dump_has_cached_frames_in_the_order_of_the_video() {
+    let directory = scratch_directory("cache-frame-dump");
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "tests::render_cache::frame_dump_child",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("ALPHA2_EXPORT_FRAMES_Y4M", directory.join("frames.y4m"))
+        .output()
+        .expect("child");
+    alpha2_test_support::assert_child_ran(&output, "frame_dump_child");
+}
+
+#[test]
+#[ignore = "run by a_frame_dump_has_cached_frames_in_the_order_of_the_video"]
+fn frame_dump_child() {
+    let dump = PathBuf::from(std::env::var_os("ALPHA2_EXPORT_FRAMES_Y4M").expect("a dump"));
+    let directory = dump.parent().expect("directory");
+    let mut host = create_host_with(
+        VideoDecodePolicy::Software,
+        crate::config::RendererPolicy::Cpu,
+    )
+    .expect("host");
+    let frames = 45_i64;
+    let frame_ticks = 4_000;
+    let names = (0..frames).map(|index| format!("gray{index}"));
+    let sources = names.clone().zip(1_u8..).map(|(id, level)| {
+        let level = f64::from(level) / 50.0;
+        json!({"id": id, "kind": "generated", "generator": {"type": "fill", "paint": {
+            "type": "solid", "color": {"red": level, "green": level, "blue": level, "alpha": 1}}}})
+    });
+    let clips = names.zip(0_i64..).map(|(id, index)| {
+        json!({"id": id, "source_id": id,
+            "timeline_range": {"start": index * frame_ticks, "end": (index + 1) * frame_ticks},
+            "source_range": {"start": 0, "end": frame_ticks}})
+    });
+    let project = json!({
+        "schema_version": 1, "id": "grays", "name": "Grays",
+        "settings": {"width": 32, "height": 32,
+                     "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
+        "sources": sources.collect::<Vec<_>>(),
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video",
+                                 "clips": clips.collect::<Vec<_>>()}]}
+    });
+    let mut dumped = |from: i64, until: i64, cached: bool| {
+        let mut request = json!({
+            "protocolVersion": 2, "operation": "export", "requestId": "dump",
+            "project": project, "assets": {},
+            "startTicks": from * frame_ticks, "endTicks": until * frame_ticks,
+            "frameRate": {"num": 30, "den": 1},
+            "includeAudio": false, "videoCodec": "mpeg4-part2",
+            "output": directory.join("out.mp4"), "overwrite": true,
+        });
+        if cached {
+            request["renderCache"] =
+                json!({"directory": directory.join("cache"), "backlog": "wait"});
+        }
+        let request = parse_request(&request.to_string()).expect("request");
+        let result = host.handle(request, &mut |_| Ok(())).expect("export");
+        let hits = result["renderCache"]["hits"].as_u64();
+        (hits, std::fs::read(&dump).expect("the dump"))
+    };
+    let (_, plain) = dumped(0, frames, false);
+    assert_eq!(dumped(10, 20, true).0, Some(0));
+    let (hits, mixed) = dumped(0, frames, true);
+    assert_eq!(hits, Some(10));
+    let lumas = |bytes: &[u8]| {
+        let picture = b"FRAME\n".len() + 32 * 32 * 3 / 2;
+        let pictures = bytes.len() - bytes.len() % picture;
+        let first = bytes.len() - pictures + b"FRAME\n".len();
+        bytes[first..]
+            .iter()
+            .step_by(picture)
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    let wanted = lumas(&plain);
+    assert_eq!(wanted.len(), 45);
+    assert!(wanted.is_sorted_by(|a, b| a < b), "{wanted:?}");
+    assert_eq!(lumas(&mixed), wanted);
+    assert!(mixed == plain, "the dumps differ beyond their order");
 }
 
 fn slideshow_request(
@@ -644,26 +1169,30 @@ fn the_render_cache_evicts_old_unpinned_frames_first() {
     std::fs::remove_dir_all(&directory).ok();
 }
 
-fn walk(cache: &Path) -> Vec<PathBuf> {
-    fn visit(directory: &Path, files: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
+fn every_file(directory: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut files = entries
+        .flatten()
+        .flat_map(|entry| {
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                visit(&path, files);
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == "frame")
-            {
-                files.push(path);
+                every_file(&entry.path())
+            } else {
+                vec![entry.path()]
             }
-        }
-    }
-    let mut files = Vec::new();
-    visit(cache, &mut files);
+        })
+        .collect::<Vec<_>>();
     files.sort();
+    files
+}
+
+fn walk(cache: &Path) -> Vec<PathBuf> {
+    let mut files = every_file(cache);
+    files.retain(|path| {
+        path.extension()
+            .is_some_and(|extension| extension == "frame")
+    });
     files
 }
 

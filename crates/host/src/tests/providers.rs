@@ -2003,6 +2003,7 @@ fn a_provider_only_shard_decodes_beside_the_decoder_shard() {
         media_time: MediaTime::ZERO,
         following: false,
         reduction: 1,
+        covers: false,
     };
     worker
         .send(DecodeJob {

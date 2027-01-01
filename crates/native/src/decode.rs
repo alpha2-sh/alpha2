@@ -7,6 +7,7 @@ use std::io::{Read, Seek};
 use std::time::{Duration, Instant};
 
 use crate::alpha::{AlphaCompanion, RawFrame};
+use crate::expected_pictures::{ExpectedPictures, Missing};
 use crate::file_end::FileEnd;
 use crate::recovery::{
     DecodeDiagnostics, DecodePolicy, FfmpegRecovery, Recovery, WorkBudget,
@@ -19,8 +20,8 @@ use alpha2_host_media::{StillInfo, still_format};
 
 use crate::convert::{
     adapter_error, check_frame_size, codec_thread_budget, color_metadata, convert_video_frame,
-    declared_sar, frame_color_metadata, guess_sar, orientation_from_display, stream_rotation,
-    tick_base, timestamp,
+    declared_sar, frame_color_metadata, guess_sar, orientation_from_display, shown_timestamp,
+    stream_rotation, tick_base, timestamp,
 };
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
@@ -28,6 +29,7 @@ use crate::convert::{
 ))]
 use crate::open_recipe::HardwareRecipe;
 use crate::open_recipe::{OpenRecipe, refused_entry};
+use crate::picture_times::{PictureTimes, stores_decode_order};
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
     feature = "hwdecode"
@@ -42,9 +44,9 @@ use alpha2_ffmpeg_bridge::{
 use alpha2_media::{
     AudioBlock, CancelToken, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest, DecodeResult,
     DecodedVideoFrame, Decoder, MAX_AUDIO_CHANNELS, Orientation, SampleAspectRatio, SourceAlpha,
-    Speaker, SpeakerLayout, StreamInfo, StreamKind,
+    Speaker, SpeakerLayout, StreamAlpha, StreamInfo, StreamKind,
 };
-use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND};
+use alpha2_time::{FrameRate, MediaTime, PictureClock, TICKS_PER_SECOND};
 use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecParameters, AVCodecRef, AVPacket};
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
@@ -162,10 +164,10 @@ pub struct NativeDecoder {
     last_returned: Option<MediaTime>,
     resume_after: Option<MediaTime>,
     recovery: Recovery,
-    /// How late a frame's timestamp may be and still be shown at a time
-    /// ([`Self::presentation_deadline`]).
-    slack: MediaTime,
-    /// Packets read ahead for [`Self::slack`], consumed before the demuxer until a seek drops them.
+    clock: PictureClock,
+    times: PictureTimes,
+    expected: ExpectedPictures,
+    /// Packets read ahead for [`Self::clock`], consumed before the demuxer until a seek drops them.
     prefetched: Prefetched,
     /// What this decoder does not decode of its stream (an alpha channel, extra layers).
     dropped_layer: Option<DroppedLayer>,
@@ -207,25 +209,58 @@ fn take_read_delay() {
 /// Packets read ahead from the demuxer, consumed before it until a seek drops them.
 type Prefetched = VecDeque<Result<Option<AVPacket>, RsmpegError>>;
 
-/// Reads stream `index`'s first packets (up to [`alpha2_time::ROUNDING_SCAN_FRAMES`] or
-/// [`alpha2_time::ROUNDING_SCAN_BYTES`]) and returns them with their presentation timestamps.
+/// The times of a stream's first packets, up to [`alpha2_time::ROUNDING_SCAN_FRAMES`] or
+/// [`alpha2_time::ROUNDING_SCAN_BYTES`]: presentation timestamps, or the decode timestamps of a
+/// stream that stores no others.
+#[derive(Default)]
+pub(crate) struct FirstTimes {
+    times: Vec<i64>,
+    packets: usize,
+    bytes: u64,
+    in_decode_order: bool,
+}
+
+impl FirstTimes {
+    const fn is_complete(&self) -> bool {
+        self.packets >= alpha2_time::ROUNDING_SCAN_FRAMES
+            || self.bytes >= alpha2_time::ROUNDING_SCAN_BYTES
+    }
+
+    pub(crate) fn push(&mut self, packet: &AVPacket) {
+        if self.is_complete() {
+            return;
+        }
+        self.in_decode_order |= self.packets == 0 && stores_decode_order(Some(packet));
+        self.packets += 1;
+        self.bytes = self
+            .bytes
+            .saturating_add(u64::try_from(packet.size).unwrap_or(0));
+        let time = if self.in_decode_order {
+            packet.dts
+        } else {
+            packet.pts
+        };
+        self.times.extend(crate::recovery::pts(time));
+    }
+
+    pub(crate) fn clock(&self, time_base: AVRational) -> PictureClock {
+        PictureClock::of(&self.times, time_base.num.into(), time_base.den.into())
+    }
+}
+
+/// Reads the packets of stream `index` whose times [`FirstTimes`] takes.
 ///
 /// The decode replays these packets first, so the input never seeks back and a read failure
 /// surfaces where the decode meets it.
-fn read_first_packets(input: &mut DemuxInput, index: usize) -> (Prefetched, Vec<i64>) {
+fn read_first_packets(input: &mut DemuxInput, index: usize) -> (Prefetched, FirstTimes) {
     let mut read = VecDeque::new();
-    let mut timestamps = Vec::with_capacity(alpha2_time::ROUNDING_SCAN_FRAMES);
-    let (mut packets, mut bytes) = (0, 0_u64);
-    while packets < alpha2_time::ROUNDING_SCAN_FRAMES && bytes < alpha2_time::ROUNDING_SCAN_BYTES {
+    let mut first = FirstTimes::default();
+    while !first.is_complete() {
         let packet = input.read_packet();
         let more = match &packet {
             Ok(Some(packet)) => {
                 if usize::try_from(packet.stream_index).ok() == Some(index) {
-                    packets += 1;
-                    bytes = bytes.saturating_add(u64::try_from(packet.size).unwrap_or(0));
-                    if packet.pts != ffi::AV_NOPTS_VALUE {
-                        timestamps.push(packet.pts);
-                    }
+                    first.push(packet);
                 }
                 true
             }
@@ -236,22 +271,23 @@ fn read_first_packets(input: &mut DemuxInput, index: usize) -> (Prefetched, Vec<
             break;
         }
     }
-    (read, timestamps)
+    (read, first)
 }
 
-/// The first packets of stream `video_index` and the presentation slack their timestamps show.
-fn read_presentation_slack(
+fn first_packet(prefetched: &Prefetched, index: usize) -> Option<&AVPacket> {
+    prefetched
+        .iter()
+        .filter_map(|packet| packet.as_ref().ok()?.as_ref())
+        .find(|packet| usize::try_from(packet.stream_index).ok() == Some(index))
+}
+
+fn read_picture_clock(
     input: &mut DemuxInput,
     video_index: usize,
     time_base: AVRational,
-) -> (Prefetched, MediaTime) {
-    let (read, timestamps) = read_first_packets(input, video_index);
-    let slack = alpha2_time::presentation_slack(
-        i64::from(time_base.num),
-        i64::from(time_base.den),
-        alpha2_time::rounding_quantum(&timestamps),
-    );
-    (read, slack)
+) -> (Prefetched, PictureClock) {
+    let (read, first) = read_first_packets(input, video_index);
+    (read, first.clock(time_base))
 }
 
 /// Where one video decode session's wall time went, split so hardware decode is told
@@ -477,18 +513,14 @@ impl NativeAudioDecoder {
         }
         check_audio_channels(source_channels)?;
         let decoder = open_audio_decoder(&mut input, selected)?;
-        let (prefetched, timestamps) = read_first_packets(&mut input, selected);
+        let (prefetched, first_times) = read_first_packets(&mut input, selected);
         let stream = input
             .streams()
             .get(selected)
             .ok_or(DecodeError::OutOfRange)?;
         let time_base = stream.time_base;
-        let first = prefetched
-            .iter()
-            .filter_map(|packet| packet.as_ref().ok()?.as_ref())
-            .find(|packet| usize::try_from(packet.stream_index).ok() == Some(selected))
-            .map(packet_bytes);
-        let seek_preroll = stream_seek_preroll(&stream.codecpar(), first.as_deref());
+        let first = first_packet(&prefetched, selected).map(packet_bytes);
+        let seek_preroll = stream_seek_preroll(&stream.codecpar(), first);
         // ADTS has no timestamps: the `aac` demuxer counts each packet as `frame_size` samples at
         // the starting rate, whatever rate a later header names.
         let made_up = (input.iformat().name() == c"aac")
@@ -506,7 +538,7 @@ impl NativeAudioDecoder {
             .filter(|_| made_up.is_none())
             .and_then(|rate| {
                 alpha2_time::audio_frame_grid(
-                    &timestamps,
+                    &first_times.times,
                     i64::from(time_base.num),
                     i64::from(time_base.den),
                     rate,
@@ -530,7 +562,7 @@ impl NativeAudioDecoder {
         let channel_count = speakers.channels();
         let output_layout = ffmpeg_layout(&speakers)?;
         Ok(Self {
-            file_end: FileEnd::new(source.clone()),
+            file_end: FileEnd::default(),
             source,
             input,
             input_position: InputPosition::Opened,
@@ -749,12 +781,7 @@ impl NativeAudioDecoder {
             self.repair_audio = AudioContinuity::Damaged;
             return Ok(true);
         }
-        let pts = Some(if frame.best_effort_timestamp == ffi::AV_NOPTS_VALUE {
-            frame.pts
-        } else {
-            frame.best_effort_timestamp
-        })
-        .filter(|pts| *pts != ffi::AV_NOPTS_VALUE);
+        let pts = shown_timestamp(&frame);
         let (num, den) = (self.time_base.num.into(), self.time_base.den.into());
         if pts.is_some_and(|pts| !audio_timestamp_in_range(pts, num, den)) {
             self.recovery.corrupt("audio timestamp", pts)?;
@@ -896,7 +923,7 @@ impl NativeAudioDecoder {
         self.demux_eof = true;
         if self
             .file_end
-            .is_cut_off(&self.input, self.audio_index, cancel)?
+            .is_cut_off(&mut self.input, self.audio_index, cancel)?
         {
             self.recovery.cut_off(None)?;
         }
@@ -1368,7 +1395,7 @@ impl NativeDecoder {
         let sample_aspect_ratio = selected.sample_aspect_ratio;
         // HDR decodes like any 10-bit stream; the renderer tone-maps it or the project refuses it.
         let color = selected.color;
-        let alpha = selected.alpha;
+        let alpha = selected.alpha.carried();
         let (recipe, dropped_layer) = {
             let stream = &input.streams()[video_index];
             let parameters = stream.codecpar();
@@ -1388,12 +1415,13 @@ impl NativeDecoder {
         };
         let time_base = recipe.time_base;
         let decoder = recipe.open()?;
-        let (prefetched, slack) = read_presentation_slack(&mut input, video_index, time_base);
+        let (prefetched, clock) = read_picture_clock(&mut input, video_index, time_base);
         let (alpha, alpha_dropped) =
             alpha_companion(alpha, &prefetched, video_index, threads, time_base)?;
+        let expected = ExpectedPictures::of(decoder.codec_id, &recipe.record());
         Ok(Self {
             time_base,
-            file_end: FileEnd::new(source),
+            file_end: FileEnd::default(),
             input,
             streams: probed.streams,
             video_index,
@@ -1416,7 +1444,9 @@ impl NativeDecoder {
             last_returned: None,
             resume_after: None,
             recovery: Recovery::new(crate::recovery::time_base(time_base)),
-            slack,
+            clock,
+            times: PictureTimes::new(stores_decode_order(first_packet(&prefetched, video_index))),
+            expected,
             prefetched,
             dropped_layer: alpha_dropped.or(dropped_layer),
             alpha,
@@ -1463,6 +1493,7 @@ impl NativeDecoder {
         let orientation = selected.orientation;
         let sample_aspect_ratio = selected.sample_aspect_ratio;
         let color = selected.color;
+        let alpha = selected.alpha.carried();
         if selected.color.is_some_and(ColorMetadata::is_hdr) {
             return Err(HardwareOpenError::new(
                 UnsupportedColor,
@@ -1472,8 +1503,8 @@ impl NativeDecoder {
         let (recipe, dropped_layer) = {
             let stream = &input.streams()[video_index];
             let parameters = stream.codecpar();
-            let dropped_layer = session_dropped_layer(&parameters, selected.alpha);
-            if selected.alpha == Some(SourceAlpha::HevcAuxiliaryLayer)
+            let dropped_layer = session_dropped_layer(&parameters, alpha);
+            if alpha == Some(SourceAlpha::HevcAuxiliaryLayer)
                 && spec.hevc_alpha_base_layer != crate::video_frame::HevcAlphaBaseLayer::AsCoded
             {
                 return Err(HardwareOpenError::new(
@@ -1534,7 +1565,7 @@ impl NativeDecoder {
                 ));
             };
             // FFmpeg's hwaccels output no plane of a format's own alpha.
-            if let Some(alpha @ SourceAlpha::Planar) = selected.alpha {
+            if let Some(alpha @ SourceAlpha::Planar) = alpha {
                 return Err(HardwareOpenError::new(
                     crate::video_frame::HardwareDecodeFallback::AlphaChannel,
                     DecodeError::Unsupported(format!(
@@ -1566,13 +1597,14 @@ impl NativeDecoder {
         let decoder = recipe
             .open()
             .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
-        let (prefetched, slack) = read_presentation_slack(&mut input, video_index, time_base);
+        let (prefetched, clock) = read_picture_clock(&mut input, video_index, time_base);
         let (alpha, alpha_dropped) =
-            alpha_companion(selected.alpha, &prefetched, video_index, threads, time_base)
+            alpha_companion(alpha, &prefetched, video_index, threads, time_base)
                 .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
+        let expected = ExpectedPictures::of(decoder.codec_id, &recipe.record());
         Ok(Self {
             time_base,
-            file_end: FileEnd::new(source),
+            file_end: FileEnd::default(),
             input,
             streams: probed.streams,
             video_index,
@@ -1595,7 +1627,9 @@ impl NativeDecoder {
             last_returned: None,
             resume_after: None,
             recovery: Recovery::hardware(crate::recovery::time_base(time_base)),
-            slack,
+            clock,
+            times: PictureTimes::new(stores_decode_order(first_packet(&prefetched, video_index))),
+            expected,
             prefetched,
             dropped_layer: alpha_dropped.or(dropped_layer),
             alpha,
@@ -1627,13 +1661,13 @@ impl NativeDecoder {
             let Some(picture) = self.receive_picture(cancel)? else {
                 return Ok(None);
             };
-            self.recovery.progress(shown_pts(&picture))?;
+            self.recovery.progress(shown_timestamp(&picture))?;
             return Ok(Some(RawFrame::opaque(picture)));
         }
         loop {
             let companion = self.alpha.as_mut().expect("an alpha companion");
             if let Some(pair) = companion.next_pair(&mut self.recovery)? {
-                self.recovery.progress(shown_pts(&pair))?;
+                self.recovery.progress(shown_timestamp(&pair))?;
                 return Ok(Some(pair));
             }
             let Some(picture) = self.receive_picture(cancel)? else {
@@ -1657,7 +1691,12 @@ impl NativeDecoder {
             let received = DecodedFrame::receive(&mut self.decoder);
             self.stages.receive_frame = self.stages.receive_frame.saturating_add(started.elapsed());
             match received {
-                Ok(frame) => {
+                Ok(mut frame) => {
+                    let missing = self.expected.came(crate::recovery::pts(frame.pts));
+                    self.report_missing(missing)?;
+                    let duration = self.packet_duration();
+                    self.times
+                        .place(&mut frame, self.decoder.has_b_frames, duration);
                     if frame.flags
                         & i32::try_from(ffi::AV_FRAME_FLAG_CORRUPT).expect("flag fits i32")
                         != 0
@@ -1687,12 +1726,16 @@ impl NativeDecoder {
     ) -> Result<DecodedVideoFrame, DecodeError> {
         // HDR frames keep their components and color for the renderer to tone-map or refuse.
         let declared = self.picture_color(frame);
+        let times = (
+            self.raw_frame_pts(frame)?,
+            timestamp(frame.duration, self.time_base),
+        );
         let started = Instant::now();
         let converted = convert_video_frame(
             frame,
             frame.alpha().map(crate::alpha::FrameAlpha::Decoded),
             self.decoder.codec_id,
-            self.time_base,
+            times,
             declared.unwrap_or(ColorMetadata::UNDECLARED),
             &mut self.video_scaler,
         );
@@ -1713,25 +1756,27 @@ impl NativeDecoder {
     /// picture's own (broadcast streams may change it), else the probed one.
     pub(crate) fn picture_sample_aspect_ratio(&self, frame: &AVFrame) -> SampleAspectRatio {
         // A ratio the container declares is the probed one, and overrides the picture's.
-        if declared_sar(self.input.streams()[self.video_index].sample_aspect_ratio).is_some() {
+        if is_still(&self.input)
+            || declared_sar(self.input.streams()[self.video_index].sample_aspect_ratio).is_some()
+        {
             return self.sample_aspect_ratio;
         }
         declared_sar(frame.sample_aspect_ratio).unwrap_or(self.sample_aspect_ratio)
     }
 
     pub(crate) fn raw_frame_pts(&self, frame: &AVFrame) -> Result<MediaTime, DecodeError> {
-        let pts = if frame.best_effort_timestamp == ffi::AV_NOPTS_VALUE {
-            frame.pts
-        } else {
-            frame.best_effort_timestamp
-        };
-        timestamp(pts, self.time_base).ok_or(DecodeError::OutOfRange)
+        shown_timestamp(frame)
+            .and_then(|pts| timestamp(pts, self.time_base))
+            .map(|stored| self.clock.place(stored))
+            .ok_or(DecodeError::OutOfRange)
     }
 
     /// Drops queued packets and frames, keeping the stream selection.
     pub(crate) fn flush_video(&mut self) {
         let started = Instant::now();
         self.recovery.reset_progress();
+        self.times.flush();
+        self.expected.flush();
         self.decoder.flush_buffers();
         if let Some(companion) = &mut self.alpha {
             companion.flush();
@@ -1777,11 +1822,12 @@ impl NativeDecoder {
         let start_time = self.input.streams()[self.video_index].start_time;
         let stream_start = timestamp(start_time, self.time_base).unwrap_or(MediaTime::ZERO);
         let deadline = self.presentation_deadline(target);
+        let latest = self.clock.stored_until(deadline);
         let mut back_off = 0_i64;
         loop {
             // Seek from the deadline: a keyframe within the slack after the target
             // is the frame shown there.
-            let from = MediaTime::from_ticks(deadline.ticks().saturating_sub(back_off));
+            let from = MediaTime::from_ticks(latest.ticks().saturating_sub(back_off));
             let from_start =
                 from <= stream_start || self.first_video_pts.is_some_and(|first| deadline < first);
             if from_start {
@@ -1895,14 +1941,14 @@ impl NativeDecoder {
     /// ([`alpha2_time::presentation_slack`]).
     #[must_use]
     pub const fn presentation_slack(&self) -> MediaTime {
-        self.slack
+        self.clock.slack()
     }
 
     /// The latest timestamp a frame may carry and still be shown at `time`: `time` plus
     /// [`Self::presentation_slack`].
     #[must_use]
     pub fn presentation_deadline(&self, time: MediaTime) -> MediaTime {
-        time.presentation_deadline(self.slack)
+        time.presentation_deadline(self.clock.slack())
     }
 
     /// The last keyframe shown at or before `time` that the container's index names, `None` when it
@@ -1910,18 +1956,26 @@ impl NativeDecoder {
     /// miss a later one.
     #[must_use]
     pub fn keyframe_before(&self, time: MediaTime) -> Option<MediaTime> {
-        let reorder = av_rescale_q(1, self.frame_duration()?, self.time_base)
-            .checked_mul(i64::from(self.decoder.has_b_frames.max(0)))?;
-        let timestamp = av_rescale_q_rnd(
-            time.ticks(),
+        let reorder = MediaTime::from_ticks(av_rescale_q(
+            i64::from(self.decoder.has_b_frames.max(0)),
+            self.frame_duration()?,
+            tick_base(),
+        ));
+        let time = time.checked_sub(reorder)?;
+        let mut until = av_rescale_q_rnd(
+            self.clock.stored_until(time).ticks(),
             tick_base(),
             self.time_base,
             ffi::AV_ROUND_DOWN,
         );
-        let keyframe = self
-            .input
-            .keyframe_before(self.video_index, timestamp.checked_sub(reorder)?)?;
-        crate::convert::timestamp(keyframe.checked_add(reorder)?, self.time_base)
+        loop {
+            let keyframe = self.input.keyframe_before(self.video_index, until)?;
+            let shown = self.clock.place(timestamp(keyframe, self.time_base)?);
+            if shown <= time {
+                return shown.checked_add(reorder);
+            }
+            until = keyframe.checked_sub(1)?;
+        }
     }
 
     /// The span of the frames a seek costs until the decoder gives its first one: those its frame
@@ -1936,6 +1990,11 @@ impl NativeDecoder {
         self.frame_duration().map_or(MediaTime::ZERO, |duration| {
             MediaTime::from_ticks(av_rescale_q(frames, duration, tick_base()))
         })
+    }
+
+    fn packet_duration(&self) -> Option<i64> {
+        self.frame_duration()
+            .map(|duration| av_rescale_q(1, duration, self.time_base))
     }
 
     fn frame_duration(&self) -> Option<AVRational> {
@@ -2033,6 +2092,7 @@ impl NativeDecoder {
         match self.recipe.open_with(record) {
             Ok(decoder) => {
                 self.decoder = decoder;
+                self.expected = ExpectedPictures::of(self.decoder.codec_id, record);
                 self.next_record = None;
                 Ok(())
             }
@@ -2062,7 +2122,19 @@ impl NativeDecoder {
             return Err(refused_entry(&error));
         }
         self.recovery
-            .video_decoder_error(self.decoder.codec_id, error, stage, pts)
+            .video_decoder_error(self.decoder.codec_id, error, stage, pts)?;
+        self.expected
+            .damage_reported(pts.and_then(crate::recovery::pts));
+        Ok(())
+    }
+
+    fn report_missing(&mut self, missing: Option<Missing>) -> Result<(), DecodeError> {
+        let Some(Missing { first, count }) = missing else {
+            return Ok(());
+        };
+        let detail = format!("the decoder gave no picture for {count} packets");
+        self.recovery
+            .corrupt_with_detail("video missing picture", Some(first), Some(detail))
     }
 
     fn send_end(&mut self) -> Result<(), DecodeError> {
@@ -2082,7 +2154,7 @@ impl NativeDecoder {
         self.demux_eof = true;
         if self
             .file_end
-            .is_cut_off(&self.input, self.video_index, cancel)?
+            .is_cut_off(&mut self.input, self.video_index, cancel)?
         {
             self.recovery.cut_off(None)?;
         }
@@ -2115,6 +2187,8 @@ impl NativeDecoder {
                 return Ok(Some(frame));
             }
             if self.draining {
+                let missing = self.expected.drained();
+                self.report_missing(missing)?;
                 self.change_after_draining()?;
                 continue;
             }
@@ -2123,6 +2197,8 @@ impl NativeDecoder {
                     self.send_end()?;
                     continue;
                 }
+                let missing = self.expected.drained();
+                self.report_missing(missing)?;
                 self.recovery.video_eof()?;
                 return Ok(None);
             }
@@ -2170,17 +2246,7 @@ impl NativeDecoder {
                     if drain {
                         return self.drain_into_pending(cancel);
                     }
-                    let started = Instant::now();
-                    let sent = self.decoder.send_packet(Some(&packet));
-                    self.stages.send_packet += started.elapsed();
-                    match sent {
-                        Ok(()) => Ok(true),
-                        Err(RsmpegError::DecoderFullError) => Ok(false),
-                        Err(error) => {
-                            self.decoder_error(error, "video send", Some(packet.pts))?;
-                            Ok(true)
-                        }
-                    }
+                    self.send_to_decoder(&packet)
                 },
                 &mut budget,
                 cancel,
@@ -2193,6 +2259,24 @@ impl NativeDecoder {
 }
 
 impl NativeDecoder {
+    fn send_to_decoder(&mut self, packet: &AVPacket) -> Result<bool, DecodeError> {
+        let started = Instant::now();
+        let sent = self.decoder.send_packet(Some(packet));
+        self.stages.send_packet += started.elapsed();
+        match sent {
+            Ok(()) => {
+                self.times.sent(packet);
+                self.expected.sent(packet);
+                Ok(true)
+            }
+            Err(RsmpegError::DecoderFullError) => Ok(false),
+            Err(error) => {
+                self.decoder_error(error, "video send", Some(packet.pts))?;
+                Ok(true)
+            }
+        }
+    }
+
     fn drain_into_pending(&mut self, cancel: &CancelToken) -> Result<bool, DecodeError> {
         let corrupt_before = self.recovery.diagnostics.corrupt_packets.len();
         let taken_before = self.alpha.as_ref().map(AlphaCompanion::pictures_taken);
@@ -2304,18 +2388,10 @@ const NO_ALPHA_STREAM: &str = "its blocks carry no alpha data";
 /// Why a software session would decode `stream` without its alpha, for conform reports.
 #[must_use]
 pub fn alpha_dropped_reason(stream: &StreamInfo) -> Option<&'static str> {
-    match stream.alpha? {
+    match stream.alpha.carried()? {
         SourceAlpha::HevcAuxiliaryLayer => Some(HEVC_ALPHA_NOT_DECODED),
         SourceAlpha::Vp9SideData | SourceAlpha::Planar => None,
     }
-}
-
-fn shown_pts(frame: &AVFrame) -> Option<i64> {
-    crate::recovery::pts(if frame.best_effort_timestamp == ffi::AV_NOPTS_VALUE {
-        frame.pts
-    } else {
-        frame.best_effort_timestamp
-    })
 }
 
 fn alpha_companion(
@@ -2328,13 +2404,7 @@ fn alpha_companion(
     if alpha != Some(SourceAlpha::Vp9SideData) {
         return Ok((None, None));
     }
-    let first = prefetched.iter().find_map(|packet| match packet {
-        Ok(Some(packet)) if usize::try_from(packet.stream_index).ok() == Some(video_index) => {
-            Some(packet)
-        }
-        _ => None,
-    });
-    if !first.is_some_and(crate::alpha::carries_alpha_stream) {
+    if !first_packet(prefetched, video_index).is_some_and(crate::alpha::carries_alpha_stream) {
         return Ok((
             None,
             Some(DroppedLayer {
@@ -2373,12 +2443,10 @@ fn session_dropped_layer(
     }
 }
 
-/// How `stream` carries alpha: VP9's `alpha_mode` tag, an HEVC auxiliary layer, or a pixel
-/// format with an alpha plane.
 fn source_alpha(
     metadata: Option<rsmpeg::avutil::AVDictionaryRef<'_>>,
     parameters: &rsmpeg::avcodec::AVCodecParameters,
-) -> Option<SourceAlpha> {
+) -> StreamAlpha {
     let tagged = || {
         metadata
             .and_then(|metadata| {
@@ -2389,19 +2457,23 @@ fn source_alpha(
             .unwrap_or(false)
     };
     match parameters.codec_id {
-        ffi::AV_CODEC_ID_VP9 if tagged() => return Some(SourceAlpha::Vp9SideData),
+        ffi::AV_CODEC_ID_VP9 if tagged() => {
+            return StreamAlpha::Carried(SourceAlpha::Vp9SideData);
+        }
         ffi::AV_CODEC_ID_HEVC
             if alpha2_container::parameter_sets::hevc_layers(
                 &alpha2_ffmpeg_bridge::codec_parameters_extradata(parameters),
             ) == Some(alpha2_container::parameter_sets::HevcLayers::AuxiliaryAlpha) =>
         {
-            return Some(SourceAlpha::HevcAuxiliaryLayer);
+            return StreamAlpha::Carried(SourceAlpha::HevcAuxiliaryLayer);
         }
         _ => {}
     }
-    alpha2_ffmpeg_bridge::sample_profile(parameters.format)
-        .filter(|profile| profile.has_alpha)
-        .map(|_| SourceAlpha::Planar)
+    match alpha2_ffmpeg_bridge::sample_profile(parameters.format) {
+        None => StreamAlpha::Unknown,
+        Some(profile) if profile.has_alpha => StreamAlpha::Carried(SourceAlpha::Planar),
+        Some(_) => StreamAlpha::Opaque,
+    }
 }
 
 fn hardware_only_reason(decoder: &AVCodecRef<'_>) -> String {
@@ -2752,11 +2824,15 @@ pub(crate) fn fatal_demux_failure(
 
 const STILL_IMAGE_FORMATS: [&CStr; 3] = [c"jpeg_pipe", c"png_pipe", c"webp_pipe"];
 
+fn is_still(input: &DemuxInput) -> bool {
+    STILL_IMAGE_FORMATS.contains(&input.iformat().name())
+}
+
 fn still_image_orientation(
     input: &DemuxInput,
     source: &SourceLocation,
 ) -> Result<Option<Orientation>, DecodeError> {
-    if !STILL_IMAGE_FORMATS.contains(&input.iformat().name()) {
+    if !is_still(input) {
         return Ok(None);
     }
     Ok(still_info(source)?.map(|still| still.orientation))
@@ -2804,6 +2880,7 @@ pub(crate) fn probe_context(
     } else {
         None
     };
+    let still = is_still(input);
     let streams = input
         .streams()
         .iter()
@@ -2843,18 +2920,21 @@ pub(crate) fn probe_context(
                     .and_then(orientation_from_display)
                     .or_else(|| still_orientation.filter(|_| Some(index) == selected_video))
                     .unwrap_or_else(|| Orientation::rotated(stream_rotation(stream.metadata()))),
-                sample_aspect_ratio: guess_sar(
-                    stream.sample_aspect_ratio,
-                    parameters.sample_aspect_ratio,
-                ),
+                sample_aspect_ratio: if still {
+                    SampleAspectRatio::default()
+                } else {
+                    guess_sar(stream.sample_aspect_ratio, parameters.sample_aspect_ratio)
+                },
                 color: if kind == StreamKind::Video {
                     color_metadata(&parameters)
                 } else {
                     None
                 },
-                alpha: (kind == StreamKind::Video)
-                    .then(|| source_alpha(stream.metadata(), &parameters))
-                    .flatten(),
+                alpha: if kind == StreamKind::Video {
+                    source_alpha(stream.metadata(), &parameters)
+                } else {
+                    StreamAlpha::Unknown
+                },
                 frame_bytes: dimensions
                     .and_then(|size| decoded_frame_bytes(parameters.format, size)),
                 language: metadata_text(stream.metadata(), c"language"),

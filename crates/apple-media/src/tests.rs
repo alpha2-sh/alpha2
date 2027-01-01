@@ -12,6 +12,7 @@ use alpha2_backend_conformance::{ContainerBackend, conformance_tests, corpus};
 use alpha2_container::parameter_sets::vp9_format;
 use alpha2_container::{AudioCodec, TrackKind, VideoCodec};
 use alpha2_host_media::audio_stream::WithPcm;
+use alpha2_host_media::video_stream::VideoBackends;
 use alpha2_media::ColorMetadata;
 use objc2_audio_toolbox::{
     kAudioFormatProperty_AvailableDecodeNumberChannels, kAudioFormatProperty_DecodeFormatIDs,
@@ -248,6 +249,17 @@ fn apple() -> ContainerBackend {
 
 conformance_tests!(apple());
 alpha2_reader_conformance::reader_conformance_tests!(apple());
+
+#[test]
+#[ignore = "pictures after the crop changes keep the window of the sample description"]
+fn a_crop_that_begins_midway_starts_with_its_picture_on_each_kind_of_decoder() {
+    let video: Arc<dyn VideoBackends> = Arc::new(AppleVideo::default());
+    if let Err(failures) =
+        alpha2_backend_conformance::a_crop_that_begins_midway_on_each_kind_of_decoder(&video)
+    {
+        panic!("{failures}");
+    }
+}
 
 #[test]
 fn every_keyframe_of_a_phone_recording_with_open_gops_starts_a_decode() {

@@ -582,3 +582,74 @@ test("releasing an export releases every stem and the main file even when one re
     "stem-2.wav",
   ]);
 });
+
+function releasable() {
+  const made = {
+    ...artifact,
+    released: 0,
+    async release() {
+      made.released += 1;
+    },
+  };
+  return made;
+}
+
+test("a cancel while the backend cleans up after success cancels the job and releases its output", async () => {
+  const made = releasable();
+  const disposing = Promise.withResolvers();
+  const cleaned = Promise.withResolvers();
+  const ends = [];
+  const exported = job({
+    run: async () => made,
+    dispose(end) {
+      ends.push(end);
+      disposing.resolve();
+      return cleaned.promise;
+    },
+  });
+  const phases = [];
+  exported.subscribe(({ phase }) => phases.push(phase));
+  await disposing.promise;
+  const cancelled = exported.cancel();
+  cleaned.resolve();
+  await assert.rejects(exported.result, { code: "cancelled" });
+  await cancelled;
+  assert.equal(made.released, 1);
+  assert.equal(exported.attempts[0].outcome, "cancelled");
+  assert.deepEqual(phases, ["preparing", "cancelling", "cancelled"]);
+  assert.deepEqual(ends, [{ ok: true, cancelled: false }]);
+});
+
+test("output of a job whose backend fails to clean up is released", async () => {
+  for (const cancel of [false, true]) {
+    const made = releasable();
+    const exported = job({
+      run: async () => made,
+      async dispose() {
+        if (cancel) void exported.cancel();
+        throw new Error("no cleanup");
+      },
+    });
+    await assert.rejects(
+      exported.result,
+      cancel ? { code: "cancelled" } : /no cleanup/,
+    );
+    assert.equal(made.released, 1);
+    assert.equal(exported.progress.phase, cancel ? "cancelled" : "failed");
+  }
+});
+
+test("a cancel once the job reports completion changes nothing", async () => {
+  const made = releasable();
+  const exported = job({ run: async () => made, async dispose() {} });
+  const phases = [];
+  exported.subscribe(({ phase }) => {
+    phases.push(phase);
+    if (phase === "completed") void exported.cancel();
+  });
+  assert.equal(await exported.result, made);
+  await exported.cancel();
+  assert.equal(made.released, 0);
+  assert.deepEqual(phases, ["preparing", "completed"]);
+  assert.equal(exported.attempts[0].outcome, "succeeded");
+});

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { writeFileSync } from "node:fs";
+import { constants } from "node:os";
 import { parseArgs } from "node:util";
 
 import type { DiagnoseDocument } from "./index.js";
@@ -9,6 +9,12 @@ import {
   installHost,
   installOpenH264,
 } from "./install.js";
+import {
+  OutputExistsError,
+  outputFile,
+  writeOutput,
+  type OutputFile,
+} from "./output-file.js";
 import { UserTextError, readUserText } from "./user-text.js";
 
 const INSTALL_USAGE = `usage: alpha2-node install [--openh264] [--force]
@@ -21,20 +27,21 @@ Downloads alpha2-host for this package's version and platform into the cache
               encoder alpha2-host loads when no hardware encoder is available
   --force     download and unpack again when it is already installed`;
 
-const DIAGNOSE_USAGE = `usage: alpha2-node diagnose FILE [--kind KIND] [--fix] [--output PATH] [--json]
-                            [--limit N] [--facts PATH] [--font PATH]...
+const DIAGNOSE_USAGE = `usage: alpha2-node diagnose FILE [--kind KIND] [--fix] [--output PATH] [--overwrite]
+                            [--json] [--limit N] [--facts PATH] [--font PATH]...
 
 Prints every problem alpha2-host finds in a document, and exits 1 when it has
 an error, 2 when it cannot be diagnosed, 0 otherwise.
 
-  --kind    project, spec, template or plugin_manifest; taken from the
-            document when absent
-  --fix     apply every certain fix and report on the fixed document
-  --output  with --fix, write the fixed document to PATH
-  --json    print the report as JSON instead of text
-  --limit   the most diagnostics printed (default 50)
-  --facts   a spec's file facts (JSON), to compile it
-  --font    a font file a spec's text is measured with; repeatable`;
+  --kind       project, spec, template or plugin_manifest; taken from the
+               document when absent
+  --fix        apply every certain fix and report on the fixed document
+  --output     with --fix, write the fixed document to PATH, which may be FILE
+  --overwrite  let --output replace a file other than FILE
+  --json       print the report as JSON instead of text
+  --limit      the most diagnostics printed (default 50)
+  --facts      a spec's file facts (JSON), to compile it
+  --font       a font file a spec's text is measured with; repeatable`;
 
 const USAGE = `${INSTALL_USAGE}\n\n${DIAGNOSE_USAGE}`;
 
@@ -56,6 +63,7 @@ async function main(): Promise<number> {
         kind: { type: "string" },
         fix: { type: "boolean" },
         output: { type: "string" },
+        overwrite: { type: "boolean" },
         json: { type: "boolean" },
         limit: { type: "string" },
         facts: { type: "string" },
@@ -84,6 +92,7 @@ async function main(): Promise<number> {
       values.openh264 !== undefined ||
       values.force !== undefined ||
       (values.output !== undefined && !values.fix) ||
+      (values.overwrite !== undefined && values.output === undefined) ||
       (values.limit !== undefined && !/^\d+$/.test(values.limit))
     ) {
       console.error(DIAGNOSE_USAGE);
@@ -97,6 +106,7 @@ async function main(): Promise<number> {
     values.kind !== undefined ||
     values.fix !== undefined ||
     values.output !== undefined ||
+    values.overwrite !== undefined ||
     values.json !== undefined ||
     values.limit !== undefined ||
     values.facts !== undefined ||
@@ -114,6 +124,7 @@ async function diagnose(
     kind?: string | undefined;
     fix?: boolean | undefined;
     output?: string | undefined;
+    overwrite?: boolean | undefined;
     json?: boolean | undefined;
     limit?: string | undefined;
     facts?: string | undefined;
@@ -131,11 +142,18 @@ async function diagnose(
   }
   let text: string;
   let facts: unknown;
+  let output: OutputFile | undefined;
   try {
     text = readUserText(file, "document");
     if (values.facts !== undefined)
       facts = JSON.parse(readUserText(values.facts, "facts file"));
+    if (values.output !== undefined)
+      output = outputFile(values.output, file, values.overwrite === true);
   } catch (error) {
+    if (error instanceof OutputExistsError) {
+      console.error(`alpha2-node diagnose: ${error.message}`);
+      return 2;
+    }
     const code =
       error instanceof UserTextError || error instanceof SyntaxError
         ? "INVALID_INPUT"
@@ -171,9 +189,9 @@ async function diagnose(
     console.log(
       values.json ? JSON.stringify(report, null, 2) : report.text?.trimEnd(),
     );
-    if (values.output !== undefined)
+    if (output !== undefined)
       try {
-        writeFileSync(values.output, report.fixed ?? text);
+        writeOutput(output, report.fixed ?? text);
       } catch (error) {
         console.error(
           `alpha2-node diagnose: IO_ERROR: ${(error as Error).message}`,
@@ -189,6 +207,8 @@ async function diagnose(
     await client?.close();
   }
 }
+
+const INTERRUPTIONS = ["SIGINT", "SIGTERM"] as const;
 
 async function install(values: {
   openh264?: boolean | undefined;
@@ -209,11 +229,24 @@ async function install(values: {
     shown = percent;
     process.stderr.write(`\rdownloading ${what} ${percent}%`);
   };
+  const interruption = new AbortController();
+  const { signal } = interruption;
+  let interrupted: number | undefined;
+  const interrupt = (name: NodeJS.Signals) => {
+    interrupted = 128 + constants.signals[name];
+    release();
+    interruption.abort();
+  };
+  const release = () => {
+    for (const name of INTERRUPTIONS) process.off(name, interrupt);
+  };
+  for (const name of INTERRUPTIONS) process.on(name, interrupt);
   try {
     if (values.openh264) {
       const result = await installOpenH264({
         ...(values.force ? { force: true } : {}),
         onProgress,
+        signal,
       });
       if (shown >= 0) process.stderr.write("\n");
       console.log(
@@ -230,11 +263,12 @@ async function install(values: {
         "alpha2-host uses it for H.264 when no hardware encoder is available; " +
           "set ALPHA2_OPENH264=0 to turn it off.",
       );
-      return 0;
+      return interrupted ?? 0;
     }
     const result = await installHost({
       ...(values.force ? { force: true } : {}),
       onProgress,
+      signal,
     });
     if (shown >= 0) process.stderr.write("\n");
     console.log(
@@ -245,12 +279,15 @@ async function install(values: {
               : "the release's checksums.sha256)")
         : `already installed: ${result.hostPath}`,
     );
-    return 0;
+    return interrupted ?? 0;
   } catch (error) {
     if (shown >= 0) process.stderr.write("\n");
+    if (interrupted !== undefined) return interrupted;
     if (!(error instanceof Alpha2HostInstallError)) throw error;
     console.error(`alpha2-node install: ${error.message}`);
     return 1;
+  } finally {
+    release();
   }
 }
 

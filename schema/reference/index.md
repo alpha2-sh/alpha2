@@ -742,12 +742,14 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.unwritable_time`](diagnostics/codes.md#modelunwritable_time): A time lies past `MAX_SERIALIZED_TICKS` either way, which no document holds.
 - [`model.zero_canvas_dimension`](diagnostics/codes.md#modelzero_canvas_dimension): Width or height was zero.
 - [`lint.captions_without_word_times`](diagnostics/codes.md#lintcaptions_without_word_times): A caption style that highlights words was given captions without word times, so they draw as bold.
+- [`lint.empty_area`](diagnostics/codes.md#lintempty_area): A node's area is less than a pixel wide or high, so nothing of it is shown.
 - [`lint.empty_subpath`](diagnostics/codes.md#lintempty_subpath): A path's subpath without vertices, which draws nothing.
 - [`lint.empty_text_animator`](diagnostics/codes.md#lintempty_text_animator): A text animator that sets no property, which changes nothing.
 - [`lint.field_without_effect`](diagnostics/codes.md#lintfield_without_effect): A field of a video on a node that shows a still, where it changes nothing.
 - [`lint.hdr_source`](diagnostics/codes.md#linthdr_source): A high-dynamic-range source in a project whose color pipeline refuses HDR, so rendering it fails.
 - [`lint.hidden_clip`](diagnostics/codes.md#linthidden_clip): A clip wholly covered for its whole time by an opaque full-frame clip on a later track.
 - [`lint.highlight_without_timed_runs`](diagnostics/codes.md#linthighlight_without_timed_runs): A highlight over a text with no timed run, which draws nothing.
+- [`lint.lasts_past_end`](diagnostics/codes.md#lintlasts_past_end): A raw fragment lasts past the video's end, so the video is longer than its length.
 - [`lint.many_shifted_reads`](diagnostics/codes.md#lintmany_shifted_reads): A clip whose composition reads one host-supplied video at more than four other times.
 - [`lint.motion_blur_without_motion`](diagnostics/codes.md#lintmotion_blur_without_motion): A clip or transform node marked for motion blur that does not move.
 - [`lint.off_frame_boundary`](diagnostics/codes.md#lintoff_frame_boundary): A boundary of a picture, a caption or a transition that is not where a project frame starts, so the change shows at the next frame.

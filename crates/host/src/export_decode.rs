@@ -49,6 +49,8 @@ pub struct DecodeSourcePlan {
     pub largest: VideoFrameSize,
     software_only: Arc<HashSet<SourceId>>,
     hardware_fallbacks: HardwareFallbackCounts,
+    source_reads: Vec<alpha2_eval::SourceRead>,
+    frames: HashMap<SourceId, VideoFrameSize>,
     software_reads: usize,
     fitted: Option<DecoderShape>,
     source_probe: Duration,
@@ -252,10 +254,33 @@ impl Host {
             largest,
             software_only: Arc::new(software_only),
             hardware_fallbacks,
+            source_reads,
+            frames,
             software_reads,
             fitted: None,
             source_probe,
         })
+    }
+
+    pub(crate) fn surfaces_past_budget(
+        &self,
+        sources: &DecodeSourcePlan,
+        snapshot: &EngineProject,
+        moved: &HashSet<SourceId>,
+        times: impl Iterator<Item = MediaTime>,
+    ) -> Result<(HashSet<SourceId>, HardwareFallbackCounts), HostPipelineError> {
+        if !sources.hardware_decode {
+            return Ok(Default::default());
+        }
+        let frames = sources
+            .frames
+            .iter()
+            .filter(|(source, _)| {
+                !moved.contains(*source) && !sources.software_only.contains(*source)
+            })
+            .map(|(source, frame)| (source.clone(), *frame))
+            .collect();
+        self.past_surface_budget(snapshot, &sources.source_reads, &frames, times)
     }
 
     pub(crate) fn decoder_demand(&self, sources: &DecodeSourcePlan) -> DecoderDemand {

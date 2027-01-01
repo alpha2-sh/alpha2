@@ -47,7 +47,7 @@ impl ExportPhase {
     }
 }
 
-pub const NO_HARDWARE_ADAPTER: &str = crate::error::Evidence::NoHardwareAdapter.as_str();
+const NO_HARDWARE_ADAPTER: &str = crate::error::Evidence::NoHardwareAdapter.as_str();
 
 /// Updated from the main loop with plain stores, so recording costs nothing a frame would notice.
 #[derive(Default)]

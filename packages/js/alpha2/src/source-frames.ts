@@ -45,7 +45,8 @@ import {
 import { PictureSink } from "./mediabunny/picture-sink.js";
 import {
   defaultVideoTrack,
-  trackPresentationSlack,
+  type PictureClock,
+  readPictureClock,
 } from "./mediabunny/shared.js";
 import { PictureCursor, type PictureRun } from "./picture-cursor.js";
 
@@ -69,7 +70,7 @@ export class SourceFrames {
   readonly #chromaSiting: ChromaSiting;
   readonly #streamColor: VideoColorSpaceInit;
   readonly #sampleAspect: SampleAspect | undefined;
-  readonly #slack: bigint;
+  readonly #clock: PictureClock;
   readonly #declared: ColorMetadata | null;
   readonly #cursor: PictureCursor<VideoSample, SourcePicture>;
   #canvas: OffscreenCanvasRenderingContext2D | undefined;
@@ -88,7 +89,7 @@ export class SourceFrames {
     chromaSiting: ChromaSiting,
     streamColor: VideoColorSpaceInit,
     sampleAspect: SampleAspect | undefined,
-    slack: bigint,
+    clock: PictureClock,
     declared: ColorMetadata | null,
   ) {
     this.#id = id;
@@ -97,17 +98,17 @@ export class SourceFrames {
     this.#softwareRefusal = softwareRefusal;
     this.#acceleration =
       softwareRefusal === undefined ? "prefer-software" : "no-preference";
-    this.#sink = new PictureSink(track, {
+    this.#clock = clock;
+    this.#sink = new PictureSink(track, clock.grid, {
       hardwareAcceleration: this.#acceleration,
     });
     this.#orientation = orientation;
     this.#chromaSiting = chromaSiting;
     this.#streamColor = streamColor;
     this.#sampleAspect = sampleAspect;
-    this.#slack = slack;
     this.#declared = declared;
     this.#cursor = new PictureCursor({
-      slack,
+      slack: clock.slack,
       open: (from, end) => this.#open(from, end),
       timeOf: (sample) => microsecondsToTicks(sample.microsecondTimestamp),
       copy: (sample) => this.#copy(sample),
@@ -160,7 +161,7 @@ export class SourceFrames {
         await streamChromaSiting(track, packets, binding),
         await track.getColorSpace(),
         await streamSampleAspect(track, packets, binding),
-        await trackPresentationSlack(track, packets),
+        await readPictureClock(track, binding),
         declared,
       );
     } catch (error) {
@@ -191,7 +192,7 @@ export class SourceFrames {
           : (cause) => {
               this.#softwareRefusal = `${cause.name}: ${cause.message}`;
               this.#acceleration = "no-preference";
-              this.#sink = new PictureSink(this.#track, {
+              this.#sink = new PictureSink(this.#track, this.#clock.grid, {
                 hardwareAcceleration: "no-preference",
               });
               return Promise.resolve();
@@ -328,7 +329,7 @@ export class SourceFrames {
     if (planes.kind === "converted") {
       session.supplySourceRgbaFrame(
         time,
-        this.#slack,
+        this.#clock.slack,
         planes.width,
         planes.height,
         planes.data,
@@ -341,7 +342,7 @@ export class SourceFrames {
     }
     session.supplyYuvFrame(
       time,
-      this.#slack,
+      this.#clock.slack,
       planes.format,
       planes.codedWidth,
       planes.codedHeight,

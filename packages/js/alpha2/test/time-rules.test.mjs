@@ -1,7 +1,10 @@
 // Shared corpus with `crates/engine/tests/time_rules.rs`.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { Alpha2Exporter } from "../dist/exporter.js";
 import { samplesToTicks, secondsToTicks } from "../dist/project.js";
@@ -20,6 +23,36 @@ import {
   presentationSlackTicks,
   roundingQuantum,
 } from "../dist/media.js";
+import {
+  PLACED_SLACK_TICKS,
+  pictureGrid,
+  storedUntilOnPictureGrid,
+  placeOnPictureGrid,
+} from "../dist/picture-grid.js";
+import {
+  missingCapability,
+  suiteOf,
+} from "../../../../scripts/lib/capabilities.mjs";
+
+const wasmDirectory = join(resolve(import.meta.dirname, ".."), "wasm");
+async function loadBinding() {
+  if (!existsSync(join(wasmDirectory, "alpha2_wasm_bg.wasm"))) return null;
+  const wasm = await import(
+    pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+  );
+  wasm.initSync({
+    module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+  });
+  return wasm;
+}
+const binding = await loadBinding();
+const needsWasm =
+  binding === null &&
+  missingCapability(
+    "wasm",
+    suiteOf(import.meta.url),
+    "the wasm package is not built",
+  );
 
 const corpus = JSON.parse(
   await readFile(
@@ -119,6 +152,76 @@ test("a stream's first timestamps show the rounding, and give the slack, the eng
     );
   }
 });
+
+test("a picture is placed on the frame grid where the engine places it", () => {
+  for (const {
+    timeResolution,
+    timestamps,
+    grid,
+    placements,
+  } of corpus.pictureGrid) {
+    const label = `1/${timeResolution} [${timestamps.slice(0, 4)}...]`;
+    if (grid === null) {
+      assert.deepEqual(placements, [], label);
+      continue;
+    }
+    const { rate, phase, halfUnit, lead, reach, slack } = grid;
+    assert.equal(BigInt(slack), PLACED_SLACK_TICKS, label);
+    const ticks = {
+      rate: { num: BigInt(rate.num), den: BigInt(rate.den) },
+      phase: BigInt(phase),
+      halfUnit: BigInt(halfUnit),
+      lead: BigInt(lead),
+      reach: BigInt(reach),
+    };
+    for (const [at, placed] of placements)
+      assert.equal(
+        placeOnPictureGrid(ticks, BigInt(at)),
+        BigInt(placed),
+        `${label} at ${at}`,
+      );
+    for (
+      let shown = ticks.phase - 50n;
+      shown < ticks.phase + 9_000n;
+      shown += 7n
+    ) {
+      const until = storedUntilOnPictureGrid(ticks, shown);
+      assert.ok(
+        placeOnPictureGrid(ticks, until) <= shown,
+        `${label}: ${shown}`,
+      );
+      assert.ok(
+        placeOnPictureGrid(ticks, until + 1n) > shown,
+        `${label}: ${shown}`,
+      );
+    }
+  }
+});
+
+test(
+  "the wasm module finds the picture grids of the table",
+  { skip: needsWasm },
+  () => {
+    for (const { timeResolution, timestamps, grid } of corpus.pictureGrid) {
+      const found = pictureGrid(binding, timestamps, timeResolution);
+      const expected =
+        grid === null
+          ? undefined
+          : {
+              rate: { num: BigInt(grid.rate.num), den: BigInt(grid.rate.den) },
+              phase: BigInt(grid.phase),
+              halfUnit: BigInt(grid.halfUnit),
+              lead: BigInt(grid.lead),
+              reach: BigInt(grid.reach),
+            };
+      assert.deepEqual(
+        found,
+        expected,
+        `1/${timeResolution} [${timestamps.slice(0, 4)}...]`,
+      );
+    }
+  },
+);
 
 test("an audio stream's first timestamps give the frame grid the engine's do", () => {
   for (const {

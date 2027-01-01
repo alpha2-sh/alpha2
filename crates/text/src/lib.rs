@@ -279,8 +279,27 @@ impl TextRasterizer {
         self.fonts.len()
     }
 
-    /// Requested families no registered font had, sorted, as spelled. Adding fonts later does not
-    /// clear the list.
+    /// Lists `family` among [`Self::unmatched_families`] when no registered font has it; nothing
+    /// without fonts. Drawing a text does not: a text taken from a cache names its families too.
+    pub fn note_family(&self, family: &str) {
+        if self.fonts.is_empty() {
+            return;
+        }
+        let mut unmatched = self
+            .unmatched
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if unmatched.contains(family) {
+            return;
+        }
+        let wanted = fold_family(family);
+        if !self.fonts.iter().any(|font| font.aliases.contains(&wanted)) {
+            unmatched.insert(family.to_owned());
+        }
+    }
+
+    /// The families [`Self::note_family`] was given and no registered font had, sorted, as
+    /// spelled. Adding fonts later does not clear the list.
     #[must_use]
     pub fn unmatched_families(&self) -> Vec<String> {
         self.unmatched
@@ -289,6 +308,13 @@ impl TextRasterizer {
             .iter()
             .cloned()
             .collect()
+    }
+
+    /// Whether a registered font has the family `name`, matched as a request's family is.
+    #[must_use]
+    pub fn has_family(&self, name: &str) -> bool {
+        let wanted = fold_family(name);
+        self.fonts.iter().any(|font| font.aliases.contains(&wanted))
     }
 
     /// Shapes, lays out and rasterizes one request, or returns the cached result for its version.
@@ -859,20 +885,9 @@ impl TextRasterizer {
         let asked = groups
             .iter()
             .position(|(_, faces)| faces.iter().any(|&index| is_named_so(index)));
-        if let Some(requested) = family {
-            match asked {
-                Some(at) => {
-                    let preferred = groups.remove(at);
-                    groups.insert(0, preferred);
-                }
-                None if !self.fonts.is_empty() => {
-                    self.unmatched
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(requested.to_owned());
-                }
-                None => {}
-            }
+        if let Some(at) = asked {
+            let preferred = groups.remove(at);
+            groups.insert(0, preferred);
         }
         groups
             .into_iter()

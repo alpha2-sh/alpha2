@@ -154,6 +154,33 @@ pub struct ExportMetrics {
 }
 
 impl ExportMetrics {
+    pub fn record_decoded(&mut self, decoded: &crate::decode::DecodedFrameSet) {
+        self.decode = self.decode.saturating_add(decoded.decode_time);
+        self.decode_stages = self.decode_stages.merged(decoded.stage_timings);
+        self.decoder_session_reopens = self
+            .decoder_session_reopens
+            .saturating_add(decoded.decoder_session_reopens);
+        self.decoder_handovers = self
+            .decoder_handovers
+            .saturating_add(decoded.decoder_handovers);
+        self.software_decoded_frames = self
+            .software_decoded_frames
+            .saturating_add(decoded.software_decoded_frames);
+        self.hardware_decoded_frames = self
+            .hardware_decoded_frames
+            .saturating_add(decoded.hardware_decoded_frames);
+        self.hardware_fallbacks.merge(&decoded.hardware_fallbacks);
+        self.reverse_cache_hits = self
+            .reverse_cache_hits
+            .saturating_add(decoded.reverse_cache_hits);
+        self.reverse_windows_built = self
+            .reverse_windows_built
+            .saturating_add(decoded.reverse_windows_built);
+        self.peak_reverse_cache_bytes = self
+            .peak_reverse_cache_bytes
+            .max(decoded.reverse_cache_bytes);
+    }
+
     /// Both paths install through this, so neither reports a counter the other leaves at zero.
     /// Durations are timed by each path.
     pub fn record_install(&mut self, upload: &crate::frames::FrameInstallMetrics) {

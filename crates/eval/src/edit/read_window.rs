@@ -287,14 +287,20 @@ fn joined(one: Option<Ticks>, other: Option<Ticks>) -> Option<Ticks> {
 #[derive(Clone, Copy)]
 pub(super) struct OneClip<'a> {
     clip: &'a Clip,
+    joins: &'a crate::joins::Joins,
     reference: &'a ClipComposition,
     rate: FrameRate,
 }
 
 impl<'a> OneClip<'a> {
-    pub(super) fn new(clip: &'a Clip, rate: FrameRate) -> Option<Self> {
+    pub(super) fn new(
+        clip: &'a Clip,
+        joins: &'a crate::joins::Joins,
+        rate: FrameRate,
+    ) -> Option<Self> {
         Some(Self {
             clip,
+            joins,
             reference: clip.composition.as_ref()?,
             rate,
         })
@@ -335,9 +341,8 @@ impl<'a> OneClip<'a> {
             .unwrap_or(last);
         Some((
             crate::composition::ShowingClip {
-                timeline_range: self.clip.timeline_range,
-                source_range: self.clip.source_range,
-                time_map: &self.clip.time_map,
+                placement: self.joins.placement(self.clip),
+                joined: self.joins.get(&self.clip.id),
                 rate: self.rate,
                 scale: self.reference.scale,
                 timeline_time: MediaTime(time),

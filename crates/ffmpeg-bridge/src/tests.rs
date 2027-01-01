@@ -71,6 +71,33 @@ fn display_rotation_reads_the_angle_and_the_mirror() {
     assert_eq!(display_rotation(&AVCodecParameters::new()), None);
 }
 
+#[test]
+fn stream_crop_reads_each_side() {
+    let mut parameters = AVCodecParameters::new();
+    assert_eq!(stream_crop(&parameters), StreamCrop::default());
+    let raw = parameters.as_mut_ptr();
+    // SAFETY: `raw` is live; the new entry has room for the four 32-bit counts written to it.
+    unsafe {
+        let entry = ffi::av_packet_side_data_new(
+            &raw mut (*raw).coded_side_data,
+            &raw mut (*raw).nb_coded_side_data,
+            ffi::AV_PKT_DATA_FRAME_CROPPING,
+            16,
+            0,
+        );
+        assert!(!entry.is_null());
+        let crop = [1_u32, 2, 3, 400].map(u32::to_le_bytes).concat();
+        std::ptr::copy_nonoverlapping(crop.as_ptr(), (*entry).data, crop.len());
+    }
+    let expected = StreamCrop {
+        top: 1,
+        bottom: 2,
+        left: 3,
+        right: 400,
+    };
+    assert_eq!(stream_crop(&parameters), expected);
+}
+
 /// Each Exif `Orientation` matrix from `libavcodec/mjpegdec.c` (clockwise angle, then a flip for
 /// mirrored values) reads back as the counter-clockwise angle and the flip.
 #[test]

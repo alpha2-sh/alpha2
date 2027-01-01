@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use alpha2_audio::TransportState;
 use alpha2_engine::{AudioRenderer, AudioTap, EngineProject};
+use alpha2_host_media::partial::claimed_names;
 use alpha2_host_media::remote::SourceLocation;
 use alpha2_host_protocol::requests::{AudioFileFormat, StemRequest};
 use alpha2_media::{
@@ -560,13 +561,13 @@ impl AudioExport {
             font_files: &request.font_files,
             remote_content_hash: request.remote_content_hash,
         };
-        for output in
-            std::iter::once(&request.output).chain(request.stems.iter().map(|stem| &stem.output))
-        {
-            inputs
-                .refuse_output(output)
-                .map_err(|error| self.attach_failure(error, None))?;
-        }
+        let outputs = std::iter::once(&request.output)
+            .chain(request.stems.iter().map(|stem| &stem.output))
+            .map(|output| claimed_names(output))
+            .collect::<Vec<_>>();
+        inputs
+            .refuse_outputs(&outputs, &[])
+            .map_err(|error| self.attach_failure(error, None))?;
         request_step(RequestSide::Input, "conform");
         let project = RequestProject::read(request.project.text())
             .map_err(|error| self.attach_failure(error.into(), None))?;
@@ -798,7 +799,7 @@ impl AudioExport {
         let mut failure = crate::failure::failure_json(
             error.code,
             &error.message,
-            error.evidence,
+            error.evidence.map(crate::error::Evidence::as_str),
             position,
             &gpu,
             diagnostics,

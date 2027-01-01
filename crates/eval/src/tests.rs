@@ -1174,77 +1174,112 @@ fn frame_instants(
         .collect()
 }
 
+const MIRRORED_RATES: [(u32, u32); 7] = [
+    (24, 1),
+    (30, 1),
+    (30_000, 1_001),
+    (90, 1),
+    (72, 1),
+    (144, 1),
+    (48_000, 1_001),
+];
+
+const PING_PONG: alpha2_model::TimeMap = alpha2_model::TimeMap::Loop {
+    mode: alpha2_model::LoopMode::PingPong,
+};
+
 #[test]
-fn a_reversed_clip_shows_the_forward_clips_frame_instants_in_the_opposite_order() {
-    // The mirror must ask only for instants the forward clip asks for, including fractional
-    // frames and clips ending mid-frame.
-    use alpha2_model::{LoopMode, TimeMap};
-    for (num, den) in [
-        (24, 1),
-        (30, 1),
-        (30_000, 1_001),
-        (90, 1),
-        (72, 1),
-        (144, 1),
-        (48_000, 1_001),
-    ] {
+fn a_reversed_clip_on_the_frame_grid_shows_the_forward_clips_instants_in_the_opposite_order() {
+    use alpha2_model::TimeMap;
+    for (num, den) in MIRRORED_RATES {
         let rate = FrameRate::new(num, den).expect("rate");
-        for (start_shift, end_shift) in [(0, 0), (1, 0), (0, 700), (333, 1)] {
-            for speed in [1, 2, 3] {
-                let start = rate.frame_start(10).expect("frame").ticks() + start_shift;
-                let end = rate.frame_start(40).expect("frame").ticks() + end_shift;
-                let timeline = range(start, end);
-                let source = range(7_000, 7_000 + (end - start) * speed);
-                let label = format!("{num}/{den} +{start_shift} +{end_shift} x{speed}");
-                let forward = frame_instants(rate, timeline, source, &TimeMap::Forward);
-                let reverse = frame_instants(rate, timeline, source, &TimeMap::Reverse);
-                let mirrored = forward
-                    .iter()
-                    .rev()
-                    .map(|(_, shown)| *shown)
-                    .collect::<Vec<_>>();
-                let shown = reverse.iter().map(|(_, shown)| *shown).collect::<Vec<_>>();
-                assert_eq!(shown, mirrored, "{label}");
-            }
-            let start = rate.frame_start(10).expect("frame").ticks() + start_shift;
-            let length = rate.frame_start(20).expect("frame").ticks()
-                - rate.frame_start(10).expect("frame").ticks()
-                + end_shift;
-            let timeline = range(start, start + 2 * length);
-            let source = range(7_000, 7_000 + length);
-            let pass = range(start + length, start + 2 * length);
-            let backward = frame_instants(
-                rate,
-                pass,
-                source,
-                &TimeMap::Loop {
-                    mode: LoopMode::PingPong,
-                },
-            )
-            .into_iter()
-            .map(|(tick, _)| {
-                picture_source_time(
-                    timeline,
-                    source,
-                    &TimeMap::Loop {
-                        mode: LoopMode::PingPong,
-                    },
-                    rate,
-                    MediaTime(tick),
-                )
+        let start = rate.frame_start(10).expect("frame").ticks();
+        let end = rate.frame_start(40).expect("frame").ticks();
+        let timeline = range(start, end);
+        for speed in [1, 2, 3] {
+            let source = range(7_000, 7_000 + (end - start) * speed);
+            let shown = |time_map| {
+                frame_instants(rate, timeline, source, time_map)
+                    .into_iter()
+                    .map(|(_, shown)| shown)
+                    .collect::<Vec<_>>()
+            };
+            let mut mirrored = shown(&TimeMap::Forward);
+            mirrored.reverse();
+            assert_eq!(shown(&TimeMap::Reverse), mirrored, "{num}/{den} x{speed}");
+        }
+        let pass = range(end, end + end - start);
+        if rate.frame_start(70).expect("frame") != pass.end() {
+            continue;
+        }
+        let source = range(7_000, 7_000 + end - start);
+        let played = frame_instants(rate, pass, source, &TimeMap::Forward);
+        let backward = played.iter().map(|(tick, _)| {
+            let whole = range(start, pass.end().ticks());
+            picture_source_time(whole, source, &PING_PONG, rate, MediaTime(*tick))
                 .expect("source time")
                 .ticks()
-            })
-            .collect::<Vec<_>>();
-            let played = frame_instants(rate, pass, source, &TimeMap::Forward)
-                .into_iter()
-                .rev()
-                .map(|(tick, _)| 7_000 + tick - pass.start().ticks())
-                .collect::<Vec<_>>();
-            assert_eq!(
-                backward, played,
-                "ping-pong {num}/{den} +{start_shift} +{end_shift}"
-            );
+        });
+        let mirrored = played.iter().rev().map(|(_, shown)| *shown);
+        assert!(backward.eq(mirrored), "ping-pong {num}/{den}");
+    }
+}
+
+#[test]
+fn a_picture_played_backward_off_the_frame_grid_is_counted_from_its_clips_end() {
+    use alpha2_model::TimeMap;
+    for (num, den) in MIRRORED_RATES {
+        let rate = FrameRate::new(num, den).expect("rate");
+        let start_of = |frame| rate.frame_start(frame).expect("frame").ticks();
+        for (start_shift, end_shift) in [(1, 0), (0, 700), (333, 1)] {
+            let (start, end) = (start_of(10) + start_shift, start_of(40) + end_shift);
+            let length = end - start;
+            let from_end = |tick: i64| {
+                let frame = rate.frame_at_or_before(MediaTime(tick)).expect("frame");
+                (end - start_of(frame + 1) - (tick - start_of(frame))).max(0)
+            };
+            let whole = range(start, end);
+            for tick in (start..end).step_by(97) {
+                let case = format!("{num}/{den} +{start_shift} +{end_shift} at {tick}");
+                for speed in [1, 2, 3] {
+                    let source = range(7_000, 7_000 + length * speed);
+                    assert_eq!(
+                        picture_source_time(
+                            whole,
+                            source,
+                            &TimeMap::Reverse,
+                            rate,
+                            MediaTime(tick)
+                        ),
+                        Some(MediaTime(7_000 + from_end(tick) * speed)),
+                        "{case} x{speed}"
+                    );
+                    assert_eq!(
+                        picture_source_time(
+                            whole,
+                            source,
+                            &TimeMap::Reverse,
+                            rate,
+                            MediaTime(start - 50)
+                        ),
+                        picture_source_time(
+                            whole,
+                            source,
+                            &TimeMap::Reverse,
+                            rate,
+                            MediaTime(start)
+                        ),
+                        "{case} x{speed}, before the clip"
+                    );
+                }
+                let both_passes = range(start - length, end);
+                let source = range(7_000, 7_000 + length);
+                assert_eq!(
+                    picture_source_time(both_passes, source, &PING_PONG, rate, MediaTime(tick)),
+                    Some(MediaTime(7_000 + from_end(tick))),
+                    "ping-pong {case}"
+                );
+            }
         }
     }
 }
@@ -2329,6 +2364,103 @@ fn a_clip_under_an_opaque_cover_needs_no_source() {
             "{what}"
         );
     }
+}
+
+fn covering_needs(project: &Project, index: &ActiveIndex) -> Vec<String> {
+    frame_needs(project, index, MediaTime(500))
+        .expect("needs")
+        .into_iter()
+        .filter(|need| need.covers)
+        .map(|need| need.source_id.as_str().to_owned())
+        .collect()
+}
+
+fn told(project: &Project, opaque: &[&str]) -> ActiveIndex {
+    let mut index = ActiveIndex::build(project).expect("valid project");
+    index.set_opaque_sources(
+        opaque
+            .iter()
+            .map(|source| (id(SourceId::new, source), FILLS))
+            .collect(),
+    );
+    index
+}
+
+#[test]
+fn the_need_of_the_picture_that_hides_others_is_named() {
+    let none = [] as [&str; 0];
+    let all = ["under", "cover", "over"];
+    let project = stacked_project(&all);
+    let covering =
+        |project: &Project, opaque: &[&str]| covering_needs(project, &told(project, opaque));
+    assert_eq!(covering(&project, &[]), none);
+    assert_eq!(covering(&project, &["cover"]), ["cover"]);
+    assert_eq!(covering(&project, &all), ["over"]);
+    assert_eq!(
+        covering(&project, &["under"]),
+        none,
+        "nothing lies under it"
+    );
+
+    let mut moved = stacked_project(&all);
+    moved.timeline.tracks[1].clips[0].visual.position = constant(Vec2::new(0.6, 0.5)).into();
+    assert_eq!(covering(&moved, &["cover"]), none);
+
+    let mut unseen = stacked_project(&all);
+    unseen.timeline.tracks[0].clips[0].visual.opacity = constant(0.0);
+    assert_eq!(covering(&unseen, &["cover"]), none, "it hides nothing");
+
+    let mut filled = stacked_project(&all);
+    filled.sources[1] = serde_json::from_value(serde_json::json!({
+        "id": "cover", "kind": "generated",
+        "generator": { "type": "fill", "paint": { "type": "solid",
+            "color": { "red": 1.0, "green": 0.0, "blue": 0.0, "alpha": 1.0 } } } }))
+    .expect("a fill");
+    assert_eq!(covering(&filled, &["cover"]), none, "no host supplies it");
+
+    let mut captioned = stacked_project(&["cover"]);
+    let mut captions = Track::new(id(TrackId::new, "captions"), "captions", TrackKind::Caption);
+    captions.captions = Some(
+        serde_json::from_value(serde_json::json!({ "style": {},
+            "cues": [{ "timeline_range": { "start": 0, "end": 1_000 }, "text": "low" }] }))
+        .expect("captions"),
+    );
+    captioned.timeline.tracks.insert(0, captions);
+    assert_eq!(covering(&captioned, &["cover"]), ["cover"]);
+}
+
+#[test]
+fn a_covering_picture_that_a_matte_reads_too_is_named() {
+    let mut project = stacked_project(&["matte", "under", "cover", "over"]);
+    project.timeline.tracks[0].clips[0].source_id = id(SourceId::new, "cover");
+    project.timeline.tracks[3].clips[0].matte = Some(alpha2_model::Matte {
+        source: id(ClipId::new, "matte"),
+        mode: alpha2_model::MatteMode::Alpha,
+    });
+    let index = told(&project, &["cover"]);
+    assert_eq!(covering_needs(&project, &index), ["cover"]);
+}
+
+#[test]
+fn a_withdrawn_source_hides_nothing_until_it_is_told_again() {
+    let project = stacked_project(&["under", "cover", "over"]);
+    let mut index = told(&project, &["cover"]);
+    let needed = |index: &ActiveIndex| {
+        frame_needs(&project, index, MediaTime(500))
+            .expect("needs")
+            .into_iter()
+            .map(|need| need.source_id.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let cover = id(SourceId::new, "cover");
+    assert_eq!(needed(&index), ["cover", "over"]);
+    assert!(!index.withdraw_opaque_source(&id(SourceId::new, "over")));
+    assert!(index.withdraw_opaque_source(&cover));
+    assert!(!index.withdraw_opaque_source(&cover));
+    assert_eq!(needed(&index), ["under", "cover", "over"]);
+    assert_eq!(covering_needs(&project, &index), [] as [&str; 0]);
+    index.set_opaque_sources([(cover, FILLS)].into());
+    assert_eq!(needed(&index), ["cover", "over"]);
 }
 
 #[test]

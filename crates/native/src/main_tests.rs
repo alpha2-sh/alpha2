@@ -388,6 +388,142 @@ fn a_transcode_takes_a_ten_bit_source() {
     }
 }
 
+fn decoded(path: &str) -> Vec<DecodedVideoFrame> {
+    let mut decoder = NativeDecoder::open(std::path::Path::new(path)).expect("open");
+    let mut frames = Vec::new();
+    while let DecodeEvent::Video(frame) = decoder
+        .decode_next(&CancelToken::default())
+        .expect("decode")
+    {
+        frames.push(frame);
+    }
+    frames
+}
+
+fn gray_levels_and_chroma_halved(frame: &DecodedVideoFrame) -> [Vec<f64>; 3] {
+    let PixelFormat::Yuv(format) = frame.pixel_format else {
+        panic!("{:?}", frame.pixel_format);
+    };
+    let code = f64::from(1_u32 << (format.bit_depth - 8));
+    let full = frame
+        .color
+        .is_some_and(|color| color.range == ColorRange::Full);
+    let plane = |index: usize| {
+        let plane = &frame.planes[index];
+        let samples = if format.bit_depth == 8 {
+            plane
+                .bytes
+                .iter()
+                .map(|byte| f64::from(*byte))
+                .collect::<Vec<_>>()
+        } else {
+            plane
+                .bytes
+                .as_chunks()
+                .0
+                .iter()
+                .map(|pair| f64::from(u16::from_le_bytes(*pair)) / code)
+                .collect()
+        };
+        let stride = plane.stride as usize / if format.bit_depth == 8 { 1 } else { 2 };
+        samples
+            .chunks(stride)
+            .map(|row| row[..plane.width as usize].to_vec())
+            .collect::<Vec<_>>()
+    };
+    let luma = plane(0).concat();
+    let chroma = |index| {
+        let rows = plane(index);
+        let spread = if full { 1.0 } else { 255.0 / 224.0 };
+        let rows = if format.chroma_shift_y == 1 {
+            rows
+        } else {
+            rows.chunks(2)
+                .map(|pair| {
+                    pair[0]
+                        .iter()
+                        .zip(&pair[1])
+                        .map(|(a, b)| f64::midpoint(*a, *b))
+                        .collect()
+                })
+                .collect()
+        };
+        rows.concat()
+            .iter()
+            .map(|level| (level - 128.0) * spread)
+            .collect()
+    };
+    let gray = |level: f64| {
+        if full {
+            level
+        } else {
+            (level - 16.0) * 255.0 / 219.0
+        }
+    };
+    [luma.into_iter().map(gray).collect(), chroma(1), chroma(2)]
+}
+
+#[test]
+fn a_prores_transcode_shows_the_pictures_of_its_source() {
+    for source in [
+        "h264-bt709-copy.mp4",
+        "h264-high10.mp4",
+        "prores-422-unsited.mov",
+        "bt601-full.mp4",
+    ] {
+        for factor in [1, 2] {
+            let name = format!("{source}, 1/{factor}");
+            let output = scratch(&format!("prores-{source}-{factor}"), "mov");
+            let proxy = ["--video-codec", "prores", "--proxy", "half"];
+            let flags = if factor == 1 { &proxy[..2] } else { &proxy[..] };
+            run_transcode(source, &output, flags).expect(&name);
+            let color = selected_video(&output).color.unwrap_or_default();
+            assert_eq!(color.range, ColorRange::Limited, "{name}");
+            let (found, expected) = (decoded(&output), decoded(&corpus(source)));
+            std::fs::remove_file(output).expect("cleanup");
+            assert_eq!(found.len(), expected.len(), "{name}");
+            for (index, (found, expected)) in found.iter().zip(&expected).enumerate() {
+                let ten_bit_422 = alpha2_media::YuvFormat::planar(1, 0, 10);
+                assert_eq!(found.pixel_format, PixelFormat::Yuv(ten_bit_422), "{name}");
+                let shrunk;
+                let expected = if factor == 1 {
+                    expected
+                } else {
+                    shrunk = alpha2_native::downscale_frame(expected, factor).expect("shrunk");
+                    &shrunk
+                };
+                let planes = gray_levels_and_chroma_halved(found)
+                    .into_iter()
+                    .zip(gray_levels_and_chroma_halved(expected));
+                for (plane, (found, expected)) in planes.enumerate() {
+                    let what = format!("{name}: picture {index}, plane {plane}");
+                    assert_eq!(found.len(), expected.len(), "{what}");
+                    let pairs = || found.iter().zip(&expected);
+                    let mean = |values: &mut dyn Iterator<Item = f64>| {
+                        let (sum, count) = values
+                            .fold((0.0, 0.0), |(sum, count), value| (sum + value, count + 1.0));
+                        sum / count
+                    };
+                    if plane == 0 {
+                        let apart =
+                            mean(&mut pairs().map(|(found, expected)| (found - expected).abs()));
+                        assert!(apart < 2.0, "{what}: {apart} apart in the mean");
+                    } else {
+                        let apart =
+                            mean(&mut pairs().map(|(found, expected)| found - expected)).abs();
+                        let shared = mean(&mut pairs().map(|(found, expected)| found * expected));
+                        let strength = mean(&mut pairs().map(|(_, expected)| expected * expected));
+                        assert!(
+                            apart < 1.0 && (shared - strength).abs() <= 0.08 * strength,
+                            "{what}: {apart} apart in the mean, {shared} against {strength}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_transcode_writes_the_codec_it_is_asked_for() {
     let output = scratch("codec", "mp4");
@@ -507,6 +643,88 @@ fn thumbnail_times_spread_over_the_video_itself() {
         video_length(Some(ticks(600_000)), ticks(176_000)).map(alpha2_time::MediaTime::ticks),
         Ok(424_000)
     );
+}
+
+fn write_with(command: &str, input: &str, output: &str) -> Result<(), String> {
+    let args = [command, input, output].map(str::to_owned).to_vec();
+    run(args, &mut Decoding::default())
+}
+
+#[test]
+fn no_command_replaces_or_deletes_its_input() {
+    for (command, extension) in [
+        ("render", "png"),
+        ("thumbnail", "png"),
+        ("transcode", "mp4"),
+        ("export-audio", "wav"),
+    ] {
+        let fixture = std::fs::read(corpus("h264-bt709-copy.mp4")).expect("fixture");
+        let output = scratch(&format!("own-{command}"), extension);
+        let stem = output
+            .strip_suffix(&format!(".{extension}"))
+            .expect("the extension");
+        let refused = |input: &str, output: &str| {
+            std::fs::write(input, &fixture).expect("input");
+            let error = write_with(command, input, output).expect_err("the input is in danger");
+            assert!(error.contains("the input"), "{command}: {error}");
+            assert_eq!(std::fs::read(input).expect("input"), fixture, "{command}");
+        };
+        refused(&output, &output);
+        let hard = format!("{stem}-hard.{extension}");
+        let _ = std::fs::remove_file(&hard);
+        std::fs::hard_link(&output, &hard).expect("hard link");
+        refused(&output, &hard);
+        std::fs::remove_file(&hard).expect("cleanup");
+        #[cfg(unix)]
+        {
+            let linked = format!("{stem}-linked.{extension}");
+            let _ = std::fs::remove_file(&linked);
+            std::os::unix::fs::symlink(&output, &linked).expect("symbolic link");
+            refused(&output, &linked);
+            std::fs::remove_file(&linked).expect("cleanup");
+        }
+        std::fs::remove_file(&output).expect("cleanup");
+        for tag in ["a2partial", "a2probe1", "a2probe2"] {
+            let reserved = format!("{stem}.{tag}.{extension}");
+            refused(&reserved, &output);
+            assert!(!std::path::Path::new(&output).exists(), "{command}");
+            std::fs::remove_file(&reserved).expect("cleanup");
+        }
+    }
+}
+
+#[test]
+fn pictures_are_written_to_png_files_alone() {
+    let input = corpus("h264-bt709-copy.mp4");
+    for command in ["render", "thumbnail"] {
+        let other = scratch(&format!("other-{command}"), "jpg");
+        std::fs::write(&other, b"kept").expect("file");
+        let error = write_with(command, &input, &other).expect_err("not a PNG name");
+        assert!(error.contains(".png"), "{error}");
+        assert_eq!(std::fs::read(&other).expect("file"), b"kept");
+        std::fs::remove_file(&other).expect("cleanup");
+        let shouted = scratch(&format!("old-{command}"), "PNG");
+        std::fs::write(&shouted, b"old").expect("old file");
+        write_with(command, &input, &shouted).expect("an existing PNG is replaced");
+        assert!(
+            std::fs::read(&shouted)
+                .expect("png")
+                .starts_with(b"\x89PNG")
+        );
+        std::fs::remove_file(&shouted).expect("cleanup");
+    }
+}
+
+#[test]
+fn a_media_output_that_exists_is_refused() {
+    let input = corpus("h264-bt709-copy.mp4");
+    for (command, extension) in [("transcode", "mp4"), ("export-audio", "wav")] {
+        let output = scratch(&format!("existing-{command}"), extension);
+        std::fs::write(&output, b"kept").expect("file");
+        write_with(command, &input, &output).expect_err("an existing output");
+        assert_eq!(std::fs::read(&output).expect("file"), b"kept");
+        std::fs::remove_file(&output).expect("cleanup");
+    }
 }
 
 /// A failed PNG write (full disk) fails the command and leaves nothing half written. The path sits

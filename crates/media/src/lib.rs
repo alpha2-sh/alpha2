@@ -32,8 +32,8 @@ pub use io::{
     GPU_TIMEOUT_MESSAGE, GpuFault, HostTexture, HostTexturePixels, MAX_AUDIO_CHANNELS,
     MAX_FRAME_DIMENSION, MAX_FRAME_PIXELS, OpenFailureKind, Orientation, PixelFormat, Plane,
     Premultiplication, RasterColorSpace, Rect, Rotation, SampleAspectRatio, SourceAlpha,
-    SourceFailure, Speaker, SpeakerLayout, StreamInfo, StreamKind, TextAlign, TextTexture,
-    YuvFormat, frame_size_supported, sample_ticks_floor,
+    SourceFailure, SourceUrl, Speaker, SpeakerLayout, StreamAlpha, StreamInfo, StreamKind,
+    TextAlign, TextTexture, YuvFormat, frame_size_supported, sample_ticks_floor,
 };
 pub use pcm::{PcmSampleFormat, pcm_integer};
 pub use pixels::{

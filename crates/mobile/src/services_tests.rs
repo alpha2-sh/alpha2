@@ -477,6 +477,31 @@ fn layers_answer_the_golden_through_the_function_and_the_player() {
 }
 
 #[test]
+fn a_clip_under_an_opaque_fill_draws_and_is_covered_on_phones() {
+    let cases = golden("evaluated_layers.json");
+    let case = cases["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .find(|case| {
+            case["name"]
+                .as_str()
+                .is_some_and(|name| name.contains("under an opaque fill"))
+        })
+        .expect("a case");
+    let player = player_of(layers_case_project(case));
+    for (time, covered) in [(12_000, false), (72_000, true)] {
+        let answer: serde_json::Value =
+            serde_json::from_str(&player.layers_at(time).expect("layers")).expect("JSON");
+        let under = &answer["layers"][0];
+        assert_eq!(under["clip"], "under");
+        assert_eq!(under["draws"], true);
+        assert_eq!(under["covered"], covered);
+    }
+    player.end();
+}
+
+#[test]
 fn layers_follow_the_last_update_at_once() {
     let cases = golden("evaluated_layers.json");
     let cases = cases["cases"].as_array().expect("cases");

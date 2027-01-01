@@ -18,16 +18,16 @@ use alpha2_container::{
 use alpha2_media::{
     CancelToken, ChromaLocation, ColorMetadata, DecodeError, DecodeEvent, DecodeRequest,
     DecodeResult, DecodedVideoFrame, Decoder, Orientation, PixelFormat, Plane, Rect,
-    SampleAspectRatio, SourceAlpha, StreamInfo, StreamKind, YuvFormat,
+    SampleAspectRatio, SourceAlpha, StreamAlpha, StreamInfo, StreamKind, YuvFormat,
 };
-use alpha2_time::{MediaTime, TICKS_PER_SECOND};
+use alpha2_time::{MediaTime, PictureClock, TICKS_PER_SECOND};
 
 use crate::recovery::{
     BudgetSpent, DECODE_WORK_LIMIT, DecodeFailure, DecodePolicy, Recovery, WorkBudget,
 };
+use alpha2_container::hevc_pictures::{HevcPicture, HevcPictures};
 use alpha2_container::parameter_sets::{
-    CropWindow, HevcPictureClass, ParameterSetCodec, Vui, hevc_nal_length_size, hevc_picture_class,
-    sequence_facts,
+    CropWindow, ParameterSetCodec, Vui, hevc_nal_length_size, sequence_facts,
 };
 
 /// Whether a decoder session runs on dedicated hardware.
@@ -459,30 +459,35 @@ pub struct DroppedLayer {
     pub reason: String,
 }
 
-/// The alpha a track declares, which the platform sessions decode opaque.
-fn dropped_alpha(video: &alpha2_container::VideoTrack) -> Option<(SourceAlpha, DroppedLayer)> {
-    if !video.alpha {
-        return None;
+pub(crate) fn declared_alpha(video: &alpha2_container::VideoTrack) -> StreamAlpha {
+    match (video.alpha, video.codec) {
+        (true, VideoCodec::Vp9) => StreamAlpha::Carried(SourceAlpha::Vp9SideData),
+        (true, VideoCodec::Hevc) => StreamAlpha::Carried(SourceAlpha::HevcAuxiliaryLayer),
+        (true, _) => StreamAlpha::Carried(SourceAlpha::Planar),
+        (
+            false,
+            VideoCodec::H264
+            | VideoCodec::Hevc
+            | VideoCodec::Vp8
+            | VideoCodec::Vp9
+            | VideoCodec::Av1
+            | VideoCodec::Mpeg4Part2,
+        ) => StreamAlpha::Opaque,
+        (false, _) => StreamAlpha::Unknown,
     }
-    let (alpha, reason) = match video.codec {
-        VideoCodec::Vp9 => (
-            SourceAlpha::Vp9SideData,
-            "VP9 alpha in block additions is not decoded on this platform",
-        ),
-        VideoCodec::Hevc => (
-            SourceAlpha::HevcAuxiliaryLayer,
-            "alpha in an HEVC auxiliary layer is not decoded",
-        ),
-        _ => (
-            SourceAlpha::Planar,
-            "the alpha plane is not decoded on this platform",
-        ),
+}
+
+/// The alpha a track declares, which the platform sessions decode opaque.
+fn dropped_alpha(video: &alpha2_container::VideoTrack) -> Option<DroppedLayer> {
+    let reason = match declared_alpha(video).carried()? {
+        SourceAlpha::Vp9SideData => "VP9 alpha in block additions is not decoded on this platform",
+        SourceAlpha::HevcAuxiliaryLayer => "alpha in an HEVC auxiliary layer is not decoded",
+        SourceAlpha::Planar => "the alpha plane is not decoded on this platform",
     };
-    let dropped = DroppedLayer {
+    Some(DroppedLayer {
         code: "alpha-dropped",
         reason: reason.into(),
-    };
-    Some((alpha, dropped))
+    })
 }
 
 struct Coding {
@@ -644,60 +649,50 @@ pub struct VideoStream {
     input: Input,
     fed: bool,
     /// The last frame handed out, which a replacement session decodes past.
-    last_returned: Option<i64>,
+    last_returned: Option<MediaTime>,
     /// Frames at or before this time are dropped: they were handed out by a lost session.
-    resume_after: Option<i64>,
+    resume_after: Option<MediaTime>,
     /// The stream's first keyframe, where a seek cannot step back from.
     first_keyframe: Option<i64>,
-    slack: MediaTime,
+    clock: PictureClock,
     info: Vec<StreamInfo>,
     dropped: Option<DroppedLayer>,
 }
 
-// ITU-T H.265 8.1.3: the first IRAP picture of a bitstream has NoRaslOutputFlag 1, and the RASL
-// pictures of such a picture are not output and may reference pictures that are not present.
 struct LeadingPictures {
-    hevc_nal_length_size: Option<usize>,
-    iraps_since_flush: u32,
+    hevc: Option<HevcPictures>,
     skipped_since_flush: bool,
 }
 
 impl LeadingPictures {
     fn of(video: &alpha2_container::VideoTrack) -> Self {
         Self {
-            hevc_nal_length_size: (video.codec == VideoCodec::Hevc)
-                .then(|| hevc_nal_length_size(&video.codec_private))
-                .flatten(),
-            iraps_since_flush: 0,
+            hevc: (video.codec == VideoCodec::Hevc
+                && hevc_nal_length_size(&video.codec_private).is_some())
+            .then(|| HevcPictures::new(&video.codec_private)),
             skipped_since_flush: false,
         }
     }
 
     fn flushed(&mut self) {
-        self.iraps_since_flush = 0;
+        if let Some(pictures) = &mut self.hevc {
+            pictures.flushed();
+        }
         self.skipped_since_flush = false;
     }
 
     fn skips_next(&mut self, packet: &Packet) -> bool {
-        let Some(length_size) = self.hevc_nal_length_size else {
-            return false;
-        };
-        match hevc_picture_class(&packet.data, length_size) {
-            Some(HevcPictureClass::Irap) => {
-                self.iraps_since_flush = self.iraps_since_flush.saturating_add(1);
-                false
-            }
-            Some(HevcPictureClass::Rasl) if self.iraps_since_flush <= 1 => {
-                if !std::mem::replace(&mut self.skipped_since_flush, true) {
-                    alpha2_os::diagnostic!(
-                        "alpha2: skipping the leading pictures of the random access point a decode starts at, from {}",
-                        packet.pts
-                    );
-                }
-                true
-            }
-            _ => false,
+        let skips = self
+            .hevc
+            .as_mut()
+            .is_some_and(|pictures| pictures.next(&packet.data) == HevcPicture::SkippedLeading);
+        if skips && !std::mem::replace(&mut self.skipped_since_flush, true) {
+            alpha2_os::diagnostic!(
+                "alpha2: skipping the leading pictures of the random access point a decode starts at, from {}",
+                packet.pts
+            );
         }
+        skips
     }
 }
 
@@ -738,7 +733,7 @@ impl VideoStream {
         let (backend, refusals) = open_first(backends.as_ref(), &track, options)?;
         let first_keyframe = reader.seek(track.id, i64::MIN)?;
         let timescale = i64::from(track.timescale.max(1));
-        let slack = scan_slack(reader.as_mut(), &track)?;
+        let clock = scan_clock(reader.as_mut(), &track)?;
         let mut recovery = Recovery::new((1, i32::try_from(timescale).unwrap_or(i32::MAX)));
         recovery.policy = options.policy;
         recovery.set_hardware(backend.kind() == BackendKind::Hardware);
@@ -748,7 +743,7 @@ impl VideoStream {
                 (rect.width, rect.height)
             });
         let reorder = ReorderBuffer::new(reorder_depth(backend.as_ref(), &track));
-        let (alpha, dropped) = dropped_alpha(&video).unzip();
+        let dropped = dropped_alpha(&video);
         let info = vec![StreamInfo {
             index,
             kind: StreamKind::Video,
@@ -770,7 +765,7 @@ impl VideoStream {
                 .or(video.color)
                 .or(bitstream.vui.color),
             frame_bytes: None,
-            alpha,
+            alpha: declared_alpha(&video),
             language: track.language.clone(),
             title: track.title.clone(),
         }];
@@ -796,7 +791,7 @@ impl VideoStream {
             last_returned: None,
             resume_after: None,
             first_keyframe,
-            slack,
+            clock,
             info,
             dropped,
             track,
@@ -842,15 +837,21 @@ impl VideoStream {
     /// How far after a time a frame may be stored and still be the one shown at it.
     #[must_use]
     pub const fn presentation_slack(&self) -> MediaTime {
-        self.slack
+        self.clock.slack()
     }
 
     /// The last keyframe shown at or before `time` that the file's index names.
     #[must_use]
     pub fn keyframe_before(&self, time: MediaTime) -> Option<MediaTime> {
-        let pts = self.track_units_floor(time);
-        let keyframe = self.reader.keyframe_before(self.track.id, pts)?;
-        Some(to_media_time(keyframe, self.track.timescale))
+        let mut until = self.stored_until(time);
+        loop {
+            let keyframe = self.reader.keyframe_before(self.track.id, until)?;
+            let shown = self.shown_at(keyframe);
+            if shown <= time {
+                return Some(shown);
+            }
+            until = keyframe.checked_sub(1)?;
+        }
     }
 
     /// The span of the frames a seek costs until the session gives its first one, at 30 frames a
@@ -900,7 +901,7 @@ impl VideoStream {
             None => self.decode_next(cancel)?,
         };
         if let Some(frame) = &frame {
-            self.last_returned = Some(self.track_units(frame.facts.pts));
+            self.last_returned = Some(frame.facts.pts);
         }
         Ok(frame)
     }
@@ -946,7 +947,7 @@ impl VideoStream {
         loop {
             match self.seek_once(time, cancel, passed.as_deref_mut()) {
                 Ok(frame) => {
-                    self.last_returned = Some(self.track_units(frame.facts.pts));
+                    self.last_returned = Some(frame.facts.pts);
                     return Ok(frame);
                 }
                 Err(Interrupt::Decode(error)) => return Err(error),
@@ -962,8 +963,8 @@ impl VideoStream {
         mut passed: Option<&mut (dyn FnMut(StreamFrame, MediaTime) + 'a)>,
     ) -> Result<StreamFrame, Interrupt> {
         self.resume_after = None;
-        let deadline = time.presentation_deadline(self.slack);
-        let mut target = self.track_units_floor(deadline);
+        let deadline = time.presentation_deadline(self.clock.slack());
+        let mut target = self.stored_until(deadline);
         let mut keyframe = self.reader.seek(self.track.id, target)?;
         let first = loop {
             self.reset(None)?;
@@ -1012,7 +1013,7 @@ impl VideoStream {
     /// decoding; `None` when it reached none or the stream was read since.
     pub fn take_passed(&mut self) -> Option<StreamFrame> {
         let passed = self.passed.take()?;
-        self.last_returned = Some(self.track_units(passed.facts.pts));
+        self.last_returned = Some(passed.facts.pts);
         Some(passed)
     }
 
@@ -1038,7 +1039,7 @@ impl VideoStream {
         loop {
             if let Some(picture) = self.reorder.take() {
                 let frame = self.facts(picture);
-                let pts = self.track_units(frame.facts.pts);
+                let pts = frame.facts.pts;
                 // A frame dropped on the way back to the resume point is progress too.
                 budget.progressed();
                 if self.resume_after.is_some_and(|after| pts <= after) {
@@ -1046,7 +1047,7 @@ impl VideoStream {
                 }
                 self.resume_after = None;
                 self.reopens = 0;
-                self.recovery.progress(Some(pts))?;
+                self.recovery.progress(Some(self.track_units(pts)))?;
                 return Ok(Some(frame));
             }
             if self.input == Input::Drained {
@@ -1313,9 +1314,9 @@ impl VideoStream {
         let lookahead = self.lookahead.take();
         let after = lookahead
             .as_ref()
-            .map(|frame| self.track_units(frame.facts.pts))
+            .map(|frame| frame.facts.pts)
             .or(self.last_returned);
-        self.reader.seek(self.track.id, after.unwrap_or(i64::MIN))?;
+        self.seek_to_resume_after(after)?;
         self.reset(lookahead)?;
         self.resume_after = after;
         Ok(())
@@ -1349,7 +1350,7 @@ impl VideoStream {
             .unwrap_or(ChromaLocation::Unspecified);
         StreamFrame {
             facts: FrameFacts {
-                pts: to_media_time(picture.pts, self.track.timescale),
+                pts: self.shown_at(picture.pts),
                 visible_rect: visible,
                 orientation: video.map(|video| video.orientation).unwrap_or_default(),
                 sample_aspect_ratio: video
@@ -1379,10 +1380,20 @@ impl VideoStream {
         )
     }
 
-    /// `time` in the track's units, rounded down.
-    fn track_units_floor(&self, time: MediaTime) -> i64 {
+    fn shown_at(&self, stored: i64) -> MediaTime {
+        self.clock
+            .place(to_media_time(stored, self.track.timescale))
+    }
+
+    fn seek_to_resume_after(&mut self, after: Option<MediaTime>) -> Result<(), DemuxError> {
+        let from = after.map_or(i64::MIN, |after| self.stored_until(after));
+        self.reader.seek(self.track.id, from)?;
+        Ok(())
+    }
+
+    fn stored_until(&self, time: MediaTime) -> i64 {
         rescale(
-            time.ticks(),
+            self.clock.stored_until(time).ticks(),
             i64::from(self.track.timescale.max(1)),
             TICKS_PER_SECOND,
             true,
@@ -1432,18 +1443,16 @@ fn reorder_depth(backend: &dyn VideoDecodeBackend, track: &TrackInfo) -> Option<
     track.video.as_ref().and_then(|video| video.reorder_depth)
 }
 
-/// The presentation slack `track`'s first timestamps show ([`alpha2_time::presentation_slack`]),
-/// read from `reader`, which is left at the track's start.
-fn scan_slack(
+fn scan_clock(
     reader: &mut dyn ContainerReader,
     track: &TrackInfo,
-) -> Result<MediaTime, DecodeError> {
+) -> Result<PictureClock, DecodeError> {
     let timestamps = first_timestamps(reader, track)?;
     reader.seek(track.id, i64::MIN)?;
-    Ok(alpha2_time::presentation_slack(
+    Ok(PictureClock::of(
+        &timestamps,
         1,
         i64::from(track.timescale.max(1)),
-        alpha2_time::rounding_quantum(&timestamps),
     ))
 }
 
@@ -1529,7 +1538,7 @@ impl Decoder for VideoStream {
 
     fn flush(&mut self) -> Result<(), DecodeError> {
         let after = self.last_returned;
-        self.reader.seek(self.track.id, after.unwrap_or(i64::MIN))?;
+        self.seek_to_resume_after(after)?;
         match self.reset(None) {
             Ok(()) => {}
             Err(Interrupt::Decode(error)) => return Err(error),

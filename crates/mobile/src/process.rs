@@ -1,6 +1,6 @@
 //! Runs processor plugins over source or timeline media, writing derived WAV and matte MP4 files.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
@@ -13,8 +13,8 @@ use alpha2_container::{
     VideoTrack, WavShape, derived_wave_layout, float_wave_header,
 };
 use alpha2_engine::extract::{
-    Delivery, Descriptor, ExtractorError, MaskFormat, Need, OutputSpec, PassInfo, RequestInput,
-    SessionError, Step,
+    Delivery, Descriptor, ExtractorError, InputFrom, MaskFormat, Need, OutputSpec, PassInfo,
+    RequestInput, SessionError, Step,
 };
 use alpha2_engine::process::ProcessRequest as EngineProcessRequest;
 use alpha2_engine::process::{
@@ -25,7 +25,7 @@ use alpha2_host_media::encode::{
     EncodePoll, EncodedPacket, PlaneBuffer, VideoEncodeBackend, VideoEncodeConfig, VideoEncoders,
 };
 use alpha2_host_media::partial::{
-    ExistingOutput, OutputTarget, PartialOutput, SeekNeed, output_key,
+    ExistingOutput, OutputTarget, PartialOutput, SeekNeed, TakenNames, claimed_names,
 };
 use alpha2_host_media::probe::{ProbeError, sha256};
 use alpha2_host_media::video_stream::Submit;
@@ -73,7 +73,8 @@ pub struct ProcessRequest {
     pub assets: HashMap<String, String>,
     /// Absolute output file path for each requested output name.
     pub outputs: HashMap<String, String>,
-    /// The original source's fingerprint JSON, recorded as `madeBy.input`.
+    /// The original source's fingerprint JSON, recorded as `madeBy.input_fingerprint` of a
+    /// source input.
     #[uniffi(default = None)]
     pub made_from_json: Option<String>,
     /// The runtime WGSL effects the project's clips name, as [`crate::StillsRequest::effects_json`];
@@ -1322,7 +1323,7 @@ fn validate_outputs(
         ));
     }
     let mut resolved = BTreeMap::new();
-    let mut seen = HashSet::new();
+    let mut taken = TakenNames::default();
     for (name, raw_path) in outputs {
         if name.is_empty() {
             return Err(Alpha2Error::invalid("outputs names must not be empty"));
@@ -1333,11 +1334,11 @@ fn validate_outputs(
                 "outputs.{name} must be a non-empty absolute path"
             )));
         }
-        if !seen.insert(output_key(&path)) {
-            return Err(Alpha2Error::invalid(format!(
-                "outputs.{name} targets the same path as another output"
-            )));
-        }
+        taken.take(&claimed_names(&path)).map_err(|shared| {
+            Alpha2Error::invalid(format!(
+                "outputs.{name} targets the same path as another output: {shared}"
+            ))
+        })?;
         resolved.insert(name.clone(), path);
     }
     Ok(resolved)
@@ -1559,7 +1560,10 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
     let project = Project::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let engine_request = EngineProcessRequest {
-        processor: run.processor.unwrap_or_else(|| descriptor.id.clone()),
+        processor: run
+            .processor
+            .clone()
+            .unwrap_or_else(|| descriptor.id.clone()),
         version: run.version.unwrap_or(descriptor.version),
         params: run.params.clone(),
         input: run.input.clone(),
@@ -1616,7 +1620,7 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
     let output_entries = finish_process_run(process_session, sinks, &mut loaded)?;
     Ok(process_outcome_json(
         &descriptor,
-        &run.params,
+        &run,
         made_from.as_ref(),
         &loaded.made_by(),
         output_entries,
@@ -1625,7 +1629,7 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
 
 fn process_outcome_json(
     descriptor: &Descriptor,
-    params: &serde_json::Map<String, Value>,
+    run: &ProcessRunJson,
     made_from: Option<&MediaFingerprint>,
     plugin_made_by: &alpha2_model::MadeByPlugin,
     output_entries: serde_json::Map<String, Value>,
@@ -1633,8 +1637,9 @@ fn process_outcome_json(
     let made_by = json!({
         "processor": descriptor.id,
         "version": descriptor.version,
-        "params": params,
-        "input": made_from,
+        "params": run.params,
+        "input": run.input,
+        "input_fingerprint": made_from.filter(|_| run.input.from == InputFrom::Source),
         "plugin": plugin_made_by,
     });
     json!({
@@ -2738,6 +2743,22 @@ pub(crate) mod tests {
             assert_eq!(err.code(), "INVALID_INPUT", "{err:?}");
             assert!(err.to_string().contains(named), "{err}");
         }
+
+        let reserved = dir.join("derived.a2partial.wav");
+        std::fs::write(&reserved, b"input").expect("input");
+        let err = request
+            .inputs()
+            .refuse_outputs_with(
+                [dir.join("derived.wav")],
+                &BTreeMap::from([("weights".to_owned(), reserved.clone())]),
+            )
+            .expect_err("writing the output would delete the input");
+        assert!(
+            err.to_string()
+                .contains("the supplied resource \"weights\""),
+            "{err}"
+        );
+        std::fs::remove_file(&reserved).expect("the next case");
 
         let clean_out = dir.join("derived.wav");
         request

@@ -1,12 +1,6 @@
 use alpha2_model::{LoopMode, TimeMap};
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 
-/// Frame grid that reverse playback and ping-pong backward passes mirror by: frame `k` starts
-/// at `floor(k * ticks / per)`, like project frames.
-///
-/// Pictures mirror by project frame, so a reversed clip shows the forward clip's frames in
-/// reverse order at any rate and clip bounds. Sound mirrors by tick, the closest ticks get to the
-/// mixer's per-sample mirror.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Mirror {
     ticks: i128,
@@ -14,10 +8,8 @@ pub(crate) struct Mirror {
 }
 
 impl Mirror {
-    /// One tick.
     pub(crate) const TICK: Self = Self { ticks: 1, per: 1 };
 
-    /// One frame at `rate`.
     pub(crate) fn frame(rate: FrameRate) -> Self {
         Self {
             ticks: i128::from(TICKS_PER_SECOND) * i128::from(rate.denominator()),
@@ -38,96 +30,114 @@ impl Mirror {
         )
     }
 
-    /// Forward offset `floor(e' * scale / length)` shown by the mirror of `elapsed` in a window
-    /// of `length` ticks from `start`.
-    ///
-    /// With `k0`/`k1` the first/last frames starting in the window and `k` the frame containing
-    /// `start + elapsed` (clamped to `k0`), `e'` is `start_of(k0 + k1 - k)` minus the time into
-    /// `k`, relative to the window start and floored at zero. A window with no frame start gives 0.
-    fn offset(self, start: i128, length: i128, elapsed: i128, scale: i128) -> Option<i128> {
-        let first = self.frame_of(start.checked_sub(1)?)?.checked_add(1)?;
-        let last = self.frame_of(start.checked_add(length)?.checked_sub(1)?)?;
-        if first > last {
-            return Some(0);
-        }
-        let tick = start.checked_add(elapsed)?;
+    fn offset(self, start: i128, length: i128, elapsed: i128) -> Option<i128> {
+        let end = start.checked_add(length)?;
+        let tick = start.checked_add(elapsed.max(0))?;
         let frame = self.frame_of(tick)?;
-        let (frame, into) = if frame < first {
-            (first, 0)
+        let into = tick.checked_sub(self.start_of(frame)?)?;
+        let (first, after_last) = (self.frame_of(start)?, self.frame_of(end)?);
+        let whole_frames = self.start_of(first)? == start && self.start_of(after_last)? == end;
+        let frame_start = if whole_frames {
+            let mirrored = first.checked_add(after_last)?.checked_sub(frame)?;
+            self.start_of(mirrored.checked_sub(1)?)?
+                .checked_sub(start)?
         } else {
-            (frame, tick.checked_sub(self.start_of(frame)?)?)
+            end.checked_sub(self.start_of(frame.checked_add(1)?)?)?
         };
-        let mirrored = self
-            .start_of(first.checked_add(last)?.checked_sub(frame)?)?
-            .checked_sub(into)?
-            .checked_sub(start)?;
-        if mirrored <= 0 {
-            return Some(0);
-        }
-        Some(mirrored.checked_mul(scale)?.div_euclid(length))
+        frame_start.checked_sub(into)
     }
 }
 
-/// The source instant a clip shows at timeline `time`, in whole ticks.
-///
-/// With `e = time - timeline.start`, `T` the timeline duration, `S` the
-/// source duration, and `mirror` the frames reversing mirrors by:
-///
-/// - forward: `source.start + floor(e * S / T)`;
-/// - reverse: the forward instant at the mirrored frame less the time into the frame
-///   ([`Mirror`]), clamped to the source start;
-/// - freeze: its instant;
-/// - a repeating loop: `source.start + (e mod S)`;
-/// - a ping-pong loop: the same on even passes, mirrored on odd ones;
-/// - a curve: the tick it names ([`crate::TimeCurve::shown`]), held inside the source range.
-///
-/// Returns `None` for an empty range or a value that does not fit in ticks.
-pub(crate) fn map_source_time(
-    timeline: TimeRange,
-    source: TimeRange,
-    time_map: &TimeMap,
-    mirror: Mirror,
-    time: MediaTime,
-) -> Option<MediaTime> {
-    let timeline_duration = i128::from(timeline.duration()?.ticks());
-    let source_duration = i128::from(source.duration()?.ticks());
-    if timeline_duration == 0 || source_duration == 0 {
-        return None;
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct Placement<'a> {
+    pub(crate) timeline: TimeRange,
+    pub(crate) source: TimeRange,
+    pub(crate) time_map: &'a TimeMap,
+    pub(crate) reads_down_to: MediaTime,
+}
+
+impl<'a> Placement<'a> {
+    pub(crate) const fn alone(
+        timeline: TimeRange,
+        source: TimeRange,
+        time_map: &'a TimeMap,
+    ) -> Self {
+        Self {
+            timeline,
+            source,
+            time_map,
+            reads_down_to: source.start(),
+        }
     }
-    let elapsed = i128::from(time.ticks()) - i128::from(timeline.start().ticks());
-    let offset = match time_map {
-        TimeMap::Forward => elapsed
-            .checked_mul(source_duration)?
-            .div_euclid(timeline_duration),
-        TimeMap::Reverse => mirror.offset(
-            i128::from(timeline.start().ticks()),
-            timeline_duration,
-            elapsed,
-            source_duration,
-        )?,
-        TimeMap::Freeze { source_time } => return Some(*source_time),
-        TimeMap::Curve { .. } => {
-            let shown = crate::TimeCurve::of(time_map)?.shown(time.ticks())?;
-            let (first, last) = (source.start().ticks(), source.end().ticks() - 1);
-            return Some(MediaTime(shown.clamp(first, last)));
+
+    pub(crate) const fn of(clip: &'a alpha2_model::Clip) -> Self {
+        Self::alone(clip.timeline_range, clip.source_range, &clip.time_map)
+    }
+
+    pub(crate) fn picture_time(&self, rate: FrameRate, time: MediaTime) -> Option<MediaTime> {
+        self.source_time(Mirror::frame(rate), time)
+    }
+
+    /// The source instant shown at timeline `time`, in whole ticks.
+    ///
+    /// With `e = time - timeline.start`, `T` the timeline duration, `S` the
+    /// source duration, and `mirror` the frames reversing mirrors by:
+    ///
+    /// - forward: `source.start + floor(e * S / T)`;
+    /// - reverse: the forward instant as long after the start as the next frame starts before the
+    ///   end, less the time into the frame, not below [`Self::reads_down_to`]. In a clip of whole
+    ///   frames that is the start of the mirrored frame, to the tick;
+    /// - freeze: its instant;
+    /// - a repeating loop: `source.start + (e mod S)`;
+    /// - a ping-pong loop: the same on even passes, mirrored on odd ones;
+    /// - a curve: the tick it names ([`crate::TimeCurve::shown`]), held inside the source range.
+    ///
+    /// Returns `None` for an empty range or a value that does not fit in ticks.
+    pub(crate) fn source_time(&self, mirror: Mirror, time: MediaTime) -> Option<MediaTime> {
+        let timeline_duration = i128::from(self.timeline.duration()?.ticks());
+        let source_duration = i128::from(self.source.duration()?.ticks());
+        if timeline_duration == 0 || source_duration == 0 {
+            return None;
         }
-        TimeMap::Loop { mode } => {
-            let within = elapsed.rem_euclid(source_duration);
-            let pass = elapsed.div_euclid(source_duration);
-            match mode {
-                LoopMode::PingPong if pass.rem_euclid(2) == 1 => mirror.offset(
-                    i128::from(timeline.start().ticks())
-                        .checked_add(pass.checked_mul(source_duration)?)?,
-                    source_duration,
-                    within,
-                    source_duration,
-                )?,
-                LoopMode::Repeat | LoopMode::PingPong => within,
+        let start = i128::from(self.timeline.start().ticks());
+        let source_start = i128::from(self.source.start().ticks());
+        let elapsed = i128::from(time.ticks()) - start;
+        let scaled = |offset: i128| {
+            Some(
+                offset
+                    .checked_mul(source_duration)?
+                    .div_euclid(timeline_duration),
+            )
+        };
+        let mapped = match self.time_map {
+            TimeMap::Forward => source_start.checked_add(scaled(elapsed)?)?,
+            TimeMap::Reverse => source_start
+                .checked_add(scaled(mirror.offset(start, timeline_duration, elapsed)?)?)?
+                .max(i128::from(self.reads_down_to.ticks())),
+            TimeMap::Freeze { source_time } => return Some(*source_time),
+            TimeMap::Curve { .. } => {
+                let shown = crate::TimeCurve::of(self.time_map)?.shown(time.ticks())?;
+                let (first, last) = (self.source.start().ticks(), self.source.end().ticks() - 1);
+                return Some(MediaTime(shown.clamp(first, last)));
             }
-        }
-    };
-    let mapped = i128::from(source.start().ticks()).checked_add(offset)?;
-    i64::try_from(mapped).ok().map(MediaTime::from_ticks)
+            TimeMap::Loop { mode } => {
+                let within = elapsed.rem_euclid(source_duration);
+                let pass = elapsed.div_euclid(source_duration);
+                let offset = match mode {
+                    LoopMode::PingPong if pass.rem_euclid(2) == 1 => mirror
+                        .offset(
+                            start.checked_add(pass.checked_mul(source_duration)?)?,
+                            source_duration,
+                            within,
+                        )?
+                        .max(0),
+                    LoopMode::Repeat | LoopMode::PingPong => within,
+                };
+                source_start.checked_add(offset)?
+            }
+        };
+        i64::try_from(mapped).ok().map(MediaTime::from_ticks)
+    }
 }
 
 /// The source instant a clip's picture shows at timeline `time`, mirroring by project frames at
@@ -144,7 +154,7 @@ pub fn picture_source_time(
     frame_rate: FrameRate,
     time: MediaTime,
 ) -> Option<MediaTime> {
-    map_source_time(timeline, source, time_map, Mirror::frame(frame_rate), time)
+    Placement::alone(timeline, source, time_map).picture_time(frame_rate, time)
 }
 
 /// Which way the shown source time moves over a [`Stretch`].
@@ -179,9 +189,7 @@ pub struct Stretch {
 /// only those whose shown times can hold the answer.
 #[derive(Clone, Debug)]
 pub struct ClipTimes<'a> {
-    timeline: TimeRange,
-    source: TimeRange,
-    time_map: &'a TimeMap,
+    placement: Placement<'a>,
     frame_rate: FrameRate,
     stretches: Vec<Stretch>,
     shown: (i64, i64),
@@ -200,10 +208,12 @@ impl<'a> ClipTimes<'a> {
         time_map: &'a TimeMap,
         frame_rate: FrameRate,
     ) -> Option<Self> {
+        Self::placed(Placement::alone(timeline, source, time_map), frame_rate)
+    }
+
+    pub(crate) fn placed(placement: Placement<'a>, frame_rate: FrameRate) -> Option<Self> {
         let mut times = Self {
-            timeline,
-            source,
-            time_map,
+            placement,
             frame_rate,
             stretches: Vec::new(),
             shown: (i64::MAX, i64::MIN),
@@ -229,14 +239,9 @@ impl<'a> ClipTimes<'a> {
     }
 
     fn shown(&self, tick: i64) -> i64 {
-        picture_source_time(
-            self.timeline,
-            self.source,
-            self.time_map,
-            self.frame_rate,
-            MediaTime(tick),
-        )
-        .map_or(i64::MIN, MediaTime::ticks)
+        self.placement
+            .picture_time(self.frame_rate, MediaTime(tick))
+            .map_or(i64::MIN, MediaTime::ticks)
     }
 
     fn stretch(&self, from: i64, to: i64, direction: Option<Direction>) -> Stretch {
@@ -255,12 +260,15 @@ impl<'a> ClipTimes<'a> {
     }
 
     fn work_out(&self) -> Option<Vec<Stretch>> {
-        let (start, end) = (self.timeline.start().ticks(), self.timeline.end().ticks());
-        let source_length = self.source.duration()?.ticks();
+        let (start, end) = (
+            self.placement.timeline.start().ticks(),
+            self.placement.timeline.end().ticks(),
+        );
+        let source_length = self.placement.source.duration()?.ticks();
         if start >= end || source_length <= 0 {
             return Some(Vec::new());
         }
-        match self.time_map {
+        match self.placement.time_map {
             TimeMap::Forward => Some(vec![self.stretch(start, end, Some(Direction::Rising))]),
             TimeMap::Reverse => Some(vec![self.stretch(start, end, Some(Direction::Falling))]),
             TimeMap::Freeze { .. } => Some(vec![self.stretch(start, end, Some(Direction::Still))]),
@@ -286,7 +294,11 @@ impl<'a> ClipTimes<'a> {
                 Some(stretches)
             }
             TimeMap::Curve { .. } => {
-                let cuts = crate::TimeCurve::of(self.time_map)?.cuts(start, end, MAX_STRETCHES)?;
+                let cuts = crate::TimeCurve::of(self.placement.time_map)?.cuts(
+                    start,
+                    end,
+                    MAX_STRETCHES,
+                )?;
                 let mut stretches: Vec<Stretch> = Vec::with_capacity(cuts.len());
                 let ends = cuts.iter().skip(1).copied().chain([end]);
                 for (from, to) in cuts.iter().copied().zip(ends) {
@@ -344,11 +356,16 @@ impl<'a> ClipTimes<'a> {
             return Some(Vec::new());
         }
         let (low, high) = (range_start.ticks(), range_end.ticks());
-        if covers_source(self.time_map, self.source, range_start, range_end) {
+        if covers_source(
+            self.placement.time_map,
+            self.placement.source,
+            range_start,
+            range_end,
+        ) {
             return Some(if self.stretches.is_empty() {
                 Vec::new()
             } else {
-                vec![self.timeline]
+                vec![self.placement.timeline]
             });
         }
         let mut ranges: Vec<TimeRange> = Vec::new();
@@ -421,17 +438,6 @@ fn continues(previous: &Stretch, leg: &Stretch) -> bool {
         (Falling, Still) | (Still, Falling) => previous.low == leg.high,
         (Rising, Falling) | (Falling, Rising) => false,
     }
-}
-
-pub(crate) fn picture_line_breaks(
-    timeline: TimeRange,
-    source: TimeRange,
-    time_map: &TimeMap,
-    frame_rate: FrameRate,
-    window: (i64, i64),
-    most: usize,
-) -> Option<Vec<i64>> {
-    ClipTimes::new(timeline, source, time_map, frame_rate)?.line_breaks(window, most)
 }
 
 /// The first tick in `from..to` at which `reached` holds, for a `reached` that never stops

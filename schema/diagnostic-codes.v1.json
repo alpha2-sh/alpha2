@@ -14,6 +14,11 @@
     "severity": "warning",
     "summary": "A caption style that highlights words was given captions without word times, so they draw as bold."
   },
+  "lint.empty_area": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A node's area is less than a pixel wide or high, so nothing of it is shown."
+  },
   "lint.empty_subpath": {
     "level": 2,
     "severity": "warning",
@@ -43,6 +48,11 @@
     "level": 2,
     "severity": "warning",
     "summary": "A highlight over a text with no timed run, which draws nothing."
+  },
+  "lint.lasts_past_end": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A raw fragment lasts past the video's end, so the video is longer than its length."
   },
   "lint.many_shifted_reads": {
     "level": 2,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::decode::Acceptance;
 
 fn frame_needs(index: u64, needs: &[(&str, i64)]) -> ExportFrameNeeds {
     let source = SourceId::new("video-source").expect("source ID");
@@ -14,6 +15,7 @@ fn frame_needs(index: u64, needs: &[(&str, i64)]) -> ExportFrameNeeds {
                 media_time: MediaTime::from_ticks(*ticks),
                 following: false,
                 reduction: 1,
+                covers: false,
             })
             .collect(),
     }
@@ -60,6 +62,7 @@ fn a_decoded_frame_set_from_another_generation_is_refused() {
         time: MediaTime::ZERO,
         frames: Vec::new(),
         stills: Vec::new(),
+        cover: None,
         bytes: 0,
         decode_time: Duration::ZERO,
         stage_timings: alpha2_native::DecodeStageTimings::default(),
@@ -101,6 +104,7 @@ fn a_still_is_decoded_each_time_it_comes_into_the_picture() {
         reader: None,
         following: false,
         reduction: 1,
+        covers: false,
     };
     let names = |needs: &[alpha2_eval::FrameNeed]| {
         needs
@@ -219,6 +223,7 @@ fn shared_source_clips_keep_independent_decoder_cursors() {
                             media_time: first_time,
                             following: false,
                             reduction: 1,
+                            covers: false,
                         },
                         FrameNeed {
                             reader: None,
@@ -227,6 +232,7 @@ fn shared_source_clips_keep_independent_decoder_cursors() {
                             media_time: second_time,
                             following: false,
                             reduction: 1,
+                            covers: false,
                         },
                     ],
                     reverse_runs: HashMap::new(),
@@ -304,6 +310,7 @@ fn repeated_requests_retain_one_physical_decoded_frame() {
                 media_time: first_request,
                 following: false,
                 reduction: 1,
+                covers: false,
             },
             &cancel,
         )
@@ -320,6 +327,7 @@ fn repeated_requests_retain_one_physical_decoded_frame() {
                 media_time: MediaTime::from_ticks(3_000),
                 following: false,
                 reduction: 1,
+                covers: false,
             },
             &cancel,
         )
@@ -384,6 +392,7 @@ fn sequential_requests_get_the_frame_presented_at_each_time() {
                         media_time: MediaTime::from_ticks(ticks),
                         following: false,
                         reduction: 1,
+                        covers: false,
                     },
                     &cancel,
                 )
@@ -426,6 +435,7 @@ fn shown_source_frames(name: &str, frames: &[i64], times: &[MediaTime]) -> Vec<u
             media_time: time,
             following: false,
             reduction: 1,
+            covers: false,
         };
         let pts = state
             .decode_need(&need, &CancelToken::default())
@@ -486,14 +496,14 @@ fn a_source_at_the_project_rate_shows_each_of_its_frames_once() {
     }
 }
 
-/// The slack is the rounding the first timestamps show, else half the time base unit (at most 61
-/// ticks).
+/// Rounded timestamps of one frame rate are put back on its grid, which leaves 2 ticks. Else the
+/// slack is the rounding they show, or half the time base unit (at most 61 ticks).
 #[test]
 fn a_source_is_given_the_slack_its_timestamps_show() {
     for (name, slack) in [
-        ("frame-rounding-2997.mkv", 61),
-        ("frame-rounding-2997-remux.mp4", 61),
-        ("frame-rounding-2997-600.mp4", 101),
+        ("frame-rounding-2997.mkv", 2),
+        ("frame-rounding-2997-remux.mp4", 2),
+        ("frame-rounding-2997-600.mp4", 2),
         ("frame-rounding-2997-100.mp4", 601),
         // Exact frames keep the time base's slack, so a frame that starts later than a time is not
         // shown at it.
@@ -502,7 +512,7 @@ fn a_source_is_given_the_slack_its_timestamps_show() {
         ("frame-rounding-vfr-ms.mkv", 61),
         // Only the first 64 frames are read, and they are exact.
         ("frame-rounding-joined.mp4", 2),
-        ("frame-rounding-30-gop32.mkv", 61),
+        ("frame-rounding-30-gop32.mkv", 2),
     ] {
         let decoder = alpha2_native::NativeDecoder::open(corpus(name)).expect("decoder");
         assert_eq!(
@@ -629,6 +639,7 @@ fn the_synchronous_supply_shows_the_frames_of_the_frame_selection_table() {
                 media_time,
                 following: false,
                 reduction: 1,
+                covers: false,
             };
             times
                 .map(|time| {
@@ -701,6 +712,7 @@ fn a_long_jump_forward_seeks_instead_of_decoding_every_frame_between() {
                     media_time: MediaTime::from_ticks(ticks),
                     following: false,
                     reduction: 1,
+                    covers: false,
                 },
                 &cancel,
             )
@@ -994,6 +1006,7 @@ fn frame_job(frame: u64, clips: &[&str]) -> DecodeJob {
                     media_time: time,
                     following: false,
                     reduction: 1,
+                    covers: false,
                 }
             })
             .collect(),
@@ -1170,6 +1183,7 @@ fn video_cursors_stay_within_the_planned_sessions_when_provider_only_shards_exis
         media_time: MediaTime::from_ticks(ticks),
         following: false,
         reduction: 1,
+        covers: false,
     };
     for index in 0..3_u64 {
         let ticks = i64::try_from(index).expect("index fits") * 4_000;
@@ -1227,6 +1241,7 @@ fn placed(
             media_time: MediaTime::ZERO,
             following: false,
             reduction: 1,
+            covers: false,
         })
         .collect::<Vec<_>>();
     placement
@@ -1281,6 +1296,7 @@ fn placed_cursors(
             media_time: MediaTime::ZERO,
             following: false,
             reduction: 1,
+            covers: false,
         })
         .collect::<Vec<_>>();
     placement
@@ -1373,6 +1389,7 @@ fn placed_with_providers(
             media_time: MediaTime::ZERO,
             following: false,
             reduction: 1,
+            covers: false,
         })
         .collect::<Vec<_>>();
     let provider_source = |(source, clip, _): &crate::decode::DecodeCursorKey| {
@@ -1672,6 +1689,7 @@ fn composition_readers_of_one_source_keep_their_own_cursors() {
             media_time: MediaTime::from_ticks(ticks),
             following: false,
             reduction: 1,
+            covers: false,
         };
         state
             .decode_job(
@@ -1818,7 +1836,10 @@ fn reversed_clip_costs(before: i64) -> (u64, u64) {
                 break decoded;
             }
         };
-        scheduler.accept(&decoded, index).expect("in order");
+        assert_eq!(
+            scheduler.accept(&decoded, index).expect("in order"),
+            Acceptance::Accepted
+        );
         worker.release(decoded.bytes);
         seeks += decoded.stage_timings.seeks;
         windows += decoded.reverse_windows_built;

@@ -8,7 +8,7 @@ use crate::decode::{
 };
 use crate::error::HostPipelineError;
 use alpha2_engine::{Following, FollowingFrame, FrameProvider};
-use alpha2_eval::SourceReductions;
+use alpha2_eval::{OpaqueSource, SourceReductions};
 use alpha2_media::{
     CancelToken, DecodeEvent, DecodeRequest, DecodeRequestKind, DecodedVideoFrame, Decoder,
     PixelFormat, SourceId,
@@ -805,10 +805,19 @@ pub struct NativeFrames {
     following: RequestedFrames<Option<InstalledFrame>>,
     physical_frames: HashMap<PhysicalFrameKey, Arc<UploadedTexture>>,
     pub images: HashMap<SourceId, UploadedTexture>,
+    still_shapes: HashMap<SourceId, OpaqueSource>,
     /// Index of the frame being supplied, which the provider sources' budget keeps open.
     supplied: u64,
     decoding: std::sync::Arc<crate::recovery::ExportDecoding>,
     cancel: CancelToken,
+}
+
+fn decoded_shape(frame: &DecodedVideoFrame) -> OpaqueSource {
+    crate::cover_check::shown_shape(
+        (frame.visible_rect.width, frame.visible_rect.height),
+        frame.orientation,
+        frame.sample_aspect_ratio,
+    )
 }
 
 pub(crate) fn declared_video_colors(
@@ -864,6 +873,7 @@ impl NativeFrames {
             following: RequestedFrames::default(),
             physical_frames: HashMap::new(),
             images: HashMap::new(),
+            still_shapes: HashMap::new(),
             supplied: 0,
             decoding,
             cancel,
@@ -934,6 +944,23 @@ impl NativeFrames {
         self.physical_frames
             .retain(|key, _| physical_needed.contains(key));
         Ok(metrics)
+    }
+
+    pub(crate) fn refuted_cover(
+        &self,
+        needs: &[alpha2_eval::FrameNeed],
+        canvas: (u32, u32),
+    ) -> Option<SourceId> {
+        let cover = needs.iter().find(|need| need.covers)?;
+        self.decoded
+            .iter()
+            .find(|(cursor, position)| {
+                cursor.0 == cover.source_id && position.requested == cover.media_time
+            })
+            .map(|(_, position)| decoded_shape(&position.frame))
+            .or_else(|| self.still_shapes.get(&cover.source_id).copied())
+            .filter(|shape| !shape.fills(canvas))
+            .map(|_| cover.source_id.clone())
     }
 
     fn supply_following(
@@ -1134,6 +1161,8 @@ impl NativeFrames {
         metrics.convert_upload = metrics
             .convert_upload
             .saturating_add(upload_started.elapsed());
+        self.still_shapes
+            .insert(source.clone(), decoded_shape(&frame));
         self.images.insert(source, uploaded);
         Ok(())
     }

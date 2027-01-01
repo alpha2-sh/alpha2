@@ -129,7 +129,7 @@ impl OpenRecipe {
         return self
             .check_crop(|codec| {
                 let data = alpha2_ffmpeg_bridge::packet_bytes(packet);
-                packet_leading_crop(codec, &self.record(), &data)
+                packet_leading_crop(codec, &self.record(), data)
             })
             .err();
         #[cfg(not(all(

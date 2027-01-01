@@ -34,24 +34,16 @@ impl Context<'_> {
                 Moved { value, cut }
             });
         }
-        if ramps.iter().any(Ramp::travels)
+        if ramps.iter().any(Ramp::moves)
             && let AnimatedPoint::Constant { value: base } = visual.position
         {
-            let (width, height) = self.canvas_px();
-            let (live, settled) = shown_ramps(ramps, Ramp::travels, clip);
-            let travel = |ramps: &[&Ramp], from: [f32; 2], time: i64| {
-                ramps.iter().fold(from, |[x, y], ramp| {
-                    let [dx, dy] = ramp.offset(time);
-                    [x + dx, y + dy]
-                })
-            };
-            let still = travel(&settled, [0.0, 0.0], clip.start().ticks());
-            visual.position = AnimatedPoint::from(moved(&[], &live, true, |time| {
-                let [x, y] = travel(&live, still, time);
-                Moved {
-                    value: Vec2::new(base.x + x / width, base.y + y / height),
-                    cut: false,
-                }
+            let (live, _) = shown_ramps(ramps, Ramp::moves, clip);
+            let adds = live.iter().all(|ramp| ramp.scale_pivot().is_none());
+            visual.position = AnimatedPoint::from(moved(&[], &live, adds, |time| Moved {
+                value: self.moved_point(base, ramps, clip, time),
+                cut: live
+                    .iter()
+                    .any(|ramp| ramp.scale_pivot().is_some() && ramp.mix(ramp.scale, time) < 0.0),
             }));
         }
         if ramps.iter().any(Ramp::scales) {
@@ -76,6 +68,25 @@ impl Context<'_> {
                 }
             });
         }
+    }
+
+    fn moved_point(&self, base: Vec2, ramps: &[Ramp], clip: TimeRange, time: i64) -> Vec2 {
+        let (width, height) = self.canvas_px();
+        let shown = time.clamp(clip.start().ticks(), clip.end().ticks());
+        let inner_first = ramps.iter().rev();
+        let [x, y] = inner_first.fold([0.0, 0.0], |[mut x, mut y], ramp| {
+            let live = ramp.start < clip.end().ticks() && ramp.end > clip.start().ticks();
+            let time = if live { time } else { shown };
+            if let Some(pivot) = ramp.scale_pivot() {
+                #[expect(clippy::cast_possible_truncation, reason = "a scale factor")]
+                let grown = (ramp.scale(time) - 1.0) as f32;
+                x += grown * ((base.x - pivot.x) * width + x);
+                y += grown * ((base.y - pivot.y) * height + y);
+            }
+            let [dx, dy] = ramp.offset(time);
+            [x + dx, y + dy]
+        });
+        Vec2::new(base.x + x / width, base.y + y / height)
     }
 }
 
@@ -248,6 +259,11 @@ fn cut_at_window(opacity: &Animated<f32>, start: i64, end: i64) -> Animated<f32>
     if key_at(end).is_ok() && end - 1 > start {
         let _ = key_at(end - 1);
     }
+    if let Animated::Keyframes { keyframes, .. } = &mut cut {
+        for keyframe in keyframes {
+            keyframe.value = keyframe.value.clamp(0.0, 1.0);
+        }
+    }
     cut
 }
 
@@ -257,7 +273,7 @@ pub(super) fn windowed(opacity: &Animated<f32>, start: i64, end: i64, len: i64) 
         return opacity.clone();
     }
     let opacity = &cut_at_window(opacity, start, end);
-    let at = |time: i64| scalar_at(opacity, time);
+    let at = |time: i64| scalar_at(opacity, time).clamp(0.0, 1.0);
     let key = |time: i64, value: f32, interpolation: Interpolation| Keyframe {
         time: MediaTime::from_ticks(time),
         value,
@@ -430,6 +446,17 @@ impl Placement {
                 center: point(center),
                 size: size(extent),
                 rotation_degrees: animated(rotation, clip),
+            }),
+            GeometryPrim::Circle {
+                center,
+                half_diagonals,
+            } => ShapeGeometry::Ellipse(EllipseGeometry {
+                center: point(center),
+                size: animated(half_diagonals, clip).map(|radius| {
+                    let across = radius * libm::hypotf(self.rect.width, self.rect.height);
+                    Vec2::new(across / self.canvas.0, across / self.canvas.1)
+                }),
+                rotation_degrees: constant(0.0),
             }),
             #[allow(clippy::cast_precision_loss)]
             GeometryPrim::Polystar {
@@ -813,7 +840,8 @@ fn moved<T: Clone + PartialEq>(
 }
 
 /// One entrance or exit at timeline times: opacity, travel (canvas pixels) and scale move from
-/// their first value to their second over `start..end` along `easing`.
+/// their first value to their second over `start..end` along `easing`. The scale is about `pivot`,
+/// a point of the canvas in fractions, or else about each picture's own anchor.
 #[derive(Clone, Debug)]
 pub(super) struct Ramp {
     pub(super) start: i64,
@@ -822,10 +850,11 @@ pub(super) struct Ramp {
     pub(super) opacity: [f32; 2],
     pub(super) offset: [[f32; 2]; 2],
     pub(super) scale: [f32; 2],
+    pub(super) pivot: Option<Vec2>,
 }
 
 impl Ramp {
-    pub(super) fn enter(preset: &Preset, start: i64, end: i64) -> Self {
+    pub(super) fn enter(preset: &Preset, start: i64, end: i64, pivot: Option<Vec2>) -> Self {
         let [x, y] = preset.travel;
         Self {
             start,
@@ -834,10 +863,11 @@ impl Ramp {
             opacity: [if preset.fade { 0.0 } else { 1.0 }, 1.0],
             offset: [[-x, -y], [0.0, 0.0]],
             scale: [preset.scale.unwrap_or(1.0), 1.0],
+            pivot,
         }
     }
 
-    pub(super) fn exit(preset: &Preset, start: i64, end: i64) -> Self {
+    pub(super) fn exit(preset: &Preset, start: i64, end: i64, pivot: Option<Vec2>) -> Self {
         Self {
             start,
             end,
@@ -845,6 +875,7 @@ impl Ramp {
             opacity: [1.0, if preset.fade { 0.0 } else { 1.0 }],
             offset: [[0.0, 0.0], preset.travel],
             scale: [1.0, preset.scale.unwrap_or(1.0)],
+            pivot,
         }
     }
 
@@ -861,6 +892,14 @@ impl Ramp {
     #[allow(clippy::float_cmp)]
     pub(super) fn scales(&self) -> bool {
         self.scale[0] != self.scale[1]
+    }
+
+    fn scale_pivot(&self) -> Option<Vec2> {
+        self.pivot.filter(|_| self.scales())
+    }
+
+    fn moves(&self) -> bool {
+        self.travels() || self.scale_pivot().is_some()
     }
 
     #[allow(clippy::cast_precision_loss)]

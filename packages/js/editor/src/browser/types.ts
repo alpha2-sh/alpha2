@@ -325,10 +325,10 @@ export interface BrowserBridgeOptions {
    */
   readonly onError?: (error: unknown) => void;
   /**
-   * The engine's asset decisions (fingerprint comparison, conform) and the line breaks text is
-   * drawn with. Defaults to the packaged wasm module, loaded on first use.
+   * The engine's asset decisions (fingerprint comparison, conform), the line breaks text is drawn
+   * with and the fonts it finds. Defaults to the packaged wasm module, loaded on first use.
    */
-  readonly assetDecisions?: AssetBinding & TextBreaksBinding;
+  readonly assetDecisions?: AssetBinding & TextBreaksBinding & TextFontsBinding;
   /**
    * Preview resolution scale relative to the document's size, above 0 and at most 8, default 0.5.
    * At 1, text and effects match export pixel for pixel. See `BrowserBridge.setPreviewScale`.
@@ -735,6 +735,31 @@ export type ProcessedFile = WithoutBlob<
   readonly madeBy: import("alpha2/project").SourceMadeBy;
 };
 
+/** The wasm module's answers about the fonts a project's texts draw with. */
+export interface TextFontsBinding {
+  readonly WasmTextMeasurer: new () => {
+    clearFonts(): void;
+    addFont(family: string, bytes: Uint8Array, faceIndex: number): void;
+    unmatchedFontFamilies(projectJson: string): string[];
+    free(): void;
+  };
+  projectDrawsText(projectJson: string): boolean;
+}
+/** A font asset without its file that a shown text needs. */
+export interface OfflineFont {
+  readonly asset_id: string;
+  readonly name: string;
+  /** The family names recorded at its import; empty for a font imported before they were. */
+  readonly families: readonly string[];
+}
+/** The engine's report on the document's media, and the fonts its shown texts lack. */
+export interface EditorConformReport extends ConformReport {
+  /** True when no issue and, for an export purpose, no offline font blocks the purpose. */
+  readonly ready: boolean;
+  readonly offline_fonts: readonly OfflineFont[];
+  /** Sorted families that text, caption and layout styles name and no font here has. */
+  readonly unmatched_font_families: readonly string[];
+}
 export interface BrowserBridge {
   /** Where the preview renders: nowhere until `bindPreview`, then a worker or the main thread. */
   readonly previewBackend: "unbound" | "worker" | "main-thread";
@@ -859,7 +884,8 @@ export interface BrowserBridge {
    * Why the viewer holds its last frame, or `null` when it is current (a composition at the
    * playhead cannot draw its output yet, or its media could not be read, `unreadable_media`; the
    * next draw reads again). Also set while an HDR source shows through the browser's
-   * own tone mapping (see `BrowserBridgeOptions.hdrWithoutPlanes`), which cannot export here.
+   * own tone mapping (see `BrowserBridgeOptions.hdrWithoutPlanes`) and while a text draws without
+   * the imported font it needs (`offline_fonts` of {@link conform}); neither can export here.
    */
   readonly previewIssue: string | null;
   /** Notifies when {@link previewIssue} changes. */
@@ -885,8 +911,9 @@ export interface BrowserBridge {
    *   When the file at the URL is replaced later (another length, or another strong `ETag` where
    *   the server exposes it), reading it fails with `media_changed`: import or relink it again.
    * - `contentHash: false`: fingerprints record no `content_sha256`, so a file is not read whole
-   *   (a long original over the network). A relink then compares the probed evidence only, and
-   *   `generateProxy` refuses the asset with `missing_asset`.
+   *   (a long original over the network). A relink then compares the probed evidence only,
+   *   `generateProxy` refuses the asset with `missing_asset`, and the asset is offline after
+   *   `EditorSession.open`.
    * - `thumbnail` (default `true`): the size of each picture's thumbnail. With `false` it is
    *   `null` and none of a video's pictures is decoded.
    * - `resources`: the files the SVG and Lottie documents among `files` refer to. A document draws
@@ -954,7 +981,8 @@ export interface BrowserBridge {
   seek(tick: number): Promise<boolean>;
   /**
    * Start playback from the playhead at `rate` (negative reverses) under `policy` (default
-   * `drop_video_keep_audio`), stopping at export/content end or looping with `loop`.
+   * `drop_video_keep_audio`), stopping at export/content end or looping with `loop`. Nothing past
+   * that end is heard, and a loop goes on without a gap, `playing` staying `true`.
    * - Audio plays only at `rate === 1` when allowed; audio startup failures (>3 s) or undecodable
    *   streams fall back to silence and report `audio_unavailable` via `onError`.
    * - An edit is shown and heard while playback goes on, its sound after what is already buffered
@@ -1009,9 +1037,10 @@ export interface BrowserBridge {
    * shown media (or their proxies with `media: "proxies"`), an image sequence's frames, font
    * files, LUTs, and text rendered to PNG. Media imported from a {@link MediaReference} with a
    * `path` is sent as that path, and without one as its bytes read whole. Rejects as `startExport`
-   * does when the media is not ready (`ConformError`) or the document does not compile. Read a
-   * proxy's `blob` before `generateProxy` replaces that proxy or `removeProxies` removes it; after
-   * that its bytes may be unreadable.
+   * does when the media is not ready (`ConformError`), a shown text lacks its imported font
+   * (`missing_asset`) or the document does not compile. Read a proxy's `blob` before
+   * `generateProxy` replaces that proxy or `removeProxies` removes it; after that its bytes may be
+   * unreadable.
    */
   nativeAssets(
     document?: import("../core/document.js").EditorDocument,
@@ -1099,11 +1128,15 @@ export interface BrowserBridge {
    * originals and kept proxies. Its `stale_data` lists the data sets whose `made_from` no longer
    * matches their source's original (`data`, `source` and the differing `fields`); the set's own
    * `made_by` in the project says how to run its extractor again. Nothing is fixed automatically.
+   *
+   * An imported font without its file that a shown text needs is in `offline_fonts` and blocks the
+   * export purposes: relink it, remove its asset, or give the text another family. A family that no
+   * imported font has is in `unmatched_font_families` and blocks nothing.
    */
   conform(
     purpose: MediaPurpose,
     document?: import("../core/document.js").EditorDocument,
-  ): Promise<ConformReport>;
+  ): Promise<EditorConformReport>;
   /**
    * Generate and store a proxy in origin storage for a single-file SDR video source (serialized
    * behind active exports/proxies; restarts if preempted by an export; survives project switches).
@@ -1215,8 +1248,9 @@ export interface BrowserBridge {
    * {@link BrowserBridge.conform} or `assetDecisions`); asynchronous failures arrive on `job.result`.
    * - Throws synchronously on: `disposed`, `export_busy`, `invalid_frame_rate`,
    *   `invalid_video_decode`, `invalid_video_conversion`, `invalid_undecodable_audio`,
-   *   `conform_pending`, `ConformError`, compile errors, or `unsupported_media` (degraded HDR or
-   *   undecodable audio with `DecodeUnavailableError` / `PlanarDecodeUnavailableError` `cause`).
+   *   `conform_pending`, `ConformError`, `missing_asset` with the font's id for an imported font
+   *   without its file that a shown text needs, compile errors, or `unsupported_media` (degraded HDR
+   *   or undecodable audio with `DecodeUnavailableError` / `PlanarDecodeUnavailableError` `cause`).
    */
   startExport(options?: BrowserExportOptions): ExportJob;
   /**

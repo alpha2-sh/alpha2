@@ -868,3 +868,139 @@ fn full_range_h264_matte_round_trips_black_white_and_mid_gray() {
     assert_eq!(decoded_count, 3);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn ten_bit_noise(width: u32, height: u32, seed: u32) -> Vec<PlaneBuffer> {
+    let planes = noise(width, height, seed);
+    let word = |byte: &u8| [0, *byte];
+    let chroma = planes[1].bytes.iter().zip(&planes[2].bytes);
+    vec![
+        PlaneBuffer {
+            bytes: planes[0].bytes.iter().flat_map(word).collect(),
+            stride: width as usize * 2,
+            width,
+            height,
+        },
+        PlaneBuffer {
+            bytes: chroma
+                .flat_map(|(u, v)| [word(u), word(v)].concat())
+                .collect(),
+            stride: width as usize * 2,
+            width: width / 2,
+            height: height / 2,
+        },
+    ]
+}
+
+fn packets_and_record(config: &VideoEncodeConfig) -> Result<Vec<bytes::Bytes>, String> {
+    let mut encoder = VideoToolboxEncoder::open(config).map_err(|error| error.to_string())?;
+    let step = i64::from(encoder.timescale()) / 30;
+    let mut packets = Vec::new();
+    for index in 0..60_u32 {
+        let make = if config.layout.bit_depth == BitDepth::Eight {
+            noise
+        } else {
+            ten_bit_noise
+        };
+        let picture = make(config.width, config.height, index / 3);
+        while encoder
+            .submit(i64::from(index) * step, &picture, index == 0)
+            .map_err(|error| error.to_string())?
+            == Submit::Busy
+        {
+            if let EncodePoll::Packet(packet) =
+                encoder.receive(true).map_err(|error| error.to_string())?
+            {
+                packets.push(packet.data);
+            }
+        }
+    }
+    encoder.finish_input().map_err(|error| error.to_string())?;
+    while let EncodePoll::Packet(packet) =
+        encoder.receive(true).map_err(|error| error.to_string())?
+    {
+        packets.push(packet.data);
+    }
+    packets.extend(encoder.codec_private());
+    Ok(packets)
+}
+
+fn differing_units(first: &[u8], second: &[u8]) -> Vec<String> {
+    fn units(mut packet: &[u8]) -> Vec<&[u8]> {
+        let mut units = Vec::new();
+        while let Some((length, rest)) = packet.split_first_chunk::<4>() {
+            let length = (u32::from_be_bytes(*length) as usize).min(rest.len());
+            let (unit, rest) = rest.split_at(length);
+            units.push(unit);
+            packet = rest;
+        }
+        units
+    }
+    let (first, second) = (units(first), units(second));
+    let mut told = Vec::new();
+    if first.len() != second.len() {
+        told.push(format!("{} and {} units", first.len(), second.len()));
+    }
+    for (index, (first, second)) in first.iter().zip(&second).enumerate() {
+        if first != second {
+            told.push(format!(
+                "unit {index}: {} and {} bytes, {:02x?} and {:02x?}",
+                first.len(),
+                second.len(),
+                &first[..first.len().min(24)],
+                &second[..second.len().min(24)]
+            ));
+        }
+    }
+    told
+}
+
+#[test]
+fn two_encodes_of_the_same_pictures_are_the_same_bytes() {
+    let ten = PixelLayout {
+        bit_depth: BitDepth::Ten,
+        ..PixelLayout::YUV420P
+    }
+    .as_p010();
+    let mut wrong = Vec::new();
+    for (codec, layout, software) in [
+        (VideoCodec::H264, PixelLayout::YUV420P, false),
+        (VideoCodec::Hevc, PixelLayout::YUV420P, false),
+        (VideoCodec::Hevc, ten, false),
+        (VideoCodec::H264, PixelLayout::YUV420P, true),
+        (VideoCodec::Hevc, PixelLayout::YUV420P, true),
+    ] {
+        let config = VideoEncodeConfig {
+            codec,
+            layout,
+            ..h264_config(WIDTH, HEIGHT, software)
+        };
+        let case = format!(
+            "{codec:?} {} bits, software {software}",
+            layout.bit_depth.bits()
+        );
+        for pair in 0..5 {
+            let first = match packets_and_record(&config) {
+                Ok(first) => first,
+                Err(error) if software => {
+                    println!("{case}: {error}");
+                    break;
+                }
+                Err(error) => panic!("{case}: {error}"),
+            };
+            let second =
+                packets_and_record(&config).unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(first.len(), second.len(), "{case}: packets");
+            let units = first
+                .iter()
+                .zip(&second)
+                .enumerate()
+                .filter(|(_, (first, second))| first != second)
+                .map(|(packet, (first, second))| (packet, differing_units(first, second)))
+                .collect::<Vec<_>>();
+            if !units.is_empty() {
+                wrong.push((case.clone(), pair, units));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

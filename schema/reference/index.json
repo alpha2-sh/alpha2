@@ -4686,6 +4686,11 @@
               "refers_to": []
             },
             {
+              "name": "lint.empty_area",
+              "summary": "A node's area is less than a pixel wide or high, so nothing of it is shown.",
+              "refers_to": []
+            },
+            {
               "name": "lint.empty_subpath",
               "summary": "A path's subpath without vertices, which draws nothing.",
               "refers_to": []
@@ -4713,6 +4718,11 @@
             {
               "name": "lint.highlight_without_timed_runs",
               "summary": "A highlight over a text with no timed run, which draws nothing.",
+              "refers_to": []
+            },
+            {
+              "name": "lint.lasts_past_end",
+              "summary": "A raw fragment lasts past the video's end, so the video is longer than its length.",
               "refers_to": []
             },
             {

@@ -32,7 +32,7 @@ fn a_native_gpu_failure_is_classified_by_what_its_status_said() {
         let class = classify_failure(
             error.code,
             &error.message,
-            error.evidence,
+            error.evidence.map(crate::error::Evidence::as_str),
             phase,
             &alpha2_gpu::GpuDiagnosticSnapshot::default(),
         );
@@ -104,7 +104,10 @@ fn a_native_gpu_failure_is_classified_by_what_its_status_said() {
     let first = HostPipelineError::new("x")
         .with_evidence(Evidence::OutOfMemory)
         .with_evidence(Evidence::AllocationFailed);
-    assert_eq!(HostError::from(first).evidence, Some("OUT_OF_MEMORY"));
+    assert_eq!(
+        HostError::from(first).evidence,
+        Some(crate::error::Evidence::OutOfMemory)
+    );
 }
 
 #[test]
@@ -130,7 +133,7 @@ fn a_frame_the_gpu_rejected_is_classified_by_what_the_gpu_said_and_not_as_a_lost
         let class = classify_failure(
             error.code,
             &error.message,
-            error.evidence,
+            error.evidence.map(crate::error::Evidence::as_str),
             phase,
             &log.snapshot(),
         );
@@ -233,7 +236,7 @@ fn an_encode_input_wait_that_timed_out_is_a_gpu_timeout_on_every_backend() {
         let class = classify_failure(
             error.code,
             &error.message,
-            error.evidence,
+            error.evidence.map(crate::error::Evidence::as_str),
             ExportPhase::Encode,
             &alpha2_gpu::GpuDiagnosticSnapshot::default(),
         );

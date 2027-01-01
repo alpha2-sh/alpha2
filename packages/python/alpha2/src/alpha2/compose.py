@@ -37,7 +37,7 @@ if TYPE_CHECKING:
         TextRole,
         VideoSpec,
     )
-    from .types import Rgba, TextShadow, TextStroke
+    from .types import Extrapolation, Rgba, TextShadow, TextStroke
 
 PathLike = str | os.PathLike[str]
 
@@ -247,9 +247,10 @@ def Shape(
     duration: float | None = None,
     inset: float | abc.Sequence[float] | None = None,
 ) -> Node:
-    """Outlines (``{"shape": "rect" | "ellipse" | "polygon" | "star" | "path", ...}``) in the
-    node's unit square, filled and stroked as one path. Paints are colors, theme colors
-    (:func:`ThemeColor`) or gradients; without fill or stroke it fills with the theme's accent."""
+    """Outlines (``{"shape": "rect" | "ellipse" | "circle" | "polygon" | "star" | "path",
+    ...}``) in the node's unit square, filled and stroked as one path. Paints are colors,
+    theme colors (:func:`ThemeColor`) or gradients; without fill or stroke it fills with the
+    theme's accent."""
     return _node(
         "shape",
         shapes=[dict(shape) for shape in shapes],
@@ -1173,18 +1174,17 @@ def Ramp(
     )
 
 
-def Keys(*keys: tuple[float, Any] | tuple[float, Any, str | Mapping[str, Any]]) -> dict[str, Any]:
+def Keys(
+    *keys: tuple[float, Any] | tuple[float, Any, str | Mapping[str, Any]],
+    before: Extrapolation | None = None,
+    after: Extrapolation | None = None,
+) -> dict[str, Any]:
     """A value through keys ``(seconds, value)`` or ``(seconds, value, ease)``, in increasing
-    time; each ``ease`` curves the change to the next key."""
-    return {
-        "keys": [
-            cast(
-                "dict[str, Any]",
-                _plain({"t": key[0], "v": key[1], "ease": key[2] if len(key) > 2 else None}),
-            )
-            for key in keys
-        ]
-    }
+    time; each ``ease`` curves the change to the next key. ``before`` and ``after`` say what it
+    does before the first key and after the last: ``"hold"`` (the default), ``"linear"``,
+    ``"repeat"``, ``"repeat_offset"`` or ``"ping_pong"``."""
+    listed = [{"t": key[0], "v": key[1], "ease": key[2] if len(key) > 2 else None} for key in keys]
+    return cast("dict[str, Any]", _plain({"keys": listed, "before": before, "after": after}))
 
 
 def Reveal(
@@ -1250,8 +1250,8 @@ def Transition(
 
 @dataclass(frozen=True)
 class Compiled:
-    """A compiled spec. :func:`alpha2.export` accepts it as a project, with ``assets``, ``fonts``
-    and ``loudness`` as defaults. ``project`` is a plain ``dict``."""
+    """A compiled spec. :func:`alpha2.export` accepts it as a project, with its ``assets``, and with
+    ``fonts`` and ``loudness`` as defaults. ``project`` is a plain ``dict``."""
 
     project: dict[str, Any]
     """The project document."""
@@ -1397,8 +1397,8 @@ def bind(
     templates: abc.Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Binds ``template`` to ``data``, replacing its parameters and expanding its ``owner/name``
-    template nodes (from ``templates`` and :data:`TEMPLATES`) into a plain spec (or node).
-    ``theme`` replaces a video template's theme. A spec without a ``template`` header only has
+    template nodes, those in the data too (from ``templates`` and :data:`TEMPLATES`), into a
+    plain spec (or node). ``theme`` replaces a video template's theme. A spec without a ``template`` header only has
     its template nodes expanded.
 
     Raises :class:`~alpha2.Alpha2ComposeError` naming where the template or data does not bind.

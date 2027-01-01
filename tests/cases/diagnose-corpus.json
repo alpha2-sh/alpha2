@@ -374,6 +374,22 @@
     "expect": [{ "code": "lint.starts_after_end", "path": "spec.overlays[0]" }]
   },
   {
+    "name": "spec-raw-fragment-past-the-end",
+    "document": "spec",
+    "text": "{\n  \"duration\": 1,\n  \"body\": {\n    \"type\": \"color\",\n    \"duration\": 1\n  },\n  \"overlays\": [\n    {\n      \"type\": \"raw\",\n      \"tracks\": [\n        {\n          \"id\": \"raw-track\",\n          \"name\": \"raw\",\n          \"kind\": \"caption\",\n          \"clips\": [],\n          \"captions\": {\n            \"style\": {},\n            \"cues\": [\n              {\n                \"timeline_range\": {\n                  \"start\": 0,\n                  \"end\": 600000\n                },\n                \"text\": \"late\"\n              }\n            ]\n          }\n        }\n      ]\n    }\n  ]\n}",
+    "valid": true,
+    "expect": [{ "code": "lint.lasts_past_end", "path": "spec.overlays[0]" }]
+  },
+  {
+    "name": "spec-node-in-an-empty-area",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"box\",\n    \"children\": [\n      {\n        \"type\": \"group\",\n        \"children\": [\n          {\n            \"type\": \"shape\",\n            \"shapes\": [\n              {\n                \"shape\": \"ellipse\"\n              }\n            ],\n            \"duration\": 2\n          }\n        ]\n      }\n    ]\n  }\n}",
+    "valid": true,
+    "expect": [
+      { "code": "lint.empty_area", "path": "spec.body.children[0]" }
+    ]
+  },
+  {
     "name": "spec-captions-pop-without-word-times",
     "document": "spec",
     "text": "{\n  \"body\": {\n    \"type\": \"captions\",\n    \"style\": \"pop\",\n    \"cues\": [\n      {\n        \"text\": \"No times\",\n        \"start\": 0,\n        \"end\": 1\n      }\n    ]\n  }\n}",

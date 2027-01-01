@@ -9,7 +9,8 @@ use crate::config::{
     configured_frame_depth, configured_pipeline_enabled, decoder_thread_policy,
     resolve_video_rate_control,
 };
-use crate::decode::{DecodeScheduler, DecodeWorker};
+use crate::cover_check::{CoverInputs, RefutedCover};
+use crate::decode::{Acceptance, DecodeScheduler, DecodeWorker};
 use crate::encode::{
     EncodeCommand, EncodeProgressState, EncodeWorker, FramePool, NativeExportSink, PipelineFailure,
     PooledFrame, drain_encode_worker, encode_event_bytes, handle_encode_worker_event,
@@ -630,10 +631,10 @@ impl Host {
             .render_cache
             .as_ref()
             .filter(|_| pixels.is_yuv420p())
-            .and_then(|(request, identity)| {
+            .and_then(|(request, snapshot)| {
                 crate::render_cache::RenderCache::open(
                     request,
-                    *identity,
+                    snapshot.clone(),
                     crate::render_cache::FrameFormat {
                         width: size.width,
                         height: size.height,
@@ -971,8 +972,9 @@ impl Host {
             ..ExportMetrics::default()
         };
         self.prepare_project_pipelines(&snapshot, &mut metrics);
+        let mut drawn = std::borrow::Cow::Borrowed(&snapshot);
         if let Some(worker) = decode_worker.as_ref() {
-            decode_scheduler.refill(&exporter, &snapshot, worker, &mut metrics)?;
+            decode_scheduler.refill(&exporter, &drawn, worker, &mut metrics)?;
         }
         metrics.phases.setup = started.elapsed();
 
@@ -1048,31 +1050,7 @@ impl Host {
                             frame_trace.decoded = trace.now();
                         }
                         let decoded_bytes = decoded.bytes;
-                        let decoded_time = decoded.decode_time;
-                        metrics.reverse_cache_hits = metrics
-                            .reverse_cache_hits
-                            .saturating_add(decoded.reverse_cache_hits);
-                        metrics.decoder_session_reopens = metrics
-                            .decoder_session_reopens
-                            .saturating_add(decoded.decoder_session_reopens);
-                        metrics.decoder_handovers = metrics
-                            .decoder_handovers
-                            .saturating_add(decoded.decoder_handovers);
-                        metrics.software_decoded_frames = metrics
-                            .software_decoded_frames
-                            .saturating_add(decoded.software_decoded_frames);
-                        metrics.hardware_decoded_frames = metrics
-                            .hardware_decoded_frames
-                            .saturating_add(decoded.hardware_decoded_frames);
-                        metrics
-                            .hardware_fallbacks
-                            .merge(&decoded.hardware_fallbacks);
-                        metrics.reverse_windows_built = metrics
-                            .reverse_windows_built
-                            .saturating_add(decoded.reverse_windows_built);
-                        metrics.peak_reverse_cache_bytes = metrics
-                            .peak_reverse_cache_bytes
-                            .max(decoded.reverse_cache_bytes);
+                        metrics.record_decoded(&decoded);
                         if decoded.time != pending {
                             worker.release(decoded_bytes);
                             return Err(HostPipelineError::new(format!(
@@ -1081,14 +1059,29 @@ impl Host {
                                 pending.ticks()
                             )));
                         }
-                        if let Err(error) =
-                            decode_scheduler.accept(&decoded, exporter.progress().completed)
-                        {
-                            worker.release(decoded_bytes);
-                            return Err(error);
+                        let accepted = decode_scheduler
+                            .accept(&decoded, exporter.progress().completed)
+                            .inspect_err(|_| worker.release(decoded_bytes))?;
+                        if let Acceptance::Refuted(source) = accepted {
+                            let mut upcoming = exporter.clone();
+                            self.uncover(
+                                RefutedCover { source, decoded },
+                                &CoverInputs {
+                                    assets,
+                                    sources: &decode_sources,
+                                    worker,
+                                },
+                                drawn.to_mut(),
+                                &mut decode_scheduler,
+                                std::iter::from_fn(|| {
+                                    upcoming.take_next().ok().flatten().map(|(_, time)| time)
+                                }),
+                                &mut metrics,
+                            )?;
+                            cache_reads.planned.clear();
+                            decode_scheduler.refill(&exporter, &drawn, worker, &mut metrics)?;
+                            continue 'fill;
                         }
-                        metrics.decode = metrics.decode.saturating_add(decoded_time);
-                        metrics.decode_stages = metrics.decode_stages.merged(decoded.stage_timings);
                         metrics.peak_decode_queue_bytes =
                             metrics.peak_decode_queue_bytes.max(worker.peak_bytes());
                         metrics.decode_queue_oversized_sets = worker.oversized_sets();
@@ -1099,7 +1092,8 @@ impl Host {
                             render_cache.as_mut(),
                             &mut cache_reads,
                             &exporter,
-                            &snapshot,
+                            &drawn,
+                            &self.texts,
                             pending,
                         )?;
                         metrics.render_cache_lookup = metrics
@@ -1138,7 +1132,8 @@ impl Host {
                             render_cache.as_mut(),
                             &mut cache_reads,
                             &exporter,
-                            &snapshot,
+                            &drawn,
+                            &self.texts,
                             pending,
                         )?;
                         metrics.render_cache_lookup = metrics
@@ -1147,17 +1142,19 @@ impl Host {
                     }
                     if decode_worker.is_none() && !matches!(lookup, CacheLookup::Hit(_)) {
                         let evaluate_started = Instant::now();
-                        let needs = snapshot
+                        let needs = drawn
                             .frame_needs(pending)
                             .map_err(HostPipelineError::from_error)?;
                         metrics.evaluate =
                             metrics.evaluate.saturating_add(evaluate_started.elapsed());
-                        let source_metrics = synchronous_frames
-                            .as_mut()
-                            .ok_or_else(|| {
-                                HostPipelineError::new("synchronous frame cache disappeared")
-                            })?
-                            .supply(self.gpu_renderer(), &needs)?;
+                        let frames = synchronous_frames.as_mut().ok_or_else(|| {
+                            HostPipelineError::new("synchronous frame cache disappeared")
+                        })?;
+                        let source_metrics = frames.supply(self.gpu_renderer(), &needs)?;
+                        let refuted = frames.refuted_cover(
+                            &needs,
+                            (project.settings.width, project.settings.height),
+                        );
                         metrics.decode = metrics.decode.saturating_add(source_metrics.decode);
                         metrics.source_prepare = metrics
                             .source_prepare
@@ -1174,6 +1171,11 @@ impl Host {
                         metrics.software_decoded_frames = metrics
                             .software_decoded_frames
                             .saturating_add(source_metrics.software_decoded_frames);
+                        if let Some(source) = refuted {
+                            self.withdraw_cover(&source, assets, drawn.to_mut());
+                            cache_reads.planned.clear();
+                            continue 'fill;
+                        }
                     }
                     let bake = match lookup {
                         CacheLookup::Hit(frame) => {
@@ -1189,12 +1191,7 @@ impl Host {
                             });
                             pending_videos = pending_videos.saturating_add(1);
                             if let Some(worker) = decode_worker.as_ref() {
-                                decode_scheduler.refill(
-                                    &exporter,
-                                    &snapshot,
-                                    worker,
-                                    &mut metrics,
-                                )?;
+                                decode_scheduler.refill(&exporter, &drawn, worker, &mut metrics)?;
                             }
                             continue 'fill;
                         }
@@ -1219,7 +1216,7 @@ impl Host {
                         texts
                             .prepare_at_until(
                                 self.renderer.text_upload(),
-                                &snapshot,
+                                &drawn,
                                 time,
                                 size,
                                 &cancel,
@@ -1246,7 +1243,7 @@ impl Host {
                                 .collect();
                             exporter
                                 .render_next_into_planes(
-                                    &snapshot,
+                                    &drawn,
                                     &**renderer,
                                     &frame_provider,
                                     &mut targets,
@@ -1271,11 +1268,7 @@ impl Host {
                                     u: Vec::new(),
                                     v: Vec::new(),
                                 });
-                                crate::media::finish_drawn(
-                                    frame.buffer_mut(),
-                                    frame_capture.as_mut(),
-                                    baked.as_mut(),
-                                )?;
+                                crate::media::finish_drawn(frame.buffer_mut(), baked.as_mut())?;
                                 if let (Some(cache), Some((key, pinned)), Some(baked)) =
                                     (render_cache.as_mut(), bake, baked)
                                 {
@@ -1294,7 +1287,7 @@ impl Host {
                                 if let Some(worker) = decode_worker.as_ref() {
                                     decode_scheduler.refill(
                                         &exporter,
-                                        &snapshot,
+                                        &drawn,
                                         worker,
                                         &mut metrics,
                                     )?;
@@ -1319,7 +1312,7 @@ impl Host {
                         }));
                     let step = exporter
                         .render_next_timed(
-                            &snapshot,
+                            &drawn,
                             self.gpu_renderer(),
                             &frame_provider,
                             &mut step_timings,
@@ -1357,12 +1350,7 @@ impl Host {
                             metrics.max_in_flight_readbacks =
                                 metrics.max_in_flight_readbacks.max(pending_videos);
                             if let Some(worker) = decode_worker.as_ref() {
-                                decode_scheduler.refill(
-                                    &exporter,
-                                    &snapshot,
-                                    worker,
-                                    &mut metrics,
-                                )?;
+                                decode_scheduler.refill(&exporter, &drawn, worker, &mut metrics)?;
                             }
                         }
                         ExportStep::Waiting {
@@ -1432,7 +1420,7 @@ impl Host {
                     self.failure
                         .enter(crate::failure::ExportPhase::Readback, Some(index));
                     let mut frame = frame_pool.take()?;
-                    unpack_baked(&baked, frame.buffer_mut(), frame_capture.as_mut())?;
+                    unpack_baked(&baked, frame.buffer_mut())?;
                     metrics.output_cpu_pack_bytes = metrics
                         .output_cpu_pack_bytes
                         .saturating_add(packed_bytes_per_frame);
@@ -1495,11 +1483,7 @@ impl Host {
                         u: Vec::new(),
                         v: Vec::new(),
                     });
-                    readback.finish_into(
-                        frame.buffer_mut(),
-                        frame_capture.as_mut(),
-                        baked.as_mut(),
-                    )?;
+                    readback.finish_into(frame.buffer_mut(), baked.as_mut())?;
                     if let (Some(cache), Some((key, pinned)), Some(baked)) =
                         (render_cache.as_mut(), bake, baked)
                     {
@@ -1542,7 +1526,10 @@ impl Host {
                 (Some(event), _) => {
                     encode_worker.send(EncodeCommand::Event { event, video_index })?
                 }
-                (None, Some((frame, video_index, pts))) => {
+                (None, Some((mut frame, video_index, pts))) => {
+                    if let Some(capture) = frame_capture.as_mut() {
+                        capture.write(frame.buffer_mut())?;
+                    }
                     encode_worker.send(EncodeCommand::PreparedVideo {
                         frame,
                         video_index,

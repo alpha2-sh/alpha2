@@ -121,7 +121,8 @@ export type ExportArtifact = (
   /**
    * The exporter's run report: timings, `performance` (with `memory` and `output`), rates. A
    * browser export adds `videoDecode` (the decode mode used), `videoConversion` (`engine` or
-   * `browser`), `silentAudioSources` (ids of sources whose audio was written silent) and
+   * `browser`), `silentAudioSources` (ids of sources whose audio was written silent),
+   * `unmatchedFontFamilies` (sorted families the drawn texts name that no supplied font has) and
    * `decodeFallbacks`, which lists per source the frames read by element seeks instead of decoding
    * (`kind: "element-seek"`, with reason, count and whether permanent) and sources that
    * `videoDecode: "software"` could not decode in software (`kind: "software-unavailable"`).
@@ -159,9 +160,10 @@ export interface ExportBackend {
     attempt: ExportAttempt,
   ): Promise<ExportArtifact>;
   /**
-   * Called once, when the job has settled: after the attempt that succeeded, the last that failed,
-   * or the cancellation. What attempts share (uploads, a job on a service) is released here, not
-   * between attempts. Rejecting reports an unconfirmed cleanup.
+   * Called once, when no attempt follows: after the one that succeeded, the last that failed, or
+   * the cancellation. What attempts share (uploads, a job on a service) is released here, not
+   * between attempts. Rejecting reports an unconfirmed cleanup. A cancel during a call with `ok`
+   * still cancels the job, which then releases the artifact.
    */
   dispose?(outcome: {
     readonly ok: boolean;

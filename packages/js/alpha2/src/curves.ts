@@ -228,7 +228,8 @@ export function curveRange(
 /**
  * Adds a keyframe at `time` without changing the curve: the segment is cut in two and the new
  * keyframe takes the curve's value there. A `steps` segment becomes `hold` keyframes, one where
- * each value starts.
+ * each value starts. Where `before` or `after` is `linear` and the cut segment stands upright at
+ * that end, a second keyframe as far outside as the segment is long keeps the line.
  *
  * `range` bounds the values the property accepts (an opacity's `{ min: 0, max: 1 }`); a bound
  * left out is unbounded.
@@ -236,7 +237,8 @@ export function curveRange(
  * @throws When `time` is on a keyframe or outside the keyframes (a time past an end needs a
  * keyframe of its own), the value is not keyed or already holds the most keyframes it can,
  * `range` has a bound that is not a finite 32-bit number or a `min` above its `max`, or a
- * keyframe the cut adds would hold a value outside `range` (a cut inside an overshoot).
+ * keyframe the cut adds would hold a value outside `range` (a cut inside an overshoot) or, outside
+ * the keyframes, change the passes of a repeating end.
  */
 export function insertKey(
   binding: CurvesBinding,
@@ -679,7 +681,8 @@ export function clipStretches(
  * @throws When `time` is before the first keyframe or after the last, whatever the curve does
  * there, the curve already holds the most keyframes it can, `sourceRange` is not whole ticks or
  * ends before it starts, or a keyframe the cut adds would name a source time outside
- * `sourceRange` (a cut inside an overshoot).
+ * `sourceRange` (a cut inside an overshoot) or, outside the keyframes, change the passes of a
+ * repeating end.
  */
 export function insertTimeKey(
   binding: CurvesBinding,

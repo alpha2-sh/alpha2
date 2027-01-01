@@ -6,7 +6,7 @@ the host.
 
 from typing import Any, Literal, NotRequired, TypeAlias, TypedDict
 
-from .types import MadeByPlugin
+from .types import AudioNodeRef, FrameRate, MadeByPlugin, MediaFingerprint, TimeRange
 
 VideoPipeline = Literal["readback", "gpu-resident", "packet-copy"]
 """How an export's frames reached the encoder: read back from the GPU, rendered into the encoder's
@@ -301,13 +301,41 @@ ProcessMadeByPlugin: TypeAlias = MadeByPlugin
 """Plugin build provenance for a ``processPlugin`` run, in the project model's shape."""
 
 
+class ProcessPass(TypedDict):
+    """One pass of a run over its input."""
+
+    start: int
+    direction: Literal["forward", "backward"]
+
+
+ProcessInput = TypedDict(
+    "ProcessInput",
+    {
+        "from": Literal["source", "timeline"],
+        "source_id": NotRequired[str],
+        "range": TimeRange,
+        "passes": NotRequired[list[ProcessPass]],
+        "size": NotRequired[int],
+        "frame_rate": NotRequired[FrameRate],
+        "stream": NotRequired[int],
+        "sample_rate": NotRequired[int],
+        "channels": NotRequired[Literal["mono", "source"]],
+        "node": NotRequired[AudioNodeRef],
+        "tap": NotRequired[Literal["post_fader", "pre_fader"]],
+    },
+)
+"""What a ``processPlugin`` run read, as its request gave it."""
+
+
 class ProcessMadeBy(TypedDict):
     """Provenance returned by :meth:`alpha2.HostClient.process_plugin`."""
 
     processor: str
     version: int
     params: dict[str, Any]
-    input: dict[str, Any]
+    input: ProcessInput
+    input_fingerprint: MediaFingerprint | None
+    """The fingerprint of the source that was read; ``None`` for timeline input."""
     plugin: ProcessMadeByPlugin
 
 

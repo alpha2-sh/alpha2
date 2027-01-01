@@ -12,13 +12,14 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::RequestError;
-use super::media::{ExportMedia, ProjectJson, ProxyRequest, output_key};
+use super::media::{ExportMedia, ProjectJson, ProxyRequest};
 use super::settings::{
     AudioQualityRequest, ExportStrategy, LoudnessRequest, MemoryRequest, RateRequest,
     RenderCacheRequest, VideoInputPolicy, VideoQualityRequest,
 };
 use alpha2_engine::effect_request::EffectRequest;
 use alpha2_host_media::codecs::{NativeAudioCodec, NativeVideoCodec};
+use alpha2_host_media::partial::{TakenNames, claimed_names};
 
 /// An `export` request.
 #[derive(Deserialize)]
@@ -181,10 +182,11 @@ impl ExportRequest {
     /// before a device or encoder opens.
     ///
     /// # Errors
-    /// `INVALID_REQUEST` for a URL in a path field; `INVALID_INPUT` naming the rule: loudness and
-    /// stems need `includeAudio`, an export without video needs it too and names nothing of a
-    /// video stream, the container and codecs must resolve ([`Self::format`],
-    /// [`Self::audio_format`]), and every stem must resolve and write a file of its own.
+    /// `INVALID_REQUEST` for a URL in a path field; `INVALID_INPUT` naming the rule: the range
+    /// starts at 0 or later, loudness and stems need `includeAudio`, an export without video needs
+    /// it too and names nothing of a video stream, the container and codecs must resolve
+    /// ([`Self::format`], [`Self::audio_format`]), and every stem must resolve and write a file of
+    /// its own.
     pub fn check(&self) -> Result<(), RequestError> {
         super::refuse_urls(
             &self.proxies,
@@ -198,6 +200,9 @@ impl ExportRequest {
         }
         for stem in &self.stems {
             super::refuse_url("a stem's output", &stem.output)?;
+        }
+        if self.start_ticks < 0 {
+            return Err(RequestError::invalid_input("startTicks must be 0 or more"));
         }
         if self.loudness.is_some() && !self.include_audio {
             return Err(RequestError::invalid_input(
@@ -244,7 +249,10 @@ impl ExportRequest {
                 self.stems.len()
             )));
         }
-        let mut outputs = HashMap::from([(output_key(&self.output), &self.output)]);
+        let mut outputs = TakenNames::default();
+        outputs
+            .take(&claimed_names(&self.output))
+            .map_err(|shared| RequestError::invalid_input(shared.to_string()))?;
         for (index, stem) in self.stems.iter().enumerate() {
             if stem.output.as_os_str().is_empty() {
                 return Err(RequestError::invalid_input(format!(
@@ -254,13 +262,13 @@ impl ExportRequest {
             stem.format().map_err(|error| {
                 RequestError::invalid_input(format!("stems[{index}].{}", error.message))
             })?;
-            if let Some(earlier) = outputs.insert(output_key(&stem.output), &stem.output) {
-                return Err(RequestError::invalid_input(format!(
-                    "stems[{index}].output: two outputs of the export write one file: {} and {}",
-                    earlier.display(),
-                    stem.output.display()
-                )));
-            }
+            outputs
+                .take(&claimed_names(&stem.output))
+                .map_err(|shared| {
+                    RequestError::invalid_input(format!(
+                        "stems[{index}].output: two outputs of the export write one file: {shared}"
+                    ))
+                })?;
         }
         Ok(())
     }

@@ -11,6 +11,72 @@ pub(crate) fn has_scheme(url: &str) -> Option<&str> {
     valid.then_some(scheme)
 }
 
+pub(crate) fn location(header: &[u8]) -> Result<String, &'static str> {
+    let (authority, rest) = header.split_at(authority_end(header));
+    if !authority.iter().copied().all(stands_in_a_url) {
+        return Err("whose Location names a host with characters no URL allows");
+    }
+    Ok(authority
+        .iter()
+        .chain(rest)
+        .fold(String::with_capacity(header.len()), |mut url, &byte| {
+            if stands_in_a_url(byte) {
+                url.push(char::from(byte));
+            } else {
+                use std::fmt::Write as _;
+                let _ = write!(url, "%{byte:02X}");
+            }
+            url
+        }))
+}
+
+fn authority_end(reference: &[u8]) -> usize {
+    let scheme_end = reference
+        .iter()
+        .position(|&byte| byte == b':')
+        .map_or(0, |at| at + 1);
+    let has_scheme =
+        std::str::from_utf8(&reference[..scheme_end]).is_ok_and(|text| has_scheme(text).is_some());
+    let start = if has_scheme { scheme_end } else { 0 };
+    let Some(authority) = reference[start..].strip_prefix(b"//") else {
+        return start;
+    };
+    let length = authority
+        .iter()
+        .position(|byte| b"/?#".contains(byte))
+        .unwrap_or(authority.len());
+    start + 2 + length
+}
+
+const fn stands_in_a_url(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'-' | b'.'
+                | b'_'
+                | b'~'
+                | b':'
+                | b'/'
+                | b'?'
+                | b'#'
+                | b'['
+                | b']'
+                | b'@'
+                | b'!'
+                | b'$'
+                | b'&'
+                | b'\''
+                | b'('
+                | b')'
+                | b'*'
+                | b'+'
+                | b','
+                | b';'
+                | b'='
+                | b'%'
+        )
+}
+
 /// `reference` resolved against `base`, a URL with an authority (RFC 3986 section 5.2.2).
 pub(crate) fn resolve(base: &str, reference: &str) -> String {
     if has_scheme(reference).is_some() {
@@ -159,6 +225,33 @@ mod tests {
             resolve(base, "./a/../b/./c.wasm"),
             "https://example.com/plugins/silence/b/c.wasm"
         );
+    }
+
+    #[test]
+    fn a_location_is_escaped_after_its_authority_and_nowhere_twice() {
+        let escaped = |header: &str| location(header.as_bytes()).expect("a target");
+        for same in [
+            "https://a.example:8443/b/c.mp4?sig=%2B%20x:y&n=[1]#f",
+            "//b.example/x",
+            "../b.mp4?k=1",
+            "?k",
+            "",
+        ] {
+            assert_eq!(escaped(same), same);
+        }
+        assert_eq!(
+            escaped("https://a.example/a b\u{e9}?q=\u{e9}|\"#\u{e9}"),
+            "https://a.example/a%20b%C3%A9?q=%C3%A9%7C%22#%C3%A9"
+        );
+        assert_eq!(escaped("caf\u{e9}/b c:d.mp4"), "caf%C3%A9/b%20c:d.mp4");
+        assert_eq!(location(b"/\xff"), Ok("/%FF".to_owned()));
+        for refused in [
+            "https://\u{e9}.example/x",
+            "//a b.example/x",
+            "https://a\\b",
+        ] {
+            assert!(location(refused.as_bytes()).is_err(), "{refused}");
+        }
     }
 
     #[test]

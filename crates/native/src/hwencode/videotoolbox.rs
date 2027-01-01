@@ -666,7 +666,10 @@ impl VideoToolboxEncodeSession {
             });
             match received {
                 Ok(mut packet) => {
-                    crate::vt_sei::strip_vt_user_data_sei(&mut packet)?;
+                    crate::vt_sei::strip_vt_user_data_sei(
+                        &mut packet,
+                        alpha2_media::VideoCodec::H264,
+                    )?;
                     self.muxer
                         .write_video(&mut packet, self.time_base, &mut self.stages)?;
                 }

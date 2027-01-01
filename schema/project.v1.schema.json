@@ -922,7 +922,7 @@
       "type": "object"
     },
     "AudioEffect": {
-      "description": "A serializable audio effect applied to a clip, a track, a bus or the master.\n\nAn effect with a `sidechain` follows the level of that track or bus instead of its own\ninput: its signal after its effects and before its fader and pan. A clip's effects take\nnone.\n\nA parameter documented as animated is keyed in timeline time and evaluated at every 32nd\nsample of the effect's own input, counted from timeline zero; the effect moves in a straight\nline between two such points. A constant parameter keeps its exact value.",
+      "description": "A serializable audio effect applied to a clip, a track, a bus or the master.\n\nAn effect with a `sidechain` follows the level of that track or bus instead of its own\ninput: its signal after its effects and before its fader and pan. A clip's effects take\nnone.\n\nA clip's effects start with the clip and stop at its end, tail included. Where the next clip\nof the track is joined to it, as the two parts of a cut are, both are heard, their effects\nsay the same and no fade lies between them, the effects run on into the next clip and stop\nat the end of the last one.\n\nA parameter documented as animated is keyed in timeline time and evaluated at every 32nd\nsample of the effect's own input, counted from timeline zero; the effect moves in a straight\nline between two such points. A constant parameter keeps its exact value.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -1598,7 +1598,7 @@
     },
     "CaptionsFromWords": {
       "additionalProperties": false,
-      "description": "Caption cues built from a `words` data set.",
+      "description": "Caption cues built from a `words` data set.\n\nA word of a source-anchored set shows where a clip plays its middle, and only as far as the\nclip shows it. A cue never runs over a cut, except one between joined clips: where the next\nclip starts at the end of the one before and reads the same source on from there at the same\nspeed, cues and words are those of one uncut clip.",
       "properties": {
         "data": {
           "$ref": "#/$defs/DataSetId",
@@ -6810,7 +6810,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The input as it is `offset` later in composition time (earlier when negative): every\nnode it is drawn from is sampled at the shifted time, and a clip node shows the clip at\nthe matching timeline time, transparent outside the clip. Offsets nest and add. The\ninput may not reach a group input, nor the clip node of a composition that an\nadjustment clip or a clip of a composition source shows.",
+          "description": "The input as it is `offset` later in composition time (earlier when negative): every\nnode it is drawn from is sampled at the shifted time, and a clip node shows the clip at\nthe matching timeline time. Outside the clip that is the picture of the clips joined to\nit, and transparent where there is none. Clips are joined where one of a track starts at\nthe end of another and reads the same source on from there at the same speed and in the\nsame direction, as the two parts of a cut do. Offsets nest and add. The input may not\nreach a group input, nor the clip node of a composition that an adjustment clip or a clip\nof a composition source shows.",
           "properties": {
             "input": {
               "anyOf": [

@@ -17,12 +17,15 @@ use rsmpeg::ffi;
 
 use crate::audio_input::{AudioStreamConfig, open_audio_encoder};
 use crate::capabilities::NativeAudioCodec;
-use crate::convert::{encode_adapter_error, tick_base};
-use crate::decode::{fatal_demux_failure, ffmpeg_layout, interrupt_on_cancel, open_input};
+use crate::convert::{encode_adapter_error, tick_base, timestamp};
+use crate::decode::{
+    FirstTimes, fatal_demux_failure, ffmpeg_layout, interrupt_on_cancel, open_input,
+};
 use crate::encode::EncodeStageTimings;
 use crate::mux::{AudioStream, Muxer, VideoStream};
 use crate::partial::{PartialOutput, PublishReport};
 use crate::passthrough::CopyError;
+use crate::sound_scan::{SoundScan, is_outside_edits};
 use crate::{DecodePolicy, FileFacts, NativeAudioDecoder};
 
 const AAC_BIT_RATE_PER_CHANNEL: u32 = 64_000;
@@ -32,9 +35,8 @@ const SILENCE_BLOCK_FRAMES: i64 = 4_096;
 /// The picture times of a proxy's original, and whether its sound can be copied.
 #[derive(Clone, Debug)]
 pub struct ProxyOriginal {
-    time_base: AVRational,
-    starts: Vec<i64>,
-    end: i64,
+    starts: Vec<MediaTime>,
+    end: MediaTime,
     sound: Option<OriginalSound>,
 }
 
@@ -95,40 +97,36 @@ impl ProxyOriginal {
                 sound.push(&packet);
             }
         }
-        let (time_base, starts, end) = match pictures.finish() {
-            Some((starts, end)) => (time_base, starts, end),
-            None => evenly_timed(facts).ok_or_else(no_picture)?,
-        };
+        let (starts, end) = pictures
+            .finish(time_base)
+            .or_else(|| evenly_timed(facts))
+            .ok_or_else(no_picture)?;
         Ok(Self {
-            time_base,
             starts,
             end,
             sound: audio.map(|(stream, sample_rate, aac)| OriginalSound {
                 stream,
                 sample_rate,
-                copyable: aac && in_mp4 && sound.is_whole(),
+                copyable: aac && in_mp4 && sound.refusal().is_none(),
             }),
         })
     }
 
     /// When each picture is shown, in order.
     #[must_use]
-    pub fn picture_times(&self) -> Vec<MediaTime> {
-        self.starts
-            .iter()
-            .map(|start| MediaTime::from_ticks(av_rescale_q(*start, self.time_base, tick_base())))
-            .collect()
+    pub fn picture_times(&self) -> &[MediaTime] {
+        &self.starts
     }
 
     /// The mean rate of the pictures, for an encoder that takes one rate.
     #[must_use]
     pub fn mean_rate(&self) -> FrameRate {
-        let seconds = |from: i64, to: i64| {
+        let seconds = |from: MediaTime, to: MediaTime| {
             #[expect(
                 clippy::cast_precision_loss,
                 reason = "a file's length in ticks is far below 2^52"
             )]
-            let ticks = av_rescale_q(to - from, self.time_base, tick_base()) as f64;
+            let ticks = (to.ticks() - from.ticks()) as f64;
             #[expect(clippy::cast_precision_loss, reason = "120000 is exact")]
             let second = TICKS_PER_SECOND as f64;
             ticks / second
@@ -150,16 +148,17 @@ impl ProxyOriginal {
 
     fn picture_length(&self, picture: usize) -> i64 {
         let next = self.starts.get(picture + 1).copied().unwrap_or(self.end);
-        (next - self.starts[picture]).max(1)
+        (next.ticks() - self.starts[picture].ticks()).max(1)
     }
 
     /// `index` counts decode times in pictures, the first ones before picture zero.
     fn decode_time(&self, index: i64) -> Option<i64> {
         match usize::try_from(index) {
-            Ok(index) => self.starts.get(index).copied(),
+            Ok(index) => self.starts.get(index).map(|start| start.ticks()),
             Err(_) => self
                 .starts
                 .first()?
+                .ticks()
                 .checked_add(index.checked_mul(self.picture_length(0))?),
         }
     }
@@ -169,19 +168,19 @@ fn one_per_second() -> FrameRate {
     FrameRate::new(1, 1).expect("1/1 is a frame rate")
 }
 
-fn evenly_timed(facts: &FileFacts) -> Option<(AVRational, Vec<i64>, i64)> {
+fn evenly_timed(facts: &FileFacts) -> Option<(Vec<MediaTime>, MediaTime)> {
     let rate = facts.frame_rate?;
     let end = facts.video_end.or(facts.end)?;
     let starts = (0..)
         .map_while(|frame| rate.frame_start(frame))
         .take_while(|time| *time < end)
-        .map(MediaTime::ticks)
         .collect::<Vec<_>>();
-    (!starts.is_empty()).then(|| (tick_base(), starts, end.ticks()))
+    (!starts.is_empty()).then_some((starts, end))
 }
 
 #[derive(Default)]
 struct PictureScan {
+    first: FirstTimes,
     starts: Vec<i64>,
     end: i64,
     before_zero: bool,
@@ -190,6 +189,7 @@ struct PictureScan {
 
 impl PictureScan {
     fn push(&mut self, packet: &AVPacket) {
+        self.first.push(packet);
         if is_outside_edits(packet) {
             return;
         }
@@ -207,39 +207,24 @@ impl PictureScan {
         }
     }
 
-    fn finish(mut self) -> Option<(Vec<i64>, i64)> {
+    fn finish(mut self, time_base: AVRational) -> Option<(Vec<MediaTime>, MediaTime)> {
         if self.untimed {
             return None;
         }
         if self.before_zero && self.end > 0 {
             self.starts.push(0);
         }
-        self.starts.sort_unstable();
-        self.starts.dedup();
-        (!self.starts.is_empty()).then_some((self.starts, self.end))
+        let clock = self.first.clock(time_base);
+        let shown = |stored| Some(clock.place(timestamp(stored, time_base)?));
+        let mut starts = self
+            .starts
+            .into_iter()
+            .map(shown)
+            .collect::<Option<Vec<_>>>()?;
+        starts.sort_unstable();
+        starts.dedup();
+        (!starts.is_empty()).then_some((starts, shown(self.end)?))
     }
-}
-
-#[derive(Default)]
-struct SoundScan {
-    heard: bool,
-    refused: bool,
-}
-
-impl SoundScan {
-    fn push(&mut self, packet: &AVPacket) {
-        let outside = is_outside_edits(packet);
-        self.refused |= packet.pts == ffi::AV_NOPTS_VALUE || (self.heard && outside);
-        self.heard |= !outside;
-    }
-
-    const fn is_whole(&self) -> bool {
-        self.heard && !self.refused
-    }
-}
-
-fn is_outside_edits(packet: &AVPacket) -> bool {
-    packet.flags & ffi::AV_PKT_FLAG_DISCARD.cast_signed() != 0
 }
 
 /// What becomes of the original's sound in a proxy.
@@ -312,7 +297,7 @@ pub fn mux_proxy(
         Container::Mp4,
         VideoStream {
             parameters,
-            time_base: proxy.original.time_base,
+            time_base: tick_base(),
             copied: true,
         },
         sound.as_ref().map(SoundTrack::stream).transpose()?,
@@ -331,15 +316,14 @@ pub fn mux_proxy(
         }
         timing.place(&mut packet, encoded_base)?;
         if let Some(sound) = sound.as_mut() {
-            let at = av_rescale_q(packet.dts, proxy.original.time_base, tick_base());
             sound.write_until(
-                at.saturating_add(SOUND_LEAD),
+                packet.dts.saturating_add(SOUND_LEAD),
                 &mut muxer,
                 &mut stages,
                 cancel,
             )?;
         }
-        muxer.write_video(&mut packet, proxy.original.time_base, &mut stages)?;
+        muxer.write_video(&mut packet, tick_base(), &mut stages)?;
     }
     timing.finish()?;
     if let Some(sound) = sound.as_mut() {
@@ -389,7 +373,7 @@ impl<'a> PictureTiming<'a> {
             .ok()
             .filter(|picture| *picture < self.original.starts.len())
             .ok_or_else(unexpected)?;
-        let shown = self.original.starts[picture];
+        let shown = self.original.starts[picture].ticks();
         let decoded = self
             .original
             .decode_time(on_grid(packet.dts))
@@ -402,7 +386,8 @@ impl<'a> PictureTiming<'a> {
         // The MP4 muxer takes the length of the track from its last packet's decode time and
         // duration.
         let length = if self.written == self.original.starts.len() {
-            (self.original.end - self.original.starts[0] - (decoded - first)).max(1)
+            let length = self.original.end.ticks() - self.original.starts[0].ticks();
+            (length - (decoded - first)).max(1)
         } else {
             self.original.picture_length(picture)
         };
@@ -481,6 +466,7 @@ impl SoundTrack {
                 Ok(AudioStream::Copy {
                     parameters: stream.codecpar().clone(),
                     time_base: stream.time_base,
+                    codec_delay: MediaTime::ZERO,
                 })
             }
             Self::Decoded(sound) => match sound.aac {
@@ -488,6 +474,7 @@ impl SoundTrack {
                 None => Ok(AudioStream::Copy {
                     parameters: pcm_parameters(sound.sample_rate, &sound.speakers)?,
                     time_base: sample_base(sound.sample_rate)?,
+                    codec_delay: MediaTime::ZERO,
                 }),
             },
         }
