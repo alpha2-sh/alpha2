@@ -542,9 +542,15 @@ pub(crate) struct CaptionsPrim {
     pub style: TextStyle,
     /// Speakers' looks, by name.
     pub styles: std::collections::BTreeMap<String, alpha2_model::TextStylePatch>,
-    /// A bar behind the text: its center and height as fractions of the canvas height, and its
-    /// color.
-    pub bar: Option<(f32, f32, Rgba)>,
+    pub bar: Option<CaptionBar>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CaptionBar {
+    pub center: f32,
+    pub least_height: f32,
+    pub padding: f32,
+    pub color: Rgba,
 }
 
 #[derive(Clone, Debug)]

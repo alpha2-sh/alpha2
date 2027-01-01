@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use crate::{Facts, bind_json, compile_json, requirements_json};
 
+mod captions;
 mod circles;
 mod groups;
 mod holds;
@@ -328,17 +329,17 @@ fn a_music_bed_ducks_under_the_body() {
 }
 
 #[test]
-fn a_crossfade_into_a_card_fades_the_card_in_over_the_clip() {
+fn a_crossfade_into_a_card_joins_it_to_the_clip() {
     let compiled = compile(&json!({
         "body": {"type": "sequence", "transition": "theme", "children": [
             {"type": "media", "path": "wide.mp4"},
             {"type": "title_card", "text": "The end", "duration": 3},
         ]},
     }));
-    let tracks = tracks(&compiled);
-    let card = &tracks[1]["clips"][0];
+    let track = &tracks(&compiled)[0];
+    let card = &track["clips"][1];
     assert_eq!(card["timeline_range"]["start"], 19 * SECOND / 2);
-    assert_eq!(card["visual"]["opacity"]["keyframes"][0]["value"], 0.0);
+    assert_eq!(track["transitions"][0]["to_clip"], card["id"]);
 }
 
 #[test]
@@ -454,12 +455,12 @@ fn errors_name_where_in_the_spec() {
     );
     let error = compile_error(
         &json!({"body": {"type": "sequence", "transition": "wipe-left", "children": [
-            {"type": "media", "path": "wide.mp4"}, {"type": "title_card", "text": "x"},
+            {"type": "media", "path": "wide.mp4"},
+            {"type": "adjustment", "effects": [{"effect": "invert"}], "duration": 2},
         ]}}),
     );
     assert!(
-        error
-            .starts_with("spec.body.children[1]: a wipe-left transition joins two single pictures"),
+        error.starts_with("spec.body.children[1]: a wipe-left transition joins two pictures"),
         "{error}"
     );
     let error =
@@ -1605,17 +1606,6 @@ fn a_group_refuses_what_one_picture_over_one_time_cannot_hold() {
         "body": {"type": "group", "children": [{"type": "media", "path": "talk.mp4", "at": 1}]},
     }));
     assert!(late_video.contains("whole time"), "{late_video}");
-    let transition = compile_error(&json!({
-        "body": {"type": "group", "children": [{
-            "type": "sequence",
-            "transition": {"type": "crossfade", "duration": 0.5},
-            "children": [
-                {"type": "color", "color": "#ff0000", "duration": 1},
-                {"type": "color", "color": "#0000ff", "duration": 1},
-            ],
-        }]},
-    }));
-    assert!(transition.contains("no transitions"), "{transition}");
     let unknown = compile_error(&json!({
         "duration": 1,
         "body": {"type": "group", "effects": [{"effect": "no-such-effect"}], "children": [
@@ -2828,37 +2818,6 @@ fn a_counter_counts_over_at_most_its_frame_budget() {
     compile(&counter(60.0, 60));
 }
 
-fn incoming_ramps_in_over(compiled: &Value, overlap: i64) {
-    let lanes = tracks(compiled)
-        .iter()
-        .filter(|track| track["kind"] == "video")
-        .collect::<Vec<_>>();
-    assert_eq!(
-        lanes.len(),
-        2,
-        "the incoming picture takes a lane of its own"
-    );
-    assert!(
-        lanes
-            .iter()
-            .all(|lane| lane["transitions"].as_array().is_none_or(Vec::is_empty))
-    );
-    let clips = lanes[1]["clips"].as_array().expect("clips");
-    let start = clips[0]["timeline_range"]["start"].as_i64().expect("ticks");
-    // The ramp may run on across a played part into a held frame.
-    let keys = clips
-        .iter()
-        .flat_map(|clip| {
-            let opacity = &clip["visual"]["opacity"];
-            keyframe_times(opacity)
-                .into_iter()
-                .zip(keyframe_values(opacity))
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(keys[0], (start, json!(0.0)));
-    assert!(keys.contains(&(start + overlap, json!(1.0))), "{keys:?}");
-}
-
 #[test]
 fn a_join_into_or_out_of_a_part_shorter_than_its_transition_is_of_its_kind() {
     // wide.mp4 lasts 10 s: in 10.5 s its held last frame lasts 0.5 s.
@@ -2877,14 +2836,14 @@ fn a_join_into_or_out_of_a_part_shorter_than_its_transition_is_of_its_kind() {
             {"type": "media", "path": "wide.mp4", "trim_end": 0.5, "duration": 3},
         ]}})
     };
-    incoming_ramps_in_over(&compile(&held_out("crossfade")), SECOND);
-    incoming_ramps_in_over(&compile(&short_in("crossfade")), SECOND);
-    for spec in [held_out("wipe-left"), short_in("wipe-left")] {
-        let compiled = compile(&spec);
-        assert_eq!(
-            tracks(&compiled)[0]["transitions"][0]["effect"]["id"],
-            "alpha2.transition.wipe-left"
-        );
+    for (kind, id) in [("crossfade", "fade"), ("wipe-left", "wipe-left")] {
+        for spec in [held_out(kind), short_in(kind)] {
+            let compiled = compile(&spec);
+            assert_eq!(
+                tracks(&compiled)[0]["transitions"][0]["effect"]["id"],
+                format!("alpha2.transition.{id}")
+            );
+        }
     }
     // Parts as long as the transition keep the engine transition.
     let covered = compile(&json!({"body": {"type": "sequence",
@@ -5436,14 +5395,24 @@ fn a_caption_bar_comes_in_with_its_video() {
         "transition": {"type": "crossfade", "duration": 1}, "children": [shot, shot]}}));
     let second = visual_clips(&compiled)
         .into_iter()
-        .filter(|clip| clip["timeline_range"]["start"] == 9 * SECOND)
-        .map(|clip| clip["visual"]["opacity"]["mode"].clone())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        second,
-        ["keyframes", "keyframes"],
-        "the video and the bar behind its captions"
-    );
+        .filter(|clip| clip["timeline_range"]["start"] == 9 * SECOND);
+    assert_eq!(second.count(), 1, "one picture");
+    let sides = compiled["project"]["compositions"]
+        .as_array()
+        .expect("the sides of the join");
+    for side in sides {
+        let output = side["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|node| node["id"] == side["output"])
+            .expect("an output");
+        assert_eq!(
+            output["op"]["layers"].as_array().map(Vec::len),
+            Some(3),
+            "the video, the bar behind its captions and the cue"
+        );
+    }
 }
 
 fn opacity_modes(compiled: &Value) -> Vec<String> {

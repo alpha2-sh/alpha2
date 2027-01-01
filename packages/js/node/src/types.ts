@@ -979,7 +979,8 @@ export interface ExportProjectRequest {
   readonly signal?: AbortSignal;
   /**
    * A throw or rejection fails the export with `PROGRESS_CALLBACK_FAILED`. The export settles only
-   * after every returned promise has.
+   * after every returned promise has. A call it starts on the same client waits for a free host,
+   * which may be this export's.
    */
   readonly onProgress?: ExportProgressCallback;
   /**

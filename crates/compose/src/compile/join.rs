@@ -22,7 +22,7 @@ pub(super) struct Span {
     pub(super) len: i64,
 }
 
-fn meets(a: TimeRange, b: TimeRange) -> bool {
+pub(super) fn meets(a: TimeRange, b: TimeRange) -> bool {
     a.start() < b.end() && b.start() < a.end()
 }
 
@@ -123,7 +123,7 @@ impl Context<'_> {
         blurs.any(|blur| blur == composition)
     }
 
-    fn lane_layers(
+    pub(super) fn lane_layers(
         &self,
         graph: &mut Graph,
         lane: &Lane,
@@ -153,7 +153,8 @@ impl Context<'_> {
         let inside = lane
             .clips
             .iter()
-            .filter(|clip| meets(clip.timeline_range, window) && !mattes.contains(&clip.id));
+            .filter(|clip| meets(clip.timeline_range, window) && !mattes.contains(&clip.id))
+            .filter(|clip| !self.is_adjustment(clip));
         for clip in inside {
             let mut picture = self.picture_in(graph, clip, node.start, window);
             if let Some(matte) = &clip.matte {
@@ -196,7 +197,7 @@ impl Context<'_> {
             if from < to && from < window.end().ticks() && to > window.start().ticks() {
                 layers.push(MergeLayer {
                     input: Some(picture),
-                    blend_mode: ClipBlendMode::Normal,
+                    blend_mode: clip.blend_mode,
                     opacity: shown_over(from, to),
                 });
             }
@@ -421,7 +422,7 @@ pub(super) fn place_picture(graph: &mut Graph, clip: Clip, picture: NodeId) -> N
     })
 }
 
-fn merged(graph: &mut Graph, mut layers: Vec<MergeLayer>) -> NodeId {
+pub(super) fn merged(graph: &mut Graph, mut layers: Vec<MergeLayer>) -> NodeId {
     while layers.len() > MAX_MERGE_LAYERS {
         let above = layers.split_off(MAX_MERGE_LAYERS);
         let below = graph.add(NodeOp::Merge { layers });

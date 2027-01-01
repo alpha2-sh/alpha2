@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import unicodedata
+import warnings
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -1001,7 +1002,8 @@ class HostClient:
     """Thread-safe pool of up to ``concurrency`` reusable ``alpha2-host`` sidecar processes.
 
     - Resolves the host binary at construction (:func:`resolve_host_binary`); ``close()`` or
-      leaving a ``with`` block terminates pooled hosts.
+      leaving a ``with`` block terminates pooled hosts. A client dropped without either ends them
+      with a ``ResourceWarning``.
     - Copies ``os.environ`` at construction and starts every host with that copy, so a later change
       reaches only new clients.
     - ``video_decode`` and ``renderer`` (:data:`RendererMode`) set per-client defaults.
@@ -1064,6 +1066,7 @@ class HostClient:
         self._probes: dict[_HostKey, _Probe] = {}
         self._probes_lock = threading.Lock()
         _clients.add(self)
+        weakref.finalize(self, self._pool.drop_without_locking).atexit = False
 
     def capabilities(
         self,
@@ -1105,9 +1108,10 @@ class HostClient:
                 return probe.result
             probe.waiting += 1
         try:
-            while not probe.done.wait(_POLL_SECONDS):
-                if cancel is not None and cancel.is_set():
-                    raise Alpha2AbortError()
+            with self._pool.blocking(probe):
+                while not probe.done.wait(_POLL_SECONDS):
+                    if cancel is not None and cancel.is_set():
+                        raise Alpha2AbortError()
         except BaseException:
             # The last withdrawn call (or Ctrl-C) cancels the probe.
             with self._probes_lock:
@@ -1246,7 +1250,9 @@ class HostClient:
         - ``overwrite``: required to replace an existing ``output``; overwriting an input is
           always refused.
         - ``on_progress`` / ``cancel``: progress runs on the calling thread (callback exceptions
-          fail with ``PROGRESS_CALLBACK_FAILED``); ``cancel`` or Ctrl-C cleans up partial files
+          fail with ``PROGRESS_CALLBACK_FAILED``); a call it makes on the same client is refused
+          with ``INVALID_INPUT`` when no host could ever take it, so use another client or a higher
+          ``concurrency``; ``cancel`` or Ctrl-C cleans up partial files
           and raises :class:`~alpha2.Alpha2AbortError` or ``KeyboardInterrupt``; an export whose
           file was already finished when ``cancel`` arrived returns.
         - ``video_decode`` / ``renderer``: override client defaults; ``auto`` decode retries once
@@ -1893,6 +1899,7 @@ class _Host:
         self.start_number = 0
         self.oom_kills_at_spawn = _host_start.oom_kill_count()
         self.owner: queue.Queue[tuple[str, Any]] | None = None
+        self.holder: int | None = None
         self.ready = False
         self.available = True
         self.alive = True
@@ -1931,6 +1938,7 @@ class _Host:
             stderr=subprocess.PIPE,
             env=modes.environment(pool.environment),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            process_group=None if sys.platform == "win32" else 0,
         )
         holder.append(self)
 
@@ -2153,15 +2161,19 @@ class _Pool:
         self._waiting: collections.deque[object] = collections.deque()
         self._started = 0
         self._started_when_lost: dict[tuple[str, str, str | None], int] = {}
+        self._process_id = os.getpid()
+        self._blocked: dict[int, _Probe | None] = {}
         _pools.add(self)
 
     def forget_after_fork(self, null: int) -> None:
+        self._process_id = os.getpid()
         self._condition = threading.Condition()
         for host in self._hosts:
             host.release_inherited(null)
         self._hosts = []
         self._waiting = collections.deque()
         self._starting = 0
+        self._blocked = {}
 
     def received(self, host: _Host, kind: str, value: Any) -> None:
         with self._condition:
@@ -2251,6 +2263,53 @@ class _Pool:
         for host in idle:
             host.exited.wait()
 
+    def drop_without_locking(self) -> None:
+        if self._process_id != os.getpid():
+            return
+        kept = [host for host in self._hosts.copy() if host.alive and not host.input_closed]
+        for host in kept:
+            host.terminate()
+        if kept:
+            warnings.warn(
+                "a HostClient was dropped without close(); its alpha2-host processes were ended",
+                ResourceWarning,
+                stacklevel=2,
+            )
+
+    @contextlib.contextmanager
+    def blocking(self, probe: _Probe | None = None) -> Iterator[None]:
+        caller = threading.get_ident()
+        with self._condition:
+            self._blocked[caller] = probe
+            if self._waits_for_itself(caller):
+                del self._blocked[caller]
+                raise _invalid(
+                    "no host can ever take this call: it was made from a progress callback or an "
+                    "extractor step, and every host of the client waits for such a call; use "
+                    "another client or a higher concurrency"
+                )
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._blocked.pop(caller, None)
+
+    def _waits_for_itself(self, caller: int) -> bool:
+        blocked = {
+            thread
+            for thread, probe in self._blocked.items()
+            if probe is None or not probe.done.is_set()
+        }
+        holders = [
+            None if host.owner is None else host.holder for host in self._hosts if host.alive
+        ]
+        return (
+            self._starting == 0
+            and len(holders) >= self.limit
+            and caller in holders
+            and all(holder in blocked for holder in holders)
+        )
+
     @contextlib.contextmanager
     def _lease(
         self,
@@ -2260,13 +2319,14 @@ class _Pool:
     ) -> Iterator[tuple[_Host, bool]]:
         key = modes.key(self.environment)
         ticket = object()
+        caller = threading.get_ident()
         host: _Host | None = None
         spawned: list[_Host] = []
         fresh = False
         starting = False
         start_number = 0
         try:
-            with self._condition:
+            with self._condition, self.blocking():
                 self._waiting.append(ticket)
                 try:
                     while True:
@@ -2281,6 +2341,7 @@ class _Pool:
                             match = next((host for host in idle if host.key == key), None)
                             if match is not None:
                                 match.owner = events
+                                match.holder = caller
                                 host = match
                                 break
                             alive = sum(1 for host in self._hosts if host.alive)
@@ -2303,6 +2364,7 @@ class _Pool:
                     self._starting -= 1
                     starting = False
                     host.owner = events
+                    host.holder = caller
                     host.start_number = start_number
                     self._hosts.append(host)
                 host.start()

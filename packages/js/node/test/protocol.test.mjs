@@ -3114,6 +3114,115 @@ serve((request) => {
 });
 `;
 
+const stepping = (client, step, milliseconds = 10_000) =>
+  client.extract(
+    {
+      project: exportRequest().project,
+      request: { extractor: "example.levels", version: 1 },
+      signal: AbortSignal.timeout(milliseconds),
+    },
+    { ...emittingExtractor(() => {}), end: step },
+  );
+
+const NESTED_CALLS = {
+  extract: (client) => stepping(client, () => {}),
+  capabilities: (client) => client.getCapabilities(),
+};
+
+async function endingClients(prefix, count, concurrency) {
+  const hostPath = await fakeHost(await scratch(prefix), ENDING_HOST);
+  return Array.from(
+    { length: count },
+    () => new Alpha2NodeClient({ hostPath, concurrency }),
+  );
+}
+
+for (const [operation, nested] of Object.entries(NESTED_CALLS)) {
+  test(`a nested ${operation} that no host can ever take is refused at once`, async () => {
+    const [client] = await endingClients("alpha2-node-nested-", 1, 1);
+    const refusals = [];
+    await stepping(
+      client,
+      async () => {
+        await new Promise((next) => setTimeout(next, 5));
+        await nested(client).catch((error) => refusals.push(error));
+      },
+      2_000,
+    );
+    assert.equal(refusals.length, 1);
+    assert.equal(refusals[0].code, "INVALID_INPUT");
+    assert.match(refusals[0].message, /another client or a higher concurrency/);
+    await nested(client);
+  });
+
+  test(`a nested ${operation} that a host can take is answered`, async () => {
+    const [outer, inner] = await endingClients("alpha2-node-nested-", 2, 1);
+    const [wide] = await endingClients("alpha2-node-nested-", 1, 2);
+    for (const [holds, asks] of [
+      [outer, inner],
+      [wide, wide],
+    ]) {
+      let answered = false;
+      await stepping(holds, async () => {
+        await nested(asks);
+        answered = true;
+      });
+      assert.ok(answered);
+    }
+  });
+}
+
+test("a call from a step within a step is refused when both hosts wait for it", async () => {
+  const [client] = await endingClients("alpha2-node-nested-deep-", 1, 2);
+  const codes = [];
+  await stepping(client, () =>
+    stepping(client, () =>
+      client.getCapabilities().catch((error) => codes.push(error.code)),
+    ),
+  );
+  assert.deepEqual(codes, ["INVALID_INPUT"]);
+});
+
+test("of two steps that both call in, the second is refused and the first answered", async () => {
+  const [client] = await endingClients("alpha2-node-nested-two-", 1, 2);
+  let arrived = 0;
+  let open;
+  const both = new Promise((next) => {
+    open = next;
+  });
+  const outcomes = [];
+  const calling = () =>
+    stepping(client, async () => {
+      arrived += 1;
+      if (arrived === 2) open();
+      await both;
+      await stepping(client, () => {}).then(
+        () => outcomes.push("answered"),
+        (error) => outcomes.push(error.code),
+      );
+    });
+  await Promise.all([calling(), calling()]);
+  assert.deepEqual(outcomes.sort(), ["INVALID_INPUT", "answered"]);
+});
+
+test("a call that a progress callback starts is answered after the request", async () => {
+  const [client] = await endingClients("alpha2-node-nested-progress-", 1, 1);
+  let report;
+  await client.extract(
+    {
+      project: exportRequest().project,
+      request: { extractor: "example.levels", version: 1 },
+      onProgress: () => {
+        report ??= client.getCapabilities({
+          signal: AbortSignal.timeout(10_000),
+        });
+      },
+    },
+    emittingExtractor(() => {}),
+  );
+  assert.ok(await report);
+});
+
 test("an extract progress reaches onProgress with its stage and covered span", async () => {
   const root = await scratch("alpha2-node-extract-progress-");
   const client = new Alpha2NodeClient({
