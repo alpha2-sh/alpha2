@@ -34,7 +34,7 @@ use alpha2_model::{MediaKind, MediaSource, Project, ValidProject};
 use alpha2_render::{CpuRenderer, Renderer};
 use serde_json::json;
 
-use crate::error::Alpha2Error;
+use crate::error::{Alpha2Error, EncoderRefusalRecord};
 use crate::export_audio;
 use crate::export_lanes::{Lanes, MixedSound, SoundCount};
 use crate::export_options;
@@ -74,7 +74,14 @@ pub(crate) fn export(job: &ExportJob, media: &MediaBackends) -> Result<ExportOut
                 kind: OpenFailureKind::Unknown,
                 reason: error.to_string(),
             };
-            attempt(job, media, Some(broken)).map_err(Failure::into_error)
+            attempt(job, media, Some(broken.clone())).map_err(|failure| {
+                let mut error = failure.into_error();
+                if let Alpha2Error::EncodersRefused { reason, refusals } = &mut error {
+                    *reason = format!("{}; {reason}", broken.reason);
+                    refusals.insert(0, EncoderRefusalRecord::from(&broken));
+                }
+                error
+            })
         }
         outcome => outcome.map_err(Failure::into_error),
     }
@@ -1449,6 +1456,21 @@ mod tests {
                 .expect("lock")
                 .push(config.software);
             self.video_configs.lock().expect("lock").push(*config);
+            if config.software && self.cancelled_by_the_retry {
+                self.cancel.cancel();
+            }
+            if config.software && self.hardware_only {
+                let reason = "this system lists no software VP9 encoder";
+                return Err(EncodeError::EncodersRefused {
+                    message: reason.into(),
+                    refusals: vec![EncoderRefusal {
+                        encoder: "fake".into(),
+                        hardware_accelerated: false,
+                        kind: OpenFailureKind::Absent,
+                        reason: reason.into(),
+                    }],
+                });
+            }
             Ok(Box::new(FakeVideo {
                 hardware: !config.software,
                 refused: self.refused.clone(),
@@ -2094,6 +2116,51 @@ mod tests {
         assert_eq!(opened(&encoders), (vec![false], 1));
         let _ = std::fs::remove_file(kept);
         let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn a_cancel_during_the_retry_on_software_is_a_cancel() {
+        let encoders = Arc::new(Encoders {
+            hardware_fails_at: Some(5),
+            cancelled_by_the_retry: true,
+            ..Encoders::default()
+        });
+        let request = crate::ExportRequest {
+            video_codec: Some("vp9".into()),
+            ..crate::ExportRequest::default()
+        };
+        let cancelled = export_tone(&encoders, &temp_output("retry-cancel.mkv"), request);
+        assert!(
+            matches!(cancelled, Err(Alpha2Error::Aborted)),
+            "{cancelled:?}"
+        );
+    }
+
+    #[test]
+    fn a_broken_hardware_encoder_without_a_software_one_is_the_reason_of_the_failure() {
+        let encoders = Arc::new(Encoders {
+            hardware_fails_at: Some(5),
+            hardware_only: true,
+            ..Encoders::default()
+        });
+        let output = temp_output("hardware-only.mkv");
+        let request = crate::ExportRequest {
+            video_codec: Some("vp9".into()),
+            ..crate::ExportRequest::default()
+        };
+        let failed = export_tone(&encoders, &output, request);
+        let Err(Alpha2Error::EncodersRefused { reason, refusals }) = &failed else {
+            panic!("{failed:?}");
+        };
+        let (broken, absent) = reason.split_once("; ").expect("both reasons");
+        assert!(broken.ends_with("the hardware session broke"), "{reason}");
+        assert_eq!(absent, "this system lists no software VP9 encoder");
+        let listed = refusals
+            .iter()
+            .map(|refusal| (refusal.hardware_accelerated, refusal.reason.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(listed, [(true, broken), (false, absent)]);
+        assert_eq!(*encoders.video_opened.lock().expect("lock"), [false, true]);
     }
 
     #[test]
