@@ -75,4 +75,4 @@ ignore = ["A002"]
 
 [tool.mypy]
 strict = true
-files = ["src/alpha2"]
+files = ["src/alpha2", "tests/typed_api.py"]

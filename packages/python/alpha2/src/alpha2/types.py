@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Generic, Literal, Never, NotRequired, TypeAlias, TypeVar, TypedDict
+from typing import Any, Generic, Literal, Never, NotRequired, TypeAlias, TypeVar, TypedDict
 
 T = TypeVar("T")
 
@@ -2692,7 +2692,7 @@ class MadeBy(TypedDict):
 
     extractor: str
     """The extractor's reverse-DNS id."""
-    params: NotRequired[dict[str, Never]]
+    params: NotRequired[dict[str, Any]]
     """The parameters it ran with.
 
     Default: `{}`.
@@ -3841,7 +3841,7 @@ class SourceMadeBy(TypedDict):
     """The descriptor output name that produced this file (for example `audio` or `matte`),
     1 to `MAX_DATA_ID_BYTES` bytes.
     """
-    params: NotRequired[dict[str, Never]]
+    params: NotRequired[dict[str, Any]]
     """The parameters it ran with.
 
     Default: `{}`.
