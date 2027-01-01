@@ -624,6 +624,7 @@ fn over_limit(output: &DataOutputSpec) -> String {
 pub(crate) struct InputStepper {
     input: Input,
     range: TimeRange,
+    ends_with_source: bool,
     from: InputFrom,
     passes: Vec<Pass>,
     phase: Phase,
@@ -810,7 +811,7 @@ impl InputStepper {
         {
             return Err(RequestError::InvalidRange);
         }
-        let source = match read.from {
+        let (source, duration) = match read.from {
             InputFrom::Source => {
                 let id = read.source_id.as_ref().ok_or_else(|| {
                     RequestError::InvalidInput("source input needs source_id".to_owned())
@@ -840,7 +841,7 @@ impl InputStepper {
                 {
                     return Err(RequestError::RangePastSource(duration.ticks()));
                 }
-                Some(id.clone())
+                (Some(id.clone()), duration)
             }
             InputFrom::Timeline => {
                 if read.source_id.is_some() {
@@ -848,7 +849,7 @@ impl InputStepper {
                         "timeline input takes no source_id".to_owned(),
                     ));
                 }
-                None
+                (None, None)
             }
         };
         let input = match (&descriptor.input, source.clone()) {
@@ -958,6 +959,7 @@ impl InputStepper {
         let mut stepper = Self {
             input,
             range,
+            ends_with_source: duration == Some(range.end()),
             from: read.from,
             progress: Vec::new(),
             passes,
@@ -1090,10 +1092,13 @@ impl InputStepper {
 
     pub(crate) fn sample_span(&self, rate: u32) -> (i64, i64) {
         let range = self.range();
-        (
-            samples_ceil(range.start(), rate),
-            samples_ceil(range.end(), rate),
-        )
+        let first = samples_ceil(range.start(), rate);
+        let last = if self.ends_with_source {
+            samples_nearest(range.end(), rate)
+        } else {
+            samples_ceil(range.end(), rate)
+        };
+        (first, last.max(first))
     }
 
     fn pass_total(&self, pass: usize) -> Option<u64> {
@@ -2011,6 +2016,12 @@ pub(crate) fn samples_ceil(time: MediaTime, rate: u32) -> i64 {
     let samples =
         numerator.div_euclid(denominator) + i128::from(numerator.rem_euclid(denominator) != 0);
     i64::try_from(samples).unwrap_or(i64::MAX)
+}
+
+fn samples_nearest(time: MediaTime, rate: u32) -> i64 {
+    let denominator = 2 * i128::from(TICKS_PER_SECOND);
+    let numerator = 2 * i128::from(time.ticks()) * i128::from(rate) + i128::from(TICKS_PER_SECOND);
+    i64::try_from(numerator.div_euclid(denominator)).unwrap_or(i64::MAX)
 }
 
 /// The first tick at or after sample `sample` at `rate`.

@@ -1097,6 +1097,90 @@ fn audio_passes_cover_their_span_by_block_edges() {
     assert_eq!(seen.last(), Some(&(Stage::End, 1, 32, 5_000)));
 }
 
+fn samples_read(
+    rate: u32,
+    duration: Option<i64>,
+    read: TimeRange,
+    direction: Direction,
+) -> (i64, i64) {
+    let digest = Digest::new(audio_input(64));
+    let descriptor = digest.describe().clone();
+    let mut project = project();
+    project.sources[1].fingerprint = duration.map(|duration| alpha2_model::MediaFingerprint {
+        duration_ticks: Some(MediaTime(duration)),
+        ..alpha2_model::MediaFingerprint::default()
+    });
+    let passes = vec![Pass {
+        start: match direction {
+            Direction::Forward => read.start(),
+            Direction::Backward => MediaTime(read.end().ticks() - 1),
+        },
+        direction,
+    }];
+    let mut request = request(&descriptor, InputFrom::Source, read, passes);
+    request.input.source_id = Some(alpha2_media::SourceId::new("a").expect("id"));
+    request.input.sample_rate = Some(rate);
+    let mut session = ExtractSession::new(&project, &descriptor, request).expect("session");
+    let mut fake = Fake::new(vec![]);
+    let (mut first, mut last) = (i64::MAX, 0);
+    loop {
+        match session.next() {
+            Step::Need(need) => session
+                .supply_audio(fake.audio(&need).expect("audio"))
+                .expect("supply"),
+            Step::Deliver(Delivery::Audio(block)) => {
+                first = first.min(block.start_sample);
+                last = last.max(block.start_sample + i64::from(block.frames));
+            }
+            Step::Deliver(Delivery::Video(_)) => panic!("video from an audio input"),
+            Step::PassBoundary { .. } => {}
+            Step::Done => return (first, last),
+        }
+    }
+}
+
+#[test]
+fn a_read_to_the_end_of_a_source_ends_with_its_last_sample() {
+    for (rate, samples) in [
+        (48_000, 4_801),
+        (44_100, 4_411),
+        (96_000, 4_803),
+        (44_100, 4_412),
+        (44_100, 4_413),
+        (11_025, 1_001),
+        (96_000, 4_801),
+        (48_000, 48_000),
+    ] {
+        let ticks_times_rate = samples * 120_000;
+        let duration = (2 * ticks_times_rate + i64::from(rate)).div_euclid(2 * i64::from(rate));
+        let read = |duration: Option<i64>, end: i64| {
+            samples_read(rate, duration, range(0, end), Direction::Forward)
+        };
+        assert_eq!(
+            read(Some(duration), duration),
+            (0, samples),
+            "{samples} at {rate}"
+        );
+        for (recorded, end) in [
+            (None, duration),
+            (Some(duration + 1), duration),
+            (Some(duration), duration - 1),
+        ] {
+            let ceil = (end * i64::from(rate) + 119_999).div_euclid(120_000);
+            assert_eq!(read(recorded, end), (0, ceil), "{recorded:?} {end}");
+        }
+    }
+}
+
+#[test]
+fn a_backward_read_from_the_end_of_a_source_starts_with_its_last_sample() {
+    let read = range(6_000, 12_003);
+    assert_eq!(
+        samples_read(48_000, Some(12_003), read, Direction::Backward),
+        (2_400, 4_801)
+    );
+}
+
 #[test]
 fn timeline_frames_cover_their_span_by_frame_times() {
     let mut session = video_session(InputFrom::Timeline, range(1, 20_000), vec![]);

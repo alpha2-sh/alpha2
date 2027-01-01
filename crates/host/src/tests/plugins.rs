@@ -1441,6 +1441,103 @@ fn process_plugin_audio_gain_writes_verified_float_wav() {
     assert_eq!(serving.finish(), Some(0));
 }
 
+#[test]
+fn a_processed_sound_is_as_long_as_its_source() {
+    use alpha2_media::{AudioBlock, AudioBlockSink, CancelToken, SpeakerLayout};
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-sample-count");
+    let plugin_root = dir.join("plugin");
+    let (manifest, sha256) =
+        plugin_dir_with_kind(&plugin_root, "audio-gain", "processor", true, false);
+    let serve_args = format!("--plugin-root {}", plugin_root.display());
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            (
+                "ALPHA2_PLUGIN_CACHE",
+                dir.join("cache").to_str().expect("utf-8"),
+            ),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+    for (rate, samples, frames_at_48_khz) in [
+        (48_000, 4_801, 4_801),
+        (48_000, 4_803, 4_803),
+        (44_100, 4_411, 4_801),
+        (44_100, 4_412, 4_802),
+        (11_025, 1_001, 4_358),
+    ] {
+        let id = format!("{samples}-at-{rate}");
+        let (input, output) = (
+            dir.join(format!("{id}.wav")),
+            dir.join(format!("{id}-out.wav")),
+        );
+        let cancel = CancelToken::default();
+        let mut sink = alpha2_native::NativeWavEncodeSink::create_with_speakers(
+            &input,
+            rate,
+            SpeakerLayout::MONO,
+        )
+        .expect("wav");
+        sink.write_audio(
+            &AudioBlock {
+                start_sample: 0,
+                sample_rate: rate,
+                speakers: SpeakerLayout::MONO,
+                channels: vec![vec![0.5_f32; samples]],
+            },
+            &cancel,
+        )
+        .expect("write");
+        sink.finish_audio(&cancel).expect("finish");
+
+        let mut project = json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 64,
+                "frame_rate": { "num": 30, "den": 1 }, "sample_rate": rate },
+            "sources": [{ "id": "a", "kind": "audio", "locator": "a.wav", "has_audio": true }],
+            "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "audio", "clips": [{
+                "id": "c", "source_id": "a",
+                "timeline_range": { "start": 0, "end": 4_000 },
+                "source_range": { "start": 0, "end": 4_000 } }] }] }
+        });
+        serving.write(
+            &json!({ "protocolVersion": 2, "requestId": format!("{id}-conform"),
+                     "operation": "conform", "project": project, "assets": { "a": input } })
+            .to_string(),
+        );
+        let (conformed, _) = answer_with_progress(&serving, &format!("{id}-conform"));
+        let fingerprint = &conformed["result"]["catalog"]["assets"][0]["original"]["fingerprint"];
+        assert!(fingerprint["duration_ticks"].is_i64(), "{conformed}");
+        project["sources"][0]["fingerprint"] = fingerprint.clone();
+        serving.write(
+            &json!({
+                "protocolVersion": 2, "requestId": id, "operation": "processPlugin",
+                "project": project, "assets": { "a": input },
+                "plugin": { "manifest": manifest, "sha256": sha256 },
+                "input": { "from": "source", "source_id": "a",
+                    "range": { "start": 0, "end": fingerprint["duration_ticks"] } },
+                "params": { "gain": 1.0 },
+                "outputs": { "audio": output }
+            })
+            .to_string(),
+        );
+        let (answer, _) = answer_with_progress(&serving, &id);
+        assert_eq!(answer["ok"], true, "{answer}");
+        let written = decoded_wav(&output);
+        assert_eq!(written.frames(), frames_at_48_khz, "{id}");
+        assert!(
+            rate != 48_000
+                || written.channels[0]
+                    .iter()
+                    .all(|sample| (sample - 0.5).abs() < 1e-6),
+            "{id}"
+        );
+    }
+    assert_eq!(serving.finish(), Some(0));
+}
+
 #[derive(Debug)]
 struct MatteTestYuvPlanes {
     frame: alpha2_media::DecodedVideoFrame,
