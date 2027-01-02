@@ -1955,6 +1955,17 @@ fn a_module_compiled_by_another_process_is_loaded_from_disk() {
 }
 
 #[test]
+fn a_process_that_waits_before_it_exits_has_stored_what_it_compiled() {
+    let module = module_that_pushes(7_060);
+    let cache = scratch("module-cache-exit").join("compiled");
+    let engine = wasm::engine().expect("engine");
+    let file = module_cache::ModuleFile::new(&cache, engine, &sha256_hex(&module));
+    load_as_a_new_process(&module, &cache);
+    finish_storing_modules(Duration::from_mins(1));
+    assert!(file.load(engine).is_some());
+}
+
+#[test]
 fn a_panic_while_a_stored_module_loads_compiles_it_instead() {
     let module = module_that_pushes(7_050);
     let sha256 = sha256_hex(&module);

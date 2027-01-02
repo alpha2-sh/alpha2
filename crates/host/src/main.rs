@@ -169,6 +169,9 @@ const WORKER_RETRY_INTERVAL: Duration = Duration::from_millis(1);
 /// What Linux and macOS give the main thread; Windows gives it an eighth of this.
 const COMMAND_STACK_BYTES: usize = 8 << 20;
 
+/// A large plugin compiles to about 50 MB, which a busy disk takes a second or more to keep.
+const MODULE_STORE_LIMIT: Duration = Duration::from_secs(5);
+
 #[cfg(test)]
 const NO_SUCH_STACK_BYTES: usize = 1 << (usize::BITS - 2);
 
@@ -225,6 +228,9 @@ fn conclude(result: Result<(), HostError>, host: Option<Host>) -> u8 {
     };
     let code = termination::requested().map_or(code, alpha2_os::Termination::exit_code);
     exit_if_worker_threads_abandoned(code);
+    if termination::requested().is_none() {
+        alpha2_host_plugins::finish_storing_modules(MODULE_STORE_LIMIT);
+    }
     teardown::release(host, code);
     code
 }

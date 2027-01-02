@@ -20,7 +20,7 @@ use wasmtime::{
     TypedFunc, UpdateDeadline,
 };
 
-use super::module_cache::ModuleFile;
+use super::module_cache::{ModuleFile, Storing};
 use super::resources::ResourceReader;
 use super::{
     Call, Collected, CompileLimits, Isolation, LogBudget, MAX_FAIL_BYTES, MAX_LOG_BYTES,
@@ -313,8 +313,10 @@ fn start_compile(
                 .map(|(module, _)| module.clone())
                 .map_err(Clone::clone);
             keep(&sha256, &told, &outcome);
+            let to_store = to_store.zip(made.ok());
+            let _storing = to_store.as_ref().map(|_| Storing::begin());
             told.tell(outcome);
-            if let Some((file, (module, machine_code))) = to_store.zip(made.ok()) {
+            if let Some((file, (module, machine_code))) = to_store {
                 match machine_code {
                     Some(machine_code) => file.store_machine_code(&machine_code),
                     None => file.store(&module),
