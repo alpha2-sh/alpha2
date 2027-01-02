@@ -933,7 +933,9 @@ test(
 
     const gesture = editor.beginGesture();
     ok(gesture.update(fader(trackId, 0.5)));
-    await settle(40);
+    const updateOnScreen = () =>
+      sound.updated && engine.renders.at(-1)?.project === sound.updated;
+    await until(updateOnScreen);
     assert.equal(bridge.playing, true);
     assert.deepEqual(sound.calls, ["update"]);
     assert.equal(
@@ -955,7 +957,11 @@ test(
         at: 100000,
       }),
     );
-    await settle(40);
+    await until(
+      () =>
+        sound.updated.timeline.tracks[0].clips[0].timeline_range.end ===
+          100000 && updateOnScreen(),
+    );
     assert.equal(bridge.playing, true);
     assert.ok(
       sound.calls.every((call) => call === "update"),
@@ -1294,6 +1300,7 @@ test(
     const engine = latestEngine();
     const drawn = engine.renders.length;
     ok(editor.dispatch(fader(trackId, 0.5)));
+    await until(() => engine.renders.length > drawn);
     await settle(40);
     assert.equal(engine.renders.length, drawn + 1);
     assert.equal(
@@ -1400,6 +1407,7 @@ test(
     };
     ok(editor.dispatch(fader(trackId, 0.5)));
     await settle(100);
+    await until(() => engine.renders.at(-1).project === engine.project);
     assert.equal(gainOf(engine.project), 0.8);
     assert.equal(engine.renders.at(-1).project, engine.project);
     assert.equal(bridge.playing, false);
@@ -1452,6 +1460,7 @@ test(
       engine.loadProject = load;
       assert.ok(editor.undo());
       await settle(60);
+      await until(() => engine.renders.at(-1).project === engine.project);
       assert.notEqual(gainOf(engine.project), 0.5);
       assert.equal(engine.renders.at(-1).project, engine.project);
       assert.equal(reported.length, 1);
