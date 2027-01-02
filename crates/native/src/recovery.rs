@@ -17,6 +17,16 @@ pub(crate) fn time_base(base: rsmpeg::avutil::AVRational) -> (i32, i32) {
 
 const OUT_OF_MEMORY: i32 = ffi::AVERROR(ffi::ENOMEM);
 
+pub(crate) fn failure_of(error: &RsmpegError) -> DecodeFailure {
+    match error.raw_error() {
+        Some(ffi::AVERROR_INVALIDDATA) => DecodeFailure::InvalidData,
+        // Hardware sessions report an undecodable picture with the hwaccel's error, never
+        // INVALIDDATA (`VideoToolbox`: AVERROR_UNKNOWN; Vulkan, D3D12: AVERROR_EXTERNAL).
+        Some(ffi::AVERROR_UNKNOWN | ffi::AVERROR_EXTERNAL) => DecodeFailure::HardwarePicture,
+        _ => DecodeFailure::Other,
+    }
+}
+
 /// [`Recovery`] fed `FFmpeg` errors.
 pub(crate) trait FfmpegRecovery {
     /// Records `error` at `stage` as damage when it counts as damage, else returns it as fatal.
@@ -67,14 +77,7 @@ impl FfmpegRecovery for Recovery {
     }
 
     fn unless_damage(&self, error: RsmpegError) -> Result<(), DecodeError> {
-        let failure = match error.raw_error() {
-            Some(ffi::AVERROR_INVALIDDATA) => DecodeFailure::InvalidData,
-            // Hardware sessions report an undecodable picture with the hwaccel's error, never
-            // INVALIDDATA (`VideoToolbox`: AVERROR_UNKNOWN; Vulkan, D3D12: AVERROR_EXTERNAL).
-            Some(ffi::AVERROR_UNKNOWN | ffi::AVERROR_EXTERNAL) => DecodeFailure::HardwarePicture,
-            _ => DecodeFailure::Other,
-        };
-        if self.counts_as_damage(failure) {
+        if self.counts_as_damage(failure_of(&error)) {
             Ok(())
         } else {
             Err(adapter_error(error))

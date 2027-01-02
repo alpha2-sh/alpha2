@@ -364,7 +364,14 @@ impl Recovery {
     /// open or seek. Its failure is then no proof of damage: the software session judges the input.
     #[must_use]
     pub fn awaits_first_hardware_picture(&self) -> bool {
-        self.hardware && self.policy == DecodePolicy::Strict && self.healthy_frames == 0
+        self.hands_hardware_pictures_over() && self.healthy_frames == 0
+    }
+
+    /// Whether a [`DecodeFailure::HardwarePicture`] is left to a software session: a hardware
+    /// session under [`DecodePolicy::Strict`].
+    #[must_use]
+    pub fn hands_hardware_pictures_over(&self) -> bool {
+        self.hardware && self.policy == DecodePolicy::Strict
     }
     /// Records damaged input at `stage` and `pts`, failing under Strict or past a budget.
     ///

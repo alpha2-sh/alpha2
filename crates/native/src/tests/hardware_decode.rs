@@ -1395,6 +1395,36 @@ fn a_hardware_format_refused_before_the_first_picture_is_no_damage() {
     feature = "hwdecode"
 ))]
 #[test]
+fn a_hardware_session_that_fails_midway_leaves_the_rest_to_software() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let cancel = CancelToken::default();
+    for code in [rsmpeg::ffi::AVERROR_UNKNOWN, rsmpeg::ffi::AVERROR_EXTERNAL] {
+        let mut decoder =
+            open_hardware_decoder(corpus("h264-long-gop.mp4"), &context).expect("opens");
+        for _ in 0..5 {
+            decoder.decode_video_next(&cancel).expect("decodes");
+        }
+        let error = rsmpeg::error::RsmpegError::AVError(code);
+        let error = decoder
+            .native_decoder()
+            .decoder_error(error, "video send", Some(5))
+            .expect_err("no software session yet");
+        assert!(matches!(error, DecodeError::Unsupported(_)), "{error:?}");
+        assert_eq!(
+            decoder.native_decoder().entry_refusal,
+            Some(HardwareDecodeFallback::DecoderOpenFailed)
+        );
+        assert_eq!(decoder.decode_diagnostics().corrupt_packets, []);
+    }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
 fn a_damaged_first_packet_is_recorded_by_the_software_session_alone() {
     let Some(context) = hardware_decode_context() else {
         return;
