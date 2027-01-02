@@ -197,7 +197,7 @@ report({
 
 export function lostCanvasSurface() {
   return `
-if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+if (!(await navigator.gpu?.requestAdapter())) skip("webgpu", "no WebGPU adapter");
 const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const settle = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
