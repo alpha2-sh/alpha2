@@ -283,6 +283,9 @@ All notable changes to this project are documented in this file.
   without encoding do, decodes in software. It gave no picture and no error.
 - On phones, a decoder that ends without a picture is replaced by the next kind, and a video that no
   decoder gives a picture of is refused as unsupported. It looked like an empty video.
+- A browser export whose video encoder fails only when the file is finished is tried again with the
+  software encoder, as after any other encoder failure. It was tried with the same encoder until the
+  attempts ran out.
 - A host that runs one large wasm plugin and exits keeps the compiled module for the next one. It
   often exited before the module was stored, so the next host compiled it again, 2 s for
   `alpha2.faces`, and it left a partial file behind.

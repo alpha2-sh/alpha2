@@ -11,7 +11,11 @@ import {
   failureOf,
   withSecondaryFailure,
 } from "../dist/export-failure.js";
-import { isRetryableFailure } from "../dist/export-retry.js";
+import {
+  decideRetry,
+  isRetryableFailure,
+  RETRY_PROFILES,
+} from "../dist/export-retry.js";
 import { Alpha2WasmError, serializeError } from "../dist/worker-error.js";
 
 const at = (phase, extra = {}) => ({
@@ -133,6 +137,24 @@ test("a quota error is storage only where the export writes", () => {
     classifyBrowserFailure(quota, at("encode")).code,
     "ALLOCATION_FAILED",
   );
+});
+
+test("an encoder that fails at its last flush failed to encode", () => {
+  const flush = new DOMException("Flushing error.", "EncodingError");
+  const failure = classifyBrowserFailure(flush, at("mux"));
+  assert.equal(failure.phase, "encode");
+  const decision = decideRetry([
+    {
+      failure,
+      profile: RETRY_PROFILES[0],
+      renderer: "gpu",
+      videoEncoder: "default",
+    },
+  ]);
+  assert.equal(decision.retry && decision.videoEncoder, "software");
+  for (const phase of ["decode", "upload"])
+    assert.equal(classifyBrowserFailure(flush, at(phase)).phase, phase);
+  assert.equal(classifyBrowserFailure(new Error("x"), at("mux")).phase, "mux");
 });
 
 test("cancellation and device loss classify; anything else stays unknown", () => {
