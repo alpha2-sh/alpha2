@@ -2038,7 +2038,7 @@ const hash = await sha256(await bytes.arrayBuffer());
 const hashWorker = "/worker-modules/packages/js/editor/dist/browser/hash-worker-entry.js";
 const settled = (/** @type {Promise<any>} */ promise) => Promise.race([
   promise.then(() => "resolved", (error) => error?.code ?? String(error)),
-  new Promise((resolve) => setTimeout(() => resolve("waits"), 20000)),
+  new Promise((resolve) => setTimeout(() => resolve("waits"), 40000)),
 ]);
 let dying = true;
 const dyingAt = (/** @type {string} */ url, /** @type {string} */ reply) => () => {
