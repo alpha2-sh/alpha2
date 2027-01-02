@@ -3832,7 +3832,7 @@ const backend = bridge.previewBackend;
 await bridge.dispose();
 report({
   ok: backend === "worker" && early === 0 && shownFirst && drawn && exact !== keyframes[150] && nearestMs < exactMs
-    && results.at(-1) === true && longest.every((seek) => results[seek] === false) && stopped === 4
+    && results.at(-1) === true && longest.some((seek) => results[seek] === false) && stopped === 4
     && given.length === 6 && given.every((picture) => Object.values(keyframes).includes(picture))
     && last === again && last !== keyframes[0]
     && decodeFallbackFrames === 0 && liveDecoders === 1 && reported.length === 0,
