@@ -283,6 +283,8 @@ All notable changes to this project are documented in this file.
   without encoding do, decodes in software. It gave no picture and no error.
 - On phones, a decoder that ends without a picture is replaced by the next kind, and a video that no
   decoder gives a picture of is refused as unsupported. It looked like an empty video.
+- With `videoDecode: "auto"`, a hardware decoder that fails in the middle of a video leaves the rest
+  to software decode. Only a failure before its first picture did; a later one failed the export.
 - A browser export whose video encoder fails only when the file is finished is tried again with the
   software encoder, as after any other encoder failure. It was tried with the same encoder until the
   attempts ran out.

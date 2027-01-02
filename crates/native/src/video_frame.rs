@@ -52,7 +52,7 @@ pub enum HardwareDecodeFallback {
     UnsupportedSurfaceFormat,
     /// The container or stream could not be opened at all.
     SourceUnavailable,
-    /// The hardware decoder rejected this stream while opening.
+    /// The hardware decoder rejected this stream while opening, or failed at a later picture.
     DecoderOpenFailed,
     /// Reverse playback keeps this cursor on the software decoder.
     ReverseWindow,
@@ -959,7 +959,7 @@ impl NativeExportDecoder {
         }
     }
 
-    fn native_decoder(&mut self) -> &mut NativeDecoder {
+    pub(crate) fn native_decoder(&mut self) -> &mut NativeDecoder {
         match &mut self.backend {
             ExportDecoderBackend::Software(decoder) => decoder,
             #[cfg(all(target_os = "linux", feature = "hwdecode"))]
@@ -984,8 +984,8 @@ impl NativeExportDecoder {
     /// generic error. A seek in MPEG-TS can land between two keyframes, on pictures `VideoToolbox`
     /// refuses. Before the first frame after opening or a seek such an error becomes
     /// [`DecodeError::Unsupported`] with [`HardwareDecodeFallback::DecoderOpenFailed`], as it does
-    /// where the stream changes to what the device does not decode; otherwise it stays a real
-    /// failure.
+    /// where the stream changes to what the device does not decode and, under
+    /// [`DecodePolicy::Strict`](crate::DecodePolicy), where the device fails at a later picture.
     fn observe<T>(
         &mut self,
         result: Result<T, DecodeError>,

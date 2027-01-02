@@ -10,8 +10,8 @@ use crate::alpha::{AlphaCompanion, RawFrame};
 use crate::continuity::{Continuity, Judged};
 use crate::expected_pictures::{ExpectedPictures, Missing};
 use crate::recovery::{
-    DecodeDiagnostics, DecodePolicy, FfmpegRecovery, Recovery, WorkBudget,
-    audio_timestamp_in_range, submit_packet,
+    DecodeDiagnostics, DecodeFailure, DecodePolicy, FfmpegRecovery, Recovery, WorkBudget,
+    audio_timestamp_in_range, failure_of, submit_packet,
 };
 use crate::sound_parts::{JoinedSound, probe_with_joined_sound};
 use alpha2_host_media::audio_timeline::{SourceTimeline, continues};
@@ -2343,7 +2343,7 @@ impl NativeDecoder {
         }
     }
 
-    fn decoder_error(
+    pub(crate) fn decoder_error(
         &mut self,
         error: RsmpegError,
         stage: &'static str,
@@ -2365,6 +2365,14 @@ impl NativeDecoder {
                     "the hardware decoder failed before its first frame: {error}"
                 ))
             });
+        }
+        if self.recovery.hands_hardware_pictures_over()
+            && failure_of(&error) == DecodeFailure::HardwarePicture
+        {
+            self.entry_refusal = Some(HardwareDecodeFallback::DecoderOpenFailed);
+            return Err(DecodeError::Unsupported(format!(
+                "the hardware decoder failed: {error}"
+            )));
         }
         self.recovery
             .video_decoder_error(self.decoder.codec_id, error, stage, pts)?;
