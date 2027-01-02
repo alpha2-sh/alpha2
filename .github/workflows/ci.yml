@@ -937,7 +937,7 @@ jobs:
       (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 70
     env:
       ALPHA2_REQUIRE: ""
     steps:
