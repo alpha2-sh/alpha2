@@ -602,10 +602,14 @@ export class AudioPlaybackClock {
   }
 
   #latency(): { seconds: number; source: AudioLatencySource } {
-    if (!this.#asksLatency)
-      return { seconds: FIREFOX_LINUX_LATENCY_SECONDS, source: "base-only" };
     const output = this.#output;
     const base = output.baseLatency ?? 0;
+    if (!this.#asksLatency)
+      return {
+        seconds:
+          "outputLatency" in output ? FIREFOX_LINUX_LATENCY_SECONDS : base,
+        source: "base-only",
+      };
     const reported = output.outputLatency ?? 0;
     if (reported > 0)
       return { seconds: reported + base, source: "output-latency" };

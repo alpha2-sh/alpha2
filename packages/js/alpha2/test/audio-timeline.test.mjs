@@ -977,6 +977,8 @@ test("a Firefox whose latency query can hang is not asked", (t) => {
     assert.equal(clock.latencySeconds, asks ? 0.04 : 0.025, system);
     assert.equal(clock.latencySource, asks ? "output-latency" : "base-only");
     assert.equal(asked, asks, system);
+    const silent = new AudioPlaybackClock(pump, buffer, { sampleRate: 48_000 });
+    assert.equal(silent.latencySeconds, 0, system);
   }
 });
 

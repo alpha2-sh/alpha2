@@ -178,6 +178,10 @@ export function classifyBrowserFailure(
   const partial = (error as { failure?: unknown } | null)?.failure;
   const engine = isRecord(partial) ? partial : undefined;
   const message = messageOf(error);
+  // Nothing decodes while the file is finished, so the encoder's last flush failed.
+  const flushFailed =
+    context.phase === "mux" &&
+    (error as { name?: unknown } | null)?.name === "EncodingError";
   const base = {
     message,
     origin: "browser" as const,
@@ -186,7 +190,9 @@ export function classifyBrowserFailure(
     phase:
       typeof engine?.phase === "string" && PHASES.has(engine.phase)
         ? (engine.phase as ExportPhase)
-        : context.phase,
+        : flushFailed
+          ? "encode"
+          : context.phase,
     frameIndex:
       typeof engine?.frameIndex === "number"
         ? engine.frameIndex
