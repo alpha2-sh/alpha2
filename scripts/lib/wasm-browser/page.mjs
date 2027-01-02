@@ -231,7 +231,10 @@ const skip = (capability, reason, details = {}) => {
 const described = (error) => {
   const message = String(error?.message ?? error);
   const stack = String(error?.stack ?? "");
-  return stack.includes(message) ? stack : stack ? message + "\\n" + stack : message;
+  const text = stack.includes(message) ? stack : stack ? message + "\\n" + stack : message;
+  if (!error?.failure) return text;
+  const { message: _message, stack: _stack, ...failure } = error.failure;
+  return text + "\\n" + JSON.stringify(failure);
 };
 ${IMPORT_LOSS_SKIP}
 ${LUMA_AT}
