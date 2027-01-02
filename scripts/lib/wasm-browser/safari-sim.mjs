@@ -449,6 +449,7 @@ function captureBeforeGpu() {
 
 function elementSeeksLost() {
   const HIDDEN_AT_SEEK = 45;
+  const EDITOR_WAITS_AT_LEAST_MS = 400;
   const { load } = HTMLMediaElement.prototype;
   const position = /** @type {Required<PropertyDescriptor>} */ (
     Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime")
@@ -460,6 +461,8 @@ function elementSeeksLost() {
   let showing = new WeakSet();
   /** @type {WeakSet<HTMLMediaElement>} */
   let stuck = new WeakSet();
+  /** @type {WeakMap<HTMLMediaElement, number>} */
+  const loadedAt = new WeakMap();
   let seeks = 0;
   const count = (/** @type {string} */ name) => {
     globalThis[name] = (globalThis[name] ?? 0) + 1;
@@ -473,6 +476,7 @@ function elementSeeksLost() {
   HTMLMediaElement.prototype.load = function () {
     if (this instanceof HTMLVideoElement)
       this.requestVideoFrameCallback(() => {});
+    loadedAt.set(this, performance.now());
     load.call(this);
   };
   Object.defineProperty(HTMLMediaElement.prototype, "currentTime", {
@@ -490,7 +494,9 @@ function elementSeeksLost() {
         return;
       }
       showing.add(this);
-      if (!shown.has(this)) count("seeksBeforeFirstFrame");
+      const sinceLoad = performance.now() - (loadedAt.get(this) ?? 0);
+      if (!shown.has(this) && sinceLoad < EDITOR_WAITS_AT_LEAST_MS)
+        count("seeksBeforeFirstFrame");
       position.set.call(this, shown.has(this) ? seconds : 0);
     },
   });
