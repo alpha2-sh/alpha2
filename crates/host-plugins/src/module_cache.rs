@@ -6,7 +6,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Condvar, Mutex, Once, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
@@ -18,6 +18,34 @@ const TAG: &[u8; 16] = b"alpha2-cwasm-1\0\0";
 const DIGEST_BYTES: usize = 32;
 pub(super) const MAX_FILE_BYTES: u64 = 1 << 30;
 const LAST_USE_STEP: Duration = Duration::from_mins(30);
+
+static STORES: Mutex<usize> = Mutex::new(0);
+static STORE_ENDED: Condvar = Condvar::new();
+
+/// A module that is being written to the cache.
+#[must_use]
+pub(super) struct Storing;
+
+impl Storing {
+    pub(super) fn begin() -> Self {
+        *STORES.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Self
+    }
+}
+
+impl Drop for Storing {
+    fn drop(&mut self) {
+        *STORES.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        STORE_ENDED.notify_all();
+    }
+}
+
+/// Waits until the modules compiled so far are in the cache, for `limit` at most. A process that
+/// exits without it leaves a partial file, and the next one compiles again.
+pub fn finish_storing_modules(limit: Duration) {
+    let stores = STORES.lock().unwrap_or_else(PoisonError::into_inner);
+    drop(STORE_ENDED.wait_timeout_while(stores, limit, |stores| *stores > 0));
+}
 
 pub(super) struct ModuleFile {
     directory: PathBuf,

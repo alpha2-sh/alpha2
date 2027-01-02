@@ -52,6 +52,7 @@ use sha2::{Digest, Sha256};
 
 pub use alpha2_engine::extract::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
 pub use alpha2_plugin_abi::{HostV1, PluginV1};
+pub use module_cache::finish_storing_modules;
 pub use native::StaticPluginRegistry;
 pub use partial_file::{PartialFile, own_name};
 pub use process::{DEFAULT_IDLE_TTL, DEFAULT_MAX_IDLE_WORKERS, WorkerPool};

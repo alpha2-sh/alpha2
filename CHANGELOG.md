@@ -283,6 +283,9 @@ All notable changes to this project are documented in this file.
   without encoding do, decodes in software. It gave no picture and no error.
 - On phones, a decoder that ends without a picture is replaced by the next kind, and a video that no
   decoder gives a picture of is refused as unsupported. It looked like an empty video.
+- A host that runs one large wasm plugin and exits keeps the compiled module for the next one. It
+  often exited before the module was stored, so the next host compiled it again, 2 s for
+  `alpha2.faces`, and it left a partial file behind.
 - On Windows, an H.264 export too small for every encoder fails with `INVALID_INPUT` and the smallest
   size, as on the other systems. It failed with `ENCODE_ERROR`.
 - A joined H.264 or HEVC file whose header lists several parameter sets has the size, shape and
