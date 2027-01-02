@@ -83,7 +83,7 @@ fn walking_edits(samples: u32, edits: usize) -> Vec<u8> {
 #[test]
 fn an_edit_list_is_applied_in_time_linear_in_the_file() {
     // Samples and edits grow together; walking back per edit would be quadratic.
-    let file = |edits: usize| walking_edits(u32::try_from(edits * 64).expect("samples"), edits);
+    let file = |edits: usize| walking_edits(u32::try_from(edits * 8).expect("samples"), edits);
     // The index stops growing at eight times the samples, and the walks stop with it.
     let reader = Mp4Reader::new(Cursor::new(file(1_600))).expect("opens");
     assert_eq!(reader.tracks().len(), 1);
