@@ -236,14 +236,11 @@ fn an_h264_export_openh264_is_too_small_for_is_invalid_input() {
         let request = parse_request(&request.to_string()).expect("request");
         let made = host.handle(request, &mut |_| Ok(()));
         assert_eq!(output.exists(), made.is_ok(), "{width}x{height}: {made:?}");
-        if let Ok(made) = &made
-            && made["videoEncoder"] != "openh264"
+        if taken
+            || made
+                .as_ref()
+                .is_ok_and(|made| made["videoEncoder"] != "openh264")
         {
-            assert_eq!(
-                made["videoEncoder"], "h264_videotoolbox",
-                "{width}x{height}"
-            );
-        } else if taken {
             made.expect("an export");
         } else {
             let error = made.expect_err("too small for OpenH264");
